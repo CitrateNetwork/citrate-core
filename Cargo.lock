@@ -1162,7 +1162,7 @@ dependencies = [
 [[package]]
 name = "citrate-stark"
 version = "0.1.0"
-source = "git+https://github.com/CitrateNetwork/citrate-chain.git?rev=865277bec3ffd26218922fa7c379d90949c0e543#865277bec3ffd26218922fa7c379d90949c0e543"
+source = "git+https://github.com/CitrateNetwork/citrate-chain.git?rev=68e2da5c22698f978f75b39303b0f3d4ac445029#68e2da5c22698f978f75b39303b0f3d4ac445029"
 dependencies = [
  "p3-air",
  "p3-challenger",
@@ -4323,7 +4323,7 @@ dependencies = [
 [[package]]
 name = "p3-air"
 version = "0.8.0"
-source = "git+https://github.com/CitrateNetwork/citrate-chain.git?rev=865277bec3ffd26218922fa7c379d90949c0e543#865277bec3ffd26218922fa7c379d90949c0e543"
+source = "git+https://github.com/CitrateNetwork/citrate-chain.git?rev=68e2da5c22698f978f75b39303b0f3d4ac445029#68e2da5c22698f978f75b39303b0f3d4ac445029"
 dependencies = [
  "hashbrown 0.17.1",
  "p3-field",
@@ -4336,7 +4336,7 @@ dependencies = [
 [[package]]
 name = "p3-challenger"
 version = "0.8.0"
-source = "git+https://github.com/CitrateNetwork/citrate-chain.git?rev=865277bec3ffd26218922fa7c379d90949c0e543#865277bec3ffd26218922fa7c379d90949c0e543"
+source = "git+https://github.com/CitrateNetwork/citrate-chain.git?rev=68e2da5c22698f978f75b39303b0f3d4ac445029#68e2da5c22698f978f75b39303b0f3d4ac445029"
 dependencies = [
  "p3-field",
  "p3-keccak",
@@ -4350,7 +4350,7 @@ dependencies = [
 [[package]]
 name = "p3-commit"
 version = "0.8.0"
-source = "git+https://github.com/CitrateNetwork/citrate-chain.git?rev=865277bec3ffd26218922fa7c379d90949c0e543#865277bec3ffd26218922fa7c379d90949c0e543"
+source = "git+https://github.com/CitrateNetwork/citrate-chain.git?rev=68e2da5c22698f978f75b39303b0f3d4ac445029#68e2da5c22698f978f75b39303b0f3d4ac445029"
 dependencies = [
  "itertools 0.15.0",
  "p3-dft",
@@ -4365,7 +4365,7 @@ dependencies = [
 [[package]]
 name = "p3-dft"
 version = "0.8.0"
-source = "git+https://github.com/CitrateNetwork/citrate-chain.git?rev=865277bec3ffd26218922fa7c379d90949c0e543#865277bec3ffd26218922fa7c379d90949c0e543"
+source = "git+https://github.com/CitrateNetwork/citrate-chain.git?rev=68e2da5c22698f978f75b39303b0f3d4ac445029#68e2da5c22698f978f75b39303b0f3d4ac445029"
 dependencies = [
  "itertools 0.15.0",
  "p3-field",
@@ -4379,7 +4379,7 @@ dependencies = [
 [[package]]
 name = "p3-field"
 version = "0.8.0"
-source = "git+https://github.com/CitrateNetwork/citrate-chain.git?rev=865277bec3ffd26218922fa7c379d90949c0e543#865277bec3ffd26218922fa7c379d90949c0e543"
+source = "git+https://github.com/CitrateNetwork/citrate-chain.git?rev=68e2da5c22698f978f75b39303b0f3d4ac445029#68e2da5c22698f978f75b39303b0f3d4ac445029"
 dependencies = [
  "itertools 0.15.0",
  "num-bigint 0.5.1",
@@ -4394,7 +4394,7 @@ dependencies = [
 [[package]]
 name = "p3-fri"
 version = "0.8.0"
-source = "git+https://github.com/CitrateNetwork/citrate-chain.git?rev=865277bec3ffd26218922fa7c379d90949c0e543#865277bec3ffd26218922fa7c379d90949c0e543"
+source = "git+https://github.com/CitrateNetwork/citrate-chain.git?rev=68e2da5c22698f978f75b39303b0f3d4ac445029#68e2da5c22698f978f75b39303b0f3d4ac445029"
 dependencies = [
  "itertools 0.15.0",
  "p3-challenger",
@@ -4415,7 +4415,7 @@ dependencies = [
 [[package]]
 name = "p3-keccak"
 version = "0.8.0"
-source = "git+https://github.com/CitrateNetwork/citrate-chain.git?rev=865277bec3ffd26218922fa7c379d90949c0e543#865277bec3ffd26218922fa7c379d90949c0e543"
+source = "git+https://github.com/CitrateNetwork/citrate-chain.git?rev=68e2da5c22698f978f75b39303b0f3d4ac445029#68e2da5c22698f978f75b39303b0f3d4ac445029"
 dependencies = [
  "cpufeatures 0.3.1",
  "p3-symmetric",
@@ -4426,7 +4426,7 @@ dependencies = [
 [[package]]
 name = "p3-koala-bear"
 version = "0.8.0"
-source = "git+https://github.com/CitrateNetwork/citrate-chain.git?rev=865277bec3ffd26218922fa7c379d90949c0e543#865277bec3ffd26218922fa7c379d90949c0e543"
+source = "git+https://github.com/CitrateNetwork/citrate-chain.git?rev=68e2da5c22698f978f75b39303b0f3d4ac445029#68e2da5c22698f978f75b39303b0f3d4ac445029"
 dependencies = [
  "p3-field",
  "p3-mds",
@@ -4440,7 +4440,7 @@ dependencies = [
 [[package]]
 name = "p3-matrix"
 version = "0.8.0"
-source = "git+https://github.com/CitrateNetwork/citrate-chain.git?rev=865277bec3ffd26218922fa7c379d90949c0e543#865277bec3ffd26218922fa7c379d90949c0e543"
+source = "git+https://github.com/CitrateNetwork/citrate-chain.git?rev=68e2da5c22698f978f75b39303b0f3d4ac445029#68e2da5c22698f978f75b39303b0f3d4ac445029"
 dependencies = [
  "itertools 0.15.0",
  "p3-field",
@@ -4454,7 +4454,7 @@ dependencies = [
 [[package]]
 name = "p3-maybe-rayon"
 version = "0.8.0"
-source = "git+https://github.com/CitrateNetwork/citrate-chain.git?rev=865277bec3ffd26218922fa7c379d90949c0e543#865277bec3ffd26218922fa7c379d90949c0e543"
+source = "git+https://github.com/CitrateNetwork/citrate-chain.git?rev=68e2da5c22698f978f75b39303b0f3d4ac445029#68e2da5c22698f978f75b39303b0f3d4ac445029"
 dependencies = [
  "rayon",
 ]
@@ -4462,7 +4462,7 @@ dependencies = [
 [[package]]
 name = "p3-mds"
 version = "0.8.0"
-source = "git+https://github.com/CitrateNetwork/citrate-chain.git?rev=865277bec3ffd26218922fa7c379d90949c0e543#865277bec3ffd26218922fa7c379d90949c0e543"
+source = "git+https://github.com/CitrateNetwork/citrate-chain.git?rev=68e2da5c22698f978f75b39303b0f3d4ac445029#68e2da5c22698f978f75b39303b0f3d4ac445029"
 dependencies = [
  "p3-dft",
  "p3-field",
@@ -4474,7 +4474,7 @@ dependencies = [
 [[package]]
 name = "p3-merkle-tree"
 version = "0.8.0"
-source = "git+https://github.com/CitrateNetwork/citrate-chain.git?rev=865277bec3ffd26218922fa7c379d90949c0e543#865277bec3ffd26218922fa7c379d90949c0e543"
+source = "git+https://github.com/CitrateNetwork/citrate-chain.git?rev=68e2da5c22698f978f75b39303b0f3d4ac445029#68e2da5c22698f978f75b39303b0f3d4ac445029"
 dependencies = [
  "itertools 0.15.0",
  "p3-commit",
@@ -4493,7 +4493,7 @@ dependencies = [
 [[package]]
 name = "p3-monty-31"
 version = "0.8.0"
-source = "git+https://github.com/CitrateNetwork/citrate-chain.git?rev=865277bec3ffd26218922fa7c379d90949c0e543#865277bec3ffd26218922fa7c379d90949c0e543"
+source = "git+https://github.com/CitrateNetwork/citrate-chain.git?rev=68e2da5c22698f978f75b39303b0f3d4ac445029#68e2da5c22698f978f75b39303b0f3d4ac445029"
 dependencies = [
  "itertools 0.15.0",
  "num-bigint 0.5.1",
@@ -4515,7 +4515,7 @@ dependencies = [
 [[package]]
 name = "p3-poseidon1"
 version = "0.8.0"
-source = "git+https://github.com/CitrateNetwork/citrate-chain.git?rev=865277bec3ffd26218922fa7c379d90949c0e543#865277bec3ffd26218922fa7c379d90949c0e543"
+source = "git+https://github.com/CitrateNetwork/citrate-chain.git?rev=68e2da5c22698f978f75b39303b0f3d4ac445029#68e2da5c22698f978f75b39303b0f3d4ac445029"
 dependencies = [
  "p3-field",
  "p3-mds",
@@ -4526,7 +4526,7 @@ dependencies = [
 [[package]]
 name = "p3-poseidon2"
 version = "0.8.0"
-source = "git+https://github.com/CitrateNetwork/citrate-chain.git?rev=865277bec3ffd26218922fa7c379d90949c0e543#865277bec3ffd26218922fa7c379d90949c0e543"
+source = "git+https://github.com/CitrateNetwork/citrate-chain.git?rev=68e2da5c22698f978f75b39303b0f3d4ac445029#68e2da5c22698f978f75b39303b0f3d4ac445029"
 dependencies = [
  "p3-field",
  "p3-mds",
@@ -4539,7 +4539,7 @@ dependencies = [
 [[package]]
 name = "p3-poseidon2-air"
 version = "0.8.0"
-source = "git+https://github.com/CitrateNetwork/citrate-chain.git?rev=865277bec3ffd26218922fa7c379d90949c0e543#865277bec3ffd26218922fa7c379d90949c0e543"
+source = "git+https://github.com/CitrateNetwork/citrate-chain.git?rev=68e2da5c22698f978f75b39303b0f3d4ac445029#68e2da5c22698f978f75b39303b0f3d4ac445029"
 dependencies = [
  "p3-air",
  "p3-field",
@@ -4554,7 +4554,7 @@ dependencies = [
 [[package]]
 name = "p3-security"
 version = "0.8.0"
-source = "git+https://github.com/CitrateNetwork/citrate-chain.git?rev=865277bec3ffd26218922fa7c379d90949c0e543#865277bec3ffd26218922fa7c379d90949c0e543"
+source = "git+https://github.com/CitrateNetwork/citrate-chain.git?rev=68e2da5c22698f978f75b39303b0f3d4ac445029#68e2da5c22698f978f75b39303b0f3d4ac445029"
 dependencies = [
  "libm",
  "p3-air",
@@ -4567,7 +4567,7 @@ dependencies = [
 [[package]]
 name = "p3-symmetric"
 version = "0.8.0"
-source = "git+https://github.com/CitrateNetwork/citrate-chain.git?rev=865277bec3ffd26218922fa7c379d90949c0e543#865277bec3ffd26218922fa7c379d90949c0e543"
+source = "git+https://github.com/CitrateNetwork/citrate-chain.git?rev=68e2da5c22698f978f75b39303b0f3d4ac445029#68e2da5c22698f978f75b39303b0f3d4ac445029"
 dependencies = [
  "itertools 0.15.0",
  "p3-field",
@@ -4579,7 +4579,7 @@ dependencies = [
 [[package]]
 name = "p3-uni-stark"
 version = "0.8.0"
-source = "git+https://github.com/CitrateNetwork/citrate-chain.git?rev=865277bec3ffd26218922fa7c379d90949c0e543#865277bec3ffd26218922fa7c379d90949c0e543"
+source = "git+https://github.com/CitrateNetwork/citrate-chain.git?rev=68e2da5c22698f978f75b39303b0f3d4ac445029#68e2da5c22698f978f75b39303b0f3d4ac445029"
 dependencies = [
  "itertools 0.15.0",
  "p3-air",
@@ -4598,7 +4598,7 @@ dependencies = [
 [[package]]
 name = "p3-util"
 version = "0.8.0"
-source = "git+https://github.com/CitrateNetwork/citrate-chain.git?rev=865277bec3ffd26218922fa7c379d90949c0e543#865277bec3ffd26218922fa7c379d90949c0e543"
+source = "git+https://github.com/CitrateNetwork/citrate-chain.git?rev=68e2da5c22698f978f75b39303b0f3d4ac445029#68e2da5c22698f978f75b39303b0f3d4ac445029"
 dependencies = [
  "p3-maybe-rayon",
  "serde",

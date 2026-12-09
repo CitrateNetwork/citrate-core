@@ -3,7 +3,7 @@
 # it is tested on its own; src-tauri links it and keeps the member seed sealed.
 #
 # ONE source of truth for the statement: citrate-stark (citrate-chain crates/citrate-stark: the
-# AIR_MEMBERSHIP_V1 prover and the verifier precompile 0x0131 runs), pinned at the bundled node's
+# AIR_MEMBERSHIP_V2 prover and the verifier precompile 0x0131 runs), pinned at the bundled node's
 # chain rev like every other chain crate (scripts/component-pins.mjs). Rule 12 [[drift]] row in
 # citrate-federation manifest.toml first.
 [package]
@@ -16,7 +16,7 @@ edition = "2021"
 publish = false
 
 [dependencies]
-citrate-stark = { git = "https://github.com/CitrateNetwork/citrate-chain.git", rev = "865277bec3ffd26218922fa7c379d90949c0e543", features = ["parallel"] }
+citrate-stark = { git = "https://github.com/CitrateNetwork/citrate-chain.git", rev = "68e2da5c22698f978f75b39303b0f3d4ac445029", features = ["parallel"] }
 rayon = "1"
 zeroize = { version = "1", features = ["derive"] }
 rand = "0.8"

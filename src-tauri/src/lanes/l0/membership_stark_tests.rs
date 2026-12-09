@@ -290,7 +290,9 @@ impl RpcTransport for Chain {
                 let mut b = vec![];
                 b.extend_from_slice(&n(32));
                 b.extend_from_slice(&n(48));
-                b.extend_from_slice(&m::digest_to_bytes(&m::tree::root(&self.leaves).expect("root")));
+                b.extend_from_slice(&m::digest_to_bytes(
+                    &m::tree::root(&self.leaves).expect("root"),
+                ));
                 b.extend_from_slice(&[0u8; 16]);
                 ok(json!(format!("0x{}", hex::encode(b))))
             }

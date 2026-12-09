@@ -3,7 +3,7 @@
 //! Groth16 (BN254) prover and verifier of #1512/#1534, which never merged.
 //!
 //! The statement, the prover and the verifier are citrate-stark's (citrate-chain
-//! `crates/citrate-stark`, `AIR_MEMBERSHIP_V1`): the same code precompile 0x0131 runs, pinned at the
+//! `crates/citrate-stark`, `AIR_MEMBERSHIP_V2`): the same code precompile 0x0131 runs, pinned at the
 //! bundled node's chain rev. This crate adds only what the app needs around it:
 //!
 //! - [`seed`]: the member seed type (wiped on drop, no `Clone`, no serde, redacted `Debug`).

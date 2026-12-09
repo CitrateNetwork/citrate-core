@@ -69,7 +69,7 @@ static SEED_LOCK: Mutex<()> = Mutex::new(());
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct IdentityView {
-    /// `0x` + 64 hex: the identity commitment (8 KoalaBear limbs, big-endian), or `None` when no
+    /// `0x` + 96 hex: the identity commitment (12 KoalaBear limbs, big-endian), or `None` when no
     /// identity exists on this device yet.
     pub commitment: Option<String>,
 }
@@ -88,14 +88,19 @@ pub struct MintPrepared {
     pub ceremony: crate::ceremony::CeremonyView,
     pub proof_bytes: usize,
     pub prove_ms: u64,
-    /// `0x` + 64 hex (public: the contract stores it).
+    /// `0x` + 96 hex (public: the contract stores it).
     pub nullifier: String,
-    /// `0x` + 64 hex: the attestor root proved against.
+    /// `0x` + 96 hex: the attestor root proved against.
     pub root: String,
 }
 
 fn hex32(b: &[u8; 32]) -> String {
     format!("0x{}", hex::encode(b))
+}
+
+/// A 12-limb digest as `0x` + 96 hex (48 bytes, big endian).
+fn hex_digest(d: &m::Limbs) -> String {
+    format!("0x{}", hex::encode(m::digest_to_bytes(d)))
 }
 
 // ------------------------------------------------------------------------------ the gate
@@ -244,9 +249,7 @@ impl<'a> SeedStore<'a> {
     /// The identity commitment, or `None` when no identity exists.
     pub fn view(&self) -> Result<IdentityView, String> {
         Ok(IdentityView {
-            commitment: self
-                .open()?
-                .map(|s| hex32(&m::digest_to_bytes32(&s.commitment()))),
+            commitment: self.open()?.map(|s| hex_digest(&s.commitment())),
         })
     }
 }
@@ -305,6 +308,30 @@ fn call32<T: RpcTransport>(
     })
 }
 
+/// An `eth_call` returning one ABI `bytes` value that must be exactly one 48-byte digest.
+fn call_digest<T: RpcTransport>(
+    rpc: &RpcClient<T>,
+    to: &str,
+    data: Vec<u8>,
+    what: &str,
+) -> Result<[u8; m::DIGEST_BYTES], String> {
+    let out = rpc
+        .eth_call(json!({ "to": to, "data": format!("0x{}", hex::encode(data)) }))
+        .map_err(|e| format!("could not read {what} from the chain: {e}"))?;
+    let word =
+        |i: usize| -> Option<[u8; 32]> { <[u8; 32]>::try_from(out.get(32 * i..32 * i + 32)?).ok() };
+    let bad = || {
+        format!("{what}: the contract did not return a 48-byte digest (is it deployed on this network?)")
+    };
+    let off = as_u64(&word(0).ok_or_else(bad)?, what)?;
+    let len = as_u64(&word(1).ok_or_else(bad)?, what)?;
+    if off != 32 || len != m::DIGEST_BYTES as u64 {
+        return Err(bad());
+    }
+    <[u8; m::DIGEST_BYTES]>::try_from(out.get(64..64 + m::DIGEST_BYTES).ok_or_else(bad)?)
+        .map_err(|_| bad())
+}
+
 fn as_u64(w: &[u8; 32], what: &str) -> Result<u64, String> {
     if w[..24].iter().any(|&b| b != 0) {
         return Err(format!("{what} is out of range"));
@@ -328,7 +355,7 @@ pub fn registry_state<T: RpcTransport>(
         d
     };
     Ok(RegistryState {
-        root: call32(
+        root: call_digest(
             rpc,
             reg,
             args("commitmentRoot(address,uint8)"),
@@ -408,18 +435,32 @@ pub fn registry_events<T: RpcTransport>(
     Ok(out)
 }
 
-/// `mintMessage(to)` and `sbtScope()` from the mint contract.
+/// The mint's message and scope, from the verifier the mint contract names
+/// (`MemberSBTv2.membershipVerifier()`, then `mintMessage(mintContract, to)` and `sbtScope()` on
+/// CitrateMembershipVerifierV2, citrate-chain#566): the app never computes either.
 pub fn message_and_scope<T: RpcTransport>(
     rpc: &RpcClient<T>,
     net: &StarkMembership,
     to: &[u8; 20],
 ) -> Result<([u8; 32], [u8; 32]), String> {
-    let mut d = selector("mintMessage(address)").to_vec();
-    d.extend_from_slice(&word_addr(to));
-    let message = call32(rpc, &net.mint_contract, d, "the mint message")?;
-    let scope = call32(
+    let v = call32(
         rpc,
         &net.mint_contract,
+        selector("membershipVerifier()").to_vec(),
+        "the membership verifier",
+    )?;
+    if v[..12].iter().any(|&b| b != 0) || v[12..].iter().all(|&b| b == 0) {
+        return Err("the mint contract names no membership verifier".to_string());
+    }
+    let verifier = format!("0x{}", hex::encode(&v[12..]));
+    let consumer = parse_addr(&net.mint_contract)?;
+    let mut d = selector("mintMessage(address,address)").to_vec();
+    d.extend_from_slice(&word_addr(&consumer));
+    d.extend_from_slice(&word_addr(to));
+    let message = call32(rpc, &verifier, d, "the mint message")?;
+    let scope = call32(
+        rpc,
+        &verifier,
         selector("sbtScope()").to_vec(),
         "the membership scope",
     )?;
@@ -453,7 +494,7 @@ pub fn prepare_mint<T: RpcTransport>(
         .map_err(|e| e.to_string())?;
     let proof = mint::prove_mint(seed, &path, &tree.root(), &scope, &message, on_stage)
         .map_err(|e| e.to_string())?;
-    let calldata = mint::mint_calldata(attestor, &proof, member);
+    let calldata = mint::mint_calldata(member, &proof, attestor);
     let from = format!("0x{}", hex::encode(member));
     let gas = rpc
         .estimate_gas(json!({ "from": from, "to": net.mint_contract, "data": format!("0x{}", hex::encode(&calldata)) }))
@@ -507,7 +548,7 @@ pub async fn membership_stark_identity_create(
         with_store(&app, |s| {
             let c = s.create()?;
             Ok(IdentityView {
-                commitment: Some(hex32(&m::digest_to_bytes32(&c))),
+                commitment: Some(hex_digest(&c)),
             })
         })
     })
@@ -554,8 +595,8 @@ pub async fn membership_stark_mint(
             ceremony: view,
             proof_bytes: proof.proof.len(),
             prove_ms: proof.prove_ms,
-            nullifier: hex32(&m::digest_to_bytes32(&proof.nullifier())),
-            root: hex32(&m::digest_to_bytes32(&proof.root())),
+            nullifier: hex_digest(&proof.nullifier()),
+            root: hex_digest(&proof.root()),
         })
     })
     .await

@@ -359,7 +359,9 @@ fn mint_calldata_layout() {
     assert_eq!(&cd[4 + 64 + 12..4 + 96], &attestor);
     // tuple (bytes root, bytes nullifier, bytes proof): three offsets, then the tails
     let t = 4 + 96;
-    let off = |i: usize| u64::from_be_bytes(cd[t + 32 * i + 24..t + 32 * i + 32].try_into().expect("8")) as usize;
+    let off = |i: usize| {
+        u64::from_be_bytes(cd[t + 32 * i + 24..t + 32 * i + 32].try_into().expect("8")) as usize
+    };
     assert_eq!((off(0), off(1), off(2)), (0x60, 0xc0, 0x120));
     let tail = |o: usize| {
         let len = u64::from_be_bytes(cd[t + o + 24..t + o + 32].try_into().expect("8")) as usize;

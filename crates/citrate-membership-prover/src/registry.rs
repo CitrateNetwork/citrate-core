@@ -3,19 +3,25 @@
 //! the active network, `CommitmentsAdded` / `CommitmentsRevoked` logs plus `commitmentRoot`,
 //! `commitmentCount`, `commitmentLog`, `revocationCount`, `revocationLog`).
 //!
-//! The registry keeps two hash chains, `log = keccak256(abi.encode(log, c))` over every added
-//! commitment and `revLog` the same over every revoked one. Replaying the events must give both
+//! The registry keeps two hash chains, `log = keccak256(log || c)` over the 48 bytes of every
+//! added commitment (citrate-chain#622 `_logStep`) and `revLog` the same over every revoked one. Replaying the events must give both
 //! chains and both counts exactly, so a missing, reordered or invented event is refused; then the
 //! rebuilt tree (citrate-stark `tree`, the same code the attestor service and the verifier use)
 //! must give the registry's current root. Only then is a path handed to the prover.
 
-use citrate_stark::member::{self as m, tree, Limbs as Digest, MerklePath};
+use citrate_stark::member::{self as m, tree, Limbs as Digest, MerklePath, DIGEST_BYTES};
 use sha3::{Digest as _, Keccak256};
 
-/// `CommitmentsAdded(address,uint8,uint256,uint256[],uint256,bytes32)`.
-pub const ADDED_SIG: &str = "CommitmentsAdded(address,uint8,uint256,uint256[],uint256,bytes32)";
-/// `CommitmentsRevoked(address,uint8,uint256[],uint256,bytes32)`.
-pub const REVOKED_SIG: &str = "CommitmentsRevoked(address,uint8,uint256[],uint256,bytes32)";
+/// A digest on the wire: 12 limbs, big endian.
+pub type DigestBytes = [u8; DIGEST_BYTES];
+
+/// `CommitmentsAdded(address,uint8,uint256,bytes[],bytes,bytes32)` (citrate-chain#622: full
+/// 48-byte digests).
+pub const ADDED_SIG: &str = "CommitmentsAdded(address,uint8,uint256,bytes[],bytes,bytes32)";
+/// `CommitmentsRevoked(address,uint8,bytes[],bytes,bytes32)`.
+pub const REVOKED_SIG: &str = "CommitmentsRevoked(address,uint8,bytes[],bytes,bytes32)";
+
+const ZERO: Digest = [0u32; DIGEST_BYTES / 4];
 
 pub fn topic0(sig: &str) -> [u8; 32] {
     Keccak256::digest(sig.as_bytes()).into()
@@ -26,11 +32,11 @@ pub fn topic0(sig: &str) -> [u8; 32] {
 pub enum RegistryEvent {
     Added {
         first_index: u64,
-        commitments: Vec<[u8; 32]>,
+        commitments: Vec<DigestBytes>,
         log: [u8; 32],
     },
     Revoked {
-        commitments: Vec<[u8; 32]>,
+        commitments: Vec<DigestBytes>,
         rev_log: [u8; 32],
     },
 }
@@ -38,7 +44,8 @@ pub enum RegistryEvent {
 /// The registry's own state for the tree (one `eth_call` each).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct RegistryState {
-    pub root: [u8; 32],
+    /// `commitmentRoot(attestor, scope)`: 48 bytes (the zero digest when empty).
+    pub root: DigestBytes,
     pub count: u64,
     pub log: [u8; 32],
     pub revoked: u64,
@@ -49,7 +56,7 @@ pub struct RegistryState {
 pub enum TreeError {
     /// An event's data does not decode.
     Malformed(&'static str),
-    /// A commitment is not 8 canonical KoalaBear limbs (a pre-B21 or foreign registry).
+    /// A commitment is not 12 canonical KoalaBear limbs (a pre-B21 or foreign registry).
     NonCanonical,
     /// Events skip or repeat an index.
     Gap { expected: u64, got: u64 },
@@ -82,10 +89,19 @@ impl std::fmt::Display for TreeError {
 
 impl std::error::Error for TreeError {}
 
+fn word_at(data: &[u8], byte_off: usize) -> Result<[u8; 32], TreeError> {
+    data.get(
+        byte_off
+            ..byte_off
+                .checked_add(32)
+                .ok_or(TreeError::Malformed("offset"))?,
+    )
+    .and_then(|s| <[u8; 32]>::try_from(s).ok())
+    .ok_or(TreeError::Malformed("short data"))
+}
+
 fn word(data: &[u8], i: usize) -> Result<[u8; 32], TreeError> {
-    data.get(32 * i..32 * i + 32)
-        .and_then(|s| <[u8; 32]>::try_from(s).ok())
-        .ok_or(TreeError::Malformed("short data"))
+    word_at(data, 32 * i)
 }
 
 fn small(w: &[u8; 32]) -> Result<u64, TreeError> {
@@ -97,37 +113,62 @@ fn small(w: &[u8; 32]) -> Result<u64, TreeError> {
     Ok(u64::from_be_bytes(b))
 }
 
-fn array_at(data: &[u8], offset_word: usize) -> Result<Vec<[u8; 32]>, TreeError> {
-    let off = small(&word(data, offset_word)?)? as usize;
-    if !off.is_multiple_of(32) {
-        return Err(TreeError::Malformed("array offset"));
+fn offset(w: &[u8; 32]) -> Result<usize, TreeError> {
+    let o = small(w)? as usize;
+    if !o.is_multiple_of(32) {
+        return Err(TreeError::Malformed("offset"));
     }
-    let base = off / 32;
-    let len = small(&word(data, base)?)? as usize;
+    Ok(o)
+}
+
+/// One ABI `bytes` value at `byte_off` that must be exactly one digest.
+fn digest_at(data: &[u8], byte_off: usize) -> Result<DigestBytes, TreeError> {
+    let len = small(&word_at(data, byte_off)?)? as usize;
+    if len != DIGEST_BYTES {
+        return Err(TreeError::Malformed("digest length"));
+    }
+    let start = byte_off + 32;
+    data.get(start..start + DIGEST_BYTES)
+        .and_then(|s| <DigestBytes>::try_from(s).ok())
+        .ok_or(TreeError::Malformed("short data"))
+}
+
+/// The `bytes[]` whose head offset is word `head_word`: every element one digest.
+fn digest_array(data: &[u8], head_word: usize) -> Result<Vec<DigestBytes>, TreeError> {
+    let base = offset(&word(data, head_word)?)?;
+    let len = small(&word_at(data, base)?)? as usize;
     if len == 0 || len > (1usize << m::DEPTH) {
         return Err(TreeError::Malformed("array length"));
     }
-    (0..len).map(|i| word(data, base + 1 + i)).collect()
+    let elems = base + 32;
+    (0..len)
+        .map(|i| {
+            let rel = offset(&word_at(data, elems + 32 * i)?)?;
+            digest_at(data, elems + rel)
+        })
+        .collect()
 }
 
-/// Decode a `CommitmentsAdded` log's data.
+/// Decode a `CommitmentsAdded` log's data: `(firstIndex, bytes[] commitments, bytes newRoot,
+/// bytes32 log)`.
 pub fn decode_added(data: &[u8]) -> Result<RegistryEvent, TreeError> {
     Ok(RegistryEvent::Added {
         first_index: small(&word(data, 0)?)?,
-        commitments: array_at(data, 1)?,
+        commitments: digest_array(data, 1)?,
         log: word(data, 3)?,
     })
 }
 
-/// Decode a `CommitmentsRevoked` log's data.
+/// Decode a `CommitmentsRevoked` log's data: `(bytes[] commitments, bytes newRoot, bytes32 revLog)`.
 pub fn decode_revoked(data: &[u8]) -> Result<RegistryEvent, TreeError> {
     Ok(RegistryEvent::Revoked {
-        commitments: array_at(data, 0)?,
+        commitments: digest_array(data, 0)?,
         rev_log: word(data, 2)?,
     })
 }
 
-fn chain(h: &[u8; 32], c: &[u8; 32]) -> [u8; 32] {
+/// One log step: keccak256(previous || the digest's 48 bytes).
+fn chain(h: &[u8; 32], c: &DigestBytes) -> [u8; 32] {
     let mut k = Keccak256::new();
     k.update(h);
     k.update(c);
@@ -147,7 +188,7 @@ impl MemberTree {
         state: &RegistryState,
     ) -> Result<MemberTree, TreeError> {
         let mut leaves: Vec<Digest> = Vec::new();
-        let mut index: std::collections::HashMap<[u8; 32], usize> =
+        let mut index: std::collections::HashMap<DigestBytes, usize> =
             std::collections::HashMap::new();
         let mut log = [0u8; 32];
         let mut rev_log = [0u8; 32];
@@ -166,7 +207,10 @@ impl MemberTree {
                         });
                     }
                     for c in commitments {
-                        let d = m::digest_from_bytes32(c).ok_or(TreeError::NonCanonical)?;
+                        let d = m::digest_from_bytes(c).ok_or(TreeError::NonCanonical)?;
+                        if d == ZERO {
+                            return Err(TreeError::NonCanonical);
+                        }
                         if index.insert(*c, leaves.len()).is_some() {
                             return Err(TreeError::LogMismatch);
                         }
@@ -183,10 +227,10 @@ impl MemberTree {
                 } => {
                     for c in commitments {
                         let i = *index.get(c).ok_or(TreeError::UnknownRevocation)?;
-                        if leaves[i] == [0u32; 8] {
+                        if leaves[i] == ZERO {
                             return Err(TreeError::UnknownRevocation);
                         }
-                        leaves[i] = [0u32; 8];
+                        leaves[i] = ZERO;
                         revoked += 1;
                         rev_log = chain(&rev_log, c);
                     }
@@ -207,7 +251,7 @@ impl MemberTree {
             return Err(TreeError::TooManyLeaves);
         }
         let root = tree::root(&leaves).ok_or(TreeError::TooManyLeaves)?;
-        if m::digest_from_bytes32(&state.root) != Some(root) {
+        if m::digest_from_bytes(&state.root) != Some(root) {
             return Err(TreeError::RootMismatch);
         }
         Ok(MemberTree { leaves, root })
@@ -227,7 +271,7 @@ impl MemberTree {
 
     /// The path of a live leaf equal to `commitment`.
     pub fn path_for(&self, commitment: &Digest) -> Result<MerklePath, TreeError> {
-        if *commitment == [0u32; 8] {
+        if *commitment == ZERO {
             return Err(TreeError::NotRegistered);
         }
         let i = self

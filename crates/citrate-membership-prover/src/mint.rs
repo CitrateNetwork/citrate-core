@@ -9,7 +9,7 @@
 use std::time::Instant;
 
 use citrate_stark::member::{self as m, Limbs as Digest, MerklePath};
-use citrate_stark::membership::Statement;
+use citrate_stark::membership::{Statement, DIGEST, NUM_PV};
 use serde::Serialize;
 use sha3::{Digest as _, Keccak256};
 
@@ -20,11 +20,13 @@ pub const PROVER_THREADS: usize = 4;
 
 /// The mint function on the network's membership mint contract.
 ///
-/// INTERFACE (posted to STARK-CHAIN / CHAIN-GENESIS in codex/LOG.md, B21): `MemberSBTv2` keeps its
-/// `mint(attestor, proof, to)` shape; the proof struct becomes `(root, nullifier, bytes proof)`,
-/// with message and scope computed by the contract (`mintMessage(to)`, `sbtScope()`), never by the
-/// app. Pinned by `mint_selector_is_pinned` and changed only with the contract.
-pub const MINT_SIGNATURE: &str = "mint(address,(bytes32,bytes32,bytes),address)";
+/// INTERFACE (citrate-chain#566 `MemberSBTv2`, MINT ABI V2 confirmed by STARK-CHAIN and
+/// GENESIS-BUILDER in codex/LOG.md 2026-12-08T16:21Z): `mint(address to, (bytes root, bytes
+/// nullifier, bytes proof) p, address attestor)`, selector 0x0c8e0e23; root and nullifier are
+/// 48-byte digests (12 KoalaBear limbs, big endian). The message and scope are computed by the
+/// verifier contract (`mintMessage(consumer, to)`, `sbtScope()`), never by the app. Pinned by
+/// `mint_selector_is_pinned` and changed only with the contract.
+pub const MINT_SIGNATURE: &str = "mint(address,(bytes,bytes,bytes),address)";
 
 /// What the UI shows while a mint is prepared (kebab-case on the wire).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
@@ -42,8 +44,8 @@ pub enum Stage {
     AwaitingApproval,
 }
 
-/// The 0x0131 AIR id of the membership proof.
-pub const AIR_ID: u32 = citrate_stark::AirId::MembershipV1 as u32;
+/// The 0x0131 AIR id of the membership proof (AIR_MEMBERSHIP_V2; id 1 is retired).
+pub const AIR_ID: u32 = citrate_stark::AirId::MembershipV2 as u32;
 
 /// The one parameter set 0x0131 accepts (its name is part of the transcript domain tag).
 pub fn param_set() -> &'static str {
@@ -59,8 +61,8 @@ pub struct MintProof {
 }
 
 impl MintProof {
-    /// The 31 public limbs: root (8), nullifier (8), scope (7), message (8).
-    pub fn limbs(&self) -> [u32; 31] {
+    /// The 43 public limbs: root (12), nullifier (12), scope (11), message (8).
+    pub fn limbs(&self) -> [u32; NUM_PV] {
         self.statement.to_u32s()
     }
 
@@ -71,7 +73,7 @@ impl MintProof {
 
     pub fn nullifier(&self) -> Digest {
         let l = self.limbs();
-        core::array::from_fn(|i| l[8 + i])
+        core::array::from_fn(|i| l[DIGEST + i])
     }
 }
 
@@ -143,23 +145,38 @@ fn u_word(n: usize) -> [u8; 32] {
     w
 }
 
-/// ABI calldata for [`MINT_SIGNATURE`]: `mint(attestor, (root, nullifier, proof), to)`.
-pub fn mint_calldata(attestor: &[u8; 20], p: &MintProof, to: &[u8; 20]) -> Vec<u8> {
+/// ABI `bytes` tail: length word, then the data right-padded to a whole word.
+fn bytes_tail(out: &mut Vec<u8>, b: &[u8]) {
+    out.extend_from_slice(&u_word(b.len()));
+    out.extend_from_slice(b);
+    out.resize(out.len() + (b.len().div_ceil(32) * 32 - b.len()), 0);
+}
+
+fn padded(n: usize) -> usize {
+    32 + n.div_ceil(32) * 32
+}
+
+/// ABI calldata for [`MINT_SIGNATURE`]: `mint(to, (root48, nullifier48, proof), attestor)`.
+pub fn mint_calldata(to: &[u8; 20], p: &MintProof, attestor: &[u8; 20]) -> Vec<u8> {
+    let root = m::digest_to_bytes(&p.root());
+    let nullifier = m::digest_to_bytes(&p.nullifier());
     let proof = &p.proof;
-    let padded = proof.len().div_ceil(32) * 32;
-    let mut out = Vec::with_capacity(4 + 32 * 8 + padded);
+    let mut out = Vec::with_capacity(4 + 32 * 6 + padded(48) * 2 + padded(proof.len()));
     out.extend_from_slice(&mint_selector());
-    // head: attestor, offset of the tuple (dynamic: it holds bytes), to
-    out.extend_from_slice(&addr_word(attestor));
-    out.extend_from_slice(&u_word(3 * 32));
+    // head: to, offset of the tuple (dynamic: it holds bytes), attestor
     out.extend_from_slice(&addr_word(to));
-    // tuple: root, nullifier, offset of bytes (relative to the tuple), then the bytes
-    out.extend_from_slice(&m::digest_to_bytes32(&p.root()));
-    out.extend_from_slice(&m::digest_to_bytes32(&p.nullifier()));
     out.extend_from_slice(&u_word(3 * 32));
-    out.extend_from_slice(&u_word(proof.len()));
-    out.extend_from_slice(proof);
-    out.resize(out.len() + (padded - proof.len()), 0);
+    out.extend_from_slice(&addr_word(attestor));
+    // tuple head: three offsets relative to the tuple's start
+    let o_root = 3 * 32;
+    let o_null = o_root + padded(root.len());
+    let o_proof = o_null + padded(nullifier.len());
+    out.extend_from_slice(&u_word(o_root));
+    out.extend_from_slice(&u_word(o_null));
+    out.extend_from_slice(&u_word(o_proof));
+    bytes_tail(&mut out, &root);
+    bytes_tail(&mut out, &nullifier);
+    bytes_tail(&mut out, proof);
     out
 }
 
