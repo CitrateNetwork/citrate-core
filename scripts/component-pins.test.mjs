@@ -155,8 +155,8 @@ describe("component-pins check", () => {
 
   it("refuses an artifact whose runtime-deps asset has no pin", () => {
     const r = fixture();
-    edit(r, "src-tauri/runtime-deps.sha256", "  cluster-daemon-aarch64-apple-darwin-2fb60c906302", "  cluster-daemon-aarch64-apple-darwin-renamed");
-    expect(errorsOf(r)).toMatch(/runtime-deps asset cluster-daemon-aarch64-apple-darwin-2fb60c906302 is pinned 0 times/);
+    edit(r, "src-tauri/runtime-deps.sha256", "  cluster-daemon-aarch64-apple-darwin-88056aae3ff5", "  cluster-daemon-aarch64-apple-darwin-renamed");
+    expect(errorsOf(r)).toMatch(/runtime-deps asset cluster-daemon-aarch64-apple-darwin-88056aae3ff5 is pinned 0 times/);
   });
 
   it("refuses an asset pinned twice (ambiguous)", () => {
@@ -203,7 +203,7 @@ describe("component-pins check", () => {
 
   it("refuses release.yml that does not stage a pinned sidecar", () => {
     const r = fixture();
-    edit(r, ".github/workflows/release.yml", "              cluster-daemon-aarch64-apple-darwin-2fb60c906302\n", "");
+    edit(r, ".github/workflows/release.yml", "              cluster-daemon-aarch64-apple-darwin-88056aae3ff5\n", "");
     expect(errorsOf(r)).toMatch(/release.yml does not stage 'cluster-daemon'/);
   });
 
@@ -223,8 +223,8 @@ describe("component-pins check", () => {
   // pinned runtime-deps asset, Kubo through the pinned engine, requirements verified.
   it("refuses release.yml that does not stage a pinned Linux aarch64 sidecar", () => {
     const r = fixture();
-    edit(r, ".github/workflows/release.yml", "              cluster-daemon-aarch64-unknown-linux-gnu-2fb60c906302\n", "");
-    expect(errorsOf(r)).toMatch(/release.yml does not stage 'cluster-daemon' for aarch64-unknown-linux-gnu \(cluster-daemon-aarch64-unknown-linux-gnu-2fb60c906302\)/);
+    edit(r, ".github/workflows/release.yml", "              cluster-daemon-aarch64-unknown-linux-gnu-88056aae3ff5\n", "");
+    expect(errorsOf(r)).toMatch(/release.yml does not stage 'cluster-daemon' for aarch64-unknown-linux-gnu \(cluster-daemon-aarch64-unknown-linux-gnu-88056aae3ff5\)/);
   });
 
   it("refuses release.yml that stages the Linux aarch64 llama-server outside its pin", () => {
@@ -533,6 +533,24 @@ describe("component requires (mem-mcp store key file)", () => {
     expect(errorsOf(r)).toMatch(/'node-agent' aarch64-apple-darwin: runtime-deps asset node-agent-aarch64-apple-darwin-1d8cb8e4e24a is not the build of the pinned rev \(expected node-agent-aarch64-apple-darwin-222222222222\)/);
   });
 
+  it.each([true, false])("checks a digest-named sidecar against its exact pin (match = %s)", (matches) => {
+    const r = fixture();
+    const m = manifest(r);
+    const t = "aarch64-apple-darwin";
+    const artifact = comp(m, "node-agent").artifacts[t];
+    const old = artifact.runtime_deps_asset;
+    const digest = pinnedDigest(m, parsePins(read(r, "src-tauri/runtime-deps.sha256")), "node-agent", t);
+    const suffix = matches ? digest : (digest[0] === "a" ? "b" : "a") + digest.slice(1);
+    const named = `${old}-sha256-${suffix}`;
+    artifact.runtime_deps_asset = named;
+    setManifest(r, m);
+    edit(r, "src-tauri/runtime-deps.sha256", old, named);
+    edit(r, ".github/workflows/release.yml", old, named);
+    const errors = errorsOf(r);
+    if (matches) expect(errors).toBe("");
+    else expect(errors).toMatch(/does not match its pinned SHA-256/);
+  });
+
   it("refuses release.yml that does not verify the staged sidecars' requirements", () => {
     const r = fixture();
     const m = manifest(r);
@@ -617,7 +635,7 @@ describe("per-target source revs (source.target_revs)", () => {
     const c = comp(m, "cluster-daemon");
     c.source.target_revs = { "aarch64-apple-darwin": { rev: REV, why: "test" } };
     setManifest(r, m);
-    expect(errorsOf(r)).toMatch(/'cluster-daemon' aarch64-apple-darwin: runtime-deps asset cluster-daemon-aarch64-apple-darwin-2fb60c906302 is not the build of the pinned rev \(expected cluster-daemon-aarch64-apple-darwin-aaaaaaaaaaaa\)/);
+    expect(errorsOf(r)).toMatch(/'cluster-daemon' aarch64-apple-darwin: runtime-deps asset cluster-daemon-aarch64-apple-darwin-88056aae3ff5 is not the build of the pinned rev \(expected cluster-daemon-aarch64-apple-darwin-aaaaaaaaaaaa\)/);
   });
 
   it("refuses a target rev that is not a full commit, has no why, or equals source.rev", () => {

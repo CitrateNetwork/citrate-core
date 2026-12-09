@@ -166,6 +166,27 @@ describe("readLiveClaim", () => {
     expect(auth.logout).toHaveBeenCalledTimes(1);
   });
 
+  it("#825: a stale refresh's re-logout never ends a session signed in after the sign-out", async () => {
+    let release: () => void = () => {};
+    const gate = new Promise<void>((r) => (release = r));
+    const auth = {
+      userinfo: vi.fn(async (): Promise<AuthStatus> => { throw "auth: session expired or not authorized — sign in again"; }),
+      refresh: vi.fn(async () => {
+        await gate;
+        return CLAIM;
+      }),
+      logout: vi.fn(async () => {}),
+    };
+    const session = newClaimSession();
+    const stale = readLiveClaim(auth, session);
+    await vi.waitFor(() => expect(auth.refresh).toHaveBeenCalledTimes(1));
+    session.epoch++; // authLogout
+    session.signIns++; // authLogin: the member signed straight back in
+    release();
+    await expect(stale).rejects.toThrow(SIGNED_OUT_DURING_READ);
+    expect(auth.logout).not.toHaveBeenCalled();
+  });
+
   it("a refresh from before a sign-out is never joined by a read after it", async () => {
     let release: () => void = () => {};
     const gate = new Promise<void>((r) => (release = r));

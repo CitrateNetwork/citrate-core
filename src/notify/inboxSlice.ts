@@ -6,8 +6,8 @@
 // title <= 64 and detail <= 180, a real time. A push upserts by id and keeps the read flag. For the
 // pushing source's sticky items a push is the full current set: a sticky item it no longer reports
 // is resolved and removed. At most MAX_ITEMS are kept; the oldest non-sticky go first.
-// Persistence: only the ids the member has read, on this device (citrate-core.v60.l3.inbox).
-// Titles and details are never stored (privacy, lane step 3).
+// Persistence: only read IDs and the authenticated identity scope, on this device
+// (citrate-core.v60.l3.inbox). Titles and details are never stored (privacy, lane step 3).
 // =====================================================================
 import { createSlice } from "../shell/slices/createSlice";
 import { registerSlice } from "../shell/slices/registry";
@@ -26,15 +26,29 @@ const MARKUP = /[<>]/;
 interface InboxState {
   items: InboxItem[];
   readIds: string[];
+  identityScope: string | null;
 }
 
 export const inboxSlice = registerSlice({
   id: "l3.inbox",
   lane: "L3",
-  slice: createSlice<InboxState>({ items: [], readIds: [] }),
-  persist: { scope: "device", keys: ["readIds"], storageKey: "citrate-core.v60.l3.inbox" },
+  slice: createSlice<InboxState>({ items: [], readIds: [], identityScope: null }),
+  persist: { scope: "device", keys: ["readIds", "identityScope"], storageKey: "citrate-core.v60.l3.inbox" },
 });
 if (!Array.isArray(inboxSlice.get().readIds) || inboxSlice.get().readIds.some((x) => typeof x !== "string")) inboxSlice.set({ readIds: [] });
+
+/** Fail closed on a missing or changed authenticated identity. Legacy unscoped read IDs are
+ * discarded on first claim; same-account read IDs survive an app restart. */
+export function scopeInboxToIdentity(scope: string | null): void {
+  inboxSlice.set((st) => st.identityScope === scope && scope !== null
+    ? {}
+    : { items: [], readIds: [], identityScope: scope });
+}
+
+/** Clear private in-memory previews and persisted read state after successful sign-out. */
+export function clearInbox(): void {
+  inboxSlice.set({ items: [], readIds: [], identityScope: null });
+}
 
 const newestFirst = (a: InboxItem, b: InboxItem) => b.at - a.at || (a.id < b.id ? -1 : a.id > b.id ? 1 : 0);
 
