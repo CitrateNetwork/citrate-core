@@ -1253,14 +1253,15 @@ fi
 : > "$PF"
 node_loop() {
   while :; do
-    "$D/citrate" listen 127.0.0.1 "$PORT" & echo $! >> "$PF"; wait $!
+    "$D/citrate" listen "$1" "$2" & echo $! >> "$PF"; wait $!
     [ "$MODE" = norestart ] && break
     sleep 1
   done
 }
-node_loop & echo $! >> "$PF"
+node_loop 127.0.0.1 "$PORT" & echo $! >> "$PF"
 "$D/ipfs" udp 0.0.0.0 0 & IPFS=$!; echo $IPFS >> "$PF"
-if [ "$MODE" = wildcard ]; then "$D/citrate" listen 0.0.0.0 $((PORT + 1)) & echo $! >> "$PF"; fi
+# The restart probe can choose either citrate PID in the wildcard control.
+if [ "$MODE" = wildcard ]; then node_loop 0.0.0.0 $((PORT + 1)) & echo $! >> "$PF"; fi
 if [ "$MODE" = udp-wrong-sidecar ]; then "$D/citrate" udp 0.0.0.0 0 & echo $! >> "$PF"; fi
 if [ "$MODE" = stray-file ]; then : > "/private/tmp/citrate-selftest-stray-$PORT"; fi
 if [ "$MODE" = undocumented-data ]; then mkdir -p "$HOME/Library/citrate-undocumented" && : > "$HOME/Library/citrate-undocumented/x"; fi
