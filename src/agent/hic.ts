@@ -56,6 +56,16 @@ export interface HicStopAllView {
   error?: string;
 }
 
+/** `hic_shell_auto_decide` (L2-WP07 part 2): what core did with one command Hermes holds, before
+ *  any card. `allowed`: the engine allowed it (record written) and core told Hermes to run it.
+ *  `declined`: the engine refused it (observe-only or quarantined session); never a card.
+ *  `card`: the member decides, as before (also when the rollback flag is off). */
+export interface HicShellAutoDecideView {
+  outcome: "allowed" | "declined" | "card";
+  reason: string;
+  recordId: string | null;
+}
+
 export interface HicEnvelopeTerms {
   actionClasses: string[];
   scopeRoots: string[];
