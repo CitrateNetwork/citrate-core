@@ -64,13 +64,52 @@ fn another_devices_object_or_a_changed_byte_is_refused() {
     assert!(open_object(&a, &sealed).is_err());
 }
 
+// ---- owner round 8 (2026-12-09): private files are sealed BY DEFAULT in the soak release ----
+
 #[test]
-fn the_flag_is_on_only_for_1() {
-    assert!(seal_private_from(Some("1")));
-    assert!(seal_private_from(Some(" 1 ")));
-    for v in [None, Some(""), Some("0"), Some("true"), Some("yes")] {
-        assert!(!seal_private_from(v), "{v:?}");
+fn the_default_is_sealed() {
+    // No setting at all: every file storage_add puts in kubo is sealed.
+    assert!(seal_private_from(None), "unset means sealed");
+}
+
+#[test]
+fn only_an_exact_0_turns_sealing_off() {
+    assert!(!seal_private_from(Some("0")));
+    assert!(!seal_private_from(Some(" 0 ")));
+    // Anything else, including a typo or an empty value, keeps the safe default (fail closed).
+    for v in [
+        Some(""),
+        Some("1"),
+        Some(" 1 "),
+        Some("false"),
+        Some("off"),
+        Some("no"),
+        Some("00"),
+    ] {
+        assert!(seal_private_from(v), "{v:?} keeps sealing on");
     }
+}
+
+#[test]
+fn the_default_path_round_trips_a_file_through_seal_and_open() {
+    // What storage_add does with no setting: decide from the (absent) env value, seal, and the
+    // object opens back to the same bytes on this device, with no plaintext in the stored bytes.
+    let kr = MemKeyring::default();
+    assert!(seal_private_from(None));
+    let file: Vec<u8> = (0u32..70_000).map(|i| (i * 31 % 251) as u8).collect();
+    let stored = seal_object(&kr, &file).unwrap();
+    assert!(is_sealed(&stored));
+    assert!(
+        !contains(&stored, &file[..64]),
+        "no plaintext prefix in the stored object"
+    );
+    let opened = open_object(&kr, &stored)
+        .unwrap()
+        .expect("a sealed object opens here");
+    assert_eq!(&opened[..], &file[..]);
+    // An empty file round-trips too.
+    let empty = seal_object(&kr, b"").unwrap();
+    assert_eq!(open_object(&kr, &empty).unwrap().expect("opens").len(), 0);
 }
 
 #[test]
@@ -131,4 +170,63 @@ fn concurrent_first_use_adds_mint_one_key_and_every_object_opens() {
             .expect("sealed");
         assert_eq!(&plain[..], &[i as u8; 64][..]);
     }
+}
+
+// ---- #1633 review (REVIEWER-T, lead decision): the seal is a per-call choice ----
+// Files (no argument, or private = true) is sealed unless the env override is exactly 0; a group
+// share passes private = false so the other members can read the CID.
+
+#[test]
+fn an_add_without_the_argument_is_sealed() {
+    assert!(
+        seal_for_add(None, None),
+        "the Files path with no argument is sealed"
+    );
+    assert!(
+        seal_for_add(None, Some("")),
+        "an empty override keeps it sealed"
+    );
+    assert!(seal_for_add(None, Some("1")));
+}
+
+#[test]
+fn a_private_add_is_sealed_unless_the_override_is_0() {
+    assert!(seal_for_add(Some(true), None));
+    assert!(seal_for_add(Some(true), Some("yes")));
+    assert!(
+        !seal_for_add(Some(true), Some("0")),
+        "the env override still applies"
+    );
+    assert!(!seal_for_add(None, Some("0")));
+}
+
+#[test]
+fn a_group_share_add_is_never_sealed() {
+    for env in [None, Some("1"), Some("0"), Some("")] {
+        assert!(!seal_for_add(Some(false), env), "{env:?}");
+    }
+}
+
+#[test]
+fn storage_add_takes_the_choice_and_decides_through_seal_for_add() {
+    let src = include_str!("../../storage.rs");
+    let at = src.find("pub async fn storage_add(").expect("storage_add");
+    let sig = &src[at..at + src[at..].find('{').expect("body")];
+    assert!(
+        sig.contains("private: Option<bool>"),
+        "storage_add takes private: Option<bool>"
+    );
+    let at = src
+        .find("pub fn storage_add_sync(")
+        .expect("storage_add_sync");
+    let body = &src[at..at + 1600.min(src.len() - at)];
+    let compact: String = body.chars().filter(|c| !c.is_whitespace()).collect();
+    assert!(
+        compact.contains("seal_for_add(private,"),
+        "storage_add_sync decides via seal_for_add"
+    );
+    assert!(
+        !body.contains("default off"),
+        "the stale default-off comment is gone"
+    );
 }
