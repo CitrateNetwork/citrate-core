@@ -59,6 +59,8 @@ commands.allow = [
   "agent_runtime_auth_status",
   "agent_runtime_sign_out",
   "agent_runtime_remove",
+  "acp_permission_cards",
+  "acp_permission_decide",
   "hermes_serving_window",
   "agent_avatar_save",
   "agent_avatar_read",
