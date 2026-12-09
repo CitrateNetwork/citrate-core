@@ -8,15 +8,15 @@ scripts/third-party-notices.mjs from release/notices.json; do not edit by hand.
 Targets: aarch64-apple-darwin, x86_64-unknown-linux-gnu, aarch64-unknown-linux-gnu, x86_64-pc-windows-msvc
 
 Components:
-  app: citrate-core@c90deafa2ad60d9fc0755b4fd97b7134af8ffa15, cargo-about 0.9.2, aarch64-apple-darwin, x86_64-unknown-linux-gnu, aarch64-unknown-linux-gnu, x86_64-pc-windows-msvc, 591 third-party packages
-  app-webview: citrate-core@f502e775f95f151a9b99d6bedf47688215406e9a, vite 7.3.6 build (vite.config.ts), 828 bundled modules and assets, 23 third-party packages
+  app: citrate-core@5d21c93e5060b720542833d7b468e40468d08adc, cargo-about 0.9.2, aarch64-apple-darwin, x86_64-unknown-linux-gnu, aarch64-unknown-linux-gnu, x86_64-pc-windows-msvc, 591 third-party packages
+  app-webview: citrate-core@5d21c93e5060b720542833d7b468e40468d08adc, vite 7.3.6 build (vite.config.ts), 977 bundled modules and assets, 23 third-party packages
   citrate-node: citrate-chain@68434069de707e8454a1313a1f2e20ba449300f5, cargo-about 0.9.2, aarch64-apple-darwin, x86_64-unknown-linux-gnu, aarch64-unknown-linux-gnu, x86_64-pc-windows-msvc, 495 third-party packages
-  cluster-daemon: citrate-cluster@755cf217226094147e4e67909ab96ccbb5aeeb2a, cargo-about 0.9.2, aarch64-apple-darwin, x86_64-unknown-linux-gnu, aarch64-unknown-linux-gnu, x86_64-pc-windows-msvc, 217 third-party packages
+  cluster-daemon: citrate-cluster@88056aae3ff594ea2227c5e73c809629f0f97130, cargo-about 0.9.2, aarch64-apple-darwin, x86_64-unknown-linux-gnu, aarch64-unknown-linux-gnu, x86_64-pc-windows-msvc, 257 third-party packages
   comms-member-daemon: citrate-comms@f6652a56b92f897b71cd5e9da17521433fb884d6, cargo-about 0.9.2, aarch64-apple-darwin, x86_64-unknown-linux-gnu, aarch64-unknown-linux-gnu, x86_64-pc-windows-msvc, 193 third-party packages
-  hermes-sidecar: citrate-agent-runtime@aa12b10ee9965619818268dcd6d8651b37dbf19a, cargo-about 0.9.2, aarch64-apple-darwin, x86_64-unknown-linux-gnu, aarch64-unknown-linux-gnu, x86_64-pc-windows-msvc, 485 third-party packages
-  kubo: github.com/ipfs/kubo@v0.42.0 ./cmd/ipfs, go-licenses, go1.26.4, darwin/arm64, linux/amd64, linux/arm64, windows/amd64, 250 third-party packages
-  mem-mcp: citrate-memories@5aeda31723693edf577f0bad238f691586ccde39, cargo-about 0.9.2, aarch64-apple-darwin, x86_64-unknown-linux-gnu, aarch64-unknown-linux-gnu, x86_64-pc-windows-msvc, 283 third-party packages
-  node-agent: citrate-node-agent@1d8cb8e4e24a3d60fb6e8b63cedc2a3c58e2a524, cargo-about 0.9.2, aarch64-apple-darwin, x86_64-unknown-linux-gnu, aarch64-unknown-linux-gnu, x86_64-pc-windows-msvc, 107 third-party packages
+  hermes-sidecar: citrate-agent-runtime@4e0f6f9165c79aa1feb782506b5348083ff53a9e, cargo-about 0.9.2, aarch64-apple-darwin, x86_64-unknown-linux-gnu, aarch64-unknown-linux-gnu, x86_64-pc-windows-msvc, 534 third-party packages
+  kubo: github.com/ipfs/kubo@v0.42.0 ./cmd/ipfs, go-licenses, go1.27.5, darwin/arm64, linux/amd64, linux/arm64, windows/amd64, 250 third-party packages
+  mem-mcp: citrate-memories@b1e3cf10f353ae043f042e513a5e8c147e630985, cargo-about 0.9.2, aarch64-apple-darwin, x86_64-unknown-linux-gnu, aarch64-unknown-linux-gnu, x86_64-pc-windows-msvc, 294 third-party packages
+  node-agent: citrate-node-agent@5f08a58ab35182f0eb9ada13596a9071d000f1af, cargo-about 0.9.2, aarch64-apple-darwin, x86_64-unknown-linux-gnu, aarch64-unknown-linux-gnu, x86_64-pc-windows-msvc, 109 third-party packages
 
 ## app
 
@@ -1138,55 +1138,74 @@ zstd-sys 2.1.2+zstd.1.5.7  BSD-3-Clause  [T62, T63, T53]  https://github.com/gys
 
 ## cluster-daemon
 
-ahash 0.8.12  MIT OR Apache-2.0  [T1]  https://github.com/tkaitchuck/ahash
+aead 0.5.2  MIT OR Apache-2.0  [T1]  https://github.com/RustCrypto/traits
+aes 0.8.4  MIT OR Apache-2.0  [T1]  https://github.com/RustCrypto/block-ciphers
+aes-gcm 0.10.3  Apache-2.0 OR MIT  [T1]  https://github.com/RustCrypto/AEADs
 aho-corasick 1.1.5  Unlicense OR MIT  [T3]  https://github.com/BurntSushi/aho-corasick
 anyhow 1.0.104  MIT OR Apache-2.0  [T1]  https://github.com/dtolnay/anyhow
-arrayref 0.3.9  BSD-2-Clause  [T48]  https://github.com/droundy/arrayref
 asn1_der 0.7.7  BSD-2-Clause OR MIT  [T64]  https://github.com/KizzyCode/asn1_der-rust
 async-channel 2.5.0  Apache-2.0 OR MIT  [T1]  https://github.com/smol-rs/async-channel
 asynchronous-codec 0.7.0  MIT  [T5]  https://github.com/mxinden/asynchronous-codec
 base-x 0.2.11  MIT  [T3]  https://github.com/OrKoN/base-x-rs
 base16ct 0.2.0  Apache-2.0 OR MIT  [T1]  https://github.com/RustCrypto/formats/tree/master/base16ct
+base16ct 1.0.0  Apache-2.0 OR MIT  [T1]  https://github.com/RustCrypto/formats
 base256emoji 1.0.2  MIT  [T5]  https://github.com/Jorropo/base256emoji/
 base45 3.2.0  MIT  [T5]  https://github.com/opendevtools/base45
-base64 0.22.1  MIT OR Apache-2.0  [T3]  https://github.com/marshallpierce/rust-base64
+base64 0.23.1  MIT OR Apache-2.0  [T3]  https://github.com/marshallpierce/rust-base64
 bitflags 2.13.1  MIT OR Apache-2.0  [T1]  https://github.com/bitflags/bitflags  (on aarch64-apple-darwin, x86_64-unknown-linux-gnu, aarch64-unknown-linux-gnu only)
+blake2 0.10.6  MIT OR Apache-2.0  [T1]  https://github.com/RustCrypto/hashes
 block-buffer 0.10.4  MIT OR Apache-2.0  [T1]  https://github.com/RustCrypto/utils
+block-buffer 0.12.1  MIT OR Apache-2.0  [T1]  https://github.com/RustCrypto/utils
 bs58 0.5.1  MIT OR Apache-2.0  [T5]  https://github.com/Nullus157/bs58-rs
 byteorder 1.5.0  Unlicense OR MIT  [T3]  https://github.com/BurntSushi/byteorder
 bytes 1.12.1  MIT  [T1]  https://github.com/tokio-rs/bytes
 cfg-if 1.0.4  MIT OR Apache-2.0  [T1]  https://github.com/rust-lang/cfg-if
+chacha20 0.10.2  MIT OR Apache-2.0  [T1]  https://github.com/RustCrypto/stream-ciphers
+cipher 0.4.4  MIT OR Apache-2.0  [T1]  https://github.com/RustCrypto/traits
+cmov 0.5.4  Apache-2.0 OR MIT  [T1]  https://github.com/RustCrypto/utils
 concurrent-queue 2.5.0  Apache-2.0 OR MIT  [T1]  https://github.com/smol-rs/concurrent-queue
+const-oid 0.10.3  Apache-2.0 OR MIT  [T1]  https://github.com/RustCrypto/formats
 const-oid 0.9.6  Apache-2.0 OR MIT  [T1]  https://github.com/RustCrypto/formats/tree/master/const-oid
 const-str 0.4.3  MIT  [T5]  https://github.com/Nugine/const-str
 core-foundation 0.9.4  MIT OR Apache-2.0  [T1]  https://github.com/servo/core-foundation-rs  (on aarch64-apple-darwin only)
 core-foundation-sys 0.8.7  MIT OR Apache-2.0  [T1]  https://github.com/servo/core-foundation-rs  (on aarch64-apple-darwin only)
+cpubits 0.1.1  MIT OR Apache-2.0  [T1]  https://github.com/RustCrypto/utils
 cpufeatures 0.2.17  MIT OR Apache-2.0  [T1]  https://github.com/RustCrypto/utils
+cpufeatures 0.3.1  MIT OR Apache-2.0  [T1]  https://github.com/RustCrypto/utils
 crossbeam-utils 0.8.22  MIT OR Apache-2.0  [T3]  https://github.com/crossbeam-rs/crossbeam
 crypto-bigint 0.5.5  Apache-2.0 OR MIT  [T1]  https://github.com/RustCrypto/crypto-bigint
+crypto-bigint 0.7.11  Apache-2.0 OR MIT  [T1]  https://github.com/RustCrypto/crypto-bigint
 crypto-common 0.1.7  MIT OR Apache-2.0  [T1]  https://github.com/RustCrypto/traits
-curve25519-dalek 4.1.3  BSD-3-Clause  [T4]  https://github.com/dalek-cryptography/curve25519-dalek/tree/main/curve25519-dalek
+crypto-common 0.2.2  MIT OR Apache-2.0  [T1]  https://github.com/RustCrypto/traits
+ctr 0.9.2  MIT OR Apache-2.0  [T1]  https://github.com/RustCrypto/block-modes
+ctutils 0.4.8  Apache-2.0 OR MIT  [T1]  https://github.com/RustCrypto/utils
+curve25519-dalek 5.1.0  BSD-3-Clause  [T4]  https://github.com/dalek-cryptography/curve25519-dalek/tree/main/curve25519-dalek
 curve25519-dalek-derive 0.1.1  MIT OR Apache-2.0  [T1]  https://github.com/dalek-cryptography/curve25519-dalek  (on x86_64-unknown-linux-gnu, x86_64-pc-windows-msvc only)
 data-encoding 2.11.1  MIT  [T3]  https://github.com/ia0/data-encoding
 data-encoding-macro 0.1.21  MIT  [T3]  https://github.com/ia0/data-encoding
 data-encoding-macro-internal 0.1.19  MIT  [T3]  https://github.com/ia0/data-encoding
 der 0.7.10  Apache-2.0 OR MIT  [T1]  https://github.com/RustCrypto/formats/tree/master/der
+der 0.8.3  Apache-2.0 OR MIT  [T1]  https://github.com/RustCrypto/formats
 digest 0.10.7  MIT OR Apache-2.0  [T1]  https://github.com/RustCrypto/traits
+digest 0.11.3  MIT OR Apache-2.0  [T1]  https://github.com/RustCrypto/traits
 displaydoc 0.2.7  MIT OR Apache-2.0  [T1]  https://github.com/yaahc/displaydoc
 doctest-file 1.1.1  0BSD  [T12]  https://codeberg.org/Goat7658/doctest-file
 ecdsa 0.16.9  Apache-2.0 OR MIT  [T1]  https://github.com/RustCrypto/signatures/tree/master/ecdsa
-ed25519 2.2.3  Apache-2.0 OR MIT  [T1]  https://github.com/RustCrypto/signatures/tree/master/ed25519
-ed25519-dalek 2.2.0  BSD-3-Clause  [T4]  https://github.com/dalek-cryptography/curve25519-dalek/tree/main/ed25519-dalek
+ecdsa 0.17.0  Apache-2.0 OR MIT  [T1]  https://github.com/RustCrypto/signatures
+ed25519 3.0.0  Apache-2.0 OR MIT  [T1]  https://github.com/RustCrypto/signatures
+ed25519-dalek 3.0.0  BSD-3-Clause  [T4]  https://github.com/dalek-cryptography/curve25519-dalek/tree/main/ed25519-dalek
 either 1.18.0  MIT OR Apache-2.0  [T1]  https://github.com/rayon-rs/either
 elliptic-curve 0.13.8  Apache-2.0 OR MIT  [T1]  https://github.com/RustCrypto/traits/tree/master/elliptic-curve
+elliptic-curve 0.14.3  Apache-2.0 OR MIT  [T1]  https://github.com/RustCrypto/traits
 event-listener 5.4.2  Apache-2.0 OR MIT  [T1]  https://github.com/smol-rs/event-listener
 event-listener-strategy 0.5.4  Apache-2.0 OR MIT  [T1]  https://github.com/smol-rs/event-listener-strategy
 ff 0.13.1  MIT OR Apache-2.0  [T3]  https://github.com/zkcrypto/ff
+ff 0.14.0  MIT OR Apache-2.0  [T3]  https://github.com/zkcrypto/ff
 fnv 1.0.7  Apache-2.0 OR MIT  [T1]  https://github.com/servo/rust-fnv
-foldhash 0.1.5  Zlib  [T15]  https://github.com/orlp/foldhash
-form_urlencoded 1.2.2  MIT OR Apache-2.0  [T1]  https://github.com/servo/rust-url
+foldhash 0.2.0  Zlib  [T15]  https://github.com/orlp/foldhash
+form_urlencoded 1.2.3  MIT OR Apache-2.0  [T1]  https://github.com/servo/rust-url
 futures 0.3.34  MIT OR Apache-2.0  [T1]  https://github.com/rust-lang/futures-rs
-futures-bounded 0.2.4  MIT  [T5]  https://github.com/thomaseizinger/rust-futures-bounded
+futures-bounded 0.3.1  MIT  [T5]  https://github.com/thomaseizinger/rust-futures-bounded
 futures-channel 0.3.34  MIT OR Apache-2.0  [T1]  https://github.com/rust-lang/futures-rs
 futures-core 0.3.34  MIT OR Apache-2.0  [T1]  https://github.com/rust-lang/futures-rs
 futures-executor 0.3.34  MIT OR Apache-2.0  [T1]  https://github.com/rust-lang/futures-rs
@@ -1194,21 +1213,27 @@ futures-io 0.3.34  MIT OR Apache-2.0  [T1]  https://github.com/rust-lang/futures
 futures-macro 0.3.34  MIT OR Apache-2.0  [T1]  https://github.com/rust-lang/futures-rs
 futures-sink 0.3.34  MIT OR Apache-2.0  [T1]  https://github.com/rust-lang/futures-rs
 futures-task 0.3.34  MIT OR Apache-2.0  [T1]  https://github.com/rust-lang/futures-rs
-futures-timer 3.0.4  MIT OR Apache-2.0  [T1]  https://github.com/async-rs/futures-timer
+futures-timer 3.0.3  MIT OR Apache-2.0  [T1]  https://github.com/async-rs/futures-timer
 futures-util 0.3.34  MIT OR Apache-2.0  [T1]  https://github.com/rust-lang/futures-rs
 generic-array 0.14.7  MIT  [T3]  https://github.com/fizyk20/generic-array.git
 getrandom 0.2.17  MIT OR Apache-2.0  [T1]  https://github.com/rust-random/getrandom
 getrandom 0.3.4  MIT OR Apache-2.0  [T1]  https://github.com/rust-random/getrandom
+getrandom 0.4.3  MIT OR Apache-2.0  [T1]  https://github.com/rust-random/getrandom
+ghash 0.5.1  Apache-2.0 OR MIT  [T1]  https://github.com/RustCrypto/universal-hashes
 group 0.13.0  MIT OR Apache-2.0  [T1]  https://github.com/zkcrypto/group
-hashbrown 0.14.5  MIT OR Apache-2.0  [T1]  https://github.com/rust-lang/hashbrown
-hashbrown 0.15.5  MIT OR Apache-2.0  [T1]  https://github.com/rust-lang/hashbrown
-hashlink 0.10.0  MIT OR Apache-2.0  [T65]  https://github.com/kyren/hashlink
-hashlink 0.9.1  MIT OR Apache-2.0  [T65]  https://github.com/kyren/hashlink
+group 0.14.0  MIT OR Apache-2.0  [T1]  https://github.com/zkcrypto/group
+hashbrown 0.17.1  MIT OR Apache-2.0  [T1]  https://github.com/rust-lang/hashbrown
+hashlink 0.12.2  MIT OR Apache-2.0  [T65]  https://github.com/djc/hashlink
+hax-lib 0.3.7  Apache-2.0  [T2]  https://github.com/hacspec/hax
+hax-lib-macros 0.3.7  Apache-2.0  [T2]  https://github.com/hacspec/hax
 heck 0.5.0  MIT OR Apache-2.0  [T1]  https://github.com/withoutboats/heck
 hex 0.4.3  MIT OR Apache-2.0  [T1]  https://github.com/KokaKiwi/rust-hex
 hex_fmt 0.3.0  MIT OR Apache-2.0  [T66]  https://github.com/poanetwork/hex_fmt
 hkdf 0.12.4  MIT OR Apache-2.0  [T1]  https://github.com/RustCrypto/KDFs/
+hkdf 0.13.0  MIT OR Apache-2.0  [T1]  https://github.com/RustCrypto/KDFs/
 hmac 0.12.1  MIT OR Apache-2.0  [T1]  https://github.com/RustCrypto/MACs
+hmac 0.13.0  MIT OR Apache-2.0  [T1]  https://github.com/RustCrypto/MACs
+hybrid-array 0.4.15  MIT OR Apache-2.0  [T1]  https://github.com/RustCrypto/hybrid-array
 icu_collections 2.3.0  Unicode-3.0  [T16]  https://github.com/unicode-org/icu4x
 icu_locale_core 2.3.0  Unicode-3.0  [T16]  https://github.com/unicode-org/icu4x
 icu_normalizer 2.3.0  Unicode-3.0  [T16]  https://github.com/unicode-org/icu4x
@@ -1220,42 +1245,54 @@ idna 1.1.0  MIT OR Apache-2.0  [T1]  https://github.com/servo/rust-url/
 idna_adapter 1.2.2  Apache-2.0 OR MIT  [T1]  https://github.com/hsivonen/idna_adapter
 if-addrs 0.15.0  MIT OR BSD-3-Clause  [T1]  https://github.com/messense/if-addrs  (on aarch64-apple-darwin, x86_64-pc-windows-msvc only)
 if-watch 3.2.2  MIT OR Apache-2.0  [T5]  https://github.com/libp2p/if-watch
+inout 0.1.4  MIT OR Apache-2.0  [T1]  https://github.com/RustCrypto/utils
 interprocess 2.4.4  0BSD OR Apache-2.0  [T2]  https://github.com/kotauskas/interprocess
 ipnet 2.12.1  MIT OR Apache-2.0  [T1]  https://github.com/krisprice/ipnet
 itertools 0.14.0  MIT OR Apache-2.0  [T1]  https://github.com/rust-itertools/itertools
 itoa 1.0.18  MIT OR Apache-2.0  [T1]  https://github.com/dtolnay/itoa
 k256 0.13.4  Apache-2.0 OR MIT  [T1]  https://github.com/RustCrypto/elliptic-curves/tree/master/k256
+k256 0.14.0  Apache-2.0 OR MIT  [T1]  https://github.com/RustCrypto/elliptic-curves
 keccak 0.1.6  Apache-2.0 OR MIT  [T1]  https://github.com/RustCrypto/sponges/tree/master/keccak
 libc 0.2.189  MIT OR Apache-2.0  [T1]  https://github.com/rust-lang/libc
-libp2p 0.56.0  MIT  [T67]  https://github.com/libp2p/rust-libp2p
-libp2p-allow-block-list 0.6.0  MIT  [T5]  https://github.com/libp2p/rust-libp2p
-libp2p-connection-limits 0.6.0  MIT  [T5]  https://github.com/libp2p/rust-libp2p
-libp2p-core 0.43.2  MIT  [T5]  https://github.com/libp2p/rust-libp2p
-libp2p-gossipsub 0.49.5  MIT  [T5]  https://github.com/libp2p/rust-libp2p
-libp2p-identify 0.47.0  MIT  [T5]  https://github.com/libp2p/rust-libp2p
-libp2p-identity 0.2.14  MIT  [T68]  https://github.com/libp2p/rust-libp2p
-libp2p-noise 0.46.1  MIT  [T5]  https://github.com/libp2p/rust-libp2p
-libp2p-swarm 0.47.1  MIT  [T5]  https://github.com/libp2p/rust-libp2p
-libp2p-swarm-derive 0.35.1  MIT  [T5]  https://github.com/libp2p/rust-libp2p
-libp2p-tcp 0.44.1  MIT  [T5]  https://github.com/libp2p/rust-libp2p
-libp2p-yamux 0.47.0  MIT  [T5]  https://github.com/libp2p/rust-libp2p
+libcrux-intrinsics 0.0.8  Apache-2.0  [T2]  https://github.com/cryspen/libcrux
+libcrux-ml-kem 0.0.10  Apache-2.0  [T2]  https://github.com/cryspen/libcrux
+libcrux-platform 0.0.3  Apache-2.0  [T2]  https://github.com/cryspen/libcrux
+libcrux-secrets 0.0.6  Apache-2.0  [T2]  https://github.com/cryspen/libcrux
+libcrux-sha3 0.0.10  Apache-2.0  [T2]  https://github.com/cryspen/libcrux
+libcrux-traits 0.0.8  Apache-2.0  [T2]  https://github.com/cryspen/libcrux
+libp2p 0.57.1  MIT  [T67]  https://github.com/libp2p/rust-libp2p
+libp2p-allow-block-list 0.7.0  MIT  [T5]  https://github.com/libp2p/rust-libp2p
+libp2p-connection-limits 0.7.0  MIT  [T5]  https://github.com/libp2p/rust-libp2p
+libp2p-core 0.44.0  MIT  [T5]  https://github.com/libp2p/rust-libp2p
+libp2p-dcutr 0.15.0  MIT  [T68, T69, T70]  https://github.com/libp2p/rust-libp2p
+libp2p-gossipsub 0.50.1  MIT  [T71]  https://github.com/libp2p/rust-libp2p
+libp2p-identify 0.48.0  MIT  [T5]  https://github.com/libp2p/rust-libp2p
+libp2p-identity 0.3.1  MIT  [T72]  https://github.com/libp2p/rust-libp2p
+libp2p-noise 0.47.0  MIT  [T5]  https://github.com/libp2p/rust-libp2p
+libp2p-relay 0.22.0  MIT  [T73]  https://github.com/libp2p/rust-libp2p
+libp2p-swarm 0.48.0  MIT  [T5]  https://github.com/libp2p/rust-libp2p
+libp2p-swarm-derive 0.36.0  MIT  [T5]  https://github.com/libp2p/rust-libp2p
+libp2p-tcp 0.45.0  MIT  [T5]  https://github.com/libp2p/rust-libp2p
+libp2p-yamux 0.48.0  MIT  [T5]  https://github.com/libp2p/rust-libp2p
 litemap 0.8.3  Unicode-3.0  [T16]  https://github.com/unicode-org/icu4x
 lock_api 0.4.14  MIT OR Apache-2.0  [T1]  https://github.com/Amanieu/parking_lot
 log 0.4.34  MIT OR Apache-2.0  [T1]  https://github.com/rust-lang/log
 match-lookup 0.1.3  MIT  [T5]  https://github.com/mriise/smol-base-x
 memchr 2.8.3  Unlicense OR MIT  [T3]  https://github.com/BurntSushi/memchr
 mio 1.2.2  MIT  [T1]  https://github.com/tokio-rs/mio
-multiaddr 0.18.2  MIT  [T69]  https://github.com/multiformats/rust-multiaddr
-multibase 0.9.3  MIT  [T69]  https://github.com/multiformats/rust-multibase
-multihash 0.19.5  MIT  [T69]  https://github.com/multiformats/rust-multihash
-multistream-select 0.13.0  MIT  [T5]  https://github.com/libp2p/rust-libp2p
+multiaddr 0.19.1  MIT  [T74]  https://github.com/multiformats/rust-multiaddr
+multibase 0.9.3  MIT  [T74]  https://github.com/multiformats/rust-multibase
+multihash 0.19.5  MIT  [T74]  https://github.com/multiformats/rust-multihash
+multistream-select 0.14.0  MIT  [T5]  https://github.com/libp2p/rust-libp2p
 netlink-packet-core 0.8.2  MIT  [T5]  https://github.com/rust-netlink/netlink-packet-core  (on x86_64-unknown-linux-gnu, aarch64-unknown-linux-gnu only)
-netlink-packet-route 0.28.0  MIT  [T70]  https://github.com/rust-netlink/netlink-packet-route  (on x86_64-unknown-linux-gnu, aarch64-unknown-linux-gnu only)
+netlink-packet-route 0.28.0  MIT  [T75]  https://github.com/rust-netlink/netlink-packet-route  (on x86_64-unknown-linux-gnu, aarch64-unknown-linux-gnu only)
 netlink-proto 0.12.2  MIT  [T5]  https://github.com/rust-netlink/netlink-proto  (on x86_64-unknown-linux-gnu, aarch64-unknown-linux-gnu only)
 netlink-sys 0.8.8  MIT  [T5]  https://github.com/rust-netlink/netlink-sys  (on x86_64-unknown-linux-gnu, aarch64-unknown-linux-gnu only)
 nix 0.30.1  MIT  [T3]  https://github.com/nix-rust/nix  (on x86_64-unknown-linux-gnu, aarch64-unknown-linux-gnu only)
 nohash-hasher 0.2.0  Apache-2.0 OR MIT  [T1]  https://github.com/paritytech/nohash-hasher
+num-traits 0.2.19  MIT OR Apache-2.0  [T1]  https://github.com/rust-num/num-traits
 once_cell 1.21.4  MIT OR Apache-2.0  [T1]  https://github.com/matklad/once_cell
+opaque-debug 0.3.1  MIT OR Apache-2.0  [T1]  https://github.com/RustCrypto/utils
 parking 2.2.1  Apache-2.0 OR MIT  [T1]  https://github.com/smol-rs/parking
 parking_lot 0.12.5  MIT OR Apache-2.0  [T1]  https://github.com/Amanieu/parking_lot
 parking_lot_core 0.9.12  MIT OR Apache-2.0  [T1]  https://github.com/Amanieu/parking_lot
@@ -1265,42 +1302,46 @@ pin-project 1.1.13  Apache-2.0 OR MIT  [T1]  https://github.com/taiki-e/pin-proj
 pin-project-internal 1.1.13  Apache-2.0 OR MIT  [T1]  https://github.com/taiki-e/pin-project
 pin-project-lite 0.2.17  Apache-2.0 OR MIT  [T1]  https://github.com/taiki-e/pin-project-lite
 pkcs8 0.10.2  Apache-2.0 OR MIT  [T1]  https://github.com/RustCrypto/formats/tree/master/pkcs8
+pkcs8 0.11.0  Apache-2.0 OR MIT  [T1]  https://github.com/RustCrypto/formats
+polyval 0.6.2  Apache-2.0 OR MIT  [T1]  https://github.com/RustCrypto/universal-hashes
 potential_utf 0.1.6  Unicode-3.0  [T16]  https://github.com/unicode-org/icu4x
-ppv-lite86 0.2.21  MIT OR Apache-2.0  [T1]  https://github.com/cryptocorrosion/cryptocorrosion
+primefield 0.14.0  Apache-2.0 OR MIT  [T1]  https://github.com/RustCrypto/elliptic-curves
+primeorder 0.14.0  Apache-2.0 OR MIT  [T1]  https://github.com/RustCrypto/elliptic-curves
 proc-macro2 1.0.107  MIT OR Apache-2.0  [T1]  https://github.com/dtolnay/proc-macro2
 prost 0.14.4  Apache-2.0  [T2]  https://github.com/tokio-rs/prost
+prost-codec 0.4.0  MIT  [T5]  https://github.com/libp2p/rust-libp2p
 prost-derive 0.14.4  Apache-2.0  [T2]  https://github.com/tokio-rs/prost
-quick-protobuf 0.8.1  MIT  [T5]  https://github.com/tafia/quick-protobuf
-quick-protobuf-codec 0.3.1  MIT  [T5]  https://github.com/libp2p/rust-libp2p
 quote 1.0.47  MIT OR Apache-2.0  [T1]  https://github.com/dtolnay/quote
-rand 0.8.8  MIT OR Apache-2.0  [T1]  https://github.com/rust-random/rand
-rand 0.9.5  MIT OR Apache-2.0  [T1]  https://github.com/rust-random/rand
-rand_chacha 0.3.1  MIT OR Apache-2.0  [T1]  https://github.com/rust-random/rand
-rand_chacha 0.9.0  MIT OR Apache-2.0  [T1]  https://github.com/rust-random/rand
+rand 0.10.2  MIT OR Apache-2.0  [T1]  https://github.com/rust-random/rand
+rand_core 0.10.1  MIT OR Apache-2.0  [T1]  https://github.com/rust-random/rand_core
 rand_core 0.6.4  MIT OR Apache-2.0  [T1]  https://github.com/rust-random/rand
-rand_core 0.9.5  MIT OR Apache-2.0  [T1]  https://github.com/rust-random/rand
 recvmsg 1.0.0  0BSD  [T12]  https://crates.io/crates/recvmsg/1.0.0  (on x86_64-pc-windows-msvc only)
 regex 1.13.1  MIT OR Apache-2.0  [T1]  https://github.com/rust-lang/regex
 regex-automata 0.4.18  MIT OR Apache-2.0  [T1]  https://github.com/rust-lang/regex
 regex-syntax 0.8.11  MIT OR Apache-2.0  [T1]  https://github.com/rust-lang/regex
 rfc6979 0.4.0  Apache-2.0 OR MIT  [T1]  https://github.com/RustCrypto/signatures/tree/master/rfc6979
+rfc6979 0.6.0  Apache-2.0 OR MIT  [T1]  https://github.com/RustCrypto/signatures
 ring 0.17.14  Apache-2.0 AND ISC  [T22, T2, T23, T24, T18, T25, T26, T27, T28, T29, T30, T31, T32, T33, T34, T35, T36, T37]  https://github.com/briansmith/ring
 rtnetlink 0.20.0  MIT  [T5]  https://github.com/rust-netlink/rtnetlink  (on x86_64-unknown-linux-gnu, aarch64-unknown-linux-gnu only)
-rw-stream-sink 0.4.0  MIT  [T5]  https://github.com/libp2p/rust-libp2p
+rw-stream-sink 0.5.0  MIT  [T5]  https://github.com/libp2p/rust-libp2p
 scopeguard 1.2.0  MIT OR Apache-2.0  [T1]  https://github.com/bluss/scopeguard
 sec1 0.7.3  Apache-2.0 OR MIT  [T1]  https://github.com/RustCrypto/formats/tree/master/sec1
+sec1 0.8.1  Apache-2.0 OR MIT  [T1]  https://github.com/RustCrypto/formats
 serde 1.0.229  MIT OR Apache-2.0  [T1]  https://github.com/serde-rs/serde
 serde_core 1.0.229  MIT OR Apache-2.0  [T1]  https://github.com/serde-rs/serde
 serde_derive 1.0.229  MIT OR Apache-2.0  [T1]  https://github.com/serde-rs/serde
 serde_json 1.0.151  MIT OR Apache-2.0  [T1]  https://github.com/serde-rs/json
 sha2 0.10.9  MIT OR Apache-2.0  [T1]  https://github.com/RustCrypto/hashes
+sha2 0.11.2  MIT OR Apache-2.0  [T1]  https://github.com/RustCrypto/hashes
 sha3 0.10.9  MIT OR Apache-2.0  [T1]  https://github.com/RustCrypto/hashes
 signature 2.2.0  Apache-2.0 OR MIT  [T1]  https://github.com/RustCrypto/traits/tree/master/signature
+signature 3.0.0  Apache-2.0 OR MIT  [T1]  https://github.com/RustCrypto/traits
 slab 0.4.12  MIT  [T1]  https://github.com/tokio-rs/slab
 smallvec 1.15.2  MIT OR Apache-2.0  [T1]  https://github.com/servo/rust-smallvec
-snow 0.9.6  Apache-2.0 OR MIT  [T5]  https://github.com/mcginty/snow
+snow 0.10.0  Apache-2.0 OR MIT  [T5]  https://github.com/mcginty/snow
 socket2 0.6.5  MIT OR Apache-2.0  [T1]  https://github.com/rust-lang/socket2
 spki 0.7.3  Apache-2.0 OR MIT  [T1]  https://github.com/RustCrypto/formats/tree/master/spki
+spki 0.8.1  Apache-2.0 OR MIT  [T1]  https://github.com/RustCrypto/formats
 stable_deref_trait 1.2.1  MIT OR Apache-2.0  [T1]  https://github.com/storyyeller/stable_deref_trait
 static_assertions 1.1.0  MIT OR Apache-2.0  [T5]  https://github.com/nvzqz/static-assertions-rs
 subtle 2.6.1  BSD-3-Clause  [T4]  https://github.com/dalek-cryptography/subtle
@@ -1309,9 +1350,9 @@ syn 3.0.4  MIT OR Apache-2.0  [T1]  https://github.com/dtolnay/syn
 synstructure 0.13.2  MIT  [T1]  https://github.com/mystor/synstructure
 system-configuration 0.7.0  MIT OR Apache-2.0  [T1]  https://github.com/mullvad/system-configuration-rs  (on aarch64-apple-darwin only)
 system-configuration-sys 0.6.0  MIT OR Apache-2.0  [T1]  https://github.com/mullvad/system-configuration-rs  (on aarch64-apple-darwin only)
-thiserror 1.0.69  MIT OR Apache-2.0  [T1]  https://github.com/dtolnay/thiserror
+thiserror 1.0.69  MIT OR Apache-2.0  [T1]  https://github.com/dtolnay/thiserror  (on x86_64-unknown-linux-gnu, aarch64-unknown-linux-gnu only)
 thiserror 2.0.20  MIT OR Apache-2.0  [T1]  https://github.com/dtolnay/thiserror
-thiserror-impl 1.0.69  MIT OR Apache-2.0  [T1]  https://github.com/dtolnay/thiserror
+thiserror-impl 1.0.69  MIT OR Apache-2.0  [T1]  https://github.com/dtolnay/thiserror  (on x86_64-unknown-linux-gnu, aarch64-unknown-linux-gnu only)
 thiserror-impl 2.0.20  MIT OR Apache-2.0  [T1]  https://github.com/dtolnay/thiserror
 tinystr 0.8.4  Unicode-3.0  [T16]  https://github.com/unicode-org/icu4x
 tokio 1.53.1  MIT  [T5]  https://github.com/tokio-rs/tokio
@@ -1321,10 +1362,10 @@ tracing-attributes 0.1.31  MIT  [T1]  https://github.com/tokio-rs/tracing
 tracing-core 0.1.36  MIT  [T3, T1]  https://github.com/tokio-rs/tracing
 typenum 1.20.1  MIT OR Apache-2.0  [T3]  https://github.com/paholg/typenum
 unicode-ident 1.0.24  (MIT OR Apache-2.0) AND Unicode-3.0  [T40, T1]  https://github.com/dtolnay/unicode-ident
-unsigned-varint 0.7.2  MIT  [T71, T72, T1]  https://github.com/paritytech/unsigned-varint
-unsigned-varint 0.8.0  MIT  [T71, T72, T1]  https://github.com/paritytech/unsigned-varint
+universal-hash 0.5.1  MIT OR Apache-2.0  [T1]  https://github.com/RustCrypto/traits
+unsigned-varint 0.8.0  MIT  [T76, T77, T1]  https://github.com/paritytech/unsigned-varint
 untrusted 0.9.0  ISC  [T41]  https://github.com/briansmith/untrusted
-url 2.5.8  MIT OR Apache-2.0  [T1]  https://github.com/servo/rust-url
+url 2.5.9  MIT OR Apache-2.0  [T1]  https://github.com/servo/rust-url
 utf8_iter 1.0.4  Apache-2.0 OR MIT  [T1]  https://github.com/hsivonen/utf8_iter
 web-time 1.1.0  MIT OR Apache-2.0  [T5]  https://github.com/daxpedda/web-time
 widestring 1.2.1  MIT OR Apache-2.0  [T5]  https://github.com/VoidStarKat/widestring-rs  (on x86_64-pc-windows-msvc only)
@@ -1340,13 +1381,12 @@ windows-result 0.4.1  MIT OR Apache-2.0  [T5]  https://github.com/microsoft/wind
 windows-strings 0.5.1  MIT OR Apache-2.0  [T5]  https://github.com/microsoft/windows-rs  (on x86_64-pc-windows-msvc only)
 windows-sys 0.61.2  MIT OR Apache-2.0  [T5]  https://github.com/microsoft/windows-rs  (on x86_64-pc-windows-msvc only)
 windows-threading 0.2.1  MIT OR Apache-2.0  [T5]  https://github.com/microsoft/windows-rs  (on x86_64-pc-windows-msvc only)
+wnaf 0.14.1  Apache-2.0 OR MIT  [T1]  https://github.com/RustCrypto/elliptic-curves
 writeable 0.6.4  Unicode-3.0  [T16]  https://github.com/unicode-org/icu4x
-x25519-dalek 2.0.1  BSD-3-Clause  [T4]  https://github.com/dalek-cryptography/curve25519-dalek/tree/main/x25519-dalek
-yamux 0.12.1  Apache-2.0 OR MIT  [T5]  https://github.com/paritytech/yamux
-yamux 0.13.10  Apache-2.0 OR MIT  [T5]  https://github.com/paritytech/yamux
+x25519-dalek 3.0.0  BSD-3-Clause  [T4]  https://github.com/dalek-cryptography/curve25519-dalek/tree/main/x25519-dalek
+yamux 0.14.1  Apache-2.0 OR MIT  [T5]  https://github.com/paritytech/yamux
 yoke 0.8.3  Unicode-3.0  [T16]  https://github.com/unicode-org/icu4x
 yoke-derive 0.8.2  Unicode-3.0  [T16]  https://github.com/unicode-org/icu4x
-zerocopy 0.8.56  BSD-2-Clause OR Apache-2.0 OR MIT  [T1]  https://github.com/google/zerocopy
 zerofrom 0.1.8  Unicode-3.0  [T16]  https://github.com/unicode-org/icu4x
 zerofrom-derive 0.1.7  Unicode-3.0  [T16]  https://github.com/unicode-org/icu4x
 zeroize 1.9.0  Apache-2.0 OR MIT  [T1]  https://github.com/RustCrypto/utils
@@ -1558,12 +1598,14 @@ addr2line 0.26.1  Apache-2.0 OR MIT  [T1]  https://github.com/gimli-rs/addr2line
 aead 0.5.2  MIT OR Apache-2.0  [T1]  https://github.com/RustCrypto/traits
 aes 0.8.4  MIT OR Apache-2.0  [T1]  https://github.com/RustCrypto/block-ciphers
 aes-gcm 0.10.3  Apache-2.0 OR MIT  [T1]  https://github.com/RustCrypto/AEADs
+agent-client-protocol 5.6.1  Apache-2.0  [T2]  https://github.com/agentclientprotocol/rust-sdk
+agent-client-protocol-derive 5.6.1  Apache-2.0  [T2]  https://github.com/agentclientprotocol/rust-sdk
+agent-client-protocol-schema 1.22.0  Apache-2.0  [T2]  https://github.com/agentclientprotocol/agent-client-protocol
 ahash 0.8.12  MIT OR Apache-2.0  [T1]  https://github.com/tkaitchuck/ahash
 aho-corasick 1.1.4  Unlicense OR MIT  [T3]  https://github.com/BurntSushi/aho-corasick
 allocator-api2 0.2.21  MIT OR Apache-2.0  [T1]  https://github.com/zakarumych/allocator-api2
 alloy-primitives 0.7.7  MIT OR Apache-2.0  [T5]  https://github.com/alloy-rs/core
 alloy-rlp 0.3.15  MIT OR Apache-2.0  [T5]  https://github.com/alloy-rs/rlp
-ambient-authority 0.0.2  Apache-2.0 WITH LLVM-exception OR Apache-2.0 OR MIT  [T1]  https://github.com/sunfishcode/ambient-authority
 anyhow 1.0.104  MIT OR Apache-2.0  [T1]  https://github.com/dtolnay/anyhow
 arbitrary 1.4.2  MIT OR Apache-2.0  [T5]  https://github.com/rust-fuzz/arbitrary/
 argon2 0.5.3  MIT OR Apache-2.0  [T1]  https://github.com/RustCrypto/password-hashes/tree/master/argon2
@@ -1589,6 +1631,8 @@ atoi_simd 0.18.1  MIT OR Apache-2.0  [T1]  https://github.com/RoDmitry/atoi_simd
 atomic-waker 1.1.2  Apache-2.0 OR MIT  [T6, T1]  https://github.com/smol-rs/atomic-waker
 aurora-engine-modexp 1.2.0  CC0-1.0  [T9]  https://github.com/aurora-is-near/aurora-engine
 auto_impl 1.3.0  MIT OR Apache-2.0  [T1]  https://github.com/auto-impl-rs/auto_impl/
+aws-lc-rs 1.19.0  ISC AND (Apache-2.0 OR ISC)  [T7]  https://github.com/aws/aws-lc-rs
+aws-lc-sys 0.47.0  ISC AND (Apache-2.0 OR ISC) AND Apache-2.0 AND MIT AND BSD-3-Clause AND (Apache-2.0 OR ISC OR MIT) AND (Apache-2.0 OR ISC OR MIT-0)  [T2, T4, T7, T8]  https://github.com/aws/aws-lc-rs
 axum 0.7.9  MIT  [T1]  https://github.com/tokio-rs/axum
 axum-core 0.4.5  MIT  [T1]  https://github.com/tokio-rs/axum
 base16ct 0.2.0  Apache-2.0 OR MIT  [T1]  https://github.com/RustCrypto/formats/tree/master/base16ct
@@ -1605,40 +1649,44 @@ bitvec 1.0.1  MIT  [T5]  https://github.com/bitvecto-rs/bitvec
 blake2 0.10.6  MIT OR Apache-2.0  [T1]  https://github.com/RustCrypto/hashes
 blake3 1.8.5  CC0-1.0 OR Apache-2.0 OR Apache-2.0 WITH LLVM-exception  [T2]  https://github.com/BLAKE3-team/BLAKE3
 block-buffer 0.10.4  MIT OR Apache-2.0  [T1]  https://github.com/RustCrypto/utils
+block-buffer 0.12.1  MIT OR Apache-2.0  [T1]  https://github.com/RustCrypto/utils
 bs58 0.5.1  MIT OR Apache-2.0  [T5]  https://github.com/Nullus157/bs58-rs
 bumpalo 3.20.2  MIT OR Apache-2.0  [T1]  https://github.com/fitzgen/bumpalo
 byteorder 1.5.0  Unlicense OR MIT  [T3]  https://github.com/BurntSushi/byteorder
 bytes 1.11.1  MIT  [T1]  https://github.com/tokio-rs/bytes
-calamine 0.38.0  MIT  [T3]  https://github.com/tafia/calamine
-cap-primitives 4.0.3  Apache-2.0 WITH LLVM-exception OR Apache-2.0 OR MIT  [T1]  https://github.com/bytecodealliance/cap-std
+calamine 0.39.0  MIT  [T3]  https://github.com/tafia/calamine
+cfb 0.16.0  MIT  [T5]  https://github.com/mdsteele/rust-cfb
 cfg-if 1.0.4  MIT OR Apache-2.0  [T1]  https://github.com/rust-lang/cfg-if
-chacha20 0.10.0  MIT OR Apache-2.0  [T1]  https://github.com/RustCrypto/stream-ciphers
+chacha20 0.10.2  MIT OR Apache-2.0  [T1]  https://github.com/RustCrypto/stream-ciphers
 chrono 0.4.44  MIT OR Apache-2.0  [T5]  https://github.com/chronotope/chrono
 ciborium 0.2.2  Apache-2.0  [T2]  https://github.com/enarx/ciborium
 ciborium-io 0.2.2  Apache-2.0  [T2]  https://github.com/enarx/ciborium
 ciborium-ll 0.2.2  Apache-2.0  [T2]  https://github.com/enarx/ciborium
 cipher 0.4.4  MIT OR Apache-2.0  [T1]  https://github.com/RustCrypto/traits
+cmov 0.5.4  Apache-2.0 OR MIT  [T1]  https://github.com/RustCrypto/utils
 cobs 0.3.0  MIT OR Apache-2.0  [T1]  https://github.com/jamesmunns/cobs.rs
 codepage 0.1.3  Apache-2.0 OR MIT  [T1]  https://github.com/hsivonen/codepage
 const-hex 1.19.0  MIT OR Apache-2.0  [T1]  https://github.com/danipopes/const-hex
+const-oid 0.10.3  Apache-2.0 OR MIT  [T1]  https://github.com/RustCrypto/formats
 const-oid 0.9.6  Apache-2.0 OR MIT  [T1]  https://github.com/RustCrypto/formats/tree/master/const-oid
 constant_time_eq 0.4.2  CC0-1.0 OR MIT-0 OR Apache-2.0  [T2]  https://github.com/cesarb/constant_time_eq
+convert_case 0.10.0  MIT  [T5]  https://github.com/rutrum/convert-case
 convert_case 0.4.0  MIT  [T5]  https://github.com/rutrum/convert-case
 core-foundation 0.10.1  MIT OR Apache-2.0  [T1]  https://github.com/servo/core-foundation-rs  (on aarch64-apple-darwin only)
 core-foundation 0.9.4  MIT OR Apache-2.0  [T1]  https://github.com/servo/core-foundation-rs  (on aarch64-apple-darwin only)
 core-foundation-sys 0.8.7  MIT OR Apache-2.0  [T1]  https://github.com/servo/core-foundation-rs  (on aarch64-apple-darwin only)
 cpp_demangle 0.5.1  MIT OR Apache-2.0  [T1]  https://github.com/gimli-rs/cpp_demangle
 cpufeatures 0.2.17  MIT OR Apache-2.0  [T1]  https://github.com/RustCrypto/utils
-cpufeatures 0.3.0  MIT OR Apache-2.0  [T1]  https://github.com/RustCrypto/utils  (on x86_64-unknown-linux-gnu, x86_64-pc-windows-msvc only)
-cranelift-assembler-x64 0.136.5  Apache-2.0 WITH LLVM-exception  [T2]  https://crates.io/crates/cranelift-assembler-x64/0.136.5
-cranelift-bforest 0.136.5  Apache-2.0 WITH LLVM-exception  [T73]  https://github.com/bytecodealliance/wasmtime
-cranelift-bitset 0.136.5  Apache-2.0 WITH LLVM-exception  [T2]  https://github.com/bytecodealliance/wasmtime
-cranelift-codegen 0.136.5  Apache-2.0 WITH LLVM-exception  [T73]  https://github.com/bytecodealliance/wasmtime
-cranelift-codegen-shared 0.136.5  Apache-2.0 WITH LLVM-exception  [T73]  https://github.com/bytecodealliance/wasmtime
-cranelift-control 0.136.5  Apache-2.0 WITH LLVM-exception  [T73]  https://github.com/bytecodealliance/wasmtime
-cranelift-entity 0.136.5  Apache-2.0 WITH LLVM-exception  [T73]  https://github.com/bytecodealliance/wasmtime
-cranelift-frontend 0.136.5  Apache-2.0 WITH LLVM-exception  [T73]  https://github.com/bytecodealliance/wasmtime
-cranelift-native 0.136.5  Apache-2.0 WITH LLVM-exception  [T73]  https://github.com/bytecodealliance/wasmtime
+cpufeatures 0.3.0  MIT OR Apache-2.0  [T1]  https://github.com/RustCrypto/utils
+cranelift-assembler-x64 0.137.4  Apache-2.0 WITH LLVM-exception  [T2]  https://crates.io/crates/cranelift-assembler-x64/0.137.4
+cranelift-bforest 0.137.4  Apache-2.0 WITH LLVM-exception  [T78]  https://github.com/bytecodealliance/wasmtime
+cranelift-bitset 0.137.4  Apache-2.0 WITH LLVM-exception  [T2]  https://github.com/bytecodealliance/wasmtime
+cranelift-codegen 0.137.4  Apache-2.0 WITH LLVM-exception  [T78]  https://github.com/bytecodealliance/wasmtime
+cranelift-codegen-shared 0.137.4  Apache-2.0 WITH LLVM-exception  [T78]  https://github.com/bytecodealliance/wasmtime
+cranelift-control 0.137.4  Apache-2.0 WITH LLVM-exception  [T78]  https://github.com/bytecodealliance/wasmtime
+cranelift-entity 0.137.4  Apache-2.0 WITH LLVM-exception  [T78]  https://github.com/bytecodealliance/wasmtime
+cranelift-frontend 0.137.4  Apache-2.0 WITH LLVM-exception  [T78]  https://github.com/bytecodealliance/wasmtime
+cranelift-native 0.137.4  Apache-2.0 WITH LLVM-exception  [T78]  https://github.com/bytecodealliance/wasmtime
 crc32fast 1.5.0  MIT OR Apache-2.0  [T5]  https://github.com/srijs/rust-crc32fast
 crossbeam-deque 0.8.6  MIT OR Apache-2.0  [T3]  https://github.com/crossbeam-rs/crossbeam
 crossbeam-epoch 0.9.21  MIT OR Apache-2.0  [T3]  https://github.com/crossbeam-rs/crossbeam
@@ -1646,23 +1694,31 @@ crossbeam-utils 0.8.21  MIT OR Apache-2.0  [T3]  https://github.com/crossbeam-rs
 crunchy 0.2.4  MIT  [T3]  https://github.com/eira-fransham/crunchy
 crypto-bigint 0.5.5  Apache-2.0 OR MIT  [T1]  https://github.com/RustCrypto/crypto-bigint
 crypto-common 0.1.6  MIT OR Apache-2.0  [T1]  https://github.com/RustCrypto/traits
+crypto-common 0.2.2  MIT OR Apache-2.0  [T1]  https://github.com/RustCrypto/traits
 cssparser 0.37.0  MPL-2.0  [T11]  https://github.com/servo/rust-cssparser
 cssparser-macros 0.7.1  MPL-2.0  [T11]  https://github.com/servo/rust-cssparser
 csv 1.4.0  Unlicense OR MIT  [T3]  https://github.com/BurntSushi/rust-csv
 csv-core 0.1.13  Unlicense OR MIT  [T3]  https://github.com/BurntSushi/rust-csv
 ctr 0.9.2  MIT OR Apache-2.0  [T1]  https://github.com/RustCrypto/block-modes
+ctutils 0.4.8  Apache-2.0 OR MIT  [T1]  https://github.com/RustCrypto/utils
 curve25519-dalek 4.1.3  BSD-3-Clause  [T4]  https://github.com/dalek-cryptography/curve25519-dalek/tree/main/curve25519-dalek
+curve25519-dalek 5.1.0  BSD-3-Clause  [T4]  https://github.com/dalek-cryptography/curve25519-dalek/tree/main/curve25519-dalek
 curve25519-dalek-derive 0.1.1  MIT OR Apache-2.0  [T1]  https://github.com/dalek-cryptography/curve25519-dalek  (on x86_64-unknown-linux-gnu, x86_64-pc-windows-msvc only)
+darling 0.24.1  MIT  [T5]  https://github.com/TedDriggs/darling
+darling_core 0.24.1  MIT  [T5]  https://github.com/TedDriggs/darling
+darling_macro 0.24.1  MIT  [T5]  https://github.com/TedDriggs/darling
 dashmap 5.5.3  MIT  [T5]  https://github.com/xacrimon/dashmap
 data-encoding 2.11.0  MIT  [T3]  https://github.com/ia0/data-encoding
 debug_unsafe 0.1.4  MIT OR Apache-2.0  [T1]  https://github.com/RoDmitry/debug_unsafe
 debugid 0.8.0  Apache-2.0  [T2]  https://github.com/getsentry/rust-debugid
 der 0.7.10  Apache-2.0 OR MIT  [T1]  https://github.com/RustCrypto/formats/tree/master/der
+der 0.8.3  Apache-2.0 OR MIT  [T1]  https://github.com/RustCrypto/formats
 derivative 2.2.0  MIT OR Apache-2.0  [T1]  https://github.com/mcarton/rust-derivative
 derive_more 0.99.20  MIT  [T3]  https://github.com/JelteF/derive_more
 derive_more 2.1.1  MIT  [T3]  https://github.com/JelteF/derive_more
 derive_more-impl 2.1.1  MIT  [T3]  https://github.com/JelteF/derive_more
 digest 0.10.7  MIT OR Apache-2.0  [T1]  https://github.com/RustCrypto/traits
+digest 0.11.3  MIT OR Apache-2.0  [T1]  https://github.com/RustCrypto/traits
 dirs 5.0.1  MIT OR Apache-2.0  [T1]  https://github.com/soc/dirs-rs
 dirs-sys 0.4.1  MIT OR Apache-2.0  [T1]  https://github.com/dirs-dev/dirs-sys-rs
 displaydoc 0.2.5  MIT OR Apache-2.0  [T1]  https://github.com/yaahc/displaydoc
@@ -1673,7 +1729,9 @@ dtoa-short 0.3.5  MPL-2.0  [T11]  https://github.com/upsuper/dtoa-short
 dyn-clone 1.0.20  MIT OR Apache-2.0  [T1]  https://github.com/dtolnay/dyn-clone
 ecdsa 0.16.9  Apache-2.0 OR MIT  [T1]  https://github.com/RustCrypto/signatures/tree/master/ecdsa
 ed25519 2.2.3  Apache-2.0 OR MIT  [T1]  https://github.com/RustCrypto/signatures/tree/master/ed25519
+ed25519 3.0.0  Apache-2.0 OR MIT  [T1]  https://github.com/RustCrypto/signatures
 ed25519-dalek 2.2.0  BSD-3-Clause  [T4]  https://github.com/dalek-cryptography/curve25519-dalek/tree/main/ed25519-dalek
+ed25519-dalek 3.0.0  BSD-3-Clause  [T4]  https://github.com/dalek-cryptography/curve25519-dalek/tree/main/ed25519-dalek
 either 1.15.0  MIT OR Apache-2.0  [T1]  https://github.com/rayon-rs/either
 elliptic-curve 0.13.8  Apache-2.0 OR MIT  [T1]  https://github.com/RustCrypto/traits/tree/master/elliptic-curve
 encoding_rs 0.8.35  (Apache-2.0 OR MIT) AND BSD-3-Clause  [T4, T50, T1]  https://github.com/hsivonen/encoding_rs
@@ -1688,20 +1746,22 @@ ff 0.13.1  MIT OR Apache-2.0  [T3]  https://github.com/zkcrypto/ff
 filetime 0.2.29  MIT OR Apache-2.0  [T1]  https://github.com/alexcrichton/filetime
 fixed-hash 0.8.0  MIT OR Apache-2.0  [T5]  https://github.com/paritytech/parity-common
 fixedbitset 0.4.2  MIT OR Apache-2.0  [T1]  https://github.com/petgraph/fixedbitset
+fixedbitset 0.5.9  MIT OR Apache-2.0  [T1]  https://github.com/petgraph/fixedbitset
 flagset 0.4.7  Apache-2.0  [T2]  https://github.com/enarx/flagset
 flate2 1.1.9  MIT OR Apache-2.0  [T1]  https://github.com/rust-lang/flate2-rs
 fnv 1.0.7  Apache-2.0 OR MIT  [T1]  https://github.com/servo/rust-fnv
 foldhash 0.2.0  Zlib  [T15]  https://github.com/orlp/foldhash
 foreign-types 0.3.2  MIT OR Apache-2.0  [T1]  https://github.com/sfackler/foreign-types  (on x86_64-unknown-linux-gnu, aarch64-unknown-linux-gnu only)
 foreign-types-shared 0.1.1  MIT OR Apache-2.0  [T1]  https://github.com/sfackler/foreign-types  (on x86_64-unknown-linux-gnu, aarch64-unknown-linux-gnu only)
-form_urlencoded 1.2.2  MIT OR Apache-2.0  [T1]  https://github.com/servo/rust-url
-fs-set-times 0.20.3  Apache-2.0 WITH LLVM-exception OR Apache-2.0 OR MIT  [T1]  https://github.com/bytecodealliance/fs-set-times
+form_urlencoded 1.2.3  MIT OR Apache-2.0  [T1]  https://github.com/servo/rust-url
 funty 2.0.0  MIT  [T5]  https://github.com/myrrlyn/funty
 futures 0.3.32  MIT OR Apache-2.0  [T1]  https://github.com/rust-lang/futures-rs
 futures-channel 0.3.32  MIT OR Apache-2.0  [T1]  https://github.com/rust-lang/futures-rs
+futures-concurrency 7.7.1  MIT OR Apache-2.0  [T3]  https://github.com/yoshuawuyts/futures-concurrency
 futures-core 0.3.32  MIT OR Apache-2.0  [T1]  https://github.com/rust-lang/futures-rs
 futures-executor 0.3.32  MIT OR Apache-2.0  [T1]  https://github.com/rust-lang/futures-rs
 futures-io 0.3.32  MIT OR Apache-2.0  [T1]  https://github.com/rust-lang/futures-rs
+futures-lite 2.6.1  Apache-2.0 OR MIT  [T6, T1]  https://github.com/smol-rs/futures-lite
 futures-macro 0.3.32  MIT OR Apache-2.0  [T1]  https://github.com/rust-lang/futures-rs
 futures-sink 0.3.32  MIT OR Apache-2.0  [T1]  https://github.com/rust-lang/futures-rs
 futures-task 0.3.32  MIT OR Apache-2.0  [T1]  https://github.com/rust-lang/futures-rs
@@ -1720,11 +1780,14 @@ hashbrown 0.13.2  MIT OR Apache-2.0  [T1]  https://github.com/rust-lang/hashbrow
 hashbrown 0.14.5  MIT OR Apache-2.0  [T1]  https://github.com/rust-lang/hashbrown
 hashbrown 0.16.1  MIT OR Apache-2.0  [T1]  https://github.com/rust-lang/hashbrown
 hashbrown 0.17.1  MIT OR Apache-2.0  [T1]  https://github.com/rust-lang/hashbrown
+hax-lib 0.3.7  Apache-2.0  [T2]  https://github.com/hacspec/hax
+hax-lib-macros 0.3.7  Apache-2.0  [T2]  https://github.com/hacspec/hax
 heck 0.5.0  MIT OR Apache-2.0  [T1]  https://github.com/withoutboats/heck
 hex 0.4.3  MIT OR Apache-2.0  [T1]  https://github.com/KokaKiwi/rust-hex
 hex-literal 0.4.1  MIT OR Apache-2.0  [T1]  https://github.com/RustCrypto/utils
 hkdf 0.12.4  MIT OR Apache-2.0  [T1]  https://github.com/RustCrypto/KDFs/
 hmac 0.12.1  MIT OR Apache-2.0  [T1]  https://github.com/RustCrypto/MACs
+hmac 0.13.0  MIT OR Apache-2.0  [T1]  https://github.com/RustCrypto/MACs
 html-escape 0.2.15  MIT  [T5]  https://github.com/magiclen/html-escape
 html5ever 0.39.0  MIT OR Apache-2.0  [T1]  https://github.com/servo/html5ever
 http 1.4.0  MIT OR Apache-2.0  [T1]  https://github.com/hyperium/http
@@ -1732,6 +1795,7 @@ http-body 1.0.1  MIT  [T1]  https://github.com/hyperium/http-body
 http-body-util 0.1.3  MIT  [T1]  https://github.com/hyperium/http-body
 httparse 1.10.1  MIT OR Apache-2.0  [T1]  https://github.com/seanmonstar/httparse
 httpdate 1.0.3  MIT OR Apache-2.0  [T1]  https://github.com/pyfisch/httpdate
+hybrid-array 0.4.15  MIT OR Apache-2.0  [T1]  https://github.com/RustCrypto/hybrid-array
 hyper 1.9.0  MIT  [T1]  https://github.com/hyperium/hyper
 hyper-rustls 0.27.9  Apache-2.0 OR ISC OR MIT  [T1]  https://github.com/rustls/hyper-rustls
 hyper-tls 0.6.0  MIT OR Apache-2.0  [T1]  https://github.com/hyperium/hyper-tls
@@ -1745,15 +1809,13 @@ icu_properties 2.2.0  Unicode-3.0  [T16]  https://github.com/unicode-org/icu4x
 icu_properties_data 2.2.0  Unicode-3.0  [T16]  https://github.com/unicode-org/icu4x
 icu_provider 2.2.0  Unicode-3.0  [T16]  https://github.com/unicode-org/icu4x
 id-arena 2.3.0  MIT OR Apache-2.0  [T1]  https://github.com/fitzgen/id-arena
+ident_case 1.0.1  MIT OR Apache-2.0  [T5]  https://github.com/TedDriggs/ident_case
 idna 1.1.0  MIT OR Apache-2.0  [T1]  https://github.com/servo/rust-url/
 idna_adapter 1.2.2  Apache-2.0 OR MIT  [T1]  https://github.com/hsivonen/idna_adapter
 impl-rlp 0.3.0  MIT OR Apache-2.0  [T5]  https://crates.io/crates/impl-rlp/0.3.0
 impl-serde 0.4.0  MIT OR Apache-2.0  [T5]  https://crates.io/crates/impl-serde/0.4.0
 indexmap 2.14.0  Apache-2.0 OR MIT  [T1]  https://github.com/indexmap-rs/indexmap
 inout 0.1.4  MIT OR Apache-2.0  [T1]  https://github.com/RustCrypto/utils
-io-extras 0.19.0  Apache-2.0 WITH LLVM-exception OR Apache-2.0 OR MIT  [T1]  https://github.com/sunfishcode/io-extras
-io-lifetimes 2.0.4  Apache-2.0 WITH LLVM-exception OR Apache-2.0 OR MIT  [T1]  https://github.com/sunfishcode/io-lifetimes
-io-lifetimes 3.0.1  Apache-2.0 WITH LLVM-exception OR Apache-2.0 OR MIT  [T1]  https://github.com/sunfishcode/io-lifetimes
 ipnet 2.12.0  MIT OR Apache-2.0  [T1]  https://github.com/krisprice/ipnet
 itertools 0.10.5  MIT OR Apache-2.0  [T1]  https://github.com/rust-itertools/itertools
 itertools 0.14.0  MIT OR Apache-2.0  [T1]  https://github.com/rust-itertools/itertools
@@ -1762,10 +1824,24 @@ ittapi 0.4.0  GPL-2.0-only OR BSD-3-Clause (used under BSD-3-Clause)  [T4]  http
 ittapi-sys 0.4.0  GPL-2.0-only OR BSD-3-Clause (used under BSD-3-Clause)  [T4]  https://github.com/intel/ittapi  (on x86_64-unknown-linux-gnu, x86_64-pc-windows-msvc only)
 k256 0.13.4  Apache-2.0 OR MIT  [T1]  https://github.com/RustCrypto/elliptic-curves/tree/master/k256
 keccak 0.1.6  Apache-2.0 OR MIT  [T1]  https://github.com/RustCrypto/sponges/tree/master/keccak
+keccak 0.2.2  Apache-2.0 OR MIT  [T1]  https://github.com/RustCrypto/sponges
 lazy_static 1.5.0  MIT OR Apache-2.0  [T1]  https://github.com/rust-lang-nursery/lazy-static.rs
 leb128 0.2.6  MIT OR Apache-2.0  [T1]  https://github.com/gimli-rs/leb128
 leb128fmt 0.1.0  MIT OR Apache-2.0  [T1]  https://github.com/bluk/leb128fmt
 libc 0.2.186  MIT OR Apache-2.0  [T1]  https://github.com/rust-lang/libc
+libcrux-intrinsics 0.0.10  Apache-2.0  [T2]  https://github.com/cryspen/libcrux
+libcrux-intrinsics 0.0.8  Apache-2.0  [T2]  https://github.com/cryspen/libcrux
+libcrux-macros 0.0.4  Apache-2.0  [T2]  https://github.com/cryspen/libcrux
+libcrux-ml-dsa 0.0.12  Apache-2.0  [T2]  https://github.com/cryspen/libcrux
+libcrux-ml-kem 0.0.10  Apache-2.0  [T2]  https://github.com/cryspen/libcrux
+libcrux-platform 0.0.3  Apache-2.0  [T2]  https://github.com/cryspen/libcrux
+libcrux-platform 0.0.4  Apache-2.0  [T2]  https://github.com/cryspen/libcrux
+libcrux-secrets 0.0.6  Apache-2.0  [T2]  https://github.com/cryspen/libcrux
+libcrux-secrets 0.0.8  Apache-2.0  [T2]  https://github.com/cryspen/libcrux
+libcrux-sha3 0.0.10  Apache-2.0  [T2]  https://github.com/cryspen/libcrux
+libcrux-sha3 0.0.12  Apache-2.0  [T2]  https://github.com/cryspen/libcrux
+libcrux-traits 0.0.10  Apache-2.0  [T2]  https://github.com/cryspen/libcrux
+libcrux-traits 0.0.8  Apache-2.0  [T2]  https://github.com/cryspen/libcrux
 libm 0.2.16  MIT  [T5]  https://github.com/rust-lang/compiler-builtins
 linux-raw-sys 0.12.1  Apache-2.0 WITH LLVM-exception OR Apache-2.0 OR MIT  [T1]  https://github.com/sunfishcode/linux-raw-sys  (on x86_64-unknown-linux-gnu, aarch64-unknown-linux-gnu only)
 litemap 0.8.2  Unicode-3.0  [T16]  https://github.com/unicode-org/icu4x
@@ -1776,7 +1852,6 @@ mach2 0.6.0  BSD-2-Clause OR MIT OR Apache-2.0  [T1]  https://github.com/JohnTit
 markup5ever 0.39.0  MIT OR Apache-2.0  [T1]  https://github.com/servo/html5ever
 matchit 0.7.3  MIT AND BSD-3-Clause  [T53, T5]  https://github.com/ibraheemdev/matchit
 matrixmultiply 0.3.10  MIT OR Apache-2.0  [T54]  https://github.com/bluss/matrixmultiply/
-maybe-owned 0.3.4  MIT OR Apache-2.0  [T1]  https://github.com/rustonaut/maybe-owned
 maybe-uninit 2.0.0  Apache-2.0 OR MIT  [T1]  https://github.com/est31/maybe-uninit
 memchr 2.8.0  Unlicense OR MIT  [T3]  https://github.com/BurntSushi/memchr
 memfd 0.6.5  MIT OR Apache-2.0  [T1]  https://github.com/lucab/memfd-rs  (on x86_64-unknown-linux-gnu, aarch64-unknown-linux-gnu only)
@@ -1788,7 +1863,7 @@ ndarray-rand 0.14.0  MIT OR Apache-2.0  [T55]  https://github.com/rust-ndarray/n
 new_debug_unreachable 1.0.6  MIT  [T1]  https://github.com/mbrubeck/rust-debug-unreachable
 nix 0.31.3  MIT  [T3]  https://github.com/nix-rust/nix  (on aarch64-apple-darwin only)
 nom 8.0.0  MIT  [T1]  https://github.com/rust-bakery/nom
-ntapi 0.4.3  Apache-2.0 OR MIT  [T74]  https://github.com/MSxDOS/ntapi  (on x86_64-pc-windows-msvc only)
+ntapi 0.4.3  Apache-2.0 OR MIT  [T79]  https://github.com/MSxDOS/ntapi  (on x86_64-pc-windows-msvc only)
 num 0.4.3  MIT OR Apache-2.0  [T1]  https://github.com/rust-num/num
 num-bigint 0.4.6  MIT OR Apache-2.0  [T1]  https://github.com/rust-num/num-bigint
 num-complex 0.4.6  MIT OR Apache-2.0  [T1]  https://github.com/rust-num/num-complex
@@ -1807,6 +1882,7 @@ openssl-probe 0.2.1  MIT OR Apache-2.0  [T1]  https://github.com/rustls/openssl-
 openssl-sys 0.9.116  MIT  [T1]  https://github.com/rust-openssl/rust-openssl  (on x86_64-unknown-linux-gnu, aarch64-unknown-linux-gnu only)
 option-ext 0.2.0  MPL-2.0  [T21]  https://github.com/soc/option-ext.git
 p256 0.13.2  Apache-2.0 OR MIT  [T1]  https://github.com/RustCrypto/elliptic-curves/tree/master/p256
+parking 2.2.1  Apache-2.0 OR MIT  [T1]  https://github.com/smol-rs/parking
 parking_lot 0.12.5  MIT OR Apache-2.0  [T1]  https://github.com/Amanieu/parking_lot
 parking_lot_core 0.9.12  MIT OR Apache-2.0  [T1]  https://github.com/Amanieu/parking_lot
 password-hash 0.5.0  MIT OR Apache-2.0  [T1]  https://github.com/RustCrypto/traits/tree/master/password-hash
@@ -1818,8 +1894,11 @@ phf 0.13.1  MIT  [T3]  https://github.com/rust-phf/rust-phf
 phf_generator 0.13.1  MIT  [T3]  https://github.com/rust-phf/rust-phf
 phf_macros 0.13.1  MIT  [T3]  https://github.com/rust-phf/rust-phf
 phf_shared 0.13.1  MIT  [T3]  https://github.com/rust-phf/rust-phf
-pin-project-lite 0.2.17  Apache-2.0 OR MIT  [T1]  https://github.com/taiki-e/pin-project-lite
+pin-project 1.2.0  Apache-2.0 OR MIT  [T1]  https://github.com/taiki-e/pin-project
+pin-project-internal 1.2.0  Apache-2.0 OR MIT  [T1]  https://github.com/taiki-e/pin-project
+pin-project-lite 0.2.19  Apache-2.0 OR MIT  [T1]  https://github.com/taiki-e/pin-project-lite
 pkcs8 0.10.2  Apache-2.0 OR MIT  [T1]  https://github.com/RustCrypto/formats/tree/master/pkcs8
+pkcs8 0.11.0  Apache-2.0 OR MIT  [T1]  https://github.com/RustCrypto/formats
 polyval 0.6.2  Apache-2.0 OR MIT  [T1]  https://github.com/RustCrypto/universal-hashes
 postcard 1.1.3  MIT OR Apache-2.0  [T1]  https://github.com/jamesmunns/postcard
 potential_utf 0.1.5  Unicode-3.0  [T16]  https://github.com/unicode-org/icu4x
@@ -1829,8 +1908,8 @@ primeorder 0.13.6  Apache-2.0 OR MIT  [T1]  https://github.com/RustCrypto/ellipt
 primitive-types 0.12.2  MIT OR Apache-2.0  [T5]  https://crates.io/crates/primitive-types/0.12.2
 proc-macro2 1.0.106  MIT OR Apache-2.0  [T1]  https://github.com/dtolnay/proc-macro2
 prometheus 0.13.4  Apache-2.0  [T58]  https://github.com/tikv/rust-prometheus
-pulley-interpreter 49.0.5  Apache-2.0 WITH LLVM-exception  [T2]  https://github.com/bytecodealliance/wasmtime/tree/main/pulley
-pulley-macros 49.0.5  Apache-2.0 WITH LLVM-exception  [T2]  https://github.com/bytecodealliance/wasmtime/tree/main/pulley/macros
+pulley-interpreter 50.0.4  Apache-2.0 WITH LLVM-exception  [T2]  https://github.com/bytecodealliance/wasmtime/tree/main/pulley
+pulley-macros 50.0.4  Apache-2.0 WITH LLVM-exception  [T2]  https://github.com/bytecodealliance/wasmtime/tree/main/pulley/macros
 quick-xml 0.42.0  MIT  [T3]  https://github.com/tafia/quick-xml
 quote 1.0.45  MIT OR Apache-2.0  [T1]  https://github.com/dtolnay/quote
 radium 0.7.0  MIT  [T5]  https://github.com/bitvecto-rs/radium
@@ -1853,7 +1932,7 @@ rand_xorshift 0.1.1  MIT OR Apache-2.0  [T1]  https://github.com/rust-random/ran
 rawpointer 0.2.1  MIT OR Apache-2.0  [T1]  https://github.com/bluss/rawpointer/
 rayon 1.12.0  MIT OR Apache-2.0  [T1]  https://github.com/rayon-rs/rayon
 rayon-core 1.13.0  MIT OR Apache-2.0  [T1]  https://github.com/rayon-rs/rayon
-regalloc2 0.15.2  Apache-2.0 WITH LLVM-exception  [T73]  https://github.com/bytecodealliance/regalloc2
+regalloc2 0.15.2  Apache-2.0 WITH LLVM-exception  [T78]  https://github.com/bytecodealliance/regalloc2
 regex 1.12.3  MIT OR Apache-2.0  [T1]  https://github.com/rust-lang/regex
 regex-automata 0.4.14  MIT OR Apache-2.0  [T1]  https://github.com/rust-lang/regex
 regex-syntax 0.8.10  MIT OR Apache-2.0  [T1]  https://github.com/rust-lang/regex
@@ -1889,31 +1968,42 @@ semver 1.0.28  MIT OR Apache-2.0  [T1]  https://github.com/dtolnay/semver
 serde 1.0.228  MIT OR Apache-2.0  [T1]  https://github.com/serde-rs/serde
 serde_core 1.0.228  MIT OR Apache-2.0  [T1]  https://github.com/serde-rs/serde
 serde_derive 1.0.228  MIT OR Apache-2.0  [T1]  https://github.com/serde-rs/serde
-serde_json 1.0.149  MIT OR Apache-2.0  [T1]  https://github.com/serde-rs/json
+serde_json 1.0.157  MIT OR Apache-2.0  [T1]  https://github.com/serde-rs/json
 serde_path_to_error 0.1.20  MIT OR Apache-2.0  [T1]  https://github.com/dtolnay/path-to-error
 serde_spanned 0.6.9  MIT OR Apache-2.0  [T1]  https://github.com/toml-rs/toml
 serde_urlencoded 0.7.1  MIT OR Apache-2.0  [T1]  https://github.com/nox/serde_urlencoded
+serde_with 3.25.0  MIT OR Apache-2.0  [T1]  https://github.com/jonasbb/serde_with/
+serde_with_macros 3.25.0  MIT OR Apache-2.0  [T1]  https://github.com/jonasbb/serde_with/
 servo_arc 0.4.3  MIT OR Apache-2.0  [T1]  https://github.com/servo/stylo
 sha1 0.10.6  MIT OR Apache-2.0  [T1]  https://github.com/RustCrypto/hashes
 sha2 0.10.9  MIT OR Apache-2.0  [T1]  https://github.com/RustCrypto/hashes
+sha2 0.11.3  MIT OR Apache-2.0  [T1]  https://github.com/RustCrypto/hashes
 sha3 0.10.9  MIT OR Apache-2.0  [T1]  https://github.com/RustCrypto/hashes
+sha3 0.11.0  MIT OR Apache-2.0  [T1]  https://github.com/RustCrypto/hashes
 signal-hook-registry 1.4.8  MIT OR Apache-2.0  [T1]  https://github.com/vorner/signal-hook  (on aarch64-apple-darwin, x86_64-unknown-linux-gnu, aarch64-unknown-linux-gnu only)
 signature 2.2.0  Apache-2.0 OR MIT  [T1]  https://github.com/RustCrypto/traits/tree/master/signature
+signature 3.0.0  Apache-2.0 OR MIT  [T1]  https://github.com/RustCrypto/traits
 simd-adler32 0.3.9  MIT  [T5]  https://github.com/mcountryman/simd-adler32
 siphasher 1.0.4  MIT OR Apache-2.0  [T1]  https://github.com/jedisct1/rust-siphash
 slab 0.4.12  MIT  [T1]  https://github.com/tokio-rs/slab
+slh-dsa 0.2.0-rc.5  Apache-2.0 OR MIT  [T1]  https://github.com/RustCrypto/signatures
 smallvec 0.6.14  MIT OR Apache-2.0  [T1]  https://github.com/servo/rust-smallvec
 smallvec 1.15.1  MIT OR Apache-2.0  [T1]  https://github.com/servo/rust-smallvec
 socket2 0.6.3  MIT OR Apache-2.0  [T1]  https://github.com/rust-lang/socket2
-spin 0.9.8  MIT  [T3]  https://github.com/mvdnes/spin-rs.git
+spin 0.9.9  MIT  [T3]  https://github.com/mvdnes/spin-rs.git
 spki 0.7.3  Apache-2.0 OR MIT  [T1]  https://github.com/RustCrypto/formats/tree/master/spki
+spki 0.8.1  Apache-2.0 OR MIT  [T1]  https://github.com/RustCrypto/formats
 stable_deref_trait 1.2.1  MIT OR Apache-2.0  [T1]  https://github.com/storyyeller/stable_deref_trait
 static_assertions 1.1.0  MIT OR Apache-2.0  [T5]  https://github.com/nvzqz/static-assertions-rs
 string_cache 0.9.0  MIT OR Apache-2.0  [T1]  https://github.com/servo/string-cache
+strsim 0.11.1  MIT  [T3]  https://github.com/rapidfuzz/strsim-rs
+strum 0.28.0  MIT  [T5]  https://github.com/Peternator7/strum
+strum_macros 0.28.0  MIT  [T5]  https://github.com/Peternator7/strum
 substrate-bn 0.6.0  MIT OR Apache-2.0  [T1]  https://github.com/paritytech/bn
 subtle 2.6.1  BSD-3-Clause  [T4]  https://github.com/dalek-cryptography/subtle
 syn 1.0.109  MIT OR Apache-2.0  [T1]  https://github.com/dtolnay/syn
 syn 2.0.117  MIT OR Apache-2.0  [T1]  https://github.com/dtolnay/syn
+syn 3.0.10  MIT OR Apache-2.0  [T1]  https://github.com/dtolnay/syn
 sync_wrapper 1.0.2  Apache-2.0  [T2]  https://github.com/Actyx/sync_wrapper
 synstructure 0.13.2  MIT  [T1]  https://github.com/mystor/synstructure
 sysinfo 0.39.6  MIT  [T3]  https://github.com/GuillaumeGomez/sysinfo
@@ -1921,7 +2011,7 @@ system-configuration 0.7.0  MIT OR Apache-2.0  [T1]  https://github.com/mullvad/
 system-configuration-sys 0.6.0  MIT OR Apache-2.0  [T1]  https://github.com/mullvad/system-configuration-rs  (on aarch64-apple-darwin only)
 tap 1.0.1  MIT  [T5]  https://github.com/myrrlyn/tap
 tar 0.4.46  MIT OR Apache-2.0  [T1]  https://github.com/composefs/tar-rs
-target-lexicon 0.13.5  Apache-2.0 WITH LLVM-exception  [T73]  https://github.com/bytecodealliance/target-lexicon
+target-lexicon 0.13.5  Apache-2.0 WITH LLVM-exception  [T78]  https://github.com/bytecodealliance/target-lexicon
 tempfile 3.27.0  MIT OR Apache-2.0  [T1]  https://github.com/Stebalien/tempfile
 tendril 0.5.1  MIT OR Apache-2.0  [T1]  https://github.com/servo/html5ever
 termcolor 1.4.1  Unlicense OR MIT  [T3]  https://github.com/BurntSushi/termcolor
@@ -1950,48 +2040,50 @@ tracing-core 0.1.36  MIT  [T3, T1]  https://github.com/tokio-rs/tracing
 tracing-subscriber 0.2.25  MIT  [T1]  https://github.com/tokio-rs/tracing
 try-lock 0.2.5  MIT  [T1]  https://github.com/seanmonstar/try-lock
 tungstenite 0.21.0  MIT OR Apache-2.0  [T1]  https://github.com/snapview/tungstenite-rs
-typed-path 0.12.3  MIT OR Apache-2.0  [T1]  https://github.com/chipsenkbeil/typed-path
+typed-path 0.13.0  MIT OR Apache-2.0  [T1]  https://github.com/chipsenkbeil/typed-path
 typenum 1.20.0  MIT OR Apache-2.0  [T3]  https://github.com/paholg/typenum
 uint 0.9.5  MIT OR Apache-2.0  [T5]  https://github.com/paritytech/parity-common
 unicode-ident 1.0.24  (MIT OR Apache-2.0) AND Unicode-3.0  [T40, T1]  https://github.com/dtolnay/unicode-ident
 unicode-normalization 0.1.9  MIT OR Apache-2.0  [T1]  https://github.com/unicode-rs/unicode-normalization
 unicode-segmentation 1.13.3  MIT OR Apache-2.0  [T1]  https://github.com/unicode-rs/unicode-segmentation
 unicode-width 0.2.2  MIT OR Apache-2.0  [T1]  https://github.com/unicode-rs/unicode-width
+unicode-xid 0.2.6  MIT OR Apache-2.0  [T1]  https://github.com/unicode-rs/unicode-xid
 universal-hash 0.5.1  MIT OR Apache-2.0  [T1]  https://github.com/RustCrypto/traits
 untrusted 0.9.0  ISC  [T41]  https://github.com/briansmith/untrusted
-url 2.5.8  MIT OR Apache-2.0  [T1]  https://github.com/servo/rust-url
+url 2.5.9  MIT OR Apache-2.0  [T1]  https://github.com/servo/rust-url
 utf-8 0.7.6  MIT OR Apache-2.0  [T1]  https://github.com/SimonSapin/rust-utf8
 utf8_iter 1.0.4  Apache-2.0 OR MIT  [T1]  https://github.com/hsivonen/utf8_iter
 uuid 1.23.1  Apache-2.0 OR MIT  [T1]  https://github.com/uuid-rs/uuid
 want 0.3.1  MIT  [T1]  https://github.com/seanmonstar/want
-wasm-compose 0.258.3  Apache-2.0 WITH LLVM-exception OR Apache-2.0 OR MIT  [T1]  https://github.com/bytecodealliance/wasm-tools/tree/main/crates/wasm-compose
-wasm-encoder 0.258.3  Apache-2.0 WITH LLVM-exception OR Apache-2.0 OR MIT  [T1]  https://github.com/bytecodealliance/wasm-tools/tree/main/crates/wasm-encoder
-wasm-encoder 0.259.0  Apache-2.0 WITH LLVM-exception OR Apache-2.0 OR MIT  [T1]  https://github.com/bytecodealliance/wasm-tools/tree/main/crates/wasm-encoder
-wasm-metadata 0.258.3  Apache-2.0 WITH LLVM-exception OR Apache-2.0 OR MIT  [T1]  https://github.com/bytecodealliance/wasm-tools/tree/main/crates/wasm-metadata
-wasmparser 0.258.3  Apache-2.0 WITH LLVM-exception OR Apache-2.0 OR MIT  [T1]  https://github.com/bytecodealliance/wasm-tools/tree/main/crates/wasmparser
-wasmprinter 0.258.3  Apache-2.0 WITH LLVM-exception OR Apache-2.0 OR MIT  [T1]  https://github.com/bytecodealliance/wasm-tools/tree/main/crates/wasmprinter
-wasmtime 49.0.5  Apache-2.0 WITH LLVM-exception  [T73]  https://github.com/bytecodealliance/wasmtime
-wasmtime-environ 49.0.5  Apache-2.0 WITH LLVM-exception  [T73]  https://github.com/bytecodealliance/wasmtime
-wasmtime-internal-component-macro 49.0.5  Apache-2.0 WITH LLVM-exception  [T2]  https://github.com/bytecodealliance/wasmtime
-wasmtime-internal-component-util 49.0.5  Apache-2.0 WITH LLVM-exception  [T2]  https://github.com/bytecodealliance/wasmtime
-wasmtime-internal-core 49.0.5  Apache-2.0 WITH LLVM-exception  [T2]  https://crates.io/crates/wasmtime-internal-core/49.0.5
-wasmtime-internal-cranelift 49.0.5  Apache-2.0 WITH LLVM-exception  [T73]  https://github.com/bytecodealliance/wasmtime
-wasmtime-internal-fiber 49.0.5  Apache-2.0 WITH LLVM-exception  [T73]  https://github.com/bytecodealliance/wasmtime
-wasmtime-internal-jit-debug 49.0.5  Apache-2.0 WITH LLVM-exception  [T2]  https://github.com/bytecodealliance/wasmtime
-wasmtime-internal-jit-icache-coherence 49.0.5  Apache-2.0 WITH LLVM-exception  [T2]  https://github.com/bytecodealliance/wasmtime
-wasmtime-internal-unwinder 49.0.5  Apache-2.0 WITH LLVM-exception  [T73]  https://github.com/bytecodealliance/wasmtime
-wasmtime-internal-versioned-export-macros 49.0.5  Apache-2.0 WITH LLVM-exception  [T2]  https://github.com/bytecodealliance/wasmtime
-wasmtime-internal-wit-bindgen 49.0.5  Apache-2.0 WITH LLVM-exception  [T2]  https://github.com/bytecodealliance/wasmtime
-wasmtime-wasi 49.0.5  Apache-2.0 WITH LLVM-exception  [T73]  https://github.com/bytecodealliance/wasmtime
-wasmtime-wasi-io 49.0.5  Apache-2.0 WITH LLVM-exception  [T2]  https://github.com/bytecodealliance/wasmtime
-wast 259.0.0  Apache-2.0 WITH LLVM-exception OR Apache-2.0 OR MIT  [T1]  https://github.com/bytecodealliance/wasm-tools/tree/main/crates/wast
+wasm-compose 0.261.0  Apache-2.0 WITH LLVM-exception OR Apache-2.0 OR MIT  [T1]  https://github.com/bytecodealliance/wasm-tools/tree/main/crates/wasm-compose
+wasm-encoder 0.261.0  Apache-2.0 WITH LLVM-exception OR Apache-2.0 OR MIT  [T1]  https://github.com/bytecodealliance/wasm-tools/tree/main/crates/wasm-encoder
+wasm-encoder 0.264.0  Apache-2.0 WITH LLVM-exception OR Apache-2.0 OR MIT  [T1]  https://github.com/bytecodealliance/wasm-tools/tree/main/crates/wasm-encoder
+wasm-metadata 0.261.0  Apache-2.0 WITH LLVM-exception OR Apache-2.0 OR MIT  [T1]  https://github.com/bytecodealliance/wasm-tools/tree/main/crates/wasm-metadata
+wasmparser 0.261.0  Apache-2.0 WITH LLVM-exception OR Apache-2.0 OR MIT  [T1]  https://github.com/bytecodealliance/wasm-tools/tree/main/crates/wasmparser
+wasmprinter 0.261.0  Apache-2.0 WITH LLVM-exception OR Apache-2.0 OR MIT  [T1]  https://github.com/bytecodealliance/wasm-tools/tree/main/crates/wasmprinter
+wasmtime 50.0.4  Apache-2.0 WITH LLVM-exception  [T78]  https://github.com/bytecodealliance/wasmtime
+wasmtime-environ 50.0.4  Apache-2.0 WITH LLVM-exception  [T78]  https://github.com/bytecodealliance/wasmtime
+wasmtime-internal-component-macro 50.0.4  Apache-2.0 WITH LLVM-exception  [T2]  https://github.com/bytecodealliance/wasmtime
+wasmtime-internal-component-util 50.0.4  Apache-2.0 WITH LLVM-exception  [T2]  https://github.com/bytecodealliance/wasmtime
+wasmtime-internal-core 50.0.4  Apache-2.0 WITH LLVM-exception  [T2]  https://crates.io/crates/wasmtime-internal-core/50.0.4
+wasmtime-internal-cranelift 50.0.4  Apache-2.0 WITH LLVM-exception  [T78]  https://github.com/bytecodealliance/wasmtime
+wasmtime-internal-fiber 50.0.4  Apache-2.0 WITH LLVM-exception  [T78]  https://github.com/bytecodealliance/wasmtime
+wasmtime-internal-jit-debug 50.0.4  Apache-2.0 WITH LLVM-exception  [T2]  https://github.com/bytecodealliance/wasmtime
+wasmtime-internal-jit-icache-coherence 50.0.4  Apache-2.0 WITH LLVM-exception  [T2]  https://github.com/bytecodealliance/wasmtime
+wasmtime-internal-unwinder 50.0.4  Apache-2.0 WITH LLVM-exception  [T78]  https://github.com/bytecodealliance/wasmtime
+wasmtime-internal-versioned-export-macros 50.0.4  Apache-2.0 WITH LLVM-exception  [T2]  https://github.com/bytecodealliance/wasmtime
+wasmtime-internal-wit-bindgen 50.0.4  Apache-2.0 WITH LLVM-exception  [T2]  https://github.com/bytecodealliance/wasmtime
+wasmtime-wasi 50.0.4  Apache-2.0 WITH LLVM-exception  [T78]  https://github.com/bytecodealliance/wasmtime
+wasmtime-wasi-io 50.0.4  Apache-2.0 WITH LLVM-exception  [T2]  https://github.com/bytecodealliance/wasmtime
+wast 264.0.0  Apache-2.0 WITH LLVM-exception OR Apache-2.0 OR MIT  [T1]  https://github.com/bytecodealliance/wasm-tools/tree/main/crates/wast
 wast 35.0.2  Apache-2.0 WITH LLVM-exception  [T2]  https://github.com/bytecodealliance/wasm-tools/tree/main/crates/wast
-wat 1.259.0  Apache-2.0 WITH LLVM-exception OR Apache-2.0 OR MIT  [T1]  https://github.com/bytecodealliance/wasm-tools/tree/main/crates/wat
+wat 1.264.0  Apache-2.0 WITH LLVM-exception OR Apache-2.0 OR MIT  [T1]  https://github.com/bytecodealliance/wasm-tools/tree/main/crates/wat
+web-time 1.1.0  MIT OR Apache-2.0  [T5]  https://github.com/daxpedda/web-time
 web_atoms 0.2.6  MIT OR Apache-2.0  [T1]  https://github.com/servo/html5ever
 webpki-roots 1.0.10  CDLA-Permissive-2.0  [T42]  https://github.com/rustls/webpki-roots
-wiggle 49.0.5  Apache-2.0 WITH LLVM-exception  [T73]  https://github.com/bytecodealliance/wasmtime
-wiggle-generate 49.0.5  Apache-2.0 WITH LLVM-exception  [T73]  https://github.com/bytecodealliance/wasmtime
-wiggle-macro 49.0.5  Apache-2.0 WITH LLVM-exception  [T73]  https://github.com/bytecodealliance/wasmtime
+wiggle 50.0.4  Apache-2.0 WITH LLVM-exception  [T78]  https://github.com/bytecodealliance/wasmtime
+wiggle-generate 50.0.4  Apache-2.0 WITH LLVM-exception  [T78]  https://github.com/bytecodealliance/wasmtime
+wiggle-macro 50.0.4  Apache-2.0 WITH LLVM-exception  [T78]  https://github.com/bytecodealliance/wasmtime
 winapi 0.3.9  MIT OR Apache-2.0  [T1]  https://github.com/retep998/winapi-rs  (on x86_64-pc-windows-msvc only)
 winapi-util 0.1.11  Unlicense OR MIT  [T3]  https://github.com/BurntSushi/winapi-util  (on x86_64-pc-windows-msvc only)
 windows 0.62.2  MIT OR Apache-2.0  [T5]  https://github.com/microsoft/windows-rs  (on x86_64-pc-windows-msvc only)
@@ -2006,20 +2098,17 @@ windows-registry 0.6.1  MIT OR Apache-2.0  [T5]  https://github.com/microsoft/wi
 windows-result 0.4.1  MIT OR Apache-2.0  [T5]  https://github.com/microsoft/windows-rs  (on x86_64-pc-windows-msvc only)
 windows-strings 0.5.1  MIT OR Apache-2.0  [T5]  https://github.com/microsoft/windows-rs  (on x86_64-pc-windows-msvc only)
 windows-sys 0.48.0  MIT OR Apache-2.0  [T5]  https://github.com/microsoft/windows-rs  (on x86_64-pc-windows-msvc only)
-windows-sys 0.52.0  MIT OR Apache-2.0  [T5]  https://github.com/microsoft/windows-rs  (on x86_64-pc-windows-msvc only)
 windows-sys 0.61.2  MIT OR Apache-2.0  [T5]  https://github.com/microsoft/windows-rs  (on x86_64-pc-windows-msvc only)
 windows-targets 0.48.5  MIT OR Apache-2.0  [T5]  https://github.com/microsoft/windows-rs  (on x86_64-pc-windows-msvc only)
-windows-targets 0.52.6  MIT OR Apache-2.0  [T5]  https://github.com/microsoft/windows-rs  (on x86_64-pc-windows-msvc only)
 windows-threading 0.2.1  MIT OR Apache-2.0  [T5]  https://github.com/microsoft/windows-rs  (on x86_64-pc-windows-msvc only)
 windows_x86_64_msvc 0.48.5  MIT OR Apache-2.0  [T5]  https://github.com/microsoft/windows-rs  (on x86_64-pc-windows-msvc only)
-windows_x86_64_msvc 0.52.6  MIT OR Apache-2.0  [T5]  https://github.com/microsoft/windows-rs  (on x86_64-pc-windows-msvc only)
 winnow 0.7.15  MIT  [T1]  https://github.com/winnow-rs/winnow
-winx 0.36.4  Apache-2.0 WITH LLVM-exception  [T73]  https://github.com/sunfishcode/winx  (on x86_64-pc-windows-msvc only)
-wit-component 0.258.3  Apache-2.0 WITH LLVM-exception OR Apache-2.0 OR MIT  [T1]  https://github.com/bytecodealliance/wasm-tools/tree/main/crates/wit-component
-wit-parser 0.258.3  Apache-2.0 WITH LLVM-exception OR Apache-2.0 OR MIT  [T1]  https://github.com/bytecodealliance/wasm-tools/tree/main/crates/wit-parser
+wit-component 0.261.0  Apache-2.0 WITH LLVM-exception OR Apache-2.0 OR MIT  [T1]  https://github.com/bytecodealliance/wasm-tools/tree/main/crates/wit-component
+wit-parser 0.261.0  Apache-2.0 WITH LLVM-exception OR Apache-2.0 OR MIT  [T1]  https://github.com/bytecodealliance/wasm-tools/tree/main/crates/wit-parser
 witx 0.9.1  Apache-2.0  [T2]  https://github.com/WebAssembly/WASI
 writeable 0.6.3  Unicode-3.0  [T16]  https://github.com/unicode-org/icu4x
 wyz 0.5.1  MIT  [T5]  https://github.com/myrrlyn/wyz
+x25519-dalek 3.0.0  BSD-3-Clause  [T4]  https://github.com/dalek-cryptography/curve25519-dalek/tree/main/x25519-dalek
 xattr 1.6.1  MIT OR Apache-2.0  [T1]  https://github.com/Stebalien/xattr  (on aarch64-apple-darwin, x86_64-unknown-linux-gnu, aarch64-unknown-linux-gnu only)
 yoke 0.8.2  Unicode-3.0  [T16]  https://github.com/unicode-org/icu4x
 yoke-derive 0.8.2  Unicode-3.0  [T16]  https://github.com/unicode-org/icu4x
@@ -2032,7 +2121,7 @@ zeroize_derive 1.4.3  Apache-2.0 OR MIT  [T5]  https://github.com/RustCrypto/uti
 zerotrie 0.2.4  Unicode-3.0  [T16]  https://github.com/unicode-org/icu4x
 zerovec 0.11.6  Unicode-3.0  [T16]  https://github.com/unicode-org/icu4x
 zerovec-derive 0.11.3  Unicode-3.0  [T16]  https://github.com/unicode-org/icu4x
-zip 9.0.5  MIT  [T3]  https://github.com/zip-rs/zip2
+zip 9.4.1  MIT  [T3]  https://github.com/zip-rs/zip2
 zlib-rs 0.6.8  Zlib  [T15]  https://github.com/trifectatechfoundation/zlib-rs
 zmij 1.0.21  MIT  [T1]  https://github.com/dtolnay/zmij
 zopfli 0.8.3  Apache-2.0  [T61]  https://github.com/zopfli-rs/zopfli
@@ -2043,15 +2132,15 @@ zstd-sys 2.1.2+zstd.1.5.7  BSD-3-Clause  [T62, T63, T53]  https://github.com/gys
 ## kubo
 
 contrib.go.opencensus.io/exporter/prometheus v0.4.2  Apache-2.0  [T2]  https://github.com/census-ecosystem/opencensus-go-exporter-prometheus/blob/v0.4.2/LICENSE
-filippo.io/bigmod v0.1.1-0.20260103110540-f8a47775ebe5  BSD-3-Clause  [T75]  https://github.com/FiloSottile/bigmod/blob/f8a47775ebe5/LICENSE
-filippo.io/keygen v0.0.0-20260114151900-8e2790ea4c5b  ISC  [T76]  https://github.com/FiloSottile/keygen/blob/8e2790ea4c5b/LICENSE
-github.com/AndreasBriese/bbloom v0.0.0-20190825152654-46b345b51c96  MIT  [T77]  https://github.com/AndreasBriese/bbloom/blob/46b345b51c96/LICENSE
-github.com/Jorropo/jsync v1.0.1  Apache-2.0  [T78]  https://github.com/Jorropo/jsync/blob/v1.0.1/LICENSE-APACHE
+filippo.io/bigmod v0.1.1-0.20260103110540-f8a47775ebe5  BSD-3-Clause  [T80]  https://github.com/FiloSottile/bigmod/blob/f8a47775ebe5/LICENSE
+filippo.io/keygen v0.0.0-20260114151900-8e2790ea4c5b  ISC  [T81]  https://github.com/FiloSottile/keygen/blob/8e2790ea4c5b/LICENSE
+github.com/AndreasBriese/bbloom v0.0.0-20190825152654-46b345b51c96  MIT  [T82]  https://github.com/AndreasBriese/bbloom/blob/46b345b51c96/LICENSE
+github.com/Jorropo/jsync v1.0.1  Apache-2.0  [T83]  https://github.com/Jorropo/jsync/blob/v1.0.1/LICENSE-APACHE
 github.com/RaduBerinde/axisds v0.1.0  Apache-2.0  [T2]  https://github.com/RaduBerinde/axisds/blob/v0.1.0/LICENSE
 github.com/RaduBerinde/btreemap v0.0.0-20250419174037-3d62b7205d54  Apache-2.0  [T2]  https://github.com/RaduBerinde/btreemap/blob/3d62b7205d54/LICENSE
 github.com/VividCortex/ewma v1.2.0  MIT  [T66]  https://github.com/VividCortex/ewma/blob/v1.2.0/LICENSE
 github.com/alecthomas/units v0.0.0-20240927000941-0f3dac36c52b  MIT  [T1]  https://github.com/alecthomas/units/blob/0f3dac36c52b/COPYING
-github.com/alexbrainman/goissue34681 v0.0.0-20191006012335-3fc7a47baff5  BSD-3-Clause  [T79]  (on x86_64-pc-windows-msvc only)
+github.com/alexbrainman/goissue34681 v0.0.0-20191006012335-3fc7a47baff5  BSD-3-Clause  [T84]  (on x86_64-pc-windows-msvc only)
 github.com/anmitsu/go-shlex v0.0.0-20161002113705-648efa622239  MIT  [T1]  https://github.com/anmitsu/go-shlex/blob/648efa622239/LICENSE
 github.com/benbjohnson/clock v1.3.5  MIT  [T3]  https://github.com/benbjohnson/clock/blob/v1.3.5/LICENSE
 github.com/beorn7/perks v1.0.1  MIT  [T1]  https://github.com/beorn7/perks/blob/v1.0.1/LICENSE
@@ -2063,58 +2152,58 @@ github.com/cenkalti/backoff/v5 v5.0.3  MIT  [T3]  https://github.com/cenkalti/ba
 github.com/ceramicnetwork/go-dag-jose v0.1.1  MIT  [T3]  https://github.com/ceramicnetwork/go-dag-jose/blob/v0.1.1/LICENSE
 github.com/cespare/xxhash v1.1.0  MIT  [T5]  https://github.com/cespare/xxhash/blob/v1.1.0/LICENSE.txt
 github.com/cespare/xxhash/v2 v2.3.0  MIT  [T5]  https://github.com/cespare/xxhash/blob/v2.3.0/LICENSE.txt
-github.com/cheggaaa/pb/v3 v3.1.7  BSD-3-Clause  [T80]  https://github.com/cheggaaa/pb/blob/v3.1.7/v3/LICENSE
+github.com/cheggaaa/pb/v3 v3.1.7  BSD-3-Clause  [T85]  https://github.com/cheggaaa/pb/blob/v3.1.7/v3/LICENSE
 github.com/cockroachdb/crlib v0.0.0-20241112164430-1264a2edc35b  Apache-2.0  [T2]  https://github.com/cockroachdb/crlib/blob/1264a2edc35b/LICENSE
 github.com/cockroachdb/errors v1.11.3  Apache-2.0  [T2]  https://github.com/cockroachdb/errors/blob/v1.11.3/LICENSE
 github.com/cockroachdb/logtags v0.0.0-20230118201751-21c54148d20b  Apache-2.0  [T2]  https://github.com/cockroachdb/logtags/blob/21c54148d20b/LICENSE
-github.com/cockroachdb/pebble/v2 v2.1.5  BSD-3-Clause  [T75]  https://github.com/cockroachdb/pebble/blob/v2.1.5/LICENSE
+github.com/cockroachdb/pebble/v2 v2.1.5  BSD-3-Clause  [T80]  https://github.com/cockroachdb/pebble/blob/v2.1.5/LICENSE
 github.com/cockroachdb/redact v1.1.5  Apache-2.0  [T2]  https://github.com/cockroachdb/redact/blob/v1.1.5/LICENSE
-github.com/cockroachdb/swiss v0.0.0-20251224182025-b0f6560f979b  Apache-2.0  [T81]  https://github.com/cockroachdb/swiss/blob/b0f6560f979b/LICENSE
+github.com/cockroachdb/swiss v0.0.0-20251224182025-b0f6560f979b  Apache-2.0  [T86]  https://github.com/cockroachdb/swiss/blob/b0f6560f979b/LICENSE
 github.com/cockroachdb/tokenbucket v0.0.0-20230807174530-cc333fc44b06  Apache-2.0  [T2]  https://github.com/cockroachdb/tokenbucket/blob/cc333fc44b06/LICENSE
-github.com/coreos/go-systemd/v22 v22.7.0  Apache-2.0  [T82]  https://github.com/coreos/go-systemd/blob/v22.7.0/LICENSE  (on x86_64-unknown-linux-gnu, aarch64-unknown-linux-gnu only)
+github.com/coreos/go-systemd/v22 v22.7.0  Apache-2.0  [T87]  https://github.com/coreos/go-systemd/blob/v22.7.0/LICENSE  (on x86_64-unknown-linux-gnu, aarch64-unknown-linux-gnu only)
 github.com/crackcomm/go-gitignore v0.0.0-20241020182519-7843d2ba8fdf  MIT  [T3]  https://github.com/crackcomm/go-gitignore/blob/7843d2ba8fdf/LICENSE
 github.com/cskr/pubsub v1.0.2  BSD-2-Clause  [T48]  https://github.com/cskr/pubsub/blob/v1.0.2/LICENSE
 github.com/davidlazar/go-crypto v0.0.0-20200604182044-b73af7476f6c  MIT  [T1]  https://github.com/davidlazar/go-crypto/blob/b73af7476f6c/LICENSE
-github.com/decred/dcrd/dcrec/secp256k1/v4 v4.4.1  ISC  [T83]  https://github.com/decred/dcrd/blob/dcrec/secp256k1/v4.4.1/dcrec/secp256k1/LICENSE
+github.com/decred/dcrd/dcrec/secp256k1/v4 v4.4.1  ISC  [T88]  https://github.com/decred/dcrd/blob/dcrec/secp256k1/v4.4.1/dcrec/secp256k1/LICENSE
 github.com/dgraph-io/badger v1.6.2  Apache-2.0  [T47]  https://github.com/dgraph-io/badger/blob/v1.6.2/LICENSE
-github.com/dgraph-io/ristretto v0.0.2  MIT  [T84]  https://github.com/dgraph-io/ristretto/blob/v0.0.2/z/LICENSE
-github.com/dunglas/httpsfv v1.1.0  BSD-3-Clause  [T75]  https://github.com/dunglas/httpsfv/blob/v1.1.0/LICENSE
-github.com/dustin/go-humanize v1.0.1  MIT  [T85]  https://github.com/dustin/go-humanize/blob/v1.0.1/LICENSE
+github.com/dgraph-io/ristretto v0.0.2  MIT  [T89]  https://github.com/dgraph-io/ristretto/blob/v0.0.2/z/LICENSE
+github.com/dunglas/httpsfv v1.1.0  BSD-3-Clause  [T80]  https://github.com/dunglas/httpsfv/blob/v1.1.0/LICENSE
+github.com/dustin/go-humanize v1.0.1  MIT  [T90]  https://github.com/dustin/go-humanize/blob/v1.0.1/LICENSE
 github.com/elgris/jsondiff v0.0.0-20160530203242-765b5c24c302  MIT  [T3]  https://github.com/elgris/jsondiff/blob/765b5c24c302/LICENSE
-github.com/facebookgo/atomicfile v0.0.0-20151019160806-2de1f203e7d5  BSD-3-Clause  [T86]  https://github.com/facebookgo/atomicfile/blob/2de1f203e7d5/license
+github.com/facebookgo/atomicfile v0.0.0-20151019160806-2de1f203e7d5  BSD-3-Clause  [T91]  https://github.com/facebookgo/atomicfile/blob/2de1f203e7d5/license
 github.com/fatih/color v1.18.0  MIT  [T3]  https://github.com/fatih/color/blob/v1.18.0/LICENSE.md
 github.com/felixge/httpsnoop v1.0.4  MIT  [T1]  https://github.com/felixge/httpsnoop/blob/v1.0.4/LICENSE.txt
 github.com/filecoin-project/go-clock v0.1.0  MIT  [T3]  https://github.com/filecoin-project/go-clock/blob/v0.1.0/LICENSE
-github.com/flynn/noise v1.1.0  BSD-3-Clause  [T87]  https://github.com/flynn/noise/blob/v1.1.0/LICENSE
-github.com/fsnotify/fsnotify v1.10.1  BSD-3-Clause  [T75]  https://github.com/fsnotify/fsnotify/blob/v1.10.1/LICENSE
+github.com/flynn/noise v1.1.0  BSD-3-Clause  [T92]  https://github.com/flynn/noise/blob/v1.1.0/LICENSE
+github.com/fsnotify/fsnotify v1.10.1  BSD-3-Clause  [T80]  https://github.com/fsnotify/fsnotify/blob/v1.10.1/LICENSE
 github.com/gabriel-vasile/mimetype v1.4.13  MIT  [T5]  https://github.com/gabriel-vasile/mimetype/blob/v1.4.13/LICENSE
 github.com/gammazero/chanqueue v1.1.2  MIT  [T5]  https://github.com/gammazero/chanqueue/blob/v1.1.2/LICENSE
 github.com/gammazero/deque v1.2.1  MIT  [T5]  https://github.com/gammazero/deque/blob/v1.2.1/LICENSE
 github.com/getsentry/sentry-go v0.27.0  MIT  [T5]  https://github.com/getsentry/sentry-go/blob/v0.27.0/LICENSE
-github.com/go-jose/go-jose/v4 v4.1.4  BSD-3-Clause  [T75]  https://github.com/go-jose/go-jose/blob/v4.1.4/json/LICENSE
+github.com/go-jose/go-jose/v4 v4.1.4  BSD-3-Clause  [T80]  https://github.com/go-jose/go-jose/blob/v4.1.4/json/LICENSE
 github.com/go-kit/log v0.2.1  MIT  [T5]  https://github.com/go-kit/log/blob/v0.2.1/LICENSE
 github.com/go-logfmt/logfmt v0.6.0  MIT  [T3]  https://github.com/go-logfmt/logfmt/blob/v0.6.0/LICENSE
 github.com/go-logr/logr v1.4.3  Apache-2.0  [T14]  https://github.com/go-logr/logr/blob/v1.4.3/LICENSE
 github.com/go-logr/stdr v1.2.2  Apache-2.0  [T2]  https://github.com/go-logr/stdr/blob/v1.2.2/LICENSE
-github.com/gogo/protobuf v1.3.2  BSD-3-Clause  [T88]  https://github.com/gogo/protobuf/blob/v1.3.2/LICENSE
-github.com/golang/groupcache v0.0.0-20210331224755-41bb18bfe9da  Apache-2.0  [T82]  https://github.com/golang/groupcache/blob/41bb18bfe9da/LICENSE
-github.com/golang/protobuf v1.5.4  BSD-3-Clause  [T75]  https://github.com/golang/protobuf/blob/v1.5.4/LICENSE
-github.com/golang/snappy v0.0.5-0.20231225225746-43d5d4cd4e0e  BSD-3-Clause  [T75]  https://github.com/golang/snappy/blob/43d5d4cd4e0e/LICENSE
-github.com/google/gopacket v1.1.19  BSD-3-Clause  [T89]  https://github.com/google/gopacket/blob/v1.1.19/LICENSE
-github.com/google/uuid v1.6.0  BSD-3-Clause  [T75]  https://github.com/google/uuid/blob/v1.6.0/LICENSE
-github.com/gorilla/mux v1.8.1  BSD-3-Clause  [T75]  https://github.com/gorilla/mux/blob/v1.8.1/LICENSE
-github.com/gorilla/websocket v1.5.4-0.20250319132907-e064f32e3674  BSD-2-Clause  [T90]  https://github.com/gorilla/websocket/blob/e064f32e3674/LICENSE
-github.com/grpc-ecosystem/grpc-gateway/v2 v2.28.0  BSD-3-Clause  [T91]  https://github.com/grpc-ecosystem/grpc-gateway/blob/v2.28.0/LICENSE
+github.com/gogo/protobuf v1.3.2  BSD-3-Clause  [T93]  https://github.com/gogo/protobuf/blob/v1.3.2/LICENSE
+github.com/golang/groupcache v0.0.0-20210331224755-41bb18bfe9da  Apache-2.0  [T87]  https://github.com/golang/groupcache/blob/41bb18bfe9da/LICENSE
+github.com/golang/protobuf v1.5.4  BSD-3-Clause  [T80]  https://github.com/golang/protobuf/blob/v1.5.4/LICENSE
+github.com/golang/snappy v0.0.5-0.20231225225746-43d5d4cd4e0e  BSD-3-Clause  [T80]  https://github.com/golang/snappy/blob/43d5d4cd4e0e/LICENSE
+github.com/google/gopacket v1.1.19  BSD-3-Clause  [T94]  https://github.com/google/gopacket/blob/v1.1.19/LICENSE
+github.com/google/uuid v1.6.0  BSD-3-Clause  [T80]  https://github.com/google/uuid/blob/v1.6.0/LICENSE
+github.com/gorilla/mux v1.8.1  BSD-3-Clause  [T80]  https://github.com/gorilla/mux/blob/v1.8.1/LICENSE
+github.com/gorilla/websocket v1.5.4-0.20250319132907-e064f32e3674  BSD-2-Clause  [T95]  https://github.com/gorilla/websocket/blob/e064f32e3674/LICENSE
+github.com/grpc-ecosystem/grpc-gateway/v2 v2.28.0  BSD-3-Clause  [T96]  https://github.com/grpc-ecosystem/grpc-gateway/blob/v2.28.0/LICENSE
 github.com/guillaumemichel/reservedpool v0.3.0  MIT  [T5]  https://github.com/guillaumemichel/reservedpool/blob/v0.3.0/LICENSE
-github.com/hanwen/go-fuse/v2 v2.10.1  BSD-3-Clause  [T92]  https://github.com/hanwen/go-fuse/blob/v2.10.1/LICENSE  (on aarch64-apple-darwin, x86_64-unknown-linux-gnu, aarch64-unknown-linux-gnu only)
-github.com/hashicorp/go-version v1.9.0  MPL-2.0  [T93]  https://github.com/hashicorp/go-version/blob/v1.9.0/LICENSE
-github.com/hashicorp/golang-lru v1.0.2  MPL-2.0  [T94]  https://github.com/hashicorp/golang-lru/blob/v1.0.2/LICENSE
-github.com/hashicorp/golang-lru/v2 v2.0.7  MPL-2.0  [T94]  https://github.com/hashicorp/golang-lru/blob/v2.0.7/LICENSE
-github.com/huin/goupnp v1.3.0  BSD-2-Clause  [T95]  https://github.com/huin/goupnp/blob/v1.3.0/LICENSE
+github.com/hanwen/go-fuse/v2 v2.10.1  BSD-3-Clause  [T97]  https://github.com/hanwen/go-fuse/blob/v2.10.1/LICENSE  (on aarch64-apple-darwin, x86_64-unknown-linux-gnu, aarch64-unknown-linux-gnu only)
+github.com/hashicorp/go-version v1.9.0  MPL-2.0  [T98]  https://github.com/hashicorp/go-version/blob/v1.9.0/LICENSE
+github.com/hashicorp/golang-lru v1.0.2  MPL-2.0  [T99]  https://github.com/hashicorp/golang-lru/blob/v1.0.2/LICENSE
+github.com/hashicorp/golang-lru/v2 v2.0.7  MPL-2.0  [T99]  https://github.com/hashicorp/golang-lru/blob/v2.0.7/LICENSE
+github.com/huin/goupnp v1.3.0  BSD-2-Clause  [T100]  https://github.com/huin/goupnp/blob/v1.3.0/LICENSE
 github.com/ipfs-shipyard/nopfs v0.0.14  Apache-2.0  [T2]  https://github.com/ipfs-shipyard/nopfs/blob/v0.0.14/LICENSE
 github.com/ipfs-shipyard/nopfs/ipfs v0.25.0  Apache-2.0  [T2]  https://github.com/ipfs-shipyard/nopfs/blob/ipfs/v0.25.0/ipfs/LICENSE
 github.com/ipfs/bbloom v0.1.0  MIT  [T5]  https://github.com/ipfs/bbloom/blob/v0.1.0/LICENSE
-github.com/ipfs/boxo v0.40.0  Apache-2.0  [T96]  https://github.com/ipfs/boxo/blob/v0.40.0/LICENSE.md
+github.com/ipfs/boxo v0.40.0  Apache-2.0  [T101]  https://github.com/ipfs/boxo/blob/v0.40.0/LICENSE.md
 github.com/ipfs/go-bitfield v1.1.0  MIT  [T3]  https://github.com/ipfs/go-bitfield/blob/v1.1.0/LICENSE-MIT
 github.com/ipfs/go-block-format v0.2.3  MIT  [T3]  https://github.com/ipfs/go-block-format/blob/v0.2.3/LICENSE
 github.com/ipfs/go-cid v0.6.1  MIT  [T3]  https://github.com/ipfs/go-cid/blob/v0.6.1/LICENSE
@@ -2125,30 +2214,30 @@ github.com/ipfs/go-ds-flatfs v0.6.0  MIT  [T66]  https://github.com/ipfs/go-ds-f
 github.com/ipfs/go-ds-leveldb v0.5.2  MIT  [T66]  https://github.com/ipfs/go-ds-leveldb/blob/v0.5.2/LICENSE
 github.com/ipfs/go-ds-measure v0.2.2  MIT  [T66]  https://github.com/ipfs/go-ds-measure/blob/v0.2.2/LICENSE
 github.com/ipfs/go-ds-pebble v0.5.11  MIT  [T1]  https://github.com/ipfs/go-ds-pebble/blob/v0.5.11/LICENSE-MIT
-github.com/ipfs/go-dsqueue v0.2.0  Apache-2.0  [T97]  https://github.com/ipfs/go-dsqueue/blob/v0.2.0/LICENSE.md
+github.com/ipfs/go-dsqueue v0.2.0  Apache-2.0  [T102]  https://github.com/ipfs/go-dsqueue/blob/v0.2.0/LICENSE.md
 github.com/ipfs/go-fs-lock v0.1.1  MIT  [T3]  https://github.com/ipfs/go-fs-lock/blob/v0.1.1/LICENSE
 github.com/ipfs/go-ipfs-cmds v0.16.1  MIT  [T3]  https://github.com/ipfs/go-ipfs-cmds/blob/v0.16.1/LICENSE
 github.com/ipfs/go-ipfs-ds-help v1.1.1  MIT  [T5]  https://github.com/ipfs/go-ipfs-ds-help/blob/v1.1.1/LICENSE
 github.com/ipfs/go-ipfs-pq v0.0.4  MIT  [T5]  https://github.com/ipfs/go-ipfs-pq/blob/v0.0.4/LICENSE
-github.com/ipfs/go-ipfs-redirects-file v0.1.2  MIT  [T98]  https://github.com/ipfs/go-ipfs-redirects-file/blob/v0.1.2/LICENSE
+github.com/ipfs/go-ipfs-redirects-file v0.1.2  MIT  [T103]  https://github.com/ipfs/go-ipfs-redirects-file/blob/v0.1.2/LICENSE
 github.com/ipfs/go-ipld-cbor v0.2.1  MIT  [T3]  https://github.com/ipfs/go-ipld-cbor/blob/v0.2.1/LICENSE
 github.com/ipfs/go-ipld-format v0.6.3  MIT  [T3]  https://github.com/ipfs/go-ipld-format/blob/v0.6.3/LICENSE
 github.com/ipfs/go-ipld-git v0.1.1  MIT  [T3]  https://github.com/ipfs/go-ipld-git/blob/v0.1.1/LICENSE
-github.com/ipfs/go-ipld-legacy v0.3.0  Apache-2.0  [T96]  https://github.com/ipfs/go-ipld-legacy/blob/v0.3.0/LICENSE.md
-github.com/ipfs/go-libdht v0.5.0  Apache-2.0  [T96]  https://github.com/ipfs/go-libdht/blob/v0.5.0/LICENSE.md
+github.com/ipfs/go-ipld-legacy v0.3.0  Apache-2.0  [T101]  https://github.com/ipfs/go-ipld-legacy/blob/v0.3.0/LICENSE.md
+github.com/ipfs/go-libdht v0.5.0  Apache-2.0  [T101]  https://github.com/ipfs/go-libdht/blob/v0.5.0/LICENSE.md
 github.com/ipfs/go-log/v2 v2.9.2  MIT  [T3]  https://github.com/ipfs/go-log/blob/v2.9.2/LICENSE
 github.com/ipfs/go-metrics-interface v0.3.0  MIT  [T3]  https://github.com/ipfs/go-metrics-interface/blob/v0.3.0/LICENSE
 github.com/ipfs/go-metrics-prometheus v0.1.0  MIT  [T3]  https://github.com/ipfs/go-metrics-prometheus/blob/v0.1.0/LICENSE
 github.com/ipfs/go-peertaskqueue v0.8.3  MIT  [T1]  https://github.com/ipfs/go-peertaskqueue/blob/v0.8.3/LICENSE-MIT
-github.com/ipfs/go-test v0.3.0  Apache-2.0  [T96]  https://github.com/ipfs/go-test/blob/v0.3.0/LICENSE.md
-github.com/ipfs/go-unixfsnode v1.10.4  Apache-2.0  [T96]  https://github.com/ipfs/go-unixfsnode/blob/v1.10.4/LICENSE.md
-github.com/ipld/go-car/v2 v2.16.1-0.20260428045700-c4b9f366f20c  Apache-2.0  [T96]  https://github.com/ipld/go-car/blob/c4b9f366f20c/v2/LICENSE.md
+github.com/ipfs/go-test v0.3.0  Apache-2.0  [T101]  https://github.com/ipfs/go-test/blob/v0.3.0/LICENSE.md
+github.com/ipfs/go-unixfsnode v1.10.4  Apache-2.0  [T101]  https://github.com/ipfs/go-unixfsnode/blob/v1.10.4/LICENSE.md
+github.com/ipld/go-car/v2 v2.16.1-0.20260428045700-c4b9f366f20c  Apache-2.0  [T101]  https://github.com/ipld/go-car/blob/c4b9f366f20c/v2/LICENSE.md
 github.com/ipld/go-codec-dagpb v1.7.0  MIT  [T1]  https://github.com/ipld/go-codec-dagpb/blob/v1.7.0/LICENSE-MIT
 github.com/ipld/go-ipld-prime v0.23.0  MIT  [T3]  https://github.com/ipld/go-ipld-prime/blob/v0.23.0/LICENSE
-github.com/ipshipyard/p2p-forge v0.9.0  Apache-2.0  [T99]  https://github.com/ipshipyard/p2p-forge/blob/v0.9.0/client/LICENSE.md
-github.com/jackpal/go-nat-pmp v1.0.2  Apache-2.0  [T100]
+github.com/ipshipyard/p2p-forge v0.9.0  Apache-2.0  [T104]  https://github.com/ipshipyard/p2p-forge/blob/v0.9.0/client/LICENSE.md
+github.com/jackpal/go-nat-pmp v1.0.2  Apache-2.0  [T105]
 github.com/jbenet/go-temp-err-catcher v0.1.0  MIT  [T3]  https://github.com/jbenet/go-temp-err-catcher/blob/v0.1.0/LICENSE
-github.com/klauspost/compress v1.18.4  MIT  [T101]  https://github.com/klauspost/compress/blob/v1.18.4/LICENSE
+github.com/klauspost/compress v1.18.4  MIT  [T106]  https://github.com/klauspost/compress/blob/v1.18.4/LICENSE
 github.com/klauspost/cpuid/v2 v2.3.0  MIT  [T3]  https://github.com/klauspost/cpuid/blob/v2.3.0/LICENSE
 github.com/koron/go-ssdp v0.0.6  MIT  [T3]  https://github.com/koron/go-ssdp/blob/v0.0.6/LICENSE
 github.com/kr/pretty v0.3.1  MIT  [T1]  https://github.com/kr/pretty/blob/v0.3.1/License
@@ -2170,25 +2259,25 @@ github.com/libp2p/go-libp2p-record v0.3.1  MIT  [T5]  https://github.com/libp2p/
 github.com/libp2p/go-libp2p-routing-helpers v0.7.5  MIT  [T3]  https://github.com/libp2p/go-libp2p-routing-helpers/blob/v0.7.5/LICENSE
 github.com/libp2p/go-libp2p-xor v0.1.0  MIT  [T3]  https://github.com/libp2p/go-libp2p-xor/blob/v0.1.0/LICENSE
 github.com/libp2p/go-msgio v0.3.0  MIT  [T3]  https://github.com/libp2p/go-msgio/blob/v0.3.0/LICENSE
-github.com/libp2p/go-netroute v0.4.0  BSD-3-Clause  [T89]  https://github.com/libp2p/go-netroute/blob/v0.4.0/LICENSE
-github.com/libp2p/go-reuseport v0.4.0  ISC  [T102]  https://github.com/libp2p/go-reuseport/blob/v0.4.0/LICENSE
+github.com/libp2p/go-netroute v0.4.0  BSD-3-Clause  [T94]  https://github.com/libp2p/go-netroute/blob/v0.4.0/LICENSE
+github.com/libp2p/go-reuseport v0.4.0  ISC  [T107]  https://github.com/libp2p/go-reuseport/blob/v0.4.0/LICENSE
 github.com/libp2p/go-socket-activation v0.1.1  MIT  [T3]  https://github.com/libp2p/go-socket-activation/blob/v0.1.1/LICENSE
-github.com/libp2p/go-yamux/v5 v5.0.1  MPL-2.0  [T94]  https://github.com/libp2p/go-yamux/blob/v5.0.1/LICENSE
-github.com/libp2p/zeroconf/v2 v2.2.0  MIT  [T103]  https://github.com/libp2p/zeroconf/blob/v2.2.0/LICENSE
-github.com/marten-seemann/tcp v0.0.0-20210406111302-dfbc87cc63fd  BSD-2-Clause  [T95]  https://github.com/marten-seemann/tcp/blob/dfbc87cc63fd/LICENSE  (on aarch64-apple-darwin, x86_64-unknown-linux-gnu, aarch64-unknown-linux-gnu only)
+github.com/libp2p/go-yamux/v5 v5.0.1  MPL-2.0  [T99]  https://github.com/libp2p/go-yamux/blob/v5.0.1/LICENSE
+github.com/libp2p/zeroconf/v2 v2.2.0  MIT  [T108]  https://github.com/libp2p/zeroconf/blob/v2.2.0/LICENSE
+github.com/marten-seemann/tcp v0.0.0-20210406111302-dfbc87cc63fd  BSD-2-Clause  [T100]  https://github.com/marten-seemann/tcp/blob/dfbc87cc63fd/LICENSE  (on aarch64-apple-darwin, x86_64-unknown-linux-gnu, aarch64-unknown-linux-gnu only)
 github.com/mattn/go-colorable v0.1.14  MIT  [T3]  https://github.com/mattn/go-colorable/blob/v0.1.14/LICENSE
-github.com/mattn/go-isatty v0.0.22  MIT  [T104]  https://github.com/mattn/go-isatty/blob/v0.0.22/LICENSE
+github.com/mattn/go-isatty v0.0.22  MIT  [T109]  https://github.com/mattn/go-isatty/blob/v0.0.22/LICENSE
 github.com/mattn/go-runewidth v0.0.16  MIT  [T3]  https://github.com/mattn/go-runewidth/blob/v0.0.16/LICENSE
 github.com/mgutz/ansi v0.0.0-20170206155736-9520e82c474b  MIT  [T3]  https://github.com/mgutz/ansi/blob/9520e82c474b/LICENSE
 github.com/mholt/acmez/v3 v3.1.6  Apache-2.0  [T2]  https://github.com/mholt/acmez/blob/v3.1.6/LICENSE
 github.com/miekg/dns v1.1.72  BSD-3-Clause  [T53]  https://github.com/miekg/dns/blob/v1.1.72/LICENSE
-github.com/mikioh/tcpinfo v0.0.0-20190314235526-30a79bb1804b  BSD-2-Clause  [T95]  https://github.com/mikioh/tcpinfo/blob/30a79bb1804b/LICENSE  (on aarch64-apple-darwin, x86_64-unknown-linux-gnu, aarch64-unknown-linux-gnu only)
-github.com/mikioh/tcpopt v0.0.0-20190314235656-172688c1accc  BSD-2-Clause  [T95]  https://github.com/mikioh/tcpopt/blob/172688c1accc/LICENSE  (on aarch64-apple-darwin, x86_64-unknown-linux-gnu, aarch64-unknown-linux-gnu only)
+github.com/mikioh/tcpinfo v0.0.0-20190314235526-30a79bb1804b  BSD-2-Clause  [T100]  https://github.com/mikioh/tcpinfo/blob/30a79bb1804b/LICENSE  (on aarch64-apple-darwin, x86_64-unknown-linux-gnu, aarch64-unknown-linux-gnu only)
+github.com/mikioh/tcpopt v0.0.0-20190314235656-172688c1accc  BSD-2-Clause  [T100]  https://github.com/mikioh/tcpopt/blob/172688c1accc/LICENSE  (on aarch64-apple-darwin, x86_64-unknown-linux-gnu, aarch64-unknown-linux-gnu only)
 github.com/minio/minlz v1.0.1-0.20250507153514-87eb42fe8882  Apache-2.0  [T47]  https://github.com/minio/minlz/blob/87eb42fe8882/LICENSE
 github.com/minio/sha256-simd v1.0.1  Apache-2.0  [T2]  https://github.com/minio/sha256-simd/blob/v1.0.1/LICENSE
 github.com/mr-tron/base58 v1.3.0  MIT  [T5]  https://github.com/mr-tron/base58/blob/v1.3.0/LICENSE
-github.com/multiformats/go-base32 v0.1.0  BSD-3-Clause  [T75]  https://github.com/multiformats/go-base32/blob/v0.1.0/LICENSE
-github.com/multiformats/go-base36 v0.2.0  Apache-2.0  [T105]
+github.com/multiformats/go-base32 v0.1.0  BSD-3-Clause  [T80]  https://github.com/multiformats/go-base32/blob/v0.1.0/LICENSE
+github.com/multiformats/go-base36 v0.2.0  Apache-2.0  [T110]
 github.com/multiformats/go-multiaddr v0.16.1  MIT  [T3]  https://github.com/multiformats/go-multiaddr/blob/v0.16.1/LICENSE
 github.com/multiformats/go-multiaddr-dns v0.5.0  MIT  [T3]  https://github.com/multiformats/go-multiaddr-dns/blob/v0.5.0/LICENSE
 github.com/multiformats/go-multiaddr-fmt v0.1.0  MIT  [T3]  https://github.com/multiformats/go-multiaddr-fmt/blob/v0.1.0/LICENSE
@@ -2197,10 +2286,10 @@ github.com/multiformats/go-multicodec v0.10.0  MIT  [T3]  https://github.com/mul
 github.com/multiformats/go-multihash v0.2.3  MIT  [T3]  https://github.com/multiformats/go-multihash/blob/v0.2.3/LICENSE
 github.com/multiformats/go-multistream v0.6.1  MIT  [T3]  https://github.com/multiformats/go-multistream/blob/v0.6.1/LICENSE
 github.com/multiformats/go-varint v0.1.0  MIT  [T3]  https://github.com/multiformats/go-varint/blob/v0.1.0/LICENSE
-github.com/munnerz/goautoneg v0.0.0-20191010083416-a7dc8b61c822  BSD-3-Clause  [T106]  https://github.com/munnerz/goautoneg/blob/a7dc8b61c822/LICENSE
-github.com/opentracing/opentracing-go v1.2.0  Apache-2.0  [T107]  https://github.com/opentracing/opentracing-go/blob/v1.2.0/LICENSE
-github.com/pbnjay/memory v0.0.0-20210728143218-7b4eea64cf58  BSD-3-Clause  [T108]  https://github.com/pbnjay/memory/blob/7b4eea64cf58/LICENSE
-github.com/petar/GoLLRB v0.0.0-20210522233825-ae3b015fd3e9  BSD-3-Clause  [T109]  https://github.com/petar/GoLLRB/blob/ae3b015fd3e9/LICENSE
+github.com/munnerz/goautoneg v0.0.0-20191010083416-a7dc8b61c822  BSD-3-Clause  [T111]  https://github.com/munnerz/goautoneg/blob/a7dc8b61c822/LICENSE
+github.com/opentracing/opentracing-go v1.2.0  Apache-2.0  [T112]  https://github.com/opentracing/opentracing-go/blob/v1.2.0/LICENSE
+github.com/pbnjay/memory v0.0.0-20210728143218-7b4eea64cf58  BSD-3-Clause  [T113]  https://github.com/pbnjay/memory/blob/7b4eea64cf58/LICENSE
+github.com/petar/GoLLRB v0.0.0-20210522233825-ae3b015fd3e9  BSD-3-Clause  [T114]  https://github.com/petar/GoLLRB/blob/ae3b015fd3e9/LICENSE
 github.com/pion/datachannel v1.5.10  MIT  [T5]  https://github.com/pion/datachannel/blob/v1.5.10/LICENSE
 github.com/pion/dtls/v3 v3.1.2  MIT  [T5]  https://github.com/pion/dtls/blob/v3.1.2/LICENSE
 github.com/pion/ice/v4 v4.0.10  MIT  [T5]  https://github.com/pion/ice/blob/v4.0.10/LICENSE
@@ -2218,10 +2307,10 @@ github.com/pion/transport/v3 v3.0.7  MIT  [T5]  https://github.com/pion/transpor
 github.com/pion/transport/v4 v4.0.1  MIT  [T5]  https://github.com/pion/transport/blob/v4.0.1/LICENSE
 github.com/pion/turn/v4 v4.0.2  MIT  [T5]  https://github.com/pion/turn/blob/v4.0.2/LICENSE
 github.com/pion/webrtc/v4 v4.1.2  MIT  [T5]  https://github.com/pion/webrtc/blob/v4.1.2/LICENSE
-github.com/pkg/errors v0.9.1  BSD-2-Clause  [T95]  https://github.com/pkg/errors/blob/v0.9.1/LICENSE
+github.com/pkg/errors v0.9.1  BSD-2-Clause  [T100]  https://github.com/pkg/errors/blob/v0.9.1/LICENSE
 github.com/polydawn/refmt v0.89.1-0.20231129105047-37766d95467a  MIT  [T3]  https://github.com/polydawn/refmt/blob/37766d95467a/LICENSE
-github.com/probe-lab/go-libdht v0.4.0  Apache-2.0  [T96]  https://github.com/probe-lab/go-libdht/blob/v0.4.0/LICENSE.md
-github.com/prometheus/client_golang v1.23.2  BSD-3-Clause  [T75]  https://github.com/prometheus/client_golang/blob/v1.23.2/internal/github.com/golang/gddo/LICENSE
+github.com/probe-lab/go-libdht v0.4.0  Apache-2.0  [T101]  https://github.com/probe-lab/go-libdht/blob/v0.4.0/LICENSE.md
+github.com/prometheus/client_golang v1.23.2  BSD-3-Clause  [T80]  https://github.com/prometheus/client_golang/blob/v1.23.2/internal/github.com/golang/gddo/LICENSE
 github.com/prometheus/client_model v0.6.2  Apache-2.0  [T2]  https://github.com/prometheus/client_model/blob/v0.6.2/LICENSE
 github.com/prometheus/common v0.67.5  Apache-2.0  [T2]  https://github.com/prometheus/common/blob/v0.67.5/LICENSE
 github.com/prometheus/otlptranslator v1.0.0  Apache-2.0  [T2]  https://github.com/prometheus/otlptranslator/blob/v1.0.0/LICENSE
@@ -2231,41 +2320,41 @@ github.com/quic-go/qpack v0.6.0  MIT  [T1]  https://github.com/quic-go/qpack/blo
 github.com/quic-go/quic-go v0.59.0  MIT  [T5]  https://github.com/quic-go/quic-go/blob/v0.59.0/LICENSE
 github.com/quic-go/webtransport-go v0.10.0  MIT  [T1]  https://github.com/quic-go/webtransport-go/blob/v0.10.0/LICENSE
 github.com/rivo/uniseg v0.4.7  MIT  [T5]  https://github.com/rivo/uniseg/blob/v0.4.7/LICENSE.txt
-github.com/rogpeppe/go-internal v1.14.1  BSD-3-Clause  [T75]  https://github.com/rogpeppe/go-internal/blob/v1.14.1/LICENSE
+github.com/rogpeppe/go-internal v1.14.1  BSD-3-Clause  [T80]  https://github.com/rogpeppe/go-internal/blob/v1.14.1/LICENSE
 github.com/rs/cors v1.11.1  MIT  [T1]  https://github.com/rs/cors/blob/v1.11.1/LICENSE
-github.com/slok/go-http-metrics v0.13.0  Apache-2.0  [T110]  https://github.com/slok/go-http-metrics/blob/v0.13.0/LICENSE
-github.com/spaolacci/murmur3 v1.1.0  BSD-3-Clause  [T111]  https://github.com/spaolacci/murmur3/blob/v1.1.0/LICENSE
-github.com/syndtr/goleveldb v1.0.1-0.20220721030215-126854af5e6d  BSD-2-Clause  [T95]  https://github.com/syndtr/goleveldb/blob/126854af5e6d/LICENSE
+github.com/slok/go-http-metrics v0.13.0  Apache-2.0  [T115]  https://github.com/slok/go-http-metrics/blob/v0.13.0/LICENSE
+github.com/spaolacci/murmur3 v1.1.0  BSD-3-Clause  [T116]  https://github.com/spaolacci/murmur3/blob/v1.1.0/LICENSE
+github.com/syndtr/goleveldb v1.0.1-0.20220721030215-126854af5e6d  BSD-2-Clause  [T100]  https://github.com/syndtr/goleveldb/blob/126854af5e6d/LICENSE
 github.com/texttheater/golang-levenshtein v1.0.1  MIT  [T3]  https://github.com/texttheater/golang-levenshtein/blob/v1.0.1/LICENSE
 github.com/ucarion/urlpath v0.0.0-20200424170820-7ccc79b76bbb  MIT  [T5]  https://github.com/ucarion/urlpath/blob/7ccc79b76bbb/LICENSE
-github.com/whyrusleeping/base32 v0.0.0-20170828182744-c30ac30633cc  BSD-3-Clause  [T79]
-github.com/whyrusleeping/cbor v0.0.0-20171005072247-63513f603b11  Apache-2.0  [T100]
+github.com/whyrusleeping/base32 v0.0.0-20170828182744-c30ac30633cc  BSD-3-Clause  [T84]
+github.com/whyrusleeping/cbor v0.0.0-20171005072247-63513f603b11  Apache-2.0  [T105]
 github.com/whyrusleeping/cbor-gen v0.3.1  MIT  [T3]  https://github.com/whyrusleeping/cbor-gen/blob/v0.3.1/LICENSE
 github.com/whyrusleeping/chunker v0.0.0-20181014151217-fe64bd25879f  BSD-2-Clause  [T48]  https://github.com/whyrusleeping/chunker/blob/fe64bd25879f/LICENSE
 github.com/whyrusleeping/go-keyspace v0.0.0-20160322163242-5b898ac5add1  MIT  [T3]  https://github.com/whyrusleeping/go-keyspace/blob/5b898ac5add1/LICENSE
 github.com/whyrusleeping/go-sysinfo v0.0.0-20190219211824-4a357d4b90b1  MIT  [T3]  https://github.com/whyrusleeping/go-sysinfo/blob/4a357d4b90b1/LICENSE
 github.com/whyrusleeping/multiaddr-filter v0.0.0-20160516205228-e903e4adabd7  MIT  [T3]  https://github.com/whyrusleeping/multiaddr-filter/blob/e903e4adabd7/LICENSE
 github.com/wlynxg/anet v0.0.5  BSD-3-Clause  [T53]  https://github.com/wlynxg/anet/blob/v0.0.5/LICENSE
-github.com/zeebo/blake3 v0.2.4  CC0-1.0  [T112]  https://github.com/zeebo/blake3/blob/v0.2.4/LICENSE
-go (standard library) go1.26.4  BSD-3-Clause  [T79]  https://go.dev/LICENSE
+github.com/zeebo/blake3 v0.2.4  CC0-1.0  [T117]  https://github.com/zeebo/blake3/blob/v0.2.4/LICENSE
+go (standard library) go1.27.5  BSD-3-Clause  [T84]  https://go.dev/LICENSE
 go.opencensus.io v0.24.0  Apache-2.0  [T2]  https://github.com/census-instrumentation/opencensus-go/blob/v0.24.0/LICENSE
 go.opentelemetry.io/auto/sdk v1.2.1  Apache-2.0  [T2]  https://github.com/open-telemetry/opentelemetry-go-instrumentation/blob/sdk/v1.2.1/sdk/LICENSE
-go.opentelemetry.io/contrib/instrumentation/net/http/otelhttp v0.68.0  Apache-2.0  [T113]  https://github.com/open-telemetry/opentelemetry-go-contrib/blob/instrumentation/net/http/otelhttp/v0.68.0/instrumentation/net/http/otelhttp/LICENSE
-go.opentelemetry.io/contrib/propagators/autoprop v0.68.0  Apache-2.0  [T113]  https://github.com/open-telemetry/opentelemetry-go-contrib/blob/propagators/autoprop/v0.68.0/propagators/autoprop/LICENSE
-go.opentelemetry.io/contrib/propagators/aws v1.43.0  Apache-2.0  [T113]  https://github.com/open-telemetry/opentelemetry-go-contrib/blob/propagators/aws/v1.43.0/propagators/aws/LICENSE
-go.opentelemetry.io/contrib/propagators/b3 v1.43.0  Apache-2.0  [T113]  https://github.com/open-telemetry/opentelemetry-go-contrib/blob/propagators/b3/v1.43.0/propagators/b3/LICENSE
-go.opentelemetry.io/contrib/propagators/jaeger v1.43.0  Apache-2.0  [T113]  https://github.com/open-telemetry/opentelemetry-go-contrib/blob/propagators/jaeger/v1.43.0/propagators/jaeger/LICENSE
-go.opentelemetry.io/contrib/propagators/ot v1.43.0  Apache-2.0  [T113]  https://github.com/open-telemetry/opentelemetry-go-contrib/blob/propagators/ot/v1.43.0/propagators/ot/LICENSE
-go.opentelemetry.io/otel v1.43.0  Apache-2.0  [T113]  https://github.com/open-telemetry/opentelemetry-go/blob/v1.43.0/LICENSE
-go.opentelemetry.io/otel/exporters/otlp/otlptrace v1.42.0  Apache-2.0  [T113]  https://github.com/open-telemetry/opentelemetry-go/blob/exporters/otlp/otlptrace/v1.42.0/exporters/otlp/otlptrace/LICENSE
-go.opentelemetry.io/otel/exporters/otlp/otlptrace/otlptracegrpc v1.42.0  Apache-2.0  [T113]  https://github.com/open-telemetry/opentelemetry-go/blob/exporters/otlp/otlptrace/otlptracegrpc/v1.42.0/exporters/otlp/otlptrace/otlptracegrpc/LICENSE
-go.opentelemetry.io/otel/exporters/otlp/otlptrace/otlptracehttp v1.42.0  Apache-2.0  [T113]  https://github.com/open-telemetry/opentelemetry-go/blob/exporters/otlp/otlptrace/otlptracehttp/v1.42.0/exporters/otlp/otlptrace/otlptracehttp/LICENSE
-go.opentelemetry.io/otel/exporters/prometheus v0.65.0  Apache-2.0  [T113]  https://github.com/open-telemetry/opentelemetry-go/blob/exporters/prometheus/v0.65.0/exporters/prometheus/LICENSE
-go.opentelemetry.io/otel/exporters/stdout/stdouttrace v1.42.0  Apache-2.0  [T113]  https://github.com/open-telemetry/opentelemetry-go/blob/exporters/stdout/stdouttrace/v1.42.0/exporters/stdout/stdouttrace/LICENSE
-go.opentelemetry.io/otel/metric v1.43.0  Apache-2.0  [T113]  https://github.com/open-telemetry/opentelemetry-go/blob/metric/v1.43.0/metric/LICENSE
-go.opentelemetry.io/otel/sdk v1.43.0  Apache-2.0  [T113]  https://github.com/open-telemetry/opentelemetry-go/blob/sdk/v1.43.0/sdk/LICENSE
-go.opentelemetry.io/otel/sdk/metric v1.43.0  Apache-2.0  [T113]  https://github.com/open-telemetry/opentelemetry-go/blob/sdk/metric/v1.43.0/sdk/metric/LICENSE
-go.opentelemetry.io/otel/trace v1.43.0  Apache-2.0  [T113]  https://github.com/open-telemetry/opentelemetry-go/blob/trace/v1.43.0/trace/LICENSE
+go.opentelemetry.io/contrib/instrumentation/net/http/otelhttp v0.68.0  Apache-2.0  [T118]  https://github.com/open-telemetry/opentelemetry-go-contrib/blob/instrumentation/net/http/otelhttp/v0.68.0/instrumentation/net/http/otelhttp/LICENSE
+go.opentelemetry.io/contrib/propagators/autoprop v0.68.0  Apache-2.0  [T118]  https://github.com/open-telemetry/opentelemetry-go-contrib/blob/propagators/autoprop/v0.68.0/propagators/autoprop/LICENSE
+go.opentelemetry.io/contrib/propagators/aws v1.43.0  Apache-2.0  [T118]  https://github.com/open-telemetry/opentelemetry-go-contrib/blob/propagators/aws/v1.43.0/propagators/aws/LICENSE
+go.opentelemetry.io/contrib/propagators/b3 v1.43.0  Apache-2.0  [T118]  https://github.com/open-telemetry/opentelemetry-go-contrib/blob/propagators/b3/v1.43.0/propagators/b3/LICENSE
+go.opentelemetry.io/contrib/propagators/jaeger v1.43.0  Apache-2.0  [T118]  https://github.com/open-telemetry/opentelemetry-go-contrib/blob/propagators/jaeger/v1.43.0/propagators/jaeger/LICENSE
+go.opentelemetry.io/contrib/propagators/ot v1.43.0  Apache-2.0  [T118]  https://github.com/open-telemetry/opentelemetry-go-contrib/blob/propagators/ot/v1.43.0/propagators/ot/LICENSE
+go.opentelemetry.io/otel v1.43.0  Apache-2.0  [T118]  https://github.com/open-telemetry/opentelemetry-go/blob/v1.43.0/LICENSE
+go.opentelemetry.io/otel/exporters/otlp/otlptrace v1.42.0  Apache-2.0  [T118]  https://github.com/open-telemetry/opentelemetry-go/blob/exporters/otlp/otlptrace/v1.42.0/exporters/otlp/otlptrace/LICENSE
+go.opentelemetry.io/otel/exporters/otlp/otlptrace/otlptracegrpc v1.42.0  Apache-2.0  [T118]  https://github.com/open-telemetry/opentelemetry-go/blob/exporters/otlp/otlptrace/otlptracegrpc/v1.42.0/exporters/otlp/otlptrace/otlptracegrpc/LICENSE
+go.opentelemetry.io/otel/exporters/otlp/otlptrace/otlptracehttp v1.42.0  Apache-2.0  [T118]  https://github.com/open-telemetry/opentelemetry-go/blob/exporters/otlp/otlptrace/otlptracehttp/v1.42.0/exporters/otlp/otlptrace/otlptracehttp/LICENSE
+go.opentelemetry.io/otel/exporters/prometheus v0.65.0  Apache-2.0  [T118]  https://github.com/open-telemetry/opentelemetry-go/blob/exporters/prometheus/v0.65.0/exporters/prometheus/LICENSE
+go.opentelemetry.io/otel/exporters/stdout/stdouttrace v1.42.0  Apache-2.0  [T118]  https://github.com/open-telemetry/opentelemetry-go/blob/exporters/stdout/stdouttrace/v1.42.0/exporters/stdout/stdouttrace/LICENSE
+go.opentelemetry.io/otel/metric v1.43.0  Apache-2.0  [T118]  https://github.com/open-telemetry/opentelemetry-go/blob/metric/v1.43.0/metric/LICENSE
+go.opentelemetry.io/otel/sdk v1.43.0  Apache-2.0  [T118]  https://github.com/open-telemetry/opentelemetry-go/blob/sdk/v1.43.0/sdk/LICENSE
+go.opentelemetry.io/otel/sdk/metric v1.43.0  Apache-2.0  [T118]  https://github.com/open-telemetry/opentelemetry-go/blob/sdk/metric/v1.43.0/sdk/metric/LICENSE
+go.opentelemetry.io/otel/trace v1.43.0  Apache-2.0  [T118]  https://github.com/open-telemetry/opentelemetry-go/blob/trace/v1.43.0/trace/LICENSE
 go.opentelemetry.io/proto/otlp v1.9.0  Apache-2.0  [T2]  https://github.com/open-telemetry/opentelemetry-proto-go/blob/otlp/v1.9.0/otlp/LICENSE
 go.uber.org/dig v1.19.0  MIT  [T1]  https://github.com/uber-go/dig/blob/v1.19.0/LICENSE
 go.uber.org/fx v1.24.0  MIT  [T1]  https://github.com/uber-go/fx/blob/v1.24.0/LICENSE
@@ -2274,23 +2363,23 @@ go.uber.org/zap v1.28.0  MIT  [T1]  https://github.com/uber-go/zap/blob/v1.28.0/
 go.uber.org/zap/exp v0.3.0  MIT  [T1]  https://github.com/uber-go/zap/blob/exp/v0.3.0/exp/LICENSE
 go.yaml.in/yaml/v2 v2.4.4  Apache-2.0  [T14]  https://github.com/yaml/go-yaml/blob/v2.4.4/LICENSE
 go4.org v0.0.0-20230225012048-214862532bf5  Apache-2.0  [T14]  https://github.com/go4org/go4/blob/214862532bf5/LICENSE
-golang.org/x/crypto v0.51.0  BSD-3-Clause  [T79]  https://cs.opensource.google/go/x/crypto/+/v0.51.0:LICENSE
-golang.org/x/exp v0.0.0-20260508232706-74f9aab9d74a  BSD-3-Clause  [T79]  https://cs.opensource.google/go/x/exp/+/74f9aab9:LICENSE
-golang.org/x/net v0.54.0  BSD-3-Clause  [T79]  https://cs.opensource.google/go/x/net/+/v0.54.0:LICENSE
-golang.org/x/oauth2 v0.36.0  BSD-3-Clause  [T79]  https://cs.opensource.google/go/x/oauth2/+/v0.36.0:LICENSE
-golang.org/x/sync v0.20.0  BSD-3-Clause  [T79]  https://cs.opensource.google/go/x/sync/+/v0.20.0:LICENSE
-golang.org/x/sys v0.45.0  BSD-3-Clause  [T79]  https://cs.opensource.google/go/x/sys/+/v0.45.0:LICENSE
-golang.org/x/term v0.43.0  BSD-3-Clause  [T79]  https://cs.opensource.google/go/x/term/+/v0.43.0:LICENSE
-golang.org/x/text v0.37.0  BSD-3-Clause  [T79]  https://cs.opensource.google/go/x/text/+/v0.37.0:LICENSE
-golang.org/x/time v0.15.0  BSD-3-Clause  [T79]  https://cs.opensource.google/go/x/time/+/v0.15.0:LICENSE
-golang.org/x/xerrors v0.0.0-20240903120638-7835f813f4da  BSD-3-Clause  [T79]  https://cs.opensource.google/go/x/xerrors/+/7835f813:LICENSE
-gonum.org/v1/gonum v0.17.0  BSD-3-Clause  [T114]  https://github.com/gonum/gonum/blob/v0.17.0/LICENSE
+golang.org/x/crypto v0.51.0  BSD-3-Clause  [T84]  https://cs.opensource.google/go/x/crypto/+/v0.51.0:LICENSE
+golang.org/x/exp v0.0.0-20260508232706-74f9aab9d74a  BSD-3-Clause  [T84]  https://cs.opensource.google/go/x/exp/+/74f9aab9:LICENSE
+golang.org/x/net v0.54.0  BSD-3-Clause  [T84]  https://cs.opensource.google/go/x/net/+/v0.54.0:LICENSE
+golang.org/x/oauth2 v0.36.0  BSD-3-Clause  [T84]  https://cs.opensource.google/go/x/oauth2/+/v0.36.0:LICENSE
+golang.org/x/sync v0.20.0  BSD-3-Clause  [T84]  https://cs.opensource.google/go/x/sync/+/v0.20.0:LICENSE
+golang.org/x/sys v0.45.0  BSD-3-Clause  [T84]  https://cs.opensource.google/go/x/sys/+/v0.45.0:LICENSE
+golang.org/x/term v0.43.0  BSD-3-Clause  [T84]  https://cs.opensource.google/go/x/term/+/v0.43.0:LICENSE
+golang.org/x/text v0.37.0  BSD-3-Clause  [T84]  https://cs.opensource.google/go/x/text/+/v0.37.0:LICENSE
+golang.org/x/time v0.15.0  BSD-3-Clause  [T84]  https://cs.opensource.google/go/x/time/+/v0.15.0:LICENSE
+golang.org/x/xerrors v0.0.0-20240903120638-7835f813f4da  BSD-3-Clause  [T84]  https://cs.opensource.google/go/x/xerrors/+/7835f813:LICENSE
+gonum.org/v1/gonum v0.17.0  BSD-3-Clause  [T119]  https://github.com/gonum/gonum/blob/v0.17.0/LICENSE
 google.golang.org/genproto/googleapis/api v0.0.0-20260319201613-d00831a3d3e7  Apache-2.0  [T2]  https://github.com/googleapis/go-genproto/blob/d00831a3d3e7/googleapis/api/LICENSE
 google.golang.org/genproto/googleapis/rpc v0.0.0-20260401024825-9d38bb4040a9  Apache-2.0  [T2]  https://github.com/googleapis/go-genproto/blob/9d38bb4040a9/googleapis/rpc/LICENSE
 google.golang.org/grpc v1.80.0  Apache-2.0  [T2]  https://github.com/grpc/grpc-go/blob/v1.80.0/LICENSE
-google.golang.org/protobuf v1.36.11  BSD-3-Clause  [T75]  https://github.com/protocolbuffers/protobuf-go/blob/v1.36.11/LICENSE
+google.golang.org/protobuf v1.36.11  BSD-3-Clause  [T80]  https://github.com/protocolbuffers/protobuf-go/blob/v1.36.11/LICENSE
 gopkg.in/yaml.v2 v2.4.0  Apache-2.0  [T14]  https://github.com/go-yaml/yaml/blob/v2.4.0/LICENSE
-gopkg.in/yaml.v3 v3.0.1  MIT  [T115]  https://github.com/go-yaml/yaml/blob/v3.0.1/LICENSE
+gopkg.in/yaml.v3 v3.0.1  MIT  [T120]  https://github.com/go-yaml/yaml/blob/v3.0.1/LICENSE
 lukechampine.com/blake3 v1.4.1  MIT  [T3]  https://github.com/lukechampine/blake3/blob/v1.4.1/LICENSE
 
 ## mem-mcp
@@ -2310,13 +2399,14 @@ bit-vec 0.8.0  Apache-2.0 OR MIT  [T1]  https://github.com/contain-rs/bit-vec
 bitflags 2.13.0  MIT OR Apache-2.0  [T1]  https://github.com/bitflags/bitflags
 blake3 1.8.5  CC0-1.0 OR Apache-2.0 OR Apache-2.0 WITH LLVM-exception  [T2]  https://github.com/BLAKE3-team/BLAKE3
 block-buffer 0.10.4  MIT OR Apache-2.0  [T1]  https://github.com/RustCrypto/utils
+block-buffer 0.12.1  MIT OR Apache-2.0  [T1]  https://github.com/RustCrypto/utils
 bytemuck 1.25.0  Zlib OR Apache-2.0 OR MIT  [T10]  https://github.com/Lokathor/bytemuck
 bytemuck_derive 1.10.2  Zlib OR Apache-2.0 OR MIT  [T10]  https://github.com/Lokathor/bytemuck
 byteorder 1.5.0  Unlicense OR MIT  [T3]  https://github.com/BurntSushi/byteorder
 bytes 1.11.1  MIT  [T1]  https://github.com/tokio-rs/bytes
-candle-core 0.10.2  MIT OR Apache-2.0  [T5]  https://github.com/huggingface/candle
-candle-nn 0.10.2  MIT OR Apache-2.0  [T5]  https://github.com/huggingface/candle
-candle-transformers 0.10.2  MIT OR Apache-2.0  [T5]  https://github.com/huggingface/candle
+candle-core 0.11.1  MIT OR Apache-2.0  [T5]  https://github.com/huggingface/candle
+candle-nn 0.11.1  MIT OR Apache-2.0  [T5]  https://github.com/huggingface/candle
+candle-transformers 0.11.1  MIT OR Apache-2.0  [T5]  https://github.com/huggingface/candle
 castaway 0.2.4  MIT  [T5]  https://github.com/sagebind/castaway
 cfg-if 1.0.4  MIT OR Apache-2.0  [T1]  https://github.com/rust-lang/cfg-if
 chacha20 0.9.1  Apache-2.0 OR MIT  [T1]  https://github.com/RustCrypto/stream-ciphers
@@ -2329,14 +2419,16 @@ core-foundation 0.10.1  MIT OR Apache-2.0  [T1]  https://github.com/servo/core-f
 core-foundation 0.9.4  MIT OR Apache-2.0  [T1]  https://github.com/servo/core-foundation-rs  (on aarch64-apple-darwin only)
 core-foundation-sys 0.8.7  MIT OR Apache-2.0  [T1]  https://github.com/servo/core-foundation-rs  (on aarch64-apple-darwin only)
 cpufeatures 0.2.17  MIT OR Apache-2.0  [T1]  https://github.com/RustCrypto/utils
-cpufeatures 0.3.0  MIT OR Apache-2.0  [T1]  https://github.com/RustCrypto/utils  (on x86_64-unknown-linux-gnu, x86_64-pc-windows-msvc only)
+cpufeatures 0.3.0  MIT OR Apache-2.0  [T1]  https://github.com/RustCrypto/utils
 crc32fast 1.5.0  MIT OR Apache-2.0  [T5]  https://github.com/srijs/rust-crc32fast
 crossbeam-deque 0.8.6  MIT OR Apache-2.0  [T3]  https://github.com/crossbeam-rs/crossbeam
 crossbeam-epoch 0.9.21  MIT OR Apache-2.0  [T3]  https://github.com/crossbeam-rs/crossbeam
 crossbeam-utils 0.8.21  MIT OR Apache-2.0  [T3]  https://github.com/crossbeam-rs/crossbeam
 crypto-common 0.1.7  MIT OR Apache-2.0  [T1]  https://github.com/RustCrypto/traits
-curve25519-dalek 4.1.3  BSD-3-Clause  [T4]  https://github.com/dalek-cryptography/curve25519-dalek/tree/main/curve25519-dalek
+crypto-common 0.2.2  MIT OR Apache-2.0  [T1]  https://github.com/RustCrypto/traits
+curve25519-dalek 5.1.0  BSD-3-Clause  [T4]  https://github.com/dalek-cryptography/curve25519-dalek/tree/main/curve25519-dalek
 curve25519-dalek-derive 0.1.1  MIT OR Apache-2.0  [T1]  https://github.com/dalek-cryptography/curve25519-dalek  (on x86_64-unknown-linux-gnu, x86_64-pc-windows-msvc only)
+daachorse 3.0.3  MIT OR Apache-2.0  [T1]  https://github.com/daac-tools/daachorse
 darling 0.20.11  MIT  [T5]  https://github.com/TedDriggs/darling
 darling_core 0.20.11  MIT  [T5]  https://github.com/TedDriggs/darling
 darling_macro 0.20.11  MIT  [T5]  https://github.com/TedDriggs/darling
@@ -2345,14 +2437,15 @@ derive_builder 0.20.2  MIT OR Apache-2.0  [T3]  https://github.com/colin-kiegel/
 derive_builder_core 0.20.2  MIT OR Apache-2.0  [T3]  https://github.com/colin-kiegel/rust-derive-builder
 derive_builder_macro 0.20.2  MIT OR Apache-2.0  [T3]  https://github.com/colin-kiegel/rust-derive-builder
 digest 0.10.7  MIT OR Apache-2.0  [T1]  https://github.com/RustCrypto/traits
+digest 0.11.3  MIT OR Apache-2.0  [T1]  https://github.com/RustCrypto/traits
 dirs 6.0.0  MIT OR Apache-2.0  [T1]  https://github.com/soc/dirs-rs
 dirs-sys 0.5.0  MIT OR Apache-2.0  [T1]  https://github.com/dirs-dev/dirs-sys-rs
 displaydoc 0.2.6  MIT OR Apache-2.0  [T1]  https://github.com/yaahc/displaydoc
 doctest-file 1.1.1  0BSD  [T12]  https://codeberg.org/Goat7658/doctest-file
 dyn-stack 0.13.2  MIT  [T5]  https://codeberg.org/sarah-quinones/dyn-stack
 dyn-stack-macros 0.1.3  MIT  [T5]  https://github.com/kitegi/dynstack/
-ed25519 2.2.3  Apache-2.0 OR MIT  [T1]  https://github.com/RustCrypto/signatures/tree/master/ed25519
-ed25519-dalek 2.2.0  BSD-3-Clause  [T4]  https://github.com/dalek-cryptography/curve25519-dalek/tree/main/ed25519-dalek
+ed25519 3.0.0  Apache-2.0 OR MIT  [T1]  https://github.com/RustCrypto/signatures
+ed25519-dalek 3.0.0  BSD-3-Clause  [T4]  https://github.com/dalek-cryptography/curve25519-dalek/tree/main/ed25519-dalek
 either 1.16.0  MIT OR Apache-2.0  [T1]  https://github.com/rayon-rs/either
 encode_unicode 1.0.0  Apache-2.0 OR MIT  [T49]  https://github.com/tormol/encode_unicode  (on x86_64-pc-windows-msvc only)
 encoding_rs 0.8.35  (Apache-2.0 OR MIT) AND BSD-3-Clause  [T4, T50, T1]  https://github.com/hsivonen/encoding_rs
@@ -2361,14 +2454,15 @@ equivalent 1.0.2  Apache-2.0 OR MIT  [T1]  https://github.com/indexmap-rs/equiva
 errno 0.3.14  MIT OR Apache-2.0  [T1]  https://github.com/lambda-fairy/rust-errno  (on aarch64-apple-darwin only)
 esaxx-rs 0.1.10  Apache-2.0  [T2]  https://github.com/Narsil/esaxx-rs
 fancy-regex 0.17.0  MIT  [T66]  https://github.com/fancy-regex/fancy-regex
-fastrand 2.4.1  Apache-2.0 OR MIT  [T1]  https://github.com/smol-rs/fastrand  (on aarch64-apple-darwin only)
+fancy-regex 0.19.2  MIT  [T66]  https://github.com/fancy-regex/fancy-regex
+fastrand 2.4.1  Apache-2.0 OR MIT  [T1]  https://github.com/smol-rs/fastrand
 flate2 1.1.9  MIT OR Apache-2.0  [T1]  https://github.com/rust-lang/flate2-rs
 float8 0.7.0  MIT  [T5]  https://github.com/EricLBuehler/float8
 fnv 1.0.7  Apache-2.0 OR MIT  [T1]  https://github.com/servo/rust-fnv
 foldhash 0.2.0  Zlib  [T15]  https://github.com/orlp/foldhash
 foreign-types 0.3.2  MIT OR Apache-2.0  [T1]  https://github.com/sfackler/foreign-types  (on x86_64-unknown-linux-gnu, aarch64-unknown-linux-gnu only)
 foreign-types-shared 0.1.1  MIT OR Apache-2.0  [T1]  https://github.com/sfackler/foreign-types  (on x86_64-unknown-linux-gnu, aarch64-unknown-linux-gnu only)
-form_urlencoded 1.2.2  MIT OR Apache-2.0  [T1]  https://github.com/servo/rust-url
+form_urlencoded 1.2.3  MIT OR Apache-2.0  [T1]  https://github.com/servo/rust-url
 futures 0.3.32  MIT OR Apache-2.0  [T1]  https://github.com/rust-lang/futures-rs
 futures-channel 0.3.32  MIT OR Apache-2.0  [T1]  https://github.com/rust-lang/futures-rs
 futures-core 0.3.32  MIT OR Apache-2.0  [T1]  https://github.com/rust-lang/futures-rs
@@ -2388,6 +2482,7 @@ gemm-f64 0.19.0  MIT  [T5]  https://github.com/sarah-ek/gemm/
 generic-array 0.14.7  MIT  [T3]  https://github.com/fizyk20/generic-array.git
 getrandom 0.2.17  MIT OR Apache-2.0  [T1]  https://github.com/rust-random/getrandom
 getrandom 0.3.4  MIT OR Apache-2.0  [T1]  https://github.com/rust-random/getrandom
+getrandom 0.4.3  MIT OR Apache-2.0  [T1]  https://github.com/rust-random/getrandom
 h2 0.4.19  MIT  [T1]  https://github.com/hyperium/h2
 half 2.7.1  MIT OR Apache-2.0  [T5]  https://github.com/VoidStarKat/half-rs
 hashbrown 0.16.1  MIT OR Apache-2.0  [T1]  https://github.com/rust-lang/hashbrown
@@ -2399,6 +2494,7 @@ http 1.4.2  MIT OR Apache-2.0  [T1]  https://github.com/hyperium/http
 http-body 1.0.1  MIT  [T1]  https://github.com/hyperium/http-body
 http-body-util 0.1.3  MIT  [T1]  https://github.com/hyperium/http-body
 httparse 1.10.1  MIT OR Apache-2.0  [T1]  https://github.com/seanmonstar/httparse
+hybrid-array 0.4.15  MIT OR Apache-2.0  [T1]  https://github.com/RustCrypto/hybrid-array
 hyper 1.10.1  MIT  [T1]  https://github.com/hyperium/hyper
 hyper-tls 0.6.0  MIT OR Apache-2.0  [T1]  https://github.com/hyperium/hyper-tls
 hyper-util 0.1.20  MIT  [T1]  https://github.com/hyperium/hyper-util
@@ -2424,6 +2520,7 @@ libm 0.2.16  MIT  [T5]  https://github.com/rust-lang/compiler-builtins
 librocksdb-sys 0.16.0+8.10.0  MIT OR Apache-2.0 OR BSD-3-Clause  [T5]  https://github.com/rust-rocksdb/rust-rocksdb
 linux-raw-sys 0.12.1  Apache-2.0 WITH LLVM-exception OR Apache-2.0 OR MIT  [T1]  https://github.com/sunfishcode/linux-raw-sys  (on x86_64-unknown-linux-gnu, aarch64-unknown-linux-gnu only)
 litemap 0.8.2  Unicode-3.0  [T16]  https://github.com/unicode-org/icu4x
+lock_api 0.4.14  MIT OR Apache-2.0  [T1]  https://github.com/Amanieu/parking_lot
 log 0.4.32  MIT OR Apache-2.0  [T1]  https://github.com/rust-lang/log
 macro_rules_attribute 0.2.2  Apache-2.0 OR MIT OR Zlib  [T5]  https://github.com/danielhenrymantilla/macro_rules_attribute-rs
 macro_rules_attribute-proc_macro 0.2.2  Apache-2.0 OR MIT OR Zlib  [T5]  https://github.com/danielhenrymantilla/macro_rules_attribute-rs
@@ -2436,23 +2533,24 @@ mio 1.2.1  MIT  [T1]  https://github.com/tokio-rs/mio
 monostate 0.1.18  MIT OR Apache-2.0  [T1]  https://github.com/dtolnay/monostate
 monostate-impl 0.1.18  MIT OR Apache-2.0  [T1]  https://github.com/dtolnay/monostate
 native-tls 0.2.18  MIT OR Apache-2.0  [T1]  https://github.com/rust-native-tls/rust-native-tls
+nix 0.31.4  MIT  [T3]  https://github.com/nix-rust/nix  (on aarch64-apple-darwin only)
 nom 7.1.3  MIT  [T1]  https://github.com/Geal/nom
 num-complex 0.4.6  MIT OR Apache-2.0  [T1]  https://github.com/rust-num/num-complex
 num-traits 0.2.19  MIT OR Apache-2.0  [T1]  https://github.com/rust-num/num-traits
 num_cpus 1.17.0  MIT OR Apache-2.0  [T1]  https://github.com/seanmonstar/num_cpus
 number_prefix 0.4.0  MIT  [T5]  https://github.com/ogham/rust-number-prefix
 once_cell 1.21.4  MIT OR Apache-2.0  [T1]  https://github.com/matklad/once_cell
-onig 6.5.3  MIT  [T116]  https://github.com/iwillspeak/rust-onig
-onig_sys 69.9.3  MIT  [T117]  https://github.com/rust-onig/rust-onig
 opaque-debug 0.3.1  MIT OR Apache-2.0  [T1]  https://github.com/RustCrypto/utils
 openssl 0.10.80  Apache-2.0  [T14]  https://github.com/rust-openssl/rust-openssl  (on x86_64-unknown-linux-gnu, aarch64-unknown-linux-gnu only)
 openssl-macros 0.1.1  MIT OR Apache-2.0  [T1]  https://crates.io/crates/openssl-macros/0.1.1  (on x86_64-unknown-linux-gnu, aarch64-unknown-linux-gnu only)
 openssl-probe 0.2.1  MIT OR Apache-2.0  [T1]  https://github.com/rustls/openssl-probe  (on x86_64-unknown-linux-gnu, aarch64-unknown-linux-gnu only)
 openssl-sys 0.9.116  MIT  [T1]  https://github.com/rust-openssl/rust-openssl  (on x86_64-unknown-linux-gnu, aarch64-unknown-linux-gnu only)
 option-ext 0.2.0  MPL-2.0  [T21]  https://github.com/soc/option-ext.git
+parking_lot 0.12.5  MIT OR Apache-2.0  [T1]  https://github.com/Amanieu/parking_lot
+parking_lot_core 0.9.12  MIT OR Apache-2.0  [T1]  https://github.com/Amanieu/parking_lot
 paste 1.0.15  MIT OR Apache-2.0  [T1]  https://github.com/dtolnay/paste
 percent-encoding 2.3.2  MIT OR Apache-2.0  [T1]  https://github.com/servo/rust-url/
-pin-project-lite 0.2.17  Apache-2.0 OR MIT  [T1]  https://github.com/taiki-e/pin-project-lite
+pin-project-lite 0.2.19  Apache-2.0 OR MIT  [T1]  https://github.com/taiki-e/pin-project-lite
 poly1305 0.8.0  Apache-2.0 OR MIT  [T1]  https://github.com/RustCrypto/universal-hashes
 portable-atomic 1.13.1  Apache-2.0 OR MIT  [T1]  https://github.com/taiki-e/portable-atomic
 potential_utf 0.1.5  Unicode-3.0  [T16]  https://github.com/unicode-org/icu4x
@@ -2472,8 +2570,8 @@ rayon-core 1.13.0  MIT OR Apache-2.0  [T1]  https://github.com/rayon-rs/rayon
 reborrow 0.5.5  MIT  [T5]  https://github.com/sarah-ek/reborrow/
 recvmsg 1.0.0  0BSD  [T12]  https://crates.io/crates/recvmsg/1.0.0  (on x86_64-pc-windows-msvc only)
 regex 1.12.3  MIT OR Apache-2.0  [T1]  https://github.com/rust-lang/regex
-regex-automata 0.4.14  MIT OR Apache-2.0  [T1]  https://github.com/rust-lang/regex
-regex-syntax 0.8.10  MIT OR Apache-2.0  [T1]  https://github.com/rust-lang/regex
+regex-automata 0.4.19  MIT OR Apache-2.0  [T1]  https://github.com/rust-lang/regex
+regex-syntax 0.8.12  MIT OR Apache-2.0  [T1]  https://github.com/rust-lang/regex
 reqwest 0.12.28  MIT OR Apache-2.0  [T1]  https://github.com/seanmonstar/reqwest
 ring 0.17.14  Apache-2.0 AND ISC  [T22, T2, T23, T24, T18, T25, T26, T27, T28, T29, T30, T31, T32, T33, T34, T35, T36, T37]  https://github.com/briansmith/ring
 rocksdb 0.22.0  Apache-2.0  [T2]  https://github.com/rust-rocksdb/rust-rocksdb
@@ -2483,20 +2581,22 @@ rustls-pki-types 1.14.1  MIT OR Apache-2.0  [T1]  https://github.com/rustls/pki-
 rustls-webpki 0.103.16  ISC  [T38]  https://github.com/rustls/webpki
 rustversion 1.0.22  MIT OR Apache-2.0  [T1]  https://github.com/dtolnay/rustversion
 ryu 1.0.23  Apache-2.0 OR BSL-1.0  [T2]  https://github.com/dtolnay/ryu
-safetensors 0.7.0  Apache-2.0  [T2]  https://github.com/huggingface/safetensors
+safetensors 0.8.0  Apache-2.0  [T2]  https://github.com/huggingface/safetensors
 schannel 0.1.29  MIT  [T1]  https://github.com/steffengy/schannel-rs  (on x86_64-pc-windows-msvc only)
+scopeguard 1.2.0  MIT OR Apache-2.0  [T1]  https://github.com/bluss/scopeguard
 security-framework 3.7.0  MIT OR Apache-2.0  [T3]  https://github.com/kornelski/rust-security-framework  (on aarch64-apple-darwin only)
 security-framework-sys 2.17.0  MIT OR Apache-2.0  [T3]  https://github.com/kornelski/rust-security-framework  (on aarch64-apple-darwin only)
 seq-macro 0.3.6  MIT OR Apache-2.0  [T1]  https://github.com/dtolnay/seq-macro
 serde 1.0.228  MIT OR Apache-2.0  [T1]  https://github.com/serde-rs/serde
 serde_core 1.0.228  MIT OR Apache-2.0  [T1]  https://github.com/serde-rs/serde
 serde_derive 1.0.228  MIT OR Apache-2.0  [T1]  https://github.com/serde-rs/serde
-serde_json 1.0.150  MIT OR Apache-2.0  [T1]  https://github.com/serde-rs/json
+serde_json 1.0.157  MIT OR Apache-2.0  [T1]  https://github.com/serde-rs/json
 serde_plain 1.0.2  MIT OR Apache-2.0  [T1]  https://github.com/mitsuhiko/serde-plain
 serde_spanned 0.6.9  MIT OR Apache-2.0  [T1]  https://github.com/toml-rs/toml
 serde_urlencoded 0.7.1  MIT OR Apache-2.0  [T1]  https://github.com/nox/serde_urlencoded
 sha2 0.10.9  MIT OR Apache-2.0  [T1]  https://github.com/RustCrypto/hashes
-signature 2.2.0  Apache-2.0 OR MIT  [T1]  https://github.com/RustCrypto/traits/tree/master/signature
+sha2 0.11.3  MIT OR Apache-2.0  [T1]  https://github.com/RustCrypto/hashes
+signature 3.0.0  Apache-2.0 OR MIT  [T1]  https://github.com/RustCrypto/traits
 simd-adler32 0.3.9  MIT  [T5]  https://github.com/mcountryman/simd-adler32
 slab 0.4.12  MIT  [T1]  https://github.com/tokio-rs/slab
 smallvec 1.15.1  MIT OR Apache-2.0  [T1]  https://github.com/servo/rust-smallvec
@@ -2513,13 +2613,13 @@ synstructure 0.13.2  MIT  [T1]  https://github.com/mystor/synstructure
 sysctl 0.6.0  MIT  [T3]  https://github.com/johalun/sysctl-rs  (on aarch64-apple-darwin only)
 system-configuration 0.7.0  MIT OR Apache-2.0  [T1]  https://github.com/mullvad/system-configuration-rs  (on aarch64-apple-darwin only)
 system-configuration-sys 0.6.0  MIT OR Apache-2.0  [T1]  https://github.com/mullvad/system-configuration-rs  (on aarch64-apple-darwin only)
-tempfile 3.27.0  MIT OR Apache-2.0  [T1]  https://github.com/Stebalien/tempfile  (on aarch64-apple-darwin only)
+tempfile 3.27.0  MIT OR Apache-2.0  [T1]  https://github.com/Stebalien/tempfile
 thiserror 1.0.69  MIT OR Apache-2.0  [T1]  https://github.com/dtolnay/thiserror
 thiserror 2.0.18  MIT OR Apache-2.0  [T1]  https://github.com/dtolnay/thiserror
 thiserror-impl 1.0.69  MIT OR Apache-2.0  [T1]  https://github.com/dtolnay/thiserror
 thiserror-impl 2.0.18  MIT OR Apache-2.0  [T1]  https://github.com/dtolnay/thiserror
 tinystr 0.8.3  Unicode-3.0  [T16]  https://github.com/unicode-org/icu4x
-tokenizers 0.22.2  Apache-2.0  [T2]  https://github.com/huggingface/tokenizers
+tokenizers 0.23.2  Apache-2.0  [T2]  https://github.com/huggingface/tokenizers
 tokio 1.52.3  MIT  [T5]  https://github.com/tokio-rs/tokio
 tokio-macros 2.7.0  MIT  [T5]  https://github.com/tokio-rs/tokio
 tokio-native-tls 0.3.1  MIT  [T1]  https://github.com/tokio-rs/tls
@@ -2536,7 +2636,7 @@ tracing 0.1.44  MIT  [T1]  https://github.com/tokio-rs/tracing
 tracing-attributes 0.1.31  MIT  [T1]  https://github.com/tokio-rs/tracing
 tracing-core 0.1.36  MIT  [T3, T1]  https://github.com/tokio-rs/tracing
 try-lock 0.2.5  MIT  [T1]  https://github.com/seanmonstar/try-lock
-typed-path 0.12.3  MIT OR Apache-2.0  [T1]  https://github.com/chipsenkbeil/typed-path
+typed-path 0.13.0  MIT OR Apache-2.0  [T1]  https://github.com/chipsenkbeil/typed-path
 typenum 1.20.1  MIT OR Apache-2.0  [T3]  https://github.com/paholg/typenum
 unicode-ident 1.0.24  (MIT OR Apache-2.0) AND Unicode-3.0  [T40, T1]  https://github.com/dtolnay/unicode-ident
 unicode-normalization-alignments 0.1.12  MIT OR Apache-2.0  [T1]  https://github.com/n1t0/unicode-normalization
@@ -2546,7 +2646,7 @@ unicode_categories 0.1.1  MIT OR Apache-2.0  [T1]  https://github.com/swgillespi
 universal-hash 0.5.1  MIT OR Apache-2.0  [T1]  https://github.com/RustCrypto/traits
 untrusted 0.9.0  ISC  [T41]  https://github.com/briansmith/untrusted
 ureq 2.12.1  MIT OR Apache-2.0  [T5, T3]  https://github.com/algesten/ureq
-url 2.5.8  MIT OR Apache-2.0  [T1]  https://github.com/servo/rust-url
+url 2.5.9  MIT OR Apache-2.0  [T1]  https://github.com/servo/rust-url
 utf8_iter 1.0.4  Apache-2.0 OR MIT  [T1]  https://github.com/hsivonen/utf8_iter
 want 0.3.1  MIT  [T1]  https://github.com/seanmonstar/want
 webpki-roots 0.26.11  CDLA-Permissive-2.0  [T42]  https://github.com/rustls/webpki-roots
@@ -2576,13 +2676,15 @@ zeroize 1.8.2  Apache-2.0 OR MIT  [T5]  https://github.com/RustCrypto/utils
 zerotrie 0.2.4  Unicode-3.0  [T16]  https://github.com/unicode-org/icu4x
 zerovec 0.11.6  Unicode-3.0  [T16]  https://github.com/unicode-org/icu4x
 zerovec-derive 0.11.3  Unicode-3.0  [T16]  https://github.com/unicode-org/icu4x
-zip 7.2.0  MIT  [T43]  https://github.com/zip-rs/zip2.git
+zip 9.4.1  MIT  [T3]  https://github.com/zip-rs/zip2
 zmij 1.0.21  MIT  [T1]  https://github.com/dtolnay/zmij
 
 ## node-agent
 
 async-trait 0.1.92  MIT OR Apache-2.0  [T1]  https://github.com/dtolnay/async-trait
 atomic-waker 1.1.2  Apache-2.0 OR MIT  [T6, T1]  https://github.com/smol-rs/atomic-waker
+aws-lc-rs 1.19.0  ISC AND (Apache-2.0 OR ISC)  [T7]  https://github.com/aws/aws-lc-rs
+aws-lc-sys 0.47.0  ISC AND (Apache-2.0 OR ISC) AND Apache-2.0 AND MIT AND BSD-3-Clause AND (Apache-2.0 OR ISC OR MIT) AND (Apache-2.0 OR ISC OR MIT-0)  [T2, T4, T7, T8]  https://github.com/aws/aws-lc-rs
 axum 0.7.9  MIT  [T1]  https://github.com/tokio-rs/axum
 axum-core 0.4.5  MIT  [T1]  https://github.com/tokio-rs/axum
 base64 0.22.1  MIT OR Apache-2.0  [T3]  https://github.com/marshallpierce/rust-base64
@@ -2630,13 +2732,13 @@ mime 0.3.17  MIT OR Apache-2.0  [T1]  https://github.com/hyperium/mime
 mio 1.2.3  MIT  [T1]  https://github.com/tokio-rs/mio
 once_cell 1.21.4  MIT OR Apache-2.0  [T1]  https://github.com/matklad/once_cell
 percent-encoding 2.3.2  MIT OR Apache-2.0  [T1]  https://github.com/servo/rust-url/
-pin-project-lite 0.2.17  Apache-2.0 OR MIT  [T1]  https://github.com/taiki-e/pin-project-lite
+pin-project-lite 0.2.19  Apache-2.0 OR MIT  [T1]  https://github.com/taiki-e/pin-project-lite
 potential_utf 0.1.6  Unicode-3.0  [T16]  https://github.com/unicode-org/icu4x
 proc-macro2 1.0.107  MIT OR Apache-2.0  [T1]  https://github.com/dtolnay/proc-macro2
 quote 1.0.47  MIT OR Apache-2.0  [T1]  https://github.com/dtolnay/quote
 reqwest 0.12.28  MIT OR Apache-2.0  [T1]  https://github.com/seanmonstar/reqwest
 ring 0.17.14  Apache-2.0 AND ISC  [T22, T2, T23, T24, T18, T25, T26, T27, T28, T29, T30, T31, T32, T33, T34, T35, T36, T37]  https://github.com/briansmith/ring
-rustls 0.23.45  Apache-2.0 OR ISC OR MIT  [T1]  https://github.com/rustls/rustls
+rustls 0.23.46  Apache-2.0 OR ISC OR MIT  [T1]  https://github.com/rustls/rustls
 rustls-pki-types 1.15.1  MIT OR Apache-2.0  [T1]  https://github.com/rustls/pki-types
 rustls-webpki 0.103.15  ISC  [T38]  https://github.com/rustls/webpki
 rustversion 1.0.23  MIT OR Apache-2.0  [T1]  https://github.com/dtolnay/rustversion
@@ -2644,7 +2746,7 @@ ryu 1.0.23  Apache-2.0 OR BSL-1.0  [T2]  https://github.com/dtolnay/ryu
 serde 1.0.229  MIT OR Apache-2.0  [T1]  https://github.com/serde-rs/serde
 serde_core 1.0.229  MIT OR Apache-2.0  [T1]  https://github.com/serde-rs/serde
 serde_derive 1.0.229  MIT OR Apache-2.0  [T1]  https://github.com/serde-rs/serde
-serde_json 1.0.151  MIT OR Apache-2.0  [T1]  https://github.com/serde-rs/json
+serde_json 1.0.157  MIT OR Apache-2.0  [T1]  https://github.com/serde-rs/json
 serde_path_to_error 0.1.20  MIT OR Apache-2.0  [T1]  https://github.com/dtolnay/path-to-error
 serde_urlencoded 0.7.1  MIT OR Apache-2.0  [T1]  https://github.com/nox/serde_urlencoded
 sha2 0.10.9  MIT OR Apache-2.0  [T1]  https://github.com/RustCrypto/hashes
@@ -2723,7 +2825,7 @@ Copyright (c) 2013-2016 The rust-url developers
 Copyright (c) 2013-2025 The rust-url developers
   applies to: idna 1.1.0, percent-encoding 2.3.2, url 2.5.8, url 2.5.9
 Copyright (c) 2014 Alex Crichton
-  applies to: cfg-if 0.1.10, cfg-if 1.0.4, filetime 0.2.27, filetime 0.2.29, futures-timer 3.0.4, id-arena 2.3.0, miow 0.2.2, openssl-probe 0.2.1, openssl-sys 0.9.116, openssl-sys 0.9.118, rustc-demangle 0.1.27, socket2 0.5.10, socket2 0.6.3, socket2 0.6.4, socket2 0.6.5, toml 0.5.11, toml_datetime 0.6.3
+  applies to: cfg-if 0.1.10, cfg-if 1.0.4, filetime 0.2.27, filetime 0.2.29, futures-timer 3.0.3, id-arena 2.3.0, miow 0.2.2, openssl-probe 0.2.1, openssl-sys 0.9.116, openssl-sys 0.9.118, rustc-demangle 0.1.27, socket2 0.5.10, socket2 0.6.3, socket2 0.6.4, socket2 0.6.5, toml 0.5.11, toml_datetime 0.6.3
 Copyright (c) 2014 Alex Crichton
 Copyright (c) 2020 Josh Triplett
   applies to: libz-sys 1.1.33
@@ -2741,8 +2843,11 @@ Copyright (c) 2021-2025 The RustCrypto Project Developers
 Copyright (c) 2014 Steve "Sc00bz" Thomas (steve at tobtu dot com)
 Copyright (c) 2022 The RustCrypto Project Developers
   applies to: base16ct 0.2.0
+Copyright (c) 2014 Steve "Sc00bz" Thomas (steve at tobtu dot com)
+Copyright (c) 2022-2025 The RustCrypto Project Developers
+  applies to: base16ct 1.0.0
 Copyright (c) 2014 The Rust Project Developers
-  applies to: bitflags 1.3.2, bitflags 2.11.1, bitflags 2.13.0, bitflags 2.13.1, glob 0.3.3, log 0.4.29, log 0.4.32, log 0.4.33, log 0.4.34, net2 0.2.39, num 0.4.3, num-bigint 0.3.3, num-bigint 0.4.6, num-bigint 0.4.8, num-complex 0.4.6, num-integer 0.1.46, num-iter 0.1.45, num-rational 0.4.2, num-traits 0.2.19, regex 1.12.3, regex 1.13.0, regex 1.13.1, regex-automata 0.4.14, regex-automata 0.4.15, regex-automata 0.4.18, regex-syntax 0.8.10, regex-syntax 0.8.11, rustc-hex 2.1.0, serde_plain 1.0.2
+  applies to: bitflags 1.3.2, bitflags 2.11.1, bitflags 2.13.0, bitflags 2.13.1, glob 0.3.3, log 0.4.29, log 0.4.32, log 0.4.33, log 0.4.34, net2 0.2.39, num 0.4.3, num-bigint 0.3.3, num-bigint 0.4.6, num-bigint 0.4.8, num-complex 0.4.6, num-integer 0.1.46, num-iter 0.1.45, num-rational 0.4.2, num-traits 0.2.19, regex 1.12.3, regex 1.13.0, regex 1.13.1, regex-automata 0.4.14, regex-automata 0.4.15, regex-automata 0.4.18, regex-automata 0.4.19, regex-syntax 0.8.10, regex-syntax 0.8.11, regex-syntax 0.8.12, rustc-hex 2.1.0, serde_plain 1.0.2
 Copyright (c) 2014 The Rust Project Developers
 Copyright (c) 2018 Ashley Mannix, Christopher Armstrong, Dylan DPC, Hunar Roop Kahlon
   applies to: uuid 1.23.1, uuid 1.23.4
@@ -2764,7 +2869,7 @@ Copyright (c) 2014-2026 Alex Crichton
 Copyright (c) 2014-2026 Sean McArthur
   applies to: hyper 1.10.1, hyper 1.11.1, hyper 1.9.0, unicase 2.9.0
 Copyright (c) 2015
-  applies to: either 1.15.0, either 1.16.0, either 1.18.0, itertools 0.10.5, itertools 0.14.0, petgraph 0.6.5, rawpointer 0.2.1, serde_with 3.21.0, serde_with_macros 3.21.0
+  applies to: either 1.15.0, either 1.16.0, either 1.18.0, itertools 0.10.5, itertools 0.14.0, petgraph 0.6.5, rawpointer 0.2.1, serde_with 3.21.0, serde_with 3.25.0, serde_with_macros 3.21.0, serde_with_macros 3.25.0
 Copyright (c) 2015 Edward Barnard
   applies to: plist 1.10.0
 Copyright (c) 2015 Jonathan Reem
@@ -2799,7 +2904,7 @@ Copyright (c) 2015-2018 The winapi-rs Developers
   applies to: winapi 0.3.9
 Copyright (c) 2015-2018 Vlad Filippov
 Copyright (c) 2018-2021 RustCrypto Developers
-  applies to: hkdf 0.12.4
+  applies to: hkdf 0.12.4, hkdf 0.13.0
 Copyright (c) 2015-2019 RustCrypto Developers
   applies to: poly1305 0.8.0
 Copyright (c) 2015-2025 Sean McArthur
@@ -2808,7 +2913,7 @@ Copyright (c) 2016 Alex Crichton
 Copyright (c) 2017 The Tokio Authors
   applies to: futures 0.3.32, futures 0.3.34, futures-channel 0.3.32, futures-channel 0.3.34, futures-core 0.3.32, futures-core 0.3.34, futures-executor 0.3.32, futures-executor 0.3.34, futures-io 0.3.32, futures-io 0.3.34, futures-macro 0.3.32, futures-macro 0.3.34, futures-sink 0.3.32, futures-sink 0.3.34, futures-task 0.3.32, futures-task 0.3.34, futures-util 0.3.32, futures-util 0.3.34
 Copyright (c) 2016 Amanieu d'Antras
-  applies to: const-random 0.1.18, const-random-macro 0.1.16, hashbrown 0.12.3, hashbrown 0.13.2, hashbrown 0.14.5, hashbrown 0.15.5, hashbrown 0.16.1, hashbrown 0.17.0, hashbrown 0.17.1
+  applies to: const-random 0.1.18, const-random-macro 0.1.16, hashbrown 0.12.3, hashbrown 0.13.2, hashbrown 0.14.5, hashbrown 0.16.1, hashbrown 0.17.0, hashbrown 0.17.1
 Copyright (c) 2016 Anthony Ramine
   applies to: serde_urlencoded 0.7.1
 Copyright (c) 2016 Boucher, Antoni <bouanto@zoho.com>
@@ -2826,11 +2931,9 @@ Copyright (c) 2016 Jason Housley
 Copyright (c) 2016 Joe Wilm
   applies to: utf8parse 0.2.2
 Copyright (c) 2016 Joseph Birr-Pixton <jpixton@gmail.com>
-  applies to: hyper-rustls 0.27.9, rustls 0.23.45, rustls 0.23.46, rustls-native-certs 0.8.4
+  applies to: hyper-rustls 0.27.9, rustls 0.23.46, rustls-native-certs 0.8.4
 Copyright (c) 2016 Martin Carton
   applies to: derivative 2.2.0
-Copyright (c) 2016 Philipp Korber
-  applies to: maybe-owned 0.3.4
 Copyright (c) 2016 Pyfisch
   applies to: httpdate 1.0.3
 Copyright (c) 2016 The Amethyst Project Developers
@@ -2871,7 +2974,7 @@ Copyright (c) 2016-2026 The RustCrypto Project Developers
 Copyright (c) 2016 Artyom Pavlov
 Copyright (c) 2009-2013 Mozilla Foundation
 Copyright (c) 2006-2009 Graydon Hoare
-  applies to: sha2 0.11.2
+  applies to: sha2 0.11.2, sha2 0.11.3
 Copyright (c) 2017 Alexey Galakhov
 Copyright (c) 2016 Jason Housley
   applies to: tungstenite 0.21.0, tungstenite 0.24.0
@@ -2963,7 +3066,7 @@ Copyright (c) 2018-2025 The rust-random Project Developers
 Copyright (c) 2014 The Rust Project Developers
   applies to: getrandom 0.3.4
 Copyright (c) 2018-2026 RustCrypto Developers
-  applies to: ed25519 3.0.0, signature 3.0.0
+  applies to: ecdsa 0.17.0, ed25519 3.0.0, rfc6979 0.6.0, signature 3.0.0
 Copyright (c) 2018-2026 The Rand Project Developers
   applies to: rand_core 0.10.1
 Copyright (c) 2018-2026 The RustCrypto Project Developers
@@ -3015,7 +3118,7 @@ Copyright (c) 2019-2025 Sean McArthur & Hyper Contributors
 Copyright (c) 2019-2026 Sean McArthur & Hyper Contributors
   applies to: http-body 1.1.0, http-body-util 0.1.5
 Copyright (c) 2019-2026 The RustCrypto Project Developers
-  applies to: chacha20 0.10.0, zeroize_derive 1.5.0
+  applies to: chacha20 0.10.2, zeroize_derive 1.5.0
 Copyright (c) 2020 Andrew D. Straw
   applies to: iana-time-zone 0.1.65
 Copyright (c) 2020 The RustCrypto Project Developers
@@ -3030,13 +3133,15 @@ Copyright (c) 2020-2022 RustCrypto Developers
 Copyright (c) 2020-2022 The RustCrypto Project Developers
   applies to: const-oid 0.9.6
 Copyright (c) 2020-2023 RustCrypto Developers
-  applies to: p256 0.13.2, password-hash 0.5.0, primeorder 0.13.6
+  applies to: p256 0.13.2, password-hash 0.5.0, primeorder 0.13.6, primeorder 0.14.0
 Copyright (c) 2020-2023 The RustCrypto Project Developers
   applies to: der 0.7.10, pkcs8 0.10.2
 Copyright (c) 2020-2024 RustCrypto Developers
-  applies to: k256 0.13.4
+  applies to: k256 0.13.4, k256 0.14.0
 Copyright (c) 2020-2025 The RustCrypto Project Developers
   applies to: cpufeatures 0.2.17, cpufeatures 0.3.0
+Copyright (c) 2020-2026 RustCrypto Developers
+  applies to: elliptic-curve 0.14.3
 Copyright (c) 2020-2026 The RustCrypto Project Developers
   applies to: const-oid 0.10.3, cpufeatures 0.3.1, der 0.8.3, pkcs8 0.11.0
 Copyright (c) 2020-2026 The RustCrypto Project Developers
@@ -3064,7 +3169,7 @@ Copyright (c) 2021-2024 The RustCrypto Project Developers
 Copyright (c) 2021-2026 RustCrypto Developers
   applies to: crypto-common 0.2.2
 Copyright (c) 2021-2026 The RustCrypto Project Developers
-  applies to: spki 0.8.1
+  applies to: crypto-bigint 0.7.11, sec1 0.8.1, spki 0.8.1
 Copyright (c) 2022 Dmitry Rodionov
   applies to: atoi_simd 0.18.1
 Copyright (c) 2022 Steven Fackler
@@ -3086,6 +3191,8 @@ Copyright (c) 2023 The swift-rs Developers
   applies to: swift-rs 1.0.7
 Copyright (c) 2023-2025 Sean McArthur
   applies to: hyper-util 0.1.20
+Copyright (c) 2023-2026 The RustCrypto Project Developers
+  applies to: cpubits 0.1.1
 Copyright (c) 2024 Jacob Pratt et al.
   applies to: deranged 0.5.8
 Copyright (c) 2024 Marat Dulin
@@ -3098,10 +3205,15 @@ Copyright (c) 2024 Trail of Bits
   applies to: slh-dsa 0.2.0-rc.5
 Copyright (c) 2024 Zeeshan Ali Khan & zbus contributors
   applies to: zbus 5.17.0, zbus_macros 5.17.0, zbus_names 4.3.3, zvariant 5.13.0, zvariant_derive 5.13.0
+Copyright (c) 2024-2026 RustCrypto Developers
+  applies to: primefield 0.14.0
 Copyright (c) 2025 Dmitry Rodionov
   applies to: debug_unsafe 0.1.4
 Copyright (c) 2025-2026 The RustCrypto Project Developers
   applies to: ctutils 0.4.8
+Copyright (c) 2026 RustCrypto Developers
+Copyright (c) 2018-2025 `group` crate developers
+  applies to: wnaf 0.14.1
 Copyright (c) Individual contributors
   applies to: anstream 1.0.0, anstyle 1.0.14, anstyle-parse 1.0.0, anstyle-query 1.1.5, anstyle-wincon 3.0.11, clap 4.6.1, clap_builder 4.6.0, clap_derive 4.6.1, clap_lex 1.1.0, colorchoice 1.0.5, is_terminal_polyfill 1.70.2, once_cell_polyfill 1.70.2, serde_spanned 0.6.9, serde_spanned 1.1.1, toml 0.8.23, toml 0.9.12+spec-1.1.0, toml 1.1.2+spec-1.1.0, toml_datetime 0.6.11, toml_datetime 0.7.5+spec-1.1.0, toml_datetime 1.1.1+spec-1.1.0, toml_edit 0.19.15, toml_edit 0.20.2, toml_edit 0.22.27, toml_edit 0.25.12+spec-1.1.0, toml_parser 1.1.2+spec-1.1.0, toml_write 0.1.2, toml_writer 1.1.1+spec-1.1.0
 Copyright (c) Jacob Pratt
@@ -3128,12 +3240,12 @@ Copyright 2018 Developers of the Rand project
   applies to: rand_distr 0.4.3, rand_distr 0.5.1, rand_hc 0.1.0
 Copyright 2018 Developers of the Rand project
 Copyright (c) 2014 The Rust Project Developers
-  applies to: getrandom 0.1.16, rand 0.10.1, rand 0.10.4, rand 0.6.5, rand 0.7.3, rand 0.8.6, rand 0.8.7, rand 0.8.8, rand 0.9.4, rand 0.9.5, rand_chacha 0.1.1, rand_chacha 0.2.2, rand_chacha 0.3.1, rand_chacha 0.9.0, rand_core 0.3.1, rand_core 0.4.2, rand_core 0.5.1, rand_core 0.6.4, rand_core 0.9.5, rand_isaac 0.1.1, rand_jitter 0.1.4, rand_os 0.1.3, rand_xorshift 0.1.1
+  applies to: getrandom 0.1.16, rand 0.10.1, rand 0.10.2, rand 0.10.4, rand 0.6.5, rand 0.7.3, rand 0.8.6, rand 0.8.7, rand 0.9.4, rand 0.9.5, rand_chacha 0.1.1, rand_chacha 0.2.2, rand_chacha 0.3.1, rand_chacha 0.9.0, rand_core 0.3.1, rand_core 0.4.2, rand_core 0.5.1, rand_core 0.6.4, rand_core 0.9.5, rand_isaac 0.1.1, rand_jitter 0.1.4, rand_os 0.1.3, rand_xorshift 0.1.1
 Copyright 2018 MaidSafe.net limited.
 Copyright 2020 messense
   applies to: if-addrs 0.15.0
 Copyright 2018 Parity Technologies (UK) Ltd.
-  applies to: nohash-hasher 0.2.0, unsigned-varint 0.7.2, unsigned-varint 0.8.0
+  applies to: nohash-hasher 0.2.0, unsigned-varint 0.8.0
 Copyright 2019 Marten Seemann
   applies to: github.com/quic-go/qpack v0.6.0
 Copyright 2019-2024 YOSHIOKA Takuma
@@ -3153,7 +3265,7 @@ Copyright 2022 Martin Algesten
 Copyright 2022. Protocol Labs, Inc.
   applies to: github.com/ipfs/go-ds-pebble v0.5.11
 Copyright 2023 The Fuchsia Authors
-  applies to: zerocopy 0.8.48, zerocopy 0.8.50, zerocopy 0.8.52, zerocopy 0.8.54, zerocopy 0.8.56, zerocopy-derive 0.8.48, zerocopy-derive 0.8.50, zerocopy-derive 0.8.52, zerocopy-derive 0.8.54
+  applies to: zerocopy 0.8.48, zerocopy 0.8.50, zerocopy 0.8.52, zerocopy 0.8.54, zerocopy-derive 0.8.48, zerocopy-derive 0.8.50, zerocopy-derive 0.8.52, zerocopy-derive 0.8.54
 Copyright <YEAR> <COPYRIGHT HOLDER>
   applies to: memfd 0.6.5
 Copyright Mozilla Foundation
@@ -3284,7 +3396,7 @@ Copyright (c) 2014 Cenk Altı
 Copyright (c) 2014 Juan Batiz-Benet
   applies to: github.com/ipfs/go-log/v2 v2.9.2, github.com/jbenet/go-temp-err-catcher v0.1.0, github.com/libp2p/go-buffer-pool v0.1.0, github.com/libp2p/go-libp2p v0.48.0, github.com/libp2p/go-msgio v0.3.0, github.com/multiformats/go-multiaddr v0.16.1, github.com/multiformats/go-multiaddr-dns v0.5.0, github.com/multiformats/go-multihash v0.2.3
 Copyright (c) 2014 Mathijs van de Nes
-  applies to: spin 0.9.8, spin 0.9.9, tracing-core 0.1.36, zip 9.0.5
+  applies to: spin 0.9.9, tracing-core 0.1.36, zip 9.0.5, zip 9.4.1
 Copyright (c) 2014 Paho Lurie-Gregg
   applies to: typenum 1.20.0, typenum 1.20.1
 Copyright (c) 2014 Ty Overby
@@ -3308,7 +3420,7 @@ Copyright (c) 2015 Austin Bonander
 Copyright (c) 2015 Bartłomiej Kamiński
   applies to: generic-array 0.12.4, generic-array 0.14.7, generic-array 0.14.9, generic-array 1.4.2
 Copyright (c) 2015 Carl Lerche + nix-rust Authors
-  applies to: nix 0.30.1, nix 0.31.3
+  applies to: nix 0.30.1, nix 0.31.3, nix 0.31.4
 Copyright (c) 2015 Danny Guo
 Copyright (c) 2016 Titus Wormer <tituswormer@gmail.com>
 Copyright (c) 2018 Akash Kurdekar
@@ -3346,7 +3458,7 @@ Copyright (c) 2016 Jelte Fennema
 Copyright (c) 2016 Jeromy Johnson
   applies to: github.com/ipfs/go-ipld-cbor v0.2.1, github.com/ipfs/go-ipld-format v0.6.3, github.com/multiformats/go-multiaddr-fmt v0.1.0, github.com/multiformats/go-multistream v0.6.1, github.com/whyrusleeping/go-keyspace v0.0.0-20160322163242-5b898ac5add1, github.com/whyrusleeping/go-sysinfo v0.0.0-20190219211824-4a357d4b90b1
 Copyright (c) 2016 Johann Tuffe
-  applies to: calamine 0.38.0, quick-xml 0.41.0, quick-xml 0.42.0
+  applies to: calamine 0.39.0, quick-xml 0.41.0, quick-xml 0.42.0
 Copyright (c) 2016 Jonathan Creekmore
   applies to: pem 3.0.6
 Copyright (c) 2016 MURAOKA Taro <koron.kaoriya@gmail.com>
@@ -3372,7 +3484,7 @@ Copyright (c) 2017 Johannes Lundberg
 Copyright (c) 2017 Protocol Labs
   applies to: github.com/libp2p/go-flow-metrics v0.3.0
 Copyright (c) 2017 Sean Bowe
-  applies to: ff 0.13.1
+  applies to: ff 0.13.1, ff 0.14.0
 Copyright (c) 2018 Eric Myhre
   applies to: github.com/ipld/go-ipld-prime v0.23.0
 Copyright (c) 2018 Protocol Labs
@@ -3503,11 +3615,11 @@ Copyright (c) 2017 Hendrik Sollich
 Copyright (c) 2017 Ivan Dubrov
   applies to: json-patch 3.0.1
 Copyright (c) 2017 Matthew D. Steele
-  applies to: cfb 0.7.3
+  applies to: cfb 0.16.0, cfb 0.7.3
 Copyright (c) 2017 Nikolai Vazquez
   applies to: static_assertions 1.1.0
 Copyright (c) 2017 Ted Driggs
-  applies to: darling 0.20.11, darling 0.23.0, darling_core 0.20.11, darling_core 0.23.0, darling_macro 0.20.11, darling_macro 0.23.0
+  applies to: darling 0.20.11, darling 0.23.0, darling 0.24.1, darling_core 0.20.11, darling_core 0.23.0, darling_core 0.24.1, darling_macro 0.20.11, darling_macro 0.23.0, darling_macro 0.24.1
 Copyright (c) 2017 Yulin
   applies to: github.com/libp2p/go-cidranger v1.1.0
 Copyright (c) 2017 crc-rs Developers
@@ -3590,7 +3702,7 @@ Copyright (c) 2021 Chip Reed
 Copyright (c) 2021 Go kit
   applies to: github.com/go-kit/log v0.2.1
 Copyright (c) 2021 Jake McGinty
-  applies to: snow 0.9.6
+  applies to: snow 0.10.0, snow 0.9.6
 Copyright (c) 2021 Parker Timmerman
   applies to: compact_str 0.9.1
 Copyright (c) 2021 Stephen M. Coakley
@@ -3652,7 +3764,7 @@ Copyright (c) 2025 sarah quiñones el kazdadi
 Copyright (c) 2026 The Pion community <https://pion.ly>
   applies to: github.com/pion/dtls/v3 v3.1.2, github.com/pion/sdp/v3 v3.0.18
 Copyright (c) <year> <copyright holders>
-  applies to: alloy-primitives 0.7.7, alloy-rlp 0.3.15, ark-snark 0.4.0, base256emoji 1.0.2, base45 3.2.0, block2 0.6.2, brotli-decompressor 5.0.3, candle-core 0.10.2, candle-nn 0.10.2, candle-transformers 0.10.2, chrono 0.4.44, chrono 0.4.45, const-str 0.4.3, convert_case 0.4.0, dispatch2 0.3.1, dlopen2 0.8.2, dlopen2_derive 0.4.3, dpi 0.1.2, ethbloom 0.13.0, ethereum-types 0.14.1, ff_derive 0.13.1, fixed-hash 0.8.0, futures-bounded 0.2.4, fxprof-processed-profile 0.8.1, github.com/pion/rtp v1.8.19, halo2derive 0.2.0, if-watch 3.2.2, impl-rlp 0.3.0, impl-serde 0.4.0, jsonrpc-core 18.0.0, jsonrpc-derive 18.0.0, jsonrpc-http-server 18.0.0, jsonrpc-server-utils 18.0.0, jsonrpc-ws-server 18.0.0, kernel32-sys 0.2.2, libappindicator-sys 0.9.0, libm 0.2.16, libp2p-allow-block-list 0.6.0, libp2p-connection-limits 0.6.0, libp2p-core 0.43.2, libp2p-gossipsub 0.49.5, libp2p-identify 0.47.0, libp2p-noise 0.46.1, libp2p-swarm 0.47.1, libp2p-swarm-derive 0.35.1, libp2p-tcp 0.44.1, libp2p-yamux 0.47.0, librocksdb-sys 0.16.0+8.10.0, mac-notification-sys 0.6.15, match-lookup 0.1.3, minisign-verify 0.2.5, multistream-select 0.13.0, netlink-packet-core 0.8.2, netlink-proto 0.12.2, netlink-sys 0.8.8, number_prefix 0.4.0, objc2 0.6.4, objc2-app-kit 0.3.2, objc2-core-foundation 0.3.2, objc2-core-graphics 0.3.2, objc2-encode 4.1.0, objc2-exception-helper 0.1.1, objc2-foundation 0.3.2, objc2-io-kit 0.3.2, objc2-local-authentication 0.3.2, objc2-osa-kit 0.3.2, objc2-web-kit 0.3.2, openmls 0.8.2, openmls_basic_credential 0.5.0, openmls_memory_storage 0.5.0, openmls_rust_crypto 0.5.1, openmls_traits 0.5.0, plonky2_maybe_rayon 1.0.0, pqcrypto-internals 0.2.11, pqcrypto-kyber 0.8.1, pqcrypto-traits 0.3.5, primitive-types 0.12.2, pulp-wasm-simd-flag 0.1.0, quick-protobuf 0.8.1, quick-protobuf-codec 0.3.1, rlp 0.5.2, rtnetlink 0.20.0, ruint 1.12.4, ruint 1.18.0, ruint-macro 1.2.1, rust_xlsxwriter 0.101.0, rw-stream-sink 0.4.0, siphasher 1.0.3, tauri 2.11.5, tauri-codegen 2.6.3, tauri-macros 2.6.3, tauri-plugin-deep-link 2.4.10, tauri-plugin-dialog 2.7.3, tauri-plugin-fs 2.5.2, tauri-plugin-notification 2.4.0, tauri-plugin-opener 2.5.4, tauri-plugin-process 2.3.1, tauri-plugin-single-instance 2.4.3, tauri-plugin-store 2.4.3, tauri-plugin-updater 2.10.1, tauri-runtime 2.11.3, tauri-runtime-wry 2.11.4, tauri-utils 2.9.3, tauri-winrt-notification 0.8.1, uint 0.9.5, unic-char-property 0.9.0, unic-char-range 0.9.0, unic-common 0.9.0, unic-ucd-ident 0.9.0, unic-ucd-version 0.9.0, webview2-com 0.38.2, webview2-com-macros 0.8.1, webview2-com-sys 0.38.2, windows 0.61.3, windows 0.62.2, windows-collections 0.2.0, windows-collections 0.3.2, windows-core 0.61.2, windows-core 0.62.2, windows-future 0.2.1, windows-future 0.3.2, windows-implement 0.60.2, windows-interface 0.59.3, windows-link 0.1.3, windows-link 0.2.1, windows-numerics 0.2.0, windows-numerics 0.3.1, windows-registry 0.5.3, windows-registry 0.6.1, windows-result 0.3.4, windows-result 0.4.1, windows-strings 0.4.2, windows-strings 0.5.1, windows-sys 0.48.0, windows-sys 0.52.0, windows-sys 0.59.0, windows-sys 0.60.2, windows-sys 0.61.2, windows-targets 0.48.5, windows-targets 0.52.6, windows-targets 0.53.5, windows-threading 0.1.0, windows-threading 0.2.1, windows-version 0.1.7, windows_x86_64_msvc 0.48.5, windows_x86_64_msvc 0.52.6, windows_x86_64_msvc 0.53.1, ws2_32-sys 0.2.1, yamux 0.12.1, yamux 0.13.10
+  applies to: alloy-primitives 0.7.7, alloy-rlp 0.3.15, ark-snark 0.4.0, base256emoji 1.0.2, base45 3.2.0, block2 0.6.2, brotli-decompressor 5.0.3, candle-core 0.11.1, candle-nn 0.11.1, candle-transformers 0.11.1, chrono 0.4.44, chrono 0.4.45, const-str 0.4.3, convert_case 0.4.0, dispatch2 0.3.1, dlopen2 0.8.2, dlopen2_derive 0.4.3, dpi 0.1.2, ethbloom 0.13.0, ethereum-types 0.14.1, ff_derive 0.13.1, fixed-hash 0.8.0, futures-bounded 0.3.1, fxprof-processed-profile 0.8.1, github.com/pion/rtp v1.8.19, halo2derive 0.2.0, if-watch 3.2.2, impl-rlp 0.3.0, impl-serde 0.4.0, jsonrpc-core 18.0.0, jsonrpc-derive 18.0.0, jsonrpc-http-server 18.0.0, jsonrpc-server-utils 18.0.0, jsonrpc-ws-server 18.0.0, kernel32-sys 0.2.2, libappindicator-sys 0.9.0, libm 0.2.16, libp2p-allow-block-list 0.7.0, libp2p-connection-limits 0.7.0, libp2p-core 0.44.0, libp2p-identify 0.48.0, libp2p-noise 0.47.0, libp2p-swarm 0.48.0, libp2p-swarm-derive 0.36.0, libp2p-tcp 0.45.0, libp2p-yamux 0.48.0, librocksdb-sys 0.16.0+8.10.0, mac-notification-sys 0.6.15, match-lookup 0.1.3, minisign-verify 0.2.5, multistream-select 0.14.0, netlink-packet-core 0.8.2, netlink-proto 0.12.2, netlink-sys 0.8.8, number_prefix 0.4.0, objc2 0.6.4, objc2-app-kit 0.3.2, objc2-core-foundation 0.3.2, objc2-core-graphics 0.3.2, objc2-encode 4.1.0, objc2-exception-helper 0.1.1, objc2-foundation 0.3.2, objc2-io-kit 0.3.2, objc2-local-authentication 0.3.2, objc2-osa-kit 0.3.2, objc2-web-kit 0.3.2, openmls 0.8.2, openmls_basic_credential 0.5.0, openmls_memory_storage 0.5.0, openmls_rust_crypto 0.5.1, openmls_traits 0.5.0, plonky2_maybe_rayon 1.0.0, pqcrypto-internals 0.2.11, pqcrypto-kyber 0.8.1, pqcrypto-traits 0.3.5, primitive-types 0.12.2, prost-codec 0.4.0, pulp-wasm-simd-flag 0.1.0, rlp 0.5.2, rtnetlink 0.20.0, ruint 1.12.4, ruint 1.18.0, ruint-macro 1.2.1, rust_xlsxwriter 0.101.0, rw-stream-sink 0.5.0, siphasher 1.0.3, tauri 2.11.5, tauri-codegen 2.6.3, tauri-macros 2.6.3, tauri-plugin-deep-link 2.4.10, tauri-plugin-dialog 2.7.3, tauri-plugin-fs 2.5.2, tauri-plugin-notification 2.4.0, tauri-plugin-opener 2.5.4, tauri-plugin-process 2.3.1, tauri-plugin-single-instance 2.4.3, tauri-plugin-store 2.4.3, tauri-plugin-updater 2.10.1, tauri-runtime 2.11.3, tauri-runtime-wry 2.11.4, tauri-utils 2.9.3, tauri-winrt-notification 0.8.1, uint 0.9.5, unic-char-property 0.9.0, unic-char-range 0.9.0, unic-common 0.9.0, unic-ucd-ident 0.9.0, unic-ucd-version 0.9.0, webview2-com 0.38.2, webview2-com-macros 0.8.1, webview2-com-sys 0.38.2, windows 0.61.3, windows 0.62.2, windows-collections 0.2.0, windows-collections 0.3.2, windows-core 0.61.2, windows-core 0.62.2, windows-future 0.2.1, windows-future 0.3.2, windows-implement 0.60.2, windows-interface 0.59.3, windows-link 0.1.3, windows-link 0.2.1, windows-numerics 0.2.0, windows-numerics 0.3.1, windows-registry 0.5.3, windows-registry 0.6.1, windows-result 0.3.4, windows-result 0.4.1, windows-strings 0.4.2, windows-strings 0.5.1, windows-sys 0.48.0, windows-sys 0.52.0, windows-sys 0.59.0, windows-sys 0.60.2, windows-sys 0.61.2, windows-targets 0.48.5, windows-targets 0.52.6, windows-targets 0.53.5, windows-threading 0.1.0, windows-threading 0.2.1, windows-version 0.1.7, windows_x86_64_msvc 0.48.5, windows_x86_64_msvc 0.52.6, windows_x86_64_msvc 0.53.1, ws2_32-sys 0.2.1, yamux 0.14.1
 Copyright (c) Meta Platforms, Inc. and affiliates.
   applies to: react 19.2.7, react-dom 19.2.7, scheduler 0.27.0
 Copyright (c) Tokio Contributors
@@ -4545,7 +4657,7 @@ Apache License
 (C) 2024 Trifecta Tech Foundation
   applies to: zlib-rs 0.6.8
 Copyright (c) 2024 Orson Peters
-  applies to: foldhash 0.1.5, foldhash 0.2.0
+  applies to: foldhash 0.2.0
 
 This software is provided 'as-is', without any express or implied warranty. In
 no event will the authors be held liable for any damages arising from the use of
@@ -6187,7 +6299,7 @@ insights.
 ---- T43: MIT ----
 
 Copyright (c) 2014 Mathijs van de Nes
-  applies to: zip 4.6.1, zip 7.2.0
+  applies to: zip 4.6.1
 
 The MIT License (MIT)
 
@@ -8005,7 +8117,7 @@ Copyright (c) 2016 Łukasz Magiera
 Copyright (c) 2018, POA Networks, Ltd.
   applies to: hex_fmt 0.3.0
 Copyright 2015 The Fancy Regex Authors.
-  applies to: fancy-regex 0.17.0
+  applies to: fancy-regex 0.17.0, fancy-regex 0.19.2
 
 The MIT License
 
@@ -8057,6 +8169,131 @@ pub mod ping;
 
 ---- T68: MIT ----
 
+// Copyright 2021 Protocol Labs.
+//
+// Permission is hereby granted, free of charge, to any person obtaining a
+// copy of this software and associated documentation files (the "Software"),
+// to deal in the Software without restriction, including without limitation
+// the rights to use, copy, modify, merge, publish, distribute, sublicense,
+// and/or sell copies of the Software, and to permit persons to whom the
+// Software is furnished to do so, subject to the following conditions:
+//
+// The above copyright notice and this permission notice shall be included in
+// all copies or substantial portions of the Software.
+//
+// THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS
+// OR IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+// FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+// AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+// LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING
+// FROM, OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
+// DEALINGS IN THE SOFTWARE.
+
+pub(crate) mod relayed;
+
+---- T69: MIT ----
+
+// Copyright 2021 Protocol Labs.
+//
+// Permission is hereby granted, free of charge, to any person obtaining a
+// copy of this software and associated documentation files (the "Software"),
+// to deal in the Software without restriction, including without limitation
+// the rights to use, copy, modify, merge, publish, distribute, sublicense,
+// and/or sell copies of the Software, and to permit persons to whom the
+// Software is furnished to do so, subject to the following conditions:
+//
+// The above copyright notice and this permission notice shall be included in
+// all copies or substantial portions of the Software.
+//
+// THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS
+// OR IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+// FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+// AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+// LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING
+// FROM, OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
+// DEALINGS IN THE SOFTWARE.
+
+//! Implementation of the [libp2p Direct Connection Upgrade through Relay
+//! specification](https://github.com/libp2p/specs/blob/master/relay/DCUtR.md).
+
+#![cfg_attr(docsrs, feature(doc_cfg, doc_auto_cfg))]
+
+mod behaviour;
+mod handler;
+mod protocol;
+
+mod proto {
+    #![allow(unreachable_pub)]
+    include!("generated/mod.rs");
+    pub(crate) use self::holepunch_pb::{HolePunch, hole_punch::*};
+}
+
+pub use behaviour::{Behaviour, Error, Event};
+pub use protocol::PROTOCOL_NAME;
+pub mod inbound {
+    pub use crate::protocol::inbound::ProtocolViolation;
+}
+pub mod outbound {
+    pub use crate::protocol::outbound::ProtocolViolation;
+}
+
+---- T70: MIT ----
+
+// Copyright 2021 Protocol Labs.
+//
+// Permission is hereby granted, free of charge, to any person obtaining a
+// copy of this software and associated documentation files (the "Software"),
+// to deal in the Software without restriction, including without limitation
+// the rights to use, copy, modify, merge, publish, distribute, sublicense,
+// and/or sell copies of the Software, and to permit persons to whom the
+// Software is furnished to do so, subject to the following conditions:
+//
+// The above copyright notice and this permission notice shall be included in
+// all copies or substantial portions of the Software.
+//
+// THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS
+// OR IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+// FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+// AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+// LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING
+// FROM, OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
+// DEALINGS IN THE SOFTWARE.
+
+use libp2p_swarm::StreamProtocol;
+
+pub(crate) mod inbound;
+pub(crate) mod outbound;
+pub const PROTOCOL_NAME: StreamProtocol = StreamProtocol::new("/libp2p/dcutr");
+
+const MAX_MESSAGE_SIZE_BYTES: usize = 4096;
+
+---- T71: MIT ----
+
+// Copyright 2025 Sigma Prime Pty Ltd.
+//
+// Permission is hereby granted, free of charge, to any person obtaining a
+// copy of this software and associated documentation files (the "Software"),
+// to deal in the Software without restriction, including without limitation
+// the rights to use, copy, modify, merge, publish, distribute, sublicense,
+// and/or sell copies of the Software, and to permit persons to whom the
+// Software is furnished to do so, subject to the following conditions:
+//
+// The above copyright notice and this permission notice shall be included in
+// all copies or substantial portions of the Software.
+//
+// THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS
+// OR IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+// FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+// AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+// LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING
+// FROM, OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
+// DEALINGS IN THE SOFTWARE.
+
+#[cfg(feature = "partial-messages")]
+pub mod partial_messages;
+
+---- T72: MIT ----
+
 // Copyright 2020 Parity Technologies (UK) Ltd.
 //
 // Permission is hereby granted, free of charge, to any person obtaining a
@@ -8079,7 +8316,7 @@ pub mod ping;
 
 use std::hint::black_box;
 
-use criterion::{criterion_group, criterion_main, Criterion};
+use criterion::{Criterion, criterion_group, criterion_main};
 use libp2p_identity::{Keypair, PeerId};
 
 fn from_bytes(c: &mut Criterion) {
@@ -8119,10 +8356,74 @@ fn sort_vec(c: &mut Criterion) {
 criterion_group!(peer_id, from_bytes, clone, sort_vec);
 criterion_main!(peer_id);
 
----- T69: MIT ----
+---- T73: MIT ----
+
+// Copyright 2021 Protocol Labs.
+//
+// Permission is hereby granted, free of charge, to any person obtaining a
+// copy of this software and associated documentation files (the "Software"),
+// to deal in the Software without restriction, including without limitation
+// the rights to use, copy, modify, merge, publish, distribute, sublicense,
+// and/or sell copies of the Software, and to permit persons to whom the
+// Software is furnished to do so, subject to the following conditions:
+//
+// The above copyright notice and this permission notice shall be included in
+// all copies or substantial portions of the Software.
+//
+// THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS
+// OR IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+// FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+// AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+// LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING
+// FROM, OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
+// DEALINGS IN THE SOFTWARE.
+
+use std::time::Duration;
+
+use libp2p_swarm::StreamProtocol;
+
+use crate::proto;
+
+pub(crate) mod inbound_hop;
+pub(crate) mod inbound_stop;
+pub(crate) mod outbound_hop;
+pub(crate) mod outbound_stop;
+pub const HOP_PROTOCOL_NAME: StreamProtocol =
+    StreamProtocol::new("/libp2p/circuit/relay/0.2.0/hop");
+pub const STOP_PROTOCOL_NAME: StreamProtocol =
+    StreamProtocol::new("/libp2p/circuit/relay/0.2.0/stop");
+
+pub(crate) const MAX_MESSAGE_SIZE: usize = 4096;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Limit {
+    duration: Option<Duration>,
+    data_in_bytes: Option<u64>,
+}
+
+impl Limit {
+    pub fn duration(&self) -> Option<Duration> {
+        self.duration
+    }
+
+    pub fn data_in_bytes(&self) -> Option<u64> {
+        self.data_in_bytes
+    }
+}
+
+impl From<proto::Limit> for Limit {
+    fn from(limit: proto::Limit) -> Self {
+        Limit {
+            duration: limit.duration.map(|d| Duration::from_secs(d.into())),
+            data_in_bytes: limit.data,
+        }
+    }
+}
+
+---- T74: MIT ----
 
 Copyright (C) 2015-2016 Friedel Ziegelmayer
-  applies to: multiaddr 0.18.2, multihash 0.19.5
+  applies to: multiaddr 0.19.1, multihash 0.19.5
 Copyright (C) Friedel Ziegelmayer
   applies to: multibase 0.9.3
 
@@ -8147,7 +8448,7 @@ IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN
 CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
 Status API Training Shop Blog About Pricing
 
----- T70: MIT ----
+---- T75: MIT ----
 
 Permission is hereby granted, free of charge, to any person obtaining a copy of
 this software and associated documentation files (the “Software”), to deal in
@@ -8167,7 +8468,7 @@ LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
 OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 
----- T71: MIT ----
+---- T76: MIT ----
 
 // Copyright 2018-2019 Parity Technologies (UK) Ltd.
 //
@@ -8210,7 +8511,7 @@ pub mod codec;
 #[cfg(feature = "nom")]
 pub mod nom;
 
----- T72: MIT ----
+---- T77: MIT ----
 
 // Copyright (c) 2020 Aleksa Sarai <cyphar@cyphar.com>
 //
@@ -8263,7 +8564,7 @@ gen! {
     usize, "`usize`"
 }
 
----- T73: Apache-2.0 ----
+---- T78: Apache-2.0 ----
 
                                  Apache License
                            Version 2.0, January 2004
@@ -8484,7 +8785,7 @@ prospectively choose to deem waived or otherwise exclude such Section(s) of
 the License, but only in their entirety and only with respect to the Combined
 Software.
 
----- T74: MIT ----
+---- T79: MIT ----
 
 Permission is hereby granted, free of charge, to any person obtaining a copy
 of this software and associated documentation files (the "Software"),to deal
@@ -8504,7 +8805,7 @@ LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
 OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 
----- T75: BSD-3-Clause ----
+---- T80: BSD-3-Clause ----
 
 Copyright (c) 2009 The Go Authors. All rights reserved.
   applies to: filippo.io/bigmod v0.1.1-0.20260103110540-f8a47775ebe5, github.com/multiformats/go-base32 v0.1.0
@@ -8556,7 +8857,7 @@ THEORY OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY, OR TORT
 (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE
 OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 
----- T76: ISC ----
+---- T81: ISC ----
 
 Copyright 2023 Filippo Valsorda
   applies to: filippo.io/keygen v0.0.0-20260114151900-8e2790ea4c5b
@@ -8576,7 +8877,7 @@ WHATSOEVER RESULTING FROM LOSS OF USE, DATA OR PROFITS, WHETHER IN AN
 ACTION OF CONTRACT, NEGLIGENCE OR OTHER TORTIOUS ACTION, ARISING OUT OF
 OR IN CONNECTION WITH THE USE OR PERFORMANCE OF THIS SOFTWARE.
 
----- T77: MIT ----
+---- T82: MIT ----
 
 bbloom.go
 
@@ -8614,7 +8915,7 @@ siphash.go
 // Package siphash implements SipHash-2-4, a fast short-input PRF
 // created by Jean-Philippe Aumasson and Daniel J. Bernstein.
 
----- T78: Apache-2.0 ----
+---- T83: Apache-2.0 ----
 
                                  Apache License
                            Version 2.0, January 2004
@@ -8795,10 +9096,10 @@ siphash.go
 
    Copyright 2023 Protocol Labs
 
----- T79: BSD-3-Clause ----
+---- T84: BSD-3-Clause ----
 
 Copyright 2009 The Go Authors.
-  applies to: github.com/alexbrainman/goissue34681 v0.0.0-20191006012335-3fc7a47baff5, github.com/whyrusleeping/base32 v0.0.0-20170828182744-c30ac30633cc, go (standard library) go1.26.4, golang.org/x/crypto v0.51.0, golang.org/x/exp v0.0.0-20260508232706-74f9aab9d74a, golang.org/x/net v0.54.0, golang.org/x/oauth2 v0.36.0, golang.org/x/sync v0.20.0, golang.org/x/sys v0.45.0, golang.org/x/term v0.43.0, golang.org/x/text v0.37.0, golang.org/x/time v0.15.0
+  applies to: github.com/alexbrainman/goissue34681 v0.0.0-20191006012335-3fc7a47baff5, github.com/whyrusleeping/base32 v0.0.0-20170828182744-c30ac30633cc, go (standard library) go1.27.5, golang.org/x/crypto v0.51.0, golang.org/x/exp v0.0.0-20260508232706-74f9aab9d74a, golang.org/x/net v0.54.0, golang.org/x/oauth2 v0.36.0, golang.org/x/sync v0.20.0, golang.org/x/sys v0.45.0, golang.org/x/term v0.43.0, golang.org/x/text v0.37.0, golang.org/x/time v0.15.0
 Copyright 2019 The Go Authors.
   applies to: golang.org/x/xerrors v0.0.0-20240903120638-7835f813f4da
 
@@ -8828,7 +9129,7 @@ THEORY OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY, OR TORT
 (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE
 OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 
----- T80: BSD-3-Clause ----
+---- T85: BSD-3-Clause ----
 
 Copyright (c) 2012-2024, Sergey Cherepanov
 All rights reserved.
@@ -8844,7 +9145,7 @@ Redistribution and use in source and binary forms, with or without modification,
 
 THIS SOFTWARE IS PROVIDED BY THE COPYRIGHT HOLDERS AND CONTRIBUTORS "AS IS" AND ANY EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT LIMITED TO, THE IMPLIED WARRANTIES OF MERCHANTABILITY AND FITNESS FOR A PARTICULAR PURPOSE ARE DISCLAIMED. IN NO EVENT SHALL THE COPYRIGHT HOLDER OR CONTRIBUTORS BE LIABLE FOR ANY DIRECT, INDIRECT, INCIDENTAL, SPECIAL, EXEMPLARY, OR CONSEQUENTIAL DAMAGES (INCLUDING, BUT NOT LIMITED TO, PROCUREMENT OF SUBSTITUTE GOODS OR SERVICES; LOSS OF USE, DATA, OR PROFITS; OR BUSINESS INTERRUPTION) HOWEVER CAUSED AND ON ANY THEORY OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY, OR TORT (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 
----- T81: Apache-2.0 ----
+---- T86: Apache-2.0 ----
 
 Apache License
                            Version 2.0, January 2004
@@ -9048,7 +9349,7 @@ Apache License
    See the License for the specific language governing permissions and
    limitations under the License.
 
----- T82: Apache-2.0 ----
+---- T87: Apache-2.0 ----
 
 Apache License
 Version 2.0, January 2004
@@ -9242,7 +9543,7 @@ third-party archives.
    See the License for the specific language governing permissions and
    limitations under the License.
 
----- T83: ISC ----
+---- T88: ISC ----
 
 Copyright (c) 2013-2017 The btcsuite developers
 Copyright (c) 2015-2024 The Decred developers
@@ -9264,7 +9565,7 @@ WHATSOEVER RESULTING FROM LOSS OF USE, DATA OR PROFITS, WHETHER IN AN
 ACTION OF CONTRACT, NEGLIGENCE OR OTHER TORTIOUS ACTION, ARISING OUT OF
 OR IN CONNECTION WITH THE USE OR PERFORMANCE OF THIS SOFTWARE.
 
----- T84: MIT ----
+---- T89: MIT ----
 
 bbloom.go
 
@@ -9330,7 +9631,7 @@ Modifications:
  * limitations under the License.
  */
 
----- T85: MIT ----
+---- T90: MIT ----
 
 Copyright (c) 2005-2008  Dustin Sallings <dustin@spy.net>
   applies to: github.com/dustin/go-humanize v1.0.1
@@ -9355,7 +9656,7 @@ SOFTWARE.
 
 <http://www.opensource.org/licenses/mit-license.php>
 
----- T86: BSD-3-Clause ----
+---- T91: BSD-3-Clause ----
 
 BSD License
 
@@ -9388,7 +9689,7 @@ ANY THEORY OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY, OR TORT
 (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE OF THIS
 SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 
----- T87: BSD-3-Clause ----
+---- T92: BSD-3-Clause ----
 
 Flynn® is a trademark of Prime Directive, Inc.
 
@@ -9420,7 +9721,7 @@ THEORY OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY, OR TORT
 (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE
 OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 
----- T88: BSD-3-Clause ----
+---- T93: BSD-3-Clause ----
 
 Copyright (c) 2013, The GoGo Authors. All rights reserved.
   applies to: github.com/gogo/protobuf v1.3.2
@@ -9458,7 +9759,7 @@ THEORY OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY, OR TORT
 (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE
 OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 
----- T89: BSD-3-Clause ----
+---- T94: BSD-3-Clause ----
 
 Copyright (c) 2012 Google, Inc. All rights reserved.
 Copyright (c) 2009-2011 Andreas Krennmair. All rights reserved.
@@ -9494,7 +9795,7 @@ THEORY OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY, OR TORT
 (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE
 OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 
----- T90: BSD-2-Clause ----
+---- T95: BSD-2-Clause ----
 
 Copyright (c) 2013 The Gorilla WebSocket Authors. All rights reserved.
   applies to: github.com/gorilla/websocket v1.5.4-0.20250319132907-e064f32e3674
@@ -9520,7 +9821,7 @@ CAUSED AND ON ANY THEORY OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY,
 OR TORT (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE
 OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 
----- T91: BSD-3-Clause ----
+---- T96: BSD-3-Clause ----
 
 Copyright (c) 2015, Gengo, Inc.
 All rights reserved.
@@ -9551,7 +9852,7 @@ ANY THEORY OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY, OR TORT
 (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE OF THIS
 SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 
----- T92: BSD-3-Clause ----
+---- T97: BSD-3-Clause ----
 
 Copyright (c) 2010 the Go-FUSE Authors. All rights reserved.
   applies to: github.com/hanwen/go-fuse/v2 v2.10.1
@@ -9585,7 +9886,7 @@ THEORY OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY, OR TORT
 (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE
 OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 
----- T93: MPL-2.0 ----
+---- T98: MPL-2.0 ----
 
 Copyright IBM Corp. 2014, 2025
   applies to: github.com/hashicorp/go-version v1.9.0
@@ -9944,7 +10245,7 @@ Exhibit B - “Incompatible With Secondary Licenses” Notice
       With Secondary Licenses”, as defined by
       the Mozilla Public License, v. 2.0.
 
----- T94: MPL-2.0 ----
+---- T99: MPL-2.0 ----
 
 Copyright (c) 2014 HashiCorp, Inc.
   applies to: github.com/hashicorp/golang-lru v1.0.2, github.com/hashicorp/golang-lru/v2 v2.0.7
@@ -10312,7 +10613,7 @@ Exhibit B - "Incompatible With Secondary Licenses" Notice
       With Secondary Licenses", as defined by
       the Mozilla Public License, v. 2.0.
 
----- T95: BSD-2-Clause ----
+---- T100: BSD-2-Clause ----
 
 Copyright (c) 2013, John Beisley <johnbeisleyuk@gmail.com>
 All rights reserved.
@@ -10351,7 +10652,7 @@ ANY THEORY OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY, OR TORT
 (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE OF THIS
 SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 
----- T96: Apache-2.0 ----
+---- T101: Apache-2.0 ----
 
 The contents of this repository are Copyright (c) corresponding authors and
 contributors, licensed under the `Permissive License Stack` meaning either of:
@@ -10583,7 +10884,7 @@ THE SOFTWARE.
 ```
 </details>
 
----- T97: Apache-2.0 ----
+---- T102: Apache-2.0 ----
 
 The contents of this repository are Copyright (c) corresponding authors and
 contributors, licensed under the `Permissive License Stack` meaning either of:
@@ -10815,7 +11116,7 @@ THE SOFTWARE.
 ```
 </details>
 
----- T98: MIT ----
+---- T103: MIT ----
 
 Copyright (c) 2020 TJ Holowaychuk tj@tjholowaychuk.com
   applies to: github.com/ipfs/go-ipfs-redirects-file v0.1.2
@@ -10842,7 +11143,7 @@ CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION OF CONTRACT,
 TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION WITH THE
 SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
 
----- T99: Apache-2.0 ----
+---- T104: Apache-2.0 ----
 
 The contents of this package are Copyright (c) corresponding authors and
 contributors, licensed under the `Permissive License Stack` meaning either of:
@@ -11074,7 +11375,7 @@ THE SOFTWARE.
 ```
 </details>
 
----- T100: Apache-2.0 ----
+---- T105: Apache-2.0 ----
 
 Copyright 2013 John Howard Palevich
   applies to: github.com/jackpal/go-nat-pmp v1.0.2
@@ -11093,7 +11394,7 @@ Copyright 2014-2015 Brian Olson
    See the License for the specific language governing permissions and
    limitations under the License.
 
----- T101: MIT ----
+---- T106: MIT ----
 
 Copyright (c) 2012 The Go Authors. All rights reserved.
 Copyright (c) 2019 Klaus Post. All rights reserved.
@@ -11401,7 +11702,7 @@ The above copyright notice and this permission notice shall be included in all c
 
 THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
 
----- T102: ISC ----
+---- T107: ISC ----
 
 Copyright (c) 2013 Conformal Systems LLC.
   applies to: github.com/libp2p/go-reuseport v0.4.0
@@ -11418,7 +11719,7 @@ WHATSOEVER RESULTING FROM LOSS OF USE, DATA OR PROFITS, WHETHER IN AN
 ACTION OF CONTRACT, NEGLIGENCE OR OTHER TORTIOUS ACTION, ARISING OUT OF
 OR IN CONNECTION WITH THE USE OR PERFORMANCE OF THIS SOFTWARE.
 
----- T103: MIT ----
+---- T108: MIT ----
 
 Copyright (c) 2016 Stefan Smarzly
 Copyright (c) 2014 Oleksandr Lobunets
@@ -11449,7 +11750,7 @@ LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
 OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 
----- T104: MIT ----
+---- T109: MIT ----
 
 Copyright (c) Yasuhiro MATSUMOTO <mattn.jp@gmail.com>
   applies to: github.com/mattn/go-isatty v0.0.22
@@ -11462,7 +11763,7 @@ The above copyright notice and this permission notice shall be included in all c
 
 THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
 
----- T105: Apache-2.0 ----
+---- T110: Apache-2.0 ----
 
 The software contents of this repository are Copyright (c) Protocol Labs,
 Licensed under the `Permissive License Stack`, meaning either of:
@@ -11487,7 +11788,7 @@ governing permissions and limitations under that License.
 <!--- SPDX-License-Identifier: Apache-2.0 OR MIT -->
 `SPDX-License-Identifier: Apache-2.0 OR MIT`
 
----- T106: BSD-3-Clause ----
+---- T111: BSD-3-Clause ----
 
 Copyright (c) 2011, Open Knowledge Foundation Ltd.
 All rights reserved.
@@ -11522,7 +11823,7 @@ THEORY OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY, OR TORT
 (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE
 OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 
----- T107: Apache-2.0 ----
+---- T112: Apache-2.0 ----
 
                                  Apache License
                            Version 2.0, January 2004
@@ -11726,7 +12027,7 @@ OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
    See the License for the specific language governing permissions and
    limitations under the License.
 
----- T108: BSD-3-Clause ----
+---- T113: BSD-3-Clause ----
 
 Copyright (c) 2017, Jeremy Jay
 All rights reserved.
@@ -11760,7 +12061,7 @@ CAUSED AND ON ANY THEORY OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY,
 OR TORT (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE
 OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 
----- T109: BSD-3-Clause ----
+---- T114: BSD-3-Clause ----
 
 Copyright (c) 2010, Petar Maymounkov
 All rights reserved.
@@ -11791,7 +12092,7 @@ ANY THEORY OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY, OR TORT
 (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE OF THIS
 SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 
----- T110: Apache-2.0 ----
+---- T115: Apache-2.0 ----
 
                                  Apache License
                            Version 2.0, January 2004
@@ -11995,7 +12296,7 @@ SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
    See the License for the specific language governing permissions and
    limitations under the License.
 
----- T111: BSD-3-Clause ----
+---- T116: BSD-3-Clause ----
 
 Copyright 2013, Sébastien Paolacci.
 All rights reserved.
@@ -12023,7 +12324,7 @@ ON ANY THEORY OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY, OR TORT
 (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE OF THIS
 SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 
----- T112: CC0-1.0 ----
+---- T117: CC0-1.0 ----
 
 This work is released into the public domain with CC0 1.0.
 
@@ -12151,7 +12452,7 @@ express Statement of Purpose.
     party to this document and has no duty or obligation with respect to
     this CC0 or use of the Work.
 
----- T113: Apache-2.0 ----
+---- T118: Apache-2.0 ----
 
                                  Apache License
                            Version 2.0, January 2004
@@ -12385,7 +12686,7 @@ THEORY OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY, OR TORT
 (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE
 OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 
----- T114: BSD-3-Clause ----
+---- T119: BSD-3-Clause ----
 
 Copyright ©2013 The Gonum Authors. All rights reserved.
   applies to: gonum.org/v1/gonum v0.17.0
@@ -12412,7 +12713,7 @@ CAUSED AND ON ANY THEORY OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY,
 OR TORT (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE
 OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 
----- T115: MIT ----
+---- T120: MIT ----
 
 This project is covered by two different licenses: MIT and Apache.
 
@@ -12463,68 +12764,3 @@ distributed under the License is distributed on an "AS IS" BASIS,
 WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
 See the License for the specific language governing permissions and
 limitations under the License.
-
----- T116: MIT ----
-
-# Rust-Onig is Open Source!
-
-All source code in this repository is distributed under the terms of
-the *MIT License* unless otherwise stated. The Oniguruma source code
-remains the property of the original authors and is re-distributed
-under the original license.
-
-> The MIT License (MIT)
->
-> Copyright (c) 2015 Will Speak <will@willspeak.me>, Ivan Ivashchenko
-> <defuz@me.com>, and contributors.
->
-> Permission is hereby granted, free of charge, to any person obtaining a copy
-> of this software and associated documentation files (the "Software"), to deal
-> in the Software without restriction, including without limitation the rights
-> to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
-> copies of the Software, and to permit persons to whom the Software is
-> furnished to do so, subject to the following conditions:
->
-> The above copyright notice and this permission notice shall be included in all
-> copies or substantial portions of the Software.
->
-> THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
-> IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
-> FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
-> AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
-> LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
-> OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
-> SOFTWARE.
-
----- T117: MIT ----
-
-# Rust-Onig is Open Source!
-
-All source code in this repository is distributed under the terms of
-the *MIT License* unless otherwise stated. The Oniguruma source code
-remains the property of the original authors and is re-distributed
-under the original license, see [COPYING](oniguruma/COPYING) for more
-information.
-
-> The MIT License (MIT)
->
-> Copyright (c) 2015 Will Speak <will@willspeak.me>, Ivan Ivashchenko
-> <defuz@me.com>, and contributors.
->
-> Permission is hereby granted, free of charge, to any person obtaining a copy
-> of this software and associated documentation files (the "Software"), to deal
-> in the Software without restriction, including without limitation the rights
-> to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
-> copies of the Software, and to permit persons to whom the Software is
-> furnished to do so, subject to the following conditions:
->
-> The above copyright notice and this permission notice shall be included in all
-> copies or substantial portions of the Software.
->
-> THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
-> IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
-> FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
-> AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
-> LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
-> OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
-> SOFTWARE.
