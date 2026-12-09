@@ -94,6 +94,8 @@ done
 rm -rf -- "${SC_TMP:?}"
 echo "sidecars from $(dpkg-deb -f "$SIDECARS_DEB" Package Version | tr '\n' ' '): $SIDECARS"
 TARGET_DIR="${CARGO_TARGET_DIR:-$ROOT/target}"
+export XDG_CACHE_HOME="${XDG_CACHE_HOME:-$OUT/tauri-cache}"
+"$ROOT/scripts/ci/pin-appimage-tools.sh" prepare "${TRIPLE%%-*}" "$XDG_CACHE_HOME"
 build() { # version overlay out
   local v="$1" conf="$2" out="$3" ai
   rm -rf -- "${TARGET_DIR:?}/release/bundle/appimage"

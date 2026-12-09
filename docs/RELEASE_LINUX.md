@@ -275,8 +275,13 @@ node scripts/check-staged-corpus.mjs --pins src-tauri/runtime-deps.sha256   # fa
 # 0.5.4 release gate: every externalBin and resources glob of the Linux overlay is staged
 # (non-README files, pinned digests where pins exist, skills-bundle/ against skills.lock).
 node scripts/check-bundle.mjs staged --overlay src-tauri/tauri.bundle-linux.conf.json --target "$TRIPLE"
+export XDG_CACHE_HOME="${XDG_CACHE_HOME:-$HOME/.cache/citrate-release}"
+scripts/ci/pin-appimage-tools.sh prepare "${TRIPLE%%-*}" "$XDG_CACHE_HOME"
 npx tauri build --config src-tauri/tauri.bundle-linux.conf.json
 ```
+
+The AppImage helper preseed verifies pinned SHA-256 values and ELF or shell content before Tauri
+can use its cache. An XML error response, changed upstream asset or missing helper stops the build.
 
 The `.deb` depends on `libayatana-appindicator3-1` (L0-WP10f): close-to-tray is on by default in
 0.6.0 (owner 2026-11-30, L3-WP16), and the tray loads that library at run time. The overlay names it
@@ -375,7 +380,8 @@ reviewed PR.
    (`<bin>-aarch64-unknown-linux-gnu-<rev12>`) and `llama-server-aarch64-unknown-linux-gnu-b9438`.
    It stages Kubo through `build-component.sh kubo`. Their pins are `runtime_deps_asset` lines, as
    the macOS ones are. `component-pins.mjs check` fails CI if release.yml stops staging one of them.
-3. `npx tauri build --target aarch64-unknown-linux-gnu --config src-tauri/tauri.bundle-linux.conf.json`.
+3. The workflow runs `pin-appimage-tools.sh prepare aarch64` with a private runner cache before
+   `npx tauri build --target aarch64-unknown-linux-gnu --config src-tauri/tauri.bundle-linux.conf.json`.
    The outputs are renamed to the contract names `Citrate-Core-linux-aarch64.AppImage` and `.deb`,
    with `SHA256SUMS-linux-aarch64`.
 4. Release run only: `tauri signer sign` signs both with the updater key (repo secret). Then
