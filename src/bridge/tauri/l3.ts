@@ -17,6 +17,9 @@ export const tauriNotify: NotifyDomain = {
   post(request) {
     return invoke<NotifyOutcome>("notify_post", { request });
   },
+  waiting(ids) {
+    return invoke<NotifyOutcome | null>("notify_waiting", { ids });
+  },
   permissionGet() {
     return invoke<NotifyPermission>("notify_permission_get");
   },

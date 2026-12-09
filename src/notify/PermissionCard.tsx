@@ -10,7 +10,7 @@
 // Data source (Rule 7): `bridge.notify.permissionGet` / `permissionRequest` (the notification
 // plugin's state, src-tauri/src/lanes/l3/notify.rs). Nothing here shows a notification.
 // =====================================================================
-import { useEffect, useState, useSyncExternalStore } from "react";
+import { useEffect, useRef, useState, useSyncExternalStore } from "react";
 import { bridge } from "../bridge";
 import { allowNotifications, permissionCard } from "./permission";
 import type { NotifyPermission } from "./prefs";
@@ -51,7 +51,9 @@ function usePermission(): [Read, (p: NotifyPermission) => void] {
   return [read, (permission) => setRead({ state: "read", permission })];
 }
 
-function Card({ permission, onAnswer }: { permission: NotifyPermission; onAnswer: (p: NotifyPermission) => void }) {
+/** `onGone`: the card was answered here and is about to go (L3-WP17: the mount moves focus to a
+ *  stable place instead of dropping it to the page). */
+function Card({ permission, onAnswer, onGone }: { permission: NotifyPermission; onAnswer: (p: NotifyPermission) => void; onGone?: () => void }) {
   const putOff = useSyncExternalStore(subscribe, () => notNow);
   const [asking, setAsking] = useState(false);
   const card = permissionCard(permission, putOff, platform());
@@ -64,7 +66,7 @@ function Card({ permission, onAnswer }: { permission: NotifyPermission; onAnswer
     );
   }
   return (
-    <div role="group" aria-label={card.title} data-testid="notify-permission-card" style={{ display: "flex", alignItems: "center", gap: 8, flexWrap: "wrap", padding: "8px 10px", border: "1px solid var(--line-1)", borderRadius: 8 }}>
+    <div role="group" aria-label={card.title} aria-busy={asking || undefined} data-testid="notify-permission-card" style={{ display: "flex", alignItems: "center", gap: 8, flexWrap: "wrap", padding: "8px 10px", border: "1px solid var(--line-1)", borderRadius: 8 }}>
       <span style={{ fontSize: 13, fontWeight: 600, flex: 1, minWidth: 0 }}>{card.title}</span>
       <button
         type="button"
@@ -72,12 +74,25 @@ function Card({ permission, onAnswer }: { permission: NotifyPermission; onAnswer
         disabled={asking}
         onClick={() => {
           setAsking(true);
-          allowNotifications(bridge.notify).then(onAnswer, () => setAsking(false));
+          allowNotifications(bridge.notify).then(
+            (p) => {
+              onAnswer(p);
+              onGone?.();
+            },
+            () => setAsking(false),
+          );
         }}
       >
         {card.allow}
       </button>
-      <button type="button" className="btn btn-ghost btn-sm" onClick={() => setNotNow(true)}>
+      <button
+        type="button"
+        className="btn btn-ghost btn-sm"
+        onClick={() => {
+          setNotNow(true);
+          onGone?.();
+        }}
+      >
         {card.notNow}
       </button>
     </div>
@@ -100,13 +115,15 @@ const STATUS: Record<NotifyPermission, string> = {
 /** Settings › App, Notifications: the OS permission in words, and the same card. */
 export function NotificationsSection() {
   const [read, set] = usePermission();
+  // L3-WP17: the status line is a polite live region, and where focus goes when the card leaves.
+  const status = useRef<HTMLParagraphElement>(null);
   return (
     <section aria-label="Notifications" style={{ display: "flex", flexDirection: "column", gap: 10 }}>
       <h3 style={{ margin: 0, fontSize: 14 }}>OS notifications</h3>
-      <p style={{ margin: 0, fontSize: 12.5, color: "var(--tx-2)" }}>
+      <p ref={status} role="status" aria-live="polite" tabIndex={-1} style={{ margin: 0, fontSize: 12.5, color: "var(--tx-2)" }}>
         {read.state === "loading" ? "Reading the OS notification permission..." : read.state === "error" ? "The OS notification permission could not be read." : STATUS[read.permission]}
       </p>
-      {read.state === "read" && <Card permission={read.permission} onAnswer={set} />}
+      {read.state === "read" && <Card permission={read.permission} onAnswer={set} onGone={() => status.current?.focus()} />}
     </section>
   );
 }

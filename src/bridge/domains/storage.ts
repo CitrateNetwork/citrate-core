@@ -99,8 +99,9 @@ export interface BackupRestoreReport {
 }
 
 export interface StorageDomain {
-  /** Add a local file to IPFS; returns its CID. */
-  add(path: string): Promise<{ cid: string; sizeBytes: number }>;
+  /** Add a local file to IPFS; returns its CID. `private` omitted or true: sealed to this device
+   *  (the Files tab). `private: false`: in the clear, readable by anyone with the CID (a group share). */
+  add(path: string, opts?: { private?: boolean }): Promise<{ cid: string; sizeBytes: number }>;
   /** K4: keep a CID on this node only ("Local pin · no bond"). No bond, no transaction: pin bonds
    *  are not live until IPFSIncentivesV3 is funded at genesis. */
   pinLocal(cid: string): Promise<void>;

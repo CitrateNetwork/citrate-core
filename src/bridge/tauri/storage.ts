@@ -35,8 +35,10 @@ async function withProgress<T>(onProgress: ((p: BackupProgress) => void) | undef
 }
 
 export const tauriStorage: StorageDomain = {
-  add(path) {
-    return invoke<{ cid: string; sizeBytes: number }>("storage_add", { path });
+  add(path, opts) {
+    // Omitted: no `private` field, so Rust applies the sealed default.
+    const args = opts?.private === undefined ? { path } : { path, private: opts.private };
+    return invoke<{ cid: string; sizeBytes: number }>("storage_add", args);
   },
   async pinLocal(cid) {
     await invoke("storage_pin_local", { cid });
