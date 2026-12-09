@@ -168,6 +168,12 @@ citrate-commd = { git = "https://github.com/CitrateNetwork/citrate-chain.git", r
 # Rule 12 [[drift]] in citrate-federation manifest.toml; release/dep-intake.json rows L9-WP14
 # and L9-WP18. `sign` is enabled only on the dev-dependency for test key generation.
 citrate-pqc = { git = "https://github.com/CitrateNetwork/citrate-pqc", rev = "37b956ce7364836b508334784d7fcdda5264621a", default-features = false, features = ["sig", "jws"] }
+# L0-WP02k (seam for L8): the FL catalogue's ML-DSA-65 half is verified under its own FIPS 204
+# context `citrate-fl-catalogue/v1` (citrate-compute-pool signs it with `pq-keygen`'s key), and
+# citrate-pqc keeps its context-taking verify crate-private. The same crate, version and features
+# citrate-pqc already compiles in (Cargo.lock, release/dep-intake.json row L9-WP18): no new
+# compiled crate. Verify only in the app; the tests sign with fixed test seeds.
+libcrux-ml-dsa = { version = "=0.0.12", default-features = false, features = ["mldsa65"] }
 # W1.1 — proposer identity. The node's block-signing (proposer) key is a deterministic
 # ed25519 key seeded from Sha3_256(domain ‖ coinbase32); the app must derive the SAME
 # public value to read validatorInfo(pubkey) and drive registration. We reimplement the

@@ -552,7 +552,7 @@ fn seen_rounds_are_kept_per_network_capped_and_owner_only() {
 }
 
 
-/// L0-WP10k: a round detail with only the classical half is refused (hybrid only).
+/// L0-WP02k: a round detail with only the classical half is refused (hybrid only).
 #[test]
 fn a_classical_only_detail_is_refused() {
     let b = signed_by(&detail(), &key(0x7001));

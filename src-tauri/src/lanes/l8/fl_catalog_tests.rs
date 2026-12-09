@@ -565,7 +565,7 @@ fn terms_urls_follow_the_shared_vector() {
 }
 
 
-// ---- Hybrid catalogue signatures (L0-WP10k seam for L8; lead decision 2026-12-09) ----
+// ---- Hybrid catalogue signatures (L0-WP02k seam for L8; lead decision 2026-12-09) ----
 
 #[test]
 fn both_halves_are_required() {

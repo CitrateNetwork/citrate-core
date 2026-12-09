@@ -115,6 +115,23 @@ pub struct FlCoordinator {
     pub operator: String,
     /// The operator's address on the network (`0x` + 40 hex, returned lowercase).
     pub operator_address: String,
+    /// L0-WP02k (seam for L8): the coordinator's ML-DSA-65 catalogue public key (`0x` + 1952
+    /// bytes hex, returned lowercase), the post-quantum half of the hybrid catalogue signature.
+    /// Absent = not pinned yet; the L8 verifier then refuses every catalogue (fails closed).
+    #[serde(default)]
+    pub operator_mldsa_pub: Option<String>,
+}
+
+/// Length in bytes of an ML-DSA-65 public key (FIPS 204).
+pub const MLDSA65_PUBLIC_KEY_LEN: usize = 1952;
+
+/// `0x` + exactly [`MLDSA65_PUBLIC_KEY_LEN`] bytes of hex, returned lowercase.
+fn check_mldsa65_pub(raw: &str) -> Option<String> {
+    let hex = raw.strip_prefix("0x")?;
+    if hex.len() != MLDSA65_PUBLIC_KEY_LEN * 2 || !hex.bytes().all(|b| b.is_ascii_hexdigit()) {
+        return None;
+    }
+    Some(format!("0x{}", hex.to_ascii_lowercase()))
 }
 
 /// Why [`NetworkProfile::fl_coordinator`] has nothing to return when a profile publishes none.
@@ -620,10 +637,20 @@ impl NetworkProfile {
                 self.id
             )
         })?;
+        let operator_mldsa_pub = match &c.operator_mldsa_pub {
+            None => None,
+            Some(raw) => Some(check_mldsa65_pub(raw).ok_or_else(|| {
+                format!(
+                    "{}: flCoordinator.operatorMldsaPub is not an ML-DSA-65 public key (0x + {} bytes hex)",
+                    self.id, MLDSA65_PUBLIC_KEY_LEN
+                )
+            })?),
+        };
         Ok(FlCoordinator {
             url: c.url.clone(),
             operator: operator.to_string(),
             operator_address,
+            operator_mldsa_pub,
         })
     }
 

@@ -17,6 +17,15 @@
 //! still be spelled several ways (whitespace, `\u` escapes, hex case), so nothing may key a cache
 //! or a seen-list on them; key on `issuedAt` and the parsed rounds.
 //!
+//! **Hybrid (L0-WP02k).** A classical signature is accepted only as half of a hybrid with
+//! ML-DSA-65. Beside `sig`, the envelope carries `sigMldsa65`: `0x` + the 3309-byte FIPS 204
+//! ML-DSA-65 signature, under context [`CATALOGUE_MLDSA_CTX`], over
+//! `keccak256(canonical JSON without sig and sigMldsa65)`; `sig` is over that same body. The
+//! ML-DSA-65 key is the profile's pinned `flCoordinator.operatorMldsaPub` (a separate key made on
+//! the FL host, citrate-compute-pool `pq-keygen`). Both halves are required: no pinned key, a
+//! missing half or a half that does not verify lists nothing. ML-DSA signatures are randomized, so
+//! unlike `sig` the `sigMldsa65` value is not unique per body either.
+//!
 //! **Freshness.** The coordinator stamps `issuedAt` when it serves the list. A list older than
 //! [`MAX_AGE_SECS`] or more than [`MAX_FUTURE_SECS`] ahead of this computer's clock is refused,
 //! and so is a list older than the newest one this computer has already accepted for the network
@@ -73,6 +82,13 @@ pub const MAX_FUTURE_SECS: u64 = 600;
 pub const MAX_TITLE_CHARS: usize = 120;
 const CATALOGUE_VERSION: u64 = 1;
 const EIP191_PREFIX: &[u8] = b"\x19Ethereum Signed Message:\n32";
+/// The envelope field of the ML-DSA-65 half (citrate-compute-pool `SIG_MLDSA_FIELD`).
+pub const SIG_MLDSA_FIELD: &str = "sigMldsa65";
+/// FIPS 204 context of the catalogue's ML-DSA-65 signatures (citrate-compute-pool
+/// `CATALOGUE_MLDSA_CTX`), so a signature made for any other purpose never verifies here.
+pub const CATALOGUE_MLDSA_CTX: &[u8] = b"citrate-fl-catalogue/v1";
+const MLDSA65_PK_LEN: usize = 1952;
+const MLDSA65_SIG_LEN: usize = 3309;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
@@ -142,6 +158,12 @@ pub enum CatalogueError {
     BadSignature,
     WrongSigner,
     BadOperator,
+    /// The profile pins no valid ML-DSA-65 key for the coordinator (fail closed).
+    NoPqKey,
+    /// The envelope has no ML-DSA-65 half (`sigMldsa65`).
+    PqUnsigned,
+    /// The ML-DSA-65 half does not verify under the pinned key.
+    BadPqSignature,
     Version,
     Shape(String),
     Stale,
@@ -154,10 +176,17 @@ impl CatalogueError {
     /// The words Train together shows.
     pub fn reason(&self) -> String {
         match self {
-            Self::BadSignature | Self::WrongSigner | Self::Unsigned => {
+            Self::BadSignature
+            | Self::WrongSigner
+            | Self::Unsigned
+            | Self::PqUnsigned
+            | Self::BadPqSignature => {
                 "the coordinator's list is not signed by Citrate's key for this network".into()
             }
             Self::BadOperator => "this network's coordinator key is not a valid address".into(),
+            Self::NoPqKey => {
+                "this network's coordinator has no post-quantum key pinned yet, so its list is not trusted".into()
+            }
             Self::Stale => {
                 "the coordinator's list is out of date; check this computer's clock".into()
             }
@@ -230,10 +259,49 @@ fn write_canonical(v: &Value, out: &mut String) -> Result<(), String> {
     Ok(())
 }
 
-/// The digest the operator signs for `body` (without `sig`).
+/// `keccak256(canonical JSON of body)`: the message of the ML-DSA-65 half (`body` without `sig`
+/// and `sigMldsa65`).
+pub fn envelope_inner_digest(body: &Value) -> Result<[u8; 32], String> {
+    Ok(keccak(&[canonical_json(body)?.as_bytes()]))
+}
+
+/// The digest the operator signs for `body` (without `sig` and `sigMldsa65`).
 pub fn envelope_digest(body: &Value) -> Result<[u8; 32], String> {
-    let inner = keccak(&[canonical_json(body)?.as_bytes()]);
+    let inner = envelope_inner_digest(body)?;
     Ok(keccak(&[EIP191_PREFIX, &inner]))
+}
+
+/// The pinned key: `0x` + exactly 1952 bytes of hex.
+fn mldsa65_pub(raw: Option<&str>) -> Option<[u8; MLDSA65_PK_LEN]> {
+    let h = raw?.strip_prefix("0x")?;
+    if h.len() != MLDSA65_PK_LEN * 2 {
+        return None;
+    }
+    hex::decode(h).ok()?.try_into().ok()
+}
+
+/// ML-DSA-65 verify of `sig_hex` (`0x` + 3309 bytes) over `digest` under [`CATALOGUE_MLDSA_CTX`].
+fn verify_pq_half(pk: &[u8; MLDSA65_PK_LEN], digest: &[u8; 32], sig_hex: &str) -> bool {
+    use libcrux_ml_dsa::ml_dsa_65::{verify, MLDSA65Signature, MLDSA65VerificationKey};
+    let Some(h) = sig_hex.strip_prefix("0x") else {
+        return false;
+    };
+    if h.len() != MLDSA65_SIG_LEN * 2 {
+        return false;
+    }
+    let Some(sig) = hex::decode(h)
+        .ok()
+        .and_then(|b| <[u8; MLDSA65_SIG_LEN]>::try_from(b).ok())
+    else {
+        return false;
+    };
+    verify(
+        &MLDSA65VerificationKey::new(*pk),
+        digest,
+        CATALOGUE_MLDSA_CTX,
+        &MLDSA65Signature::new(sig),
+    )
+    .is_ok()
 }
 
 fn norm_address(s: &str) -> Option<String> {
@@ -466,10 +534,16 @@ pub(crate) fn check_entry(e: &mut RoundCatalogEntry) -> Result<(), String> {
 }
 
 /// Check that `body` (at most [`MAX_CATALOGUE_BYTES`]) is a JSON object whose `sig` is
-/// `operator`'s signature over the canonical JSON of the rest (module header), and return that
-/// rest. The catalogue and the round detail (`fl_round_detail`, L8-WP12) are signed this way.
-pub(crate) fn verify_signed(body: &[u8], operator: &str) -> Result<Value, CatalogueError> {
+/// `operator`'s signature and whose `sigMldsa65` is the pinned `operator_mldsa_pub`'s, both over
+/// the canonical JSON of the rest (module header), and return that rest. The catalogue and the
+/// round detail (`fl_round_detail`, L8-WP12) are signed this way. No pinned key fails closed.
+pub(crate) fn verify_signed(
+    body: &[u8],
+    operator: &str,
+    operator_mldsa_pub: Option<&str>,
+) -> Result<Value, CatalogueError> {
     let operator = norm_address(operator).ok_or(CatalogueError::BadOperator)?;
+    let pq_key = mldsa65_pub(operator_mldsa_pub).ok_or(CatalogueError::NoPqKey)?;
     if body.len() > MAX_CATALOGUE_BYTES {
         return Err(CatalogueError::TooLarge);
     }
@@ -479,24 +553,77 @@ pub(crate) fn verify_signed(body: &[u8], operator: &str) -> Result<Value, Catalo
         Some(Value::String(s)) => s,
         _ => return Err(CatalogueError::Unsigned),
     };
-    let digest = envelope_digest(&v).map_err(CatalogueError::NotCanonical)?;
+    let pq_sig = match obj.remove(SIG_MLDSA_FIELD) {
+        Some(Value::String(s)) => s,
+        _ => return Err(CatalogueError::PqUnsigned),
+    };
+    let inner = envelope_inner_digest(&v).map_err(CatalogueError::NotCanonical)?;
+    let digest = keccak(&[EIP191_PREFIX, &inner]);
     if recover(&digest, &sig)? != operator {
         return Err(CatalogueError::WrongSigner);
+    }
+    if !verify_pq_half(&pq_key, &inner, &pq_sig) {
+        return Err(CatalogueError::BadPqSignature);
     }
     Ok(v)
 }
 
-/// Verify a `GET /v1/rounds` body against the network's `operator` address at time `now`
+/// Test-only ML-DSA-65 half (fixed test seeds; never a real key).
+#[cfg(test)]
+pub(crate) mod test_pq {
+    use super::*;
+    use std::sync::OnceLock;
+
+    const SEED: [u8; 32] = [0x5au8; 32];
+
+    fn keypair(seed: [u8; 32]) -> libcrux_ml_dsa::ml_dsa_65::MLDSA65KeyPair {
+        libcrux_ml_dsa::ml_dsa_65::generate_key_pair(seed)
+    }
+
+    /// The test key's public half as the profile pins it (`0x` + 1952 bytes, lowercase).
+    pub(crate) fn pub_hex() -> &'static str {
+        static PK: OnceLock<String> = OnceLock::new();
+        PK.get_or_init(|| format!("0x{}", hex::encode(keypair(SEED).verification_key.as_slice())))
+    }
+
+    /// Add `sigMldsa65` over `body` (without `sig` / `sigMldsa65`) to `env`, with the test key.
+    pub(crate) fn add_pq_half(body: &Value, env: &mut Value) {
+        add_pq_half_with(body, env, SEED);
+    }
+
+    /// As [`add_pq_half`] with another seed.
+    pub(crate) fn add_pq_half_with(body: &Value, env: &mut Value, seed: [u8; 32]) {
+        let mut b = body.clone();
+        if let Some(o) = b.as_object_mut() {
+            o.remove("sig");
+            o.remove(SIG_MLDSA_FIELD);
+        }
+        let d = envelope_inner_digest(&b).expect("canonical");
+        let kp = keypair(seed);
+        let sig = libcrux_ml_dsa::ml_dsa_65::sign(
+            &kp.signing_key,
+            &d,
+            CATALOGUE_MLDSA_CTX,
+            [0x11u8; 32],
+        )
+        .expect("sign");
+        env[SIG_MLDSA_FIELD] = Value::String(format!("0x{}", hex::encode(sig.as_slice())));
+    }
+}
+
+/// Verify a `GET /v1/rounds` body against the network's `operator` address and pinned ML-DSA-65
+/// key `operator_mldsa_pub` (both halves required, module header) at time `now`
 /// (Unix seconds), for the active profile's `chain_id`. `newest_seen` is the `issuedAt` of the newest list already accepted for this
 /// network (0 for none); an older list is refused. Returns every round, or an error and no rounds.
 pub fn verify_catalogue(
     body: &[u8],
     operator: &str,
+    operator_mldsa_pub: Option<&str>,
     chain_id: u64,
     now: u64,
     newest_seen: u64,
 ) -> Result<Catalogue, CatalogueError> {
-    let v = verify_signed(body, operator)?;
+    let v = verify_signed(body, operator, operator_mldsa_pub)?;
     let wire: WireCatalogue =
         serde_json::from_value(v).map_err(|e| CatalogueError::Shape(e.to_string()))?;
     if wire.v != CATALOGUE_VERSION {

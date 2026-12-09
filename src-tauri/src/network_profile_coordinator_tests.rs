@@ -110,7 +110,7 @@ fn the_accessor_is_the_only_exported_path() {
     assert!(src.contains("pub fn active_fl_coordinator() -> Result<FlCoordinator, String>"));
 }
 
-// ---- L0-WP10k (seam for L8): the coordinator's pinned ML-DSA-65 catalogue key (hybrid catalogue
+// ---- L0-WP02k (seam for L8): the coordinator's pinned ML-DSA-65 catalogue key (hybrid catalogue
 // signing, lead decision 2026-12-09). Optional in the JSON so today's profiles parse; the L8
 // verifier fails closed while it is absent.
 
