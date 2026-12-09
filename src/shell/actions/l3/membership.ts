@@ -106,11 +106,14 @@ export interface ClaimSession {
   refreshing: Promise<AuthStatus> | null;
   /** The epoch the refresh in flight started in: a refresh from before a sign-out is never joined. */
   refreshingEpoch: number;
+  /** Advanced by sign-out. */
   epoch: number;
+  /** Advanced by every completed sign-in (#825): a re-logout runs only when none came since. */
+  signIns: number;
 }
 
 export function newClaimSession(): ClaimSession {
-  return { refreshing: null, refreshingEpoch: 0, epoch: 0 };
+  return { refreshing: null, refreshingEpoch: 0, epoch: 0, signIns: 0 };
 }
 
 /** The read was overtaken by a sign-out: nothing it returned may be folded. */
@@ -133,6 +136,7 @@ export async function readLiveClaim(
   session: ClaimSession,
 ): Promise<AuthStatus> {
   const epoch = session.epoch;
+  const signIns = session.signIns;
   let claim: AuthStatus;
   try {
     claim = await auth.userinfo();
@@ -150,8 +154,10 @@ export async function readLiveClaim(
     } finally {
       // Whether the refresh resolved or failed, it may have stored a rotated token after the
       // sign-out wiped the vault: wipe again, and report the sign-out rather than the result.
+      // Not when the member signed in again meanwhile (#825): that logout would end the NEW
+      // session; the new sign-in wrote its own token over anything the stale refresh stored.
       if (session.epoch !== epoch) {
-        await auth.logout().catch(() => {});
+        if (session.signIns === signIns) await auth.logout().catch(() => {});
         throw new Error(SIGNED_OUT_DURING_READ);
       }
     }

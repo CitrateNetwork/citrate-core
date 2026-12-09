@@ -204,6 +204,7 @@
 /src-tauri/src/node_mcp_tools_deploy*.rs @CitrateNetwork/maintainers
 /components/** @CitrateNetwork/maintainers
 /kit/src/ceremony.rs @CitrateNetwork/maintainers
+/kit/src/nonce_alloc*.rs @CitrateNetwork/maintainers
 /src/shell/slices/ceremony.ts @CitrateNetwork/maintainers
 /src/agent/hic* @CitrateNetwork/maintainers
 /src/agent/contractForge* @CitrateNetwork/maintainers
