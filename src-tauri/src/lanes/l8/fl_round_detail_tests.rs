@@ -66,11 +66,12 @@ fn signed_by(body: &Value, k: &SigningKey) -> Vec<u8> {
     raw.push(27 + rec.to_byte());
     let mut env = body.clone();
     env["sig"] = json!(format!("0x{}", hex::encode(raw)));
+    crate::lanes::l8::fl_catalog::test_pq::add_pq_half(body, &mut env);
     serde_json::to_vec(&env).unwrap()
 }
 
 fn report(b: &[u8]) -> CoordinatorReport {
-    coordinator_report(b, OPERATOR, CHAIN, ROUND, ISSUED + 30)
+    coordinator_report(b, OPERATOR, Some(crate::lanes::l8::fl_catalog::test_pq::pub_hex()), CHAIN, ROUND, ISSUED + 30)
 }
 
 fn unknown_words(r: CoordinatorReport) -> String {
@@ -119,9 +120,9 @@ fn a_report_for_another_round_chain_or_time_is_unknown() {
     chain["chainId"] = json!(1);
     assert!(unknown_words(report(&signed_by(&chain, &k))).contains("another network"));
     let b = signed_by(&body(), &k);
-    let late = coordinator_report(&b, OPERATOR, CHAIN, ROUND, ISSUED + MAX_AGE_SECS + 1);
+    let late = coordinator_report(&b, OPERATOR, Some(crate::lanes::l8::fl_catalog::test_pq::pub_hex()), CHAIN, ROUND, ISSUED + MAX_AGE_SECS + 1);
     assert!(unknown_words(late).contains("out of date"));
-    let early = coordinator_report(&b, OPERATOR, CHAIN, ROUND, ISSUED - MAX_FUTURE_SECS - 1);
+    let early = coordinator_report(&b, OPERATOR, Some(crate::lanes::l8::fl_catalog::test_pq::pub_hex()), CHAIN, ROUND, ISSUED - MAX_FUTURE_SECS - 1);
     assert!(unknown_words(early).contains("in the future"));
     let mut extra = body();
     extra["counts"]["paid"] = json!(1);
@@ -245,6 +246,7 @@ fn coordinator() -> crate::network_profile::FlCoordinator {
         url: "https://fl.example".into(),
         operator: "Citrate".into(),
         operator_address: OPERATOR.into(),
+        operator_mldsa_pub: Some(crate::lanes::l8::fl_catalog::test_pq::pub_hex().into()),
     }
 }
 
@@ -547,4 +549,18 @@ fn seen_rounds_are_kept_per_network_capped_and_owner_only() {
     std::fs::write(&path, b"not json").unwrap();
     assert_eq!(f.get("r1007", ROUND), None);
     let _ = std::fs::remove_dir_all(path.parent().unwrap());
+}
+
+
+/// L0-WP10k: a round detail with only the classical half is refused (hybrid only).
+#[test]
+fn a_classical_only_detail_is_refused() {
+    let b = signed_by(&detail(), &key(0x7001));
+    let mut env: Value = serde_json::from_slice(&b).unwrap();
+    env.as_object_mut().unwrap().remove("sigMldsa65");
+    let b = serde_json::to_vec(&env).unwrap();
+    assert!(check_detail(&b, OPERATOR, Some(crate::lanes::l8::fl_catalog::test_pq::pub_hex()), CHAIN, ROUND, ISSUED + 30).is_err());
+    let ok = signed_by(&detail(), &key(0x7001));
+    assert!(check_detail(&ok, OPERATOR, None, CHAIN, ROUND, ISSUED + 30).is_err(), "no pinned key: fail closed");
+    assert!(check_detail(&ok, OPERATOR, Some(crate::lanes::l8::fl_catalog::test_pq::pub_hex()), CHAIN, ROUND, ISSUED + 30).is_ok());
 }

@@ -109,3 +109,36 @@ fn the_accessor_is_the_only_exported_path() {
     assert!(src.contains("pub fn fl_coordinator(&self) -> Result<FlCoordinator, String>"));
     assert!(src.contains("pub fn active_fl_coordinator() -> Result<FlCoordinator, String>"));
 }
+
+// ---- L0-WP10k (seam for L8): the coordinator's pinned ML-DSA-65 catalogue key (hybrid catalogue
+// signing, lead decision 2026-12-09). Optional in the JSON so today's profiles parse; the L8
+// verifier fails closed while it is absent.
+
+fn pq_hex(byte: u8, len: usize) -> String {
+    format!("0x{}", format!("{byte:02x}").repeat(len))
+}
+
+#[test]
+fn the_ml_dsa_catalogue_key_is_optional_checked_and_lowercased() {
+    let c = with_coordinator(&format!(
+        r#"{{"url": "https://c.example.org", "operator": "x", "operatorAddress": "{ADDR}"}}"#
+    ))
+    .fl_coordinator()
+    .expect("published without the key");
+    assert_eq!(c.operator_mldsa_pub, None);
+    let upper = pq_hex(0xab, 1952).to_uppercase().replacen("0X", "0x", 1);
+    let c = with_coordinator(&format!(
+        r#"{{"url": "https://c.example.org", "operator": "x", "operatorAddress": "{ADDR}", "operatorMldsaPub": "{upper}"}}"#
+    ))
+    .fl_coordinator()
+    .expect("published with the key");
+    assert_eq!(c.operator_mldsa_pub.as_deref(), Some(pq_hex(0xab, 1952).as_str()));
+    for bad in [pq_hex(0xab, 1951), pq_hex(0xab, 1953), "0xzz".to_string(), "ab".repeat(1952), String::new()] {
+        let e = with_coordinator(&format!(
+            r#"{{"url": "https://c.example.org", "operator": "x", "operatorAddress": "{ADDR}", "operatorMldsaPub": "{bad}"}}"#
+        ))
+        .fl_coordinator()
+        .expect_err("refused");
+        assert!(e.contains("operatorMldsaPub"), "{e}");
+    }
+}
