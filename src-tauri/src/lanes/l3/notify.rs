@@ -460,20 +460,62 @@ pub fn notify_take_clicked() -> Option<PostedItem> {
     posted_for_click(now_ms())
 }
 
-/// RED stub (replaced in the next commit).
-pub(crate) const MAX_WAITING_IDS: usize = 0;
+/// L3-WP14c: most waiting items one call may name (the inbox keeps at most 200 sticky items per
+/// source).
+pub(crate) const MAX_WAITING_IDS: usize = 200;
 
-/// RED stub (replaced in the next commit).
-pub(crate) fn waiting_ids(_ids: &[String]) -> Result<std::collections::BTreeSet<String>, String> {
-    Ok(std::collections::BTreeSet::new())
+/// The waiting set as the webview names it: each id a plain source key, at most
+/// [`MAX_WAITING_IDS`]. Duplicates collapse.
+pub(crate) fn waiting_ids(ids: &[String]) -> Result<std::collections::BTreeSet<String>, String> {
+    if ids.len() > MAX_WAITING_IDS {
+        return Err(format!("at most {MAX_WAITING_IDS} waiting items"));
+    }
+    if let Some(bad) = ids.iter().find(|id| !item_id_ok(id)) {
+        return Err(format!(
+            "a waiting item id is not a plain source key ({} characters)",
+            bad.len()
+        ));
+    }
+    Ok(ids.iter().cloned().collect())
 }
 
-/// RED stub (replaced in the next commit).
+/// The notification for the waiting set `ids`, when it grew since the last call: one per growth,
+/// naming how many wait and never what ([`super::notify_router::WaitingCoalescer`]). A refused
+/// list leaves the coalescer as it was.
 pub(crate) fn waiting_request(
-    _c: &mut super::notify_router::WaitingCoalescer,
-    _ids: &[String],
+    c: &mut super::notify_router::WaitingCoalescer,
+    ids: &[String],
 ) -> Result<Option<NotifyRequest>, String> {
-    Ok(None)
+    let set = waiting_ids(ids)?;
+    Ok(c.update(&set))
+}
+
+/// The app's coalescer for the waiting set.
+#[derive(Default)]
+pub struct WaitingState(std::sync::Mutex<super::notify_router::WaitingCoalescer>);
+
+/// **notify_waiting**: the inbox's current waiting set (agent approvals; the ceremony queue
+/// next). When it grew, one OS notification says how many things wait and opens the inbox; it
+/// carries no approve or sign action. Returns what happened to it, or null when nothing grew.
+/// Data source: the ids the inbox holds, `<app local data>/notify/prefs.json`, the main window's
+/// focus and the OS permission.
+#[tauri::command]
+pub async fn notify_waiting(
+    app: tauri::AppHandle,
+    ids: Vec<String>,
+) -> Result<Option<NotifyOutcome>, String> {
+    crate::blocking::off_main(move || {
+        use tauri::Manager;
+        let st = app
+            .try_state::<WaitingState>()
+            .ok_or("the waiting notifier is not ready")?;
+        let req = {
+            let mut c = st.0.lock().unwrap_or_else(|e| e.into_inner());
+            waiting_request(&mut c, &ids)?
+        };
+        Ok(req.map(|r| post(&app, &r)))
+    })
+    .await
 }
 
 #[cfg(test)]

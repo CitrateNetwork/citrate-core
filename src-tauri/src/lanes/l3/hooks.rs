@@ -32,6 +32,8 @@ pub(crate) fn plugins<R: Runtime>(builder: Builder<R>) -> Builder<R> {
 pub(crate) fn setup<R: Runtime>(app: &App<R>) -> Result<(), Box<dyn std::error::Error>> {
     use tauri::Manager;
     app.manage(super::tray::TrayState::<R>::new());
+    // L3-WP14c: the waiting set's coalescer (one OS notification per growth).
+    app.manage(super::notify::WaitingState::default());
     let handle = app.handle();
     let built =
         std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| super::tray::build(handle)));
