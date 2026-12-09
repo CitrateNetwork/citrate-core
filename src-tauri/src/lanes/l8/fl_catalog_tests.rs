@@ -131,6 +131,7 @@ fn operator_address_any_case_and_is_validated() {
     assert!(verify_catalogue(
         &b,
         &OPERATOR.to_uppercase().replacen("0X", "0x", 1),
+        Some(test_pq::pub_hex()),
         CHAIN,
         ISSUED,
         0

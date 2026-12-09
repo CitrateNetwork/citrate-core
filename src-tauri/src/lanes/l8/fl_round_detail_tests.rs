@@ -555,12 +555,12 @@ fn seen_rounds_are_kept_per_network_capped_and_owner_only() {
 /// L0-WP02k: a round detail with only the classical half is refused (hybrid only).
 #[test]
 fn a_classical_only_detail_is_refused() {
-    let b = signed_by(&detail(), &key(0x7001));
+    let b = signed_by(&body(), &key(0x7001));
     let mut env: Value = serde_json::from_slice(&b).unwrap();
     env.as_object_mut().unwrap().remove("sigMldsa65");
     let b = serde_json::to_vec(&env).unwrap();
     assert!(check_detail(&b, OPERATOR, Some(crate::lanes::l8::fl_catalog::test_pq::pub_hex()), CHAIN, ROUND, ISSUED + 30).is_err());
-    let ok = signed_by(&detail(), &key(0x7001));
+    let ok = signed_by(&body(), &key(0x7001));
     assert!(check_detail(&ok, OPERATOR, None, CHAIN, ROUND, ISSUED + 30).is_err(), "no pinned key: fail closed");
     assert!(check_detail(&ok, OPERATOR, Some(crate::lanes::l8::fl_catalog::test_pq::pub_hex()), CHAIN, ROUND, ISSUED + 30).is_ok());
 }
