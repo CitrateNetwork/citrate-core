@@ -28,6 +28,8 @@ function rig(script: Script) {
   const api: AcpSessionApi = {
     async sessionNew(runtimeId, systemPrompt, cloud, worktree) {
       calls.push("new");
+      // Core keeps one event log per session: a new session starts with an empty one.
+      log.events = [];
       opened.push({ runtimeId, cloud, worktree, prompt: systemPrompt });
       return { sessionId: `${runtimeId}:s${opened.length}`, runtimeId, model: "m", cloud, workPath: "/w", branch: "agent/x/1", workReason: null };
     },
