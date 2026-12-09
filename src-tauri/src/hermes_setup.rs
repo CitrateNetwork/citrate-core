@@ -622,8 +622,61 @@ pub fn provision<R: tauri::Runtime>(app: &tauri::AppHandle<R>, had_existing_data
         return;
     };
     provision_files(app, &dir);
-    let (_, wrote) = first_run(&dir, node_mcp_dir(app).as_deref(), had_existing_data);
+    let mut wrote = Vec::new();
+    let step = workspace_step(&dir, |d| {
+        let (kind, w) = first_run(d, node_mcp_dir(app).as_deref(), had_existing_data);
+        wrote = w;
+        kind
+    });
     *LAUNCH_DEFAULTS.lock().unwrap_or_else(|e| e.into_inner()) = wrote;
+    #[cfg(unix)]
+    if let Some(kind) = step {
+        workspace_on_first_run(app, kind);
+    }
+    #[cfg(not(unix))]
+    let _ = step;
+}
+
+/// L1-WP21b: runs `decide` (the install-kind decision, [`first_run`]) and returns the kind only
+/// when this launch is the one that decided it: the workspace step runs on that launch only, so a
+/// grant the member revoked later is never given back on a restart. `None` on every other launch,
+/// and when a marker (readable or not) was already there.
+pub(crate) fn workspace_step(
+    hermes_dir: &Path,
+    decide: impl FnOnce(&Path) -> InstallKind,
+) -> Option<InstallKind> {
+    let decided_before = hermes_dir.join(MARKER_FILE).exists();
+    let kind = decide(hermes_dir);
+    (!decided_before && read_marker(hermes_dir) == Some(kind)).then_some(kind)
+}
+
+/// L1-WP21b: the default workspace folder on the launch that decided a new install
+/// (`lanes/l1/workspace_default.rs`). Never fails the launch; a refusal is logged and the
+/// workspace is offered on the checklist instead.
+#[cfg(unix)]
+fn workspace_on_first_run<R: tauri::Runtime>(app: &tauri::AppHandle<R>, kind: InstallKind) {
+    use crate::lanes::l1::workspace_default::Install;
+    use tauri::Manager;
+    let install = match kind {
+        InstallKind::New => Install::Fresh,
+        InstallKind::Upgrade => Install::Upgrade,
+    };
+    let (Ok(home), Ok(store)) = (
+        app.path().home_dir(),
+        crate::agent_grants::GrantStore::for_app(app),
+    ) else {
+        eprintln!("hermes setup: no home or grant store; the workspace is not granted");
+        return;
+    };
+    if let Err(e) = crate::lanes::l1::workspace_default::ensure_workspace(
+        &home,
+        &store,
+        install,
+        |ev| crate::hic_records::record_for_app(app, ev).map(|_| ()),
+        crate::hermes::push_grants_to_sessions,
+    ) {
+        eprintln!("hermes setup: the workspace folder was not granted: {e}");
+    }
 }
 
 /// The folders `had_existing_data` reads at launch (app data and app local data).
