@@ -415,6 +415,21 @@ export function createSidecarProvider(
         if (Date.now() >= deadline) return;
         await sleep(shellPollMs);
       }
+      // L2-WP07 part 2: core's HIC engine decides first for the session the command is held in.
+      // Core reads the hold and answers the sidecar itself; only its own `allowed` or `declined`
+      // skips the card. A failure or any other answer leaves the decision to the member.
+      if (api.shellAutoDecide && !stopping) {
+        const auto = await api.shellAutoDecide(id, pending.id).catch(() => null);
+        if (auto?.outcome === "allowed") {
+          callbacks.onActivity?.({ kind: "approval", callId, tool: pending.tool, state: "approved" });
+          return;
+        }
+        if (auto?.outcome === "declined") {
+          callbacks.onActivity?.({ kind: "approval", callId, tool: pending.tool, state: "declined" });
+          callbacks.onActivity?.({ kind: "notice", text: `The command ${pending.argv[0]} was not run: ${auto.reason}` });
+          return;
+        }
+      }
       let allow = false;
       // HUP-S7.6: the held command is an approval the member is asked for.
       callbacks.onActivity?.({ kind: "approval", callId, tool: pending.tool, state: "pending" });
