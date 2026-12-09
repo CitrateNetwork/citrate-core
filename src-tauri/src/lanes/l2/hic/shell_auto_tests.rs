@@ -368,7 +368,7 @@ fn outside_the_envelope_is_a_card() {
 
 #[test]
 fn the_request_carries_the_session_the_command_is_held_in() {
-    let src = Box::leak(Box::new(Mutex::new(Vec::<String>::new())));
+    let src: &'static Mutex<Vec<String>> = Box::leak(Box::new(Mutex::new(Vec::new())));
     struct Spy(&'static Mutex<Vec<String>>);
     impl PolicySource for Spy {
         fn policy(&self, session_id: &str, _: u64) -> SessionPolicy {
