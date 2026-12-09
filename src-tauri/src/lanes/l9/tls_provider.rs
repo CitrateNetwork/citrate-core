@@ -139,6 +139,9 @@ static LAST_GROUP: AtomicU16 = AtomicU16::new(0);
 static ANNOUNCED: Mutex<Vec<u16>> = Mutex::new(Vec::new());
 
 /// The `tls_group` metric of this process: key exchanges completed by Core's TLS clients.
+/// Read by the tests today; the diagnostics bundle field is a follow-up L0 seam (the bundle's
+/// field list is privacy-reviewed), so outside tests the stderr line is the surface.
+#[cfg(test)]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) struct TlsGroupStats {
     /// Key exchanges on a post-quantum (ML-KEM, alone or hybrid) group.
@@ -150,6 +153,7 @@ pub(crate) struct TlsGroupStats {
 }
 
 /// Read the `tls_group` metric.
+#[cfg(test)]
 pub(crate) fn tls_group() -> TlsGroupStats {
     let last = match LAST_GROUP.load(Ordering::Relaxed) {
         0 => None,
