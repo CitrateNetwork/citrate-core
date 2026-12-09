@@ -930,6 +930,30 @@ describe("release-local.sh --policy-min", () => {
       expect(r.err).toMatch(msg);
     });
   }
+  // policy_min_cannot_exceed_version (060-RELEASE-CUT "Code still owed"): the 0.6.0 cut sets the
+  // minimum to the release itself; anything above it would gate every install with nothing to update
+  // to. Versions compare as numbers, not strings ("0.10.0" is above "0.6.0").
+  describe("policy_min_cannot_exceed_version", () => {
+    const [maj, min, pat] = conf.version.split(".").map(Number);
+    const above = [`${maj}.${min}.${pat + 1}`, `${maj}.${min + 1}.0`, `${maj + 1}.0.0`, `${maj}.${min + 4}.0`];
+    it(`accepts --policy-min equal to --version (${conf.version}, the 0.6.0 cut's setting)`, () => {
+      const r = run(["--version", conf.version, "--policy-min", conf.version, ...linux()], CRIT);
+      expect(r.code, r.err).toBe(0);
+    });
+    for (const v of above) {
+      it(`refuses --policy-min ${v} above --version ${conf.version}`, () => {
+        const r = run(["--version", conf.version, "--policy-min", v, ...linux()], CRIT);
+        expect(r.code).not.toBe(0);
+        expect(r.err).toContain(`--policy-min ${v} is above --version ${conf.version}`);
+      });
+    }
+    if (min >= 1) {
+      it(`accepts a lower minimum that sorts after it as a string (${maj}.${min - 1}.10 < ${conf.version})`, () => {
+        const r = run(["--version", conf.version, "--policy-min", `${maj}.${min - 1}.10`, ...linux()], CRIT);
+        expect(r.code, r.err).toBe(0);
+      });
+    }
+  });
   it("signs the policy in the same key subshell as the update files, verifies it, and embeds it", () => {
     const src = fs.readFileSync(script, "utf8");
     const signerStart = src.indexOf("sign_update_file() (");
