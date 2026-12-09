@@ -309,7 +309,7 @@ jobs:
             ASSETS+=(
               citrate-aarch64-apple-darwin-68434069de70
               node-agent-aarch64-apple-darwin-5f08a58ab351
-              mem-mcp-aarch64-apple-darwin-5aeda3172369
+              mem-mcp-aarch64-apple-darwin-b1e3cf10f353-sha256-9a18b4a1da7019077b82ef9a5689d48a05566b57e443eb96fed9424f2c031688
               comms-member-daemon-aarch64-apple-darwin-f6652a56b92f
               cluster-daemon-aarch64-apple-darwin-88056aae3ff5
               hermes-aarch64-apple-darwin-4e0f6f9165c7
@@ -807,7 +807,7 @@ jobs:
             ASSETS+=(
               citrate-aarch64-unknown-linux-gnu-68434069de70
               node-agent-aarch64-unknown-linux-gnu-5f08a58ab351
-              mem-mcp-aarch64-unknown-linux-gnu-5aeda3172369
+              mem-mcp-aarch64-unknown-linux-gnu-b1e3cf10f353-sha256-f872c4b83a19c2ac7dde473451e1b961cc1a7fd79e8dac96453ce38aff9a5b79
               comms-member-daemon-aarch64-unknown-linux-gnu-f6652a56b92f
               cluster-daemon-aarch64-unknown-linux-gnu-88056aae3ff5
               hermes-aarch64-unknown-linux-gnu-4e0f6f9165c7
