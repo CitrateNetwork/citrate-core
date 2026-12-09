@@ -107,7 +107,8 @@ fn identity_is_created_once_sealed_and_reopens_to_the_same_commitment() {
     assert_eq!(s.view().expect("view"), IdentityView { commitment: None });
     let c = s.create().expect("create");
     let shown = s.view().expect("view").commitment.expect("commitment");
-    assert_eq!(shown, hex32(&m::digest_to_bytes32(&c)));
+    assert_eq!(shown, hex_digest(&c));
+    assert_eq!(shown.len(), 2 + 96, "a 12-limb digest is 48 bytes");
     assert!(
         s.create().is_err(),
         "an identity is never replaced silently"
@@ -232,7 +233,7 @@ impl Chain {
         self.leaves.iter().fold([0u8; 32], |h, l| {
             let mut k = Keccak256::new();
             k.update(h);
-            k.update(m::digest_to_bytes32(l));
+            k.update(m::digest_to_bytes(l));
             k.finalize().into()
         })
     }
@@ -257,33 +258,54 @@ impl RpcTransport for Chain {
             "eth_blockNumber" => ok(json!("0x10")),
             "eth_estimateGas" => ok(json!("0x989680")),
             "eth_getLogs" => {
+                // CommitmentsAdded data (citrate-chain#622): firstIndex, bytes[] commitments,
+                // bytes newRoot, bytes32 log.
+                let k = self.leaves.len();
+                let digest_bytes = |out: &mut Vec<u8>, d: &m::Limbs| {
+                    out.extend_from_slice(&n(48));
+                    out.extend_from_slice(&m::digest_to_bytes(d));
+                    out.extend_from_slice(&[0u8; 16]);
+                };
+                let arr_size = 32 + 32 * k + 96 * k;
                 let mut d = vec![];
                 d.extend_from_slice(&n(0));
                 d.extend_from_slice(&n(0x80));
-                d.extend_from_slice(&m::digest_to_bytes32(
-                    &m::tree::root(&self.leaves).expect("root"),
-                ));
+                d.extend_from_slice(&n((0x80 + arr_size) as u64));
                 d.extend_from_slice(&self.log());
-                d.extend_from_slice(&n(self.leaves.len() as u64));
-                for l in &self.leaves {
-                    d.extend_from_slice(&m::digest_to_bytes32(l));
+                d.extend_from_slice(&n(k as u64));
+                for i in 0..k {
+                    d.extend_from_slice(&n((32 * k + 96 * i) as u64));
                 }
+                for l in &self.leaves {
+                    digest_bytes(&mut d, l);
+                }
+                digest_bytes(&mut d, &m::tree::root(&self.leaves).expect("root"));
                 ok(json!([{
                     "topics": [hex32(&registry::topic0(registry::ADDED_SIG)), hex32(&[0u8; 32]), hex32(&n(1))],
                     "data": format!("0x{}", hex::encode(d)),
                     "blockNumber": "0x1",
                 }]))
             }
-            "eth_call" if s == sel("commitmentRoot(address,uint8)") => w32(m::digest_to_bytes32(
-                &m::tree::root(&self.leaves).expect("root"),
-            )),
+            "eth_call" if s == sel("commitmentRoot(address,uint8)") => {
+                let mut b = vec![];
+                b.extend_from_slice(&n(32));
+                b.extend_from_slice(&n(48));
+                b.extend_from_slice(&m::digest_to_bytes(&m::tree::root(&self.leaves).expect("root")));
+                b.extend_from_slice(&[0u8; 16]);
+                ok(json!(format!("0x{}", hex::encode(b))))
+            }
             "eth_call" if s == sel("commitmentCount(address,uint8)") => {
                 w32(n(self.leaves.len() as u64))
             }
             "eth_call" if s == sel("commitmentLog(address,uint8)") => w32(self.log()),
             "eth_call" if s == sel("revocationCount(address,uint8)") => w32(n(0)),
             "eth_call" if s == sel("revocationLog(address,uint8)") => w32([0u8; 32]),
-            "eth_call" if s == sel("mintMessage(address)") => w32([0x3a; 32]),
+            "eth_call" if s == sel("membershipVerifier()") => {
+                let mut b = [0u8; 32];
+                b[12..].copy_from_slice(&[0x13; 20]);
+                w32(b)
+            }
+            "eth_call" if s == sel("mintMessage(address,address)") => w32([0x3a; 32]),
             "eth_call" if s == sel("sbtScope()") => w32([0x5c; 32]),
             _ => json!({"error": {"message": format!("unscripted {method} {s}")}}),
         })

@@ -12,7 +12,7 @@ fn seed(b: u8) -> MemberSeed {
     MemberSeed::from_bytes(&mut [b; 32])
 }
 
-fn chain(h: &[u8; 32], c: &[u8; 32]) -> [u8; 32] {
+fn chain(h: &[u8; 32], c: &[u8; 48]) -> [u8; 32] {
     let mut k = Keccak256::new();
     k.update(h);
     k.update(c);
@@ -24,7 +24,7 @@ fn registry(leaves: &[Digest], revoked: &[usize]) -> (Vec<RegistryEvent>, Regist
     let mut events = vec![];
     let mut log = [0u8; 32];
     for (b, batch) in leaves.chunks(3).enumerate() {
-        let cs: Vec<[u8; 32]> = batch.iter().map(m::digest_to_bytes32).collect();
+        let cs: Vec<[u8; 48]> = batch.iter().map(m::digest_to_bytes).collect();
         for c in &cs {
             log = chain(&log, c);
         }
@@ -37,20 +37,20 @@ fn registry(leaves: &[Digest], revoked: &[usize]) -> (Vec<RegistryEvent>, Regist
     let mut rev_log = [0u8; 32];
     let mut live = leaves.to_vec();
     if !revoked.is_empty() {
-        let cs: Vec<[u8; 32]> = revoked
+        let cs: Vec<[u8; 48]> = revoked
             .iter()
-            .map(|&i| m::digest_to_bytes32(&leaves[i]))
+            .map(|&i| m::digest_to_bytes(&leaves[i]))
             .collect();
         for (c, &i) in cs.iter().zip(revoked) {
             rev_log = chain(&rev_log, c);
-            live[i] = [0; 8];
+            live[i] = [0; 12];
         }
         events.push(RegistryEvent::Revoked {
             commitments: cs,
             rev_log,
         });
     }
-    let root = m::digest_to_bytes32(&m::tree::root(&live).expect("root"));
+    let root = m::digest_to_bytes(&m::tree::root(&live).expect("root"));
     let state = RegistryState {
         root,
         count: leaves.len() as u64,
@@ -98,7 +98,9 @@ fn honest_mint_proof_verifies_in_the_0x0131_path() {
         p.nullifier(),
         seed(1).secret().nullifier(&m::scope_from_bytes32(&SCOPE))
     );
-    assert_eq!(p.limbs()[23..], m::message_from_bytes32(&MSG));
+    // 43 public limbs: root 12 | nullifier 12 | scope 11 | message 8.
+    assert_eq!(p.limbs()[35..], m::message_from_bytes32(&MSG));
+    assert_eq!(p.limbs()[24..35], m::scope_from_bytes32(&SCOPE));
 }
 
 #[test]
@@ -150,8 +152,8 @@ fn statement_rebinding_is_rejected() {
     for (what, i) in [
         ("root", 1),
         ("nullifier", 15),
-        ("scope", 19),
-        ("message", 23),
+        ("scope", 25),
+        ("message", 36),
     ] {
         let mut l = p.limbs();
         l[i] ^= 1;
@@ -170,7 +172,7 @@ fn statement_rebinding_is_rejected() {
 fn tampered_truncated_and_foreign_inputs_are_rejected() {
     let p = honest(7);
     let input = mint::precompile_input(&p);
-    let head = 4 + 4 * 31;
+    let head = 4 + 4 * 43;
     for pos in [
         head,
         head + 1,
@@ -190,8 +192,8 @@ fn tampered_truncated_and_foreign_inputs_are_rejected() {
         "truncated"
     );
     let mut air = input.clone();
-    air[3] = 2;
-    assert!(m::verify_precompile_input(&air).is_err(), "other AIR id");
+    air[3] = 1; // AIR_MEMBERSHIP_V1, retired before genesis
+    assert!(m::verify_precompile_input(&air).is_err(), "retired AIR id");
     let mut limb = input.clone();
     limb[1..5].copy_from_slice(&0x7f00_0001u32.to_be_bytes()); // = p, not canonical
     assert!(
@@ -239,18 +241,26 @@ fn tree_rebuild_refuses_incomplete_or_invented_history() {
     );
     // a root the events do not give
     let mut root = st.clone();
-    root.root = m::digest_to_bytes32(&others(1)[0]);
+    root.root = m::digest_to_bytes(&others(1)[0]);
     assert_eq!(
         MemberTree::rebuild(&ev, &root).err(),
         Some(TreeError::RootMismatch)
     );
-    // a commitment that is not 8 canonical limbs
+    // a commitment that is not 12 canonical limbs, and the zero digest
     let mut bad = ev.clone();
     if let RegistryEvent::Added { commitments, .. } = &mut bad[0] {
-        commitments[0] = [0xff; 32];
+        commitments[0] = [0xff; 48];
     }
     assert_eq!(
         MemberTree::rebuild(&bad, &st).err(),
+        Some(TreeError::NonCanonical)
+    );
+    let mut zero = ev.clone();
+    if let RegistryEvent::Added { commitments, .. } = &mut zero[0] {
+        commitments[0] = [0; 48];
+    }
+    assert_eq!(
+        MemberTree::rebuild(&zero, &st).err(),
         Some(TreeError::NonCanonical)
     );
 }
@@ -271,22 +281,35 @@ fn revoked_or_unknown_identity_has_no_path() {
     );
 }
 
+fn w(n: u64) -> [u8; 32] {
+    let mut x = [0u8; 32];
+    x[24..].copy_from_slice(&n.to_be_bytes());
+    x
+}
+
+/// ABI `bytes` of one 48-byte digest: length word, 48 bytes, 16 bytes of padding.
+fn abi_digest(out: &mut Vec<u8>, c: &[u8; 48]) {
+    out.extend_from_slice(&w(48));
+    out.extend_from_slice(c);
+    out.extend_from_slice(&[0u8; 16]);
+}
+
 #[test]
 fn registry_event_data_decodes_from_abi() {
-    // CommitmentsAdded data: firstIndex, offset(0x80), newRoot, log, len, items
-    let c = m::digest_to_bytes32(&seed(10).commitment());
+    // CommitmentsAdded(address indexed, uint8 indexed, uint256 firstIndex, bytes[] commitments,
+    // bytes newRoot, bytes32 log): head 4 words, then bytes[] at 0x80 (len 1, element offset
+    // 0x20, the element), then newRoot at 0x80 + 0xa0.
+    let c = m::digest_to_bytes(&seed(10).commitment());
+    let new_root = m::digest_to_bytes(&seed(11).commitment());
     let mut d = vec![];
-    let w = |n: u64| {
-        let mut x = [0u8; 32];
-        x[24..].copy_from_slice(&n.to_be_bytes());
-        x
-    };
     d.extend_from_slice(&w(5));
     d.extend_from_slice(&w(0x80));
-    d.extend_from_slice(&[7u8; 32]);
+    d.extend_from_slice(&w(0x120));
     d.extend_from_slice(&[9u8; 32]);
     d.extend_from_slice(&w(1));
-    d.extend_from_slice(&c);
+    d.extend_from_slice(&w(0x20));
+    abi_digest(&mut d, &c);
+    abi_digest(&mut d, &new_root);
     let ev = citrate_membership_prover::registry::decode_added(&d).expect("decode");
     assert_eq!(
         ev,
@@ -296,13 +319,16 @@ fn registry_event_data_decodes_from_abi() {
             log: [9u8; 32]
         }
     );
-    // CommitmentsRevoked data: offset(0x60), newRoot, revLog, len, items
+    // CommitmentsRevoked(address indexed, uint8 indexed, bytes[] commitments, bytes newRoot,
+    // bytes32 revLog): head 3 words, bytes[] at 0x60, newRoot at 0x100.
     let mut r = vec![];
     r.extend_from_slice(&w(0x60));
-    r.extend_from_slice(&[7u8; 32]);
+    r.extend_from_slice(&w(0x100));
     r.extend_from_slice(&[8u8; 32]);
     r.extend_from_slice(&w(1));
-    r.extend_from_slice(&c);
+    r.extend_from_slice(&w(0x20));
+    abi_digest(&mut r, &c);
+    abi_digest(&mut r, &new_root);
     let ev = citrate_membership_prover::registry::decode_revoked(&r).expect("decode");
     assert_eq!(
         ev,
@@ -312,6 +338,10 @@ fn registry_event_data_decodes_from_abi() {
         }
     );
     assert!(citrate_membership_prover::registry::decode_added(&d[..100]).is_err());
+    // an element that is not exactly one digest
+    let mut short = d.clone();
+    short[0xc0 + 31] = 32;
+    assert!(citrate_membership_prover::registry::decode_added(&short).is_err());
 }
 
 // ------------------------------------------------------------------------------ calldata
@@ -319,34 +349,40 @@ fn registry_event_data_decodes_from_abi() {
 #[test]
 fn mint_calldata_layout() {
     let p = honest(11);
-    let attestor = [0xaa; 20];
     let to = [0xbb; 20];
-    let cd = mint::mint_calldata(&attestor, &p, &to);
+    let attestor = [0xaa; 20];
+    let cd = mint::mint_calldata(&to, &p, &attestor);
     assert_eq!(&cd[..4], &mint::mint_selector());
-    assert_eq!(&cd[4 + 12..4 + 32], &attestor);
+    // head: to, offset of the proof tuple, attestor (MemberSBTv2.mint(to, p, attestor))
+    assert_eq!(&cd[4 + 12..4 + 32], &to);
     assert_eq!(cd[4 + 32 + 31], 0x60);
-    assert_eq!(&cd[4 + 64 + 12..4 + 96], &to);
+    assert_eq!(&cd[4 + 64 + 12..4 + 96], &attestor);
+    // tuple (bytes root, bytes nullifier, bytes proof): three offsets, then the tails
     let t = 4 + 96;
-    assert_eq!(&cd[t..t + 32], &m::digest_to_bytes32(&p.root()));
-    assert_eq!(&cd[t + 32..t + 64], &m::digest_to_bytes32(&p.nullifier()));
-    assert_eq!(cd[t + 64 + 31], 0x60);
-    let len = u64::from_be_bytes(cd[t + 96 + 24..t + 128].try_into().expect("8")) as usize;
-    assert_eq!(len, p.proof.len());
-    assert_eq!(&cd[t + 128..t + 128 + len], &p.proof[..]);
+    let off = |i: usize| u64::from_be_bytes(cd[t + 32 * i + 24..t + 32 * i + 32].try_into().expect("8")) as usize;
+    assert_eq!((off(0), off(1), off(2)), (0x60, 0xc0, 0x120));
+    let tail = |o: usize| {
+        let len = u64::from_be_bytes(cd[t + o + 24..t + o + 32].try_into().expect("8")) as usize;
+        &cd[t + o + 32..t + o + 32 + len]
+    };
+    assert_eq!(tail(0x60), &m::digest_to_bytes(&p.root())[..]);
+    assert_eq!(tail(0xc0), &m::digest_to_bytes(&p.nullifier())[..]);
+    assert_eq!(tail(0x120), &p.proof[..]);
     assert_eq!((cd.len() - 4) % 32, 0);
-    // the whole mint transaction stays under the 1 MiB rule for 0x0131 calls
-    assert!(cd.len() < (1 << 20), "{} bytes", cd.len());
+    // the whole mint transaction stays under the 960 KiB mint rule (#627)
+    assert!(cd.len() < 960 * 1024, "{} bytes", cd.len());
 }
 
 #[test]
 fn mint_selector_is_pinned() {
     assert_eq!(
         mint::MINT_SIGNATURE,
-        "mint(address,(bytes32,bytes32,bytes),address)"
+        "mint(address,(bytes,bytes,bytes),address)"
     );
     assert_eq!(hex::encode(mint::mint_selector()), PINNED_SELECTOR);
 }
-const PINNED_SELECTOR: &str = "a5553103";
+/// citrate-chain#566 MemberSBTv2.mint (MINT ABI V2), recomputed by STARK-CHAIN 2026-12-08T16:21Z.
+const PINNED_SELECTOR: &str = "0c8e0e23";
 
 // ------------------------------------------------------------------------------ seed hygiene
 
@@ -391,15 +427,15 @@ fn seed_and_secret_are_not_clone_or_serialize() {
 fn core_golden_vector_verifies_in_the_chain_verifier() {
     let raw = std::fs::read_to_string(concat!(
         env!("CARGO_MANIFEST_DIR"),
-        "/tests/fixtures/core_proof_v1.json"
+        "/tests/fixtures/core_proof_v2.json"
     ))
-    .expect("tests/fixtures/core_proof_v1.json (write it with `--ignored write_core_golden`)");
+    .expect("tests/fixtures/core_proof_v2.json (write it with `--ignored write_core_golden`)");
     let v: serde_json::Value = serde_json::from_str(&raw).expect("json");
     let input = std::fs::read(concat!(
         env!("CARGO_MANIFEST_DIR"),
-        "/tests/fixtures/core_proof_v1.bin"
+        "/tests/fixtures/core_proof_v2.bin"
     ))
-    .expect("tests/fixtures/core_proof_v1.bin");
+    .expect("tests/fixtures/core_proof_v2.bin");
     m::verify_precompile_input(&input).expect("the committed core proof verifies");
     let sha: [u8; 32] = sha3::Sha3_256::digest(&input).into();
     assert_eq!(
@@ -411,13 +447,13 @@ fn core_golden_vector_verifies_in_the_chain_verifier() {
 }
 
 #[test]
-#[ignore = "writes tests/fixtures/core_proof_v1.{json,bin}"]
+#[ignore = "writes tests/fixtures/core_proof_v2.{json,bin}"]
 fn write_core_golden() {
     let p = honest(12);
     let input = mint::precompile_input(&p);
     let sha: [u8; 32] = sha3::Sha3_256::digest(&input).into();
     let v = serde_json::json!({
-        "_comment": "B21 cross-repo golden: core_proof_v1.bin is the 0x0131 input (AIR id, 31 public limbs, proof) of a proof made by Citrate Core's in-app prover (seed 0x0c x 32, member at index 2 of a 5-leaf tree, scope 0x5c x 32, message 0x3a x 32). citrate-chain's 0x0131 precompile test must accept it.",
+        "_comment": "B21 cross-repo golden: core_proof_v2.bin is the 0x0131 input (AIR id 2, 43 public limbs, proof) of a proof made by Citrate Core's in-app prover (seed 0x0c x 32, member at index 2 of a 5-leaf tree, scope 0x5c x 32, message 0x3a x 32). citrate-chain's 0x0131 precompile test must accept it.",
         "airId": mint::AIR_ID,
         "paramSet": mint::param_set(),
         "statementLimbs": p.limbs().to_vec(),
@@ -427,7 +463,7 @@ fn write_core_golden() {
     std::fs::write(
         concat!(
             env!("CARGO_MANIFEST_DIR"),
-            "/tests/fixtures/core_proof_v1.bin"
+            "/tests/fixtures/core_proof_v2.bin"
         ),
         &input,
     )
@@ -435,7 +471,7 @@ fn write_core_golden() {
     std::fs::write(
         concat!(
             env!("CARGO_MANIFEST_DIR"),
-            "/tests/fixtures/core_proof_v1.json"
+            "/tests/fixtures/core_proof_v2.json"
         ),
         serde_json::to_string_pretty(&v).expect("json") + "\n",
     )
