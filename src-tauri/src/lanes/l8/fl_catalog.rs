@@ -583,7 +583,12 @@ pub(crate) mod test_pq {
     /// The test key's public half as the profile pins it (`0x` + 1952 bytes, lowercase).
     pub(crate) fn pub_hex() -> &'static str {
         static PK: OnceLock<String> = OnceLock::new();
-        PK.get_or_init(|| format!("0x{}", hex::encode(keypair(SEED).verification_key.as_slice())))
+        PK.get_or_init(|| {
+            format!(
+                "0x{}",
+                hex::encode(keypair(SEED).verification_key.as_slice())
+            )
+        })
     }
 
     /// Add `sigMldsa65` over `body` (without `sig` / `sigMldsa65`) to `env`, with the test key.
@@ -600,13 +605,9 @@ pub(crate) mod test_pq {
         }
         let d = envelope_inner_digest(&b).expect("canonical");
         let kp = keypair(seed);
-        let sig = libcrux_ml_dsa::ml_dsa_65::sign(
-            &kp.signing_key,
-            &d,
-            CATALOGUE_MLDSA_CTX,
-            [0x11u8; 32],
-        )
-        .expect("sign");
+        let sig =
+            libcrux_ml_dsa::ml_dsa_65::sign(&kp.signing_key, &d, CATALOGUE_MLDSA_CTX, [0x11u8; 32])
+                .expect("sign");
         env[SIG_MLDSA_FIELD] = Value::String(format!("0x{}", hex::encode(sig.as_slice())));
     }
 }
