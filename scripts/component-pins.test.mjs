@@ -253,8 +253,8 @@ describe("component-pins check", () => {
     delete comp(m, "node-agent").artifacts["aarch64-unknown-linux-gnu"];
     comp(m, "node-agent").pending = { "aarch64-unknown-linux-gnu": "release.yml dry run on ubuntu-24.04-arm: build-component.sh --print-digest, then upload and pin" };
     setManifest(r, m);
-    edit(r, ".github/workflows/release.yml", "              node-agent-aarch64-unknown-linux-gnu-1d8cb8e4e24a\n", "");
-    edit(r, "src-tauri/runtime-deps.sha256", "  node-agent-aarch64-unknown-linux-gnu-1d8cb8e4e24a\n", "  node-agent-aarch64-unknown-linux-gnu-unused\n");
+    edit(r, ".github/workflows/release.yml", "              node-agent-aarch64-unknown-linux-gnu-5f08a58ab351\n", "");
+    edit(r, "src-tauri/runtime-deps.sha256", "  node-agent-aarch64-unknown-linux-gnu-5f08a58ab351\n", "  node-agent-aarch64-unknown-linux-gnu-unused\n");
     expect(check(r)).toEqual([]);
   });
 
@@ -530,7 +530,25 @@ describe("component requires (mem-mcp store key file)", () => {
     const m = manifest(r);
     comp(m, "node-agent").source.rev = "2".repeat(40);
     setManifest(r, m);
-    expect(errorsOf(r)).toMatch(/'node-agent' aarch64-apple-darwin: runtime-deps asset node-agent-aarch64-apple-darwin-1d8cb8e4e24a is not the build of the pinned rev \(expected node-agent-aarch64-apple-darwin-222222222222\)/);
+    expect(errorsOf(r)).toMatch(/'node-agent' aarch64-apple-darwin: runtime-deps asset node-agent-aarch64-apple-darwin-5f08a58ab351 is not the build of the pinned rev \(expected node-agent-aarch64-apple-darwin-222222222222\)/);
+  });
+
+  it.each([true, false])("checks a digest-named sidecar against its exact pin (match = %s)", (matches) => {
+    const r = fixture();
+    const m = manifest(r);
+    const t = "aarch64-apple-darwin";
+    const artifact = comp(m, "node-agent").artifacts[t];
+    const old = artifact.runtime_deps_asset;
+    const digest = pinnedDigest(m, parsePins(read(r, "src-tauri/runtime-deps.sha256")), "node-agent", t);
+    const suffix = matches ? digest : (digest[0] === "a" ? "b" : "a") + digest.slice(1);
+    const named = `${old}-sha256-${suffix}`;
+    artifact.runtime_deps_asset = named;
+    setManifest(r, m);
+    edit(r, "src-tauri/runtime-deps.sha256", old, named);
+    edit(r, ".github/workflows/release.yml", old, named);
+    const errors = errorsOf(r);
+    if (matches) expect(errors).toBe("");
+    else expect(errors).toMatch(/does not match its pinned SHA-256/);
   });
 
   it.each([true, false])("checks a digest-named sidecar against its exact pin (match = %s)", (matches) => {
