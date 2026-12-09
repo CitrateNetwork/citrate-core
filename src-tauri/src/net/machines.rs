@@ -128,32 +128,34 @@ pub(crate) fn build_machines(
 /// run's mesh switch (`cluster_mesh::status_at_dir`).
 #[tauri::command]
 pub async fn net_machines(app: tauri::AppHandle) -> Result<Vec<MachineView>, String> {
+    crate::blocking::off_main(move || machines_now(&app)).await
+}
+
+/// "Your machines" now (blocking: reads files and asks Tailscale; call off the main thread).
+pub(crate) fn machines_now(app: &tauri::AppHandle) -> Result<Vec<MachineView>, String> {
     use tauri::Manager;
-    crate::blocking::off_main(move || {
-        let probe = crate::fleet::fleet_probe_sync(app.clone())?;
-        let roster = crate::fleet::load_roster(&crate::fleet::roster_path(&app)?)?;
-        let store = DeviceLinkStore::load(&crate::device_link::store_path(&app)?)?;
-        let member = crate::comms::device_identity(&app)?.address;
-        let dir = app.path().app_data_dir().ok();
-        let (ts, _) = crate::fleet_tailscale::detect_tailscale_via(dir.as_deref());
-        let mesh_on = crate::cluster_mesh::status_at_dir(dir.as_deref()).on;
-        let this = ThisMachine {
-            id: probe.device.device_id,
-            label: probe.device.label,
-            role: probe.device.role,
-            tier: probe.device.tier,
-            device_address: crate::device_link::this_device_address(),
-        };
-        Ok(build_machines(
-            &this,
-            &roster.devices,
-            &store,
-            &member,
-            &ts,
-            mesh_on,
-        ))
-    })
-    .await
+    let probe = crate::fleet::fleet_probe_sync(app.clone())?;
+    let roster = crate::fleet::load_roster(&crate::fleet::roster_path(app)?)?;
+    let store = DeviceLinkStore::load(&crate::device_link::store_path(app)?)?;
+    let member = crate::comms::device_identity(app)?.address;
+    let dir = app.path().app_data_dir().ok();
+    let (ts, _) = crate::fleet_tailscale::detect_tailscale_via(dir.as_deref());
+    let mesh_on = crate::cluster_mesh::status_at_dir(dir.as_deref()).on;
+    let this = ThisMachine {
+        id: probe.device.device_id,
+        label: probe.device.label,
+        role: probe.device.role,
+        tier: probe.device.tier,
+        device_address: crate::device_link::this_device_address(),
+    };
+    Ok(build_machines(
+        &this,
+        &roster.devices,
+        &store,
+        &member,
+        &ts,
+        mesh_on,
+    ))
 }
 
 #[cfg(test)]

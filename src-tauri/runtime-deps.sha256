@@ -234,8 +234,8 @@ feb2b3c3253d71de558cd05074f231a8c56bbb4b867f81bf52c1bd17252c1107  cluster-daemon
 # verified by download. Windows pending. The 2fb60c90 assets stay on runtime-deps, no longer staged.
 06afea41fc3481e5d68f21c6fcc12f5081ecae447376441efbe56ca079739d64  cluster-daemon-aarch64-apple-darwin-88056aae3ff5
 c029f5e5d44a644355fbae322ab721973336bd16fe7603d0ae18a9cb1ea3d640  cluster-daemon-aarch64-apple-darwin-88056aae3ff5.PROVENANCE.txt
-b48c4dc65dadb808d590438fcfaaa1d474d44e2b9bbc6feb4b23a784df3d8265  cluster-daemon-x86_64-unknown-linux-gnu-88056aae3ff5
-47bcdd06ca998cd644353c4eb61354c0e59f11bc549a86e9fb72b0ee92818150  cluster-daemon-x86_64-unknown-linux-gnu-88056aae3ff5.PROVENANCE.txt
+b48c4dc65dadb808d590438fcfaaa1d474d44e2b9bbc6feb4b23a784df3d8265  cluster-daemon-x86_64-unknown-linux-gnu-88056aae3ff5-sha256-b48c4dc65dadb808d590438fcfaaa1d474d44e2b9bbc6feb4b23a784df3d8265
+47bcdd06ca998cd644353c4eb61354c0e59f11bc549a86e9fb72b0ee92818150  cluster-daemon-x86_64-unknown-linux-gnu-88056aae3ff5-sha256-b48c4dc65dadb808d590438fcfaaa1d474d44e2b9bbc6feb4b23a784df3d8265.PROVENANCE.txt
 4ffceadc272bc345692d292153783fd916e6cd6fd307ccc7fe2e559fd9012dec  cluster-daemon-aarch64-unknown-linux-gnu-88056aae3ff5
 14d50c854de9eb6d1e5fb70bc6f93b469150c2896175cfc6e2a9b71b78694443  cluster-daemon-aarch64-unknown-linux-gnu-88056aae3ff5.PROVENANCE.txt
 # 2026-12-07 (L0-WP18d): cluster-daemon 88056aae for Windows, from release-windows.yml run 47766985050 (windows-2022,

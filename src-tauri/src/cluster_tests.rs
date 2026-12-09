@@ -185,6 +185,8 @@ fn with_libp2p_adds_listen_seedpath_bootstrap_never_inline_seed() {
         bootstrap: Some("/ip4/10.0.0.2/tcp/4001/p2p/12D3KooWxyz".into()),
         seed_hex: Zeroizing::new(seed.clone()),
         mdns: false,
+        private_only: false,
+        forward_relays: true,
     });
     let env: std::collections::BTreeMap<String, String> =
         mgr.spec_env_for_test().into_iter().collect();
@@ -203,6 +205,48 @@ fn with_libp2p_adds_listen_seedpath_bootstrap_never_inline_seed() {
         "seed value must never cross env"
     );
     assert!(mgr.spec_env_for_test().iter().all(|(k, _)| k.starts_with("CITRATE_CLUSTER_")));
+}
+
+/// L7-WP10: the default (private) mesh sends the private-only flag and the comma-separated listen
+/// list, and the daemon does not inherit a relay list.
+#[test]
+fn private_only_is_forwarded_and_relays_are_not() {
+    let (mgr, _dir) = stub_manager("libp2p-private");
+    let mgr = mgr.with_libp2p(Libp2pOpts {
+        listen: "/ip4/10.0.0.5/tcp/4211,/ip4/100.101.102.103/tcp/4211".into(),
+        bootstrap: None,
+        seed_hex: Zeroizing::new("33".repeat(32)),
+        mdns: false,
+        private_only: true,
+        forward_relays: false,
+    });
+    let env: std::collections::BTreeMap<String, String> =
+        mgr.spec_env_for_test().into_iter().collect();
+    assert_eq!(
+        env.get(ENV_LISTEN).map(String::as_str),
+        Some("/ip4/10.0.0.5/tcp/4211,/ip4/100.101.102.103/tcp/4211")
+    );
+    assert_eq!(env.get(ENV_PRIVATE_ONLY).map(String::as_str), Some("1"));
+    assert!(!env.contains_key(ENV_RELAYS));
+    assert_eq!(mgr.spec_env_remove_for_test(), vec![ENV_RELAYS.to_string()]);
+}
+
+/// L7-WP10: the operator's mesh runs as today: no private-only flag from Core, relays inherited.
+#[test]
+fn the_operator_mesh_gets_no_private_only_flag() {
+    let (mgr, _dir) = stub_manager("libp2p-operator");
+    let mgr = mgr.with_libp2p(Libp2pOpts {
+        listen: "/ip4/0.0.0.0/tcp/4001".into(),
+        bootstrap: None,
+        seed_hex: Zeroizing::new("44".repeat(32)),
+        mdns: false,
+        private_only: false,
+        forward_relays: true,
+    });
+    let env: std::collections::BTreeMap<String, String> =
+        mgr.spec_env_for_test().into_iter().collect();
+    assert!(!env.contains_key(ENV_PRIVATE_ONLY));
+    assert!(mgr.spec_env_remove_for_test().is_empty());
 }
 
 /// A SHORT socket path (UDS paths must be < SUN_LEN ~104 on macOS).
@@ -485,6 +529,8 @@ fn mdns_reaches_the_daemon_only_when_the_operator_asks() {
         bootstrap: None,
         seed_hex: Zeroizing::new("22".repeat(32)),
         mdns: true,
+        private_only: false,
+        forward_relays: true,
     });
     let env: std::collections::BTreeMap<String, String> =
         mgr.spec_env_for_test().into_iter().collect();
