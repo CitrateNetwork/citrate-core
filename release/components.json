@@ -8,7 +8,7 @@
     "Windows pins (0.5.9): the runtime_deps_asset bytes of release-windows run 45525459608. Kubo's Windows pin is the upstream v0.42.0 binary, unchanged. llama-server for Windows is built in the same workflow from b10909 with the web UI off and is not pinned here yet (as llama.cpp's other targets, it is a manual-kind component)."
   ],
   "version": 1,
-  "release": "0.5.2",
+  "release": "0.6.0",
   "toolchain": {
     "rust": "1.96.0"
   },

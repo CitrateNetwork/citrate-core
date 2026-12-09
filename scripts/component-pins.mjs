@@ -19,6 +19,10 @@
 //   node scripts/component-pins.mjs pending                    list "<id> <target> <reason>" for every
 //                                                              target whose pin waits on its builder
 //   node scripts/component-pins.mjs check [--root <dir>]       consistency check (CI)
+//   node scripts/component-pins.mjs sync-release [--root <dir>]
+//                                                              write the version authority
+//                                                              (src-tauri/tauri.conf.json `version`)
+//                                                              into release/components.json `release`
 //   node scripts/component-pins.mjs requires <id> --checkout <dir>
 //                                                              the pinned rev contains every `requires`
 //                                                              rev (git ancestry); exit 1 if not or unknown
@@ -478,6 +482,99 @@ export function nodeTargetRevErrors(c, t, tr, root) {
   return errors;
 }
 
+// ---------------------------------------------------------------------------------------------
+// Version authority (B16; owner 2026-12-09, round 7 item 7)
+// ---------------------------------------------------------------------------------------------
+// src-tauri/tauri.conf.json `version` is the ONE place the app version is set: installer names,
+// the in-app version and the updater feed follow it. release/components.json `release` (the bundle
+// version macOS packaged acceptance expects, scripts/ci/macos-acceptance.mjs releaseBundleSpec) is
+// generated from it by `sync-release`, and the hand-kept copies the toolchains need (package.json,
+// package-lock.json root and packages[""], src-tauri/Cargo.toml, the citrate-core entry of
+// Cargo.lock) must equal it. `check` fails on any difference, so a partial bump cannot reach a
+// release. Data source: those files in the checkout; nothing else holds a version string.
+
+export const VERSION_AUTHORITY = "src-tauri/tauri.conf.json";
+const APP_VERSION = /^\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?$/;
+// The top-level `release` line of release/components.json (two-space JSON; no component has one).
+const RELEASE_LINE = /^( {2}"release": )"([^"]*)"/m;
+
+/** The authority's version, or throw. */
+export function authorityVersion(root) {
+  const conf = JSON.parse(fs.readFileSync(path.join(root, VERSION_AUTHORITY), "utf8"));
+  if (typeof conf.version !== "string") throw new Error(`${VERSION_AUTHORITY} has no version`);
+  return conf.version;
+}
+
+/** Each copy of the app version that differs from the authority (empty = converged). */
+export function versionAuthorityErrors(root) {
+  const errors = [];
+  let v;
+  try {
+    v = authorityVersion(root);
+  } catch (e) {
+    return [`cannot read the version authority: ${e.message}`];
+  }
+  if (!APP_VERSION.test(v)) errors.push(`${VERSION_AUTHORITY} version '${v}' is not x.y.z[-pre]`);
+  const differs = (label, got) => {
+    if (got !== v) errors.push(`${label} version '${got}' is not the ${VERSION_AUTHORITY} version '${v}'`);
+  };
+  const json = (rel) => JSON.parse(fs.readFileSync(path.join(root, rel), "utf8"));
+  try {
+    const m = json("release/components.json");
+    if (m.release !== v) errors.push(`release/components.json release '${m.release}' is not the ${VERSION_AUTHORITY} version '${v}' (run: node scripts/component-pins.mjs sync-release)`);
+  } catch (e) {
+    errors.push(`cannot read release/components.json: ${e.message}`);
+  }
+  try {
+    differs("package.json", json("package.json").version);
+  } catch (e) {
+    errors.push(`cannot read package.json: ${e.message}`);
+  }
+  try {
+    const lock = json("package-lock.json");
+    differs("package-lock.json", lock.version);
+    differs('package-lock.json packages[""]', ((lock.packages || {})[""] || {}).version);
+  } catch (e) {
+    errors.push(`cannot read package-lock.json: ${e.message}`);
+  }
+  const toml = readIf(path.join(root, "src-tauri", "Cargo.toml"));
+  const pkg = toml && /^\[package\]\s*$([\s\S]*?)(?=^\[|(?![\s\S]))/m.exec(toml);
+  const tv = pkg && /^version\s*=\s*"([^"]*)"/m.exec(pkg[1]);
+  if (!tv) errors.push("src-tauri/Cargo.toml has no [package] version");
+  else differs("src-tauri/Cargo.toml", tv[1]);
+  const lockText = readIf(path.join(root, "Cargo.lock"));
+  const entries = lockText ? [...lockText.matchAll(/^\[\[package\]\]\nname = "citrate-core"\nversion = "([^"]*)"/gm)] : [];
+  if (entries.length !== 1) errors.push(`Cargo.lock has ${entries.length} citrate-core entries (want exactly 1)`);
+  else differs("Cargo.lock citrate-core", entries[0][1]);
+  for (const n of fs.readdirSync(path.join(root, "src-tauri")).filter((x) => /^tauri\..+\.conf\.json$/.test(x)).sort()) {
+    const rel = `src-tauri/${n}`;
+    let o;
+    try {
+      o = json(rel);
+    } catch (e) {
+      errors.push(`cannot read ${rel}: ${e.message}`);
+      continue;
+    }
+    if (o && Object.prototype.hasOwnProperty.call(o, "version")) errors.push(`${rel} sets "version"; only ${VERSION_AUTHORITY} may`);
+  }
+  return errors;
+}
+
+/** Write the authority's version into release/components.json `release` (that one line only). */
+export function syncRelease(root) {
+  const to = authorityVersion(root);
+  if (!APP_VERSION.test(to)) throw new Error(`${VERSION_AUTHORITY} version '${to}' is not x.y.z[-pre]`);
+  const mf = path.join(root, "release", "components.json");
+  const text = fs.readFileSync(mf, "utf8");
+  const hits = text.match(new RegExp(RELEASE_LINE.source, "gm")) || [];
+  if (hits.length !== 1) throw new Error(`release/components.json has ${hits.length} top-level release lines (want exactly 1)`);
+  const from = RELEASE_LINE.exec(text)[2];
+  if (JSON.parse(text).release !== from) throw new Error("release/components.json: the release line is not the top-level release");
+  if (from === to) return { from, to, changed: false };
+  fs.writeFileSync(mf, text.replace(RELEASE_LINE, `$1"${to}"`));
+  return { from, to, changed: true };
+}
+
 export function check(root) {
   const errors = [];
   const err = (m) => errors.push(m);
@@ -489,6 +586,7 @@ export function check(root) {
     return [`cannot read ${mf}: ${e.message}`];
   }
   if (m.version !== 1) err("manifest version must be 1");
+  for (const e of versionAuthorityErrors(root)) err(e);
   const tc = m.toolchain && m.toolchain.rust;
   if (!tc || !/^\d+\.\d+\.\d+$/.test(tc)) err("toolchain.rust must be an exact x.y.z version");
   const pins = pinsFor(root);
@@ -773,6 +871,13 @@ function main(argv) {
       process.stdout.write("component pins: OK\n");
       return;
     }
+    if (cmd === "sync-release") {
+      const i = rest.indexOf("--root");
+      const root = i >= 0 ? path.resolve(rest[i + 1]) : path.join(here, "..");
+      const r = syncRelease(root);
+      process.stdout.write(r.changed ? `release/components.json release ${r.from} -> ${r.to} (from ${VERSION_AUTHORITY})\n` : `release/components.json release ${r.to}: already the ${VERSION_AUTHORITY} version\n`);
+      return;
+    }
     const mfPath = defaultManifestPath();
     const m = loadManifest(mfPath);
     const root = path.dirname(path.dirname(path.resolve(mfPath)));
@@ -848,7 +953,7 @@ function main(argv) {
       process.stdout.write("component requires: staged sidecars OK\n");
       return;
     }
-    die("usage: component-pins.mjs field|artifact|rev|node-consensus-paths|digest|pending|check|requires|verify-bytes|verify-staged|verify-staged-digests ...");
+    die("usage: component-pins.mjs field|artifact|rev|node-consensus-paths|digest|pending|check|sync-release|requires|verify-bytes|verify-staged|verify-staged-digests ...");
   } catch (e) {
     die(e.message);
   }
