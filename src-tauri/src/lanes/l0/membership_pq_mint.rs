@@ -195,8 +195,9 @@ fn send_error(e: AaError) -> String {
 // ------------------------------------------------------------------------------ commands
 
 /// **membership_pq_account**: the member's post-quantum account address on the active network
-/// (`None` before the first mint made the key). Data source: the sealed key's public key hash, the
-/// wallet address, and the profile's factory and implementation (no chain read).
+/// (`None` before the first mint made the key).
+/// Data source: the sealed member key's public key hash, the unlocked wallet's address, and the
+/// active profile's `pqAccounts` factory and implementation (no chain read).
 #[tauri::command]
 pub async fn membership_pq_account(app: tauri::AppHandle) -> Result<PqAccountView, String> {
     crate::blocking::off_main(move || {
@@ -216,6 +217,10 @@ pub async fn membership_pq_account(app: tauri::AppHandle) -> Result<PqAccountVie
 
 /// **membership_pq_mint_prepare**: prove membership in `attestor`'s tree for the member's account,
 /// build the sponsored UserOp and open its `personal_sign` ceremony. Signs and sends nothing.
+/// Data source: the chain RPC (AttestorRegistry V2 events, the MemberSBTv2 verifier's message and
+/// scope, the account's code and EntryPoint nonce), the sponsor (`pm_getPaymasterStubData`,
+/// `pm_getPaymasterData`) and bundler (`eth_estimateUserOperationGas`) at the active profile's
+/// `pqAccounts` URLs, the sealed member seed and the sealed member key.
 #[tauri::command]
 pub async fn membership_pq_mint_prepare(
     app: tauri::AppHandle,
@@ -308,6 +313,8 @@ pub async fn membership_pq_mint_prepare(
 /// `ceremony_id` with the wallet signature that ceremony's approval returned (`sig_hex`, 65 bytes),
 /// and send it to the bundler. The ML-DSA key signs only if `sig_hex` is the account co-signer's
 /// signature over the prepared op's hash.
+/// Data source: the prepared mint held in memory under `ceremony_id`, the sealed member key, and
+/// the bundler's `eth_sendUserOperation` answer.
 #[tauri::command]
 pub async fn membership_pq_mint_submit(
     app: tauri::AppHandle,
@@ -341,6 +348,7 @@ pub async fn membership_pq_mint_submit(
 }
 
 /// **membership_pq_mint_cancel**: drop a prepared mint (the card also rejects its ceremony).
+/// Data source: the in-memory table of prepared mints only.
 #[tauri::command]
 pub async fn membership_pq_mint_cancel(ceremony_id: String) -> Result<(), String> {
     crate::blocking::off_main(move || {
@@ -351,6 +359,7 @@ pub async fn membership_pq_mint_cancel(ceremony_id: String) -> Result<(), String
 }
 
 /// **membership_pq_mint_status**: the sent mint's receipt from the bundler, or `Pending`.
+/// Data source: the bundler's `eth_getUserOperationReceipt` at the active profile's `bundlerUrl`.
 #[tauri::command]
 pub async fn membership_pq_mint_status(user_op_hash: String) -> Result<PqMintStatus, String> {
     crate::blocking::off_main(move || {
