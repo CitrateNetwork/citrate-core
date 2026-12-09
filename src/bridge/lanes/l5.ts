@@ -7,6 +7,7 @@
 // (src/bridge/types.ts), never an invented value (Rule 1). Types only in this file.
 import type { RepoInspection, RepoLicense } from "../domains/modelsCatalog";
 import type { EvalFiles, EvalRun } from "../../models/loraEval";
+import type { AssistantMessage, EvalMessage } from "../../agent/eval/runner";
 
 export interface MediaDomain {
   /** L5-WP03 `model_catalog_inspect`: a Hugging Face repo at `revision` (a 40-hex commit) or its
@@ -64,6 +65,18 @@ export interface MediaDomain {
    *  scorecards to `<app data>/adapters/<sha256>.eval/`. Data source: the run's own scorecards.
    *  Returns the paths the eval gate request takes; it decides nothing. */
   saveEvalRun(adapterSha256: string, run: EvalRun): Promise<EvalFiles>;
+  /** L5-WP16b `lora_eval_begin`: start the eval-only llama-server for the adapter at `adapterPath`
+   *  (its sha256 as the member gave it). Core copies and re-hashes the file, starts a second server
+   *  on its own loopback port beside chat when both fit (else chat pauses for the run). Data source:
+   *  the selected base model, its serve plan and the adapter file. */
+  evalBegin(adapterPath: string, adapterSha256: string): Promise<EvalSessionInfo>;
+  /** L5-WP16b `lora_eval_complete`: one chat completion on the eval server only, temperature 0,
+   *  fixed seed, the adapter off for `base` and on for `candidate`. Data source: the eval server's
+   *  `/v1/chat/completions` reply. */
+  evalComplete(sessionId: number, side: EvalSide, messages: EvalMessage[], tools: readonly unknown[]): Promise<AssistantMessage>;
+  /** L5-WP16b `lora_eval_end`: end or cancel the eval session (stops the eval server, removes the
+   *  copy, starts chat again if it paused). Resolves true when chat was paused. */
+  evalEnd(sessionId: number): Promise<boolean>;
   /** L5-WP12 `voice_tts_status`: the system speech service and its voices (lead decision Q4: system
    *  voices only). Data source: the OS speech service found on this machine (macOS `say`, Windows
    *  System.Speech, Linux speech-dispatcher) and its voice listing; `voice/settings.json`. */
@@ -75,6 +88,20 @@ export interface MediaDomain {
   /** L5-WP12 `voice_stop`: stop reading aloud at once. */
   stopSpeaking(): Promise<void>;
 }
+
+/** L5-WP16b: which run an eval request belongs to (Rust `lora_eval_serve::EvalSide`). */
+export type EvalSide = "base" | "candidate";
+
+/** L5-WP16b: a started eval session (Rust `lora_eval_serve::EvalSession`). */
+export interface EvalSessionInfo {
+  sessionId: number;
+  placement: "beside" | "pause_chat";
+  /** "chat pauses while the adapter is tested, ..." when chat stops for the run; else null. */
+  note: string | null;
+  /** The served base model's name (file name without .gguf), for the scorecards. */
+  model: string;
+}
+
 
 /** L5-WP12: the system speech service (Rust `voice_tts::TtsBackend`). */
 export type TtsBackend =

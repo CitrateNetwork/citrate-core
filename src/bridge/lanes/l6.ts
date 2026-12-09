@@ -163,6 +163,9 @@ export interface ConnectorView {
   clientMode: "public_pkce" | "cimd" | "dcr" | "relay" | null;
   configured: boolean;
   notConfiguredReason: string | null;
+  /** A remote MCP row whose sign-in expired or was refused and cannot be refreshed: core asked the
+   *  member to reconnect (`l6:connector-auth-required`) for this record. Native rows: false. */
+  authRequired: boolean;
 }
 
 /** What `connector_health` returns (core `lanes::l6::connectors::ConnectorHealth`). */

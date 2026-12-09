@@ -513,6 +513,16 @@ l0-wp10w src-tauri/src/lanes/l6/social_assertion.rs
 l0-wp10w src-tauri/src/lanes/l6/social_assertion_tests.rs
 l0-wp10w src-tauri/src/social.rs
 
+# L0-WP05y IPFS private-object seal as a per-call choice (owner round 8; re-host of #1633 after
+# REVIEWER-T): storage_add takes `private`; the Files tab seals, the group share does not (so
+# members can read it) and the share sheet says so. The L9 seal decision, the L7 share call and
+# the L4 share-sheet copy change together with the L0 storage command and bridge.
+l0-wp05y src-tauri/src/lanes/l9/ipfs_seal.rs
+l0-wp05y src-tauri/src/lanes/l9/ipfs_seal_tests.rs
+l0-wp05y src/shell/slices/cluster.ts
+l0-wp05y src/surfaces/groups/GroupSheets.tsx
+l0-wp05y src/surfaces/groups/shareCopy.ts
+
 # Data hygiene part 2 (L3-WP08 part b, owner sign-off 2026-12-07 round 2), no-lane seam branch; with #1599 merged in.
 pr-1604 release/flags.json
 pr-1604 src-tauri/src/flags_tests.rs

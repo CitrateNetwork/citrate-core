@@ -23,7 +23,6 @@ use crate::hermes::agent_auth::{self, AgentHomes, AgentId, ROUTE_TOKEN_ENV};
 use crate::lanes::l1::gateway_sessions;
 use crate::model_proxy::ProxyGrant;
 use citrate_acp_host::install::{node_preload_sha256, InstallLayout, NODE_PRELOAD_PATH};
-use citrate_acp_host::permission::DenyByDefault;
 use citrate_acp_host::registry::{
     host_platform, locked_launch, locked_runtime, AgentSpec, PinnedFile, RuntimePin,
 };
@@ -129,13 +128,14 @@ fn check_node_env(id: &str, env: &[(String, String)], ours: Option<&str>) -> Res
 
 /// The host configuration Core runs with: Core's vendor-key check on every outbound frame, prompt,
 /// argument and env value; `CITRATE_ROUTE_TOKEN` as the one route variable (guarded by exact match
-/// per session); every permission request denied until L2's HIC policy lands (WP06).
+/// per session); every permission request decided by L2's HIC engine once L1's start-up hook has
+/// installed it (L1-WP06), and denied before that.
 pub fn host_config() -> HostConfig {
     HostConfig {
         client_name: "citrate-core".into(),
         client_version: env!("CARGO_PKG_VERSION").into(),
         scan: Arc::new(crate::telemetry::has_vendor_key_shape),
-        policy: Arc::new(DenyByDefault),
+        policy: Arc::new(crate::lanes::l1::acp_permission::AppPolicy),
         tap: None,
         init_timeout: Duration::from_secs(90),
         cancel_grace: Duration::from_secs(5),
@@ -583,6 +583,16 @@ impl Placed {
 
 /// The worktree of every session [`open_session`] started, by session key.
 static WORK: LazyLock<Mutex<HashMap<String, Placed>>> = LazyLock::new(Default::default);
+
+/// The git worktree live session `key` works in (L1-WP06: the HIC engine's session worktree).
+/// `None` for a session in the plain workspace folder or an unknown key.
+pub fn session_worktree(key: &str) -> Option<PathBuf> {
+    let work = lock(&WORK);
+    match &work.get(key)?.work {
+        w @ WorkDir::Worktree(_) => Some(w.path().to_path_buf()),
+        WorkDir::Folder { .. } => None,
+    }
+}
 
 /// What closing one session's worktree did, for the member (#1018): a sign-out, a removal or a
 /// failed start answers it instead of dropping it.
