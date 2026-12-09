@@ -58,6 +58,13 @@
       "where": "release/flags.json",
       "default": true,
       "signoff": "none"
+    },
+    {
+      "id": "ACP_CHAT",
+      "lane": "L1",
+      "where": "release/flags.json",
+      "default": false,
+      "signoff": "none"
     }
   ]
 }
