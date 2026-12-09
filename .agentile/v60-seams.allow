@@ -505,3 +505,20 @@ l0-wp10u src-tauri/src/lanes/l5/mod.rs
 # conversation's media through L4's sealed media store; L4's store gains erase_all and the MediaGc impl.
 l0-wp10q src-tauri/src/lanes/l4/media_intake.rs
 l0-wp10q src-tauri/src/lanes/l4/media_intake_tests.rs
+
+# L0-WP05y IPFS private-object seal as a per-call choice (owner round 8; re-host of #1633 after
+# REVIEWER-T): storage_add takes `private`; the Files tab seals, the group share does not (so
+# members can read it) and the share sheet says so. The L9 seal decision, the L7 share call and
+# the L4 share-sheet copy change together with the L0 storage command and bridge.
+l0-wp05y src-tauri/src/lanes/l9/ipfs_seal.rs
+l0-wp05y src-tauri/src/lanes/l9/ipfs_seal_tests.rs
+l0-wp05y src/shell/slices/cluster.ts
+l0-wp05y src/surfaces/groups/GroupSheets.tsx
+l0-wp05y src/surfaces/groups/shareCopy.ts
+
+# L0-WP05z devnet QA flavour (owner ask 2026-12-09: test the 0.6.0 Core UI against a throwaway
+# devnet on the owner's Mac; supersedes core#1639). One constant per file moves from the literal
+# release keychain service to kit::flavor::KEYRING_SERVICE, which is byte-identical in a release
+# build ("ai.citrate.core") and "ai.citrate.core.devnet" only under the devnet-flavor feature.
+l0-wp05z src-tauri/src/ai.rs
+l0-wp05z src-tauri/src/mcp_servers.rs
