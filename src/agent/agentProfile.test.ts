@@ -14,6 +14,7 @@ import {
   sanitizeAgentName,
   setAgentName,
   setAgentAvatar,
+  setAgentHarness,
 } from "./agentProfile";
 
 beforeEach(() => resetAgentProfile());
@@ -109,5 +110,40 @@ describe("L1-WP20a agent profile", () => {
     expect(saved.name).toBe("Juniper");
     resetAgentProfile({ name: "\u0000".repeat(3), avatar: { kind: "url" }, harness: 7 } as never);
     expect(agentProfile()).toEqual({ name: "Agent", avatar: { kind: "builtin", id: "default" }, harness: "hermes" });
+  });
+});
+
+// L1-WP20b: the harness picker. Rows come from core (agent_runtimes_list); only a runnable one is kept.
+
+describe("L1-WP20b harness", () => {
+  const rows = [
+    { id: "hermes", label: "Hermes", runnable: true, reason: null },
+    { id: "codex", label: "Codex", runnable: false, reason: "Codex: not installable in this build (signed download waits on the ceremony)" },
+  ];
+
+  it("picker_lists_runtimes_from_core_not_constants: only a runnable row from core's list is kept", () => {
+    expect(setAgentHarness("codex", rows)).toContain("not installable in this build");
+    expect(agentProfile().harness).toBe("hermes");
+    expect(setAgentHarness("gemini", rows)).toBe("this agent is not one this build knows");
+    expect(setAgentHarness("goose", [...rows, { id: "goose", label: "goose", runnable: true, reason: null }])).toBeNull();
+    expect(agentProfile().harness).toBe("goose");
+    expect(setAgentHarness("hermes", rows)).toBeNull();
+    expect(agentProfile().harness).toBe("hermes");
+  });
+
+  it("a saved harness that is not an agent id reads as Hermes", () => {
+    for (const bad of ["", "Hermes", "../x", "a".repeat(40), "-x"]) {
+      resetAgentProfile({ name: "Agent", avatar: { kind: "builtin", id: "default" }, harness: bad });
+      expect(agentProfile().harness).toBe("hermes");
+    }
+    resetAgentProfile({ name: "Agent", avatar: { kind: "builtin", id: "default" }, harness: "codex" });
+    expect(agentProfile().harness).toBe("codex");
+  });
+
+  it("the name and the harness are independent: naming the agent keeps its harness", () => {
+    setAgentHarness("goose", [{ id: "goose", label: "goose", runnable: true, reason: null }]);
+    setAgentName("Juniper");
+    expect(agentProfile()).toMatchObject({ name: "Juniper", harness: "goose" });
+    expect(agentPlaceLabel()).toBe("Juniper");
   });
 });
