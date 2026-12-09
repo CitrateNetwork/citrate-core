@@ -397,6 +397,7 @@ fn open_hermes<R: tauri::Runtime>(
 
 /// `agent_runtimes_list`: the harness picker's rows. Data source: `release/agents.lock.json` and
 /// whether Core's bundled Hermes binary is present.
+/// Data source: `release/agents.lock.json` (compiled in) and Core's bundled `hermes` binary.
 #[tauri::command]
 pub async fn agent_runtimes_list(app: tauri::AppHandle) -> Result<Vec<RuntimeInfo>, String> {
     crate::blocking::off_main(move || {
@@ -409,6 +410,7 @@ pub async fn agent_runtimes_list(app: tauri::AppHandle) -> Result<Vec<RuntimeInf
 /// `agent_session_new { runtimeId, systemPrompt, cloud, worktree }`: start an ACP session with the
 /// runtime (only `hermes` runs in this build). Blocks until the agent answered `initialize` and
 /// `session/new`.
+/// Data source: the agent process's ACP stdio through Core's host, the model proxy, the grant store.
 #[tauri::command]
 pub async fn agent_session_new(
     app: tauri::AppHandle,
@@ -434,6 +436,7 @@ pub async fn agent_session_new(
 
 /// `agent_session_prompt { sessionId, text }`: one member turn; resolves with its stop reason
 /// (`end_turn`, `cancelled`, ...). A cloud session's turn starts only while remote sends are allowed.
+/// Data source: the agent process's ACP stdio (`session/prompt`) through Core's host.
 #[tauri::command]
 pub async fn agent_session_prompt(
     app: tauri::AppHandle,
@@ -456,6 +459,7 @@ pub async fn agent_session_prompt(
 
 /// `agent_session_cancel { sessionId }`: Stop. `session/cancel`, then the agent's process group is
 /// killed if the turn has not ended within the grace.
+/// Data source: the agent process's ACP stdio (`session/cancel`) and its process group.
 #[tauri::command]
 pub async fn agent_session_cancel(session_id: String) -> Result<(), String> {
     crate::blocking::off_main(move || {
@@ -470,6 +474,7 @@ pub async fn agent_session_cancel(session_id: String) -> Result<(), String> {
 
 /// `agent_session_events { sessionId, after, waitMs }`: the events after `after` (long-poll, the
 /// same contract as `hermes_session_events`), and the newest sequence number.
+/// Data source: the session's event log in Core's ACP host (the agent's `session/update`).
 #[tauri::command]
 pub async fn agent_session_events(
     session_id: String,
@@ -495,6 +500,7 @@ pub struct SessionClosed {
 
 /// `agent_session_close { sessionId }`: stop the agent, revoke the route, and close the worktree
 /// (kept, with its branch named, when it holds work).
+/// Data source: Core's ACP host, the model proxy and the session's git worktree.
 #[tauri::command]
 pub async fn agent_session_close(
     app: tauri::AppHandle,
