@@ -27,11 +27,17 @@ fn devnet_flavour_shares_no_identifier_with_the_release_app() {
         ("CUSTODY_KEYRING_SERVICE", CUSTODY_KEYRING_SERVICE),
     ] {
         assert_ne!(v, RELEASE_ID, "{what} is the release app's");
-        assert_ne!(v, RELEASE_CUSTODY, "{what} is the release app's custody service");
+        assert_ne!(
+            v, RELEASE_CUSTODY,
+            "{what} is the release app's custody service"
+        );
         assert!(v.contains(".devnet"), "{what} {v:?} does not say devnet");
         // agent-guard, grant_deny and fl_datasets deny any path component starting with the
         // release id; the devnet id must start with it so its data stays denied too.
-        assert!(v.starts_with(RELEASE_ID), "{what} {v:?} escapes the ai.citrate.core deny prefix");
+        assert!(
+            v.starts_with(RELEASE_ID),
+            "{what} {v:?} escapes the ai.citrate.core deny prefix"
+        );
     }
     assert_ne!(CHAIN_RPC_URL, RELEASE_RPC);
     assert!(
@@ -60,7 +66,9 @@ fn no_kit_source_hardcodes_an_identifier_outside_flavor_rs() {
     let mut stack = vec![dir];
     let mut offenders = Vec::new();
     while let Some(d) = stack.pop() {
-        let Ok(rd) = std::fs::read_dir(&d) else { continue };
+        let Ok(rd) = std::fs::read_dir(&d) else {
+            continue;
+        };
         for e in rd.flatten() {
             let p = e.path();
             if p.is_dir() {
@@ -71,14 +79,26 @@ fn no_kit_source_hardcodes_an_identifier_outside_flavor_rs() {
             if !name.ends_with(".rs") || name.ends_with("_tests.rs") || name == "flavor.rs" {
                 continue;
             }
-            let Ok(src) = std::fs::read_to_string(&p) else { continue };
+            let Ok(src) = std::fs::read_to_string(&p) else {
+                continue;
+            };
             for (i, line) in src.lines().enumerate() {
-                let code = line.split("//").next().unwrap_or_default();
-                if code.contains("\"ai.citrate.core") || code.contains("\"https://rpc.citrate.ai\"") {
+                // A whole-line comment is not code; a trailing comment is checked with the line
+                // (splitting at `//` would cut every URL literal at its scheme).
+                if line.trim_start().starts_with("//") {
+                    continue;
+                }
+                let code = line;
+                if code.contains("\"ai.citrate.core") || code.contains("\"https://rpc.citrate.ai\"")
+                {
                     offenders.push(format!("{}:{}: {}", p.display(), i + 1, line.trim()));
                 }
             }
         }
     }
-    assert!(offenders.is_empty(), "identifier literals outside flavor.rs:\n{}", offenders.join("\n"));
+    assert!(
+        offenders.is_empty(),
+        "identifier literals outside flavor.rs:\n{}",
+        offenders.join("\n")
+    );
 }

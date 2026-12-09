@@ -23,7 +23,7 @@
 /// there. Two apps on one service share the custody anchor while keeping
 /// separate envelopes, which locks the second app out permanently with
 /// `Corrupt`. Pinned by `custody_keyring_service_is_not_the_legacy_shared_one`.
-pub(crate) const CUSTODY_KEYRING_SERVICE: &str = "ai.citrate.core.custody";
+pub(crate) const CUSTODY_KEYRING_SERVICE: &str = citrate_core_kit::flavor::CUSTODY_KEYRING_SERVICE;
 
 pub use citrate_core_kit::{
     abi_book, ceremony, config, custody, oidc, payouts_gate, rpc, secret, supervisor, txdecode,

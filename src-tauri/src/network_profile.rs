@@ -553,6 +553,17 @@ fn is_lower_hex_nonzero(s: &str, len: usize) -> bool {
         && s.bytes().any(|b| b != b'0')
 }
 
+/// `http://127.0.0.1:<port>` exactly (an optional trailing `/`): the devnet QA tunnel.
+fn is_loopback_http(v: &str) -> bool {
+    let Some(rest) = v.strip_prefix("http://127.0.0.1:") else {
+        return false;
+    };
+    let port = rest.strip_suffix('/').unwrap_or(rest);
+    !port.is_empty()
+        && port.bytes().all(|b| b.is_ascii_digit())
+        && port.parse::<u16>().map(|p| p > 0).unwrap_or(false)
+}
+
 /// `noise_<64 hex>@<host>:<port>`, the form the node verifies at the Noise handshake.
 pub fn is_bootnode(s: &str) -> bool {
     let Some(rest) = s.strip_prefix("noise_") else {
@@ -753,6 +764,9 @@ impl NetworkProfile {
             let v = v.clone().unwrap_or_default();
             match v.strip_prefix("https://") {
                 Some(host) if !host.is_empty() && !host.contains(char::is_whitespace) => Ok(v),
+                // A devnet QA build (kit flavor.rs) may name its loopback SSH tunnel in plain
+                // http; a release build never accepts plain http.
+                _ if citrate_core_kit::flavor::IS_DEVNET && is_loopback_http(&v) => Ok(v),
                 _ => Err(invalid(field, format!("{v:?} is not an https URL"))),
             }
         };

@@ -6,21 +6,33 @@ use citrate_core_kit::flavor;
 
 #[test]
 fn app_identifiers_come_from_the_flavour() {
-    assert_eq!(crate::CUSTODY_KEYRING_SERVICE, flavor::CUSTODY_KEYRING_SERVICE);
+    assert_eq!(
+        crate::CUSTODY_KEYRING_SERVICE,
+        flavor::CUSTODY_KEYRING_SERVICE
+    );
     assert_eq!(crate::ai::KEYRING_SERVICE, flavor::KEYRING_SERVICE);
     assert_eq!(crate::mcp_servers::KEYRING_SERVICE, flavor::KEYRING_SERVICE);
     assert_eq!(crate::local_data::BUNDLE_ID, flavor::APP_IDENTIFIER);
     assert_eq!(crate::local_data::LEGACY_SERVICE, flavor::KEYRING_SERVICE);
-    assert_eq!(crate::lanes::l0::svc::APP_IDENTIFIER, flavor::APP_IDENTIFIER);
+    assert_eq!(
+        crate::lanes::l0::svc::APP_IDENTIFIER,
+        flavor::APP_IDENTIFIER
+    );
     assert_eq!(crate::rpc::CITRATE_RPC_URL, flavor::CHAIN_RPC_URL);
 }
 
 /// Lines that may spell the release identifier: deny-prefix guards (the devnet id starts with
 /// the release one, so they cover both flavours) and the base tauri.conf.json identity test.
 const ALLOWED: &[(&str, &str)] = &[
-    ("grant_deny.rs", "(\"Citrate app data\", \"ai.citrate.core\"),"),
+    (
+        "grant_deny.rs",
+        "(\"Citrate app data\", \"ai.citrate.core\"),",
+    ),
     ("fl_datasets.rs", ".starts_with(\"ai.citrate.core\"),"),
-    ("lib.rs", "assert_eq!(conf[\"identifier\"], \"ai.citrate.core\");"),
+    (
+        "lib.rs",
+        "assert_eq!(conf[\"identifier\"], \"ai.citrate.core\");",
+    ),
 ];
 
 /// No app source outside the flavour spells an identifier or the public RPC as a literal; a
@@ -31,31 +43,47 @@ fn no_app_source_hardcodes_an_identifier_outside_the_flavour() {
     let mut stack = vec![dir];
     let mut offenders = Vec::new();
     while let Some(d) = stack.pop() {
-        let Ok(rd) = std::fs::read_dir(&d) else { continue };
+        let Ok(rd) = std::fs::read_dir(&d) else {
+            continue;
+        };
         for e in rd.flatten() {
             let p = e.path();
             if p.is_dir() {
                 stack.push(p);
                 continue;
             }
-            let name = p.file_name().and_then(|n| n.to_str()).unwrap_or_default().to_string();
+            let name = p
+                .file_name()
+                .and_then(|n| n.to_str())
+                .unwrap_or_default()
+                .to_string();
             if !name.ends_with(".rs") || name.ends_with("_tests.rs") {
                 continue;
             }
-            let Ok(src) = std::fs::read_to_string(&p) else { continue };
+            let Ok(src) = std::fs::read_to_string(&p) else {
+                continue;
+            };
             for (i, line) in src.lines().enumerate() {
-                let code = line.split("//").next().unwrap_or_default();
-                let hit = code.contains("\"ai.citrate.core") || code.contains("\"https://rpc.citrate.ai\"");
-                let allowed = ALLOWED
-                    .iter()
-                    .any(|(f, l)| name == *f && line.trim() == *l);
+                // A whole-line comment is not code; a trailing comment is checked with the line
+                // (splitting at `//` would cut every URL literal at its scheme).
+                if line.trim_start().starts_with("//") {
+                    continue;
+                }
+                let code = line;
+                let hit = code.contains("\"ai.citrate.core")
+                    || code.contains("\"https://rpc.citrate.ai\"");
+                let allowed = ALLOWED.iter().any(|(f, l)| name == *f && line.trim() == *l);
                 if hit && !allowed {
                     offenders.push(format!("{}:{}: {}", p.display(), i + 1, line.trim()));
                 }
             }
         }
     }
-    assert!(offenders.is_empty(), "identifier literals outside the flavour:\n{}", offenders.join("\n"));
+    assert!(
+        offenders.is_empty(),
+        "identifier literals outside the flavour:\n{}",
+        offenders.join("\n")
+    );
 }
 
 /// The devnet overlay config (`--config src-tauri/tauri.devnet.conf.json`) names the flavour's
@@ -67,20 +95,29 @@ fn the_devnet_overlay_config_is_a_separate_app_with_no_update_feed() {
         .expect("tauri.devnet.conf.json is JSON");
     assert_eq!(conf["identifier"], "ai.citrate.core.devnet");
     let name = conf["productName"].as_str().unwrap_or_default();
-    assert!(name.contains("Devnet"), "productName {name:?} must say Devnet");
+    assert!(
+        name.contains("Devnet"),
+        "productName {name:?} must say Devnet"
+    );
     let schemes = &conf["plugins"]["deep-link"]["desktop"]["schemes"];
     assert_eq!(schemes, &serde_json::json!(["citrate-devnet"]));
     let endpoints = conf["plugins"]["updater"]["endpoints"]
         .as_array()
         .expect("updater.endpoints is set (an empty list overrides the release feed)");
-    assert!(endpoints.is_empty(), "the devnet build must not poll an update feed: {endpoints:?}");
+    assert!(
+        endpoints.is_empty(),
+        "the devnet build must not poll an update feed: {endpoints:?}"
+    );
     assert_eq!(conf["bundle"]["createUpdaterArtifacts"], false);
     let csp = conf["app"]["security"]["csp"].as_str().unwrap_or_default();
     assert!(
         csp.contains("http://127.0.0.1:18545"),
         "the webview must be allowed to read the devnet RPC tunnel"
     );
-    assert!(!csp.contains("https://rpc.citrate.ai"), "the devnet webview must not reach the production RPC");
+    assert!(
+        !csp.contains("https://rpc.citrate.ai"),
+        "the devnet webview must not reach the production RPC"
+    );
     // The base config stays the release app.
     let base: serde_json::Value =
         serde_json::from_str(include_str!("../tauri.conf.json")).expect("tauri.conf.json is JSON");
@@ -90,7 +127,8 @@ fn the_devnet_overlay_config_is_a_separate_app_with_no_update_feed() {
 /// A profile whose endpoints are the loopback devnet tunnel.
 fn loopback_profile_json() -> String {
     let mut v: serde_json::Value =
-        serde_json::from_str(crate::network_profile::PROFILES_JSON_FOR_TESTS).expect("profiles.json");
+        serde_json::from_str(crate::network_profile::PROFILES_JSON_FOR_TESTS)
+            .expect("profiles.json");
     let mut p = v["profiles"][v["active"].as_str().unwrap_or_default()].clone();
     p["rpcUrl"] = "http://127.0.0.1:18545".into();
     p["explorerUrl"] = "http://127.0.0.1:18545".into();
@@ -116,6 +154,9 @@ fn plain_http_endpoints_are_loopback_only_and_devnet_only() {
     // Plain http to anything but loopback is refused in every flavour.
     let remote = json.replace("http://127.0.0.1:18545", "http://rpc.example.org");
     assert!(crate::network_profile::ready_active_from_json_for_tests(&remote).is_err());
-    let lookalike = json.replace("http://127.0.0.1:18545", "http://127.0.0.1.example.org:18545");
+    let lookalike = json.replace(
+        "http://127.0.0.1:18545",
+        "http://127.0.0.1.example.org:18545",
+    );
     assert!(crate::network_profile::ready_active_from_json_for_tests(&lookalike).is_err());
 }
