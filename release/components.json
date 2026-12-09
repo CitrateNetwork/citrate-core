@@ -74,12 +74,12 @@
       "source": {
         "repo": "CitrateNetwork/citrate-node-agent",
         "checkout": "citrate-node-agent",
-        "rev": "1d8cb8e4e24a3d60fb6e8b63cedc2a3c58e2a524"
+        "rev": "5f08a58ab35182f0eb9ada13596a9071d000f1af"
       },
       "federation": {
         "rev": "fc35136a97f73e5404ce12450244520d628c57e4",
         "status": "drift",
-        "note": "manifest.toml pins fc35136a, which is a citrate-homestead commit (HOME-WIRE W9.4), not a citrate-node-agent commit; the same SHA is set on most repos of the manifest. Shipped in 0.5.0 and 0.5.1: 1d8cb8e4 (= citrate-node-agent main)."
+        "note": "manifest.toml pins fc35136a, which is a citrate-homestead commit (HOME-WIRE W9.4), not a citrate-node-agent commit; the same SHA is set on most repos of the manifest. Shipped in 0.5.0 and 0.5.1: 1d8cb8e4 (= citrate-node-agent main). 0.6.0 (L0-WP18e, 2026-12-07): citrate-node-agent main 5f08a58a (P-TLS hybrid X25519MLKEM768 first, node-agent #17, plus serde_json 1.0.157 RUSTSEC-2026-0649/0650 #18; also #15 r1007 root address book, #16 fail-closed bid pricing); citrate-federation [repos.citrate-node-agent] bump owed before this merges (Rule 11/12)."
       },
       "build": {
         "kind": "cargo",
@@ -95,20 +95,20 @@
       },
       "artifacts": {
         "aarch64-apple-darwin": {
-          "runtime_deps_asset": "node-agent-aarch64-apple-darwin-1d8cb8e4e24a",
-          "evidence": "release Mac build with scripts/build-component.sh --print-digest, 2026-10-23 (rustc 1.96.0, build root ~/.cache/citrate-components); not yet uploaded to runtime-deps"
+          "runtime_deps_asset": "node-agent-aarch64-apple-darwin-5f08a58ab351",
+          "evidence": "GitHub-hosted macOS (as cluster-daemon 88056aae, owner decision 2026-11-29: no release-Mac step for a cargo sidecar): .github/workflows/sidecar-pins.yml https://github.com/CitrateNetwork/citrate-core/actions/runs/47806282901 (workflow_dispatch on main, component node-agent, rev 5f08a58a, 2026-12-07, L0-WP18e) job node-agent (aarch64-apple-darwin), runner image macos15/20261130.0572.1, Xcode 16.4, rustc 1.96.0, scripts/build-component.sh --target aarch64-apple-darwin --print-digest at CitrateNetwork/citrate-node-agent 5f08a58ab351 (--locked), built twice from a clean target dir with the same sha256 (18f15d05); its PROVENANCE record is pinned in src-tauri/runtime-deps.sha256 next to it. The same run built x86_64-apple-darwin (not a release target): 32f2acab84e076b13d93b7066ba411d214b80d95c8e65e4f16f552f4f46fa455. Upload of these bytes and the record to runtime-deps under this name: owner-approved step, download-back sha256 must match the pin"
         },
         "x86_64-unknown-linux-gnu": {
-          "sha256": "a5d125811a2e6bf5bb258d54cfdb02100457d871d35ee76f5efc40f4d2a3dfa4",
-          "evidence": "build-component.sh --print-digest on citrate-core-linux-build (Ubuntu 22.04, GCC 11.4, glibc 2.35), rustc 1.96.0, default build root /root/.cache/citrate-components, 2026-10-27; same bytes from a second clean build. Replaces the 0.5.1 pin c92d52eb, which a hand build made (cargo build without -p/--target), not this script"
+          "runtime_deps_asset": "node-agent-x86_64-unknown-linux-gnu-5f08a58ab351-sha256-68401fe042f847fe3320a329ec7e4c24133c4245434c5631c91d9a7e9145eb59",
+          "evidence": "GitHub-hosted ubuntu-22.04 (glibc 2.35, the floor citrate-core-linux-build has; as cluster-daemon 88056aae and hermes 7b8d06ff): .github/workflows/sidecar-pins.yml https://github.com/CitrateNetwork/citrate-core/actions/runs/47806282901 (workflow_dispatch on main, component node-agent, rev 5f08a58a, 2026-12-07, L0-WP18e) job node-agent (x86_64-unknown-linux-gnu), runner image ubuntu22/20261129.378.1, ldd (Ubuntu GLIBC 2.35 0ubuntu3.18) 2.35, rustc 1.96.0, scripts/build-component.sh --target x86_64-unknown-linux-gnu --print-digest at CitrateNetwork/citrate-node-agent 5f08a58ab351 (--locked), built twice from a clean target dir with the same sha256 (68401fe0); its PROVENANCE record is pinned in src-tauri/runtime-deps.sha256 next to it. These bytes embed the runner's build root, so the release host stages the uploaded asset instead of building (docs/RELEASE_LINUX.md exception, as cluster-daemon and hermes; B17 asset-scheme decision pending). Upload of these bytes and the record to runtime-deps under this name: owner-approved step, download-back sha256 must match the pin. B17 (owner decision 2026-12-07 round 2): runner-built x86_64 bytes are a fixed asset under this digest-suffixed name (core #1541 scheme), uploaded new, never over an existing asset, and verified by download-back sha256"
         },
         "aarch64-unknown-linux-gnu": {
-          "runtime_deps_asset": "node-agent-aarch64-unknown-linux-gnu-1d8cb8e4e24a",
-          "evidence": "build-component.sh --print-digest on the DGX spark-2e01 (Ubuntu 24.04, GCC 13.3, glibc 2.39), rustc 1.96.0, default build root ~/.cache/citrate-components, 2026-10-27; same bytes from a second clean build in a different build root. Replaces the 0.5.1 pin 3fbd39c8, which a hand build made (cargo build without -p/--target), not this script; the bytes were owed to runtime-deps until 2026-11-24, when they were taken from usr/bin of the published v0.5.2 Citrate-Core-linux-aarch64.deb (b1ac4043..., its SHA256SUMS-linux line), checked equal to this pin, and uploaded under this name with a PROVENANCE record (nothing overwritten; download-back sha256 matches). The release.yml dry run 45444734676 on ubuntu-24.04-arm does not reproduce them (another build root and toolchain host), so these DGX bytes stay the pin"
+          "runtime_deps_asset": "node-agent-aarch64-unknown-linux-gnu-5f08a58ab351",
+          "evidence": "GitHub-hosted ubuntu-24.04-arm (as release.yml dry run; the DGX is sold): .github/workflows/sidecar-pins.yml https://github.com/CitrateNetwork/citrate-core/actions/runs/47806282901 (workflow_dispatch on main, component node-agent, rev 5f08a58a, 2026-12-07, L0-WP18e) job node-agent (aarch64-unknown-linux-gnu), runner image ubuntu24-arm64/20261129.199.1, ldd (Ubuntu GLIBC 2.39 0ubuntu8.12) 2.39, rustc 1.96.0, scripts/build-component.sh --target aarch64-unknown-linux-gnu --print-digest at CitrateNetwork/citrate-node-agent 5f08a58ab351 (--locked), built twice from a clean target dir with the same sha256 (62dcdc3d); its PROVENANCE record is pinned in src-tauri/runtime-deps.sha256 next to it. Upload of these bytes and the record to runtime-deps under this name: owner-approved step, download-back sha256 must match the pin"
         },
         "x86_64-pc-windows-msvc": {
-          "runtime_deps_asset": "node-agent-x86_64-pc-windows-msvc-1d8cb8e4e24a",
-          "evidence": "GitHub-hosted windows-2022 runner (image win22 20261116.370.1), https://github.com/CitrateNetwork/citrate-core/actions/runs/45525459608 job \"sidecar node-agent\", 2026-11-25: scripts/build-component.sh --target x86_64-pc-windows-msvc --print-digest at CitrateNetwork/citrate-node-agent 1d8cb8e4e24a, rustc 1.96.0, --locked, static C runtime (build.env); imports only Windows system DLLs; record node-agent-x86_64-pc-windows-msvc-1d8cb8e4e24a.PROVENANCE.txt (sha256 c939cb395b91fe62342c4837f45adf9ab97e78b18d2523c0d52b7993488fee01). The installer built from these bytes in the same run passed the smoke test on windows-2022 and windows-2025 (install, node on r1007, Memory IPC on the per-install pipe, quit, uninstall)."
+          "runtime_deps_asset": "node-agent-x86_64-pc-windows-msvc-5f08a58ab351",
+          "evidence": "GitHub-hosted windows-2022 runner (image win22/20261129.381.1), release-windows.yml run https://github.com/CitrateNetwork/citrate-core/actions/runs/47810066654 (workflow_dispatch on this branch, dry_run_stage=build, smoke=false) job \"sidecar node-agent\", 2026-12-07: scripts/build-component.sh --target x86_64-pc-windows-msvc --print-digest at CitrateNetwork/citrate-node-agent 5f08a58ab351, rustc 1.96.0, --locked, static C runtime (build.env); imports only Windows system DLLs and API sets (kernel32, ws2_32, ntdll, advapi32, bcrypt, bcryptprimitives, api-ms-win-core-synch; no Visual C++ runtime); record node-agent-x86_64-pc-windows-msvc-5f08a58ab351.PROVENANCE.txt (the run's node-agent.provenance, byte-identical). Windows bytes do not reproduce run to run (as for the node), so the pin is this run's bytes. The installer smoke test was off in this run; a smoke run with these bytes is owed before release. Upload of these bytes and the record to runtime-deps under this name: owner-approved step, download-back sha256 must match the pin. Replaces the Windows pin 0850d618 (1d8cb8e4)"
         }
       }
     },
@@ -118,25 +118,24 @@
       "source": {
         "repo": "CitrateNetwork/citrate-memories",
         "checkout": "citrate-memories",
-        "rev": "5aeda31723693edf577f0bad238f691586ccde39",
-        "target_revs": {
-          "x86_64-pc-windows-msvc": {
-            "rev": "451857e035dd624ffe322f71192e96cbe4630e14",
-            "why": "5aeda317 binds the bare basename pipe (memdag.sock) on Windows while this app connects to the per-install name (PBA-L7b-004), so Memory IPC never connects there (proven at run time: release-windows run 45475487753). This rev is citrate-memories main after #34 (candle 0.11.1 and tokenizers 0.23, which clear the zip advisories RUSTSEC-2026-0367/0368/0369; bge embeddings equal 0.10.2's within 1e-5, golden test) and #36 (the per-install pipe name; Unix unchanged). It descends from 5aeda317, so the store-key-file requirement holds. macOS and Linux keep 5aeda317 for 0.5.9."
-          }
-        }
+        "rev": "b1e3cf10f353ae043f042e513a5e8c147e630985"
       },
       "requires": [
         {
           "rev": "5aeda31723693edf577f0bad238f691586ccde39",
           "marker": "CITRATE_MEM_STORE_KEY_FILE",
           "why": "citrate-core passes the store key in an owner-only file named by CITRATE_MEM_STORE_KEY_FILE (citrate-memories#25); an older mem-mcp ignores the file and runs under a different daemon identity"
+        },
+        {
+          "rev": "b1e3cf10f353ae043f042e513a5e8c147e630985",
+          "marker": "CITRATE_MEM_KEK_FILE",
+          "why": "L9-WP15 part 1 (citrate-memories#41): mem-mcp opens its store with the tenant keyring wrapped under a KEK (XChaCha20-Poly1305) from CITRATE_MEM_KEK_FILE, else derived from the store key file citrate-core already passes; an older mem-mcp keeps tenant keys in clear in the KEYS column family"
         }
       ],
       "federation": {
         "rev": "5aeda31723693edf577f0bad238f691586ccde39",
-        "status": "match",
-        "note": "manifest.toml [repos.citrate-memories].rev and the citrate-core [[drift]] row (externalBin:mem-mcp) pin 5aeda317 since citrate-federation#372 (merged 2026-10-23). 5aeda317 is citrate-memories main with #25 (store key file); it still implements import-corpus, and the pinned knowledge corpus imports with it."
+        "status": "drift",
+        "note": "manifest.toml [repos.citrate-memories].rev and the citrate-core [[drift]] row (externalBin:mem-mcp) pin 5aeda317 (citrate-federation#372). 0.6.0 (L0-WP18 + L9-WP15 part 1, 2026-12-09): citrate-memories main b1e3cf10 = 5aeda317 + #34 (candle 0.11.1, tokenizers 0.23, bge golden), #36 (per-install Windows pipe), #39 (RUSTSEC-2026-0620), serde_json 1.0.157 (RUSTSEC-2026-0649/0650), #43/#44 (mem-gateway only) and #41 (tenant keyring wrapped under a KEK at rest). The federation [repos.citrate-memories] bump and drift row to b1e3cf10 are owed before this merges (Rule 11/12)."
       },
       "build": {
         "kind": "cargo",
@@ -155,20 +154,20 @@
       },
       "artifacts": {
         "aarch64-apple-darwin": {
-          "runtime_deps_asset": "mem-mcp-aarch64-apple-darwin-5aeda3172369",
-          "evidence": "release Mac build with scripts/build-component.sh --print-digest, 2026-10-23 (rustc 1.96.0, build root ~/.cache/citrate-components, where the 0e9d4882 build reproduces its pin c298e369); reproduced byte-for-byte from a clean target dir in the same build root and uploaded to runtime-deps 2026-10-27 (owner-approved), download-back sha256 matches the pin"
+          "runtime_deps_asset": "mem-mcp-aarch64-apple-darwin-b1e3cf10f353-sha256-9a18b4a1da7019077b82ef9a5689d48a05566b57e443eb96fed9424f2c031688",
+          "evidence": "GitHub-hosted runner (owner decision 2026-11-29: sidecar pins built and fingerprinted on GitHub-hosted runners): .github/workflows/sidecar-pins.yml https://github.com/CitrateNetwork/citrate-core/actions/runs/48269161259 (workflow_dispatch on main, component mem-mcp, rev b1e3cf10, digest_asset_name=true, 2026-12-09, L0-WP18 + L9-WP15) job mem-mcp (aarch64-apple-darwin), runner image macos15/20261130.0572.1, Xcode 16.4, rustc 1.96.0, scripts/build-component.sh --target aarch64-apple-darwin --print-digest at CitrateNetwork/citrate-memories b1e3cf10f353 (--locked, features rocksdb,transformer), built twice from a clean target dir with the same sha256 (9a18b4a1); the bytes carry CITRATE_MEM_STORE_KEY_FILE and CITRATE_MEM_KEK_FILE; its PROVENANCE record is pinned in src-tauri/runtime-deps.sha256 next to it. Upload of these bytes and the record to runtime-deps under this digest-suffixed name (core #1541 scheme): owner-approved step, new name only, download-back sha256 must match the pin"
         },
         "x86_64-unknown-linux-gnu": {
-          "sha256": "7259aa04fb04c7c325da59f8e534e83194cb3514d1a42b0e38bab935779cadb6",
-          "evidence": "build-component.sh --print-digest on citrate-core-linux-build (Ubuntu 22.04, GCC 11.4, glibc 2.35), rustc 1.96.0, default build root /root/.cache/citrate-components, 2026-10-27; same bytes from a second clean build in a different build root"
+          "runtime_deps_asset": "mem-mcp-x86_64-unknown-linux-gnu-b1e3cf10f353-sha256-f9b4eff662b004d44ba1b4926b36f90ba809a58baef3574fe8e3e5dec125a4f6",
+          "evidence": "GitHub-hosted runner (owner decision 2026-11-29: sidecar pins built and fingerprinted on GitHub-hosted runners): .github/workflows/sidecar-pins.yml https://github.com/CitrateNetwork/citrate-core/actions/runs/48269161259 (workflow_dispatch on main, component mem-mcp, rev b1e3cf10, digest_asset_name=true, 2026-12-09, L0-WP18 + L9-WP15) job mem-mcp (x86_64-unknown-linux-gnu), runner image ubuntu22/20261129.378.1, ldd (Ubuntu GLIBC 2.35 0ubuntu3.18) 2.35, rustc 1.96.0, scripts/build-component.sh --target x86_64-unknown-linux-gnu --print-digest at CitrateNetwork/citrate-memories b1e3cf10f353 (--locked, features rocksdb,transformer), built twice from a clean target dir with the same sha256 (f9b4eff6); the bytes carry CITRATE_MEM_STORE_KEY_FILE and CITRATE_MEM_KEK_FILE; its PROVENANCE record is pinned in src-tauri/runtime-deps.sha256 next to it. Upload of these bytes and the record to runtime-deps under this digest-suffixed name (core #1541 scheme): owner-approved step, new name only, download-back sha256 must match the pin. These bytes embed the runner's build root, so the release host stages the uploaded asset instead of building (docs/RELEASE_LINUX.md exception, as cluster-daemon, hermes and node-agent)"
         },
         "aarch64-unknown-linux-gnu": {
-          "runtime_deps_asset": "mem-mcp-aarch64-unknown-linux-gnu-5aeda3172369",
-          "evidence": "build-component.sh --print-digest on the DGX spark-2e01 (Ubuntu 24.04, GCC 13.3, glibc 2.39), rustc 1.96.0, default build root ~/.cache/citrate-components, 2026-10-27; same bytes from a second clean build in a different build root; the bytes were owed to runtime-deps until 2026-11-24, when they were taken from usr/bin of the published v0.5.2 Citrate-Core-linux-aarch64.deb (b1ac4043..., its SHA256SUMS-linux line), checked equal to this pin, and uploaded under this name with a PROVENANCE record (nothing overwritten; download-back sha256 matches). The release.yml dry run 45444734676 on ubuntu-24.04-arm does not reproduce them (another build root and toolchain host), so these DGX bytes stay the pin"
+          "runtime_deps_asset": "mem-mcp-aarch64-unknown-linux-gnu-b1e3cf10f353-sha256-f872c4b83a19c2ac7dde473451e1b961cc1a7fd79e8dac96453ce38aff9a5b79",
+          "evidence": "GitHub-hosted runner (owner decision 2026-11-29: sidecar pins built and fingerprinted on GitHub-hosted runners): .github/workflows/sidecar-pins.yml https://github.com/CitrateNetwork/citrate-core/actions/runs/48269161259 (workflow_dispatch on main, component mem-mcp, rev b1e3cf10, digest_asset_name=true, 2026-12-09, L0-WP18 + L9-WP15) job mem-mcp (aarch64-unknown-linux-gnu), runner image ubuntu24-arm64/20261129.199.1, ldd (Ubuntu GLIBC 2.39 0ubuntu8.12) 2.39, rustc 1.96.0, scripts/build-component.sh --target aarch64-unknown-linux-gnu --print-digest at CitrateNetwork/citrate-memories b1e3cf10f353 (--locked, features rocksdb,transformer), built twice from a clean target dir with the same sha256 (f872c4b8); the bytes carry CITRATE_MEM_STORE_KEY_FILE and CITRATE_MEM_KEK_FILE; its PROVENANCE record is pinned in src-tauri/runtime-deps.sha256 next to it. Upload of these bytes and the record to runtime-deps under this digest-suffixed name (core #1541 scheme): owner-approved step, new name only, download-back sha256 must match the pin"
         },
         "x86_64-pc-windows-msvc": {
-          "runtime_deps_asset": "mem-mcp-x86_64-pc-windows-msvc-451857e035dd",
-          "evidence": "GitHub-hosted windows-2022 runner (image win22 20261116.370.1), https://github.com/CitrateNetwork/citrate-core/actions/runs/45525459608 job \"sidecar mem-mcp\", 2026-11-25: scripts/build-component.sh --target x86_64-pc-windows-msvc --print-digest at CitrateNetwork/citrate-memories 451857e035dd, rustc 1.96.0, --locked, static C runtime (build.env); imports only Windows system DLLs; record mem-mcp-x86_64-pc-windows-msvc-451857e035dd.PROVENANCE.txt (sha256 93795244964d9927950e986d2929f373650ad168e02b23099398912db80a299a). The installer built from these bytes in the same run passed the smoke test on windows-2022 and windows-2025 (install, node on r1007, Memory IPC on the per-install pipe, quit, uninstall)."
+          "runtime_deps_asset": "mem-mcp-x86_64-pc-windows-msvc-b1e3cf10f353",
+          "evidence": "GitHub-hosted windows-2022 runner (image win22/20261129.381.1), release-windows.yml run https://github.com/CitrateNetwork/citrate-core/actions/runs/48272433210 (workflow_dispatch on this branch, dry_run_stage=build, smoke=false) job \"sidecar mem-mcp (x86_64-pc-windows-msvc)\", 2026-12-09: scripts/build-component.sh --target x86_64-pc-windows-msvc --print-digest at CitrateNetwork/citrate-memories b1e3cf10f353, rustc 1.96.0, --locked, features rocksdb,transformer, static C runtime (build.env); imports only Windows system DLLs and API sets (mem-mcp.imports.txt: kernel32, advapi32, bcrypt, bcryptprimitives, shell32, combase, ws2_32, secur32, crypt32, ntdll, shlwapi, rpcrt4, api-ms-win-core-synch; no Visual C++ runtime); the bytes carry CITRATE_MEM_STORE_KEY_FILE and CITRATE_MEM_KEK_FILE; record mem-mcp-x86_64-pc-windows-msvc-b1e3cf10f353.PROVENANCE.txt (the run's mem-mcp.provenance, byte-identical). Windows bytes do not reproduce run to run (as for the node), so the pin is this run's bytes. The installer smoke test was off in this run; a smoke run with these bytes is owed before release. Upload of these bytes and the record to runtime-deps under this name: owner-approved step, download-back sha256 must match the pin. Replaces the Windows pin 451857e0 (target_revs)"
         }
       }
     },
@@ -266,16 +265,17 @@
       "source": {
         "repo": "CitrateNetwork/citrate-agent-runtime",
         "checkout": "citrate-agent-runtime",
-        "rev": "7b8d06ffa7c9617038b2a8998facec3c64204828"
+        "rev": "4e0f6f9165c79aa1feb782506b5348083ff53a9e"
       },
       "federation": {
-        "rev": "7b8d06ffa7c9617038b2a8998facec3c64204828",
+        "rev": "4e0f6f9165c79aa1feb782506b5348083ff53a9e",
         "status": "match",
-        "note": "citrate-federation#712 (Rule 12, merges before this) pins [repos.citrate-agent-runtime] and the citrate-core externalBin:hermes row at 7b8d06ff: main with #117 (core #1006: /records/core accepts hic.decision, hic.level_changed, hic.quarantine and the L2-WP05 hic.envelope_* kinds; agent-records gains the hic-0 and hic-3 tiers), #119 (RUSTSEC-2026-0620 time-box), #113 (wasmtime 49.0.7, url 2.5.9), #98 and #112 (Windows sandbox spike crate, not in the sidecar). Prev aa12b10e (shipped in 0.5.4 to 0.5.9)."
+        "note": "citrate-federation#791 (Rule 12, merges before this) pins [repos.citrate-agent-runtime] at 4e0f6f91 (LEAD DECISION 2026-12-07 11:30Z: agent-runtime main after #160; one rev for hermes, the core crates and nist-agent): #160 P-TLS (one rustls/aws-lc-rs provider, hybrid X25519MLKEM768 first, TLS 1.3 only, installed first in every binary), #161 wasmtime 50.0.4 + calamine 0.39 (RUSTSEC; needs rustc >= 1.97, hence build.toolchain 1.98.1), #162 serde_json 1.0.157, #131, #144, L2-WP11b. Prev: citrate-federation#712 (Rule 12, merges before this) pins [repos.citrate-agent-runtime] and the citrate-core externalBin:hermes row at 7b8d06ff: main with #117 (core #1006: /records/core accepts hic.decision, hic.level_changed, hic.quarantine and the L2-WP05 hic.envelope_* kinds; agent-records gains the hic-0 and hic-3 tiers), #119 (RUSTSEC-2026-0620 time-box), #113 (wasmtime 49.0.7, url 2.5.9), #98 and #112 (Windows sandbox spike crate, not in the sidecar). Prev aa12b10e (shipped in 0.5.4 to 0.5.9)."
       },
       "build": {
         "kind": "cargo",
         "reproducible": true,
+        "toolchain": "1.98.1",
         "package": "agent-sidecar",
         "bin": "citrate-agent-sidecar",
         "features": [],
@@ -287,20 +287,21 @@
       },
       "artifacts": {
         "aarch64-apple-darwin": {
-          "runtime_deps_asset": "hermes-aarch64-apple-darwin-7b8d06ffa7c9",
-          "evidence": "GitHub-hosted macOS (owner decision 2026-11-29: no release-Mac step for this sidecar): .github/workflows/sidecar-pins.yml https://github.com/CitrateNetwork/citrate-core/actions/runs/46314051945 job hermes-sidecar (aarch64-apple-darwin), runner macos-15, Xcode 16.4, rustc 1.96.0, scripts/build-component.sh hermes-sidecar --target aarch64-apple-darwin --print-digest at CitrateNetwork/citrate-agent-runtime 7b8d06ffa7c9 (--locked, strip -x), built twice from a clean target dir with the same sha256; its PROVENANCE record (sha256 a35033fe5cd0e88dfc864ae52f02da5fd8353042f269acc3ba8b7fbc029ed3cc) is pinned in src-tauri/runtime-deps.sha256 next to it. An earlier run of the same job, 46310921985 (workflow sidecar-macos.yml, superseded by sidecar-pins.yml in #1113), gave the same bytes from two more clean builds. The same jobs built x86_64-apple-darwin (not a release target): d8dd212c5df866f5252f5d24d2f2c99f82c879730fe371a475a9c397318d489b. Upload of these bytes and the record to runtime-deps under this name: owner-approved step, download-back sha256 must match the pin"
+          "runtime_deps_asset": "hermes-aarch64-apple-darwin-4e0f6f9165c7",
+          "evidence": "GitHub-hosted macOS (as cluster-daemon 88056aae, owner decision 2026-11-29: no release-Mac step for a cargo sidecar): .github/workflows/sidecar-pins.yml https://github.com/CitrateNetwork/citrate-core/actions/runs/47822374487 (workflow_dispatch on the PR branch feat/v60-l0-wp10r-hermes-pin-4e0f6f91 at 06cdaf6e, component hermes-sidecar, rev 4e0f6f91, 2026-12-07, L0-WP10r) job hermes-sidecar (aarch64-apple-darwin), runner image macos15/20261130.0572.1, Xcode 16.4, rustc 1.98.1, scripts/build-component.sh hermes-sidecar --checkout ../citrate-agent-runtime --target aarch64-apple-darwin --print-digest at CitrateNetwork/citrate-agent-runtime 4e0f6f9165c7 (--locked), built twice from a clean target dir with the same sha256 (82fed561); its PROVENANCE record is pinned in src-tauri/runtime-deps.sha256 next to it. The same run built x86_64-apple-darwin (not a release target): b5786a464bb051ba5162582f08a7d6f3f3bcb095bca4daa704cfafbef7e616dc. Upload of these bytes and the record to runtime-deps under this name: owner-approved step, download-back sha256 must match the pin"
         },
         "x86_64-unknown-linux-gnu": {
-          "runtime_deps_asset": "hermes-x86_64-unknown-linux-gnu-7b8d06ffa7c9",
-          "evidence": "GitHub-hosted ubuntu-22.04 (image ubuntu22/20261122.372.1, glibc 2.35, the floor citrate-core-linux-build had; owner decision 2026-11-29, host 1 unreliable): .github/workflows/sidecar-pins.yml https://github.com/CitrateNetwork/citrate-core/actions/runs/46314051945 job hermes-sidecar (x86_64-unknown-linux-gnu), rustc 1.96.0, scripts/build-component.sh hermes-sidecar --target x86_64-unknown-linux-gnu --print-digest at CitrateNetwork/citrate-agent-runtime 7b8d06ffa7c9 (--locked, strip -x), built twice from a clean target dir with the same sha256 40f23b24...; highest symbol GLIBC_2.34. The bytes embed the runner's build root, so a rebuild on citrate-core-linux-build does not reproduce them: like the node, hermes x86_64 is a fixed runtime-deps asset that the Linux release stages (docs/RELEASE_LINUX.md section 2), not a rebuild. Its PROVENANCE record is pinned in src-tauri/runtime-deps.sha256 next to it. Upload of these bytes and the record under this name: owner-approved step, download-back sha256 must match the pin. Replaces the aa12b10e pin 5f4757d4"
+          "runtime_deps_asset": "hermes-x86_64-unknown-linux-gnu-4e0f6f9165c7-sha256-83e12e875165221dbd26c3256e928f2cb9a11cd6aeec2ddf9354b950ac433068",
+          "evidence": "GitHub-hosted ubuntu-22.04 (glibc 2.35, the floor citrate-core-linux-build has; as cluster-daemon 88056aae and hermes 7b8d06ff): .github/workflows/sidecar-pins.yml https://github.com/CitrateNetwork/citrate-core/actions/runs/47822374487 (workflow_dispatch on the PR branch feat/v60-l0-wp10r-hermes-pin-4e0f6f91 at 06cdaf6e, component hermes-sidecar, rev 4e0f6f91, 2026-12-07, L0-WP10r) job hermes-sidecar (x86_64-unknown-linux-gnu), runner image ubuntu22/20261129.378.1, ldd (Ubuntu GLIBC 2.35 0ubuntu3.18) 2.35, rustc 1.98.1, scripts/build-component.sh hermes-sidecar --checkout ../citrate-agent-runtime --target x86_64-unknown-linux-gnu --print-digest at CitrateNetwork/citrate-agent-runtime 4e0f6f9165c7 (--locked), built twice from a clean target dir with the same sha256 (83e12e87); its PROVENANCE record is pinned in src-tauri/runtime-deps.sha256 next to it. These bytes embed the runner's build root, so the release host stages the uploaded asset instead of building (docs/RELEASE_LINUX.md exception, as cluster-daemon and hermes; B17 asset-scheme decision pending). Upload of these bytes and the record to runtime-deps under this name: owner-approved step, download-back sha256 must match the pin. B17 (owner decision 2026-12-07 round 2): runner-built x86_64 bytes are a fixed asset under this digest-suffixed name (core #1541 scheme), uploaded new, never over an existing asset, and verified by download-back sha256"
         },
         "aarch64-unknown-linux-gnu": {
-          "runtime_deps_asset": "hermes-aarch64-unknown-linux-gnu-7b8d06ffa7c9",
-          "evidence": "GitHub-hosted ubuntu-24.04-arm (image ubuntu24-arm64/20261122.193.1, glibc 2.39, as release.yml's dry run; owner decision 2026-11-29): .github/workflows/sidecar-pins.yml https://github.com/CitrateNetwork/citrate-core/actions/runs/46314051945 job hermes-sidecar (aarch64-unknown-linux-gnu), rustc 1.96.0, scripts/build-component.sh hermes-sidecar --target aarch64-unknown-linux-gnu --print-digest at CitrateNetwork/citrate-agent-runtime 7b8d06ffa7c9 (--locked, strip -x on the runner, host == target), built twice from a clean target dir with the same sha256; its PROVENANCE record is pinned in src-tauri/runtime-deps.sha256 next to it. Upload of these bytes and the record to runtime-deps under this name: owner-approved step, download-back sha256 must match the pin"
+          "runtime_deps_asset": "hermes-aarch64-unknown-linux-gnu-4e0f6f9165c7",
+          "evidence": "GitHub-hosted ubuntu-24.04-arm (as release.yml dry run; the DGX is sold): .github/workflows/sidecar-pins.yml https://github.com/CitrateNetwork/citrate-core/actions/runs/47822374487 (workflow_dispatch on the PR branch feat/v60-l0-wp10r-hermes-pin-4e0f6f91 at 06cdaf6e, component hermes-sidecar, rev 4e0f6f91, 2026-12-07, L0-WP10r) job hermes-sidecar (aarch64-unknown-linux-gnu), runner image ubuntu24-arm64/20261129.199.1, ldd (Ubuntu GLIBC 2.39 0ubuntu8.12) 2.39, rustc 1.98.1, scripts/build-component.sh hermes-sidecar --checkout ../citrate-agent-runtime --target aarch64-unknown-linux-gnu --print-digest at CitrateNetwork/citrate-agent-runtime 4e0f6f9165c7 (--locked), built twice from a clean target dir with the same sha256 (7556a464); its PROVENANCE record is pinned in src-tauri/runtime-deps.sha256 next to it. Upload of these bytes and the record to runtime-deps under this name: owner-approved step, download-back sha256 must match the pin"
+        },
+        "x86_64-pc-windows-msvc": {
+          "runtime_deps_asset": "hermes-x86_64-pc-windows-msvc-4e0f6f9165c7",
+          "evidence": "GitHub-hosted windows-2022 runner (image win22/20261129.381.1), release-windows.yml run https://github.com/CitrateNetwork/citrate-core/actions/runs/47834800097 (workflow_dispatch on the PR branch feat/v60-l0-wp10r-hermes-pin-4e0f6f91 at 408f5bad, label l0-wp10r-hermes-4e0f6f91-win2, dry_run_stage=build, smoke=false) job \"sidecar hermes-sidecar\", 2026-12-07: scripts/build-hermes.sh --target x86_64-pc-windows-msvc --print-digest (the manifest's build.script; it runs scripts/build-component.sh hermes-sidecar) at CitrateNetwork/citrate-agent-runtime 4e0f6f9165c7, rustc 1.98.1 (build.toolchain), --locked, static C runtime (build.env); imports only Windows system DLLs and API sets (kernel32, api-ms-win-core-synch-l1-2-0, advapi32, ntdll, pdh, powrprof, bcryptprimitives, ws2_32, crypt32, bcrypt, secur32; no Visual C++ runtime); record hermes-x86_64-pc-windows-msvc-4e0f6f9165c7.PROVENANCE.txt (the run's hermes.provenance, byte-identical). Windows bytes do not reproduce run to run, so the pin is this run's bytes (an earlier run, 47829692632, recorded toolchain=1.96.0 in its provenance by mistake and is not used). The installer smoke test was off in this run; a smoke run with these bytes is owed before release. Upload of these bytes and the record to runtime-deps under this name: owner-approved step, download-back sha256 must match the pin. First Windows hermes pin (7b8d06ff's was owed, never made)"
         }
-      },
-      "pending": {
-        "x86_64-pc-windows-msvc": "OWED (L0-WP01s, 2026-11-29): release-windows.yml on a GitHub-hosted windows-2022 runner builds hermes at 7b8d06ff with build-hermes.sh --target x86_64-pc-windows-msvc --print-digest; uploaded as hermes-x86_64-pc-windows-msvc-7b8d06ffa7c9 with its PROVENANCE record (owner-approved upload)"
       }
     },
     {

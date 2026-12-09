@@ -39,37 +39,12 @@ use crate::custody::{CustodyVault, Keyring};
 // ===========================================================================
 
 /// The real test signer (PKCS#8 PEM). Its public JWK is `(TEST_RSA1_N, "AQAB")`.
-const TEST_RSA1_PEM: &str = "-----BEGIN PRIVATE KEY-----
-MIIEvQIBADANBgkqhkiG9w0BAQEFAASCBKcwggSjAgEAAoIBAQDYmVXIFX8XKTab
-5xheHZFEsjeR4t7C0iIix00QraBHo8L0ONqoqjRg9BB7dAeFPDyNdRrT0MG39chT
-SPivimHZJLOa6kwuNeNmq/Jy8f7xDV2noJAhA2xC0EqTe10aJAXvdjIpyq/frRAE
-tOQ0rDMLBYO0Yr5DPR552QW7B2TEW7hDqdkF+g93C5CEDx7Fu72xjDpcD3exssSo
-mzIaqbPZTntvRaz2GCBTDjO4gRmQdVBgpEdDCX0u1FuMqVKGbzLde4pYESVzUVSZ
-OVoE+7NGg7DCrq16FkwZWTrZtmAfP3yMOmiJLaCnNl7nPsVBpPCHWSIYgB61Z07O
-h5qgFUlvAgMBAAECggEAIQATqr1jtKKp2Ez4UHaOyHmir85yBBrB6qyU2EKr1d5k
-eJMk9WehPVhSHo0KDEmmLCM4aCc5LI7863uFsDEUQWIvHx4tZyj8sYrnEI5AOne/
-2idDblQ4LWHQyvGTuMTeRqKqd+WSsDCM7TqmPkQyLq6zZ0tYE6R/PS9MiTdSKfxL
-sKMh4j6ENlNW4vAumVpXSITiLfXqVxIJGgjctDjsZkf9FCcSitp1jI5bx4QxztW/
-+E01D+qI5aJlBKMiU0ltNMXmSEgw5rCE3f9riyhb3xijeoKJRqKm4kTSO34sdBLC
-bAp19nTAOJiT1CBnv8/CU/dPecS78Kht65SLq/xMaQKBgQDsGCGfI+u/yVfHNizl
-xMZqtU7+L6zmDvBKHatB/PXFSfFGz50zzCJVwwX7cCFtg/fuuPVboztZQZdVUooC
-NSNiT7+jR6C4+/TEGyIvsKZZ55oRKJ6wvDaEJWm2M0mtDCGme0umjvsv7Jv32Zih
-ts8/gmttqT+m9yzCghCNeaC7VQKBgQDq3GqZry3PKDBOkNl95/zsJy3pNhl91994
-q1hevmoNMVaBM73wxOs+WHNHBy0AjWlJMdGZk/h5ZqeWL6ht3i+S9wdHOrsAU4is
-hxuc0OM0uMMmqVEj3JCy4U3URmx+63LKEo0GGdEMUeANJZbcizteuhLRZ209bmGO
-EUeP/ssZswKBgBhujtwnHXhlX54P7yl/6YCVbq1DRcMw/JDO7TAQ+2YFNuC7D2uS
-zmLNocrZWbw5kei0Xz+ybqvX6886kWmVEipUUmKVQP6jpDq/DBSfVTesjfcEmxdz
-Ark+Hehq+k7cGIdf7v43gar98038yJzDjELoPjHE9/9RSOKADzJ0ybtZAoGBAK3N
-jenLdLgQAqexk/IT4t0UJWqnSXgSb+MJ0izS9wJqV5znoJFz+K67oBuZGNmGzLqI
-7pabpU6aBD0laZxcx5IX00AIG2kjaEpc9bc38lwKuwh6VnyWdlKaXxFPSG0oaltW
-HRy9sDFQyeCQx7LQKpBwXQqwYmwKqpELAo1yPfT3AoGAcMCwrhj8l+hr5J7+HKhW
-jYXcXgv/jroKmxEE1Tz17FmNuihOJx9+uXGG0imgl49pdFW2Hj2kmhrE575It1kB
-KvWq18Ra2ECYTtk9toWC6MCCtBBE/9u2u2UHTJrmag2V6cBzpOEpydKkaz/wfKnR
-bmZ9UIL3o8OGKXSB4O9itQo=
------END PRIVATE KEY-----";
+// CONSUMER-VERIFIERS: RSA-3072 (identity #80 floor; the verifier refuses < 3072 bits). TEST key
+// only, never shipped, kept as a fixture file the gitleaks config allowlists by path.
+const TEST_RSA1_PEM: &str = include_str!("fixtures/oidc-test-signer-rsa3072.pem");
 
 /// Base64url modulus `n` matching `TEST_RSA1_PEM` (the real signer's JWK).
-const TEST_RSA1_N: &str = "2JlVyBV_Fyk2m-cYXh2RRLI3keLewtIiIsdNEK2gR6PC9DjaqKo0YPQQe3QHhTw8jXUa09DBt_XIU0j4r4ph2SSzmupMLjXjZqvycvH-8Q1dp6CQIQNsQtBKk3tdGiQF73YyKcqv360QBLTkNKwzCwWDtGK-Qz0eedkFuwdkxFu4Q6nZBfoPdwuQhA8exbu9sYw6XA93sbLEqJsyGqmz2U57b0Ws9hggUw4zuIEZkHVQYKRHQwl9LtRbjKlShm8y3XuKWBElc1FUmTlaBPuzRoOwwq6tehZMGVk62bZgHz98jDpoiS2gpzZe5z7FQaTwh1kiGIAetWdOzoeaoBVJbw";
+const TEST_RSA1_N: &str = "rCjJ_25GJYLu749__IKjtKRQ-B0UdU_lon7dQ5Wci65RbW_uCzHy0gsnT_0Oo2IzUsLRRtKJTWJTxy0ArZhVx0Ydj1iDfJ-g3UQ5j78N95Yvb30fhzycOijMw-QuHw5GLAzkInYXAoOIlbZO27ZBxUGEbCPiGTILkhtNVm3ScxIa_C_JwflNxiFHtVepPQW4oZL_rVdIjPG-CpGwqqccY9cx8jwhRXy6MMBhUqnEP6wCUiqv4R_9agweGwTfuUfkGT9ZgkY8sqbf4sV-Y8-Tmyxm-_nqdCP3mD3VempT1XME65bS3tVH7NYXgnk9MeOBOo5BsJzbeqQAbqc9AXEaiD3YlwBOrVNYtsbcIgDpKy8xphAfBRr5k5-HlUVKwVoKD1pu1Ts_9lJHRTMUeg6cc6NYXI5WVeNUYxqXzIkW0X7oHuQNwiOPVLmfWecvzvCTFjEPrKskbiJu2Dkv2q_4r3ZGAT4xSPH8d-ZwWPCq5CEOpokfN48r_QX4S8nvioYz";
 
 /// The "attacker" test key (PKCS#8 PEM). Published FIRST in the OIDC-2 multi-key
 /// JWKS probe; signs the token only under the `sign_with_attacker` knob.
@@ -231,6 +206,29 @@ struct Behavior {
     /// JWKS key is RSA/RS256 — an alg-confusion / header-forgery probe. The
     /// alg-pin (header.alg must equal the JWKS key's alg) must reject it.
     forge_alg_es256: bool,
+    /// CONSUMER-VERIFIERS: the /token response carries NO `citrate_pq_sig` (an RSA-only token).
+    omit_pq_sig: bool,
+    /// CONSUMER-VERIFIERS: the ML-DSA-65 half is signed by a key this build does not pin.
+    pq_sign_unpinned: bool,
+    /// CONSUMER-VERIFIERS: the ML-DSA-65 half is valid but over ANOTHER payload (a swapped
+    /// id_token with the real token's PQ half).
+    pq_sig_other_payload: bool,
+}
+
+/// CONSUMER-VERIFIERS: the mock authority's ML-DSA-65 token key (TEST seed, never shipped) and
+/// the pin a build that trusts it carries.
+const TEST_PQ_KID: &str = "citrate-pq-test-1";
+fn test_pq_key(seed: u8) -> (citrate_pqc::sig::PqSigningKey, Vec<u8>) {
+    citrate_pqc::sig::PqSigningKey::from_seed(citrate_pqc::sig::PqSigAlg::MlDsa65, &[seed; 32])
+        .unwrap()
+}
+fn test_pq_pin() -> String {
+    use base64::Engine as _;
+    let (_, pk) = test_pq_key(0x5a);
+    format!(
+        "{TEST_PQ_KID}:{}",
+        base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(pk)
+    )
 }
 
 impl MockAuthority {
@@ -302,6 +300,7 @@ impl MockAuthority {
             kyc_handoff: format!("{}/kyc/handoff", self.base),
             issuer: self.issuer.clone(),
             client_id: self.client_id.clone(),
+            identity_pq_pin: test_pq_pin(),
         }
     }
 
@@ -514,8 +513,26 @@ impl ServerCtx {
         let rt = refresh
             .map(|r| format!(",\"refresh_token\":\"{r}\""))
             .unwrap_or_default();
+        // CONSUMER-VERIFIERS: the live authority adds `citrate_pq_sig` (identity #80).
+        let b = self.behavior.lock().unwrap().clone();
+        let pq = if b.omit_pq_sig {
+            String::new()
+        } else {
+            let (key, _) = test_pq_key(if b.pq_sign_unpinned { 0x77 } else { 0x5a });
+            let over = if b.pq_sig_other_payload {
+                self.mint_id_token("other-payload", false)
+            } else {
+                id_token.to_string()
+            };
+            // A probe token that is not RS256 (the ES256 alg-confusion probe) gets no PQ half:
+            // the authority never cosigns one, and it is refused either way.
+            match citrate_pqc::jws::cosign_compact(&over, TEST_PQ_KID, &key, &mut rand::rngs::OsRng) {
+                Ok(sig) => format!(",\"citrate_pq_sig\":\"{sig}\""),
+                Err(_) => String::new(),
+            }
+        };
         format!(
-            "{{\"access_token\":\"at_{}\",\"token_type\":\"Bearer\",\"expires_in\":3600,\"id_token\":\"{id_token}\"{rt}}}",
+            "{{\"access_token\":\"at_{}\",\"token_type\":\"Bearer\",\"expires_in\":3600,\"id_token\":\"{id_token}\"{rt}{pq}}}",
             rand_hex()
         )
     }
@@ -1256,9 +1273,11 @@ fn oidc2_kidless_token_multikey_jwks_is_rejected() {
 }
 
 #[test]
-fn oidc2_kidless_token_single_key_jwks_accepted() {
-    // Positive control: a kid-less token against a SINGLE-key JWKS is
-    // unambiguous and still validates (real key, real signature).
+fn oidc2_kidless_token_single_key_jwks_refused_under_the_dual_rule() {
+    // Was the positive control "a kid-less token against a SINGLE-key JWKS validates".
+    // CONSUMER-VERIFIERS: a dual-signed token's RS256 header must name its key
+    // (citrate_pqc::jws, identity #80 always sets kid), so a kid-less token is now refused
+    // even when the JWKS has one key and the RSA and ML-DSA signatures are real.
     let auth = MockAuthority::start();
     {
         let mut b = auth.behavior();
@@ -1266,8 +1285,8 @@ fn oidc2_kidless_token_single_key_jwks_accepted() {
     }
     let mgr = manager_for(&auth);
     let (vault, _f, _p) = fresh_vault();
-    let st = mgr.login_with(&vault, |u| auth.drive_browser(u)).unwrap();
-    assert!(st.signed_in);
+    let err = mgr.login_with(&vault, |u| auth.drive_browser(u)).unwrap_err();
+    assert_eq!(err, AuthError::IdTokenInvalid);
 }
 
 // ===========================================================================
@@ -2260,4 +2279,81 @@ fn issue_825_a_refresh_overtaken_by_sign_out_and_sign_in_writes_nothing() {
         "the stale refresh must not overwrite the new session's refresh token"
     );
     assert!(mgr.status().signed_in, "the new session stands");
+}
+
+// ===========================================================================
+// CONSUMER-VERIFIERS (owner R3.5/R6.1/R7.7): identity tokens are dual-signed and Core REQUIRES
+// the ML-DSA-65 half (`citrate_pq_sig`) under the identity key pinned in the build. Red first:
+// before the change an RS256-only token signed in, and an empty pin was not a refusal.
+// ===========================================================================
+
+#[test]
+fn cv_a_dual_signed_token_with_the_pinned_key_signs_in() {
+    let auth = MockAuthority::start();
+    let mgr = manager_for(&auth);
+    let (vault, _f, _p) = fresh_vault();
+    mgr.login_with(&vault, |u| auth.drive_browser(u)).unwrap();
+    assert!(mgr.status().sub.is_some());
+}
+
+#[test]
+fn cv_an_rsa_only_token_without_citrate_pq_sig_is_refused() {
+    run_id_token_attack(|b| b.omit_pq_sig = true);
+}
+
+#[test]
+fn cv_an_ml_dsa_half_from_an_unpinned_key_is_refused() {
+    run_id_token_attack(|b| b.pq_sign_unpinned = true);
+}
+
+#[test]
+fn cv_an_ml_dsa_half_over_another_payload_is_refused() {
+    run_id_token_attack(|b| b.pq_sig_other_payload = true);
+}
+
+#[test]
+fn cv_an_empty_pin_refuses_every_token_with_a_clear_error() {
+    let auth = MockAuthority::start();
+    let mut cfg = auth.config();
+    cfg.identity_pq_pin = String::new();
+    let mgr = AuthManager::new(cfg, Box::new(UreqClient));
+    let (vault, _f, _p) = fresh_vault();
+    let err = mgr.login_with(&vault, |u| auth.drive_browser(u)).unwrap_err();
+    assert_eq!(err, AuthError::IdentityPqNotPinned);
+    assert!(err.to_string().contains("pins no identity ML-DSA-65 key"));
+    assert!(!vault.list().unwrap().iter().any(|s| s.name == REFRESH_SLOT));
+}
+
+#[test]
+fn cv_production_reads_the_build_pin_and_it_is_empty_or_valid() {
+    let cfg = AuthorityConfig::production();
+    assert_eq!(cfg.identity_pq_pin, crate::identity_pq_pin::IDENTITY_PQ_PIN);
+    match citrate_pqc::jws::PqPinSet::parse(&cfg.identity_pq_pin) {
+        Ok(_) | Err(citrate_pqc::jws::JwsError::NotPinned) => {}
+        Err(e) => panic!("the committed identity pin is malformed: {e}"),
+    }
+}
+
+#[test]
+fn cv_a_refresh_without_the_ml_dsa_half_is_refused() {
+    let auth = MockAuthority::start();
+    let mgr = manager_for(&auth);
+    let (vault, _f, _p) = fresh_vault();
+    mgr.login_with(&vault, |u| auth.drive_browser(u)).unwrap();
+    auth.behavior().omit_pq_sig = true;
+    assert_eq!(mgr.refresh(&vault).unwrap_err(), AuthError::IdTokenInvalid);
+    // The refused refresh consumed the mock's rotating refresh token: sign in again.
+    auth.behavior().omit_pq_sig = false;
+    mgr.login_with(&vault, |u| auth.drive_browser(u)).unwrap();
+    auth.behavior().pq_sign_unpinned = true;
+    assert_eq!(mgr.refresh(&vault).unwrap_err(), AuthError::IdTokenInvalid);
+}
+
+#[test]
+fn cv_rsa_keys_under_3072_bits_are_refused() {
+    assert_eq!(rsa_modulus_bits(TEST_RSA1_N), 3072);
+    assert_eq!(rsa_modulus_bits(TEST_RSA2_N), 2048);
+    assert!(rsa_modulus_bits(TEST_RSA2_N) < RSA_MIN_BITS);
+    assert_eq!(rsa_modulus_bits("not base64!"), 0);
+    assert_eq!(rsa_modulus_bits("AAAA"), 0);
 }

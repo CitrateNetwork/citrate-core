@@ -45,6 +45,8 @@ import { deviceNameError, deviceNameFrom, devicePanelModel } from "./clusterDevi
 import { peerStateLabel } from "./clusterReachability";
 import { ClusterMap, THIS_MACHINE } from "./ClusterMap";
 import { AddMachineSheet } from "./AddMachineSheet";
+import { LinkMachineSheet } from "../net/LinkMachineSheet";
+import { MachinesView } from "../net/MachinesView";
 import { capacityModel, eligibilityModel, hardwareLine, peersRead, type ProbeReading, type RoundRequirements } from "./clusterBoard";
 import { Card, Chip, Eyebrow, KV, Note, Unknown, type KVRow } from "../fl/primitives";
 import { useFlNetworkState, type UseFlNetworkStateOptions } from "../fl/useFlNetworkState";
@@ -220,7 +222,8 @@ export function Cluster({ store, s, fleet, requirements = null, desktop = BRIDGE
   const { state: fl } = useFlNetworkState(flNetwork);
   const chatGroup = groupsSlice.use().selectedId;
   const [selected, setSelected] = useState<string>(THIS_MACHINE);
-  const [sheet, setSheet] = useState<"add" | "join" | null>(null);
+  // "link" is the link choice that comes first (L7-WP08g); "add" and "join" are the pairing sheet.
+  const [sheet, setSheet] = useState<"link" | "add" | "join" | null>(null);
   const [probe, setProbe] = useState<ProbeReading>({ kind: "loading" });
   const [paired, setPaired] = useState<FleetDevice[]>([]);
 
@@ -338,7 +341,7 @@ export function Cluster({ store, s, fleet, requirements = null, desktop = BRIDGE
             Private mesh
           </label>
           <button type="button" className="btn btn-sm" disabled={!desktop} onClick={() => setSheet("join")}>Join with a link</button>
-          <button type="button" className="btn btn-primary btn-sm" disabled={!desktop} onClick={() => setSheet("add")}>Add a machine</button>
+          <button type="button" className="btn btn-primary btn-sm" disabled={!desktop} onClick={() => setSheet("link")}>Add a machine</button>
         </div>
         <p id="cluster-mesh-reason" style={{ margin: 0, fontSize: 11.5, color: "var(--tx-3)", lineHeight: 1.5 }}>
           {sw.reason}
@@ -419,6 +422,11 @@ export function Cluster({ store, s, fleet, requirements = null, desktop = BRIDGE
           ))}
         </div>
 
+        {/* L7-WP08g: the member's machines from core `net_machines`, with each link's protection. */}
+        <div className="surface" style={{ padding: "12px 16px" }}>
+          <MachinesView net={bridge.net} />
+        </div>
+
         <details open={!!s.pendingPairLink || undefined}>
           <summary style={{ fontSize: 12.5, cursor: "pointer", color: "var(--tx-2)" }}>Your devices and pairing</summary>
           <div style={{ display: "flex", flexDirection: "column", gap: 14, paddingTop: 12 }}>
@@ -482,7 +490,8 @@ export function Cluster({ store, s, fleet, requirements = null, desktop = BRIDGE
         </section>
       </aside>
 
-      {sheet && (
+      {sheet === "link" && <LinkMachineSheet net={bridge.net} onPair={() => setSheet("add")} onClose={() => setSheet(null)} />}
+      {(sheet === "add" || sheet === "join") && (
         <AddMachineSheet
           mode={sheet}
           api={fleetApi}

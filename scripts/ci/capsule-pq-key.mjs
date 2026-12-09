@@ -1,8 +1,8 @@
 #!/usr/bin/env node
 // Owner decision 2026-12-07 (genesis gate): 0.6.0 enforces Ed25519 + ML-DSA-65 dual signatures
 // on capsules, so a signed 0.6.0+ release must not bundle an agent-runtime (hermes-sidecar)
-// revision whose BUNDLED_PUBLISHER_PQ_KEY is empty. release.yml runs this after the PQ release
-// keys gate (not in a dry run). It reads the pinned revision from release/components.json and
+// revision whose BUNDLED_PUBLISHER_PQ_KEY is empty. release.yml and release-windows.yml (PQB-14)
+// run this after the PQ release keys gate (not in a dry run or a build-stage probe). It reads the pinned revision from release/components.json and
 // that revision's agent/core/src/capsule/bundled_key.rs from GitHub (a public repository).
 //
 // Usage: node scripts/ci/capsule-pq-key.mjs <app version>

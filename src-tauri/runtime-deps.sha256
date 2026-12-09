@@ -185,6 +185,24 @@ dfbc786ba52265fba193b1081de6f6a2fbb2b1572fde9717485b99f355eb53b6  citrate-x86_64
 c939cb395b91fe62342c4837f45adf9ab97e78b18d2523c0d52b7993488fee01  node-agent-x86_64-pc-windows-msvc-1d8cb8e4e24a.PROVENANCE.txt
 87d01917063e3c3ed0a4e6ed3723d2272d49895213384b09f305876e09d082d7  mem-mcp-x86_64-pc-windows-msvc-451857e035dd
 93795244964d9927950e986d2929f373650ad168e02b23099398912db80a299a  mem-mcp-x86_64-pc-windows-msvc-451857e035dd.PROVENANCE.txt
+# 2026-12-09 (L0-WP18 + L9-WP15 part 1): mem-mcp moves to CitrateNetwork/citrate-memories b1e3cf10 on every OS (main after #41: the tenant
+# keyring is wrapped under a KEK at rest; also #34 candle 0.11.1 + bge golden, #36 per-install Windows pipe, #39 RUSTSEC-2026-0620,
+# serde_json 1.0.157). Built and fingerprinted on GitHub-hosted runners by .github/workflows/sidecar-pins.yml run 48269161259
+# (workflow_dispatch on main, digest_asset_name=true): macOS on macos-15, Linux x86_64 on ubuntu-22.04, Linux aarch64 on ubuntu-24.04-arm;
+# rustc 1.96.0, --locked, features rocksdb,transformer, two clean builds with the same bytes each; each PROVENANCE record is pinned next
+# to its bytes. Owner-approved upload (new names only, never overwrite), verified by download. Windows below. The 5aeda317 and
+# 451857e0 assets stay on runtime-deps, no longer staged.
+9a18b4a1da7019077b82ef9a5689d48a05566b57e443eb96fed9424f2c031688  mem-mcp-aarch64-apple-darwin-b1e3cf10f353-sha256-9a18b4a1da7019077b82ef9a5689d48a05566b57e443eb96fed9424f2c031688
+2317fc1a6289dca0f4a6f3e8ed0c981c663f1f353f851ae1a31a5bbbb924430f  mem-mcp-aarch64-apple-darwin-b1e3cf10f353-sha256-9a18b4a1da7019077b82ef9a5689d48a05566b57e443eb96fed9424f2c031688.PROVENANCE.txt
+f9b4eff662b004d44ba1b4926b36f90ba809a58baef3574fe8e3e5dec125a4f6  mem-mcp-x86_64-unknown-linux-gnu-b1e3cf10f353-sha256-f9b4eff662b004d44ba1b4926b36f90ba809a58baef3574fe8e3e5dec125a4f6
+e0ddc37b1953437302b152a8000090a434eb66c34c9ae29829ebf222724b8528  mem-mcp-x86_64-unknown-linux-gnu-b1e3cf10f353-sha256-f9b4eff662b004d44ba1b4926b36f90ba809a58baef3574fe8e3e5dec125a4f6.PROVENANCE.txt
+f872c4b83a19c2ac7dde473451e1b961cc1a7fd79e8dac96453ce38aff9a5b79  mem-mcp-aarch64-unknown-linux-gnu-b1e3cf10f353-sha256-f872c4b83a19c2ac7dde473451e1b961cc1a7fd79e8dac96453ce38aff9a5b79
+91917b969d7e051e317ca9298ca3c61a83b98cf32d31c2cdcf86f69668e2bef6  mem-mcp-aarch64-unknown-linux-gnu-b1e3cf10f353-sha256-f872c4b83a19c2ac7dde473451e1b961cc1a7fd79e8dac96453ce38aff9a5b79.PROVENANCE.txt
+# 2026-12-09: mem-mcp b1e3cf10 for Windows, from release-windows.yml run 48272433210 (windows-2022, win22/20261129.381.1,
+# rustc 1.96.0, --locked, static CRT, dry_run_stage=build on this branch); its record is that run's mem-mcp.provenance.
+# Owner-approved upload (new names only), verified by download. Smoke run owed (smoke=false).
+39cc45fb77ca6a2ad5064b6d8eab45f810714fc43a40e866ebd3f906f5feb67a  mem-mcp-x86_64-pc-windows-msvc-b1e3cf10f353
+61039380745bc3285290ad72d39f31a7f6fe4a4415b0b8d82fca0291ea4a2bb9  mem-mcp-x86_64-pc-windows-msvc-b1e3cf10f353.PROVENANCE.txt
 3bc305840b5affc8489955fe861d7c0d31086a44a4d251425d9dc13dd189e981  comms-member-daemon-x86_64-pc-windows-msvc-f6652a56b92f
 b77d63d012704cb0f85d2d108af7e31bdff452cfadbdeb0bb381d77ed116dcbc  comms-member-daemon-x86_64-pc-windows-msvc-f6652a56b92f.PROVENANCE.txt
 11ff6d9859eabea91ff7be7bae55aabd3e20ada0c74d63cb4d7b017b54a55a46  cluster-daemon-x86_64-pc-windows-msvc-b014f70aeed8
@@ -244,3 +262,36 @@ b48c4dc65dadb808d590438fcfaaa1d474d44e2b9bbc6feb4b23a784df3d8265  cluster-daemon
 # Smoke run owed (smoke=false).
 79b7c37d6f64da6c6528192da4a5f3b3691852ec12511fc9d9315a7eada06200  cluster-daemon-x86_64-pc-windows-msvc-88056aae3ff5
 9fe32de7ea4f5c2e55ce8f87cc6f77f11aa541354bcd491bb66bb75677a17851  cluster-daemon-x86_64-pc-windows-msvc-88056aae3ff5.PROVENANCE.txt
+# 2026-12-07 (L0-WP10r): hermes-sidecar moves to CitrateNetwork/citrate-agent-runtime 4e0f6f91 (main after #160 P-TLS: one rustls/aws-lc-rs provider, hybrid X25519MLKEM768 first, TLS 1.3 only, installed first; plus #161 wasmtime 50.0.4 (RUSTSEC, needs rustc >= 1.97, so build.toolchain 1.98.1), #162 serde_json 1.0.157, #131 L1-WP07d, #144 capsule dual signatures, L2-WP11b Windows sandbox). Built and fingerprinted on GitHub-hosted
+# runners by .github/workflows/sidecar-pins.yml run 47822374487 (workflow_dispatch on this PR's branch at 06cdaf6e): macOS on macos-15, Linux x86_64 on ubuntu-22.04, Linux aarch64 on
+# ubuntu-24.04-arm; rustc 1.98.1 (hermes-sidecar build.toolchain: wasmtime 50 needs >= 1.97), --locked, two clean builds with the
+# same bytes each; each PROVENANCE record is pinned next to its bytes. Owner-approved upload (new names only, never overwrite),
+# verified by download. Windows: the release-windows run 47834800097 block below. The 7b8d06ff assets stay on runtime-deps, no
+# longer staged.
+82fed561aa9f26679f23bf9ded8a7ab984e459ab43f968751779f5c4e4af32da  hermes-aarch64-apple-darwin-4e0f6f9165c7
+8668c8dbc60791c3c5fe35cdb50b223ad9c48cb2dd0a8a883144c6601875056e  hermes-aarch64-apple-darwin-4e0f6f9165c7.PROVENANCE.txt
+83e12e875165221dbd26c3256e928f2cb9a11cd6aeec2ddf9354b950ac433068  hermes-x86_64-unknown-linux-gnu-4e0f6f9165c7-sha256-83e12e875165221dbd26c3256e928f2cb9a11cd6aeec2ddf9354b950ac433068
+28abe17a793a8431d0f5973089d7dd5832147a557c5d0753fa79677a04d68b3d  hermes-x86_64-unknown-linux-gnu-4e0f6f9165c7-sha256-83e12e875165221dbd26c3256e928f2cb9a11cd6aeec2ddf9354b950ac433068.PROVENANCE.txt
+7556a46471f9be1a8eb5bdd258369afef59e3a848aab8ce28dbf478d7209d97c  hermes-aarch64-unknown-linux-gnu-4e0f6f9165c7
+7cb20fc2061c4d9fc95022da182fb23e806ef29dab81e61db650ddb2d25e60b2  hermes-aarch64-unknown-linux-gnu-4e0f6f9165c7.PROVENANCE.txt
+# 2026-12-07: hermes 4e0f6f91 for Windows, from release-windows.yml run 47834800097 (windows-2022, win22/20261129.381.1,
+# rustc 1.98.1, --locked, static CRT, dry_run_stage=build on this branch); its record is that run's hermes.provenance.
+# Owner-approved upload (new names only), verified by download. Smoke run owed (smoke=false).
+001cd5ea1681595ab2a93d81583246059d19403dc617db26d38fa3ed46b0e4bd  hermes-x86_64-pc-windows-msvc-4e0f6f9165c7
+008983bdb162e47510c40e155f1f2369bcbf00cc8b60618a31deaa81a3ab2deb  hermes-x86_64-pc-windows-msvc-4e0f6f9165c7.PROVENANCE.txt
+# 2026-12-07 (L0-WP18e): node-agent moves to CitrateNetwork/citrate-node-agent 5f08a58a (P-TLS hybrid X25519MLKEM768 first, node-agent #17, plus serde_json 1.0.157 RUSTSEC-2026-0649/0650 #18; also #15 r1007 root address book, #16 fail-closed bid pricing). Built and fingerprinted on GitHub-hosted
+# runners by .github/workflows/sidecar-pins.yml run 47806282901: macOS on macos-15, Linux x86_64 on ubuntu-22.04, Linux aarch64 on
+# ubuntu-24.04-arm; rustc 1.96.0, --locked, two clean builds with the same bytes each; each PROVENANCE record is pinned next
+# to its bytes. Owner-approved upload (new names only, never overwrite), verified by download. Windows pending. The 1d8cb8e4
+# assets stay on runtime-deps, no longer staged.
+18f15d05038749045587b63674f7e0a8b394c6fc8553a5eafeb927834a55ce6b  node-agent-aarch64-apple-darwin-5f08a58ab351
+5b9c31f7891e5d96a30b50b7d9e85a4796202fb6d645acb0658adc71f19fa6b6  node-agent-aarch64-apple-darwin-5f08a58ab351.PROVENANCE.txt
+68401fe042f847fe3320a329ec7e4c24133c4245434c5631c91d9a7e9145eb59  node-agent-x86_64-unknown-linux-gnu-5f08a58ab351-sha256-68401fe042f847fe3320a329ec7e4c24133c4245434c5631c91d9a7e9145eb59
+6e0845449bb5cf372a65adc55ea1c95be8101de03b6d6422eb0d5baea6fa7d2e  node-agent-x86_64-unknown-linux-gnu-5f08a58ab351-sha256-68401fe042f847fe3320a329ec7e4c24133c4245434c5631c91d9a7e9145eb59.PROVENANCE.txt
+62dcdc3d1a4cb61a4faf22d3198296e2770eedc1e53cbd6e03fa8e65e9eba935  node-agent-aarch64-unknown-linux-gnu-5f08a58ab351
+305e47541c3310f4579a9f6e611085050b9fa4c8c422c41b5e588f53672d9784  node-agent-aarch64-unknown-linux-gnu-5f08a58ab351.PROVENANCE.txt
+# 2026-12-07: node-agent 5f08a58a for Windows, from release-windows.yml run 47810066654 (windows-2022, win22/20261129.381.1,
+# rustc 1.96.0, --locked, static CRT, dry_run_stage=build on this branch); its record is that run's node-agent.provenance.
+# Owner-approved upload (new names only), verified by download. Smoke run owed (smoke=false).
+170dc4c83376b4b42f79c560558330197188de6fe0b6b7a847d3ee99749236d0  node-agent-x86_64-pc-windows-msvc-5f08a58ab351
+daaebc0d05a66708ef2a49a1751daf82f9814ba4301c28b5ae8ab0032d5283e5  node-agent-x86_64-pc-windows-msvc-5f08a58ab351.PROVENANCE.txt

@@ -10,8 +10,8 @@
 #   1. silent per-user install (/S), no admin prompt; record the installed files and their sha256
 #   2. launch citrate-core.exe; the supervisor starts the sidecars the app starts by itself
 #   3. the bundled node serves local RPC (127.0.0.1:8545, node.toml [rpc]) and reports chain 40204,
-#      the r1007 genesis hash and the consensus fingerprint of release/network-cut.json
-#   4. the node connects to the r1007 boot peers (TCP 30303 to boot1-3 / rpc.citrate.ai) and its
+#      the release network's genesis hash and the consensus fingerprint of release/network-cut.json
+#   4. the node connects to that network's boot peers (TCP 30303 to boot1-3 / rpc.citrate.ai) and its
 #      applied height moves
 #   5. quit by closing the main window (WM_CLOSE, what the title-bar close button sends); the app
 #      and every process it started exit
@@ -24,6 +24,9 @@ param(
     [Parameter(Mandatory = $true)][string]$Installer,
     [Parameter(Mandatory = $true)][string]$Evidence,
     [Parameter(Mandatory = $true)][string]$NetworkCut,
+    # The network profile under test (release-windows.yml job `network`: release/network-cut.json's,
+    # resolved by scripts/ci/release-network-profile.mjs). It must be the cut's; nothing else is tested.
+    [Parameter(Mandatory = $true)][string]$NetworkProfile,
     # The node's base rev (release/components.json citrate-node source.rev). When the binary was
     # built from another rev (a Windows target rev), its fingerprint is checked by recomputing it
     # with git_sha = this base (scripts/ci/consensus-fingerprint.py).
@@ -42,6 +45,7 @@ Set-StrictMode -Version Latest
 New-Item -ItemType Directory -Force $Evidence | Out-Null
 $Log = Join-Path $Evidence 'smoke.log'
 $cut = Get-Content $NetworkCut -Raw | ConvertFrom-Json
+if ($cut.profile -ne $NetworkProfile) { throw "network profile '$NetworkProfile' is not the network cut's '$($cut.profile)' ($NetworkCut)" }
 $WantGenesis = $cut.genesisHash.ToLower()
 $WantFingerprint = $cut.consensusFingerprint.ToLower()
 $BootHosts = @($cut.bootnodes | ForEach-Object { ($_ -split '@')[1] -split ':' | Select-Object -First 1 })
@@ -195,7 +199,7 @@ try {
         $ident | ConvertTo-Json -Depth 8 | Out-File (Join-Path $Evidence 'nodeIdentity-first.json') -Encoding utf8
         $cid0 = "$(P $ident 'chainId')"; $gen = "$(P $ident 'genesisHash')".ToLower(); $fp = "$(P $ident 'consensusFingerprint')".ToLower()
         Check 'chain id 40204 (0x9d0c)' ($cid0 -eq '0x9d0c') "chainId $cid0" -Req
-        Check 'r1007 genesis hash' ($gen -eq $WantGenesis) "genesisHash $gen (want $WantGenesis)" -Req
+        Check "$NetworkProfile genesis hash" ($gen -eq $WantGenesis) "genesisHash $gen (want $WantGenesis)" -Req
         $git = "$(P $ident 'gitSha')"
         $Facts.nodeGitSha = $git
         $Facts.reportedFingerprint = $fp
@@ -233,7 +237,7 @@ try {
         Start-Sleep -Seconds 10
     }
     $samples | ConvertTo-Json -Depth 5 | Out-File (Join-Path $Evidence 'sync-samples.json') -Encoding utf8
-    Check 'connected to r1007 boot peers' ($bootSeen.Count -gt 0) "established TCP 30303 to: $(if ($bootSeen.Count) { ($bootSeen.GetEnumerator() | ForEach-Object { "$($_.Key) ($($_.Value))" }) -join ', ' } else { 'none' }); max net_peerCount $peers" -Req
+    Check "connected to $NetworkProfile boot peers" ($bootSeen.Count -gt 0) "established TCP 30303 to: $(if ($bootSeen.Count) { ($bootSeen.GetEnumerator() | ForEach-Object { "$($_.Key) ($($_.Value))" }) -join ', ' } else { 'none' }); max net_peerCount $peers" -Req
     Check 'sync progresses' ($null -ne $firstH -and $lastH -gt $firstH) "appliedHeight $firstH -> $lastH" -Req
     try { (Rpc 'citrate_nodeIdentity') | ConvertTo-Json -Depth 8 | Out-File (Join-Path $Evidence 'nodeIdentity-last.json') -Encoding utf8 } catch { }
 
