@@ -557,9 +557,9 @@ fn with_store<T: Send + 'static>(
     f(&SeedStore::new(dir, &keyring))
 }
 
-/// **membership_stark_identity**: the identity commitment on this device, if any. Data source: the
-/// sealed seed in `<app data>/membership/`, opened with the key in the OS keyring; only the
+/// **membership_stark_identity**: the identity commitment on this device, if any; only the
 /// commitment (public) is returned.
+/// Data source: the sealed seed in `<app data>/membership/`, opened with the key in the OS keyring.
 #[tauri::command]
 pub async fn membership_stark_identity(app: tauri::AppHandle) -> Result<IdentityView, String> {
     crate::blocking::off_main(move || with_store(&app, |s| s.view())).await
@@ -567,6 +567,8 @@ pub async fn membership_stark_identity(app: tauri::AppHandle) -> Result<Identity
 
 /// **membership_stark_identity_create**: make the device's membership identity (a fresh seed,
 /// sealed) and return its commitment for the attestor to register. Refuses when one exists.
+/// Data source: a fresh seed from the OS random source, sealed to `<app data>/membership/` under
+/// the key in the OS keyring.
 #[tauri::command]
 pub async fn membership_stark_identity_create(
     app: tauri::AppHandle,
@@ -585,6 +587,8 @@ pub async fn membership_stark_identity_create(
 /// **membership_stark_mint**: prove membership in `attestor`'s tree and open the mint as a pending
 /// SignatureCeremony for the member's wallet. Stages go out on [`PROGRESS_EVENT`]. Refuses with
 /// [`NO_VERIFIER`] when the active network has no 0x0131.
+/// Data source: the chain RPC (AttestorRegistry V2 events, `MemberSBTv2.membershipVerifier()`'s
+/// message and scope) and the sealed member seed.
 #[tauri::command]
 pub async fn membership_stark_mint(
     app: tauri::AppHandle,
