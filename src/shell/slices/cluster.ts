@@ -321,7 +321,8 @@ export async function shareClusterFile(groupId: string, cid: string): Promise<vo
 export async function addAndShareFile(groupId: string, path: string): Promise<void> {
   clusterSlice.set({ sharing: path, error: null });
   try {
-    const { cid } = await bridge.storage.add(path);
+    // In the clear: a CID sealed to this device's key is unreadable to the other members.
+    const { cid } = await bridge.storage.add(path, { private: false });
     await bridge.cluster.shareFile(groupId, cid);
     clusterSlice.set({ sharing: null });
     await Promise.all([loadMyFiles(), selectClusterGroup(groupId)]);
