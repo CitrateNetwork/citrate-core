@@ -226,6 +226,24 @@ c0fe2c42d39a4f531f10520fccdbd1355f8438995e3a3aee6f7fa0e722110438  cluster-daemon
 # uploaded as the .PROVENANCE.txt below. Owner-approved upload, verified by download. Smoke run owed (smoke=false).
 9558abbaafb1709029b20758a17fb31a6bb50aa0cf31ad6e3edc406520d4cb8b  cluster-daemon-x86_64-pc-windows-msvc-2fb60c906302
 feb2b3c3253d71de558cd05074f231a8c56bbb4b867f81bf52c1bd17252c1107  cluster-daemon-x86_64-pc-windows-msvc-2fb60c906302.PROVENANCE.txt
+# 2026-11-30 (L0-WP18d): cluster-daemon moves to citrate-cluster 88056aae (main #33: relayed circuits run the PQ
+# inner layer too, #32; the Windows dcutr fix, #33). Built and fingerprinted on GitHub-hosted runners by
+# .github/workflows/sidecar-pins.yml run 46409468919 (workflow_dispatch on a throwaway ref, rev 88056aae): macOS on
+# macos-15 (Xcode 16.4), Linux x86_64 on ubuntu-22.04, Linux aarch64 on ubuntu-24.04-arm; rustc 1.96.0, --locked, two
+# clean builds with the same bytes each; each PROVENANCE record is pinned next to its bytes. Owner-approved upload,
+# verified by download. Windows pending. The 2fb60c90 assets stay on runtime-deps, no longer staged.
+06afea41fc3481e5d68f21c6fcc12f5081ecae447376441efbe56ca079739d64  cluster-daemon-aarch64-apple-darwin-88056aae3ff5
+c029f5e5d44a644355fbae322ab721973336bd16fe7603d0ae18a9cb1ea3d640  cluster-daemon-aarch64-apple-darwin-88056aae3ff5.PROVENANCE.txt
+b48c4dc65dadb808d590438fcfaaa1d474d44e2b9bbc6feb4b23a784df3d8265  cluster-daemon-x86_64-unknown-linux-gnu-88056aae3ff5-sha256-b48c4dc65dadb808d590438fcfaaa1d474d44e2b9bbc6feb4b23a784df3d8265
+47bcdd06ca998cd644353c4eb61354c0e59f11bc549a86e9fb72b0ee92818150  cluster-daemon-x86_64-unknown-linux-gnu-88056aae3ff5-sha256-b48c4dc65dadb808d590438fcfaaa1d474d44e2b9bbc6feb4b23a784df3d8265.PROVENANCE.txt
+4ffceadc272bc345692d292153783fd916e6cd6fd307ccc7fe2e559fd9012dec  cluster-daemon-aarch64-unknown-linux-gnu-88056aae3ff5
+14d50c854de9eb6d1e5fb70bc6f93b469150c2896175cfc6e2a9b71b78694443  cluster-daemon-aarch64-unknown-linux-gnu-88056aae3ff5.PROVENANCE.txt
+# 2026-12-07 (L0-WP18d): cluster-daemon 88056aae for Windows, from release-windows.yml run 47766985050 (windows-2022,
+# win22/20261129.381.1, rustc 1.96.0, --locked, static CRT, dry_run_stage=build on this branch); its record is that
+# run's cluster-daemon.provenance, to upload as the .PROVENANCE.txt below. Owner-approved upload, verified by download.
+# Smoke run owed (smoke=false).
+79b7c37d6f64da6c6528192da4a5f3b3691852ec12511fc9d9315a7eada06200  cluster-daemon-x86_64-pc-windows-msvc-88056aae3ff5
+9fe32de7ea4f5c2e55ce8f87cc6f77f11aa541354bcd491bb66bb75677a17851  cluster-daemon-x86_64-pc-windows-msvc-88056aae3ff5.PROVENANCE.txt
 # 2026-12-07 (L0-WP10r): hermes-sidecar moves to CitrateNetwork/citrate-agent-runtime 4e0f6f91 (main after #160 P-TLS: one rustls/aws-lc-rs provider, hybrid X25519MLKEM768 first, TLS 1.3 only, installed first; plus #161 wasmtime 50.0.4 (RUSTSEC, needs rustc >= 1.97, so build.toolchain 1.98.1), #162 serde_json 1.0.157, #131 L1-WP07d, #144 capsule dual signatures, L2-WP11b Windows sandbox). Built and fingerprinted on GitHub-hosted
 # runners by .github/workflows/sidecar-pins.yml run 47822374487 (workflow_dispatch on this PR's branch at 06cdaf6e): macOS on macos-15, Linux x86_64 on ubuntu-22.04, Linux aarch64 on
 # ubuntu-24.04-arm; rustc 1.98.1 (hermes-sidecar build.toolchain: wasmtime 50 needs >= 1.97), --locked, two clean builds with the
