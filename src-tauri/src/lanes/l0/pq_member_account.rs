@@ -380,7 +380,7 @@ pub fn entry_point_nonce<T: RpcTransport>(
 /// A hybrid signature of the right size for gas estimation: the member's real public key (so the
 /// account's key-hash check passes and the ML-DSA precompile runs), a zero ML-DSA signature and a
 /// zero classical one. It verifies nothing.
-pub fn stub_signature(public_key: &[u8; PUBLIC_KEY_LEN]) -> Vec<u8> {
+pub fn estimate_signature(public_key: &[u8; PUBLIC_KEY_LEN]) -> Vec<u8> {
     encode_signature(&[PqSigPart {
         index: 0,
         public_key: public_key.to_vec(),
@@ -472,15 +472,15 @@ pub fn prepare_sponsored_op<T: RpcTransport, P: JsonRpcPost>(
         max_fee_per_gas: gas_price,
         max_priority_fee_per_gas: gas_price,
         paymaster: None,
-        signature: stub_signature(public_key),
+        signature: estimate_signature(public_key),
     };
     op.check().map_err(|e| e.to_string())?;
 
     // 1. The sponsor's layout (nothing signed), 2. the bundler's estimate with it.
-    let stub = sponsor
-        .paymaster_stub(&op, stack, &ctx)
+    let layout = sponsor
+        .paymaster_estimate_fields(&op, stack, &ctx)
         .map_err(|e| e.explain())?;
-    op.paymaster = Some(stub.paymaster);
+    op.paymaster = Some(layout.paymaster);
     let est = bundler.estimate_gas(&op, stack).map_err(|e| e.explain())?;
     op.verification_gas_limit = with_margin(est.verification_gas_limit, VERIFICATION_MARGIN_PCT);
     op.call_gas_limit = with_margin(est.call_gas_limit, CALL_MARGIN_PCT);

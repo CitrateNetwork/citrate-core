@@ -172,7 +172,7 @@ fn the_account_signature_layout_matches_wallet_core() {
     }]);
     assert_eq!(enc, hx(&r["encodedSignature"]));
     // The estimation stub has exactly the real signature's size.
-    assert_eq!(stub_signature(key.public_key()).len(), enc.len());
+    assert_eq!(estimate_signature(key.public_key()).len(), enc.len());
 }
 
 // ------------------------------------------------------------------------------ signing
