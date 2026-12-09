@@ -190,7 +190,7 @@ c939cb395b91fe62342c4837f45adf9ab97e78b18d2523c0d52b7993488fee01  node-agent-x86
 # serde_json 1.0.157). Built and fingerprinted on GitHub-hosted runners by .github/workflows/sidecar-pins.yml run 48269161259
 # (workflow_dispatch on main, digest_asset_name=true): macOS on macos-15, Linux x86_64 on ubuntu-22.04, Linux aarch64 on ubuntu-24.04-arm;
 # rustc 1.96.0, --locked, features rocksdb,transformer, two clean builds with the same bytes each; each PROVENANCE record is pinned next
-# to its bytes. Owner-approved upload (new names only, never overwrite), verified by download. Windows pending. The 5aeda317 and
+# to its bytes. Owner-approved upload (new names only, never overwrite), verified by download. Windows below. The 5aeda317 and
 # 451857e0 assets stay on runtime-deps, no longer staged.
 9a18b4a1da7019077b82ef9a5689d48a05566b57e443eb96fed9424f2c031688  mem-mcp-aarch64-apple-darwin-b1e3cf10f353-sha256-9a18b4a1da7019077b82ef9a5689d48a05566b57e443eb96fed9424f2c031688
 2317fc1a6289dca0f4a6f3e8ed0c981c663f1f353f851ae1a31a5bbbb924430f  mem-mcp-aarch64-apple-darwin-b1e3cf10f353-sha256-9a18b4a1da7019077b82ef9a5689d48a05566b57e443eb96fed9424f2c031688.PROVENANCE.txt
@@ -198,6 +198,11 @@ f9b4eff662b004d44ba1b4926b36f90ba809a58baef3574fe8e3e5dec125a4f6  mem-mcp-x86_64
 e0ddc37b1953437302b152a8000090a434eb66c34c9ae29829ebf222724b8528  mem-mcp-x86_64-unknown-linux-gnu-b1e3cf10f353-sha256-f9b4eff662b004d44ba1b4926b36f90ba809a58baef3574fe8e3e5dec125a4f6.PROVENANCE.txt
 f872c4b83a19c2ac7dde473451e1b961cc1a7fd79e8dac96453ce38aff9a5b79  mem-mcp-aarch64-unknown-linux-gnu-b1e3cf10f353-sha256-f872c4b83a19c2ac7dde473451e1b961cc1a7fd79e8dac96453ce38aff9a5b79
 91917b969d7e051e317ca9298ca3c61a83b98cf32d31c2cdcf86f69668e2bef6  mem-mcp-aarch64-unknown-linux-gnu-b1e3cf10f353-sha256-f872c4b83a19c2ac7dde473451e1b961cc1a7fd79e8dac96453ce38aff9a5b79.PROVENANCE.txt
+# 2026-12-09: mem-mcp b1e3cf10 for Windows, from release-windows.yml run 48272433210 (windows-2022, win22/20261129.381.1,
+# rustc 1.96.0, --locked, static CRT, dry_run_stage=build on this branch); its record is that run's mem-mcp.provenance.
+# Owner-approved upload (new names only), verified by download. Smoke run owed (smoke=false).
+39cc45fb77ca6a2ad5064b6d8eab45f810714fc43a40e866ebd3f906f5feb67a  mem-mcp-x86_64-pc-windows-msvc-b1e3cf10f353
+61039380745bc3285290ad72d39f31a7f6fe4a4415b0b8d82fca0291ea4a2bb9  mem-mcp-x86_64-pc-windows-msvc-b1e3cf10f353.PROVENANCE.txt
 3bc305840b5affc8489955fe861d7c0d31086a44a4d251425d9dc13dd189e981  comms-member-daemon-x86_64-pc-windows-msvc-f6652a56b92f
 b77d63d012704cb0f85d2d108af7e31bdff452cfadbdeb0bb381d77ed116dcbc  comms-member-daemon-x86_64-pc-windows-msvc-f6652a56b92f.PROVENANCE.txt
 11ff6d9859eabea91ff7be7bae55aabd3e20ada0c74d63cb4d7b017b54a55a46  cluster-daemon-x86_64-pc-windows-msvc-b014f70aeed8

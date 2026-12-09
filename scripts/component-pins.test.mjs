@@ -634,6 +634,8 @@ describe("L0-WP18: mem-mcp on one rev on every OS, with the tenant keyring wrapp
     for (const t of ["aarch64-apple-darwin", "x86_64-unknown-linux-gnu", "aarch64-unknown-linux-gnu"]) {
       expect(c.artifacts[t].runtime_deps_asset).toMatch(new RegExp(`^mem-mcp-${t}-b1e3cf10f353-sha256-[0-9a-f]{64}$`));
     }
+    expect(c.artifacts["x86_64-pc-windows-msvc"].runtime_deps_asset).toBe("mem-mcp-x86_64-pc-windows-msvc-b1e3cf10f353");
+    expect(c.pending ?? {}).toEqual({});
   });
 });
 
