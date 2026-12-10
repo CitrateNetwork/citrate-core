@@ -5,6 +5,7 @@
 // zlib, RocksDB, ...) must be byte-identical across two build roots on one host AND across two
 // hosts (two GitHub runner images with different system compilers). RED: the pins, and the judge.
 import { describe, expect, it } from "vitest";
+import { spawnSync } from "node:child_process";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
@@ -93,6 +94,44 @@ describe("the container recipe pins everything that compiles", () => {
     // installed version itself; only madison (sources only) catches that (host 2 negative test).
     expect(run).toMatch(/apt-cache madison "\$p"/);
     expect(run).toMatch(/exit 1/);
+  });
+  // core #1672 (3 runs): snapshot.ubuntu.com answered 503 past apt's own 8 retries and failed the
+  // image. Every apt call that fetches from the snapshot runs in a bounded retry with backoff; the
+  // install steps download first (retried; the cache keeps what already arrived), then install
+  // from the cache. Still snapshot-only.
+  it("every snapshot fetch runs in a bounded retry with backoff (download first, install from cache)", () => {
+    const flat = recipe().replace(/\s*\\\n\s*/g, " ");
+    const run = flat.slice(flat.indexOf("RUN set -eu;"), flat.indexOf("rm -rf /var/lib/apt/lists/*\n"));
+    const def = run.match(/snapshot_fetch\(\) \{ [^}]*\}/);
+    expect(def, "snapshot_fetch() is defined in the apt RUN").not.toBeNull();
+    expect(run.indexOf("snapshot_fetch()")).toBeLessThan(run.search(/apt-get /));
+    // Every network apt call (update, download-only) is wrapped; plain installs run from the cache.
+    const calls = run.match(/(?:snapshot_fetch )?apt-get [^;]*;/g) ?? [];
+    for (const c of calls) {
+      if (/ update;$/.test(c) || /--download-only/.test(c)) expect(c, c).toMatch(/^snapshot_fetch apt-get /);
+    }
+    expect(calls.filter((c) => / update;$/.test(c))).toHaveLength(2);
+    expect(calls.filter((c) => /--download-only/.test(c)).length).toBe(3);
+    // Each install or upgrade is preceded by its own retried download.
+    for (const what of ['"ca-certificates=', " upgrade;", "clang-18 lld-18 llvm-18"]) {
+      const dl = run.indexOf(what);
+      expect(dl, what).toBeGreaterThan(-1);
+      expect(run.slice(Math.max(0, dl - 260), dl)).toMatch(/--download-only/);
+    }
+    expect(run).not.toMatch(/archive\.ubuntu\.com|ports\.ubuntu\.com|http:\/\//);
+  });
+  it("snapshot_fetch retries a failing fetch a bounded number of times, then fails", () => {
+    const flat = recipe().replace(/\s*\\\n\s*/g, " ");
+    const def = flat.match(/snapshot_fetch\(\) \{ [^}]*\}/)[0];
+    const sh = (script) => spawnSync("sh", ["-c", `set -eu; sleep() { echo "slept $1"; }; ${def}; ${script}`], { encoding: "utf8" });
+    const flaky = sh('n=0; f() { n=$((n+1)); [ "$n" -ge 3 ]; }; snapshot_fetch f; echo "ok after $n"');
+    expect(flaky.status).toBe(0);
+    expect(flaky.stdout).toMatch(/slept 30\nslept 60\nok after 3/);
+    const dead = sh("snapshot_fetch false; echo unreachable");
+    expect(dead.status).not.toBe(0);
+    expect(dead.stdout).not.toContain("unreachable");
+    expect((dead.stdout.match(/slept/g) ?? []).length).toBe(4);
+    expect(dead.stderr).toMatch(/snapshot fetch failed 5 times/);
   });
   it("retries the snapshot's transient 502/503s instead of failing the image (CI run 46409446469)", () => {
     const t = recipe();
