@@ -208,10 +208,11 @@
         "aarch64-unknown-linux-gnu": {
           "runtime_deps_asset": "comms-member-daemon-aarch64-unknown-linux-gnu-6386e5710fae-sha256-102a30691327382d36416faf14b8caace5638e085c992dbc03b4d8c8af4e11d7",
           "evidence": "GitHub-hosted ubuntu-24.04-arm: .github/workflows/sidecar-pins.yml https://github.com/CitrateNetwork/citrate-core/actions/runs/48484115887 (workflow_dispatch on main, component comms-member-daemon, rev 6386e571, digest_asset_name=true, 2026-12-10, L0-WP18g) job comms-member-daemon (aarch64-unknown-linux-gnu), rustc 1.96.0, scripts/build-comms-daemon.sh via build-component.sh --target aarch64-unknown-linux-gnu --print-digest at CitrateNetwork/citrate-comms 6386e5710fae (--locked), built twice from a clean target dir with the same sha256 (102a3069); 10,625,816 bytes (250d1fc2: 16,073,968); its PROVENANCE record is pinned in src-tauri/runtime-deps.sha256 next to it. Upload of these bytes and the record to runtime-deps under this digest-suffixed name (core #1541 scheme): owner-approved step, never over an existing asset, download-back sha256 must match the pin"
+        },
+        "x86_64-pc-windows-msvc": {
+          "runtime_deps_asset": "comms-member-daemon-x86_64-pc-windows-msvc-6386e5710fae",
+          "evidence": "GitHub-hosted windows-2022 runner (image win22/20261129.381.1), release-windows.yml run https://github.com/CitrateNetwork/citrate-core/actions/runs/48486682914 (workflow_dispatch on this branch feat/v60-l0-wp18g-comms-pin-6386e571, dry_run_stage=build, smoke=false) job \"sidecar comms-member-daemon\", 2026-12-10: scripts/build-comms-daemon.sh --target x86_64-pc-windows-msvc at CitrateNetwork/citrate-comms 6386e5710fae, rustc 1.96.0, --locked, static C runtime (build.env); 12,430,848 bytes (250d1fc2: 13,241,856); its record is that run's comms-member-daemon.provenance, pinned in src-tauri/runtime-deps.sha256 next to it. Upload of these bytes and the record to runtime-deps under this name: owner-approved step, never over an existing asset, download-back sha256 must match the pin"
         }
-      },
-      "pending": {
-        "x86_64-pc-windows-msvc": "release-windows.yml dry_run_stage=build on this branch builds comms-member-daemon 6386e571 (windows-2022, static CRT); then upload and pin"
       }
     },
     {
