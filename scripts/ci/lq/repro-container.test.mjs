@@ -55,13 +55,13 @@ describe("the container recipe pins everything that compiles", () => {
     expect(firstApt).toBeGreaterThan(snap);
     // The bootstrap (update + ca-certificates) is the only place TLS peer checks are off, and only on
     // those two apt calls; apt's signature checks stay on everywhere.
-    const insecure = run.match(/apt-get -o Acquire::https::Verify-Peer=false -o Acquire::https::Verify-Host=false (update|install -y --no-install-recommends ca-certificates);/g) ?? [];
+    const insecure = run.match(/apt-get -o Acquire::https::Verify-Peer=false -o Acquire::https::Verify-Host=false (update|install -y --no-install-recommends "ca-certificates=[^;]*);/g) ?? [];
     expect(insecure).toHaveLength(2);
     expect(run.match(/Verify-Peer=false/g)).toHaveLength(2);
     expect(t).not.toMatch(/Verify-Peer "?false"? *;|apt\.conf\.d\/[^ ]*insecure/i);
     expect(t).not.toMatch(/trusted=yes|allow-unauthenticated|AllowInsecureRepositories|AllowUnauthenticated/i);
     // After the CA bundle, the lists are refetched with TLS verified, then the build inputs install.
-    const ca = run.indexOf("install -y --no-install-recommends ca-certificates;");
+    const ca = run.indexOf('install -y --no-install-recommends "ca-certificates=');
     const refetch = run.indexOf("rm -rf /var/lib/apt/lists/*; apt-get update;", ca);
     const build = run.indexOf("clang-18 lld-18 llvm-18");
     expect(refetch).toBeGreaterThan(ca);
