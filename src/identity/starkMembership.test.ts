@@ -2,8 +2,9 @@ import { describe, expect, it } from "vitest";
 import {
   STARK_PROGRESS_EVENT,
   STARK_STAGES,
+  createStarkIdentity,
   isAddress,
-  requestStarkMint,
+  loadStarkIdentity,
   starkProgress,
   type StarkIo,
   type StarkStage,
@@ -45,30 +46,24 @@ describe("starkProgress", () => {
   });
 });
 
-describe("requestStarkMint", () => {
-  it("sends only the attestor, reports every stage and always unlistens", async () => {
-    const { io, calls, state } = fakeIo(async () => ({ proofBytes: 570000 }), ["reading-chain", "proving", "awaiting-approval"]);
-    const seen: StarkStage[] = [];
-    await requestStarkMint(io, ` ${ATTESTOR} `, (s) => seen.push(s));
-    expect(calls).toEqual([{ cmd: "membership_stark_mint", args: { attestor: ATTESTOR } }]);
-    expect(seen).toEqual(["reading-chain", "proving", "awaiting-approval"]);
-    expect(state).toEqual({ listened: 1, unlistened: 1 });
-  });
-
-  it("rethrows core's refusal as-is (no 0x0131 on this network) and still unlistens", async () => {
-    const refusal = "This network has no STARK membership verifier (precompile 0x0131)";
-    const { io, state } = fakeIo(async () => {
-      throw new Error(refusal);
-    });
-    await expect(requestStarkMint(io, ATTESTOR, () => {})).rejects.toThrow(refusal);
-    expect(state.unlistened).toBe(1);
-  });
-
-  it("refuses a malformed attestor and the web preview before calling core", async () => {
-    const { io, calls } = fakeIo(async () => ({}));
-    await expect(requestStarkMint(io, "0x1234", () => {})).rejects.toThrow(/attestor/);
-    await expect(requestStarkMint({ ...io, mode: "sim" }, ATTESTOR, () => {})).rejects.toThrow(/desktop/);
-    expect(calls).toEqual([]);
+// LEAD DECISION 2026-12-10 (PQ-mandatory; owner R3.1): the webview never asks core for a mint
+// from the wallet EOA. The only member mint is the member PQAccount's sponsored UserOp
+// (src/identity/pqMint.ts, citrate-core#1645).
+describe("PQ-only mint", () => {
+  it("exports no wallet-EOA mint and calls only the identity commands", async () => {
+    const mod = await import("./starkMembership");
+    expect("requestStarkMint" in mod).toBe(false);
+    const { io, calls } = fakeIo(async () => ({ commitment: null }));
+    await loadStarkIdentity(io);
+    await createStarkIdentity(io);
+    expect(calls.map((c) => c.cmd)).toEqual(["membership_stark_identity", "membership_stark_identity_create"]);
+    expect(calls.every((c) => c.args === undefined)).toBe(true);
     expect(isAddress(ATTESTOR)).toBe(true);
+  });
+
+  it("keeps the identity in the desktop app (the web preview is refused before core)", async () => {
+    const { io, calls } = fakeIo(async () => ({}));
+    await expect(loadStarkIdentity({ ...io, mode: "sim" })).rejects.toThrow(/desktop/);
+    expect(calls).toEqual([]);
   });
 });

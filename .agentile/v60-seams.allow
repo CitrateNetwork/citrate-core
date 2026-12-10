@@ -226,6 +226,12 @@ l0-wp09d src-tauri/src/mcp_auth/mod.rs
 # L6-WP18 review (#990): L1's routed-launch check becomes pub(crate) so the sign-in records ask the
 # launch path itself whether a proxy-key sign-in can run (Rule 9). Visibility only.
 l0-wp09d src-tauri/src/agent_runtime_ipc.rs
+# L0-WP09f (#1642, REVIEWER-T on #1636 review 6271742367): ACP_CHAT moves from table-only to a
+# `// @flag ACP_CHAT` const in L1's acp_chat.rs, and each of the six ACP commands refuses while it
+# is off (the webview cannot start a Hermes session with the flag off). Same review: a session
+# gone before its exit hook registers has its model route revoked at once. Tests in the L1 file.
+l0-wp09f src-tauri/src/lanes/l1/acp_chat.rs
+l0-wp09f src-tauri/src/lanes/l1/acp_chat_tests.rs
 
 # L3-WP19b (#1577, #825): the session generation guard in kit's OIDC manager (L0's kit/src) that keeps a
 # refresh started before a sign-out from writing after it. Keyed to this PR.
@@ -526,6 +532,19 @@ l0-wp05y src/shell/slices/cluster.ts
 l0-wp05y src/surfaces/groups/GroupSheets.tsx
 l0-wp05y src/surfaces/groups/shareCopy.ts
 
+# L0-WP02k hybrid FL catalogue signatures (seam for L8; lead decision 2026-12-09, PQ mandatory: a classical
+# signature only as half of a hybrid with ML-DSA). network_profile.rs gains the pinned
+# flCoordinator.operatorMldsaPub; L8's catalogue and round-detail verifiers require both halves, and
+# L8 tests sign with both (citrate-compute-pool#83 signs; its golden is fixtures/fl/).
+l0-wp02k src-tauri/src/fl_rounds_tests.rs
+l0-wp02k src-tauri/src/lanes/l8/fl_adapter_fetch_tests.rs
+l0-wp02k src-tauri/src/lanes/l8/fl_catalog.rs
+l0-wp02k src-tauri/src/lanes/l8/fl_catalog_tests.rs
+l0-wp02k src-tauri/src/lanes/l8/fl_round_detail.rs
+l0-wp02k src-tauri/src/lanes/l8/fl_round_detail_tests.rs
+l0-wp02k src-tauri/src/lanes/l8/fl_together.rs
+l0-wp02k src-tauri/src/lanes/l8/fl_together_tests.rs
+
 # Data hygiene part 2 (L3-WP08 part b, owner sign-off 2026-12-07 round 2), no-lane seam branch; with #1599 merged in.
 pr-1604 release/flags.json
 pr-1604 src-tauri/src/flags_tests.rs
@@ -548,3 +567,10 @@ pr-1604 src/shell/session/sensitiveData.ts
 # (B21) seals the member seed under its own L9 seal domain (MEMBER_SEED, CITRMSD, its own HKDF
 # info) next to the other app domains; one constant + its entry in the test-only DOMAINS list.
 l0-wp09r src-tauri/src/lanes/l9/pqc_seal.rs
+
+# L0-WP05z devnet QA flavour (owner ask 2026-12-09: test the 0.6.0 Core UI against a throwaway
+# devnet on the owner's Mac; supersedes core#1639). One constant per file moves from the literal
+# release keychain service to kit::flavor::KEYRING_SERVICE, which is byte-identical in a release
+# build ("ai.citrate.core") and "ai.citrate.core.devnet" only under the devnet-flavor feature.
+l0-wp05z src-tauri/src/ai.rs
+l0-wp05z src-tauri/src/mcp_servers.rs

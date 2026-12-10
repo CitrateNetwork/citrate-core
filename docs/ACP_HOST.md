@@ -78,3 +78,36 @@ then), `session/load` and `session/set_mode` (later L1 work packages).
   (`release/agents.lock.json`).
 - `session.rs`: `session/update` content and permission records are redacted before they enter
   the event log.
+
+## Chat over ACP (L1-WP09)
+
+A conversation whose provider kind is `"acp"` (`src/agent/acpProvider.ts`) runs through the
+`agent_session_*` commands in `src-tauri/src/lanes/l1/acp_chat.rs`. The choice is made in
+`src/shell/actions/l1/acpChat.ts`: only with the `ACP_CHAT` build flag on, in the desktop app,
+when `agent_runtimes_list` reports the member's harness as runnable. Otherwise the chat keeps its
+HTTP sidecar loop and the existing fallbacks.
+
+| Command | What it does |
+|---|---|
+| `agent_runtimes_list` | Every `agents.lock.json` row with `runnable` and, when not, the reason (the harness picker). |
+| `agent_session_new` | Starts the session: a route for this session only, the system prompt in the agent's home, a worktree in the granted default workspace. |
+| `agent_session_prompt` | One member turn. A cloud session's turn starts only while remote sends are allowed. |
+| `agent_session_cancel` | Stop: `session/cancel`, then the process group is killed after the grace. |
+| `agent_session_events` | The event log after a sequence number (wait at most 25 s). |
+| `agent_session_close` | Stops the agent, revokes the route, closes the worktree (kept, with its branch named, when it holds work). |
+
+What runs in this build: the bundled Hermes only (`hermes --acp`, the externalBin built from the
+`hermes-sidecar` commit in `release/components.json`; lock `delivery: "bundled"`). Its trust root
+is the app bundle's signature, the same as the HTTP sidecar Core runs from that file. The launch
+hashes the file when it is prepared and the host checks the hash again before the spawn. Every
+other agent waits on its signed component (L1-WP13) and is listed with that reason.
+
+Hermes takes its route only from the launch environment: `CITRATE_ROUTE_BASE_URL` and
+`CITRATE_ROUTE_TOKEN` (from `launch_env`), `CITRATE_ROUTE_MODEL`, and the system prompt file named
+by `CITRATE_HERMES_ACP_PROMPT_FILE`, written in its own home. Each session gets its own route (the
+member's cloud model, or Core's llama-server with no key). The route is revoked when the session
+closes and when the agent exits.
+
+Permission requests are decided by the HIC engine (L1-WP06). A request the engine asks the member
+about is shown in the chat on the Signature Ceremony's chainless card with the HIC banner. Only an
+explicit Approve answers `allow_once`. Anything else is refused or `cancelled`, never an allow.

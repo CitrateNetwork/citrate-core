@@ -54,7 +54,7 @@ use serde_json::{json, Value};
 
 /// OS keyring service for AI provider configs (shared with the rest of the app's
 /// keyring namespace, distinct accounts per provider id).
-const KEYRING_SERVICE: &str = "ai.citrate.core";
+pub(crate) const KEYRING_SERVICE: &str = citrate_core_kit::flavor::KEYRING_SERVICE;
 
 /// Keyring account prefix for a provider's sealed config blob. The account is
 /// `ai-<providerId>`; the value is the JSON of [`ProviderConfig`] (baseURL + model

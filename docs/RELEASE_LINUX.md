@@ -121,11 +121,11 @@ grep -E "  $A\$" src-tauri/runtime-deps.sha256 | (cd /tmp/rd && shasum -a 256 -c
 install -m 755 "/tmp/rd/$A" src-tauri/binaries/cluster-daemon-x86_64-unknown-linux-gnu
 ```
 
-**node-agent 5f08a58a (L0-WP18e) is staged the same way.** Its x86_64 pin was built on the same
-GitHub-hosted ubuntu-22.04 image (sidecar-pins.yml run 47806282901), so it embeds that runner's build root:
+**node-agent 0148b013 (L0-WP18f) is staged the same way.** Its x86_64 pin was built on the same
+GitHub-hosted ubuntu-22.04 image (sidecar-pins.yml run 48468481779), so it embeds that runner's build root:
 
 ```bash
-A=node-agent-x86_64-unknown-linux-gnu-5f08a58ab351-sha256-68401fe042f847fe3320a329ec7e4c24133c4245434c5631c91d9a7e9145eb59
+A=node-agent-x86_64-unknown-linux-gnu-0148b013616d-sha256-7a132798de3eacb203788f30701f0ccc57abc83a6b1fb7b9ee789af55dc20c3a
 gh release download runtime-deps --repo CitrateNetwork/citrate-core --pattern "$A" --dir /tmp/rd
 grep -E "  $A\$" src-tauri/runtime-deps.sha256 | (cd /tmp/rd && shasum -a 256 -c --strict)
 install -m 755 "/tmp/rd/$A" src-tauri/binaries/node-agent-x86_64-unknown-linux-gnu
@@ -141,11 +141,11 @@ grep -E "  $A\$" src-tauri/runtime-deps.sha256 | (cd /tmp/rd && shasum -a 256 -c
 install -m 755 "/tmp/rd/$A" src-tauri/binaries/mem-mcp-x86_64-unknown-linux-gnu
 ```
 
-**comms-member-daemon 250d1fc2 (L4-WP07, L9-WP12) is staged the same way.** Its x86_64 pin was built on the same
-GitHub-hosted ubuntu-22.04 image (sidecar-pins.yml run 48375328063), so it embeds that runner's build root:
+**comms-member-daemon 6386e571 (L0-WP18g; 250d1fc2 + the #97 release profile) is staged the same way.** Its x86_64 pin was built on the same
+GitHub-hosted ubuntu-22.04 image (sidecar-pins.yml run 48484115887), so it embeds that runner's build root:
 
 ```bash
-A=comms-member-daemon-x86_64-unknown-linux-gnu-250d1fc20d0f-sha256-66839d9a3eb9dbba0a30837e87c36ecc7f578b2f4d46202d1c038969fcc305a5
+A=comms-member-daemon-x86_64-unknown-linux-gnu-6386e5710fae-sha256-9fa257d42deeeed74f4ea125ed985e4794ddc3e66146182ce361cdf96aa40e92
 gh release download runtime-deps --repo CitrateNetwork/citrate-core --pattern "$A" --dir /tmp/rd
 grep -E "  $A\$" src-tauri/runtime-deps.sha256 | (cd /tmp/rd && shasum -a 256 -c --strict)
 install -m 755 "/tmp/rd/$A" src-tauri/binaries/comms-member-daemon-x86_64-unknown-linux-gnu

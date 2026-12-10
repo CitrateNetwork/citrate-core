@@ -2,12 +2,14 @@
 // citrate-core — TOK1B membership identity + mint card (B21)
 //
 // Shows the device's membership identity commitment (public; the member gives it to their
-// attestor), creates one on request, and runs the mint: core proves membership on this device
-// (stages shown as a progress bar), builds the mint as a sponsored operation from the member's
-// post-quantum account (registered with the member's identity first, its own approval, because the
-// sponsor pays only for a registered account), and holds it for the member's approval (HIC-1: what it does, who pays,
-// the hash that is signed). Approve signs and sends; Cancel signs nothing. The seed and the keys
-// never reach this view (core holds them; see starkMembership.ts and pqMint.ts).
+// attestor), creates one on request, and runs the mint. The mint is the member PQAccount's
+// sponsored UserOp (pqMint.ts); there is no wallet-EOA mint (PQ-mandatory, owner R3.1). Core
+// proves membership on this device (stages shown as a progress bar), registers the account with
+// the member's identity first (its own approval: the sponsor pays only for a registered account),
+// builds the mint as a sponsored operation from that account, and holds it for the member's
+// approval (HIC-1: what it does, who pays, the hash that is signed). Approve signs and sends;
+// Cancel signs nothing. The seed and the keys never reach this view (core holds them; see
+// starkMembership.ts and pqMint.ts).
 // =====================================================================
 import { useEffect, useState, type CSSProperties } from "react";
 import {

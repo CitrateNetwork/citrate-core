@@ -1,0 +1,70 @@
+// L1-WP09: which conversations run over ACP, and the provider they run on (planset v060
+// lanes/L1_AGENT_RUNTIME.md WP09 steps 2 and 3). The store's provider choice (L0, rebuildProvider)
+// asks `chooseAcpProvider` first when a local or cloud model route exists; null keeps today's
+// order (the HTTP sidecar loop, then the existing fallbacks), each with its own notice.
+//
+// ACP is used only when all hold: the ACP_CHAT build flag is on (the caller passes it), the app is
+// the desktop app, the member's harness (agentProfile().harness, Hermes by default) is listed by
+// core as runnable in this build (agent_runtimes_list: the lock row, its ACP support and the
+// bundled binary), and the list could be read. Anything else falls back; nothing is guessed.
+//
+// Data source (Rule 7): core's agent_runtimes_list (release/agents.lock.json and the bundled
+// binary); the session itself is core's (src/agent/acpProvider.ts).
+import type { ChatProvider } from "../../../agent/harness";
+import { createAcpProvider, type AcpOpened, type AcpSessionApi } from "../../../agent/acpProvider";
+import type { AgentRuntimeInfo } from "../../../bridge/lanes/l1";
+
+export interface AcpChoiceDeps {
+  /** The ACP_CHAT build flag (src/shell/flags.ts), read by the caller. */
+  enabled: boolean;
+  /** Only the desktop app has an ACP host. */
+  desktop: boolean;
+  /** The member's harness (agentProfile().harness). */
+  harness: string;
+  /** The agent's name (agentPlaceLabel()). */
+  agentName: () => string;
+  /** The member's cloud model through core's proxy (true) or core's local model (false). */
+  cloud: boolean;
+  systemPrompt: () => string;
+  /** bridge.acp.runtimesList */
+  runtimesList: () => Promise<AgentRuntimeInfo[]>;
+  /** bridge.acp (the session members) */
+  api: AcpSessionApi;
+  /** Told once per new session where the agent works. */
+  notice?: (text: string) => void;
+}
+
+export interface AcpChoice {
+  provider: ChatProvider;
+  /** Same key = same provider settings: the store keeps the running session. */
+  key: string;
+}
+
+/** The notice for a session that just opened: where the agent works (and on which branch). */
+export function openedNotice(agent: string, o: AcpOpened): string {
+  const where = o.branch ? `its own worktree on ${o.branch}` : o.workReason ? `${o.workPath} (${o.workReason})` : o.workPath;
+  return `${agent} (${o.runtimeId} over ACP, ${o.cloud ? "cloud" : "local"} model ${o.model}) works in ${where}.`;
+}
+
+export async function chooseAcpProvider(d: AcpChoiceDeps): Promise<AcpChoice | null> {
+  if (!d.enabled || !d.desktop) return null;
+  let rows: AgentRuntimeInfo[];
+  try {
+    rows = await d.runtimesList();
+  } catch {
+    return null;
+  }
+  const row = rows.find((r) => r.id === d.harness && r.runnable === true);
+  if (!row) return null;
+  const label = `${d.agentName()} · ${row.label} over ACP · ${d.cloud ? "cloud model" : "local model"}`;
+  const provider = createAcpProvider(d.api, {
+    runtimeId: row.id,
+    agentName: d.agentName,
+    systemPrompt: d.systemPrompt,
+    cloud: d.cloud,
+    worktree: true,
+    label,
+    onOpened: (o) => d.notice?.(openedNotice(d.agentName(), o)),
+  });
+  return { provider, key: JSON.stringify({ acp: row.id, cloud: d.cloud }) };
+}

@@ -16,6 +16,11 @@ description = "citrate-core-kit — shared ceremony / custody / oidc / superviso
 authors = ["Citrate Network"]
 edition = "2021"
 
+[features]
+# The devnet QA build (kit/src/flavor.rs): its own app identifier, keychain services and chain
+# RPC, so it never touches the release app's data. Never enabled in a release build.
+devnet-flavor = []
+
 [dependencies]
 tauri = { version = "2", features = [] }
 tauri-plugin-opener = "2"

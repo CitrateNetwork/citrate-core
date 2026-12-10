@@ -176,7 +176,25 @@ export interface SendOpts {
      *  the session read untrusted content, or a server asking to open a page. Resolves true only on
      *  an explicit approval. Absent = every such request is declined. */
     onMcpApproval?: (pending: McpPendingView) => Promise<boolean>;
+    /** L1-WP09 (L1-WP06 card): ask the member about an ACP agent's permission request that core's
+     *  HIC engine put on an approval card. Resolves true only on an explicit approval. Absent =
+     *  every such request is refused. */
+    onAgentPermission?: (ask: AgentPermissionAsk) => Promise<boolean>;
   };
+}
+
+/** L1-WP09: an ACP agent's permission request waiting on its approval card (core's
+ *  `acp_permission` card id). What the agent says about the tool is the agent's own text. */
+export interface AgentPermissionAsk {
+  cardId: string;
+  callId: string;
+  /** The agent's title for the tool call (untrusted text). */
+  title: string;
+  /** ACP tool kind: read, edit, delete, move, search, execute, think, fetch, other. */
+  toolKind: string;
+  /** The agent's display name (agentPlaceLabel) and its harness id. */
+  agent: string;
+  harness: string;
 }
 
 /** HUP-S7.6 — the turn was stopped by the member. Not a failure of the model or the transport. */

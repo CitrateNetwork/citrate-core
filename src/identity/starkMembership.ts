@@ -2,14 +2,12 @@
 // citrate-core — TOK1B membership identity and mint, STARK proofs (B21)
 //
 // Core (src-tauri/src/lanes/l0/membership_stark.rs) owns everything secret: it makes the member
-// seed, keeps it sealed (post-quantum envelope, key in the OS keyring), proves membership in the
-// attestor's tree with the in-app prover, and opens the mint as a pending SignatureCeremony.
-// This file never sees the seed or the secret. It holds the wire types, a pure progress model,
-// and thin calls. A network without the 0x0131 verifier refuses the mint in core, and the reason
-// is shown as-is.
+// seed, keeps it sealed (post-quantum envelope, key in the OS keyring) and proves membership in
+// the attestor's tree with the in-app prover. This file never sees the seed or the secret. It
+// holds the wire types, a pure progress model, and the identity calls. PQ-mandatory (lead
+// decision 2026-12-10; owner R3.1): there is no wallet-EOA mint here; the only member mint is the
+// member PQAccount's sponsored UserOp (pqMint.ts, citrate-core#1645).
 // =====================================================================
-import type { CeremonyView } from "../bridge/types";
-
 /** Mirrors Rust `membership_stark::PROGRESS_EVENT`. */
 export const STARK_PROGRESS_EVENT = "membership-stark://progress";
 
@@ -20,15 +18,6 @@ export type StarkStage = (typeof STARK_STAGES)[number];
 /** Mirrors Rust `IdentityView`: the public commitment only. */
 export interface StarkIdentity {
   commitment: string | null;
-}
-
-/** Mirrors Rust `MintPrepared`. */
-export interface StarkMintPrepared {
-  ceremony: CeremonyView;
-  proofBytes: number;
-  proveMs: number;
-  nullifier: string;
-  root: string;
 }
 
 const LABELS: Record<StarkStage, string> = {
@@ -93,20 +82,4 @@ export async function loadStarkIdentity(io: StarkIo): Promise<StarkIdentity> {
 export async function createStarkIdentity(io: StarkIo): Promise<StarkIdentity> {
   if (io.mode !== "tauri") throw new Error(DESKTOP_ONLY);
   return io.invoke<StarkIdentity>("membership_stark_identity_create");
-}
-
-/** Prove and open the mint. Stages go to `onStage` while core works; always unlistens. */
-export async function requestStarkMint(
-  io: StarkIo,
-  attestor: string,
-  onStage: (stage: StarkStage) => void,
-): Promise<StarkMintPrepared> {
-  if (io.mode !== "tauri") throw new Error(DESKTOP_ONLY);
-  if (!isAddress(attestor)) throw new Error("Enter your attestor's address (0x and 40 hex characters).");
-  const unlisten = await io.listen(STARK_PROGRESS_EVENT, onStage);
-  try {
-    return await io.invoke<StarkMintPrepared>("membership_stark_mint", { attestor: attestor.trim() });
-  } finally {
-    unlisten();
-  }
 }
