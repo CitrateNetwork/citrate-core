@@ -51,7 +51,7 @@ const DESKTOP_ONLY = "The membership mint runs in the desktop app.";
  * comes from core's prepared operation. */
 export function mintSummary(r: PqMintReady): string[] {
   const lines = [
-    `Mint your Citrate membership to your member account ${r.account} (an ERC-4337 account that your ML-DSA-65 member key and your wallet key sign for).`,
+    `Mint your Citrate membership to your member account ${r.account}, which your ML-DSA-65 member key and your wallet key sign for.`,
     `It calls the membership contract ${r.mintContract} with a private membership proof made on this device (${Math.round(r.proofBytes / 1024)} KB, ${r.proveMs} ms).`,
     `Citrate's sponsor (paymaster ${r.paymaster}) pays the network fee. You pay nothing.`,
   ];
