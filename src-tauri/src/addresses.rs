@@ -531,4 +531,62 @@ mod tests {
             }
         }
     }
+
+    /// CUTOVER B-13: the TOK1B block-0 book (bookKind "tok1b", written by sync-addresses.py from
+    /// the X22 root book) has none of the r1007 contracts. It must load: before B-13 every accessor,
+    /// genesis_hash() included, panicked on it ("embedded 40204 address book is malformed").
+    /// The r1007-only pins read empty (not on this network); the shared pins read as written.
+    #[test]
+    fn a_tok1b_book_loads_without_the_r1007_pins() {
+        let a = |n: u8| format!("0x{}", format!("{n:02X}").repeat(20));
+        let json = serde_json::json!({
+            "chainId": 40204,
+            "genesisHash": format!("0x{}", "7C".repeat(32)),
+            "bookKind": "tok1b",
+            "addresses": {
+                "MemberSBTv2": a(0xC1), "AttestorRegistry": a(0xD1), "ValidatorRegistryV2": a(0xE2),
+                "PQAccountFactory": a(0xF1), "PQAccount": a(0xA1), "EntryPoint": a(0xE1),
+                "Paymaster": a(0xB1), "ModelRegistry": a(0x08), "WorkMarket": a(0x71),
+            }
+        })
+        .to_string();
+        set_thread_test_book(&json).expect("a TOK1B book loads");
+        assert_eq!(genesis_hash(), format!("0x{}", "7c".repeat(32)));
+        assert_eq!(citrate_member_sbt(), "");
+        assert_eq!(membership_stake_vault(), "");
+        assert_eq!(validator_registry(), "");
+        assert_eq!(citrate_wallet_factory(), "");
+        assert_eq!(contribution_accounting(), "");
+        assert_eq!(ipfs_incentives_v3(), None);
+        assert_eq!(model_registry(), a(0x08).to_ascii_lowercase());
+        assert_eq!(work_market(), Some(a(0x71).to_ascii_lowercase()).as_deref());
+        clear_thread_test_book();
+    }
+
+    /// CUTOVER B-13, fail closed both ways: an r1007 book (no bookKind) still needs every r1007
+    /// pin; a TOK1B book carrying one is a garbled mix; an unknown bookKind is refused.
+    #[test]
+    fn a_book_of_the_wrong_kind_is_refused() {
+        let a = |n: u8| format!("0x{}", format!("{n:02X}").repeat(20));
+        let g = format!("0x{}", "7c".repeat(32));
+        let r1007_without_sbt = serde_json::json!({
+            "chainId": 40204, "genesisHash": g,
+            "addresses": {
+                "MembershipStakeVault": a(0xAA), "ValidatorRegistry": a(0x22),
+                "CitrateWalletFactory": a(0x33), "ContributionAccounting": a(0x55),
+            }
+        });
+        assert!(set_thread_test_book(&r1007_without_sbt.to_string()).is_err());
+        let mixed = serde_json::json!({
+            "chainId": 40204, "genesisHash": g, "bookKind": "tok1b",
+            "addresses": { "CitrateMemberSBT": a(0x11), "ModelRegistry": a(0x08) }
+        });
+        assert!(set_thread_test_book(&mixed.to_string()).is_err());
+        let unknown = serde_json::json!({
+            "chainId": 40204, "genesisHash": g, "bookKind": "r1008",
+            "addresses": { "ModelRegistry": a(0x08) }
+        });
+        assert!(set_thread_test_book(&unknown.to_string()).is_err());
+        clear_thread_test_book();
+    }
 }
