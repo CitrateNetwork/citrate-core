@@ -79,7 +79,7 @@ ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
 SELF="$ROOT/scripts/ci/linux-native-acceptance.sh"
 HERE="$ROOT/scripts/ci/linux-native-acceptance"
 # shellcheck source=scripts/ci/linux-native-acceptance/ref-binary.sh
-. "$HERE/ref-binary.sh"
+. "$HERE/ref-binary.sh" || { echo "linux-native-acceptance: cannot load $HERE/ref-binary.sh" >&2; exit 2; }
 # shellcheck source=scripts/ci/lib/pidns.sh
 . "$ROOT/scripts/ci/lib/pidns.sh"
 
@@ -311,7 +311,8 @@ stage_and_enter() { # run deb deb_from ai ai_from quit [update-e2e dir]
   # under /tmp or /home, which the namespace hides.
   mkdir -p "$RUN/harness/scripts/ci/lib" "$RUN/harness/scripts/ci/linux-native-acceptance"
   cp "$SELF" "$RUN/harness/scripts/ci/" && cp "$ROOT/scripts/ci/lib/pidns.sh" "$RUN/harness/scripts/ci/lib/" &&
-    cp "$HERE/x11_windows.py" "$HERE/unseal-attempt.sh" "$HERE/node-rpc-probe.py" "$RUN/harness/scripts/ci/linux-native-acceptance/" || return 2
+    cp "$HERE/x11_windows.py" "$HERE/unseal-attempt.sh" "$HERE/node-rpc-probe.py" "$HERE/ref-binary.sh" \
+      "$RUN/harness/scripts/ci/linux-native-acceptance/" || return 2
   # K1L_RPC_PROBE=1: what the node must answer, from the network cut this checkout ships.
   local want_gen="" want_fp="" want_rev=""
   if [ "${K1L_RPC_PROBE:-0}" = 1 ]; then
