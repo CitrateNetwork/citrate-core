@@ -165,3 +165,131 @@ fn a_failed_start_names_the_reason_and_a_bounded_redacted_tail() {
         "bounded tail"
     );
 }
+
+// --- REVIEWER-T on #1636 (review 6271742367), non-blocking notes done in #1642. ---
+
+/// The six commands the webview can reach, by name.
+const COMMANDS: [&str; 6] = [
+    "agent_runtimes_list",
+    "agent_session_new",
+    "agent_session_prompt",
+    "agent_session_cancel",
+    "agent_session_events",
+    "agent_session_close",
+];
+
+/// Whether `stmt` is exactly `acp_chat_on()?;`.
+fn is_flag_check(stmt: &syn::Stmt) -> bool {
+    let syn::Stmt::Expr(syn::Expr::Try(t), Some(_)) = stmt else {
+        return false;
+    };
+    let syn::Expr::Call(c) = &*t.expr else {
+        return false;
+    };
+    let syn::Expr::Path(p) = &*c.func else {
+        return false;
+    };
+    c.args.is_empty() && p.qself.is_none() && p.path.is_ident("acp_chat_on")
+}
+
+#[test]
+fn every_acp_command_checks_the_flag_before_anything_else() {
+    let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src/lanes/l1/acp_chat.rs");
+    let src = std::fs::read_to_string(path).expect("read acp_chat.rs");
+    let file = syn::parse_file(&src).expect("acp_chat.rs parses");
+    let mut seen: Vec<String> = Vec::new();
+    for item in &file.items {
+        let syn::Item::Fn(f) = item else { continue };
+        let is_command = f.attrs.iter().any(|a| {
+            let segs: Vec<String> = a
+                .path()
+                .segments
+                .iter()
+                .map(|s| s.ident.to_string())
+                .collect();
+            segs == ["tauri", "command"]
+        });
+        if !is_command {
+            continue;
+        }
+        let name = f.sig.ident.to_string();
+        let first = f.block.stmts.first();
+        assert!(
+            first.is_some_and(is_flag_check),
+            "{name}: the first statement must be `acp_chat_on()?;`, so the webview cannot reach \
+             it while ACP_CHAT is off"
+        );
+        seen.push(name);
+    }
+    seen.sort();
+    let mut want: Vec<String> = COMMANDS.iter().map(|c| c.to_string()).collect();
+    want.sort();
+    assert_eq!(seen, want, "every registered ACP command is checked");
+}
+
+#[test]
+fn with_acp_chat_off_the_commands_refuse_and_say_why() {
+    // A session key this module opened, so only the flag can refuse it.
+    let key = "hermes:flag-off-probe";
+    remember_for_test(
+        key,
+        Opened {
+            route_label: "ag:hermes:0000000000000000".into(),
+            cloud: false,
+        },
+    );
+    let cancel = tauri::async_runtime::block_on(agent_session_cancel(key.into()));
+    let events = tauri::async_runtime::block_on(agent_session_events(key.into(), 0, 0));
+    forget(key, None);
+    for (what, r) in [("cancel", cancel.err()), ("events", events.err())] {
+        let why = r.unwrap_or_else(|| panic!("{what}: refused while ACP_CHAT is off"));
+        assert!(why.contains("ACP_CHAT"), "{what}: {why}");
+    }
+}
+
+#[test]
+fn a_route_ends_at_once_when_the_session_is_gone_before_its_exit_hook() {
+    use std::sync::atomic::{AtomicUsize, Ordering::SeqCst};
+    let ended = Arc::new(AtomicUsize::new(0));
+    let e = ended.clone();
+    let r = end_with_agent(
+        None::<fn(Box<dyn FnOnce() + Send>)>,
+        Box::new(move || {
+            e.fetch_add(1, SeqCst);
+        }),
+    );
+    assert_eq!(
+        ended.load(SeqCst),
+        1,
+        "the route is revoked now, not at close"
+    );
+    let why = r.expect_err("the start is refused: the agent is already gone");
+    assert!(why.contains("stopped while starting"), "{why}");
+}
+
+#[test]
+fn a_route_ends_when_the_agent_exits_and_not_before() {
+    use std::sync::atomic::{AtomicUsize, Ordering::SeqCst};
+    type Hook = Box<dyn FnOnce() + Send>;
+    let ended = Arc::new(AtomicUsize::new(0));
+    let e = ended.clone();
+    let held: Arc<Mutex<Option<Hook>>> = Arc::new(Mutex::new(None));
+    let h = held.clone();
+    end_with_agent(
+        Some(move |f: Hook| {
+            *h.lock().unwrap() = Some(f);
+        }),
+        Box::new(move || {
+            e.fetch_add(1, SeqCst);
+        }),
+    )
+    .expect("a live session keeps its route");
+    assert_eq!(ended.load(SeqCst), 0, "live: the route stays");
+    let hook = held
+        .lock()
+        .unwrap()
+        .take()
+        .expect("the hook was registered");
+    hook();
+    assert_eq!(ended.load(SeqCst), 1, "exited: the route is revoked once");
+}

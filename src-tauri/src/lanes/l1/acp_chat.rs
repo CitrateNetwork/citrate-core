@@ -263,6 +263,18 @@ pub fn describe_failure(f: &citrate_acp_host::StartFailure) -> String {
     out
 }
 
+/// Ties `end` (the route's revocation) to the agent's life through `register` (the session's
+/// `on_exit`, which runs it at once when the agent has exited already).
+pub fn end_with_agent<F>(register: Option<F>, end: Box<dyn FnOnce() + Send>) -> Result<(), String>
+where
+    F: FnOnce(Box<dyn FnOnce() + Send>),
+{
+    if let Some(r) = register {
+        r(end);
+    }
+    Ok(())
+}
+
 fn homes_for_app<R: tauri::Runtime>(app: &tauri::AppHandle<R>) -> Result<AgentHomes, String> {
     use tauri::Manager;
     let data = app.path().app_data_dir().map_err(|e| e.to_string())?;
@@ -378,11 +390,12 @@ fn open_hermes<R: tauri::Runtime>(
         },
     );
     // The route ends with the agent, whatever ends it.
-    if let Some(s) = rt::session(&key) {
-        let p: Arc<ModelProxy> = proxy.clone();
-        let l = label.clone();
-        s.on_exit(Box::new(move || p.revoke_session(&l)));
-    }
+    let p: Arc<ModelProxy> = proxy.clone();
+    let l = label.clone();
+    end_with_agent(
+        rt::session(&key).map(|s| move |f| s.on_exit(f)),
+        Box::new(move || p.revoke_session(&l)),
+    )?;
     let (work_path, branch, work_reason) = work_of(work.as_ref(), &home);
     Ok(SessionOpened {
         session_id: key,
