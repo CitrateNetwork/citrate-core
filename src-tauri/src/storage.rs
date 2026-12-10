@@ -690,7 +690,10 @@ pub struct BondCommitments {
 /// (Poseidon-BN254 Merkle / sponge + keccak). Byte-exactness is pinned by a storage_tests vector
 /// check against citrate-commd's frozen `commd_frozen_v1.rs` — a mismatch would register a
 /// slashable bond, so this is a hard gate, not a nicety.
-#[cfg_attr(not(test), allow(dead_code))] // S2.2 groundwork; no caller until bonds go live
+///
+/// Test-only since 0.6.0 (B21: no BN254 code in the app; citrate-commd is a dev-dependency). When
+/// S2.2 wires a caller, the commitment scheme is decided again under the PQ policy first.
+#[cfg(test)]
 pub fn bond_commitments(bytes: &[u8]) -> BondCommitments {
     BondCommitments {
         comm_d: citrate_commd::compute_comm_d(bytes),
