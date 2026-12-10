@@ -141,11 +141,11 @@ grep -E "  $A\$" src-tauri/runtime-deps.sha256 | (cd /tmp/rd && shasum -a 256 -c
 install -m 755 "/tmp/rd/$A" src-tauri/binaries/mem-mcp-x86_64-unknown-linux-gnu
 ```
 
-**comms-member-daemon 250d1fc2 (L4-WP07, L9-WP12) is staged the same way.** Its x86_64 pin was built on the same
-GitHub-hosted ubuntu-22.04 image (sidecar-pins.yml run 48375328063), so it embeds that runner's build root:
+**comms-member-daemon 6386e571 (L0-WP18g; 250d1fc2 + the #97 release profile) is staged the same way.** Its x86_64 pin was built on the same
+GitHub-hosted ubuntu-22.04 image (sidecar-pins.yml run 48484115887), so it embeds that runner's build root:
 
 ```bash
-A=comms-member-daemon-x86_64-unknown-linux-gnu-250d1fc20d0f-sha256-66839d9a3eb9dbba0a30837e87c36ecc7f578b2f4d46202d1c038969fcc305a5
+A=comms-member-daemon-x86_64-unknown-linux-gnu-6386e5710fae-sha256-9fa257d42deeeed74f4ea125ed985e4794ddc3e66146182ce361cdf96aa40e92
 gh release download runtime-deps --repo CitrateNetwork/citrate-core --pattern "$A" --dir /tmp/rd
 grep -E "  $A\$" src-tauri/runtime-deps.sha256 | (cd /tmp/rd && shasum -a 256 -c --strict)
 install -m 755 "/tmp/rd/$A" src-tauri/binaries/comms-member-daemon-x86_64-unknown-linux-gnu

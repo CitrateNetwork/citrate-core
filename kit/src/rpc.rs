@@ -25,8 +25,9 @@
 use serde_json::{json, Value};
 
 /// The live Citrate RPC endpoint (chain id 40204). Rule 1: real endpoint, real
-/// reads/broadcast — no mocked chain data.
-pub const CITRATE_RPC_URL: &str = "https://rpc.citrate.ai";
+/// reads/broadcast — no mocked chain data. The build flavour sets it (`crate::flavor`):
+/// rpc.citrate.ai in a release build, the loopback devnet tunnel in a devnet QA build.
+pub const CITRATE_RPC_URL: &str = crate::flavor::CHAIN_RPC_URL;
 
 /// The Citrate chain id used for EIP-155 replay protection.
 pub const CITRATE_CHAIN_ID: u64 = 40204;

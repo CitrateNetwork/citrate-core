@@ -9,4 +9,6 @@ declare const __APP_VERSION__: string;
 interface ImportMetaEnv {
   /** FL round cards (0.5.2): "1" turns them on at build time; anything else is OFF. */
   readonly VITE_FL_ROUND_CARDS?: string;
+  /** "devnet" in the devnet QA build only (with the Rust `devnet-flavor` feature); unset in a release. */
+  readonly VITE_CITRATE_FLAVOR?: string;
 }

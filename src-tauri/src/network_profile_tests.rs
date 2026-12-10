@@ -703,9 +703,10 @@ fn k6_network_literals_in_rust(src: &str) -> Vec<String> {
 }
 
 /// The two definitions every path reads; `the_kit_rpc_constants_match_the_active_profile` pins
-/// them to the active profile.
+/// them to the active profile. The RPC URL is the release flavour's (kit/src/flavor.rs, read by
+/// `rpc::CITRATE_RPC_URL`); the devnet flavour's loopback URL is not a production literal.
 const K6_PINNED_DEFINITIONS: &[(&str, &str)] = &[
-    ("kit/src/rpc.rs", "pub const CITRATE_RPC_URL: &str = \"https://rpc.citrate.ai\";"),
+    ("kit/src/flavor.rs", "pub const CHAIN_RPC_URL: &str = \"https://rpc.citrate.ai\";"),
     ("kit/src/rpc.rs", "pub const CITRATE_CHAIN_ID: u64 = 40204;"),
 ];
 

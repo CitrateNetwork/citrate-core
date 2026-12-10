@@ -25,13 +25,13 @@ use std::path::{Path, PathBuf};
 use serde::{Deserialize, Serialize};
 
 /// The bundle id every app-owned folder is named after (`tauri.conf.json` identifier).
-pub(crate) const BUNDLE_ID: &str = "ai.citrate.core";
+pub(crate) const BUNDLE_ID: &str = citrate_core_kit::flavor::APP_IDENTIFIER;
 /// The phrase the member types to confirm.
 pub(crate) const CONFIRM_PHRASE: &str = "delete my local data";
 /// The second phrase that also deletes the wallet.
 pub(crate) const WALLET_CONFIRM_PHRASE: &str = "delete my wallet";
 
-const LEGACY_SERVICE: &str = "ai.citrate.core";
+pub(crate) const LEGACY_SERVICE: &str = citrate_core_kit::flavor::KEYRING_SERVICE;
 const CUSTODY_SERVICE: &str = crate::CUSTODY_KEYRING_SERVICE;
 /// Files in the data dir that hold the wallet vault.
 const WALLET_FILES: &[&str] = &["custody.enc", "custody.enc.tmp"];
