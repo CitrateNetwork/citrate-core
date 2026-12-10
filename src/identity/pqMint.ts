@@ -1,11 +1,11 @@
 // =====================================================================
-// citrate-core — TOK1B membership mint from the member's post-quantum account (owner R8 item 5)
+// citrate-core — TOK1B membership mint from the member's PQAccount (ERC-4337, ML-DSA-65 + wallet key; owner R8 item 5)
 //
 // Core (src-tauri/src/lanes/l0/membership_pq_mint.rs) proves membership on this device, builds the
 // mint as a UserOperation from the member's hybrid PQAccount, has Citrate's sponsor pay for it, and
 // opens ONE personal_sign ceremony over the operation's hash. This file holds the wire types, the
 // plain-language summary the member approves (HIC-1), and thin calls. It never sees a key: the
-// wallet signs inside the ceremony approval, and the post-quantum key signs in core only after core
+// wallet signs inside the ceremony approval, and the ML-DSA-65 member key signs in core only after core
 // checked that wallet signature over the same hash.
 // =====================================================================
 import type { CeremonyView } from "../bridge/types";
@@ -51,13 +51,13 @@ const DESKTOP_ONLY = "The membership mint runs in the desktop app.";
  * comes from core's prepared operation. */
 export function mintSummary(r: PqMintReady): string[] {
   const lines = [
-    `Mint your Citrate membership to your post-quantum account ${r.account}.`,
+    `Mint your Citrate membership to your member account ${r.account} (an ERC-4337 account that your ML-DSA-65 member key and your wallet key sign for).`,
     `It calls the membership contract ${r.mintContract} with a private membership proof made on this device (${Math.round(r.proofBytes / 1024)} KB, ${r.proveMs} ms).`,
     `Citrate's sponsor (paymaster ${r.paymaster}) pays the network fee. You pay nothing.`,
   ];
-  if (r.deploying) lines.push("This first operation also creates your post-quantum account on the network.");
+  if (r.deploying) lines.push("This first operation also creates your member account on the network.");
   lines.push(
-    `Approving signs operation ${r.userOpHash} with your wallet key and this device's post-quantum key, then sends it. The Signature Ceremony shows the same hash.`,
+    `Approving signs operation ${r.userOpHash} with your wallet key and this device's ML-DSA-65 member key, then sends it. The Signature Ceremony shows the same hash.`,
   );
   return lines;
 }
@@ -66,15 +66,15 @@ export function mintSummary(r: PqMintReady): string[] {
  * sponsor pays for the mint only for an account registered with a verified identity. */
 export function bindSummary(r: PqBindReady): string[] {
   return [
-    `Register your post-quantum account ${r.account} with your Citrate identity, so Citrate's sponsor can pay for your membership mint.`,
+    `Register your member account ${r.account} with your Citrate identity, so Citrate's sponsor can pay for your membership mint.`,
     "No funds move and nothing is sent to the network: identity checks the account's signature and records the link.",
-    `Approving signs ${r.digest ?? ""} with your wallet key and this device's post-quantum key. The Signature Ceremony shows the same hash.`,
+    `Approving signs ${r.digest ?? ""} with your wallet key and this device's ML-DSA-65 member key. The Signature Ceremony shows the same hash.`,
   ];
 }
 
 /** The recovery warning for an account without guardians (ADR PQB-12). */
 export const NO_GUARDIANS_WARNING =
-  "Your post-quantum account has no recovery guardians yet. Its key is kept only in this device's keychain: if that is lost, the account and the membership minted to it cannot be recovered.";
+  "Your member account has no recovery guardians yet. Its ML-DSA-65 key is kept only in this device's keychain: if that is lost, the account and the membership minted to it cannot be recovered.";
 
 export async function loadPqAccount(io: StarkIo): Promise<PqAccountView> {
   if (io.mode !== "tauri") throw new Error(DESKTOP_ONLY);

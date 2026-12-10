@@ -61,7 +61,7 @@ export interface StarkMembershipViewProps {
   error: string | null;
   busy: boolean;
   stage: StarkStage | null;
-  /** The member's post-quantum account (null while loading or when the network has none). */
+  /** The member's PQAccount (null while loading or when the network has none). */
   account: PqAccountView | null;
   /** A mint waiting for the member's approval. */
   ready: PqMintReady | null;
@@ -116,13 +116,13 @@ export function StarkMembershipView(p: StarkMembershipViewProps) {
           <div style={note} data-testid="pq-account">
             {p.account?.address ? (
               <>
-                Your post-quantum account:{" "}
+                Your member account:{" "}
                 <span className="mono" title={p.account.address}>
                   {shortHex(p.account.address)}
                 </span>
               </>
             ) : (
-              "Your post-quantum account is made on this device with your first mint (its key is sealed here; your wallet key co-signs)."
+              "Your member account is made on this device with your first mint (its ML-DSA-65 key is sealed here; your wallet key co-signs)."
             )}
           </div>
           <div style={{ ...note, color: "var(--warn)" }} data-testid="pq-no-guardians">
@@ -143,7 +143,7 @@ export function StarkMembershipView(p: StarkMembershipViewProps) {
       )}
       {p.binding && (
         <div style={{ display: "flex", flexDirection: "column", gap: 8 }} data-testid="pq-bind-confirm">
-          <div style={{ fontSize: 13.5, fontWeight: 500 }}>Register your post-quantum account?</div>
+          <div style={{ fontSize: 13.5, fontWeight: 500 }}>Register your member account?</div>
           {bindSummary(p.binding).map((line) => (
             <div key={line} style={{ ...note, wordBreak: "break-all" }}>
               {line}

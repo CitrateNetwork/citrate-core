@@ -118,19 +118,19 @@ fn parse_addr(v: &Value) -> Option<[u8; 20]> {
 /// name exactly this account on this chain.
 pub fn check_bind_answer(body: &str, account: &[u8; 20], chain_id: u64) -> Result<(), String> {
     let v: Value = serde_json::from_str(body)
-        .map_err(|_| "identity's answer about your post-quantum account is not JSON".to_string())?;
+        .map_err(|_| "identity's answer about your member account is not JSON".to_string())?;
     let bound = parse_addr(&v["account"]).ok_or_else(|| {
-        "identity's answer about your post-quantum account names no account".to_string()
+        "identity's answer about your member account names no account".to_string()
     })?;
     if v["chainId"].as_u64() != Some(chain_id) {
         return Err(
-            "identity's binding of your post-quantum account is for another network; nothing was proved or sent"
+            "identity's binding of your member account is for another network; nothing was proved or sent"
                 .into(),
         );
     }
     if bound != *account {
         return Err(format!(
-            "your Citrate identity is already bound to another post-quantum account ({}), not this device's ({}); nothing was proved or sent",
+            "your Citrate identity is already bound to another member account ({}), not this device's ({}); nothing was proved or sent",
             hex0x(&bound),
             hex0x(account)
         ));
@@ -155,7 +155,7 @@ pub fn read_binding(
 pub fn bind_error(e: AuthError) -> String {
     let cause = match e {
         AuthError::NotSignedIn | AuthError::Unauthorized => {
-            "Sign in to your Citrate identity first: Citrate's sponsor pays for the mint only for a verified member whose post-quantum account is registered with their identity".to_string()
+            "Sign in to your Citrate identity first: Citrate's sponsor pays for the mint only for a verified member whose member account is registered with their identity".to_string()
         }
         AuthError::Rejected(409) => {
             "identity has this account or your identity bound to another one".to_string()
@@ -170,13 +170,13 @@ pub fn bind_error(e: AuthError) -> String {
             "identity refused the request (the approval may have expired); start again".to_string()
         }
         AuthError::Rejected(403) => {
-            "identity says this app may not register post-quantum accounts".to_string()
+            "identity says this app may not register member accounts".to_string()
         }
         AuthError::Rejected(429) => {
             "too many registration attempts; wait an hour and try again".to_string()
         }
         AuthError::Rejected(503) => {
-            "post-quantum account registration is not available on identity right now".to_string()
+            "member account registration is not available on identity right now".to_string()
         }
         AuthError::Rejected(s) => format!("identity answered {s}"),
         AuthError::Network => "Core could not reach identity".to_string(),

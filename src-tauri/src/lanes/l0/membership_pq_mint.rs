@@ -321,7 +321,7 @@ fn take_bind_at(id: &str, now: u64) -> Result<PendingBind, String> {
 fn require_bound(state: Result<BindState, String>) -> Result<(), String> {
     match state? {
         BindState::Bound => Ok(()),
-        BindState::Unbound => Err("Register your post-quantum account with your Citrate identity first: Citrate's sponsor pays for the mint only for a verified member whose account is registered; nothing was proved or sent.".into()),
+        BindState::Unbound => Err("Register your member account with your Citrate identity first: Citrate's sponsor pays for the mint only for a verified member whose account is registered; nothing was proved or sent.".into()),
     }
 }
 

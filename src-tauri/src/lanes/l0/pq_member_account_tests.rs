@@ -530,7 +530,7 @@ fn a_deployed_account_sends_its_creation_as_sponsor_context() {
 #[test]
 fn foreign_code_at_the_account_address_is_refused() {
     let (out, seen, _) = run_prepare(vec![0x60, 0x00]);
-    assert!(out.unwrap_err().contains("not a post-quantum account"));
+    assert!(out.unwrap_err().contains("not a PQAccount clone"));
     assert!(seen.is_empty(), "no service was asked");
 }
 

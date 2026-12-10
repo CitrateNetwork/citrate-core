@@ -162,7 +162,7 @@ fn the_binding_is_read_strictly() {
         40204,
     )
     .expect_err("another account");
-    assert!(other.contains("another post-quantum account"), "{other}");
+    assert!(other.contains("another member account"), "{other}");
     assert!(
         read_binding(Ok(answer(mine, 1)), &a.address, 40204).is_err(),
         "another chain"

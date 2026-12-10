@@ -360,7 +360,7 @@ pub fn is_deployed<T: RpcTransport>(
         Ok(true)
     } else {
         Err(format!(
-            "the address {} holds code that is not a post-quantum account of this network; Core will not use it",
+            "the address {} holds code that is not a PQAccount clone of this network's implementation; Core will not use it",
             hex0x(account)
         ))
     }
@@ -666,13 +666,13 @@ pub fn complete_signature_for(
         );
     }
     if account.config.signers.first() != Some(&key.public_key_hash()) {
-        return Err("the post-quantum key on this device is not this account's signer".into());
+        return Err("the ML-DSA-65 member key on this device is not this account's signer".into());
     }
     let sig = key
         .sign_digest(ctx, hash)
-        .map_err(|e| format!("the post-quantum signature failed: {e}"))?;
+        .map_err(|e| format!("the ML-DSA-65 signature failed: {e}"))?;
     if !verify_digest(key.public_key(), ctx.bytes(), hash, &sig) {
-        return Err("the post-quantum signature did not verify; nothing was sent".into());
+        return Err("the ML-DSA-65 signature did not verify; nothing was sent".into());
     }
     Ok(encode_signature(&[PqSigPart {
         index: 0,

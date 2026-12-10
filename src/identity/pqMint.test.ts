@@ -65,13 +65,13 @@ describe("mintSummary", () => {
     expect(s).toContain(READY.mintContract);
     expect(s).toContain(`paymaster ${READY.paymaster}`);
     expect(s).toContain("You pay nothing");
-    expect(s).toContain("creates your post-quantum account");
+    expect(s).toContain("creates your member account");
     expect(s).toContain(READY.userOpHash);
     expect(s).toContain("613 KB");
   });
 
   it("does not claim a deployment for a deployed account", () => {
-    expect(mintSummary({ ...READY, deploying: false }).join("\n")).not.toContain("creates your post-quantum account");
+    expect(mintSummary({ ...READY, deploying: false }).join("\n")).not.toContain("creates your member account");
   });
 
   it("warns plainly that there is no recovery without guardians", () => {

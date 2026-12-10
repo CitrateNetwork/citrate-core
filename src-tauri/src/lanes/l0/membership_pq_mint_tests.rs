@@ -132,7 +132,7 @@ fn mint_prepare_refuses_until_identity_shows_the_binding() {
     use crate::lanes::l0::pq_account_binding::BindState;
     require_bound(Ok(BindState::Bound)).expect("bound");
     let e = require_bound(Ok(BindState::Unbound)).expect_err("unbound");
-    assert!(e.contains("Register your post-quantum account"), "{e}");
+    assert!(e.contains("Register your member account"), "{e}");
     assert!(e.contains("nothing was proved or sent"), "{e}");
     let e = require_bound(Err("Sign in first".into())).expect_err("passes the cause on");
     assert_eq!(e, "Sign in first");
