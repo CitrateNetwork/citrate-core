@@ -85,6 +85,17 @@ fn granted_read_write(store: &GrantStore, root: &Path) -> bool {
     live(Access::Read) && live(Access::Write)
 }
 
+/// L1-WP09: the default workspace when it exists as a real folder and is granted read and write
+/// (never created or granted here: read only). `None` otherwise; an ACP chat session then runs in
+/// the agent's own home with no worktree.
+pub(crate) fn granted_workspace(home: &Path, store: &GrantStore) -> Option<PathBuf> {
+    let ws = workspace_path(home).ok()?;
+    if !ws.is_dir() {
+        return None;
+    }
+    granted_read_write(store, &ws).then_some(ws)
+}
+
 /// First run's workspace step. `record` writes the HIC outbox record and `push` sends the new
 /// grant document to open sessions (the app passes the same functions Settings uses).
 pub(crate) fn ensure_workspace(

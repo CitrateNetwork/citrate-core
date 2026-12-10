@@ -80,3 +80,13 @@ debug-assertions = false
 [profile.dev.package.p3-util]
 opt-level = 3
 debug-assertions = false
+
+# L0-WP24h (lead decision 2026-12-10): the cheap release settings for the app binary. At main
+# 68193914 macOS bin/citrate-core was 62.7 MB against release/budgets.json's 61.0 MB row with no
+# release options set. Stripped symbols, one codegen unit and thin LTO (fat LTO's link time on the
+# app was judged too costly); panic stays unwind and opt-level stays 3. Applies to every release
+# binary of this workspace. scripts/release-profile.test.mjs fails if a setting leaves.
+[profile.release]
+strip = "symbols"
+codegen-units = 1
+lto = "thin"

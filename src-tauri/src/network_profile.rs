@@ -166,6 +166,23 @@ pub struct FlCoordinator {
     pub operator: String,
     /// The operator's address on the network (`0x` + 40 hex, returned lowercase).
     pub operator_address: String,
+    /// L0-WP02k (seam for L8): the coordinator's ML-DSA-65 catalogue public key (`0x` + 1952
+    /// bytes hex, returned lowercase), the post-quantum half of the hybrid catalogue signature.
+    /// Absent = not pinned yet; the L8 verifier then refuses every catalogue (fails closed).
+    #[serde(default)]
+    pub operator_mldsa_pub: Option<String>,
+}
+
+/// Length in bytes of an ML-DSA-65 public key (FIPS 204).
+pub const MLDSA65_PUBLIC_KEY_LEN: usize = 1952;
+
+/// `0x` + exactly [`MLDSA65_PUBLIC_KEY_LEN`] bytes of hex, returned lowercase.
+fn check_mldsa65_pub(raw: &str) -> Option<String> {
+    let hex = raw.strip_prefix("0x")?;
+    if hex.len() != MLDSA65_PUBLIC_KEY_LEN * 2 || !hex.bytes().all(|b| b.is_ascii_hexdigit()) {
+        return None;
+    }
+    Some(format!("0x{}", hex.to_ascii_lowercase()))
 }
 
 /// Why [`NetworkProfile::fl_coordinator`] has nothing to return when a profile publishes none.
@@ -587,6 +604,22 @@ pub fn profile_for_genesis(genesis: &str) -> Option<&'static NetworkProfile> {
     })
 }
 
+/// Tests outside this module (flavor_wiring_tests): the embedded profiles file.
+#[cfg(test)]
+pub(crate) const PROFILES_JSON_FOR_TESTS: &str = PROFILES_JSON;
+
+/// Tests outside this module: the active profile of `json`, checked against the embedded
+/// genesis table.
+#[cfg(test)]
+pub(crate) fn ready_active_from_json_for_tests(json: &str) -> Result<ReadyNetwork, ProfileError> {
+    let (active, profiles) = parse(json)?;
+    let p = profiles
+        .iter()
+        .find(|p| p.id == active)
+        .ok_or_else(|| ProfileError::UnknownProfile(active.clone()))?;
+    p.ready_with(node_genesis_profiles()?)
+}
+
 /// The network this build targets, with every value set and checked. Fails closed.
 pub fn active_ready() -> Result<ReadyNetwork, ProfileError> {
     active()?.ready()
@@ -609,6 +642,17 @@ fn is_lower_hex_nonzero(s: &str, len: usize) -> bool {
     s.len() == len
         && s.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
         && s.bytes().any(|b| b != b'0')
+}
+
+/// `http://127.0.0.1:<port>` exactly (an optional trailing `/`): the devnet QA tunnel.
+fn is_loopback_http(v: &str) -> bool {
+    let Some(rest) = v.strip_prefix("http://127.0.0.1:") else {
+        return false;
+    };
+    let port = rest.strip_suffix('/').unwrap_or(rest);
+    !port.is_empty()
+        && port.bytes().all(|b| b.is_ascii_digit())
+        && port.parse::<u16>().map(|p| p > 0).unwrap_or(false)
 }
 
 /// `noise_<64 hex>@<host>:<port>`, the form the node verifies at the Noise handshake.
@@ -694,10 +738,20 @@ impl NetworkProfile {
                 self.id
             )
         })?;
+        let operator_mldsa_pub = match &c.operator_mldsa_pub {
+            None => None,
+            Some(raw) => Some(check_mldsa65_pub(raw).ok_or_else(|| {
+                format!(
+                    "{}: flCoordinator.operatorMldsaPub is not an ML-DSA-65 public key (0x + {} bytes hex)",
+                    self.id, MLDSA65_PUBLIC_KEY_LEN
+                )
+            })?),
+        };
         Ok(FlCoordinator {
             url: c.url.clone(),
             operator: operator.to_string(),
             operator_address,
+            operator_mldsa_pub,
         })
     }
 
@@ -811,6 +865,9 @@ impl NetworkProfile {
             let v = v.clone().unwrap_or_default();
             match v.strip_prefix("https://") {
                 Some(host) if !host.is_empty() && !host.contains(char::is_whitespace) => Ok(v),
+                // A devnet QA build (kit flavor.rs) may name its loopback SSH tunnel in plain
+                // http; a release build never accepts plain http.
+                _ if citrate_core_kit::flavor::IS_DEVNET && is_loopback_http(&v) => Ok(v),
                 _ => Err(invalid(field, format!("{v:?} is not an https URL"))),
             }
         };

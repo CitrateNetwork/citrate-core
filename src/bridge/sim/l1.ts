@@ -23,5 +23,14 @@ export function simAcp(_host: SimHost): AcpDomain {
     // L1-WP20c: avatar files live in the desktop app's data folder; the preview keeps none.
     avatarSave: no("avatarSave"),
     avatarRead: no("avatarRead"),
+    // L1-WP09: the preview has no ACP host and no agent binaries, so no harness runs and no session
+    // starts; the chat keeps its other providers.
+    runtimesList: no("runtimesList"),
+    sessionNew: no("sessionNew"),
+    sessionPrompt: no("sessionPrompt"),
+    sessionCancel: no("sessionCancel"),
+    sessionEvents: no("sessionEvents"),
+    sessionClose: no("sessionClose"),
+    permissionDecide: no("permissionDecide"),
   };
 }

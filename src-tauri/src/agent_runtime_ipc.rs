@@ -52,6 +52,35 @@ pub enum Installed {
     /// A Node agent: its entry script path and sha256 come from the lock row's `entry`, and it
     /// runs on Core's pinned Node with Core's preload.
     FromLock,
+    /// L1-WP09: an agent that ships inside Core's signed app bundle (lock `delivery: "bundled"`,
+    /// today only Hermes, the `hermes` externalBin next to Core's own executable). Its trust root
+    /// is the bundle signature, the same as the HTTP sidecar Core already runs from that file; the
+    /// launch hashes the file when it is prepared and the host checks that hash again just before
+    /// the spawn, so a file swapped in between is refused.
+    Bundled { binary: PathBuf },
+}
+
+/// The variable naming the model Hermes's route is bound to (agent-runtime `acp_main::ROUTE_MODEL_ENV`).
+pub const ROUTE_MODEL_ENV: &str = "CITRATE_ROUTE_MODEL";
+/// The variable naming the file that holds Hermes's ACP system prompt (agent-runtime
+/// `acp_main::PROMPT_FILE_ENV`); Core writes the file inside the agent's home.
+pub const PROMPT_FILE_ENV: &str = "CITRATE_HERMES_ACP_PROMPT_FILE";
+/// The largest system prompt Hermes reads over ACP (agent-runtime `acp_main::MAX_PROMPT_BYTES`).
+pub const MAX_PROMPT_BYTES: usize = 64 * 1024;
+/// Where the prompt file sits inside the agent's home.
+const PROMPT_DIR: &str = ".citrate";
+const PROMPT_FILE: &str = "acp-system-prompt.md";
+
+/// The lock row's `delivery` for `id` (`bundled`, `signed_component`, ...).
+pub fn lock_delivery(lock_json: &str, id: &str) -> Result<String, String> {
+    let lock: Value =
+        serde_json::from_str(lock_json).map_err(|e| format!("agents.lock.json: {e}"))?;
+    lock["agents"]
+        .as_array()
+        .and_then(|rows| rows.iter().find(|r| r["id"].as_str() == Some(id)))
+        .and_then(|r| r["delivery"].as_str())
+        .map(String::from)
+        .ok_or_else(|| format!("\"{id}\" has no delivery in agents.lock.json"))
 }
 
 /// The model route of one session: the proxy grant and the model it is bound to.
@@ -80,6 +109,38 @@ struct Confine {
     runtime_dir: Option<PathBuf>,
     /// The agent's home (the launch folder is the launch's current `cwd`, read at each check).
     home: PathBuf,
+    /// L1-WP09: the pinned file is Core's own bundled binary, not a file in the install folder.
+    bundled: bool,
+}
+
+/// A bundled agent's binary must be an absolute path to a regular file (never a link) that is not
+/// inside the agent's home or the folder the launch runs in.
+fn check_bundled_binary(id: &str, binary: &Path, deny: &[(&str, &Path)]) -> Result<(), String> {
+    if !binary.is_absolute() {
+        return Err(format!(
+            "{id}: the bundled binary {} is not an absolute path; not started",
+            binary.display()
+        ));
+    }
+    let meta = std::fs::symlink_metadata(binary)
+        .map_err(|e| format!("{id}: the bundled binary {}: {e}", binary.display()))?;
+    if !meta.file_type().is_file() {
+        return Err(format!(
+            "{id}: the bundled binary {} is not a regular file; not started",
+            binary.display()
+        ));
+    }
+    for (what, dir) in deny {
+        let inside = |d: &Path| binary.starts_with(d);
+        let canon = dir.canonicalize().ok();
+        if inside(dir) || canon.as_deref().is_some_and(inside) {
+            return Err(format!(
+                "{id}: the bundled binary {} is inside {what}; not started",
+                binary.display()
+            ));
+        }
+    }
+    Ok(())
 }
 
 impl Launch {
@@ -92,6 +153,15 @@ impl Launch {
             ("the agent's home", c.home.as_path()),
             ("the launch folder", self.cwd.as_path()),
         ];
+        if c.bundled {
+            if c.runtime_dir.is_some() || self.spec.runtime.is_some() {
+                return Err(format!(
+                    "{}: a bundled agent runs no separate runtime; not started",
+                    self.spec.id
+                ));
+            }
+            return check_bundled_binary(&self.spec.id, &self.spec.pinned_file, &deny);
+        }
         c.layout
             .check_launchable(&c.agent_dir, &self.spec.pinned_file, &deny)?;
         match (&c.runtime_dir, &self.spec.runtime) {
@@ -193,6 +263,16 @@ fn wire_route(
                 .map_err(|e| e.to_string())?;
             Ok(vec![])
         }
+        // L1-WP09: Hermes reads its route from the launch environment only (agent-runtime
+        // `acp_main::route_from`): the base URL and token come from `launch_env`, the model here.
+        // Nothing is written into its home.
+        "hermes" => {
+            let model = route.model.trim();
+            if model.is_empty() || model.len() > 200 || model.chars().any(char::is_control) {
+                return Err("hermes: the route's model is not a model id".into());
+            }
+            Ok(vec![(ROUTE_MODEL_ENV.to_string(), model.to_string())])
+        }
         other => Err(format!(
             "{other} has no proxy wiring yet; it can use only its own sign-in"
         )),
@@ -204,6 +284,8 @@ fn route_path(id: &str) -> Option<&'static str> {
     match id {
         "claude" => Some("/v1/messages"),
         "codex" => Some("/v1/responses"),
+        // L1-WP09: Hermes speaks Chat Completions (lock `wire: "chat"`).
+        "hermes" => Some("/v1/chat/completions"),
         _ => None,
     }
 }
@@ -276,6 +358,22 @@ fn prepare_launch_unchecked(
             ("native", Installed::Native { binary, sha256 }) => {
                 (binary.clone(), binary.clone(), *sha256, None, None, vec![])
             }
+            ("native", Installed::Bundled { binary }) => {
+                if lock_delivery(lock_json, id)? != "bundled" {
+                    return Err(format!(
+                        "{id}: the lock does not deliver this agent in Core's bundle; not started"
+                    ));
+                }
+                check_bundled_binary(id, binary, &[("the agent's home", home.as_path())])?;
+                let sha256 = citrate_acp_host::registry::sha256_file(binary)
+                    .map_err(|e| format!("{id}: cannot read {}: {e}", binary.display()))?;
+                (binary.clone(), binary.clone(), sha256, None, None, vec![])
+            }
+            (_, Installed::Bundled { .. }) => {
+                return Err(format!(
+                    "{id}: only a native agent ships in Core's bundle; not started"
+                ))
+            }
             ("native", Installed::FromLock) => {
                 return Err(format!(
                     "{id}: a native agent needs its installed binary; not started"
@@ -340,6 +438,7 @@ fn prepare_launch_unchecked(
         agent_dir,
         runtime_dir,
         home: home.clone(),
+        bundled: matches!(installed, Installed::Bundled { .. }),
     };
     let mut launch = Launch {
         spec,
@@ -619,7 +718,7 @@ pub enum WorktreeOutcome {
 }
 
 impl WorktreeOutcome {
-    fn of(r: Result<Closed, String>) -> Self {
+    pub(crate) fn of(r: Result<Closed, String>) -> Self {
         match r {
             Ok(Closed::Removed) => WorktreeOutcome::Removed,
             Ok(Closed::Kept {
@@ -655,6 +754,66 @@ fn close_report(session: &str, p: &Placed) -> Option<WorktreeClose> {
         session: session.to_string(),
         outcome: WorktreeOutcome::of(r),
     })
+}
+
+/// L1-WP09: checks Hermes's ACP system prompt (non-empty, at most [`MAX_PROMPT_BYTES`], no
+/// credential shape) before anything is written.
+pub fn check_system_prompt(prompt: &str) -> Result<(), String> {
+    if prompt.trim().is_empty() {
+        return Err("the system prompt is empty".into());
+    }
+    if prompt.len() > MAX_PROMPT_BYTES {
+        return Err(format!(
+            "the system prompt is larger than {MAX_PROMPT_BYTES} bytes"
+        ));
+    }
+    if crate::telemetry::has_vendor_key_shape(prompt) {
+        return Err("refused: the system prompt carries a credential shape".into());
+    }
+    Ok(())
+}
+
+/// L1-WP09: the launch of the bundled Hermes over ACP (`hermes --acp`, lock row `hermes`) with
+/// its route and its system prompt. The prompt is written to `<home>/.citrate/` (no-follow, inside
+/// the agent's own home) and named by [`PROMPT_FILE_ENV`]; the route's model by
+/// [`ROUTE_MODEL_ENV`]; the base URL and route token by `launch_env`.
+pub fn prepare_hermes_launch(
+    homes: &AgentHomes,
+    binary: &Path,
+    lock_json: &str,
+    inherited: impl Iterator<Item = (String, String)>,
+    route: Route<'_>,
+    system_prompt: &str,
+) -> Result<Launch, String> {
+    check_system_prompt(system_prompt)?;
+    let mut l = prepare_launch(
+        homes,
+        "hermes",
+        &Installed::Bundled {
+            binary: binary.to_path_buf(),
+        },
+        lock_json,
+        inherited,
+        Some(route),
+    )?;
+    let agent = AgentId::parse("hermes").map_err(|e| e.to_string())?;
+    homes
+        .write_in_home(&agent, &[PROMPT_DIR], PROMPT_FILE, system_prompt.as_bytes())
+        .map_err(|e| e.to_string())?;
+    let file = homes.home(&agent).join(PROMPT_DIR).join(PROMPT_FILE);
+    l.env
+        .retain(|(k, _)| !k.eq_ignore_ascii_case(PROMPT_FILE_ENV));
+    l.env
+        .push((PROMPT_FILE_ENV.to_string(), file.display().to_string()));
+    agent_auth::check_env(&l.env).map_err(|e| e.to_string())?;
+    Ok(l)
+}
+
+impl Launch {
+    /// The id of the agent a launch runs (its lock row id).
+    pub fn agent_id(&self) -> &str {
+        &self.spec.id
+    }
 }
 
 /// Moves a prepared launch from the agent's home into the member's workspace (L1-WP04): with
