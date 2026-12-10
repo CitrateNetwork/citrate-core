@@ -100,8 +100,34 @@ struct RawProfile {
     /// without it is still ready.
     #[serde(default)]
     fl_coordinator: Option<FlCoordinator>,
+    /// TOK1B (ADR_PQ_ACCOUNTS): the network's post-quantum account stack. Absent = none (Core
+    /// sends no account operations on this network).
+    #[serde(default)]
+    pq_accounts: Option<PqAccounts>,
     #[serde(default)]
     pending: BTreeMap<String, String>,
+}
+
+/// TOK1B (ADR_PQ_ACCOUNTS_2026-12-07, owner round 8 item 5): the network's post-quantum account
+/// stack as its profile publishes it (`pqAccounts`), written at the genesis cut from the ceremony
+/// book (contracts) and the cutover (service URLs). Absent = the network has none, and Core sends
+/// no UserOperation there. Read it only through `lanes::l0::aa_client::AaStack::from_profile`,
+/// which checks every value.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct PqAccounts {
+    /// EntryPoint v0.7, `0x` + 40 hex.
+    pub entry_point: String,
+    /// `PQAccountFactory` (citrate-chain#618), `0x` + 40 hex.
+    pub factory: String,
+    /// The `PQAccount` implementation the factory clones, `0x` + 40 hex.
+    pub implementation: String,
+    /// The block-0 `Tok1bVerifyingPaymaster`, `0x` + 40 hex.
+    pub paymaster: String,
+    /// The bundler gate's JSON-RPC URL (`https://<host>/rpc`).
+    pub bundler_url: String,
+    /// The ERC-7677 sponsor's URL (`https://<host>/paymaster`).
+    pub sponsor_url: String,
 }
 
 /// The network's FL coordinator as a profile publishes it (`flCoordinator`). Read it only through
@@ -232,6 +258,9 @@ pub struct NetworkProfile {
     /// The FL coordinator as written (unchecked); private: [`Self::fl_coordinator`] is the only
     /// way out.
     fl_coordinator: Option<FlCoordinator>,
+    /// TOK1B: the post-quantum account stack as written (checked by `AaStack::from_profile`);
+    /// `None` = the network has none.
+    pub pq_accounts: Option<PqAccounts>,
     /// For each unset field: what sets it.
     pub pending: BTreeMap<String, String>,
 }
@@ -435,6 +464,7 @@ fn parse(json: &str) -> Result<(String, Vec<NetworkProfile>), ProfileError> {
             payouts_open: p.payouts_open,
             fl_code_pins: p.fl_code_pins.map(fl_pins_in_order).unwrap_or_default(),
             fl_coordinator: p.fl_coordinator,
+            pq_accounts: p.pq_accounts,
             pending: p.pending,
         })
         .collect();
