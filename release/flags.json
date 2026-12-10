@@ -69,7 +69,7 @@
     {
       "id": "ACP_CHAT",
       "lane": "L1",
-      "where": "release/flags.json",
+      "where": "src-tauri/src/lanes/l1/acp_chat.rs",
       "default": false,
       "signoff": "none"
     }

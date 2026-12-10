@@ -293,3 +293,15 @@ fn a_route_ends_when_the_agent_exits_and_not_before() {
     hook();
     assert_eq!(ended.load(SeqCst), 1, "exited: the route is revoked once");
 }
+
+#[test]
+fn the_chat_gate_opens_only_when_the_flag_is_on() {
+    assert_eq!(chat_gate(true), Ok(()));
+    let why = chat_gate(false).expect_err("off refuses");
+    assert!(why.contains("ACP_CHAT"), "{why}");
+    assert_eq!(
+        acp_chat_on(),
+        chat_gate(ACP_CHAT),
+        "the commands read the const"
+    );
+}

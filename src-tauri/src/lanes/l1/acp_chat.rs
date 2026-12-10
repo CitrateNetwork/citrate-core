@@ -46,6 +46,26 @@ pub const MAX_PROMPT_TEXT_BYTES: usize = 256 * 1024;
 /// The longest an events read waits for a new event.
 pub const MAX_EVENTS_WAIT_MS: u64 = 25_000;
 
+/// L0 flag table (release/flags.json): chat over ACP. Off, every command in this module refuses,
+/// so the webview cannot start (or reach) a Hermes ACP session; on only with the lead's OK after
+/// the packaged first-turn and HIC-card check and the Hermes vetting record.
+// @flag ACP_CHAT
+pub(crate) const ACP_CHAT: bool = false;
+
+/// Refuses unless chat over ACP is on (`on` is [`ACP_CHAT`] outside tests).
+pub fn chat_gate(on: bool) -> Result<(), String> {
+    if on {
+        Ok(())
+    } else {
+        Err("chat over ACP is off in this build (flag ACP_CHAT)".into())
+    }
+}
+
+/// The first statement of every command here.
+fn acp_chat_on() -> Result<(), String> {
+    chat_gate(ACP_CHAT)
+}
+
 /// One row of the harness picker.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -264,15 +284,25 @@ pub fn describe_failure(f: &citrate_acp_host::StartFailure) -> String {
 }
 
 /// Ties `end` (the route's revocation) to the agent's life through `register` (the session's
-/// `on_exit`, which runs it at once when the agent has exited already).
+/// `on_exit`, which runs it at once when the agent has exited already). With no session to
+/// register on (it was signed out or removed between the start and here), `end` runs now and the
+/// start is refused, so no route outlives its agent until a close that never comes.
 pub fn end_with_agent<F>(register: Option<F>, end: Box<dyn FnOnce() + Send>) -> Result<(), String>
 where
     F: FnOnce(Box<dyn FnOnce() + Send>),
 {
-    if let Some(r) = register {
-        r(end);
+    match register {
+        Some(r) => {
+            r(end);
+            Ok(())
+        }
+        None => {
+            end();
+            Err(format!(
+                "{HERMES}: stopped while starting (the agent was signed out or removed)"
+            ))
+        }
     }
-    Ok(())
 }
 
 fn homes_for_app<R: tauri::Runtime>(app: &tauri::AppHandle<R>) -> Result<AgentHomes, String> {
@@ -382,13 +412,6 @@ fn open_hermes<R: tauri::Runtime>(
             .map(|k| (k, None))
             .map_err(|f| revoke(describe_failure(&f)))?,
     };
-    opened().insert(
-        key.clone(),
-        Opened {
-            route_label: label.clone(),
-            cloud,
-        },
-    );
     // The route ends with the agent, whatever ends it.
     let p: Arc<ModelProxy> = proxy.clone();
     let l = label.clone();
@@ -396,6 +419,13 @@ fn open_hermes<R: tauri::Runtime>(
         rt::session(&key).map(|s| move |f| s.on_exit(f)),
         Box::new(move || p.revoke_session(&l)),
     )?;
+    opened().insert(
+        key.clone(),
+        Opened {
+            route_label: label.clone(),
+            cloud,
+        },
+    );
     let (work_path, branch, work_reason) = work_of(work.as_ref(), &home);
     Ok(SessionOpened {
         session_id: key,
@@ -413,6 +443,7 @@ fn open_hermes<R: tauri::Runtime>(
 /// Data source: `release/agents.lock.json` (compiled in) and Core's bundled `hermes` binary.
 #[tauri::command]
 pub async fn agent_runtimes_list(app: tauri::AppHandle) -> Result<Vec<RuntimeInfo>, String> {
+    acp_chat_on()?;
     crate::blocking::off_main(move || {
         let bundled = crate::hermes::resolve_hermes_bin(&app).map(|_| ());
         runtimes_from_lock(rt::AGENTS_LOCK_JSON, bundled)
@@ -432,6 +463,7 @@ pub async fn agent_session_new(
     cloud: bool,
     worktree: bool,
 ) -> Result<SessionOpened, String> {
+    acp_chat_on()?;
     crate::blocking::off_main(move || {
         if runtime_id != HERMES {
             // Every other agent waits on its signed delivery: answer the lock's reason, never a start.
@@ -456,6 +488,7 @@ pub async fn agent_session_prompt(
     session_id: String,
     text: String,
 ) -> Result<Value, String> {
+    acp_chat_on()?;
     crate::blocking::off_main(move || {
         let o = opened_session(&session_id)?;
         if o.cloud {
@@ -475,6 +508,7 @@ pub async fn agent_session_prompt(
 /// Data source: the agent process's ACP stdio (`session/cancel`) and its process group.
 #[tauri::command]
 pub async fn agent_session_cancel(session_id: String) -> Result<(), String> {
+    acp_chat_on()?;
     crate::blocking::off_main(move || {
         opened_session(&session_id)?;
         match rt::session(&session_id) {
@@ -494,6 +528,7 @@ pub async fn agent_session_events(
     after: u64,
     wait_ms: u64,
 ) -> Result<Value, String> {
+    acp_chat_on()?;
     crate::blocking::off_main(move || {
         opened_session(&session_id)?;
         let s = rt::session(&session_id).ok_or("the agent session has ended")?;
@@ -519,6 +554,7 @@ pub async fn agent_session_close(
     app: tauri::AppHandle,
     session_id: String,
 ) -> Result<SessionClosed, String> {
+    acp_chat_on()?;
     crate::blocking::off_main(move || {
         opened_session(&session_id)?;
         let proxy = crate::ai::proxy_for_app(&app).ok();

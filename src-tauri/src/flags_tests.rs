@@ -200,6 +200,8 @@ fn defaults_match_the_code() {
         ),
         // L3-WP08 part b: the start-up data-hygiene sweep.
         ("SENSITIVE_GC", crate::lanes::l3::data_hygiene::SENSITIVE_GC),
+        // L1-WP09: chat over ACP; every acp_chat command refuses while it is off.
+        ("ACP_CHAT", crate::lanes::l1::acp_chat::ACP_CHAT),
     ];
     let t = table();
     for (id, value) in compiled {
@@ -361,11 +363,12 @@ fn the_initial_rows_are_the_spec_rows() {
                 Signoff::NotNeeded,
                 None
             ),
-            // L1-WP09: chat over ACP (provider kind "acp"), table-only, off until the lead's OK.
+            // L1-WP09: chat over ACP (provider kind "acp"), the const in acp_chat.rs that every ACP
+            // command checks first, off until the lead's OK.
             (
                 "ACP_CHAT",
                 "L1",
-                flags::TABLE_PATH,
+                "src-tauri/src/lanes/l1/acp_chat.rs",
                 false,
                 Signoff::NotNeeded,
                 None
@@ -1114,6 +1117,12 @@ fn each_flag_file_is_mounted_by_one_plain_mod_line() {
             "src-tauri/src/lanes/l3/data_hygiene.rs",
             "src-tauri/src/lanes/l3/mod.rs",
             "data_hygiene",
+            None,
+        ),
+        (
+            "src-tauri/src/lanes/l1/acp_chat.rs",
+            "src-tauri/src/lanes/l1/mod.rs",
+            "acp_chat",
             None,
         ),
     ];
