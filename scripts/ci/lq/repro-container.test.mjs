@@ -37,18 +37,62 @@ describe("the container recipe pins everything that compiles", () => {
     expect(recipe()).toContain("snapshot.ubuntu.com/ubuntu-ports/${SNAPSHOT}");
     expect(recipe()).not.toMatch(/archive\.ubuntu\.com|ports\.ubuntu\.com/);
   });
+  // 2026-12-10 (core #1669): nothing comes from the live archive, the CA bootstrap included (a live
+  // ca-certificates install pulled libssl3t64 past the snapshot's; core #1667 lq-repro-container).
   it("reaches the snapshot over https once only the CA bundle is installed (the snapshot host redirects http to https; CI run on af35f2c8)", () => {
     const t = recipe();
     expect(t).toContain("https://snapshot.ubuntu.com/ubuntu/${SNAPSHOT}");
     expect(t).not.toMatch(/http:\/\/snapshot\.ubuntu\.com/);
-    // ca-certificates alone comes from the base image's own sources, before they are removed;
-    // every build input comes from the snapshot after that.
-    const ca = t.indexOf("apt-get install -y --no-install-recommends ca-certificates;");
-    const rm = t.indexOf("rm -f /etc/apt/sources.list.d/ubuntu.sources");
-    const build = t.indexOf("clang-18 lld-18 llvm-18");
-    expect(ca).toBeGreaterThan(0);
-    expect(rm).toBeGreaterThan(ca);
-    expect(build).toBeGreaterThan(rm);
+    // The base image's own (live) sources go before any apt call: every install is from the snapshot.
+    // The first RUN, with its line continuations joined (one shell command line, as docker runs it).
+    const flat = t.replace(/\s*\\\n\s*/g, " ");
+    const run = flat.slice(flat.indexOf("RUN set -eu;"), flat.indexOf("rm -rf /var/lib/apt/lists/*\n"));
+    const live = run.indexOf("rm -f /etc/apt/sources.list.d/ubuntu.sources");
+    const snap = run.indexOf("> /etc/apt/sources.list;");
+    const firstApt = run.search(/apt-get /);
+    expect(live).toBeGreaterThan(0);
+    expect(snap).toBeGreaterThan(live);
+    expect(firstApt).toBeGreaterThan(snap);
+    // The bootstrap (update + ca-certificates) is the only place TLS peer checks are off, and only on
+    // those two apt calls; apt's signature checks stay on everywhere.
+    const insecure = run.match(/apt-get -o Acquire::https::Verify-Peer=false -o Acquire::https::Verify-Host=false (update|install -y --no-install-recommends "ca-certificates=[^;]*);/g) ?? [];
+    expect(insecure).toHaveLength(2);
+    expect(run.match(/Verify-Peer=false/g)).toHaveLength(2);
+    expect(t).not.toMatch(/Verify-Peer "?false"? *;|apt\.conf\.d\/[^ ]*insecure/i);
+    expect(t).not.toMatch(/trusted=yes|allow-unauthenticated|AllowInsecureRepositories|AllowUnauthenticated/i);
+    // After the CA bundle, the lists are refetched with TLS verified, then the build inputs install.
+    const ca = run.indexOf('install -y --no-install-recommends "ca-certificates=');
+    const refetch = run.indexOf("rm -rf /var/lib/apt/lists/*; apt-get update;", ca);
+    const build = run.indexOf("clang-18 lld-18 llvm-18");
+    expect(refetch).toBeGreaterThan(ca);
+    expect(build).toBeGreaterThan(refetch);
+  });
+  // core #1669 review (REVIEWER-C2 6283286762, lead decision): only the Ubuntu archive key may sign the
+  // snapshot, and the TLS-off bootstrap cannot be fed another date's (older or newer) packages.
+  it("the snapshot sources accept only the base image's Ubuntu archive key (signed-by)", () => {
+    const t = recipe();
+    const lines = t.match(/deb \[[^\]]*\] %s %s[^\\]*/g) ?? [];
+    expect(t).toMatch(/printf 'deb \[check-valid-until=no signed-by=\/usr\/share\/keyrings\/ubuntu-archive-keyring\.gpg\] %s %s main universe/);
+    expect(t.match(/signed-by=\/usr\/share\/keyrings\/ubuntu-archive-keyring\.gpg/g)?.length ?? 0).toBe(3);
+    expect(lines.length).toBeGreaterThan(0);
+  });
+  it("the TLS-off bootstrap installs exact, pinned snapshot versions (no cross-date replay)", () => {
+    const t = recipe();
+    for (const a of ["CA_CERTIFICATES_VERSION", "OPENSSL_VERSION"]) expect(t).toMatch(new RegExp(`^ARG ${a}=\\S+$`, "m"));
+    expect(t).toMatch(/install -y --no-install-recommends "ca-certificates=\$\{CA_CERTIFICATES_VERSION\}" "openssl=\$\{OPENSSL_VERSION\}" "libssl3t64=\$\{OPENSSL_VERSION\}";/);
+  });
+  it("fails the image unless every installed package is at the snapshot's version", () => {
+    const flat = recipe().replace(/\s*\\\n\s*/g, " ");
+    const run = flat.slice(flat.indexOf("RUN set -eu;"), flat.indexOf("rm -rf /var/lib/apt/lists/*\n"));
+    const build = run.indexOf("clang-18 lld-18 llvm-18");
+    const check = run.indexOf("not at the snapshot's version");
+    expect(check).toBeGreaterThan(build);
+    expect(run).toMatch(/dpkg-query -W -f '\$\{binary:Package\} \$\{Version\}\\n'/);
+    expect(run).toMatch(/apt-cache policy/);
+    // apt never offers a downgrade, so the policy candidate of a NEWER-than-snapshot package is the
+    // installed version itself; only madison (sources only) catches that (host 2 negative test).
+    expect(run).toMatch(/apt-cache madison "\$p"/);
+    expect(run).toMatch(/exit 1/);
   });
   it("retries the snapshot's transient 502/503s instead of failing the image (CI run 46409446469)", () => {
     const t = recipe();
