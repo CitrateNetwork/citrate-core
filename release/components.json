@@ -105,10 +105,11 @@
         "aarch64-unknown-linux-gnu": {
           "runtime_deps_asset": "node-agent-aarch64-unknown-linux-gnu-0148b013616d-sha256-83f223de077cda66b70c14eee1a8921f32ec7d462c67dd720f2b5fa614b32552",
           "evidence": "GitHub-hosted ubuntu-24.04-arm: .github/workflows/sidecar-pins.yml https://github.com/CitrateNetwork/citrate-core/actions/runs/48468481779 (workflow_dispatch on main, component node-agent, rev 0148b013, digest_asset_name=true, 2026-12-10, L0-WP18f) job node-agent (aarch64-unknown-linux-gnu), rustc 1.96.0, scripts/build-component.sh --target aarch64-unknown-linux-gnu --print-digest at CitrateNetwork/citrate-node-agent 0148b013616d (--locked), built twice from a clean target dir with the same sha256 (83f223de); 4,985,696 bytes; its PROVENANCE record is pinned in src-tauri/runtime-deps.sha256 next to it. Upload of these bytes and the record to runtime-deps under this digest-suffixed name (core #1541 scheme): owner-approved step, never over an existing asset, download-back sha256 must match the pin"
+        },
+        "x86_64-pc-windows-msvc": {
+          "runtime_deps_asset": "node-agent-x86_64-pc-windows-msvc-0148b013616d",
+          "evidence": "GitHub-hosted windows-2022 runner (image win22/20261129.381.1), release-windows.yml run https://github.com/CitrateNetwork/citrate-core/actions/runs/48470606468 (workflow_dispatch on this branch feat/v60-l0-wp18f-node-agent-pin-0148b013, dry_run_stage=build, smoke=false) job \"sidecar node-agent\", 2026-12-10: scripts/build-component.sh --target x86_64-pc-windows-msvc --print-digest at CitrateNetwork/citrate-node-agent 0148b013616d, rustc 1.96.0, --locked, static C runtime (build.env); 5,713,920 bytes (5f08a58a: 6,779,904); its record is that run's node-agent.provenance, pinned in src-tauri/runtime-deps.sha256 next to it. Upload of these bytes and the record to runtime-deps under this name: owner-approved step, never over an existing asset, download-back sha256 must match the pin"
         }
-      },
-      "pending": {
-        "x86_64-pc-windows-msvc": "release-windows.yml dry_run_stage=build on this branch builds node-agent 0148b013 (windows-2022, static CRT); then upload and pin"
       }
     },
     {

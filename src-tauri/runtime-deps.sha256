@@ -324,3 +324,8 @@ d971cef37d31a644ed08a6bb4c4ad44ba21674efb13d143f3431c85b71f344a5  node-agent-aar
 076108e430def4444a17d6669b72774e2dc8bc0fb654a478903a4cab28cfdd14  node-agent-x86_64-unknown-linux-gnu-0148b013616d-sha256-7a132798de3eacb203788f30701f0ccc57abc83a6b1fb7b9ee789af55dc20c3a.PROVENANCE.txt
 83f223de077cda66b70c14eee1a8921f32ec7d462c67dd720f2b5fa614b32552  node-agent-aarch64-unknown-linux-gnu-0148b013616d-sha256-83f223de077cda66b70c14eee1a8921f32ec7d462c67dd720f2b5fa614b32552
 dafa6795de5ee31dd813cc14e113f7d1071318af853c9ac702a0e3ebc35557cd  node-agent-aarch64-unknown-linux-gnu-0148b013616d-sha256-83f223de077cda66b70c14eee1a8921f32ec7d462c67dd720f2b5fa614b32552.PROVENANCE.txt
+# 2026-12-10: node-agent 0148b013 for Windows, from release-windows.yml run 48470606468 (windows-2022, win22/20261129.381.1,
+# rustc 1.96.0, --locked, static CRT, dry_run_stage=build on this branch); its record is that run's node-agent.provenance.
+# Owner-approved upload (new names only), verified by download.
+15a4853914857636e70334822dd5cb149b6f9f0102a7b8976b6ee1b354e7ad51  node-agent-x86_64-pc-windows-msvc-0148b013616d
+f94c70cee6e0a614add9504b84f1301b0de127f86742d4e7e016236fb7723ca6  node-agent-x86_64-pc-windows-msvc-0148b013616d.PROVENANCE.txt
