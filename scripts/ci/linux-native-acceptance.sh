@@ -78,6 +78,8 @@ set -uo pipefail
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
 SELF="$ROOT/scripts/ci/linux-native-acceptance.sh"
 HERE="$ROOT/scripts/ci/linux-native-acceptance"
+# shellcheck source=scripts/ci/linux-native-acceptance/ref-binary.sh
+. "$HERE/ref-binary.sh"
 # shellcheck source=scripts/ci/lib/pidns.sh
 . "$ROOT/scripts/ci/lib/pidns.sh"
 
@@ -1145,12 +1147,13 @@ install_pkg() { # kind role
 
 # After an update, the sidecars must be the new package's binaries (not the old ones).
 check_sidecars_are_new() { # kind
-  local kind="$1" name pid exe want got bad=0
+  local kind="$1" name pid exe ref want got bad=0
   while read -r name pid exe; do
     got="$(sha256sum <"/proc/$pid/exe" 2>/dev/null | cut -d' ' -f1)"
-    if [ "$kind" = deb ]; then want="$(sha256sum <"$W/root-deb/usr/bin/$name" | cut -d' ' -f1)"
-    else want="$(sha256sum <"$W/ref-appimage-to/squashfs-root/usr/bin/$name" 2>/dev/null | cut -d' ' -f1)"; fi
-    [ -n "$got" ] && [ -n "$want" ] && [ "$got" = "$want" ] || { bad=1; say "    $name pid $pid runs ${got:0:12}, new package has ${want:0:12}"; }
+    if [ "$kind" = deb ]; then ref="$(ref_binary deb "$exe" "$W/root-deb")"
+    else ref="$(ref_binary appimage "$exe" "$W/ref-appimage-to/squashfs-root")"; fi
+    want=""; [ -z "$ref" ] || want="$(sha256sum <"$ref" 2>/dev/null | cut -d' ' -f1)"
+    [ -n "$got" ] && [ -n "$want" ] && [ "$got" = "$want" ] || { bad=1; say "    $name pid $pid ($exe) runs ${got:0:12}, new package has ${want:0:12} (${ref:-no reference path})"; }
   done < <(sidecars_of "$APP_PID")
   [ "$bad" -eq 0 ]
 }
