@@ -99,7 +99,7 @@ the `runtime_deps_asset` of each component), which release.yml downloads and ver
 
 ```bash
 mkdir -p /tmp/rd
-for f in citrate-aarch64-apple-darwin-56cc2bc80439 node-agent-aarch64-apple-darwin-5f08a58ab351 \
+for f in citrate-aarch64-apple-darwin-56cc2bc80439 node-agent-aarch64-apple-darwin-0148b013616d-sha256-c0b45bc0c22b0109bf32f637fa82505e94fb5d927f6eb191df1a8070af688b72 \
   mem-mcp-aarch64-apple-darwin-b1e3cf10f353-sha256-9a18b4a1da7019077b82ef9a5689d48a05566b57e443eb96fed9424f2c031688 comms-member-daemon-aarch64-apple-darwin-6386e5710fae-sha256-abfddb80c25ce1d8339a672a6bb7111c5cb7ad345d006643930dc968edff54c9 \
   cluster-daemon-aarch64-apple-darwin-88056aae3ff5 hermes-aarch64-apple-darwin-4e0f6f9165c7; do
   cp "src-tauri/binaries/${f%-*}" "/tmp/rd/$f"
