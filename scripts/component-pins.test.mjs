@@ -541,7 +541,8 @@ describe("component requires (mem-mcp store key file)", () => {
     const old = artifact.runtime_deps_asset;
     const digest = pinnedDigest(m, parsePins(read(r, "src-tauri/runtime-deps.sha256")), "node-agent", t);
     const suffix = matches ? digest : (digest[0] === "a" ? "b" : "a") + digest.slice(1);
-    const named = `${old}-sha256-${suffix}`;
+    // The pin may already be digest-named (node-agent 0148b013, L0-WP18f): name it from the rev-named base.
+    const named = `${old.replace(/-sha256-[0-9a-f]{64}$/, "")}-sha256-${suffix}`;
     artifact.runtime_deps_asset = named;
     setManifest(r, m);
     edit(r, "src-tauri/runtime-deps.sha256", old, named);
@@ -559,7 +560,8 @@ describe("component requires (mem-mcp store key file)", () => {
     const old = artifact.runtime_deps_asset;
     const digest = pinnedDigest(m, parsePins(read(r, "src-tauri/runtime-deps.sha256")), "node-agent", t);
     const suffix = matches ? digest : (digest[0] === "a" ? "b" : "a") + digest.slice(1);
-    const named = `${old}-sha256-${suffix}`;
+    // The pin may already be digest-named (node-agent 0148b013, L0-WP18f): name it from the rev-named base.
+    const named = `${old.replace(/-sha256-[0-9a-f]{64}$/, "")}-sha256-${suffix}`;
     artifact.runtime_deps_asset = named;
     setManifest(r, m);
     edit(r, "src-tauri/runtime-deps.sha256", old, named);
