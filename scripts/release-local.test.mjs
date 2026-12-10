@@ -1116,3 +1116,95 @@ describe("release-local.sh --feed-check (the feed's CDN step, L0-WP22)", () => {
     expect(src).toMatch(/doctl account get >\/dev\/null 2>&1 \|\|\s*say "NOTICE: doctl is not authorized/);
   });
 });
+
+// G-SS1 (SOAK-SIGN): a 0.6.0+ feed carries a PQ object on every platform, signed over the exact
+// bytes that are uploaded. release-local therefore runs in two phases: --stage-only (steps 1-5,
+// STAGE.json, nothing published), the signing on the staged files, then --from-stage --pq-dir
+// (nothing rebuilt; each pq verified and merged before SHA256SUMS). A real 0.6.0+ release cannot
+// publish any other way.
+describe("release-local.sh two phases and the feed's PQ signatures (G-SS1)", () => {
+  const app = () => ["--rehearsal", "--version", "0.6.99", "--app", path.join(dir, "Citrate Core.app")];
+  it("--stage-only stops after the stage record and publishes nothing", () => {
+    const r = run([...app(), ...base(), "--stage-only"]);
+    expect(r.code, r.err).toBe(0);
+    expect(r.out).toMatch(/stage only: steps 1-5 and STAGE\.json in --out; nothing is published/);
+    const p = run([...app(), ...base(), "--stage-only", "--publish"]);
+    expect(p.code).not.toBe(0);
+    expect(p.err).toMatch(/--stage-only publishes nothing/);
+  });
+  it("--pq-dir belongs to the --from-stage run, and --stage-only and --from-stage exclude each other", () => {
+    fs.mkdirSync(path.join(dir, "pq"));
+    expect(run([...app(), ...base(), "--pq-dir", path.join(dir, "pq")]).err).toMatch(/--pq-dir needs --from-stage/);
+    expect(run([...app(), ...base(), "--stage-only", "--pq-dir", path.join(dir, "pq")]).err).toMatch(/--pq-dir belongs to the --from-stage run/);
+    expect(run([...app(), ...base(), "--stage-only", "--from-stage"]).err).toMatch(/are the two phases; pass one/);
+    expect(run([...app(), ...base(), "--from-stage", "--pq-dir", path.join(dir, "nope")]).err).toMatch(/is not a directory/);
+  });
+  it("a 0.6.0+ stage needs --pq-dir to publish from (rehearsal 0.6.99)", () => {
+    fs.mkdirSync(path.join(dir, "pq"));
+    const none = run([...app(), ...base(), "--from-stage"]);
+    expect(none.code).not.toBe(0);
+    expect(none.err).toMatch(/a 0\.6\.99 feed needs its PQ signatures: --from-stage --pq-dir/);
+    const ok = run([...app(), ...base(), "--from-stage", "--pq-dir", path.join(dir, "pq"), "--publish"]);
+    expect(ok.code, ok.err).toBe(0);
+    expect(ok.out).toMatch(/PQ signatures from .* merged into latest\.json before SHA256SUMS/);
+  });
+  it("a version below 0.6.0 keeps the one-run release and may publish from a stage without pq", () => {
+    const r = run([...app().map((a) => (a === "0.6.99" ? "0.5.99" : a)), ...base(), "--from-stage"]);
+    expect(r.code, r.err).toBe(0);
+    expect(r.out).toMatch(/no PQ signatures \(version 0\.5\.99 is not gated\)/);
+  });
+  it("a REAL 0.6.0 release refuses --publish unless it runs from a stage with --pq-dir", () => {
+    // A copy of the script beside a tauri.conf.json at 0.6.0 (the tree's own version is earlier).
+    const fake = path.join(dir, "repo");
+    fs.mkdirSync(path.join(fake, "scripts"), { recursive: true });
+    fs.mkdirSync(path.join(fake, "src-tauri"), { recursive: true });
+    fs.copyFileSync(script, path.join(fake, "scripts", "release-local.sh"));
+    fs.writeFileSync(path.join(fake, "src-tauri", "tauri.conf.json"), JSON.stringify({ ...conf, version: "0.6.0" }));
+    const runFake = (args) => {
+      const r = spawnSync(BASH, [bashPath(path.join(fake, "scripts", "release-local.sh")), "--check-args", ...args], {
+        encoding: "utf8",
+        env: { ...process.env, BASH_ENV: bashPath(path.join(dir, "bash-env")), RELEASE_NOTES: "" },
+      });
+      return { code: r.status, out: r.stdout, err: r.stderr };
+    };
+    const single = runFake(["--version", "0.6.0", ...base(), "--publish"]);
+    expect(single.code).not.toBe(0);
+    expect(single.err).toMatch(/a 0\.6\.0 release publishes only with the feed's PQ signatures: run --stage-only/);
+    fs.mkdirSync(path.join(dir, "pq"));
+    const staged = runFake(["--version", "0.6.0", ...base(), "--from-stage", "--pq-dir", path.join(dir, "pq"), "--publish"]);
+    expect(staged.code, staged.err).toBe(0);
+    // Without --publish the one-run dry dist stays possible (nothing leaves the Mac).
+    expect(runFake(["--version", "0.6.0", ...base()]).code).toBe(0);
+  });
+
+  const src = fs.readFileSync(script, "utf8").split("\n").filter((l) => !l.trimStart().startsWith("#")).join("\n");
+  const at = (s) => {
+    const i = src.indexOf(s);
+    expect(i, s).toBeGreaterThan(-1);
+    return i;
+  };
+  it("the stage skips nothing before step 5 and stops before SHA256SUMS; the publish phase rebuilds nothing", () => {
+    const open = at('if [ "$FROM_STAGE" -eq 0 ]; then');
+    expect(open).toBeLessThan(at("1/7 building and codesigning"));
+    expect(at("tauri signer sign")).toBeGreaterThan(open);
+    expect(at("updater-feed.mjs merge")).toBeLessThan(at('if [ "$STAGE_ONLY" -eq 1 ]; then\n  verify_windows_ready "before the stage record"'));
+    expect(at('with open(path, "x") as f:')).toBeLessThan(at('say "6/7 SHA256SUMS"'));
+    // The publish phase: stage check, minisign re-check, then the PQ merge, all before SHA256SUMS.
+    const from = at('say "1-5/7 from the stage in $OUT (nothing rebuilt)"');
+    expect(from).toBeGreaterThan(open);
+    expect(at("stage mismatch:")).toBeGreaterThan(from);
+    expect(at("scripts/release/feed-pq.mjs merge")).toBeGreaterThan(at('"$WORK/$f.restage.minisig"'));
+    expect(at("scripts/release/feed-pq.mjs merge")).toBeLessThan(at('say "6/7 SHA256SUMS"'));
+    expect(at("scripts/release/feed-pq.mjs check")).toBeLessThan(at('say "6/7 SHA256SUMS"'));
+    // tauri build and the signer appear once each (inside the stage branch only).
+    expect(src.match(/npx --no-install tauri build/g)).toHaveLength(1);
+    expect(src.match(/tauri signer sign "\$file"/g)).toHaveLength(1);
+  });
+  it("the stage record binds the arguments, the notes and every file's sha256", () => {
+    for (const k of ['"version": v', '"tag": tag', '"target": target', '"rehearsal": reh == "1"', '"publishTarget": pt', '"linuxArches": shipped', '"windowsArtifactId": win', '"policyMin": pmin', '"notesSha256"']) {
+      expect(src).toContain(k);
+    }
+    expect(src).toContain('if n in (".work", "STAGE.json"):');
+    expect(src).toContain('bad += [f"{n}: not in the stage" for n in files if n not in want]');
+  });
+});
