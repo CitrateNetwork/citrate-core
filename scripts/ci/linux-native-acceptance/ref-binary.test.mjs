@@ -8,6 +8,7 @@
 // The reference is the file at the SAME path inside the new package's tree.
 import { describe, expect, it } from "vitest";
 import { execFileSync } from "node:child_process";
+import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 
@@ -43,5 +44,20 @@ describe("ref_binary", () => {
     expect(refBinary("appimage", "/usr/bin/llama-server", REF)).toBeNull();
     expect(refBinary("deb", "/opt/old/usr/bin/citrate", "/w/root-deb")).toBeNull();
     expect(refBinary("deb", "/mnt/work/root-deb/usr/../../etc/x", "/w/root-deb")).toBeNull();
+  });
+});
+
+// The inner side runs from a copy of the harness in the run dir (linux-native-acceptance.sh, the
+// cp list after "runs from a copy of the harness"); every helper the script sources from $HERE must
+// be in that copy, or the inner run cannot load it (release.yml run 48475935000: "ref-binary.sh: No
+// such file or directory", then "ref_binary: command not found").
+describe("harness copy", () => {
+  const script = fs.readFileSync(path.join(path.dirname(lib), "..", "linux-native-acceptance.sh"), "utf8");
+  const sourced = [...script.matchAll(/^\s*\.\s+"\$HERE\/([^"]+)"/gm)].map((m) => m[1]);
+  const copyBlock = script.slice(script.indexOf('mkdir -p "$RUN/harness/scripts/ci/lib"'), script.indexOf("|| return 2", script.indexOf('mkdir -p "$RUN/harness/scripts/ci/lib"')));
+  it("sources ref-binary.sh", () => expect(sourced).toContain("ref-binary.sh"));
+  it.each(sourced)("copies the sourced helper %s into the run's harness", (f) => expect(copyBlock).toContain(`"$HERE/${f}"`));
+  it("stops when a sourced helper is missing", () => {
+    expect(script).toMatch(/^\. "\$HERE\/ref-binary\.sh" \|\| \{[^\n]*exit 2; \}$/m);
   });
 });
