@@ -228,12 +228,12 @@ fn bind_refusals_read_as_plain_causes() {
     }
 }
 
+// identity's MAX_BIND_TTL_SEC is 600; the member needs time to read and approve. Checked at
+// compile time.
+const _: () = assert!(BIND_TTL_SECS <= 600);
+const _: () = assert!(BIND_TTL_SECS >= 120);
+
 #[test]
-fn a_bind_waits_at_most_its_expiry() {
-    assert!(BIND_TTL_SECS <= 600, "identity's MAX_BIND_TTL_SEC");
-    assert!(
-        BIND_TTL_SECS >= 120,
-        "time for the member to read and approve"
-    );
+fn the_bind_route_is_identitys() {
     assert_eq!(BIND_PATH, "/aa/pq-account");
 }
