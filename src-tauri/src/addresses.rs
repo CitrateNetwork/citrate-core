@@ -31,22 +31,70 @@ struct Book {
     /// with the same chain id moves it, so it is what tells a stale build apart.
     #[serde(rename = "genesisHash")]
     genesis_hash: String,
+    /// CUTOVER B-13: `"tok1b"` for a book generated from the TOK1B block-0 root book (X22 shape),
+    /// absent for an r1007-shaped book. See [`checked`].
+    #[serde(rename = "bookKind", default)]
+    book_kind: Option<String>,
     addresses: Addresses,
+}
+
+/// The r1007 contracts the TOK1B block 0 does not carry.
+const R1007_ONLY: [&str; 5] = [
+    "CitrateMemberSBT",
+    "MembershipStakeVault",
+    "ValidatorRegistry",
+    "CitrateWalletFactory",
+    "ContributionAccounting",
+];
+
+/// CUTOVER B-13: an r1007 book (no `bookKind`) must pin every r1007 contract, as before; a TOK1B
+/// book (`bookKind` "tok1b") must pin none of them (the TOK1B block 0 has none: their accessors then
+/// read empty, "not on this network", and every reader fails closed on the empty address); any
+/// other kind is refused.
+fn checked(b: Book) -> Result<Book, String> {
+    let a = &b.addresses;
+    let r1007 = [
+        a.citrate_member_sbt.as_str(),
+        a.membership_stake_vault.as_str(),
+        a.validator_registry.as_str(),
+        a.citrate_wallet_factory.as_str(),
+        a.contribution_accounting.as_str(),
+    ];
+    let named: Vec<&str> = R1007_ONLY
+        .iter()
+        .zip(r1007)
+        .filter(|(_, v)| !v.is_empty())
+        .map(|(n, _)| *n)
+        .collect();
+    match b.book_kind.as_deref() {
+        None if named.len() == R1007_ONLY.len() => Ok(b),
+        None => Err(format!(
+            "an r1007 book must pin {}; it pins only {}",
+            R1007_ONLY.join(", "),
+            named.join(", ")
+        )),
+        Some("tok1b") if named.is_empty() => Ok(b),
+        Some("tok1b") => Err(format!(
+            "a TOK1B book names r1007 contracts: {}",
+            named.join(", ")
+        )),
+        Some(k) => Err(format!("unknown bookKind {k:?}")),
+    }
 }
 
 #[derive(serde::Deserialize)]
 struct Addresses {
-    #[serde(rename = "CitrateMemberSBT")]
+    #[serde(rename = "CitrateMemberSBT", default)]
     citrate_member_sbt: String,
-    #[serde(rename = "MembershipStakeVault")]
+    #[serde(rename = "MembershipStakeVault", default)]
     membership_stake_vault: String,
-    #[serde(rename = "ValidatorRegistry")]
+    #[serde(rename = "ValidatorRegistry", default)]
     validator_registry: String,
-    #[serde(rename = "CitrateWalletFactory")]
+    #[serde(rename = "CitrateWalletFactory", default)]
     citrate_wallet_factory: String,
     /// Reroll fan-out (2026-10-05): the contribution claim target, previously a literal in
     /// `earnings.rs` that drifted from the book.
-    #[serde(rename = "ContributionAccounting")]
+    #[serde(rename = "ContributionAccounting", default)]
     contribution_accounting: String,
     /// Optional (L0-WP10t): the TOK1B block 0 leaves IPFSIncentives out (it deploys later by
     /// governance), so absent means "not available on this network", never a guessed address.
@@ -89,7 +137,10 @@ fn book() -> &'static Book {
         // loudly at first use rather than serving a wrong address, which is the
         // failure this module exists to prevent.
         normalized(
-            serde_json::from_str(BOOK_JSON).expect("embedded 40204 address book is malformed"),
+            checked(
+                serde_json::from_str(BOOK_JSON).expect("embedded 40204 address book is malformed"),
+            )
+            .expect("embedded 40204 address book is malformed"),
         )
     })
 }
@@ -254,6 +305,7 @@ fn thread_test_book() -> Option<&'static Book> {
 #[cfg(test)]
 pub(crate) fn set_thread_test_book(json: &str) -> Result<(), String> {
     let b: Book = serde_json::from_str(json).map_err(|e| format!("test book: {e}"))?;
+    let b = checked(b).map_err(|e| format!("test book: {e}"))?;
     let leaked: &'static Book = Box::leak(Box::new(normalized(b)));
     THREAD_TEST_BOOK.with(|c| c.set(Some(leaked)));
     Ok(())
