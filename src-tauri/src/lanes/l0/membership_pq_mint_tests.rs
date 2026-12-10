@@ -194,3 +194,49 @@ fn the_pq_mint_reads_the_chain_through_the_active_profiles_rpc() {
         "the mint does not read the active profile's RPC"
     );
 }
+
+// ------------------------------------------------------------------ C3 on #1645 @d1b7e090
+
+/// The sponsor's paymaster signature is valid for SPONSOR_VALIDITY_SEC (600 s) from prepare; a
+/// prepared mint expires about 60 s sooner, so an approval near the end is refused here (nothing
+/// signed) instead of by the gate or the EntryPoint.
+#[test]
+fn a_prepared_mint_expires_a_minute_before_the_sponsors_signature() {
+    *PENDING.lock().expect("lock") = None;
+    hold("fresh".into(), mint(6, Duration::from_secs(530))).expect("hold");
+    assert!(take("fresh").is_ok(), "530 s old: still approvable");
+    hold("late".into(), mint(7, Duration::from_secs(545))).expect("hold");
+    let e = take("late").err().expect("545 s old: expired");
+    assert!(e.contains("expired"), "{e}");
+    *PENDING.lock().expect("lock") = None;
+}
+
+/// After the op was handed to the bundler, a transport failure does not say nothing is on chain:
+/// the bundler may have accepted it, so the member is told to check its status by hash. A refusal
+/// the bundler answered (JSON-RPC error) still says nothing is on chain.
+#[test]
+fn a_lost_send_answer_never_claims_nothing_is_on_chain() {
+    use crate::lanes::l0::aa_client::Service;
+    let hash = [0xcd; 32];
+    let hx = format!("0x{}", "cd".repeat(32));
+    for e in [
+        AaError::Unreachable(Service::Bundler, "timed out".into()),
+        AaError::Http(Service::Bundler, 502),
+        AaError::BadResponse(Service::Bundler, "not json".into()),
+    ] {
+        let text = send_error(e, &hash);
+        assert!(!text.contains("Nothing is on chain"), "{text}");
+        assert!(text.contains("may have been accepted"), "{text}");
+        assert!(text.contains(&hx), "{text}");
+    }
+    let refused = send_error(
+        AaError::Rpc {
+            service: Service::Bundler,
+            code: -32602,
+            message: "invalid op".into(),
+            retry_after_sec: None,
+        },
+        &hash,
+    );
+    assert!(refused.contains("Nothing is on chain"), "{refused}");
+}

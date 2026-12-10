@@ -379,6 +379,8 @@ impl RpcTransport for Chain {
 /// The sponsor and the bundler as one recorder (each client posts to its own URL).
 struct Services {
     seen: RefCell<Vec<(String, Value)>>,
+    /// The bundler's `eth_estimateUserOperationGas` answer.
+    estimate: Value,
 }
 
 impl JsonRpcPost for &Services {
@@ -397,11 +399,7 @@ impl JsonRpcPost for &Services {
         let result = match method {
             "pm_getPaymasterStubData" => pm("0x00"),
             "pm_getPaymasterData" => pm("0x5150"),
-            "eth_estimateUserOperationGas" => json!({
-                "preVerificationGas": "0x64",
-                "verificationGasLimit": "0x3e8",
-                "callGasLimit": "0x2710",
-            }),
+            "eth_estimateUserOperationGas" => self.estimate.clone(),
             other => panic!("unexpected {other}"),
         };
         let out = json!({ "jsonrpc": "2.0", "id": req["id"], "result": result });
@@ -409,8 +407,28 @@ impl JsonRpcPost for &Services {
     }
 }
 
+/// The toy estimate most tests use (verification 1,000, call 10,000, pre-verification 100).
+fn toy_estimate() -> Value {
+    json!({
+        "preVerificationGas": "0x64",
+        "verificationGasLimit": "0x3e8",
+        "callGasLimit": "0x2710",
+    })
+}
+
 fn run_prepare(
     code: Vec<u8>,
+) -> (
+    Result<PreparedOp, String>,
+    Vec<(String, Value)>,
+    MemberAccount,
+) {
+    run_prepare_with(code, toy_estimate())
+}
+
+fn run_prepare_with(
+    code: Vec<u8>,
+    estimate: Value,
 ) -> (
     Result<PreparedOp, String>,
     Vec<(String, Value)>,
@@ -427,6 +445,7 @@ fn run_prepare(
     });
     let svc = Services {
         seen: RefCell::new(vec![]),
+        estimate,
     };
     let sponsor = AaClient::new(&svc, stack.sponsor_url.clone(), Service::Sponsor);
     let bundler = AaClient::new(&svc, stack.bundler_url.clone(), Service::Bundler);
@@ -569,4 +588,106 @@ fn the_identity_binding_signature_is_the_accounts_erc1271_form() {
         &digest,
         w
     )));
+}
+
+// ------------------------------------------------------------------------------ the per-op gas cap
+
+// LEAD DECISION 2026-12-10 (REVIEWER-C3 on #1645 @d1b7e090): the sponsor and the gate refuse a
+// sponsored op whose verification + call + pre-verification + paymaster gas exceeds 24,000,000.
+// Core keeps its margins but never declares more than the cap, and refuses up front when the bare
+// estimate is already over it. Numbers from the STARK-SOAK rehearsal (host 2 ss-rehearsal
+// mint-pass): actualGasUsed 19,973,680, about 11M of it pre-verification (632 KB of calldata).
+
+const PM_GAS: u128 = 200_000;
+
+#[test]
+fn the_per_op_gas_cap_is_the_sponsors() {
+    assert_eq!(MAX_OP_GAS, 24_000_000);
+}
+
+#[test]
+fn realistic_estimates_under_the_cap_keep_their_full_margins() {
+    // C3's realistic estimate: pre-verification 10.2M, call 7M, verification 2M.
+    let (v, c, p) = clamp_to_op_cap(2_000_000, 7_000_000, 10_200_000, PM_GAS).expect("fits");
+    assert_eq!((v, c, p), (2_600_000, 8_400_000, 11_220_000));
+    assert!(v + c + p + PM_GAS <= MAX_OP_GAS);
+}
+
+#[test]
+fn rehearsal_sized_estimates_are_clamped_to_the_cap_never_below_the_estimate() {
+    // At least the rehearsal's 19.97M used: pre-verification 11M, call 7.5M, verification 2.5M.
+    // Full margins would declare 24.55M; the headroom goes to pre-verification, then call, then
+    // verification.
+    let (ev, ec, ep) = (2_500_000u128, 7_500_000u128, 11_000_000u128);
+    let (v, c, p) = clamp_to_op_cap(ev, ec, ep, PM_GAS).expect("clamped");
+    assert_eq!(v + c + p + PM_GAS, MAX_OP_GAS, "the whole cap, no more");
+    assert!(
+        v >= ev && c >= ec && p >= ep,
+        "never below the bare estimate"
+    );
+    assert_eq!(p, 12_100_000, "pre-verification keeps its full +10 %");
+    assert_eq!(c, 9_000_000, "call keeps its full +20 %");
+    assert_eq!(v, 2_700_000, "verification gets what is left");
+}
+
+#[test]
+fn a_bare_estimate_over_the_cap_is_refused_up_front() {
+    let e = clamp_to_op_cap(3_000_000, 9_000_000, 11_500_000, 600_000).expect_err("over");
+    assert!(e.contains("24,000,000"), "{e}");
+    assert!(e.contains("24,100,000"), "{e}");
+    assert!(e.contains("nothing was signed or sent"), "{e}");
+    // Exactly at the cap with no margin left is still sendable.
+    let (v, c, p) = clamp_to_op_cap(2_000_000, 9_000_000, 12_800_000, PM_GAS).expect("at the cap");
+    assert_eq!((v, c, p), (2_000_000, 9_000_000, 12_800_000));
+}
+
+fn hex_q(v: u128) -> String {
+    format!("0x{v:x}")
+}
+
+#[test]
+fn a_rehearsal_sized_mint_is_sponsored_within_the_cap() {
+    let est = json!({
+        "preVerificationGas": hex_q(11_000_000),
+        "verificationGasLimit": hex_q(2_500_000),
+        "callGasLimit": hex_q(7_500_000),
+    });
+    let (out, seen, _) = run_prepare_with(vec![], est);
+    let p = out.expect("prepared");
+    let pm = p.op.paymaster.as_ref().expect("paymaster");
+    let total = p.op.verification_gas_limit
+        + p.op.call_gas_limit
+        + p.op.pre_verification_gas
+        + pm.verification_gas_limit
+        + pm.post_op_gas_limit;
+    assert!(total <= MAX_OP_GAS, "declared {total}");
+    // The sponsor signed exactly the clamped limits.
+    assert_eq!(
+        seen[2].1["params"][0]["preVerificationGas"],
+        json!(hex_q(p.op.pre_verification_gas))
+    );
+    assert_eq!(
+        seen[2].1["params"][0]["verificationGasLimit"],
+        json!(hex_q(p.op.verification_gas_limit))
+    );
+}
+
+#[test]
+fn a_mint_over_the_cap_is_refused_before_the_sponsor_signs() {
+    let est = json!({
+        "preVerificationGas": hex_q(12_000_000),
+        "verificationGasLimit": hex_q(3_000_000),
+        "callGasLimit": hex_q(9_000_000),
+    });
+    let (out, seen, _) = run_prepare_with(vec![], est);
+    let e = out.expect_err("over the cap");
+    assert!(e.contains("24,000,000"), "{e}");
+    let methods: Vec<&str> = seen
+        .iter()
+        .map(|(_, r)| r["method"].as_str().unwrap_or_default())
+        .collect();
+    assert!(
+        !methods.contains(&"pm_getPaymasterData"),
+        "the sponsor was not asked to sign: {methods:?}"
+    );
 }
