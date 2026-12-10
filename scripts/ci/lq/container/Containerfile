@@ -14,6 +14,10 @@
 FROM docker.io/library/ubuntu:24.04@sha256:562111b88caa79c71391c0c4d3c2114a7d5c35915c20561fd893cb1e07929e6b
 
 ARG SNAPSHOT=20261129T000000Z
+# The bootstrap's exact versions in SNAPSHOT (noble-updates/-security, amd64 and arm64); a SNAPSHOT
+# change updates these in the same reviewed PR (the post-install check fails otherwise).
+ARG CA_CERTIFICATES_VERSION=20260816ubuntu0.24.04.2
+ARG OPENSSL_VERSION=3.0.13-0ubuntu3.16
 ARG RUSTUP_VERSION=1.29.3
 ARG RUSTUP_SHA256_X86_64=b1c8cb14e30889e7e2999e6b69e62d9e9b9ffc0f4df8180564d306d9680e6c55
 ARG RUSTUP_SHA256_AARCH64=9f608c142e0e38a78957d0661ba1dfaf0b6fb37184cfaa4b9a0aa57af6184282
@@ -30,6 +34,13 @@ ENV DEBIAN_FRONTEND=noninteractive TZ=UTC LC_ALL=C.UTF-8 LANG=C.UTF-8
 # keyring (/usr/share/keyrings/ubuntu-archive-keyring.gpg, part of the digest-pinned base) and every
 # .deb against the signed Packages hashes; nothing is marked trusted and no unauthenticated package
 # is allowed. Every later apt call verifies TLS with the CA bundle just installed.
+# Hardening (core #1669 review): the sources are signed-by the base image's archive keyring only, so
+# no other key in the trust store can vouch for an index; the bootstrap installs the snapshot's exact
+# versions (ARGs above), so a server that answers with another date's signed index (older or newer)
+# cannot change what the TLS-off step installs; and after the build inputs, every installed package
+# must be at the version the snapshot serves (apt-cache policy Candidate), or the image fails.
+# Base-image packages that the snapshot has newer versions of are upgraded to them first, so the
+# whole image is the snapshot's.
 # Why (2026-12-10, lq-repro-container on core #1667): the image used to install ca-certificates from
 # the base image's LIVE sources first. Once the live archive moved openssl/libssl3t64 to
 # 3.0.13-0ubuntu3.18, that bootstrap upgraded libssl3t64 past the snapshot's 3.16, and the snapshot's
@@ -46,17 +57,23 @@ RUN set -eu; \
       arm64) url="https://snapshot.ubuntu.com/ubuntu-ports/${SNAPSHOT}" ;; \
       *) echo "unsupported architecture" >&2; exit 1 ;; \
     esac; \
-    printf 'deb [check-valid-until=no] %s %s main universe\ndeb [check-valid-until=no] %s %s-updates main universe\ndeb [check-valid-until=no] %s %s-security main universe\n' \
+    test -s /usr/share/keyrings/ubuntu-archive-keyring.gpg; \
+    printf 'deb [check-valid-until=no signed-by=/usr/share/keyrings/ubuntu-archive-keyring.gpg] %s %s main universe\ndeb [check-valid-until=no signed-by=/usr/share/keyrings/ubuntu-archive-keyring.gpg] %s %s-updates main universe\ndeb [check-valid-until=no signed-by=/usr/share/keyrings/ubuntu-archive-keyring.gpg] %s %s-security main universe\n' \
       "$url" "$VERSION_CODENAME" "$url" "$VERSION_CODENAME" "$url" "$VERSION_CODENAME" > /etc/apt/sources.list; \
     rm -rf /var/lib/apt/lists/*; \
     apt-get -o Acquire::https::Verify-Peer=false -o Acquire::https::Verify-Host=false update; \
-    apt-get -o Acquire::https::Verify-Peer=false -o Acquire::https::Verify-Host=false install -y --no-install-recommends ca-certificates; \
+    apt-get -o Acquire::https::Verify-Peer=false -o Acquire::https::Verify-Host=false install -y --no-install-recommends "ca-certificates=${CA_CERTIFICATES_VERSION}" "openssl=${OPENSSL_VERSION}" "libssl3t64=${OPENSSL_VERSION}"; \
     rm -rf /var/lib/apt/lists/*; \
     apt-get update; \
+    apt-get -y --no-install-recommends upgrade; \
     apt-get install -y --no-install-recommends \
       clang-18 lld-18 llvm-18 libclang-18-dev \
       make cmake perl pkg-config protobuf-compiler libssl-dev libdbus-1-dev \
       git curl xz-utils nodejs; \
+    bad="$(dpkg-query -W -f '${binary:Package} ${Version}\n' | while read -r p v; do \
+      c="$(apt-cache policy "$p" | sed -n 's/^  Candidate: //p')"; [ "$c" = "$v" ] || echo "$p $v (snapshot: ${c:-none})"; \
+    done)"; \
+    [ -z "$bad" ] || { echo "not at the snapshot's version:"; echo "$bad"; exit 1; }; \
     rm -rf /var/lib/apt/lists/*
 
 # Rust links with the same clang (CI run 46411268592): the packages above bring no gcc, so there is
