@@ -31,8 +31,7 @@
 
 use citrate_wallet_core::pq_account::{
     clone_runtime_code, encode_signature, predict_account_address, user_op_hash, verify_digest,
-    AccountConfig, Mode, PackedUserOp, PqContext, PqKey, PqSigPart, CTX_USEROP, PUBLIC_KEY_LEN,
-    SIGNATURE_LEN,
+    AccountConfig, Mode, PackedUserOp, PqContext, PqKey, PqSigPart, PUBLIC_KEY_LEN, SIGNATURE_LEN,
 };
 use serde_json::json;
 use sha3::{Digest as _, Keccak256};
@@ -562,6 +561,20 @@ pub fn complete_signature(
     hash: &[u8; 32],
     wallet_sig: &[u8],
 ) -> Result<Vec<u8>, String> {
+    complete_signature_for(key, account, hash, wallet_sig, PqContext::UserOp)
+}
+
+/// [`complete_signature`] under any of the account's FIPS 204 contexts: `UserOp` for an op hash,
+/// `Erc1271` for an ERC-1271 digest (the identity binding, `pq_account_binding`). The same rules:
+/// the ML-DSA key signs only after the co-signature over the same 32 bytes recovers to the
+/// account's co-signer.
+pub fn complete_signature_for(
+    key: &PqKey,
+    account: &MemberAccount,
+    hash: &[u8; 32],
+    wallet_sig: &[u8],
+    ctx: PqContext,
+) -> Result<Vec<u8>, String> {
     let cosigner = account
         .config
         .signer_cosigners
@@ -577,9 +590,9 @@ pub fn complete_signature(
         return Err("the post-quantum key on this device is not this account's signer".into());
     }
     let sig = key
-        .sign_digest(PqContext::UserOp, hash)
+        .sign_digest(ctx, hash)
         .map_err(|e| format!("the post-quantum signature failed: {e}"))?;
-    if !verify_digest(key.public_key(), CTX_USEROP, hash, &sig) {
+    if !verify_digest(key.public_key(), ctx.bytes(), hash, &sig) {
         return Err("the post-quantum signature did not verify; nothing was sent".into());
     }
     Ok(encode_signature(&[PqSigPart {

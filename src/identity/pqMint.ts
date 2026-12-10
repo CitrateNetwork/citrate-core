@@ -17,6 +17,15 @@ export interface PqAccountView {
   guardians: number;
 }
 
+/** Mirrors Rust `PqBindReady`: the account's identity binding, done or waiting for approval. */
+export interface PqBindReady {
+  bound: boolean;
+  account: string;
+  ceremony: CeremonyView | null;
+  digest: string | null;
+  expiresInSecs: number;
+}
+
 /** Mirrors Rust `PqMintReady`. */
 export interface PqMintReady {
   ceremony: CeremonyView;
@@ -53,6 +62,16 @@ export function mintSummary(r: PqMintReady): string[] {
   return lines;
 }
 
+/** What the member approves to register the account with their identity (HIC-1). Citrate's
+ * sponsor pays for the mint only for an account registered with a verified identity. */
+export function bindSummary(r: PqBindReady): string[] {
+  return [
+    `Register your post-quantum account ${r.account} with your Citrate identity, so Citrate's sponsor can pay for your membership mint.`,
+    "No funds move and nothing is sent to the network: identity checks the account's signature and records the link.",
+    `Approving signs ${r.digest ?? ""} with your wallet key and this device's post-quantum key. The Signature Ceremony shows the same hash.`,
+  ];
+}
+
 /** The recovery warning for an account without guardians (ADR PQB-12). */
 export const NO_GUARDIANS_WARNING =
   "Your post-quantum account has no recovery guardians yet. Its key is kept only in this device's keychain: if that is lost, the account and the membership minted to it cannot be recovered.";
@@ -60,6 +79,33 @@ export const NO_GUARDIANS_WARNING =
 export async function loadPqAccount(io: StarkIo): Promise<PqAccountView> {
   if (io.mode !== "tauri") throw new Error(DESKTOP_ONLY);
   return io.invoke<PqAccountView>("membership_pq_account");
+}
+
+/** Make sure identity holds the account's binding; returns it pending approval when it does not. */
+export async function preparePqBind(io: StarkIo): Promise<PqBindReady> {
+  if (io.mode !== "tauri") throw new Error(DESKTOP_ONLY);
+  return io.invoke<PqBindReady>("membership_pq_bind_prepare");
+}
+
+/** The member approved: the ceremony signs with the wallet key, then core finishes and registers. */
+export async function approvePqBind(io: StarkIo, r: PqBindReady): Promise<boolean> {
+  if (!r.ceremony) return r.bound;
+  const sig = await io.invoke<{ sigHex: string }>("sign_approve", { id: r.ceremony.id, rawAck: false });
+  const done = await io.invoke<PqBindReady>("membership_pq_bind_submit", {
+    ceremonyId: r.ceremony.id,
+    sigHex: sig.sigHex,
+  });
+  return done.bound;
+}
+
+/** The member declined: reject the ceremony and drop the pending binding. Nothing was signed. */
+export async function cancelPqBind(io: StarkIo, r: PqBindReady): Promise<void> {
+  if (!r.ceremony) return;
+  try {
+    await io.invoke("sign_reject", { id: r.ceremony.id });
+  } finally {
+    await io.invoke("membership_pq_mint_cancel", { ceremonyId: r.ceremony.id });
+  }
 }
 
 /** Prove, build and sponsor the mint; returns it pending the member's approval. Always unlistens. */

@@ -367,6 +367,8 @@ macro_rules! v60_commands_l0 {
             // L0-WP09q: the mint from the member's post-quantum account (UserOp, sponsored). No
             // command takes or returns a key; submit signs only over an approved co-signature.
             lanes::l0::membership_pq_mint::membership_pq_account,
+            lanes::l0::membership_pq_mint::membership_pq_bind_prepare,
+            lanes::l0::membership_pq_mint::membership_pq_bind_submit,
             lanes::l0::membership_pq_mint::membership_pq_mint_prepare,
             lanes::l0::membership_pq_mint::membership_pq_mint_submit,
             lanes::l0::membership_pq_mint::membership_pq_mint_cancel,

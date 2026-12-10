@@ -4,7 +4,8 @@
 // Shows the device's membership identity commitment (public; the member gives it to their
 // attestor), creates one on request, and runs the mint: core proves membership on this device
 // (stages shown as a progress bar), builds the mint as a sponsored operation from the member's
-// post-quantum account, and holds it for the member's approval (HIC-1: what it does, who pays,
+// post-quantum account (registered with the member's identity first, its own approval, because the
+// sponsor pays only for a registered account), and holds it for the member's approval (HIC-1: what it does, who pays,
 // the hash that is signed). Approve signs and sends; Cancel signs nothing. The seed and the keys
 // never reach this view (core holds them; see starkMembership.ts and pqMint.ts).
 // =====================================================================
@@ -20,14 +21,19 @@ import {
 } from "./starkMembership";
 import {
   NO_GUARDIANS_WARNING,
+  approvePqBind,
   approvePqMint,
+  bindSummary,
+  cancelPqBind,
   cancelPqMint,
   loadPqAccount,
   mintSummary,
   pqMintStatus,
+  preparePqBind,
   preparePqMint,
   statusLine,
   type PqAccountView,
+  type PqBindReady,
   type PqMintReady,
   type PqMintStatus,
 } from "./pqMint";
@@ -57,6 +63,8 @@ export interface StarkMembershipViewProps {
   account: PqAccountView | null;
   /** A mint waiting for the member's approval. */
   ready: PqMintReady | null;
+  /** The account's identity binding waiting for the member's approval (before the first mint). */
+  binding: PqBindReady | null;
   /** The sent mint's operation hash and its last known state. */
   sent: { hash: string; status: PqMintStatus | null } | null;
   attestor: string;
@@ -118,7 +126,7 @@ export function StarkMembershipView(p: StarkMembershipViewProps) {
           <div style={{ ...note, color: "var(--warn)" }} data-testid="pq-no-guardians">
             {NO_GUARDIANS_WARNING}
           </div>
-          <button className="btn primary" disabled={p.busy || p.ready !== null} onClick={p.onMint} data-testid="stark-mint">
+          <button className="btn primary" disabled={p.busy || p.ready !== null || p.binding !== null} onClick={p.onMint} data-testid="stark-mint">
             Prove membership and prepare the mint
           </button>
         </>
@@ -129,6 +137,28 @@ export function StarkMembershipView(p: StarkMembershipViewProps) {
             <div style={{ width: `${prog.pct}%`, height: 6, borderRadius: 3, background: prog.done ? "var(--ok)" : "var(--accent)" }} />
           </div>
           <div style={note}>{prog.label}</div>
+        </div>
+      )}
+      {p.binding && (
+        <div style={{ display: "flex", flexDirection: "column", gap: 8 }} data-testid="pq-bind-confirm">
+          <div style={{ fontSize: 13.5, fontWeight: 500 }}>Register your post-quantum account?</div>
+          {bindSummary(p.binding).map((line) => (
+            <div key={line} style={{ ...note, wordBreak: "break-all" }}>
+              {line}
+            </div>
+          ))}
+          <div style={note}>
+            Nothing has been signed or sent yet. This approval expires in {Math.max(1, Math.round(p.binding.expiresInSecs / 60))} minutes; the mint is
+            prepared right after.
+          </div>
+          <div style={{ display: "flex", gap: 8 }}>
+            <button className="btn primary" disabled={p.busy} onClick={p.onApprove} data-testid="pq-approve">
+              Approve and register
+            </button>
+            <button className="btn" disabled={p.busy} onClick={p.onCancel} data-testid="pq-cancel">
+              Cancel
+            </button>
+          </div>
         </div>
       )}
       {p.ready && (
@@ -172,6 +202,7 @@ export function StarkMembershipCard() {
   const [stage, setStage] = useState<StarkStage | null>(null);
   const [account, setAccount] = useState<PqAccountView | null>(null);
   const [ready, setReady] = useState<PqMintReady | null>(null);
+  const [binding, setBinding] = useState<PqBindReady | null>(null);
   const [sent, setSent] = useState<{ hash: string; status: PqMintStatus | null } | null>(null);
   const [attestor, setAttestor] = useState("");
 
@@ -238,6 +269,7 @@ export function StarkMembershipCard() {
       stage={stage}
       account={account}
       ready={ready}
+      binding={binding}
       sent={sent}
       attestor={attestor}
       onAttestor={setAttestor}
@@ -245,30 +277,52 @@ export function StarkMembershipCard() {
       onMint={() =>
         run(async () => {
           setReady(null);
+          setBinding(null);
           setSent(null);
           setStage(null);
           const io = await defaultStarkIo();
-          const r = await preparePqMint(io, attestor, setStage);
-          setReady(r);
-          setAccount({ address: r.account, guardians: 0 });
+          // The sponsor pays only for an account registered with the member's identity
+          // (bundler#25): register it first, with its own approval, when identity has no binding.
+          const b = await preparePqBind(io);
+          setAccount({ address: b.account, guardians: 0 });
+          if (!b.bound) {
+            setBinding(b);
+            return;
+          }
+          setReady(await preparePqMint(io, attestor, setStage));
         })
       }
       onApprove={() =>
         run(async () => {
+          const io = await defaultStarkIo();
+          if (binding) {
+            const b = binding;
+            setBinding(null);
+            if (!(await approvePqBind(io, b))) throw new Error("identity did not record the registration; nothing was proved or sent.");
+            setReady(await preparePqMint(io, attestor, setStage));
+            return;
+          }
           if (!ready) return;
           const r = ready;
           setReady(null);
-          const hash = await approvePqMint(await defaultStarkIo(), r);
+          const hash = await approvePqMint(io, r);
           setSent({ hash, status: null });
         })
       }
       onCancel={() =>
         run(async () => {
+          const io = await defaultStarkIo();
+          if (binding) {
+            const b = binding;
+            setBinding(null);
+            await cancelPqBind(io, b);
+            return;
+          }
           if (!ready) return;
           const r = ready;
           setReady(null);
           setStage(null);
-          await cancelPqMint(await defaultStarkIo(), r);
+          await cancelPqMint(io, r);
         })
       }
     />

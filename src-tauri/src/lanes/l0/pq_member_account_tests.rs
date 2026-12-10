@@ -15,10 +15,10 @@ use std::time::Duration;
 use serde_json::{json, Value};
 
 use super::*;
-use citrate_wallet_core::pq_account::CTX_1271;
 use crate::custody::CustodyError;
 use crate::lanes::l0::aa_client::Service;
 use crate::network_profile::PqAccounts;
+use citrate_wallet_core::pq_account::{CTX_1271, CTX_USEROP};
 
 // ------------------------------------------------------------------------------ fixture
 

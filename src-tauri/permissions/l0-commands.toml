@@ -235,6 +235,8 @@ commands.allow = [
   "membership_stark_identity_create",
   "membership_stark_mint",
   "membership_pq_account",
+  "membership_pq_bind_prepare",
+  "membership_pq_bind_submit",
   "membership_pq_mint_prepare",
   "membership_pq_mint_submit",
   "membership_pq_mint_cancel",
