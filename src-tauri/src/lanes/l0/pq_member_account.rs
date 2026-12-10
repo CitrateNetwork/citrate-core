@@ -71,6 +71,13 @@ const VERIFICATION_MARGIN_PCT: u128 = 30;
 const CALL_MARGIN_PCT: u128 = 20;
 const PRE_VERIFICATION_MARGIN_PCT: u128 = 10;
 
+/// The most gas one sponsored op may declare: verification + call + pre-verification + paymaster
+/// verification + postOp. The sponsor (`SPONSOR_MAX_OP_GAS`) and the gate
+/// (`GATE_MAX_SPONSORED_OP_GAS`) refuse anything above it (lead decision 2026-12-10, citrate-bundler;
+/// under the bundle limit 25M and the 30M block). A STARK mint uses about 20M (STARK-SOAK
+/// rehearsal: 19,973,680, about 11M of it pre-verification for 632 KB of calldata).
+pub const MAX_OP_GAS: u128 = 24_000_000;
+
 /// Serializes the key's creation and every read of it in this process.
 static KEY_LOCK: Mutex<()> = Mutex::new(());
 
@@ -392,6 +399,64 @@ fn with_margin(v: u128, pct: u128) -> u128 {
     v.saturating_add(v.saturating_mul(pct) / 100)
 }
 
+/// `1234567` -> `"1,234,567"`.
+fn grouped(v: u128) -> String {
+    let d = v.to_string();
+    let mut out = String::with_capacity(d.len() + d.len() / 3);
+    for (i, ch) in d.chars().enumerate() {
+        if i > 0 && (d.len() - i) % 3 == 0 {
+            out.push(',');
+        }
+        out.push(ch);
+    }
+    out
+}
+
+/// The declared (verification, call, pre-verification) limits for the bundler's estimate plus
+/// `paymaster_gas` (paymaster verification + postOp), within [`MAX_OP_GAS`]. The margins
+/// (+30 % / +20 % / +10 %) apply in full when they fit; otherwise the headroom over the bare
+/// estimate goes first to pre-verification (an under-declared one is refused by the bundler), then
+/// to call, then to verification, and no limit drops below its estimate. A bare estimate already
+/// over the cap is refused: the sponsor would not pay for it.
+pub fn clamp_to_op_cap(
+    verification: u128,
+    call: u128,
+    pre_verification: u128,
+    paymaster_gas: u128,
+) -> Result<(u128, u128, u128), String> {
+    let bare = verification
+        .saturating_add(call)
+        .saturating_add(pre_verification)
+        .saturating_add(paymaster_gas);
+    if bare > MAX_OP_GAS {
+        return Err(format!(
+            "this mint needs {} gas, more than the {} Citrate's sponsor pays for one operation; nothing was signed or sent",
+            grouped(bare),
+            grouped(MAX_OP_GAS)
+        ));
+    }
+    let mut room = MAX_OP_GAS - bare;
+    let mut take = |v: u128, pct: u128| {
+        let extra = (with_margin(v, pct) - v).min(room);
+        room -= extra;
+        v + extra
+    };
+    let p = take(pre_verification, PRE_VERIFICATION_MARGIN_PCT);
+    let c = take(call, CALL_MARGIN_PCT);
+    let v = take(verification, VERIFICATION_MARGIN_PCT);
+    Ok((v, c, p))
+}
+
+fn paymaster_gas(op: &UserOp) -> u128 {
+    op.paymaster
+        .as_ref()
+        .map(|pm| {
+            pm.verification_gas_limit
+                .saturating_add(pm.post_op_gas_limit)
+        })
+        .unwrap_or(0)
+}
+
 /// The wallet-core packed form of an op (for its hash).
 pub fn packed_for_hash(op: &UserOp) -> PackedUserOp {
     let p = op.packed();
@@ -481,12 +546,19 @@ pub fn prepare_sponsored_op<T: RpcTransport, P: JsonRpcPost>(
         .map_err(|e| e.explain())?;
     op.paymaster = Some(layout.paymaster);
     let est = bundler.estimate_gas(&op, stack).map_err(|e| e.explain())?;
-    op.verification_gas_limit = with_margin(est.verification_gas_limit, VERIFICATION_MARGIN_PCT);
-    op.call_gas_limit = with_margin(est.call_gas_limit, CALL_MARGIN_PCT);
-    op.pre_verification_gas = with_margin(est.pre_verification_gas, PRE_VERIFICATION_MARGIN_PCT);
     if let (Some(pm), Some(v)) = (op.paymaster.as_mut(), est.paymaster_verification_gas_limit) {
         pm.verification_gas_limit = pm.verification_gas_limit.max(v);
     }
+    // Margins over the estimate, within the sponsor's per-op cap (refused up front when over).
+    let (v, c, p) = clamp_to_op_cap(
+        est.verification_gas_limit,
+        est.call_gas_limit,
+        est.pre_verification_gas,
+        paymaster_gas(&op),
+    )?;
+    op.verification_gas_limit = v;
+    op.call_gas_limit = c;
+    op.pre_verification_gas = p;
 
     // 3. The sponsor signs exactly these limits (its digest covers them).
     let signed = sponsor
@@ -505,6 +577,13 @@ pub fn prepare_sponsored_op<T: RpcTransport, P: JsonRpcPost>(
         .saturating_add(pm.verification_gas_limit)
         .saturating_add(pm.post_op_gas_limit)
         .saturating_add(op.pre_verification_gas);
+    if gas > MAX_OP_GAS {
+        return Err(format!(
+            "the sponsor's paymaster limits take this mint to {} gas, over the {} per-operation cap; nothing was signed or sent",
+            grouped(gas),
+            grouped(MAX_OP_GAS)
+        ));
+    }
     let max_cost_wei = gas.saturating_mul(op.max_fee_per_gas);
     let hash = op_hash(&op, stack);
     Ok(PreparedOp {

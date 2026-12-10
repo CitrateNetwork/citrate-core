@@ -34,7 +34,7 @@ const READY: PqMintReady = {
   userOpHash: "0x" + "cd".repeat(32),
   proofBytes: 627_634,
   proveMs: 180,
-  expiresInSecs: 600,
+  expiresInSecs: 540,
 };
 
 function fakeIo(answers: Record<string, unknown>, mode: "tauri" | "sim" = "tauri") {

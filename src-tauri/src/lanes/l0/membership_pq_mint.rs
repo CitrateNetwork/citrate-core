@@ -44,12 +44,14 @@ use super::pq_member_account::{
     prepare_sponsored_op, MemberAccount, PqKeyStore, KEY_DIR,
 };
 
-/// How long a prepared mint waits for the member. It is bounded by the sponsor's signature, not by
-/// the ceremony: the paymaster data is valid for the sponsor's `SPONSOR_VALIDITY_SEC` (default 600 s,
-/// citrate-bundler sponsor config) from prepare, so an op held longer would be refused on chain. The
-/// ceremony card itself stays approvable for 15 minutes; an approval after this window gets the
-/// "expired, start again" answer and nothing is signed with the member key.
-pub const PENDING_TTL: Duration = Duration::from_secs(10 * 60);
+/// The sponsor's paymaster signature validity (citrate-bundler sponsor `SPONSOR_VALIDITY_SEC`,
+/// default 600 s), counted from when it signed during prepare.
+pub const SPONSOR_VALIDITY_SECS: u64 = 600;
+/// How long a prepared mint waits for the member: a minute less than the sponsor's signature
+/// validity, so an approval near its end is refused here (nothing signed) rather than by the gate
+/// or the EntryPoint. The ceremony card itself stays approvable for 15 minutes; an approval after
+/// this window gets the "expired, start again" answer and the member key signs nothing.
+pub const PENDING_TTL: Duration = Duration::from_secs(SPONSOR_VALIDITY_SECS - 60);
 /// At most this many prepared mints are held (each holds a ~600 KB proof).
 const MAX_PENDING: usize = 2;
 
@@ -249,11 +251,22 @@ fn take(id: &str) -> Result<PendingMint, String> {
     Ok(m)
 }
 
-fn send_error(e: AaError) -> String {
-    format!(
-        "The mint was signed but not accepted: {}. Nothing is on chain; you can start the mint again.",
-        e.explain()
-    )
+/// The member's sentence for a failed `eth_sendUserOperation`. A refusal the bundler answered
+/// (JSON-RPC error) means nothing is on chain. A transport failure or an unreadable answer does
+/// not: the bundler may have accepted the op before the answer was lost, so the member checks its
+/// status by `hash` before starting again (a second mint would only fail on the nullifier).
+fn send_error(e: AaError, hash: &[u8; 32]) -> String {
+    match e {
+        AaError::Rpc { .. } => format!(
+            "The mint was signed but not accepted: {}. Nothing is on chain; you can start the mint again.",
+            e.explain()
+        ),
+        _ => format!(
+            "The mint was signed and sent, but Core could not read the bundler's answer: {}. It may have been accepted: check the status of operation {} before starting the mint again.",
+            e.explain(),
+            hex0x(hash)
+        ),
+    }
 }
 
 fn now_secs() -> u64 {
@@ -592,7 +605,9 @@ pub async fn membership_pq_mint_submit(
         drop(key);
         op.check().map_err(|e| format!("{e}; nothing was sent"))?;
         let bundler = AaClient::bundler(UreqPost, &m.stack);
-        let accepted = bundler.send(&op, &m.stack).map_err(send_error)?;
+        let accepted = bundler
+            .send(&op, &m.stack)
+            .map_err(|e| send_error(e, &m.hash))?;
         if accepted != m.hash {
             return Err(format!(
                 "the bundler accepted the mint under another hash ({}), not the one you approved ({}); check its status before trying again",

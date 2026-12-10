@@ -23,7 +23,7 @@ const READY: PqMintReady = {
   userOpHash: "0x" + "cd".repeat(32),
   proofBytes: 627_634,
   proveMs: 180,
-  expiresInSecs: 600,
+  expiresInSecs: 540,
 };
 
 const base: StarkMembershipViewProps = {
@@ -60,7 +60,7 @@ describe("StarkMembershipView mint", () => {
     expect(h).toContain("You pay nothing");
     expect(h).toContain(READY.userOpHash);
     expect(h).toContain("Nothing has been signed or sent yet");
-    expect(h).toContain("expires in 10 minutes");
+    expect(h).toContain("expires in 9 minutes");
     expect(h).toContain('data-testid="pq-approve"');
     expect(h).toContain('data-testid="pq-cancel"');
   });
