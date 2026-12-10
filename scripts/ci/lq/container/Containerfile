@@ -21,15 +21,23 @@ ARG RUST_TOOLCHAIN=1.96.0
 
 ENV DEBIAN_FRONTEND=noninteractive TZ=UTC LC_ALL=C.UTF-8 LANG=C.UTF-8
 
-# Every build input comes from one snapshot of the archive, so a rebuild of this image installs the
-# same versions (Ubuntu's ports archive serves arm64; the snapshot covers both). The snapshot host
-# only serves https, and the base image has no CA bundle: ca-certificates alone (the trust store,
-# never a build input) comes from the base image's own sources first, which are then removed.
+# Every package comes from one snapshot of the archive, so a rebuild of this image installs the same
+# versions on any day (Ubuntu's ports archive serves arm64; the snapshot covers both). That includes
+# the bootstrap: the snapshot host serves only https and the base image has no CA bundle, so the
+# FIRST update and the ca-certificates install from the snapshot run with TLS peer checks off
+# (Acquire::https::Verify-Peer/Verify-Host false, given only to those two apt calls). Integrity does
+# not rest on TLS: apt still verifies the snapshot's InRelease against the base image's Ubuntu archive
+# keyring (/usr/share/keyrings/ubuntu-archive-keyring.gpg, part of the digest-pinned base) and every
+# .deb against the signed Packages hashes; nothing is marked trusted and no unauthenticated package
+# is allowed. Every later apt call verifies TLS with the CA bundle just installed.
+# Why (2026-12-10, lq-repro-container on core #1667): the image used to install ca-certificates from
+# the base image's LIVE sources first. Once the live archive moved openssl/libssl3t64 to
+# 3.0.13-0ubuntu3.18, that bootstrap upgraded libssl3t64 past the snapshot's 3.16, and the snapshot's
+# libssl-dev (= 3.16) could no longer install ("held broken packages"). Nothing may come from the
+# live archive, the bootstrap included.
 # The snapshot host answers 502/503 under load (CI run 46409446469): apt retries each fetch up to 8
 # times (with its own backoff) instead of failing the image on the first one.
 RUN set -eu; \
-    apt-get update; \
-    apt-get install -y --no-install-recommends ca-certificates; \
     . /etc/os-release; \
     printf 'Acquire::Retries "8";\nAcquire::http::Timeout "60";\nAcquire::https::Timeout "60";\n' > /etc/apt/apt.conf.d/80-retries; \
     rm -f /etc/apt/sources.list.d/ubuntu.sources; \
@@ -40,6 +48,9 @@ RUN set -eu; \
     esac; \
     printf 'deb [check-valid-until=no] %s %s main universe\ndeb [check-valid-until=no] %s %s-updates main universe\ndeb [check-valid-until=no] %s %s-security main universe\n' \
       "$url" "$VERSION_CODENAME" "$url" "$VERSION_CODENAME" "$url" "$VERSION_CODENAME" > /etc/apt/sources.list; \
+    rm -rf /var/lib/apt/lists/*; \
+    apt-get -o Acquire::https::Verify-Peer=false -o Acquire::https::Verify-Host=false update; \
+    apt-get -o Acquire::https::Verify-Peer=false -o Acquire::https::Verify-Host=false install -y --no-install-recommends ca-certificates; \
     rm -rf /var/lib/apt/lists/*; \
     apt-get update; \
     apt-get install -y --no-install-recommends \
