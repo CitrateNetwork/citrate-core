@@ -315,7 +315,7 @@ jobs:
               citrate-aarch64-apple-darwin-68434069de70
               node-agent-aarch64-apple-darwin-5f08a58ab351
               mem-mcp-aarch64-apple-darwin-b1e3cf10f353-sha256-9a18b4a1da7019077b82ef9a5689d48a05566b57e443eb96fed9424f2c031688
-              comms-member-daemon-aarch64-apple-darwin-f6652a56b92f
+              comms-member-daemon-aarch64-apple-darwin-250d1fc20d0f-sha256-49755cbcbe19956df074ef52229a7df57ef181c7da43b08416bb5295c34d9339
               cluster-daemon-aarch64-apple-darwin-88056aae3ff5
               hermes-aarch64-apple-darwin-4e0f6f9165c7
             )
@@ -824,7 +824,7 @@ jobs:
               citrate-aarch64-unknown-linux-gnu-68434069de70
               node-agent-aarch64-unknown-linux-gnu-5f08a58ab351
               mem-mcp-aarch64-unknown-linux-gnu-b1e3cf10f353-sha256-f872c4b83a19c2ac7dde473451e1b961cc1a7fd79e8dac96453ce38aff9a5b79
-              comms-member-daemon-aarch64-unknown-linux-gnu-f6652a56b92f
+              comms-member-daemon-aarch64-unknown-linux-gnu-250d1fc20d0f-sha256-8e7ceecd07b89a5e8abe2523edf218a7871b10ee6de81ed372e7529179d38b5f
               cluster-daemon-aarch64-unknown-linux-gnu-88056aae3ff5
               hermes-aarch64-unknown-linux-gnu-4e0f6f9165c7
               llama-server-aarch64-unknown-linux-gnu-b9438
