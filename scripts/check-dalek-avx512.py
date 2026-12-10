@@ -161,6 +161,7 @@ EXEMPT_TOOLCHAIN_ACTION_SHAS = ("6bed0761d98439e5a578e2877258200ad565ba87",)
 MANIFEST = "release/components.json"
 MANIFEST_READS = {
     "scripts/build-component.sh": ('$(field_or_empty build.toolchain)', '$("${PINS[@]}" field - toolchain.rust)'),
+    "scripts/release/linux-x86_64-build.sh": ('$(node scripts/component-pins.mjs field - toolchain.rust)',),
 }
 MANIFEST_VALUE = "@" + MANIFEST
 
@@ -428,12 +429,72 @@ def _unexpr(word: str, exprs: dict[str, str]) -> str:
     return word
 
 
+# A toolchain variable the same shell code checks right before it is used:
+#   [[ "$X" =~ ^1\.[0-9]+\.[0-9]+$ ]] || { echo "..."; exit 1; }
+# at the start of a line, with only `;`-separated commands in the group and one of them `exit`, so
+# the script stops on anything that is not an exact stable 1.N.M. Between that line and the use,
+# nothing may assign X (or read it, loop over it, or define it as a YAML key), and in a workflow
+# both lines are in the same `run:` block. Only these regex spellings count: each matches exactly
+# what NUMBERED matches.
+VALIDATORS = (r"^1\.[0-9]+\.[0-9]+$", r"^1\.\d+\.\d+$")
+RUN_BLOCK = re.compile(r"""^\s*(?:-\s+)?run\s*:""")
+
+
+def _always_exits(rest: str) -> bool:
+    """Whether the command after `||` always ends the script: `exit [N]`, or a `{ ...; }` group of
+    plain `;`-separated commands one of which is `exit [N]`."""
+    rest = rest.strip()
+    if rest.startswith("{"):
+        if not rest.endswith("}"):
+            return False
+        body = rest[1:-1]
+        if re.search(r"&&|\|\||\||[{}()`<>]|\$\(", body):
+            return False
+        cmds = [c.strip() for c in body.split(";") if c.strip()]
+        return any(re.fullmatch(r"exit(?:\s+\d+)?", c) for c in cmds)
+    return re.fullmatch(r"exit(?:\s+\d+)?\s*;?", rest) is not None
+
+
+def validated(path: str, text: str, n: int, ref: str) -> bool:
+    """Whether the shell variable `ref` used on logical line `n` is checked to be an exact stable
+    1.N.M (and stops the script otherwise) earlier in the same block, with no assignment between."""
+    m = SHELL_REF.match(ref)
+    if not m:
+        return False
+    name = next(g for g in m.groups() if g)
+    lines = logical_lines(text)
+    use = next((i for i, (k, _) in enumerate(lines) if k == n), None)
+    if use is None:
+        return False
+    var = r"\$(?:" + re.escape(name) + r"|\{" + re.escape(name) + r"\})"
+    check = re.compile(r"""^\s*\[\[\s+"?""" + var + r""""?\s+=~\s+(\S+)\s+\]\]\s*\|\|(.*)$""")
+    assign = re.compile(r"""(?:^|[\s;&|("'`])(?:export\s+|local\s+|readonly\s+|declare\s+(?:-\w+\s+)*)?"""
+                        + re.escape(name) + r"""\+?=""")
+    yaml_key = re.compile(r"""^\s*(?:-\s+)?["']?""" + re.escape(name) + r"""["']?\s*:""")
+    other = re.compile(r"""\b(?:read|for|getopts|printf\s+-v|declare\s+-n|mapfile|readarray|unset)\b[^\n;|&]*\b"""
+                       + re.escape(name) + r"""\b""")
+    if assign.search(lines[use][1]):
+        return False
+    for j in range(use - 1, -1, -1):
+        line = lines[j][1]
+        c = check.match(line)
+        if c:
+            return c.group(1) in VALIDATORS and _always_exits(c.group(2))
+        if assign.search(line) or yaml_key.match(line) or other.search(line):
+            return False
+        if path.startswith(".github/") and RUN_BLOCK.match(line):
+            return False
+    return False
+
+
 def toolchain_findings(path: str, text: str, manifest: list[str] | None = None) -> list[tuple[str, bool]]:
     """(message, waivable) for each toolchain chosen through a variable that is not an exact stable
     1.N.M. Waivable means every bad value is a date-pinned nightly (only the exemption uses it)."""
     out = []
     for n, ref in toolchain_refs(path, text):
         values = resolve(ref, text, reads=MANIFEST_READS.get(path, ()), manifest=manifest)
+        if values is None and validated(path, text, n, ref):
+            continue
         if values is None:
             out.append((f"{path}:{n}: Rust toolchain '{ref}' comes from a variable the guard cannot resolve "
                         f"to an exact stable 1.N.M ({ADVISORY})", False))
@@ -875,6 +936,31 @@ def self_test() -> None:
         ("v: a program from a variable with a toolchain from a variable", "scripts/b.sh", 'C=cargo\n"$C" "+$TC" build\n', 1),
         ("v: a git refspec +$ref is not a toolchain", wf, '        run: git fetch origin "+$want:refs/lq/judged"\n', 0),
         ("v: a branch name beta/x is not a toolchain", wf, "      ref: beta/k1a-gate0\n", 0),
+        # Checked right before use (#1641): the script itself stops on anything but 1.N.M.
+        ("v: checked 1.N.M before use", "scripts/b.sh",
+         'X=$(cat tc)\n[[ "$X" =~ ^1\\.[0-9]+\\.[0-9]+$ ]] || { echo "bad"; exit 2; }\ncargo "+$X" build\n', 0),
+        ("v: checked with \\d, exit alone", "scripts/b.sh",
+         'X=$(cat tc)\n[[ "$X" =~ ^1\\.\\d+\\.\\d+$ ]] || exit 1\nRUSTUP_TOOLCHAIN="$X" rustc -V\n', 0),
+        ("v: a looser check", "scripts/b.sh",
+         'X=$(cat tc)\n[[ "$X" =~ ^[0-9]+\\.[0-9]+\\.[0-9]+$ ]] || exit 1\ncargo "+$X" build\n', 1),
+        ("v: a check that does not stop", "scripts/b.sh",
+         'X=$(cat tc)\n[[ "$X" =~ ^1\\.[0-9]+\\.[0-9]+$ ]] || echo bad\ncargo "+$X" build\n', 1),
+        ("v: a check whose group may skip exit", "scripts/b.sh",
+         'X=$(cat tc)\n[[ "$X" =~ ^1\\.[0-9]+\\.[0-9]+$ ]] || { false && exit 1; }\ncargo "+$X" build\n', 1),
+        ("v: a negated check", "scripts/b.sh",
+         'X=$(cat tc)\n! [[ "$X" =~ ^1\\.[0-9]+\\.[0-9]+$ ]] || exit 1\ncargo "+$X" build\n', 1),
+        ("v: checked, then assigned again", "scripts/b.sh",
+         'X=$(cat tc)\n[[ "$X" =~ ^1\\.[0-9]+\\.[0-9]+$ ]] || exit 1\nX=$(cat other)\ncargo "+$X" build\n', 1),
+        ("v: checked, then read again", "scripts/b.sh",
+         '[[ "$X" =~ ^1\\.[0-9]+\\.[0-9]+$ ]] || exit 1\nread -r X < f\ncargo "+$X" build\n', 1),
+        ("v: checked after the use", "scripts/b.sh",
+         'X=$(cat tc)\ncargo "+$X" build\n[[ "$X" =~ ^1\\.[0-9]+\\.[0-9]+$ ]] || exit 1\n', 1),
+        ("v: checked in another variable", "scripts/b.sh",
+         'X=$(cat tc)\n[[ "$Y" =~ ^1\\.[0-9]+\\.[0-9]+$ ]] || exit 1\ncargo "+$X" build\n', 1),
+        ("v: checked in the same run step", wf,
+         '      - run: |\n          X="$(cat tc)"\n          [[ "$X" =~ ^1\\.[0-9]+\\.[0-9]+$ ]] || exit 1\n          cargo "+$X" build\n', 0),
+        ("v: checked in an earlier run step", wf,
+         '      - run: |\n          [[ "$X" =~ ^1\\.[0-9]+\\.[0-9]+$ ]] || exit 1\n      - run: |\n          cargo "+$X" build\n', 1),
     ]
     scan_cases = [
         (".github/workflows/ci.yml", True), ("scripts/build-component.sh", True),
@@ -1028,6 +1114,12 @@ def self_test() -> None:
         '( cd "$SRC" && env RUSTUP_TOOLCHAIN="$TOOLCHAIN" cargo "${ARGS[@]}" )\n'
     )
     manifest = '{"toolchain": {"rust": "1.96.0"}, "components": [{"id": "a", "build": {}}, {"id": "b"}]}'
+    lx = "scripts/release/linux-x86_64-build.sh"
+    lx_text = (
+        'RUST="$(node scripts/component-pins.mjs field - toolchain.rust)"\n'
+        'rustup run "$RUST" rustc --version >/dev/null 2>&1 || die "rust $RUST is not installed"\n'
+        'export RUSTUP_TOOLCHAIN="$RUST"\n'
+    )
     manifest_cases = [
         ("m1 the release script with a pinned manifest", bc, bc_text, manifest, None),
         ("m2 a component build.toolchain nightly", bc, bc_text,
@@ -1035,13 +1127,17 @@ def self_test() -> None:
         ("m3 the same reads in another script", "scripts/other.sh", bc_text, manifest, "cannot resolve"),
         ("m4 one more definition the guard cannot read", bc, bc_text + 'TOOLCHAIN="$X"\n', manifest, "cannot resolve"),
         ("m5 the manifest is not tracked", bc, bc_text, False, "cannot resolve"),
+        # The Linux x86_64 release script reads toolchain.rust the same way (#1641).
+        ("m6 the Linux release script with a pinned manifest", lx, lx_text, manifest, None),
+        ("m7 the Linux release script with a nightly toolchain.rust", lx, lx_text,
+         '{"toolchain": {"rust": "nightly-2026-11-01"}, "components": []}', "toolchain.rust"),
     ]
     for name, path, text, manifest_text, needle in manifest_cases:
         with tempfile.TemporaryDirectory() as d:
             root = Path(d)
             files = list(MUST_SEE) + [path]
             (root / ".github/workflows").mkdir(parents=True)
-            (root / "scripts").mkdir(parents=True)
+            (root / path).parent.mkdir(parents=True, exist_ok=True)
             (root / "Cargo.lock").write_text("")
             (root / ".github/workflows/ci.yml").write_text("name: ci\n")
             (root / path).write_text(text)
