@@ -247,6 +247,9 @@ def problems(p: dict, node: dict) -> list:
         out.append("nodeNetwork is malformed")
     for f in ("rpcUrl", "explorerUrl", "faucetUrl"):
         v = p[f]
+        # DEVNET-QA BUILD BRANCH ONLY (never merged): the devnet profile names its loopback tunnel.
+        if isinstance(v, str) and re.fullmatch(r"http://127\.0\.0\.1:[0-9]{1,5}/?", v):
+            continue
         if not (isinstance(v, str) and v.startswith("https://") and len(v) > 8 and not re.search(r"\s", v)):
             out.append(f"{f} is not an https URL")
     b = p["bootnodes"]

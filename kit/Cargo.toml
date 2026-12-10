@@ -16,6 +16,11 @@ description = "citrate-core-kit — shared ceremony / custody / oidc / superviso
 authors = ["Citrate Network"]
 edition = "2021"
 
+[features]
+# The devnet QA build (kit/src/flavor.rs): its own app identifier, keychain services and chain
+# RPC, so it never touches the release app's data. Never enabled in a release build.
+devnet-flavor = []
+
 [dependencies]
 tauri = { version = "2", features = [] }
 tauri-plugin-opener = "2"
@@ -29,12 +34,6 @@ zeroize = { version = "1", features = ["derive"] }
 rand = "0.8"
 ureq = { version = "3", features = ["json"] }
 jsonwebtoken = { version = "10", default-features = false, features = ["aws_lc_rs", "use_pem"] }
-# CONSUMER-VERIFIERS (owner R3.5/R6.1/R7.7): identity tokens are dual-signed (RS256 RSA-3072 +
-# ML-DSA-65) and this app REQUIRES the ML-DSA-65 half under the identity key pinned in the build
-# (identity_pq_pin.rs). `jws` = verify only (implies `sig`); `sign` stays off in the app. Same
-# git source as src-tauri's citrate-pqc; Rule 12 [[drift]] row (kit/Cargo.toml) in the
-# federation manifest. No package new to Cargo.lock (base64, serde_json already locked).
-citrate-pqc = { git = "https://github.com/CitrateNetwork/citrate-pqc", rev = "37b956ce7364836b508334784d7fcdda5264621a", default-features = false, features = ["jws"] }
 url = "2"
 sha2 = "0.10"
 # HKDF-SHA256 for wallet::derive_scoped_secret (CONNECT-S5 portable comms identity): a scoped,
@@ -58,7 +57,3 @@ k256 = { version = "0.13", features = ["ecdsa"] }
 libc = "0.2"
 # ceremony.rs: RLP for legacy-tx decoding in the human-readable intent.
 rlp = "0.5"
-
-[dev-dependencies]
-# CONSUMER-VERIFIERS test-only: mint the ML-DSA-65 cosignature of mock-authority tokens.
-citrate-pqc = { git = "https://github.com/CitrateNetwork/citrate-pqc", rev = "37b956ce7364836b508334784d7fcdda5264621a", default-features = false, features = ["jws", "sign"] }

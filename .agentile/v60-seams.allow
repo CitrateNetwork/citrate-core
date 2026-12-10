@@ -506,13 +506,6 @@ l0-wp10u src-tauri/src/lanes/l5/mod.rs
 l0-wp10q src-tauri/src/lanes/l4/media_intake.rs
 l0-wp10q src-tauri/src/lanes/l4/media_intake_tests.rs
 
-# L0-WP10w (CONSUMER-VERIFIERS, owner R3.5/R6.1/R7.7): identity tokens are dual-signed (RS256
-# RSA-3072 + ML-DSA-65); Core requires the ML-DSA-65 half under the pinned identity key. The
-# LinkedIn social assertion (L6) and its caller (L4/L6 shared social.rs) take the same rule.
-l0-wp10w src-tauri/src/lanes/l6/social_assertion.rs
-l0-wp10w src-tauri/src/lanes/l6/social_assertion_tests.rs
-l0-wp10w src-tauri/src/social.rs
-
 # L0-WP05y IPFS private-object seal as a per-call choice (owner round 8; re-host of #1633 after
 # REVIEWER-T): storage_add takes `private`; the Files tab seals, the group share does not (so
 # members can read it) and the share sheet says so. The L9 seal decision, the L7 share call and
@@ -539,3 +532,10 @@ pr-1604 src/shell/actions/l3/auth.ts
 pr-1604 src/shell/flags.gen.ts
 pr-1604 src/shell/session/sensitiveData.test.ts
 pr-1604 src/shell/session/sensitiveData.ts
+
+# L0-WP05z devnet QA flavour (owner ask 2026-12-09: test the 0.6.0 Core UI against a throwaway
+# devnet on the owner's Mac; supersedes core#1639). One constant per file moves from the literal
+# release keychain service to kit::flavor::KEYRING_SERVICE, which is byte-identical in a release
+# build ("ai.citrate.core") and "ai.citrate.core.devnet" only under the devnet-flavor feature.
+l0-wp05z src-tauri/src/ai.rs
+l0-wp05z src-tauri/src/mcp_servers.rs
