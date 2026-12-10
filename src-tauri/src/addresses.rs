@@ -137,10 +137,10 @@ fn book() -> &'static Book {
         // loudly at first use rather than serving a wrong address, which is the
         // failure this module exists to prevent.
         normalized(
-            checked(
-                serde_json::from_str(BOOK_JSON).expect("embedded 40204 address book is malformed"),
-            )
-            .expect("embedded 40204 address book is malformed"),
+            serde_json::from_str(BOOK_JSON)
+                .map_err(|e| e.to_string())
+                .and_then(checked)
+                .expect("embedded 40204 address book is malformed"),
         )
     })
 }
@@ -602,7 +602,7 @@ mod tests {
             }
         })
         .to_string();
-        set_thread_test_book(&json).expect("a TOK1B book loads");
+        assert!(set_thread_test_book(&json).is_ok(), "a TOK1B book loads");
         assert_eq!(genesis_hash(), format!("0x{}", "7c".repeat(32)));
         assert_eq!(citrate_member_sbt(), "");
         assert_eq!(membership_stake_vault(), "");
