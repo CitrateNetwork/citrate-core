@@ -130,6 +130,7 @@ fn a_remote_row_is_connected_only_when_its_record_serves_the_server_url() {
         scope: Some("read".into()),
         connected_at: 42,
         client_kind: "cimd".into(),
+        auth_required: false,
     };
     let record = |id: &str, url: &str| {
         assert_eq!(
@@ -248,6 +249,7 @@ fn the_view_matches_the_bridge_type() {
         keys,
         vec![
             "agentTools",
+            "authRequired",
             "clientMode",
             "configured",
             "connected",
@@ -319,4 +321,44 @@ fn a_remote_revoke_says_what_happened() {
     for m in [none, failed] {
         assert!(!m.contains('\u{2014}'), "no em dash: {m}");
     }
+}
+
+/// L6-WP11e: a remote row says the member must sign in again only for its own live record's
+/// notice; a native row and a row with no serving record never do.
+#[test]
+fn auth_required_follows_the_records_notice() {
+    let mut reg = Registry::default();
+    server(
+        &mut reg,
+        "linear",
+        LINEAR,
+        AuthRef::for_url("linear", LINEAR),
+    );
+    let expired = |_: &str, _: &str| {
+        Some(RecordMeta {
+            serves: true,
+            scope: None,
+            connected_at: 42,
+            client_kind: "cimd".into(),
+            auth_required: true,
+        })
+    };
+    let row = &build(&[], true, &reg, true, &expired, &off())[0];
+    assert!(row.connected && row.auth_required);
+    let json = serde_json::to_value(row).expect("json");
+    assert_eq!(json["authRequired"], serde_json::json!(true));
+    // A notice on a record bound elsewhere is not this server's.
+    let elsewhere = |_: &str, _: &str| {
+        Some(RecordMeta {
+            serves: false,
+            scope: None,
+            connected_at: 42,
+            client_kind: "cimd".into(),
+            auth_required: true,
+        })
+    };
+    let row = &build(&[], true, &reg, true, &elsewhere, &off())[0];
+    assert!(!row.connected && !row.auth_required);
+    let row = &build(&[], true, &reg, true, &none, &off())[0];
+    assert!(!row.auth_required);
 }

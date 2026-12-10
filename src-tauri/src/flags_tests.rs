@@ -198,6 +198,8 @@ fn defaults_match_the_code() {
             "MCP_REMOTE_AUTH",
             crate::connections::mcp_auth::MCP_REMOTE_AUTH,
         ),
+        // L3-WP08 part b: the start-up data-hygiene sweep.
+        ("SENSITIVE_GC", crate::lanes::l3::data_hygiene::SENSITIVE_GC),
     ];
     let t = table();
     for (id, value) in compiled {
@@ -346,6 +348,15 @@ fn the_initial_rows_are_the_spec_rows() {
                 "NET_CONNECT_CHOICE",
                 "L7",
                 flags::TABLE_PATH,
+                true,
+                Signoff::NotNeeded,
+                None
+            ),
+            // L3-WP08 part b: the start-up data-hygiene sweep, on.
+            (
+                "SENSITIVE_GC",
+                "L3",
+                "src-tauri/src/lanes/l3/data_hygiene.rs",
                 true,
                 Signoff::NotNeeded,
                 None
@@ -1098,6 +1109,12 @@ fn each_flag_file_is_mounted_by_one_plain_mod_line() {
             "src-tauri/src/connections.rs",
             "mcp_auth",
             Some("mcp_auth/mod.rs"),
+        ),
+        (
+            "src-tauri/src/lanes/l3/data_hygiene.rs",
+            "src-tauri/src/lanes/l3/mod.rs",
+            "data_hygiene",
+            None,
         ),
     ];
     let mut files: Vec<&str> = mounts.iter().map(|m| m.0).collect();

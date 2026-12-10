@@ -141,11 +141,21 @@ grep -E "  $A\$" src-tauri/runtime-deps.sha256 | (cd /tmp/rd && shasum -a 256 -c
 install -m 755 "/tmp/rd/$A" src-tauri/binaries/mem-mcp-x86_64-unknown-linux-gnu
 ```
 
+**comms-member-daemon 250d1fc2 (L4-WP07, L9-WP12) is staged the same way.** Its x86_64 pin was built on the same
+GitHub-hosted ubuntu-22.04 image (sidecar-pins.yml run 48375328063), so it embeds that runner's build root:
+
+```bash
+A=comms-member-daemon-x86_64-unknown-linux-gnu-250d1fc20d0f-sha256-66839d9a3eb9dbba0a30837e87c36ecc7f578b2f4d46202d1c038969fcc305a5
+gh release download runtime-deps --repo CitrateNetwork/citrate-core --pattern "$A" --dir /tmp/rd
+grep -E "  $A\$" src-tauri/runtime-deps.sha256 | (cd /tmp/rd && shasum -a 256 -c --strict)
+install -m 755 "/tmp/rd/$A" src-tauri/binaries/comms-member-daemon-x86_64-unknown-linux-gnu
+```
+
 ```bash
 cd citrate-core
 TRIPLE=x86_64-unknown-linux-gnu
 scripts/build-sidecar.sh        --target "$TRIPLE"   # citrate node (gated; --chain to override dir)
-scripts/build-comms-daemon.sh   --target "$TRIPLE"   # comms-member-daemon (--comms to override)
+# comms-member-daemon: staged from runtime-deps (the exception above), not built here
 # cluster-daemon: staged from runtime-deps (the exception above), not built here
 # hermes/agent-sidecar: staged from runtime-deps (the exception above), not built here
 # node-agent: staged from runtime-deps (the exception above), not built here

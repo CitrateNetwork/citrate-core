@@ -24,6 +24,7 @@ export const FLAG_ROWS: readonly FlagRow[] = [
   { id: "PQC_CLAIMS_ALLOWED", lane: "L9", default: false, signoff: "required" },
   { id: "MODELS_LOCAL_VISION", lane: "L5", default: false, signoff: "none" },
   { id: "NET_CONNECT_CHOICE", lane: "L7", default: true, signoff: "none" },
+  { id: "SENSITIVE_GC", lane: "L3", default: true, signoff: "none" },
   { id: "ACP_CHAT", lane: "L1", default: false, signoff: "none" },
 ];
 
@@ -37,6 +38,7 @@ export const FLAGS = {
   PQC_CLAIMS_ALLOWED: false,
   MODELS_LOCAL_VISION: false,
   NET_CONNECT_CHOICE: true,
+  SENSITIVE_GC: true,
   ACP_CHAT: false,
 } as const;
 

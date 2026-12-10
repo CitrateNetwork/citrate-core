@@ -913,3 +913,26 @@ fn a_conversation_without_media_asks_nothing() {
     s.erase_thread("t1").unwrap();
     assert!(m.deleted.lock().unwrap().is_empty());
 }
+
+// L3-WP08 part b: the leftover-media sweep asks which media every conversation still shows.
+#[test]
+fn referenced_media_is_every_conversations_and_unknown_when_one_does_not_open() {
+    let d = TestDir::new("gc-refs");
+    let k = MemKeyring::default();
+    let s = HistoryStore::new(d.path(), &k);
+    assert_eq!(s.referenced_media().unwrap(), Some(Default::default()), "no history: nothing referenced");
+    s.save_thread(media_doc("t1", 10, &[blob(1)])).unwrap();
+    s.save_thread(media_doc("t2", 11, &[blob(2), blob(1)])).unwrap();
+    let refs: Vec<String> = s.referenced_media().unwrap().unwrap().into_iter().collect();
+    assert_eq!(refs, vec![blob(1), blob(2)]);
+    // A conversation that does not open may reference anything: the answer is unknown.
+    let p = sealed_path(d.path(), "t1");
+    let mut bad = std::fs::read(&p).unwrap();
+    let n = bad.len() - 1;
+    bad[n] ^= 1;
+    std::fs::write(&p, &bad).unwrap();
+    assert_eq!(s.referenced_media().unwrap(), None);
+    // Files with no key in the keyring: unknown too.
+    let k2 = MemKeyring::default();
+    assert_eq!(HistoryStore::new(d.path(), &k2).referenced_media().unwrap(), None);
+}
