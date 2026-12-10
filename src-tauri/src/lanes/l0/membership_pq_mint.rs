@@ -196,6 +196,41 @@ fn send_error(e: AaError) -> String {
     )
 }
 
+/// Whether the sponsor will be able to find the member's identity for this account.
+///
+/// citrate-bundler#25 sponsors a member mint only when identity (identity#95
+/// `GET /membership/kyc-status`) resolves the sender PQAccount to exactly one identity whose KYC is
+/// verified, through the account's identity binding or the linked-wallet owner of one of its
+/// co-signers; otherwise it refuses (`kyc_no_identity`). The member account's only co-signer is
+/// this device's custody wallet, so the account resolves to the signed-in identity exactly when
+/// that wallet is linked to it, which the identity's `wallet_address` claim states (the claim
+/// names this identity's linked canonical wallet). Checked before the first key is made or any
+/// proof is computed, so a member who would be refused learns the step to take first.
+///
+/// Data source: the signed-in session's identity claims (`auth_status`), never a token.
+pub fn identity_resolves_cosigner(
+    auth: &crate::oidc::AuthStatus,
+    cosigner: &[u8; 20],
+) -> Result<(), String> {
+    if !auth.signed_in || auth.sub.is_none() {
+        return Err("Sign in to your Citrate identity first: Citrate's sponsor pays for the mint only for a verified member it can find through your identity; nothing was proved or sent.".into());
+    }
+    let linked = auth
+        .wallet_addr
+        .as_deref()
+        .and_then(|w| w.strip_prefix("0x").or_else(|| w.strip_prefix("0X")))
+        .filter(|h| h.len() == 40)
+        .and_then(|h| hex::decode(h).ok())
+        .is_some_and(|b| b.as_slice() == cosigner.as_slice());
+    if !linked {
+        return Err(format!(
+            "Link this device's wallet ({}) to your Citrate identity first: your post-quantum account is found through it, and Citrate's sponsor pays for the mint only for a verified member it can find; nothing was proved or sent.",
+            hex0x(cosigner)
+        ));
+    }
+    Ok(())
+}
+
 // ------------------------------------------------------------------------------ commands
 
 /// **membership_pq_account**: the member's post-quantum account address on the active network
@@ -221,8 +256,11 @@ pub async fn membership_pq_account(app: tauri::AppHandle) -> Result<PqAccountVie
 
 /// **membership_pq_mint_prepare**: prove membership in `attestor`'s tree for the member's account,
 /// build the sponsored UserOp and open its `personal_sign` ceremony. Signs and sends nothing.
-/// Data source: the chain RPC (AttestorRegistry V2 events, the MemberSBTv2 verifier's message and
-/// scope, the account's code and EntryPoint nonce), the sponsor (`pm_getPaymasterStubData`,
+/// Refuses first unless the custody wallet (the account's co-signer) is linked to the signed-in
+/// identity ([`identity_resolves_cosigner`]).
+/// Data source: the signed-in session's identity claims, the chain RPC (AttestorRegistry V2
+/// events, the MemberSBTv2 verifier's message and scope, the account's code and EntryPoint
+/// nonce), the sponsor (`pm_getPaymasterStubData`,
 /// `pm_getPaymasterData`) and bundler (`eth_estimateUserOperationGas`) at the active profile's
 /// `pqAccounts` URLs, the sealed member seed and the sealed member key.
 #[tauri::command]
@@ -234,6 +272,9 @@ pub async fn membership_pq_mint_prepare(
         let (stack, net) = stack_and_net()?;
         let attestor = membership_stark::parse_addr(&attestor)?;
         let wallet = wallet_address(&app)?;
+        let auth = tauri::Manager::try_state::<crate::oidc::AuthState>(&app)
+            .ok_or_else(|| "internal: managed state unavailable".to_string())?;
+        identity_resolves_cosigner(&auth.0.status(), &wallet)?;
         let key = with_keys(&app, |s| s.open_or_create())?;
         let account = member_account(&stack, key.public_key_hash(), wallet)?;
         let public_key = *key.public_key();
