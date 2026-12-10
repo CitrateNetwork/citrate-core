@@ -172,7 +172,9 @@ fn sign_message_ecrecovers_to_wallet_address() {
     let unified = citrate_wallet_core::secp256k1_from_mnemonic(CANONICAL_MNEMONIC, 0)
         .expect("derive");
     let sk: SigningKey = match unified {
-        citrate_wallet_core::UnifiedKey::Secp256k1(k) => k,
+        citrate_wallet_core::UnifiedKey::Secp256k1(k) => {
+            SigningKey::from_slice(&k.secret_bytes()[..]).expect("k256 key from the same secret")
+        }
         _ => panic!("expected a secp256k1 key"),
     };
     // wallet-core signs the RAW message via k256's digest signer (SHA-256 prehash

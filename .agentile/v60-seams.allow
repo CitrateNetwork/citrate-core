@@ -525,3 +525,26 @@ l0-wp05y src-tauri/src/lanes/l9/ipfs_seal_tests.rs
 l0-wp05y src/shell/slices/cluster.ts
 l0-wp05y src/surfaces/groups/GroupSheets.tsx
 l0-wp05y src/surfaces/groups/shareCopy.ts
+
+# Data hygiene part 2 (L3-WP08 part b, owner sign-off 2026-12-07 round 2), no-lane seam branch; with #1599 merged in.
+pr-1604 release/flags.json
+pr-1604 src-tauri/src/flags_tests.rs
+pr-1604 src-tauri/src/hermes_history.rs
+pr-1604 src-tauri/src/hermes_history_tests.rs
+pr-1604 src-tauri/src/lanes/l0/flag_values.rs
+pr-1604 src-tauri/src/lanes/l3/data_hygiene.rs
+pr-1604 src-tauri/src/lanes/l3/data_hygiene_tests.rs
+pr-1604 src-tauri/src/lanes/l3/hooks.rs
+pr-1604 src-tauri/src/lanes/l3/mod.rs
+pr-1604 src-tauri/src/lanes/l4/media_intake.rs
+pr-1604 src-tauri/src/lanes/l4/media_intake_tests.rs
+pr-1604 src/shell/actions/l3/auth.ts
+pr-1604 src/shell/flags.gen.ts
+pr-1604 src/shell/session/sensitiveData.test.ts
+pr-1604 src/shell/session/sensitiveData.ts
+
+# L0-WP09r the 0.6.0 TOK1B network cut, app-crate half (lead decision 2026-12-10: AR-L0-WP09r,
+# branch feat/v60-l0-wp09r-network-cut; supersedes core#1650). The in-app STARK membership prover
+# (B21) seals the member seed under its own L9 seal domain (MEMBER_SEED, CITRMSD, its own HKDF
+# info) next to the other app domains; one constant + its entry in the test-only DOMAINS list.
+l0-wp09r src-tauri/src/lanes/l9/pqc_seal.rs

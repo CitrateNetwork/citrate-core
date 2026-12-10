@@ -107,3 +107,77 @@ describe("L3-WP08 sign-out clears identity-derived webview keys", () => {
     expect(localStorage.getItem("citrate.fl.roundDraft.v1")).toBe("x");
   });
 });
+
+// ---- L3-WP08 part b: every key the webview persists is classified (review notes 1 and 2) -------
+import { readdirSync, readFileSync, statSync } from "node:fs";
+import { join } from "node:path";
+import { KEPT_PREFIXES, resetMemberSlices } from "./sensitiveData";
+import { inboxSlice } from "../../notify/inboxSlice";
+import { AGENT_PROFILE_STORAGE_KEY } from "../../agent/agentProfile";
+
+function sources(dir: string): string[] {
+  const out: string[] = [];
+  for (const name of readdirSync(dir)) {
+    const p = join(dir, name);
+    if (statSync(p).isDirectory()) {
+      if (name !== "node_modules" && name !== "__fixtures__") out.push(...sources(p));
+    } else if (/\.(ts|tsx)$/.test(name) && !/\.test\.tsx?$/.test(name)) out.push(p);
+  }
+  return out;
+}
+
+/** Every localStorage key the webview source names: storageKey rows, get/set/removeItem calls and
+ *  default key parameters, with identifiers resolved to their string constants anywhere in src. */
+function persistedKeys(): { keys: Set<string>; unresolved: string[] } {
+  const files = sources(join(process.cwd(), "src"));
+  const text = files.map((f) => [f, readFileSync(f, "utf8")] as const);
+  const consts = new Map<string, string>();
+  for (const [, t] of text) for (const m of t.matchAll(/\b([A-Z][A-Z0-9_]*)\s*=\s*"([^"]+)"/g)) consts.set(m[1], m[2]);
+  const keys = new Set<string>();
+  const unresolved: string[] = [];
+  const take = (f: string, raw: string) => {
+    const lit = raw.match(/^"([^"]+)"$/);
+    if (lit) return void keys.add(lit[1]);
+    const tpl = raw.match(/^`\$\{([A-Za-z_][A-Za-z0-9_]*)\}/);
+    const id = tpl ? tpl[1] : raw;
+    const v = consts.get(id);
+    if (v) keys.add(v);
+    else if (id === "key") return; // the default parameter, taken above
+    else unresolved.push(`${f}: ${raw}`);
+  };
+  for (const [f, t] of text) {
+    if (f.endsWith(join("shell", "slices", "registry.ts"))) continue; // the generic slice writer
+    for (const m of t.matchAll(/storageKey:\s*("[^"]+"|[A-Z][A-Z0-9_]*)/g)) take(f, m[1]);
+    // A store whose key is a default parameter (agent/sidecarProvider.ts localSessionStore).
+    for (const m of t.matchAll(/\(\s*key\s*=\s*("[^"]+")/g)) take(f, m[1]);
+    for (const m of t.matchAll(/localStorage\.(?:getItem|setItem|removeItem)\(\s*("[^"]+"|`\$\{[A-Za-z_][A-Za-z0-9_]*\}[^`]*`|[A-Za-z_][A-Za-z0-9_]*)/g)) take(f, m[1]);
+  }
+  return { keys, unresolved };
+}
+
+describe("L3-WP08 part b: every persisted webview key is cleared at sign-out or kept with a reason", () => {
+  it("every_persisted_key_is_classified", () => {
+    const { keys, unresolved } = persistedKeys();
+    expect(unresolved).toEqual([]);
+    expect(keys.size).toBeGreaterThan(10);
+    const classified = (k: string) =>
+      SIGN_OUT_CLEARED_KEYS.includes(k) || KEPT_ACROSS_SIGN_OUT.includes(k) || KEPT_PREFIXES.some((p) => k.startsWith(p));
+    expect([...keys].filter((k) => !classified(k)).sort()).toEqual([]);
+  });
+
+  it("a_renamed_key_is_caught: each cleared key is still named by the code that writes it", () => {
+    const { keys } = persistedKeys();
+    for (const k of SIGN_OUT_CLEARED_KEYS) expect(keys.has(k), k).toBe(true);
+  });
+
+  it("the_previous_members_inbox_and_agent_profile_are_cleared", () => {
+    expect(SIGN_OUT_CLEARED_KEYS).toEqual(expect.arrayContaining(["citrate-core.v60.l3.inbox", AGENT_PROFILE_STORAGE_KEY]));
+  });
+
+  it("sign_out_empties_the_inbox_in_memory_too", () => {
+    inboxSlice.set({ items: [{ id: "x:1", sourceId: "x", title: "t", at: 1, route: "inbox" } as never], readIds: ["x:1"] });
+    resetMemberSlices();
+    expect(inboxSlice.get().items).toEqual([]);
+    expect(inboxSlice.get().readIds).toEqual([]);
+  });
+});
