@@ -109,6 +109,26 @@ l0-wp10d fixtures/pqc/groups-history-v2/g-c9a1f00d5eed0b0e6a7a11ce0f0fa11d5ea1ed
 l0-wp10d fixtures/pqc/groups-history-v2/keyring-record.hex
 l0-wp10d fixtures/pqc/groups-history-v2/x-wing-public-key.sha256
 
+# L0-WP05u updater bridge seam for lane L9 (L9-WP18 part 2b, owner PQ-parity rule): the updater's
+# download and install move from the plugin handle (updater.ts, L0) to L9's Rust commands
+# update_download_verified / update_install_staged, which gate the bytes with the post-quantum
+# check before they can be installed. L9's command list, ACL and module files ride along because
+# this branch is L0's. With no release key pinned the behaviour is the plugin's own.
+l0-wp05u src-tauri/src/commands/l9.rs
+l0-wp05u src-tauri/permissions/l9-commands.toml
+l0-wp05u src-tauri/src/lanes/l9/mod.rs
+l0-wp05u src-tauri/src/lanes/l9/update_commands.rs
+l0-wp05u src-tauri/src/lanes/l9/update_commands_tests.rs
+l0-wp05u src-tauri/src/lanes/l9/update_pq_sig.rs
+l0-wp05u src-tauri/src/lanes/l9/update_gate.rs
+l0-wp05u src-tauri/src/lanes/l9/update_gate_tests.rs
+# Owner decision 2026-12-07 (0.6.0 enforces dual signatures): the pinned public keys file, L9's
+# catalog check, and the Store catalog (L6) requiring the PQ half once catalog keys are pinned.
+l0-wp05u src-tauri/src/lanes/l9/pq_release_keys.json
+l0-wp05u src-tauri/src/lanes/l9/catalog_pq_sig.rs
+l0-wp05u src-tauri/src/lanes/l9/update_commands_tests.rs
+l0-wp05u src-tauri/src/store_catalog.rs
+l0-wp05u src-tauri/src/store_catalog_tests.rs
 # L0-WP05v invites seam for lane L9 (L9-WP14 part 4b, owner PQ-parity rule): invites.rs (L0) mints
 # hybrid X-Wing invite keys, publishes the public key to the claims inbox and seals requests and
 # answers to it; L9's invite_seal.rs gains the public-key accessor and loses its "not wired" allows.
@@ -206,6 +226,12 @@ l0-wp09d src-tauri/src/mcp_auth/mod.rs
 # L6-WP18 review (#990): L1's routed-launch check becomes pub(crate) so the sign-in records ask the
 # launch path itself whether a proxy-key sign-in can run (Rule 9). Visibility only.
 l0-wp09d src-tauri/src/agent_runtime_ipc.rs
+# L0-WP09f (#1642, REVIEWER-T on #1636 review 6271742367): ACP_CHAT moves from table-only to a
+# `// @flag ACP_CHAT` const in L1's acp_chat.rs, and each of the six ACP commands refuses while it
+# is off (the webview cannot start a Hermes session with the flag off). Same review: a session
+# gone before its exit hook registers has its model route revoked at once. Tests in the L1 file.
+l0-wp09f src-tauri/src/lanes/l1/acp_chat.rs
+l0-wp09f src-tauri/src/lanes/l1/acp_chat_tests.rs
 
 # L3-WP19b (#1577, #825): the session generation guard in kit's OIDC manager (L0's kit/src) that keeps a
 # refresh started before a sign-out from writing after it. Keyed to this PR.
@@ -485,3 +511,57 @@ l0-wp10u src-tauri/src/lanes/l5/mod.rs
 # conversation's media through L4's sealed media store; L4's store gains erase_all and the MediaGc impl.
 l0-wp10q src-tauri/src/lanes/l4/media_intake.rs
 l0-wp10q src-tauri/src/lanes/l4/media_intake_tests.rs
+
+# L0-WP10w (CONSUMER-VERIFIERS, owner R3.5/R6.1/R7.7): identity tokens are dual-signed (RS256
+# RSA-3072 + ML-DSA-65); Core requires the ML-DSA-65 half under the pinned identity key. The
+# LinkedIn social assertion (L6) and its caller (L4/L6 shared social.rs) take the same rule.
+l0-wp10w src-tauri/src/lanes/l6/social_assertion.rs
+l0-wp10w src-tauri/src/lanes/l6/social_assertion_tests.rs
+l0-wp10w src-tauri/src/social.rs
+
+# L0-WP05y IPFS private-object seal as a per-call choice (owner round 8; re-host of #1633 after
+# REVIEWER-T): storage_add takes `private`; the Files tab seals, the group share does not (so
+# members can read it) and the share sheet says so. The L9 seal decision, the L7 share call and
+# the L4 share-sheet copy change together with the L0 storage command and bridge.
+l0-wp05y src-tauri/src/lanes/l9/ipfs_seal.rs
+l0-wp05y src-tauri/src/lanes/l9/ipfs_seal_tests.rs
+l0-wp05y src/shell/slices/cluster.ts
+l0-wp05y src/surfaces/groups/GroupSheets.tsx
+l0-wp05y src/surfaces/groups/shareCopy.ts
+
+# L0-WP02k hybrid FL catalogue signatures (seam for L8; lead decision 2026-12-09, PQ mandatory: a classical
+# signature only as half of a hybrid with ML-DSA). network_profile.rs gains the pinned
+# flCoordinator.operatorMldsaPub; L8's catalogue and round-detail verifiers require both halves, and
+# L8 tests sign with both (citrate-compute-pool#83 signs; its golden is fixtures/fl/).
+l0-wp02k src-tauri/src/fl_rounds_tests.rs
+l0-wp02k src-tauri/src/lanes/l8/fl_adapter_fetch_tests.rs
+l0-wp02k src-tauri/src/lanes/l8/fl_catalog.rs
+l0-wp02k src-tauri/src/lanes/l8/fl_catalog_tests.rs
+l0-wp02k src-tauri/src/lanes/l8/fl_round_detail.rs
+l0-wp02k src-tauri/src/lanes/l8/fl_round_detail_tests.rs
+l0-wp02k src-tauri/src/lanes/l8/fl_together.rs
+l0-wp02k src-tauri/src/lanes/l8/fl_together_tests.rs
+
+# Data hygiene part 2 (L3-WP08 part b, owner sign-off 2026-12-07 round 2), no-lane seam branch; with #1599 merged in.
+pr-1604 release/flags.json
+pr-1604 src-tauri/src/flags_tests.rs
+pr-1604 src-tauri/src/hermes_history.rs
+pr-1604 src-tauri/src/hermes_history_tests.rs
+pr-1604 src-tauri/src/lanes/l0/flag_values.rs
+pr-1604 src-tauri/src/lanes/l3/data_hygiene.rs
+pr-1604 src-tauri/src/lanes/l3/data_hygiene_tests.rs
+pr-1604 src-tauri/src/lanes/l3/hooks.rs
+pr-1604 src-tauri/src/lanes/l3/mod.rs
+pr-1604 src-tauri/src/lanes/l4/media_intake.rs
+pr-1604 src-tauri/src/lanes/l4/media_intake_tests.rs
+pr-1604 src/shell/actions/l3/auth.ts
+pr-1604 src/shell/flags.gen.ts
+pr-1604 src/shell/session/sensitiveData.test.ts
+pr-1604 src/shell/session/sensitiveData.ts
+
+# L0-WP05z devnet QA flavour (owner ask 2026-12-09: test the 0.6.0 Core UI against a throwaway
+# devnet on the owner's Mac; supersedes core#1639). One constant per file moves from the literal
+# release keychain service to kit::flavor::KEYRING_SERVICE, which is byte-identical in a release
+# build ("ai.citrate.core") and "ai.citrate.core.devnet" only under the devnet-flavor feature.
+l0-wp05z src-tauri/src/ai.rs
+l0-wp05z src-tauri/src/mcp_servers.rs

@@ -14,16 +14,29 @@
 //   - citrate.hermes.chatHistory.v1     0.5.x plain chat history, same (slices/chatHistory.ts)
 //   - citrate-core-join-funnel-v1       the join steps queued for consented telemetry
 //                                       (privacy/joinFunnel.ts)
+//   - citrate-core.v60.l3.inbox         the inbox items the member has read (notify/inboxSlice.ts);
+//                                       the in-memory inbox is emptied too (resetMemberSlices)
+//   - citrate-core.v60.l1.agent-profile the agent's name and avatar the member chose
+//                                       (agent/agentProfile.ts)
 // Kept across sign-out:
 //   - citrate-core-proto-v2             the app's saved state; store.save writes it after sign-out,
 //                                       and it holds no account PII (state/l3.ts)
 //   - citrate-core-netarchive-v1        previous networks' values; chain reads, re-made after a
-//                                       switch (netScope.ts NET_READS)
+//                                       switch (netScope.ts NET_READS), and its `.damaged-<at>` copies
+//   - device UI choices with no account data: high-control mode, setup cards dismissed or snoozed,
+//     the first-run HIC step seen, the default agent voice kept, the agent runtime chosen
+//     (citrate-core.v60.l3.highcontrol, .l3.setup, .l3.first-run, .l3.agentvoice, .l1.hermes-intent)
+//
+// Every key the webview source persists must be in one of these lists; sensitiveData.test.ts scans
+// the source for them, so a new or renamed key fails the test until it is classified here.
 
 import { STORAGE_KEY } from "../state";
 import { NET_ARCHIVE_KEY } from "../netScope";
 import { JOIN_FUNNEL_STORAGE_KEY } from "../../privacy/joinFunnel";
 import { LEGACY_PLAINTEXT_KEY } from "../slices/chatHistory";
+import { AGENT_PROFILE_STORAGE_KEY } from "../../agent/agentProfile";
+import { HERMES_INTENT_STORAGE_KEY } from "../slices/agentRuntimeIntent";
+import { inboxSlice } from "../../notify/inboxSlice";
 
 export const SIGN_OUT_CLEARED_KEYS: readonly string[] = [
   "citrate.hermes.sidecarSession.v1",
@@ -32,9 +45,27 @@ export const SIGN_OUT_CLEARED_KEYS: readonly string[] = [
   "citrate.groups.history.v1",
   LEGACY_PLAINTEXT_KEY,
   JOIN_FUNNEL_STORAGE_KEY,
+  "citrate-core.v60.l3.inbox",
+  AGENT_PROFILE_STORAGE_KEY,
 ];
 
-export const KEPT_ACROSS_SIGN_OUT: readonly string[] = [STORAGE_KEY, NET_ARCHIVE_KEY];
+export const KEPT_ACROSS_SIGN_OUT: readonly string[] = [
+  STORAGE_KEY,
+  NET_ARCHIVE_KEY,
+  "citrate-core.v60.l3.highcontrol",
+  "citrate-core.v60.l3.setup",
+  "citrate-core.v60.l3.first-run",
+  "citrate-core.v60.l3.agentvoice",
+  HERMES_INTENT_STORAGE_KEY,
+];
+
+/** Kept by prefix: the network archive's damaged copies (netScope.ts). */
+export const KEPT_PREFIXES: readonly string[] = [`${NET_ARCHIVE_KEY}.damaged-`];
+
+/** Empty the in-memory state tied to the member that a cleared key backs (the inbox). */
+export function resetMemberSlices(): void {
+  inboxSlice.set({ items: [], readIds: [] });
+}
 
 export interface ClearResult {
   /** Keys that were present and are now removed. */

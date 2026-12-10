@@ -12,6 +12,9 @@ import { type ThreadParent } from "./slices/chatHistory";
 import * as l4ChatHistory from "./actions/l4/chatHistory";
 import * as l3Auth from "./actions/l3/auth";
 import * as l1Turn from "./actions/l1/turn";
+import { chooseAcpProvider } from "./actions/l1/acpChat";
+import { flag } from "./flags";
+import { agentPlaceLabel, agentProfile } from "../agent/agentProfile";
 import "./launch";
 import { runLaunchHooks } from "./launch/registry";
 import * as l4ThreadEdit from "./actions/l4/threadEdit";
@@ -1359,6 +1362,27 @@ export class Store {
       // D-11 (ADR P-5): the cloud model the member chose for Hermes, through the core proxy. Never
       // under Local model only (core refuses it there too); it needs the sidecar loop.
       const cloudChoice = cloudModelFor(preferred, route, this.state.hermesSidecarLoop, BRIDGE_MODE);
+      // L1-WP09 (seam): chat over ACP first, when the ACP_CHAT flag is on and core lists the
+      // member's harness as runnable (src/shell/actions/l1/acpChat.ts). Null keeps the order below
+      // unchanged: the HTTP sidecar loop, then the existing fallbacks.
+      if ((kind === "local" || cloudChoice) && BRIDGE_MODE === "tauri") {
+        const acp = await chooseAcpProvider({
+          enabled: flag("ACP_CHAT"),
+          desktop: true,
+          harness: agentProfile().harness,
+          agentName: agentPlaceLabel,
+          cloud: !!cloudChoice,
+          systemPrompt: () => this.sidecarSystemPrompt(),
+          runtimesList: () => bridge.acp.runtimesList(),
+          api: bridge.acp,
+          notice: (t) => this.toast(t),
+        });
+        if (acp) {
+          if (!(opts.keepSession && this.provider && this.sidecarKey === acp.key)) this.replaceProvider(acp.provider, acp.key);
+          this.reflectProvider();
+          return;
+        }
+      }
       // 0.5.4: one fresh read; a failed read is "unreadable", never "not running" (sidecarLiveness.ts).
       const sidecarReading =
         (kind === "local" || cloudChoice) && this.state.hermesSidecarLoop && BRIDGE_MODE === "tauri"
@@ -1442,6 +1466,8 @@ export class Store {
             // HUP-S2.2: shell_run commands the sidecar holds, and the member's bound decision.
             shellPending: (id) => h.shellPending(id),
             shellDecide: (id, approvalId, allow, argv, cwd) => h.shellDecide(id, approvalId, allow, argv, cwd),
+            // L2-WP07 part 2: core's HIC engine decides a held command before the card.
+            shellAutoDecide: (id, approvalId) => bridge.hic.shellAutoDecide(id, approvalId),
             // HUP-S4.1: MCP requests the sidecar holds (effectful calls after taint, pages to open).
             mcpPending: (id) => h.mcpPending(id),
             mcpDecide: (id, approvalId, allow, subject) => h.mcpDecide(id, approvalId, allow, subject),

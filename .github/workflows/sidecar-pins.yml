@@ -121,6 +121,19 @@ jobs:
             echo "CITRATE_COMPONENT_BUILD_ROOT=$RUNNER_TEMP/cb"
           } >> "$GITHUB_ENV"
 
+      # A component may name its own toolchain (build.toolchain; scripts/build-component.sh builds
+      # with it): install it with this target, and record it in the provenance.
+      - name: The component's own toolchain (build.toolchain), when it names one
+        env:
+          TARGET: ${{ matrix.target }}
+        run: |
+          set -euo pipefail
+          tc="$(node scripts/component-pins.mjs field "$COMPONENT" build.toolchain 2>/dev/null || true)"
+          if [ -n "$tc" ] && [ "$tc" != undefined ]; then
+            [[ "$tc" =~ ^1\.[0-9]+\.[0-9]+$ ]] || { echo "::error::build.toolchain '$tc' is not an exact stable 1.N.M"; exit 1; }
+            rustup toolchain install "$tc" --profile minimal --target "$TARGET"
+          fi
+
       - name: Clone the source; the rev under build
         env:
           TARGET: ${{ matrix.target }}
@@ -162,6 +175,17 @@ jobs:
             rc=${PIPESTATUS[0]}
             set -e
             [ "$rc" = 0 ] || { echo "::error::$COMPONENT build $n failed for $TARGET (exit $rc); the log is in the artifact"; exit "$rc"; }
+            # The toolchain the build script used (its log), the version that rustc reports, and the
+            # declared one (build.toolchain, else the manifest's toolchain.rust) must all agree; the
+            # provenance records what rustc reported, never a workflow variable.
+            used="$(sed -n 's/^toolchain : //p' "$log" | head -1)"
+            [[ "$used" =~ ^1\.[0-9]+\.[0-9]+$ ]] || { echo "::error::$COMPONENT: the build log names toolchain '$used', not an exact stable 1.N.M"; exit 1; }
+            BUILT_RUSTC="$(RUSTUP_TOOLCHAIN="$used" rustc -V | awk '{print $2}')"
+            echo "rustc     : $BUILT_RUSTC"
+            [ -n "$used" ] && [ "$BUILT_RUSTC" = "$used" ] || { echo "::error::$COMPONENT built with toolchain '$used' but that rustc reports '$BUILT_RUSTC'"; exit 1; }
+            declared="$(node scripts/component-pins.mjs field "$COMPONENT" build.toolchain 2>/dev/null || true)"
+            { [ -n "$declared" ] && [ "$declared" != undefined ]; } || declared="$(node scripts/component-pins.mjs field - toolchain.rust)"
+            [ "$used" = "$declared" ] || { echo "::error::$COMPONENT declares toolchain '$declared' but built with '$used'"; exit 1; }
             read -r id triple digest built <<<"$(tail -1 "$log")"
             [ "$id" = "$COMPONENT" ] && [ "$triple" = "$TARGET" ] && [ -f "$built" ] || { echo "::error::unexpected build output: $(tail -1 "$log")"; exit 1; }
             [ "$(shasum -a 256 "$built" | cut -d' ' -f1)" = "$digest" ] || { echo "::error::printed digest does not match the bytes"; exit 1; }
@@ -179,7 +203,7 @@ jobs:
           mv out/.first-build "out/$asset"
           (cd out && shasum -a 256 "$asset" > "$asset.sha256")
           printf '%s  %s  %s@%s  toolchain=%s  sha256=%s  reproduced=2-clean-builds  runner=%s/%s  sdk=%s  run=%s/%s/actions/runs/%s\n' \
-            "$TARGET" "$COMPONENT" "$REPO" "$REV" "$RUST_TOOLCHAIN" "$digest" \
+            "$TARGET" "$COMPONENT" "$REPO" "$REV" "$BUILT_RUSTC" "$digest" \
             "${ImageOS:-unknown}" "${ImageVersion:-unknown}" "$(if command -v xcodebuild >/dev/null; then xcodebuild -version | head -1 | tr ' ' '-'; else ldd --version | head -1 | tr ' ' '-'; fi)" \
             "$GITHUB_SERVER_URL" "$GITHUB_REPOSITORY" "$GITHUB_RUN_ID" > "out/$asset.PROVENANCE.txt"
           (cd out && shasum -a 256 "$asset.PROVENANCE.txt" >> "$asset.sha256")

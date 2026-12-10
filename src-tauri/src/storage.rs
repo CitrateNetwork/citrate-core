@@ -627,30 +627,35 @@ pub(crate) fn build_manager<R: tauri::Runtime>(
     ))
 }
 
-/// **Command — storage_add.** Add a local file to IPFS; returns its CID + size.
+/// **Command — storage_add.** Add a local file to IPFS; returns its CID + size. `private` is the
+/// caller's choice: omitted or `true` seals the file to this device (the Files tab), `false`
+/// adds it in the clear (a group share, readable by anyone with the CID).
 #[tauri::command]
 pub async fn storage_add(
     app_h: tauri::AppHandle,
     path: String,
+    private: Option<bool>,
 ) -> std::result::Result<AddOutcome, String> {
     // HUP-S0.1: the blocking body runs on the blocking pool, never the main thread.
-    crate::blocking::off_main(move || storage_add_sync(app_h.clone(), path)).await
+    crate::blocking::off_main(move || storage_add_sync(app_h.clone(), path, private)).await
 }
 
 /// Blocking body of [`storage_add`]; reached only through [`crate::blocking::off_main`].
 pub fn storage_add_sync(
     app: tauri::AppHandle,
     path: String,
+    private: Option<bool>,
 ) -> std::result::Result<AddOutcome, String> {
     let mgr = build_manager(&app)?;
-    // L9-WP15 part 2: private when the owner's flag says so (default off until the Files UI
-    // offers the choice); see `lanes::l9::ipfs_seal`.
-    let private = crate::lanes::l9::ipfs_seal::seal_private_from(
+    // L9-WP15 part 2 (owner round 8): sealed to this device by default; a group share passes
+    // private = false; CITRATE_IPFS_SEAL_PRIVATE=0 turns sealing off. See `lanes::l9::ipfs_seal`.
+    let seal = crate::lanes::l9::ipfs_seal::seal_for_add(
+        private,
         std::env::var(crate::lanes::l9::ipfs_seal::SEAL_PRIVATE_ENV)
             .ok()
             .as_deref(),
     );
-    if private {
+    if seal {
         let keyring = crate::custody::OsKeyring::legacy();
         mgr.add_file_sealed(Path::new(&path), &keyring)
     } else {
@@ -685,7 +690,10 @@ pub struct BondCommitments {
 /// (Poseidon-BN254 Merkle / sponge + keccak). Byte-exactness is pinned by a storage_tests vector
 /// check against citrate-commd's frozen `commd_frozen_v1.rs` — a mismatch would register a
 /// slashable bond, so this is a hard gate, not a nicety.
-#[cfg_attr(not(test), allow(dead_code))] // S2.2 groundwork; no caller until bonds go live
+///
+/// Test-only since 0.6.0 (B21: no BN254 code in the app; citrate-commd is a dev-dependency). When
+/// S2.2 wires a caller, the commitment scheme is decided again under the PQ policy first.
+#[cfg(test)]
 pub fn bond_commitments(bytes: &[u8]) -> BondCommitments {
     BondCommitments {
         comm_d: citrate_commd::compute_comm_d(bytes),

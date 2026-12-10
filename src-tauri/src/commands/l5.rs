@@ -34,6 +34,10 @@ macro_rules! v60_commands_l5 {
             lanes::l5::voice::voice_model_download,
             // L5-WP16a: a finished in-app eval run's scorecards, checked and put beside the adapter.
             lanes::l5::lora_eval::lora_eval_save,
+            // L5-WP16b part 2: the eval-only llama-server (begin, one completion, end or cancel).
+            lanes::l5::lora_eval_serve::lora_eval_begin,
+            lanes::l5::lora_eval_serve::lora_eval_complete,
+            lanes::l5::lora_eval_serve::lora_eval_end,
             // L5-WP12: voice out on the system voices.
             lanes::l5::voice_tts::voice_tts_status,
             lanes::l5::voice_tts::voice_speak,

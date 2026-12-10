@@ -13,6 +13,7 @@ commands.allow = [
   "notify_prefs_get",
   "notify_prefs_set",
   "notify_post",
+  "notify_waiting",
   "notify_permission_get",
   "notify_permission_request",
   "notify_take_clicked",

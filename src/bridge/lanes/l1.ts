@@ -44,6 +44,48 @@ export interface ServingWindow {
   ctxTokens: number | null;
 }
 
+/** L1-WP09/WP20b `agent_runtimes_list`: one row of the harness picker (Rust `acp_chat::RuntimeInfo`). */
+export interface AgentRuntimeInfo {
+  id: string;
+  label: string;
+  version: string;
+  license: string;
+  wire: string;
+  vetted: string;
+  delivery: string;
+  acp: string;
+  /** Whether a session can start with this agent in this build. */
+  runnable: boolean;
+  /** Why not, when it cannot. */
+  reason: string | null;
+}
+
+/** L1-WP09 `agent_session_new`: the session core started (Rust `acp_chat::SessionOpened`). */
+export interface AcpSessionOpened {
+  sessionId: string;
+  runtimeId: string;
+  model: string;
+  cloud: boolean;
+  workPath: string;
+  branch: string | null;
+  workReason: string | null;
+}
+
+/** One ACP session event (Rust `citrate_acp_host::events::AgentEvent`): `kind` is message_chunk,
+ *  thought_chunk, tool_call, tool_call_update, plan, mode, commands, permission, stopped, error,
+ *  exited or update; `body` is the agent's redacted `session/update` (or the host's own record). */
+export interface AcpSessionEvent {
+  seq: number;
+  kind: string;
+  body: Record<string, unknown>;
+}
+
+/** What `agent_session_close` did (Rust `acp_chat::SessionClosed`). */
+export interface AcpSessionClosed {
+  closed: boolean;
+  worktree: AgentWorktreeClose | null;
+}
+
 export interface AcpDomain {
   /** `agent_runtime_auth_status`. Data source: core's app data folder (metadata only). Only an
    *  agent `release/agents.lock.json` names is accepted. */
@@ -76,4 +118,23 @@ export interface AcpDomain {
   /** L1-WP20c `agent_avatar_read`: a kept picture as a `data:` URL for an `<img>`; rejects a name
    *  that is not a sha256 or a file changed on disk. Data source: `<app data>/agent/avatar`. */
   avatarRead(sha256: string): Promise<string>;
+  /** L1-WP09/WP20b `agent_runtimes_list`. Data source: `release/agents.lock.json` and whether core's
+   *  bundled Hermes binary is present. */
+  runtimesList(): Promise<AgentRuntimeInfo[]>;
+  /** L1-WP09 `agent_session_new`: start an ACP session with `runtimeId` (only "hermes" runs in this
+   *  build) on the member's cloud model (`cloud`, only while remote sends are allowed) or core's
+   *  local model, in its own worktree of the granted workspace when `worktree`. Data source: the
+   *  agent process's ACP stdio through core's host. */
+  sessionNew(runtimeId: string, systemPrompt: string, cloud: boolean, worktree: boolean): Promise<AcpSessionOpened>;
+  /** L1-WP09 `agent_session_prompt`: one member turn; resolves with its stop reason. */
+  sessionPrompt(sessionId: string, text: string): Promise<{ stopReason: string }>;
+  /** L1-WP09 `agent_session_cancel`: Stop the running turn. */
+  sessionCancel(sessionId: string): Promise<void>;
+  /** L1-WP09 `agent_session_events`: the events after `after` (long-poll up to `waitMs`). */
+  sessionEvents(sessionId: string, after: number, waitMs: number): Promise<{ events: AcpSessionEvent[]; lastSeq: number }>;
+  /** L1-WP09 `agent_session_close`: stop the agent, revoke its route, close its worktree. */
+  sessionClose(sessionId: string): Promise<AcpSessionClosed>;
+  /** L1-WP06 `acp_permission_decide`: the member's answer to an approval card. Data source: core's
+   *  open card list (an unknown, decided or expired card is refused). */
+  permissionDecide(cardId: string, allow: boolean): Promise<void>;
 }

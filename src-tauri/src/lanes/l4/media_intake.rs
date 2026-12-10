@@ -507,6 +507,41 @@ impl<'a> MediaStore<'a> {
         Ok(())
     }
 
+    /// L3-WP08 part b: every blob in the folder with its record's last write, for the
+    /// leftover-media sweep. Only this store's well-formed record names count.
+    pub fn list_blobs(&self) -> Result<Vec<(String, std::time::SystemTime)>, String> {
+        let rd = match std::fs::read_dir(&self.dir) {
+            Ok(r) => r,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
+            Err(e) => {
+                return Err(format!(
+                    "the media folder cannot be read ({})",
+                    io_reason(e.kind())
+                ))
+            }
+        };
+        let mut out = Vec::new();
+        for e in rd.filter_map(Result::ok) {
+            let name = e.file_name();
+            let Some(id) = name
+                .to_str()
+                .and_then(|n| n.strip_suffix(".sealed"))
+                .and_then(|s| s.strip_prefix(RECORD_PREFIX))
+                .filter(|id| valid_blob_id(id))
+            else {
+                continue;
+            };
+            let at = e.metadata().and_then(|m| m.modified()).map_err(|err| {
+                format!(
+                    "the media folder cannot be read ({})",
+                    io_reason(err.kind())
+                )
+            })?;
+            out.push((id.to_string(), at));
+        }
+        Ok(out)
+    }
+
     /// L4-WP18 media GC ("Delete all" of the chat history): the key FIRST, so every blob and
     /// every old block of one stops opening at once (crypto-erase), then every sealed file of
     /// this store. Files that are not this store's are left alone. A keyring that cannot delete

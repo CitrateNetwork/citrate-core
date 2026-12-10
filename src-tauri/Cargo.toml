@@ -150,23 +150,23 @@ bip39 = { version = "1.2", features = ["std", "zeroize"] }
 # 2026-11-22 (0.5.8, chain main 68434069: #492 node open-file limit and bounded RocksDB table cache):
 #   moved with the node from 884555be. Neither crate's source changed since 884555be.
 citrate-wallet-core = { git = "https://github.com/CitrateNetwork/citrate-chain.git", rev = "68434069de707e8454a1313a1f2e20ba449300f5", default-features = false, features = ["crypto"] }
-# CX-S2.2 — the canonical CommD/dataCommit the IPFSIncentivesV3 model bond registers. Pinned at
-# citrate-chain 763d764 (the #170 sound-CommD fix + the 40204 redeploy, PR #179). Lean by design:
-# ark-bn254 + Poseidon only (NO groth16/nova/tracing-subscriber — verified via `cargo tree`), and
-# it is NOT on the key path (it hashes; it never signs), so wallet-core stays at its reviewed
-# 47a6f92 (Cargo carries both revs as separate git sources). Byte-exactness is pinned by a
-# storage_tests vector check against citrate-commd's frozen `commd_frozen_v1.rs`. Rule 12 [[drift]].
-citrate-commd = { git = "https://github.com/CitrateNetwork/citrate-chain.git", rev = "68434069de707e8454a1313a1f2e20ba449300f5" }
 # L0-WP10b (intake for L9-WP14, owner PQC parity: stores and links post-quantum at rest and in
 # transit like chain storage). citrate-pqc: X-Wing KEM (ML-KEM-768 + X25519), CPE-1 and CPS-1
-# formats and the channel. Pinned at 247d563e (pqc#1-#3, #5, #6, #8, #9, #12, each independently
+# formats and the channel. Pinned at 37b956ce (pqc#1-#3, #5, #6, #8, #9, #12, #28, each independently
 # reviewed; #12 makes the channel binding's LinkAuth required, L0-WP10q, and the pairing channel
 # binds LinkAuth::PairingSecret, L7-WP12c; #9 is the TypeScript twin, outside the crate),
 # default features off; kem, envelope, sym and channel are always on. L9-WP18 enables `sig`
-# for verify-only updater dual signatures; `hazmat`, `sign` and `async` stay off in the app.
+# for verify-only updater dual signatures; CONSUMER-VERIFIERS enables `jws` (verify only: the
+# LinkedIn social assertion's ML-DSA-65 half under the pinned identity key; L0-WP10w); `hazmat`, `sign` and `async` stay off in the app.
 # Rule 12 [[drift]] in citrate-federation manifest.toml; release/dep-intake.json rows L9-WP14
 # and L9-WP18. `sign` is enabled only on the dev-dependency for test key generation.
-citrate-pqc = { git = "https://github.com/CitrateNetwork/citrate-pqc", rev = "247d563e0d21c6a5e46c5c755eef93a410b57ed7", default-features = false, features = ["sig"] }
+citrate-pqc = { git = "https://github.com/CitrateNetwork/citrate-pqc", rev = "37b956ce7364836b508334784d7fcdda5264621a", default-features = false, features = ["sig", "jws"] }
+# L0-WP02k (seam for L8): the FL catalogue's ML-DSA-65 half is verified under its own FIPS 204
+# context `citrate-fl-catalogue/v1` (citrate-compute-pool signs it with `pq-keygen`'s key), and
+# citrate-pqc keeps its context-taking verify crate-private. The same crate, version and features
+# citrate-pqc already compiles in (Cargo.lock, release/dep-intake.json row L9-WP18): no new
+# compiled crate. Verify only in the app; the tests sign with fixed test seeds.
+libcrux-ml-dsa = { version = "=0.0.12", default-features = false, features = ["mldsa65"] }
 # W1.1 — proposer identity. The node's block-signing (proposer) key is a deterministic
 # ed25519 key seeded from Sha3_256(domain ‖ coinbase32); the app must derive the SAME
 # public value to read validatorInfo(pubkey) and drive registration. We reimplement the
@@ -216,6 +216,9 @@ toml = "0.9"
 # build enables it; upgrade_updater_feed_tests fails if a release path or `default` names it.
 [features]
 updater-e2e = []
+# The devnet QA build (kit/src/flavor.rs, tauri.devnet.conf.json): its own identifier, keychain
+# services and loopback devnet RPC. Never enabled in a release build.
+devnet-flavor = ["citrate-core-kit/devnet-flavor"]
 
 [target.'cfg(unix)'.dependencies]
 libc = "0.2"
@@ -251,8 +254,20 @@ windows = { version = "0.61", features = ["Security_Credentials_UI", "Foundation
 objc2-local-authentication = { version = "0.3.2", default-features = false, features = ["std", "LAContext", "LAError", "block2"] }
 
 [dev-dependencies]
+# CX-S2.2 — the canonical CommD/dataCommit the IPFSIncentivesV3 model bond registers. Pinned at
+# citrate-chain 763d764 (the #170 sound-CommD fix + the 40204 redeploy, PR #179). Lean by design:
+# ark-bn254 + Poseidon only (NO groth16/nova/tracing-subscriber — verified via `cargo tree`), and
+# it is NOT on the key path (it hashes; it never signs), so wallet-core stays at its reviewed
+# 47a6f92 (Cargo carries both revs as separate git sources). Byte-exactness is pinned by a
+# storage_tests vector check against citrate-commd's frozen `commd_frozen_v1.rs`. Rule 12 [[drift]].
+# B21 (owner 2026-12-07; ADR_BN254_DEPRECATION): TEST-ONLY since 0.6.0. commd's arkworks stack
+# (ark-bn254, ark-ec, ark-snark, ...) must not ship in the app, and nothing outside tests calls the
+# S2.2 bond builders (storage.rs, no command until bonds go live). storage_tests
+# `release_dependency_graph_has_no_bn254` fails if any arkworks or pairing-curve crate re-enters the
+# normal/build graph. The rev still moves with the node (scripts/network-cut.py rewrites it here).
+citrate-commd = { git = "https://github.com/CitrateNetwork/citrate-chain.git", rev = "68434069de707e8454a1313a1f2e20ba449300f5" }
 # L9-WP18 test-only: release-tool signing (key generation, sign_dual) to make test feed entries.
-citrate-pqc = { git = "https://github.com/CitrateNetwork/citrate-pqc", rev = "247d563e0d21c6a5e46c5c755eef93a410b57ed7", default-features = false, features = ["sig", "sign"] }
+citrate-pqc = { git = "https://github.com/CitrateNetwork/citrate-pqc", rev = "37b956ce7364836b508334784d7fcdda5264621a", default-features = false, features = ["sig", "sign", "jws"] }
 # HUP-S5.4 test-only: resolve the app's ACL (permissions/main-window.toml + capabilities/*.json)
 # with Tauri's own resolver, to prove pop-out windows get no app command. Same versions tauri
 # already pulls in (no new crates).

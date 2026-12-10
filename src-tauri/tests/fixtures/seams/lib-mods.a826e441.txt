@@ -4,6 +4,7 @@
 #[cfg(test)] mod custody_namespace_tests {
 #[cfg(test)] mod flags;
 #[cfg(test)] mod flags_tests;
+#[cfg(test)] mod flavor_wiring_tests {
 #[cfg(test)] mod hello_mint_e2e_tests;
 #[cfg(test)] mod invoke_secret_scan_tests;
 #[cfg(test)] mod lsp_retired_tests;

@@ -43,8 +43,10 @@ fn signed(body: Value, k: u64) -> Vec<u8> {
     let (sig, rec) = key(k).sign_prehash_recoverable(&d).expect("sign");
     let mut raw = sig.to_bytes().to_vec();
     raw.push(27 + rec.to_byte());
+    let unsigned = body.clone();
     let mut env = body;
     env["sig"] = json!(format!("0x{}", hex::encode(raw)));
+    crate::lanes::l8::fl_catalog::test_pq::add_pq_half(&unsigned, &mut env);
     serde_json::to_vec(&env).expect("json")
 }
 
@@ -69,6 +71,7 @@ fn coordinator() -> Result<Coordinator, String> {
         url: "https://fl.citrate.example".into(),
         operator: "Citrate".into(),
         operator_address: OPERATOR.into(),
+        operator_mldsa_pub: Some(crate::lanes::l8::fl_catalog::test_pq::pub_hex().into()),
     })
 }
 

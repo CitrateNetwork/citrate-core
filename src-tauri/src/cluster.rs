@@ -70,6 +70,12 @@ const ENV_MDNS: &str = "CITRATE_CLUSTER_MDNS";
 /// L7-WP10: `1` asks the daemon to listen and dial on private-link addresses only and refuse relays
 /// (citrate-cluster #28, #30). Sent for the default mesh only; an operator sets it themselves.
 const ENV_PRIVATE_ONLY: &str = "CITRATE_CLUSTER_PRIVATE_ONLY";
+/// cluster-daemon's pq-inner mode (citrate-cluster `pq_inner::PQ_INNER_ENV`, 88056aae: direct and
+/// relayed links). LEAD DECISION 2026-12-07: 0.6.0 sets it to `required` on every mesh start; the
+/// daemon then refuses a peer that cannot run the PQ inner layer instead of falling back to Noise
+/// alone. 0.6.0 is a forced update onto a rerolled network, so no 0.5.x daemon is a peer.
+const ENV_PQ_INNER: &str = "CITRATE_CLUSTER_PQ_INNER";
+const PQ_INNER_REQUIRED: &str = "required";
 
 const TOKEN_LEN: usize = 32;
 const HEALTH_INTERVAL: Duration = Duration::from_secs(5);
@@ -248,6 +254,8 @@ impl ClusterDaemonManager {
         // PATH (written in `start`), never inline; bootstrap is optional. Absent → in-process default.
         if let Some(opts) = &self.libp2p {
             spec.env.push((ENV_LISTEN.to_string(), opts.listen.clone()));
+            spec.env
+                .push((ENV_PQ_INNER.to_string(), PQ_INNER_REQUIRED.to_string()));
             spec.env.push((
                 ENV_SEED_FILE.to_string(),
                 self.seed_path().to_string_lossy().to_string(),

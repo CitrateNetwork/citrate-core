@@ -79,6 +79,9 @@ FIELDS = [
 # same rule as network_profile.rs fl_coordinator().
 OPTIONAL = ["memberPruneRetain", "retired", "nodeCheckpoint", "payoutsOpen", "flCodePins", "flCoordinator"]
 FL_COORDINATOR_KEYS = {"url", "operator", "operatorAddress"}
+# L0-WP02k: the coordinator's pinned ML-DSA-65 catalogue key (0x + 1952 bytes hex), optional.
+FL_COORDINATOR_OPTIONAL = {"operatorMldsaPub"}
+MLDSA65_PUB = re.compile(r"0x[0-9a-fA-F]{3904}")
 HIDDEN = re.compile("[\u0000-\u001f\u007f-\u009f\u200e\u200f\u202a-\u202e\u2066-\u2069]")
 FL_PIN_CONTRACTS = {"WorkMarket", "FLRoundVerifier", "FederatedRoundLedger", "DatasetRegistry", "PatronageLedger", "LoRAFactory"}
 NODE_CHECKPOINT_KEYS = {"interval", "committeeSize", "voteDepth"}
@@ -179,8 +182,8 @@ def optional_problems(p: dict) -> list:
 
 
 def fl_coordinator_problems(co) -> list:
-    if not isinstance(co, dict) or set(co) != FL_COORDINATOR_KEYS:
-        return [f"must be exactly {sorted(FL_COORDINATOR_KEYS)}"]
+    if not isinstance(co, dict) or not FL_COORDINATOR_KEYS <= set(co) <= FL_COORDINATOR_KEYS | FL_COORDINATOR_OPTIONAL:
+        return [f"must be exactly {sorted(FL_COORDINATOR_KEYS)} (+ optional {sorted(FL_COORDINATOR_OPTIONAL)})"]
     out = []
     url = co["url"]
     ok = isinstance(url, str) and url.isascii() and not HIDDEN.search(url) and not any(
@@ -201,6 +204,10 @@ def fl_coordinator_problems(co) -> list:
     a = co["operatorAddress"]
     if not (isinstance(a, str) and ADDR.fullmatch(a)) or set(a[2:].lower()) == {"0"}:
         out.append("operatorAddress is not an address")
+    k = co.get("operatorMldsaPub")
+    if k is not None:  # absent or null = not pinned yet (the app then refuses every catalogue)
+        if not (isinstance(k, str) and MLDSA65_PUB.fullmatch(k)):
+            out.append("operatorMldsaPub is not an ML-DSA-65 public key (0x + 1952 bytes hex)")
     return out
 
 

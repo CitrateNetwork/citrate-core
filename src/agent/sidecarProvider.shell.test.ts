@@ -170,6 +170,61 @@ describe("HUP-S2.2 shell_run approval in the sidecar provider", () => {
   });
 });
 
+describe("L2-WP07 part 2: core decides a held command through the HIC engine first", () => {
+  const OK_PAGES = (status: string, content: string) => [[call(1, "c1", "shell_run", {})], [result(2, "c1", status, content), done(3)]];
+
+  it("an engine allow runs without a card; core answered the sidecar, the webview sends nothing", async () => {
+    const a = api(OK_PAGES("ok", envelope("completed", RUN)), 0, false);
+    a.shellAutoDecide = vi.fn(async () => ({ outcome: "allowed" as const, reason: "allowed by the session's HIC level", recordId: "core-hic-9" }));
+    const ask = vi.fn(async () => true);
+    const acts: TurnActivityEvent[] = [];
+    const p = createSidecarProvider(a, () => "p", () => [], () => null, OPTS);
+    await p.send({ messages: [{ role: "user", content: "x" }], callbacks: { onStatus: vi.fn(), onToken: vi.fn(), onToolCall: vi.fn(async () => "ok"), onCommandApproval: ask, onActivity: (e) => acts.push(e) } });
+    expect(a.shellAutoDecide).toHaveBeenCalledWith("s9-beef", "sh-3");
+    expect(ask).not.toHaveBeenCalled();
+    expect(a.decided).toEqual([]);
+    expect(acts).toContainEqual({ kind: "approval", callId: "c1", tool: "shell_run", state: "approved" });
+  });
+
+  it("an engine refusal is never a card; the member sees why", async () => {
+    const a = api(OK_PAGES("denied", "declined: no. Nothing was done."), 0, false);
+    a.shellAutoDecide = vi.fn(async () => ({ outcome: "declined" as const, reason: "this session observes only; the agent may read and propose nothing", recordId: null }));
+    const ask = vi.fn(async () => true);
+    const acts: TurnActivityEvent[] = [];
+    const p = createSidecarProvider(a, () => "p", () => [], () => null, OPTS);
+    await p.send({ messages: [{ role: "user", content: "x" }], callbacks: { onStatus: vi.fn(), onToken: vi.fn(), onToolCall: vi.fn(async () => "ok"), onCommandApproval: ask, onActivity: (e) => acts.push(e) } });
+    expect(ask).not.toHaveBeenCalled();
+    expect(a.decided).toEqual([]);
+    expect(acts).toContainEqual({ kind: "approval", callId: "c1", tool: "shell_run", state: "declined" });
+    expect(acts.filter((e) => e.kind === "notice")).toEqual([{ kind: "notice", text: expect.stringContaining("observes only") }]);
+  });
+
+  it("card: the member decides exactly as before", async () => {
+    const a = api(OK_PAGES("ok", envelope("completed", RUN)));
+    a.shellAutoDecide = vi.fn(async () => ({ outcome: "card" as const, reason: "each effect needs the member's decision", recordId: null }));
+    const seen: ShellPendingView[] = [];
+    const p = createSidecarProvider(a, () => "p", () => [], () => null, OPTS);
+    await p.send({ messages: [{ role: "user", content: "x" }], callbacks: { onStatus: vi.fn(), onToken: vi.fn(), onToolCall: vi.fn(async () => "ok"), onCommandApproval: async (pp) => { seen.push(pp); return true; } } });
+    expect(seen).toEqual([PENDING]);
+    expect(a.decided).toEqual([{ approvalId: "sh-3", allow: true, argv: PENDING.argv, cwd: PENDING.cwd }]);
+  });
+
+  it("a failed or unknown answer from core is a card, never an allow", async () => {
+    for (const auto of [
+      vi.fn(async () => { throw new Error("Hermes is not running"); }),
+      vi.fn(async () => ({ outcome: "maybe", reason: "?", recordId: null }) as never),
+    ]) {
+      const a = api(OK_PAGES("denied", "declined: no. Nothing was done."));
+      a.shellAutoDecide = auto;
+      const ask = vi.fn(async () => false);
+      const p = createSidecarProvider(a, () => "p", () => [], () => null, OPTS);
+      await p.send({ messages: [{ role: "user", content: "x" }], callbacks: { onStatus: vi.fn(), onToken: vi.fn(), onToolCall: vi.fn(async () => "ok"), onCommandApproval: ask } });
+      expect(ask).toHaveBeenCalledTimes(1);
+      expect(a.decided).toEqual([{ approvalId: "sh-3", allow: false, argv: PENDING.argv, cwd: PENDING.cwd }]);
+    }
+  });
+});
+
 describe("HUP-S2.2 AC3: command runs reach the Activity log", () => {
   it("reports shell_run and toolchain results as command_run activity", async () => {
     const forge = JSON.stringify({
