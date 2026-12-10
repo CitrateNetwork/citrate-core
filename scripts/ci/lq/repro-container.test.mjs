@@ -67,6 +67,30 @@ describe("the container recipe pins everything that compiles", () => {
     expect(refetch).toBeGreaterThan(ca);
     expect(build).toBeGreaterThan(refetch);
   });
+  // core #1669 review (REVIEWER-C2 6283286762, lead decision): only the Ubuntu archive key may sign the
+  // snapshot, and the TLS-off bootstrap cannot be fed another date's (older or newer) packages.
+  it("the snapshot sources accept only the base image's Ubuntu archive key (signed-by)", () => {
+    const t = recipe();
+    const lines = t.match(/deb \[[^\]]*\] %s %s[^\\]*/g) ?? [];
+    expect(t).toMatch(/printf 'deb \[check-valid-until=no signed-by=\/usr\/share\/keyrings\/ubuntu-archive-keyring\.gpg\] %s %s main universe/);
+    expect(t.match(/signed-by=\/usr\/share\/keyrings\/ubuntu-archive-keyring\.gpg/g)?.length ?? 0).toBe(3);
+    expect(lines.length).toBeGreaterThan(0);
+  });
+  it("the TLS-off bootstrap installs exact, pinned snapshot versions (no cross-date replay)", () => {
+    const t = recipe();
+    for (const a of ["CA_CERTIFICATES_VERSION", "OPENSSL_VERSION"]) expect(t).toMatch(new RegExp(`^ARG ${a}=\\S+$`, "m"));
+    expect(t).toMatch(/install -y --no-install-recommends "ca-certificates=\$\{CA_CERTIFICATES_VERSION\}" "openssl=\$\{OPENSSL_VERSION\}" "libssl3t64=\$\{OPENSSL_VERSION\}";/);
+  });
+  it("fails the image unless every installed package is at the snapshot's version", () => {
+    const flat = recipe().replace(/\s*\\\n\s*/g, " ");
+    const run = flat.slice(flat.indexOf("RUN set -eu;"), flat.indexOf("rm -rf /var/lib/apt/lists/*\n"));
+    const build = run.indexOf("clang-18 lld-18 llvm-18");
+    const check = run.indexOf("not at the snapshot's version");
+    expect(check).toBeGreaterThan(build);
+    expect(run).toMatch(/dpkg-query -W -f '\$\{binary:Package\} \$\{Version\}\\n'/);
+    expect(run).toMatch(/apt-cache policy/);
+    expect(run).toMatch(/exit 1/);
+  });
   it("retries the snapshot's transient 502/503s instead of failing the image (CI run 46409446469)", () => {
     const t = recipe();
     const conf = t.indexOf('Acquire::Retries "8";');
