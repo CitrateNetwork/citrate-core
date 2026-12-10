@@ -94,6 +94,22 @@ describe("the container recipe pins everything that compiles", () => {
     expect(run).toMatch(/apt-cache madison "\$p"/);
     expect(run).toMatch(/exit 1/);
   });
+  // REVIEWER-C2 nit on core #1670: a version check that saw no packages would pass vacuously.
+  it("the snapshot-version check fails if dpkg-query lists nothing or too little", () => {
+    const flat = recipe().replace(/\s*\\\n\s*/g, " ");
+    const run = flat.slice(flat.indexOf("RUN set -eu;"), flat.indexOf("rm -rf /var/lib/apt/lists/*\n"));
+    const list = run.indexOf('pkgs="$(dpkg-query -W');
+    const floor = run.search(/\[ "\$n" -ge (\d+) \] \|\| \{[^}]*exit 1; \}/);
+    const loop = run.indexOf('bad="$(printf');
+    expect(list).toBeGreaterThan(0);
+    expect(floor).toBeGreaterThan(list);
+    expect(loop).toBeGreaterThan(floor);
+    expect(Number(run.match(/\[ "\$n" -ge (\d+) \]/)[1])).toBeGreaterThanOrEqual(100);
+    // The count cannot abort the step silently under set -e when it is 0.
+    expect(run).toMatch(/grep -c \. \|\| true\)"/);
+    for (const p of ["clang-18", "libssl-dev", "nodejs", "ca-certificates"]) expect(run).toContain(p);
+    expect(run).toMatch(/for p in clang-18 libssl-dev nodejs ca-certificates; do/);
+  });
   it("retries the snapshot's transient 502/503s instead of failing the image (CI run 46409446469)", () => {
     const t = recipe();
     const conf = t.indexOf('Acquire::Retries "8";');
