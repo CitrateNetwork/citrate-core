@@ -73,58 +73,67 @@ fn the_pending_book_consumes_once_expires_and_caps() {
     *PENDING.lock().expect("lock") = None;
 }
 
-// ------------------------------------------------------------------ identity resolution (bundler#25)
+// ------------------------------------------------------------------ identity binding (bundler#25)
 
-// The sponsor (citrate-bundler#25) pays for a member mint only when identity (identity#95
-// GET /membership/kyc-status) resolves the sender PQAccount to exactly one KYC-verified identity:
-// through the account's binding or the linked-wallet owner of its co-signer. Core's member
-// account's co-signer is this device's custody wallet, so before proving, Core requires the
-// signed-in identity's wallet claim to be that wallet (it is then linked to this identity).
+// The sponsor (citrate-bundler#25) pays for a member mint only when identity#95 resolves the
+// sender PQAccount from the account's OWN signed binding (POST /aa/pq-account) or its own wallet
+// link; co-signers do not count. Core binds the account (one ceremony) before the first mint and
+// refuses to prove until identity shows the binding.
 
-const COSIGNER: [u8; 20] = [
-    0x98, 0x58, 0xef, 0xfd, 0x23, 0x2b, 0x40, 0x33, 0xe4, 0x7d, 0x90, 0x00, 0x3d, 0x41, 0xec, 0x34,
-    0xec, 0xae, 0xda, 0x94,
-];
-
-fn signed_in(wallet: Option<&str>) -> crate::oidc::AuthStatus {
-    crate::oidc::AuthStatus {
-        signed_in: true,
-        sub: Some("sub-1".into()),
-        wallet_addr: wallet.map(str::to_string),
-        ..Default::default()
+fn bind(tag: u8, expires_at: u64) -> PendingBind {
+    let config = member_config([tag; 32], [0x77; 20]).expect("config");
+    PendingBind {
+        account: MemberAccount {
+            address: [tag; 20],
+            config,
+            factory_data: vec![],
+        },
+        sub: format!("sub-{tag}"),
+        chain_id: 40204,
+        expires_at,
+        digest: [tag; 32],
     }
 }
 
+// One test drives the shared bind book in order (process-global, like the mint book).
 #[test]
-fn a_signed_out_member_is_told_to_sign_in_before_anything_is_proved() {
-    let e = identity_resolves_cosigner(&crate::oidc::AuthStatus::default(), &COSIGNER)
-        .expect_err("signed out");
-    assert!(e.contains("Sign in"), "{e}");
+fn the_pending_bind_book_consumes_once_and_refuses_near_expiry() {
+    *PENDING_BINDS.lock().expect("lock") = None;
+    let now = 1_796_900_000;
+
+    hold_bind("b".into(), bind(1, now + 300), now).expect("hold");
+    assert_eq!(
+        take_bind_at("b", now + 10).expect("first take").digest,
+        [1; 32]
+    );
+    assert!(matches!(take_bind_at("b", now + 10), Err(e) if e.contains("no longer pending")));
+    assert!(take_bind_at("never", now).is_err());
+
+    // Too close to identity's expiry to be accepted: refused here, nothing signed.
+    hold_bind("late".into(), bind(2, now + 300), now).expect("hold");
+    let e = take_bind_at("late", now + 300 - BIND_SUBMIT_MARGIN_SECS).expect_err("late");
+    assert!(e.contains("expired"), "{e}");
+
+    // At most MAX_PENDING binds are held; the oldest (soonest to expire) goes first.
+    hold_bind("x".into(), bind(3, now + 100), now).expect("hold");
+    hold_bind("y".into(), bind(4, now + 200), now).expect("hold");
+    hold_bind("z".into(), bind(5, now + 300), now).expect("hold");
+    assert!(
+        take_bind_at("x", now).is_err(),
+        "the oldest was dropped at the cap"
+    );
+    assert_eq!(take_bind_at("y", now).expect("y").digest, [4; 32]);
+    assert_eq!(take_bind_at("z", now).expect("z").digest, [5; 32]);
+    *PENDING_BINDS.lock().expect("lock") = None;
+}
+
+#[test]
+fn mint_prepare_refuses_until_identity_shows_the_binding() {
+    use crate::lanes::l0::pq_account_binding::BindState;
+    require_bound(Ok(BindState::Bound)).expect("bound");
+    let e = require_bound(Ok(BindState::Unbound)).expect_err("unbound");
+    assert!(e.contains("Register your post-quantum account"), "{e}");
     assert!(e.contains("nothing was proved or sent"), "{e}");
-}
-
-#[test]
-fn a_wallet_not_linked_to_the_identity_is_refused_with_the_link_step() {
-    for claim in [
-        None,
-        Some("0x1111111111111111111111111111111111111111"),
-        Some("not an address"),
-        Some(""),
-    ] {
-        let e = identity_resolves_cosigner(&signed_in(claim), &COSIGNER).expect_err("unlinked");
-        assert!(e.contains("Link this device's wallet"), "{claim:?}: {e}");
-        assert!(e.contains("nothing was proved or sent"), "{claim:?}: {e}");
-    }
-}
-
-#[test]
-fn the_linked_custody_wallet_resolves_in_any_letter_case() {
-    for claim in [
-        "0x9858effd232b4033e47d90003d41ec34ecaeda94",
-        "0x9858EfFD232B4033E47d90003D41EC34EcaEda94",
-        "0X9858EFFD232B4033E47D90003D41EC34ECAEDA94",
-    ] {
-        identity_resolves_cosigner(&signed_in(Some(claim)), &COSIGNER)
-            .unwrap_or_else(|e| panic!("{claim}: {e}"));
-    }
+    let e = require_bound(Err("Sign in first".into())).expect_err("passes the cause on");
+    assert_eq!(e, "Sign in first");
 }

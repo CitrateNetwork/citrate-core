@@ -2,11 +2,16 @@ import { describe, expect, it } from "vitest";
 import { STARK_PROGRESS_EVENT, type StarkIo, type StarkStage } from "./starkMembership";
 import {
   NO_GUARDIANS_WARNING,
+  approvePqBind,
   approvePqMint,
+  bindSummary,
+  cancelPqBind,
   cancelPqMint,
   mintSummary,
+  preparePqBind,
   preparePqMint,
   statusLine,
+  type PqBindReady,
   type PqMintReady,
 } from "./pqMint";
 
@@ -129,5 +134,51 @@ describe("statusLine", () => {
     expect(statusLine({ state: "included", success: false, transactionHash: "0xt", blockNumber: "9" }, "0xh")).toContain(
       "no membership was minted",
     );
+  });
+});
+
+const BIND: PqBindReady = {
+  bound: false,
+  account: "0x" + "11".repeat(20),
+  ceremony: READY.ceremony,
+  digest: "0x" + "ef".repeat(32),
+  expiresInSecs: 300,
+};
+
+describe("the identity binding (bundler#25: the sponsor finds the member only through it)", () => {
+  it("says what is registered, with whom, and what is signed", () => {
+    const lines = bindSummary(BIND).join("\n");
+    expect(lines).toContain(BIND.account);
+    expect(lines).toContain("Citrate identity");
+    expect(lines).toContain(BIND.digest as string);
+    expect(lines).toContain("No funds move");
+  });
+
+  it("prepares through core; an already bound account opens no ceremony", async () => {
+    const done = fakeIo({ membership_pq_bind_prepare: { bound: true, account: BIND.account, ceremony: null, digest: null, expiresInSecs: 0 } });
+    await expect(preparePqBind(done.io)).resolves.toMatchObject({ bound: true, ceremony: null });
+    expect(done.calls).toEqual([{ cmd: "membership_pq_bind_prepare", args: undefined }]);
+    await expect(preparePqBind(fakeIo({}, "sim").io)).rejects.toThrow("desktop app");
+  });
+
+  it("approves the ceremony first, then hands its signature to core to register", async () => {
+    const f = fakeIo({
+      sign_approve: { sigHex: "ab".repeat(65), kind: "personal_sign" },
+      membership_pq_bind_submit: { bound: true, account: BIND.account, ceremony: null, digest: null, expiresInSecs: 0 },
+    });
+    await expect(approvePqBind(f.io, BIND)).resolves.toBe(true);
+    expect(f.calls).toEqual([
+      { cmd: "sign_approve", args: { id: "7", rawAck: false } },
+      { cmd: "membership_pq_bind_submit", args: { ceremonyId: "7", sigHex: "ab".repeat(65) } },
+    ]);
+    const locked = fakeIo({ sign_approve: new Error("wallet locked") });
+    await expect(approvePqBind(locked.io, BIND)).rejects.toThrow("wallet locked");
+    expect(locked.calls.map((c) => c.cmd)).toEqual(["sign_approve"]);
+  });
+
+  it("cancel rejects the ceremony and drops the pending binding, even if the reject fails", async () => {
+    const f = fakeIo({ sign_reject: new Error("already gone"), membership_pq_mint_cancel: null });
+    await expect(cancelPqBind(f.io, BIND)).rejects.toThrow("already gone");
+    expect(f.calls.map((c) => c.cmd)).toEqual(["sign_reject", "membership_pq_mint_cancel"]);
   });
 });

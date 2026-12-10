@@ -4,7 +4,7 @@
 import { describe, expect, it } from "vitest";
 import { renderToStaticMarkup } from "react-dom/server";
 import { StarkMembershipView, type StarkMembershipViewProps } from "./StarkMembershipCard";
-import type { PqMintReady } from "./pqMint";
+import type { PqBindReady, PqMintReady } from "./pqMint";
 
 const READY: PqMintReady = {
   ceremony: {
@@ -33,6 +33,7 @@ const base: StarkMembershipViewProps = {
   stage: null,
   account: { address: null, guardians: 0 },
   ready: null,
+  binding: null,
   sent: null,
   attestor: "",
   onAttestor: () => {},
@@ -72,5 +73,27 @@ describe("StarkMembershipView mint", () => {
       sent: { hash: READY.userOpHash, status: { state: "included", success: false, transactionHash: "0xt", blockNumber: "5" } },
     });
     expect(reverted).toContain("no membership was minted");
+  });
+});
+
+const BINDING: PqBindReady = {
+  bound: false,
+  account: "0x" + "11".repeat(20),
+  ceremony: READY.ceremony,
+  digest: "0x" + "ef".repeat(32),
+  expiresInSecs: 300,
+};
+
+describe("StarkMembershipView identity binding", () => {
+  it("a pending binding shows what is registered and the hash, with Approve / Cancel, and blocks the mint button", () => {
+    const h = html({ binding: BINDING });
+    expect(h).toContain('data-testid="pq-bind-confirm"');
+    expect(h).toContain(BINDING.account);
+    expect(h).toContain(BINDING.digest as string);
+    expect(h).toContain("Nothing has been signed or sent yet");
+    expect(h).toContain('data-testid="pq-approve"');
+    expect(h).toContain('data-testid="pq-cancel"');
+    expect(h).not.toContain('data-testid="pq-confirm"');
+    expect(h).toMatch(/data-testid="stark-mint"[^>]*disabled|disabled[^>]*data-testid="stark-mint"/);
   });
 });

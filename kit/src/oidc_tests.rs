@@ -2357,3 +2357,91 @@ fn cv_rsa_keys_under_3072_bits_are_refused() {
     assert_eq!(rsa_modulus_bits("not base64!"), 0);
     assert_eq!(rsa_modulus_bits("AAAA"), 0);
 }
+
+/// CORE-MINT (bundler#25): records what `get_json_from_authority` sent.
+#[derive(Default)]
+struct RecordingGet {
+    calls: StdMutex<Vec<(String, Option<String>)>>,
+}
+struct RecordingGetClient(Arc<RecordingGet>);
+impl HttpClient for RecordingGetClient {
+    fn get(&self, url: &str, bearer: Option<&str>) -> Result<String> {
+        self.0
+            .calls
+            .lock()
+            .unwrap()
+            .push((url.to_string(), bearer.map(str::to_string)));
+        Ok("{\"account\":\"0x\"}".to_string())
+    }
+    fn post_form(&self, _url: &str, _form: &[(&str, &str)]) -> Result<String> {
+        Err(AuthError::Network)
+    }
+}
+
+/// The member's bearer goes to the pinned issuer origin only, on a plain path, for a GET too
+/// (the member PQAccount binding read, `GET /aa/pq-account`).
+#[test]
+fn core_mint_get_json_from_authority_sends_the_bearer_to_the_issuer_only() {
+    let rec = Arc::new(RecordingGet::default());
+    let mgr = AuthManager::new(
+        AuthorityConfig::production(),
+        Box::new(RecordingGetClient(rec.clone())),
+    );
+    assert_eq!(
+        mgr.get_json_from_authority("/aa/pq-account"),
+        Err(AuthError::NotSignedIn)
+    );
+    mgr.set_session(
+        "FIXTURE-MEMBER-AT",
+        3600,
+        Claims {
+            sub: "did:citrate:fixture".to_string(),
+            ..Claims::default()
+        },
+    );
+    assert_eq!(
+        mgr.get_json_from_authority("/aa/pq-account").expect("got"),
+        "{\"account\":\"0x\"}"
+    );
+    {
+        let calls = rec.calls.lock().unwrap();
+        assert_eq!(calls.len(), 1);
+        assert_eq!(calls[0].0, "https://auth.citrate.ai/aa/pq-account");
+        assert_eq!(calls[0].1.as_deref(), Some("FIXTURE-MEMBER-AT"));
+    }
+    for bad in [
+        "aa",
+        "//evil.example/x",
+        "/x?y",
+        "/../x",
+        "https://evil.example/x",
+    ] {
+        assert_eq!(
+            mgr.get_json_from_authority(bad),
+            Err(AuthError::Rejected(400)),
+            "{bad}"
+        );
+    }
+    assert_eq!(
+        rec.calls.lock().unwrap().len(),
+        1,
+        "no refused path was sent"
+    );
+    mgr.set_session(
+        "FIXTURE-MEMBER-AT-OLD",
+        0,
+        Claims {
+            sub: "did:citrate:fixture".to_string(),
+            ..Claims::default()
+        },
+    );
+    assert_eq!(
+        mgr.get_json_from_authority("/aa/pq-account"),
+        Err(AuthError::Unauthorized)
+    );
+    assert_eq!(
+        rec.calls.lock().unwrap().len(),
+        1,
+        "an expired token is never sent"
+    );
+}

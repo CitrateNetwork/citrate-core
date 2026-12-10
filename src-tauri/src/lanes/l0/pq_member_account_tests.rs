@@ -15,6 +15,7 @@ use std::time::Duration;
 use serde_json::{json, Value};
 
 use super::*;
+use citrate_wallet_core::pq_account::CTX_1271;
 use crate::custody::CustodyError;
 use crate::lanes::l0::aa_client::Service;
 use crate::network_profile::PqAccounts;
@@ -527,4 +528,45 @@ fn the_profile_stack_feeds_the_account() {
     };
     let s = AaStack::from_profile(Some(&p), Some(40204)).expect("stack");
     assert_eq!(s, test_stack());
+}
+
+#[test]
+fn the_identity_binding_signature_is_the_accounts_erc1271_form() {
+    // identity verifies a counterfactual binding as PQAccount.isValidSignature would: ML-DSA-65
+    // under CTX_1271 over the ERC-1271 digest, and the co-signer's EIP-191 signature over the
+    // same digest.
+    let (sk, addr) = wallet();
+    let key = PqKey::generate();
+    let acct = member_account(&test_stack(), key.public_key_hash(), addr).expect("account");
+    let digest = keccak(b"erc1271 digest of a binding");
+
+    let enc = complete_signature_for(
+        &key,
+        &acct,
+        &digest,
+        &personal_sign(&sk, &digest),
+        PqContext::Erc1271,
+    )
+    .expect("signed");
+    let ok_1271 = enc
+        .windows(SIGNATURE_LEN)
+        .any(|w| verify_digest(key.public_key(), CTX_1271, &digest, w));
+    assert!(ok_1271, "the ML-DSA half verifies under CTX_1271");
+    let as_userop = enc
+        .windows(SIGNATURE_LEN)
+        .any(|w| verify_digest(key.public_key(), CTX_USEROP, &digest, w));
+    assert!(!as_userop, "and not under the UserOp context");
+
+    // The same co-signature rules as the UserOp path.
+    let other = personal_sign(&sk, &keccak(b"something else"));
+    assert!(complete_signature_for(&key, &acct, &digest, &other, PqContext::Erc1271).is_err());
+    // The UserOp entry point still signs under CTX_USEROP.
+    let uo =
+        complete_signature(&key, &acct, &digest, &personal_sign(&sk, &digest)).expect("userop");
+    assert!(uo.windows(SIGNATURE_LEN).any(|w| verify_digest(
+        key.public_key(),
+        CTX_USEROP,
+        &digest,
+        w
+    )));
 }
