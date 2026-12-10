@@ -63,7 +63,8 @@ describe("the container recipe pins everything that compiles", () => {
     expect(t).not.toMatch(/trusted=yes|allow-unauthenticated|AllowInsecureRepositories|AllowUnauthenticated/i);
     // After the CA bundle, the lists are refetched with TLS verified, then the build inputs install.
     const ca = run.indexOf('install -y --no-install-recommends "ca-certificates=');
-    const refetch = run.indexOf("rm -rf /var/lib/apt/lists/*; apt-get update;", ca);
+    // LQ-WP08m: the refetch runs inside snapshot_fetch (bounded retry), still after the CA bundle.
+    const refetch = run.indexOf("rm -rf /var/lib/apt/lists/*; snapshot_fetch apt-get update;", ca);
     const build = run.indexOf("clang-18 lld-18 llvm-18");
     expect(refetch).toBeGreaterThan(ca);
     expect(build).toBeGreaterThan(refetch);
@@ -113,16 +114,16 @@ describe("the container recipe pins everything that compiles", () => {
     expect(calls.filter((c) => / update;$/.test(c))).toHaveLength(2);
     expect(calls.filter((c) => /--download-only/.test(c)).length).toBe(3);
     // Each install or upgrade: first a retried --download-only fetch, then the same step with
-    // --no-download (from the cache only, so it cannot fetch outside the retry).
+    // APT::Get::Download=false (from the cache only, so it cannot fetch outside the retry).
     for (const what of ['"ca-certificates=', "upgrade", "clang-18 lld-18 llvm-18"]) {
       const dl = calls.findIndex((c) => c.includes(what) && /--download-only/.test(c));
-      const inst = calls.findIndex((c, i) => i > dl && c.includes(what) && /--no-download/.test(c));
+      const inst = calls.findIndex((c, i) => i > dl && c.includes(what) && /APT::Get::Download=false/.test(c));
       expect(dl, `${what}: retried download`).toBeGreaterThan(-1);
       expect(calls[dl], what).toMatch(/^snapshot_fetch /);
       expect(inst, `${what}: install from the cache after it`).toBeGreaterThan(dl);
     }
     // Every apt call that is not an update or a download installs from the cache only.
-    for (const c of calls) if (!/ update;$/.test(c) && !/--download-only/.test(c)) expect(c, c).toMatch(/--no-download/);
+    for (const c of calls) if (!/ update;$/.test(c) && !/--download-only/.test(c)) expect(c, c).toMatch(/APT::Get::Download=false/);
     expect(run).not.toMatch(/archive\.ubuntu\.com|ports\.ubuntu\.com|http:\/\//);
   });
   it("snapshot_fetch retries a failing fetch a bounded number of times, then fails", () => {
