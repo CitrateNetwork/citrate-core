@@ -42,7 +42,9 @@ ENV DEBIAN_FRONTEND=noninteractive TZ=UTC LC_ALL=C.UTF-8 LANG=C.UTF-8
 # copy) AND the snapshot's candidate (apt-cache policy), or the image fails. Both halves are needed:
 # apt never offers a downgrade, so for a package installed NEWER than the snapshot (a live-archive
 # leak) the policy candidate is the installed version itself; madison catches that. An OLDER one
-# differs from the candidate.
+# differs from the candidate. An empty or short dpkg-query list fails the check too (a check that saw
+# nothing would pass vacuously): the image holds about 190 packages, the floor is 100, and the build
+# inputs must be in the list.
 # Base-image packages that the snapshot has newer versions of are upgraded to them first, so the
 # whole image is the snapshot's.
 # Why (2026-12-10, lq-repro-container on core #1667): the image used to install ca-certificates from
@@ -74,7 +76,13 @@ RUN set -eu; \
       clang-18 lld-18 llvm-18 libclang-18-dev \
       make cmake perl pkg-config protobuf-compiler libssl-dev libdbus-1-dev \
       git curl xz-utils nodejs; \
-    bad="$(dpkg-query -W -f '${binary:Package} ${Version}\n' | while read -r p v; do \
+    pkgs="$(dpkg-query -W -f '${binary:Package} ${Version}\n')"; \
+    n="$(printf '%s\n' "$pkgs" | grep -c . || true)"; \
+    [ "$n" -ge 100 ] || { echo "snapshot-version check: dpkg-query listed $n packages (expected at least 100)"; exit 1; }; \
+    for p in clang-18 libssl-dev nodejs ca-certificates; do \
+      printf '%s\n' "$pkgs" | grep -q "^$p[: ]" || { echo "snapshot-version check: $p is not in the dpkg-query list"; exit 1; }; \
+    done; \
+    bad="$(printf '%s\n' "$pkgs" | while read -r p v; do \
       c="$(apt-cache policy "$p" | sed -n 's/^  Candidate: //p')"; \
       apt-cache madison "$p" | awk -F'|' -v v="$v" '{gsub(/ /, "", $2)} $2 == v {f = 1} END {exit !f}' && [ "$c" = "$v" ] \
         || echo "$p $v (snapshot: ${c:-none})"; \
