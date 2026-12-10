@@ -148,6 +148,10 @@ NODE_GENESIS_KEYS = {"genesisHash", "nodeDefault", "compiledActivations"}
 BOOTNODE = re.compile(r"noise_[0-9a-fA-F]{64}@[A-Za-z0-9.-]+:([0-9]+)")
 # The canonical book's required keys (citrate-chain contracts/addresses/schema.json).
 BOOK_REQUIRED = ["chainId", "chainName", "deployer", "contracts", "aaStack", "genesis"]
+# CUTOVER B-13: the TOK1B block-0 book (DeployTok1bGenesis.s.sol, X22 shape) has no aaStack section;
+# its other rules (TOK1B pins, one paymaster, no r1007 contract) are sync-addresses.py's, run below.
+TOK1B_REGENERATOR = "contracts/script/DeployTok1bGenesis.s.sol"
+TOK1B_BOOK_REQUIRED = [k for k in BOOK_REQUIRED if k != "aaStack"]
 BOOK_SECTIONS = ["contracts", "aaStack", "genesis", "planned"]
 
 
@@ -426,7 +430,8 @@ def check_book(path: Path, chain_id: int, genesis: str) -> bytes:
         raise Refused(f"address book {path} cannot be read: {e}")
     if not isinstance(book, dict):
         raise Refused(f"address book {path} is not an object")
-    absent = [k for k in BOOK_REQUIRED if k not in book]
+    shape = TOK1B_BOOK_REQUIRED if book.get("regenerator") == TOK1B_REGENERATOR else BOOK_REQUIRED
+    absent = [k for k in shape if k not in book]
     if absent:
         raise Refused(f"address book {path} is not a canonical book: it lacks {absent}")
     bid = book["chainId"]
