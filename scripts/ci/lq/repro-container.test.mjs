@@ -89,6 +89,9 @@ describe("the container recipe pins everything that compiles", () => {
     expect(check).toBeGreaterThan(build);
     expect(run).toMatch(/dpkg-query -W -f '\$\{binary:Package\} \$\{Version\}\\n'/);
     expect(run).toMatch(/apt-cache policy/);
+    // apt never offers a downgrade, so the policy candidate of a NEWER-than-snapshot package is the
+    // installed version itself; only madison (sources only) catches that (host 2 negative test).
+    expect(run).toMatch(/apt-cache madison "\$p"/);
     expect(run).toMatch(/exit 1/);
   });
   it("retries the snapshot's transient 502/503s instead of failing the image (CI run 46409446469)", () => {
