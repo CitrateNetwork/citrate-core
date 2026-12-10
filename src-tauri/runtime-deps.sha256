@@ -329,3 +329,20 @@ ad9ddece52d009f8e62ab84032f5823d1156ff5650523e2ed7691f2985b34381  comms-member-d
 # comms-member-daemon.provenance. Owner-approved upload (new names only), verified by download.
 42eddf340b81ce4c66248806d31751537fcc871279dc08b4cb3c1cd06a181c66  comms-member-daemon-x86_64-pc-windows-msvc-6386e5710fae
 fd2d68619dbc101b619ceae5e3e62327fe7bd6ce569a28f1c1d745cefa5062bd  comms-member-daemon-x86_64-pc-windows-msvc-6386e5710fae.PROVENANCE.txt
+# 2026-12-10 (L0-WP18f): node-agent moves to CitrateNetwork/citrate-node-agent 0148b013 (#19: release profile fat LTO,
+# codegen-units 1, strip symbols; the 0.6.0 size gate; no code change over 5f08a58a). Built and fingerprinted on GitHub-hosted
+# runners by .github/workflows/sidecar-pins.yml run 48468481779 (digest-suffixed names): macOS on macos-15, Linux x86_64 on
+# ubuntu-22.04, Linux aarch64 on ubuntu-24.04-arm; rustc 1.96.0, --locked, two clean builds with the same bytes each; each
+# PROVENANCE record is pinned next to its bytes. Owner-approved upload (new names only, never overwrite), verified by
+# download. Windows pending. The 5f08a58a assets stay on runtime-deps, no longer staged.
+c0b45bc0c22b0109bf32f637fa82505e94fb5d927f6eb191df1a8070af688b72  node-agent-aarch64-apple-darwin-0148b013616d-sha256-c0b45bc0c22b0109bf32f637fa82505e94fb5d927f6eb191df1a8070af688b72
+d971cef37d31a644ed08a6bb4c4ad44ba21674efb13d143f3431c85b71f344a5  node-agent-aarch64-apple-darwin-0148b013616d-sha256-c0b45bc0c22b0109bf32f637fa82505e94fb5d927f6eb191df1a8070af688b72.PROVENANCE.txt
+7a132798de3eacb203788f30701f0ccc57abc83a6b1fb7b9ee789af55dc20c3a  node-agent-x86_64-unknown-linux-gnu-0148b013616d-sha256-7a132798de3eacb203788f30701f0ccc57abc83a6b1fb7b9ee789af55dc20c3a
+076108e430def4444a17d6669b72774e2dc8bc0fb654a478903a4cab28cfdd14  node-agent-x86_64-unknown-linux-gnu-0148b013616d-sha256-7a132798de3eacb203788f30701f0ccc57abc83a6b1fb7b9ee789af55dc20c3a.PROVENANCE.txt
+83f223de077cda66b70c14eee1a8921f32ec7d462c67dd720f2b5fa614b32552  node-agent-aarch64-unknown-linux-gnu-0148b013616d-sha256-83f223de077cda66b70c14eee1a8921f32ec7d462c67dd720f2b5fa614b32552
+dafa6795de5ee31dd813cc14e113f7d1071318af853c9ac702a0e3ebc35557cd  node-agent-aarch64-unknown-linux-gnu-0148b013616d-sha256-83f223de077cda66b70c14eee1a8921f32ec7d462c67dd720f2b5fa614b32552.PROVENANCE.txt
+# 2026-12-10: node-agent 0148b013 for Windows, from release-windows.yml run 48470606468 (windows-2022, win22/20261129.381.1,
+# rustc 1.96.0, --locked, static CRT, dry_run_stage=build on this branch); its record is that run's node-agent.provenance.
+# Owner-approved upload (new names only), verified by download.
+15a4853914857636e70334822dd5cb149b6f9f0102a7b8976b6ee1b354e7ad51  node-agent-x86_64-pc-windows-msvc-0148b013616d
+f94c70cee6e0a614add9504b84f1301b0de127f86742d4e7e016236fb7723ca6  node-agent-x86_64-pc-windows-msvc-0148b013616d.PROVENANCE.txt
