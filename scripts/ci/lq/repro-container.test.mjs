@@ -37,18 +37,33 @@ describe("the container recipe pins everything that compiles", () => {
     expect(recipe()).toContain("snapshot.ubuntu.com/ubuntu-ports/${SNAPSHOT}");
     expect(recipe()).not.toMatch(/archive\.ubuntu\.com|ports\.ubuntu\.com/);
   });
-  it("reaches the snapshot over https once only the CA bundle is installed (the snapshot host redirects http to https; CI run on af35f2c8)", () => {
+  it("reaches the snapshot over https; nothing comes from the live archive, the CA bootstrap included (core #1667: a live ca-certificates install pulled libssl3t64 past the snapshot's)", () => {
     const t = recipe();
     expect(t).toContain("https://snapshot.ubuntu.com/ubuntu/${SNAPSHOT}");
     expect(t).not.toMatch(/http:\/\/snapshot\.ubuntu\.com/);
-    // ca-certificates alone comes from the base image's own sources, before they are removed;
-    // every build input comes from the snapshot after that.
-    const ca = t.indexOf("apt-get install -y --no-install-recommends ca-certificates;");
-    const rm = t.indexOf("rm -f /etc/apt/sources.list.d/ubuntu.sources");
-    const build = t.indexOf("clang-18 lld-18 llvm-18");
-    expect(ca).toBeGreaterThan(0);
-    expect(rm).toBeGreaterThan(ca);
-    expect(build).toBeGreaterThan(rm);
+    // The base image's own (live) sources go before any apt call: every install is from the snapshot.
+    // The first RUN, with its line continuations joined (one shell command line, as docker runs it).
+    const flat = t.replace(/\s*\\\n\s*/g, " ");
+    const run = flat.slice(flat.indexOf("RUN set -eu;"), flat.indexOf("rm -rf /var/lib/apt/lists/*\n"));
+    const live = run.indexOf("rm -f /etc/apt/sources.list.d/ubuntu.sources");
+    const snap = run.indexOf("> /etc/apt/sources.list;");
+    const firstApt = run.search(/apt-get /);
+    expect(live).toBeGreaterThan(0);
+    expect(snap).toBeGreaterThan(live);
+    expect(firstApt).toBeGreaterThan(snap);
+    // The bootstrap (update + ca-certificates) is the only place TLS peer checks are off, and only on
+    // those two apt calls; apt's signature checks stay on everywhere.
+    const insecure = run.match(/apt-get -o Acquire::https::Verify-Peer=false -o Acquire::https::Verify-Host=false (update|install -y --no-install-recommends ca-certificates);/g) ?? [];
+    expect(insecure).toHaveLength(2);
+    expect(run.match(/Verify-Peer=false/g)).toHaveLength(2);
+    expect(t).not.toMatch(/Verify-Peer "?false"? *;|apt\.conf\.d\/[^ ]*insecure/i);
+    expect(t).not.toMatch(/trusted=yes|allow-unauthenticated|AllowInsecureRepositories|AllowUnauthenticated/i);
+    // After the CA bundle, the lists are refetched with TLS verified, then the build inputs install.
+    const ca = run.indexOf("install -y --no-install-recommends ca-certificates;");
+    const refetch = run.indexOf("rm -rf /var/lib/apt/lists/*; apt-get update;", ca);
+    const build = run.indexOf("clang-18 lld-18 llvm-18");
+    expect(refetch).toBeGreaterThan(ca);
+    expect(build).toBeGreaterThan(refetch);
   });
   it("retries the snapshot's transient 502/503s instead of failing the image (CI run 46409446469)", () => {
     const t = recipe();
