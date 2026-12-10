@@ -170,6 +170,7 @@ describe.skipIf(!CAN_MLDSA)("feed-pq signatures (node with ML-DSA-65)", () => {
 });
 
 describe("feed-pq CLI on a node without ML-DSA-65", () => {
+  // Skipped only on a node that has ML-DSA-65 (it checks the refusal on one that lacks it), #1675.
   it.skipIf(CAN_MLDSA)("refuses instead of skipping the PQ check (#1675)", () => {
     const r = spawnSync(process.execPath, [path.join(here, "feed-pq.mjs"), "check", "--feed", "x", "--dir", "y", "--keys", "z"], { encoding: "utf8" });
     expect(r.status).toBe(1);
