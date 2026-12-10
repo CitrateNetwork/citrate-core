@@ -72,3 +72,59 @@ fn the_pending_book_consumes_once_expires_and_caps() {
     // Cancel is a take that ignores the outcome.
     *PENDING.lock().expect("lock") = None;
 }
+
+// ------------------------------------------------------------------ identity resolution (bundler#25)
+
+// The sponsor (citrate-bundler#25) pays for a member mint only when identity (identity#95
+// GET /membership/kyc-status) resolves the sender PQAccount to exactly one KYC-verified identity:
+// through the account's binding or the linked-wallet owner of its co-signer. Core's member
+// account's co-signer is this device's custody wallet, so before proving, Core requires the
+// signed-in identity's wallet claim to be that wallet (it is then linked to this identity).
+
+const COSIGNER: [u8; 20] = [
+    0x98, 0x58, 0xef, 0xfd, 0x23, 0x2b, 0x40, 0x33, 0xe4, 0x7d, 0x90, 0x00, 0x3d, 0x41, 0xec, 0x34,
+    0xec, 0xae, 0xda, 0x94,
+];
+
+fn signed_in(wallet: Option<&str>) -> crate::oidc::AuthStatus {
+    crate::oidc::AuthStatus {
+        signed_in: true,
+        sub: Some("sub-1".into()),
+        wallet_addr: wallet.map(str::to_string),
+        ..Default::default()
+    }
+}
+
+#[test]
+fn a_signed_out_member_is_told_to_sign_in_before_anything_is_proved() {
+    let e = identity_resolves_cosigner(&crate::oidc::AuthStatus::default(), &COSIGNER)
+        .expect_err("signed out");
+    assert!(e.contains("Sign in"), "{e}");
+    assert!(e.contains("nothing was proved or sent"), "{e}");
+}
+
+#[test]
+fn a_wallet_not_linked_to_the_identity_is_refused_with_the_link_step() {
+    for claim in [
+        None,
+        Some("0x1111111111111111111111111111111111111111"),
+        Some("not an address"),
+        Some(""),
+    ] {
+        let e = identity_resolves_cosigner(&signed_in(claim), &COSIGNER).expect_err("unlinked");
+        assert!(e.contains("Link this device's wallet"), "{claim:?}: {e}");
+        assert!(e.contains("nothing was proved or sent"), "{claim:?}: {e}");
+    }
+}
+
+#[test]
+fn the_linked_custody_wallet_resolves_in_any_letter_case() {
+    for claim in [
+        "0x9858effd232b4033e47d90003d41ec34ecaeda94",
+        "0x9858EfFD232B4033E47d90003D41EC34EcaEda94",
+        "0X9858EFFD232B4033E47D90003D41EC34ECAEDA94",
+    ] {
+        identity_resolves_cosigner(&signed_in(Some(claim)), &COSIGNER)
+            .unwrap_or_else(|e| panic!("{claim}: {e}"));
+    }
+}
