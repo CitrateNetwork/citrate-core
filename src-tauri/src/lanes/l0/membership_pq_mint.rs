@@ -21,8 +21,10 @@
 //! member's ML-DSA-65 key, signs, and sends. A pending mint expires after [`PENDING_TTL`].
 //!
 //! **Data sources (Rule 7).** `starkMembership` and `pqAccounts` in the active network profile;
-//! the chain RPC; the sponsor and the bundler named in `pqAccounts`; the member's wallet address
-//! (custody vault); the identity API (`/aa/pq-account`) for the signed-in member. A network without either section refuses with its reason.
+//! the active profile's chain RPC (`membership_stark::chain_rpc`); the sponsor and the bundler
+//! named in `pqAccounts`; the member's wallet address (custody vault); the identity API
+//! (`/aa/pq-account`) for the signed-in member. A network without either section refuses with its
+//! reason.
 
 use std::collections::HashMap;
 use std::sync::Mutex;
@@ -41,7 +43,6 @@ use super::pq_member_account::{
     complete_signature, complete_signature_for, execute_calldata, member_account,
     prepare_sponsored_op, MemberAccount, PqKeyStore, KEY_DIR,
 };
-use crate::rpc::RpcClient;
 
 /// How long a prepared mint waits for the member. It is bounded by the sponsor's signature, not by
 /// the ceremony: the paymaster data is valid for the sponsor's `SPONSOR_VALIDITY_SEC` (default 600 s,
@@ -162,10 +163,24 @@ pub enum PqMintStatus {
 // ------------------------------------------------------------------------------ helpers
 
 fn stack_and_net() -> Result<(AaStack, crate::network_profile::StarkMembership), String> {
+    let (stack, net, _) = stack_net_profile()?;
+    Ok((stack, net))
+}
+
+/// The active network profile's AA stack and STARK membership section, plus the profile itself
+/// (its checked RPC is the one the mint reads the chain through, [`membership_stark::chain_rpc`]).
+fn stack_net_profile() -> Result<
+    (
+        AaStack,
+        crate::network_profile::StarkMembership,
+        &'static crate::network_profile::NetworkProfile,
+    ),
+    String,
+> {
     let profile = crate::network_profile::active().map_err(|e| e.to_string())?;
     let net = membership_stark::gate(profile.stark_membership.as_ref())?.clone();
     let stack = AaStack::from_profile(profile.pq_accounts.as_ref(), profile.chain_id)?;
-    Ok((stack, net))
+    Ok((stack, net, profile))
 }
 
 fn wallet_address(app: &tauri::AppHandle) -> Result<[u8; 20], String> {
@@ -460,9 +475,9 @@ pub async fn membership_pq_account(app: tauri::AppHandle) -> Result<PqAccountVie
 /// **membership_pq_mint_prepare**: prove membership in `attestor`'s tree for the member's account,
 /// build the sponsored UserOp and open its `personal_sign` ceremony. Signs and sends nothing.
 /// Refuses first unless identity holds the account's binding ([`membership_pq_bind_prepare`]).
-/// Data source: the identity API (`GET /aa/pq-account`, the signed-in member), the chain RPC (AttestorRegistry V2
-/// events, the MemberSBTv2 verifier's message and scope, the account's code and EntryPoint
-/// nonce), the sponsor (`pm_getPaymasterStubData`,
+/// Data source: the identity API (`GET /aa/pq-account`, the signed-in member), the active network
+/// profile's chain RPC (AttestorRegistry V2 events, the MemberSBTv2 verifier's message and scope,
+/// the account's code and EntryPoint nonce), the sponsor (`pm_getPaymasterStubData`,
 /// `pm_getPaymasterData`) and bundler (`eth_estimateUserOperationGas`) at the active profile's
 /// `pqAccounts` URLs, the sealed member seed and the sealed member key.
 #[tauri::command]
@@ -471,7 +486,7 @@ pub async fn membership_pq_mint_prepare(
     attestor: String,
 ) -> Result<PqMintReady, String> {
     crate::blocking::off_main(move || {
-        let (stack, net) = stack_and_net()?;
+        let (stack, net, profile) = stack_net_profile()?;
         let attestor = membership_stark::parse_addr(&attestor)?;
         let wallet = wallet_address(&app)?;
         let key = with_keys(&app, |s| s.open_or_create())?;
@@ -480,7 +495,7 @@ pub async fn membership_pq_mint_prepare(
         drop(key);
         require_bound(binding_state(&app, &account, stack.chain_id))?;
 
-        let rpc = RpcClient::citrate();
+        let rpc = membership_stark::chain_rpc(profile)?;
         let emitter = app.clone();
         let mut on_stage = move |stage| {
             use tauri::Emitter;

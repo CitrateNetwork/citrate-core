@@ -190,7 +190,7 @@ fn the_pq_mint_reads_the_chain_through_the_active_profiles_rpc() {
         "the mint reads the fixed default RPC"
     );
     assert!(
-        src.contains("membership_stark::chain_rpc(&profile)"),
+        src.contains("membership_stark::chain_rpc(profile)"),
         "the mint does not read the active profile's RPC"
     );
 }
