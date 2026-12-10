@@ -28,3 +28,5 @@ pub(crate) mod node_write_gate;
 mod node_write_gate_tests;
 // L1-WP16b part a: the MCP gateway's audit log (append-only, hash-chained, MAC-signed).
 pub(crate) mod mcp_audit;
+// L1-WP09: chat over ACP (the agent_session_* commands and the harness picker's list).
+pub(crate) mod acp_chat;

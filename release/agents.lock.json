@@ -84,9 +84,9 @@
     {
       "id": "hermes",
       "label": "Hermes",
-      "acp": "pending",
-      "acp_evidence": "Hermes does not speak ACP yet: L1-WP07 adds agent-sidecar --acp in citrate-agent-runtime.",
-      "version": "aa12b10ee9965619818268dcd6d8651b37dbf19a",
+      "acp": "supported",
+      "acp_evidence": "citrate-agent-runtime acp_main (L1-WP07b, #127/#129/#130/#131): agent-sidecar --acp serves Hermes as an ACP agent on stdio (SDK =5.6.1); route from CITRATE_ROUTE_BASE_URL, CITRATE_ROUTE_TOKEN, CITRATE_ROUTE_MODEL and the prompt file CITRATE_HERMES_ACP_PROMPT_FILE, all required. Present at the bundled hermes-sidecar commit 4e0f6f91 (release/components.json, core #1602).",
+      "version": "4e0f6f9165c79aa1feb782506b5348083ff53a9e",
       "license": "Apache-2.0",
       "license_kind": "osi",
       "runtime": "native",
@@ -97,13 +97,13 @@
         ],
         "env": {}
       },
-      "source": "https://github.com/CitrateNetwork/citrate-agent-runtime/commit/aa12b10ee9965619818268dcd6d8651b37dbf19a",
+      "source": "https://github.com/CitrateNetwork/citrate-agent-runtime/commit/4e0f6f9165c79aa1feb782506b5348083ff53a9e",
       "artifacts": [],
       "wire": "chat",
       "vetted": "vetting",
       "vetting_record": "VET-AGT-2026-11-28-hermes",
       "installable": false,
-      "installable_reason": "built from source as the hermes-sidecar component (release/components.json); ACP mode not built yet",
+      "installable_reason": "bundled with Core as the hermes externalBin (release/components.json hermes-sidecar 4e0f6f91); nothing is downloaded, so it is never installable; it runs over ACP from the bundle (L1-WP09)",
       "notes": [],
       "delivery": "bundled",
       "license_condition": null

@@ -402,3 +402,31 @@ fn every_node_agent_pins_its_entry_script_from_its_package() {
         assert_eq!(hex::encode(got.sha256), s(e, "sha256"));
     }
 }
+
+// L1-WP09: Hermes runs over ACP from Core's own bundle. Its lock row must name the same
+// citrate-agent-runtime commit the bundled `hermes` externalBin is built from (release/components.json
+// `hermes-sidecar`), say it speaks ACP (agent-runtime acp_main, L1-WP07, merged before that commit),
+// and launch it as `hermes --acp` with no fixed variables. It is never "installable": nothing is
+// downloaded for it.
+#[test]
+fn hermes_runs_over_acp_from_the_bundle_at_the_shipped_sidecar_commit() {
+    let comps: serde_json::Value =
+        serde_json::from_str(include_str!("../../release/components.json")).expect("components.json parses");
+    let sidecar_rev = comps["components"]
+        .as_array()
+        .and_then(|c| c.iter().find(|x| x["id"] == "hermes-sidecar"))
+        .and_then(|x| x["source"]["rev"].as_str())
+        .expect("hermes-sidecar rev")
+        .to_string();
+    let rows = agents();
+    let h = rows.iter().find(|a| s(a, "id") == "hermes").expect("hermes row");
+    assert_eq!(s(h, "version"), sidecar_rev, "the lock pins the bundled sidecar's commit");
+    assert!(s(h, "source").ends_with(&sidecar_rev), "source names that commit");
+    assert_eq!(s(h, "acp"), "supported", "Hermes speaks ACP at that commit");
+    assert_eq!(s(h, "delivery"), "bundled");
+    assert_eq!(s(h, "runtime"), "native");
+    assert_eq!(s(h, "wire"), "chat");
+    assert_eq!(h["launch"]["args"], serde_json::json!(["--acp"]));
+    assert_eq!(h["launch"]["env"], serde_json::json!({}));
+    assert_eq!(h["installable"], false, "bundled: nothing is downloaded");
+}

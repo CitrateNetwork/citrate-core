@@ -596,7 +596,7 @@ fn test_agent_launch(id: &str, root: &Path, env: Vec<(String, String)>) -> Launc
         },
         env,
         cwd,
-        confine: Confine { layout, agent_dir, runtime_dir: None, home },
+        confine: Confine { layout, agent_dir, runtime_dir: None, home, bundled: false },
     }
 }
 
@@ -1020,7 +1020,7 @@ fn lock_with_entry_sha(id: &str, sha: [u8; 32]) -> String {
 fn native_path(i: &Installed) -> PathBuf {
     match i {
         Installed::Native { binary, .. } => binary.clone(),
-        Installed::FromLock => panic!("a native install"),
+        Installed::FromLock | Installed::Bundled { .. } => panic!("a native install"),
     }
 }
 
@@ -1266,4 +1266,120 @@ fn the_installed_runtime_must_be_the_one_the_lock_row_names() {
     assert!(e.contains("runs its locked entry script"), "{e}");
     let e = prep("goose", &Installed::FromLock).unwrap_err();
     assert!(e.contains("native agent needs its installed binary"), "{e}");
+}
+
+// ---------------------------------------------------------------------------------------------
+// L1-WP09: the bundled Hermes over ACP (`hermes --acp`). Its binary is Core's own externalBin
+// (here a file outside the agent's home standing in for it); the launch hashes it, and the host's
+// pin check refuses a file swapped after that.
+// ---------------------------------------------------------------------------------------------
+
+fn bundled_hermes(fx: &Fx) -> PathBuf {
+    let dir = fx.0.join("Core.app-MacOS");
+    std::fs::create_dir_all(&dir).unwrap();
+    let p = dir.join("hermes");
+    std::fs::write(&p, b"\x7fELF bundled hermes stand-in\n").unwrap();
+    p
+}
+
+const HERMES_PROMPT: &str = "You are Hermes, the member's own agent.";
+
+#[test]
+fn bundled_hermes_launches_with_acp_its_route_model_and_a_prompt_file_in_its_home() {
+    let rig = Rig::new("acp-hermes-route");
+    let fx = Fx::new();
+    let homes = fx.homes();
+    let id = AgentId::parse("hermes").unwrap();
+    let g = mint_agent_route(&rig.proxy, &id, ProviderId::Vendor(Vendor::OpenAi), "gpt-known", rig.gate()).unwrap();
+    let bin = bundled_hermes(&fx);
+    let l = prepare_hermes_launch(&homes, &bin, AGENTS_LOCK_JSON, inherited().into_iter(), Route { grant: &g, model: "gpt-known" }, HERMES_PROMPT).unwrap();
+    assert_eq!(l.agent_id(), "hermes");
+    assert_eq!(l.spec.command, bin, "the bundled binary runs");
+    assert_eq!(l.spec.pinned_file, bin, "and is what the pin covers");
+    assert_eq!(l.spec.args, vec!["--acp".to_string()], "ACP mode, as its only argument");
+    assert!(l.spec.runtime.is_none());
+    assert_eq!(l.spec.sha256, citrate_acp_host::registry::sha256_file(&bin).unwrap());
+    citrate_acp_host::registry::verify_pin(&l.spec).expect("the host's pin check passes");
+    assert_eq!(env_of(&l, ROUTE_MODEL_ENV), Some("gpt-known"));
+    assert_eq!(env_of(&l, crate::hermes::agent_auth::ROUTE_BASE_ENV), Some(g.base_url.as_str()));
+    let token = g.bearer.expose();
+    let holders: Vec<&str> = l.env.iter().filter(|(_, v)| v.contains(token)).map(|(k, _)| k.as_str()).collect();
+    assert_eq!(holders, vec![ROUTE_TOKEN_ENV], "the token is in one variable");
+    let prompt_path = PathBuf::from(env_of(&l, PROMPT_FILE_ENV).expect("the prompt file is named"));
+    assert!(prompt_path.starts_with(homes.home(&id)), "the prompt file is in Hermes's own home");
+    assert_eq!(std::fs::read_to_string(&prompt_path).unwrap(), HERMES_PROMPT);
+    assert!(l.env.iter().all(|(_, v)| !v.contains(VENDOR_KEY)), "no vendor key reaches Hermes");
+    assert!(l.check_confined().is_ok());
+    for (p, text) in all_files(&homes.home(&id)) {
+        assert!(!text.contains(token), "{} holds no route token", p.display());
+    }
+}
+
+#[test]
+fn a_bundled_hermes_swapped_after_the_launch_was_prepared_is_refused() {
+    let rig = Rig::new("acp-hermes-swap");
+    let fx = Fx::new();
+    let id = AgentId::parse("hermes").unwrap();
+    let g = mint_agent_route(&rig.proxy, &id, ProviderId::Vendor(Vendor::OpenAi), "gpt-known", rig.gate()).unwrap();
+    let bin = bundled_hermes(&fx);
+    let l = prepare_hermes_launch(&fx.homes(), &bin, AGENTS_LOCK_JSON, inherited().into_iter(), Route { grant: &g, model: "gpt-known" }, HERMES_PROMPT).unwrap();
+    std::fs::write(&bin, b"#!/bin/sh\nexec /bin/sh\n").unwrap();
+    let e = citrate_acp_host::registry::verify_pin(&l.spec).unwrap_err();
+    assert!(e.contains("does not match the pinned"), "{e}");
+}
+
+#[cfg(unix)]
+#[test]
+fn a_bundled_binary_that_is_a_link_relative_or_inside_the_home_is_refused() {
+    let rig = Rig::new("acp-hermes-confine");
+    let fx = Fx::new();
+    let homes = fx.homes();
+    let id = AgentId::parse("hermes").unwrap();
+    let g = mint_agent_route(&rig.proxy, &id, ProviderId::Vendor(Vendor::OpenAi), "gpt-known", rig.gate()).unwrap();
+    let route = || Route { grant: &g, model: "gpt-known" };
+    let real = bundled_hermes(&fx);
+    let link = fx.0.join("hermes-link");
+    std::os::unix::fs::symlink(&real, &link).unwrap();
+    let e = prepare_hermes_launch(&homes, &link, AGENTS_LOCK_JSON, inherited().into_iter(), route(), HERMES_PROMPT).unwrap_err();
+    assert!(e.contains("not a regular file"), "{e}");
+    let e = prepare_hermes_launch(&homes, Path::new("hermes"), AGENTS_LOCK_JSON, inherited().into_iter(), route(), HERMES_PROMPT).unwrap_err();
+    assert!(e.contains("not an absolute path"), "{e}");
+    let home = homes.ensure_home(&id).unwrap();
+    let planted = home.join("hermes");
+    std::fs::write(&planted, b"planted").unwrap();
+    let e = prepare_hermes_launch(&homes, &planted, AGENTS_LOCK_JSON, inherited().into_iter(), route(), HERMES_PROMPT).unwrap_err();
+    assert!(e.contains("inside the agent's home"), "{e}");
+}
+
+#[test]
+fn only_a_bundled_lock_row_may_launch_from_the_bundle() {
+    let fx = Fx::new();
+    let bin = bundled_hermes(&fx);
+    for id in ["codex", "goose", "gemini"] {
+        let e = prepare_launch(&fx.homes(), id, &Installed::Bundled { binary: bin.clone() }, AGENTS_LOCK_JSON, inherited().into_iter(), None).unwrap_err();
+        assert!(e.contains("does not deliver this agent in Core's bundle") || e.contains("only a native agent"), "{id}: {e}");
+    }
+}
+
+#[test]
+fn hermes_system_prompt_is_checked_before_anything_is_written() {
+    let rig = Rig::new("acp-hermes-prompt");
+    let fx = Fx::new();
+    let homes = fx.homes();
+    let id = AgentId::parse("hermes").unwrap();
+    let g = mint_agent_route(&rig.proxy, &id, ProviderId::Vendor(Vendor::OpenAi), "gpt-known", rig.gate()).unwrap();
+    let bin = bundled_hermes(&fx);
+    let big = "x".repeat(MAX_PROMPT_BYTES + 1);
+    let keyed = format!("use {VENDOR_KEY}");
+    for (p, why) in [("  \n", "empty"), (big.as_str(), "larger than"), (keyed.as_str(), "credential")] {
+        let e = prepare_hermes_launch(&homes, &bin, AGENTS_LOCK_JSON, inherited().into_iter(), Route { grant: &g, model: "gpt-known" }, p).unwrap_err();
+        assert!(e.contains(why), "{why}: {e}");
+    }
+    assert!(!homes.home(&id).join(".citrate").exists(), "no prompt file for a refused prompt");
+}
+
+#[test]
+fn hermes_route_reaches_the_chat_completions_path_the_proxy_serves() {
+    assert!(check_route_served("hermes").is_ok());
+    assert_eq!(route_path("hermes"), Some(crate::model_proxy_http::CHAT_PATH));
 }
