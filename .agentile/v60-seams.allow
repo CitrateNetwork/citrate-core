@@ -539,3 +539,9 @@ pr-1604 src/shell/actions/l3/auth.ts
 pr-1604 src/shell/flags.gen.ts
 pr-1604 src/shell/session/sensitiveData.test.ts
 pr-1604 src/shell/session/sensitiveData.ts
+
+# L0-WP09r the 0.6.0 TOK1B network cut, app-crate half (lead decision 2026-12-10: AR-L0-WP09r,
+# branch feat/v60-l0-wp09r-network-cut; supersedes core#1650). The in-app STARK membership prover
+# (B21) seals the member seed under its own L9 seal domain (MEMBER_SEED, CITRMSD, its own HKDF
+# info) next to the other app domains; one constant + its entry in the test-only DOMAINS list.
+l0-wp09r src-tauri/src/lanes/l9/pqc_seal.rs
