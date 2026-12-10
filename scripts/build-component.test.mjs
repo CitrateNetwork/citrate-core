@@ -396,6 +396,7 @@ describe.skipIf(!CAN_RUN)("build-component.sh: build at the pin, install only a 
   // The GitHub windows-2022 image 20261207.648 dropped unzip from Git Bash (release-windows run
   // 48520867925: "build-component.sh: line 221: unzip: command not found"). Each case runs the script
   // on a PATH that mirrors the host's minus the named tools.
+  // Skipped only on a host without python3, which builds the zip fixture (CI runners have it), #1667.
   describe.skipIf(!has("python3"))("a .zip download without unzip", () => {
     /** The fixture's Kubo archive as a .zip (kubo/ipfs), pinned in place of the tarball. */
     const zipFixture = () => {
@@ -440,6 +441,7 @@ describe.skipIf(!CAN_RUN)("build-component.sh: build at the pin, install only a 
       expect(fs.readFileSync(installed(f, "ipfs"), "utf8")).toBe("#!/bin/sh\necho kubo\n");
     });
 
+    // Skipped on a host without bsdtar (Linux runners lack it; macOS has it), #1667.
     it.skipIf(!has("bsdtar"))("extracts with bsdtar when unzip and Python are missing", () => {
       const f = zipFixture();
       const r = kuboOn(f, pathWithout(f, ["unzip", "python3", "python"]));
