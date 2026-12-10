@@ -112,19 +112,24 @@ describe("the container recipe pins everything that compiles", () => {
     }
     expect(calls.filter((c) => / update;$/.test(c))).toHaveLength(2);
     expect(calls.filter((c) => /--download-only/.test(c)).length).toBe(3);
-    // Each install or upgrade is preceded by its own retried download.
-    for (const what of ['"ca-certificates=', " upgrade;", "clang-18 lld-18 llvm-18"]) {
-      const dl = run.indexOf(what);
-      expect(dl, what).toBeGreaterThan(-1);
-      expect(run.slice(Math.max(0, dl - 260), dl)).toMatch(/--download-only/);
+    // Each install or upgrade: first a retried --download-only fetch, then the same step with
+    // --no-download (from the cache only, so it cannot fetch outside the retry).
+    for (const what of ['"ca-certificates=', "upgrade", "clang-18 lld-18 llvm-18"]) {
+      const dl = calls.findIndex((c) => c.includes(what) && /--download-only/.test(c));
+      const inst = calls.findIndex((c, i) => i > dl && c.includes(what) && /--no-download/.test(c));
+      expect(dl, `${what}: retried download`).toBeGreaterThan(-1);
+      expect(calls[dl], what).toMatch(/^snapshot_fetch /);
+      expect(inst, `${what}: install from the cache after it`).toBeGreaterThan(dl);
     }
+    // Every apt call that is not an update or a download installs from the cache only.
+    for (const c of calls) if (!/ update;$/.test(c) && !/--download-only/.test(c)) expect(c, c).toMatch(/--no-download/);
     expect(run).not.toMatch(/archive\.ubuntu\.com|ports\.ubuntu\.com|http:\/\//);
   });
   it("snapshot_fetch retries a failing fetch a bounded number of times, then fails", () => {
     const flat = recipe().replace(/\s*\\\n\s*/g, " ");
     const def = flat.match(/snapshot_fetch\(\) \{ [^}]*\}/)[0];
     const sh = (script) => spawnSync("sh", ["-c", `set -eu; sleep() { echo "slept $1"; }; ${def}; ${script}`], { encoding: "utf8" });
-    const flaky = sh('n=0; f() { n=$((n+1)); [ "$n" -ge 3 ]; }; snapshot_fetch f; echo "ok after $n"');
+    const flaky = sh('k=0; f() { k=$((k+1)); [ "$k" -ge 3 ]; }; snapshot_fetch f; echo "ok after $k"');
     expect(flaky.status).toBe(0);
     expect(flaky.stdout).toMatch(/slept 30\nslept 60\nok after 3/);
     const dead = sh("snapshot_fetch false; echo unreachable");
