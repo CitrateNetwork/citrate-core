@@ -887,11 +887,12 @@ describe("tripwires", () => {
     // The devnet services: exactly the release ones under the devnet identifier, and documented
     // as devnet-only (DEVNET lines in the allowlist's header), never allowed in a release run.
     expect([...devnet].sort()).toEqual(["ai.citrate.core.devnet", "ai.citrate.core.devnet.custody"]);
-    const header = read(path.join(here, "macos-acceptance", "keychain-allowlist.txt"));
-    for (const svc of devnet) {
-      expect(header).toMatch(new RegExp(`^# DEVNET ${svc.replace(/\./g, "\\.")} `, "m"));
-      expect(doc).not.toContain(svc);
-    }
+    const devnetDoc = read(path.join(here, "macos-acceptance", "keychain-allowlist.txt"))
+      .split("\n")
+      .filter((l) => l.startsWith("# DEVNET "))
+      .map((l) => l.slice("# DEVNET ".length).trim().split(/\s+/)[0]);
+    expect(devnetDoc.sort()).toEqual([...devnet].sort());
+    for (const svc of devnet) expect(doc).not.toContain(svc);
   });
   it("the keychain tripwire tells a devnet-gated service from a release one", () => {
     const gate = /#\[cfg\(feature\s*=\s*"devnet-flavor"\)\]\s*$/;
