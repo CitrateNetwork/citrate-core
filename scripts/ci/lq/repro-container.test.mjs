@@ -37,7 +37,9 @@ describe("the container recipe pins everything that compiles", () => {
     expect(recipe()).toContain("snapshot.ubuntu.com/ubuntu-ports/${SNAPSHOT}");
     expect(recipe()).not.toMatch(/archive\.ubuntu\.com|ports\.ubuntu\.com/);
   });
-  it("reaches the snapshot over https; nothing comes from the live archive, the CA bootstrap included (core #1667: a live ca-certificates install pulled libssl3t64 past the snapshot's)", () => {
+  // 2026-12-10 (core #1669): nothing comes from the live archive, the CA bootstrap included (a live
+  // ca-certificates install pulled libssl3t64 past the snapshot's; core #1667 lq-repro-container).
+  it("reaches the snapshot over https once only the CA bundle is installed (the snapshot host redirects http to https; CI run on af35f2c8)", () => {
     const t = recipe();
     expect(t).toContain("https://snapshot.ubuntu.com/ubuntu/${SNAPSHOT}");
     expect(t).not.toMatch(/http:\/\/snapshot\.ubuntu\.com/);
