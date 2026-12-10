@@ -461,6 +461,22 @@ pub fn node_genesis(name: &str) -> Option<&'static NodeGenesis> {
         .find(|g| g.name == name)
 }
 
+/// A shipped profile with `edit` applied to its JSON, parsed like the shipped file (tests in other
+/// modules: the profile a command must read from).
+#[cfg(test)]
+pub(crate) fn shipped_profile_with(
+    id: &str,
+    edit: impl Fn(&mut serde_json::Value),
+) -> Result<NetworkProfile, ProfileError> {
+    let mut v: serde_json::Value =
+        serde_json::from_str(PROFILES_JSON).map_err(|e| ProfileError::Malformed(e.to_string()))?;
+    edit(&mut v["profiles"][id]);
+    let (_, all) = parse(&v.to_string())?;
+    all.into_iter()
+        .find(|p| p.id == id)
+        .ok_or_else(|| ProfileError::Malformed(format!("no profile {id}")))
+}
+
 fn parse(json: &str) -> Result<(String, Vec<NetworkProfile>), ProfileError> {
     let file: ProfilesFile =
         serde_json::from_str(json).map_err(|e| ProfileError::Malformed(e.to_string()))?;

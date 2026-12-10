@@ -153,8 +153,8 @@ fn the_seed_never_appears_in_anything_a_command_returns_or_emits() {
     ] {
         wire.push(serde_json::to_string(&ProgressEvent { stage }).expect("json"));
     }
-    let (tx, proof) = mint_against_mock(&s, 2);
-    wire.push(tx);
+    let (calldata, proof) = mint_against_mock(&s, 2);
+    wire.push(hex::encode(&calldata));
     wire.push(hex::encode(&proof.proof));
     for w in &wire {
         for e in &encodings {
@@ -184,12 +184,14 @@ fn commands_take_and_return_no_secret_types() {
             );
         }
         assert!(
-            sig.contains("Result<IdentityView, String>")
-                || sig.contains("Result<MintPrepared, String>"),
+            sig.contains("Result<IdentityView, String>"),
             "unexpected return type: {sig}"
         );
     }
-    assert_eq!(n, 3, "membership_stark has exactly three commands");
+    assert_eq!(
+        n, 2,
+        "membership_stark has exactly two commands (identity, identity_create); no mint command"
+    );
     assert_eq!(
         src.matches("expose_for_sealing").count(),
         1,
@@ -314,42 +316,45 @@ impl RpcTransport for Chain {
     }
 }
 
-fn mint_against_mock(s: &SeedStore<'_>, index: usize) -> (String, MintProof) {
+fn mint_against_mock(s: &SeedStore<'_>, index: usize) -> (Vec<u8>, MintProof) {
     let c = s.open().expect("open").expect("seed").commitment();
     let rpc = RpcClient::with_transport(Chain::new(c, index));
     let mut stages = vec![];
-    let out = prepare_mint(&rpc, &net(), s, &[0u8; 20], &[0x11; 20], &mut |st| {
+    let out = prove_for(&rpc, &net(), s, &[0u8; 20], &[0x11; 20], &mut |st| {
         stages.push(st)
     })
-    .expect("mint prepared");
+    .expect("proof made");
+    // Proving stops at the self-check: what is sent (the member PQAccount's sponsored UserOp) is
+    // built by membership_pq_mint, never here.
     assert_eq!(
         stages,
         vec![
             Stage::ReadingChain,
             Stage::TreeChecked,
             Stage::Proving,
-            Stage::SelfChecked,
-            Stage::AwaitingApproval
+            Stage::SelfChecked
         ]
     );
     out
 }
 
 #[test]
-fn a_mint_proves_against_the_registry_and_builds_the_0x0131_checked_transaction() {
+fn a_mint_proves_against_the_registry_and_builds_the_0x0131_checked_mint_calldata() {
     let dir = tmp("mint");
     let kr = MemKeyring::default();
     let s = SeedStore::new(&dir, &kr);
     s.create().expect("create");
-    let (tx, proof) = mint_against_mock(&s, 3);
+    let (calldata, proof) = mint_against_mock(&s, 3);
     // The same check 0x0131 runs accepts the proof.
     m::verify_precompile_input(&mint::precompile_input(&proof)).expect("0x0131 accepts");
-    let tx: Value = serde_json::from_str(&tx).expect("tx json");
-    assert_eq!(tx["to"], MINT);
-    let data = tx["data"].as_str().expect("data");
-    assert!(data.starts_with(&format!("0x{}", hex::encode(mint::mint_selector()))));
+    assert_eq!(&calldata[..4], &mint::mint_selector()[..]);
+    assert_eq!(
+        &calldata[4..36],
+        &word_addr(&[0x11; 20])[..],
+        "minted to `to`"
+    );
     assert!(
-        data.len() / 2 < (1 << 20),
+        calldata.len() < (1 << 20),
         "mint calldata is under the 1 MiB rule"
     );
     let _ = std::fs::remove_dir_all(&dir);
@@ -363,14 +368,14 @@ fn a_mint_without_an_identity_or_outside_the_tree_is_refused_before_proving() {
     let outsider = MemberSeed::from_bytes(&mut [0x99; 32]).commitment();
     let rpc = RpcClient::with_transport(Chain::new(outsider, 0));
     let mut stages = vec![];
-    let e = prepare_mint(&rpc, &net(), &s, &[0u8; 20], &[0x11; 20], &mut |st| {
+    let e = prove_for(&rpc, &net(), &s, &[0u8; 20], &[0x11; 20], &mut |st| {
         stages.push(st)
     })
     .expect_err("refused");
     assert!(e.contains("no membership identity"), "{e}");
     s.create().expect("create");
     let mut stages = vec![];
-    let e = prepare_mint(&rpc, &net(), &s, &[0u8; 20], &[0x11; 20], &mut |st| {
+    let e = prove_for(&rpc, &net(), &s, &[0u8; 20], &[0x11; 20], &mut |st| {
         stages.push(st)
     })
     .expect_err("refused");
@@ -380,4 +385,73 @@ fn a_mint_without_an_identity_or_outside_the_tree_is_refused_before_proving() {
         "no proving work for an identity outside the tree"
     );
     let _ = std::fs::remove_dir_all(&dir);
+}
+
+// ------------------------------------------------------------------------------ PQ-only mint
+
+/// LEAD DECISION 2026-12-10 (PQ-mandatory; owner R3.1: an EOA only bootstraps a PQAccount): the
+/// app never sends a membership mint as a plain secp256k1 wallet transaction. The only member mint
+/// is the member PQAccount's sponsored UserOp (membership_pq_mint, citrate-core#1645). So no IPC
+/// command, ACL entry or webview call can mint from the wallet EOA: an `invoke` of the old command
+/// is refused by Tauri as an unknown, unpermitted command.
+#[test]
+fn the_ipc_refuses_a_mint_from_the_wallet_eoa() {
+    let registry = crate::commands::registry_source();
+    let acl = crate::commands::acl_source();
+    assert!(
+        !registry.contains("membership_stark_mint"),
+        "a wallet-EOA mint command is registered"
+    );
+    assert!(
+        !acl.contains("\"membership_stark_mint\""),
+        "a wallet-EOA mint command is permitted"
+    );
+    let src = include_str!("membership_stark.rs");
+    for bad in [
+        "IntentKind::Transaction",
+        "estimate_gas",
+        "SignatureIntent",
+        "address_auto_unlocked",
+    ] {
+        assert!(
+            !src.contains(bad),
+            "membership_stark builds or signs a wallet transaction ({bad})"
+        );
+    }
+    let ts = include_str!("../../../../src/identity/starkMembership.ts");
+    assert!(
+        !ts.contains("membership_stark_mint"),
+        "the webview still calls a wallet-EOA mint"
+    );
+}
+
+/// The mint reads chain state (registry events and roots, the mint message and scope) from the
+/// ACTIVE network profile's RPC, never the fixed default RPC: on another network the default would
+/// prove against the wrong registry. A profile without a checked RPC refuses.
+#[test]
+fn the_mint_reads_the_active_profiles_rpc_not_the_default() {
+    const SOAK_RPC: &str = "https://rpc-soak.citrate.ai";
+    let p = crate::network_profile::shipped_profile_with("r1007", |r| {
+        r["rpcUrl"] = json!(SOAK_RPC);
+    })
+    .expect("parses");
+    assert_eq!(p.ready().expect("ready").rpc_url, SOAK_RPC);
+    assert_eq!(chain_rpc_url(&p).expect("rpc"), SOAK_RPC);
+    assert_ne!(chain_rpc_url(&p).expect("rpc"), crate::rpc::CITRATE_RPC_URL);
+    let shipped = crate::network_profile::shipped_profile_with("r1007", |_| {}).expect("parses");
+    assert_eq!(
+        chain_rpc_url(&shipped).expect("rpc"),
+        shipped.ready().expect("ready").rpc_url
+    );
+    let none = crate::network_profile::shipped_profile_with("r1007", |r| {
+        r.as_object_mut().expect("object").remove("rpcUrl");
+    })
+    .expect("parses");
+    let e = chain_rpc_url(&none).expect_err("no RPC refuses");
+    assert!(e.contains("RPC"), "{e}");
+    let src = include_str!("membership_stark.rs");
+    assert!(
+        !src.contains("RpcClient::citrate()"),
+        "membership_stark reads the fixed default RPC"
+    );
 }
