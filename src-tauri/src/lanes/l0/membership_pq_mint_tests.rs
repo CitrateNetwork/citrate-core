@@ -137,3 +137,60 @@ fn mint_prepare_refuses_until_identity_shows_the_binding() {
     let e = require_bound(Err("Sign in first".into())).expect_err("passes the cause on");
     assert_eq!(e, "Sign in first");
 }
+
+// ------------------------------------------------------------------ PQ-only mint (B-1, lead 12-10)
+
+/// LEAD DECISION 2026-12-10 (PQ-mandatory; owner R3.1): the only membership mint the app can make
+/// is the member PQAccount's sponsored UserOp. Its commands are registered and permitted; no
+/// wallet-EOA mint command is, and the webview calls none.
+#[test]
+fn the_only_membership_mint_over_ipc_is_the_pq_accounts_userop() {
+    let registry = crate::commands::registry_source();
+    let acl = crate::commands::acl_source();
+    for c in [
+        "membership_pq_account",
+        "membership_pq_bind_prepare",
+        "membership_pq_bind_submit",
+        "membership_pq_mint_prepare",
+        "membership_pq_mint_submit",
+        "membership_pq_mint_cancel",
+        "membership_pq_mint_status",
+    ] {
+        assert!(registry.contains(c), "{c} is not registered");
+        assert!(acl.contains(&format!("\"{c}\"")), "{c} is not permitted");
+    }
+    assert!(
+        !registry.contains("membership_stark_mint"),
+        "a wallet-EOA mint command is registered"
+    );
+    assert!(
+        !acl.contains("\"membership_stark_mint\""),
+        "a wallet-EOA mint command is permitted"
+    );
+    for ts in [
+        include_str!("../../../../src/identity/starkMembership.ts"),
+        include_str!("../../../../src/identity/pqMint.ts"),
+        include_str!("../../../../src/identity/StarkMembershipCard.tsx"),
+    ] {
+        assert!(
+            !ts.contains("membership_stark_mint"),
+            "the webview still calls a wallet-EOA mint"
+        );
+    }
+}
+
+/// The PQAccount mint reads the chain (registry events and roots, the verifier's message and
+/// scope, the account's code and EntryPoint nonce) through the ACTIVE network profile's RPC
+/// (membership_stark::chain_rpc), never the fixed default RPC.
+#[test]
+fn the_pq_mint_reads_the_chain_through_the_active_profiles_rpc() {
+    let src = include_str!("membership_pq_mint.rs");
+    assert!(
+        !src.contains(&["RpcClient", "::citrate()"].concat()),
+        "the mint reads the fixed default RPC"
+    );
+    assert!(
+        src.contains("membership_stark::chain_rpc(&profile)"),
+        "the mint does not read the active profile's RPC"
+    );
+}
