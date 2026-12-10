@@ -276,13 +276,16 @@ function chainStub(over = {}) {
     pmEntryPoint: A.EntryPoint, accEntryPoint: A.EntryPoint, implementation: A.PQAccount,
     codeless: [], operatorCode: false, ...over,
   };
-  const calls = {
-    [toFunctionSelector("membershipMode()")]: { [A.MemberSBTv2]: () => uint(s.mode) },
-    [toFunctionSelector("SCOPE()")]: { [A.MemberSBTv2]: () => uint(s.scope) },
-    [toFunctionSelector("registry()")]: { [A.MemberSBTv2]: () => word(s.registry) },
-    [toFunctionSelector("entryPoint()")]: { [A.Paymaster]: () => word(s.pmEntryPoint), [A.PQAccount]: () => word(s.accEntryPoint) },
-    [toFunctionSelector("implementation()")]: { [A.PQAccountFactory]: () => word(s.implementation) },
-  };
+  // (selector, to) -> answer word. A Map keyed by "selector@to": a lookup by a request value never reaches
+  // an object's prototype (CodeQL js/unvalidated-dynamic-method-call).
+  const calls = new Map([
+    [`${toFunctionSelector("membershipMode()")}@${A.MemberSBTv2}`, () => uint(s.mode)],
+    [`${toFunctionSelector("SCOPE()")}@${A.MemberSBTv2}`, () => uint(s.scope)],
+    [`${toFunctionSelector("registry()")}@${A.MemberSBTv2}`, () => word(s.registry)],
+    [`${toFunctionSelector("entryPoint()")}@${A.Paymaster}`, () => word(s.pmEntryPoint)],
+    [`${toFunctionSelector("entryPoint()")}@${A.PQAccount}`, () => word(s.accEntryPoint)],
+    [`${toFunctionSelector("implementation()")}@${A.PQAccountFactory}`, () => word(s.implementation)],
+  ]);
   const server = http.createServer((req, res) => {
     let body = "";
     req.on("data", (c) => (body += c));
@@ -296,9 +299,8 @@ function chainStub(over = {}) {
         const isContract = Object.values(A).includes(a) && !s.codeless.includes(a);
         result = isContract || (a === OPERATOR && s.operatorCode) ? "0x6080" : "0x";
       } else if (q.method === "eth_call") {
-        const sel = q.params[0].data.slice(0, 10);
-        const f = (calls[sel] || {})[q.params[0].to.toLowerCase()];
-        result = f ? f() : "0x";
+        const key = `${String(q.params[0].data).slice(0, 10)}@${String(q.params[0].to).toLowerCase()}`;
+        result = calls.has(key) ? calls.get(key)() : "0x";
       }
       res.setHeader("content-type", "application/json");
       res.end(JSON.stringify({ jsonrpc: "2.0", id: q.id, result }));
