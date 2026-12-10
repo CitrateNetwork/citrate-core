@@ -312,3 +312,15 @@ b48c4dc65dadb808d590438fcfaaa1d474d44e2b9bbc6feb4b23a784df3d8265  cluster-daemon
 # Owner-approved upload (new names only), verified by download. Smoke run owed (smoke=false).
 170dc4c83376b4b42f79c560558330197188de6fe0b6b7a847d3ee99749236d0  node-agent-x86_64-pc-windows-msvc-5f08a58ab351
 daaebc0d05a66708ef2a49a1751daf82f9814ba4301c28b5ae8ab0032d5283e5  node-agent-x86_64-pc-windows-msvc-5f08a58ab351.PROVENANCE.txt
+# 2026-12-10 (L0-WP18f): node-agent moves to CitrateNetwork/citrate-node-agent 0148b013 (#19: release profile fat LTO,
+# codegen-units 1, strip symbols; the 0.6.0 size gate; no code change over 5f08a58a). Built and fingerprinted on GitHub-hosted
+# runners by .github/workflows/sidecar-pins.yml run 48468481779 (digest-suffixed names): macOS on macos-15, Linux x86_64 on
+# ubuntu-22.04, Linux aarch64 on ubuntu-24.04-arm; rustc 1.96.0, --locked, two clean builds with the same bytes each; each
+# PROVENANCE record is pinned next to its bytes. Owner-approved upload (new names only, never overwrite), verified by
+# download. Windows pending. The 5f08a58a assets stay on runtime-deps, no longer staged.
+c0b45bc0c22b0109bf32f637fa82505e94fb5d927f6eb191df1a8070af688b72  node-agent-aarch64-apple-darwin-0148b013616d-sha256-c0b45bc0c22b0109bf32f637fa82505e94fb5d927f6eb191df1a8070af688b72
+d971cef37d31a644ed08a6bb4c4ad44ba21674efb13d143f3431c85b71f344a5  node-agent-aarch64-apple-darwin-0148b013616d-sha256-c0b45bc0c22b0109bf32f637fa82505e94fb5d927f6eb191df1a8070af688b72.PROVENANCE.txt
+7a132798de3eacb203788f30701f0ccc57abc83a6b1fb7b9ee789af55dc20c3a  node-agent-x86_64-unknown-linux-gnu-0148b013616d-sha256-7a132798de3eacb203788f30701f0ccc57abc83a6b1fb7b9ee789af55dc20c3a
+076108e430def4444a17d6669b72774e2dc8bc0fb654a478903a4cab28cfdd14  node-agent-x86_64-unknown-linux-gnu-0148b013616d-sha256-7a132798de3eacb203788f30701f0ccc57abc83a6b1fb7b9ee789af55dc20c3a.PROVENANCE.txt
+83f223de077cda66b70c14eee1a8921f32ec7d462c67dd720f2b5fa614b32552  node-agent-aarch64-unknown-linux-gnu-0148b013616d-sha256-83f223de077cda66b70c14eee1a8921f32ec7d462c67dd720f2b5fa614b32552
+dafa6795de5ee31dd813cc14e113f7d1071318af853c9ac702a0e3ebc35557cd  node-agent-aarch64-unknown-linux-gnu-0148b013616d-sha256-83f223de077cda66b70c14eee1a8921f32ec7d462c67dd720f2b5fa614b32552.PROVENANCE.txt
