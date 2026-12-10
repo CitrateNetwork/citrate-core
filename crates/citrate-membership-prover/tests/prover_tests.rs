@@ -394,7 +394,12 @@ fn seed_debug_is_redacted_and_from_bytes_wipes_the_source() {
     let s = MemberSeed::from_bytes(&mut raw);
     assert_eq!(raw, [0u8; 32], "the caller's copy is wiped");
     let dbg = format!("{s:?} {:?}", s.secret());
-    assert!(!dbg.contains("42") && !dbg.contains("66"), "{dbg}");
+    // Never echo `dbg` in the message: if redaction ever broke, the failure would log the seed
+    // (CodeQL rust/cleartext-logging on #1650).
+    assert!(
+        !dbg.contains("42") && !dbg.contains("66"),
+        "the Debug output carries seed bytes (not printed)"
+    );
     assert!(dbg.contains("redacted"));
 }
 
