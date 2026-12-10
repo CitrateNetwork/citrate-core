@@ -539,3 +539,10 @@ pr-1604 src/shell/actions/l3/auth.ts
 pr-1604 src/shell/flags.gen.ts
 pr-1604 src/shell/session/sensitiveData.test.ts
 pr-1604 src/shell/session/sensitiveData.ts
+
+# L0-WP05z devnet QA flavour (owner ask 2026-12-09: test the 0.6.0 Core UI against a throwaway
+# devnet on the owner's Mac; supersedes core#1639). One constant per file moves from the literal
+# release keychain service to kit::flavor::KEYRING_SERVICE, which is byte-identical in a release
+# build ("ai.citrate.core") and "ai.citrate.core.devnet" only under the devnet-flavor feature.
+l0-wp05z src-tauri/src/ai.rs
+l0-wp05z src-tauri/src/mcp_servers.rs

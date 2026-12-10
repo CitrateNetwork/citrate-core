@@ -62,7 +62,7 @@ use zeroize::Zeroizing;
 pub const SVC_FLAG: &str = "--svc";
 /// The bundle identifier: the app data dir is `<platform data dir>/ai.citrate.core`, the same
 /// directory Tauri's `app_data_dir()` resolves (`dirs::data_dir()` joined with the identifier).
-pub const APP_IDENTIFIER: &str = "ai.citrate.core";
+pub const APP_IDENTIFIER: &str = citrate_core_kit::flavor::APP_IDENTIFIER;
 /// Overrides the app data dir the service uses (tests and side-by-side dev installs).
 pub const DATA_DIR_ENV: &str = "CITRATE_SVC_DATA_DIR";
 /// The service's directory inside the app data dir.

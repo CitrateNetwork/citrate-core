@@ -173,6 +173,23 @@ function isHttps(v: unknown): boolean {
   return typeof v === "string" && v.startsWith("https://") && v.length > 8 && !/\s/.test(v);
 }
 
+/** A devnet QA build (`VITE_CITRATE_FLAVOR=devnet`, built with the Rust `devnet-flavor` feature). */
+export const IS_DEVNET_BUILD: boolean = import.meta.env.VITE_CITRATE_FLAVOR === "devnet";
+
+/** `http://127.0.0.1:<port>` exactly (optional trailing `/`): the devnet QA tunnel (network_profile.rs is_loopback_http). */
+function isLoopbackHttp(v: unknown): boolean {
+  if (typeof v !== "string") return false;
+  const m = /^http:\/\/127\.0\.0\.1:([0-9]+)\/?$/.exec(v);
+  if (!m) return false;
+  const port = Number(m[1]);
+  return Number.isInteger(port) && port > 0 && port <= 65535;
+}
+
+/** A profile endpoint the build accepts: https always; the loopback tunnel only in a devnet build. */
+export function endpointOk(v: unknown, devnet: boolean = IS_DEVNET_BUILD): boolean {
+  return isHttps(v) || (devnet && isLoopbackHttp(v));
+}
+
 /** Exactly `len` lowercase hex digits, not all zero (network_profile.rs is_lower_hex_nonzero). */
 function isLowerHexNonZero(v: unknown, len: number): boolean {
   return typeof v === "string" && v.length === len && /^[0-9a-f]+$/.test(v) && /[1-9a-f]/.test(v);
@@ -213,7 +230,7 @@ export function profileProblems(p: NetworkProfile | null): string[] {
     out.push("nodeNetwork is malformed");
   }
   for (const f of ["rpcUrl", "explorerUrl", "faucetUrl"] as const) {
-    if (!isHttps(p[f])) out.push(`${f} is not an https URL`);
+    if (!endpointOk(p[f])) out.push(`${f} is not an https URL`);
   }
   if (!Array.isArray(p.bootnodes) || p.bootnodes.length === 0) out.push("bootnodes is empty");
   else if (!p.bootnodes.every(isBootnode)) out.push("bootnodes has a malformed entry");

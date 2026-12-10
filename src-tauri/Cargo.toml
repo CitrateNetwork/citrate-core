@@ -217,6 +217,9 @@ toml = "0.9"
 # build enables it; upgrade_updater_feed_tests fails if a release path or `default` names it.
 [features]
 updater-e2e = []
+# The devnet QA build (kit/src/flavor.rs, tauri.devnet.conf.json): its own identifier, keychain
+# services and loopback devnet RPC. Never enabled in a release build.
+devnet-flavor = ["citrate-core-kit/devnet-flavor"]
 
 [target.'cfg(unix)'.dependencies]
 libc = "0.2"
