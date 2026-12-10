@@ -14,6 +14,8 @@ macro_rules! v60_commands_l3 {
             lanes::l3::notify::notify_prefs_get,
             lanes::l3::notify::notify_prefs_set,
             lanes::l3::notify::notify_post,
+            // L3-WP14c: the waiting set, coalesced into one OS notification per growth.
+            lanes::l3::notify::notify_waiting,
             // L3-WP13 part b: the OS permission and the clicked item.
             lanes::l3::notify::notify_permission_get,
             lanes::l3::notify::notify_permission_request,

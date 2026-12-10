@@ -6,6 +6,7 @@
 // =====================================================================
 import { useEffect, useId, useRef, useState } from "react";
 import { inboxCounts, startInbox, useInboxItems } from "./inboxSlice";
+import { startOsRouter } from "./osRouter";
 import { Inbox } from "./Inbox";
 import { bridge } from "../bridge";
 import "./sources";
@@ -30,7 +31,11 @@ export function InboxBell({ go }: { go: (route: string) => void }) {
     seen.current = new Set(ids);
     if (fresh.length > 0) setAnnounce(`${fresh.length} new item${fresh.length === 1 ? "" : "s"} waiting on you.`);
   }, [items]);
-  useEffect(() => startInbox(), []);
+  useEffect(() => {
+    startInbox();
+    // L3-WP14c: waiting items and node alerts reach the OS through core.
+    return startOsRouter();
+  }, []);
   // L3-WP16: the tray menu shows the waiting count (a number only) and its Inbox item opens this.
   useEffect(() => {
     bridge.notify.traySetWaiting(waiting).catch(() => {});

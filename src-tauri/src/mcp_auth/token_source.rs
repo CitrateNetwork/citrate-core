@@ -200,6 +200,19 @@ impl McpTokens {
         }
     }
 
+    /// Whether the member was asked to reconnect for this vault, connector and record generation.
+    pub(crate) fn auth_required(
+        &self,
+        vault: &CustodyVault,
+        connector_id: &str,
+        generation: u64,
+    ) -> bool {
+        self.notified
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .contains(&(key(vault, connector_id), generation))
+    }
+
     /// The connector works again in this vault (a fresh token): a later failure may notify again.
     pub(crate) fn clear_notice(&self, vault: &CustodyVault, connector_id: &str) {
         let k = key(vault, connector_id);
