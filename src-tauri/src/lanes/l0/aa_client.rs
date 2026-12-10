@@ -1,0 +1,654 @@
+//! TOK1B (owner round 8 item 5): Core's clients for the two account-abstraction services a member
+//! PQAccount's UserOp goes through.
+//!
+//! - **Sponsor** (citrate-bundler `sponsor/`, ERC-7677, behind `https://<bundler host>/paymaster`):
+//!   `pm_getPaymasterStubData` (layout for gas estimation, nothing signed) and `pm_getPaymasterData`
+//!   (the block-0 `Tok1bVerifyingPaymaster`'s ML-DSA-65 sponsorship), with the account's creation
+//!   (`createAccount` calldata) in the context once the account is deployed.
+//! - **Bundler** (citrate-bundler gate, `POST /rpc`, ERC-7769): `eth_supportedEntryPoints`,
+//!   `eth_estimateUserOperationGas`, `eth_sendUserOperation`, `eth_getUserOperationReceipt`.
+//!
+//! **Data sources (Rule 7).** The endpoints and the four contract addresses come from the active
+//! network profile's `pqAccounts` section (`network/profiles.json`, written at the genesis cut from
+//! the ceremony book): [`AaStack::from_profile`]. Absent = the network has no PQ account stack and
+//! every caller refuses with [`NO_AA_STACK`]. Every answer is read strictly (shape, width, size);
+//! a sponsor that names another paymaster than the profile's is refused.
+//!
+//! **Transport.** Blocking `ureq` through Core's process TLS provider (L9-WP07: hybrid
+//! X25519MLKEM768 first, TLS 1.3 only), `https` only (plain `http` only to a loopback devnet),
+//! no redirects, bounded time and response size, and nothing at all while the build has no
+//! network set (`rpc::check_rpc_allowed`). No credential is sent: the services' own limits apply.
+//!
+//! **Errors.** [`AaError::explain`] turns a refusal into one plain sentence for the member, with
+//! the service's own reason code kept verbatim at the end. It never claims what happened to the
+//! op: the caller adds whether anything was signed or sent.
+
+// The caller (the in-app STARK membership mint from a member PQAccount) lands in the stacked PR
+// on the chain pin bump (CORE-MINT, codex/LOG.md 2026-12-09); until then only the tests call in, and
+// the production transport and its limits have no caller.
+#![allow(dead_code)]
+
+use std::cell::Cell;
+use std::time::Duration;
+
+use serde_json::{json, Value};
+
+use super::aa_userop::{
+    parse_address, parse_bytes, parse_quantity, parse_word, PaymasterFields, UserOp,
+    MAX_FIELD_BYTES,
+};
+use crate::network_profile::PqAccounts;
+
+/// The refusal when the active network has no PQ account stack.
+pub const NO_AA_STACK: &str = "This network has no post-quantum account service (entry point, account factory, sponsor and bundler) in its profile, so Core cannot send account operations here. Nothing was signed or sent.";
+
+/// The largest response Core reads from either service (a receipt with its logs is far smaller).
+pub const MAX_RESPONSE_BYTES: u64 = 1024 * 1024;
+/// Sponsor calls (the sponsor reads the chain and signs once).
+pub const SPONSOR_TIMEOUT: Duration = Duration::from_secs(30);
+/// Estimation and submission (the bundler simulates the whole op, STARK verify included).
+pub const BUNDLER_TIMEOUT: Duration = Duration::from_secs(60);
+/// One receipt poll.
+pub const RECEIPT_TIMEOUT: Duration = Duration::from_secs(10);
+/// The longest service message shown to the member.
+const MAX_MESSAGE_CHARS: usize = 240;
+
+// ------------------------------------------------------------------------------ the stack
+
+/// The network's PQ account stack, checked.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct AaStack {
+    pub chain_id: u64,
+    /// EntryPoint v0.7.
+    pub entry_point: [u8; 20],
+    /// `PQAccountFactory` (citrate-chain#618).
+    pub factory: [u8; 20],
+    /// The `PQAccount` implementation the factory clones.
+    pub implementation: [u8; 20],
+    /// The block-0 `Tok1bVerifyingPaymaster`.
+    pub paymaster: [u8; 20],
+    pub bundler_url: String,
+    pub sponsor_url: String,
+}
+
+fn profile_address(s: &str, name: &str) -> Result<[u8; 20], String> {
+    let a = parse_address(&Value::from(s), name)
+        .map_err(|_| format!("the network profile's {name} is not an address"))?;
+    if a == [0u8; 20] {
+        return Err(format!("the network profile's {name} is the zero address"));
+    }
+    Ok(a)
+}
+
+/// `https://<host>[...]`, or `http://` to a loopback devnet only. No user info in the URL.
+pub fn check_endpoint_url(url: &str, name: &str) -> Result<(), String> {
+    let bad = |why: &str| Err(format!("the network profile's {name} {why}"));
+    let (scheme, rest) = match url.split_once("://") {
+        Some(p) => p,
+        None => return bad("is not a URL"),
+    };
+    let authority = rest.split(['/', '?', '#']).next().unwrap_or_default();
+    if authority.is_empty() {
+        return bad("names no host");
+    }
+    if authority.contains('@') {
+        return bad("must not carry credentials");
+    }
+    let host = if let Some(v6) = authority.strip_prefix('[') {
+        v6.split(']').next().unwrap_or_default()
+    } else {
+        authority.split(':').next().unwrap_or_default()
+    };
+    if host.is_empty() {
+        return bad("names no host");
+    }
+    match scheme {
+        "https" => Ok(()),
+        "http" if matches!(host, "127.0.0.1" | "localhost" | "::1") => Ok(()),
+        "http" => bad("must use https (plain http only to this machine)"),
+        _ => bad("must use https"),
+    }
+}
+
+impl AaStack {
+    /// The active profile's `pqAccounts`, or [`NO_AA_STACK`].
+    pub fn from_profile(p: Option<&PqAccounts>, chain_id: Option<u64>) -> Result<AaStack, String> {
+        let p = p.ok_or_else(|| NO_AA_STACK.to_string())?;
+        let chain_id = chain_id.ok_or_else(|| {
+            "the network profile names no chain id; Core cannot send account operations on it. Nothing was signed or sent.".to_string()
+        })?;
+        check_endpoint_url(&p.bundler_url, "bundlerUrl")?;
+        check_endpoint_url(&p.sponsor_url, "sponsorUrl")?;
+        Ok(AaStack {
+            chain_id,
+            entry_point: profile_address(&p.entry_point, "entryPoint")?,
+            factory: profile_address(&p.factory, "factory")?,
+            implementation: profile_address(&p.implementation, "implementation")?,
+            paymaster: profile_address(&p.paymaster, "paymaster")?,
+            bundler_url: p.bundler_url.clone(),
+            sponsor_url: p.sponsor_url.clone(),
+        })
+    }
+}
+
+// ------------------------------------------------------------------------------ transport
+
+/// One JSON POST: the HTTP status and the body (at most `MAX_RESPONSE_BYTES`).
+pub trait JsonRpcPost {
+    fn post_json(
+        &self,
+        url: &str,
+        body: &[u8],
+        timeout: Duration,
+    ) -> Result<(u16, Vec<u8>), String>;
+}
+
+/// The production transport (ureq, the process TLS provider, no redirects, bounded).
+pub struct UreqPost;
+
+impl JsonRpcPost for UreqPost {
+    fn post_json(
+        &self,
+        url: &str,
+        body: &[u8],
+        timeout: Duration,
+    ) -> Result<(u16, Vec<u8>), String> {
+        crate::rpc::check_rpc_allowed().map_err(|e| e.to_string())?;
+        check_endpoint_url(url, "service URL")?;
+        let mut resp = ureq::post(url)
+            .config()
+            .timeout_global(Some(timeout))
+            .max_redirects(0)
+            .http_status_as_error(false)
+            .build()
+            .header("content-type", "application/json")
+            .send(body)
+            .map_err(|e| e.to_string())?;
+        let status = resp.status().as_u16();
+        let bytes = resp
+            .body_mut()
+            .with_config()
+            .limit(MAX_RESPONSE_BYTES)
+            .read_to_vec()
+            .map_err(|e| e.to_string())?;
+        Ok((status, bytes))
+    }
+}
+
+// ------------------------------------------------------------------------------ errors
+
+/// Which service answered.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Service {
+    Sponsor,
+    Bundler,
+}
+
+impl Service {
+    fn name(self) -> &'static str {
+        match self {
+            Service::Sponsor => "sponsor",
+            Service::Bundler => "bundler",
+        }
+    }
+}
+
+/// A failed call. `message` is the service's text (untrusted; shown trimmed, never parsed further).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum AaError {
+    /// The service could not be reached (connection, TLS, timeout).
+    Unreachable(Service, String),
+    /// A non-JSON-RPC HTTP answer.
+    Http(Service, u16),
+    /// The service refused the request (a JSON-RPC error object).
+    Rpc {
+        service: Service,
+        code: i64,
+        message: String,
+        retry_after_sec: Option<u64>,
+    },
+    /// The answer was not the shape ERC-7677 / ERC-7769 defines.
+    BadResponse(Service, String),
+}
+
+fn clean(s: &str) -> String {
+    let t: String = s
+        .chars()
+        .filter(|c| !c.is_control())
+        .take(MAX_MESSAGE_CHARS)
+        .collect();
+    t.trim().to_string()
+}
+
+fn sponsor_reason(reason: &str) -> &'static str {
+    match reason {
+        "paymaster_paused" => {
+            "Citrate's sponsor is paused right now, so it is not paying for operations"
+        }
+        "deposit_below_floor" | "daily_budget_spent" => {
+            "Citrate's sponsor has used today's budget for paid operations"
+        }
+        "cost_above_cap" | "fee_above_attestor_ceiling" => {
+            "the operation would cost more than the sponsor pays for one operation"
+        }
+        "zero_cost_op" => "the network quoted a zero gas price, which the sponsor does not sponsor",
+        "rate_limited" | "locked_out" => {
+            "the sponsor is limiting requests from this account or address"
+        }
+        "chain_unavailable"
+        | "limiter_unavailable"
+        | "digest_mismatch"
+        | "sign_failed"
+        | "internal_error" => "the sponsor could not finish the request on its side",
+        "sponsor_key_mismatch" | "paymaster_entry_point_mismatch" => {
+            "the sponsor's key or entry point does not match the network's paymaster"
+        }
+        "call_not_allowed"
+        | "call_data_not_execute"
+        | "value_on_contract_call"
+        | "batch_too_large"
+        | "call_data_too_large"
+        | "transfer_recipient_not_pq_account"
+        | "empty_call_data_without_deploy" => "the sponsor does not pay for this kind of call",
+        "account_already_deployed"
+        | "account_creation_required"
+        | "account_not_a_factory_clone"
+        | "account_not_deployed"
+        | "factory_data_not_create_account"
+        | "sender_not_factory_address" => {
+            "the sponsor did not accept the account the operation comes from"
+        }
+        _ => "the sponsor refused the operation",
+    }
+}
+
+fn bundler_code(code: i64) -> &'static str {
+    match code {
+        -32001 => "the bundler requires an API key, which Core does not hold",
+        -32005 => "the bundler is limiting requests from this address",
+        -32600 => "the bundler refused the request's size",
+        -32601 => "the bundler does not offer this call",
+        -32602 => "the bundler found a malformed field in the operation",
+        -32500 => "the entry point or the account rejected the operation in simulation",
+        -32501 => "the paymaster rejected the operation in simulation",
+        -32502 => "the operation used a forbidden opcode in validation",
+        -32503 => {
+            "the sponsor's approval window had closed before the operation reached the bundler"
+        }
+        -32504 => "the bundler is throttling an address in the operation",
+        -32505 => "an entity in the operation lacks the stake the bundler requires",
+        -32507 => "the account's signature did not verify",
+        -32508 => "the paymaster's deposit is too low to pay for the operation",
+        -32521 => "the operation reverted when the bundler simulated it",
+        _ => "the bundler refused the operation",
+    }
+}
+
+impl AaError {
+    /// One sentence for the member, with the service's own code or text at the end.
+    pub fn explain(&self) -> String {
+        match self {
+            AaError::Unreachable(s, e) => {
+                format!("Citrate's {} could not be reached ({})", s.name(), clean(e))
+            }
+            AaError::Http(s, 413) => format!(
+                "Citrate's {} refused the request as too large (HTTP 413)",
+                s.name()
+            ),
+            AaError::Http(s, 429) => {
+                format!("Citrate's {} is limiting requests (HTTP 429)", s.name())
+            }
+            AaError::Http(s, code) => {
+                format!("Citrate's {} answered HTTP {code}", s.name())
+            }
+            AaError::BadResponse(s, e) => format!(
+                "Citrate's {} sent an answer Core cannot read ({})",
+                s.name(),
+                clean(e)
+            ),
+            AaError::Rpc {
+                service,
+                code,
+                message,
+                retry_after_sec,
+            } => {
+                let msg = clean(message);
+                let cause = match service {
+                    Service::Sponsor => match code {
+                        -32602 => "the sponsor found a malformed field in the operation",
+                        -32603 => "the sponsor could not finish the request on its side",
+                        _ => sponsor_reason(&msg),
+                    },
+                    Service::Bundler => bundler_code(*code),
+                };
+                let retry = retry_after_sec
+                    .map(|s| format!("; try again in {} min", s.div_ceil(60).max(1)))
+                    .unwrap_or_default();
+                format!("{cause}{retry} ({}: {code} {msg})", service.name())
+            }
+        }
+    }
+}
+
+impl std::fmt::Display for AaError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.explain())
+    }
+}
+
+impl std::error::Error for AaError {}
+
+// ------------------------------------------------------------------------------ the client
+
+/// ERC-7677 context for the sponsor: the account's creation once it is deployed.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct SponsorContext {
+    /// `createAccount(cfg, userSalt)` calldata (the op's `factoryData` before deployment).
+    pub creation_factory_data: Option<Vec<u8>>,
+}
+
+impl SponsorContext {
+    fn to_json(&self) -> Value {
+        match &self.creation_factory_data {
+            Some(fd) => json!({ "pqAccount": { "factoryData": format!("0x{}", hex::encode(fd)) } }),
+            None => json!({}),
+        }
+    }
+}
+
+/// A sponsor answer.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Sponsorship {
+    pub paymaster: PaymasterFields,
+    /// ERC-7677 `isFinal` on a stub (`Some(false)` = call `pm_getPaymasterData` next).
+    pub is_final: Option<bool>,
+}
+
+/// `eth_estimateUserOperationGas`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct GasEstimate {
+    pub pre_verification_gas: u128,
+    pub verification_gas_limit: u128,
+    pub call_gas_limit: u128,
+    pub paymaster_verification_gas_limit: Option<u128>,
+}
+
+/// `eth_getUserOperationReceipt`, the facts Core shows.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct OpReceipt {
+    pub user_op_hash: [u8; 32],
+    pub success: bool,
+    pub actual_gas_cost: u128,
+    pub transaction_hash: [u8; 32],
+    pub block_number: u128,
+}
+
+/// One service's JSON-RPC client.
+pub struct AaClient<P: JsonRpcPost> {
+    post: P,
+    url: String,
+    service: Service,
+    next_id: Cell<u64>,
+}
+
+fn hex0x(b: &[u8]) -> String {
+    format!("0x{}", hex::encode(b))
+}
+
+impl<P: JsonRpcPost> AaClient<P> {
+    pub fn sponsor(post: P, stack: &AaStack) -> Self {
+        Self::new(post, stack.sponsor_url.clone(), Service::Sponsor)
+    }
+
+    pub fn bundler(post: P, stack: &AaStack) -> Self {
+        Self::new(post, stack.bundler_url.clone(), Service::Bundler)
+    }
+
+    pub fn new(post: P, url: String, service: Service) -> Self {
+        Self {
+            post,
+            url,
+            service,
+            next_id: Cell::new(1),
+        }
+    }
+
+    fn bad(&self, why: impl Into<String>) -> AaError {
+        AaError::BadResponse(self.service, why.into())
+    }
+
+    /// One JSON-RPC 2.0 call: the `result`, or the service's error object as [`AaError::Rpc`].
+    pub fn call(&self, method: &str, params: Value, timeout: Duration) -> Result<Value, AaError> {
+        let id = self.next_id.get();
+        self.next_id.set(id.wrapping_add(1));
+        let body = json!({ "jsonrpc": "2.0", "id": id, "method": method, "params": params });
+        let bytes = serde_json::to_vec(&body).map_err(|e| self.bad(e.to_string()))?;
+        let (status, resp) = self
+            .post
+            .post_json(&self.url, &bytes, timeout)
+            .map_err(|e| AaError::Unreachable(self.service, e))?;
+        let parsed: Option<Value> = serde_json::from_slice(&resp).ok();
+        let Some(v) = parsed.filter(Value::is_object) else {
+            return Err(if status == 200 {
+                self.bad("not a JSON object")
+            } else {
+                AaError::Http(self.service, status)
+            });
+        };
+        if let Some(err) = v.get("error").filter(|e| !e.is_null()) {
+            let code = err.get("code").and_then(Value::as_i64);
+            let Some(code) = code else {
+                return Err(if status == 200 {
+                    self.bad("an error without a code")
+                } else {
+                    AaError::Http(self.service, status)
+                });
+            };
+            return Err(AaError::Rpc {
+                service: self.service,
+                code,
+                message: err
+                    .get("message")
+                    .and_then(Value::as_str)
+                    .unwrap_or_default()
+                    .to_string(),
+                retry_after_sec: err
+                    .get("data")
+                    .and_then(|d| d.get("retryAfterSec"))
+                    .and_then(Value::as_u64),
+            });
+        }
+        if status != 200 {
+            return Err(AaError::Http(self.service, status));
+        }
+        if v.get("id").and_then(Value::as_u64) != Some(id) {
+            return Err(self.bad("the answer is for another request"));
+        }
+        v.get("result")
+            .cloned()
+            .ok_or_else(|| self.bad("no result"))
+    }
+
+    /// `pm_supportedEntryPoints` (sponsor) or `eth_supportedEntryPoints` (bundler).
+    pub fn supported_entry_points(&self) -> Result<Vec<[u8; 20]>, AaError> {
+        let method = match self.service {
+            Service::Sponsor => "pm_supportedEntryPoints",
+            Service::Bundler => "eth_supportedEntryPoints",
+        };
+        let r = self.call(method, json!([]), SPONSOR_TIMEOUT)?;
+        let arr = r
+            .as_array()
+            .ok_or_else(|| self.bad("supported entry points is not a list"))?;
+        if arr.len() > 16 {
+            return Err(self.bad("too many entry points"));
+        }
+        arr.iter()
+            .map(|a| parse_address(a, "entry point").map_err(|e| self.bad(e)))
+            .collect()
+    }
+
+    /// Refuses a service that does not serve the network's entry point.
+    pub fn require_entry_point(&self, entry_point: &[u8; 20]) -> Result<(), AaError> {
+        if self.supported_entry_points()?.contains(entry_point) {
+            Ok(())
+        } else {
+            Err(self.bad(format!(
+                "it does not serve the network's entry point {}",
+                hex0x(entry_point)
+            )))
+        }
+    }
+
+    fn sponsorship(&self, r: &Value, stack: &AaStack) -> Result<Sponsorship, AaError> {
+        let f = |k: &str| r.get(k).ok_or_else(|| self.bad(format!("{k} missing")));
+        let address = parse_address(f("paymaster")?, "paymaster").map_err(|e| self.bad(e))?;
+        if address != stack.paymaster {
+            return Err(self.bad(format!(
+                "it named paymaster {}, not the network's {}",
+                hex0x(&address),
+                hex0x(&stack.paymaster)
+            )));
+        }
+        let paymaster = PaymasterFields {
+            address,
+            verification_gas_limit: parse_quantity(
+                f("paymasterVerificationGasLimit")?,
+                "paymasterVerificationGasLimit",
+            )
+            .map_err(|e| self.bad(e))?,
+            post_op_gas_limit: parse_quantity(
+                f("paymasterPostOpGasLimit")?,
+                "paymasterPostOpGasLimit",
+            )
+            .map_err(|e| self.bad(e))?,
+            data: parse_bytes(f("paymasterData")?, "paymasterData", MAX_FIELD_BYTES)
+                .map_err(|e| self.bad(e))?,
+        };
+        let is_final = match r.get("isFinal") {
+            None | Some(Value::Null) => None,
+            Some(Value::Bool(b)) => Some(*b),
+            Some(_) => return Err(self.bad("isFinal is not a boolean")),
+        };
+        Ok(Sponsorship {
+            paymaster,
+            is_final,
+        })
+    }
+
+    fn pm_params(&self, op: &UserOp, stack: &AaStack, ctx: &SponsorContext) -> Value {
+        json!([
+            op.to_rpc(),
+            hex0x(&stack.entry_point),
+            format!("0x{:x}", stack.chain_id),
+            ctx.to_json(),
+        ])
+    }
+
+    /// `pm_getPaymasterStubData`: the paymaster fields' layout for gas estimation (unsigned).
+    pub fn paymaster_estimate_fields(
+        &self,
+        op: &UserOp,
+        stack: &AaStack,
+        ctx: &SponsorContext,
+    ) -> Result<Sponsorship, AaError> {
+        let r = self.call(
+            "pm_getPaymasterStubData",
+            self.pm_params(op, stack, ctx),
+            SPONSOR_TIMEOUT,
+        )?;
+        self.sponsorship(&r, stack)
+    }
+
+    /// `pm_getPaymasterData`: the sponsor's signed paymaster fields for exactly this op.
+    pub fn paymaster_data(
+        &self,
+        op: &UserOp,
+        stack: &AaStack,
+        ctx: &SponsorContext,
+    ) -> Result<Sponsorship, AaError> {
+        let r = self.call(
+            "pm_getPaymasterData",
+            self.pm_params(op, stack, ctx),
+            SPONSOR_TIMEOUT,
+        )?;
+        self.sponsorship(&r, stack)
+    }
+
+    /// `eth_estimateUserOperationGas`.
+    pub fn estimate_gas(&self, op: &UserOp, stack: &AaStack) -> Result<GasEstimate, AaError> {
+        let r = self.call(
+            "eth_estimateUserOperationGas",
+            json!([op.to_rpc(), hex0x(&stack.entry_point)]),
+            BUNDLER_TIMEOUT,
+        )?;
+        let q = |k: &str| {
+            r.get(k)
+                .ok_or_else(|| self.bad(format!("{k} missing")))
+                .and_then(|v| parse_quantity(v, k).map_err(|e| self.bad(e)))
+        };
+        Ok(GasEstimate {
+            pre_verification_gas: q("preVerificationGas")?,
+            verification_gas_limit: q("verificationGasLimit")?,
+            call_gas_limit: q("callGasLimit")?,
+            paymaster_verification_gas_limit: match r.get("paymasterVerificationGasLimit") {
+                None | Some(Value::Null) => None,
+                Some(v) => Some(
+                    parse_quantity(v, "paymasterVerificationGasLimit").map_err(|e| self.bad(e))?,
+                ),
+            },
+        })
+    }
+
+    /// `eth_sendUserOperation`: the userOpHash the bundler accepted.
+    pub fn send(&self, op: &UserOp, stack: &AaStack) -> Result<[u8; 32], AaError> {
+        let r = self.call(
+            "eth_sendUserOperation",
+            json!([op.to_rpc(), hex0x(&stack.entry_point)]),
+            BUNDLER_TIMEOUT,
+        )?;
+        parse_word(&r, "userOpHash").map_err(|e| self.bad(e))
+    }
+
+    /// `eth_getUserOperationReceipt`: `None` while the op is not yet in a block.
+    pub fn receipt(&self, user_op_hash: &[u8; 32]) -> Result<Option<OpReceipt>, AaError> {
+        let r = self.call(
+            "eth_getUserOperationReceipt",
+            json!([hex0x(user_op_hash)]),
+            RECEIPT_TIMEOUT,
+        )?;
+        if r.is_null() {
+            return Ok(None);
+        }
+        let get = |v: &Value, k: &str| -> Result<Value, AaError> {
+            v.get(k)
+                .cloned()
+                .ok_or_else(|| self.bad(format!("{k} missing")))
+        };
+        let success = get(&r, "success")?
+            .as_bool()
+            .ok_or_else(|| self.bad("success is not a boolean"))?;
+        let inner = get(&r, "receipt")?;
+        let answered =
+            parse_word(&get(&r, "userOpHash")?, "userOpHash").map_err(|e| self.bad(e))?;
+        if answered != *user_op_hash {
+            return Err(self.bad(format!(
+                "it answered with another operation's receipt ({})",
+                hex0x(&answered)
+            )));
+        }
+        Ok(Some(OpReceipt {
+            user_op_hash: answered,
+            success,
+            actual_gas_cost: parse_quantity(&get(&r, "actualGasCost")?, "actualGasCost")
+                .map_err(|e| self.bad(e))?,
+            transaction_hash: parse_word(&get(&inner, "transactionHash")?, "transactionHash")
+                .map_err(|e| self.bad(e))?,
+            block_number: parse_quantity(&get(&inner, "blockNumber")?, "blockNumber")
+                .map_err(|e| self.bad(e))?,
+        }))
+    }
+}
+
+#[cfg(test)]
+#[path = "aa_client_tests.rs"]
+mod tests;

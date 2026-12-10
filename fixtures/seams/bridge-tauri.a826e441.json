@@ -358,7 +358,7 @@
       "verifyRequest": "fn/1"
     },
     "storage": {
-      "add": "fn/1",
+      "add": "fn/2",
       "backupExport": "fn/4",
       "backupRestore": "fn/4",
       "backupVerify": "fn/2",
