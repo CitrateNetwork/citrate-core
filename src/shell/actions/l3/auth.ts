@@ -23,7 +23,7 @@ import type { Store } from "../../store";
 import { storeInternals } from "../../storeInternals";
 import { readLiveClaim } from "./membership";
 import { classifyRefreshFailure, settleResume } from "../../session/resume";
-import { clearSignOutKeys } from "../../session/sensitiveData";
+import { clearSignOutKeys, resetMemberSlices } from "../../session/sensitiveData";
 
 /**
  * A3-03 — is an entitlement `expiresAt` claim in the past (or anomalous)?
@@ -461,6 +461,13 @@ export async function authLogout(store: Store): Promise<void> {
   internals.billingAttempt++;
   if (store.state.billingChecking) store.setState({ billingChecking: false });
   await bridge.auth.logout();
+  // L4-WP08c (review S4): the group identity links this device holds say which wallets were seen in
+  // the member's groups; they go with the session. Best effort: a failure leaves sign-out intact.
+  try {
+    await bridge.conversations.commsLinkErase();
+  } catch {
+    /* sign-out stands without it */
+  }
   invalidateGroupActivitySession();
   clearGroupSessionView();
   clearInbox();
@@ -487,6 +494,7 @@ export async function authLogout(store: Store): Promise<void> {
   store.save();
   // L3-WP08: the webview keys tied to the member go with the session (sensitiveData.ts). Only after
   // the revoke above succeeded: a failed sign-out leaves the member signed in with their state.
+  resetMemberSlices();
   clearSignOutKeys();
 }
 

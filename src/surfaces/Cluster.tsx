@@ -46,6 +46,8 @@ import { peerStateLabel } from "./clusterReachability";
 import { ClusterMap, THIS_MACHINE } from "./ClusterMap";
 import { AddMachineSheet } from "./AddMachineSheet";
 import { LinkMachineSheet } from "../net/LinkMachineSheet";
+import { flag } from "../shell/flags";
+import { useHighControl } from "../shell/highControl";
 import { MachinesView } from "../net/MachinesView";
 import { capacityModel, eligibilityModel, hardwareLine, peersRead, type ProbeReading, type RoundRequirements } from "./clusterBoard";
 import { Card, Chip, Eyebrow, KV, Note, Unknown, type KVRow } from "../fl/primitives";
@@ -224,6 +226,17 @@ export function Cluster({ store, s, fleet, requirements = null, desktop = BRIDGE
   const [selected, setSelected] = useState<string>(THIS_MACHINE);
   // "link" is the link choice that comes first (L7-WP08g); "add" and "join" are the pairing sheet.
   const [sheet, setSheet] = useState<"link" | "add" | "join" | null>(null);
+  // L7-WP08g part 2: with the link choice on (build flag NET_CONNECT_CHOICE, the WP08 rollback),
+  // the old Connect my machines wizard shows only in high-control mode (F-10), or while a pairing
+  // link opened from outside waits for it. Off: the layout from before the link choice.
+  const connectChoice = flag("NET_CONNECT_CHOICE");
+  const highControl = useHighControl();
+  // Latched: the wizard takes the link and the store clears it, and the join it started stays.
+  const [pairLinkSeen, setPairLinkSeen] = useState(!!s.pendingPairLink);
+  useEffect(() => {
+    if (s.pendingPairLink) setPairLinkSeen(true);
+  }, [s.pendingPairLink]);
+  const showWizard = !connectChoice || highControl || pairLinkSeen || !!s.pendingPairLink;
   const [probe, setProbe] = useState<ProbeReading>({ kind: "loading" });
   const [paired, setPaired] = useState<FleetDevice[]>([]);
 
@@ -341,7 +354,7 @@ export function Cluster({ store, s, fleet, requirements = null, desktop = BRIDGE
             Private mesh
           </label>
           <button type="button" className="btn btn-sm" disabled={!desktop} onClick={() => setSheet("join")}>Join with a link</button>
-          <button type="button" className="btn btn-primary btn-sm" disabled={!desktop} onClick={() => setSheet("link")}>Add a machine</button>
+          <button type="button" className="btn btn-primary btn-sm" disabled={!desktop} onClick={() => setSheet(connectChoice ? "link" : "add")}>Add a machine</button>
         </div>
         <p id="cluster-mesh-reason" style={{ margin: 0, fontSize: 11.5, color: "var(--tx-3)", lineHeight: 1.5 }}>
           {sw.reason}
@@ -423,15 +436,17 @@ export function Cluster({ store, s, fleet, requirements = null, desktop = BRIDGE
         </div>
 
         {/* L7-WP08g: the member's machines from core `net_machines`, with each link's protection. */}
-        <div className="surface" style={{ padding: "12px 16px" }}>
-          <MachinesView net={bridge.net} />
-        </div>
+        {connectChoice && (
+          <div className="surface" style={{ padding: "12px 16px" }}>
+            <MachinesView net={bridge.net} />
+          </div>
+        )}
 
         <details open={!!s.pendingPairLink || undefined}>
           <summary style={{ fontSize: 12.5, cursor: "pointer", color: "var(--tx-2)" }}>Your devices and pairing</summary>
           <div style={{ display: "flex", flexDirection: "column", gap: 14, paddingTop: 12 }}>
             {/* HUP-S8.2/S8.3 — "Connect my machines": probe, opt-in discovery, link/QR pairing, Tailscale help. */}
-            <FleetWizard api={fleetApi} available={desktop} initialLink={s.pendingPairLink} onInitialLinkTaken={() => store.clearPendingPairLink()} />
+            {showWizard && <FleetWizard api={fleetApi} available={desktop} initialLink={s.pendingPairLink} onInitialLinkTaken={() => store.clearPendingPairLink()} />}
             <YourDevices store={store} />
             <p style={{ fontSize: 10.5, color: "var(--tx-3)", lineHeight: 1.5, margin: 0 }}>
               A Group's cluster is a private peer-to-peer mesh. Only the Group's members may join it; the roster is the admission list, enforced by the cluster daemon. Peers show online as they actually connect.

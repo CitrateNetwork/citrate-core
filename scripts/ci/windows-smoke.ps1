@@ -176,6 +176,15 @@ try {
     foreach ($h in $BootHosts) { try { foreach ($a in [Net.Dns]::GetHostAddresses($h)) { $BootIps[$a.ToString()] = $h } } catch { } }
 
     # ── 2. launch ────────────────────────────────────────────────────────────────────────────────
+    # Since L3-WP16 a main-window close HIDES the app to the tray while "Keep running in the menu
+    # bar" is on (the default). This test quits by WM_CLOSE (step 5), so it turns the setting off for
+    # this throwaway runner user first, in the file and format the app reads
+    # (<app local data>\notify\tray.json, TrayPrefs { keepRunning }), and the close takes the quit path.
+    $notifyDir = Join-Path $env:LOCALAPPDATA "$AppId\notify"
+    New-Item -ItemType Directory -Force $notifyDir | Out-Null
+    $trayPrefs = Join-Path $notifyDir 'tray.json'
+    Set-Content -LiteralPath $trayPrefs -Value '{"keepRunning":false}' -NoNewline -Encoding ascii
+    Check 'tray setting off for the quit test' ((Get-Content -LiteralPath $trayPrefs -Raw) -eq '{"keepRunning":false}') "$trayPrefs = $(Get-Content -LiteralPath $trayPrefs -Raw)" -Req
     $exe = Join-Path $InstallDir 'citrate-core.exe'
     $app = Start-Process -FilePath $exe -WorkingDirectory $InstallDir -PassThru
     Say "launched citrate-core.exe pid $($app.Id)"

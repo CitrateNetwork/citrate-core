@@ -9,8 +9,10 @@
 // and why it cannot connect when it cannot. A connected native row disconnects through
 // `connection_disconnect` (revoked at the provider where the provider supports it) after the member
 // confirms; a connected remote MCP row through `connector_revoke` (part 2a). Check runs
-// `connector_health` (part 2b: an unauthenticated MCP probe, no token sent) on a remote MCP row. The auth-required
-// row comes with L3's inbox item.
+// `connector_health` (part 2b: an unauthenticated MCP probe, no token sent) on a remote MCP row. A
+// remote row whose sign-in expired and could not be renewed says "Sign in again" (part 2c,
+// `authRequired`: the token source's own notice for that record); it has no approve control, and L3's
+// inbox item for `l6:connector-auth-required` deep-links here.
 import { useEffect, useState } from "react";
 import { bridge } from "../../bridge";
 import { isUnavailable } from "../../bridge/types";
@@ -87,6 +89,11 @@ export function ConnectorRow({
         {agentText(v)}
       </span>
       {!v.configured && v.notConfiguredReason && <span style={muted}>Cannot connect in this version: {v.notConfiguredReason}</span>}
+      {v.connected && v.authRequired && (
+        <span data-testid="connector-auth-required" style={{ ...muted, color: "var(--warn)" }}>
+          Sign in again: this sign-in expired and could not be renewed, so the agent cannot use it. Disconnect it, then connect it again.
+        </span>
+      )}
       {error && (
         <span role="alert" style={{ ...muted, color: "var(--warn)" }}>
           {error}
