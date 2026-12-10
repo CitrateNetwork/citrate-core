@@ -1,6 +1,7 @@
 //! TOK1B B21: the in-app STARK membership mint. Red first: written before `membership_stark.rs`.
 use super::*;
 use crate::custody::CustodyError;
+use serde_json::Value;
 use std::collections::HashMap;
 use std::sync::Mutex as StdMutex;
 

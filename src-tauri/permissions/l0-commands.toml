@@ -233,7 +233,6 @@ commands.allow = [
   "agent_sbt_mint",
   "membership_stark_identity",
   "membership_stark_identity_create",
-  "membership_stark_mint",
   "ipfs_start",
   "open_external",
   "wallet_activity",

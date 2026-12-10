@@ -14,16 +14,24 @@
 //! - `starkMembership` in the active network profile (`network/profiles.json`): the 0x0131
 //!   verifier, its AIR id and parameter set, the mint contract, the attestor registry, the scope,
 //!   the registry's first block. Absent = the network has no STARK verifier; the mint is refused.
-//! - The attestor registry on that network: `CommitmentsAdded` / `CommitmentsRevoked` logs and
-//!   `commitmentRoot` / `commitmentCount` / `commitmentLog` / `revocationCount` / `revocationLog`.
-//!   The rebuilt tree is checked against all five before a path is used.
-//! - The mint contract: `mintMessage(to)` and `sbtScope()` (the contract computes both; the app
-//!   never does).
-//! - The member's wallet address (custody vault).
+//! - The chain, through the ACTIVE network profile's checked `rpcUrl` ([`chain_rpc`]), never the
+//!   fixed default RPC: the attestor registry's `CommitmentsAdded` / `CommitmentsRevoked` logs and
+//!   `commitmentRoot` / `commitmentCount` / `commitmentLog` / `revocationCount` /
+//!   `revocationLog` (the rebuilt tree is checked against all five before a path is used), and
+//!   the mint contract's `mintMessage(to)` and `sbtScope()` (the contract computes both).
 //!
-//! **What is sent.** A pending SignatureCeremony for `mint(attestor, (root, nullifier, proof), to)`
-//! on the mint contract (about 570 KB of calldata, under the 1 MiB rule that applies only to mint
-//! calls). Nothing signs here; the member approves it (HIC-1).
+//! **What is sent: nothing from here.** This module proves membership and returns the mint
+//! calldata for `to` ([`prove_for`]). PQ-mandatory (lead decision 2026-12-10; owner R3.1: an EOA
+//! only bootstraps a post-quantum account): the only member mint is the member PQAccount's
+//! sponsored UserOp (`membership_pq_mint`, citrate-core#1645), signed in the SignatureCeremony.
+//! There is no IPC command that mints from the wallet EOA.
+
+// The proving half (`prove_for`, `prove_with_app`, the chain reads, `gate`, the progress event)
+// has no wallet-EOA caller any more (lead decision 2026-12-10): its one caller is the member
+// PQAccount mint (`membership_pq_mint`, citrate-core#1645, which stacks on this PR). Until that
+// lands it is reached only by the tests below, so dead-code is allowed outside test builds; the
+// IPC surface is the two identity commands.
+#![cfg_attr(not(test), allow(dead_code))]
 
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
@@ -33,13 +41,13 @@ use citrate_membership_prover::registry::{self, MemberTree, RegistryEvent, Regis
 use citrate_membership_prover::seed::{MemberSeed, SEED_LEN};
 use citrate_membership_prover::stark as m;
 use serde::Serialize;
-use serde_json::{json, Value};
+use serde_json::json;
 use zeroize::{Zeroize, Zeroizing};
 
 use crate::custody::Keyring;
 use crate::hermes_history::{open_in, seal_in, KeyGen, KeySet, SealDomain};
 use crate::network_profile::StarkMembership;
-use crate::rpc::{RpcClient, RpcTransport};
+use crate::rpc::{HttpTransport, RpcClient, RpcTransport};
 
 /// The keyring account (legacy `ai.citrate.core` service) holding the seed's sealing key.
 pub const KEY_ACCOUNT: &str = "member-seed-key-v1";
@@ -49,6 +57,7 @@ const SEED_STEM: &str = "member-seed";
 const SEED_EXT: &str = "sealed";
 const DOMAIN: SealDomain = crate::lanes::l9::pqc_seal::MEMBER_SEED;
 /// The event a mint's stages are emitted on (payload [`ProgressEvent`]).
+#[cfg_attr(test, allow(dead_code))] // its caller is membership_pq_mint (#1645)
 pub const PROGRESS_EVENT: &str = "membership-stark://progress";
 /// The precompile every STARK membership network must name.
 pub const VERIFIER_PRECOMPILE: &str = "0x0000000000000000000000000000000000000131";
@@ -79,19 +88,6 @@ pub struct IdentityView {
 #[serde(rename_all = "camelCase")]
 pub struct ProgressEvent {
     pub stage: Stage,
-}
-
-/// A prepared mint: the pending ceremony and public facts about the proof.
-#[derive(Debug, Clone, Serialize)]
-#[serde(rename_all = "camelCase")]
-pub struct MintPrepared {
-    pub ceremony: crate::ceremony::CeremonyView,
-    pub proof_bytes: usize,
-    pub prove_ms: u64,
-    /// `0x` + 96 hex (public: the contract stores it).
-    pub nullifier: String,
-    /// `0x` + 96 hex: the attestor root proved against.
-    pub root: String,
 }
 
 fn hex32(b: &[u8; 32]) -> String {
@@ -469,16 +465,19 @@ pub fn message_and_scope<T: RpcTransport>(
 
 // ------------------------------------------------------------------------------ the mint
 
-/// Everything up to the pending ceremony, with the chain reads and the prover injected so tests
-/// drive it without a network. Returns the mint tx JSON and the proof facts.
-pub fn prepare_mint<T: RpcTransport>(
+/// The proof and the mint calldata for `to`, the account the SBT is minted to (the member
+/// PQAccount; the contract's `mintMessage(mintContract, to)` binds the proof to it). The chain
+/// reads and the prover are injected so tests drive it without a network. Stops at
+/// [`Stage::SelfChecked`]; the caller (`membership_pq_mint`) wraps the calldata in the PQAccount's
+/// sponsored UserOp.
+pub fn prove_for<T: RpcTransport>(
     rpc: &RpcClient<T>,
     net: &StarkMembership,
     store: &SeedStore<'_>,
     attestor: &[u8; 20],
-    member: &[u8; 20],
+    to: &[u8; 20],
     on_stage: &mut dyn FnMut(Stage),
-) -> Result<(String, MintProof), String> {
+) -> Result<(Vec<u8>, MintProof), String> {
     on_stage(Stage::ReadingChain);
     let head = rpc
         .block_number()
@@ -487,31 +486,49 @@ pub fn prepare_mint<T: RpcTransport>(
     let events = registry_events(rpc, net, attestor, head)?;
     let tree = MemberTree::rebuild(&events, &state).map_err(|e| e.to_string())?;
     on_stage(Stage::TreeChecked);
-    let (message, scope) = message_and_scope(rpc, net, member)?;
+    let (message, scope) = message_and_scope(rpc, net, to)?;
     let seed = store.open()?.ok_or_else(|| "this device has no membership identity yet; create one and have your attestor register it".to_string())?;
     let path = tree
         .path_for(&seed.commitment())
         .map_err(|e| e.to_string())?;
     let proof = mint::prove_mint(seed, &path, &tree.root(), &scope, &message, on_stage)
         .map_err(|e| e.to_string())?;
-    let calldata = mint::mint_calldata(member, &proof, attestor);
-    let from = format!("0x{}", hex::encode(member));
-    let gas = rpc
-        .estimate_gas(json!({ "from": from, "to": net.mint_contract, "data": format!("0x{}", hex::encode(&calldata)) }))
-        .map_err(|e| format!("the mint would not succeed on chain ({e}); nothing was sent"))?;
-    let tx: Value = json!({
-        "from": from,
-        "to": net.mint_contract,
-        "value": "0x0",
-        "data": format!("0x{}", hex::encode(&calldata)),
-        "gas": format!("0x{:x}", gas.saturating_add(gas / 4)),
-        "chainId": format!("0x{:x}", crate::rpc::CITRATE_CHAIN_ID),
-    });
-    on_stage(Stage::AwaitingApproval);
-    Ok((tx.to_string(), proof))
+    Ok((mint::mint_calldata(to, &proof, attestor), proof))
+}
+
+/// The RPC the mint reads the chain through: the ACTIVE network profile's checked `rpcUrl`
+/// (`NetworkProfile::ready`), so a mint on any network proves against that network's registry.
+/// A profile that is not ready (no checked RPC) refuses; the fixed default RPC is never used.
+pub fn chain_rpc_url(profile: &crate::network_profile::NetworkProfile) -> Result<String, String> {
+    profile.ready().map(|r| r.rpc_url).map_err(|e| {
+        format!("the active network profile has no checked RPC ({e}); nothing was read or proved")
+    })
+}
+
+/// [`chain_rpc_url`] as a client.
+#[cfg_attr(test, allow(dead_code))] // its caller is membership_pq_mint (#1645)
+pub fn chain_rpc(
+    profile: &crate::network_profile::NetworkProfile,
+) -> Result<RpcClient<HttpTransport>, String> {
+    Ok(RpcClient::with_transport(HttpTransport::new(
+        chain_rpc_url(profile)?,
+    )))
 }
 
 // ------------------------------------------------------------------------------ commands
+
+/// [`prove_for`] with the app's sealed seed (for `membership_pq_mint`).
+#[cfg_attr(test, allow(dead_code))] // its caller is membership_pq_mint (#1645)
+pub fn prove_with_app<T: RpcTransport>(
+    app: &tauri::AppHandle,
+    rpc: &RpcClient<T>,
+    net: &StarkMembership,
+    attestor: &[u8; 20],
+    to: &[u8; 20],
+    on_stage: &mut dyn FnMut(Stage),
+) -> Result<(Vec<u8>, MintProof), String> {
+    with_store(app, |s| prove_for(rpc, net, s, attestor, to, on_stage))
+}
 
 fn with_store<T: Send + 'static>(
     app: &tauri::AppHandle,
@@ -550,53 +567,6 @@ pub async fn membership_stark_identity_create(
             Ok(IdentityView {
                 commitment: Some(hex_digest(&c)),
             })
-        })
-    })
-    .await
-}
-
-/// **membership_stark_mint**: prove membership in `attestor`'s tree and open the mint as a pending
-/// SignatureCeremony for the member's wallet. Stages go out on [`PROGRESS_EVENT`]. Refuses with
-/// [`NO_VERIFIER`] when the active network has no 0x0131.
-#[tauri::command]
-pub async fn membership_stark_mint(
-    app: tauri::AppHandle,
-    attestor: String,
-) -> Result<MintPrepared, String> {
-    crate::blocking::off_main(move || {
-        let profile = crate::network_profile::active().map_err(|e| e.to_string())?;
-        let net = gate(profile.stark_membership.as_ref())?.clone();
-        let attestor = parse_addr(&attestor)?;
-        let custody = tauri::Manager::try_state::<crate::custody::CustodyState>(&app)
-            .ok_or_else(|| "internal: managed state unavailable".to_string())?;
-        let member = parse_addr(
-            &crate::wallet::address_auto_unlocked(&custody.0)
-                .map_err(|e| e.to_string())?
-                .address,
-        )?;
-        let rpc = RpcClient::citrate();
-        let emitter = app.clone();
-        let mut on_stage = move |stage: Stage| {
-            use tauri::Emitter;
-            let _ = emitter.emit(PROGRESS_EVENT, ProgressEvent { stage });
-        };
-        let (raw, proof) = with_store(&app, |s| {
-            prepare_mint(&rpc, &net, s, &attestor, &member, &mut on_stage)
-        })?;
-        let ceremony = tauri::Manager::try_state::<crate::ceremony::CeremonyState>(&app)
-            .ok_or_else(|| "internal: managed state unavailable".to_string())?;
-        let view = ceremony.0.request(crate::ceremony::SignatureIntent {
-            origin: "local-user".to_string(),
-            kind: crate::ceremony::IntentKind::Transaction,
-            chain_id: crate::rpc::CITRATE_CHAIN_ID,
-            raw,
-        });
-        Ok(MintPrepared {
-            ceremony: view,
-            proof_bytes: proof.proof.len(),
-            prove_ms: proof.prove_ms,
-            nullifier: hex_digest(&proof.nullifier()),
-            root: hex_digest(&proof.root()),
         })
     })
     .await

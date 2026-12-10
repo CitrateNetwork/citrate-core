@@ -1,22 +1,18 @@
 // =====================================================================
-// citrate-core — TOK1B membership identity + mint card (B21)
+// citrate-core — TOK1B membership identity card (B21)
 //
 // Shows the device's membership identity commitment (public; the member gives it to their
-// attestor), creates one on request, and runs the mint: core proves membership on this device
-// (stages shown as a progress bar) and opens the mint in the Signature Ceremony. The seed and the
-// secret never reach this view (core holds them; see starkMembership.ts).
+// attestor) and creates one on request. The seed and the secret never reach this view (core holds
+// them; see starkMembership.ts). The mint itself is the member PQAccount's sponsored UserOp
+// (pqMint.ts, citrate-core#1645); there is no wallet-EOA mint (PQ-mandatory, owner R3.1).
 // =====================================================================
 import { useEffect, useState, type CSSProperties } from "react";
 import {
   createStarkIdentity,
   defaultStarkIo,
   loadStarkIdentity,
-  requestStarkMint,
   shortHex,
-  starkProgress,
   type StarkIdentity,
-  type StarkMintPrepared,
-  type StarkStage,
 } from "./starkMembership";
 
 const eyebrow: CSSProperties = {
@@ -35,16 +31,10 @@ export interface StarkMembershipViewProps {
   identity: StarkIdentity | null;
   error: string | null;
   busy: boolean;
-  stage: StarkStage | null;
-  prepared: StarkMintPrepared | null;
-  attestor: string;
-  onAttestor: (s: string) => void;
   onCreate: () => void;
-  onMint: () => void;
 }
 
 export function StarkMembershipView(p: StarkMembershipViewProps) {
-  const prog = starkProgress(p.stage);
   return (
     <div className="surface" style={{ padding: 20, display: "flex", flexDirection: "column", gap: 12 }} data-testid="stark-membership">
       <div style={eyebrow}>Membership · private proof</div>
@@ -66,37 +56,6 @@ export function StarkMembershipView(p: StarkMembershipViewProps) {
           Create membership identity
         </button>
       )}
-      {p.identity?.commitment && (
-        <>
-          <label style={note}>
-            Attestor address
-            <input
-              className="input mono"
-              value={p.attestor}
-              onChange={(e) => p.onAttestor(e.target.value)}
-              placeholder="0x…"
-              disabled={p.busy}
-              data-testid="stark-attestor"
-            />
-          </label>
-          <button className="btn primary" disabled={p.busy} onClick={p.onMint} data-testid="stark-mint">
-            Prove membership and mint
-          </button>
-        </>
-      )}
-      {p.stage && (
-        <div data-testid="stark-progress">
-          <div style={{ height: 6, borderRadius: 3, background: "var(--bg-3)" }}>
-            <div style={{ width: `${prog.pct}%`, height: 6, borderRadius: 3, background: prog.done ? "var(--ok)" : "var(--accent)" }} />
-          </div>
-          <div style={note}>{prog.label}</div>
-        </div>
-      )}
-      {p.prepared && (
-        <div style={note} data-testid="stark-prepared">
-          Proof made in {p.prepared.proveMs} ms ({Math.round(p.prepared.proofBytes / 1024)} KB). Approve the mint in the Signature Ceremony.
-        </div>
-      )}
       {p.error && (
         <div style={{ ...note, color: "var(--danger)" }} data-testid="stark-error">
           {p.error}
@@ -111,9 +70,6 @@ export function StarkMembershipCard() {
   const [identity, setIdentity] = useState<StarkIdentity | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
-  const [stage, setStage] = useState<StarkStage | null>(null);
-  const [prepared, setPrepared] = useState<StarkMintPrepared | null>(null);
-  const [attestor, setAttestor] = useState("");
 
   useEffect(() => {
     let live = true;
@@ -143,18 +99,7 @@ export function StarkMembershipCard() {
       identity={identity}
       error={error}
       busy={busy}
-      stage={stage}
-      prepared={prepared}
-      attestor={attestor}
-      onAttestor={setAttestor}
       onCreate={() => run(async () => setIdentity(await createStarkIdentity(await defaultStarkIo())))}
-      onMint={() =>
-        run(async () => {
-          setPrepared(null);
-          setStage(null);
-          setPrepared(await requestStarkMint(await defaultStarkIo(), attestor, setStage));
-        })
-      }
     />
   );
 }
