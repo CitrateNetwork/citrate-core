@@ -15,6 +15,14 @@ import type { Store } from "../shell/store";
 import type { Group, MeshStatus } from "../bridge/domains";
 import type { FleetApi, FleetDevice } from "../bridge/tauri/fleet";
 import type { LinkKind, MachineView, NetStatus } from "../bridge/lanes/l7";
+import { setHighControl } from "../shell/highControl";
+
+// The NET_CONNECT_CHOICE build flag (release/flags.json), switchable per test for the rollback.
+const flags = vi.hoisted(() => ({ connectChoice: true }));
+vi.mock("../shell/flags", async (importOriginal) => {
+  const real = await importOriginal<typeof import("../shell/flags")>();
+  return { ...real, flag: (id: Parameters<typeof real.flag>[0]) => (id === "NET_CONNECT_CHOICE" ? flags.connectChoice : real.flag(id)) };
+});
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 
@@ -80,15 +88,17 @@ const text = () => document.body.textContent ?? "";
 const button = (label: string) => [...document.querySelectorAll<HTMLButtonElement>("button")].find((b) => b.textContent === label && !b.disabled);
 const dialogTitle = () => document.querySelector('[role="dialog"] h2')?.textContent ?? null;
 
-async function mount(api = fleet()) {
+async function mount(api = fleet(), pendingPairLink: string | null = null) {
   const store = { toast: () => {}, linkThisDevice: vi.fn(), clearPendingPairLink: vi.fn() } as unknown as Store;
-  await act(async () => root.render(<Cluster store={store} s={freshState("p1")} fleet={api} desktop />));
+  await act(async () => root.render(<Cluster store={store} s={{ ...freshState("p1"), pendingPairLink }} fleet={api} desktop />));
   await flush();
   return api;
 }
 
 beforeEach(() => {
   vi.restoreAllMocks();
+  flags.connectChoice = true;
+  setHighControl(false);
   groupsSlice.set({ groups: [GROUP], selectedId: GROUP.id });
   host = document.createElement("div");
   document.body.appendChild(host);
@@ -147,5 +157,56 @@ describe("L7-WP08g: Node > Machines", () => {
     await flush();
     expect(document.querySelector('[role="dialog"]')).toBeNull();
     expect(api.createLink).not.toHaveBeenCalled();
+  });
+});
+
+// L7-WP08g part 2 (WP08 step 3 and its rollback): the old Connect my machines wizard (FleetWizard)
+// folds behind high-control mode (F-10), and NET_CONNECT_CHOICE=false brings the old layout back.
+// The wizard's own heading, which it shows in every step.
+const wizard = () => [...document.querySelectorAll("strong")].find((e) => e.textContent === "Connect my machines") ?? null;
+
+describe("L7-WP08g part 2: the old wizard behind high-control, and the rollback flag", () => {
+  it("with the link choice on and high-control off, the old wizard is not shown", async () => {
+    stubBridge();
+    await mount();
+    expect(document.querySelector("[data-machines-view]")).not.toBeNull();
+    expect(wizard()).toBeNull();
+    // The member's paired devices are still listed; only the old wizard folds away.
+    expect(text()).toContain("Your devices and pairing");
+  });
+
+  it("high-control mode shows the old wizard next to the link choice", async () => {
+    stubBridge();
+    setHighControl(true);
+    await mount();
+    expect(wizard()).not.toBeNull();
+    await act(async () => button("Add a machine")!.click());
+    await flush();
+    expect(dialogTitle()).toBe("Link a machine");
+  });
+
+  it("a pairing link opened from outside still reaches the wizard with high-control off", async () => {
+    stubBridge();
+    const api = fleet();
+    await mount(api, "citrate://pair?c=abc");
+    expect(wizard()).not.toBeNull();
+    // The wizard takes the link and the store clears it; the join it started stays on screen.
+    const store = { toast: () => {}, linkThisDevice: vi.fn(), clearPendingPairLink: vi.fn() } as unknown as Store;
+    await act(async () => root.render(<Cluster store={store} s={{ ...freshState("p1"), pendingPairLink: null }} fleet={api} desktop />));
+    await flush();
+    expect(wizard()).not.toBeNull();
+  });
+
+  it("NET_CONNECT_CHOICE off: the old wizard shows and Add a machine opens the pairing sheet directly", async () => {
+    const { machines } = stubBridge();
+    flags.connectChoice = false;
+    const api = await mount();
+    expect(wizard()).not.toBeNull();
+    expect(document.querySelector("[data-machines-view]")).toBeNull();
+    expect(machines).not.toHaveBeenCalled();
+    await act(async () => button("Add a machine")!.click());
+    await flush();
+    expect(dialogTitle()).toBe("Add a machine to Orchard Lab");
+    expect(api.createLink).toHaveBeenCalled();
   });
 });

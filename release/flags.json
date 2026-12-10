@@ -58,6 +58,13 @@
       "where": "release/flags.json",
       "default": true,
       "signoff": "none"
+    },
+    {
+      "id": "SENSITIVE_GC",
+      "lane": "L3",
+      "where": "src-tauri/src/lanes/l3/data_hygiene.rs",
+      "default": true,
+      "signoff": "none"
     }
   ]
 }
