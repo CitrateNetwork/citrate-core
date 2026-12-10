@@ -433,8 +433,10 @@ def _unexpr(word: str, exprs: dict[str, str]) -> str:
 #   [[ "$X" =~ ^1\.[0-9]+\.[0-9]+$ ]] || { echo "..."; exit 1; }
 # at the start of a line, with only `;`-separated commands in the group and one of them `exit`, so
 # the script stops on anything that is not an exact stable 1.N.M. Between that line and the use,
-# nothing may assign X (or read it, loop over it, or define it as a YAML key), and in a workflow
-# both lines are in the same `run:` block. Only these regex spellings count: each matches exactly
+# nothing may assign X (or read it, loop over it, or define it as a YAML key), in a workflow
+# both lines are in the same `run:` block, and the check must run before the use: no block that
+# holds the check closes or branches before it (fi, done, esac, } or ), else/elif, a case arm
+# separator), and the use is not inside a function body ([`_runs_before`]). Only these regex spellings count: each matches exactly
 # what NUMBERED matches.
 VALIDATORS = (r"^1\.[0-9]+\.[0-9]+$", r"^1\.\d+\.\d+$")
 RUN_BLOCK = re.compile(r"""^\s*(?:-\s+)?run\s*:""")
@@ -453,6 +455,76 @@ def _always_exits(rest: str) -> bool:
         cmds = [c.strip() for c in body.split(";") if c.strip()]
         return any(re.fullmatch(r"exit(?:\s+\d+)?", c) for c in cmds)
     return re.fullmatch(r"exit(?:\s+\d+)?\s*;?", rest) is not None
+
+
+# Shell block structure between a check and its use (REVIEWER-T on #1641, review 6272368215).
+BLOCK_OPEN = {"if": "fi", "case": "esac", "for": "done", "while": "done", "until": "done", "select": "done",
+              "{": "}", "(": ")"}
+BLOCK_CLOSE = {"fi", "esac", "done", "}", ")"}
+ARM_SEPARATORS = {";;", ";&", ";;&"}
+
+
+def _operators(words: list[str]) -> list[str]:
+    """shlex joins adjacent punctuation (`();`, `);;`): split each such run into shell operators."""
+    out: list[str] = []
+    for w in words:
+        if not w or any(ch not in ";&|()" for ch in w):
+            out.append(w)
+            continue
+        while w:
+            op = next((o for o in (";;&", ";;", ";&", "&&", "||", "|&") if w.startswith(o)), w[0])
+            out.append(op)
+            w = w[len(op):]
+    return out
+
+
+def _runs_before(between: list[str], use_line: str, var: str) -> bool:
+    """Whether a check right before the shell code `between` runs before the use on `use_line` (read
+    up to the first word that names `var`, a regex for the variable). Fails closed: False when
+    anything closes or splits a block that was open at the check (fi, done, esac, a closing } or ),
+    else/elif, a case arm separator), when the use is inside a function body, or when a block is
+    closed by the wrong keyword."""
+    stack: list[tuple[str, bool]] = []  # (closing word, is a function body)
+    func_next = False
+    for k, line in enumerate(between + [use_line]):
+        words = _operators(tokens(line)[0])
+        if k == len(between):
+            at = next((i for i, w in enumerate(words) if re.search(var, w)), None)
+            if at is None:
+                return False
+            words = words[:at]
+        skip = False
+        for i, w in enumerate(words):
+            if skip:
+                skip = False
+                continue
+            top = stack[-1][0] if stack else None
+            if top == "esac" and w in ("(", ")"):
+                continue  # a case pattern
+            if w in ARM_SEPARATORS:
+                if top != "esac":
+                    return False
+                continue
+            if w in ("else", "elif"):
+                if top != "fi":
+                    return False
+                continue
+            if w == "function":
+                func_next = True
+                continue
+            if w == "(" and i + 1 < len(words) and words[i + 1] == ")":
+                func_next, skip = True, True  # name ( ) { ... }: a function body follows
+                continue
+            if w in BLOCK_OPEN:
+                stack.append((BLOCK_OPEN[w], func_next and w in ("{", "(")))
+                if w in ("{", "("):
+                    func_next = False
+                continue
+            if w in BLOCK_CLOSE:
+                if not stack or stack[-1][0] != w:
+                    return False
+                stack.pop()
+    return not any(is_func for _, is_func in stack)
 
 
 def validated(path: str, text: str, n: int, ref: str) -> bool:
@@ -479,7 +551,9 @@ def validated(path: str, text: str, n: int, ref: str) -> bool:
         line = lines[j][1]
         c = check.match(line)
         if c:
-            return c.group(1) in VALIDATORS and _always_exits(c.group(2))
+            if not (c.group(1) in VALIDATORS and _always_exits(c.group(2))):
+                return False
+            return _runs_before([l for _, l in lines[j + 1:use]], lines[use][1], var)
         if assign.search(line) or yaml_key.match(line) or other.search(line):
             return False
         if path.startswith(".github/") and RUN_BLOCK.match(line):
@@ -969,6 +1043,8 @@ def self_test() -> None:
          'X=$(cat tc)\nchk() {\n  [[ "$X" =~ ^1\\.[0-9]+\\.[0-9]+$ ]] || exit 1\n}\ncargo "+$X" build\n', 1),
         ("v: checked in one case arm, used after esac", "scripts/b.sh",
          'X=$(cat tc)\ncase "$A" in\n  a)\n    [[ "$X" =~ ^1\\.[0-9]+\\.[0-9]+$ ]] || exit 1\n    ;;\nesac\nrustup toolchain install "$X"\n', 1),
+        ("v: checked in one case arm, used in the next", "scripts/b.sh",
+         'X=$(cat tc)\ncase "$A" in\n  a)\n    [[ "$X" =~ ^1\\.[0-9]+\\.[0-9]+$ ]] || exit 1\n    ;;\n  (b) cargo "+$X" build ;;\nesac\n', 1),
         ("v: checked in the then branch, used in the else branch", "scripts/b.sh",
          'X=$(cat tc)\nif [ -n "$A" ]; then\n  [[ "$X" =~ ^1\\.[0-9]+\\.[0-9]+$ ]] || exit 1\nelse\n  cargo "+$X" build\nfi\n', 1),
         ("v: checked in a loop body, used after done", "scripts/b.sh",
