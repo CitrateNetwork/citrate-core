@@ -133,7 +133,14 @@ pub fn read_rounds(
             }
         }
     };
-    let cat = match verify_catalogue(&body, &c.operator_address, chain_id, now, *floor) {
+    let cat = match verify_catalogue(
+        &body,
+        &c.operator_address,
+        c.operator_mldsa_pub.as_deref(),
+        chain_id,
+        now,
+        *floor,
+    ) {
         Ok(cat) => cat,
         Err(e) => {
             return TogetherRounds::NotTrusted {
