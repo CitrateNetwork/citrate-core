@@ -3,6 +3,8 @@ import { useBlockNumber, useReadContract } from "wagmi";
 import { CONSENSUS_SET_UNAVAILABLE, PRODUCER_SAMPLE_BLOCKS, producerShortfall, producerWindowLabel, readStakeSalt, STAKE_NOT_READ, validatorDash } from "../shell/chainTruth";
 import book from "../../src-tauri/addresses/40204.json";
 import { AgentChat } from "../components/AgentChat";
+import { HicChatControl } from "../agent/hicChatControl";
+import { bridge } from "../bridge";
 import { Store } from "../shell/store";
 import { AppState, nodeLabel } from "../shell/state";
 import { citrate } from "../chain";
@@ -189,6 +191,10 @@ export function Dashboard({ store, s }: { store: Store; s: AppState }) {
 
   // The agent chat (transcript + model picker + voice + auto-scroll) now lives in the shared
   // <AgentChat> component, mounted here and on the Agent surface (#62).
+  // L4-WP15: L2's HIC control fills the chat header's hicSlot (it replaces the composer's
+  // authority badge). It reads the level a new session runs at from core; `go` opens Agent settings.
+  const readHic = useCallback(() => bridge.hic.levelGet(null), []);
+  const hicSlot = <HicChatControl read={readHic} go={goRoute} />;
 
   // 0.5.4: the right column (widgets, daemons, transactions, tutorials) collapses to a strip, so the
   // chat takes the width. Toggle, ⌥⌘B / Ctrl+Alt+B; the choice is persisted (hermesRailCollapsed).
@@ -234,7 +240,7 @@ export function Dashboard({ store, s }: { store: Store; s: AppState }) {
           stretching to the right rail's height (which pushed the composer below the fold). */}
       <div style={{ display: "grid", gridTemplateColumns: railCollapsed ? "minmax(0,1fr) " + RAIL_COLLAPSED_WIDTH + "px" : "minmax(0,1fr) 316px", gap: 16, alignItems: "start" }}>
         {/* chat pane — shared component, also mounted on the Agent surface (#62) */}
-        <AgentChat store={store} s={s} />
+        <AgentChat store={store} s={s} hicSlot={hicSlot} />
 
         {/* right rail (collapsible, 0.5.4) */}
         {railCollapsed ? (

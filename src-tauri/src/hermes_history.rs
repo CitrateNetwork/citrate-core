@@ -590,6 +590,25 @@ impl<'a> HistoryStore<'a> {
         }
     }
 
+    /// L3-WP08 part b: every media blob id any kept conversation shows, for the leftover-media
+    /// sweep. `None` when that cannot be known (a conversation that does not open, files whose key
+    /// is not in the keyring, an unreachable keyring): the sweep then removes nothing.
+    pub fn referenced_media(&self) -> Result<Option<std::collections::BTreeSet<String>>, String> {
+        let _g = STORE_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let keys = match self.history_keys(false) {
+            Ok(Some(k)) => k,
+            Ok(None) => return Ok(Some(Default::default())),
+            Err(_) => return Ok(None),
+        };
+        let (threads, unreadable) = self.open_threads(&keys)?;
+        if !unreadable.is_empty() {
+            return Ok(None);
+        }
+        Ok(Some(
+            threads.iter().flat_map(|t| media_ids(&t.msgs)).collect(),
+        ))
+    }
+
     /// Every conversation that opens, most recently updated first. Conversations past the
     /// retention setting are erased first.
     pub fn list_threads(&self, now_ms: u64) -> Result<HistoryList, String> {
@@ -787,7 +806,7 @@ fn now_ms() -> u64 {
         .unwrap_or_default()
 }
 
-fn history_dir(app: &tauri::AppHandle) -> Result<PathBuf, String> {
+pub(crate) fn history_dir(app: &tauri::AppHandle) -> Result<PathBuf, String> {
     use tauri::Manager;
     Ok(app
         .path()
