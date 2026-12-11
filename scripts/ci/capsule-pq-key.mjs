@@ -23,8 +23,50 @@ export function agentRuntimePin(components) {
   return { repo: s.repo, rev: s.rev };
 }
 
+/**
+ * `src` with Rust comments removed: line comments (two slashes, doc comments included) to the end
+ * of the line, and block comments (slash-star to star-slash), which nest in Rust. String literals
+ * are kept as they are, so two slashes inside one
+ * is not a comment. A definition that exists only inside a comment is then not seen (REVIEWER-D,
+ * #1689 review 6294945889).
+ */
+export function stripRustComments(src) {
+  let out = "";
+  let i = 0;
+  while (i < src.length) {
+    const c = src[i];
+    const d = src[i + 1];
+    if (c === '"') {
+      let j = i + 1;
+      while (j < src.length && src[j] !== '"') j += src[j] === "\\" ? 2 : 1;
+      out += src.slice(i, j + 1);
+      i = j + 1;
+    } else if (c === "/" && d === "/") {
+      while (i < src.length && src[i] !== "\n") i++;
+    } else if (c === "/" && d === "*") {
+      let depth = 1;
+      i += 2;
+      while (i < src.length && depth > 0) {
+        if (src[i] === "/" && src[i + 1] === "*") {
+          depth++;
+          i += 2;
+        } else if (src[i] === "*" && src[i + 1] === "/") {
+          depth--;
+          i += 2;
+        } else i++;
+      }
+      out += " ";
+    } else {
+      out += c;
+      i++;
+    }
+  }
+  return out;
+}
+
 /** null when bundled_key.rs pins a well-formed ML-DSA-65 key; otherwise the reason. */
-export function checkBundledPqKey(src) {
+export function checkBundledPqKey(text) {
+  const src = stripRustComments(text);
   const m = /pub const BUNDLED_PUBLISHER_PQ_KEY\s*:\s*Option<&\[u8\]>\s*=\s*([\s\S]*?);\s*\n/.exec(src);
   if (!m) return "BUNDLED_PUBLISHER_PQ_KEY not found in bundled_key.rs";
   const rhs = m[1].trim();
@@ -42,10 +84,18 @@ export function checkBundledPqKey(src) {
   return byteCount(def[2], ref[1]);
 }
 
-/** null when `list` holds exactly an ML-DSA-65 public key's number of byte literals. */
+/**
+ * null when `list` holds exactly an ML-DSA-65 public key's number of byte literals and they are not
+ * all the same value (an all-zero or single-valued array is a placeholder, never a minted key).
+ */
 function byteCount(list, what) {
-  const n = (list.match(/0x[0-9a-fA-F]{2}/g) ?? []).length;
+  const lits = list.match(/0x[0-9a-fA-F]{2}/g) ?? [];
+  const n = lits.length;
   if (n !== ML_DSA_65_PK) return `${what} has ${n} bytes; an ML-DSA-65 key is ${ML_DSA_65_PK}`;
+  const first = lits[0].toLowerCase();
+  if (lits.every((b) => b.toLowerCase() === first)) {
+    return first === "0x00" ? `${what} is all zero, not a pinned key` : `${what} has the same byte (${first}) in every position, not a pinned key`;
+  }
   return null;
 }
 
