@@ -270,6 +270,47 @@ describe("fill flCodePins from the root book and the live chain", () => {
     expect(r.stderr.length).toBeLessThan(600);
   });
 
+  // REVIEWER-D (review 6293872947): userinfo with no port made http.client print the password
+  // ("nonnumeric port: 'PASS@host'"). Any URL with a user or password refuses before it is parsed
+  // further or asked anything, and the refusal never echoes the URL.
+  const userinfo = [
+    ["user and password, no port", "https://user:k-test-PASS@rpc.example.invalid/"],
+    ["user and password with a port", "https://user:k-test-PASS@rpc.example.invalid:8545/"],
+    ["a loopback URL with a password", "http://user:k-test-PASS@127.0.0.1:1/"],
+    ["a user only", "https://k-test-PASS@rpc.example.invalid/"],
+    ["an empty user and a password", "https://:k-test-PASS@rpc.example.invalid/"],
+    ["a malformed host", "https://[k-test-PASS/"],
+  ];
+  for (const [what, url] of userinfo) {
+    it(`refuses an --rpc URL with ${what}, never printing it`, async () => {
+      write(profilesPath, profiles());
+      write(bookPath, tok1bBook({ WorkMarket: addr("d1") }));
+      const before = fs.readFileSync(profilesPath, "utf8");
+      const r = await run(["fill", "genesis-2026-12", "--book", bookPath, "--rpc", url, "--profiles", profilesPath]);
+      expect(r.code).not.toBe(0);
+      expect(r.stderr).toMatch(/--rpc/);
+      expect(r.stderr + r.stdout).not.toMatch(/k-test-PASS/);
+      expect(fs.readFileSync(profilesPath, "utf8")).toBe(before);
+    });
+  }
+
+  it("refuses a book whose genesisHash is not the live block 0 (the r1007 book is also chain 40204)", async () => {
+    write(profilesPath, profiles());
+    write(bookPath, { ...tok1bBook({ WorkMarket: addr("d1") }), genesisHash: "0x" + "c3".repeat(32) });
+    const before = fs.readFileSync(profilesPath, "utf8");
+    let r = await fill();
+    expect(r.code).not.toBe(0);
+    expect(r.stderr).toMatch(/book genesisHash/);
+    expect(fs.readFileSync(profilesPath, "utf8")).toBe(before);
+    write(bookPath, { ...tok1bBook({ WorkMarket: addr("d1") }), genesisHash: "0xnot-a-hash" });
+    r = await fill();
+    expect(r.code).not.toBe(0);
+    expect(r.stderr).toMatch(/book genesisHash/);
+    write(bookPath, { ...tok1bBook({ WorkMarket: addr("d1") }), genesisHash: GENESIS.toUpperCase().replace("0X", "0x") });
+    r = await fill();
+    expect(r.code, r.stderr).toBe(0);
+  });
+
   it("refuses a plain-http RPC that is not loopback, before asking it anything", async () => {
     write(profilesPath, profiles());
     write(bookPath, tok1bBook({ WorkMarket: addr("d1") }));

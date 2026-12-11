@@ -16,9 +16,12 @@ fill <profile> --book <canonical book> --rpc <url> [--replace] [--check] [--prof
       * the profile exists and has its chainId and genesisHash set (the network cut writes the
         genesis before the pins); its flCodePins, when present, names exactly the six FL contracts
         (a profile with no flCodePins yet, as the network cut leaves genesis-2026-12, gets all six);
-      * --rpc is https (plain http only to 127.0.0.1, for tests), answers eth_chainId with the
+      * --rpc is https (plain http only to 127.0.0.1, for tests) with no user or password in it
+        (refused before anything else, without echoing the URL), answers eth_chainId with the
         profile's chain id and block 0 with its genesisHash; a failure never prints the URL (it
         can carry a credential) and server text is cut short and stripped of control bytes;
+      * a book that carries a genesisHash names that same block 0 (the r1007 book is chain 40204
+        too, so the chain id alone does not tell the books apart);
       * the book's chainId is the profile's; a book entry for an FL name that is not 0x + 40 hex
         refuses (never read as "not deployed"); one FL name at two different addresses across the
         book's sections refuses; no two FL contracts share an address;
@@ -128,8 +131,21 @@ def shown(x, url: str = "") -> str:
 
 
 def check_rpc_url(url: str) -> None:
-    u = urllib.parse.urlsplit(url)
-    if not (u.scheme == "https" or (u.scheme == "http" and u.hostname == "127.0.0.1")):
+    """Refuses before any parsing or request that could echo the URL; no message names it."""
+    if not isinstance(url, str) or not url.isascii() or CONTROL.search(url) or any(c.isspace() for c in url):
+        raise Refused("--rpc is not a plain URL (non-ASCII, space or control characters)")
+    if "@" in url:
+        # userinfo (user, password or both): urllib passes it to http.client, which parses
+        # "PASS@host" as a port and puts it in its error. Credentials never go in --rpc.
+        raise Refused("--rpc carries a user or password (an @ in the URL); give the RPC URL without credentials")
+    try:
+        u = urllib.parse.urlsplit(url)
+        host, _port = u.hostname, u.port
+    except ValueError:
+        raise Refused("--rpc is not a valid URL") from None
+    if u.username is not None or u.password is not None:
+        raise Refused("--rpc carries a user or password; give the RPC URL without credentials")
+    if not host or not (u.scheme == "https" or (u.scheme == "http" and host == "127.0.0.1")):
         raise Refused("--rpc must be https (plain http only to 127.0.0.1)")
 
 
@@ -199,7 +215,13 @@ def plan(profiles: dict, pid: str, book: dict, rpc_url: str, replace: bool) -> d
     if not (isinstance(g, str) and HASH.fullmatch(g)):
         raise Refused(f"profile {pid}: genesisHash is not set (run scripts/network-cut.py fill --apply first)")
     if book.get("chainId") != cid:
-        raise Refused(f"book chainId {book.get('chainId')} is not the profile's {cid}")
+        raise Refused(f"book chainId {shown(book.get('chainId'))} is not the profile's {cid}")
+    bg = book.get("genesisHash")
+    if bg is not None:
+        if not (isinstance(bg, str) and HASH.fullmatch(bg)):
+            raise Refused(f"book genesisHash {shown(bg)} is not a block hash")
+        if bg.lower() != g.lower():
+            raise Refused(f"book genesisHash {bg} is not the profile's {g}: this is another network's book")
     found = book_pins(book)
 
     check_rpc_url(rpc_url)
@@ -252,6 +274,7 @@ def write_atomic(path: Path, data: dict) -> None:
 
 
 def cmd_fill(a) -> None:
+    check_rpc_url(a.rpc)
     path = Path(a.profiles)
     try:
         profiles = json.loads(path.read_text())
