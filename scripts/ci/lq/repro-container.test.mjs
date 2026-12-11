@@ -96,6 +96,22 @@ describe("the container recipe pins everything that compiles", () => {
     expect(run).toMatch(/apt-cache madison "\$p"/);
     expect(run).toMatch(/exit 1/);
   });
+  // REVIEWER-C2 nit on core #1670: a version check that saw no packages would pass vacuously.
+  it("the snapshot-version check fails if dpkg-query lists nothing or too little", () => {
+    const flat = recipe().replace(/\s*\\\n\s*/g, " ");
+    const run = flat.slice(flat.indexOf("RUN set -eu;"), flat.indexOf("rm -rf /var/lib/apt/lists/*\n"));
+    const list = run.indexOf('pkgs="$(dpkg-query -W');
+    const floor = run.search(/\[ "\$n" -ge (\d+) \] \|\| \{[^}]*exit 1; \}/);
+    const loop = run.indexOf('bad="$(printf');
+    expect(list).toBeGreaterThan(0);
+    expect(floor).toBeGreaterThan(list);
+    expect(loop).toBeGreaterThan(floor);
+    expect(Number(run.match(/\[ "\$n" -ge (\d+) \]/)[1])).toBeGreaterThanOrEqual(100);
+    // The count cannot abort the step silently under set -e when it is 0.
+    expect(run).toMatch(/grep -c \. \|\| true\)"/);
+    for (const p of ["clang-18", "libssl-dev", "nodejs", "ca-certificates"]) expect(run).toContain(p);
+    expect(run).toMatch(/for p in clang-18 libssl-dev nodejs ca-certificates; do/);
+  });
   // core #1672 (3 runs): snapshot.ubuntu.com answered 503 past apt's own 8 retries and failed the
   // image. Every apt call that fetches from the snapshot runs in a bounded retry with backoff; the
   // install steps download first (retried; the cache keeps what already arrived), then install
