@@ -309,6 +309,11 @@ fe0589a0280cb38497004215857f226e4a02761ab3763f4da4b88b29f13b267a  hermes-aarch64
 60a9b3bd8fe57b9adbf6d7331c5c40e2d9c949ba5113ae8254bf48500b0572c9  hermes-x86_64-unknown-linux-gnu-e8008c363916-sha256-4ca9d6e0cef00787a7263c2bd429dd41cda9c3f9511ce5fe50cb4aa79a67f72f.PROVENANCE.txt
 a8756be8e8db59104c000c43c60ad31519d574e8a32666198d75c2c1346804e9  hermes-aarch64-unknown-linux-gnu-e8008c363916
 63337cd94a302d65c9a45672e3c4cb601a33aea8e617f9aeb3ab54e1ad706642  hermes-aarch64-unknown-linux-gnu-e8008c363916.PROVENANCE.txt
+# 2026-12-11 (B-6): hermes e8008c36 for Windows, from release-windows.yml run 48726400862 (windows-2022, win22/20261207.389.1,
+# rustc 1.98.1, --locked, static CRT, dry_run_stage=build on this branch); its record is that run's hermes.provenance.
+# Owner-approved upload (new names only), verified by download. Smoke run owed (smoke=false).
+f278d5bfc6e936a23576ededba672757494ea941d3ca32026d72136ecc62c15f  hermes-x86_64-pc-windows-msvc-e8008c363916
+c40278690931c47a8ba0e45426ef7c179e8fcb29555fbfee55f9089a2badfe75  hermes-x86_64-pc-windows-msvc-e8008c363916.PROVENANCE.txt
 # 2026-12-07 (L0-WP18e): node-agent moves to CitrateNetwork/citrate-node-agent 5f08a58a (P-TLS hybrid X25519MLKEM768 first, node-agent #17, plus serde_json 1.0.157 RUSTSEC-2026-0649/0650 #18; also #15 r1007 root address book, #16 fail-closed bid pricing). Built and fingerprinted on GitHub-hosted
 # runners by .github/workflows/sidecar-pins.yml run 47806282901: macOS on macos-15, Linux x86_64 on ubuntu-22.04, Linux aarch64 on
 # ubuntu-24.04-arm; rustc 1.96.0, --locked, two clean builds with the same bytes each; each PROVENANCE record is pinned next
