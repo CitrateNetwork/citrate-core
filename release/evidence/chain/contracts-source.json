@@ -2,9 +2,9 @@
   "$comment": "LQ-WP11 citation: the citrate-chain commits the contract files Core ships came from (release/chain-touch.json contract_evidence). A PR that changes src-tauri/addresses/40204.json, 40204.canonical.json, src-tauri/abis/40204.system-abis.json, src-tauri/abis/signatures.json or the network cut addressBookSha256 changes this file in the same PR. ref is the V60-GEN freeze tag v060-contracts-freeze (it must peel to chain_commit) or r1007-book (chain_commit must be in that section's contract_evidence.r1007_commits list). Each ABI file's chainRev must be exactly the full abis.chain_commit. lq / chain-touch fetches contracts/addresses/40204.json at book.chain_commit and recomputes addressBookSha256.",
   "version": 1,
   "book": {
-    "chain_commit": "02aa3f89a5da26e9cc81ed55ea479ac348813bd9",
-    "ref": "r1007-book",
-    "why": "citrate-chain #466: the root contracts/addresses/40204.json is the live r1007 book; sha256 1b908e56f99ef14e0fe260d27e0ce837200ee4bb0884771b5a007ec66a93ca96"
+    "chain_commit": "db6981ac668b3235fa982be22d0b082db23b617d",
+    "ref": "v060-contracts-freeze",
+    "why": "citrate-chain #653 (the TOK1B network cut, CUT_REV): the root contracts/addresses/40204.json is the TOK1B block-0 book (X22 shape, bookKind tok1b, genesis 0xe369690404ec); sha256 1496cef3522f169b6cd517f1ca7e0b8d5286bd2c34e22c7eec079a6337a20655"
   },
   "abis": {
     "chain_commit": "a53bac644665a992bf871831250af7354fd69512",

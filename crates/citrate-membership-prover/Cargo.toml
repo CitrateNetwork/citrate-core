@@ -16,7 +16,7 @@ edition = "2021"
 publish = false
 
 [dependencies]
-citrate-stark = { git = "https://github.com/CitrateNetwork/citrate-chain.git", rev = "7f34881ec7115c8766da0c5205d4bead0b7d5ca6", features = ["parallel"] }
+citrate-stark = { git = "https://github.com/CitrateNetwork/citrate-chain.git", rev = "db6981ac668b3235fa982be22d0b082db23b617d", features = ["parallel"] }
 rayon = "1"
 zeroize = { version = "1", features = ["derive"] }
 rand = "0.8"

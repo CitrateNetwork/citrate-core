@@ -1,6 +1,6 @@
 {
   "_comment": "The network profiles this build knows (K6 network switch). ONE source for chain id, genesis, node network, RPC, explorer, faucet, bootnodes, address book (path and the sha256 of the canonical book it came from) and the minimum node chain rev, read by the Rust side (src-tauri/src/network_profile.rs) and the webview (src/network/profile.ts). `active` is the network this build targets. A value that is not known yet is null and named in `pending` with what sets it; it is never a placeholder. A profile with any null field is not ready, and the app refuses to start a node or sign against it. `genesisProfile` is the `[chain] genesis_profile` the app writes into the node config; it chooses the block 0 the node builds and must be a key of `nodeGenesisProfiles`. `nodeGenesisProfiles` lists the genesis profiles the bundled node (scripts/build-sidecar.sh MIN_CHAIN_REV) builds: `genesisHash` is the block 0 it builds on chain 40204 (a profile naming it must have that genesis), `nodeDefault` says the node also builds it when the config names no genesis profile, and `compiledActivations` says the genesis compiles its ValidatorRegistry and activation height, so the app passes no CITRATE_VALIDATOR_* override (the node refuses one that differs). Optional per-profile keys: `memberPruneRetain` (blocks a member node keeps; the chain store is pruned to that many, never fewer than the 10,000-block undo window, ADR CV-7a; absent = full history) `retired` (why the network is retired: the profile stays known so a data dir from it can be named and set aside, but it is refused like an unset one) and `nodeCheckpoint` (`interval`, `committeeSize`, `voteDepth`: the `[checkpoint]` values the node config repeats on a genesis that compiles them, which the node refuses to start without; written by the cut from its `chainParams`; absent = the template's section). The r1007 genesis cut fills the r1007 profile from release/network-cut.json (scripts/network-cut.py). `payoutsOpen` (G-SEC PAY-14; absent = false) says whether FL payouts are open on the network; it takes effect only where `flCodePins` (G-SEC PAY-11) pins each FL contract's address and keccak256 of its runtime code (from the network's root book, CV-12) and the live code matches, checked in Rust before payouts open and before each FL signature (src-tauri payouts gate, kit/src/payouts_gate.rs). A contract not on the network has a null address and codeHash and a `pending` reason.",
-  "active": "r1007",
+  "active": "genesis-2026-12",
   "nodeGenesisProfiles": {
     "testnet_beta": {
       "genesisHash": "0x1dcfc4909dd9fdcb0f03c823d627e4b2032cc86bef5fc4561030d6c64b9775f1",
@@ -14,6 +14,11 @@
     },
     "r1007": {
       "genesisHash": "0xcf68634502b4fca1e977ac8dd35aa006bb40c04208d5cd55f1c2b508bba96631",
+      "nodeDefault": false,
+      "compiledActivations": true
+    },
+    "tok1b": {
+      "genesisHash": "0xe369690404ecbcaeeeca7e9706ee0398e25c8d35e49c9752ff3fa94fdcdff82e",
       "nodeDefault": false,
       "compiledActivations": true
     }
@@ -114,34 +119,85 @@
         "interval": 50,
         "committeeSize": 100,
         "voteDepth": 3
-      }
+      },
+      "retired": "replaced by the TOK1B genesis in 0.6.0 (the network reroll); a 0.5.x node data dir on r1007 is set aside as chain.r1007.bak"
     },
     "genesis-2026-12": {
       "label": "Citrate network (genesis 2026-12-01)",
-      "chainId": null,
-      "genesisHash": null,
-      "genesisProfile": null,
-      "nodeNetwork": null,
-      "rpcUrl": null,
-      "explorerUrl": null,
-      "faucetUrl": null,
-      "bootnodes": null,
-      "addressBook": null,
-      "addressBookSha256": null,
-      "minChainRev": null,
+      "chainId": 40204,
+      "genesisHash": "0xe369690404ecbcaeeeca7e9706ee0398e25c8d35e49c9752ff3fa94fdcdff82e",
+      "genesisProfile": "tok1b",
+      "nodeNetwork": "testnet",
+      "rpcUrl": "https://rpc.citrate.ai",
+      "explorerUrl": "https://explorer.citrate.ai",
+      "faucetUrl": "https://faucet.citrate.ai",
+      "bootnodes": [
+        "noise_f356d3ebb07371eaad371b3960272f9d58fc457cde409c34549ef03776b78141@boot1.citrate.ai:30303",
+        "noise_4ed281386422f6a65b92d8760d24baa82bb1b476e9dd3e21d5a070d026802c07@boot2.citrate.ai:30303",
+        "noise_2b4924671e0babc9f52eb1695c72141a9c639e17ad95a2a2d2a715eae34a420e@boot3.citrate.ai:30303",
+        "noise_6ee549718d522c9ccc122585dfedef72aea8df24f4a2bb0264e7658a91118b4a@rpc.citrate.ai:30303"
+      ],
+      "addressBook": "addresses/40204.json",
+      "addressBookSha256": "1496cef3522f169b6cd517f1ca7e0b8d5286bd2c34e22c7eec079a6337a20655",
+      "minChainRev": "db6981ac668b3235fa982be22d0b082db23b617d",
       "memberPruneRetain": 10000,
-      "pending": {
-        "chainId": "owner decision D1 in the C2 genesis spec (recommended: keep 40204)",
-        "genesisHash": "recorded at the genesis cut",
-        "genesisProfile": "the citrate-chain genesis profile the genesis node build compiles (chain work item G1), added to nodeGenesisProfiles with its block 0",
-        "nodeNetwork": "the explicit genesis profile name from chain work item G1 (C2 decision D10)",
-        "rpcUrl": "chain team, with the fleet for the new genesis",
-        "explorerUrl": "chain team, with the explorer reindex for the new genesis",
-        "faucetUrl": "chain team, faucet policy D6",
-        "bootnodes": "chain team, from the bootnodes of the new genesis fleet (Join 7)",
-        "addressBook": "the address book generated after the genesis contract deploy (frozen at rehearsal 1)",
-        "addressBookSha256": "the sha256 of the canonical address book frozen at the genesis contract deploy",
-        "minChainRev": "the citrate-chain rev of the node built for the genesis"
+      "pending": {},
+      "nodeCheckpoint": {
+        "interval": 50,
+        "committeeSize": 100,
+        "voteDepth": 3
+      },
+      "pqAccounts": {
+        "entryPoint": "0x6d4179b8d1e8a0e66eefd1726782aaf7f519019c",
+        "factory": "0x24f277ecf319748da2bf58b217b3de9009b0fa5b",
+        "implementation": "0x9a3086fe346a8da51e17a2d89e36d5e74fdee4d8",
+        "paymaster": "0x3a515eed7191df0f8b453ecd974b6551c9a7d258",
+        "bundlerUrl": "https://bundler.citrate.ai/rpc",
+        "sponsorUrl": "https://bundler.citrate.ai/paymaster"
+      },
+      "starkMembership": {
+        "verifierPrecompile": "0x0000000000000000000000000000000000000131",
+        "airId": 2,
+        "paramSet": "KB8-K384-SHA3_384-R8-Q140-QP20-BP10-A2-IB",
+        "mintContract": "0xb35848ea81b1070849641d382b6052b486c7ad3c",
+        "attestorRegistry": "0x5bf351473d0cb68806325e97d617e1ff68b8e87a",
+        "credScope": 1,
+        "registryFromBlock": 0
+      },
+      "flCoordinator": {
+        "url": "https://fl.citrate.ai",
+        "operator": "Citrate",
+        "operatorAddress": "0xd76a68a7d491fde6404b5f2ce596382f146b398c",
+        "operatorMldsaPub": null
+      },
+      "payoutsOpen": true,
+      "flCodePins": {
+        "WorkMarket": {
+          "address": "0x8e7669f170bd20df8af7f6d73a36873d85ad6bb3",
+          "codeHash": "0xa314592c0565a60ca564ec029fc0a57b3b5c34162ec5363a14b39e0336343b1e"
+        },
+        "FLRoundVerifier": {
+          "address": "0x4b3bb025d8ad5fa99aeb086c0cbeb314e610c070",
+          "codeHash": "0x6acdc488e141b5ac75e5eef48e87ffe9bbc1023fc5042aea348fff784ebf187e"
+        },
+        "FederatedRoundLedger": {
+          "address": "0x3c3c3f978cf13888d57caa63fe14b24b1470f55e",
+          "codeHash": "0x542a2cb3ea0febdf15ecd02774af4d7765d7e6c3e9558cb9b00305fb3bc28455"
+        },
+        "DatasetRegistry": {
+          "address": "0xc327a049a5921802c11f3489b9ab2694e2747925",
+          "codeHash": "0xfa71f7e34bc8b9b508d1465c981d82bfab637844098526d2732d98589523438a"
+        },
+        "PatronageLedger": {
+          "address": null,
+          "codeHash": null,
+          "pending": "not in the genesis-2026-12 root book; pinned when it is deployed there"
+        },
+        "LoRAFactory": {
+          "address": null,
+          "codeHash": null,
+          "pending": "not in the genesis-2026-12 root book; pinned when it is deployed there"
+        }
       }
     }
   }
