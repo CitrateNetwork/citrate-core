@@ -199,6 +199,110 @@ describe("fill flCodePins from the root book and the live chain", () => {
     expect(r.stderr).toMatch(/eth_chainId/);
   });
 
+  it("creates flCodePins on a profile that has none yet (the genesis-2026-12 shape the network cut leaves)", async () => {
+    const p = profiles();
+    delete p.profiles["genesis-2026-12"].flCodePins;
+    write(profilesPath, p);
+    write(bookPath, tok1bBook({ WorkMarket: addr("d1"), FederatedRoundLedger: addr("d2") }));
+    const r = await fill();
+    expect(r.code, r.stderr).toBe(0);
+    const pins = read(profilesPath).profiles["genesis-2026-12"].flCodePins;
+    expect(Object.keys(pins)).toEqual(NAMES);
+    expect(pins.WorkMarket.address).toBe(addr("d1"));
+    expect(pins.FederatedRoundLedger.address).toBe(addr("d2"));
+    expect(pins.LoRAFactory).toEqual({ address: null, codeHash: null, pending: expect.stringMatching(/not in the genesis-2026-12 root book/) });
+  });
+
+  it("refuses an flCodePins that names other contracts, writing nothing", async () => {
+    const p = profiles();
+    delete p.profiles["genesis-2026-12"].flCodePins.LoRAFactory;
+    write(profilesPath, p);
+    write(bookPath, tok1bBook({ WorkMarket: addr("d1") }));
+    const before = fs.readFileSync(profilesPath, "utf8");
+    const r = await fill();
+    expect(r.code).not.toBe(0);
+    expect(r.stderr).toMatch(/flCodePins must name exactly/);
+    expect(fs.readFileSync(profilesPath, "utf8")).toBe(before);
+  });
+
+  it("refuses one FL name at two different addresses across book sections; one address repeated is fine", async () => {
+    write(profilesPath, profiles());
+    write(bookPath, { ...tok1bBook({ WorkMarket: addr("d1") }), planned: { WorkMarket: addr("d2") } });
+    const before = fs.readFileSync(profilesPath, "utf8");
+    let r = await fill();
+    expect(r.code).not.toBe(0);
+    expect(r.stderr).toMatch(/WorkMarket.*contracts.*planned/);
+    expect(fs.readFileSync(profilesPath, "utf8")).toBe(before);
+    write(bookPath, { ...tok1bBook({ WorkMarket: addr("d1") }), planned: { WorkMarket: "0x" + "D1".repeat(20) } });
+    r = await fill();
+    expect(r.code, r.stderr).toBe(0);
+    expect(read(profilesPath).profiles["genesis-2026-12"].flCodePins.WorkMarket.address).toBe(addr("d1"));
+  });
+
+  it("never prints the RPC URL or a raw, unbounded server error (a URL can carry a credential)", async () => {
+    write(profilesPath, profiles());
+    write(bookPath, tok1bBook({ WorkMarket: addr("d1") }));
+    // An unreachable RPC whose URL carries a test-only path secret.
+    const dead = "http://127.0.0.1:1/k-test-secret-path";
+    let r = await run(["fill", "genesis-2026-12", "--book", bookPath, "--rpc", dead, "--profiles", profilesPath]);
+    expect(r.code).not.toBe(0);
+    expect(r.stderr).toMatch(/eth_chainId/);
+    expect(r.stderr).not.toMatch(/k-test-secret-path/);
+    // A server that answers with a long error full of control bytes.
+    const noisy = http.createServer((req, res) => {
+      req.resume();
+      req.on("end", () => {
+        res.setHeader("content-type", "application/json");
+        res.end(JSON.stringify({ jsonrpc: "2.0", id: 1, error: { code: -32000, message: "\u001b[31m" + "x".repeat(5000) } }));
+      });
+    });
+    await new Promise((ok) => noisy.listen(0, "127.0.0.1", ok));
+    try {
+      const url = `http://127.0.0.1:${noisy.address().port}/k-test-secret-path`;
+      r = await run(["fill", "genesis-2026-12", "--book", bookPath, "--rpc", url, "--profiles", profilesPath]);
+    } finally {
+      await new Promise((ok) => noisy.close(ok));
+    }
+    expect(r.code).not.toBe(0);
+    expect(r.stderr).toMatch(/eth_chainId/);
+    expect(r.stderr).not.toMatch(/k-test-secret-path/);
+    expect(r.stderr).not.toMatch(/\u001b/);
+    expect(r.stderr.length).toBeLessThan(600);
+  });
+
+  it("refuses a plain-http RPC that is not loopback, before asking it anything", async () => {
+    write(profilesPath, profiles());
+    write(bookPath, tok1bBook({ WorkMarket: addr("d1") }));
+    const r = await run(["fill", "genesis-2026-12", "--book", bookPath, "--rpc", "http://rpc.example.invalid", "--profiles", profilesPath]);
+    expect(r.code).not.toBe(0);
+    expect(r.stderr).toMatch(/--rpc must be https/);
+  });
+
+  it("fills the repo's genesis-2026-12 profile as the network cut leaves it, and network-profile.py check accepts the pins", async () => {
+    const real = read(path.join(repo, "src-tauri/network/profiles.json"));
+    const p = real.profiles["genesis-2026-12"];
+    // Test-only stand-ins for the chain id and genesis the network cut writes before the pins (it
+    // also drops their pending reasons). The profile keeps whatever flCodePins it has (none today).
+    Object.assign(p, { chainId: p.chainId ?? 40204, genesisHash: p.genesisHash ?? GENESIS });
+    chain.genesis = p.genesisHash;
+    if (p.pending) {
+      delete p.pending.chainId;
+      delete p.pending.genesisHash;
+    }
+    write(profilesPath, real);
+    write(bookPath, tok1bBook({ WorkMarket: addr("d1"), FederatedRoundLedger: addr("d2") }));
+    const r = await fill();
+    expect(r.code, r.stderr).toBe(0);
+    const c = await new Promise((resolve) => {
+      execFile("python3", ["-I", path.join(here, "network-profile.py"), "check", "--profiles", profilesPath], (err, stdout, stderr) => {
+        resolve({ code: err ? 1 : 0, out: stdout + stderr });
+      });
+    });
+    expect(c.code, c.out).toBe(0);
+    expect(c.out).toMatch(/network-profile check: OK/);
+    expect(read(profilesPath).profiles["genesis-2026-12"].flCodePins.FederatedRoundLedger.address).toBe(addr("d2"));
+  });
+
   it("writes the file in the repo's format (indent 2, trailing newline) and changes only flCodePins", async () => {
     const real = read(path.join(repo, "src-tauri/network/profiles.json"));
     const p = real.profiles["genesis-2026-12"];

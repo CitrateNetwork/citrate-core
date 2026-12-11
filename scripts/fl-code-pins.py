@@ -13,11 +13,15 @@ the live chain serves, never by hand and never carried over from the previous ne
 fill <profile> --book <canonical book> --rpc <url> [--replace] [--check] [--profiles <file>]
 
     Checks first, writes nothing unless every check passes:
-      * the profile exists, names exactly the six FL contracts in flCodePins, and has its chainId
-        and genesisHash set (the network cut writes the genesis before the pins);
-      * the RPC answers eth_chainId with the profile's chain id and block 0 with its genesisHash;
+      * the profile exists and has its chainId and genesisHash set (the network cut writes the
+        genesis before the pins); its flCodePins, when present, names exactly the six FL contracts
+        (a profile with no flCodePins yet, as the network cut leaves genesis-2026-12, gets all six);
+      * --rpc is https (plain http only to 127.0.0.1, for tests), answers eth_chainId with the
+        profile's chain id and block 0 with its genesisHash; a failure never prints the URL (it
+        can carry a credential) and server text is cut short and stripped of control bytes;
       * the book's chainId is the profile's; a book entry for an FL name that is not 0x + 40 hex
-        refuses (never read as "not deployed"); no two FL contracts share an address;
+        refuses (never read as "not deployed"); one FL name at two different addresses across the
+        book's sections refuses; no two FL contracts share an address;
       * every address the book carries has code on the chain; its pin is keccak256(code);
       * a pin that is already set is replaced only with --replace.
     A contract the book does not carry stays unpinned (address and codeHash null) with the reason
@@ -37,6 +41,7 @@ import os
 import re
 import sys
 import tempfile
+import urllib.parse
 import urllib.request
 from pathlib import Path
 
@@ -48,6 +53,8 @@ SECTIONS = ("contracts", "aaStack", "planned")
 ADDR = re.compile(r"0x[0-9a-fA-F]{40}")
 HASH = re.compile(r"0x[0-9a-fA-F]{64}")
 HEX = re.compile(r"0x([0-9a-fA-F]{2})*")
+CONTROL = re.compile("[\u0000-\u001f\u007f-\u009f\u200e\u200f\u202a-\u202e\u2066-\u2069]")
+SHOWN = 160  # at most this many characters of anything the RPC said
 
 
 class Refused(Exception):
@@ -111,6 +118,26 @@ def keccak256(data: bytes) -> bytes:
 # ---------------------------------------------------------------------------------------------
 
 
+def shown(x, url: str = "") -> str:
+    """What the RPC said, safe to print: never the URL, no control bytes, at most SHOWN characters."""
+    t = x if isinstance(x, str) else repr(x)
+    if url:
+        t = t.replace(url, "<rpc>")
+    t = CONTROL.sub("?", t)
+    return t if len(t) <= SHOWN else t[:SHOWN] + "...(cut)"
+
+
+def check_rpc_url(url: str) -> None:
+    u = urllib.parse.urlsplit(url)
+    if not (u.scheme == "https" or (u.scheme == "http" and u.hostname == "127.0.0.1")):
+        raise Refused("--rpc must be https (plain http only to 127.0.0.1)")
+
+
+class _NoRedirect(urllib.request.HTTPRedirectHandler):
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        raise Refused(f"--rpc redirected ({code}); give the RPC's own URL")
+
+
 def rpc(url: str, method: str, params: list):
     req = urllib.request.Request(
         url,
@@ -118,28 +145,35 @@ def rpc(url: str, method: str, params: list):
         headers={"content-type": "application/json"},
     )
     try:
-        with urllib.request.urlopen(req, timeout=20) as r:
-            body = json.load(r)
-    except (OSError, ValueError) as e:
-        raise Refused(f"{method} on {url}: {e}")
-    if "error" in body:
-        raise Refused(f"{method} failed: {body['error']}")
-    return body.get("result")
+        with urllib.request.build_opener(_NoRedirect).open(req, timeout=20) as r:
+            body = json.loads(r.read(1 << 24))
+    except Refused:
+        raise
+    except Exception as e:  # noqa: BLE001 - any failure to ask the chain refuses
+        raise Refused(f"--rpc {method} failed: {shown(str(e), url)}")
+    if not isinstance(body, dict) or body.get("error") is not None or "result" not in body:
+        why = body.get("error") if isinstance(body, dict) else body
+        raise Refused(f"--rpc {method} answered no result: {shown(why, url)}")
+    return body["result"]
 
 
 def book_pins(book: dict) -> dict:
     """FL name -> lowercased address for every FL name the book carries; refuses a malformed one."""
-    found, bad = {}, []
+    found, where, bad, clash = {}, {}, [], []
     for section in SECTIONS:
         for name, a in (book.get(section) or {}).items():
             if name not in FL_NAMES:
                 continue
             if not (isinstance(a, str) and ADDR.fullmatch(a)) or int(a, 16) == 0:
-                bad.append(f"{section}.{name} = {a!r}")
-            else:
-                found.setdefault(name, a.lower())
+                bad.append(f"{section}.{name} = {shown(a)}")
+            elif name in found and found[name] != a.lower():
+                clash.append(f"{name} is {found[name]} in {where[name]} but {a.lower()} in {section}")
+            elif name not in found:
+                found[name], where[name] = a.lower(), section
     if bad:
         raise Refused("not an address in the book: " + ", ".join(bad))
+    if clash:
+        raise Refused("the book names one FL contract at two addresses: " + "; ".join(clash))
     seen = {}
     for name, a in found.items():
         if a in seen:
@@ -153,6 +187,9 @@ def plan(profiles: dict, pid: str, book: dict, rpc_url: str, replace: bool) -> d
     if not isinstance(p, dict):
         raise Refused(f"profile {pid!r} is not in the profiles file")
     pins = p.get("flCodePins")
+    if pins is None:
+        # The network cut leaves a new profile (genesis-2026-12) without the key; this fills it.
+        pins = {name: None for name in FL_NAMES}
     if not isinstance(pins, dict) or sorted(pins) != sorted(FL_NAMES):
         raise Refused(f"profile {pid}: flCodePins must name exactly {FL_NAMES}")
     cid = p.get("chainId")
@@ -165,16 +202,17 @@ def plan(profiles: dict, pid: str, book: dict, rpc_url: str, replace: bool) -> d
         raise Refused(f"book chainId {book.get('chainId')} is not the profile's {cid}")
     found = book_pins(book)
 
+    check_rpc_url(rpc_url)
     raw = rpc(rpc_url, "eth_chainId", [])
-    try:
-        live = int(raw, 16)
-    except (TypeError, ValueError):
-        raise Refused(f"{rpc_url} answered eth_chainId with {raw!r}")
+    if not (isinstance(raw, str) and re.fullmatch(r"0x[0-9a-fA-F]{1,16}", raw)):
+        raise Refused(f"--rpc answered eth_chainId with {shown(raw, rpc_url)}")
+    live = int(raw, 16)
     if live != cid:
-        raise Refused(f"{rpc_url} is chain {live}, not {cid}")
-    b0 = (rpc(rpc_url, "eth_getBlockByNumber", ["0x0", False]) or {}).get("hash", "")
+        raise Refused(f"--rpc is chain {live}, not {cid}")
+    blk = rpc(rpc_url, "eth_getBlockByNumber", ["0x0", False])
+    b0 = blk.get("hash", "") if isinstance(blk, dict) else ""
     if not isinstance(b0, str) or b0.lower() != g.lower():
-        raise Refused(f"{rpc_url} serves block 0 {b0}, not the profile's {g}")
+        raise Refused(f"--rpc serves block 0 {shown(b0, rpc_url)}, not the profile's {g}")
 
     new = {}
     for name in FL_NAMES:
@@ -187,7 +225,7 @@ def plan(profiles: dict, pid: str, book: dict, rpc_url: str, replace: bool) -> d
         a = found[name]
         code = rpc(rpc_url, "eth_getCode", [a, "latest"])
         if not (isinstance(code, str) and HEX.fullmatch(code)) or code in ("0x", "0x0"):
-            raise Refused(f"no code on {rpc_url} at {name} {a}")
+            raise Refused(f"no code on the --rpc chain at {name} {a}")
         h = "0x" + keccak256(bytes.fromhex(code[2:])).hex()
         pin = {"address": a, "codeHash": h}
         if old.get("address") is not None and (old.get("address"), old.get("codeHash")) != (a, h) and not replace:
