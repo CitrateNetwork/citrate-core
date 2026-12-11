@@ -7,8 +7,8 @@
     "why": "citrate-chain #653 (the TOK1B network cut, CUT_REV): the root contracts/addresses/40204.json is the TOK1B block-0 book (X22 shape, bookKind tok1b, genesis 0xe369690404ec); sha256 1496cef3522f169b6cd517f1ca7e0b8d5286bd2c34e22c7eec079a6337a20655"
   },
   "abis": {
-    "chain_commit": "a53bac644665a992bf871831250af7354fd69512",
-    "ref": "r1007-book",
-    "why": "tag r1007-genesis; scripts/gen-system-abis.mjs compiled the system ABIs at chainRev a53bac64"
+    "chain_commit": "db6981ac668b3235fa982be22d0b082db23b617d",
+    "ref": "v060-contracts-freeze",
+    "why": "scripts/gen-system-abis.mjs compiled the system ABIs (ABI-only solc 0.8.36) from citrate-chain contracts at db6981ac (#653, the TOK1B network cut) against the TOK1B canonical book"
   }
 }
