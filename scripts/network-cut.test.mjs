@@ -761,6 +761,12 @@ describe("the staged TOK1B cut (release/network-cut.tok1b.json)", SLOW, () => {
       expect(staged[k], k).toBeNull();
     }
     expect(Object.values(staged.node)).toEqual([null, null, null]);
+    // Lead 2026-12-10: the chainParams reason names chain#653's TOK1B parameters (1 s slots, the
+    // 50-block checkpoint) and the reroll-day source (the node's start-up line via
+    // --chain-params-log), not the stale "12 s checkpoint step".
+    expect(staged.pending.chainParams).not.toMatch(/12 s/);
+    expect(staged.pending.chainParams).toMatch(/1 s slots/);
+    expect(staged.pending.chainParams).toMatch(/--chain-params-log/);
     // The shipped cut is still r1007's until the reroll.
     expect(SHIPPED.profile).toBe("r1007");
   });
@@ -834,5 +840,94 @@ describe("the staged TOK1B cut (release/network-cut.tok1b.json)", SLOW, () => {
     expect(after.profiles["genesis-2026-12"]).toMatchObject({ chainId: 40204, genesisHash: T_TOK1B_GENESIS, genesisProfile: "tok1b", pending: {} });
     expect(after.profiles.r1007.retired).toMatch(/TOK1B/);
     expect(json("release/network-cut.json").pending).toEqual({});
+  });
+});
+
+// Reroll day (lead 2026-12-10): the cut's chainParams come from the node build of chainRev, which
+// logs them at start-up as "Genesis chain parameters: name=value,..." (citrate-chain
+// GenesisChainParams::render, node/src/main.rs). `fill --chain-params-log <node log>` reads that
+// line instead of a hand copy. Every value is a u64 written as an exact integer: the TOK1B genesis
+// compiles validator_activation_height = u64::MAX (chain#653 TOK1B_NO_LEGACY_VALIDATOR_SET), which a
+// JS number cannot hold, so these tests compare the cut file's TEXT, never a JSON.parse of it.
+describe("fill --chain-params-log: chainParams from the node's own start-up line", SLOW, () => {
+  const U64_MAX = "18446744073709551615";
+  // chain#653 TOK1B_CHAIN_PARAMS, in GenesisChainParams::render order.
+  const TOK1B_LINE =
+    "slot_duration_secs=1,max_future_drift_secs=15,pruning_depth=10000,undo_window=10000,ghostdag_k=18," +
+    "max_parents=10,merge_depth=100,checkpoint_interval=50,committee_size=100,checkpoint_vote_depth=3," +
+    `include_gas_limit=30000000,accept_gas_limit=60000000,validator_activation_height=${U64_MAX}`;
+  const logWith = (...paramLines) => {
+    const f = path.join(root, "node-start.log");
+    const lines = [
+      "2026-12-10T21:00:00.000000Z  INFO citrate: Citrate node starting",
+      ...paramLines.map((p) => `2026-12-10T21:00:00.100000Z  INFO citrate: Genesis chain parameters: ${p}`),
+      "2026-12-10T21:00:00.200000Z  INFO citrate: slot=1s",
+    ];
+    fs.writeFileSync(f, lines.join("\n") + "\n");
+    return f;
+  };
+  const emptyValues = () => {
+    const f = path.join(root, "cut-values.json");
+    fs.writeFileSync(f, "{}");
+    return f;
+  };
+  const cutText = () => rd("release/network-cut.json");
+
+  it("fills all 13 parameters from the log, u64::MAX exactly, and clears chainParams from pending", () => {
+    const r = py(["fill", "--values", emptyValues(), "--chain-params-log", logWith(TOK1B_LINE), "--root", root]);
+    expect(r.code, r.err).toBe(0);
+    const t = cutText();
+    expect(t).toMatch(new RegExp(`"validator_activation_height": ${U64_MAX}\\b`));
+    expect(t).toMatch(/"slot_duration_secs": 1,/);
+    expect(t).toMatch(/"checkpoint_interval": 50,/);
+    expect(t).toMatch(/"accept_gas_limit": 60000000,/);
+    expect(Object.keys(json("release/network-cut.json").pending)).not.toContain("chainParams");
+    expect(py(["check", "--root", root, "--cut-only"]).code).toBe(0);
+  });
+
+  it("the same line logged on every restart is one value; a values file may repeat it exactly", () => {
+    const f = path.join(root, "cut-values.json");
+    fs.writeFileSync(f, `{"chainParams": {${TOK1B_LINE.split(",").map((kv) => `"${kv.split("=")[0]}": ${kv.split("=")[1]}`).join(", ")}}}`);
+    const r = py(["fill", "--values", f, "--chain-params-log", logWith(TOK1B_LINE, TOK1B_LINE), "--root", root]);
+    expect(r.code, r.err).toBe(0);
+    expect(cutText()).toMatch(new RegExp(`"validator_activation_height": ${U64_MAX}\\b`));
+  });
+
+  const refusals = [
+    ["a log without the line", () => logWith(), /Genesis chain parameters/],
+    ["a line missing a parameter", () => logWith(TOK1B_LINE.replace(",checkpoint_vote_depth=3", "")), /checkpoint_vote_depth/],
+    ["a line with an unknown parameter", () => logWith(TOK1B_LINE + ",block_time=2"), /block_time/],
+    ["a non-integer value", () => logWith(TOK1B_LINE.replace("committee_size=100", "committee_size=1e2")), /committee_size/],
+    ["a value above u64::MAX", () => logWith(TOK1B_LINE.replace(U64_MAX, "18446744073709551616")), /validator_activation_height/],
+    ["two different lines (two genesis builds in one log)", () => logWith(TOK1B_LINE, TOK1B_LINE.replace("merge_depth=100", "merge_depth=99")), /differ/],
+  ];
+  for (const [what, log, msg] of refusals) {
+    it(`refuses ${what} and writes nothing`, () => {
+      const before = snapshot();
+      const r = py(["fill", "--values", emptyValues(), "--chain-params-log", log(), "--root", root]);
+      expect(r.code).not.toBe(0);
+      expect(r.err).toMatch(msg);
+      expect(snapshot()).toEqual(before);
+    });
+  }
+
+  it("refuses a values file whose chainParams differ from the node's line, and writes nothing", () => {
+    const f = path.join(root, "cut-values.json");
+    fs.writeFileSync(f, `{"chainParams": {${TOK1B_LINE.replace("ghostdag_k=18", "ghostdag_k=16").split(",").map((kv) => `"${kv.split("=")[0]}": ${kv.split("=")[1]}`).join(", ")}}}`);
+    const before = snapshot();
+    const r = py(["fill", "--values", f, "--chain-params-log", logWith(TOK1B_LINE), "--root", root]);
+    expect(r.code).not.toBe(0);
+    expect(r.err).toMatch(/node.*log|differ/);
+    expect(snapshot()).toEqual(before);
+  });
+
+  it("a values file alone may not carry a parameter above u64::MAX either", () => {
+    const f = path.join(root, "cut-values.json");
+    fs.writeFileSync(f, `{"chainParams": {${TOK1B_LINE.replace(U64_MAX, "18446744073709551616").split(",").map((kv) => `"${kv.split("=")[0]}": ${kv.split("=")[1]}`).join(", ")}}}`);
+    const before = snapshot();
+    const r = py(["fill", "--values", f, "--root", root]);
+    expect(r.code).not.toBe(0);
+    expect(r.err).toMatch(/validator_activation_height.*u64/);
+    expect(snapshot()).toEqual(before);
   });
 });
