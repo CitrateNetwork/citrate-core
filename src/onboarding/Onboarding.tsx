@@ -1057,7 +1057,7 @@ export function S5({ store, s }: { store: Store; s: AppState }) {
       )}
       <div className="mono" style={dataSrc}>
         {/* C1-V V9: addresses come from the bundled address book (a reroll moves them). */}
-        Data sources — MembershipStakeVault.attributedStake {short(grantAddr("MembershipStakeVault"))} · CitrateMemberSBT.balanceOf {short(grantAddr("CitrateMemberSBT"))} · /userinfo entitlement
+        Data sources: MembershipStakeVault.attributedStake {short(grantAddr("MembershipStakeVault"))} · CitrateMemberSBT.balanceOf {short(grantAddr("CitrateMemberSBT"))} · /userinfo entitlement
       </div>
     </div>
   );
