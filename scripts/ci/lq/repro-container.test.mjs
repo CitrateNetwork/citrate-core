@@ -5,6 +5,7 @@
 // zlib, RocksDB, ...) must be byte-identical across two build roots on one host AND across two
 // hosts (two GitHub runner images with different system compilers). RED: the pins, and the judge.
 import { describe, expect, it } from "vitest";
+import { spawnSync } from "node:child_process";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
@@ -62,7 +63,8 @@ describe("the container recipe pins everything that compiles", () => {
     expect(t).not.toMatch(/trusted=yes|allow-unauthenticated|AllowInsecureRepositories|AllowUnauthenticated/i);
     // After the CA bundle, the lists are refetched with TLS verified, then the build inputs install.
     const ca = run.indexOf('install -y --no-install-recommends "ca-certificates=');
-    const refetch = run.indexOf("rm -rf /var/lib/apt/lists/*; apt-get update;", ca);
+    // LQ-WP08m: the refetch runs inside snapshot_fetch (bounded retry), still after the CA bundle.
+    const refetch = run.indexOf("rm -rf /var/lib/apt/lists/*; snapshot_fetch apt-get update;", ca);
     const build = run.indexOf("clang-18 lld-18 llvm-18");
     expect(refetch).toBeGreaterThan(ca);
     expect(build).toBeGreaterThan(refetch);
@@ -109,6 +111,49 @@ describe("the container recipe pins everything that compiles", () => {
     expect(run).toMatch(/grep -c \. \|\| true\)"/);
     for (const p of ["clang-18", "libssl-dev", "nodejs", "ca-certificates"]) expect(run).toContain(p);
     expect(run).toMatch(/for p in clang-18 libssl-dev nodejs ca-certificates; do/);
+  });
+  // core #1672 (3 runs): snapshot.ubuntu.com answered 503 past apt's own 8 retries and failed the
+  // image. Every apt call that fetches from the snapshot runs in a bounded retry with backoff; the
+  // install steps download first (retried; the cache keeps what already arrived), then install
+  // from the cache. Still snapshot-only.
+  it("every snapshot fetch runs in a bounded retry with backoff (download first, install from cache)", () => {
+    const flat = recipe().replace(/\s*\\\n\s*/g, " ");
+    const run = flat.slice(flat.indexOf("RUN set -eu;"), flat.indexOf("rm -rf /var/lib/apt/lists/*\n"));
+    const def = run.match(/snapshot_fetch\(\) \{ [^}]*\}/);
+    expect(def, "snapshot_fetch() is defined in the apt RUN").not.toBeNull();
+    expect(run.indexOf("snapshot_fetch()")).toBeLessThan(run.search(/apt-get /));
+    // Every network apt call (update, download-only) is wrapped; plain installs run from the cache.
+    const calls = run.match(/(?:snapshot_fetch )?apt-get [^;]*;/g) ?? [];
+    for (const c of calls) {
+      if (/ update;$/.test(c) || /--download-only/.test(c)) expect(c, c).toMatch(/^snapshot_fetch apt-get /);
+    }
+    expect(calls.filter((c) => / update;$/.test(c))).toHaveLength(2);
+    expect(calls.filter((c) => /--download-only/.test(c)).length).toBe(3);
+    // Each install or upgrade: first a retried --download-only fetch, then the same step with
+    // APT::Get::Download=false (from the cache only, so it cannot fetch outside the retry).
+    for (const what of ['"ca-certificates=', "upgrade", "clang-18 lld-18 llvm-18"]) {
+      const dl = calls.findIndex((c) => c.includes(what) && /--download-only/.test(c));
+      const inst = calls.findIndex((c, i) => i > dl && c.includes(what) && /APT::Get::Download=false/.test(c));
+      expect(dl, `${what}: retried download`).toBeGreaterThan(-1);
+      expect(calls[dl], what).toMatch(/^snapshot_fetch /);
+      expect(inst, `${what}: install from the cache after it`).toBeGreaterThan(dl);
+    }
+    // Every apt call that is not an update or a download installs from the cache only.
+    for (const c of calls) if (!/ update;$/.test(c) && !/--download-only/.test(c)) expect(c, c).toMatch(/APT::Get::Download=false/);
+    expect(run).not.toMatch(/archive\.ubuntu\.com|ports\.ubuntu\.com|http:\/\//);
+  });
+  it("snapshot_fetch retries a failing fetch a bounded number of times, then fails", () => {
+    const flat = recipe().replace(/\s*\\\n\s*/g, " ");
+    const def = flat.match(/snapshot_fetch\(\) \{ [^}]*\}/)[0];
+    const sh = (script) => spawnSync("sh", ["-c", `set -eu; sleep() { echo "slept $1"; }; ${def}; ${script}`], { encoding: "utf8" });
+    const flaky = sh('k=0; f() { k=$((k+1)); [ "$k" -ge 3 ]; }; snapshot_fetch f; echo "ok after $k"');
+    expect(flaky.status).toBe(0);
+    expect(flaky.stdout).toMatch(/slept 30\nslept 60\nok after 3/);
+    const dead = sh("snapshot_fetch false; echo unreachable");
+    expect(dead.status).not.toBe(0);
+    expect(dead.stdout).not.toContain("unreachable");
+    expect((dead.stdout.match(/slept/g) ?? []).length).toBe(4);
+    expect(dead.stderr).toMatch(/snapshot fetch failed 5 times/);
   });
   it("retries the snapshot's transient 502/503s instead of failing the image (CI run 46409446469)", () => {
     const t = recipe();

@@ -5,7 +5,8 @@
 //! - the coordinator's `GET /v1/rounds/{id}` (citrate-compute-pool
 //!   `training-coordinator/src/fl_catalog.rs` `detail`, L8-WP20): `{"v":1,"chainId":N,
 //!   "round":RoundCatalogEntry,"counts":{...},"issuedAt":N,"sig":"0x..."}`, signed by the network
-//!   profile's `flCoordinator` operator key with the catalogue's rule (`fl_catalog::verify_signed`).
+//!   profile's `flCoordinator` operator key and pinned ML-DSA-65 key with the catalogue's hybrid
+//!   rule (`fl_catalog::verify_signed`, both halves required).
 //!   Its counts are what the coordinator reports, never a chain fact, and the view labels them
 //!   "coordinator-reported";
 //! - `FederatedRoundLedger.getRound(roundId)` on the profile's pinned ledger, read at one block
@@ -117,11 +118,19 @@ pub enum ChainRecord {
 
 fn detail_reason(e: &CatalogueError) -> String {
     match e {
-        CatalogueError::BadSignature | CatalogueError::WrongSigner | CatalogueError::Unsigned => {
+        CatalogueError::BadSignature
+        | CatalogueError::WrongSigner
+        | CatalogueError::Unsigned
+        | CatalogueError::PqUnsigned
+        | CatalogueError::BadPqSignature => {
             "the coordinator's round report is not signed by Citrate's key for this network".into()
         }
         CatalogueError::BadOperator => {
             "this network's coordinator key is not a valid address".into()
+        }
+        CatalogueError::NoPqKey => {
+            "this network's coordinator has no post-quantum key pinned yet, so its report is not trusted"
+                .into()
         }
         CatalogueError::Stale => {
             "the coordinator's round report is out of date; check this computer's clock".into()
@@ -141,11 +150,12 @@ fn detail_reason(e: &CatalogueError) -> String {
 fn check_detail(
     body: &[u8],
     operator: &str,
+    operator_mldsa_pub: Option<&str>,
     chain_id: u64,
     round_id: &str,
     now: u64,
 ) -> Result<CoordinatorReport, CatalogueError> {
-    let v = verify_signed(body, operator)?;
+    let v = verify_signed(body, operator, operator_mldsa_pub)?;
     let wire: WireDetail =
         serde_json::from_value(v).map_err(|e| CatalogueError::Shape(e.to_string()))?;
     if wire.v != DETAIL_VERSION {
@@ -178,16 +188,18 @@ fn check_detail(
     })
 }
 
-/// The coordinator's report for `round_id`: signed by `operator` for `chain_id`, about that
-/// round, and fresh at `now` (Unix seconds). Anything else is `Unknown` with the view's words.
+/// The coordinator's report for `round_id`: signed by `operator` and `operator_mldsa_pub` (both
+/// halves) for `chain_id`, about that round, and fresh at `now` (Unix seconds). Anything else is
+/// `Unknown` with the view's words.
 pub fn coordinator_report(
     body: &[u8],
     operator: &str,
+    operator_mldsa_pub: Option<&str>,
     chain_id: u64,
     round_id: &str,
     now: u64,
 ) -> CoordinatorReport {
-    check_detail(body, operator, chain_id, round_id, now).unwrap_or_else(|e| {
+    check_detail(body, operator, operator_mldsa_pub, chain_id, round_id, now).unwrap_or_else(|e| {
         CoordinatorReport::Unknown {
             unknown: detail_reason(&e),
         }
@@ -330,6 +342,7 @@ pub fn round_detail(i: DetailInputs<'_>) -> Result<RoundDetail, String> {
         Ok(body) => coordinator_report(
             &body,
             &i.coordinator.operator_address,
+            i.coordinator.operator_mldsa_pub.as_deref(),
             i.chain_id,
             &entry.round_id,
             i.now,

@@ -529,6 +529,19 @@ l0-wp05y src/shell/slices/cluster.ts
 l0-wp05y src/surfaces/groups/GroupSheets.tsx
 l0-wp05y src/surfaces/groups/shareCopy.ts
 
+# L0-WP02k hybrid FL catalogue signatures (seam for L8; lead decision 2026-12-09, PQ mandatory: a classical
+# signature only as half of a hybrid with ML-DSA). network_profile.rs gains the pinned
+# flCoordinator.operatorMldsaPub; L8's catalogue and round-detail verifiers require both halves, and
+# L8 tests sign with both (citrate-compute-pool#83 signs; its golden is fixtures/fl/).
+l0-wp02k src-tauri/src/fl_rounds_tests.rs
+l0-wp02k src-tauri/src/lanes/l8/fl_adapter_fetch_tests.rs
+l0-wp02k src-tauri/src/lanes/l8/fl_catalog.rs
+l0-wp02k src-tauri/src/lanes/l8/fl_catalog_tests.rs
+l0-wp02k src-tauri/src/lanes/l8/fl_round_detail.rs
+l0-wp02k src-tauri/src/lanes/l8/fl_round_detail_tests.rs
+l0-wp02k src-tauri/src/lanes/l8/fl_together.rs
+l0-wp02k src-tauri/src/lanes/l8/fl_together_tests.rs
+
 # Data hygiene part 2 (L3-WP08 part b, owner sign-off 2026-12-07 round 2), no-lane seam branch; with #1599 merged in.
 pr-1604 release/flags.json
 pr-1604 src-tauri/src/flags_tests.rs

@@ -1046,6 +1046,7 @@ dependencies = [
  "k256",
  "keyring",
  "libc",
+ "libcrux-ml-dsa",
  "minisign-verify",
  "ml-kem",
  "nix",
