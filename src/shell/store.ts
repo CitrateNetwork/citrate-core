@@ -101,6 +101,7 @@ import { locate, resolveRoute } from "./places";
 import { reachedStep } from "../privacy/joinFunnel";
 import { ACTIVE_PROFILE, isReady as isProfileReady } from "../network/profile";
 import { launchS3Recheck } from "../setup/firstRun/stageMigration";
+import { CLAIM_NEXT_UPDATE, claimOnNetwork } from "./claimAvailability";
 
 /** Q-E.1 — plain-language labels for the sim "can only be signed and sent in the desktop app" toast. */
 /**
@@ -4122,6 +4123,12 @@ export class Store {
   }
 
   async claimRewards(): Promise<void> {
+    // No claim target on this network (the book pins neither ContributionAccounting nor the bond
+    // path's MembershipStakeVault): say so and build nothing (core refuses the same way).
+    if (!claimOnNetwork()) {
+      this.toast(CLAIM_NEXT_UPDATE);
+      return;
+    }
     // C1-V review round 2: choose the claim path from the SAME signal Rust's user_claim uses
     // (grant_status::claims_through_bond: bondDeployed && (hasValidator || bondActivated)), read now.
     // Registry stake is NOT that signal, and neither is hasValidator alone: after a full exit both

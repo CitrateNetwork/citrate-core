@@ -15,6 +15,8 @@
     "FederatedRoundLedger": "0x3c3c3f978cf13888d57caa63fe14b24b1470f55e",
     "AgentSBT": "0x0efb71e3a05b97b5a4c33b9e79cd53d9006714de",
     "OrganizationSBT": "0x527f1ffb5c95ab481f83e961590b84b409788cd0",
-    "WorkMarket": "0x8e7669f170bd20df8af7f6d73a36873d85ad6bb3"
+    "WorkMarket": "0x8e7669f170bd20df8af7f6d73a36873d85ad6bb3",
+    "FLRoundVerifier": "0x4b3bb025d8ad5fa99aeb086c0cbeb314e610c070",
+    "DatasetRegistry": "0xc327a049a5921802c11f3489b9ab2694e2747925"
   }
 }

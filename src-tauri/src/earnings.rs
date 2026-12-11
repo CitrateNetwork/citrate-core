@@ -100,7 +100,16 @@ pub enum EarningsError {
     /// (short return, or a value beyond `u128` — SALT amounts fit in `u128`, so a
     /// larger value means the return is not a claimable and we refuse to truncate).
     Decode(String),
+    /// The claim has no target on this network: the address book pins no contract to send
+    /// `claimRewards()` to (the TOK1B book carries no ContributionAccounting). A request with an
+    /// empty or malformed `to` is never built, so nothing can sign one.
+    NoClaimTarget(String),
 }
+
+/// What a member is told when this network's address book has no claim contract. Claiming on such
+/// a network (TOK1B in 0.6.0) arrives with the PQ send path in the next update.
+pub const CLAIM_NOT_ON_NETWORK: &str =
+    "Claiming is available in the next update: this network's address book has no claim contract";
 
 impl std::fmt::Display for EarningsError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
@@ -108,6 +117,9 @@ impl std::fmt::Display for EarningsError {
             EarningsError::BadAddress(m) => write!(f, "earnings: bad wallet address: {m}"),
             EarningsError::Rpc(m) => write!(f, "earnings: rpc error: {m}"),
             EarningsError::Decode(m) => write!(f, "earnings: claimable decode error: {m}"),
+            EarningsError::NoClaimTarget(m) => {
+                write!(f, "earnings: {CLAIM_NOT_ON_NETWORK} (target {m:?})")
+            }
         }
     }
 }
@@ -225,10 +237,23 @@ pub fn read_claimable<T: crate::rpc::RpcTransport>(
 /// node-agent's request. `claimable_wei` is folded into the human-readable
 /// `context` so the approval UI shows what is being swept (the REAL value the
 /// caller just read, not a fabricated one).
-/// `to` is the contract the claim is sent to — see [`user_claim_request`].
-pub fn user_claim_request_to(claimable_wei: u128, to: &str) -> crate::agent::AgentSignatureRequest {
+/// `to` is the contract the claim is sent to (see [`user_claim_request`]). It must be a
+/// well-formed, non-zero address: an empty or malformed target (a network whose book has no claim
+/// contract) is refused with [`EarningsError::NoClaimTarget`], so no request without a
+/// destination is ever built or signed.
+pub fn user_claim_request_to(
+    claimable_wei: u128,
+    to: &str,
+) -> Result<crate::agent::AgentSignatureRequest, EarningsError> {
+    let stripped = to.strip_prefix("0x").unwrap_or("");
+    if stripped.len() != 40
+        || !stripped.chars().all(|c| c.is_ascii_hexdigit())
+        || stripped.chars().all(|c| c == '0')
+    {
+        return Err(EarningsError::NoClaimTarget(to.to_string()));
+    }
     let calldata = format!("0x{}", hex::encode(claim_rewards_selector()));
-    crate::agent::AgentSignatureRequest {
+    Ok(crate::agent::AgentSignatureRequest {
         // C2-F-3: a synthetic id in the DISJOINT user-claim id space (`1 << 63`,
         // top bit set) so a user claim can NEVER alias a node-agent request in the
         // agent bridge's shared dedup map. The node-agent's ids are small +
@@ -243,7 +268,7 @@ pub fn user_claim_request_to(claimable_wei: u128, to: &str) -> crate::agent::Age
         expires_block: "0".to_string(),
         status: "pending".to_string(),
         tx_hash: None,
-    }
+    })
 }
 
 // ---------------------------------------------------------------------------
@@ -319,7 +344,10 @@ pub async fn wallet_balances(
 /// validator's rewards do not live here: they accrue in `ValidatorRegistry` and
 /// are released through `MemberBond.claimRewards()` (see `user_claim_request_to`
 /// and its caller in `agent::user_claim`).
-pub fn user_claim_request(claimable_wei: u128) -> crate::agent::AgentSignatureRequest {
+/// Refused ([`EarningsError::NoClaimTarget`]) on a network whose book has no ContributionAccounting.
+pub fn user_claim_request(
+    claimable_wei: u128,
+) -> Result<crate::agent::AgentSignatureRequest, EarningsError> {
     user_claim_request_to(claimable_wei, contribution_accounting())
 }
 

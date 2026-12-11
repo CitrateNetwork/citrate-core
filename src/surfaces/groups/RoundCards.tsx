@@ -23,6 +23,7 @@ import { DEPLOYED_NO_ROUNDS, ROUNDS_NOT_LIVE, type FlNetworkState } from "../../
 import { useFlNetworkState } from "../../fl/useFlNetworkState";
 import type { GroupRole } from "../../bridge/domains";
 import type { RoundDraft } from "./groupEnvelope";
+import { flJoinAvailable, JOIN_NEXT_UPDATE } from "../../fl/joinAvailability";
 
 export { ROUNDS_NOT_LIVE };
 
@@ -55,10 +56,10 @@ export function roundsToday(n: FlNetworkState): RoundsToday {
 }
 
 /** One line for Hermes's context and the rail. */
-export function roundsLine(t: RoundsToday): string {
+export function roundsLine(t: RoundsToday, joinAvailable: boolean = flJoinAvailable()): string {
   if (t.kind === "reading") return "being read";
   if (t.kind === "unknown") return `— (the ledger read failed: ${t.reason})`;
-  if (t.kind === "live") return "rounds can be offered on this network";
+  if (t.kind === "live") return joinAvailable ? "rounds can be offered on this network" : `rounds can be offered on this network; ${JOIN_NEXT_UPDATE.charAt(0).toLowerCase()}${JOIN_NEXT_UPDATE.slice(1)}`;
   return `${ROUNDS_NOT_LIVE}. ${t.detail}`;
 }
 
