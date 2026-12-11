@@ -129,6 +129,7 @@
       "addressBook": null,
       "addressBookSha256": null,
       "minChainRev": null,
+      "memberPruneRetain": 10000,
       "pending": {
         "chainId": "owner decision D1 in the C2 genesis spec (recommended: keep 40204)",
         "genesisHash": "recorded at the genesis cut",
