@@ -32,6 +32,14 @@ vi.mock("../daemons/DaemonsPanel", () => ({ DaemonsPanel: () => null }));
 import { Store, earningsKeyCheck } from "./store";
 import { renderRewards } from "../surfaces/node/nodePage.fixture";
 import type { AppState } from "./state";
+// The claim flows here run on a network whose book pins a claim target (the r1007 book): the
+// shipped TOK1B book pins none, so Claim is not offered there (claimAvailability.test.ts).
+vi.mock("./claimAvailability", async (orig) => {
+  const real = await orig<typeof import("./claimAvailability")>();
+  const r1007 = (await import("../fl/fixtures/r1007-book.json")).default as { addresses: Record<string, string | undefined> };
+  return { ...real, claimOnNetwork: (a?: Record<string, string | undefined>) => real.claimOnNetwork(a ?? r1007.addresses) };
+});
+
 
 const BOND_KEY = "0x" + "aa".repeat(32);
 const NODE_KEY = "0x" + "bb".repeat(32);

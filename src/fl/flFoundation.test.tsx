@@ -169,10 +169,18 @@ describe("FL network state: 0.6.0 states render only when the data shows them", 
 describe("FL network state: the shipped TOK1B book and profile (genesis-2026-12, 0.6.0)", () => {
   const WORK_MARKET = "0x8e7669f170bd20df8af7f6d73a36873d85ad6bb3";
   const FRL = "0x3c3c3f978cf13888d57caa63fe14b24b1470f55e";
-  it("pins WorkMarket and FederatedRoundLedger, and not PatronageLedger, LoRAFactory, FLRoundVerifier or DatasetRegistry", () => {
+  const FRV = "0x4b3bb025d8ad5fa99aeb086c0cbeb314e610c070";
+  const DATASET_REGISTRY = "0xc327a049a5921802c11f3489b9ab2694e2747925";
+  // Lead 2026-12-11: the app book carries every contract the profile's flCodePins pin.
+  it("pins WorkMarket, FederatedRoundLedger, FLRoundVerifier and DatasetRegistry (the profile's flCodePins), and not PatronageLedger or LoRAFactory", () => {
     expect(pinOf(shippedBook, "WorkMarket")).toBe(WORK_MARKET);
     expect(pinOf(shippedBook, "FederatedRoundLedger")).toBe(FRL);
-    for (const n of ["PatronageLedger", "LoRAFactory", "FLRoundVerifier", "DatasetRegistry"] as const) expect(pinOf(shippedBook, n)).toBeNull();
+    expect(pinOf(shippedBook, "FLRoundVerifier")).toBe(FRV);
+    expect(pinOf(shippedBook, "DatasetRegistry")).toBe(DATASET_REGISTRY);
+    for (const n of ["PatronageLedger", "LoRAFactory"] as const) expect(pinOf(shippedBook, n)).toBeNull();
+    for (const n of ["WorkMarket", "FederatedRoundLedger", "FLRoundVerifier", "DatasetRegistry"] as const) {
+      expect(pinOf(shippedBook, n)).toBe((ACTIVE_PROFILE as NetworkProfile).flCodePins![n].address);
+    }
   });
   it("is 'reading' from the book alone (WorkMarket is pinned), with payouts dark until the code is read", () => {
     const s = bookOnlyState(shippedBook);
@@ -184,7 +192,9 @@ describe("FL network state: the shipped TOK1B book and profile (genesis-2026-12,
   it("with code at both pins: rounds live and payouts open (the profile's payoutsOpen), no totalUnits() read", async () => {
     const r = reads();
     const s = await readFlNetworkState(shippedBook, r);
-    expect((r.codeSize as ReturnType<typeof vi.fn>).mock.calls.map((c) => c[0]).sort()).toEqual([FRL, WORK_MARKET].sort());
+    expect((r.codeSize as ReturnType<typeof vi.fn>).mock.calls.map((c) => c[0]).sort()).toEqual([FRL, WORK_MARKET, FRV, DATASET_REGISTRY].sort());
+    expect(contractWords(s.contracts.FLRoundVerifier).text).toBe("deployed");
+    expect(contractWords(s.contracts.DatasetRegistry).text).toBe("deployed");
     expect(r.viewCall).not.toHaveBeenCalled();
     expect(s.phase).toBe("rounds-live");
     expect(s.payouts).toBe("open");

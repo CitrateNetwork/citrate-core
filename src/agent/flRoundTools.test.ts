@@ -125,8 +125,9 @@ describe("fl_round_status on this network (the shipped TOK1B book, through handl
     const out = await store.handleTool(call("fl_round_status"), "m1", noop);
     expect(out).toContain("- FederatedRoundLedger: deployed (rounds are read per offer)");
     expect(out).toContain("- WorkMarket: deployed");
-    expect(out).toContain("- FLRoundVerifier: Not available yet on this network");
-    expect(out).toContain("- DatasetRegistry: Not available yet on this network");
+    // The app book carries every FL contract the profile's flCodePins pin (lead 2026-12-11).
+    expect(out).toContain("- FLRoundVerifier: deployed");
+    expect(out).toContain("- DatasetRegistry: deployed");
     expect(out).toContain("- PatronageLedger: Not available yet on this network");
     expect(out).toContain("- LoRAFactory: Not available yet on this network");
     expect(out).toContain("Give an offer id or a round id to read one round.");

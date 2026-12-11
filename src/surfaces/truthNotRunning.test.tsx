@@ -183,10 +183,10 @@ describe("V11 — group rounds are not live on 40204", () => {
     expect(groupRoundsLive({ PatronageLedger: "0x00000000000000000000000000000000000000AB", FederatedRoundLedger: "0x00000000000000000000000000000000000000CD" })).toBe(false);
   });
 
-  it("the group rounds card shows 'Group rounds not live yet' with both ledgers deployed, and never reads training status", async () => {
-    // L3-WP12: Groups › Train together (RoundsRoute) and the top of a group's chat show this card;
-    // the deleted Train surface showed the same rule. The shipped book pins both ledgers, both
-    // have code, and still no round can reach members.
+  it("the group rounds card on the r1007 book (no WorkMarket) shows 'Group rounds not live yet', names WorkMarket, and never reads training status", async () => {
+    // L3-WP12: Groups › Train together (RoundsRoute) and the top of a group's chat show this card.
+    // The card needs FederatedRoundLedger and WorkMarket (lead 2026-12-11, the pair the FL network
+    // state calls rounds-live); the r1007 book has no WorkMarket, so nothing is read from the chain.
     const status = vi.spyOn(bridge.training, "status");
     const codeSize = vi.fn(async () => 1000);
     const el = document.createElement("div");
@@ -198,16 +198,14 @@ describe("V11 — group rounds are not live on 40204", () => {
       await Promise.resolve();
     });
     expect(el.textContent).toContain("Group rounds not live yet");
-    expect(el.textContent).toContain("deployed, no rounds");
-    expect(el.textContent).toContain("WorkMarket contract, which is not on this network yet");
-    expect(el.textContent).not.toContain("does not list");
+    expect(el.textContent).toContain("does not list WorkMarket");
     expect(el.textContent).not.toContain("read live from 40204 (PatronageLedger)");
-    expect(codeSize).toHaveBeenCalledTimes(2);
+    expect(codeSize).not.toHaveBeenCalled();
     expect(status).not.toHaveBeenCalled();
     act(() => root.unmount());
   });
 
-  it("with the shipped TOK1B book (no PatronageLedger) the card says not live, names the missing ledger, and reads nothing", async () => {
+  it("with the shipped TOK1B book (both round contracts) the card reads their code, says joining is in the next update, and never reads training status", async () => {
     const status = vi.spyOn(bridge.training, "status");
     const codeSize = vi.fn(async () => 1000);
     const el = document.createElement("div");
@@ -215,9 +213,13 @@ describe("V11 — group rounds are not live on 40204", () => {
     await act(async () => {
       root.render(<GroupRoundsCard variant="tab" book={book} codeSize={codeSize} />);
     });
-    expect(el.textContent).toContain("Group rounds not live yet");
-    expect(el.textContent).toContain("does not list PatronageLedger");
-    expect(codeSize).not.toHaveBeenCalled();
+    await act(async () => {
+      await Promise.resolve();
+    });
+    expect(el.textContent).toContain("FederatedRoundLedger and WorkMarket are deployed on 40204");
+    expect(el.textContent).toContain("Joining a round from the app is available in the next update");
+    expect(el.textContent).not.toContain("Group rounds not live yet");
+    expect(codeSize).toHaveBeenCalledTimes(2);
     expect(status).not.toHaveBeenCalled();
     act(() => root.unmount());
   });

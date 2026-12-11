@@ -73,7 +73,7 @@ const PQ = {
   bundlerUrl: "https://bundler.citrate.ai/rpc",
   sponsorUrl: "https://bundler.citrate.ai/paymaster",
 };
-const FL = { url: "https://fl.citrate.ai", operator: "Citrate Inc.", operatorAddress: OPERATOR, operatorMldsaPub: PUB };
+const FL = { url: "https://fl.citrate.ai", operator: "Citrate", operatorAddress: OPERATOR, operatorMldsaPub: PUB };
 
 let dir, profiles, bookPath, keygenPath;
 const env = () => ({ PATH: process.env.PATH, HOME: dir, LANG: "C.UTF-8" });
@@ -92,7 +92,7 @@ const write = (name, v) => {
 const read = () => JSON.parse(fs.readFileSync(profiles, "utf8"));
 const args = (over = {}) => {
   const o = {
-    book: bookPath, keygen: keygenPath, operator: "Citrate Inc.", address: OPERATOR, fl: "https://fl.citrate.ai",
+    book: bookPath, keygen: keygenPath, operator: "Citrate", address: OPERATOR, fl: "https://fl.citrate.ai",
     bundler: PQ.bundlerUrl, sponsor: PQ.sponsorUrl, extra: [], ...over,
   };
   return ["sections", PID, "--book", o.book, "--bundler-url", o.bundler, "--sponsor-url", o.sponsor,

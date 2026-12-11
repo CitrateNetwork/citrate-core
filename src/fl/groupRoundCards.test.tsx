@@ -1,7 +1,9 @@
-// FL round cards (0.5.2, first cut), flag ON. The cards read the round ledgers ONLY through the
+// FL round cards (0.5.2, first cut), flag ON. The cards read the round contracts (FederatedRoundLedger
+// and WorkMarket, the pair the FL network state calls rounds-live; lead 2026-12-11) ONLY through the
 // address book (src-tauri/addresses/40204.json). No address: "Group rounds not live yet" and no
-// chain read at all. An address with code: deployed, no rounds (#676). A failed read: unknown, never
-// a fabricated round. The design's round states exist only as labelled fixtures, here in tests.
+// chain read at all. Both with code: deployed; where this build cannot join (a PQ-account network
+// before the PQ send path) the card says joining is available in the next update. A failed read:
+// unknown, never a fabricated round. The design's round states exist only as labelled fixtures.
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { readdirSync, readFileSync, statSync } from "node:fs";
 import { join } from "node:path";
@@ -18,11 +20,13 @@ import { Groups } from "../surfaces/Groups";
 import { groupsSlice } from "../shell/slices/groups";
 import type { Store } from "../shell/store";
 import realBook from "../../src-tauri/addresses/40204.json";
-// The r1007 book as 0.5.x shipped it (both round ledgers pinned at block 0, #653). The shipped TOK1B
-// book (0.6.0) pins FederatedRoundLedger but not PatronageLedger.
+// The r1007 book as 0.5.x shipped it (FederatedRoundLedger at block 0, #653; no WorkMarket). The
+// shipped TOK1B book (0.6.0) pins both FederatedRoundLedger and WorkMarket.
 import r1007Book from "./fixtures/r1007-book.json";
 
 const TOK1B_FRL = "0x3c3c3f978cf13888d57caa63fe14b24b1470f55e";
+const TOK1B_WM = "0x8e7669f170bd20df8af7f6d73a36873d85ad6bb3";
+import { JOIN_NEXT_UPDATE } from "./joinAvailability";
 import { flRoundCardsEnabled } from "./roundCardsFlag";
 import { readGroupRounds, roundLedgerPins, type GroupRoundsReading } from "./groupRoundsLedger";
 import { GroupRoundsCard, GroupRoundsView } from "./GroupRoundsCard";
@@ -31,11 +35,11 @@ import { FIXTURE_ROUND_STATES, FixtureRoundCard } from "./fixtures/groupRoundSta
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 
 const FRL = "0x" + "a1".repeat(20);
-const PL = "0x" + "b2".repeat(20);
-// The real book with neither round ledger, plus `extra` (today's r1006 book pins PatronageLedger).
+const WM = "0x" + "b2".repeat(20);
+// The real book with neither round contract, plus `extra`.
 const withoutLedgers = (): Record<string, string> => {
   const a: Record<string, string> = { ...(realBook.addresses as Record<string, string>) };
-  delete a.PatronageLedger;
+  delete a.WorkMarket;
   delete a.FederatedRoundLedger;
   return a;
 };
@@ -60,26 +64,25 @@ describe("the flag", () => {
 });
 
 describe("address book pins", () => {
-  it("the r1007 book pins both ledgers at their block-0 addresses (#653)", () => {
-    // r1007 block 0 carries both (citrate-chain main's root book); the app's sync now emits both.
+  it("the r1007 book pins FederatedRoundLedger at its block-0 address and no WorkMarket (#653)", () => {
     expect(roundLedgerPins(r1007Book)).toEqual([
       { name: "FederatedRoundLedger", address: "0x25fc02fbfad9589d0dde84f858d0962bfa0253c5" },
-      { name: "PatronageLedger", address: "0x41f68b9e710585b064459a0ec706148fbf503659" },
+      { name: "WorkMarket", address: null },
     ]);
   });
-  it("the shipped TOK1B book pins FederatedRoundLedger and not PatronageLedger (absent from the TOK1B block 0)", () => {
+  it("the shipped TOK1B book pins both FederatedRoundLedger and WorkMarket", () => {
     expect(roundLedgerPins(realBook)).toEqual([
       { name: "FederatedRoundLedger", address: TOK1B_FRL },
-      { name: "PatronageLedger", address: null },
+      { name: "WorkMarket", address: TOK1B_WM },
     ]);
   });
   it("a malformed or zero address is not a pin", () => {
-    const pins = roundLedgerPins(bookWith({ FederatedRoundLedger: "0x1234", PatronageLedger: "0x" + "0".repeat(40) }));
+    const pins = roundLedgerPins(bookWith({ FederatedRoundLedger: "0x1234", WorkMarket: "0x" + "0".repeat(40) }));
     expect(pins.map((p) => p.address)).toEqual([null, null]);
   });
   it("reads both pins, lowercased", () => {
-    const pins = roundLedgerPins(bookWith({ FederatedRoundLedger: FRL.toUpperCase().replace("0X", "0x"), PatronageLedger: PL }));
-    expect(pins.map((p) => p.address)).toEqual([FRL, PL]);
+    const pins = roundLedgerPins(bookWith({ FederatedRoundLedger: FRL.toUpperCase().replace("0X", "0x"), WorkMarket: WM }));
+    expect(pins.map((p) => p.address)).toEqual([FRL, WM]);
   });
 });
 
@@ -87,45 +90,45 @@ describe("readGroupRounds", () => {
   it("no address in the book: not live, and nothing is read from the chain", async () => {
     const codeSize = vi.fn();
     const r = await readGroupRounds(bookWith({}), codeSize);
-    expect(r).toEqual({ kind: "not-live", missing: ["FederatedRoundLedger", "PatronageLedger"] });
+    expect(r).toEqual({ kind: "not-live", missing: ["FederatedRoundLedger", "WorkMarket"] });
     expect(codeSize).not.toHaveBeenCalled();
   });
-  it("the shipped TOK1B book (no PatronageLedger): not live, and nothing is read from the chain", async () => {
+  it("the shipped TOK1B book (both pinned): code is read at the TOK1B addresses, and both deployed", async () => {
     const codeSize = vi.fn(async () => 1);
     const r = await readGroupRounds(realBook, codeSize);
-    expect(r).toEqual({ kind: "not-live", missing: ["PatronageLedger"] });
-    expect(codeSize).not.toHaveBeenCalled();
+    expect(r.kind).toBe("deployed");
+    expect(codeSize.mock.calls.map((c) => c[0])).toEqual([TOK1B_FRL, TOK1B_WM]);
   });
-  it("the r1007 book (both pinned): code is read at the book addresses", async () => {
+  it("the r1007 book (no WorkMarket): not live, and nothing is read from the chain", async () => {
     const codeSize = vi.fn(async () => 1);
     const r = await readGroupRounds(r1007Book, codeSize);
-    expect(r.kind).toBe("deployed-no-rounds");
-    expect(codeSize.mock.calls.map((c) => c[0])).toEqual(["0x25fc02fbfad9589d0dde84f858d0962bfa0253c5", "0x41f68b9e710585b064459a0ec706148fbf503659"]);
-  });
-  it("one ledger pinned is still not live, and still no read", async () => {
-    const codeSize = vi.fn();
-    const r = await readGroupRounds(bookWith({ FederatedRoundLedger: FRL }), codeSize);
-    expect(r).toEqual({ kind: "not-live", missing: ["PatronageLedger"] });
+    expect(r).toEqual({ kind: "not-live", missing: ["WorkMarket"] });
     expect(codeSize).not.toHaveBeenCalled();
   });
-  it("both pinned with code: deployed, no rounds, with the code sizes read", async () => {
+  it("one contract pinned is still not live, and still no read", async () => {
+    const codeSize = vi.fn();
+    const r = await readGroupRounds(bookWith({ FederatedRoundLedger: FRL }), codeSize);
+    expect(r).toEqual({ kind: "not-live", missing: ["WorkMarket"] });
+    expect(codeSize).not.toHaveBeenCalled();
+  });
+  it("both pinned with code: deployed, with the code sizes read", async () => {
     const codeSize = vi.fn(async (a: string) => (a === FRL ? 9000 : 4000));
-    const r = await readGroupRounds(bookWith({ FederatedRoundLedger: FRL, PatronageLedger: PL }), codeSize);
+    const r = await readGroupRounds(bookWith({ FederatedRoundLedger: FRL, WorkMarket: WM }), codeSize);
     expect(r).toEqual({
-      kind: "deployed-no-rounds",
+      kind: "deployed",
       ledgers: [
         { name: "FederatedRoundLedger", address: FRL, codeSize: 9000 },
-        { name: "PatronageLedger", address: PL, codeSize: 4000 },
+        { name: "WorkMarket", address: WM, codeSize: 4000 },
       ],
     });
-    expect(codeSize.mock.calls.map((c) => c[0])).toEqual([FRL, PL]);
+    expect(codeSize.mock.calls.map((c) => c[0])).toEqual([FRL, WM]);
   });
   it("pinned but no code at the address: not live (no-code)", async () => {
-    const r = await readGroupRounds(bookWith({ FederatedRoundLedger: FRL, PatronageLedger: PL }), async (a) => (a === PL ? 0 : 9000));
-    expect(r).toEqual({ kind: "no-code", empty: ["PatronageLedger"] });
+    const r = await readGroupRounds(bookWith({ FederatedRoundLedger: FRL, WorkMarket: WM }), async (a) => (a === WM ? 0 : 9000));
+    expect(r).toEqual({ kind: "no-code", empty: ["WorkMarket"] });
   });
   it("a failed read is unknown, never zero and never deployed", async () => {
-    const r = await readGroupRounds(bookWith({ FederatedRoundLedger: FRL, PatronageLedger: PL }), async () => {
+    const r = await readGroupRounds(bookWith({ FederatedRoundLedger: FRL, WorkMarket: WM }), async () => {
       throw new Error("rpc down");
     });
     expect(r).toEqual({ kind: "unavailable", reason: "rpc down" });
@@ -135,12 +138,12 @@ describe("readGroupRounds", () => {
 describe("GroupRoundsView copy", () => {
   const states: GroupRoundsReading[] = [
     { kind: "loading" },
-    { kind: "not-live", missing: ["FederatedRoundLedger", "PatronageLedger"] },
-    { kind: "no-code", empty: ["PatronageLedger"] },
+    { kind: "not-live", missing: ["FederatedRoundLedger", "WorkMarket"] },
+    { kind: "no-code", empty: ["WorkMarket"] },
     { kind: "unavailable", reason: "rpc down" },
-    { kind: "deployed-no-rounds", ledgers: [{ name: "FederatedRoundLedger", address: FRL, codeSize: 9000 }, { name: "PatronageLedger", address: PL, codeSize: 4000 }] },
+    { kind: "deployed", ledgers: [{ name: "FederatedRoundLedger", address: FRL, codeSize: 9000 }, { name: "WorkMarket", address: WM, codeSize: 4000 }] },
   ];
-  const view = (r: GroupRoundsReading, variant: "chat" | "tab" = "tab") => renderToStaticMarkup(<GroupRoundsView reading={r} variant={variant} />);
+  const view = (r: GroupRoundsReading, variant: "chat" | "tab" = "tab", joinAvailable = false) => renderToStaticMarkup(<GroupRoundsView reading={r} variant={variant} joinAvailable={joinAvailable} />);
 
   it("not live and no-code use the required wording", () => {
     expect(view(states[1])).toContain("Group rounds not live yet");
@@ -148,12 +151,23 @@ describe("GroupRoundsView copy", () => {
     expect(view(states[2])).toContain("Group rounds not live yet");
     expect(view(states[2])).toContain("no contract code");
   });
-  it("#676: deployed ledgers say Group rounds not live yet with deployed, no rounds, never dormant", () => {
+  it("#676: deployed, but this build cannot join: the next update, never not live and never dormant", () => {
     for (const variant of ["tab", "chat"] as const) {
-      const h = view(states[4], variant);
-      expect(h).toContain("Group rounds not live yet");
-      expect(h).toContain("deployed, no rounds");
+      const h = view(states[4], variant, false);
+      expect(h).toContain(JOIN_NEXT_UPDATE);
+      expect(h).toContain("Next update");
+      expect(h).not.toContain("Group rounds not live yet");
       expect(h).not.toMatch(/dormant|Deployed · dormant|audited|round open|running|live round/i);
+    }
+  });
+  it("deployed on a network where this build can join: deployed, offers through WorkMarket, no next-update words", () => {
+    for (const variant of ["tab", "chat"] as const) {
+      const h = view(states[4], variant, true);
+      expect(h).toContain("FederatedRoundLedger and WorkMarket are deployed on 40204");
+      expect(h).toContain("Groups › Rounds lists the offers");
+      expect(h).not.toContain(JOIN_NEXT_UPDATE);
+      expect(h).not.toContain("Group rounds not live yet");
+      expect(h).not.toMatch(/dormant|audited|round open|running|live round/i);
     }
   });
   it("unavailable shows unknown with the reason, not a zero", () => {
@@ -163,13 +177,13 @@ describe("GroupRoundsView copy", () => {
     expect(h).not.toMatch(/>0</);
   });
   it("names its data source in every state (Rule 7)", () => {
-    for (const r of states) expect(view(r)).toContain("40204.json");
+    for (const r of states) for (const j of [false, true]) expect(view(r, "tab", j)).toContain("40204.json");
   });
   it("has no rewards projection or earning language, and no fixture label, in any production state", () => {
-    for (const r of states) for (const v of ["chat", "tab"] as const) {
-      const h = view(r, v);
-      expect(h, `${r.kind}/${v}`).not.toMatch(BANNED);
-      expect(h.toLowerCase(), `${r.kind}/${v}`).not.toContain("fixture");
+    for (const r of states) for (const v of ["chat", "tab"] as const) for (const j of [false, true]) {
+      const h = view(r, v, j);
+      expect(h, `${r.kind}/${v}/${j}`).not.toMatch(BANNED);
+      expect(h.toLowerCase(), `${r.kind}/${v}/${j}`).not.toContain("fixture");
     }
   });
 });
@@ -219,10 +233,11 @@ describe("flag ON in the app", () => {
   it("Groups › Rounds shows the card, not the PatronageLedger read (V11)", () => {
     const h = rounds();
     expect(h).toContain('data-testid="group-rounds-card"');
-    // The shipped TOK1B book has no PatronageLedger, so the card is "not live" from the book alone
-    // and names the missing ledger (the r1007 book pinned both, so its first render was the code read).
-    expect(h).toContain('data-reading="not-live"');
-    expect(h).toContain("does not list PatronageLedger");
+    // The shipped TOK1B book pins both round contracts, so the first render is the code read in
+    // flight (the r1007 book had no WorkMarket: "not live" from the book alone).
+    expect(h).toContain('data-reading="loading"');
+    expect(h).toContain("Reading the round ledgers named in the address book.");
+    expect(h).not.toContain("Group rounds not live yet");
     // L3-WP09 named the tab "Train together", so the tab strip is left out: the surface itself
     // still shows no old Train copy.
     const surface = h.slice(h.indexOf("data-surface="));
@@ -249,40 +264,43 @@ describe("flag ON in the app", () => {
     const codeSize = vi.fn(async () => 1);
     const el = document.createElement("div");
     const root = createRoot(el);
-    await act(async () => root.render(<GroupRoundsCard variant="tab" codeSize={codeSize} book={bookWith({ PatronageLedger: PL })} />));
+    await act(async () => root.render(<GroupRoundsCard variant="tab" codeSize={codeSize} book={bookWith({ WorkMarket: WM })} />));
     expect(el.textContent).toContain("Group rounds not live yet");
     expect(codeSize).not.toHaveBeenCalled();
     act(() => root.unmount());
   });
 
-  it("mounted with the r1007 book (both pinned), the card reads code at the r1007 addresses", async () => {
+  it("mounted with the r1007 book (no WorkMarket), the card never calls the chain and says not live", async () => {
     const codeSize = vi.fn(async () => 1);
     const el = document.createElement("div");
     const root = createRoot(el);
     await act(async () => root.render(<GroupRoundsCard variant="tab" codeSize={codeSize} book={r1007Book} />));
-    expect(codeSize.mock.calls.map((c) => c[0])).toEqual(["0x25fc02fbfad9589d0dde84f858d0962bfa0253c5", "0x41f68b9e710585b064459a0ec706148fbf503659"]);
+    expect(codeSize).not.toHaveBeenCalled();
+    expect(el.textContent).toContain("Group rounds not live yet");
+    expect(el.textContent).toContain("does not list WorkMarket");
     act(() => root.unmount());
   });
 
-  it("mounted with the shipped TOK1B book (no PatronageLedger), the card never calls the chain and says not live", async () => {
+  it("mounted with the shipped TOK1B book (both pinned, a PQ-account network), the card reads code at the TOK1B addresses and says the next update", async () => {
     const codeSize = vi.fn(async () => 1);
     const el = document.createElement("div");
     const root = createRoot(el);
     await act(async () => root.render(<GroupRoundsCard variant="tab" codeSize={codeSize} />));
-    expect(codeSize).not.toHaveBeenCalled();
-    expect(el.textContent).toContain("Group rounds not live yet");
-    expect(el.textContent).toContain("does not list PatronageLedger");
+    expect(codeSize.mock.calls.map((c) => c[0])).toEqual([TOK1B_FRL, TOK1B_WM]);
+    expect(el.textContent).toContain(JOIN_NEXT_UPDATE);
+    expect(el.textContent).not.toContain("Group rounds not live yet");
     act(() => root.unmount());
   });
 
-  it("mounted with both pins, the card reads code size and shows deployed, no rounds", async () => {
+  it("mounted with both pins where this build can join, the card reads code size and shows deployed", async () => {
     const codeSize = vi.fn(async () => 1234);
     const el = document.createElement("div");
     const root = createRoot(el);
-    await act(async () => root.render(<GroupRoundsCard variant="tab" codeSize={codeSize} book={bookWith({ FederatedRoundLedger: FRL, PatronageLedger: PL })} />));
+    await act(async () => root.render(<GroupRoundsCard variant="tab" codeSize={codeSize} joinAvailable book={bookWith({ FederatedRoundLedger: FRL, WorkMarket: WM })} />));
     expect(codeSize).toHaveBeenCalledTimes(2);
-    expect(el.textContent).toContain("Group rounds not live yet");
-    expect(el.textContent).toContain("deployed, no rounds");
+    expect(el.textContent).toContain("FederatedRoundLedger and WorkMarket are deployed on 40204");
+    expect(el.textContent).toContain("1,234 bytes of code");
+    expect(el.textContent).not.toContain("Group rounds not live yet");
     expect(el.textContent).not.toMatch(/dormant/i);
     act(() => root.unmount());
   });

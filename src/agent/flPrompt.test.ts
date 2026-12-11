@@ -103,8 +103,9 @@ describe("the FL facts in Hermes's live snapshot", () => {
     expect(s.contracts.FederatedRoundLedger).toBe(PINNED);
     expect(s.contracts.PatronageLedger).toBe(NS.NOT_AVAILABLE);
     expect(s.contracts.LoRAFactory).toBe(NS.NOT_AVAILABLE);
-    expect(s.contracts.FLRoundVerifier).toBe(NS.NOT_AVAILABLE);
-    expect(s.contracts.DatasetRegistry).toBe(NS.NOT_AVAILABLE);
+    // Lead 2026-12-11: the app book carries every FL contract the profile's flCodePins pin.
+    expect(s.contracts.FLRoundVerifier).toBe(PINNED);
+    expect(s.contracts.DatasetRegistry).toBe(PINNED);
     expect(s.groupRounds).toMatch(/WorkMarket is pinned/);
     expect(s.payouts).toBe("opened by the network profile; read them with a tool");
     expect(s.training).toBe(NS.NO_TRAINING_YET);

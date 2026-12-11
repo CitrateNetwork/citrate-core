@@ -16,6 +16,7 @@ import { hiddenWords, machineFrom, matchOffer, offersCsv, rankMatches, weiFromSa
 import { JOIN_SIGNATURE, JOIN_WAITS_FOR_GSEC, joinBlocker, joinCalldata, joinIntent, MatchesView, PRIVACY_SENTENCE, WORK_MARKET_JOIN_ABI, type MarketRead } from "./Matches";
 import { ACTIVE_PROFILE, type NetworkProfile } from "../network/profile";
 import { saltExact } from "./format";
+import { flJoinAvailable, JOIN_NEXT_UPDATE } from "./joinAvailability";
 import type { WorkerTerms } from "./workerTerms";
 
 const SALT = 10n ** 18n;
@@ -41,7 +42,9 @@ const offer = (id: number, over: { price?: bigint; minVram?: number; classes?: s
 const terms: WorkerTerms = { floorSaltPerUnit: "1.20", hours: { start: "23:00", end: "07:00" }, weekdaysOnly: true, mainsOnly: true, dataClasses: ["support-tickets"] };
 const machine = { memoryGb: 24, memoryKind: "VRAM" as const };
 
-function render(state: FlNetworkState, market: MarketRead, extra: { authority?: Authority; onJoin?: (o: OfferView) => Promise<void>; terms?: WorkerTerms | null } = {}) {
+// The join flows here run where this build can join a round (an EOA network). The shipped profile is
+// a PQ-account network, where joining waits for the next update (the "joining in this build" tests).
+function render(state: FlNetworkState, market: MarketRead, extra: { authority?: Authority; onJoin?: (o: OfferView) => Promise<void>; terms?: WorkerTerms | null; joinAvailable?: boolean | null } = {}) {
   const el = document.createElement("div");
   document.body.appendChild(el);
   const root = createRoot(el);
@@ -59,6 +62,7 @@ function render(state: FlNetworkState, market: MarketRead, extra: { authority?: 
         onJoin={extra.onJoin ?? (async () => {})}
         coordinator={<div data-testid="coord-panel" />}
         save={async (n) => `Saved ${n} to Downloads`}
+        joinAvailable={extra.joinAvailable === null ? undefined : (extra.joinAvailable ?? true)}
       />,
     ),
   );
@@ -259,6 +263,30 @@ describe("G-SEC review fixes (PAY-10, PAY-12, PAY-18)", () => {
     expect(d.textContent).not.toContain("0.0000 SALT");
     expect(saltExact(1n)).toBe("0.000000000000000001");
     expect(saltExact(10n ** 18n)).toBe("1.00");
+    r.done();
+  });
+});
+
+describe("joining in this build (joinAvailability.ts)", () => {
+  const view: MarketView = { available: true, reason: null, market: WM, offers: [offer(15)] };
+  it("where this build cannot join, an open match shows no Join and says the next update", async () => {
+    const r = render(await opened(), { kind: "read", view }, { joinAvailable: false });
+    const card = r.el.querySelector('[data-testid="match-card"]')!;
+    expect([...r.el.querySelectorAll("button")].map((b) => b.textContent)).not.toContain("Join");
+    expect(card.querySelector("button[disabled]")?.textContent).toBe("Available in the next update");
+    expect(card.textContent).toContain("Can't join from the app: joining a round from the app is available in the next update.");
+    expect(card.getAttribute("data-joinable")).toBe("false");
+    r.click("Details");
+    const d = document.querySelector('[role="dialog"]')!;
+    expect([...d.querySelectorAll("button")].map((b) => b.textContent)).not.toContain("Join this round");
+    r.done();
+  });
+  it("the shipped profile is a PQ-account network: with no override, joining waits for the next update", async () => {
+    expect(flJoinAvailable()).toBe(false);
+    expect(flJoinAvailable({ ...(ACTIVE_PROFILE as NetworkProfile), pqAccounts: null })).toBe(true);
+    const r = render(await opened(), { kind: "read", view }, { joinAvailable: null });
+    expect([...r.el.querySelectorAll("button")].map((b) => b.textContent)).not.toContain("Join");
+    expect(r.el.textContent).toContain(`Can't join from the app: ${JOIN_NEXT_UPDATE.replace(/^J/, "j")}.`);
     r.done();
   });
 });

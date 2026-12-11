@@ -228,10 +228,12 @@ fn read_claimable_rejects_bad_address() {
 /// It carries NO signature — the bridge routes it to the ceremony.
 #[test]
 fn user_claim_request_is_the_node_agent_shape() {
+    // The shipped TOK1B book has no ContributionAccounting, so the shape is checked on a network
+    // that pins one (r1007's, the contract this request was built for).
     let claimable = 9410000000000000000u128;
-    let req = user_claim_request(claimable);
+    let req = user_claim_request_to(claimable, ACCOUNTING_R1007).expect("a pinned target builds");
     assert_eq!(req.intent, "claimRewards");
-    assert_eq!(req.to, contribution_accounting());
+    assert_eq!(req.to, ACCOUNTING_R1007);
     assert_eq!(req.value_wei, "0", "the claim tx sends no SALT (the contract pays)");
     assert_eq!(req.chain_id, 40204);
     assert!(req.is_pending());
@@ -252,7 +254,7 @@ fn user_claim_request_is_the_node_agent_shape() {
 /// bridge's shared dedup map.
 #[test]
 fn user_claim_request_uses_disjoint_id_space() {
-    let req = user_claim_request(1);
+    let req = user_claim_request_to(1, ACCOUNTING_R1007).expect("a pinned target builds");
     assert_eq!(req.id, USER_CLAIM_ID, "user claim uses the disjoint id space");
     assert_eq!(USER_CLAIM_ID, 1u64 << 63, "top bit set — unreachable by the node-agent counter");
     assert_ne!(req.id, 0, "must NOT be the old colliding id: 0 (C2-F-3)");
@@ -263,18 +265,10 @@ fn user_claim_request_uses_disjoint_id_space() {
 /// raw-gated) — proving the user Claim and the sweep share ONE ceremony path.
 #[test]
 fn user_claim_request_bridges_to_a_legible_ceremony_intent() {
-    // The shipped TOK1B book carries no ContributionAccounting (an r1007 contract): the claim
-    // request has no destination, and its intent does not decode, so the signer refuses it
-    // (never a contract creation).
-    assert_eq!(contribution_accounting(), "");
-    let none = user_claim_request(5 * 10u128.pow(18));
-    assert_eq!(none.to, "");
-    let intent = crate::agent::intent_from_request(&none, VAULT_ADDR, Some(0x8000));
-    assert!(crate::txdecode::decode_transaction(&intent.raw).is_none());
     // On a network whose book pins it (r1007's ContributionAccounting), the request bridges to a
-    // legible call through the same builder.
-    const ACCOUNTING_R1007: &str = "0x621395beb46a6f59c0e3a94ba5248db94af1896f";
-    let req = user_claim_request_to(5 * 10u128.pow(18), ACCOUNTING_R1007);
+    // legible call through the same builder. (The shipped TOK1B book has none: see
+    // `a_claim_without_a_target_is_never_built`.)
+    let req = user_claim_request_to(5 * 10u128.pow(18), ACCOUNTING_R1007).expect("a pinned target builds");
     let intent = crate::agent::intent_from_request(&req, VAULT_ADDR, Some(0x8000));
     assert_eq!(intent.origin, crate::agent::AGENT_ORIGIN);
     // txdecode parses it to a legible contract call (not raw-ack gated).
@@ -290,6 +284,33 @@ fn user_claim_request_bridges_to_a_legible_ceremony_intent() {
         "destination is the accounting contract: {}",
         display.destination
     );
+}
+
+/// r1007's ContributionAccounting: a network whose book pins a claim contract (the TOK1B book
+/// pins none).
+const ACCOUNTING_R1007: &str = "0x621395beb46a6f59c0e3a94ba5248db94af1896f";
+
+/// Go-day (lead 2026-12-11): a claim with no destination is never built. The shipped TOK1B book
+/// has no ContributionAccounting, so the user claim request is refused with the "next update"
+/// reason instead of an intent with `to = ""`; an empty, malformed or zero target is refused the
+/// same way, and a well-formed one still builds.
+#[test]
+fn a_claim_without_a_target_is_never_built() {
+    assert_eq!(contribution_accounting(), "", "the TOK1B book has no ContributionAccounting");
+    match user_claim_request(5 * 10u128.pow(18)) {
+        Err(EarningsError::NoClaimTarget(t)) => assert_eq!(t, ""),
+        other => panic!("an empty target must be refused, got {other:?}"),
+    }
+    let zero = format!("0x{}", "0".repeat(40));
+    for bad in ["", "0x", "0x1234", "not-an-address", zero.as_str()] {
+        assert!(
+            matches!(user_claim_request_to(1, bad), Err(EarningsError::NoClaimTarget(_))),
+            "{bad:?} is not a claim target"
+        );
+    }
+    let msg = user_claim_request(1).unwrap_err().to_string();
+    assert!(msg.contains("available in the next update"), "{msg}");
+    assert!(user_claim_request_to(1, ACCOUNTING_R1007).is_ok());
 }
 
 // ===========================================================================
