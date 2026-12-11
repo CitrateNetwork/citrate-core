@@ -133,24 +133,30 @@ fn enc_string(s: &str) -> String {
 #[test]
 fn the_embedded_book_lists_the_full_canonical_book_not_the_app_subset() {
     let entries = book_entries().expect("book");
+    // The TOK1B block-0 canonical book (genesis-2026-12): names the generated 40204.json leaves out
+    // (it carries 12) are here too.
     for name in [
-        "WrappedSALT",
+        "WorkMarket",
         "ModelRegistry",
-        "SkillRegistry",
+        "MemberSBTv2",
         "AgentSBT",
-        "CapsuleRegistry",
+        "AttestorRegistry",
         "EntryPoint",
-        "CitrateWalletFactory",
+        "PQAccountFactory",
+        "TeamVesting",
+        "Paymaster",
         "GovernanceTimelock",
         "GOVERNANCE",
-        "OrangeSeed",
         "ModelInference",
-        "CitrateMemberSBT",
     ] {
         assert!(entries.iter().any(|e| e.name == name), "{name} is missing from the book");
     }
-    // The generated 40204.json carries 15 names; the canonical book is several times that.
-    assert!(entries.len() > 80, "only {} entries", entries.len());
+    // r1007 contracts the TOK1B block 0 does not carry are not listed.
+    for name in ["WrappedSALT", "SkillRegistry", "CapsuleRegistry", "CitrateMemberSBT", "CitrateWalletFactory", "OrangeSeed"] {
+        assert!(!entries.iter().any(|e| e.name == name), "{name} is not in the TOK1B book");
+    }
+    // 36 contracts, 1 genesis, 2 governance, 22 precompiles and the emission pool holder.
+    assert_eq!(entries.len(), 62, "the TOK1B canonical book has 62 entries");
     for e in entries {
         assert_eq!(e.address, e.address.to_ascii_lowercase());
         assert_eq!(e.address.len(), 42);
@@ -282,13 +288,13 @@ fn name_search_ranks_exact_then_prefix_then_substring_and_ignores_case_and_spaci
     let entries = book_entries().expect("book");
     let hits = search_book(entries, "model registry");
     assert_eq!(hits.first().map(|e| e.name.as_str()), Some("ModelRegistry"));
-    let hits = search_book(entries, "wrappedsalt");
-    assert_eq!(hits.first().map(|e| e.name.as_str()), Some("WrappedSALT"));
+    let hits = search_book(entries, "workmarket");
+    assert_eq!(hits.first().map(|e| e.name.as_str()), Some("WorkMarket"));
     let hits = search_book(entries, "Registry");
     assert!(hits.len() > 3);
     assert!(hits.len() <= MAX_BOOK_MATCHES);
-    let hits = search_book(entries, "ipfs incentives");
-    assert!(hits.iter().any(|e| e.name == "IPFSIncentivesV3"));
+    let hits = search_book(entries, "member sbt");
+    assert!(hits.iter().any(|e| e.name == "MemberSBTv2"));
     assert!(search_book(entries, "no such contract anywhere").is_empty());
     assert!(search_book(entries, "  ").is_empty());
 }
@@ -308,16 +314,35 @@ fn address_search_returns_every_name_at_that_address() {
 
 // ---- address_book_lookup with the registries ----
 
+/// The TOK1B book carries no SkillRegistry or CapsuleRegistry. Their read paths are exercised with
+/// the shipped entries plus these two fixture entries (r1007-shaped), through `search_registries`.
+const SKILLS: &str = "0x5555555555555555555555555555555555555555";
+const CAPSULES: &str = "0x6666666666666666666666666666666666666666";
+
+fn with_skill_and_capsule_registries() -> Vec<BookEntry> {
+    let mut v = book_entries().expect("book").to_vec();
+    for (name, address) in [("SkillRegistry", SKILLS), ("CapsuleRegistry", CAPSULES)] {
+        v.push(BookEntry {
+            name: name.into(),
+            address: address.into(),
+            section: "contracts".into(),
+            abi_contract: None,
+            proxy: false,
+        });
+    }
+    v
+}
+
 fn skill_registry_answers(method: &str, p: &Value) -> Answer {
     if method != "eth_call" {
         return Err(format!("unexpected {method}"));
     }
     let to = to_of(p);
     let data = data_of(p);
-    if to == book_addr("SkillRegistry") && data == sel("getAllSkillHashes()") {
+    if to == SKILLS && data == sel("getAllSkillHashes()") {
         return Ok(json!(format!("0x{:064x}{:064x}{}", 32, 1, "ab".repeat(32))));
     }
-    if to == book_addr("SkillRegistry") && data.starts_with(&sel("getSkill(bytes32)")) {
+    if to == SKILLS && data.starts_with(&sel("getSkill(bytes32)")) {
         // (owner, name, version, manifestCID, description, isActive)
         let s = |x: &str| {
             let b = x.as_bytes();
@@ -351,11 +376,14 @@ fn a_name_lookup_searches_the_book_and_the_skill_and_model_registries() {
     let out = address_book_lookup(&r, "contract deploy").expect("lookup");
     assert_eq!(out.kind, "name");
     assert_eq!(out.chain_id, 40204);
-    let skills = out.registries.iter().find(|x| x.registry == "SkillRegistry").expect("skills");
-    assert_eq!(skills.status, "read");
-    assert_eq!(skills.matches.len(), 1);
-    assert_eq!(skills.matches[0]["name"], "contract-deploy");
-    assert_eq!(skills.matches[0]["owner"], OWNER);
+    // The shipped TOK1B book pins no SkillRegistry or CapsuleRegistry: neither is read.
+    for name in ["SkillRegistry", "CapsuleRegistry"] {
+        let x = out.registries.iter().find(|x| x.registry == name).expect("registry");
+        assert_eq!(x.status, "not-in-book");
+        assert_eq!(x.address, None);
+        assert!(x.matches.is_empty());
+        assert_eq!(x.note, format!("This build's address book pins no {name}, so it was not read."));
+    }
     // A registry that cannot be read is unavailable, never an empty "read".
     let models = out.registries.iter().find(|x| x.registry == "ModelRegistry").expect("models");
     assert_eq!(models.status, "unavailable");
@@ -363,10 +391,36 @@ fn a_name_lookup_searches_the_book_and_the_skill_and_model_registries() {
     assert!(models.note.contains("Unknown, not empty"));
     let agents = out.registries.iter().find(|x| x.registry == "AgentSBT").expect("agents");
     assert_eq!(agents.status, "not-searchable");
-    let capsules = out.registries.iter().find(|x| x.registry == "CapsuleRegistry").expect("capsules");
-    assert_eq!(capsules.status, "not-searchable");
     assert!(out.book.is_empty(), "no book contract is named contract-deploy");
     assert!(out.note.contains("not in the book"));
+
+    // With the registries in the book, the skill registry is read by name and the capsule
+    // registry is pinned but not searchable. The name read takes the registry address from the
+    // app book (crate::addresses::skill_registry), so this thread reads one that pins it.
+    let book = serde_json::json!({
+        "chainId": 40204,
+        "genesisHash": format!("0x{}", "5a".repeat(32)),
+        "addresses": {
+            "CitrateMemberSBT": "0x1111111111111111111111111111111111111111",
+            "MembershipStakeVault": "0x2222222222222222222222222222222222222222",
+            "ValidatorRegistry": "0x3333333333333333333333333333333333333333",
+            "CitrateWalletFactory": "0x7777777777777777777777777777777777777777",
+            "ContributionAccounting": "0x8888888888888888888888888888888888888888",
+            "SkillRegistry": SKILLS,
+        }
+    })
+    .to_string();
+    crate::addresses::set_thread_test_book(&book).expect("the test book loads");
+    let regs = search_registries(&r, &with_skill_and_capsule_registries(), "contract deploy");
+    crate::addresses::clear_thread_test_book();
+    let skills = regs.iter().find(|x| x.registry == "SkillRegistry").expect("skills");
+    assert_eq!(skills.status, "read");
+    assert_eq!(skills.matches.len(), 1);
+    assert_eq!(skills.matches[0]["name"], "contract-deploy");
+    assert_eq!(skills.matches[0]["owner"], OWNER);
+    let capsules = regs.iter().find(|x| x.registry == "CapsuleRegistry").expect("capsules");
+    assert_eq!(capsules.status, "not-searchable");
+    assert_eq!(capsules.address.as_deref(), Some(CAPSULES));
 }
 
 #[test]
@@ -391,9 +445,13 @@ fn an_address_lookup_reads_owner_indexes_and_the_agent_sbt_balance() {
     assert_eq!(out.kind, "address");
     let by = |n: &str| out.registries.iter().find(|x| x.registry == n).expect("registry").clone();
     assert_eq!(by("ModelRegistry").matches[0]["modelsOwned"], 2);
-    assert!(by("SkillRegistry").matches.is_empty());
-    assert_eq!(by("SkillRegistry").status, "read");
+    assert_eq!(by("SkillRegistry").status, "not-in-book", "the TOK1B book pins no SkillRegistry");
     assert_eq!(by("AgentSBT").matches[0]["agentTokens"], "1");
+    // The owner index of a SkillRegistry in the book is read too.
+    let regs = search_registries(&r, &with_skill_and_capsule_registries(), OWNER);
+    let skills = regs.iter().find(|x| x.registry == "SkillRegistry").expect("skills");
+    assert_eq!(skills.status, "read");
+    assert!(skills.matches.is_empty());
 }
 
 #[test]
@@ -445,7 +503,7 @@ fn an_account_without_code_is_not_a_contract_and_the_explorer_is_not_asked() {
 
 #[test]
 fn get_code_reports_size_hash_an_eip1967_proxy_and_the_explorer_status() {
-    let impl_addr = book_addr("WrappedSALT");
+    let impl_addr = book_addr("WorkMarket");
     let ia = impl_addr.clone();
     let r = rpc(move |m, p| match m {
         "eth_getCode" if p[0] == json!(UNKNOWN) => Ok(json!("0x6080604052")),
@@ -465,7 +523,7 @@ fn get_code_reports_size_hash_an_eip1967_proxy_and_the_explorer_status() {
     let p = info.proxy.expect("proxy");
     assert_eq!(p.kind, "eip-1967");
     assert_eq!(p.implementation, impl_addr);
-    assert_eq!(p.implementation_book_names, vec!["WrappedSALT".to_string()]);
+    assert_eq!(p.implementation_book_names, vec!["WorkMarket".to_string()]);
     assert!(p.implementation_code_size.is_some());
     assert_eq!(info.verified.status, "unverified");
     assert_eq!(s.urls.borrow().len(), 1);
@@ -597,12 +655,12 @@ fn an_unreachable_node_leaves_erc165_unknown() {
 
 #[test]
 fn a_book_contract_without_verified_source_uses_its_bundled_abi() {
-    let weth = book_addr("WrappedSALT");
+    let weth = book_addr("WorkMarket");
     let r = rpc(token_answers);
     let id = identify(&r, &scan_unverified(), BASE, &weth).expect("identify");
-    assert_eq!(id.book_names, vec!["WrappedSALT".to_string()]);
+    assert_eq!(id.book_names, vec!["WorkMarket".to_string()]);
     assert_eq!(id.abi_source, "book");
-    assert!(id.abi_contract.as_deref().is_some_and(|c| c.ends_with(":WrappedSALT")));
+    assert!(id.abi_contract.as_deref().is_some_and(|c| c.ends_with(":WorkMarket")));
 }
 
 #[test]
@@ -629,7 +687,7 @@ fn plain_contract(m: &str, _p: &Value) -> Answer {
 
 #[test]
 fn a_verified_abi_comes_first() {
-    let weth = book_addr("WrappedSALT");
+    let weth = book_addr("WorkMarket");
     let s = scan(
         200,
         json!({"status": "verified", "verified": true, "contractName": "Verified", "abi": [{"type": "function", "name": "v", "inputs": [], "outputs": [], "stateMutability": "view"}]}),
@@ -641,18 +699,18 @@ fn a_verified_abi_comes_first() {
 
 #[test]
 fn an_unverified_book_contract_resolves_to_its_bundled_abi() {
-    let weth = book_addr("WrappedSALT");
+    let weth = book_addr("WorkMarket");
     let out = resolve_abi(&rpc(plain_contract), &scan_unverified(), BASE, &weth).expect("resolve");
     assert_eq!(out.source, "book");
-    assert_eq!(out.contract_name.as_deref(), Some("WrappedSALT"));
+    assert_eq!(out.contract_name.as_deref(), Some("WorkMarket"));
     let abi = out.abi.expect("abi");
-    assert!(abi.as_array().is_some_and(|a| a.iter().any(|i| i["name"] == "deposit")));
+    assert!(abi.as_array().is_some_and(|a| a.iter().any(|i| i["name"] == "claimBond")));
     assert!(out.note.contains("bundled system ABI"));
 }
 
 #[test]
 fn a_proxy_resolves_to_its_implementations_bundled_abi() {
-    let weth = book_addr("WrappedSALT");
+    let weth = book_addr("WorkMarket");
     let w = weth.clone();
     let r = rpc(move |m, p| match m {
         "eth_getCode" => Ok(json!("0x60806040")),
@@ -674,7 +732,7 @@ fn a_partial_match_is_used_only_after_the_book_and_is_labelled() {
     );
     let out = resolve_abi(&rpc(plain_contract), &s, BASE, UNKNOWN).expect("resolve");
     assert_eq!(out.source, "partial-match");
-    let weth = book_addr("WrappedSALT");
+    let weth = book_addr("WorkMarket");
     let out = resolve_abi(&rpc(plain_contract), &s, BASE, &weth).expect("resolve");
     assert_eq!(out.source, "book");
 }
@@ -694,7 +752,7 @@ fn no_abi_is_reported_as_none_with_the_explorer_failure_named() {
 
 #[test]
 fn a_transaction_and_its_receipt_are_fetched_with_book_names() {
-    let weth = book_addr("WrappedSALT");
+    let weth = book_addr("WorkMarket");
     let w = weth.clone();
     let hash = format!("0x{}", "ab".repeat(32));
     let r = rpc(move |m, _| match m {
@@ -717,7 +775,7 @@ fn a_transaction_and_its_receipt_are_fetched_with_book_names() {
     assert_eq!(tx.gas_used.as_deref(), Some("21000"));
     assert_eq!(tx.logs.len(), 1);
     assert!(tx.logs[0].topics[0].starts_with("0xe1fffcc4"));
-    assert_eq!(tx.names[&weth], vec!["WrappedSALT".to_string()]);
+    assert_eq!(tx.names[&weth], vec!["WorkMarket".to_string()]);
     assert!(!tx.names.contains_key(OWNER));
 }
 

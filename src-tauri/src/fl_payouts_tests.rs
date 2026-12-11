@@ -1,6 +1,7 @@
 // G-SEC PAY-14: the payouts status the webview reads, from the shipped profile and the chain.
 
 use super::*;
+use sha3::Digest;
 
 struct CodeRpc {
     code: &'static str,
@@ -15,19 +16,27 @@ impl crate::rpc::RpcTransport for CodeRpc {
     }
 }
 
-fn r1007() -> &'static crate::network_profile::NetworkProfile {
-    crate::network_profile::profile("r1007").expect("r1007")
+/// The shipped active profile (TOK1B soak, genesis-2026-12): payouts open, WorkMarket pinned.
+fn tok1b() -> &'static crate::network_profile::NetworkProfile {
+    crate::network_profile::profile("genesis-2026-12").expect("genesis-2026-12")
 }
 
+const WM_TOK1B: &str = "0x8e7669f170bd20df8af7f6d73a36873d85ad6bb3";
+
+/// The shipped TOK1B profile opens payouts; with its flag off (a test-only clone) the status is
+/// dark and reads nothing from the chain.
 #[test]
 fn the_shipped_network_reports_payouts_dark_without_reading_the_chain() {
+    assert!(tok1b().payouts_open, "the TOK1B soak profile opens payouts");
+    let mut p = tok1b().clone();
+    p.payouts_open = false;
     let rpc = crate::rpc::RpcClient::with_transport(CodeRpc { code: "0x", calls: Default::default() });
-    let s = status_with(&r1007().payouts_policy(), &rpc);
+    let s = status_with(&p.payouts_policy(), &rpc);
     assert!(!s.open && !s.payouts_open_flag);
-    assert_eq!(s.network, "r1007");
+    assert_eq!(s.network, "genesis-2026-12");
     assert_eq!(
         s.reason.as_deref(),
-        Some("FL payouts are not open on network \"r1007\" (payoutsOpen is false)")
+        Some("FL payouts are not open on network \"genesis-2026-12\" (payoutsOpen is false)")
     );
     assert_eq!(rpc.transport().calls.get(), 0);
     let wm = s
@@ -35,29 +44,32 @@ fn the_shipped_network_reports_payouts_dark_without_reading_the_chain() {
         .iter()
         .find(|c| c.contract == crate::payouts_gate::FlContract::WorkMarket)
         .expect("WorkMarket");
-    assert_eq!(wm.address, None);
+    assert_eq!(wm.address.as_deref(), Some(WM_TOK1B));
 }
 
+/// The flag alone does not open payouts: on the shipped TOK1B profile (`payoutsOpen: true`), code
+/// that is not the pinned build keeps them closed, naming the first contract on the payout path.
 #[test]
 fn the_flag_alone_does_not_open_payouts_on_r1007() {
-    // r1007 with `payoutsOpen: true` still has no WorkMarket: not deployed means not open.
-    let mut p = r1007().clone();
-    p.payouts_open = true;
+    let p = tok1b();
+    assert!(p.payouts_open);
     let rpc = crate::rpc::RpcClient::with_transport(CodeRpc { code: "0x6080", calls: Default::default() });
     let s = status_with(&p.payouts_policy(), &rpc);
     assert!(s.payouts_open_flag && !s.open);
-    assert!(
-        s.reason.as_deref().is_some_and(|r| r.starts_with("WorkMarket is not pinned on this network")),
-        "{:?}",
-        s.reason
+    let want = format!(
+        "the code at WorkMarket {WM_TOK1B} is not the pinned build (pinned code hash \
+         0xa314592c0565a60ca564ec029fc0a57b3b5c34162ec5363a14b39e0336343b1e, live 0x{}), so nothing is signed",
+        hex::encode(sha3::Keccak256::digest([0x60u8, 0x80]))
     );
-    // The pinned ledgers were read, and "0x6080" is not their build.
-    let frl = s
-        .contracts
-        .iter()
-        .find(|c| c.contract == crate::payouts_gate::FlContract::FederatedRoundLedger)
-        .expect("FRL");
-    assert_eq!(frl.code_hash_matches, Some(false));
+    assert_eq!(s.reason.as_deref(), Some(want.as_str()));
+    // The pinned contracts were read, and "0x6080" is not their build.
+    for c in [
+        crate::payouts_gate::FlContract::WorkMarket,
+        crate::payouts_gate::FlContract::FederatedRoundLedger,
+    ] {
+        let row = s.contracts.iter().find(|r| r.contract == c).expect("row");
+        assert_eq!(row.code_hash_matches, Some(false), "{c}");
+    }
 }
 
 /// The gate's distinctive selectors occur in no other contract of the system ABI set (kit reads no

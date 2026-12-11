@@ -4,7 +4,10 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { act } from "react";
 import { createRoot } from "react-dom/client";
-import realBook from "../../src-tauri/addresses/40204.json";
+// The StateMatrix scenarios start from the r1007 book as 0.5.x shipped it (no WorkMarket, the
+// "today" / not-deployed state). The shipped TOK1B book pins WorkMarket (0.6.0), so these states are
+// fixtures, never the shipped book.
+import realBook from "./fixtures/r1007-book.json";
 import type { Group } from "../bridge/domains";
 import { readFlNetworkState, type FlNetworkState } from "./networkState";
 import { ACTIVE_PROFILE, type NetworkProfile } from "../network/profile";
@@ -15,7 +18,9 @@ import type { TxOutcome } from "./CeremonySheet";
 const WM = "0x" + "ab".repeat(20);
 const reads = { codeSize: async () => 1000, viewCall: async () => "0x" + "0".repeat(64) };
 const today = () => readFlNetworkState(realBook, reads);
-const dark = () => readFlNetworkState({ addresses: { ...realBook.addresses, WorkMarket: WM } }, reads);
+/** The shipped profile with payouts closed: the dark state (the shipped TOK1B profile opens them). */
+const DARK = { ...(ACTIVE_PROFILE as NetworkProfile), payoutsOpen: false } as NetworkProfile;
+const dark = () => readFlNetworkState({ addresses: { ...realBook.addresses, WorkMarket: WM } }, reads, DARK);
 /** Test-only: a profile that opens payouts (no shipped profile does). */
 const live = () => readFlNetworkState({ addresses: { ...realBook.addresses, WorkMarket: WM } }, reads, { ...(ACTIVE_PROFILE as NetworkProfile), payoutsOpen: true } as NetworkProfile);
 const G: Group = { id: "0x" + "ab".repeat(16), name: "Orchard Lab", owner: "0x" + "11".repeat(20), kind: "channel", members: [] };
@@ -49,7 +54,7 @@ describe("Open a round states (StateMatrix)", () => {
     expect(m.el.querySelectorAll('[role="radio"]').length).toBe(3);
     m.done();
   });
-  it("Not deployed (ship default): no Open button, Save draft only", async () => {
+  it("Not deployed (the r1007 book fixture; 0.6.0 ships WorkMarket): no Open button, Save draft only", async () => {
     const m = mount(await today(), { draft: ready });
     expect(m.el.querySelector('[data-testid="open-not-live"]')!.textContent).toBe("Group rounds not live yet. WorkMarket is not available yet on this network, so there is no Open button. You can save this draft.");
     for (let i = 0; i < 3; i++) m.click("Continue");

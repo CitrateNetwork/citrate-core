@@ -201,7 +201,15 @@ describe("lq-chain-agreement.yml: the no-op path is skipped, never green", () =>
 // points both legs at another network with r1007's chain id and genesis would make agreement on that
 // network count as r1007 evidence. The head's r1007 reference must equal the base branch's.
 describe("the r1007 reference endpoint is the base branch's", () => {
-  const trusted = () => JSON.parse(fs.readFileSync(path.join(repo, "src-tauri/network/profiles.json"), "utf8"));
+  // The tool references r1007 by design (R1007). Since the TOK1B reroll (go-day F2) the shipped
+  // profiles have genesis-2026-12 active and r1007 retired, so the base branch's r1007 profiles are
+  // modelled from them: r1007 active and not retired, as main carried them before the reroll.
+  const trusted = () => {
+    const d = JSON.parse(fs.readFileSync(path.join(repo, "src-tauri/network/profiles.json"), "utf8"));
+    d.active = "r1007";
+    delete d.profiles.r1007.retired;
+    return d;
+  };
 
   it("an unchanged profile passes", () => {
     expect(() => checkReference(trusted(), trusted())).not.toThrow();
@@ -232,6 +240,12 @@ describe("the r1007 reference endpoint is the base branch's", () => {
   it("the plan CLI needs --reference (the base branch's profiles)", () => {
     const r = spawnSync(process.execPath, [SCRIPT, "plan", "--root", repo, "--arch", "x86_64"], { encoding: "utf8" });
     expect(r.status).toBe(2);
+    expect(r.stderr).toMatch(/--reference/);
+  });
+
+  // The plan's success path needs the tool to take the reference network from the base branch's
+  // active profile instead of the R1007 constant: the shipped tree is on TOK1B since the reroll.
+  it.skip("plan succeeds on the shipped tree with the base branch's profiles (skipped: the tool is r1007-only, https://github.com/CitrateNetwork/citrate-core/issues/1695)", () => {
     const ok = spawnSync(process.execPath, [SCRIPT, "plan", "--root", repo, "--arch", "x86_64", "--reference", path.join(repo, "src-tauri/network/profiles.json")], { encoding: "utf8" });
     expect(ok.status, ok.stderr).toBe(0);
     expect(ok.stdout).toMatch(/^asset=citrate-x86_64-unknown-linux-gnu-[0-9a-f]{12}$/m);

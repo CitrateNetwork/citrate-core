@@ -243,18 +243,21 @@ describe("group-round pins (#653)", () => {
   const shipped = JSON.parse(fs.readFileSync(path.join(here, "../src-tauri/addresses/40204.json"), "utf8"));
   const canonicalPath = path.join(here, "../src-tauri/addresses/40204.canonical.json");
   const canonical = JSON.parse(fs.readFileSync(canonicalPath, "utf8"));
-  // r1007 (genesis 0xcf686345…), chain main's root book.
-  const R1007 = {
-    PatronageLedger: "0x41f68b9e710585b064459a0ec706148fbf503659",
-    FederatedRoundLedger: "0x25fc02fbfad9589d0dde84f858d0962bfa0253c5",
-    LoRAFactory: "0x62e9aabec26288e60db2503f518eacf9cdcc8890",
-  };
+  // TOK1B (genesis 0xe3696904…, go-day F2), chain main's root book at db6981ac (#653): the block 0
+  // deploys FederatedRoundLedger; PatronageLedger and LoRAFactory are not in it (the app keeps them
+  // unavailable, never at a guessed address).
+  const TOK1B = { FederatedRoundLedger: "0x3c3c3f978cf13888d57caa63fe14b24b1470f55e" };
+  const NOT_IN_TOK1B = ["PatronageLedger", "LoRAFactory"];
 
-  it("the shipped book carries all three at the chain-main (r1007) addresses", () => {
-    expect(shipped.genesisHash).toBe("0xcf68634502b4fca1e977ac8dd35aa006bb40c04208d5cd55f1c2b508bba96631");
-    for (const [name, a] of Object.entries(R1007)) {
+  it("the shipped book carries FederatedRoundLedger at the TOK1B address and neither PatronageLedger nor LoRAFactory", () => {
+    expect(shipped.genesisHash).toBe("0xe369690404ecbcaeeeca7e9706ee0398e25c8d35e49c9752ff3fa94fdcdff82e");
+    for (const [name, a] of Object.entries(TOK1B)) {
       expect(canonical.contracts[name].toLowerCase()).toBe(a);
       expect((shipped.addresses[name] ?? "").toLowerCase()).toBe(a);
+    }
+    for (const name of NOT_IN_TOK1B) {
+      expect(canonical.contracts[name]).toBeUndefined();
+      expect(shipped.addresses[name]).toBeUndefined();
     }
   });
 

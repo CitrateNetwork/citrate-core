@@ -323,8 +323,10 @@ describe("fill flCodePins from the root book and the live chain", () => {
     const real = read(path.join(repo, "src-tauri/network/profiles.json"));
     const p = real.profiles["genesis-2026-12"];
     // Test-only stand-ins for the chain id and genesis the network cut writes before the pins (it
-    // also drops their pending reasons). The profile keeps whatever flCodePins it has (none today).
+    // also drops their pending reasons). The shipped profile carries the pins this command wrote on
+    // reroll day (go-day F2), so they are taken out to start from the state the cut leaves.
     Object.assign(p, { chainId: p.chainId ?? 40204, genesisHash: p.genesisHash ?? GENESIS });
+    delete p.flCodePins;
     chain.genesis = p.genesisHash;
     if (p.pending) {
       delete p.pending.chainId;

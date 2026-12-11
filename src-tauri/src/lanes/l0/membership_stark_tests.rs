@@ -432,19 +432,20 @@ fn the_ipc_refuses_a_mint_from_the_wallet_eoa() {
 #[test]
 fn the_mint_reads_the_active_profiles_rpc_not_the_default() {
     const SOAK_RPC: &str = "https://rpc-soak.citrate.ai";
-    let p = crate::network_profile::shipped_profile_with("r1007", |r| {
+    let p = crate::network_profile::shipped_profile_with("genesis-2026-12", |r| {
         r["rpcUrl"] = json!(SOAK_RPC);
     })
     .expect("parses");
     assert_eq!(p.ready().expect("ready").rpc_url, SOAK_RPC);
     assert_eq!(chain_rpc_url(&p).expect("rpc"), SOAK_RPC);
     assert_ne!(chain_rpc_url(&p).expect("rpc"), crate::rpc::CITRATE_RPC_URL);
-    let shipped = crate::network_profile::shipped_profile_with("r1007", |_| {}).expect("parses");
+    let shipped =
+        crate::network_profile::shipped_profile_with("genesis-2026-12", |_| {}).expect("parses");
     assert_eq!(
         chain_rpc_url(&shipped).expect("rpc"),
         shipped.ready().expect("ready").rpc_url
     );
-    let none = crate::network_profile::shipped_profile_with("r1007", |r| {
+    let none = crate::network_profile::shipped_profile_with("genesis-2026-12", |r| {
         r.as_object_mut().expect("object").remove("rpcUrl");
     })
     .expect("parses");

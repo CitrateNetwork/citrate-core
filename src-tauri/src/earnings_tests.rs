@@ -263,7 +263,18 @@ fn user_claim_request_uses_disjoint_id_space() {
 /// raw-gated) — proving the user Claim and the sweep share ONE ceremony path.
 #[test]
 fn user_claim_request_bridges_to_a_legible_ceremony_intent() {
-    let req = user_claim_request(5 * 10u128.pow(18));
+    // The shipped TOK1B book carries no ContributionAccounting (an r1007 contract): the claim
+    // request has no destination, and its intent does not decode, so the signer refuses it
+    // (never a contract creation).
+    assert_eq!(contribution_accounting(), "");
+    let none = user_claim_request(5 * 10u128.pow(18));
+    assert_eq!(none.to, "");
+    let intent = crate::agent::intent_from_request(&none, VAULT_ADDR, Some(0x8000));
+    assert!(crate::txdecode::decode_transaction(&intent.raw).is_none());
+    // On a network whose book pins it (r1007's ContributionAccounting), the request bridges to a
+    // legible call through the same builder.
+    const ACCOUNTING_R1007: &str = "0x621395beb46a6f59c0e3a94ba5248db94af1896f";
+    let req = user_claim_request_to(5 * 10u128.pow(18), ACCOUNTING_R1007);
     let intent = crate::agent::intent_from_request(&req, VAULT_ADDR, Some(0x8000));
     assert_eq!(intent.origin, crate::agent::AGENT_ORIGIN);
     // txdecode parses it to a legible contract call (not raw-ack gated).
@@ -275,7 +286,7 @@ fn user_claim_request_bridges_to_a_legible_ceremony_intent() {
         display.action
     );
     assert!(
-        display.destination.eq_ignore_ascii_case(contribution_accounting()),
+        display.destination.eq_ignore_ascii_case(ACCOUNTING_R1007),
         "destination is the accounting contract: {}",
         display.destination
     );

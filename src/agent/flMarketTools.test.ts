@@ -4,7 +4,10 @@
 // are TEST-ONLY fixtures shaped like core's fl_market_offers. Written red-first.
 import { describe, it, expect, vi, afterEach, beforeEach } from "vitest";
 import { decodeFunctionData, toFunctionSelector, type Hex } from "viem";
-import realBook from "../../src-tauri/addresses/40204.json";
+import shippedBook from "../../src-tauri/addresses/40204.json";
+// The r1007 book as 0.5.x shipped it (no WorkMarket): the not-live state. The shipped TOK1B book
+// (0.6.0) pins WorkMarket and FederatedRoundLedger.
+import realBook from "../fl/fixtures/r1007-book.json";
 import { store } from "../shell/store";
 import { bridge } from "../bridge";
 import { AGENT_TOOLS, READ_ONLY_AGENT_TOOLS, type ToolCall } from "./harness";
@@ -23,8 +26,10 @@ const WM = "0x" + "ab".repeat(20);
 const ZERO32 = "0x" + "0".repeat(64);
 const reads: FlReads = { codeSize: async () => 1000, viewCall: async () => ZERO32 };
 const today = () => readFlNetworkState(realBook, reads);
-const live = () => readFlNetworkState({ addresses: { ...realBook.addresses, WorkMarket: WM } }, reads);
-/** Test-only: a profile that opens payouts (no shipped profile does). */
+/** The shipped profile with payouts closed (the shipped TOK1B profile opens them). */
+const DARK = { ...(ACTIVE_PROFILE as NetworkProfile), payoutsOpen: false } as NetworkProfile;
+const live = () => readFlNetworkState({ addresses: { ...realBook.addresses, WorkMarket: WM } }, reads, DARK);
+/** A profile that opens payouts (as the shipped TOK1B profile does), on the fixture book. */
 const opened = () => readFlNetworkState({ addresses: { ...realBook.addresses, WorkMarket: WM } }, reads, { ...(ACTIVE_PROFILE as NetworkProfile), payoutsOpen: true } as NetworkProfile);
 
 const offer = (id: number, over: { minVram?: number; classes?: string[]; hidden?: OfferView["hidden"]; full?: boolean; deadline?: number } = {}): OfferView => ({
@@ -61,7 +66,7 @@ describe("schemas and annotations", () => {
   });
 });
 
-describe("on this network (shipped book, through handleTool)", () => {
+describe("on the r1007 book (no WorkMarket, through handleTool)", () => {
   it("both say group rounds are not live, read no offers and propose nothing", async () => {
     vi.spyOn(store, "flNetworkState").mockImplementation(today);
     const offers = vi.spyOn(store, "flMarketOffers");
@@ -72,6 +77,20 @@ describe("on this network (shipped book, through handleTool)", () => {
       expect(out).toMatch(/Group rounds not live yet\. WorkMarket is not available yet on this network/);
     }
     expect(offers).not.toHaveBeenCalled();
+    expect(propose).not.toHaveBeenCalled();
+    expect(sig).not.toHaveBeenCalled();
+  });
+});
+
+describe("on this network (the shipped TOK1B book, through handleTool)", () => {
+  it("rounds are live, so fl_offers_list asks core for the offers instead of saying not live, and proposes nothing", async () => {
+    vi.spyOn(store, "flNetworkState").mockImplementation(() => readFlNetworkState(shippedBook, reads));
+    const propose = vi.spyOn(store, "proposeContractCall");
+    const sig = vi.spyOn(store, "requestSig");
+    const out = await store.handleTool(call("fl_offers_list", {}), "m1", noop);
+    // No desktop core in the test: core's offers read fails, and the tool says so (never "not live").
+    expect(out).toBe("Offers: — (core's offers read failed: offers are read by the desktop app)");
+    expect(out).not.toMatch(/Group rounds not live yet/);
     expect(propose).not.toHaveBeenCalled();
     expect(sig).not.toHaveBeenCalled();
   });

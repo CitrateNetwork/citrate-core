@@ -419,7 +419,30 @@ fn register_model_calldata_is_abi_well_formed() {
 // never hardcoded — so a genesis reroll is a book update, not a code change.
 #[test]
 fn bond_target_address_is_book_sourced_and_wellformed() {
-    let addr = crate::addresses::ipfs_incentives_v3().expect("the embedded r1007 book pins it");
+    // The shipped TOK1B book leaves IPFSIncentivesV3 out (it deploys later by governance), so the
+    // bond target is not available on this network.
+    assert_eq!(crate::addresses::ipfs_incentives_v3(), None);
+    // A book that pins it (r1007's, checksummed as the canonical book writes it) hands the bond
+    // path a well-formed, lowercased address.
+    let r1007_book = serde_json::json!({
+        "chainId": 40204,
+        "genesisHash": "0xcf68634502b4fca1e977ac8dd35aa006bb40c04208d5cd55f1c2b508bba96631",
+        "addresses": {
+            "CitrateMemberSBT": "0x883165132776171fbcfde2d3c789ef5bdb0d060d",
+            "MembershipStakeVault": "0xd6632ea2179d047d2460f1de90abcc519839555e",
+            "ValidatorRegistry": "0xf511327ef586908bc34990621e3624d5de4131cd",
+            "CitrateWalletFactory": "0x6ee3b59099c9c812cdf1c9e7e6ff166b2558434c",
+            "ContributionAccounting": "0x621395beb46a6f59c0e3a94ba5248db94af1896f",
+            "IPFSIncentivesV3": "0xC596CAAB803219F0F5B7E8639C0CFD3B3248B268",
+        }
+    })
+    .to_string();
+    crate::addresses::set_thread_test_book(&r1007_book).expect("the r1007 test book loads");
+    let addr = crate::addresses::ipfs_incentives_v3()
+        .expect("the r1007 book pins it")
+        .to_string();
+    crate::addresses::clear_thread_test_book();
+    assert_eq!(addr, "0xc596caab803219f0f5b7e8639c0cfd3b3248b268");
     assert!(
         addr.starts_with("0x") && addr.len() == 42,
         "not a 20-byte hex: {addr}"

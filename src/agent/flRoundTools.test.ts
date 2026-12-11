@@ -13,6 +13,11 @@ import { FRL_ABI, WORK_MARKET_ABI, type ViewCall } from "../fl/workMarketReads";
 import type { ContractReading, FlNetworkState } from "../fl/networkState";
 import type { FlOverview } from "../bridge/domains";
 import { livePlan } from "../fl/fixtures/plan";
+import shippedBook from "../../src-tauri/addresses/40204.json";
+
+/** The shipped TOK1B book's WorkMarket and FederatedRoundLedger (0.6.0). */
+const SHIPPED_WM = shippedBook.addresses.WorkMarket.toLowerCase();
+const SHIPPED_FRL = shippedBook.addresses.FederatedRoundLedger.toLowerCase();
 
 const flOverview = (over: Partial<FlOverview> = {}): FlOverview => ({
   config: { url: null, source: "none", settingsUrl: null, note: null },
@@ -90,11 +95,11 @@ describe("schemas and annotations", () => {
   });
 });
 
-describe("fl_round_status on this network (shipped book, through handleTool)", () => {
-  it("says group rounds are not live from the book, and reads a round record from the live FRL", async () => {
+describe("fl_round_status on this network (the shipped TOK1B book, through handleTool)", () => {
+  it("reads the offer from the book's WorkMarket and a round record from the book's live FRL (rounds are live: no not-live words)", async () => {
     vi.spyOn(bridge.contracts, "codeSize").mockResolvedValue(100);
     const view = vi.spyOn(bridge.contracts, "viewCall").mockImplementation(async (_t, address, data) => {
-      if (address === FRL) return encodeFunctionResult({ abi: FRL_ABI, functionName: "getRound", result: roundTuple(1) });
+      if (address === SHIPPED_FRL) return encodeFunctionResult({ abi: FRL_ABI, functionName: "getRound", result: roundTuple(1) });
       if (data.startsWith(toFunctionSelector("totalUnits()"))) return "0x" + "0".repeat(64);
       throw new Error("not read on this network: " + address);
     });
@@ -102,12 +107,15 @@ describe("fl_round_status on this network (shipped book, through handleTool)", (
     const sig = vi.spyOn(store, "requestSig");
     const out = await store.handleTool(call("fl_round_status", { offerId: 7, roundId: ROUND }), "m1", noop);
     expect(sig).not.toHaveBeenCalled();
-    expect(out).toMatch(/Group rounds not live yet\. WorkMarket is not available yet on this network/);
+    expect(out).not.toMatch(/Group rounds not live yet/);
+    // WorkMarket is in the shipped TOK1B book, so the offer is read there (this fake chain refuses it).
+    expect(out).toContain(`Offer 7: — (the WorkMarket read failed: not read on this network: ${SHIPPED_WM})`);
+    expect(view.mock.calls.some(([, a]) => a === SHIPPED_WM)).toBe(true);
     expect(out).toContain(`Round ${ROUND}: committed [FederatedRoundLedger.getRound, on chain]`);
     expect(out).toContain("accepted after block 1234567 unless a challenge proves it wrong");
     expect(out).toMatch(/Coordinator: none is configured/);
-    // WorkMarket is never read: it is not in the shipped book.
-    expect(view.mock.calls.every(([, a]) => a !== WM)).toBe(true);
+    // The r1007 FRL address is never read on this network.
+    expect(view.mock.calls.every(([, a]) => a !== FRL)).toBe(true);
   });
 
   it("with no ids lists the contracts in the required words", async () => {
@@ -115,10 +123,14 @@ describe("fl_round_status on this network (shipped book, through handleTool)", (
     vi.spyOn(bridge.contracts, "viewCall").mockResolvedValue("0x" + "0".repeat(64));
     vi.spyOn(bridge.flRounds, "overview").mockResolvedValue(flOverview());
     const out = await store.handleTool(call("fl_round_status"), "m1", noop);
-    expect(out).toContain("- FederatedRoundLedger: deployed, no rounds");
-    expect(out).toContain("- WorkMarket: Not available yet on this network");
+    expect(out).toContain("- FederatedRoundLedger: deployed (rounds are read per offer)");
+    expect(out).toContain("- WorkMarket: deployed");
+    expect(out).toContain("- FLRoundVerifier: Not available yet on this network");
     expect(out).toContain("- DatasetRegistry: Not available yet on this network");
-    expect(out).toMatch(/Group rounds not live yet: rounds reach members only through WorkMarket offers/);
+    expect(out).toContain("- PatronageLedger: Not available yet on this network");
+    expect(out).toContain("- LoRAFactory: Not available yet on this network");
+    expect(out).toContain("Give an offer id or a round id to read one round.");
+    expect(out).not.toMatch(/Group rounds not live yet/);
   });
 
   it("an unreadable chain is unknown with its reason, never zero", async () => {

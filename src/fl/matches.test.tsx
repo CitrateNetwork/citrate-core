@@ -6,7 +6,10 @@ import { act } from "react";
 import { createRoot } from "react-dom/client";
 import { renderToStaticMarkup } from "react-dom/server";
 import { decodeFunctionData, toFunctionSelector } from "viem";
-import realBook from "../../src-tauri/addresses/40204.json";
+// The StateMatrix scenarios start from the r1007 book as 0.5.x shipped it (no WorkMarket, the
+// "today" / not-deployed state). The shipped TOK1B book pins WorkMarket (0.6.0), so these states are
+// fixtures, never the shipped book.
+import realBook from "./fixtures/r1007-book.json";
 import { readFlNetworkState, type FlReads, type FlNetworkState } from "./networkState";
 import { HIC1, type Authority } from "./authority";
 import { hiddenWords, machineFrom, matchOffer, offersCsv, rankMatches, weiFromSalt, type MarketView, type OfferView } from "./market";
@@ -20,8 +23,10 @@ const WM = "0x" + "ab".repeat(20);
 const ZERO32 = "0x" + "0".repeat(64);
 const reads: FlReads = { codeSize: async () => 1000, viewCall: async () => ZERO32 };
 const today = () => readFlNetworkState(realBook, reads);
-const live = () => readFlNetworkState({ addresses: { ...realBook.addresses, WorkMarket: WM } }, reads);
-/** Test-only: a profile that opens payouts (no shipped profile does). */
+/** The shipped profile with payouts closed: the dark state (the shipped TOK1B profile opens them). */
+const DARK = { ...(ACTIVE_PROFILE as NetworkProfile), payoutsOpen: false } as NetworkProfile;
+const live = () => readFlNetworkState({ addresses: { ...realBook.addresses, WorkMarket: WM } }, reads, DARK);
+/** A profile that opens payouts (as the shipped TOK1B profile does), on the fixture book. */
 const opened = () => readFlNetworkState({ addresses: { ...realBook.addresses, WorkMarket: WM } }, reads, { ...(ACTIVE_PROFILE as NetworkProfile), payoutsOpen: true } as NetworkProfile);
 
 const offer = (id: number, over: { price?: bigint; minVram?: number; classes?: string[]; hidden?: OfferView["hidden"]; allow?: string; full?: boolean; deadline?: number } = {}): OfferView => ({
@@ -116,7 +121,7 @@ describe("join intent", () => {
 });
 
 describe("Matches states (StateMatrix)", () => {
-  it("Not deployed (ship default): Group rounds not live yet, contract rows, no Join anywhere", async () => {
+  it("Not deployed (the r1007 book fixture; 0.6.0 ships WorkMarket): Group rounds not live yet, contract rows, no Join anywhere", async () => {
     const r = render(await today(), { kind: "idle" });
     expect(r.el.textContent).toContain("Group rounds not live yet");
     expect(r.el.textContent).toContain("Rounds open on this network after the WorkMarket contract is deployed.");
