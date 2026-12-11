@@ -791,6 +791,33 @@ describe("the staged TOK1B cut (release/network-cut.tok1b.json)", SLOW, () => {
     expect([...nulls].sort()).toEqual(TOK1B_PENDING);
   });
 
+  // LEAD DECISION 2026-12-10: genesis-2026-12 keeps 10,000 blocks on a member node (the chain's
+  // 10,000-block retention and undo window, as r1007), so the cut's retention-fit rule runs for
+  // TOK1B: chain#653's undo_window and pruning_depth of 10,000 fit, more would not.
+  it("the retention-fit rule runs for genesis-2026-12 (memberPruneRetain 10,000)", () => {
+    const profiles = JSON.parse(fs.readFileSync(path.join(repo, "src-tauri/network/profiles.json"), "utf8"));
+    expect(profiles.profiles["genesis-2026-12"].memberPruneRetain).toBe(10000);
+    const tok1b = { ...CANDIDATE.chainParams, undo_window: 10000, pruning_depth: 10000 };
+    const problems = (chainParams) => {
+      const code = [
+        "import importlib.util, json, sys",
+        "sys.dont_write_bytecode = True",
+        `spec = importlib.util.spec_from_file_location("cut", ${JSON.stringify(cutPy)})`,
+        "m = importlib.util.module_from_spec(spec); spec.loader.exec_module(m)",
+        `staged = json.load(open(${JSON.stringify(path.join(repo, STAGED_TOK1B))}))`,
+        `staged["chainParams"] = json.loads(${JSON.stringify(JSON.stringify(chainParams))})`,
+        `profiles = json.load(open(${JSON.stringify(path.join(repo, "src-tauri/network/profiles.json"))}))`,
+        "print(json.dumps(m.shape_problems(staged, profiles)))",
+      ].join("\n");
+      const r = spawnSync("python3", ["-I", "-c", code], { env: env(), encoding: "utf8" });
+      expect(r.status, r.stderr).toBe(0);
+      return JSON.parse(r.stdout).filter((p) => /memberPruneRetain/.test(p));
+    };
+    expect(problems(tok1b)).toEqual([]);
+    expect(problems({ ...tok1b, undo_window: 10001 })).toEqual([expect.stringMatching(/undo_window 10001.*genesis-2026-12.*memberPruneRetain 10000/)]);
+    expect(problems({ ...tok1b, pruning_depth: 20000 })).toEqual([expect.stringMatching(/pruning_depth 20000.*genesis-2026-12.*memberPruneRetain 10000/)]);
+  });
+
   it("a malformed staged cut is caught by the same rules (negative control)", () => {
     const staged = JSON.parse(fs.readFileSync(path.join(repo, STAGED_TOK1B), "utf8"));
     fs.copyFileSync(path.join(repo, STAGED_TOK1B), path.join(root, "release/network-cut.json"));
