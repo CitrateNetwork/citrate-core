@@ -103,7 +103,9 @@ export function Wallet({ store, s }: SurfaceProps) {
   // labelled preview only (never shown to a packaged member).
   const sponsTxt =
     BRIDGE_MODE === "tauri"
-      ? "gas is paid from this wallet"
+      ? s.pqAddr
+        ? "sent from your member account · Citrate's sponsor pays the network fee"
+        : "gas is paid from this wallet"
       : s.sponsorUnits > 0
         ? "gas sponsored — " + s.sponsorUnits + " of 5 daily units left"
         : "you pay gas — daily sponsorship budget exhausted";
@@ -136,7 +138,11 @@ export function Wallet({ store, s }: SurfaceProps) {
   // different address this key cannot spend from. Unread is "—" (unknown is not an address).
   const deviceKey = s.custodyAddr || (!s.signedIn ? s.walletAddr : "");
   const deviceKeyLinked = store.walletIsLinked();
-  const onCopyAddr = () => store.copy(deviceKey, "Address copied");
+  // PQ-SEND (0.6.1): where the network keeps value at member accounts (TOK1B), SALT is received
+  // at, and sent from, the member's post-quantum account (pqAddr), not the wallet key itself.
+  const receiveAddr = s.pqAddr || deviceKey;
+  const onCopyAddr = () => store.copy(receiveAddr, "Address copied");
+  const eoaStr = s.eoaLiquid == null ? "—" : fmt2(s.eoaLiquid);
 
   // Send is a REAL native SALT transfer: build the pending ceremony + broadcast
   // the real 40204 tx (store.walletSend → bridge.wallet.send + signing.broadcast).
@@ -255,8 +261,13 @@ export function Wallet({ store, s }: SurfaceProps) {
                 {saltStr}
               </span>
               <span className="mono" style={{ fontSize: 10.5, color: "var(--tx-3)" }}>
-                {balancesUnread ? NOT_READ : "eth_getBalance · latest"}
+                {balancesUnread ? NOT_READ : s.pqAddr ? "member account " + short(s.pqAddr) + " · eth_getBalance · latest" : "eth_getBalance · latest"}
               </span>
+              {s.pqAddr && !balancesUnread && (
+                <span className="mono" style={{ fontSize: 10.5, color: "var(--tx-3)" }}>
+                  wallet key {short(deviceKey)}: {eoaStr} SALT
+                </span>
+              )}
             </div>
             <div className="surface" style={{ padding: "16px 18px", display: "flex", flexDirection: "column", gap: 4 }}>
               <span className="eyebrow">Staked</span>
@@ -314,11 +325,11 @@ export function Wallet({ store, s }: SurfaceProps) {
             </div>
             <div className="surface" style={{ padding: 18, display: "flex", flexDirection: "column", gap: 12 }}>
               <span style={{ fontSize: 14, fontWeight: 500 }}>Receive</span>
-              <span className="lbl">Wallet key on this device · chain {CHAIN_ID_TEXT}</span>
+              <span className="lbl">{s.pqAddr ? "Your member account" : "Wallet key on this device"} · chain {CHAIN_ID_TEXT}</span>
               <span className="mono" style={{ fontSize: 12.5, wordBreak: "break-all", background: "var(--srf-inset)", border: "1px solid var(--line-1)", borderRadius: "var(--r-1)", padding: "10px 12px" }}>
-                {deviceKey || "— · device key not read yet"}
+                {receiveAddr || "— · device key not read yet"}
               </span>
-              {deviceKey && (
+              {receiveAddr && (
                 <span style={{ display: "flex", gap: 8 }}>
                   <button className="btn btn-ghost btn-sm" onClick={onCopyAddr}>
                     Copy address

@@ -574,3 +574,9 @@ l0-wp09r src-tauri/src/lanes/l9/pqc_seal.rs
 # build ("ai.citrate.core") and "ai.citrate.core.devnet" only under the devnet-flavor feature.
 l0-wp05z src-tauri/src/ai.rs
 l0-wp05z src-tauri/src/mcp_servers.rs
+
+# L0-WP09t PQ-SEND PS-2 (0.6.1, sprint citrate-federation 2026-12-11-pq-send-061): on a TOK1B
+# network FL join and withdraw go from the member's post-quantum account (store.proposeContractCall
+# -> pq_call), so the Rounds route reads the worker's WorkMarket state at that account (one helper,
+# three call sites: useMyWork twice and the payouts wallet prop).
+l0-wp09t src/fl/RoundsRoute.tsx
