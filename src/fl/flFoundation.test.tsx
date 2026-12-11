@@ -39,6 +39,7 @@ import { loadWorkerTerms, saveWorkerTerms, TERMS_NEED_DESKTOP, termsProblem, typ
 import { RoundsNotLive } from "./RoundsNotLive";
 import { ContractTable } from "./ContractTable";
 import { FlBand } from "./FlBand";
+import { PayoutsView } from "./Payouts";
 import { CANONICAL_ROUTES, locate, registerFor, resolveRoute } from "../shell/places";
 
 const WM = "0x" + "ab".repeat(20);
@@ -527,6 +528,18 @@ describe("Groups › Rounds sub-tabs render the honest Today state", async () =>
       expect(el.textContent ?? "").not.toMatch(BANNED);
     });
   }
+  // Registered tripwire (ui-truth): kept under its name. The shipped TOK1B book pins WorkMarket, so
+  // the absent-WorkMarket words are checked on the Payouts view over the r1007 book fixture (0.5.x,
+  // no WorkMarket); the shipped-book state is the next test.
+  it("payouts says Not available yet on this network while WorkMarket is absent", async () => {
+    const state = await readFlNetworkState(realBook, reads());
+    const h = renderToStaticMarkup(
+      <PayoutsView state={state} receipts={null} pullWei={null} wallet={"0x5b02" + "0".repeat(32) + "19fe"} chainNow={Date.UTC(2026, 10, 20, 10, 0) / 1000}
+        ov={null} ovError={null} go={() => {}} save={async (n) => `Saved ${n} to Downloads`} act={async () => {}} />,
+    );
+    expect(h).toContain("Not available yet on this network");
+    expect(h).toContain("WorkMarket is not deployed on this network, so there are no payouts to show.");
+  });
   it("payouts: the shipped TOK1B book pins WorkMarket, so before its code is read the page says reading and nothing can be signed", () => {
     // Was (r1007 book, no WorkMarket): "Not available yet on this network". The not-deployed words
     // are covered from the r1007 book fixture in payouts.test.tsx.
