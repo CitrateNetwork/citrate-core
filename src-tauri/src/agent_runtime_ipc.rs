@@ -23,7 +23,6 @@ use crate::hermes::agent_auth::{self, AgentHomes, AgentId, ROUTE_TOKEN_ENV};
 use crate::lanes::l1::gateway_sessions;
 use crate::model_proxy::ProxyGrant;
 use citrate_acp_host::install::{node_preload_sha256, InstallLayout, NODE_PRELOAD_PATH};
-use citrate_acp_host::permission::DenyByDefault;
 use citrate_acp_host::registry::{
     host_platform, locked_launch, locked_runtime, AgentSpec, PinnedFile, RuntimePin,
 };
@@ -53,6 +52,35 @@ pub enum Installed {
     /// A Node agent: its entry script path and sha256 come from the lock row's `entry`, and it
     /// runs on Core's pinned Node with Core's preload.
     FromLock,
+    /// L1-WP09: an agent that ships inside Core's signed app bundle (lock `delivery: "bundled"`,
+    /// today only Hermes, the `hermes` externalBin next to Core's own executable). Its trust root
+    /// is the bundle signature, the same as the HTTP sidecar Core already runs from that file; the
+    /// launch hashes the file when it is prepared and the host checks that hash again just before
+    /// the spawn, so a file swapped in between is refused.
+    Bundled { binary: PathBuf },
+}
+
+/// The variable naming the model Hermes's route is bound to (agent-runtime `acp_main::ROUTE_MODEL_ENV`).
+pub const ROUTE_MODEL_ENV: &str = "CITRATE_ROUTE_MODEL";
+/// The variable naming the file that holds Hermes's ACP system prompt (agent-runtime
+/// `acp_main::PROMPT_FILE_ENV`); Core writes the file inside the agent's home.
+pub const PROMPT_FILE_ENV: &str = "CITRATE_HERMES_ACP_PROMPT_FILE";
+/// The largest system prompt Hermes reads over ACP (agent-runtime `acp_main::MAX_PROMPT_BYTES`).
+pub const MAX_PROMPT_BYTES: usize = 64 * 1024;
+/// Where the prompt file sits inside the agent's home.
+const PROMPT_DIR: &str = ".citrate";
+const PROMPT_FILE: &str = "acp-system-prompt.md";
+
+/// The lock row's `delivery` for `id` (`bundled`, `signed_component`, ...).
+pub fn lock_delivery(lock_json: &str, id: &str) -> Result<String, String> {
+    let lock: Value =
+        serde_json::from_str(lock_json).map_err(|e| format!("agents.lock.json: {e}"))?;
+    lock["agents"]
+        .as_array()
+        .and_then(|rows| rows.iter().find(|r| r["id"].as_str() == Some(id)))
+        .and_then(|r| r["delivery"].as_str())
+        .map(String::from)
+        .ok_or_else(|| format!("\"{id}\" has no delivery in agents.lock.json"))
 }
 
 /// The model route of one session: the proxy grant and the model it is bound to.
@@ -81,6 +109,38 @@ struct Confine {
     runtime_dir: Option<PathBuf>,
     /// The agent's home (the launch folder is the launch's current `cwd`, read at each check).
     home: PathBuf,
+    /// L1-WP09: the pinned file is Core's own bundled binary, not a file in the install folder.
+    bundled: bool,
+}
+
+/// A bundled agent's binary must be an absolute path to a regular file (never a link) that is not
+/// inside the agent's home or the folder the launch runs in.
+fn check_bundled_binary(id: &str, binary: &Path, deny: &[(&str, &Path)]) -> Result<(), String> {
+    if !binary.is_absolute() {
+        return Err(format!(
+            "{id}: the bundled binary {} is not an absolute path; not started",
+            binary.display()
+        ));
+    }
+    let meta = std::fs::symlink_metadata(binary)
+        .map_err(|e| format!("{id}: the bundled binary {}: {e}", binary.display()))?;
+    if !meta.file_type().is_file() {
+        return Err(format!(
+            "{id}: the bundled binary {} is not a regular file; not started",
+            binary.display()
+        ));
+    }
+    for (what, dir) in deny {
+        let inside = |d: &Path| binary.starts_with(d);
+        let canon = dir.canonicalize().ok();
+        if inside(dir) || canon.as_deref().is_some_and(inside) {
+            return Err(format!(
+                "{id}: the bundled binary {} is inside {what}; not started",
+                binary.display()
+            ));
+        }
+    }
+    Ok(())
 }
 
 impl Launch {
@@ -93,6 +153,15 @@ impl Launch {
             ("the agent's home", c.home.as_path()),
             ("the launch folder", self.cwd.as_path()),
         ];
+        if c.bundled {
+            if c.runtime_dir.is_some() || self.spec.runtime.is_some() {
+                return Err(format!(
+                    "{}: a bundled agent runs no separate runtime; not started",
+                    self.spec.id
+                ));
+            }
+            return check_bundled_binary(&self.spec.id, &self.spec.pinned_file, &deny);
+        }
         c.layout
             .check_launchable(&c.agent_dir, &self.spec.pinned_file, &deny)?;
         match (&c.runtime_dir, &self.spec.runtime) {
@@ -129,13 +198,14 @@ fn check_node_env(id: &str, env: &[(String, String)], ours: Option<&str>) -> Res
 
 /// The host configuration Core runs with: Core's vendor-key check on every outbound frame, prompt,
 /// argument and env value; `CITRATE_ROUTE_TOKEN` as the one route variable (guarded by exact match
-/// per session); every permission request denied until L2's HIC policy lands (WP06).
+/// per session); every permission request decided by L2's HIC engine once L1's start-up hook has
+/// installed it (L1-WP06), and denied before that.
 pub fn host_config() -> HostConfig {
     HostConfig {
         client_name: "citrate-core".into(),
         client_version: env!("CARGO_PKG_VERSION").into(),
         scan: Arc::new(crate::telemetry::has_vendor_key_shape),
-        policy: Arc::new(DenyByDefault),
+        policy: Arc::new(crate::lanes::l1::acp_permission::AppPolicy),
         tap: None,
         init_timeout: Duration::from_secs(90),
         cancel_grace: Duration::from_secs(5),
@@ -193,6 +263,16 @@ fn wire_route(
                 .map_err(|e| e.to_string())?;
             Ok(vec![])
         }
+        // L1-WP09: Hermes reads its route from the launch environment only (agent-runtime
+        // `acp_main::route_from`): the base URL and token come from `launch_env`, the model here.
+        // Nothing is written into its home.
+        "hermes" => {
+            let model = route.model.trim();
+            if model.is_empty() || model.len() > 200 || model.chars().any(char::is_control) {
+                return Err("hermes: the route's model is not a model id".into());
+            }
+            Ok(vec![(ROUTE_MODEL_ENV.to_string(), model.to_string())])
+        }
         other => Err(format!(
             "{other} has no proxy wiring yet; it can use only its own sign-in"
         )),
@@ -204,6 +284,8 @@ fn route_path(id: &str) -> Option<&'static str> {
     match id {
         "claude" => Some("/v1/messages"),
         "codex" => Some("/v1/responses"),
+        // L1-WP09: Hermes speaks Chat Completions (lock `wire: "chat"`).
+        "hermes" => Some("/v1/chat/completions"),
         _ => None,
     }
 }
@@ -276,6 +358,22 @@ fn prepare_launch_unchecked(
             ("native", Installed::Native { binary, sha256 }) => {
                 (binary.clone(), binary.clone(), *sha256, None, None, vec![])
             }
+            ("native", Installed::Bundled { binary }) => {
+                if lock_delivery(lock_json, id)? != "bundled" {
+                    return Err(format!(
+                        "{id}: the lock does not deliver this agent in Core's bundle; not started"
+                    ));
+                }
+                check_bundled_binary(id, binary, &[("the agent's home", home.as_path())])?;
+                let sha256 = citrate_acp_host::registry::sha256_file(binary)
+                    .map_err(|e| format!("{id}: cannot read {}: {e}", binary.display()))?;
+                (binary.clone(), binary.clone(), sha256, None, None, vec![])
+            }
+            (_, Installed::Bundled { .. }) => {
+                return Err(format!(
+                    "{id}: only a native agent ships in Core's bundle; not started"
+                ))
+            }
             ("native", Installed::FromLock) => {
                 return Err(format!(
                     "{id}: a native agent needs its installed binary; not started"
@@ -340,6 +438,7 @@ fn prepare_launch_unchecked(
         agent_dir,
         runtime_dir,
         home: home.clone(),
+        bundled: matches!(installed, Installed::Bundled { .. }),
     };
     let mut launch = Launch {
         spec,
@@ -584,6 +683,16 @@ impl Placed {
 /// The worktree of every session [`open_session`] started, by session key.
 static WORK: LazyLock<Mutex<HashMap<String, Placed>>> = LazyLock::new(Default::default);
 
+/// The git worktree live session `key` works in (L1-WP06: the HIC engine's session worktree).
+/// `None` for a session in the plain workspace folder or an unknown key.
+pub fn session_worktree(key: &str) -> Option<PathBuf> {
+    let work = lock(&WORK);
+    match &work.get(key)?.work {
+        w @ WorkDir::Worktree(_) => Some(w.path().to_path_buf()),
+        WorkDir::Folder { .. } => None,
+    }
+}
+
 /// What closing one session's worktree did, for the member (#1018): a sign-out, a removal or a
 /// failed start answers it instead of dropping it.
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
@@ -609,7 +718,7 @@ pub enum WorktreeOutcome {
 }
 
 impl WorktreeOutcome {
-    fn of(r: Result<Closed, String>) -> Self {
+    pub(crate) fn of(r: Result<Closed, String>) -> Self {
         match r {
             Ok(Closed::Removed) => WorktreeOutcome::Removed,
             Ok(Closed::Kept {
@@ -645,6 +754,66 @@ fn close_report(session: &str, p: &Placed) -> Option<WorktreeClose> {
         session: session.to_string(),
         outcome: WorktreeOutcome::of(r),
     })
+}
+
+/// L1-WP09: checks Hermes's ACP system prompt (non-empty, at most [`MAX_PROMPT_BYTES`], no
+/// credential shape) before anything is written.
+pub fn check_system_prompt(prompt: &str) -> Result<(), String> {
+    if prompt.trim().is_empty() {
+        return Err("the system prompt is empty".into());
+    }
+    if prompt.len() > MAX_PROMPT_BYTES {
+        return Err(format!(
+            "the system prompt is larger than {MAX_PROMPT_BYTES} bytes"
+        ));
+    }
+    if crate::telemetry::has_vendor_key_shape(prompt) {
+        return Err("refused: the system prompt carries a credential shape".into());
+    }
+    Ok(())
+}
+
+/// L1-WP09: the launch of the bundled Hermes over ACP (`hermes --acp`, lock row `hermes`) with
+/// its route and its system prompt. The prompt is written to `<home>/.citrate/` (no-follow, inside
+/// the agent's own home) and named by [`PROMPT_FILE_ENV`]; the route's model by
+/// [`ROUTE_MODEL_ENV`]; the base URL and route token by `launch_env`.
+pub fn prepare_hermes_launch(
+    homes: &AgentHomes,
+    binary: &Path,
+    lock_json: &str,
+    inherited: impl Iterator<Item = (String, String)>,
+    route: Route<'_>,
+    system_prompt: &str,
+) -> Result<Launch, String> {
+    check_system_prompt(system_prompt)?;
+    let mut l = prepare_launch(
+        homes,
+        "hermes",
+        &Installed::Bundled {
+            binary: binary.to_path_buf(),
+        },
+        lock_json,
+        inherited,
+        Some(route),
+    )?;
+    let agent = AgentId::parse("hermes").map_err(|e| e.to_string())?;
+    homes
+        .write_in_home(&agent, &[PROMPT_DIR], PROMPT_FILE, system_prompt.as_bytes())
+        .map_err(|e| e.to_string())?;
+    let file = homes.home(&agent).join(PROMPT_DIR).join(PROMPT_FILE);
+    l.env
+        .retain(|(k, _)| !k.eq_ignore_ascii_case(PROMPT_FILE_ENV));
+    l.env
+        .push((PROMPT_FILE_ENV.to_string(), file.display().to_string()));
+    agent_auth::check_env(&l.env).map_err(|e| e.to_string())?;
+    Ok(l)
+}
+
+impl Launch {
+    /// The id of the agent a launch runs (its lock row id).
+    pub fn agent_id(&self) -> &str {
+        &self.spec.id
+    }
 }
 
 /// Moves a prepared launch from the agent's home into the member's workspace (L1-WP04): with
@@ -813,6 +982,8 @@ impl Drop for Closing {
 pub struct AgentStopped {
     /// Live sessions stopped.
     pub sessions: usize,
+    /// Their session keys (`<agent id>:<session id>`), for the kill switch to mark X.
+    pub keys: Vec<String>,
     /// Each worktree closed, and what happened to it.
     pub worktrees: Vec<WorktreeClose>,
 }
@@ -858,14 +1029,16 @@ pub fn close_agent(id: &str) -> (AgentStopped, Closing) {
         agent: id.to_string(),
     };
     let prefix = format!("{id}:");
-    let gone: Vec<Arc<Session>> = {
+    let (gone_keys, gone): (Vec<String>, Vec<Arc<Session>>) = {
         let mut map = lock(&reg.live);
         let keys: Vec<String> = map
             .keys()
             .filter(|k| k.starts_with(&prefix))
             .cloned()
             .collect();
-        keys.iter().filter_map(|k| map.remove(k)).collect()
+        keys.into_iter()
+            .filter_map(|k| map.remove(&k).map(|s| (k, s)))
+            .unzip()
     };
     gateway_sessions::release_agent(id);
     for s in &gone {
@@ -889,6 +1062,7 @@ pub fn close_agent(id: &str) -> (AgentStopped, Closing) {
         .collect();
     let stopped = AgentStopped {
         sessions: gone.len(),
+        keys: gone_keys,
         worktrees,
     };
     (stopped, closing)
@@ -897,6 +1071,42 @@ pub fn close_agent(id: &str) -> (AgentStopped, Closing) {
 /// [`close_agent`] without holding the agent closed afterwards.
 pub fn close_agent_sessions(id: &str) -> usize {
     close_agent(id).0.sessions
+}
+
+/// The kill switch's ACP half (`hic_stop_all`, L2): stop every live ACP session of every agent,
+/// and every start in flight, revoking each session's Core MCP gateway bearer and closing its
+/// worktree as sign-out does ([`close_agent`]). A stop, not a ban: the agents may start again
+/// afterwards. Answers each agent stopped (an agent with only a start in flight included) with the
+/// session keys it stopped. Called by L2's `AcpStopper` (lanes/l2/hic/ipc.rs).
+pub fn stop_all_agent_sessions() -> Vec<(String, Vec<String>)> {
+    stop_agent_sessions_where(|_| true)
+}
+
+/// [`stop_all_agent_sessions`] for the agents `pick` selects (tests share one registry).
+pub(crate) fn stop_agent_sessions_where(pick: impl Fn(&str) -> bool) -> Vec<(String, Vec<String>)> {
+    let Some(reg) = REGISTRY.get().and_then(|r| r.as_ref().ok()) else {
+        return vec![];
+    };
+    let mut agents: std::collections::BTreeSet<String> = lock(&reg.live)
+        .keys()
+        .filter_map(|k| k.split(':').next())
+        .map(str::to_string)
+        .collect();
+    agents.extend(
+        lock(&reg.starting)
+            .pending
+            .iter()
+            .filter(|(_, v)| !v.is_empty())
+            .map(|(a, _)| a.clone()),
+    );
+    agents
+        .into_iter()
+        .filter(|a| pick(a))
+        .map(|a| {
+            let keys = close_agent(&a).0.keys;
+            (a, keys)
+        })
+        .collect()
 }
 
 /// Worktrees found again after a restart, by path, each with the manager of its workspace.

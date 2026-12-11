@@ -17,6 +17,7 @@
 
 use serde::Serialize;
 
+use crate::connections::mcp_auth::token_source::Revoked;
 use crate::connections::{ConnectionStatus, Service};
 use crate::lanes::l6::mcp_catalog::brand::{Client, BRAND_SERVERS};
 use crate::lanes::l6::mcp_catalog::{normalize_url, TrustBadge};
@@ -87,6 +88,9 @@ pub(crate) struct ConnectorView {
     pub(crate) client_mode: Option<&'static str>,
     pub(crate) configured: bool,
     pub(crate) not_configured_reason: Option<String>,
+    /// L6-WP11e: a remote MCP row whose sign-in expired or was refused and cannot be renewed;
+    /// core asked the member to reconnect (`l6:connector-auth-required`) for this very record.
+    pub(crate) auth_required: bool,
 }
 
 /// A native service's status and whether its flow can start in this run.
@@ -106,6 +110,8 @@ pub(crate) struct RecordMeta {
     pub(crate) connected_at: u64,
     /// `cimd`, `dcr` or `relay` (`ClientRef::kind`).
     pub(crate) client_kind: String,
+    /// The token source asked the member to reconnect for this record (its generation).
+    pub(crate) auth_required: bool,
 }
 
 fn service_name(s: Service) -> &'static str {
@@ -202,6 +208,7 @@ pub(crate) fn build(
                 client_mode: Some(mode_str(&setup.mode)),
                 configured: n.configured,
                 not_configured_reason: reason,
+                auth_required: false,
             }
         })
         .collect();
@@ -237,6 +244,7 @@ pub(crate) fn build(
                 .or(brand_mode),
             configured: mcp_sign_in_on,
             not_configured_reason: (!mcp_sign_in_on).then(|| MCP_SIGN_IN_OFF.to_string()),
+            auth_required: meta.as_ref().is_some_and(|m| m.auth_required),
         });
     }
     rows
@@ -244,8 +252,9 @@ pub(crate) fn build(
 
 /// **connectors_list**: every connection the member can make, with its state.
 /// Data source: the custody vault (`connection-<service>`, `connection-mcp-<connectorId>`; scope
-/// and time only), `mcp-servers.json`, the compiled provider registry and brand rows, and L1's
-/// gateway report (absent in this build). Never returns a token; never unlocks the vault.
+/// and time only), `mcp-servers.json`, the compiled provider registry and brand rows, the MCP token
+/// source's reconnect notices (in memory, per record; L6-WP11e), and L1's gateway report (absent
+/// in this build). Never returns a token; never unlocks the vault.
 #[tauri::command]
 pub(crate) async fn connectors_list(app: tauri::AppHandle) -> Result<Vec<ConnectorView>, String> {
     crate::blocking::off_main(move || {
@@ -276,6 +285,8 @@ pub(crate) async fn connectors_list(app: tauri::AppHandle) -> Result<Vec<Connect
                 scope: rec.scope.clone(),
                 connected_at: rec.connected_at,
                 client_kind: rec.client.kind.clone(),
+                auth_required: crate::connections::mcp_auth::token_source::app_tokens(&app)
+                    .auth_required(vault, id, rec.connected_at),
             })
         };
         Ok(build(
@@ -286,6 +297,170 @@ pub(crate) async fn connectors_list(app: tauri::AppHandle) -> Result<Vec<Connect
             &record,
             &GatewayReport::not_in_build(),
         ))
+    })
+    .await
+}
+
+/// What a `connectors_list` id names (L6-WP11b part 2a).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Target<'a> {
+    Native(Service),
+    Mcp(&'a str),
+}
+
+/// The connection `id` names, only in the forms `connectors_list` writes: `native:<service id>` or
+/// `mcp:<valid connector id>`.
+pub(crate) fn target(id: &str) -> Option<Target<'_>> {
+    if let Some(s) = id.strip_prefix("native:") {
+        return Service::from_id(s).map(Target::Native);
+    }
+    let c = id.strip_prefix("mcp:")?;
+    crate::connections::mcp_auth::store::valid_connector_id(c).then_some(Target::Mcp(c))
+}
+
+/// What the member is told after a remote revoke; `None` when there is nothing to add.
+pub(crate) fn revoke_message(r: &Revoked, name: &str) -> Option<String> {
+    match r {
+        Revoked::Confirmed | Revoked::NothingStored => None,
+        Revoked::NotSupported => Some(format!(
+            "Disconnected on this device: the sign-in is removed from this computer. {name} offers \
+             no way to revoke it from here; you can remove Citrate Core in your {name} account \
+             settings."
+        )),
+        Revoked::Failed(_) => Some(format!(
+            "Disconnected on this device: the sign-in is removed from this computer. {name} did \
+             not confirm it revoked access; you can remove Citrate Core in your {name} account \
+             settings."
+        )),
+    }
+}
+
+/// **connector_revoke**: disconnect one connection: revoked at the provider where it supports
+/// that, and removed from this computer whatever the answer. A native row goes through the same
+/// path as `connection_disconnect`; a remote MCP row through the token source's revoke (under its
+/// lifecycle lock, so a refresh in flight finishes first). Resolves with the row as it reads after;
+/// rejects with what happened when the provider did not confirm (the sign-in is gone either way).
+/// Data source: the custody vault (`connection-<service>`, `connection-mcp-<connectorId>`), the
+/// provider's revocation endpoint or the Citrate relay, then `connectors_list`'s sources.
+#[tauri::command]
+pub(crate) async fn connector_revoke(
+    app: tauri::AppHandle,
+    connector_id: String,
+) -> Result<ConnectorView, String> {
+    let rows = connectors_list(app.clone()).await?;
+    let name = rows
+        .iter()
+        .find(|r| r.id == connector_id)
+        .map(|r| r.name.clone())
+        .ok_or_else(|| "That connection is not in your list".to_string())?;
+    let app2 = app.clone();
+    let id = connector_id.clone();
+    let outcome: Result<(), String> = crate::blocking::off_main(move || {
+        let state = |e: &str| format!("internal: managed state unavailable ({e})");
+        let conn = tauri::Manager::try_state::<crate::connections::ConnectionState>(&app2)
+            .ok_or_else(|| state("connections"))?;
+        let custody = tauri::Manager::try_state::<crate::custody::CustodyState>(&app2)
+            .ok_or_else(|| state("custody"))?;
+        let auth = tauri::Manager::try_state::<crate::oidc::AuthState>(&app2)
+            .ok_or_else(|| state("auth"))?;
+        match target(&id) {
+            Some(Target::Native(s)) => crate::connections::connection_disconnect_sync(
+                conn,
+                custody,
+                auth,
+                s.id().to_string(),
+            ),
+            Some(Target::Mcp(c)) => {
+                let relay = crate::connections::oauth_client::relay::AuthorityRelay::new(
+                    &auth.0, &custody.0,
+                );
+                let r = crate::connections::mcp_auth::token_source::app_tokens(&app2)
+                    .revoke(&custody.0, Some(&relay), c)
+                    .map_err(|e| e.to_string())?;
+                revoke_message(&r, &name).map_or(Ok(()), Err)
+            }
+            None => Err("That connection is not in your list".to_string()),
+        }
+    })
+    .await;
+    let after = connectors_list(app.clone()).await?;
+    let row = after
+        .into_iter()
+        .find(|r| r.id == connector_id)
+        .ok_or_else(|| "That connection is not in your list".to_string())?;
+    outcome.map(|()| row)
+}
+
+/// `ConnectorHealth` (lanes/L6 section 3.4).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct ConnectorHealth {
+    pub(crate) id: String,
+    pub(crate) ok: bool,
+    pub(crate) checked_at: u64,
+    pub(crate) latency_ms: Option<u64>,
+    pub(crate) error: Option<String>,
+    pub(crate) token_expires_at: Option<u64>,
+}
+
+/// **connector_health { connectorId }**: is this connection answering. A remote MCP row is probed
+/// without a credential (`mcp_auth::health::probe`: the server's answer to the unauthenticated MCP
+/// probe) and carries its access token's stated expiry from the sealed record (metadata only). A
+/// native row is refused: it is not checked with its provider from here.
+/// Data source: the remote MCP server's answer to the unauthenticated probe, the sealed sign-in
+/// record's stated expiry (`connections::mcp_auth::store`), and `connectors_list`'s sources for
+/// the row.
+#[tauri::command]
+pub(crate) async fn connector_health(
+    app: tauri::AppHandle,
+    connector_id: String,
+) -> Result<ConnectorHealth, String> {
+    let rows = connectors_list(app.clone()).await?;
+    let row = rows
+        .into_iter()
+        .find(|r| r.id == connector_id)
+        .ok_or_else(|| "That connection is not in your list".to_string())?;
+    crate::blocking::off_main(move || {
+        let checked_at = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_or(0, |d| d.as_secs());
+        match target(&row.id) {
+            // A native row is not checked with its provider from here; saying "answering"
+            // without asking anyone would overclaim (#1320 review).
+            Some(Target::Native(_)) => {
+                Err("Only an MCP connection can be checked from here".to_string())
+            }
+            Some(Target::Mcp(c)) => {
+                let reg = crate::mcp_servers::with_store(&app, |st| st.load())?;
+                let url = reg
+                    .servers
+                    .iter()
+                    .filter_map(sign_in_for)
+                    .find(|(id, _)| *id == c)
+                    .map(|(_, u)| u)
+                    .ok_or_else(|| "That connection is not in your list".to_string())?;
+                let expires = tauri::Manager::try_state::<crate::custody::CustodyState>(&app)
+                    .and_then(|custody| {
+                        crate::connections::mcp_auth::store::read(&custody.0, c)
+                            .ok()
+                            .filter(|r| r.serves(&url))
+                            .and_then(|r| r.expires_at)
+                    });
+                let h = crate::connections::mcp_auth::health::probe(
+                    &crate::connections::mcp_auth::http::LiveHttp,
+                    &url,
+                );
+                Ok(ConnectorHealth {
+                    id: row.id,
+                    ok: h.ok,
+                    checked_at,
+                    latency_ms: h.latency_ms,
+                    error: h.error,
+                    token_expires_at: expires,
+                })
+            }
+            None => Err("That connection is not in your list".to_string()),
+        }
     })
     .await
 }

@@ -5,7 +5,8 @@
 //! - the coordinator's `GET /v1/rounds/{id}` (citrate-compute-pool
 //!   `training-coordinator/src/fl_catalog.rs` `detail`, L8-WP20): `{"v":1,"chainId":N,
 //!   "round":RoundCatalogEntry,"counts":{...},"issuedAt":N,"sig":"0x..."}`, signed by the network
-//!   profile's `flCoordinator` operator key with the catalogue's rule (`fl_catalog::verify_signed`).
+//!   profile's `flCoordinator` operator key and pinned ML-DSA-65 key with the catalogue's hybrid
+//!   rule (`fl_catalog::verify_signed`, both halves required).
 //!   Its counts are what the coordinator reports, never a chain fact, and the view labels them
 //!   "coordinator-reported";
 //! - `FederatedRoundLedger.getRound(roundId)` on the profile's pinned ledger, read at one block
@@ -117,11 +118,19 @@ pub enum ChainRecord {
 
 fn detail_reason(e: &CatalogueError) -> String {
     match e {
-        CatalogueError::BadSignature | CatalogueError::WrongSigner | CatalogueError::Unsigned => {
+        CatalogueError::BadSignature
+        | CatalogueError::WrongSigner
+        | CatalogueError::Unsigned
+        | CatalogueError::PqUnsigned
+        | CatalogueError::BadPqSignature => {
             "the coordinator's round report is not signed by Citrate's key for this network".into()
         }
         CatalogueError::BadOperator => {
             "this network's coordinator key is not a valid address".into()
+        }
+        CatalogueError::NoPqKey => {
+            "this network's coordinator has no post-quantum key pinned yet, so its report is not trusted"
+                .into()
         }
         CatalogueError::Stale => {
             "the coordinator's round report is out of date; check this computer's clock".into()
@@ -141,11 +150,12 @@ fn detail_reason(e: &CatalogueError) -> String {
 fn check_detail(
     body: &[u8],
     operator: &str,
+    operator_mldsa_pub: Option<&str>,
     chain_id: u64,
     round_id: &str,
     now: u64,
 ) -> Result<CoordinatorReport, CatalogueError> {
-    let v = verify_signed(body, operator)?;
+    let v = verify_signed(body, operator, operator_mldsa_pub)?;
     let wire: WireDetail =
         serde_json::from_value(v).map_err(|e| CatalogueError::Shape(e.to_string()))?;
     if wire.v != DETAIL_VERSION {
@@ -178,16 +188,18 @@ fn check_detail(
     })
 }
 
-/// The coordinator's report for `round_id`: signed by `operator` for `chain_id`, about that
-/// round, and fresh at `now` (Unix seconds). Anything else is `Unknown` with the view's words.
+/// The coordinator's report for `round_id`: signed by `operator` and `operator_mldsa_pub` (both
+/// halves) for `chain_id`, about that round, and fresh at `now` (Unix seconds). Anything else is
+/// `Unknown` with the view's words.
 pub fn coordinator_report(
     body: &[u8],
     operator: &str,
+    operator_mldsa_pub: Option<&str>,
     chain_id: u64,
     round_id: &str,
     now: u64,
 ) -> CoordinatorReport {
-    check_detail(body, operator, chain_id, round_id, now).unwrap_or_else(|e| {
+    check_detail(body, operator, operator_mldsa_pub, chain_id, round_id, now).unwrap_or_else(|e| {
         CoordinatorReport::Unknown {
             unknown: detail_reason(&e),
         }
@@ -296,34 +308,41 @@ pub fn ledger_from_pins(pins: &[crate::network_profile::FlCodePin]) -> Result<St
     }
 }
 
+/// The entry for `round_id`: from the list read now (`listed` true), else the entry this computer
+/// saw while it was listed (`seen`, only when it is that round). Also used by `fl_adapter_fetch`.
+pub fn resolve_entry(
+    rounds: TogetherRounds,
+    round_id: &str,
+    seen: Option<RoundCatalogEntry>,
+) -> Result<(RoundCatalogEntry, bool), String> {
+    let same = |e: &RoundCatalogEntry| e.round_id.eq_ignore_ascii_case(round_id);
+    let seen = seen.filter(|e| same(e));
+    match rounds {
+        TogetherRounds::Listed { rounds, .. } => match rounds.into_iter().find(|e| same(e)) {
+            Some(e) => Ok((e, true)),
+            None => seen
+                .map(|e| (e, false))
+                .ok_or_else(|| "That round is not in the coordinator's list.".to_string()),
+        },
+        TogetherRounds::NotPublished { reason } | TogetherRounds::NetworkNotReady { reason } => {
+            seen.map(|e| (e, false))
+                .ok_or_else(|| format!("No round is listed: {reason}"))
+        }
+        TogetherRounds::Unreachable { reason, .. } | TogetherRounds::NotTrusted { reason, .. } => {
+            seen.map(|e| (e, false))
+                .ok_or_else(|| format!("The round list could not be read: {reason}"))
+        }
+    }
+}
+
 /// The detail of one listed round: each outside source read and checked on its own.
 pub fn round_detail(i: DetailInputs<'_>) -> Result<RoundDetail, String> {
-    let same = |e: &RoundCatalogEntry| e.round_id.eq_ignore_ascii_case(i.round_id);
-    let seen = i.seen.filter(|e| same(e));
-    let (entry, listed) =
-        match i.rounds {
-            TogetherRounds::Listed { rounds, .. } => match rounds.into_iter().find(|e| same(e)) {
-                Some(e) => (e, true),
-                None => (
-                    seen.ok_or_else(|| "That round is not in the coordinator's list.".to_string())?,
-                    false,
-                ),
-            },
-            TogetherRounds::NotPublished { reason }
-            | TogetherRounds::NetworkNotReady { reason } => match seen {
-                Some(e) => (e, false),
-                None => return Err(format!("No round is listed: {reason}")),
-            },
-            TogetherRounds::Unreachable { reason, .. }
-            | TogetherRounds::NotTrusted { reason, .. } => match seen {
-                Some(e) => (e, false),
-                None => return Err(format!("The round list could not be read: {reason}")),
-            },
-        };
+    let (entry, listed) = resolve_entry(i.rounds, i.round_id, i.seen)?;
     let coordinator = match i.http.get_detail(&i.coordinator.url, &entry.round_id) {
         Ok(body) => coordinator_report(
             &body,
             &i.coordinator.operator_address,
+            i.coordinator.operator_mldsa_pub.as_deref(),
             i.chain_id,
             &entry.round_id,
             i.now,
@@ -357,8 +376,8 @@ pub fn round_detail(i: DetailInputs<'_>) -> Result<RoundDetail, String> {
 
 /// The most entries [`SeenRounds`] keeps per network profile.
 pub const MAX_SEEN_ROUNDS: usize = 64;
-const SEEN_DIR: &str = "fl-together";
-const SEEN_FILE: &str = "seen-rounds.json";
+pub(crate) const SEEN_DIR: &str = "fl-together";
+pub(crate) const SEEN_FILE: &str = "seen-rounds.json";
 
 #[derive(Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -475,7 +494,7 @@ impl DetailHttp for UreqDetailHttp {
 }
 
 /// Production ledger read: a view call on the network's RPC at one block.
-struct RpcLedgerRead;
+pub(crate) struct RpcLedgerRead;
 
 impl LedgerRead for RpcLedgerRead {
     fn get_round(&self, ledger: &str, calldata: &[u8]) -> Result<(String, u64), String> {
@@ -483,7 +502,7 @@ impl LedgerRead for RpcLedgerRead {
     }
 }
 
-fn now_secs() -> u64 {
+pub(crate) fn now_secs() -> u64 {
     std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .map(|d| d.as_secs())

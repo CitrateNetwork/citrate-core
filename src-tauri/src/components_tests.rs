@@ -25,12 +25,25 @@ fn status_reports_the_empty_key_slot_and_changes_nothing_on_disk() {
 fn status_lists_the_toolchain_bundle_with_honest_per_platform_states() {
     let st = components_status_sync(&tmp("bundle"), 1_790_000_000).expect("status");
     let names: Vec<&str> = st.bundle.iter().map(|t| t.name.as_str()).collect();
-    for want in ["solc", "foundry", "slither", "aderyn", "medusa", "node", "python"] {
+    for want in [
+        "solc", "foundry", "slither", "aderyn", "medusa", "node", "python",
+    ] {
         assert!(names.contains(&want), "{want} missing: {names:?}");
     }
-    let slither = st.bundle.iter().find(|t| t.name == "slither").expect("slither");
-    assert!(slither.measured_platforms.is_empty(), "slither is not built yet");
-    let foundry = st.bundle.iter().find(|t| t.name == "foundry").expect("foundry");
+    let slither = st
+        .bundle
+        .iter()
+        .find(|t| t.name == "slither")
+        .expect("slither");
+    assert!(
+        slither.measured_platforms.is_empty(),
+        "slither is not built yet"
+    );
+    let foundry = st
+        .bundle
+        .iter()
+        .find(|t| t.name == "foundry")
+        .expect("foundry");
     assert_eq!(foundry.measured_platforms, vec!["macos-arm64".to_string()]);
     assert_eq!(st.libraries.len(), 3);
 }
@@ -61,7 +74,10 @@ fn rollback_with_nothing_installed_is_an_honest_error() {
 fn the_manifest_urls_are_https_and_separate_from_the_app_updater() {
     assert!(COMPONENT_MANIFEST_URL.starts_with("https://"));
     assert!(COMPONENT_MANIFEST_SIG_URL.starts_with(COMPONENT_MANIFEST_URL));
-    assert!(!COMPONENT_MANIFEST_URL.contains("/updater/"), "component manifests live apart from the app updater feed");
+    assert!(
+        !COMPONENT_MANIFEST_URL.contains("/updater/"),
+        "component manifests live apart from the app updater feed"
+    );
 }
 
 #[test]
@@ -75,7 +91,10 @@ fn store_writes_are_serialized_and_a_second_one_is_refused_while_one_runs() {
         Ok("first".to_string())
     });
     assert_eq!(first.as_deref(), Ok("first"));
-    assert_eq!(with_store_lock(|| Ok("again".to_string())).as_deref(), Ok("again"));
+    assert_eq!(
+        with_store_lock(|| Ok("again".to_string())).as_deref(),
+        Ok("again")
+    );
 }
 
 // HUP-S5.1: the managed Chromium is found only when the signed `chromium` component is installed
@@ -151,9 +170,16 @@ fn the_bundle_lists_the_browser_and_search_components_honestly() {
         .expect("chromium");
     assert_eq!(chromium.version, "154.0.8037.92");
     assert_eq!(chromium.measured_platforms, vec!["macos-arm64".to_string()]);
-    let searxng = st.bundle.iter().find(|t| t.name == "searxng").expect("searxng");
+    let searxng = st
+        .bundle
+        .iter()
+        .find(|t| t.name == "searxng")
+        .expect("searxng");
     assert_eq!(searxng.license, "AGPL-3.0-or-later");
-    assert!(searxng.measured_platforms.is_empty(), "packed by the release step");
+    assert!(
+        searxng.measured_platforms.is_empty(),
+        "packed by the release step"
+    );
 }
 
 // HUP-S5.5: the open-web rule follows the installed managed Chromium and the last verified
@@ -164,7 +190,11 @@ fn the_managed_browser_carries_the_open_web_rule_of_the_last_manifest() {
     use citrate_components::manifest::SeenManifest;
     let root = tmp("open-web");
     let now = 1_790_000_000u64;
-    assert_eq!(managed_browser(&root, now), None, "no store: no managed browser");
+    assert_eq!(
+        managed_browser(&root, now),
+        None,
+        "no store: no managed browser"
+    );
     let Some(platform) = Platform::current() else {
         return;
     };
@@ -217,12 +247,88 @@ fn the_managed_browser_carries_the_open_web_rule_of_the_last_manifest() {
     assert!(!m.may_open_web, "never checked: off the open web");
     st.last_manifest = Some(seen(now - 60, now + 86_400));
     write(&st);
-    assert!(managed_browser(&root, now).expect("installed").may_open_web, "fresh");
+    assert!(
+        managed_browser(&root, now).expect("installed").may_open_web,
+        "fresh"
+    );
     st.last_manifest = Some(seen(now - 5 * 86_400, now + 86_400));
     write(&st);
-    assert!(managed_browser(&root, now).expect("installed").may_open_web, "stale is a warning");
+    assert!(
+        managed_browser(&root, now).expect("installed").may_open_web,
+        "stale is a warning"
+    );
     st.last_manifest = Some(seen(now - 20 * 86_400, now - 1));
     write(&st);
-    assert!(!managed_browser(&root, now).expect("installed").may_open_web, "expired: off the open web");
+    assert!(
+        !managed_browser(&root, now).expect("installed").may_open_web,
+        "expired: off the open web"
+    );
     let _ = std::fs::remove_dir_all(&root);
+}
+
+// ---- L9-WP18 (owner decision 2026-12-07): once catalog keys are pinned, the component manifest
+// (the Component catalog) needs both halves (Ed25519 + ML-DSA-65, `release-sign catalog --name
+// components`) as well as its minisign signature. Red first: no PQ check existed.
+
+fn components_pq_fixture() -> (
+    crate::lanes::l9::update_pq_sig::ReleaseKeys,
+    [u8; 32],
+    citrate_pqc::sig::PqSigningKey,
+) {
+    use citrate_pqc::sig::{ed25519_public_key, PqSigAlg, PqSigningKey};
+    let mut ed = [0u8; 32];
+    rand::RngCore::fill_bytes(&mut rand::rngs::OsRng, &mut ed);
+    let (pq, pk) =
+        PqSigningKey::generate(PqSigAlg::MlDsa65, &mut rand::rngs::OsRng).expect("keygen");
+    (
+        crate::lanes::l9::update_pq_sig::ReleaseKeys {
+            ed25519: ed25519_public_key(&ed),
+            ml_dsa_65: pk,
+        },
+        ed,
+        pq,
+    )
+}
+
+fn components_pq_object(
+    ed: &[u8; 32],
+    pq: &citrate_pqc::sig::PqSigningKey,
+    name: &str,
+    bytes: &[u8],
+) -> Vec<u8> {
+    use base64::Engine as _;
+    let b64 = base64::engine::general_purpose::STANDARD;
+    let digest = crate::lanes::l9::catalog_pq_sig::catalog_sha512(bytes);
+    let msg = crate::lanes::l9::catalog_pq_sig::signed_message(name, &digest);
+    let sig = citrate_pqc::sig::sign_dual(ed, pq, &msg, &mut rand::rngs::OsRng).expect("sign");
+    serde_json::json!({"alg": "ml-dsa-65", "ed25519": b64.encode(sig.classical_ed25519), "sig": b64.encode(&sig.pq), "sha512": hex::encode(digest)})
+        .to_string()
+        .into_bytes()
+}
+
+#[test]
+fn pinned_keys_require_the_manifest_pq_half() {
+    let (keys, ed, pq) = components_pq_fixture();
+    let manifest = br#"{"schema":1}"#;
+    // Missing: refused, never minisign alone.
+    assert!(manifest_pq_check(Some(&keys), manifest, || Err("HTTP 404".into())).is_err());
+    // Good: both halves over these bytes.
+    let good = components_pq_object(&ed, &pq, "components", manifest);
+    manifest_pq_check(Some(&keys), manifest, || Ok(good.clone())).expect("both halves");
+    // Made for other bytes, or for the Store catalog name: refused.
+    let other = components_pq_object(&ed, &pq, "components", b"another manifest");
+    assert!(manifest_pq_check(Some(&keys), manifest, || Ok(other)).is_err());
+    let store = components_pq_object(&ed, &pq, "store", manifest);
+    assert!(manifest_pq_check(Some(&keys), manifest, || Ok(store)).is_err());
+}
+
+#[test]
+fn before_keys_are_pinned_no_pq_object_is_fetched() {
+    let mut fetched = false;
+    manifest_pq_check(None, b"{}", || {
+        fetched = true;
+        Ok(Vec::new())
+    })
+    .expect("not pinned");
+    assert!(!fetched);
 }

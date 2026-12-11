@@ -4,14 +4,22 @@
 //! in lib.rs. It is reached as `crate::lanes::l0::<name>`, for example from a command path in
 //! `commands/l0.rs`. Modules that predate 0.6.0 keep their `mod` line in lib.rs.
 
+// L0-WP09p (CORE-MINT, owner round 8 item 5): the ERC-4337 v0.7 UserOperation wire form and the
+// sponsor (ERC-7677) and bundler (ERC-7769) clients a member PQAccount's operations go through.
+pub(crate) mod aa_client;
+pub(crate) mod aa_userop;
 // L0-WP10a: sorted-key JSON for hashed or compared bytes (serde_json preserve_order is linked).
 pub(crate) mod canonical_json;
 // L0-WP09b: every build checks its Rust feature-flag values against release/flags.json (not
 // cfg(test): the release profile is the build that matters).
 pub(crate) mod flag_values;
 pub(crate) mod hooks;
+// L0-WP10x: the platform presence crates for L3-WP03 (compile tests only; no call site).
+pub(crate) mod presence_deps;
 // V60 SVC-1 (review M1): one owner of the node's data dir and block production.
 pub(crate) mod node_owner;
+// L0-WP10m: the citrate-pqc `sig` feature (and `sign` for tests) that L9-WP18's verifier uses.
+pub(crate) mod pqc_sig_deps;
 // V60 SVC-1: the background service (`citrate-core --svc`), its socket, and its unit files
 // (node supervision is L0's, owner decision D-12).
 pub(crate) mod svc;

@@ -449,7 +449,9 @@ Federated round start (HIC-1) and the LoRA eval gate, mirroring `src-tauri/src/f
   versions; two base models).
 - `FlRoundGate_Reach.cfg`, `FlRoundGate_ReachLoad.cfg`: non-vacuity (a round can start; an
   adapter can load).
-- `FlRoundGate_mutants.py`: the mutation check.
+- `FlRoundGate_ReachRestore.cfg`: non-vacuity (a restart re-applies a loaded adapter).
+- `FlRoundGate_MutM01.cfg` to `_MutM20.cfg`: the mutation check, one config per mutant (LQ-WP09;
+  it was `FlRoundGate_mutants.py`). `python3 src-tauri/formal/tlc_expect.py FlRoundGate` runs them.
 
 ## What maps to what
 
@@ -529,7 +531,8 @@ tests in `escalation_tests.rs` mirror each invariant.
   days 0..2 that also moves backwards.
 - `SpendBudget_TwoEndpoints.cfg`: two endpoints (removal voids only that endpoint's quotes), two
   escalations, one day boundary. The mutation check runs on this config.
-- `SpendBudget_mutants.py`: the mutation check (single worker, so the first violation is
+- `SpendBudget_MutM01.cfg` to `_MutM11.cfg` (LQ-WP09; it was `SpendBudget_mutants.py`, run them with
+  `python3 src-tauri/formal/tlc_expect.py SpendBudget`): the mutation check (`WORKERS: 1`, so the first violation is
   deterministic; property mutants run without TypeOK so an earlier state-invariant failure cannot
   hide the transition that breaks the property).
 

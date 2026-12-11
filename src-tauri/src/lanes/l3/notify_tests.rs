@@ -1,4 +1,4 @@
-//! L3-WP13 part a: the notification core with no OS plugin yet (lanes/L3 section L3-WP13).
+//! L3-WP13 parts a and b: the notification core and the OS plugin (lanes/L3 section L3-WP13).
 //! Requests are checked and cleaned before anything could reach the OS; the decision says why a
 //! notification would not show; the member's choices live in one JSON file written atomically.
 
@@ -241,15 +241,59 @@ fn prefs_set_checks_quiet_hours_and_ping_cap() {
 }
 
 #[test]
-fn this_build_cannot_show_os_notifications() {
-    // Part a has no OS plugin: the permission is Unsupported, so nothing is ever shown and the
-    // caller keeps the item in the inbox. Part b replaces os_permission with the plugin's state.
-    assert_eq!(os_permission(), NotifyPermission::Unsupported);
+fn os_permission_maps_the_plugin_state() {
+    // Part b: the OS permission comes from tauri-plugin-notification. A prompt the OS has not
+    // shown yet (with or without a rationale) is NotAsked: never granted until the member allows.
+    use tauri_plugin_notification::PermissionState;
+    assert_eq!(
+        permission_from(PermissionState::Granted),
+        NotifyPermission::Granted
+    );
+    assert_eq!(
+        permission_from(PermissionState::Denied),
+        NotifyPermission::Denied
+    );
+    assert_eq!(
+        permission_from(PermissionState::Prompt),
+        NotifyPermission::NotAsked
+    );
+    assert_eq!(
+        permission_from(PermissionState::PromptWithRationale),
+        NotifyPermission::NotAsked
+    );
     let r = check_request(&req("Done", "Body", "agent/chat")).expect("valid");
     assert_eq!(
-        decide(&NotifyPrefs::default(), os_permission(), false, &r),
-        NotifyOutcome::Unsupported
+        decide(
+            &NotifyPrefs::default(),
+            permission_from(PermissionState::Granted),
+            false,
+            &r
+        ),
+        NotifyOutcome::Shown
     );
+    assert_eq!(
+        decide(
+            &NotifyPrefs::default(),
+            permission_from(PermissionState::Prompt),
+            false,
+            &r
+        ),
+        NotifyOutcome::PermissionDenied
+    );
+}
+
+#[test]
+fn a_shown_notification_is_remembered_for_the_click() {
+    // macOS and Windows focus the app on a click; core keeps the last shown item so the inbox can
+    // open it when the window gains focus within 30 s (L3-WP13 step 4). Older posts are forgotten.
+    let r = check_request(&req("Done", "Body", "agent/chat")).expect("valid");
+    remember_posted(&r, 1_000);
+    assert_eq!(
+        posted_for_click(1_000 + 29_000).map(|p| p.route),
+        Some("agent/chat".to_string())
+    );
+    remember_posted(&r, 1_000);
+    assert_eq!(posted_for_click(1_000 + 31_000), None);
 }
 
 #[test]
@@ -271,4 +315,44 @@ fn frozen_wire_shapes() {
         serde_json::to_value(NotifyPermission::NotAsked).expect("s"),
         serde_json::json!("notAsked")
     );
+}
+
+// ---- L3-WP14c: waiting items reach the OS, coalesced (lanes/L3 WP14 "an approval is waiting") ----
+
+#[test]
+fn waiting_ids_are_plain_and_bounded() {
+    assert_eq!(
+        waiting_ids(&["approvals:a1".to_string(), "approvals:a1".to_string()])
+            .expect("plain")
+            .len(),
+        1
+    );
+    assert!(waiting_ids(&[]).expect("empty is a set").is_empty());
+    for bad in ["", "approvals:a b", "approvals:<x>", &"a".repeat(129)] {
+        assert!(waiting_ids(&[bad.to_string()]).is_err(), "{bad:?}");
+    }
+    let many: Vec<String> = (0..=MAX_WAITING_IDS)
+        .map(|i| format!("approvals:{i}"))
+        .collect();
+    assert!(waiting_ids(&many).is_err());
+    assert!(waiting_ids(&many[..MAX_WAITING_IDS]).is_ok());
+}
+
+#[test]
+fn waiting_set_posts_once_per_growth_and_names_no_item() {
+    let mut c = crate::lanes::l3::notify_router::WaitingCoalescer::default();
+    let a = vec!["approvals:shell-7".to_string()];
+    let r = waiting_request(&mut c, &a)
+        .expect("valid")
+        .expect("the set grew");
+    assert_eq!(r.route, "inbox");
+    assert!(!r.title.contains("shell-7") && !r.body.contains("shell-7"));
+    // The request passes the same check every notification does.
+    assert!(check_request(&r).is_ok());
+    assert!(waiting_request(&mut c, &a).expect("valid").is_none());
+    assert!(waiting_request(&mut c, &[]).expect("valid").is_none());
+    assert!(waiting_request(&mut c, &a).expect("valid").is_some());
+    // A refused list changes nothing.
+    assert!(waiting_request(&mut c, &["bad id".to_string()]).is_err());
+    assert!(waiting_request(&mut c, &a).expect("valid").is_none());
 }

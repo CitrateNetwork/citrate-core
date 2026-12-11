@@ -198,6 +198,10 @@ fn defaults_match_the_code() {
             "MCP_REMOTE_AUTH",
             crate::connections::mcp_auth::MCP_REMOTE_AUTH,
         ),
+        // L3-WP08 part b: the start-up data-hygiene sweep.
+        ("SENSITIVE_GC", crate::lanes::l3::data_hygiene::SENSITIVE_GC),
+        // L1-WP09: chat over ACP; every acp_chat command refuses while it is off.
+        ("ACP_CHAT", crate::lanes::l1::acp_chat::ACP_CHAT),
     ];
     let t = table();
     for (id, value) in compiled {
@@ -337,6 +341,34 @@ fn the_initial_rows_are_the_spec_rows() {
                 "MODELS_LOCAL_VISION",
                 "L5",
                 flags::TABLE_PATH,
+                false,
+                Signoff::NotNeeded,
+                None
+            ),
+            // L7-WP08g: the connect-choice rollback (net.connectChoice), table-only, on.
+            (
+                "NET_CONNECT_CHOICE",
+                "L7",
+                flags::TABLE_PATH,
+                true,
+                Signoff::NotNeeded,
+                None
+            ),
+            // L3-WP08 part b: the start-up data-hygiene sweep, on.
+            (
+                "SENSITIVE_GC",
+                "L3",
+                "src-tauri/src/lanes/l3/data_hygiene.rs",
+                true,
+                Signoff::NotNeeded,
+                None
+            ),
+            // L1-WP09: chat over ACP (provider kind "acp"), the const in acp_chat.rs that every ACP
+            // command checks first, off until the lead's OK.
+            (
+                "ACP_CHAT",
+                "L1",
+                "src-tauri/src/lanes/l1/acp_chat.rs",
                 false,
                 Signoff::NotNeeded,
                 None
@@ -1080,6 +1112,18 @@ fn each_flag_file_is_mounted_by_one_plain_mod_line() {
             "src-tauri/src/connections.rs",
             "mcp_auth",
             Some("mcp_auth/mod.rs"),
+        ),
+        (
+            "src-tauri/src/lanes/l3/data_hygiene.rs",
+            "src-tauri/src/lanes/l3/mod.rs",
+            "data_hygiene",
+            None,
+        ),
+        (
+            "src-tauri/src/lanes/l1/acp_chat.rs",
+            "src-tauri/src/lanes/l1/mod.rs",
+            "acp_chat",
+            None,
         ),
     ];
     let mut files: Vec<&str> = mounts.iter().map(|m| m.0).collect();

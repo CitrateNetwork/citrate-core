@@ -59,13 +59,15 @@
 # packages and rebuilt sidecars as a 2-day workflow artifact (any logged-in GitHub user can
 # download a public repository's artifacts). Steps that sign carry `if: env.DRY_RUN != 'true'`;
 # `component-pins.mjs check` fails CI if one does not.
-# dry_run_stage: pinned (Linux aarch64 job only, 2026-11-24): instead of rebuilding the sidecars,
-# the dry run stages the pinned runtime-deps bytes, checked against src-tauri/runtime-deps.sha256,
-# exactly as a release run does, and bundles them unsigned. The aarch64 rebuilds of node-agent,
-# mem-mcp, cluster-daemon and llama-server on the runner do not reproduce their DGX pins, and the
-# node never reproduces (chain#427), so this is how the packages of the pinned bytes are made for a
-# release whose update files the release Mac signs (scripts/release-local.sh). It reads no signing
-# secret and signs nothing; the macOS job ignores it.
+# dry_run_stage: pinned (the default since L0-WP21m, 2026-11-30; both jobs): instead of rebuilding
+# the sidecars, the dry run stages the pinned runtime-deps bytes, checked against
+# src-tauri/runtime-deps.sha256, exactly as a release run does, and bundles them unsigned. Fresh
+# source builds on a runner do not reproduce the pins (REPRO_BUILDS_0.6.0; the node never
+# reproduces, chain#427), so a release candidate is made from the pinned bytes, and
+# `component-pins.mjs verify-staged-digests` proves every staged sidecar is its pin (sha256) before
+# the bundle, failing closed. dry_run_stage build rebuilds them from the pinned sources instead and
+# reports each digest against its pin (a reproducibility probe, never a candidate). It reads no
+# signing secret and signs nothing.
 #
 # ── Tag ───────────────────────────────────────────────────────────────────────────────────────
 # A tag push builds that tag. A manual release run checks out refs/tags/<tag input>, not the ref it
@@ -97,11 +99,11 @@ on:
         required: false
         default: false
       dry_run_stage:
-        description: "Dry run, Linux aarch64 only: build (rebuild the sidecars from the pinned sources) or pinned (stage the pinned runtime-deps bytes, as a release does)"
+        description: "Dry run: pinned (stage the pinned runtime-deps bytes and verify their sha256, as a release does; the candidate) or build (rebuild the sidecars from the pinned sources; a reproducibility probe)"
         type: choice
-        options: [build, pinned]
+        options: [pinned, build]
         required: false
-        default: build
+        default: pinned
 
 concurrency:
   group: release-${{ github.ref }}
@@ -123,6 +125,9 @@ jobs:
       CARGO_NET_GIT_FETCH_WITH_CLI: "true"
       # true only for a manual run with dry_run; a tag push is never a dry run.
       DRY_RUN: ${{ github.event_name == 'workflow_dispatch' && inputs.dry_run == true }}
+      # L0-WP21m: true for a release run, and for a dry run unless dry_run_stage is build: stage
+      # the pinned runtime-deps sidecars (as the Linux aarch64 job does), never runner rebuilds.
+      STAGE_PINNED: ${{ github.event_name != 'workflow_dispatch' || inputs.dry_run != true || inputs.dry_run_stage == 'pinned' }}
       TAG: ${{ github.event.inputs.tag || github.ref_name }}
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
@@ -144,6 +149,17 @@ jobs:
             [ "$TAG" = "v$V" ] || { echo "::error::tag $TAG does not name the app version $V (src-tauri/tauri.conf.json)"; exit 1; }
             echo "release $TAG = app version $V"
           fi
+
+      # Owner decision 2026-12-07 (genesis gate): a signed 0.6.0+ release enforces Ed25519 +
+      # ML-DSA-65 on the updater feed and the catalogs, so it is refused while the post-quantum
+      # release keys are unpinned (src-tauri/src/lanes/l9/pq_release_keys.json). Not in a dry run.
+      - name: Post-quantum release keys are pinned (0.6.0 and later)
+        if: env.DRY_RUN != 'true'
+        run: node scripts/ci/pq-release-keys.mjs "$(node -p 'require("./src-tauri/tauri.conf.json").version')"
+      # Same decision, capsules: the pinned agent-runtime revision must carry the capsule ML-DSA-65 key.
+      - name: The pinned agent-runtime carries the capsule PQ key (0.6.0 and later)
+        if: env.DRY_RUN != 'true'
+        run: node scripts/ci/capsule-pq-key.mjs "$(node -p 'require("./src-tauri/tauri.conf.json").version')"
 
       # macos-15 images carry several Xcodes (16.0 to 16.4 and 26.x on macos-15-arm64 20261104) and
       # move the default between image versions. The SDK the app links against and the codesign,
@@ -210,13 +226,13 @@ jobs:
           scripts/ci/verify-runtime-deps.sh src-tauri/runtime-deps.sha256 "$DL" "${ASSETS[@]}"
           node scripts/stage-skills-bundle.mjs from-tarball "$DL/skills-bundle-35b4451bbd52.tar.gz" --out src-tauri/skills-bundle
 
-      # ── Dry run only: build the six cargo sidecars from the revs pinned in release/components.json
+      # ── Dry run with dry_run_stage build only: build the six cargo sidecars from the revs pinned in release/components.json
       #    with the release build scripts, on this clean runner. These bytes are NOT the reviewed
       #    pins (the pins are the release Mac's builds; a different build root changes the Mach-O
       #    UUID), so they are staged only for this unsigned, unpublished bundle; the summary says
       #    for each one whether it matches its pin.
       - name: Clone the pinned sidecar sources (dry run)
-        if: ${{ env.DRY_RUN == 'true' }}
+        if: ${{ env.DRY_RUN == 'true' && env.STAGE_PINNED != 'true' }}
         env:
           CHAIN_TOKEN: ${{ secrets.CITRATE_CHAIN_READ_TOKEN }}
         run: |
@@ -233,7 +249,7 @@ jobs:
           done
 
       - name: Build sidecars from the pinned sources (dry run)
-        if: ${{ env.DRY_RUN == 'true' }}
+        if: ${{ env.DRY_RUN == 'true' && env.STAGE_PINNED != 'true' }}
         run: |
           set -euo pipefail
           export CITRATE_COMPONENT_BUILD_ROOT="$RUNNER_TEMP/component-build"
@@ -265,7 +281,7 @@ jobs:
           df -h . | tail -1
 
       # ── Stage the runtime artifacts the bundle needs but git does not carry: the six cargo
-      #    sidecars (target-triple suffixed; a release run only), the llama runtime, the BGE models
+      #    sidecars (target-triple suffixed; a release run, or a dry run staging pinned), the llama runtime, the BGE models
       #    and the knowledge corpus, pulled from the `runtime-deps` prerelease and verified against
       #    the committed pins; then Kubo from its upstream release, verified by
       #    scripts/build-component.sh against release/components.json.
@@ -289,14 +305,14 @@ jobs:
           # The sidecars a release ships: each asset is the release Mac's build of the rev pinned
           # in release/components.json (named <bin>-<triple>-<rev12>), pinned in runtime-deps.sha256.
           SIDECARS=(citrate node-agent mem-mcp comms-member-daemon cluster-daemon hermes)
-          if [ "$DRY_RUN" != true ]; then
+          if [ "$STAGE_PINNED" = true ]; then
             ASSETS+=(
               citrate-aarch64-apple-darwin-68434069de70
-              node-agent-aarch64-apple-darwin-1d8cb8e4e24a
-              mem-mcp-aarch64-apple-darwin-5aeda3172369
-              comms-member-daemon-aarch64-apple-darwin-f6652a56b92f
-              cluster-daemon-aarch64-apple-darwin-6d91ee6ebb1b
-              hermes-aarch64-apple-darwin-7b8d06ffa7c9
+              node-agent-aarch64-apple-darwin-0148b013616d-sha256-c0b45bc0c22b0109bf32f637fa82505e94fb5d927f6eb191df1a8070af688b72
+              mem-mcp-aarch64-apple-darwin-b1e3cf10f353-sha256-9a18b4a1da7019077b82ef9a5689d48a05566b57e443eb96fed9424f2c031688
+              comms-member-daemon-aarch64-apple-darwin-6386e5710fae-sha256-abfddb80c25ce1d8339a672a6bb7111c5cb7ad345d006643930dc968edff54c9
+              cluster-daemon-aarch64-apple-darwin-88056aae3ff5
+              hermes-aarch64-apple-darwin-4e0f6f9165c7
             )
           fi
           for a in "${ASSETS[@]}"; do
@@ -305,9 +321,10 @@ jobs:
           scripts/ci/verify-runtime-deps.sh src-tauri/runtime-deps.sha256 "$DL" "${ASSETS[@]}"
 
           mkdir -p src-tauri/binaries src-tauri/llama src-tauri/models
-          if [ "$DRY_RUN" != true ]; then
+          if [ "$STAGE_PINNED" = true ]; then
             for b in "${SIDECARS[@]}"; do
-              f="$(cd "$DL" && ls "$b"-aarch64-apple-darwin-????????????)"
+              # The exact verified asset name (plain rev or #1541 digest-qualified), not a glob.
+              f="$(scripts/ci/pinned-sidecar-asset.sh "$b" aarch64-apple-darwin "${ASSETS[@]}")"
               cp "$DL/$f" "src-tauri/binaries/$b-aarch64-apple-darwin"
             done
           fi
@@ -357,6 +374,11 @@ jobs:
           # `requires`), e.g. mem-mcp reads its store key from the file the app names. A stale
           # runtime-deps upload or an older build fails here, before anything is signed.
           node scripts/component-pins.mjs verify-staged src-tauri/binaries aarch64-apple-darwin
+          # L0-WP21m: every staged sidecar is its pinned bytes (sha256), or nothing is bundled. A dry
+          # run with dry_run_stage build stages runner rebuilds, which differ from the pins.
+          if [ "$STAGE_PINNED" = true ]; then
+            node scripts/component-pins.mjs verify-staged-digests src-tauri/binaries aarch64-apple-darwin
+          fi
           node scripts/stage-knowledge-corpus.mjs "$DL/knowledge-corpus.tar.gz" \
             --bge-dir src-tauri/models/bge-base-en-v1.5 \
             --mem-mcp src-tauri/binaries/mem-mcp-aarch64-apple-darwin
@@ -611,8 +633,8 @@ jobs:
       DRY_RUN: ${{ github.event_name == 'workflow_dispatch' && inputs.dry_run == true }}
       TAG: ${{ github.event.inputs.tag || github.ref_name }}
       TRIPLE: aarch64-unknown-linux-gnu
-      # true for a release run, and for a dry run with dry_run_stage pinned: stage the pinned
-      # runtime-deps sidecars (a dry run with the default dry_run_stage rebuilds them instead).
+      # true for a release run, and for a dry run with dry_run_stage pinned (the default since
+      # L0-WP21m): stage the pinned runtime-deps sidecars (dry_run_stage build rebuilds them).
       STAGE_PINNED: ${{ github.event_name != 'workflow_dispatch' || inputs.dry_run != true || inputs.dry_run_stage == 'pinned' }}
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
@@ -634,6 +656,17 @@ jobs:
             [ "$TAG" = "v$V" ] || { echo "::error::tag $TAG does not name the app version $V (src-tauri/tauri.conf.json)"; exit 1; }
             echo "release $TAG = app version $V"
           fi
+
+      # Owner decision 2026-12-07 (genesis gate): a signed 0.6.0+ release enforces Ed25519 +
+      # ML-DSA-65 on the updater feed and the catalogs, so it is refused while the post-quantum
+      # release keys are unpinned (src-tauri/src/lanes/l9/pq_release_keys.json). Not in a dry run.
+      - name: Post-quantum release keys are pinned (0.6.0 and later)
+        if: env.DRY_RUN != 'true'
+        run: node scripts/ci/pq-release-keys.mjs "$(node -p 'require("./src-tauri/tauri.conf.json").version')"
+      # Same decision, capsules: the pinned agent-runtime revision must carry the capsule ML-DSA-65 key.
+      - name: The pinned agent-runtime carries the capsule PQ key (0.6.0 and later)
+        if: env.DRY_RUN != 'true'
+        run: node scripts/ci/capsule-pq-key.mjs "$(node -p 'require("./src-tauri/tauri.conf.json").version')"
 
       - uses: dtolnay/rust-toolchain@6bed0761d98439e5a578e2877258200ad565ba87 # stable
         with:
@@ -662,7 +695,7 @@ jobs:
       - name: Install the Linux build deps
         run: |
           sudo apt-get update
-          sudo apt-get install -y libwebkit2gtk-4.1-dev libappindicator3-dev librsvg2-dev patchelf \
+          sudo apt-get install -y libwebkit2gtk-4.1-dev libayatana-appindicator3-dev librsvg2-dev patchelf \
             libgtk-3-dev file xdg-utils libssl-dev pkg-config clang libclang-dev cmake \
             protobuf-compiler libfontconfig1-dev squashfs-tools
       - run: npm ci
@@ -773,11 +806,11 @@ jobs:
           if [ "$STAGE_PINNED" = true ]; then
             ASSETS+=(
               citrate-aarch64-unknown-linux-gnu-68434069de70
-              node-agent-aarch64-unknown-linux-gnu-1d8cb8e4e24a
-              mem-mcp-aarch64-unknown-linux-gnu-5aeda3172369
-              comms-member-daemon-aarch64-unknown-linux-gnu-f6652a56b92f
-              cluster-daemon-aarch64-unknown-linux-gnu-6d91ee6ebb1b
-              hermes-aarch64-unknown-linux-gnu-7b8d06ffa7c9
+              node-agent-aarch64-unknown-linux-gnu-0148b013616d-sha256-83f223de077cda66b70c14eee1a8921f32ec7d462c67dd720f2b5fa614b32552
+              mem-mcp-aarch64-unknown-linux-gnu-b1e3cf10f353-sha256-f872c4b83a19c2ac7dde473451e1b961cc1a7fd79e8dac96453ce38aff9a5b79
+              comms-member-daemon-aarch64-unknown-linux-gnu-6386e5710fae-sha256-102a30691327382d36416faf14b8caace5638e085c992dbc03b4d8c8af4e11d7
+              cluster-daemon-aarch64-unknown-linux-gnu-88056aae3ff5
+              hermes-aarch64-unknown-linux-gnu-4e0f6f9165c7
               llama-server-aarch64-unknown-linux-gnu-b9438
             )
           fi
@@ -789,7 +822,8 @@ jobs:
           mkdir -p src-tauri/binaries src-tauri/llama src-tauri/models
           if [ "$STAGE_PINNED" = true ]; then
             for b in "${SIDECARS[@]}"; do
-              f="$(cd "$DL" && ls "$b-$TRIPLE"-????????????)"
+              # The exact verified asset name (plain rev or #1541 digest-qualified), not a glob.
+              f="$(scripts/ci/pinned-sidecar-asset.sh "$b" "$TRIPLE" "${ASSETS[@]}")"
               install -m 755 "$DL/$f" "src-tauri/binaries/$b-$TRIPLE"
             done
             # The app runs llama-server from resources llama/ (serve.rs bundled_llama_path); the
@@ -811,6 +845,10 @@ jobs:
           mkdir -p src-tauri/models/bge-base-en-v1.5-gguf
           cp "$DL/bge-base-en-v1.5-f16.gguf" src-tauri/models/bge-base-en-v1.5-gguf/
           node scripts/component-pins.mjs verify-staged src-tauri/binaries aarch64-unknown-linux-gnu
+          # L0-WP21m: every staged sidecar is its pinned bytes (sha256), or nothing is bundled.
+          if [ "$STAGE_PINNED" = true ]; then
+            node scripts/component-pins.mjs verify-staged-digests src-tauri/binaries aarch64-unknown-linux-gnu
+          fi
           node scripts/stage-knowledge-corpus.mjs "$DL/knowledge-corpus.tar.gz" \
             --bge-dir src-tauri/models/bge-base-en-v1.5 \
             --mem-mcp "src-tauri/binaries/mem-mcp-$TRIPLE"

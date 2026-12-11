@@ -4,7 +4,8 @@
 import { listen } from "@tauri-apps/api/event";
 import { invoke } from "./invoke";
 import type { NotifyDomain } from "../lanes/l3";
-import type { NotifyOutcome, NotifyPrefs, NotifyRequest } from "../../notify/prefs";
+import type { NotifyOutcome, NotifyPermission, NotifyPrefs, NotifyRequest } from "../../notify/prefs";
+import { OPEN_INBOX_EVENT, trayCount, type TrayPrefs } from "../../notify/tray";
 
 export const tauriNotify: NotifyDomain = {
   prefsGet() {
@@ -15,6 +16,30 @@ export const tauriNotify: NotifyDomain = {
   },
   post(request) {
     return invoke<NotifyOutcome>("notify_post", { request });
+  },
+  waiting(ids) {
+    return invoke<NotifyOutcome | null>("notify_waiting", { ids });
+  },
+  permissionGet() {
+    return invoke<NotifyPermission>("notify_permission_get");
+  },
+  permissionRequest() {
+    return invoke<NotifyPermission>("notify_permission_request");
+  },
+  takeClicked() {
+    return invoke<{ route: string; itemId: string } | null>("notify_take_clicked");
+  },
+  trayPrefsGet() {
+    return invoke<TrayPrefs>("tray_prefs_get");
+  },
+  trayPrefsSet(prefs) {
+    return invoke<TrayPrefs>("tray_prefs_set", { prefs });
+  },
+  traySetWaiting(count) {
+    return invoke<void>("tray_set_waiting", { count: trayCount(count) });
+  },
+  onTrayOpenInbox(cb) {
+    return listen<unknown>(OPEN_INBOX_EVENT, () => cb());
   },
   async onAgentPing(cb) {
     return listen<{ request: NotifyRequest; outcome: NotifyOutcome }>("notify://agent-ping", (ev) => cb(ev.payload));

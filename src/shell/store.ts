@@ -12,6 +12,9 @@ import { type ThreadParent } from "./slices/chatHistory";
 import * as l4ChatHistory from "./actions/l4/chatHistory";
 import * as l3Auth from "./actions/l3/auth";
 import * as l1Turn from "./actions/l1/turn";
+import { chooseAcpProvider } from "./actions/l1/acpChat";
+import { flag } from "./flags";
+import { agentPlaceLabel, agentProfile } from "../agent/agentProfile";
 import "./launch";
 import { runLaunchHooks } from "./launch/registry";
 import * as l4ThreadEdit from "./actions/l4/threadEdit";
@@ -97,6 +100,7 @@ import { signInApi, type SignInOutcome } from "../budgets/signIn";
 import { locate, resolveRoute } from "./places";
 import { reachedStep } from "../privacy/joinFunnel";
 import { ACTIVE_PROFILE, isReady as isProfileReady } from "../network/profile";
+import { launchS3Recheck } from "../setup/firstRun/stageMigration";
 
 /** Q-E.1 — plain-language labels for the sim "can only be signed and sent in the desktop app" toast. */
 /**
@@ -1034,7 +1038,8 @@ export class Store {
       // while the app was closed would therefore be offered a second checkout for a
       // membership they already hold. Ask the chain once on launch; a granted member
       // lands on Continue instead of a checkout button.
-      if (this.state.stage === "s3") void this.settleS3IfAlreadyGranted();
+      // L3-WP01b: also while a checkout is in progress (a migrated member is on "done").
+      if (launchS3Recheck(this.state)) void this.settleS3IfAlreadyGranted();
       // FIX 1b: re-read the entitlement when the member comes back to the window (e.g.
       // from the browser checkout), so a new claim shows without a restart.
       this.installEntitlementFocusRecheck();
@@ -1357,6 +1362,27 @@ export class Store {
       // D-11 (ADR P-5): the cloud model the member chose for Hermes, through the core proxy. Never
       // under Local model only (core refuses it there too); it needs the sidecar loop.
       const cloudChoice = cloudModelFor(preferred, route, this.state.hermesSidecarLoop, BRIDGE_MODE);
+      // L1-WP09 (seam): chat over ACP first, when the ACP_CHAT flag is on and core lists the
+      // member's harness as runnable (src/shell/actions/l1/acpChat.ts). Null keeps the order below
+      // unchanged: the HTTP sidecar loop, then the existing fallbacks.
+      if ((kind === "local" || cloudChoice) && BRIDGE_MODE === "tauri") {
+        const acp = await chooseAcpProvider({
+          enabled: flag("ACP_CHAT"),
+          desktop: true,
+          harness: agentProfile().harness,
+          agentName: agentPlaceLabel,
+          cloud: !!cloudChoice,
+          systemPrompt: () => this.sidecarSystemPrompt(),
+          runtimesList: () => bridge.acp.runtimesList(),
+          api: bridge.acp,
+          notice: (t) => this.toast(t),
+        });
+        if (acp) {
+          if (!(opts.keepSession && this.provider && this.sidecarKey === acp.key)) this.replaceProvider(acp.provider, acp.key);
+          this.reflectProvider();
+          return;
+        }
+      }
       // 0.5.4: one fresh read; a failed read is "unreadable", never "not running" (sidecarLiveness.ts).
       const sidecarReading =
         (kind === "local" || cloudChoice) && this.state.hermesSidecarLoop && BRIDGE_MODE === "tauri"
@@ -1440,6 +1466,8 @@ export class Store {
             // HUP-S2.2: shell_run commands the sidecar holds, and the member's bound decision.
             shellPending: (id) => h.shellPending(id),
             shellDecide: (id, approvalId, allow, argv, cwd) => h.shellDecide(id, approvalId, allow, argv, cwd),
+            // L2-WP07 part 2: core's HIC engine decides a held command before the card.
+            shellAutoDecide: (id, approvalId) => bridge.hic.shellAutoDecide(id, approvalId),
             // HUP-S4.1: MCP requests the sidecar holds (effectful calls after taint, pages to open).
             mcpPending: (id) => h.mcpPending(id),
             mcpDecide: (id, approvalId, allow, subject) => h.mcpDecide(id, approvalId, allow, subject),
@@ -2009,7 +2037,7 @@ export class Store {
       // Re-seed the memory graph's personal/stake facts the moment the grant first surfaces (the
       // launch-time seed ran before the grant reconciled, so the personal tenant was skipped then).
       if (grantJustSurfaced && this.state.memDaemon === "running") void this.seedMemoryGraph();
-      // W1.3 — auto-initiate the validator bond activation during onboarding S6 once
+      // W1.3 — auto-initiate the validator bond activation (any stage since L3-WP01b) once
       // the node is running (proposer.key minted) and the member is granted + linked
       // but not yet activated. Rule 3 forbids auto-approve, so this only OPENS the
       // wallet review; the human still approves the MemberBond.activate ceremony once.
@@ -2022,7 +2050,7 @@ export class Store {
   }
 
   /**
-   * W1.3 (@rule8 · Rule 3) — prepare validator activation during onboarding S6/S7. Under the
+   * W1.3 (@rule8 · Rule 3) — prepare validator activation (any stage since L3-WP01b). Under the
    * bond-clone model (2026-08-05) the membership grant deploys + funds the member's `MemberBond`
    * clone; the member then ACTIVATES it via `MemberBond.activate(pubkey, sig)` (from their own
    * EOA, the clone's `onlyMember`), which bonds the clone's principal into the registry. This
@@ -2033,8 +2061,9 @@ export class Store {
   private maybeAutoBond(): void {
     if (BRIDGE_MODE !== "tauri") return;
     const s = this.state;
-    // Node ignition and the Activate-validator step (Join-8) only; the dashboard has its own button.
-    if (s.stage !== "s6" && s.stage !== "s7") return;
+    // L3-WP01b (lead decision 2026-11-30, owner-delegated): on ANY stage. A 0.5.9 member saved
+    // on s6/s7 now lands in the app on "done", so the stage is not part of the eligibility; the
+    // guards below are, and arming opens no review (activation stays the member's own click).
     // Already a bonded validator (at the registry's READ minimum): nothing to do. An unread minimum
     // falls through to canOfferActivation, the real gate, which never offers on a staked bond.
     if (meetsMinStake(s.bondedStake, s.minStakeWei) === true) return;

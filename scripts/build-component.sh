@@ -64,6 +64,41 @@ done
 field() { "${PINS[@]}" field "$ID" "$1"; }
 field_or_empty() { "${PINS[@]}" field "$ID" "$1" 2>/dev/null || true; }
 
+# L0-WP24j: extract one pinned member of a .zip download (Kubo on Windows), only ever called after
+# the archive's sha256 matched its pin. unzip when the host has it; else Python's zipfile (python3,
+# or python as on a Windows runner; a candidate counts only if it really imports zipfile, so the
+# Windows Store python3 stub is skipped); else bsdtar. With none of them it fails closed. The
+# GitHub windows-2022 image 20261207.648 has no unzip in Git Bash. The member's bytes are checked
+# against their own pin afterwards whichever tool extracted them.
+extract_zip() { # archive member dest
+  local archive="$1" member="$2" dest="$3" py=""
+  if command -v unzip >/dev/null 2>&1; then
+    echo "zip: unzip"
+    unzip -q "$archive" "$member" -d "$dest"
+    return
+  fi
+  for cand in python3 python; do
+    if command -v "$cand" >/dev/null 2>&1 && "$cand" -c "import zipfile" >/dev/null 2>&1; then py="$cand"; break; fi
+  done
+  if [ -n "$py" ]; then
+    echo "zip: python ($py zipfile)"
+    local a="$archive" d="$dest"
+    if command -v cygpath >/dev/null 2>&1; then a="$(cygpath -m "$archive")"; d="$(cygpath -m "$dest")"; fi
+    "$py" -c 'import sys, zipfile
+a, m, d = sys.argv[1:4]
+with zipfile.ZipFile(a) as z:
+    z.extract(z.getinfo(m), d)
+' "$a" "$member" "$d" || die "archive has no $member (or it could not be extracted)"
+    return
+  fi
+  if command -v bsdtar >/dev/null 2>&1; then
+    echo "zip: bsdtar"
+    bsdtar -xf "$archive" -C "$dest" "$member"
+    return
+  fi
+  die "no zip extractor (unzip, python3/python with zipfile, or bsdtar) on PATH for $archive; nothing installed"
+}
+
 command -v node >/dev/null || die "node not found (needed to read release/components.json)"
 KIND="$(field build.kind)"
 BIN_NAME="$(basename "$(field external_bin)")"
@@ -125,6 +160,17 @@ case "$KIND" in
     echo "toolchain : $TOOLCHAIN"
     echo "target    : $TARGET"
     echo "build tree: $W"
+    # With --target, cargo applies RUSTFLAGS to the target only, never to build scripts and proc
+    # macros (host artifacts), so a reproducible build's --remap-path-prefix would miss them and
+    # their build-root paths leak into the binary (the node's halo2curves proc-macro deps). For the
+    # host's own triple a reproducible build therefore runs without --target (same triple, output
+    # in target/release); a cross build keeps --target. CITRATE_BUILD_HOST_TRIPLE overrides the
+    # host triple the pinned toolchain's rustc reports (tests).
+    # (Decided after the reproducible environment below: only when no target-specific rustflags
+    # from build.env are kept, since without --target they would reach the host artifacts too,
+    # e.g. the Windows +crt-static on proc macros.)
+    HOST_TRIPLE="${CITRATE_BUILD_HOST_TRIPLE:-$(RUSTUP_TOOLCHAIN="$TOOLCHAIN" rustc -vV 2>/dev/null | awk '/^host:/{print $2}')}"
+    TDIR="$TARGET"
     ARGS=(build --release --locked -p "$PKG" --bin "$CARGO_BIN" --target "$TARGET")
     [ -n "$FEATURES" ] && ARGS+=(--features "${FEATURES// /,}")
     ENV_ARGS=()
@@ -160,9 +206,21 @@ case "$KIND" in
       REPRO_ENV=(TZ=UTC LC_ALL=C SOURCE_DATE_EPOCH="$SDE" RUSTFLAGS="$RF"
         CFLAGS="${CFLAGS:+$CFLAGS }$CM" CXXFLAGS="${CXXFLAGS:+$CXXFLAGS }$CM")
       echo "reproducible: SOURCE_DATE_EPOCH=$SDE TZ=UTC LC_ALL=C RUSTFLAGS=$RF CFLAGS/CXXFLAGS +=$CM"
+      if [ -z "$KEEP" ] && [ -n "$HOST_TRIPLE" ] && [ "$HOST_TRIPLE" = "$TARGET" ]; then
+        NOT=()
+        skip=0
+        for a in "${ARGS[@]}"; do
+          if [ "$skip" = 1 ]; then skip=0; continue; fi
+          if [ "$a" = "--target" ]; then skip=1; continue; fi
+          NOT+=("$a")
+        done
+        ARGS=("${NOT[@]}")
+        TDIR=""
+        echo "reproducible: host triple $TARGET, built without --target so build scripts and proc macros get the remaps"
+      fi
     fi
     ( cd "$SRC" && env ${REPRO_ENV[@]+-u CARGO_ENCODED_RUSTFLAGS} ${ENV_ARGS[@]+"${ENV_ARGS[@]}"} ${REPRO_ENV[@]+"${REPRO_ENV[@]}"} RUSTUP_TOOLCHAIN="$TOOLCHAIN" CARGO_TARGET_DIR="$W/target" CARGO_INCREMENTAL=0 cargo "${ARGS[@]}" )
-    BUILT="$W/target/$TARGET/release/${CARGO_BIN}${EXT}"
+    BUILT="$W/target${TDIR:+/$TDIR}/release/${CARGO_BIN}${EXT}"
     [ -f "$BUILT" ] || die "the build produced no binary at $BUILT"
     mkdir -p "$W/out"
     STAGE="$W/out/${BIN_NAME}-${TARGET}${EXT}"
@@ -195,7 +253,7 @@ case "$KIND" in
     got="$(sha256_of "$W/archive")"
     [ "$got" = "$ARCHIVE_SHA" ] || die "archive digest mismatch for $URL: got $got, pinned $ARCHIVE_SHA. Nothing installed."
     case "$URL" in
-      *.zip) unzip -q "$W/archive" "$MEMBER" -d "$W/x" ;;
+      *.zip) extract_zip "$W/archive" "$MEMBER" "$W/x" ;;
       *) tar -xzf "$W/archive" -C "$W/x" "$MEMBER" ;;
     esac
     STAGE="$W/x/$MEMBER"

@@ -9,4 +9,7 @@
 [[permission]]
 identifier = "l9-commands"
 description = "Lane L9 app commands, for the main window only (pop-outs get none)."
-commands.allow = []
+commands.allow = [
+  "update_download_verified",
+  "update_install_staged",
+]

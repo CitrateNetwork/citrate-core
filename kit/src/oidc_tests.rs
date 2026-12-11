@@ -39,37 +39,12 @@ use crate::custody::{CustodyVault, Keyring};
 // ===========================================================================
 
 /// The real test signer (PKCS#8 PEM). Its public JWK is `(TEST_RSA1_N, "AQAB")`.
-const TEST_RSA1_PEM: &str = "-----BEGIN PRIVATE KEY-----
-MIIEvQIBADANBgkqhkiG9w0BAQEFAASCBKcwggSjAgEAAoIBAQDYmVXIFX8XKTab
-5xheHZFEsjeR4t7C0iIix00QraBHo8L0ONqoqjRg9BB7dAeFPDyNdRrT0MG39chT
-SPivimHZJLOa6kwuNeNmq/Jy8f7xDV2noJAhA2xC0EqTe10aJAXvdjIpyq/frRAE
-tOQ0rDMLBYO0Yr5DPR552QW7B2TEW7hDqdkF+g93C5CEDx7Fu72xjDpcD3exssSo
-mzIaqbPZTntvRaz2GCBTDjO4gRmQdVBgpEdDCX0u1FuMqVKGbzLde4pYESVzUVSZ
-OVoE+7NGg7DCrq16FkwZWTrZtmAfP3yMOmiJLaCnNl7nPsVBpPCHWSIYgB61Z07O
-h5qgFUlvAgMBAAECggEAIQATqr1jtKKp2Ez4UHaOyHmir85yBBrB6qyU2EKr1d5k
-eJMk9WehPVhSHo0KDEmmLCM4aCc5LI7863uFsDEUQWIvHx4tZyj8sYrnEI5AOne/
-2idDblQ4LWHQyvGTuMTeRqKqd+WSsDCM7TqmPkQyLq6zZ0tYE6R/PS9MiTdSKfxL
-sKMh4j6ENlNW4vAumVpXSITiLfXqVxIJGgjctDjsZkf9FCcSitp1jI5bx4QxztW/
-+E01D+qI5aJlBKMiU0ltNMXmSEgw5rCE3f9riyhb3xijeoKJRqKm4kTSO34sdBLC
-bAp19nTAOJiT1CBnv8/CU/dPecS78Kht65SLq/xMaQKBgQDsGCGfI+u/yVfHNizl
-xMZqtU7+L6zmDvBKHatB/PXFSfFGz50zzCJVwwX7cCFtg/fuuPVboztZQZdVUooC
-NSNiT7+jR6C4+/TEGyIvsKZZ55oRKJ6wvDaEJWm2M0mtDCGme0umjvsv7Jv32Zih
-ts8/gmttqT+m9yzCghCNeaC7VQKBgQDq3GqZry3PKDBOkNl95/zsJy3pNhl91994
-q1hevmoNMVaBM73wxOs+WHNHBy0AjWlJMdGZk/h5ZqeWL6ht3i+S9wdHOrsAU4is
-hxuc0OM0uMMmqVEj3JCy4U3URmx+63LKEo0GGdEMUeANJZbcizteuhLRZ209bmGO
-EUeP/ssZswKBgBhujtwnHXhlX54P7yl/6YCVbq1DRcMw/JDO7TAQ+2YFNuC7D2uS
-zmLNocrZWbw5kei0Xz+ybqvX6886kWmVEipUUmKVQP6jpDq/DBSfVTesjfcEmxdz
-Ark+Hehq+k7cGIdf7v43gar98038yJzDjELoPjHE9/9RSOKADzJ0ybtZAoGBAK3N
-jenLdLgQAqexk/IT4t0UJWqnSXgSb+MJ0izS9wJqV5znoJFz+K67oBuZGNmGzLqI
-7pabpU6aBD0laZxcx5IX00AIG2kjaEpc9bc38lwKuwh6VnyWdlKaXxFPSG0oaltW
-HRy9sDFQyeCQx7LQKpBwXQqwYmwKqpELAo1yPfT3AoGAcMCwrhj8l+hr5J7+HKhW
-jYXcXgv/jroKmxEE1Tz17FmNuihOJx9+uXGG0imgl49pdFW2Hj2kmhrE575It1kB
-KvWq18Ra2ECYTtk9toWC6MCCtBBE/9u2u2UHTJrmag2V6cBzpOEpydKkaz/wfKnR
-bmZ9UIL3o8OGKXSB4O9itQo=
------END PRIVATE KEY-----";
+// CONSUMER-VERIFIERS: RSA-3072 (identity #80 floor; the verifier refuses < 3072 bits). TEST key
+// only, never shipped, kept as a fixture file the gitleaks config allowlists by path.
+const TEST_RSA1_PEM: &str = include_str!("fixtures/oidc-test-signer-rsa3072.pem");
 
 /// Base64url modulus `n` matching `TEST_RSA1_PEM` (the real signer's JWK).
-const TEST_RSA1_N: &str = "2JlVyBV_Fyk2m-cYXh2RRLI3keLewtIiIsdNEK2gR6PC9DjaqKo0YPQQe3QHhTw8jXUa09DBt_XIU0j4r4ph2SSzmupMLjXjZqvycvH-8Q1dp6CQIQNsQtBKk3tdGiQF73YyKcqv360QBLTkNKwzCwWDtGK-Qz0eedkFuwdkxFu4Q6nZBfoPdwuQhA8exbu9sYw6XA93sbLEqJsyGqmz2U57b0Ws9hggUw4zuIEZkHVQYKRHQwl9LtRbjKlShm8y3XuKWBElc1FUmTlaBPuzRoOwwq6tehZMGVk62bZgHz98jDpoiS2gpzZe5z7FQaTwh1kiGIAetWdOzoeaoBVJbw";
+const TEST_RSA1_N: &str = "rCjJ_25GJYLu749__IKjtKRQ-B0UdU_lon7dQ5Wci65RbW_uCzHy0gsnT_0Oo2IzUsLRRtKJTWJTxy0ArZhVx0Ydj1iDfJ-g3UQ5j78N95Yvb30fhzycOijMw-QuHw5GLAzkInYXAoOIlbZO27ZBxUGEbCPiGTILkhtNVm3ScxIa_C_JwflNxiFHtVepPQW4oZL_rVdIjPG-CpGwqqccY9cx8jwhRXy6MMBhUqnEP6wCUiqv4R_9agweGwTfuUfkGT9ZgkY8sqbf4sV-Y8-Tmyxm-_nqdCP3mD3VempT1XME65bS3tVH7NYXgnk9MeOBOo5BsJzbeqQAbqc9AXEaiD3YlwBOrVNYtsbcIgDpKy8xphAfBRr5k5-HlUVKwVoKD1pu1Ts_9lJHRTMUeg6cc6NYXI5WVeNUYxqXzIkW0X7oHuQNwiOPVLmfWecvzvCTFjEPrKskbiJu2Dkv2q_4r3ZGAT4xSPH8d-ZwWPCq5CEOpokfN48r_QX4S8nvioYz";
 
 /// The "attacker" test key (PKCS#8 PEM). Published FIRST in the OIDC-2 multi-key
 /// JWKS probe; signs the token only under the `sign_with_attacker` knob.
@@ -231,6 +206,29 @@ struct Behavior {
     /// JWKS key is RSA/RS256 — an alg-confusion / header-forgery probe. The
     /// alg-pin (header.alg must equal the JWKS key's alg) must reject it.
     forge_alg_es256: bool,
+    /// CONSUMER-VERIFIERS: the /token response carries NO `citrate_pq_sig` (an RSA-only token).
+    omit_pq_sig: bool,
+    /// CONSUMER-VERIFIERS: the ML-DSA-65 half is signed by a key this build does not pin.
+    pq_sign_unpinned: bool,
+    /// CONSUMER-VERIFIERS: the ML-DSA-65 half is valid but over ANOTHER payload (a swapped
+    /// id_token with the real token's PQ half).
+    pq_sig_other_payload: bool,
+}
+
+/// CONSUMER-VERIFIERS: the mock authority's ML-DSA-65 token key (TEST seed, never shipped) and
+/// the pin a build that trusts it carries.
+const TEST_PQ_KID: &str = "citrate-pq-test-1";
+fn test_pq_key(seed: u8) -> (citrate_pqc::sig::PqSigningKey, Vec<u8>) {
+    citrate_pqc::sig::PqSigningKey::from_seed(citrate_pqc::sig::PqSigAlg::MlDsa65, &[seed; 32])
+        .unwrap()
+}
+fn test_pq_pin() -> String {
+    use base64::Engine as _;
+    let (_, pk) = test_pq_key(0x5a);
+    format!(
+        "{TEST_PQ_KID}:{}",
+        base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(pk)
+    )
 }
 
 impl MockAuthority {
@@ -302,6 +300,7 @@ impl MockAuthority {
             kyc_handoff: format!("{}/kyc/handoff", self.base),
             issuer: self.issuer.clone(),
             client_id: self.client_id.clone(),
+            identity_pq_pin: test_pq_pin(),
         }
     }
 
@@ -457,7 +456,12 @@ impl ServerCtx {
         if grant == "refresh_token" {
             let rt = form.get("refresh_token").cloned().unwrap_or_default();
             if !self.valid_refresh.lock().unwrap().contains(&rt) {
-                write_resp(stream, 400, "application/json", "{\"error\":\"invalid_grant\"}");
+                write_resp(
+                    stream,
+                    400,
+                    "application/json",
+                    "{\"error\":\"invalid_grant\"}",
+                );
                 return;
             }
             // Rotate: invalidate old, issue new.
@@ -477,7 +481,12 @@ impl ServerCtx {
             Some(g) => g,
             None => {
                 // Unknown / replayed code (ADV-5).
-                write_resp(stream, 400, "application/json", "{\"error\":\"invalid_grant\"}");
+                write_resp(
+                    stream,
+                    400,
+                    "application/json",
+                    "{\"error\":\"invalid_grant\"}",
+                );
                 return;
             }
         };
@@ -485,7 +494,12 @@ impl ServerCtx {
         // (ADV-2). A wrong/missing verifier fails here.
         let computed = b64url(&sha2::Sha256::digest(verifier.as_bytes()));
         if computed != grant.code_challenge {
-            write_resp(stream, 400, "application/json", "{\"error\":\"invalid_grant\"}");
+            write_resp(
+                stream,
+                400,
+                "application/json",
+                "{\"error\":\"invalid_grant\"}",
+            );
             return;
         }
         let id_token = self.mint_id_token(&grant.nonce, false);
@@ -499,8 +513,26 @@ impl ServerCtx {
         let rt = refresh
             .map(|r| format!(",\"refresh_token\":\"{r}\""))
             .unwrap_or_default();
+        // CONSUMER-VERIFIERS: the live authority adds `citrate_pq_sig` (identity #80).
+        let b = self.behavior.lock().unwrap().clone();
+        let pq = if b.omit_pq_sig {
+            String::new()
+        } else {
+            let (key, _) = test_pq_key(if b.pq_sign_unpinned { 0x77 } else { 0x5a });
+            let over = if b.pq_sig_other_payload {
+                self.mint_id_token("other-payload", false)
+            } else {
+                id_token.to_string()
+            };
+            // A probe token that is not RS256 (the ES256 alg-confusion probe) gets no PQ half:
+            // the authority never cosigns one, and it is refused either way.
+            match citrate_pqc::jws::cosign_compact(&over, TEST_PQ_KID, &key, &mut rand::rngs::OsRng) {
+                Ok(sig) => format!(",\"citrate_pq_sig\":\"{sig}\""),
+                Err(_) => String::new(),
+            }
+        };
         format!(
-            "{{\"access_token\":\"at_{}\",\"token_type\":\"Bearer\",\"expires_in\":3600,\"id_token\":\"{id_token}\"{rt}}}",
+            "{{\"access_token\":\"at_{}\",\"token_type\":\"Bearer\",\"expires_in\":3600,\"id_token\":\"{id_token}\"{rt}{pq}}}",
             rand_hex()
         )
     }
@@ -791,7 +823,8 @@ fn integration_lifecycle_login_restart_refresh_userinfo_logout() {
     let (vault, fake, path) = fresh_vault();
 
     // login → refresh token in the vault.
-    mgr.login_with(&vault, |url| auth.drive_browser(url)).unwrap();
+    mgr.login_with(&vault, |url| auth.drive_browser(url))
+        .unwrap();
     assert!(vault.list().unwrap().iter().any(|s| s.name == REFRESH_SLOT));
 
     // "restart": a brand-new manager + a re-opened vault over the same envelope.
@@ -818,7 +851,11 @@ fn integration_lifecycle_login_restart_refresh_userinfo_logout() {
     mgr2.logout(&vault2).unwrap();
     assert!(!mgr2.status().signed_in);
     assert!(
-        !vault2.list().unwrap().iter().any(|s| s.name == REFRESH_SLOT),
+        !vault2
+            .list()
+            .unwrap()
+            .iter()
+            .any(|s| s.name == REFRESH_SLOT),
         "logout must clear the refresh-token vault slot"
     );
     // The now-revoked refresh token can no longer mint a session.
@@ -929,7 +966,10 @@ fn adv3_plain_downgrade_rejected_and_client_never_offers_it() {
         .ok()
         .map(|r| r.headers().get("location").is_some())
         .unwrap_or(false);
-    assert!(!is_302, "a plain PKCE downgrade must not yield an auth code");
+    assert!(
+        !is_302,
+        "a plain PKCE downgrade must not yield an auth code"
+    );
 }
 
 // ===========================================================================
@@ -1101,7 +1141,9 @@ fn adv5_code_is_single_use() {
     let code = parse_query(&loc).get("code").cloned().unwrap();
 
     // First exchange succeeds; replay of the SAME code is rejected (single-use).
-    assert!(mgr.exchange_code(&ep, &code, &pkce.verifier, redirect).is_ok());
+    assert!(mgr
+        .exchange_code(&ep, &code, &pkce.verifier, redirect)
+        .is_ok());
     let replay = mgr.exchange_code(&ep, &code, &pkce.verifier, redirect);
     assert_eq!(replay.unwrap_err(), AuthError::TokenExchange);
 
@@ -1231,9 +1273,11 @@ fn oidc2_kidless_token_multikey_jwks_is_rejected() {
 }
 
 #[test]
-fn oidc2_kidless_token_single_key_jwks_accepted() {
-    // Positive control: a kid-less token against a SINGLE-key JWKS is
-    // unambiguous and still validates (real key, real signature).
+fn oidc2_kidless_token_single_key_jwks_refused_under_the_dual_rule() {
+    // Was the positive control "a kid-less token against a SINGLE-key JWKS validates".
+    // CONSUMER-VERIFIERS: a dual-signed token's RS256 header must name its key
+    // (citrate_pqc::jws, identity #80 always sets kid), so a kid-less token is now refused
+    // even when the JWKS has one key and the RSA and ML-DSA signatures are real.
     let auth = MockAuthority::start();
     {
         let mut b = auth.behavior();
@@ -1241,8 +1285,8 @@ fn oidc2_kidless_token_single_key_jwks_accepted() {
     }
     let mgr = manager_for(&auth);
     let (vault, _f, _p) = fresh_vault();
-    let st = mgr.login_with(&vault, |u| auth.drive_browser(u)).unwrap();
-    assert!(st.signed_in);
+    let err = mgr.login_with(&vault, |u| auth.drive_browser(u)).unwrap_err();
+    assert_eq!(err, AuthError::IdTokenInvalid);
 }
 
 // ===========================================================================
@@ -1353,10 +1397,20 @@ fn adv8_no_auth_invoke_command_returns_a_token() {
     let src = include_str!("oidc.rs");
 
     // AuthStatus must not carry any token field.
-    let start = src.find("pub struct AuthStatus").expect("AuthStatus exists");
+    let start = src
+        .find("pub struct AuthStatus")
+        .expect("AuthStatus exists");
     let body = &src[start..start + 800];
-    for f in ["access_token", "refresh_token", "accessToken", "refreshToken"] {
-        assert!(!body.contains(f), "AuthStatus must not expose a token field ({f})");
+    for f in [
+        "access_token",
+        "refresh_token",
+        "accessToken",
+        "refreshToken",
+    ] {
+        assert!(
+            !body.contains(f),
+            "AuthStatus must not expose a token field ({f})"
+        );
     }
 
     // NOTE (WP-S1.2): the "auth commands are registered in lib.rs" assertion
@@ -1395,7 +1449,10 @@ fn adv8_status_is_claim_derived_only_at_runtime() {
     let st = mgr.status();
     let json = serde_json::to_string(&st).unwrap();
     assert!(!json.contains("at_"), "access-token prefix must not appear");
-    assert!(!json.contains("rt_"), "refresh-token prefix must not appear");
+    assert!(
+        !json.contains("rt_"),
+        "refresh-token prefix must not appear"
+    );
     assert!(st.signed_in);
 }
 
@@ -1462,7 +1519,10 @@ fn adv10_listener_timeout_fails_closed_and_releases_port() {
         }
         std::thread::sleep(std::time::Duration::from_millis(10));
     }
-    assert!(rebound, "the loopback port must be released after a timeout");
+    assert!(
+        rebound,
+        "the loopback port must be released after a timeout"
+    );
 }
 
 // ===========================================================================
@@ -1546,7 +1606,10 @@ fn d3_0_cancelled_wait_releases_the_loopback_port() {
         }
         std::thread::sleep(std::time::Duration::from_millis(10));
     }
-    assert!(rebound, "a cancelled sign-in must release the loopback port");
+    assert!(
+        rebound,
+        "a cancelled sign-in must release the loopback port"
+    );
 }
 
 #[test]
@@ -1619,11 +1682,20 @@ fn fix2_system_browser_receives_the_authorize_url_and_the_loopback_completes_log
     let opened = browser.opened();
     assert_eq!(opened.len(), 1, "exactly one browser open per attempt");
     let url = &opened[0];
-    assert!(url.starts_with(&auth.endpoints().authorization), "opens the discovered authorize endpoint");
+    assert!(
+        url.starts_with(&auth.endpoints().authorization),
+        "opens the discovered authorize endpoint"
+    );
     assert!(url.contains("code_challenge_method=S256"));
     assert!(url.contains("state=") && url.contains("nonce="));
-    assert!(url.contains("redirect_uri=http%3A%2F%2F127.0.0.1%3A"), "the loopback redirect is unchanged");
-    assert!(!url.contains("code_verifier"), "the PKCE verifier never leaves the app");
+    assert!(
+        url.contains("redirect_uri=http%3A%2F%2F127.0.0.1%3A"),
+        "the loopback redirect is unchanged"
+    );
+    assert!(
+        !url.contains("code_verifier"),
+        "the PKCE verifier never leaves the app"
+    );
     assert!(vault.list().unwrap().iter().any(|s| s.name == REFRESH_SLOT));
 }
 
@@ -1660,15 +1732,26 @@ fn fix2_opener_failure_returns_promptly_without_a_session() {
     });
     mgr.end_login_attempt(&cancel);
     assert_eq!(r.unwrap_err(), AuthError::Network);
-    assert!(start.elapsed() < std::time::Duration::from_secs(5), "no wait for a callback that cannot come");
+    assert!(
+        start.elapsed() < std::time::Duration::from_secs(5),
+        "no wait for a callback that cannot come"
+    );
     assert!(!mgr.status().signed_in);
 }
 
 #[test]
 fn fix2_present_refuses_a_non_web_url_and_never_calls_the_opener() {
     let browser = RecordingBrowser::new(|_u: &str| Ok(()));
-    for bad in ["file:///etc/passwd", "javascript:alert(1)", "citrate://x", "not a url"] {
-        assert!(super::present_in_system_browser(&browser, bad).is_err(), "{bad}");
+    for bad in [
+        "file:///etc/passwd",
+        "javascript:alert(1)",
+        "citrate://x",
+        "not a url",
+    ] {
+        assert!(
+            super::present_in_system_browser(&browser, bad).is_err(),
+            "{bad}"
+        );
     }
     assert!(browser.opened().is_empty());
 }
@@ -1777,15 +1860,28 @@ fn a_401_is_unauthorized_not_network() {
     // THE regression. An expired/rejected token must never read as unreachable.
     let e = classify_ureq(&ureq::Error::StatusCode(401));
     assert_eq!(e, AuthError::Unauthorized);
-    assert_ne!(e, AuthError::Network, "a 401 must not masquerade as a transport failure");
+    assert_ne!(
+        e,
+        AuthError::Network,
+        "a 401 must not masquerade as a transport failure"
+    );
 }
 
 #[test]
 fn other_non_2xx_keeps_its_status_code() {
     // 409 = wallet already linked to another identity; 400 = replayed nonce.
-    assert_eq!(classify_ureq(&ureq::Error::StatusCode(409)), AuthError::Rejected(409));
-    assert_eq!(classify_ureq(&ureq::Error::StatusCode(400)), AuthError::Rejected(400));
-    assert_eq!(classify_ureq(&ureq::Error::StatusCode(500)), AuthError::Rejected(500));
+    assert_eq!(
+        classify_ureq(&ureq::Error::StatusCode(409)),
+        AuthError::Rejected(409)
+    );
+    assert_eq!(
+        classify_ureq(&ureq::Error::StatusCode(400)),
+        AuthError::Rejected(400)
+    );
+    assert_eq!(
+        classify_ureq(&ureq::Error::StatusCode(500)),
+        AuthError::Rejected(500)
+    );
 }
 
 #[test]
@@ -1813,7 +1909,10 @@ fn each_variant_renders_an_actionable_remedy() {
 
     // A rejection must name the status so a support report is actionable.
     let rejected = AuthError::Rejected(409).to_string();
-    assert!(rejected.contains("409"), "the status code must survive, got: {rejected}");
+    assert!(
+        rejected.contains("409"),
+        "the status code must survive, got: {rejected}"
+    );
 
     // And Network still means what it says.
     assert!(AuthError::Network.to_string().contains("could not reach"));
@@ -1825,7 +1924,10 @@ fn rejected_never_leaks_a_response_body() {
     // u16 by construction, so there is no body to leak — asserted structurally so
     // a future widening to carry the body fails here first.
     let rendered = AuthError::Rejected(403).to_string();
-    assert_eq!(rendered, "auth: the authority rejected the request (HTTP 403)");
+    assert_eq!(
+        rendered,
+        "auth: the authority rejected the request (HTTP 403)"
+    );
 }
 
 // Commons CX-S1.2 — the real UreqClient.post_form MUST send `Accept: application/json`, or
@@ -1852,7 +1954,10 @@ fn post_form_sends_accept_application_json() {
 
     let url = format!("http://{addr}/token");
     let out = UreqClient.post_form(&url, &[("grant_type", "authorization_code")]);
-    assert!(out.is_ok(), "post_form should succeed against the loopback server");
+    assert!(
+        out.is_ok(),
+        "post_form should succeed against the loopback server"
+    );
 
     let req = server.join().unwrap().to_lowercase();
     assert!(
@@ -1904,8 +2009,15 @@ fn post_form_survives_sigchld_from_children_spawned_on_other_threads() {
     let stop = Arc::new(AtomicBool::new(false));
     // `false` (wherever this OS keeps it) twice, and a missing binary (on Linux a spawn that fails
     // after the fork, as the supervisor's spawn-failure tests do).
-    let falses = ["/usr/bin/false", "/bin/false"].into_iter().filter(|p| std::path::Path::new(p).exists());
-    let bins: Vec<&'static str> = falses.clone().chain(falses).take(2).chain(["/nonexistent/citrate-core-test-binary"]).collect();
+    let falses = ["/usr/bin/false", "/bin/false"]
+        .into_iter()
+        .filter(|p| std::path::Path::new(p).exists());
+    let bins: Vec<&'static str> = falses
+        .clone()
+        .chain(falses)
+        .take(2)
+        .chain(["/nonexistent/citrate-core-test-binary"])
+        .collect();
     let spawners: Vec<_> = bins
         .into_iter()
         .map(|bin| {
@@ -1935,7 +2047,12 @@ fn post_form_survives_sigchld_from_children_spawned_on_other_threads() {
         .collect();
     let url = format!("http://{addr}/token");
     let failures: Vec<_> = (0..CALLS)
-        .filter_map(|i| UreqClient.post_form(&url, &[("grant_type", "authorization_code")]).err().map(|e| (i, e)))
+        .filter_map(|i| {
+            UreqClient
+                .post_form(&url, &[("grant_type", "authorization_code")])
+                .err()
+                .map(|e| (i, e))
+        })
         .collect();
     stop.store(true, Ordering::Relaxed);
     served.store(true, Ordering::Relaxed);
@@ -1943,7 +2060,10 @@ fn post_form_survives_sigchld_from_children_spawned_on_other_threads() {
         s.join().unwrap();
     }
     server.join().unwrap();
-    assert!(failures.is_empty(), "post_form failed while children were exiting: {failures:?}");
+    assert!(
+        failures.is_empty(),
+        "post_form failed while children were exiting: {failures:?}"
+    );
 }
 
 /// 0.6.0 L6-WP05: records what `post_json_to_authority` sent.
@@ -2025,7 +2145,11 @@ fn l6_wp05_post_json_to_authority_sends_the_bearer_to_the_issuer_only() {
             "{bad}"
         );
     }
-    assert_eq!(rec.calls.lock().unwrap().len(), 1, "no refused path was sent");
+    assert_eq!(
+        rec.calls.lock().unwrap().len(),
+        1,
+        "no refused path was sent"
+    );
 
     // An expired session token is never sent: the caller refreshes first.
     mgr.set_session(
@@ -2040,7 +2164,11 @@ fn l6_wp05_post_json_to_authority_sends_the_bearer_to_the_issuer_only() {
         mgr.post_json_to_authority("/oauth/relay/v1/github/token", "{}"),
         Err(AuthError::Unauthorized)
     );
-    assert_eq!(rec.calls.lock().unwrap().len(), 1, "an expired bearer was not sent");
+    assert_eq!(
+        rec.calls.lock().unwrap().len(),
+        1,
+        "an expired bearer was not sent"
+    );
 }
 
 /// L6-WP05 (P3): the real `UreqClient::post_json` never follows a redirect, so the bearer that
@@ -2066,9 +2194,189 @@ fn l6_wp05_post_json_never_follows_a_redirect() {
     let url = format!("http://{first_addr}/oauth/relay/v1/github/token");
     let out = UreqClient.post_json(&url, Some("FIXTURE-MEMBER-AT"), "{}");
     server.join().unwrap();
-    assert_eq!(out, Err(AuthError::Rejected(307)), "a 3xx is refused, not read");
+    assert_eq!(
+        out,
+        Err(AuthError::Rejected(307)),
+        "a 3xx is refused, not read"
+    );
     assert!(
         elsewhere.accept().is_err(),
         "the redirect target must never receive a connection"
     );
+}
+
+// ===========================================================================
+// #825 (L3-WP19b review): a refresh that started before a sign-out never writes after it
+// ===========================================================================
+
+/// Delegates to ureq, but parks a `grant_type=refresh_token` exchange until released.
+struct GatedRefresh {
+    parked: std::sync::mpsc::Sender<()>,
+    release: StdMutex<std::sync::mpsc::Receiver<()>>,
+}
+
+impl HttpClient for GatedRefresh {
+    fn get(&self, url: &str, bearer: Option<&str>) -> Result<String> {
+        UreqClient.get(url, bearer)
+    }
+    fn post_form(&self, url: &str, form: &[(&str, &str)]) -> Result<String> {
+        let refreshing = form
+            .iter()
+            .any(|(k, v)| *k == "grant_type" && *v == "refresh_token");
+        let out = UreqClient.post_form(url, form);
+        if refreshing {
+            let _ = self.parked.send(());
+            let _ = self.release.lock().unwrap().recv();
+        }
+        out
+    }
+}
+
+#[test]
+fn issue_825_a_refresh_overtaken_by_sign_out_and_sign_in_writes_nothing() {
+    let auth = MockAuthority::start();
+    let (parked_tx, parked_rx) = std::sync::mpsc::channel();
+    let (release_tx, release_rx) = std::sync::mpsc::channel();
+    let mgr = Arc::new(AuthManager::new(
+        auth.config(),
+        Box::new(GatedRefresh {
+            parked: parked_tx,
+            release: StdMutex::new(release_rx),
+        }),
+    ));
+    let (vault, _f, _p) = fresh_vault();
+    let vault = Arc::new(vault);
+    mgr.login_with(&vault, |url| auth.drive_browser(url))
+        .unwrap();
+
+    // A refresh from the first session reaches the authority and is parked with its answer.
+    let (m, v) = (mgr.clone(), vault.clone());
+    let stale = std::thread::spawn(move || m.refresh(&v));
+    parked_rx.recv().expect("the refresh exchange ran");
+
+    // Meanwhile the member signs out and straight back in.
+    mgr.logout(&vault).unwrap();
+    mgr.login_with(&vault, |url| auth.drive_browser(url))
+        .unwrap();
+    let new_token = vault
+        .custody_get(REFRESH_SLOT)
+        .expect("the new session's token")
+        .to_vec();
+
+    release_tx.send(()).unwrap();
+    let r = stale.join().unwrap();
+    assert_eq!(
+        r.unwrap_err(),
+        AuthError::NotSignedIn,
+        "the stale refresh reports the sign-out"
+    );
+    assert_eq!(
+        vault
+            .custody_get(REFRESH_SLOT)
+            .expect("still the new token")
+            .to_vec(),
+        new_token,
+        "the stale refresh must not overwrite the new session's refresh token"
+    );
+    assert!(mgr.status().signed_in, "the new session stands");
+}
+
+// ===========================================================================
+// CONSUMER-VERIFIERS (owner R3.5/R6.1/R7.7): identity tokens are dual-signed and Core REQUIRES
+// the ML-DSA-65 half (`citrate_pq_sig`) under the identity key pinned in the build. Red first:
+// before the change an RS256-only token signed in, and an empty pin was not a refusal.
+// ===========================================================================
+
+#[test]
+fn cv_a_dual_signed_token_with_the_pinned_key_signs_in() {
+    let auth = MockAuthority::start();
+    let mgr = manager_for(&auth);
+    let (vault, _f, _p) = fresh_vault();
+    mgr.login_with(&vault, |u| auth.drive_browser(u)).unwrap();
+    assert!(mgr.status().sub.is_some());
+}
+
+#[test]
+fn cv_an_rsa_only_token_without_citrate_pq_sig_is_refused() {
+    run_id_token_attack(|b| b.omit_pq_sig = true);
+}
+
+#[test]
+fn cv_an_ml_dsa_half_from_an_unpinned_key_is_refused() {
+    run_id_token_attack(|b| b.pq_sign_unpinned = true);
+}
+
+#[test]
+fn cv_an_ml_dsa_half_over_another_payload_is_refused() {
+    run_id_token_attack(|b| b.pq_sig_other_payload = true);
+}
+
+#[test]
+fn cv_an_empty_pin_refuses_every_token_with_a_clear_error() {
+    let auth = MockAuthority::start();
+    let mut cfg = auth.config();
+    cfg.identity_pq_pin = String::new();
+    let mgr = AuthManager::new(cfg, Box::new(UreqClient));
+    let (vault, _f, _p) = fresh_vault();
+    let err = mgr.login_with(&vault, |u| auth.drive_browser(u)).unwrap_err();
+    assert_eq!(err, AuthError::IdentityPqNotPinned);
+    assert!(err.to_string().contains("pins no identity ML-DSA-65 key"));
+    assert!(!vault.list().unwrap().iter().any(|s| s.name == REFRESH_SLOT));
+}
+
+#[test]
+fn cv_production_reads_the_build_pin_and_it_is_empty_or_valid() {
+    let cfg = AuthorityConfig::production();
+    assert_eq!(cfg.identity_pq_pin, crate::identity_pq_pin::IDENTITY_PQ_PIN);
+    match citrate_pqc::jws::PqPinSet::parse(&cfg.identity_pq_pin) {
+        Ok(_) | Err(citrate_pqc::jws::JwsError::NotPinned) => {}
+        Err(e) => panic!("the committed identity pin is malformed: {e}"),
+    }
+}
+
+/// The soak key sitting (2026-12-10, `ceremony_kind` soak) minted the identity ML-DSA-65 token
+/// key. Source: `identity.pq_pin` of the sitting's outputs file (POST-import sha256
+/// baeb62b99b77c92d78b72b88ea59296efe4f9664bd98d937ef21bcc4159c81af). The build pins exactly
+/// that key: its kid, one key (no successor yet), 1952 bytes, SHA-256 of the key bytes.
+#[test]
+fn cv_the_build_pins_the_soak_sitting_identity_key() {
+    use base64::Engine as _;
+    use sha2::Digest as _;
+    let pin = crate::identity_pq_pin::IDENTITY_PQ_PIN;
+    citrate_pqc::jws::PqPinSet::parse(pin).expect("the committed identity pin parses");
+    let (kid, key) = pin.split_once(':').expect("<kid>:<base64url key>");
+    assert_eq!(kid, "citrate-soak-pq-a1058a139f423782");
+    assert!(!key.contains(','), "one key, no rotation successor");
+    let key = base64::engine::general_purpose::URL_SAFE_NO_PAD
+        .decode(key)
+        .expect("base64url");
+    assert_eq!(key.len(), 1952);
+    assert_eq!(
+        hex::encode(sha2::Sha256::digest(&key)),
+        "a1058a139f423782aaa0ec14de950aba445a3dc7096c0023f3e00cb494fd8068"
+    );
+}
+
+#[test]
+fn cv_a_refresh_without_the_ml_dsa_half_is_refused() {
+    let auth = MockAuthority::start();
+    let mgr = manager_for(&auth);
+    let (vault, _f, _p) = fresh_vault();
+    mgr.login_with(&vault, |u| auth.drive_browser(u)).unwrap();
+    auth.behavior().omit_pq_sig = true;
+    assert_eq!(mgr.refresh(&vault).unwrap_err(), AuthError::IdTokenInvalid);
+    // The refused refresh consumed the mock's rotating refresh token: sign in again.
+    auth.behavior().omit_pq_sig = false;
+    mgr.login_with(&vault, |u| auth.drive_browser(u)).unwrap();
+    auth.behavior().pq_sign_unpinned = true;
+    assert_eq!(mgr.refresh(&vault).unwrap_err(), AuthError::IdTokenInvalid);
+}
+
+#[test]
+fn cv_rsa_keys_under_3072_bits_are_refused() {
+    assert_eq!(rsa_modulus_bits(TEST_RSA1_N), 3072);
+    assert_eq!(rsa_modulus_bits(TEST_RSA2_N), 2048);
+    assert!(rsa_modulus_bits(TEST_RSA2_N) < RSA_MIN_BITS);
+    assert_eq!(rsa_modulus_bits("not base64!"), 0);
+    assert_eq!(rsa_modulus_bits("AAAA"), 0);
 }

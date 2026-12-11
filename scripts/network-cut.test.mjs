@@ -722,3 +722,212 @@ describe("notBuilt: a node target this release does not build (owner 2026-11-12)
     expect(snapshot()).toEqual(before);
   });
 });
+
+// TOK1B X4 (crosswalk X3/X4/X14): 0.6.0 ships with the network reroll onto the TOK1B genesis. Its
+// cut is STAGED next to the shipped one, as release/network-cut.tok1b.json: the network profile
+// `genesis-2026-12`, the node genesis profile `tok1b` (confirmed by L0, LOG 2026-11-30 03:58Z), chain
+// 40204 kept (TOK1B lead decision), r1007 retired. Every genesis output (block 0, bootnode keys,
+// the chain params, the book digest, the node rev and bytes) is a reroll-day input: null, with what
+// sets it, so nothing can be released or applied from it. The shipped cut stays r1007 until the
+// reroll, when the staged file becomes release/network-cut.json and is filled.
+const STAGED_TOK1B = "release/network-cut.tok1b.json";
+const TOK1B_PENDING = [
+  "addressBookSha256",
+  "bootnodes",
+  "chainParams",
+  "chainRev",
+  "compiledActivations",
+  "consensusFingerprint",
+  "genesisHash",
+  "node.aarch64-apple-darwin",
+  "node.aarch64-unknown-linux-gnu",
+  "node.x86_64-unknown-linux-gnu",
+  "rpcUrl",
+];
+// Test-only, distinct from every profile's block 0. Not a real genesis.
+const T_TOK1B_GENESIS = "0x" + "a7".repeat(32);
+
+describe("the staged TOK1B cut (release/network-cut.tok1b.json)", SLOW, () => {
+  it("targets genesis-2026-12 with node genesis profile tok1b, retires r1007, and leaves every genesis output pending with a reason", () => {
+    const staged = JSON.parse(fs.readFileSync(path.join(repo, STAGED_TOK1B), "utf8"));
+    expect(staged.profile).toBe("genesis-2026-12");
+    expect(staged.genesisProfile).toBe("tok1b");
+    expect(Object.keys(staged.retire)).toEqual(["r1007"]);
+    expect(staged.retire.r1007).toMatch(/TOK1B/);
+    expect(staged.rpcHosts).toEqual(["rpc.citrate.ai"]);
+    expect(Object.keys(staged.pending).sort()).toEqual(TOK1B_PENDING);
+    for (const [k, why] of Object.entries(staged.pending)) expect(why.trim().length, k).toBeGreaterThan(20);
+    for (const k of ["genesisHash", "chainParams", "bootnodes", "addressBookSha256", "chainRev", "consensusFingerprint", "rpcUrl"]) {
+      expect(staged[k], k).toBeNull();
+    }
+    expect(Object.values(staged.node)).toEqual([null, null, null]);
+    // Lead 2026-12-10: the chainParams reason names chain#653's TOK1B parameters (1 s slots, the
+    // 50-block checkpoint) and the reroll-day source (the node's start-up line via
+    // --chain-params-log), not the stale "12 s checkpoint step".
+    expect(staged.pending.chainParams).not.toMatch(/12 s/);
+    expect(staged.pending.chainParams).toMatch(/1 s slots/);
+    expect(staged.pending.chainParams).toMatch(/--chain-params-log/);
+    // The shipped cut is still r1007's until the reroll.
+    expect(SHIPPED.profile).toBe("r1007");
+  });
+
+  it("is a well-formed cut for the repo's profiles (network-cut.py's own shape rules), never complete", () => {
+    // The staged file is judged by the same functions `check` runs on the shipped cut
+    // (shape_problems, null_keys), imported from network-cut.py: it is not a second validator.
+    const code = [
+      "import importlib.util, json, sys",
+      // No scripts/__pycache__ (the probe-override test walks scripts/).
+      "sys.dont_write_bytecode = True",
+      `spec = importlib.util.spec_from_file_location("cut", ${JSON.stringify(cutPy)})`,
+      "m = importlib.util.module_from_spec(spec); spec.loader.exec_module(m)",
+      `staged = json.load(open(${JSON.stringify(path.join(repo, STAGED_TOK1B))}))`,
+      `profiles = json.load(open(${JSON.stringify(path.join(repo, "src-tauri/network/profiles.json"))}))`,
+      "print(json.dumps({'problems': m.shape_problems(staged, profiles), 'nulls': m.null_keys(staged)}))",
+    ].join("\n");
+    const r = spawnSync("python3", ["-I", "-c", code], { env: env(), encoding: "utf8" });
+    expect(r.status, r.stderr).toBe(0);
+    const { problems, nulls } = JSON.parse(r.stdout);
+    expect(problems).toEqual([]);
+    expect([...nulls].sort()).toEqual(TOK1B_PENDING);
+  });
+
+  it("a malformed staged cut is caught by the same rules (negative control)", () => {
+    const staged = JSON.parse(fs.readFileSync(path.join(repo, STAGED_TOK1B), "utf8"));
+    fs.copyFileSync(path.join(repo, STAGED_TOK1B), path.join(root, "release/network-cut.json"));
+    writeJson("release/network-cut.json", { ...staged, retire: { "no-such-profile": "x" }, pending: { ...staged.pending, genesisHash: " " } });
+    const r = py(["check", "--root", root, "--cut-only"]);
+    expect(r.code).not.toBe(0);
+    expect(r.err).toMatch(/no-such-profile/);
+    expect(r.err).toMatch(/genesisHash is null with no reason/);
+  });
+
+  it("at the reroll: staged in as the cut, fill --apply refuses while genesis-2026-12 lacks its non-cut values, and writes nothing", () => {
+    fs.copyFileSync(path.join(repo, STAGED_TOK1B), path.join(root, "release/network-cut.json"));
+    const before = snapshot();
+    const { genesisProfile, ...vals } = filledCut(json("release/network-cut.json"));
+    const v = Object.fromEntries(TOK1B_PENDING.filter((k) => !k.startsWith("node.")).map((k) => [k, vals[k]]));
+    v.genesisHash = T_TOK1B_GENESIS;
+    v.node = vals.node;
+    const f = path.join(root, "v.json");
+    fs.writeFileSync(f, JSON.stringify(v));
+    const r = py(["fill", "--values", f, "--apply", "--root", root]);
+    expect(r.code).not.toBe(0);
+    expect(r.err).toMatch(/genesis-2026-12/);
+    expect(r.err).toMatch(/chainId/);
+    fs.rmSync(f);
+    expect(snapshot()).toEqual(before);
+  });
+
+  it("at the reroll: with genesis-2026-12's non-cut values set, fill --apply activates it on the tok1b block 0 and retires r1007", () => {
+    fs.copyFileSync(path.join(repo, STAGED_TOK1B), path.join(root, "release/network-cut.json"));
+    const prof = json("src-tauri/network/profiles.json");
+    const g = prof.profiles["genesis-2026-12"];
+    // Test-only stand-ins for the values the frozen profiles.json carries before the cut.
+    Object.assign(g, { chainId: 40204, nodeNetwork: "testnet", explorerUrl: "https://explorer.citrate.ai", faucetUrl: "https://faucet.citrate.ai", addressBook: "addresses/40204.json" });
+    for (const k of ["chainId", "nodeNetwork", "explorerUrl", "faucetUrl", "addressBook"]) delete g.pending[k];
+    writeJson("src-tauri/network/profiles.json", prof);
+    const { genesisProfile, ...vals } = filledCut(json("release/network-cut.json"));
+    const v = Object.fromEntries(TOK1B_PENDING.filter((k) => !k.startsWith("node.")).map((k) => [k, vals[k]]));
+    v.genesisHash = T_TOK1B_GENESIS;
+    v.node = vals.node;
+    const f = path.join(root, "v.json");
+    fs.writeFileSync(f, JSON.stringify(v));
+    const r = py(["fill", "--values", f, "--apply", "--root", root]);
+    expect(r.code, r.err).toBe(0);
+    const after = json("src-tauri/network/profiles.json");
+    expect(after.active).toBe("genesis-2026-12");
+    expect(after.nodeGenesisProfiles.tok1b).toEqual({ genesisHash: T_TOK1B_GENESIS, nodeDefault: false, compiledActivations: vals.compiledActivations });
+    expect(after.profiles["genesis-2026-12"]).toMatchObject({ chainId: 40204, genesisHash: T_TOK1B_GENESIS, genesisProfile: "tok1b", pending: {} });
+    expect(after.profiles.r1007.retired).toMatch(/TOK1B/);
+    expect(json("release/network-cut.json").pending).toEqual({});
+  });
+});
+
+// Reroll day (lead 2026-12-10): the cut's chainParams come from the node build of chainRev, which
+// logs them at start-up as "Genesis chain parameters: name=value,..." (citrate-chain
+// GenesisChainParams::render, node/src/main.rs). `fill --chain-params-log <node log>` reads that
+// line instead of a hand copy. Every value is a u64 written as an exact integer: the TOK1B genesis
+// compiles validator_activation_height = u64::MAX (chain#653 TOK1B_NO_LEGACY_VALIDATOR_SET), which a
+// JS number cannot hold, so these tests compare the cut file's TEXT, never a JSON.parse of it.
+describe("fill --chain-params-log: chainParams from the node's own start-up line", SLOW, () => {
+  const U64_MAX = "18446744073709551615";
+  // chain#653 TOK1B_CHAIN_PARAMS, in GenesisChainParams::render order.
+  const TOK1B_LINE =
+    "slot_duration_secs=1,max_future_drift_secs=15,pruning_depth=10000,undo_window=10000,ghostdag_k=18," +
+    "max_parents=10,merge_depth=100,checkpoint_interval=50,committee_size=100,checkpoint_vote_depth=3," +
+    `include_gas_limit=30000000,accept_gas_limit=60000000,validator_activation_height=${U64_MAX}`;
+  const logWith = (...paramLines) => {
+    const f = path.join(root, "node-start.log");
+    const lines = [
+      "2026-12-10T21:00:00.000000Z  INFO citrate: Citrate node starting",
+      ...paramLines.map((p) => `2026-12-10T21:00:00.100000Z  INFO citrate: Genesis chain parameters: ${p}`),
+      "2026-12-10T21:00:00.200000Z  INFO citrate: slot=1s",
+    ];
+    fs.writeFileSync(f, lines.join("\n") + "\n");
+    return f;
+  };
+  const emptyValues = () => {
+    const f = path.join(root, "cut-values.json");
+    fs.writeFileSync(f, "{}");
+    return f;
+  };
+  const cutText = () => rd("release/network-cut.json");
+
+  it("fills all 13 parameters from the log, u64::MAX exactly, and clears chainParams from pending", () => {
+    const r = py(["fill", "--values", emptyValues(), "--chain-params-log", logWith(TOK1B_LINE), "--root", root]);
+    expect(r.code, r.err).toBe(0);
+    const t = cutText();
+    expect(t).toMatch(new RegExp(`"validator_activation_height": ${U64_MAX}\\b`));
+    expect(t).toMatch(/"slot_duration_secs": 1,/);
+    expect(t).toMatch(/"checkpoint_interval": 50,/);
+    expect(t).toMatch(/"accept_gas_limit": 60000000,/);
+    expect(Object.keys(json("release/network-cut.json").pending)).not.toContain("chainParams");
+    expect(py(["check", "--root", root, "--cut-only"]).code).toBe(0);
+  });
+
+  it("the same line logged on every restart is one value; a values file may repeat it exactly", () => {
+    const f = path.join(root, "cut-values.json");
+    fs.writeFileSync(f, `{"chainParams": {${TOK1B_LINE.split(",").map((kv) => `"${kv.split("=")[0]}": ${kv.split("=")[1]}`).join(", ")}}}`);
+    const r = py(["fill", "--values", f, "--chain-params-log", logWith(TOK1B_LINE, TOK1B_LINE), "--root", root]);
+    expect(r.code, r.err).toBe(0);
+    expect(cutText()).toMatch(new RegExp(`"validator_activation_height": ${U64_MAX}\\b`));
+  });
+
+  const refusals = [
+    ["a log without the line", () => logWith(), /Genesis chain parameters/],
+    ["a line missing a parameter", () => logWith(TOK1B_LINE.replace(",checkpoint_vote_depth=3", "")), /checkpoint_vote_depth/],
+    ["a line with an unknown parameter", () => logWith(TOK1B_LINE + ",block_time=2"), /block_time/],
+    ["a non-integer value", () => logWith(TOK1B_LINE.replace("committee_size=100", "committee_size=1e2")), /committee_size/],
+    ["a value above u64::MAX", () => logWith(TOK1B_LINE.replace(U64_MAX, "18446744073709551616")), /validator_activation_height/],
+    ["two different lines (two genesis builds in one log)", () => logWith(TOK1B_LINE, TOK1B_LINE.replace("merge_depth=100", "merge_depth=99")), /differ/],
+  ];
+  for (const [what, log, msg] of refusals) {
+    it(`refuses ${what} and writes nothing`, () => {
+      const before = snapshot();
+      const r = py(["fill", "--values", emptyValues(), "--chain-params-log", log(), "--root", root]);
+      expect(r.code).not.toBe(0);
+      expect(r.err).toMatch(msg);
+      expect(snapshot()).toEqual(before);
+    });
+  }
+
+  it("refuses a values file whose chainParams differ from the node's line, and writes nothing", () => {
+    const f = path.join(root, "cut-values.json");
+    fs.writeFileSync(f, `{"chainParams": {${TOK1B_LINE.replace("ghostdag_k=18", "ghostdag_k=16").split(",").map((kv) => `"${kv.split("=")[0]}": ${kv.split("=")[1]}`).join(", ")}}}`);
+    const before = snapshot();
+    const r = py(["fill", "--values", f, "--chain-params-log", logWith(TOK1B_LINE), "--root", root]);
+    expect(r.code).not.toBe(0);
+    expect(r.err).toMatch(/node.*log|differ/);
+    expect(snapshot()).toEqual(before);
+  });
+
+  it("a values file alone may not carry a parameter above u64::MAX either", () => {
+    const f = path.join(root, "cut-values.json");
+    fs.writeFileSync(f, `{"chainParams": {${TOK1B_LINE.replace(U64_MAX, "18446744073709551616").split(",").map((kv) => `"${kv.split("=")[0]}": ${kv.split("=")[1]}`).join(", ")}}}`);
+    const before = snapshot();
+    const r = py(["fill", "--values", f, "--root", root]);
+    expect(r.code).not.toBe(0);
+    expect(r.err).toMatch(/validator_activation_height.*u64/);
+    expect(snapshot()).toEqual(before);
+  });
+});

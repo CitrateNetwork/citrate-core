@@ -1,0 +1,6 @@
+{
+  "format": "citrate-core pq release keys v1",
+  "note": "Public halves only, pinned after the owner's PQ key ceremony (SIGNING_AND_REROLL_RUNBOOK_0.6.0 section 7). Empty until then. Lower-case hex: ed25519 32 bytes, ml_dsa_65 1952 bytes. scripts/ci/pq-release-keys.mjs refuses a signed release of 0.6.0+ while any is empty.",
+  "updater": { "ed25519": "", "ml_dsa_65": "" },
+  "catalog": { "ed25519": "", "ml_dsa_65": "" }
+}

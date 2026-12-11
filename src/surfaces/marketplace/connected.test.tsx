@@ -50,6 +50,7 @@ function view(patch: Partial<ConnectorView>): ConnectorView {
     clientMode: "relay",
     configured: true,
     notConfiguredReason: null,
+    authRequired: false,
     ...patch,
   };
 }
@@ -160,5 +161,63 @@ describe("L6-WP11b Marketplace › Connected", () => {
     const tabs = [...(host?.querySelectorAll('[role="tab"]') ?? [])].map((t) => t.textContent);
     expect(tabs).toEqual(["MCP servers", "Agents", "Models", "Apps", "Connected"]);
     expect(row("mcp:linear")).not.toBeNull();
+  });
+});
+
+describe("L6-WP11b part 2a remote revoke", () => {
+  it("a_remote_row_disconnects_through_connector_revoke", async () => {
+    const list = vi.spyOn(bridge.mcpCatalog, "connectorsList").mockResolvedValue(ROWS);
+    const revoke = vi.spyOn(bridge.mcpCatalog, "connectorRevoke").mockResolvedValue(view({ id: "mcp:linear", kind: "remote_mcp", connected: false }));
+    const native = vi.spyOn(bridge.connections, "disconnect");
+    await mount();
+    await act(async () => (row("mcp:linear")!.querySelector('[data-testid="connector-disconnect"]') as HTMLButtonElement).click());
+    await act(async () => (row("mcp:linear")!.querySelector('[data-testid="connector-disconnect-confirm"]') as HTMLButtonElement).click());
+    expect(revoke).toHaveBeenCalledWith("mcp:linear");
+    expect(native).not.toHaveBeenCalled();
+    expect(list).toHaveBeenCalledTimes(2);
+  });
+});
+
+describe("L6-WP11d health", () => {
+  it("health_shows_checked_time_and_error_text", async () => {
+    vi.spyOn(bridge.mcpCatalog, "connectorsList").mockResolvedValue(ROWS);
+    const health = vi
+      .spyOn(bridge.mcpCatalog, "connectorHealth")
+      .mockResolvedValueOnce({ id: "mcp:linear", ok: true, checkedAt: 1_800_000_200, latencyMs: 120, error: null, tokenExpiresAt: 1_800_003_600 })
+      .mockResolvedValueOnce({ id: "mcp:linear", ok: false, checkedAt: 1_800_000_300, latencyMs: null, error: "The server answered HTTP 503", tokenExpiresAt: null });
+    await mount();
+    const check = () => row("mcp:linear")!.querySelector('[data-testid="connector-check"]') as HTMLButtonElement;
+    await act(async () => check().click());
+    expect(health).toHaveBeenCalledWith("mcp:linear");
+    const line = () => row("mcp:linear")!.querySelector('[data-testid="connector-health"]')?.textContent ?? "";
+    expect(line()).toMatch(/Answering · 120 ms · checked /);
+    expect(line()).toMatch(/access valid until /);
+    expect(line()).not.toMatch(/renew/);
+    await act(async () => check().click());
+    expect(line()).toMatch(/Not answering: The server answered HTTP 503 · checked /);
+    // Only connected rows offer a check.
+    expect(row("mcp:acme-1a2b3c4d")!.querySelector('[data-testid="connector-check"]')).toBeNull();
+    // A native row is not checked with its provider from here: no Check, so it never says "Answering".
+    expect(row("native:github")!.querySelector('[data-testid="connector-check"]')).toBeNull();
+  });
+});
+
+describe("L6-WP11e auth required", () => {
+  it("auth_required_row_has_no_approve_button", async () => {
+    vi.spyOn(bridge.mcpCatalog, "connectorsList").mockResolvedValue([
+      ...ROWS.filter((v) => v.id !== "mcp:linear"),
+      { ...ROWS[2], authRequired: true },
+    ]);
+    await mount();
+    const r = row("mcp:linear")!;
+    const line = r.querySelector('[data-testid="connector-auth-required"]')?.textContent ?? "";
+    expect(line).toMatch(/Sign in again/);
+    expect(line).toMatch(/expired/);
+    expect(r.textContent).not.toMatch(/approve/i);
+    // Nothing on the row pretends to sign in: the only actions are Check and Disconnect.
+    const labels = Array.from(r.querySelectorAll("button")).map((b) => b.textContent);
+    expect(labels.every((l) => /Check|Disconnect/.test(l ?? ""))).toBe(true);
+    // A row whose sign-in works says nothing about it.
+    expect(row("native:github")!.querySelector('[data-testid="connector-auth-required"]')).toBeNull();
   });
 });

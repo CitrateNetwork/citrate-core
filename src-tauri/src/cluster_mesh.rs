@@ -52,6 +52,17 @@ pub(crate) const MULTI_GROUP_DAEMON_REVS: &[&str] = &[
     // --locked on citrate-core-linux-build, multigroup_multiprocess 4/4 and mesh1_multigroup 2/2;
     // citrate-cluster CI run 46308404827 green (Linux workspace + Windows cluster-daemon tests).
     "6d91ee6ebb1b6a41ca993e3b87f3a68bf66762dc",
+    // citrate-cluster main #31 (L0-WP18c, 0.6.0; adds L7-WP10 listen addresses and the private-only
+    // mode #28/#30, and the PQ inner layer on direct mesh links #31). Checked 2026-11-30:
+    // citrate-cluster CI run 46387491703 on 2fb60c90, rustc 1.96.0 --locked, job
+    // "rust (fmt, clippy, test)": multigroup_multiprocess 4/4 and mesh1_multigroup 2/2 green; the
+    // Windows cluster-daemon test job green in the same run.
+    "2fb60c9063020a830cc313cd0ac146438a81b1b5",
+    // citrate-cluster main #33 (L0-WP18d, 0.6.0; #32 relayed circuits run the PQ inner layer, #33
+    // the Windows dcutr fix). Checked 2026-11-30: citrate-cluster CI run 46405401834 on 88056aae,
+    // rustc 1.96.0 --locked, job "rust (fmt, clippy, test)": mesh1_multigroup 2/2 and
+    // multigroup_multiprocess 4/4 green; the Windows cluster-daemon test job green in the same run.
+    "88056aae3ff594ea2227c5e73c809629f0f97130",
 ];
 
 /// Listen address when the mesh is on by default. PENDING OWNER SIGN-OFF (port 4211, all interfaces).
@@ -75,7 +86,15 @@ pub(crate) enum MeshSource {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct MeshDecision {
     pub source: MeshSource,
+    /// The listen multiaddr, or several comma-separated (L7-WP10: one per private-link address).
     pub listen: Option<String>,
+    /// L7-WP10: ask the daemon to listen and dial on private-link addresses only
+    /// (`CITRATE_CLUSTER_PRIVATE_ONLY=1`). Set for the default mesh only.
+    pub private_only: bool,
+    /// L7-WP10: let the daemon inherit the operator's relay list. False when private-only.
+    pub forward_relays: bool,
+    /// L7-WP10: why a mesh that could be on is off (no private link), if that is the reason.
+    pub reason: Option<&'static str>,
 }
 
 /// The policy. `env_listen` is the operator's `CITRATE_CLUSTER_LISTEN`; `member_off` is the member's
@@ -90,18 +109,81 @@ pub(crate) fn decide(
         return MeshDecision {
             source: MeshSource::Operator,
             listen: Some(l.to_string()),
+            private_only: false,
+            forward_relays: true,
+            reason: None,
         };
     }
     if signed_off && multi_group && !member_off {
         return MeshDecision {
             source: MeshSource::Default,
             listen: Some(DEFAULT_LISTEN.to_string()),
+            private_only: false,
+            forward_relays: true,
+            reason: None,
         };
     }
     MeshDecision {
         source: MeshSource::Off,
         listen: None,
+        private_only: false,
+        forward_relays: true,
+        reason: None,
     }
+}
+
+/// L7-WP10 part 2: the decision Core runs. The same as [`decide`] for the operator's setting and
+/// for "off"; a default mesh runs only on this machine's private-link addresses
+/// ([`crate::lanes::l7::mesh_private::decide_private`]) and asks the daemon to stay private.
+/// `candidates` (this machine's addresses) is read only when a default mesh could run, so today's
+/// build (not signed off) never probes the network for it.
+pub(crate) fn decide_with_links(
+    env_listen: Option<&str>,
+    signed_off: bool,
+    multi_group: bool,
+    member_off: bool,
+    policy: crate::fleet::net::private_links::PrivateLinkPolicy,
+    candidates: impl FnOnce() -> Vec<std::net::IpAddr>,
+) -> MeshDecision {
+    let base = decide(env_listen, signed_off, multi_group, member_off);
+    if base.source != MeshSource::Default {
+        // The operator's setting and "off" are today's decision; nothing is probed.
+        return base;
+    }
+    let p = crate::lanes::l7::mesh_private::decide_private(
+        None,
+        signed_off,
+        multi_group,
+        member_off,
+        policy,
+        &candidates(),
+    );
+    if p.source == MeshSource::Default && !p.listen.is_empty() {
+        MeshDecision {
+            source: MeshSource::Default,
+            listen: Some(p.listen.join(",")),
+            private_only: p.private_only,
+            forward_relays: p.forward_relays,
+            reason: None,
+        }
+    } else {
+        // No private link: the default mesh stays off (never 0.0.0.0) and says why.
+        MeshDecision {
+            source: MeshSource::Off,
+            listen: None,
+            private_only: false,
+            forward_relays: true,
+            reason: p.reason,
+        }
+    }
+}
+
+/// This machine's candidate mesh addresses: the primary LAN address and its own tailnet
+/// addresses (the pairing listener's inputs, `fleet::candidate_ips`).
+fn machine_ips(app_data: Option<&Path>) -> Vec<std::net::IpAddr> {
+    let tailnet =
+        crate::fleet_tailscale::tailnet_ipv4s(&crate::fleet_tailscale::detect_tailscale(app_data));
+    crate::fleet::candidate_ips(crate::fleet::primary_lan_ip(), &tailnet)
 }
 
 /// What the member is told.
@@ -111,6 +193,10 @@ pub(crate) struct MeshStatus {
     pub on: bool,
     pub source: MeshSource,
     pub signed_off: bool,
+    /// L7-WP10: the daemon listens and dials on private-link addresses only.
+    pub private_only: bool,
+    /// L7-WP10: the listen multiaddrs (empty when off).
+    pub listen_addrs: Vec<String>,
     pub note: String,
 }
 
@@ -132,12 +218,26 @@ pub(crate) fn status_for(
             once one Citrate Core can mesh every group you are in."
             .to_string(),
         MeshSource::Off if member_off => "You turned the cross-machine mesh off.".to_string(),
-        MeshSource::Off => "The cross-machine mesh is off.".to_string(),
+        MeshSource::Off => match d.reason {
+            Some(r) => format!("The cross-machine mesh is off. {r}"),
+            None => "The cross-machine mesh is off.".to_string(),
+        },
+    };
+    let note = if d.source == MeshSource::Default && d.private_only {
+        "The cross-machine mesh is on, on your private links only.".to_string()
+    } else {
+        note
     };
     MeshStatus {
         on: d.listen.is_some(),
         source: d.source,
         signed_off,
+        private_only: d.private_only,
+        listen_addrs: d
+            .listen
+            .as_deref()
+            .map(|l| l.split(',').map(|a| a.trim().to_string()).collect())
+            .unwrap_or_default(),
         note,
     }
 }
@@ -182,23 +282,29 @@ fn member_off_at(path: &Path) -> bool {
 pub(crate) fn status_at_dir(app_data: Option<&Path>) -> MeshStatus {
     let off = app_data.is_some_and(|d| member_off_at(&member_file_at(d)));
     let env = std::env::var(ENV_LISTEN).ok();
-    let d = decide(
+    let d = decide_with_links(
         env.as_deref(),
         TRANSPORT_SIGNED_OFF,
         MULTI_GROUP_DAEMON,
         off,
+        crate::fleet::net::private_links::PrivateLinkPolicy::ALL,
+        || machine_ips(app_data),
     );
     status_for(&d, TRANSPORT_SIGNED_OFF, MULTI_GROUP_DAEMON, off)
 }
 
 /// The decision for this app run (env + build constants + the member's switch).
 pub(crate) fn current(app: &tauri::AppHandle) -> MeshDecision {
+    use tauri::Manager;
     let env = std::env::var(ENV_LISTEN).ok();
-    decide(
+    let app_data = app.path().app_data_dir().ok();
+    decide_with_links(
         env.as_deref(),
         TRANSPORT_SIGNED_OFF,
         MULTI_GROUP_DAEMON,
         member_off(app),
+        crate::fleet::net::private_links::PrivateLinkPolicy::ALL,
+        || machine_ips(app_data.as_deref()),
     )
 }
 
@@ -608,6 +714,113 @@ mod tests {
             decide(Some("/ip4/127.0.0.1/tcp/1"), true, true, true).source,
             MeshSource::Operator
         );
+    }
+
+    fn ip(s: &str) -> std::net::IpAddr {
+        s.parse().expect("ip")
+    }
+
+    #[test]
+    fn default_listen_is_never_unspecified() {
+        // L7-WP10: the wired default mesh listens on this machine's private addresses, never on
+        // DEFAULT_LISTEN's 0.0.0.0, and asks the daemon to stay private.
+        let d = decide_with_links(
+            None,
+            true,
+            true,
+            false,
+            crate::fleet::net::private_links::PrivateLinkPolicy::ALL,
+            || {
+                vec![
+                    ip("8.8.8.8"),
+                    ip("10.0.0.5"),
+                    ip("127.0.0.1"),
+                    ip("100.101.102.103"),
+                ]
+            },
+        );
+        assert_eq!(d.source, MeshSource::Default);
+        assert_eq!(
+            d.listen.as_deref(),
+            Some("/ip4/10.0.0.5/tcp/4211,/ip4/100.101.102.103/tcp/4211")
+        );
+        assert!(d.private_only && !d.forward_relays);
+        let s = status_for(&d, true, true, false);
+        assert!(s.on && s.private_only, "{s:?}");
+        assert_eq!(s.listen_addrs.len(), 2);
+        assert!(s.listen_addrs.iter().all(|a| !a.contains("0.0.0.0")));
+        assert!(s.note.contains("private links"), "{}", s.note);
+    }
+
+    #[test]
+    fn no_private_link_keeps_the_mesh_off_and_says_why() {
+        let d = decide_with_links(
+            None,
+            true,
+            true,
+            false,
+            crate::fleet::net::private_links::PrivateLinkPolicy::ALL,
+            || vec![ip("8.8.8.8")],
+        );
+        assert_eq!(d.source, MeshSource::Off);
+        assert_eq!(d.listen, None);
+        let s = status_for(&d, true, true, false);
+        assert!(!s.on);
+        assert!(
+            s.note
+                .contains(crate::lanes::l7::mesh_private::NO_PRIVATE_LINK),
+            "{}",
+            s.note
+        );
+    }
+
+    #[test]
+    fn the_machine_is_only_probed_when_a_default_mesh_could_run() {
+        use crate::fleet::net::private_links::PrivateLinkPolicy;
+        let probed = std::cell::Cell::new(0);
+        let probe = || {
+            probed.set(probed.get() + 1);
+            vec![ip("10.0.0.5")]
+        };
+        // Today's build (not signed off), the member's off switch and the operator's setting.
+        let _ = decide_with_links(None, false, true, false, PrivateLinkPolicy::ALL, probe);
+        let _ = decide_with_links(None, true, true, true, PrivateLinkPolicy::ALL, probe);
+        let op = decide_with_links(
+            Some("/ip4/0.0.0.0/tcp/4001"),
+            true,
+            true,
+            false,
+            PrivateLinkPolicy::ALL,
+            probe,
+        );
+        assert_eq!(probed.get(), 0);
+        // The operator's setting is exactly today's decision.
+        assert_eq!(op, decide(Some("/ip4/0.0.0.0/tcp/4001"), true, true, false));
+        assert!(!op.private_only && op.forward_relays);
+        let _ = decide_with_links(None, true, true, false, PrivateLinkPolicy::ALL, probe);
+        assert_eq!(probed.get(), 1);
+    }
+
+    #[test]
+    fn todays_build_wires_the_same_answer_as_before() {
+        // TRANSPORT_SIGNED_OFF is false: the wired decision is today's, for off and the operator.
+        use crate::fleet::net::private_links::PrivateLinkPolicy;
+        for env in [None, Some("/ip4/0.0.0.0/tcp/0")] {
+            for off in [false, true] {
+                let wired = decide_with_links(
+                    env,
+                    TRANSPORT_SIGNED_OFF,
+                    MULTI_GROUP_DAEMON,
+                    off,
+                    PrivateLinkPolicy::ALL,
+                    || panic!("not probed"),
+                );
+                assert_eq!(
+                    wired,
+                    decide(env, TRANSPORT_SIGNED_OFF, MULTI_GROUP_DAEMON, off)
+                );
+            }
+        }
     }
 
     #[test]

@@ -39,17 +39,35 @@ describe("Datasets states (StateMatrix)", () => {
     expect(m.el.textContent).toContain("Local first. Nothing is shared unless you publish a version.");
     m.done();
   });
-  it("Not deployed: publishing waits for DatasetRegistry, and there is no publish button", async () => {
+  // L8-WP16b: publishing (fl_dataset_publish_propose, behind core's license + PII gate) and cleaning
+  // (fl_dataset_clean_propose, a HIC-1 diff card) are live through Hermes; the panes say how.
+  it("Publish goes through Hermes after core's license and PII checks; DatasetRegistry state is named; no button here", async () => {
     const m = await mount(domain());
     await m.click("Publish");
-    expect(m.el.querySelector('[data-testid="publish-unavailable"]')!.textContent).toContain("DatasetRegistry: Not available yet on this network");
+    const t = m.el.querySelector('[data-testid="publish-hermes"]')!.textContent!;
+    expect(t).toContain("DatasetRegistry: Not available yet on this network");
+    expect(t).toContain("Ask Hermes to publish a version");
+    expect(t).toContain("scans exactly those rows for private information");
+    expect(t).not.toContain("not in this build");
     expect([...m.el.querySelectorAll("button")].map((b) => b.textContent)).not.toContain("Sign and publish");
     m.done();
   });
-  it("Clean with Hermes says it is not in this build", async () => {
+  it("Clean with Hermes in the preview: the store needs the desktop app, never 'not in this build'", async () => {
+    // L8-WP09a replaced "Cleaning with Hermes is not in this build": cleaning is live in the desktop
+    // app (datasetsVersions.test.tsx); the web preview's store refuses every read and the pane says so.
     const m = await mount(domain());
     await m.click("Clean with Hermes");
-    expect(m.el.querySelector('[data-testid="clean-unavailable"]')!.textContent).toContain("Cleaning with Hermes is not in this build");
+    expect(m.el.textContent).not.toContain("Cleaning with Hermes is not in this build");
+    expect(m.el.textContent).toContain("The dataset store could not be read, so there is nothing to clean: datasets need the desktop app");
+    m.done();
+  });
+  it("Clean with Hermes: each change is a diff card you accept or reject", async () => {
+    const m = await mount(domain());
+    await m.click("Clean with Hermes");
+    const t = m.el.querySelector('[data-testid="clean-hermes"]')!.textContent!;
+    expect(t).toContain("Ask Hermes to clean a version");
+    expect(t).toContain("accept or reject");
+    expect(t).not.toContain("not in this build");
     m.done();
   });
   it("Unavailable in the preview: collecting from a site needs the desktop app", async () => {

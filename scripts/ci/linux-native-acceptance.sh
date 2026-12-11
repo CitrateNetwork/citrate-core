@@ -35,11 +35,17 @@
 #                                         [--log-dir DIR] [--work DIR]
 #   scripts/ci/linux-native-acceptance.sh --fetch <aarch64|x86_64> [--cache DIR] ...
 #        download the packages pinned in linux-native-acceptance/pins.txt (sha256-checked);
-#        add --fetch-only to download and stop. Each pin must be an asset of its GitHub release
+#        add --fetch-only to download and stop. A pin is either an asset of its GitHub release
 #        (the owner's 053-UPDATER decision: release files are hosted on GitHub releases) whose
-#        sha256 digest GitHub reports equals the pin; that is checked before any download.
+#        sha256 digest GitHub reports equals the pin, checked before any download; or, for a
+#        release that is on the CDN only (0.5.9), the file at downloads/updater/v<ver>/ whose
+#        release updater signature is committed in linux-native-acceptance/sigs/v<ver>/, and
+#        whose bytes must verify (minisign) against the key src-tauri/tauri.conf.json pins.
 #   scripts/ci/linux-native-acceptance.sh --check-pins
-#        check every pin that way (all arches; needs gh and GH_TOKEN) and stop
+#        check every pin that way (all arches; needs gh and GH_TOKEN for GitHub pins), and that
+#        every "to" pin is the release the live updater feed serves today; then stop
+#   scripts/ci/linux-native-acceptance.sh --verify-pin <to|from> <arch> <deb|AppImage> FILE
+#        check FILE against its pin (sha256, and the updater signature for a CDN pin) and stop
 #   scripts/ci/linux-native-acceptance.sh --update-e2e DIR [--log-dir DIR] [--work DIR]
 #        the update-e2e scenario on the AppImages update-e2e-build.sh wrote to DIR
 #   scripts/ci/linux-native-acceptance.sh --self-test [--log-dir DIR]
@@ -64,15 +70,24 @@
 #   K1L_PERF_VERSION, K1L_PERF_RUNNER, K1L_PERF_URL  copied into that record (version of the package
 #                        under test, the runner label + "/<kind>", the run's URL); empty when unset, and
 #                        perf-budget.mjs then refuses the run as a baseline.
+#   K1L_PINS_FILE        the pins file (default linux-native-acceptance/pins.txt; its sigs/ dir is
+#                        next to it). Tests only.
+#   K1L_FEED_URL         the live updater feed --check-pins compares "to" with (default production)
 set -uo pipefail
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
 SELF="$ROOT/scripts/ci/linux-native-acceptance.sh"
 HERE="$ROOT/scripts/ci/linux-native-acceptance"
+# shellcheck source=scripts/ci/linux-native-acceptance/ref-binary.sh
+. "$HERE/ref-binary.sh" || { echo "linux-native-acceptance: cannot load $HERE/ref-binary.sh" >&2; exit 2; }
 # shellcheck source=scripts/ci/lib/pidns.sh
 . "$ROOT/scripts/ci/lib/pidns.sh"
 
 PIN_REPO="CitrateNetwork/citrate-core"
+PINS="${K1L_PINS_FILE:-$HERE/pins.txt}"
+SIGS="$(dirname "$PINS")/sigs"
+PIN_CDN="https://citrate-cdn.nyc3.cdn.digitaloceanspaces.com/downloads/updater"
+FEED_URL="${K1L_FEED_URL:-$PIN_CDN/latest.json}"
 SIDECAR_NAMES="citrate node-agent mem-mcp llama-server ipfs comms-member-daemon cluster-daemon hermes"
 
 die() { echo "::error::$*" >&2; exit 2; }
@@ -96,7 +111,9 @@ outer_main() {
       --fetch-only) FETCH_ONLY=1; shift ;;
       --update-e2e) UE="$2"; shift 2 ;;
       --check-pins) check_pins ""; exit $? ;;
-      -h|--help) sed -n '2,56p' "$SELF"; exit 0 ;;
+      --verify-pin) [ $# -ge 5 ] || die "usage: --verify-pin <to|from> <arch> <deb|AppImage> FILE"
+        verify_pin "$2" "$3" "$4" "$5"; exit $? ;;
+      -h|--help) sed -n '2,75p' "$SELF"; exit 0 ;;
       *) die "unknown argument: $1" ;;
     esac
   done
@@ -154,11 +171,23 @@ cleanup_run() {
 
 # A pin is the GitHub release asset v<ver>/Citrate-Core-linux-<arch>.<kind>, and the release must
 # hold that asset with the pinned sha256 (GitHub's digest), checked before anything is downloaded.
+# Or (LQ-WP15, a release on the CDN only, like 0.5.9): the file <PIN_CDN>/v<ver>/<name>, with the
+# release updater key's signature for it committed as sigs/v<ver>/<name>.minisig (copied from that
+# release's feed). The signed trusted comment must name the file; the bytes are verified against
+# the pinned updater key after download (verify_pin), so a CDN pin is never trusted on its URL.
 check_pin() { # ver arch kind sha url
   local ver="$1" arch="$2" kind="$3" sha="$4" url="$5" name digest
   name="Citrate-Core-linux-$arch.$kind"
+  if [ "$url" = "$PIN_CDN/v$ver/$name" ]; then
+    local s="$SIGS/v$ver/$name.minisig"
+    [ -f "$s" ] || { echo "::error::pin $ver $arch $kind: no committed updater signature sigs/v$ver/$name.minisig"; return 1; }
+    grep -qE "^trusted comment: .*"$'\t'"file:${name//./\\.}\$" "$s" ||
+      { echo "::error::pin $ver $arch $kind: the signed trusted comment does not name $name"; return 1; }
+    echo "  $ver $arch $kind: CDN release file, updater signature committed (bytes verified at download)"
+    return 0
+  fi
   [ "$url" = "https://github.com/$PIN_REPO/releases/download/v$ver/$name" ] ||
-    { echo "::error::pin $ver $arch $kind is not the GitHub release asset v$ver/$name: $url"; return 1; }
+    { echo "::error::pin $ver $arch $kind is neither the GitHub release asset v$ver/$name nor $PIN_CDN/v$ver/$name: $url"; return 1; }
   command -v gh >/dev/null || { echo "::error::gh is needed to check the pin against the release"; return 1; }
   digest="$(gh release view "v$ver" --repo "$PIN_REPO" --json assets \
     -q ".assets[] | select(.name == \"$name\") | .digest" 2>/dev/null)" ||
@@ -169,22 +198,59 @@ check_pin() { # ver arch kind sha url
   echo "  $ver $arch $kind: asset on release v$ver, digest matches the pin"
 }
 
-check_pins() { # arch ("" = every arch)
-  local want="$1" role ver a kind sha url n=0 bad=0
-  [ -f "$HERE/pins.txt" ] || die "missing $HERE/pins.txt"
+check_pins() { # arch ("" = every arch, and every "to" pin must be the live feed's release)
+  local want="$1" role ver a kind sha url n=0 bad=0 live=""
+  [ -f "$PINS" ] || die "missing $PINS"
+  if [ -z "$want" ]; then
+    live="$(curl -fsSL --retry 3 "$FEED_URL" | python3 -I -c 'import json,sys; print(json.load(sys.stdin)["version"])')" &&
+      [[ "$live" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] ||
+      { echo "::error::cannot read the live updater feed's version ($FEED_URL)"; return 1; }
+  fi
   while read -r role ver a kind sha url; do
     case "$role" in ''|\#*) continue ;; esac
     [ -z "$want" ] || [ "$a" = "$want" ] || continue
     check_pin "$ver" "$a" "$kind" "$sha" "$url" || bad=1
+    if [ -n "$live" ] && [ "$role" = to ] && [ "$ver" != "$live" ]; then
+      echo "::error::\"to\" pin $ver $a $kind is not the release the live feed serves ($live); bump it with each Linux release"
+      bad=1
+    fi
     n=$((n + 1))
-  done <"$HERE/pins.txt"
+  done <"$PINS"
   [ "$n" -gt 0 ] || { echo "::error::no pins${want:+ for arch $want}"; return 1; }
   return "$bad"
 }
 
+# FILE against its pin: the sha256, and for a CDN pin the committed updater signature, verified
+# with minisign against the public key the app pins (src-tauri/tauri.conf.json plugins.updater).
+verify_pin() { # role arch kind file
+  local want_role="$1" arch="$2" want_kind="$3" f="$4" role ver a kind sha url name pub rc
+  [ -f "$PINS" ] || die "missing $PINS"
+  [ -f "$f" ] || { echo "::error::no such file: $f"; return 1; }
+  while read -r role ver a kind sha url; do
+    case "$role" in ''|\#*) continue ;; esac
+    [ "$role" = "$want_role" ] && [ "$a" = "$arch" ] && [ "$kind" = "$want_kind" ] || continue
+    [ "$(sha256sum <"$f" | cut -d' ' -f1)" = "$sha" ] ||
+      { echo "::error::sha256 mismatch for $role $ver $arch $kind: $f"; return 1; }
+    name="Citrate-Core-linux-$arch.$kind"
+    [ "$url" = "$PIN_CDN/v$ver/$name" ] || return 0
+    command -v minisign >/dev/null || { echo "::error::minisign is required for a CDN pin ($name)"; return 1; }
+    pub="$(mktemp)" || return 1
+    python3 -I -c 'import base64,json,sys; sys.stdout.write(base64.b64decode(json.load(open(sys.argv[1]))["plugins"]["updater"]["pubkey"]).decode())' \
+      "$ROOT/src-tauri/tauri.conf.json" >"$pub" ||
+      { rm -f -- "$pub"; echo "::error::cannot read the updater key from src-tauri/tauri.conf.json"; return 1; }
+    minisign -Vq -p "$pub" -m "$f" -x "$SIGS/v$ver/$name.minisig" >/dev/null 2>&1; rc=$?
+    rm -f -- "$pub"
+    [ "$rc" -eq 0 ] ||
+      { echo "::error::$name $ver does not verify against the updater key pinned in src-tauri/tauri.conf.json"; return 1; }
+    echo "  $role $ver $kind: updater signature verifies (pinned key)"
+    return 0
+  done <"$PINS"
+  echo "::error::no $want_role pin for $arch $want_kind"; return 1
+}
+
 fetch_pinned() { # arch cache
   local arch="$1" cache="$2" line role ver a kind sha url f
-  [ -f "$HERE/pins.txt" ] || die "missing $HERE/pins.txt"
+  [ -f "$PINS" ] || die "missing $PINS"
   check_pins "$arch" || return 1
   local n=0
   while read -r role ver a kind sha url; do
@@ -199,9 +265,10 @@ fetch_pinned() { # arch cache
     if [ "$(sha256sum <"$f" | cut -d' ' -f1)" != "$sha" ]; then
       echo "::error::sha256 mismatch for $url"; rm -f -- "$f"; return 1
     fi
+    verify_pin "$role" "$arch" "$kind" "$f" || { rm -f -- "$f"; return 1; }
     echo "  $role $ver $kind sha256 ok"
     n=$((n + 1))
-  done <"$HERE/pins.txt"
+  done <"$PINS"
   [ "$n" -gt 0 ] || { echo "::error::no pins for arch $arch"; return 1; }
 }
 
@@ -244,7 +311,14 @@ stage_and_enter() { # run deb deb_from ai ai_from quit [update-e2e dir]
   # under /tmp or /home, which the namespace hides.
   mkdir -p "$RUN/harness/scripts/ci/lib" "$RUN/harness/scripts/ci/linux-native-acceptance"
   cp "$SELF" "$RUN/harness/scripts/ci/" && cp "$ROOT/scripts/ci/lib/pidns.sh" "$RUN/harness/scripts/ci/lib/" &&
-    cp "$HERE/x11_windows.py" "$HERE/unseal-attempt.sh" "$RUN/harness/scripts/ci/linux-native-acceptance/" || return 2
+    cp "$HERE/x11_windows.py" "$HERE/unseal-attempt.sh" "$HERE/node-rpc-probe.py" "$HERE/ref-binary.sh" \
+      "$RUN/harness/scripts/ci/linux-native-acceptance/" || return 2
+  # K1L_RPC_PROBE=1: what the node must answer, from the network cut this checkout ships.
+  local want_gen="" want_fp="" want_rev=""
+  if [ "${K1L_RPC_PROBE:-0}" = 1 ]; then
+    read -r want_gen want_fp want_rev < <(python3 -I -c 'import json,sys; d=json.load(open(sys.argv[1])); print(d["genesisHash"], d["consensusFingerprint"], d["chainRev"])' \
+      "$ROOT/release/network-cut.json") || { echo "::error::cannot read release/network-cut.json for K1L_RPC_PROBE"; return 2; }
+  fi
   awk '$8 ~ /^@/ {print substr($8, 2)}' /proc/net/unix | sort -u >"$RUN/logs/host-abstract-sockets.txt"
   # Identity (device:inode) of the caller's directories: the checkout, its top-level dirs, the
   # caller's working directory and HOME. Inside, no path (relative, symlinked or absolute) may
@@ -267,6 +341,8 @@ stage_and_enter() { # run deb deb_from ai ai_from quit [update-e2e dir]
       K1L_RESTART_TIMEOUT="${K1L_RESTART_TIMEOUT:-90}" K1L_QUIT_TIMEOUT="${K1L_QUIT_TIMEOUT:-60}" \
       K1L_REQUIRED="${K1L_REQUIRED:-citrate}" K1L_RESTART_TARGET="${K1L_RESTART_TARGET:-citrate}" \
       K1L_EXTRA_ENV="${K1L_EXTRA_ENV:-}" \
+      K1L_RPC_PROBE="${K1L_RPC_PROBE:-0}" K1L_RPC_TIMEOUT="${K1L_RPC_TIMEOUT:-120}" \
+      K1L_WANT_GENESIS="$want_gen" K1L_WANT_FINGERPRINT="$want_fp" K1L_WANT_CHAIN_REV="$want_rev" \
       K1L_UE_TIMEOUT="${K1L_UE_TIMEOUT:-240}" K1L_UE_SETTLE="${K1L_UE_SETTLE:-15}" \
       K1L_PERF_IDLE_SECS="${K1L_PERF_IDLE_SECS:-0}" K1L_PERF_VERSION="${K1L_PERF_VERSION:-}" \
       K1L_PERF_RUNNER="${K1L_PERF_RUNNER:-}" K1L_PERF_URL="${K1L_PERF_URL:-}" \
@@ -336,9 +412,17 @@ self_test() { # work logdir
   # launch fails and the summary names the cause; lock-held (LQ-WP14): it names the LOCK holder.
   for spec in "good:" "leak-on-quit:quit" "no-restart:restart" "no-sweep:reap" "dup-no-restart:restart" \
     "node-never:launch update" "node-exits:launch update" \
-    "lock-held:launch update:LOCK held: .local/share/citrate-core-fake/db/LOCK"; do
+    "lock-held:launch update:LOCK held: .local/share/citrate-core-fake/db/LOCK" \
+    "keyring-dies::the session keyring daemon" \
+    "keyring-dies-startup::died during launch"; do
     mode="${spec%%:*}"; want="${spec#*:}"; need=""
     case "$want" in *:*) need="${want#*:}"; want="${want%%:*}" ;; esac
+    # keyring-dies kills and restarts a real session keyring: without the daemon the stand-in app
+    # never spawns citrate and the mode would fail for the wrong reason (review of #1480).
+    if [[ "$mode" == keyring-dies* ]] && ! command -v gnome-keyring-daemon >/dev/null 2>&1; then
+      echo "self-test $mode: needs gnome-keyring-daemon on this runner (install gnome-keyring) -> WRONG" | tee -a "$logdir/self-test.txt"
+      fails=$((fails + 1)); continue
+    fi
     run="$(mktemp -d "$work/run.XXXXXX")" || return 2
     mkdir -p "$run/src"
     build_fake_deb "$run/src/from.deb" 0.0.1 "$mode" && build_fake_deb "$run/src/to.deb" 0.0.2 "$mode" || return 2
@@ -754,6 +838,9 @@ have_required() { # app_pid
 # the run logs, and prints the newest lines of each missing sidecar's own log into the summary.
 explain_missing() {
   local kind="$1" label="$2" seen="$3" s pids now applogs out
+  if [ -n "${KEYRING_PID:-}" ] && ! kill -0 "$KEYRING_PID" 2>/dev/null; then
+    say "    cause: the session keyring daemon (pid $KEYRING_PID) is not running, so the app cannot read its keychain"
+  fi
   now="$(sidecars_of "$APP_PID" | awk '{print $1}' | sort -u | tr '\n' ' ')"
   applogs="$HOME_DIR/.local/share/ai.citrate.core/logs"
   out="$W/logs/fail-$kind-$label"
@@ -849,8 +936,27 @@ perf_record() { # kind label t0_epochrealtime t_up_epochrealtime
 }
 
 APP_PID=""
+# A launch whose session keyring dies while the harness waits for the sidecars (review R2b of #1480:
+# job 141794181875, the daemon aborted 0-3 s after a normal quit, after the pre-launch check) is
+# stopped, the keyring is started again and the launch is tried once more; a second death in the same
+# leg is a FAIL. It also fails fast instead of waiting the whole launch timeout on a dead keyring.
 launch_app() { # kind label
-  local kind="$1" label="$2" t0="$EPOCHREALTIME" tup=""
+  local rc
+  launch_once "$1" "$2"; rc=$?
+  [ "$rc" -eq 3 ] || return "$rc"
+  say "     $1 session: the session keyring daemon (pid $KEYRING_PID) died during launch [$2] start-up; stopped the app, starting the keyring again and launching once more"
+  launch_once "$1" "$2"; rc=$?
+  if [ "$rc" -eq 3 ]; then
+    fail "$1 launch [$2]: the session keyring daemon died again during start-up (twice in one leg)"
+    return 1
+  fi
+  return "$rc"
+}
+
+launch_once() { # kind label; 0 up, 1 failed, 3 the session keyring died while waiting
+  local kind="$1" label="$2" t0 tup=""
+  ensure_keyring "$kind" "$label" || { fail "$kind launch [$label]: the session keyring daemon died and could not be started again"; return 1; }
+  t0="$EPOCHREALTIME"
   local log="$W/logs/app-$kind-$label.log"
   local -a envv=(HOME="$HOME_DIR" XDG_CONFIG_HOME="$HOME_DIR/.config" XDG_DATA_HOME="$HOME_DIR/.local/share"
     XDG_CACHE_HOME="$HOME_DIR/.cache" XDG_STATE_HOME="$HOME_DIR/.local/state"
@@ -861,13 +967,19 @@ launch_app() { # kind label
   if [ "$kind" = appimage ]; then envv+=(APPIMAGE_EXTRACT_AND_RUN=1); fi
   "${CONFINE[@]}" env "${envv[@]}" "$APP_EXE" </dev/null >>"$log" 2>&1 &
   APP_PID=$!
-  local i seen=""
+  local i seen="" kr_died=0
   for i in $(seq 1 "$K1L_LAUNCH_TIMEOUT"); do
     alive "$APP_PID" || break
+    if [ -n "${KEYRING_PID:-}" ] && ! kill -0 "$KEYRING_PID" 2>/dev/null; then kr_died=1; break; fi
     have_required "$APP_PID" && { tup="$EPOCHREALTIME"; break; }
     seen="$seen$(sidecars_of "$APP_PID" | awk '{print $1, $2}')"$'\n'
     sleep 1
   done
+  if [ "$kr_died" -eq 1 ] && ! have_required "$APP_PID"; then
+    local -a kids; mapfile -t kids < <(descendants "$APP_PID" | awk '{print $1}')
+    force_stop "$APP_PID" "${kids[@]}"; wait "$APP_PID" 2>/dev/null
+    stop_strays; return 3
+  fi
   if ! alive "$APP_PID"; then
     fail "$kind launch [$label]: the app exited during start-up (log: logs/${log##*/})"
     tail -n 20 "$log" | sed 's/^/    | /' | tee -a "$SUMMARY"
@@ -1036,14 +1148,32 @@ install_pkg() { # kind role
 
 # After an update, the sidecars must be the new package's binaries (not the old ones).
 check_sidecars_are_new() { # kind
-  local kind="$1" name pid exe want got bad=0
+  local kind="$1" name pid exe ref want got bad=0
   while read -r name pid exe; do
     got="$(sha256sum <"/proc/$pid/exe" 2>/dev/null | cut -d' ' -f1)"
-    if [ "$kind" = deb ]; then want="$(sha256sum <"$W/root-deb/usr/bin/$name" | cut -d' ' -f1)"
-    else want="$(sha256sum <"$W/ref-appimage-to/squashfs-root/usr/bin/$name" 2>/dev/null | cut -d' ' -f1)"; fi
-    [ -n "$got" ] && [ -n "$want" ] && [ "$got" = "$want" ] || { bad=1; say "    $name pid $pid runs ${got:0:12}, new package has ${want:0:12}"; }
+    if [ "$kind" = deb ]; then ref="$(ref_binary deb "$exe" "$W/root-deb")"
+    else ref="$(ref_binary appimage "$exe" "$W/ref-appimage-to/squashfs-root")"; fi
+    want=""; [ -z "$ref" ] || want="$(sha256sum <"$ref" 2>/dev/null | cut -d' ' -f1)"
+    [ -n "$got" ] && [ -n "$want" ] && [ "$got" = "$want" ] || { bad=1; say "    $name pid $pid ($exe) runs ${got:0:12}, new package has ${want:0:12} (${ref:-no reference path})"; }
   done < <(sidecars_of "$APP_PID")
   [ "$bad" -eq 0 ]
+}
+
+# K1L_RPC_PROBE=1 (LQ-WP15 branch-build): after a launch passed, the app's own node must answer
+# citrate_nodeIdentity on its local RPC with chain 40204 and the genesis (and, at the cut's rev, the
+# consensus fingerprint) of release/network-cut.json; linux-native-acceptance/node-rpc-probe.py.
+rpc_probe() { # kind label
+  [ "${K1L_RPC_PROBE:-0}" = 1 ] || return 0
+  local kind="$1" label="$2" out rc
+  out="$("${CONFINE[@]}" python3 -I "$HERE/node-rpc-probe.py" --chain-id 0x9d0c --genesis "$K1L_WANT_GENESIS" \
+    --fingerprint "$K1L_WANT_FINGERPRINT" --chain-rev "$K1L_WANT_CHAIN_REV" --timeout "$K1L_RPC_TIMEOUT" 2>&1)"
+  rc=$?
+  printf '%s\n' "$out" >"$W/logs/rpc-$kind-$label.txt"
+  if [ "$rc" -eq 0 ]; then
+    pass "$kind rpc [$label]: the node answers on 127.0.0.1:8545 with chain 40204 and the r1007 genesis ($(grep -c '^PASS' <<<"$out") checks; logs/rpc-$kind-$label.txt)"
+  else
+    fail "$kind rpc [$label]: $(grep '^FAIL' <<<"$out" | head -n 3 | paste -sd ';' -) (logs/rpc-$kind-$label.txt)"
+  fi
 }
 
 run_kind() { # kind
@@ -1067,6 +1197,7 @@ run_kind() { # kind
     local data_before; data_before="$(find "$HOME_DIR" -mindepth 1 -maxdepth 4 -type d | wc -l)"
     install_pkg "$kind" to || return 1
     if launch_app "$kind" update; then
+      rpc_probe "$kind" update
       if check_sidecars_are_new "$kind"; then
         pass "$kind update: relaunch over the old install runs the new package's sidecars; HOME kept ($data_before dirs before)"
       else
@@ -1080,6 +1211,7 @@ run_kind() { # kind
   else
     install_pkg "$kind" to || return 1
     launch_app "$kind" fresh || { force_stop $(descendants "$APP_PID" | awk '{print $1}') "$APP_PID"; return 1; }
+    rpc_probe "$kind" fresh
   fi
   scenario_restart "$kind"
   quit_app "$kind" after-restart
@@ -1088,42 +1220,12 @@ run_kind() { # kind
 }
 
 XRT=""
-start_session_services() { # kind: private session bus + keyring for this HOME
-  XRT="$W/xdg-run-$1"; mkdir -p "$XRT" && chmod 0700 "$XRT"
-  # The bus runs as a child subreaper (PR_SET_CHILD_SUBREAPER survives the exec), so services
-  # it activates for the app (portal, gvfs, at-spi, dconf) stay its descendants even when they
-  # daemonize. They belong to the session, as on a desktop, and are reported separately.
-  local -a senv=(HOME="$HOME_DIR" XDG_CONFIG_HOME="$HOME_DIR/.config" XDG_DATA_HOME="$HOME_DIR/.local/share"
-    XDG_CACHE_HOME="$HOME_DIR/.cache" XDG_STATE_HOME="$HOME_DIR/.local/state" XDG_RUNTIME_DIR="$XRT"
-    DBUS_SESSION_BUS_ADDRESS="unix:path=$XRT/bus" DISPLAY="${K1L_PRIVATE_DISPLAY:-}" NO_AT_BRIDGE=1)
-  # The keyring must be the one started below, never a second gnome-keyring the bus activates on
-  # demand: an activated daemon races the first one for org.freedesktop.secrets, reads its
-  # half-written login.keyring ("invalid or unrecognized format") and serves a locked default
-  # collection (PR #763, updater e2e on aarch64, 3 of 3 runs). So the bus reads the standard
-  # session config with one private service dir listed first, which takes precedence over the
-  # standard dirs: it masks gnome-keyring's bus names with a service that fails to start. Every
-  # other service (portal, gvfs, at-spi, dconf) is still activated from the standard dirs.
-  local masked="$XRT/dbus-masked-services" n
-  mkdir -p "$masked" || return 1
-  for n in org.freedesktop.secrets org.gnome.keyring org.freedesktop.impl.portal.Secret; do
-    printf '[D-BUS Service]\nName=%s\nExec=/bin/false\n' "$n" >"$masked/$n.service" || return 1
-  done
-  cat >"$XRT/session-bus.conf" <<EOF || return 1
-<!DOCTYPE busconfig PUBLIC "-//freedesktop//DTD D-Bus Bus Configuration 1.0//EN"
- "http://www.freedesktop.org/standards/dbus/1.0/busconfig.dtd">
-<busconfig>
-  <servicedir>$masked</servicedir>
-  <include>/usr/share/dbus-1/session.conf</include>
-</busconfig>
-EOF
-  "${CONFINE[@]}" env "${senv[@]}" python3 -I -c 'import ctypes, os, sys
-if ctypes.CDLL(None, use_errno=True).prctl(36, 1, 0, 0, 0) != 0: sys.exit("prctl(PR_SET_CHILD_SUBREAPER) failed")
-os.execvp(sys.argv[1], sys.argv[1:])' dbus-daemon --config-file="$XRT/session-bus.conf" --nofork --nopidfile \
-    --address="unix:path=$XRT/bus" </dev/null >>"$W/logs/session.log" 2>&1 &
-  local out=$!
-  local i; for i in $(seq 1 50); do [ -S "$XRT/bus" ] && break; sleep 0.1; done
-  [ -S "$XRT/bus" ] || return 1
-  SESSION_PIDS=("$out"); INFRA_PIDS+=("$out")
+SESSION_SENV=()
+KEYRING_PID=""
+# The session's throwaway keyring (started by start_session_services, and again by ensure_keyring).
+start_keyring() { # kind
+  local -a senv=("${SESSION_SENV[@]}")
+  local i
   if command -v gnome-keyring-daemon >/dev/null; then
     # A throwaway login keyring in the run's HOME, created and unlocked up front, so the app's
     # keyring calls never wait on an unlock prompt (there is no one to answer it).
@@ -1159,10 +1261,88 @@ os.execvp(sys.argv[1], sys.argv[1:])' dbus-daemon --config-file="$XRT/session-bu
       sleep 0.1
     done
     [ "$locked" = false ] || { say "     $1 session: the private keyring's default collection is not unlocked"; return 1; }
-    say "     $1 session: private bus pid $out (subreaper), keyring pid $kr (default collection unlocked)"
+    KEYRING_PID="$kr"
+    say "     $1 session: private bus pid ${SESSION_PIDS[0]} (subreaper), keyring pid $kr (default collection unlocked)"
   else
-    say "     $1 session: private bus pid $out; no gnome-keyring-daemon (the app's keyring calls will fail)"
+    say "     $1 session: private bus pid ${SESSION_PIDS[0]}; no gnome-keyring-daemon (the app's keyring calls will fail)"
   fi
+  return 0
+}
+
+# The packaged-acceptance flake (L0-WP21k): gnome-keyring-daemon aborts (SIGTRAP; "plain_negotiate:
+# assertion 'session' failed" ... GLib-ERROR g_variant_new) when a client's bus connection goes away
+# mid-OpenSession, e.g. the app SIGKILLed in [crash-1]. Bus activation of the secrets name is masked
+# above, so it would stay down and the next launch could not read its keychain (the node is never
+# spawned). That is the test session's fault, not the app's: before each launch, a keyring that died
+# is reported (pid and its last error line) and started again on the same keyring file, which the
+# throwaway password unlocks. Every restart is a summary line.
+KEYRING_RESTARTS=0
+KEYRING_RESTART_CAP=3
+ensure_keyring() { # kind label
+  [ -n "${KEYRING_PID:-}" ] || return 0
+  kill -0 "$KEYRING_PID" 2>/dev/null && return 0
+  if [ "$KEYRING_RESTARTS" -ge "$KEYRING_RESTART_CAP" ]; then
+    say "     $1 session: the session keyring daemon died again before launch [$2]; already restarted $KEYRING_RESTARTS times this run (cap $KEYRING_RESTART_CAP), not again"
+    return 1
+  fi
+  local why
+  why="$(grep -aE "gnome-keyring-daemon:$KEYRING_PID\).*(ERROR|CRITICAL)" "$W/logs/session.log" 2>/dev/null | tail -n 1 | cut -c1-200)"
+  say "     $1 session: the session keyring daemon (pid $KEYRING_PID) died before launch [$2]: ${why:-no error line in logs/session.log}; starting it again (the test session's fault, not the app's)"
+  KEYRING_RESTARTS=$((KEYRING_RESTARTS + 1))
+  # The known trigger is a client vanishing mid-OpenSession, i.e. after a crash leg's SIGKILL. A
+  # restart before any other launch is reported loudly, so an app change that makes the keyring
+  # abort on a normal quit shows up in the summary instead of hiding behind the restart.
+  case "$2" in
+    crash-*) ;;
+    *) say "WARN $1 session: keyring restart before launch [$2], not after a crash leg (review this run)" ;;
+  esac
+  start_keyring "$1"
+}
+
+start_session_services() { # kind: private session bus + keyring for this HOME
+  # The harness sends a window close and asserts process exit. The default
+  # tray policy hides the window instead when a tray is available. Opt out in
+  # this isolated profile only; owner QA separately checks the default.
+  local tray_dir="$HOME_DIR/.local/share/ai.citrate.core/notify"
+  mkdir -p "$tray_dir" && printf '%s\n' '{"keepRunning":false}' >"$tray_dir/tray.json" || return 1
+  XRT="$W/xdg-run-$1"; mkdir -p "$XRT" && chmod 0700 "$XRT"
+  # The bus runs as a child subreaper (PR_SET_CHILD_SUBREAPER survives the exec), so services
+  # it activates for the app (portal, gvfs, at-spi, dconf) stay its descendants even when they
+  # daemonize. They belong to the session, as on a desktop, and are reported separately.
+  SESSION_SENV=(HOME="$HOME_DIR" XDG_CONFIG_HOME="$HOME_DIR/.config" XDG_DATA_HOME="$HOME_DIR/.local/share"
+    XDG_CACHE_HOME="$HOME_DIR/.cache" XDG_STATE_HOME="$HOME_DIR/.local/state" XDG_RUNTIME_DIR="$XRT"
+    DBUS_SESSION_BUS_ADDRESS="unix:path=$XRT/bus" DISPLAY="${K1L_PRIVATE_DISPLAY:-}" NO_AT_BRIDGE=1)
+  local -a senv=("${SESSION_SENV[@]}")
+  KEYRING_PID=""
+  # The keyring must be the one started below, never a second gnome-keyring the bus activates on
+  # demand: an activated daemon races the first one for org.freedesktop.secrets, reads its
+  # half-written login.keyring ("invalid or unrecognized format") and serves a locked default
+  # collection (PR #763, updater e2e on aarch64, 3 of 3 runs). So the bus reads the standard
+  # session config with one private service dir listed first, which takes precedence over the
+  # standard dirs: it masks gnome-keyring's bus names with a service that fails to start. Every
+  # other service (portal, gvfs, at-spi, dconf) is still activated from the standard dirs.
+  local masked="$XRT/dbus-masked-services" n
+  mkdir -p "$masked" || return 1
+  for n in org.freedesktop.secrets org.gnome.keyring org.freedesktop.impl.portal.Secret; do
+    printf '[D-BUS Service]\nName=%s\nExec=/bin/false\n' "$n" >"$masked/$n.service" || return 1
+  done
+  cat >"$XRT/session-bus.conf" <<EOF || return 1
+<!DOCTYPE busconfig PUBLIC "-//freedesktop//DTD D-Bus Bus Configuration 1.0//EN"
+ "http://www.freedesktop.org/standards/dbus/1.0/busconfig.dtd">
+<busconfig>
+  <servicedir>$masked</servicedir>
+  <include>/usr/share/dbus-1/session.conf</include>
+</busconfig>
+EOF
+  "${CONFINE[@]}" env "${senv[@]}" python3 -I -c 'import ctypes, os, sys
+if ctypes.CDLL(None, use_errno=True).prctl(36, 1, 0, 0, 0) != 0: sys.exit("prctl(PR_SET_CHILD_SUBREAPER) failed")
+os.execvp(sys.argv[1], sys.argv[1:])' dbus-daemon --config-file="$XRT/session-bus.conf" --nofork --nopidfile \
+    --address="unix:path=$XRT/bus" </dev/null >>"$W/logs/session.log" 2>&1 &
+  local out=$!
+  local i; for i in $(seq 1 50); do [ -S "$XRT/bus" ] && break; sleep 0.1; done
+  [ -S "$XRT/bus" ] || return 1
+  SESSION_PIDS=("$out"); INFRA_PIDS+=("$out")
+  start_keyring "$1" || return 1
   return 0
 }
 stop_session_services() {
@@ -1426,6 +1606,7 @@ inner_main() {
   else
     say "final: no process left in the namespace"
   fi
+  [ "$KEYRING_RESTARTS" -eq 0 ] || say "session keyring restarts this run: $KEYRING_RESTARTS (cap $KEYRING_RESTART_CAP; each one is a line above)"
   [ "$FAILED" -eq 0 ] && echo "RESULT: PASS" >>"$SUMMARY" || echo "RESULT: FAIL" >>"$SUMMARY"
   exit "$FAILED"
 }

@@ -26,6 +26,11 @@
 //   node scripts/component-pins.mjs verify-staged <dir> <target>
 //                                                              verify-bytes for every component with
 //                                                              `requires`, staged as <dir>/<bin>-<target>
+//   node scripts/component-pins.mjs verify-staged-digests <dir> <target> [--allow-unpinned]
+//                                                              every component's staged <dir>/<bin>-<target>
+//                                                              is its pinned bytes (sha256); fails closed on a
+//                                                              mismatch, a missing file, or (without the flag)
+//                                                              a target with no pin (L0-WP21m)
 //
 // `requires` (on a component) lists what citrate-core depends on in that component's source:
 // [{ rev, marker, why }]. `rev` is the first source commit that has it, so the pinned source.rev
@@ -37,6 +42,7 @@
 // Zero dependencies: node built-ins only (git for the `requires` ancestry check).
 
 import { execFileSync } from "node:child_process";
+import { createHash } from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
@@ -203,6 +209,44 @@ export function stagedRequirementErrors(manifest, dir, target) {
     .flatMap((c) => requirementByteErrors(c, path.join(dir, `${path.basename(c.external_bin)}-${target}${ext}`)));
 }
 
+/**
+ * L0-WP21m: the staged sidecars are the pinned bytes. For every component, the file
+ * <dir>/<bin>-<target>[.exe] must hash to the pin for that target (pinnedDigest). A target with no
+ * pin (pending, or no artifact) is an error unless `allowUnpinned` (a QA build that publishes
+ * nothing builds those from source); it is then listed in `unpinned`. Returns { errors, unpinned, ok }.
+ */
+export function stagedDigestErrors(manifest, pins, dir, target, { allowUnpinned = false } = {}) {
+  const ext = target.includes("-windows-") ? ".exe" : "";
+  const errors = [];
+  const unpinned = [];
+  const ok = [];
+  for (const c of manifest.components || []) {
+    if (!c.external_bin) continue;
+    const file = path.join(dir, `${path.basename(c.external_bin)}-${target}${ext}`);
+    const a = (c.artifacts || {})[target];
+    if (!a) {
+      if (allowUnpinned) unpinned.push(c.id);
+      else errors.push(`'${c.id}' ${target}: no pinned bytes for this target (${(c.pending && c.pending[target]) || "no artifact"}); a release stages only pinned bytes`);
+      continue;
+    }
+    let want;
+    try {
+      want = pinnedDigest(manifest, pins, c.id, target);
+    } catch (e) {
+      errors.push(e instanceof Error ? e.message : String(e));
+      continue;
+    }
+    if (!fs.existsSync(file)) {
+      errors.push(`'${c.id}' ${target}: ${file} was not staged`);
+      continue;
+    }
+    const got = createHash("sha256").update(fs.readFileSync(file)).digest("hex");
+    if (got !== want) errors.push(`'${c.id}' ${target}: staged ${file} is not the pinned bytes (sha256 ${got}, pin ${want})`);
+    else ok.push(c.id);
+  }
+  return { errors, unpinned, ok };
+}
+
 // ---------------------------------------------------------------------------------------------
 // check
 // ---------------------------------------------------------------------------------------------
@@ -286,6 +330,16 @@ const RETIRED_RUNNER = /^(macos-1[0-4](-.*)?|ubuntu-(18|20)\.04(-.*)?)$/;
 // step that signs, notarizes or publishes is skipped in a dry run, and the dry-run-only steps read
 // no secret but the job's own GITHUB_TOKEN.
 const DRY_RUN_ENV = "DRY_RUN: ${{ github.event_name == 'workflow_dispatch' && inputs.dry_run == true }}";
+// L0-WP21m: true for a release run, and for a dry run unless dry_run_stage is build.
+export const STAGE_PINNED_ENV = "STAGE_PINNED: ${{ github.event_name != 'workflow_dispatch' || inputs.dry_run != true || inputs.dry_run_stage == 'pinned' }}";
+
+/** The workflow_dispatch input dry_run_stage exists and defaults to pinned. */
+export function stagePinnedErrors(text, name) {
+  const i = text.indexOf("\n      dry_run_stage:\n");
+  if (i < 0) return [`${name}: no workflow_dispatch input dry_run_stage (build | pinned)`];
+  const block = text.slice(i + 1).split("\n").slice(1).filter((l, k, a) => a.slice(0, k + 1).every((x) => /^ {8}/.test(x) || !x.trim())).join("\n");
+  return /^ {8}default: pinned\s*$/m.test(block) ? [] : [`${name}: dry_run_stage must default to pinned (a release candidate stages the pinned bytes)`];
+}
 // A step that loads from the citrate-release vault (the `release` environment's 1Password service
 // account) or reads what it loaded is a signing step too.
 const PUBLISHES = /tauri-apps\/tauri-action|gh release (create|edit|upload|delete)|secrets\.(TAURI_SIGNING|APPLE_|KEYCHAIN|OP_SERVICE_ACCOUNT_TOKEN)|1password\/load-secrets-action|op:\/\/citrate-release\/|steps\.op\.outputs\./;
@@ -487,16 +541,23 @@ export function check(root) {
       const has = ["sha256", "runtime_deps_asset"].filter((k) => a[k]);
       if (has.length !== 1) err(`'${c.id}' ${t}: exactly one of sha256 or runtime_deps_asset (got ${has.join(", ") || "none"})`);
       if (!a.evidence || !String(a.evidence).trim()) err(`'${c.id}' ${t}: evidence missing (where these bytes were built or shipped)`);
+      let digest;
       try {
-        pinnedDigest(m, pins, c.id, t);
+        digest = pinnedDigest(m, pins, c.id, t);
       } catch (e) {
         err(e.message);
       }
-      // A cargo build's runtime-deps asset is named after the rev it was built from, so a rev
-      // bump that keeps the old bytes fails here.
-      if (b.kind === "cargo" && a.runtime_deps_asset) {
+      // Non-node Unix sidecars can qualify the rev-based name with the exact checksum.
+      const asset = a.runtime_deps_asset;
+      if (b.kind === "cargo" && asset) {
         const want = `${path.basename(c.external_bin || "")}-${t}-${(revFor(c, t) || "").slice(0, 12)}`;
-        if (a.runtime_deps_asset !== want) err(`'${c.id}' ${t}: runtime-deps asset ${a.runtime_deps_asset} is not the build of the pinned rev (expected ${want})`);
+        const prefix = `${want}-sha256-`;
+        if (c.id !== "citrate-node" && /-(apple-darwin|unknown-linux-gnu)$/.test(t) &&
+            typeof asset === "string" && asset.startsWith(prefix) && HEX64.test(asset.slice(prefix.length))) {
+          if (asset.slice(prefix.length) !== digest) err(`'${c.id}' ${t}: runtime-deps asset ${asset} does not match its pinned SHA-256 ${digest}`);
+        } else if (asset !== want) {
+          err(`'${c.id}' ${t}: runtime-deps asset ${asset} is not the build of the pinned rev (expected ${want})`);
+        }
       }
       if (b.kind === "download") {
         if (!/^https:\/\//.test(a.url || "")) err(`'${c.id}' ${t}: download url must be https`);
@@ -625,6 +686,26 @@ export function check(root) {
       }
     }
   }
+  // L0-WP21m: a release candidate stages the pinned bytes on every platform (fresh source builds do
+  // not reproduce the pins) and proves each staged file is its pin before bundling.
+  if (wf) {
+    for (const T of RELEASE_TARGETS) {
+      if (!wf.includes(`component-pins.mjs verify-staged-digests src-tauri/binaries ${T}`)) {
+        err(`release.yml does not run \`component-pins.mjs verify-staged-digests src-tauri/binaries ${T}\` on the staged sidecars`);
+      }
+    }
+    for (const e of stagePinnedErrors(wf, "release.yml")) err(e);
+    const jobsWithDryRun = wf.split(DRY_RUN_ENV).length - 1;
+    const jobsWithStagePinned = wf.split(STAGE_PINNED_ENV).length - 1;
+    if (jobsWithStagePinned !== jobsWithDryRun) err(`release.yml: every job that sets DRY_RUN must set STAGE_PINNED (${STAGE_PINNED_ENV}); ${jobsWithDryRun} set DRY_RUN, ${jobsWithStagePinned} STAGE_PINNED`);
+  }
+  const wfWin = readIf(path.join(root, ".github", "workflows", "release-windows.yml"));
+  if (wfWin) {
+    for (const e of stagePinnedErrors(wfWin, "release-windows.yml")) err(e);
+    if (!/component-pins\.mjs verify-staged-digests src-tauri\/binaries ("\$TRIPLE"|x86_64-pc-windows-msvc)/.test(wfWin)) {
+      err("release-windows.yml does not run `component-pins.mjs verify-staged-digests src-tauri/binaries \"$TRIPLE\"` on the staged sidecars");
+    }
+  }
   if (wf) for (const e of dryRunGuardErrors(wf)) err(e);
   if (wf) for (const e of releaseUploadErrors(wf)) err(e);
 
@@ -748,6 +829,17 @@ function main(argv) {
       if (errors.length) die(errors.join("\n"));
       return;
     }
+    if (cmd === "verify-staged-digests") {
+      const allowUnpinned = rest.includes("--allow-unpinned");
+      const [dir, target] = rest.filter((x) => x !== "--allow-unpinned");
+      if (!dir || !target) die("usage: verify-staged-digests <dir> <target> [--allow-unpinned]");
+      const r = stagedDigestErrors(m, pinsFor(root), dir, target, { allowUnpinned });
+      for (const id of r.ok) process.stdout.write(`pinned bytes: ${id} ${target}\n`);
+      for (const id of r.unpinned) process.stdout.write(`UNPINNED (built from source, not a pin): ${id} ${target}\n`);
+      if (r.errors.length) die(r.errors.join("\n"));
+      process.stdout.write(`component digests: ${r.ok.length} staged sidecar(s) are their pinned bytes\n`);
+      return;
+    }
     if (cmd === "verify-staged") {
       const [dir, target] = rest;
       if (!dir || !target) die("usage: verify-staged <dir> <target>");
@@ -756,7 +848,7 @@ function main(argv) {
       process.stdout.write("component requires: staged sidecars OK\n");
       return;
     }
-    die("usage: component-pins.mjs field|artifact|rev|node-consensus-paths|digest|pending|check|requires|verify-bytes|verify-staged ...");
+    die("usage: component-pins.mjs field|artifact|rev|node-consensus-paths|digest|pending|check|requires|verify-bytes|verify-staged|verify-staged-digests ...");
   } catch (e) {
     die(e.message);
   }

@@ -130,6 +130,7 @@ fn a_remote_row_is_connected_only_when_its_record_serves_the_server_url() {
         scope: Some("read".into()),
         connected_at: 42,
         client_kind: "cimd".into(),
+        auth_required: false,
     };
     let record = |id: &str, url: &str| {
         assert_eq!(
@@ -248,6 +249,7 @@ fn the_view_matches_the_bridge_type() {
         keys,
         vec![
             "agentTools",
+            "authRequired",
             "clientMode",
             "configured",
             "connected",
@@ -267,4 +269,96 @@ fn the_view_matches_the_bridge_type() {
     );
     let member = serde_json::to_value(TrustBadge::MemberAdded).expect("json");
     assert_eq!(member, "member_added");
+}
+
+// ------------------------------------------------ L6-WP11b part 2a: connector_revoke
+
+use super::connectors::{revoke_message, target, Target};
+use crate::connections::mcp_auth::token_source::Revoked;
+
+/// connector_revoke takes exactly the ids connectors_list writes, nothing else.
+#[test]
+fn revoke_takes_only_the_ids_the_list_writes() {
+    assert_eq!(
+        target("native:github"),
+        Some(Target::Native(Service::GitHub))
+    );
+    assert_eq!(
+        target("native:gcal"),
+        Some(Target::Native(Service::GoogleCalendar))
+    );
+    assert_eq!(target("mcp:linear"), Some(Target::Mcp("linear")));
+    assert_eq!(
+        target("mcp:acme-1a2b3c4d"),
+        Some(Target::Mcp("acme-1a2b3c4d"))
+    );
+    for bad in [
+        "github",
+        "native:",
+        "native:slack",
+        "mcp:",
+        "mcp:Linear",
+        "mcp:../x",
+        "mcp:-x",
+        "dcr:linear",
+        "",
+    ] {
+        assert_eq!(target(bad), None, "{bad}");
+    }
+}
+
+/// The member is told the truth after a remote revoke: nothing to say when the server confirmed it
+/// (or nothing was stored); the grant may still be listed at the provider otherwise.
+#[test]
+fn a_remote_revoke_says_what_happened() {
+    assert_eq!(revoke_message(&Revoked::Confirmed, "Linear"), None);
+    assert_eq!(revoke_message(&Revoked::NothingStored, "Linear"), None);
+    let none = revoke_message(&Revoked::NotSupported, "Linear").expect("message");
+    assert!(none.starts_with("Disconnected on this device"), "{none}");
+    assert!(none.contains("Linear account settings"), "{none}");
+    let failed = revoke_message(&Revoked::Failed(503), "Linear").expect("message");
+    assert!(failed.contains("did not confirm"), "{failed}");
+    for m in [none, failed] {
+        assert!(!m.contains('\u{2014}'), "no em dash: {m}");
+    }
+}
+
+/// L6-WP11e: a remote row says the member must sign in again only for its own live record's
+/// notice; a native row and a row with no serving record never do.
+#[test]
+fn auth_required_follows_the_records_notice() {
+    let mut reg = Registry::default();
+    server(
+        &mut reg,
+        "linear",
+        LINEAR,
+        AuthRef::for_url("linear", LINEAR),
+    );
+    let expired = |_: &str, _: &str| {
+        Some(RecordMeta {
+            serves: true,
+            scope: None,
+            connected_at: 42,
+            client_kind: "cimd".into(),
+            auth_required: true,
+        })
+    };
+    let row = &build(&[], true, &reg, true, &expired, &off())[0];
+    assert!(row.connected && row.auth_required);
+    let json = serde_json::to_value(row).expect("json");
+    assert_eq!(json["authRequired"], serde_json::json!(true));
+    // A notice on a record bound elsewhere is not this server's.
+    let elsewhere = |_: &str, _: &str| {
+        Some(RecordMeta {
+            serves: false,
+            scope: None,
+            connected_at: 42,
+            client_kind: "cimd".into(),
+            auth_required: true,
+        })
+    };
+    let row = &build(&[], true, &reg, true, &elsewhere, &off())[0];
+    assert!(!row.connected && !row.auth_required);
+    let row = &build(&[], true, &reg, true, &none, &off())[0];
+    assert!(!row.auth_required);
 }
