@@ -761,6 +761,12 @@ describe("the staged TOK1B cut (release/network-cut.tok1b.json)", SLOW, () => {
       expect(staged[k], k).toBeNull();
     }
     expect(Object.values(staged.node)).toEqual([null, null, null]);
+    // Lead 2026-12-10: the chainParams reason names chain#653's TOK1B parameters (1 s slots, the
+    // 50-block checkpoint) and the reroll-day source (the node's start-up line via
+    // --chain-params-log), not the stale "12 s checkpoint step".
+    expect(staged.pending.chainParams).not.toMatch(/12 s/);
+    expect(staged.pending.chainParams).toMatch(/1 s slots/);
+    expect(staged.pending.chainParams).toMatch(/--chain-params-log/);
     // The shipped cut is still r1007's until the reroll.
     expect(SHIPPED.profile).toBe("r1007");
   });
