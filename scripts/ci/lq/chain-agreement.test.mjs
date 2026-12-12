@@ -245,6 +245,7 @@ describe("the r1007 reference endpoint is the base branch's", () => {
 
   // The plan's success path needs the tool to take the reference network from the base branch's
   // active profile instead of the R1007 constant: the shipped tree is on TOK1B since the reroll.
+  // Skipped until the tool learns TOK1B: https://github.com/CitrateNetwork/citrate-core/issues/1695
   it.skip("plan succeeds on the shipped tree with the base branch's profiles (skipped: the tool is r1007-only, https://github.com/CitrateNetwork/citrate-core/issues/1695)", () => {
     const ok = spawnSync(process.execPath, [SCRIPT, "plan", "--root", repo, "--arch", "x86_64", "--reference", path.join(repo, "src-tauri/network/profiles.json")], { encoding: "utf8" });
     expect(ok.status, ok.stderr).toBe(0);

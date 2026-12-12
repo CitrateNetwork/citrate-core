@@ -79,6 +79,7 @@ describe("committed source fingerprints (release/evidence/chain/<rev12>/)", () =
 
   // The TOK1B cut's chain rev (db6981ac) has no source fingerprint yet: the tool refuses it (the
   // vendored Plonky3 crates depend on paste), owner exception 2026-12-11.
+  // Skipped until the tool can fingerprint the cut rev: https://github.com/CitrateNetwork/citrate-core/issues/1695
   it.skip("the cut's chain rev is the base the evidence compares with (skipped: no source fingerprint for the TOK1B cut rev yet, https://github.com/CitrateNetwork/citrate-core/issues/1695)", () => {
     const cut = JSON.parse(fs.readFileSync(path.join(REPO, "release/network-cut.json"), "utf8"));
     expect(base.rev.startsWith(cut.chainRev)).toBe(true);
