@@ -1753,6 +1753,16 @@ fn relay_bodies_with_escape_heavy_values_round_trip() {
 }
 
 #[test]
+fn connections_v2_ships_off() {
+    // Kept by name for the test ratchet (Rule 2). The compiled flag ships on for 0.6.0 RC2
+    // (connections_v2_ships_on); what this pins now is that switching v2 off still turns every
+    // service off in a release plan, never falling back to a device-held secret.
+    let off = ConnectionManager::for_tests(Box::new(NoNetwork), tmp("shipsoff").join("none"))
+        .with_v2(false);
+    assert!(ALL_SERVICES.iter().all(|s| !off.is_configured(*s)));
+}
+
+#[test]
 fn connections_v2_ships_on() {
     // 0.6.0 RC2 (owner 2026-12-12, go day; the RC2 walkthrough is the runtime relay proof).
     // Turning it off again takes a deliberate edit here and in release/flags.json.
