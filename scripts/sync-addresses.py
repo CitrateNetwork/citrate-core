@@ -96,6 +96,10 @@ OPTIONAL = [
     # 0.6.0 FLM-CORE-1: the WorkMarket escrow (ceremony genesis). The offers read model stays
     # "not available in this build" until the book carries it.
     "WorkMarket",
+    # Go-day F2 (lead 2026-12-11): every FL contract the network profile pins in flCodePins is in
+    # the app book too, so the FL views name the same contracts the payouts gate checks.
+    "FLRoundVerifier",
+    "DatasetRegistry",
 ]
 
 # CUTOVER B-13: the TOK1B block-0 book. Its marker is the regenerator DeployTok1bGenesis.s.sol writes.

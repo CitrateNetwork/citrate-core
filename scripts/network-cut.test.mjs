@@ -208,23 +208,44 @@ const R1007_CUT = {
   ],
 };
 
-describe("the shipped cut (release/network-cut.json, applied 2026-11-12)", SLOW, () => {
-  it("is the complete r1007 cut, applied: nothing pending, every node target built (0.5.9 adds Linux aarch64), r1007 active", () => {
-    expect(SHIPPED.profile).toBe("r1007");
-    expect(Object.keys(SHIPPED.retire)).toEqual(["r1006"]);
-    expect(SHIPPED).toMatchObject(R1007_CUT);
+// The TOK1B cut (go-day F2, 2026-12-11), each value checked against its source: block 0 and the
+// chain id against rpc.citrate.ai, the chain rev against citrate-chain main (#653, the network cut),
+// the fingerprint against the soak fleet's node and both Linux x86_64 builds (D2), the bootnodes
+// against each host's own node (E5), the book digest against chain contracts/addresses/40204.json
+// at that rev. chainParams come from the node's own start-up line (chain#653 TOK1B_CHAIN_PARAMS).
+const TOK1B_CUT = {
+  genesisHash: "0xe369690404ecbcaeeeca7e9706ee0398e25c8d35e49c9752ff3fa94fdcdff82e",
+  genesisProfile: "tok1b",
+  compiledActivations: true,
+  rpcUrl: "https://rpc.citrate.ai",
+  chainRev: "db6981ac668b3235fa982be22d0b082db23b617d",
+  consensusFingerprint: "0x0f70712e2d86452ffa71f2668c99c07b",
+  addressBookSha256: "1496cef3522f169b6cd517f1ca7e0b8d5286bd2c34e22c7eec079a6337a20655",
+  bootnodes: R1007_CUT.bootnodes,
+};
+
+describe("the shipped cut (release/network-cut.json, the TOK1B cut applied 2026-12-11)", SLOW, () => {
+  it("is the complete TOK1B cut, applied: nothing pending, every node target built, genesis-2026-12 active, r1007 retired", () => {
+    expect(SHIPPED.profile).toBe("genesis-2026-12");
+    expect(Object.keys(SHIPPED.retire)).toEqual(["r1007"]);
+    expect(SHIPPED).toMatchObject(TOK1B_CUT);
     expect(SHIPPED.pending).toEqual({});
-    // 0.5.9 (2026-11-24): Linux aarch64 is built (release.yml dry run 45444734676 on ubuntu-24.04-arm).
     expect(SHIPPED.notBuilt).toBeUndefined();
-    expect(SHIPPED.node["aarch64-unknown-linux-gnu"].runtime_deps_asset).toBe("citrate-aarch64-unknown-linux-gnu-68434069de70");
-    expect(SHIPPED.node["aarch64-apple-darwin"].runtime_deps_asset).toBe("citrate-aarch64-apple-darwin-68434069de70");
-    expect(SHIPPED.node["x86_64-unknown-linux-gnu"].sha256).toMatch(/^[0-9a-f]{64}$/);
+    // The cut's chain parameters are r1007's live values except the legacy validator activation
+    // height, which TOK1B does not have (u64::MAX, an exact integer in the file's text).
+    expect(SHIPPED.chainParams).toMatchObject({ slot_duration_secs: 1, undo_window: 10000, pruning_depth: 10000, ghostdag_k: 18, checkpoint_interval: 50, committee_size: 100, checkpoint_vote_depth: 3 });
+    expect(fs.readFileSync(path.join(repo, "release/network-cut.json"), "utf8")).toMatch(/"validator_activation_height": 18446744073709551615\b/);
+    expect(SHIPPED.node["aarch64-unknown-linux-gnu"].runtime_deps_asset).toBe("citrate-aarch64-unknown-linux-gnu-db6981ac668b");
+    expect(SHIPPED.node["aarch64-apple-darwin"].runtime_deps_asset).toBe("citrate-aarch64-apple-darwin-db6981ac668b");
+    expect(SHIPPED.node["x86_64-unknown-linux-gnu"].sha256).toBe("aa0fc50d717d6ba09bb70f978270eb9ff8d11b672554621bd5547085b9493ddc");
     const prof = JSON.parse(fs.readFileSync(path.join(repo, "src-tauri/network/profiles.json"), "utf8"));
-    expect(prof.active).toBe("r1007");
-    expect(prof.profiles.r1007).toMatchObject({ genesisHash: R1007_CUT.genesisHash, minChainRev: R1007_CUT.chainRev, bootnodes: R1007_CUT.bootnodes, pending: {} });
+    expect(prof.active).toBe("genesis-2026-12");
+    expect(prof.profiles["genesis-2026-12"]).toMatchObject({ genesisHash: TOK1B_CUT.genesisHash, genesisProfile: "tok1b", minChainRev: TOK1B_CUT.chainRev, bootnodes: TOK1B_CUT.bootnodes, pending: {} });
+    expect(prof.nodeGenesisProfiles.tok1b).toEqual({ genesisHash: TOK1B_CUT.genesisHash, nodeDefault: false, compiledActivations: true });
+    expect(prof.profiles.r1007.retired).toMatch(/TOK1B/);
     expect(prof.profiles.r1006.retired).toMatch(/r1007/);
     // The shipped tree passes the release check of the cut (the stand-in RPC answers as the fleet does).
-    setAnswers({ eth_chainId: "0x9d0c", eth_getBlockByNumber: { number: "0x0", hash: R1007_CUT.genesisHash } });
+    setAnswers({ eth_chainId: "0x9d0c", eth_getBlockByNumber: { number: "0x0", hash: TOK1B_CUT.genesisHash } });
     const r = py(["check", "--release", "--root", repo, "--cut-only"]);
     expect(r.code, r.err).toBe(0);
   });
@@ -316,12 +337,18 @@ describe("the shipped cut (release/network-cut.json, applied 2026-11-12)", SLOW,
   });
 });
 
-describe("check-network-profile.sh against r1007", SLOW, () => {
-  it("--release --require-active r1007 passes on this build (the cut is applied)", () => {
-    setAnswers({ eth_chainId: "0x9d0c", eth_getBlockByNumber: { number: "0x0", hash: R1007_CUT.genesisHash } });
-    const r = sh(checkSh, ["--release", "--require-active", "r1007"]);
+describe("check-network-profile.sh against the shipped cut (genesis-2026-12 since the TOK1B reroll)", SLOW, () => {
+  it("--release --require-active genesis-2026-12 passes on this build (the cut is applied)", () => {
+    setAnswers({ eth_chainId: "0x9d0c", eth_getBlockByNumber: { number: "0x0", hash: TOK1B_CUT.genesisHash } });
+    const r = sh(checkSh, ["--release", "--require-active", "genesis-2026-12"]);
     expect(r.code, r.err).toBe(0);
-    expect(r.out).toMatch(/active r1007, release/);
+    expect(r.out).toMatch(/active genesis-2026-12, release/);
+  });
+
+  it("--release --require-active r1007 fails on this build: r1007 is retired by the TOK1B cut", () => {
+    const r = sh(checkSh, ["--release", "--require-active", "r1007"]);
+    expect(r.code).not.toBe(0);
+    expect(r.err).toMatch(/r1007/);
   });
 
   it("--release --require-active r1006 fails on this build: r1006 is retired", () => {
@@ -330,14 +357,14 @@ describe("check-network-profile.sh against r1007", SLOW, () => {
     expect(r.err).toMatch(/r1006/);
   });
 
-  it("a pre-cut build with active flipped to r1007 by hand fails the release check, naming the unset values and the cut", () => {
+  it("a pre-cut build with active flipped to the cut's profile by hand fails the release check, naming the unset values and the cut", () => {
     const p = json("src-tauri/network/profiles.json");
-    p.active = "r1007";
+    p.active = "genesis-2026-12";
     writeJson("src-tauri/network/profiles.json", p);
     const r = sh(checkSh, [
       "--release",
       "--require-active",
-      "r1007",
+      "genesis-2026-12",
       "--profiles",
       path.join(root, "src-tauri/network/profiles.json"),
       "--sidecar",
@@ -730,7 +757,10 @@ describe("notBuilt: a node target this release does not build (owner 2026-11-12)
 // the chain params, the book digest, the node rev and bytes) is a reroll-day input: null, with what
 // sets it, so nothing can be released or applied from it. The shipped cut stays r1007 until the
 // reroll, when the staged file becomes release/network-cut.json and is filled.
-const STAGED_TOK1B = "release/network-cut.tok1b.json";
+// Go-day F2 (2026-12-11): the reroll happened. The staged file, byte for byte as it was before the
+// fill (release/network-cut.tok1b.json at 9915e54d), is kept as fixtures/network-cut/tok1b-staged.json
+// so these tests still prove the staged-to-filled path; the shipped cut is now the filled TOK1B one.
+const STAGED_TOK1B = "fixtures/network-cut/tok1b-staged.json";
 const TOK1B_PENDING = [
   "addressBookSha256",
   "bootnodes",
@@ -747,7 +777,7 @@ const TOK1B_PENDING = [
 // Test-only, distinct from every profile's block 0. Not a real genesis.
 const T_TOK1B_GENESIS = "0x" + "a7".repeat(32);
 
-describe("the staged TOK1B cut (release/network-cut.tok1b.json)", SLOW, () => {
+describe("the staged TOK1B cut (fixtures/network-cut/tok1b-staged.json, as staged before the fill)", SLOW, () => {
   it("targets genesis-2026-12 with node genesis profile tok1b, retires r1007, and leaves every genesis output pending with a reason", () => {
     const staged = JSON.parse(fs.readFileSync(path.join(repo, STAGED_TOK1B), "utf8"));
     expect(staged.profile).toBe("genesis-2026-12");
@@ -767,8 +797,9 @@ describe("the staged TOK1B cut (release/network-cut.tok1b.json)", SLOW, () => {
     expect(staged.pending.chainParams).not.toMatch(/12 s/);
     expect(staged.pending.chainParams).toMatch(/1 s slots/);
     expect(staged.pending.chainParams).toMatch(/--chain-params-log/);
-    // The shipped cut is still r1007's until the reroll.
-    expect(SHIPPED.profile).toBe("r1007");
+    // Since the reroll the shipped cut is the filled TOK1B one (the same profile and genesis profile).
+    expect(SHIPPED.profile).toBe("genesis-2026-12");
+    expect(SHIPPED.genesisProfile).toBe(staged.genesisProfile);
   });
 
   it("is a well-formed cut for the repo's profiles (network-cut.py's own shape rules), never complete", () => {
@@ -789,6 +820,33 @@ describe("the staged TOK1B cut (release/network-cut.tok1b.json)", SLOW, () => {
     const { problems, nulls } = JSON.parse(r.stdout);
     expect(problems).toEqual([]);
     expect([...nulls].sort()).toEqual(TOK1B_PENDING);
+  });
+
+  // LEAD DECISION 2026-12-10: genesis-2026-12 keeps 10,000 blocks on a member node (the chain's
+  // 10,000-block retention and undo window, as r1007), so the cut's retention-fit rule runs for
+  // TOK1B: chain#653's undo_window and pruning_depth of 10,000 fit, more would not.
+  it("the retention-fit rule runs for genesis-2026-12 (memberPruneRetain 10,000)", () => {
+    const profiles = JSON.parse(fs.readFileSync(path.join(repo, "src-tauri/network/profiles.json"), "utf8"));
+    expect(profiles.profiles["genesis-2026-12"].memberPruneRetain).toBe(10000);
+    const tok1b = { ...CANDIDATE.chainParams, undo_window: 10000, pruning_depth: 10000 };
+    const problems = (chainParams) => {
+      const code = [
+        "import importlib.util, json, sys",
+        "sys.dont_write_bytecode = True",
+        `spec = importlib.util.spec_from_file_location("cut", ${JSON.stringify(cutPy)})`,
+        "m = importlib.util.module_from_spec(spec); spec.loader.exec_module(m)",
+        `staged = json.load(open(${JSON.stringify(path.join(repo, STAGED_TOK1B))}))`,
+        `staged["chainParams"] = json.loads(${JSON.stringify(JSON.stringify(chainParams))})`,
+        `profiles = json.load(open(${JSON.stringify(path.join(repo, "src-tauri/network/profiles.json"))}))`,
+        "print(json.dumps(m.shape_problems(staged, profiles)))",
+      ].join("\n");
+      const r = spawnSync("python3", ["-I", "-c", code], { env: env(), encoding: "utf8" });
+      expect(r.status, r.stderr).toBe(0);
+      return JSON.parse(r.stdout).filter((p) => /memberPruneRetain/.test(p));
+    };
+    expect(problems(tok1b)).toEqual([]);
+    expect(problems({ ...tok1b, undo_window: 10001 })).toEqual([expect.stringMatching(/undo_window 10001.*genesis-2026-12.*memberPruneRetain 10000/)]);
+    expect(problems({ ...tok1b, pruning_depth: 20000 })).toEqual([expect.stringMatching(/pruning_depth 20000.*genesis-2026-12.*memberPruneRetain 10000/)]);
   });
 
   it("a malformed staged cut is caught by the same rules (negative control)", () => {

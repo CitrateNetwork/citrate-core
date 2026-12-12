@@ -563,6 +563,12 @@ pr-1604 src/shell/flags.gen.ts
 pr-1604 src/shell/session/sensitiveData.test.ts
 pr-1604 src/shell/session/sensitiveData.ts
 
+# L0-WP09r the 0.6.0 TOK1B network cut, app-crate half (lead decision 2026-12-10: AR-L0-WP09r,
+# branch feat/v60-l0-wp09r-network-cut; supersedes core#1650). The in-app STARK membership prover
+# (B21) seals the member seed under its own L9 seal domain (MEMBER_SEED, CITRMSD, its own HKDF
+# info) next to the other app domains; one constant + its entry in the test-only DOMAINS list.
+l0-wp09r src-tauri/src/lanes/l9/pqc_seal.rs
+
 # L0-WP05z devnet QA flavour (owner ask 2026-12-09: test the 0.6.0 Core UI against a throwaway
 # devnet on the owner's Mac; supersedes core#1639). One constant per file moves from the literal
 # release keychain service to kit::flavor::KEYRING_SERVICE, which is byte-identical in a release

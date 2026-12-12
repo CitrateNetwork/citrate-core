@@ -127,21 +127,28 @@ describe("ci/characterization.json (the LQ manifest)", () => {
 });
 
 describe(".gitleaks.toml (the netKey exception)", () => {
-  // The fixtures' netKey is the public r1007 genesis hash. A 64-hex value is also the shape of a
-  // raw private key, so the exception must pin that literal hash, never a 64-hex character class.
+  // The fixtures' netKey is the public genesis hash of the active network: r1007 before the TOK1B
+  // reroll (still in history), TOK1B since the re-record at the reroll (go-day 2026-12-11). A 64-hex
+  // value is also the shape of a raw private key, so the exception must pin those two literal
+  // hashes, never a 64-hex character class.
   const R1007_GENESIS = "0xcf68634502b4fca1e977ac8dd35aa006bb40c04208d5cd55f1c2b508bba96631";
-  it("pins the literal r1007 genesis hash, and it is the only netKey the fixtures hold", () => {
+  const TOK1B_GENESIS = "0xe369690404ecbcaeeeca7e9706ee0398e25c8d35e49c9752ff3fa94fdcdff82e";
+  it("pins the literal r1007 and TOK1B genesis hashes, and the TOK1B one is the only netKey the fixtures hold", () => {
     const toml = readFileSync(join(ROOT, ".gitleaks.toml"), "utf8");
     const entry = toml.split("[[allowlists]]").find((e) => e.includes("netKey"));
     expect(entry).toBeDefined();
-    expect(entry).toContain(R1007_GENESIS);
+    expect(entry).toContain(R1007_GENESIS.slice(2));
+    expect(entry).toContain(TOK1B_GENESIS.slice(2));
     expect(entry).not.toMatch(/\[0-9a-f\]\{64\}/);
+    expect(entry).not.toMatch(/\[0-9a-fA-F\]|\\w|\.\*/);
     const keys = new Set();
     for (const f of readdirSync(join(ROOT, "fixtures/seams"))) {
       const text = readFileSync(join(ROOT, "fixtures/seams", f), "utf8");
       for (const m of text.matchAll(/"netKey": "(0x[0-9a-f]+)"/g)) keys.add(m[1]);
     }
-    expect([...keys]).toEqual([R1007_GENESIS]);
+    // Since the re-record the fixtures hold the TOK1B genesis only (the 0.5.9 save's r1007 stamp is
+    // in its input, never a netKey line of a snapshot).
+    expect([...keys]).toEqual([TOK1B_GENESIS]);
   });
 });
 

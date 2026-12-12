@@ -1,9 +1,13 @@
 // 0.5.4 Hermes x FL WP-H10: the payout tools, shipped dark behind core's Rust payouts gate (#736).
-// The r1007 and dark states go through the store's real handleTool; the open state (test-only:
-// no shipped profile opens payouts) drives the module with core's shapes. Offers here are
+// The r1007 (fixture book) and dark states go through the store's real handleTool, and so does the
+// shipped TOK1B state (0.6.0: WorkMarket pinned, the profile opens payouts); the open state drives the
+// module with core's shapes. Offers here are
 // TEST-ONLY fixtures. Written red-first.
 import { describe, it, expect, vi, afterEach, beforeEach } from "vitest";
-import realBook from "../../src-tauri/addresses/40204.json";
+import shippedBook from "../../src-tauri/addresses/40204.json";
+// The r1007 book as 0.5.x shipped it (no WorkMarket): the not-live state. The shipped TOK1B book
+// (0.6.0) pins WorkMarket and FederatedRoundLedger.
+import realBook from "../fl/fixtures/r1007-book.json";
 import { store } from "../shell/store";
 import { AGENT_TOOLS, READ_ONLY_AGENT_TOOLS, type ToolCall } from "./harness";
 import { annotationFor } from "./toolAnnotations";
@@ -65,10 +69,24 @@ describe("schemas and annotations", () => {
 });
 
 describe("the gate, through handleTool", () => {
-  it("on this network every tool says WorkMarket is not available and proposes nothing", async () => {
+  it("on the r1007 book every tool says WorkMarket is not available and proposes nothing", async () => {
     vi.spyOn(store, "flNetworkState").mockImplementation(today);
     const propose = vi.spyOn(store, "proposeContractCall");
     for (const n of ALL) expect(await store.handleTool(call(n, { offerId: 1 }), "m1", noop)).toMatch(/WorkMarket is not available yet on this network/);
+    expect(propose).not.toHaveBeenCalled();
+  });
+
+  it("on this network (the shipped TOK1B book) no tool says WorkMarket is not available: each reads it, and proposes nothing without a read", async () => {
+    vi.spyOn(store, "flNetworkState").mockImplementation(() => readFlNetworkState(shippedBook, reads));
+    const propose = vi.spyOn(store, "proposeContractCall");
+    const outs = new Map<string, string>();
+    for (const n of ALL) outs.set(n, await store.handleTool(call(n, { offerId: 1 }), "m1", noop));
+    for (const o of outs.values()) expect(o).not.toMatch(/WorkMarket is not available yet on this network/);
+    // No desktop node in the test: every read fails closed with why, and nothing is proposed.
+    expect(outs.get("fl_payouts_list")).toBe("Payouts: — (reading a contract needs the desktop node (no chain in web/dev))");
+    expect(outs.get("fl_withdraw_propose")).toBe("couldn't read your pull balance, so nothing was proposed: reading a contract needs the desktop node (no chain in web/dev)");
+    expect(outs.get("fl_claim_propose")).toBe("couldn't read your payouts, so nothing was proposed: reading a contract needs the desktop node (no chain in web/dev)");
+    expect(outs.get("fl_dispute_propose")).toBe("couldn't read your payouts, so nothing was proposed: reading a contract needs the desktop node (no chain in web/dev)");
     expect(propose).not.toHaveBeenCalled();
   });
 
@@ -82,7 +100,7 @@ describe("the gate, through handleTool", () => {
     expect(propose).not.toHaveBeenCalled();
   });
 
-  it("the gate opens the tools even though no shipped profile sets the flag", async () => {
+  it("the gate opens the tools whatever the profile flag says (core's gate is authoritative)", async () => {
     const out = await runFlPayoutTool("fl_payouts_list", {}, deps(work([], [], SALT), { networkState: gated(true) }));
     expect(out.result).toContain("Pull balance, ready to withdraw: 1");
   });

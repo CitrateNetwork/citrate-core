@@ -603,7 +603,7 @@ def cmd_check(a) -> None:
         miss = unset(p)
         cut = cut_profile()
         if miss:
-            how = ("the r1007 cut: fill release/network-cut.json, then scripts/network-cut.py apply"
+            how = (f"the {active} network cut: fill release/network-cut.json, then scripts/network-cut.py apply"
                    if cut == active else "scripts/fill-network-profile.sh")
             errors.append(
                 f"active profile {active} has unset values {miss}; a release build must not ship "

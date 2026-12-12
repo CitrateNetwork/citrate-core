@@ -325,13 +325,29 @@ mod tests {
         s.len() == 42 && s.starts_with("0x") && s[2..].chars().all(|c| c.is_ascii_hexdigit())
     }
 
+    /// TOK1B reroll (genesis-2026-12): the shipped book is the TOK1B block-0 book, so the r1007-only
+    /// pins read empty ("not on this network") and every pin this build reads from it is a
+    /// well-formed, non-zero address.
     #[test]
     fn every_pin_is_a_well_formed_address_and_none_is_zero() {
+        assert_eq!(book().book_kind.as_deref(), Some("tok1b"));
         for (name, addr) in [
             ("CitrateMemberSBT", citrate_member_sbt()),
             ("MembershipStakeVault", membership_stake_vault()),
             ("ValidatorRegistry", validator_registry()),
             ("CitrateWalletFactory", citrate_wallet_factory()),
+            ("ContributionAccounting", contribution_accounting()),
+        ] {
+            assert_eq!(
+                addr, "",
+                "{name} is an r1007 contract; the TOK1B book has none"
+            );
+        }
+        for (name, addr) in [
+            ("ModelRegistry", model_registry()),
+            ("WorkMarket", work_market().unwrap_or("")),
+            ("AgentSBT", agent_sbt().unwrap_or("")),
+            ("OrganizationSBT", organization_sbt().unwrap_or("")),
         ] {
             assert!(
                 is_address(addr),
@@ -430,11 +446,13 @@ mod tests {
         );
     }
 
+    /// TOK1B reroll: ContributionAccounting is an r1007 contract the TOK1B block 0 does not carry,
+    /// so the accessor reads empty (every claim reader fails closed on it), exactly as the book says.
     #[test]
     fn contribution_accounting_is_pinned_from_the_book() {
-        let a = contribution_accounting();
-        assert!(is_address(a), "{a}");
-        assert_eq!(a, a.to_ascii_lowercase());
+        let raw: serde_json::Value = serde_json::from_str(BOOK_JSON).expect("embedded book parses");
+        assert!(raw["addresses"].get("ContributionAccounting").is_none());
+        assert_eq!(contribution_accounting(), "");
     }
 
     #[test]
@@ -521,9 +539,13 @@ mod tests {
         set_thread_test_book(&json).expect("a book without IPFSIncentivesV3 parses");
         assert_eq!(ipfs_incentives_v3(), None);
         clear_thread_test_book();
-        assert!(
-            ipfs_incentives_v3().is_some_and(is_address),
-            "the embedded book pins it"
+        // The shipped TOK1B book is such a book: it has no IPFSIncentivesV3 entry.
+        let raw: serde_json::Value = serde_json::from_str(BOOK_JSON).expect("embedded book parses");
+        assert!(raw["addresses"].get("IPFSIncentivesV3").is_none());
+        assert_eq!(
+            ipfs_incentives_v3(),
+            None,
+            "the embedded TOK1B book leaves it out"
         );
     }
 
@@ -567,12 +589,21 @@ mod tests {
     /// was generated from a partial/garbled source.
     #[test]
     fn pins_are_distinct() {
-        let all = [
-            citrate_member_sbt(),
-            membership_stake_vault(),
-            validator_registry(),
-            citrate_wallet_factory(),
-        ];
+        // Every entry the shipped (TOK1B) book carries, not only the ones this module reads.
+        let raw: serde_json::Value = serde_json::from_str(BOOK_JSON).expect("embedded book parses");
+        let all: Vec<&str> = raw["addresses"]
+            .as_object()
+            .expect("addresses map")
+            .values()
+            .map(|v| v.as_str().expect("address string"))
+            .collect();
+        // 12 + FLRoundVerifier and DatasetRegistry: the app book carries every FL contract the
+        // profile's flCodePins pin (lead 2026-12-11).
+        assert_eq!(
+            all.len(),
+            14,
+            "the TOK1B book pins 14 contracts for this app"
+        );
         for i in 0..all.len() {
             for j in (i + 1)..all.len() {
                 assert_ne!(

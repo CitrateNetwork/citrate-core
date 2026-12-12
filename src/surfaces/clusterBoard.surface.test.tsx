@@ -14,6 +14,8 @@ import type { Store } from "../shell/store";
 import type { ClusterPeer, Group, MeshStatus } from "../bridge/domains";
 import type { FleetApi, FleetDevice } from "../bridge/tauri/fleet";
 import { NO_ROUNDS_REASON, GIB } from "./clusterBoard";
+import shippedBook from "../../src-tauri/addresses/40204.json";
+import r1007Book from "../fl/fixtures/r1007-book.json";
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 
@@ -162,9 +164,13 @@ describe("Groups › Cluster board (StateMatrix: Cluster)", () => {
     expect(byTest("cluster-selected")?.textContent).toContain(NOT_REPORTED_REASON);
   });
 
-  it("Today: eligibility is Not known because Group rounds are not live, with this machine's receipt", async () => {
+  it("Today (the r1007 book, no WorkMarket): eligibility is Not known because Group rounds are not live, with this machine's receipt", async () => {
     stubBridge([], MESH_ON);
-    await mount(fleet());
+    // The today state is the r1007 book (0.5.x); the shipped TOK1B book pins WorkMarket (0.6.0).
+    const reads = { codeSize: async () => 100, viewCall: async () => "0x" + "0".repeat(64) };
+    const store = { toast: () => {}, linkThisDevice: vi.fn(), clearPendingPairLink: vi.fn() } as unknown as Store;
+    await act(async () => root.render(<Cluster store={store} s={freshState("p1")} fleet={fleet()} desktop flNetwork={{ book: r1007Book, reads }} />));
+    for (let i = 0; i < 4; i++) await act(async () => new Promise((r) => setTimeout(r, 0)));
     const e = byTest("cluster-eligibility")!;
     expect(e.getAttribute("data-kind")).toBe("unknown");
     expect(e.textContent).toContain(NO_ROUNDS_REASON);
@@ -187,6 +193,17 @@ describe("Groups › Cluster board (StateMatrix: Cluster)", () => {
     const reads = { codeSize: async () => 100, viewCall: async () => "0x" + "0".repeat(64) };
     const store = { toast: () => {}, linkThisDevice: vi.fn(), clearPendingPairLink: vi.fn() } as unknown as Store;
     await act(async () => root.render(<Cluster store={store} s={freshState("p1")} fleet={fleet()} desktop flNetwork={{ book, reads }} />));
+    for (let i = 0; i < 4; i++) await act(async () => new Promise((r) => setTimeout(r, 0)));
+    const e = byTest("cluster-eligibility")!;
+    expect(e.textContent).toContain("No open round's requirements have been read");
+    expect(e.textContent).not.toContain(NO_ROUNDS_REASON);
+  });
+
+  it("the shipped TOK1B book (WorkMarket and FRL pinned, code at both): it does not say rounds are not live", async () => {
+    stubBridge([], MESH_ON);
+    const reads = { codeSize: async () => 100, viewCall: async () => "0x" + "0".repeat(64) };
+    const store = { toast: () => {}, linkThisDevice: vi.fn(), clearPendingPairLink: vi.fn() } as unknown as Store;
+    await act(async () => root.render(<Cluster store={store} s={freshState("p1")} fleet={fleet()} desktop flNetwork={{ book: shippedBook, reads }} />));
     for (let i = 0; i < 4; i++) await act(async () => new Promise((r) => setTimeout(r, 0)));
     const e = byTest("cluster-eligibility")!;
     expect(e.textContent).toContain("No open round's requirements have been read");

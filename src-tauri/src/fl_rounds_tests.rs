@@ -559,7 +559,14 @@ fn env_override_wins_and_is_labelled() {
     assert_eq!(c.source, CoordinatorSource::Invalid);
     assert_eq!(c.url, None);
     let empty = fl_with_store("env-empty");
+    // With no env and no setting, the shipped TOK1B profile's published coordinator is used.
     let c = resolve_coordinator(&empty, None);
+    assert_eq!(c.source, CoordinatorSource::Profile);
+    assert_eq!(c.url.as_deref(), Some("https://fl.citrate.ai"));
+    assert_eq!(c.operator.as_deref(), Some("Citrate"));
+    assert_eq!(c.operator_address.as_deref(), Some("0xd76a68a7d491fde6404b5f2ce596382f146b398c"));
+    // A network that publishes none leaves the source None.
+    let c = resolve_coordinator_with(&empty, None, Err(crate::network_profile::FL_COORDINATOR_PENDING.into()));
     assert_eq!(c.source, CoordinatorSource::None);
 }
 

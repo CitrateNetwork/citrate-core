@@ -231,6 +231,8 @@ commands.allow = [
   "local_data_delete",
   "agent_sbt_status",
   "agent_sbt_mint",
+  "membership_stark_identity",
+  "membership_stark_identity_create",
   "ipfs_start",
   "open_external",
   "wallet_activity",

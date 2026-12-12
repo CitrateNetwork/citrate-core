@@ -364,3 +364,14 @@ dafa6795de5ee31dd813cc14e113f7d1071318af853c9ac702a0e3ebc35557cd  node-agent-aar
 # Owner-approved upload (new names only), verified by download.
 15a4853914857636e70334822dd5cb149b6f9f0102a7b8976b6ee1b354e7ad51  node-agent-x86_64-pc-windows-msvc-0148b013616d
 f94c70cee6e0a614add9504b84f1301b0de127f86742d4e7e016236fb7723ca6  node-agent-x86_64-pc-windows-msvc-0148b013616d.PROVENANCE.txt
+# genesis-2026-12 network cut (scripts/network-cut.py): citrate is citrate-chain db6981ac668b (MIN_CHAIN_REV, the node rev for the genesis-2026-12 network); each node build's PROVENANCE record ships next to its bytes.
+b664e3801b556a98297dda14ef89ca17badad28feda42cb1cc1d5ed59d214ef8  citrate-aarch64-apple-darwin-db6981ac668b
+cf81835316891d1afe060b8b6ae3d45dad66c36f76ce501207c762707a89184a  citrate-aarch64-unknown-linux-gnu-db6981ac668b
+75cf11feb93f00d55904996ddb094212ee282e7cf2c1f3220e8ee43815c4d8b8  citrate-aarch64-apple-darwin-db6981ac668b.PROVENANCE.txt
+2d8e4efe0639a612ef7b5d8414ae43b427ad96a8555e364656d39f9ddd8f7712  citrate-x86_64-unknown-linux-gnu-db6981ac668b.PROVENANCE.txt
+542a437a5a16735a89d3eae850bd3a0da27fcd8b11df20183f87507bea7c294d  citrate-aarch64-unknown-linux-gnu-db6981ac668b.PROVENANCE.txt
+# genesis-2026-12 Windows x64 node (x86_64-pc-windows-msvc): citrate-chain db6981ac668b built by release-windows.yml run 48855607446
+# (job "sidecar citrate-node", windows-2022 image win22/20261207.389.1, on the never-merged scratch branch go/node-bytes-db6981ac668b,
+# go-day D4), with its PROVENANCE record; uploaded with no --clobber and verified by download (B17).
+304bf21552cb948db33bec25d340596c64883bf198c23b37ce177166a8a8f75f  citrate-x86_64-pc-windows-msvc-db6981ac668b
+bef7fd0a1fb4875cb94c2de13e12aa7915db9a2c523577056e5fdf969d3d1e76  citrate-x86_64-pc-windows-msvc-db6981ac668b.PROVENANCE.txt

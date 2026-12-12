@@ -4,15 +4,30 @@
 
 const ADDR: &str = "0x2655D9fbbe599e75ff6e53790f99ebc9a20c93bf";
 
-/// The embedded profiles with `"flCoordinator": <coordinator>` spliced into every profile that
-/// names the 40204 address book (the active one among them); `None` = no key at all.
+/// The embedded profiles JSON with `"flCoordinator": <coordinator>` (raw JSON text, spliced as
+/// is, so a malformed value reaches the parser) in every profile that names the 40204 address
+/// book, replacing any it already has (the shipped TOK1B profile publishes one); `None` = no key.
+fn coordinator_profiles_json(coordinator: Option<&str>) -> String {
+    const SLOT: &str = "\"__fl_coordinator_slot__\"";
+    let mut v: serde_json::Value = serde_json::from_str(PROFILES_JSON).expect("embedded profiles");
+    for (_, p) in v["profiles"].as_object_mut().expect("profiles").iter_mut() {
+        if p["addressBook"] == "addresses/40204.json" {
+            let p = p.as_object_mut().expect("profile");
+            p.remove("flCoordinator");
+            if coordinator.is_some() {
+                p.insert("flCoordinator".into(), serde_json::json!("__fl_coordinator_slot__"));
+            }
+        }
+    }
+    let text = serde_json::to_string_pretty(&v).expect("serializes");
+    match coordinator {
+        Some(c) => text.replace(SLOT, c),
+        None => text,
+    }
+}
+
 fn with_coordinator_json(coordinator: Option<&str>) -> NetworkProfile {
-    let marker = "\"addressBook\": \"addresses/40204.json\"";
-    let json = if let Some(coordinator) = coordinator {
-        PROFILES_JSON.replace(marker, &format!("\"flCoordinator\": {coordinator},\n{marker}"))
-    } else {
-        PROFILES_JSON.to_string()
-    };
+    let json = coordinator_profiles_json(coordinator);
     let (active, all) = parse(&json).expect("parses");
     all.into_iter().find(|p| p.id == active).expect("active")
 }
@@ -32,11 +47,35 @@ fn a_profile_without_a_coordinator_parses_as_none_with_the_pending_reason() {
         FL_COORDINATOR_PENDING,
         "coordinator not published for this network yet"
     );
-    // Every embedded profile has none today (the value arrives with L8-WP25).
+    // The shipped TOK1B soak profile (genesis-2026-12, the active one) publishes the FL
+    // coordinator with its ML-DSA-65 catalogue key (the H8a pq-keygen output, go-day 2026-12-11:
+    // keccak256 0x6dfff23c...44b2, the coordinator unit's OPERATOR_MLDSA_PUB_KECCAK); every other
+    // embedded profile has none.
+    let raw: serde_json::Value = serde_json::from_str(PROFILES_JSON).expect("profiles");
+    let key = raw["profiles"]["genesis-2026-12"]["flCoordinator"]["operatorMldsaPub"]
+        .as_str()
+        .expect("the soak profile pins the catalogue key")
+        .to_string();
+    assert_eq!(key.len(), 2 + 2 * 1952);
+    let key_bytes = hex::decode(&key[2..]).expect("hex key");
+    assert_eq!(
+        format!("0x{}", hex::encode(<sha3::Keccak256 as sha3::Digest>::digest(&key_bytes))),
+        "0x6dfff23cd72ef24afaba1aab9f33e9e6db76eceabc0e87f6341f18213ca044b2"
+    );
+    let soak = FlCoordinator {
+        url: "https://fl.citrate.ai".into(),
+        operator: "Citrate".into(),
+        operator_address: "0xd76a68a7d491fde6404b5f2ce596382f146b398c".into(),
+        operator_mldsa_pub: Some(key),
+    };
     for p in profiles().expect("profiles") {
-        assert_eq!(p.fl_coordinator(), Err(FL_COORDINATOR_PENDING.to_string()), "{}", p.id);
+        if p.id == "genesis-2026-12" {
+            assert_eq!(p.fl_coordinator(), Ok(soak.clone()), "{}", p.id);
+        } else {
+            assert_eq!(p.fl_coordinator(), Err(FL_COORDINATOR_PENDING.to_string()), "{}", p.id);
+        }
     }
-    assert_eq!(active_fl_coordinator(), Err(FL_COORDINATOR_PENDING.to_string()));
+    assert_eq!(active_fl_coordinator(), Ok(soak));
     // It is not a network value: a profile without it is still ready.
     assert!(p.ready().is_ok());
 }
@@ -59,8 +98,7 @@ fn a_malformed_coordinator_is_refused() {
         format!(r#"{{"url": "https://c.example.org", "operator": "x", "operatorAddress": "{ADDR}", "extra": 1}}"#),
         r#"{"url": "https://c.example.org", "operator": "x"}"#.to_string(),
     ] {
-        let marker = "\"addressBook\": \"addresses/40204.json\"";
-        let json = PROFILES_JSON.replace(marker, &format!("\"flCoordinator\": {bad},\n{marker}"));
+        let json = coordinator_profiles_json(Some(&bad));
         assert!(matches!(parse(&json), Err(ProfileError::Malformed(_))), "{bad}");
     }
     // Values that only look set are refused by the accessor, naming the field.

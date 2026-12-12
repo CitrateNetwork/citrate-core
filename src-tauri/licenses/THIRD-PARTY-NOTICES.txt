@@ -8,9 +8,9 @@ scripts/third-party-notices.mjs from release/notices.json; do not edit by hand.
 Targets: aarch64-apple-darwin, x86_64-unknown-linux-gnu, aarch64-unknown-linux-gnu, x86_64-pc-windows-msvc
 
 Components:
-  app: citrate-core@29eb1b193b5ba9d7538a2b36c8449fa55ca0e5ef, cargo-about 0.9.2, aarch64-apple-darwin, x86_64-unknown-linux-gnu, aarch64-unknown-linux-gnu, x86_64-pc-windows-msvc, 572 third-party packages
-  app-webview: citrate-core@29eb1b193b5ba9d7538a2b36c8449fa55ca0e5ef, vite 7.3.6 build (vite.config.ts), 987 bundled modules and assets, 23 third-party packages
-  citrate-node: citrate-chain@68434069de707e8454a1313a1f2e20ba449300f5, cargo-about 0.9.2, aarch64-apple-darwin, x86_64-unknown-linux-gnu, aarch64-unknown-linux-gnu, x86_64-pc-windows-msvc, 495 third-party packages
+  app: citrate-core@e69ef9b31a71cd83cb09e6fba533754b1bfdfd7b, cargo-about 0.9.2, aarch64-apple-darwin, x86_64-unknown-linux-gnu, aarch64-unknown-linux-gnu, x86_64-pc-windows-msvc, 588 third-party packages
+  app-webview: citrate-core@e69ef9b31a71cd83cb09e6fba533754b1bfdfd7b, vite 7.3.6 build (vite.config.ts), 989 bundled modules and assets, 23 third-party packages
+  citrate-node: citrate-chain@db6981ac668b3235fa982be22d0b082db23b617d, cargo-about 0.9.2, aarch64-apple-darwin, x86_64-unknown-linux-gnu, aarch64-unknown-linux-gnu, x86_64-pc-windows-msvc, 521 third-party packages
   cluster-daemon: citrate-cluster@88056aae3ff594ea2227c5e73c809629f0f97130, cargo-about 0.9.2, aarch64-apple-darwin, x86_64-unknown-linux-gnu, aarch64-unknown-linux-gnu, x86_64-pc-windows-msvc, 257 third-party packages
   comms-member-daemon: citrate-comms@6386e5710fae88ba98360fa289035cf5b00a7b45, cargo-about 0.9.2, aarch64-apple-darwin, x86_64-unknown-linux-gnu, aarch64-unknown-linux-gnu, x86_64-pc-windows-msvc, 245 third-party packages
   hermes-sidecar: citrate-agent-runtime@e8008c363916f81b88f046be107d53de1102bac6, cargo-about 0.9.2, aarch64-apple-darwin, x86_64-unknown-linux-gnu, aarch64-unknown-linux-gnu, x86_64-pc-windows-msvc, 534 third-party packages
@@ -30,6 +30,7 @@ agent-client-protocol-schema 1.22.0  Apache-2.0  [T2]  https://github.com/agentc
 aho-corasick 1.1.4  Unlicense OR MIT  [T3]  https://github.com/BurntSushi/aho-corasick
 alloc-no-stdlib 2.0.4  BSD-3-Clause  [T4]  https://github.com/dropbox/rust-alloc-no-stdlib
 alloc-stdlib 0.2.4  BSD-3-Clause  [T4]  https://github.com/dropbox/rust-alloc-no-stdlib
+allocator-api2 0.2.21  MIT OR Apache-2.0  [T1]  https://github.com/zakarumych/allocator-api2
 anyhow 1.0.103  MIT OR Apache-2.0  [T1]  https://github.com/dtolnay/anyhow
 argon2 0.5.3  MIT OR Apache-2.0  [T1]  https://github.com/RustCrypto/password-hashes/tree/master/argon2
 arrayvec 0.7.8  MIT OR Apache-2.0  [T1]  https://github.com/bluss/arrayvec
@@ -80,11 +81,13 @@ cargo-platform 0.1.9  MIT OR Apache-2.0  [T1]  https://github.com/rust-lang/carg
 cargo_metadata 0.19.2  MIT  [T1]  https://github.com/oli-obk/cargo_metadata
 cfb 0.7.3  MIT  [T8]  https://github.com/mdsteele/rust-cfb
 cfg-if 1.0.4  MIT OR Apache-2.0  [T1]  https://github.com/rust-lang/cfg-if
+chacha20 0.10.2  MIT OR Apache-2.0  [T1]  https://github.com/RustCrypto/stream-ciphers
 chacha20 0.9.1  Apache-2.0 OR MIT  [T1]  https://github.com/RustCrypto/stream-ciphers
 chacha20poly1305 0.10.1  Apache-2.0 OR MIT  [T1]  https://github.com/RustCrypto/AEADs/tree/master/chacha20poly1305
 chrono 0.4.45  MIT OR Apache-2.0  [T8]  https://github.com/chronotope/chrono
 cipher 0.4.4  MIT OR Apache-2.0  [T1]  https://github.com/RustCrypto/traits
 cmov 0.5.4  Apache-2.0 OR MIT  [T1]  https://github.com/RustCrypto/utils
+cobs 0.3.0  MIT OR Apache-2.0  [T1]  https://github.com/jamesmunns/cobs.rs
 concurrent-queue 2.5.0  Apache-2.0 OR MIT  [T1]  https://github.com/smol-rs/concurrent-queue  (on x86_64-unknown-linux-gnu, aarch64-unknown-linux-gnu only)
 const-oid 0.10.3  Apache-2.0 OR MIT  [T1]  https://github.com/RustCrypto/formats
 const-oid 0.9.6  Apache-2.0 OR MIT  [T1]  https://github.com/RustCrypto/formats/tree/master/const-oid
@@ -103,8 +106,10 @@ crc 3.4.0  MIT OR Apache-2.0  [T8]  https://github.com/mrhooray/crc-rs.git
 crc-catalog 2.5.0  MIT OR Apache-2.0  [T8]  https://github.com/akhilles/crc-catalog.git
 crc32fast 1.5.0  MIT OR Apache-2.0  [T8]  https://github.com/srijs/rust-crc32fast
 crossbeam-channel 0.5.16  MIT OR Apache-2.0  [T3]  https://github.com/crossbeam-rs/crossbeam
+crossbeam-deque 0.8.8  MIT OR Apache-2.0  [T3]  https://github.com/crossbeam-rs/crossbeam
+crossbeam-epoch 0.9.21  MIT OR Apache-2.0  [T3]  https://github.com/crossbeam-rs/crossbeam
 crossbeam-utils 0.8.22  MIT OR Apache-2.0  [T3]  https://github.com/crossbeam-rs/crossbeam
-crunchy 0.2.4  MIT  [T3]  https://github.com/eira-fransham/crunchy  (on x86_64-unknown-linux-gnu, aarch64-unknown-linux-gnu only)
+crunchy 0.2.4  MIT  [T3]  https://github.com/eira-fransham/crunchy
 crypto-bigint 0.5.5  Apache-2.0 OR MIT  [T1]  https://github.com/RustCrypto/crypto-bigint
 crypto-common 0.1.7  MIT OR Apache-2.0  [T1]  https://github.com/RustCrypto/traits
 crypto-common 0.2.2  MIT OR Apache-2.0  [T1]  https://github.com/RustCrypto/traits
@@ -148,6 +153,7 @@ ed25519 2.2.3  Apache-2.0 OR MIT  [T1]  https://github.com/RustCrypto/signatures
 ed25519 3.0.0  Apache-2.0 OR MIT  [T1]  https://github.com/RustCrypto/signatures
 ed25519-dalek 2.2.0  BSD-3-Clause  [T4]  https://github.com/dalek-cryptography/curve25519-dalek/tree/main/ed25519-dalek
 ed25519-dalek 3.0.0  BSD-3-Clause  [T4]  https://github.com/dalek-cryptography/curve25519-dalek/tree/main/ed25519-dalek
+either 1.18.0  MIT OR Apache-2.0  [T1]  https://github.com/rayon-rs/either
 elliptic-curve 0.13.8  Apache-2.0 OR MIT  [T1]  https://github.com/RustCrypto/traits/tree/master/elliptic-curve
 embed_plist 1.2.2  MIT OR Apache-2.0  [T8]  https://github.com/nvzqz/embed-plist-rs  (on aarch64-apple-darwin only)
 endi 1.1.1  MIT  [T1]  https://github.com/zeenix/endi  (on x86_64-unknown-linux-gnu, aarch64-unknown-linux-gnu only)
@@ -245,6 +251,7 @@ interprocess 2.4.4  0BSD OR Apache-2.0  [T2]  https://github.com/kotauskas/inter
 ipnet 2.12.0  MIT OR Apache-2.0  [T1]  https://github.com/krisprice/ipnet
 is-docker 0.2.0  MIT  [T8]  https://github.com/TheLarkInn/is-docker  (on x86_64-unknown-linux-gnu, aarch64-unknown-linux-gnu only)
 is-wsl 0.4.0  MIT  [T8]  https://github.com/TheLarkInn/is-wsl  (on x86_64-unknown-linux-gnu, aarch64-unknown-linux-gnu only)
+itertools 0.15.0  MIT OR Apache-2.0  [T1]  https://github.com/rust-itertools/itertools
 itoa 1.0.18  MIT OR Apache-2.0  [T1]  https://github.com/dtolnay/itoa
 javascriptcore-rs 1.1.2  MIT  [T3]  https://github.com/tauri-apps/javascriptcore-rs  (on x86_64-unknown-linux-gnu, aarch64-unknown-linux-gnu only)
 javascriptcore-rs-sys 1.1.1  MIT  [T3]  https://github.com/tauri-apps/javascriptcore-rs  (on x86_64-unknown-linux-gnu, aarch64-unknown-linux-gnu only)
@@ -275,6 +282,7 @@ libcrux-traits 0.0.10  Apache-2.0  [T2]  https://github.com/cryspen/libcrux
 libcrux-traits 0.0.8  Apache-2.0  [T2]  https://github.com/cryspen/libcrux
 libdbus-sys 0.2.7  Apache-2.0 OR MIT  [T17, T1]  https://github.com/diwic/dbus-rs  (on x86_64-unknown-linux-gnu, aarch64-unknown-linux-gnu only)
 libloading 0.7.4  ISC  [T18]  https://github.com/nagisa/rust_libloading/  (on x86_64-unknown-linux-gnu, aarch64-unknown-linux-gnu only)
+libm 0.2.16  MIT  [T8]  https://github.com/rust-lang/compiler-builtins
 linux-raw-sys 0.12.1  Apache-2.0 WITH LLVM-exception OR Apache-2.0 OR MIT  [T1]  https://github.com/sunfishcode/linux-raw-sys  (on x86_64-unknown-linux-gnu, aarch64-unknown-linux-gnu only)
 litemap 0.8.2  Unicode-3.0  [T16]  https://github.com/unicode-org/icu4x
 lock_api 0.4.14  MIT OR Apache-2.0  [T1]  https://github.com/Amanieu/parking_lot
@@ -296,6 +304,7 @@ new_debug_unreachable 1.0.6  MIT  [T1]  https://github.com/mbrubeck/rust-debug-u
 nix 0.31.3  MIT  [T3]  https://github.com/nix-rust/nix  (on aarch64-apple-darwin, x86_64-unknown-linux-gnu, aarch64-unknown-linux-gnu only)
 notify-rust 4.18.2  MIT OR Apache-2.0  [T8]  https://github.com/hoodie/notify-rust
 num-bigint 0.4.8  MIT OR Apache-2.0  [T1]  https://github.com/rust-num/num-bigint
+num-bigint 0.5.1  MIT OR Apache-2.0  [T1]  https://github.com/rust-num/num-bigint
 num-conv 0.2.2  MIT OR Apache-2.0  [T1]  https://github.com/jhpratt/num-conv
 num-integer 0.1.46  MIT OR Apache-2.0  [T1]  https://github.com/rust-num/num-integer
 num-traits 0.2.19  MIT OR Apache-2.0  [T1]  https://github.com/rust-num/num-traits
@@ -323,6 +332,7 @@ parking 2.2.1  Apache-2.0 OR MIT  [T1]  https://github.com/smol-rs/parking
 parking_lot 0.12.5  MIT OR Apache-2.0  [T1]  https://github.com/Amanieu/parking_lot
 parking_lot_core 0.9.12  MIT OR Apache-2.0  [T1]  https://github.com/Amanieu/parking_lot
 password-hash 0.5.0  MIT OR Apache-2.0  [T1]  https://github.com/RustCrypto/traits/tree/master/password-hash
+paste 1.0.15  MIT OR Apache-2.0  [T1]  https://github.com/dtolnay/paste
 pem 3.0.6  MIT  [T3]  https://github.com/jcreekmore/pem-rs.git
 percent-encoding 2.3.2  MIT OR Apache-2.0  [T1]  https://github.com/servo/rust-url/
 phf 0.13.1  MIT  [T3]  https://github.com/rust-phf/rust-phf
@@ -341,6 +351,7 @@ png 0.18.1  MIT OR Apache-2.0  [T1]  https://github.com/image-rs/image-png
 polling 3.11.0  Apache-2.0 OR MIT  [T1]  https://github.com/smol-rs/polling  (on x86_64-unknown-linux-gnu, aarch64-unknown-linux-gnu only)
 poly1305 0.8.0  Apache-2.0 OR MIT  [T1]  https://github.com/RustCrypto/universal-hashes
 polyval 0.6.2  Apache-2.0 OR MIT  [T1]  https://github.com/RustCrypto/universal-hashes
+postcard 1.2.0  MIT OR Apache-2.0  [T1]  https://github.com/jamesmunns/postcard
 potential_utf 0.1.5  Unicode-3.0  [T16]  https://github.com/unicode-org/icu4x
 powerfmt 0.2.0  MIT OR Apache-2.0  [T1]  https://github.com/jhpratt/powerfmt
 ppv-lite86 0.2.21  MIT OR Apache-2.0  [T1]  https://github.com/cryptocorrosion/cryptocorrosion
@@ -374,6 +385,8 @@ rand_os 0.1.3  MIT OR Apache-2.0  [T1]  https://github.com/rust-random/rand
 rand_pcg 0.1.2  MIT OR Apache-2.0  [T1]  https://github.com/rust-random/rand
 rand_xorshift 0.1.1  MIT OR Apache-2.0  [T1]  https://github.com/rust-random/rand
 raw-window-handle 0.6.2  MIT OR Apache-2.0 OR Zlib  [T8]  https://github.com/rust-windowing/raw-window-handle
+rayon 1.12.0  MIT OR Apache-2.0  [T1]  https://github.com/rayon-rs/rayon
+rayon-core 1.13.0  MIT OR Apache-2.0  [T1]  https://github.com/rayon-rs/rayon
 recvmsg 1.0.0  0BSD  [T12]  https://crates.io/crates/recvmsg/1.0.0  (on x86_64-pc-windows-msvc only)
 regex 1.13.0  MIT OR Apache-2.0  [T1]  https://github.com/rust-lang/regex
 regex-automata 0.4.15  MIT OR Apache-2.0  [T1]  https://github.com/rust-lang/regex
@@ -398,6 +411,8 @@ schemars 0.8.22  MIT  [T8]  https://github.com/GREsau/schemars
 schemars_derive 0.8.22  MIT  [T8, T39]  https://github.com/GREsau/schemars
 scopeguard 1.2.0  MIT OR Apache-2.0  [T1]  https://github.com/bluss/scopeguard
 sec1 0.7.3  Apache-2.0 OR MIT  [T1]  https://github.com/RustCrypto/formats/tree/master/sec1
+secp256k1 0.27.0  CC0-1.0  [T9]  https://github.com/rust-bitcoin/rust-secp256k1/
+secp256k1-sys 0.8.2  CC0-1.0  [T9]  https://github.com/rust-bitcoin/rust-secp256k1/
 security-framework 3.7.0  MIT OR Apache-2.0  [T3]  https://github.com/kornelski/rust-security-framework  (on aarch64-apple-darwin only)
 security-framework-sys 2.17.0  MIT OR Apache-2.0  [T3]  https://github.com/kornelski/rust-security-framework  (on aarch64-apple-darwin only)
 selectors 0.36.1  MPL-2.0  [T21]  https://github.com/servo/stylo
@@ -433,6 +448,7 @@ socket2 0.6.4  MIT OR Apache-2.0  [T1]  https://github.com/rust-lang/socket2
 softbuffer 0.4.8  MIT OR Apache-2.0  [T1]  https://github.com/rust-windowing/softbuffer  (on x86_64-pc-windows-msvc only)
 soup3 0.5.0  MIT  [T3]  https://gitlab.gnome.org/World/Rust/soup3-rs  (on x86_64-unknown-linux-gnu, aarch64-unknown-linux-gnu only)
 soup3-sys 0.5.0  MIT  [T3]  https://gitlab.gnome.org/World/Rust/soup3-rs  (on x86_64-unknown-linux-gnu, aarch64-unknown-linux-gnu only)
+spin 0.12.3  MIT  [T3]  https://codeberg.org/zesterer/spin
 spki 0.7.3  Apache-2.0 OR MIT  [T1]  https://github.com/RustCrypto/formats/tree/master/spki
 spki 0.8.1  Apache-2.0 OR MIT  [T1]  https://github.com/RustCrypto/formats
 stable_deref_trait 1.2.1  MIT OR Apache-2.0  [T1]  https://github.com/storyyeller/stable_deref_trait
@@ -474,7 +490,7 @@ thiserror-impl 2.0.18  MIT OR Apache-2.0  [T1]  https://github.com/dtolnay/thise
 time 0.3.53  MIT OR Apache-2.0  [T1]  https://github.com/time-rs/time
 time-core 0.1.9  MIT OR Apache-2.0  [T1]  https://github.com/time-rs/time
 time-macros 0.2.31  MIT OR Apache-2.0  [T1]  https://github.com/time-rs/time
-tiny-keccak 2.0.2  CC0-1.0  [T9]  https://crates.io/crates/tiny-keccak/2.0.2  (on x86_64-unknown-linux-gnu, aarch64-unknown-linux-gnu only)
+tiny-keccak 2.0.2  CC0-1.0  [T9]  https://crates.io/crates/tiny-keccak/2.0.2
 tinystr 0.8.3  Unicode-3.0  [T16]  https://github.com/unicode-org/icu4x
 tokio 1.52.3  MIT  [T8]  https://github.com/tokio-rs/tokio
 tokio-macros 2.7.0  MIT  [T8]  https://github.com/tokio-rs/tokio
@@ -689,6 +705,7 @@ bytes 1.11.1  MIT  [T1]  https://github.com/tokio-rs/bytes
 bzip2-sys 0.1.13+1.0.8  MIT OR Apache-2.0  [T1]  https://github.com/alexcrichton/bzip2-rs
 cfg-if 0.1.10  MIT OR Apache-2.0  [T1]  https://github.com/alexcrichton/cfg-if
 cfg-if 1.0.4  MIT OR Apache-2.0  [T1]  https://github.com/rust-lang/cfg-if
+chacha20 0.10.2  MIT OR Apache-2.0  [T1]  https://github.com/RustCrypto/stream-ciphers
 chacha20 0.9.1  Apache-2.0 OR MIT  [T1]  https://github.com/RustCrypto/stream-ciphers
 chacha20poly1305 0.10.1  Apache-2.0 OR MIT  [T1]  https://github.com/RustCrypto/AEADs/tree/master/chacha20poly1305
 chrono 0.4.44  MIT OR Apache-2.0  [T8]  https://github.com/chronotope/chrono
@@ -697,6 +714,7 @@ clap 4.6.1  MIT OR Apache-2.0  [T1]  https://github.com/clap-rs/clap
 clap_builder 4.6.0  MIT OR Apache-2.0  [T1]  https://github.com/clap-rs/clap
 clap_derive 4.6.1  MIT OR Apache-2.0  [T1]  https://github.com/clap-rs/clap
 clap_lex 1.1.0  MIT OR Apache-2.0  [T1]  https://github.com/clap-rs/clap
+cobs 0.3.0  MIT OR Apache-2.0  [T1]  https://github.com/jamesmunns/cobs.rs
 colorchoice 1.0.5  MIT OR Apache-2.0  [T1]  https://github.com/rust-cli/anstyle.git
 colored 2.2.0  MPL-2.0  [T11]  https://github.com/mackwic/colored
 console 0.15.11  MIT  [T3]  https://github.com/console-rs/console
@@ -719,6 +737,7 @@ crypto-bigint 0.5.5  Apache-2.0 OR MIT  [T1]  https://github.com/RustCrypto/cryp
 crypto-common 0.1.7  MIT OR Apache-2.0  [T1]  https://github.com/RustCrypto/traits
 ctr 0.9.2  MIT OR Apache-2.0  [T1]  https://github.com/RustCrypto/block-modes
 curve25519-dalek 4.1.3  BSD-3-Clause  [T4]  https://github.com/dalek-cryptography/curve25519-dalek/tree/main/curve25519-dalek
+curve25519-dalek 5.1.0  BSD-3-Clause  [T4]  https://github.com/dalek-cryptography/curve25519-dalek/tree/main/curve25519-dalek
 curve25519-dalek-derive 0.1.1  MIT OR Apache-2.0  [T1]  https://github.com/dalek-cryptography/curve25519-dalek  (on x86_64-unknown-linux-gnu, x86_64-pc-windows-msvc only)
 darling 0.23.0  MIT  [T8]  https://github.com/TedDriggs/darling
 darling_core 0.23.0  MIT  [T8]  https://github.com/TedDriggs/darling
@@ -787,7 +806,9 @@ hashbrown 0.12.3  MIT OR Apache-2.0  [T1]  https://github.com/rust-lang/hashbrow
 hashbrown 0.13.2  MIT OR Apache-2.0  [T1]  https://github.com/rust-lang/hashbrown
 hashbrown 0.14.5  MIT OR Apache-2.0  [T1]  https://github.com/rust-lang/hashbrown
 hashbrown 0.16.1  MIT OR Apache-2.0  [T1]  https://github.com/rust-lang/hashbrown
-hashbrown 0.17.0  MIT OR Apache-2.0  [T1]  https://github.com/rust-lang/hashbrown
+hashbrown 0.17.2  MIT OR Apache-2.0  [T1]  https://github.com/rust-lang/hashbrown
+hax-lib 0.3.7  Apache-2.0  [T2]  https://github.com/hacspec/hax
+hax-lib-macros 0.3.7  Apache-2.0  [T2]  https://github.com/hacspec/hax
 heck 0.5.0  MIT OR Apache-2.0  [T1]  https://github.com/withoutboats/heck
 hex 0.4.3  MIT OR Apache-2.0  [T1]  https://github.com/KokaKiwi/rust-hex
 hex-literal 0.4.1  MIT OR Apache-2.0  [T1]  https://github.com/RustCrypto/utils
@@ -829,6 +850,7 @@ iri-string 0.7.12  MIT OR Apache-2.0  [T1]  https://github.com/lo48576/iri-strin
 is_terminal_polyfill 1.70.2  MIT OR Apache-2.0  [T1]  https://github.com/polyfill-rs/is_terminal_polyfill
 itertools 0.10.5  MIT OR Apache-2.0  [T1]  https://github.com/rust-itertools/itertools
 itertools 0.14.0  MIT OR Apache-2.0  [T1]  https://github.com/rust-itertools/itertools
+itertools 0.15.0  MIT OR Apache-2.0  [T1]  https://github.com/rust-itertools/itertools
 itoa 1.0.18  MIT OR Apache-2.0  [T1]  https://github.com/dtolnay/itoa
 jsonrpc-core 18.0.0  MIT  [T8]  https://github.com/paritytech/jsonrpc
 jsonrpc-derive 18.0.0  MIT  [T8]  https://github.com/paritytech/jsonrpc
@@ -841,6 +863,19 @@ kernel32-sys 0.2.2  MIT  [T8]  https://github.com/retep998/winapi-rs  (on x86_64
 lazy_static 1.5.0  MIT OR Apache-2.0  [T1]  https://github.com/rust-lang-nursery/lazy-static.rs
 lazycell 1.3.0  MIT OR Apache-2.0  [T52]  https://github.com/indiv0/lazycell
 libc 0.2.191  MIT OR Apache-2.0  [T1]  https://github.com/rust-lang/libc
+libcrux-intrinsics 0.0.10  Apache-2.0  [T2]  https://github.com/cryspen/libcrux
+libcrux-intrinsics 0.0.8  Apache-2.0  [T2]  https://github.com/cryspen/libcrux
+libcrux-macros 0.0.4  Apache-2.0  [T2]  https://github.com/cryspen/libcrux
+libcrux-ml-dsa 0.0.12  Apache-2.0  [T2]  https://github.com/cryspen/libcrux
+libcrux-ml-kem 0.0.10  Apache-2.0  [T2]  https://github.com/cryspen/libcrux
+libcrux-platform 0.0.3  Apache-2.0  [T2]  https://github.com/cryspen/libcrux
+libcrux-platform 0.0.4  Apache-2.0  [T2]  https://github.com/cryspen/libcrux
+libcrux-secrets 0.0.6  Apache-2.0  [T2]  https://github.com/cryspen/libcrux
+libcrux-secrets 0.0.8  Apache-2.0  [T2]  https://github.com/cryspen/libcrux
+libcrux-sha3 0.0.10  Apache-2.0  [T2]  https://github.com/cryspen/libcrux
+libcrux-sha3 0.0.12  Apache-2.0  [T2]  https://github.com/cryspen/libcrux
+libcrux-traits 0.0.10  Apache-2.0  [T2]  https://github.com/cryspen/libcrux
+libcrux-traits 0.0.8  Apache-2.0  [T2]  https://github.com/cryspen/libcrux
 libm 0.2.16  MIT  [T8]  https://github.com/rust-lang/compiler-builtins
 librocksdb-sys 0.16.0+8.10.0  MIT OR Apache-2.0 OR BSD-3-Clause  [T8]  https://github.com/rust-rocksdb/rust-rocksdb
 libz-sys 1.1.33  MIT OR Apache-2.0  [T1]  https://github.com/rust-lang/libz-sys
@@ -878,6 +913,7 @@ nu-ansi-term 0.50.3  MIT  [T3]  https://github.com/nushell/nu-ansi-term
 num 0.4.3  MIT OR Apache-2.0  [T1]  https://github.com/rust-num/num
 num-bigint 0.3.3  MIT OR Apache-2.0  [T1]  https://github.com/rust-num/num-bigint
 num-bigint 0.4.6  MIT OR Apache-2.0  [T1]  https://github.com/rust-num/num-bigint
+num-bigint 0.5.1  MIT OR Apache-2.0  [T1]  https://github.com/rust-num/num-bigint
 num-complex 0.4.6  MIT OR Apache-2.0  [T1]  https://github.com/rust-num/num-complex
 num-conv 0.2.1  MIT OR Apache-2.0  [T1]  https://github.com/jhpratt/num-conv
 num-integer 0.1.46  MIT OR Apache-2.0  [T1]  https://github.com/rust-num/num-integer
@@ -907,12 +943,13 @@ paste 1.0.15  MIT OR Apache-2.0  [T1]  https://github.com/dtolnay/paste
 pbkdf2 0.12.2  MIT OR Apache-2.0  [T1]  https://github.com/RustCrypto/password-hashes/tree/master/pbkdf2
 pem-rfc7468 0.7.0  Apache-2.0 OR MIT  [T1]  https://github.com/RustCrypto/formats/tree/master/pem-rfc7468
 percent-encoding 2.3.2  MIT OR Apache-2.0  [T1]  https://github.com/servo/rust-url/
-pin-project-lite 0.2.17  Apache-2.0 OR MIT  [T1]  https://github.com/taiki-e/pin-project-lite
+pin-project-lite 0.2.19  Apache-2.0 OR MIT  [T1]  https://github.com/taiki-e/pin-project-lite
 pkcs8 0.10.2  Apache-2.0 OR MIT  [T1]  https://github.com/RustCrypto/formats/tree/master/pkcs8
 plonky2_maybe_rayon 1.0.0  MIT OR Apache-2.0  [T8]  https://github.com/0xPolygonZero/plonky2
 poly1305 0.8.0  Apache-2.0 OR MIT  [T1]  https://github.com/RustCrypto/universal-hashes
 polyval 0.6.2  Apache-2.0 OR MIT  [T1]  https://github.com/RustCrypto/universal-hashes
 portable-atomic 1.13.1  Apache-2.0 OR MIT  [T1]  https://github.com/taiki-e/portable-atomic
+postcard 1.2.0  MIT OR Apache-2.0  [T1]  https://github.com/jamesmunns/postcard
 potential_utf 0.1.5  Unicode-3.0  [T16]  https://github.com/unicode-org/icu4x
 powerfmt 0.2.0  MIT OR Apache-2.0  [T1]  https://github.com/jhpratt/powerfmt
 ppv-lite86 0.2.21  MIT OR Apache-2.0  [T1]  https://github.com/cryptocorrosion/cryptocorrosion
@@ -928,12 +965,14 @@ prometheus 0.13.4  Apache-2.0  [T58]  https://github.com/tikv/rust-prometheus
 quanta 0.11.1  MIT  [T59]  https://github.com/metrics-rs/quanta
 quote 1.0.45  MIT OR Apache-2.0  [T1]  https://github.com/dtolnay/quote
 radium 0.7.0  MIT  [T8]  https://github.com/bitvecto-rs/radium
+rand 0.10.2  MIT OR Apache-2.0  [T1]  https://github.com/rust-random/rand
 rand 0.6.5  MIT OR Apache-2.0  [T1]  https://github.com/rust-random/rand
 rand 0.7.3  MIT OR Apache-2.0  [T1]  https://github.com/rust-random/rand
 rand 0.8.6  MIT OR Apache-2.0  [T1]  https://github.com/rust-random/rand
 rand_chacha 0.1.1  MIT OR Apache-2.0  [T1]  https://github.com/rust-random/rand
 rand_chacha 0.2.2  MIT OR Apache-2.0  [T1]  https://github.com/rust-random/rand
 rand_chacha 0.3.1  MIT OR Apache-2.0  [T1]  https://github.com/rust-random/rand
+rand_core 0.10.1  MIT OR Apache-2.0  [T1]  https://github.com/rust-random/rand_core
 rand_core 0.3.1  MIT OR Apache-2.0  [T1]  https://github.com/rust-random/rand
 rand_core 0.4.2  MIT OR Apache-2.0  [T1]  https://github.com/rust-random/rand
 rand_core 0.5.1  MIT OR Apache-2.0  [T1]  https://github.com/rust-random/rand
@@ -985,7 +1024,7 @@ serde 1.0.228  MIT OR Apache-2.0  [T1]  https://github.com/serde-rs/serde
 serde_arrays 0.2.0  MIT OR Apache-2.0  [T1]  https://github.com/Kromey/serde_arrays
 serde_core 1.0.228  MIT OR Apache-2.0  [T1]  https://github.com/serde-rs/serde
 serde_derive 1.0.228  MIT OR Apache-2.0  [T1]  https://github.com/serde-rs/serde
-serde_json 1.0.149  MIT OR Apache-2.0  [T1]  https://github.com/serde-rs/json
+serde_json 1.0.157  MIT OR Apache-2.0  [T1]  https://github.com/serde-rs/json
 serde_path_to_error 0.1.20  MIT OR Apache-2.0  [T1]  https://github.com/dtolnay/path-to-error
 serde_spanned 0.6.9  MIT OR Apache-2.0  [T1]  https://github.com/toml-rs/toml
 serde_urlencoded 0.7.1  MIT OR Apache-2.0  [T1]  https://github.com/nox/serde_urlencoded
@@ -1004,9 +1043,10 @@ sketches-ddsketch 0.2.2  Apache-2.0  [T60]  https://github.com/mheffner/rust-ske
 slab 0.4.12  MIT  [T1]  https://github.com/tokio-rs/slab
 smallvec 0.6.14  MIT OR Apache-2.0  [T1]  https://github.com/servo/rust-smallvec
 smallvec 1.15.1  MIT OR Apache-2.0  [T1]  https://github.com/servo/rust-smallvec
-snow 0.9.6  Apache-2.0 OR MIT  [T8]  https://github.com/mcginty/snow
+snow 0.9.7  Apache-2.0 OR MIT  [T8]  https://github.com/mcginty/snow
 socket2 0.5.10  MIT OR Apache-2.0  [T1]  https://github.com/rust-lang/socket2
 socket2 0.6.3  MIT OR Apache-2.0  [T1]  https://github.com/rust-lang/socket2
+spin 0.12.3  MIT  [T3]  https://codeberg.org/zesterer/spin
 spin 0.9.9  MIT  [T3]  https://github.com/mvdnes/spin-rs.git
 spki 0.7.3  Apache-2.0 OR MIT  [T1]  https://github.com/RustCrypto/formats/tree/master/spki
 stable_deref_trait 1.2.1  MIT OR Apache-2.0  [T1]  https://github.com/storyyeller/stable_deref_trait
@@ -1016,6 +1056,7 @@ substrate-bn 0.6.0  MIT OR Apache-2.0  [T1]  https://github.com/paritytech/bn
 subtle 2.6.1  BSD-3-Clause  [T4]  https://github.com/dalek-cryptography/subtle
 syn 1.0.109  MIT OR Apache-2.0  [T1]  https://github.com/dtolnay/syn
 syn 2.0.117  MIT OR Apache-2.0  [T1]  https://github.com/dtolnay/syn
+syn 3.0.4  MIT OR Apache-2.0  [T1]  https://github.com/dtolnay/syn
 sync_wrapper 1.0.2  Apache-2.0  [T2]  https://github.com/Actyx/sync_wrapper
 synstructure 0.13.2  MIT  [T1]  https://github.com/mystor/synstructure
 system-configuration 0.7.0  MIT OR Apache-2.0  [T1]  https://github.com/mullvad/system-configuration-rs  (on aarch64-apple-darwin only)
@@ -1098,6 +1139,7 @@ writeable 0.6.3  Unicode-3.0  [T16]  https://github.com/unicode-org/icu4x
 ws2_32-sys 0.2.1  MIT  [T8]  https://github.com/retep998/winapi-rs  (on x86_64-pc-windows-msvc only)
 wyz 0.5.1  MIT  [T8]  https://github.com/myrrlyn/wyz
 x25519-dalek 2.0.1  BSD-3-Clause  [T4]  https://github.com/dalek-cryptography/curve25519-dalek/tree/main/x25519-dalek
+x25519-dalek 3.0.0  BSD-3-Clause  [T4]  https://github.com/dalek-cryptography/curve25519-dalek/tree/main/x25519-dalek
 xattr 1.6.1  MIT OR Apache-2.0  [T1]  https://github.com/Stebalien/xattr  (on aarch64-apple-darwin, x86_64-unknown-linux-gnu, aarch64-unknown-linux-gnu only)
 yoke 0.8.2  Unicode-3.0  [T16]  https://github.com/unicode-org/icu4x
 yoke-derive 0.8.2  Unicode-3.0  [T16]  https://github.com/unicode-org/icu4x
@@ -2880,7 +2922,7 @@ Copyright (c) 2014 Steve "Sc00bz" Thomas (steve at tobtu dot com)
 Copyright (c) 2022-2025 The RustCrypto Project Developers
   applies to: base16ct 1.0.0
 Copyright (c) 2014 The Rust Project Developers
-  applies to: bitflags 1.3.2, bitflags 2.11.1, bitflags 2.13.0, bitflags 2.13.1, glob 0.3.3, log 0.4.29, log 0.4.32, log 0.4.33, log 0.4.34, net2 0.2.39, num 0.4.3, num-bigint 0.3.3, num-bigint 0.4.6, num-bigint 0.4.8, num-complex 0.4.6, num-integer 0.1.46, num-iter 0.1.45, num-rational 0.4.2, num-traits 0.2.19, regex 1.12.3, regex 1.13.0, regex 1.13.1, regex-automata 0.4.14, regex-automata 0.4.15, regex-automata 0.4.18, regex-automata 0.4.19, regex-syntax 0.8.10, regex-syntax 0.8.11, regex-syntax 0.8.12, rustc-hex 2.1.0, serde_plain 1.0.2
+  applies to: bitflags 1.3.2, bitflags 2.11.1, bitflags 2.13.0, bitflags 2.13.1, glob 0.3.3, log 0.4.29, log 0.4.32, log 0.4.33, log 0.4.34, net2 0.2.39, num 0.4.3, num-bigint 0.3.3, num-bigint 0.4.6, num-bigint 0.4.8, num-bigint 0.5.1, num-complex 0.4.6, num-integer 0.1.46, num-iter 0.1.45, num-rational 0.4.2, num-traits 0.2.19, regex 1.12.3, regex 1.13.0, regex 1.13.1, regex-automata 0.4.14, regex-automata 0.4.15, regex-automata 0.4.18, regex-automata 0.4.19, regex-syntax 0.8.10, regex-syntax 0.8.11, regex-syntax 0.8.12, rustc-hex 2.1.0, serde_plain 1.0.2
 Copyright (c) 2014 The Rust Project Developers
 Copyright (c) 2018 Ashley Mannix, Christopher Armstrong, Dylan DPC, Hunar Roop Kahlon
   applies to: uuid 1.23.1, uuid 1.23.4
@@ -2902,7 +2944,7 @@ Copyright (c) 2014-2026 Alex Crichton
 Copyright (c) 2014-2026 Sean McArthur
   applies to: hyper 1.10.1, hyper 1.11.1, hyper 1.9.0, unicase 2.9.0
 Copyright (c) 2015
-  applies to: either 1.15.0, either 1.16.0, either 1.18.0, itertools 0.10.5, itertools 0.14.0, petgraph 0.6.5, rawpointer 0.2.1, serde_with 3.21.0, serde_with 3.25.0, serde_with_macros 3.21.0, serde_with_macros 3.25.0
+  applies to: either 1.15.0, either 1.16.0, either 1.18.0, itertools 0.10.5, itertools 0.14.0, itertools 0.15.0, petgraph 0.6.5, rawpointer 0.2.1, serde_with 3.21.0, serde_with 3.25.0, serde_with_macros 3.21.0, serde_with_macros 3.25.0
 Copyright (c) 2015 Edward Barnard
   applies to: plist 1.10.0
 Copyright (c) 2015 Jonathan Reem
@@ -2946,7 +2988,7 @@ Copyright (c) 2016 Alex Crichton
 Copyright (c) 2017 The Tokio Authors
   applies to: futures 0.3.32, futures 0.3.34, futures-channel 0.3.32, futures-channel 0.3.34, futures-core 0.3.32, futures-core 0.3.34, futures-executor 0.3.32, futures-executor 0.3.34, futures-io 0.3.32, futures-io 0.3.34, futures-macro 0.3.32, futures-macro 0.3.34, futures-sink 0.3.32, futures-sink 0.3.34, futures-task 0.3.32, futures-task 0.3.34, futures-util 0.3.32, futures-util 0.3.34
 Copyright (c) 2016 Amanieu d'Antras
-  applies to: const-random 0.1.18, const-random-macro 0.1.16, hashbrown 0.12.3, hashbrown 0.13.2, hashbrown 0.14.5, hashbrown 0.16.1, hashbrown 0.17.0, hashbrown 0.17.1
+  applies to: const-random 0.1.18, const-random-macro 0.1.16, hashbrown 0.12.3, hashbrown 0.13.2, hashbrown 0.14.5, hashbrown 0.16.1, hashbrown 0.17.1, hashbrown 0.17.2
 Copyright (c) 2016 Anthony Ramine
   applies to: serde_urlencoded 0.7.1
 Copyright (c) 2016 Boucher, Antoni <bouanto@zoho.com>
@@ -3108,7 +3150,7 @@ Copyright (c) 2018-2026 The rust-random Project Developers
 Copyright (c) 2014 The Rust Project Developers
   applies to: getrandom 0.4.2, getrandom 0.4.3
 Copyright (c) 2019 Anthony James Munns
-  applies to: postcard 1.1.3
+  applies to: postcard 1.1.3, postcard 1.2.0
 Copyright (c) 2019 Axum Contributors
   applies to: axum 0.7.9
 Copyright (c) 2019 Carl Lerche
@@ -3429,7 +3471,7 @@ Copyright (c) 2014 Cenk Altı
 Copyright (c) 2014 Juan Batiz-Benet
   applies to: github.com/ipfs/go-log/v2 v2.9.2, github.com/jbenet/go-temp-err-catcher v0.1.0, github.com/libp2p/go-buffer-pool v0.1.0, github.com/libp2p/go-libp2p v0.48.0, github.com/libp2p/go-msgio v0.3.0, github.com/multiformats/go-multiaddr v0.16.1, github.com/multiformats/go-multiaddr-dns v0.5.0, github.com/multiformats/go-multihash v0.2.3
 Copyright (c) 2014 Mathijs van de Nes
-  applies to: spin 0.9.9, tracing-core 0.1.36, zip 9.0.5, zip 9.4.1
+  applies to: spin 0.12.3, spin 0.9.9, tracing-core 0.1.36, zip 9.0.5, zip 9.4.1
 Copyright (c) 2014 Paho Lurie-Gregg
   applies to: typenum 1.20.0, typenum 1.20.1
 Copyright (c) 2014 Ty Overby
@@ -3533,7 +3575,7 @@ Copyright (c) 2019 Jeromy Johnson
 Copyright (c) 2019 Protocol Labs
   applies to: github.com/libp2p/go-socket-activation v0.1.1, github.com/multiformats/go-varint v0.1.0
 Copyright (c) 2019 The Crossbeam Project Developers
-  applies to: crossbeam-channel 0.5.16, crossbeam-channel 0.5.17, crossbeam-deque 0.8.6, crossbeam-epoch 0.9.20, crossbeam-epoch 0.9.21, crossbeam-utils 0.8.21, crossbeam-utils 0.8.22
+  applies to: crossbeam-channel 0.5.16, crossbeam-channel 0.5.17, crossbeam-deque 0.8.6, crossbeam-deque 0.8.8, crossbeam-epoch 0.9.20, crossbeam-epoch 0.9.21, crossbeam-utils 0.8.21, crossbeam-utils 0.8.22
 Copyright (c) 2020 Luke Champine
   applies to: lukechampine.com/blake3 v1.4.1
 Copyright (c) 2020 Protocol Labs, Inc.
@@ -3821,7 +3863,7 @@ Copyright (c) 2021 Chip Reed
 Copyright (c) 2021 Go kit
   applies to: github.com/go-kit/log v0.2.1
 Copyright (c) 2021 Jake McGinty
-  applies to: snow 0.10.0, snow 0.9.6
+  applies to: snow 0.10.0, snow 0.9.7
 Copyright (c) 2021 Parker Timmerman
   applies to: compact_str 0.9.1
 Copyright (c) 2021 Stephen M. Coakley

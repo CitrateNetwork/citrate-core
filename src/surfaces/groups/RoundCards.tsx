@@ -23,6 +23,7 @@ import { DEPLOYED_NO_ROUNDS, ROUNDS_NOT_LIVE, type FlNetworkState } from "../../
 import { useFlNetworkState } from "../../fl/useFlNetworkState";
 import type { GroupRole } from "../../bridge/domains";
 import type { RoundDraft } from "./groupEnvelope";
+import { flJoinAvailable, flOpenAvailable, JOIN_NEXT_UPDATE, OPEN_NEXT_UPDATE } from "../../fl/joinAvailability";
 
 export { ROUNDS_NOT_LIVE };
 
@@ -55,10 +56,10 @@ export function roundsToday(n: FlNetworkState): RoundsToday {
 }
 
 /** One line for Hermes's context and the rail. */
-export function roundsLine(t: RoundsToday): string {
+export function roundsLine(t: RoundsToday, joinAvailable: boolean = flJoinAvailable()): string {
   if (t.kind === "reading") return "being read";
   if (t.kind === "unknown") return `— (the ledger read failed: ${t.reason})`;
-  if (t.kind === "live") return "rounds can be offered on this network";
+  if (t.kind === "live") return joinAvailable ? "rounds can be offered on this network" : `rounds can be offered on this network; ${JOIN_NEXT_UPDATE.charAt(0).toLowerCase()}${JOIN_NEXT_UPDATE.slice(1)}`;
   return `${ROUNDS_NOT_LIVE}. ${t.detail}`;
 }
 
@@ -119,7 +120,9 @@ export function draftActions(role: GroupRole | null): "review" | "wait" | "read-
  * posted; a draft in any other message is shown as what it is, a member's message, and never gets
  * the Review action.
  */
-export function RoundDraftCard({ draft, rounds, myRole, onReview, verified }: { draft: RoundDraft; rounds: RoundsToday; myRole: GroupRole | null; onReview: () => void; verified: boolean }) {
+export function RoundDraftCard({ draft, rounds, myRole, onReview, verified, openAvailable = flOpenAvailable() }: { draft: RoundDraft; rounds: RoundsToday; myRole: GroupRole | null; onReview: () => void; verified: boolean; openAvailable?: boolean }) {
+  // Opening is an FL write: where this build cannot send it, the draft is reviewed, never signed.
+  const canOpen = rounds.kind === "live" && openAvailable;
   const act = verified ? draftActions(myRole) : "unverified";
   const leases = draft.budgetSalt !== null && draft.rateSalt ? Math.floor(draft.budgetSalt / draft.rateSalt) : null;
   const hId = "draft-" + draft.title.replace(/[^a-z0-9]+/gi, "-").toLowerCase().slice(0, 40);
@@ -146,8 +149,9 @@ export function RoundDraftCard({ draft, rounds, myRole, onReview, verified }: { 
       </span>
       <span style={{ display: "flex", alignItems: "center", gap: 8, flexWrap: "wrap" }}>
         {act === "review" && (
-          <button className="btn btn-sm" onClick={onReview}>{rounds.kind === "live" ? "Review and sign to open" : "Review draft"}</button>
+          <button className="btn btn-sm" onClick={onReview}>{canOpen ? "Review and sign to open" : "Review draft"}</button>
         )}
+        {rounds.kind === "live" && !openAvailable && <Chip tone="info">{OPEN_NEXT_UPDATE}</Chip>}
         {act === "wait" && <span className="grp-muted" style={{ fontSize: 12 }}>Waiting for an owner or admin to review it.</span>}
         {act === "read-only" && <span className="grp-muted" style={{ fontSize: 12 }}>Read-only members can see drafts but not act on them.</span>}
         {rounds.kind === "not-live" && <Chip tone="warn">{ROUNDS_NOT_LIVE}</Chip>}
