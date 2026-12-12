@@ -583,6 +583,21 @@ pub fn chat_tools_for(
     super::chat_tools::parse_tools(v).map(Some)
 }
 
+/// ACP-061: the HIC level a new session of an external agent launches at: the member's level for
+/// a new session (`LevelStore::read(None)`, their setup default). With the level store off, no
+/// answer or an unreadable store, HIC-1 (fail closed: never a wider launch). A quarantined level is
+/// refused by the launch policy.
+fn launch_level<R: tauri::Runtime>(
+    app: &tauri::AppHandle<R>,
+) -> crate::lanes::l2::hic::level::HicLevel {
+    use crate::lanes::l2::hic::level::{HicLevel, LevelRead};
+    use crate::lanes::l2::hic::store::LevelStore;
+    match LevelStore::for_app(app).map(|s| s.read(None).0) {
+        Ok(LevelRead::Set(l)) => l,
+        _ => HicLevel::ApproveEach,
+    }
+}
+
 fn open_agent<R: tauri::Runtime>(
     app: &tauri::AppHandle<R>,
     id: &str,
@@ -624,13 +639,14 @@ fn open_agent<R: tauri::Runtime>(
             route,
             system_prompt,
         ),
-        _ => rt::prepare_launch(
+        _ => rt::prepare_launch_at(
             &homes,
             id,
             &installed,
             rt::AGENTS_LOCK_JSON,
             std::env::vars(),
             Some(route),
+            launch_level(app),
         ),
     }
     .map_err(revoke)?;

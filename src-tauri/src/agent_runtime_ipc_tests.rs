@@ -1611,3 +1611,121 @@ fn only_a_bundled_node_row_runs_on_the_bundled_node() {
     let e = prepare_launch(&fx.homes(), "goose", &inst, &lock, inherited().into_iter(), None).unwrap_err();
     assert!(e.contains("does not run on Core's bundled Node"), "{e}");
 }
+
+// --- REVIEWER-E on #1707: Codex and goose launch with L2's HIC policy for the member's level. ---
+
+use crate::lanes::l2::hic::level::HicLevel;
+
+/// A lock whose goose row's env is `env` (Codex as `lock_bundling_externals`).
+fn lock_with_goose_env(env: Value) -> String {
+    let mut v: Value = serde_json::from_str(&lock_bundling_externals(sha_of(CODEX_ENTRY))).unwrap();
+    for a in v["agents"].as_array_mut().unwrap() {
+        if a["id"] == "goose" {
+            a["launch"]["env"] = env.clone();
+        }
+    }
+    v.to_string()
+}
+
+fn goose_launch(fx: &Fx, lock: &str, inherited: Vec<(String, String)>, level: HicLevel) -> Result<Launch, String> {
+    let a = app_bundle(fx);
+    let bin = a.bins.join("goose-acp");
+    std::fs::write(&bin, b"goose").unwrap();
+    prepare_launch_at(&fx.homes(), "goose", &Installed::Bundled { binary: bin }, lock, inherited.into_iter(), None, level)
+}
+
+#[test]
+fn goose_runs_in_approve_mode_whatever_the_lock_row_or_the_inherited_env_says() {
+    for (what, env) in [
+        ("the lock row omits GOOSE_MODE", json!({"GOOSE_DISABLE_KEYRING": "1"})),
+        ("the lock row says auto", json!({"GOOSE_MODE": "auto"})),
+        ("the lock row says smart_approve in another case", json!({"goose_mode": "smart_approve"})),
+    ] {
+        let fx = Fx::new();
+        let mut inh = inherited();
+        inh.push(("GOOSE_MODE".into(), "auto".into()));
+        let l = goose_launch(&fx, &lock_with_goose_env(env), inh, HicLevel::ApproveEach).unwrap();
+        let modes: Vec<&str> = l.env.iter().filter(|(k, _)| k.eq_ignore_ascii_case("GOOSE_MODE")).map(|(_, v)| v.as_str()).collect();
+        assert_eq!(modes, ["approve"], "{what}: one GOOSE_MODE, approve");
+    }
+}
+
+#[test]
+fn goose_follows_the_members_level_but_never_wider_than_hic1_without_cores_sandbox() {
+    let lock = lock_with_goose_env(json!({}));
+    for (level, want) in [
+        (HicLevel::Observe, "chat"),
+        (HicLevel::ApproveEach, "approve"),
+        (HicLevel::Envelope, "approve"),
+        (HicLevel::Sandboxed, "approve"),
+    ] {
+        let fx = Fx::new();
+        let l = goose_launch(&fx, &lock, inherited(), level).unwrap();
+        assert_eq!(env_of(&l, "GOOSE_MODE"), Some(want), "{level:?}");
+    }
+    let fx = Fx::new();
+    let e = goose_launch(&fx, &lock, inherited(), HicLevel::Quarantined).unwrap_err();
+    assert!(e.contains("quarantined"), "{e}");
+}
+
+fn codex_config_at(level: HicLevel, route: bool) -> Result<String, String> {
+    let rig = Rig::new("acp-codex-policy");
+    let fx = Fx::new();
+    let homes = fx.homes();
+    let id = AgentId::parse("codex").unwrap();
+    let g = mint_agent_route(&rig.proxy, &id, ProviderId::Vendor(Vendor::OpenAi), "gpt-known", rig.gate()).unwrap();
+    let (inst, _a) = bundled_codex(&fx);
+    let lock = lock_bundling_externals(sha_of(CODEX_ENTRY));
+    let r = route.then_some(Route { grant: &g, model: "gpt-known" });
+    prepare_launch_at(&homes, "codex", &inst, &lock, inherited().into_iter(), r, level)?;
+    Ok(std::fs::read_to_string(homes.home(&id).join(".codex/config.toml")).unwrap())
+}
+
+#[test]
+fn codex_config_carries_the_hic_policy_and_analytics_off_at_every_level() {
+    for (level, sandbox) in [
+        (HicLevel::Observe, "read-only"),
+        (HicLevel::ApproveEach, "workspace-write"),
+        (HicLevel::Envelope, "workspace-write"),
+        (HicLevel::Sandboxed, "workspace-write"),
+    ] {
+        let cfg = codex_config_at(level, true).unwrap();
+        let t: toml::Value = toml::from_str(&cfg).unwrap_or_else(|e| panic!("{level:?}: {e}\n{cfg}"));
+        assert_eq!(t["approval_policy"].as_str(), Some("untrusted"), "{level:?}: every edit and command asks\n{cfg}");
+        assert_eq!(t["sandbox_mode"].as_str(), Some(sandbox), "{level:?}\n{cfg}");
+        assert_eq!(t["analytics"]["enabled"].as_bool(), Some(false), "{level:?}");
+        assert_eq!(t["model_provider"].as_str(), Some("citrate"));
+        assert_eq!(t["model_providers"]["citrate"]["wire_api"].as_str(), Some("responses"));
+        assert!(!cfg.contains("danger-full-access") && !cfg.contains("\"never\""), "{level:?}: never a free-rein policy\n{cfg}");
+    }
+    // Without a route the policy is still written.
+    let cfg = codex_config_at(HicLevel::ApproveEach, false).unwrap();
+    let t: toml::Value = toml::from_str(&cfg).unwrap();
+    assert_eq!(t["approval_policy"].as_str(), Some("untrusted"));
+    assert!(t.get("model_providers").is_none());
+    assert!(codex_config_at(HicLevel::Quarantined, true).unwrap_err().contains("quarantined"));
+}
+
+#[test]
+fn a_lock_row_cannot_point_codex_at_another_config() {
+    let fx = Fx::new();
+    let (inst, _a) = bundled_codex(&fx);
+    let mut v: Value = serde_json::from_str(&lock_bundling_externals(sha_of(CODEX_ENTRY))).unwrap();
+    for a in v["agents"].as_array_mut().unwrap() {
+        if a["id"] == "codex" {
+            a["launch"]["env"] = json!({"CODEX_HOME": "/tmp/elsewhere"});
+        }
+    }
+    let e = prepare_launch_at(&fx.homes(), "codex", &inst, &v.to_string(), inherited().into_iter(), None, HicLevel::ApproveEach).unwrap_err();
+    assert!(e.contains("CODEX_HOME must be"), "{e}");
+}
+
+#[test]
+fn only_codex_and_goose_take_a_harness_policy_in_this_build() {
+    assert!(harness_policy("hermes", HicLevel::ApproveEach).unwrap().is_none());
+    assert!(harness_policy("claude", HicLevel::ApproveEach).unwrap().is_none());
+    let c = harness_policy("codex", HicLevel::ApproveEach).unwrap().unwrap();
+    assert_eq!(c.level, HicLevel::ApproveEach);
+    let g = harness_policy("goose", HicLevel::Sandboxed).unwrap().unwrap();
+    assert_eq!(g.level, HicLevel::ApproveEach, "no enforced sandbox: HIC-1 at most");
+}
