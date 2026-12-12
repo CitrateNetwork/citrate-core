@@ -930,7 +930,10 @@ describe("verdict", () => {
     // the orphaned script too; its quit trap skips itself
     expect(H.STAND_IN_SCRIPT).toMatch(/^echo \$\$ > "\$PF"$/m);
     expect(H.STAND_IN_SCRIPT).toMatch(/\[ "\$p" = "\$\$" \] && continue/);
-    expect(H.STAND_IN_SCRIPT).toContain('D="$R/../MacOS"');
+    // the sidecars run from a resolved Contents/MacOS path: ps shows that path, and the harness
+    // attributes a sidecar to the app by it (a "Resources/../MacOS" path is not inside MacOS)
+    expect(H.STAND_IN_SCRIPT).toContain('D="$(cd "$R/../MacOS" && pwd)"');
+    expect(H.STAND_IN_SCRIPT).not.toMatch(/\.\.\/MacOS\/(citrate|ipfs)/);
     expect(H.STAND_IN_SIDECAR_C).toMatch(/int main\(int argc, char \*\*argv\)/);
     expect(H.STAND_IN_SIDECAR_C).not.toMatch(/system\(|exec[lv]p?\(/);
   });
