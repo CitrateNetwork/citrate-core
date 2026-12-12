@@ -26,8 +26,9 @@ fn the_picker_lists_every_lock_row_from_core_not_from_constants() {
     }
 }
 
+// The name predates the launch table (Rule 2 keeps it): every bundled row runs, Hermes among them.
 #[test]
-fn only_bundled_rows_run_and_every_other_agent_says_why_not() {
+fn only_the_bundled_hermes_runs_and_every_other_agent_says_why_not() {
     let rows = runtimes_from_lock(LOCK, &|_| Ok(())).unwrap();
     for r in &rows {
         if r.delivery == "bundled" {
