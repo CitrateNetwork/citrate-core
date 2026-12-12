@@ -204,9 +204,12 @@ fn every_row_names_its_delivery_and_its_vetting_record() {
             .contains(&delivery),
             "{id}: {delivery}"
         );
+        // ACP-061: the agents Core 0.6.1 bundles were re-vetted for that delivery on 2026-12-12
+        // (citrate-security reviews/2026-12-12-v61-bundled-agent-vetting); the rest keep 11-28.
+        let dated = if ["goose", "codex"].contains(&id) { "2026-12-12" } else { "2026-11-28" };
         assert_eq!(
             s(&a, "vetting_record"),
-            format!("VET-AGT-2026-11-28-{id}"),
+            format!("VET-AGT-{dated}-{id}"),
             "{id}: the citrate-security record id"
         );
     }
@@ -429,4 +432,77 @@ fn hermes_runs_over_acp_from_the_bundle_at_the_shipped_sidecar_commit() {
     assert_eq!(h["launch"]["args"], serde_json::json!(["--acp"]));
     assert_eq!(h["launch"]["env"], serde_json::json!({}));
     assert_eq!(h["installable"], false, "bundled: nothing is downloaded");
+}
+
+// ACP-061 (A61-1a): goose and Codex ship inside Core 0.6.1 (owner L1-Q2 fallback: the W0 ceremony
+// slipped). Each bundled row pins bytes for exactly macOS arm64 and Linux x86_64 and arm64 (no
+// Windows: L2-WP09), names its 2026-12-12 vetting record, and agrees with Core's launch table.
+const BUNDLED_PLATFORMS: [&str; 3] = ["darwin-aarch64", "linux-x86_64", "linux-aarch64"];
+
+fn pinned_platforms(arts: &serde_json::Value, who: &str) -> BTreeSet<String> {
+    let mut out = BTreeSet::new();
+    for a in arts.as_array().unwrap_or_else(|| panic!("{who}: artifacts")) {
+        let p = s(a, "platform");
+        assert!(s(a, "url").starts_with("https://"), "{who} {p}: url");
+        assert!(is_hex(s(a, "sha256"), 64), "{who} {p}: archive sha256");
+        assert!(is_hex(s(a, "binary_sha256"), 64), "{who} {p}: binary sha256");
+        assert!(!s(a, "binary").is_empty(), "{who} {p}: binary name in the archive");
+        assert!(a["binary_bytes"].as_u64().is_some_and(|n| n > 0), "{who} {p}: size");
+        assert!(out.insert(p.to_string()), "{who}: {p} twice");
+    }
+    out
+}
+
+#[test]
+fn goose_and_codex_are_bundled_with_pinned_bytes_for_macos_arm64_and_linux() {
+    let want: BTreeSet<String> = BUNDLED_PLATFORMS.iter().map(|p| p.to_string()).collect();
+    let rows = agents();
+    let g = rows.iter().find(|a| s(a, "id") == "goose").expect("goose");
+    assert_eq!(s(g, "delivery"), "bundled");
+    assert_eq!(s(g, "runtime"), "native");
+    assert_eq!(s(g, "version"), "1.63.0");
+    assert_eq!(s(&g["launch"], "cmd"), "goose-acp");
+    assert_eq!(g["launch"]["args"], serde_json::json!([]));
+    assert_eq!(s(&g["launch"]["env"], "GOOSE_MODE"), "approve", "every tool call asks");
+    assert_eq!(s(&g["launch"]["env"], "GOOSE_DISABLE_KEYRING"), "1");
+    assert_eq!(s(g, "vetting_record"), "VET-AGT-2026-12-12-goose");
+    assert_eq!(pinned_platforms(&g["artifacts"], "goose"), want);
+    let c = rows.iter().find(|a| s(a, "id") == "codex").expect("codex");
+    assert_eq!(s(c, "delivery"), "bundled");
+    assert_eq!(s(c, "runtime"), "node");
+    assert_eq!(s(c, "version"), "2.14.1");
+    assert_eq!(s(c, "vetting_record"), "VET-AGT-2026-12-12-codex");
+    let t = &c["tool"];
+    assert_eq!(s(t, "env"), "CODEX_PATH");
+    assert_eq!(s(t, "license"), "Apache-2.0");
+    assert_eq!(pinned_platforms(&t["artifacts"], "codex tool"), want);
+    for a in [g, c] {
+        assert_eq!(a["installable"], false, "bundled: nothing is downloaded");
+        assert_eq!(s(a, "vetted"), "vetting", "the owner closes the record, not this PR");
+        assert!(s(a, "installable_reason").contains("L2-WP09"), "says why not on Windows");
+    }
+    // Core's bundled Node is the pinned runtime, for every platform the bundled rows ship on.
+    let rt = node_runtime();
+    let node: BTreeSet<String> = rt["artifacts"]
+        .as_array()
+        .expect("node artifacts")
+        .iter()
+        .map(|a| s(a, "platform").to_string())
+        .collect();
+    assert!(want.is_subset(&node));
+}
+
+#[test]
+fn every_bundled_row_has_a_launch_table_row_that_agrees_with_it() {
+    let rows = agents();
+    for a in rows.iter().filter(|a| s(a, "delivery") == "bundled") {
+        let id = s(a, "id");
+        let b = crate::lanes::l1::acp_chat::bundled_launch(id)
+            .unwrap_or_else(|| panic!("{id}: bundled but not in Core's launch table"));
+        crate::lanes::l1::acp_chat::agrees_with_lock(b, a).unwrap_or_else(|e| panic!("{e}"));
+    }
+    for b in crate::lanes::l1::acp_chat::BUNDLED {
+        let a = rows.iter().find(|a| s(a, "id") == b.id).expect("lock row");
+        assert_eq!(s(a, "delivery"), "bundled", "{}: in the table, so the lock bundles it", b.id);
+    }
 }

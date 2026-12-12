@@ -1048,7 +1048,7 @@ fn node_agent_launch_uses_cores_pinned_node_runtime() {
     let lg = prepare_launch(&fx.homes(), "goose", &g, AGENTS_LOCK_JSON, inherited().into_iter(), None).unwrap();
     assert_eq!(lg.spec.command, native_path(&g));
     assert!(lg.spec.runtime.is_none());
-    assert_eq!(lg.spec.args, vec!["acp".to_string()]);
+    assert!(lg.spec.args.is_empty(), "goose-acp takes no ACP argument: {:?}", lg.spec.args);
     // Without Core's Node runtime installed, a Node agent does not launch.
     let rt_root = layout(&fx).root().join("runtimes");
     unseal_tree(&rt_root);
@@ -1355,7 +1355,7 @@ fn a_bundled_binary_that_is_a_link_relative_or_inside_the_home_is_refused() {
 fn only_a_bundled_lock_row_may_launch_from_the_bundle() {
     let fx = Fx::new();
     let bin = bundled_hermes(&fx);
-    for id in ["codex", "goose", "gemini"] {
+    for id in ["claude", "grok", "gemini"] {
         let e = prepare_launch(&fx.homes(), id, &Installed::Bundled { binary: bin.clone() }, AGENTS_LOCK_JSON, inherited().into_iter(), None).unwrap_err();
         assert!(e.contains("does not deliver this agent in Core's bundle") || e.contains("only a native agent"), "{id}: {e}");
     }
@@ -1602,8 +1602,8 @@ fn bundled_node_files_must_be_real_files_outside_the_home() {
 fn only_a_bundled_node_row_runs_on_the_bundled_node() {
     let fx = Fx::new();
     let (inst, _a) = bundled_codex(&fx);
-    // Codex is not bundled in this lock: refused.
-    let e = prepare_launch(&fx.homes(), "codex", &inst, AGENTS_LOCK_JSON, inherited().into_iter(), None).unwrap_err();
+    // Claude is not bundled in this lock: refused.
+    let e = prepare_launch(&fx.homes(), "claude", &inst, AGENTS_LOCK_JSON, inherited().into_iter(), None).unwrap_err();
     assert!(e.contains("does not deliver this agent in Core's bundle"), "{e}");
     // A native row never runs on Node.
     let lock = lock_bundling_externals(sha_of(CODEX_ENTRY));
