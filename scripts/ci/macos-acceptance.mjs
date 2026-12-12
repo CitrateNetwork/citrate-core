@@ -1342,7 +1342,8 @@ int main(int argc, char **argv) {
 export const STAND_IN_SCRIPT = `#!/bin/bash
 # Stand-in Citrate Core for the macOS acceptance self-test. Not the app.
 R="$(cd "$(dirname "$0")" && pwd)"
-D="$R/../MacOS"
+# resolved, so ps shows each sidecar at .../Contents/MacOS/<name> (no "Resources/..")
+D="$(cd "$R/../MacOS" && pwd)"
 MODE="$(cat "$R/selftest-mode")"
 PORT="$(cat "$R/selftest-port")"
 PF="$HOME/.selftest-pids"
