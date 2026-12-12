@@ -15,6 +15,17 @@ import { runFlRoundOpen, type FlRoundOpenDeps } from "./flRoundOpenTool";
 import { readFlNetworkState, type FlReads } from "../fl/networkState";
 import { OPEN_NEEDS_BINDING, OPEN_SIGNATURE, WORK_MARKET_OPEN_ABI, saveRoundDraft } from "../fl/roundDraft";
 import { FILLED_DRAFT, ROUND_BINDING, payoutsOpenNetwork } from "../fl/fixtures/market";
+import { OPEN_NEXT_UPDATE } from "../fl/joinAvailability";
+// The open is an FL write. These tests drive the tool where this build can send it (an EOA network
+// or the release with the PQ send path); the shipped TOK1B profile cannot (PQ_FL_SEND_IN_BUILD
+// false), which "refuses with the next-update words" covers by turning the flag off.
+const sendFlag = vi.hoisted(() => ({ available: true }));
+vi.mock("../fl/joinAvailability", async (orig) => {
+  const m = await orig<typeof import("../fl/joinAvailability")>();
+  const f = () => sendFlag.available;
+  return { ...m, flSendAvailable: f, flJoinAvailable: f, flOpenAvailable: f };
+});
+
 
 const call: ToolCall = { id: "c1", name: "fl_round_open_propose", arguments: "{}" };
 const noop = () => {};
@@ -133,6 +144,20 @@ describe("fl_round_open_propose", () => {
     expect(intent.calldata.slice(0, 10)).toBe(toFunctionSelector(OPEN_SIGNATURE));
     expect(decodeFunctionData({ abi: WORK_MARKET_OPEN_ABI, data: intent.calldata as Hex }).args[0]).toMatchObject({ requirementsCid: "bafkreifixture", maxWorkers: 8 });
     expect(out.result).toMatch(/600(\.0+)? SALT escrowed.*HIC-1.*Hermes cannot sign it/);
+  });
+
+  // Go-day (lead 2026-12-11): where this build cannot send the open, nothing is proposed and the
+  // tool says it arrives in the next update.
+  it("refuses with the next-update words where this build cannot send the open, proposing nothing", async () => {
+    sendFlag.available = false;
+    try {
+      const propose = vi.fn(async () => ({ proposed: true }));
+      const out = await runFlRoundOpen(deps({ propose }));
+      expect(propose).not.toHaveBeenCalled();
+      expect(out.result).toContain(OPEN_NEXT_UPDATE);
+    } finally {
+      sendFlag.available = true;
+    }
   });
 
   it("reports core's refusal before the card in its own words", async () => {

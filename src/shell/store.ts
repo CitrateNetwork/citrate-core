@@ -2299,7 +2299,8 @@ export class Store {
       // device's wallet is the one the authority serves as `wallet_address` —
       // if they differ, a validator bond would be paid somewhere unspendable.
       if (b.address) patch.custodyAddr = b.address;
-      if (b.claimable >= 0) {
+      // null: claimable is not available on this network (no ContributionAccounting in the book).
+      if (b.claimable != null && b.claimable >= 0) {
         patch.claimable = b.claimable;
         // Only claim a "chain" data source for a REAL read (Tauri). In web-dev the
         // sim bridge echoes AppState, so labeling it chain-sourced would be a

@@ -9,6 +9,7 @@ import { createRoot, type Root } from "react-dom/client";
 import { renderToStaticMarkup } from "react-dom/server";
 import { GroupChat, EPOCH_UNKNOWN, HERMES_DISCLOSURE } from "./GroupChat";
 import { RoundEventCard, RoundDraftCard, type RoundsToday } from "./RoundCards";
+import { OPEN_NEXT_UPDATE } from "../../fl/joinAvailability";
 import { encodeHermes, legacyMessageRef, messageRef, decodeHermes, encodeReply } from "./groupEnvelope";
 import { UNKNOWN_INVITE } from "./GroupSheets";
 import { rememberOwnAnswer } from "./groupHermes";
@@ -440,6 +441,21 @@ describe("threads, roles and the composer", () => {
     expect(html("owner")).toContain("Review draft");
     expect(html("owner")).toContain("not proposed");
     expect(html("owner")).toContain('data-unknown="true"');
+  });
+
+  // Go-day (lead 2026-12-11): opening is an FL write. With rounds live, the draft offers "Review and
+  // sign to open" only where this build can send it; on the shipped TOK1B profile it offers "Review
+  // draft" and says opening arrives in the next update.
+  it("live rounds: the draft offers signing only where this build can send the open", () => {
+    const d = { title: "t", budgetSalt: 1, rateSalt: null, workers: null, deadline: null };
+    const LIVE = { kind: "live" } as RoundsToday;
+    const can = renderToStaticMarkup(<RoundDraftCard draft={d} rounds={LIVE} myRole="owner" verified onReview={() => {}} openAvailable />);
+    expect(can).toContain("Review and sign to open");
+    expect(can).not.toContain(OPEN_NEXT_UPDATE);
+    const shipped = renderToStaticMarkup(<RoundDraftCard draft={d} rounds={LIVE} myRole="owner" verified onReview={() => {}} />);
+    expect(shipped).not.toContain("Review and sign to open");
+    expect(shipped).toContain("Review draft");
+    expect(shipped).toContain(OPEN_NEXT_UPDATE);
   });
 
   it("an unknown round ledger read shows — on the draft, not live or zero", () => {

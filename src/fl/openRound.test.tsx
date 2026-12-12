@@ -26,14 +26,17 @@ const live = () => readFlNetworkState({ addresses: { ...realBook.addresses, Work
 const G: Group = { id: "0x" + "ab".repeat(16), name: "Orchard Lab", owner: "0x" + "11".repeat(20), kind: "channel", members: [] };
 const ready: RoundDraft = { ...BLANK_DRAFT, groupId: G.id, dataClass: "support-tickets", deadline: "2026-11-22", budgetSalt: "600", rateSalt: "1.50", joinBondSalt: "0.1", architecture: "llama-8b-lora-r8" };
 
-function mount(state: FlNetworkState, o: { draft?: RoundDraft; role?: string | null; onOpen?: (d: RoundDraft) => Promise<TxOutcome>; save?: (d: RoundDraft) => number } = {}) {
+// The StateMatrix below drives the open flow where this build can send the open (an EOA network,
+// or the release with the PQ send path): openAvailable defaults to true here. The shipped TOK1B
+// profile cannot (joinAvailability), which the "next update" tests cover with openAvailable false.
+function mount(state: FlNetworkState, o: { draft?: RoundDraft; role?: string | null; onOpen?: (d: RoundDraft) => Promise<TxOutcome>; save?: (d: RoundDraft) => number; openAvailable?: boolean } = {}) {
   const el = document.createElement("div");
   document.body.appendChild(el);
   const root = createRoot(el);
   const go = vi.fn();
   act(() =>
     root.render(
-      <OpenRoundView state={state} draft={o.draft ?? BLANK_DRAFT} groups={[G]} roleOf={() => (o.role === undefined ? "admin" : o.role)} coordinatorUrl={null} onOpen={o.onOpen ?? (async () => ({ kind: "included", block: 1 }))} save={o.save ?? (() => Date.UTC(2026, 10, 15, 21, 20))} go={go} />,
+      <OpenRoundView state={state} draft={o.draft ?? BLANK_DRAFT} groups={[G]} roleOf={() => (o.role === undefined ? "admin" : o.role)} coordinatorUrl={null} onOpen={o.onOpen ?? (async () => ({ kind: "included", block: 1 }))} save={o.save ?? (() => Date.UTC(2026, 10, 15, 21, 20))} go={go} openAvailable={o.openAvailable ?? true} />,
     ),
   );
   const click = (t: string) => {
@@ -96,6 +99,19 @@ describe("Open a round states (StateMatrix)", () => {
     expect(m.buttons().some((b) => b?.includes("Sign escrow and open"))).toBe(false);
     m.done();
   });
+  // Go-day (lead 2026-12-11): where this build cannot send the open (the shipped TOK1B profile),
+  // the last step says it arrives in the next update and offers no Sign button; the draft can be saved.
+  it("Next update: no Sign button where this build cannot send the open", async () => {
+    const { OPEN_NEXT_UPDATE } = await import("./joinAvailability");
+    const onOpen = vi.fn(async () => ({ kind: "included", block: 1 }) as TxOutcome);
+    const m = mount(await live(), { draft: ready, onOpen, openAvailable: false });
+    for (let i = 0; i < 3; i++) m.click("Continue");
+    expect(document.querySelector('[data-testid="open-next-update"]')!.textContent).toBe(`${OPEN_NEXT_UPDATE}. You can save this draft.`);
+    expect([...document.querySelectorAll("button")].some((b) => b.textContent?.includes("Sign escrow and open"))).toBe(false);
+    expect(onOpen).not.toHaveBeenCalled();
+    m.done();
+  });
+
   it("Pending then Success: signing, then Included in block N with the escrow line", async () => {
     let release!: (o: TxOutcome) => void;
     const onOpen = vi.fn(() => new Promise<TxOutcome>((r) => (release = r)));
@@ -243,12 +259,22 @@ describe("openIntent (WorkMarket.open, HC's fl_round_open_propose calls it)", as
   });
   it("refuses with no round binding, then on a bad draft", async () => {
     const st = await live();
-    expect(() => openIntent(filled, null, st)).toThrow(OPEN_NEEDS_BINDING);
-    expect(() => openIntent(BLANK_DRAFT, b, st)).toThrow(/Choose a group/);
+    expect(() => openIntent(filled, null, st, true)).toThrow(OPEN_NEEDS_BINDING);
+    expect(() => openIntent(BLANK_DRAFT, b, st, true)).toThrow(/Choose a group/);
+  });
+  // Go-day (lead 2026-12-11): opening is an FL write. Where this build cannot send it (a
+  // PQ-account network such as the shipped TOK1B profile, PQ_FL_SEND_IN_BUILD false), no open
+  // calldata is built, even with a binding and a good draft.
+  it("refuses with the next-update words where this build cannot send the open (the shipped profile)", async () => {
+    const { OPEN_NEXT_UPDATE, flOpenAvailable } = await import("./joinAvailability");
+    expect(flOpenAvailable()).toBe(false);
+    const st = await live();
+    expect(() => openIntent(filled, b, st)).toThrow(OPEN_NEXT_UPDATE);
+    expect(() => openIntent(filled, b, st, false)).toThrow(OPEN_NEXT_UPDATE);
   });
   it("encodes WorkMarket.open(OpenParams) with msg.value = the budget", async () => {
     const st = await live();
-    const i = openIntent(filled, b, st);
+    const i = openIntent(filled, b, st, true);
     expect(i).toMatchObject({ address: WM, valueWei: String(600n * 10n ** 18n), label: OPEN_SIGNATURE });
     expect(i.calldata.slice(0, 10)).toBe(toFunctionSelector(OPEN_SIGNATURE));
     const d = decodeFunctionData({ abi: WORK_MARKET_OPEN_ABI, data: i.calldata as `0x${string}` });

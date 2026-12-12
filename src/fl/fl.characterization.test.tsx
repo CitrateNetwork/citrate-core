@@ -26,6 +26,7 @@ import { bookOnlyState, contractSource, contractWords, DEPLOYED_NO_ROUNDS, readF
 import { JOIN_SIGNATURE, JOIN_WAITS_FOR_GSEC, joinIntent } from "./Matches";
 import type { OfferView } from "./market";
 import { BLANK_DRAFT, OPEN_NEEDS_BINDING, OPEN_WAITS_FOR_GSEC, openIntent, type OpenBinding, type RoundDraft } from "./roundDraft";
+import { OPEN_NEXT_UPDATE } from "./joinAvailability";
 
 const PATRONAGE = "0x41f68b9e710585b064459a0ec706148fbf503659";
 const FRL = "0x25fc02fbfad9589d0dde84f858d0962bfa0253c5";
@@ -251,10 +252,14 @@ describe("L8-TODAY: the FL network state and the dark writes as they are at a826
     // 0.6.0 (intended change): on the shipped TOK1B profile the dark refusal is gone and the next
     // check (the coordinator's binding) speaks.
     const shipped = await readFlNetworkState(withWm(), recorder().reads);
-    expect(refusal(() => openIntent(filled, null, shipped))).toBe(OPEN_NEEDS_BINDING);
+    // Go-day (lead 2026-12-11): on the shipped profile this build cannot send the open (PQ send
+    // path in the next update), so that refusal speaks first; where it can, the binding is next.
+    expect(refusal(() => openIntent(filled, null, shipped))).toBe(OPEN_NEXT_UPDATE);
+    expect(refusal(() => openIntent(filled, null, shipped, true))).toBe(OPEN_NEEDS_BINDING);
 
     // Only once payouts are open does the next check (the coordinator's binding) speak.
     const opened = await readFlNetworkState(withWm(), recorder().reads, OPENED);
-    expect(refusal(() => openIntent(filled, null, opened))).toBe(OPEN_NEEDS_BINDING);
+    // (Where this build can send the open; the shipped TOK1B profile cannot, see above.)
+    expect(refusal(() => openIntent(filled, null, opened, true))).toBe(OPEN_NEEDS_BINDING);
   });
 });

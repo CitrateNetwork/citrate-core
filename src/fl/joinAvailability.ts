@@ -25,6 +25,16 @@ export function flSendAvailable(profile: NetworkProfile | null = ACTIVE_PROFILE)
   return !profile?.pqAccounts || PQ_FL_SEND_IN_BUILD;
 }
 
+/** The words for opening a round where rounds are on the network but this build cannot send the
+ *  open (WorkMarket.open escrows SALT from the member's account: an FL write like join). */
+export const OPEN_NEXT_UPDATE = "Opening a round from the app is available in the next update";
+
+/** Whether an owner or admin can open a round from this build on `profile`'s network (the same
+ *  build fact as join: PQ_FL_SEND_IN_BUILD). */
+export function flOpenAvailable(profile: NetworkProfile | null = ACTIVE_PROFILE): boolean {
+  return flSendAvailable(profile);
+}
+
 /** Whether a member can join a round from this build on `profile`'s network. */
 export function flJoinAvailable(profile: NetworkProfile | null = ACTIVE_PROFILE): boolean {
   return flSendAvailable(profile);

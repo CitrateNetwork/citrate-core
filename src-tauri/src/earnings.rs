@@ -50,6 +50,18 @@ pub fn contribution_accounting() -> &'static str {
     crate::addresses::contribution_accounting()
 }
 
+/// The claim contract the active network's book pins, or `None` on a network whose book has no
+/// ContributionAccounting (the TOK1B block 0): earnings are then not available on this network
+/// and nothing is read (no `eth_call` to an empty `to`).
+pub fn claim_contract() -> Option<&'static str> {
+    let a = contribution_accounting();
+    if a.is_empty() {
+        None
+    } else {
+        Some(a)
+    }
+}
+
 /// 4-byte selector for `claimable(address)` — the first four bytes of
 /// `keccak256("claimable(address)")`. GROUNDED + PINNED against the node-agent's
 /// independently-derived value (`citrate-node-agent/crates/chainio/src/selectors.rs`
@@ -217,6 +229,10 @@ pub fn read_claimable<T: crate::rpc::RpcTransport>(
     wallet_address: &str,
 ) -> Result<EarningsSnapshot, EarningsError> {
     let addr = validate_address(wallet_address)?;
+    // Never an eth_call to an empty `to`: a book without the contract has no claimable to read.
+    if claim_contract().is_none() {
+        return Err(EarningsError::NoClaimTarget(String::new()));
+    }
     let ret = rpc
         .eth_call(claimable_call(&addr))
         .map_err(|e| EarningsError::Rpc(e.to_string()))?;
@@ -226,6 +242,19 @@ pub fn read_claimable<T: crate::rpc::RpcTransport>(
         wallet_address: addr,
         contract: contribution_accounting().to_string(),
     })
+}
+
+/// The claimable when the active book has a claim contract, else `Ok(None)` ("not available on
+/// this network") without any RPC call. The wallet address is still validated first.
+pub fn read_claimable_if_available<T: crate::rpc::RpcTransport>(
+    rpc: &crate::rpc::RpcClient<T>,
+    wallet_address: &str,
+) -> Result<Option<EarningsSnapshot>, EarningsError> {
+    validate_address(wallet_address)?;
+    if claim_contract().is_none() {
+        return Ok(None);
+    }
+    read_claimable(rpc, wallet_address).map(Some)
 }
 
 /// Build the unsigned `claimRewards()` [`crate::agent::AgentSignatureRequest`] a
@@ -281,15 +310,17 @@ pub fn user_claim_request_to(
 /// RPC. Requires the vault UNLOCKED (to read the wallet's public address — the
 /// key is never touched); a locked/absent vault fails closed with a clear error.
 /// Returns the single real claimable (wei) — no sim decomposition (Rule 1).
+/// `null` when the active book has no ContributionAccounting (not available on this network;
+/// nothing is read).
 #[tauri::command]
 pub async fn agent_earnings(
     custody: tauri::State<'_, crate::custody::CustodyState>,
-) -> std::result::Result<EarningsSnapshot, String> {
+) -> std::result::Result<Option<EarningsSnapshot>, String> {
     // The wallet address to read claimable for = THIS vault's node-operator
     // wallet (reads the public identity, NOT the key).
     let wallet = crate::wallet::address_auto_unlocked(&custody.0).map_err(|e| e.to_string())?;
     let rpc = crate::rpc::RpcClient::citrate();
-    read_claimable(&rpc, &wallet.address).map_err(|e| e.to_string())
+    read_claimable_if_available(&rpc, &wallet.address).map_err(|e| e.to_string())
 }
 
 /// Real wallet balances for the Wallet surface. Carries the two balances that are
@@ -302,10 +333,28 @@ pub async fn agent_earnings(
 pub struct WalletBalances {
     #[serde(rename = "liquidWei")]
     pub liquid_wei: String,
+    /// `None` (JSON `null`) when the active book has no ContributionAccounting: claimable is not
+    /// available on this network, and the liquid balance is still read.
     #[serde(rename = "claimableWei")]
-    pub claimable_wei: String,
+    pub claimable_wei: Option<String>,
     #[serde(rename = "address")]
     pub address: String,
+}
+
+/// The liquid balance and, when the active book has a claim contract, the claimable, for
+/// `address`. A network without ContributionAccounting reports claimable `None` and sends no
+/// `eth_call` for it, so the balances never fail as a whole for that reason.
+pub fn balances_for<T: crate::rpc::RpcTransport>(
+    rpc: &crate::rpc::RpcClient<T>,
+    address: &str,
+) -> Result<WalletBalances, String> {
+    let liquid = rpc.get_balance(address).map_err(|e| e.to_string())?;
+    let claimable = read_claimable_if_available(rpc, address).map_err(|e| e.to_string())?;
+    Ok(WalletBalances {
+        liquid_wei: liquid.to_string(),
+        claimable_wei: claimable.map(|s| s.claimable_wei),
+        address: address.to_string(),
+    })
 }
 
 /// `wallet_balances` command — the REAL liquid + claimable read (CORE wallet, Rule
@@ -327,15 +376,7 @@ pub async fn wallet_balances(
         .map_err(|e| e.to_string())?;
     let wallet = crate::wallet::address(&custody.0).map_err(|e| e.to_string())?;
     let rpc = crate::rpc::RpcClient::citrate();
-    let liquid = rpc
-        .get_balance(&wallet.address)
-        .map_err(|e| e.to_string())?;
-    let snap = read_claimable(&rpc, &wallet.address).map_err(|e| e.to_string())?;
-    Ok(WalletBalances {
-        liquid_wei: liquid.to_string(),
-        claimable_wei: snap.claimable_wei,
-        address: wallet.address,
-    })
+    balances_for(&rpc, &wallet.address)
 }
 
 /// The CONTRIBUTION claim — `ContributionAccounting.claimRewards()`.
