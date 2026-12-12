@@ -56,6 +56,9 @@ export interface AgentRuntimeInfo {
   acp: string;
   /** Whether a session can start with this agent in this build. */
   runnable: boolean;
+  /** ACP-061: whether chat uses it over ACP without the member picking it (Rust
+   *  `acp_chat::acp_by_default`: Hermes only once its ACP tool parity is proven; never another agent). */
+  acpDefault: boolean;
   /** Why not, when it cannot. */
   reason: string | null;
 }
