@@ -103,10 +103,12 @@ bytes), and the Xcode command line tools for the self-test (`xcode-select --inst
    The hosts file must be owned by you and not group- or world-writable, and must list this
    machine's `hostname` (case and a trailing `.local` do not matter).
 
-3. **Self-test the harness** (about 10 minutes). It builds a stand-in app (a bash script and a
-   small C program; never Citrate Core) into real DMGs and runs it in a good mode and nine broken
-   ones; each broken mode must fail exactly its own check, and release-mode runs of the ad hoc
-   stand-in must fail the signing checks.
+3. **Self-test the harness** (about 10 minutes). It builds a stand-in app (a small Cocoa main
+   executable that runs a bash script, and a small C program as its sidecars; never Citrate Core)
+   into real DMGs and runs it in a good mode and the broken ones; each broken mode must fail
+   exactly its own check, and release-mode runs of the ad hoc stand-in must fail the signing
+   checks. The stand-in is quit as the real app is (`NSRunningApplication.terminate` through
+   JXA), so the self-test exercises `quit.clean` and the reap quit on the same path.
 
    ```sh
    node scripts/ci/macos-acceptance.mjs --self-test
@@ -190,7 +192,10 @@ launchd. That is why the marker is mandatory and why the machine must be one you
   release overlay and pins, workflow safety). Runs in the normal `npm test`.
 - `scripts/ci/macos-acceptance/`: `listener-policy.txt` (the non-loopback sockets each sidecar
   may hold), `keychain-allowlist.txt` (keychain services that may stay after uninstall),
-  `data-locations.txt` (where the app may write under HOME).
+  `data-locations.txt` (where the app may write under HOME, and in the per-user temp and cache
+  folders macOS gives it, `$DARWIN_USER_TEMP_DIR` and `$DARWIN_USER_CACHE_DIR`; each with its
+  owner and purpose). The runner's test-machine marker (`~/.config/citrate/...`) is the harness's
+  own file and is set apart by exact path in `uninstall.outside_files`.
 
 ## CI
 
