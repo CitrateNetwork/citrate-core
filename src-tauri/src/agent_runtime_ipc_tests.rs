@@ -1502,7 +1502,7 @@ fn goose_refuses_a_route_model_that_is_not_a_model_id() {
 }
 
 #[test]
-fn bundled_codex_runs_its_pinned_entry_on_cores_bundled_node_without_jit_and_finds_codex_by_path() {
+fn bundled_codex_runs_its_pinned_entry_on_cores_bundled_node_and_finds_codex_by_path() {
     let rig = Rig::new("acp-codex-bundled");
     let fx = Fx::new();
     let homes = fx.homes();
@@ -1521,7 +1521,7 @@ fn bundled_codex_runs_its_pinned_entry_on_cores_bundled_node_without_jit_and_fin
     assert_eq!(l.spec.args, vec!["--require".to_string(), preload.display().to_string(), entry.display().to_string()]);
     citrate_acp_host::registry::verify_pin(&l.spec).expect("the host's pin check passes");
     let opts = env_of(&l, "NODE_OPTIONS").unwrap();
-    assert!(opts.contains(&format!("--require \"{}\"", preload.display())) && opts.ends_with(BUNDLED_NODE_FLAGS), "{opts}");
+    assert_eq!(opts, format!("--require \"{}\"", preload.display()), "Core's preload only; the JIT stays on (--jitless removes WebAssembly, which codex-acp needs)");
     let codex = &tool.as_ref().unwrap().1;
     assert_eq!(env_of(&l, "CODEX_PATH"), Some(codex.display().to_string().as_str()));
     let path = env_of(&l, "PATH").unwrap_or_default();
