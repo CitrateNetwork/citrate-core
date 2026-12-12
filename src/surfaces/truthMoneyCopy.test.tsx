@@ -18,6 +18,19 @@ vi.mock("../bridge/mode", () => ({
 }));
 
 import { MembershipCheckout, Onboarding, S3, S5 } from "../onboarding/Onboarding";
+
+// The grant step exists only on a book with MembershipStakeVault and CitrateMemberSBT. The shipped
+// TOK1B book has neither (no treasury grant; S5 points to the Wallet membership card, see
+// src/onboarding/grantStepTok1b.test.tsx), so the grant-copy tests below render S5 from a module
+// instance bound to the r1007 book as 0.5.x shipped it.
+const S5Grant = await (async () => {
+  const r1007 = (await import("../fl/fixtures/r1007-book.json")).default;
+  vi.resetModules();
+  vi.doMock("../../src-tauri/addresses/40204.json", () => ({ default: r1007 }));
+  const m = await import("../onboarding/Onboarding");
+  vi.doUnmock("../../src-tauri/addresses/40204.json");
+  return m.S5;
+})();
 import { Community } from "./Community";
 import { MEMBERSHIP_PRICING_URL } from "../data/membership";
 import { Wallet } from "./Wallet";
@@ -90,8 +103,8 @@ describe("V5 — one grant-custody explanation everywhere", () => {
   });
 
   it("onboarding S5 before and after the grant uses it", () => {
-    expectOneStory(renderToStaticMarkup(<S5 store={stub} s={member({ s5: "idle", hasGrant: false })} />));
-    const settled = renderToStaticMarkup(<S5 store={stub} s={member({ s5: "settled" })} />);
+    expectOneStory(renderToStaticMarkup(<S5Grant store={stub} s={member({ s5: "idle", hasGrant: false })} />));
+    const settled = renderToStaticMarkup(<S5Grant store={stub} s={member({ s5: "settled" })} />);
     expectOneStory(settled);
     expect(settled).not.toContain("SALT staked · settled");
   });
@@ -359,14 +372,14 @@ export const S5_CLAIMS = [
 describe("S5 on r1006: the grant lands in a locked bond and is staked only after Activate", () => {
   for (const st of ["idle", "verifying", "settling", "settled"] as const) {
     it(`S5 ${st} makes none of main's staking, unlock or earnings claims`, () => {
-      const html = renderToStaticMarkup(<S5 store={stub} s={member({ s5: st, s5c: 3, s5n: 32000, bondedStake: 0, bondActivated: false })} />);
+      const html = renderToStaticMarkup(<S5Grant store={stub} s={member({ s5: st, s5c: 3, s5n: 32000, bondedStake: 0, bondActivated: false })} />);
       for (const c of S5_CLAIMS) expect(html, c).not.toContain(c);
       expect(html).not.toMatch(/\bearn|\byours\b|mainnet release/i);
     });
   }
 
   it("S5 settled before Activate: the figure is the grant in the bond, and nothing says it is staked", () => {
-    const html = renderToStaticMarkup(<S5 store={stub} s={member({ s5: "settled", bondedStake: 0, bondActivated: false, s5BondStatus: "Bond locked · not staked · until block 16,000,000" })} />);
+    const html = renderToStaticMarkup(<S5Grant store={stub} s={member({ s5: "settled", bondedStake: 0, bondActivated: false, s5BondStatus: "Bond locked · not staked · until block 16,000,000" })} />);
     expect(html).toContain("SALT grant · locked in your bond");
     expect(html).toContain("until block 16,000,000");
     expect(html).toContain("It is not staked until you activate the bond.");
@@ -374,9 +387,9 @@ describe("S5 on r1006: the grant lands in a locked bond and is staked only after
   });
 
   it("S5 settled after Activate: 'staked' follows stakeOf, never the attributed grant", () => {
-    const html = renderToStaticMarkup(<S5 store={stub} s={member({ s5: "settled", bondedStake: 32000, bondActivated: true })} />);
+    const html = renderToStaticMarkup(<S5Grant store={stub} s={member({ s5: "settled", bondedStake: 32000, bondActivated: true })} />);
     expect(html).toContain("staked in the ValidatorRegistry");
-    const unread = renderToStaticMarkup(<S5 store={stub} s={member({ s5: "settled", bondedStake: 0, bondActivated: null })} />);
+    const unread = renderToStaticMarkup(<S5Grant store={stub} s={member({ s5: "settled", bondedStake: 0, bondActivated: null })} />);
     expect(unread).not.toContain("staked in the ValidatorRegistry");
     expect(unread).toContain("has not been read yet");
   });

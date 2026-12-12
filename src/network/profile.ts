@@ -42,8 +42,14 @@ export type NetworkProfile = {
   /** G-SEC PAY-11: each FL contract's address and keccak256 of its runtime code, from the
    *  network's root book; a contract not on the network has null values and a `pending` reason. */
   flCodePins?: FlCodePins;
+  /** CUTOVER B-10: the network's PQ account stack (network_profile.rs PqAccounts). Present on a
+   *  network whose members hold PQAccounts (TOK1B); absent on the EOA networks before it. */
+  pqAccounts?: PqAccounts | null;
   pending: Record<string, string>;
 };
+
+/** network_profile.rs `PqAccounts` (written by scripts/network-profile.py sections). */
+export type PqAccounts = { entryPoint: string; factory: string; implementation: string; paymaster: string; bundlerUrl: string; sponsorUrl: string };
 
 /** network_profile.rs `FL_CONTRACT_NAMES`: the contracts `flCodePins` names, exactly these. */
 export const FL_PIN_CONTRACTS = ["WorkMarket", "FLRoundVerifier", "FederatedRoundLedger", "DatasetRegistry", "PatronageLedger", "LoRAFactory"] as const;

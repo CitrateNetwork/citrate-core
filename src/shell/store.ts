@@ -21,6 +21,7 @@ import * as l4ThreadEdit from "./actions/l4/threadEdit";
 import * as l8Proposals from "./actions/l8/proposals";
 import * as l5LocalModel from "./actions/l5/localModel";
 import * as l3Onboarding from "./actions/l3/onboarding";
+import { ensureDeviceWallet } from "./actions/l3/deviceWallet";
 import { PREFERRED_CHAT_ID } from "./actions/l1/turn";
 // L0-WP07c: the turn helpers moved to actions/l1/turn.ts; every name is still exported here.
 export { GATEWAY_CONSENT_UNAVAILABLE, LOCAL_ASK_NOT_SENT, LOCAL_ONLY_NOT_SENT, LOCAL_ROUTE_POLL_MS, LOCAL_START_WAIT_MS, PREFERRED_CHAT_ID, SELF_GATED_TOOLS } from "./actions/l1/turn";
@@ -101,6 +102,7 @@ import { locate, resolveRoute } from "./places";
 import { reachedStep } from "../privacy/joinFunnel";
 import { ACTIVE_PROFILE, isReady as isProfileReady } from "../network/profile";
 import { launchS3Recheck } from "../setup/firstRun/stageMigration";
+import { CLAIM_NEXT_UPDATE, claimOnNetwork } from "./claimAvailability";
 
 /** Q-E.1 — plain-language labels for the sim "can only be signed and sent in the desktop app" toast. */
 /**
@@ -922,11 +924,16 @@ export class Store {
     const patch = typeof u === "function" ? u(this.state) : u;
     // HUP-S0.6: an empty patch changes nothing — don't re-render the whole app for it.
     if (!patch || Object.keys(patch).length === 0) return;
+    const prevStage = this.state.stage;
     this.state = { ...this.state, ...patch };
     this.snap = this.state;
     this.subs.forEach((cb) => cb());
     // 0.5.4: a changed thread (or a turn that just finished) is kept in the chat history.
     if ("chatMsgs" in patch || "chatStatus" in patch) this.scheduleChatArchive();
+    // 0.6.0: entering S4 ("Wallet ready") provisions the device wallet, so the step shows a real
+    // key whichever way it was reached (S3 Continue, the free path, a resumed setup). Idempotent
+    // and shared with any provisioning already in flight (actions/l3/deviceWallet.ts).
+    if (patch.stage === "s4" && prevStage !== "s4") void ensureDeviceWallet(this);
   }
 
   // ---------- 0.5.4 — Hermes chat history (slices/chatHistory.ts) ----------
@@ -1094,11 +1101,18 @@ export class Store {
         // → public/free. The refresh token is a custody slot, so this MUST run after
         // the unlock above (a locked vault fails the read closed).
         void this.resumeSession();
-        // Real wallet balances (native liquid + claimable) — folded once on launch;
-        // the Wallet surface also refreshes on mount + after a settled ceremony.
-        void this.refreshWallet();
-        // Item 4 — the real indexed tx history (CitrateScan txlist), folded on launch.
-        void this.refreshActivity();
+        // 0.6.0: provision the device wallet once per launch, with no user action. It was minted
+        // only by linkWallet() (membership checkout, Node activation, checkout guards); membership
+        // is optional, so a member who skipped it had no wallet and the comms identity and every
+        // wallet read failed "wallet: no wallet stored". Idempotent (created:false on a device that
+        // has one), signs nothing; linking stays its own step. The reads below need the wallet.
+        void ensureDeviceWallet(this).finally(() => {
+          // Real wallet balances (native liquid + claimable) — folded once on launch;
+          // the Wallet surface also refreshes on mount + after a settled ceremony.
+          void this.refreshWallet();
+          // Item 4 — the real indexed tx history (CitrateScan txlist), folded on launch.
+          void this.refreshActivity();
+        });
       });
     }
   }
@@ -2298,7 +2312,8 @@ export class Store {
       // device's wallet is the one the authority serves as `wallet_address` —
       // if they differ, a validator bond would be paid somewhere unspendable.
       if (b.address) patch.custodyAddr = b.address;
-      if (b.claimable >= 0) {
+      // null: claimable is not available on this network (no ContributionAccounting in the book).
+      if (b.claimable != null && b.claimable >= 0) {
         patch.claimable = b.claimable;
         // Only claim a "chain" data source for a REAL read (Tauri). In web-dev the
         // sim bridge echoes AppState, so labeling it chain-sourced would be a
@@ -4122,6 +4137,12 @@ export class Store {
   }
 
   async claimRewards(): Promise<void> {
+    // No claim target on this network (the book pins neither ContributionAccounting nor the bond
+    // path's MembershipStakeVault): say so and build nothing (core refuses the same way).
+    if (!claimOnNetwork()) {
+      this.toast(CLAIM_NEXT_UPDATE);
+      return;
+    }
     // C1-V review round 2: choose the claim path from the SAME signal Rust's user_claim uses
     // (grant_status::claims_through_bond: bondDeployed && (hasValidator || bondActivated)), read now.
     // Registry stake is NOT that signal, and neither is hasValidator alone: after a full exit both
@@ -4399,13 +4420,9 @@ export class Store {
     // mints the wallet silently, returning the real custody EOA. We stamp it into
     // custodyAddr so walletIsLinked() has the custody side even before the first
     // balances read lands. Idempotent — a no-op on an already-provisioned device.
-    try {
-      const { address } = await bridge.wallet.ensureReady();
-      if (address) this.setState({ custodyAddr: address });
-    } catch (err) {
-      this.toast("Wallet setup unavailable — " + String((err as Error).message ?? err));
-      return;
-    }
+    // 0.6.0: launch and S4 provision it too (actions/l3/deviceWallet.ts); this stays
+    // so a link never runs without a wallet. A failure was already said as a toast.
+    if (!(await ensureDeviceWallet(this))) return;
     let view: Awaited<ReturnType<typeof bridge.wallet.linkRequest>>;
     try {
       view = await bridge.wallet.linkRequest();

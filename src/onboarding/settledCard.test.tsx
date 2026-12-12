@@ -10,7 +10,11 @@
 //     hardcoded;
 //   - no "Transaction" row and no fabricated tx-hash is present;
 //   - no hardcoded SBT token id ("#4187") is present.
-import { describe, it, expect } from "vitest";
+import { describe, it, expect, vi } from "vitest";
+// The grant path needs a book with MembershipStakeVault and CitrateMemberSBT. The shipped TOK1B
+// book has neither (no treasury grant there: S4 goes straight to the node, see
+// grantStepTok1b.test.tsx), so this file runs the grant path on the r1007 book as 0.5.x shipped it.
+vi.mock("../../src-tauri/addresses/40204.json", async () => ({ default: (await import("../fl/fixtures/r1007-book.json")).default }));
 import { renderToStaticMarkup } from "react-dom/server";
 import { S5 } from "./Onboarding";
 import { freshState, fmtSaltFromWei, type AppState } from "../shell/state";

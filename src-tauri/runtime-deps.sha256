@@ -296,6 +296,24 @@ b48c4dc65dadb808d590438fcfaaa1d474d44e2b9bbc6feb4b23a784df3d8265  cluster-daemon
 # Owner-approved upload (new names only), verified by download. Smoke run owed (smoke=false).
 001cd5ea1681595ab2a93d81583246059d19403dc617db26d38fa3ed46b0e4bd  hermes-x86_64-pc-windows-msvc-4e0f6f9165c7
 008983bdb162e47510c40e155f1f2369bcbf00cc8b60618a31deaa81a3ab2deb  hermes-x86_64-pc-windows-msvc-4e0f6f9165c7.PROVENANCE.txt
+# 2026-12-11 (AR-L0-WP10r, B-6): hermes-sidecar moves to CitrateNetwork/citrate-agent-runtime e8008c36 (main after #146
+# cit-capsule-sign, #164 test fleet + resign + repack script, #163 bundled-tier capsule publisher pins Ed25519 49c62bf0 +
+# soak ML-DSA-65, fleet re-signed): 0.6.0 ships the pinned capsule PQ key. Built and fingerprinted on GitHub-hosted runners
+# by .github/workflows/sidecar-pins.yml run 48721283334 (workflow_dispatch on main, rev e8008c36): macOS on macos-15, Linux
+# x86_64 on ubuntu-22.04 (digest-suffixed name, core #1541 scheme), Linux aarch64 on ubuntu-24.04-arm; rustc 1.98.1, --locked,
+# two clean builds with the same bytes each; each PROVENANCE record is pinned next to its bytes. Owner-approved upload (new
+# names only, never overwrite), verified by download. Windows: the release-windows block below.
+572eab73bc297282004d0650f6af6b5431e879f5e54dbe7290463238b1017a8a  hermes-aarch64-apple-darwin-e8008c363916
+fe0589a0280cb38497004215857f226e4a02761ab3763f4da4b88b29f13b267a  hermes-aarch64-apple-darwin-e8008c363916.PROVENANCE.txt
+4ca9d6e0cef00787a7263c2bd429dd41cda9c3f9511ce5fe50cb4aa79a67f72f  hermes-x86_64-unknown-linux-gnu-e8008c363916-sha256-4ca9d6e0cef00787a7263c2bd429dd41cda9c3f9511ce5fe50cb4aa79a67f72f
+60a9b3bd8fe57b9adbf6d7331c5c40e2d9c949ba5113ae8254bf48500b0572c9  hermes-x86_64-unknown-linux-gnu-e8008c363916-sha256-4ca9d6e0cef00787a7263c2bd429dd41cda9c3f9511ce5fe50cb4aa79a67f72f.PROVENANCE.txt
+a8756be8e8db59104c000c43c60ad31519d574e8a32666198d75c2c1346804e9  hermes-aarch64-unknown-linux-gnu-e8008c363916
+63337cd94a302d65c9a45672e3c4cb601a33aea8e617f9aeb3ab54e1ad706642  hermes-aarch64-unknown-linux-gnu-e8008c363916.PROVENANCE.txt
+# 2026-12-11 (B-6): hermes e8008c36 for Windows, from release-windows.yml run 48726400862 (windows-2022, win22/20261207.389.1,
+# rustc 1.98.1, --locked, static CRT, dry_run_stage=build on this branch); its record is that run's hermes.provenance.
+# Owner-approved upload (new names only), verified by download. Smoke run owed (smoke=false).
+f278d5bfc6e936a23576ededba672757494ea941d3ca32026d72136ecc62c15f  hermes-x86_64-pc-windows-msvc-e8008c363916
+c40278690931c47a8ba0e45426ef7c179e8fcb29555fbfee55f9089a2badfe75  hermes-x86_64-pc-windows-msvc-e8008c363916.PROVENANCE.txt
 # 2026-12-07 (L0-WP18e): node-agent moves to CitrateNetwork/citrate-node-agent 5f08a58a (P-TLS hybrid X25519MLKEM768 first, node-agent #17, plus serde_json 1.0.157 RUSTSEC-2026-0649/0650 #18; also #15 r1007 root address book, #16 fail-closed bid pricing). Built and fingerprinted on GitHub-hosted
 # runners by .github/workflows/sidecar-pins.yml run 47806282901: macOS on macos-15, Linux x86_64 on ubuntu-22.04, Linux aarch64 on
 # ubuntu-24.04-arm; rustc 1.96.0, --locked, two clean builds with the same bytes each; each PROVENANCE record is pinned next
@@ -346,3 +364,14 @@ dafa6795de5ee31dd813cc14e113f7d1071318af853c9ac702a0e3ebc35557cd  node-agent-aar
 # Owner-approved upload (new names only), verified by download.
 15a4853914857636e70334822dd5cb149b6f9f0102a7b8976b6ee1b354e7ad51  node-agent-x86_64-pc-windows-msvc-0148b013616d
 f94c70cee6e0a614add9504b84f1301b0de127f86742d4e7e016236fb7723ca6  node-agent-x86_64-pc-windows-msvc-0148b013616d.PROVENANCE.txt
+# genesis-2026-12 network cut (scripts/network-cut.py): citrate is citrate-chain db6981ac668b (MIN_CHAIN_REV, the node rev for the genesis-2026-12 network); each node build's PROVENANCE record ships next to its bytes.
+b664e3801b556a98297dda14ef89ca17badad28feda42cb1cc1d5ed59d214ef8  citrate-aarch64-apple-darwin-db6981ac668b
+cf81835316891d1afe060b8b6ae3d45dad66c36f76ce501207c762707a89184a  citrate-aarch64-unknown-linux-gnu-db6981ac668b
+75cf11feb93f00d55904996ddb094212ee282e7cf2c1f3220e8ee43815c4d8b8  citrate-aarch64-apple-darwin-db6981ac668b.PROVENANCE.txt
+2d8e4efe0639a612ef7b5d8414ae43b427ad96a8555e364656d39f9ddd8f7712  citrate-x86_64-unknown-linux-gnu-db6981ac668b.PROVENANCE.txt
+542a437a5a16735a89d3eae850bd3a0da27fcd8b11df20183f87507bea7c294d  citrate-aarch64-unknown-linux-gnu-db6981ac668b.PROVENANCE.txt
+# genesis-2026-12 Windows x64 node (x86_64-pc-windows-msvc): citrate-chain db6981ac668b built by release-windows.yml run 48855607446
+# (job "sidecar citrate-node", windows-2022 image win22/20261207.389.1, on the never-merged scratch branch go/node-bytes-db6981ac668b,
+# go-day D4), with its PROVENANCE record; uploaded with no --clobber and verified by download (B17).
+304bf21552cb948db33bec25d340596c64883bf198c23b37ce177166a8a8f75f  citrate-x86_64-pc-windows-msvc-db6981ac668b
+bef7fd0a1fb4875cb94c2de13e12aa7915db9a2c523577056e5fdf969d3d1e76  citrate-x86_64-pc-windows-msvc-db6981ac668b.PROVENANCE.txt

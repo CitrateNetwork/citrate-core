@@ -5,7 +5,10 @@
 import { describe, expect, it, vi } from "vitest";
 import { act } from "react";
 import { createRoot } from "react-dom/client";
-import realBook from "../../src-tauri/addresses/40204.json";
+// The StateMatrix scenarios start from the r1007 book as 0.5.x shipped it (no WorkMarket, the
+// "today" / not-deployed state). The shipped TOK1B book pins WorkMarket (0.6.0), so these states are
+// fixtures, never the shipped book.
+import realBook from "./fixtures/r1007-book.json";
 import { ACTIVE_PROFILE, type NetworkProfile } from "../network/profile";
 import type { FlOverview } from "../bridge/domains";
 import { readFlNetworkState, type FlNetworkState } from "./networkState";
@@ -15,7 +18,9 @@ const SALT = 10n ** 18n;
 const WM = "0x" + "ab".repeat(20);
 const reads = { codeSize: async () => 1000, viewCall: async () => "0x" + "0".repeat(64) };
 const nd = () => readFlNetworkState(realBook, reads);
-const dark = () => readFlNetworkState({ addresses: { ...realBook.addresses, WorkMarket: WM } }, reads);
+/** The shipped profile with payouts closed: the dark state (the shipped TOK1B profile opens them). */
+const DARK = { ...(ACTIVE_PROFILE as NetworkProfile), payoutsOpen: false } as NetworkProfile;
+const dark = () => readFlNetworkState({ addresses: { ...realBook.addresses, WorkMarket: WM } }, reads, DARK);
 const open = () => readFlNetworkState({ addresses: { ...realBook.addresses, WorkMarket: WM } }, reads, { ...(ACTIVE_PROFILE as NetworkProfile), payoutsOpen: true } as NetworkProfile);
 
 const ov: FlOverview = {
@@ -67,7 +72,7 @@ function mount(state: FlNetworkState, extra: { receipts?: Receipt[] | null; pull
 }
 
 describe("Payouts states (StateMatrix)", () => {
-  it("Not deployed (ship default): the exact words, no amount, nothing to sign", async () => {
+  it("Not deployed (the r1007 book fixture; 0.6.0 ships WorkMarket): the exact words, no amount, nothing to sign", async () => {
     const m = mount(await nd());
     expect(m.el.textContent).toContain("Not available yet on this network");
     expect(m.el.textContent).toContain("WorkMarket is not deployed on this network, so there are no payouts to show.");

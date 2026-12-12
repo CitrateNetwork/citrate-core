@@ -3,15 +3,7 @@
     "activation": null,
     "activationError": null,
     "activeModelId": null,
-    "activity": [
-      {
-        "amount": "-1",
-        "hash": "0xabababababababababababababababababababababababababababababababab",
-        "id": "a1",
-        "kind": "Send",
-        "ts": 1795000000000
-      }
-    ],
+    "activity": [],
     "agentTabRequest": null,
     "aiDefault": "gateway",
     "aiEdit": null,
@@ -68,8 +60,8 @@
     "earnSource": "sim",
     "entitlement": "active",
     "graphQ": "",
-    "hasGrant": true,
-    "hasSbt": true,
+    "hasGrant": false,
+    "hasSbt": false,
     "height": 0,
     "hermesBrief": null,
     "hermesCloudModel": null,
@@ -136,10 +128,48 @@
     "modelTotalBytes": 4590807392,
     "myGroups": [],
     "net": "testnet",
-    "netArchived": [],
-    "netKey": "0xcf68634502b4fca1e977ac8dd35aa006bb40c04208d5cd55f1c2b508bba96631",
-    "netUnread": [],
-    "networkNotice": null,
+    "netArchived": [
+      {
+        "archivedAt": "<volatile>",
+        "genesis": "0xcf68634502b4fca1e977ac8dd35aa006bb40c04208d5cd55f1c2b508bba96631",
+        "values": {
+          "activity": [
+            {
+              "amount": "-1",
+              "hash": "0xabababababababababababababababababababababababababababababababab",
+              "id": "a1",
+              "kind": "Send",
+              "ts": 1795000000000
+            }
+          ],
+          "blocksProposed": 0,
+          "bondedStake": 0,
+          "claimable": 0,
+          "hasGrant": true,
+          "hasSbt": true,
+          "liquid": 0,
+          "netUnread": [],
+          "s5": "settled",
+          "s5BondStatus": "Locked until block 2,700,000",
+          "s5StakeWei": "32000000000000000000000",
+          "s5n": 32000,
+          "sponsorUnits": 3
+        }
+      }
+    ],
+    "netKey": "0xe369690404ecbcaeeeca7e9706ee0398e25c8d35e49c9752ff3fa94fdcdff82e",
+    "netUnread": [
+      "grant",
+      "balances",
+      "activity"
+    ],
+    "networkNotice": {
+      "archived": true,
+      "at": "<volatile>",
+      "from": "0xcf68634502b4fca1e977ac8dd35aa006bb40c04208d5cd55f1c2b508bba96631",
+      "node": null,
+      "to": "0xe369690404ecbcaeeeca7e9706ee0398e25c8d35e49c9752ff3fa94fdcdff82e"
+    },
     "node": "off",
     "nodeBlocked": null,
     "nodeCrashLoop": null,
@@ -182,12 +212,12 @@
     "s3GrantDelayed": false,
     "s3PollExhausted": false,
     "s3SignerReady": null,
-    "s5": "settled",
-    "s5BondStatus": "Locked until block 2,700,000",
-    "s5StakeWei": "32000000000000000000000",
+    "s5": "idle",
+    "s5BondStatus": null,
+    "s5StakeWei": null,
     "s5UnlockBlock": null,
     "s5c": 0,
-    "s5n": 32000,
+    "s5n": 0,
     "s7TxAt": null,
     "s7TxHash": null,
     "sSec": "account",
@@ -195,7 +225,7 @@
     "sidebarCollapsed": true,
     "signedIn": false,
     "socketPath": "~/.citrate/core/memory/dana.sock",
-    "sponsorUnits": 3,
+    "sponsorUnits": 4,
     "stage": "done",
     "storageMode": "lexical",
     "syncPct": 0,
@@ -222,6 +252,38 @@
     "walletReview": null
   },
   "storage": {
+    "citrate-core-netarchive-v1": {
+      "entries": [
+        {
+          "archivedAt": "<volatile>",
+          "genesis": "0xcf68634502b4fca1e977ac8dd35aa006bb40c04208d5cd55f1c2b508bba96631",
+          "values": {
+            "activity": [
+              {
+                "amount": "-1",
+                "hash": "0xabababababababababababababababababababababababababababababababab",
+                "id": "a1",
+                "kind": "Send",
+                "ts": 1795000000000
+              }
+            ],
+            "blocksProposed": 0,
+            "bondedStake": 0,
+            "claimable": 0,
+            "hasGrant": true,
+            "hasSbt": true,
+            "liquid": 0,
+            "netUnread": [],
+            "s5": "settled",
+            "s5BondStatus": "Locked until block 2,700,000",
+            "s5StakeWei": "32000000000000000000000",
+            "s5n": 32000,
+            "sponsorUnits": 3
+          }
+        }
+      ],
+      "v": 1
+    },
     "citrate-core-proto-v2": {
       "activeModelId": null,
       "activity": [

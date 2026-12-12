@@ -43,6 +43,7 @@ import { GroupSendCard } from "./GroupSendCard";
 import { scanForDisclosure } from "../../privacy/disclosureScan";
 import { myRoleIn, presenceOf, roleWord } from "./memberRoles";
 import { liveRoundsFor, roundsLine, RoundDraftCard, RoundEventCard, ROUNDS_NOT_LIVE, useRoundsToday, type RoundsToday } from "./RoundCards";
+import { flJoinAvailable, JOIN_NEXT_UPDATE } from "../../fl/joinAvailability";
 import { groupAlerts, type GroupAlert } from "./groupAlerts";
 import { timeLabel } from "./groupTimes";
 import { displayNameOf, nameAssertions } from "./groupNames";
@@ -923,6 +924,7 @@ function GroupChatBoard({ store, s, view = "groups", rounds }: GroupChatProps & 
               {rounds.kind === "unknown" && <span className="grp-note">Rounds: — The round ledger read failed ({rounds.reason}).</span>}
               {rounds.kind === "reading" && <span className="grp-note">Reading the round ledgers.</span>}
               {rounds.kind === "live" && live.length === 0 && <span className="grp-note">No round in this group right now.</span>}
+              {rounds.kind === "live" && !flJoinAvailable() && <span className="grp-note" data-testid="rail-join-next-update">{JOIN_NEXT_UPDATE}.</span>}
             </section>
           </aside>
         </>

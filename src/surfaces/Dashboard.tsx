@@ -43,7 +43,12 @@ const rel = (ts: number) => {
 // every node: ValidatorRegistry.activeCount() over the RPC already in the CSP. Honest source,
 // no new infra/CSP. The address comes from the GENERATED book (a reroll moves it; a
 // hard-coded copy here went stale once already). activeCount() selector 0x4331ed1f.
-const VALIDATOR_REGISTRY = book.addresses.ValidatorRegistry as `0x${string}`;
+// The registry follows the active network's book: ValidatorRegistryV2 when present, else
+// ValidatorRegistry (display only). V2 has no activeCount(), so on a V2 book the count is not read
+// and stays "—".
+const BOOK_ADDRS = book.addresses as Record<string, string | undefined>;
+const VALIDATOR_REGISTRY = (BOOK_ADDRS.ValidatorRegistryV2 ?? BOOK_ADDRS.ValidatorRegistry ?? "") as `0x${string}`;
+const REGISTRY_HAS_ACTIVE_COUNT = !BOOK_ADDRS.ValidatorRegistryV2 && Boolean(BOOK_ADDRS.ValidatorRegistry);
 const ACTIVE_COUNT_ABI = [
   { type: "function", name: "activeCount", stateMutability: "view", inputs: [], outputs: [{ type: "uint256" }] },
 ] as const;
@@ -78,7 +83,7 @@ export function Dashboard({ store, s }: { store: Store; s: AppState }) {
     abi: ACTIVE_COUNT_ABI,
     functionName: "activeCount",
     chainId: citrate.id,
-    query: { refetchInterval: 60_000 },
+    query: { refetchInterval: 60_000, enabled: REGISTRY_HAS_ACTIVE_COUNT },
   });
 
   // The producer sample and the eligible count (both cached 5 min in the store): shown next to the

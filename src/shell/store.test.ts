@@ -12,6 +12,14 @@ import type { CeremonyView, AuthStatus } from "../bridge/types";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { FIXTURE_REQUIREMENT_WEI } from "./__fixtures__/grantRequirement";
+// The claim flows here run on a network whose book pins a claim target (the r1007 book): the
+// shipped TOK1B book pins none, so Claim is not offered there (claimAvailability.test.ts).
+vi.mock("./claimAvailability", async (orig) => {
+  const real = await orig<typeof import("./claimAvailability")>();
+  const r1007 = (await import("../fl/fixtures/r1007-book.json")).default as { addresses: Record<string, string | undefined> };
+  return { ...real, claimOnNetwork: (a?: Record<string, string | undefined>) => real.claimOnNetwork(a ?? r1007.addresses) };
+});
+
 
 // D-9 (2026-10-26): the keys an older build used for the retired liquid staking pool self-stake.
 const RETIRED_POOL_KEYS: string[] = JSON.parse(readFileSync(join(__dirname, "../../fixtures/retired/liquid-staking-pool.json"), "utf8")).persistedKeys;
