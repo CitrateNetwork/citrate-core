@@ -597,6 +597,7 @@ fn test_agent_launch(id: &str, root: &Path, env: Vec<(String, String)>) -> Launc
         env,
         cwd,
         confine: Confine { layout, agent_dir, runtime_dir: None, home, bundled: false, extra: vec![] },
+        chat_tools: None,
     }
 }
 
