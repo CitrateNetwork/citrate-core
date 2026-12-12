@@ -413,7 +413,10 @@ describe("release-local.sh public Windows installer acknowledgment", () => {
   });
 
   it("accepts an acknowledged publish argument set and states that updater URLs expose the complete installer", () => {
-    const r = run(["--version", conf.version, "--publish", "--ack-public-windows-installer", ...linux()]);
+    // At 0.6.0+ a release publishes only from a stage with the feed's PQ signatures (G-SS1), so the
+    // acknowledged publish argument set is the from-stage one.
+    fs.mkdirSync(path.join(dir, "pq"), { recursive: true });
+    const r = run(["--version", conf.version, "--from-stage", "--pq-dir", path.join(dir, "pq"), "--publish", "--ack-public-windows-installer", ...linux()]);
     expect(r.code, r.err).toBe(0);
     expect(r.out).toContain("owner acknowledged that public Windows updater URLs expose the complete NSIS installer");
   });
