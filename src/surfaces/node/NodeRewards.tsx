@@ -23,6 +23,7 @@ import { bondFlags } from "./nodeWords";
 import { PAGE, Panel, Row, StateCard } from "./parts";
 import { refreshPinParams, storageSlice } from "../../shell/slices/storage";
 import { PIN_BONDS_NOT_ON_NETWORK } from "../storageTruth";
+import { CLAIM_NEXT_UPDATE, claimOnNetwork } from "../../shell/claimAvailability";
 
 /** SALT with two decimals from a wei string, without floating point; null when it isn't a number. */
 export function saltFromWei2(wei: string): string | null {
@@ -142,7 +143,13 @@ export function NodeRewards({ store, s, mode = BRIDGE_MODE }: { store: Store; s:
         <Row k="Claimable now" v={<span data-reward="claimable">{saltFromWei2(data.claimableWei) ?? "—"}</span>} src="rewardsOf(pubkey).claimableNow" />
         <Row k="Maturing" v={<span data-reward="maturing">{saltFromWei2(maturing.toString()) ?? "—"}</span>} src="total − claimableNow; slashable for 4 epochs" />
         <span style={{ display: "flex", alignItems: "center", gap: 10, padding: "10px 18px 0", flexWrap: "wrap" }}>
-          {kycBlock ? (
+          {!claimOnNetwork() ? (
+            // No claim target in this network's book (TOK1B 0.6.0): no Claim button, and nothing is
+            // built or signed (core refuses a claim without a destination too).
+            <span data-testid="claim-next-update" style={{ fontSize: 12, color: "var(--tx-2)", lineHeight: 1.45 }}>
+              {CLAIM_NEXT_UPDATE}
+            </span>
+          ) : kycBlock ? (
             <span data-testid="claim-blocked" style={{ fontSize: 12, color: "var(--tx-2)", lineHeight: 1.45 }}>
               {kycBlock}
             </span>

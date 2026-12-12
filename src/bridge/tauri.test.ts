@@ -27,7 +27,7 @@ const signMock: { map: Map<string, { id: string; origin: string; kind: string; c
 
 // C2-F-1: the mocked on-chain claimable `agent_earnings` returns; a test can flip
 // it to "0" to exercise the honest "nothing to claim" branch.
-const earningsMock = { claimableWei: "9410000000000000000" };
+const earningsMock: { claimableWei: string | null } = { claimableWei: "9410000000000000000" };
 // C1-V review: ValidatorRegistry.rewardsOf(pubkey) as node_validator_earnings returns it.
 const validatorRewardsMock = { totalWei: "0", claimableWei: "0" };
 
@@ -194,6 +194,8 @@ const invokeMock = vi.fn(async (cmd: string, args?: Record<string, unknown>) => 
     case "node_validator_earnings":
       return { ...validatorRewardsMock, proposerPubkey: "0x" + "11".repeat(32) };
     case "agent_earnings":
+      // null claimable = a book without ContributionAccounting: core reports earnings unavailable.
+      if (earningsMock.claimableWei === null) return null;
       return {
         claimableWei: earningsMock.claimableWei,
         walletAddress: "0x9858effd232b4033e47d90003d41ec34ecaeda94",
@@ -387,6 +389,19 @@ describe("tauri adapter — wallet.balances is a REAL 40204 read", () => {
     expect(b.claimable).toBeCloseTo(Number(BigInt(earningsMock.claimableWei)) / 1e18, 9);
     expect(b.address).toBe("0x9858effd232b4033e47d90003d41ec34ecaeda94");
     expect(Object.keys(b).sort()).toEqual(["address", "claimable", "liquid"]);
+  });
+
+  // Go-day (lead 2026-12-11): a book without ContributionAccounting gives claimableWei null; the
+  // balances still resolve with the liquid read and claimable null (never a whole failure).
+  it("wallet.balances keeps the liquid read and gives claimable null when the book has no claim contract", async () => {
+    earningsMock.claimableWei = null;
+    try {
+      const b = await createTauriBridge().wallet.balances();
+      expect(b.liquid).toBeCloseTo(1.5, 9);
+      expect(b.claimable).toBeNull();
+    } finally {
+      earningsMock.claimableWei = "9410000000000000000";
+    }
   });
 
   it("wallet.ensureReady invokes wallet_ensure_ready and passes the public address + created flag through", async () => {
@@ -619,10 +634,26 @@ describe("tauri adapter — agent domain is wired to the real node-agent (C1.2)"
     const bridge = createTauriBridge();
     const e = await bridge.agent.earnings();
     expect(invokeMock).toHaveBeenCalledWith("agent_earnings", undefined);
-    expect(e.claimableWei).toBe("9410000000000000000");
-    expect(e.contract).toBe("0xcdd2477387279c7d44a1053f44db5dac0fd8faef");
+    expect(e!.claimableWei).toBe("9410000000000000000");
+    expect(e!.contract).toBe("0xcdd2477387279c7d44a1053f44db5dac0fd8faef");
     // The response carries ONLY the single claimable — no per-source breakdown.
-    expect(Object.keys(e).sort()).toEqual(["claimableWei", "contract", "walletAddress"]);
+    expect(Object.keys(e!).sort()).toEqual(["claimableWei", "contract", "walletAddress"]);
+  });
+
+  // Go-day (lead 2026-12-11): on a book without ContributionAccounting core answers null
+  // (earnings not available on this network); earnings passes it through, and claim stops with
+  // the next-update reason without invoking user_claim.
+  it("earnings is null and claim builds nothing when the book has no claim contract", async () => {
+    earningsMock.claimableWei = null;
+    try {
+      const bridge = createTauriBridge();
+      expect(await bridge.agent.earnings()).toBeNull();
+      invokeMock.mockClear();
+      await expect(bridge.agent.claim()).rejects.toThrow("Claiming is available in the next update.");
+      expect(invokeMock).not.toHaveBeenCalledWith("user_claim", undefined);
+    } finally {
+      earningsMock.claimableWei = "9410000000000000000";
+    }
   });
 
   // CORE-C2-F-1 (@rule8) — the Claim button drives the REAL command. With a

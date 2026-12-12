@@ -2,15 +2,17 @@
 // citrate-core: group round cards (0.5.2 FL, first cut, behind VITE_FL_ROUND_CARDS)
 //
 // One card, two places: Groups › Rounds ("tab") and the top of a group's chat ("chat"). It shows
-// only what the address book and the chain say about the two round ledgers (groupRoundsLedger.ts):
-// not live, deployed with no rounds, or unknown. It shows no round, no amounts and no projections.
-// #676 (0.5.4): every state that cannot run a round says "Group rounds not live yet" (UI truth
-// contract v1.2 §1), with the allowed "deployed, no rounds" detail for deployed ledgers.
+// only what the address book and the chain say about the two round contracts (groupRoundsLedger.ts:
+// FederatedRoundLedger and WorkMarket): not live, deployed, or unknown. It shows no round, no
+// amounts and no projections. #676 (0.5.4): a network without them says "Group rounds not live
+// yet" (UI truth contract v1.2 §1). Where both are deployed but this build cannot join a round
+// (a PQ-account network before the PQ send path, joinAvailability.ts), it says joining is
+// available in the next update, never "not live".
 // =====================================================================
 import { useEffect, useState } from "react";
 import { bridge } from "../bridge";
 import realBook from "../../src-tauri/addresses/40204.json";
-import { DEPLOYED_NO_ROUNDS, ROUNDS_NOT_LIVE } from "./networkState";
+import { flJoinAvailable, JOIN_NEXT_UPDATE } from "./joinAvailability";
 import { bookOnlyReading, readGroupRounds, type GroupRoundsReading, type RoundLedgerBook } from "./groupRoundsLedger";
 
 const SOURCE = "source · address book 40204.json · eth_getCode on 40204";
@@ -29,7 +31,7 @@ const chip = (tone: string): React.CSSProperties => ({
 const list = (names: string[]) => names.join(" and ");
 const short = (a: string) => `${a.slice(0, 8)}…${a.slice(-4)}`;
 
-function copyFor(r: GroupRoundsReading): { chip: string; tone: string; title: string; body: string } {
+function copyFor(r: GroupRoundsReading, joinAvailable: boolean): { chip: string; tone: string; title: string; body: string } {
   switch (r.kind) {
     case "loading":
       return { chip: "Reading", tone: "var(--tx-3)", title: "Group rounds", body: "Reading the round ledgers named in the address book." };
@@ -38,7 +40,7 @@ function copyFor(r: GroupRoundsReading): { chip: string; tone: string; title: st
         chip: "Not live",
         tone: "var(--tx-3)",
         title: "Group rounds not live yet",
-        body: `Group rounds need the FederatedRoundLedger and PatronageLedger contracts. This build's address book does not list ${list(r.missing)}, so there is no round to join here.`,
+        body: `Group rounds need the FederatedRoundLedger and WorkMarket contracts. This build's address book does not list ${list(r.missing)}, so there is no round to join here.`,
       };
     case "no-code":
       return {
@@ -54,18 +56,25 @@ function copyFor(r: GroupRoundsReading): { chip: string; tone: string; title: st
         title: "Round ledgers: —",
         body: `Couldn't read the round ledgers on 40204 (${r.reason}). Their state is unknown until the read succeeds.`,
       };
-    case "deployed-no-rounds":
-      return {
-        chip: "Not live",
-        tone: "var(--tx-3)",
-        title: ROUNDS_NOT_LIVE,
-        body: `FederatedRoundLedger and PatronageLedger are ${DEPLOYED_NO_ROUNDS} on 40204. Rounds are offered to members through the WorkMarket contract, which is not on this network yet, so there is no round to join here.`,
-      };
+    case "deployed":
+      return joinAvailable
+        ? {
+            chip: "Deployed",
+            tone: "var(--tx-2)",
+            title: "Group rounds",
+            body: "FederatedRoundLedger and WorkMarket are deployed on 40204. Rounds are offered to members through WorkMarket; Groups › Rounds lists the offers.",
+          }
+        : {
+            chip: "Next update",
+            tone: "var(--tx-3)",
+            title: "Group rounds",
+            body: `FederatedRoundLedger and WorkMarket are deployed on 40204. ${JOIN_NEXT_UPDATE}.`,
+          };
   }
 }
 
-export function GroupRoundsView({ reading, variant }: { reading: GroupRoundsReading; variant: "chat" | "tab" }) {
-  const c = copyFor(reading);
+export function GroupRoundsView({ reading, variant, joinAvailable = flJoinAvailable() }: { reading: GroupRoundsReading; variant: "chat" | "tab"; joinAvailable?: boolean }) {
+  const c = copyFor(reading, joinAvailable);
   const card = (
     <div data-testid="group-rounds-card" data-reading={reading.kind} className="surface" style={{ padding: variant === "chat" ? "10px 14px" : "16px 18px", display: "flex", flexDirection: "column", gap: 8, maxWidth: 660 }}>
       <div style={{ display: "flex", alignItems: "center", gap: 10, flexWrap: "wrap" }}>
@@ -73,11 +82,11 @@ export function GroupRoundsView({ reading, variant }: { reading: GroupRoundsRead
         <span className="mono" style={chip(c.tone)}>{c.chip}</span>
       </div>
       <p style={{ fontSize: variant === "chat" ? 12 : 12.5, lineHeight: 1.6, color: "var(--tx-2)", margin: 0 }}>{c.body}</p>
-      {reading.kind === "deployed-no-rounds" && variant === "tab" && (
+      {reading.kind === "deployed" && variant === "tab" && (
         <ul className="mono" style={{ fontSize: 10.5, color: "var(--tx-3)", margin: 0, paddingLeft: 16, lineHeight: 1.7 }}>
           {reading.ledgers.map((l) => (
             <li key={l.name}>
-              {l.name} · {short(l.address)} · {DEPLOYED_NO_ROUNDS} ({l.codeSize.toLocaleString("en-US")} bytes of code)
+              {l.name} · {short(l.address)} · deployed ({l.codeSize.toLocaleString("en-US")} bytes of code)
             </li>
           ))}
         </ul>
@@ -102,9 +111,11 @@ export interface GroupRoundsCardProps {
   book?: RoundLedgerBook;
   /** Defaults to core's `contract_code_size` on 40204. */
   codeSize?: (address: string) => Promise<number>;
+  /** Defaults to flJoinAvailable() for the active profile; tests pass either. */
+  joinAvailable?: boolean;
 }
 
-export function GroupRoundsCard({ variant, book = realBook, codeSize = chainCodeSize }: GroupRoundsCardProps) {
+export function GroupRoundsCard({ variant, book = realBook, codeSize = chainCodeSize, joinAvailable }: GroupRoundsCardProps) {
   const [reading, setReading] = useState<GroupRoundsReading>(() => bookOnlyReading(book));
   useEffect(() => {
     if (bookOnlyReading(book).kind === "not-live") return;
@@ -116,5 +127,5 @@ export function GroupRoundsCard({ variant, book = realBook, codeSize = chainCode
       live = false;
     };
   }, [book, codeSize]);
-  return <GroupRoundsView reading={reading} variant={variant} />;
+  return <GroupRoundsView reading={reading} variant={variant} joinAvailable={joinAvailable} />;
 }

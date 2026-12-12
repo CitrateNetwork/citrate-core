@@ -97,14 +97,14 @@ release.yml does for the macOS node. Do not rebuild the node on the release host
 pin to match. Until the digests are posted, the node's Linux targets stay under `pending` in
 `release/components.json`.
 
-**Exception (0.6.0, hermes 4e0f6f91): hermes x86_64 is a fixed uploaded asset too.** Its pin was
-built on a GitHub-hosted ubuntu-22.04 runner (sidecar-pins.yml run 47822374487, rustc 1.98.1; owner decision
+**Exception (0.6.0, hermes e8008c36): hermes x86_64 is a fixed uploaded asset too.** Its pin was
+built on a GitHub-hosted ubuntu-22.04 runner (sidecar-pins.yml run 48721283334, rustc 1.98.1; owner decision
 2026-11-29), and the bytes embed that runner's build root, so `build-hermes.sh` on this host does not
 reproduce them and stops. Stage the uploaded bytes instead of building (the pin is the
 `runtime_deps_asset` line in `src-tauri/runtime-deps.sha256`; fail closed on any mismatch):
 
 ```bash
-A=hermes-x86_64-unknown-linux-gnu-4e0f6f9165c7-sha256-83e12e875165221dbd26c3256e928f2cb9a11cd6aeec2ddf9354b950ac433068
+A=hermes-x86_64-unknown-linux-gnu-e8008c363916-sha256-4ca9d6e0cef00787a7263c2bd429dd41cda9c3f9511ce5fe50cb4aa79a67f72f
 gh release download runtime-deps --repo CitrateNetwork/citrate-core --pattern "$A" --dir /tmp/rd
 grep -E "  $A\$" src-tauri/runtime-deps.sha256 | (cd /tmp/rd && shasum -a 256 -c --strict)
 install -m 755 "/tmp/rd/$A" src-tauri/binaries/hermes-x86_64-unknown-linux-gnu

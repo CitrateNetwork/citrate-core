@@ -454,7 +454,7 @@ fn core_golden_vector_verifies_in_the_chain_verifier() {
 }
 
 #[test]
-#[ignore = "writes tests/fixtures/core_proof_v2.{json,bin}"]
+#[ignore = "on demand: writes tests/fixtures/core_proof_v2.{json,bin}, #1696"]
 fn write_core_golden() {
     let p = honest(12);
     let input = mint::precompile_input(&p);
@@ -486,7 +486,7 @@ fn write_core_golden() {
 }
 
 #[test]
-#[ignore = "benchmark: prints prove/verify timings on the 4-thread prover pool"]
+#[ignore = "benchmark: prints prove/verify timings on the 4-thread prover pool, #1696"]
 fn bench_prove_on_four_threads() {
     let mut ms = vec![];
     let mut size = 0;
