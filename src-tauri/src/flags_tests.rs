@@ -369,9 +369,9 @@ fn the_initial_rows_are_the_spec_rows() {
                 "ACP_CHAT",
                 "L1",
                 "src-tauri/src/lanes/l1/acp_chat.rs",
-                false,
-                Signoff::NotNeeded,
-                None
+                true,
+                Signoff::Required,
+                rec("ACP_CHAT")
             ),
         ]
     );

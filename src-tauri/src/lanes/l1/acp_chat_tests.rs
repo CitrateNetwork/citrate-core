@@ -252,10 +252,21 @@ fn with_acp_chat_off_the_commands_refuse_and_say_why() {
     let cancel = tauri::async_runtime::block_on(agent_session_cancel(key.into()));
     let events = tauri::async_runtime::block_on(agent_session_events(key.into(), 0, 0));
     forget(key, None);
-    for (what, r) in [("cancel", cancel.err()), ("events", events.err())] {
-        let why = r.unwrap_or_else(|| panic!("{what}: refused while ACP_CHAT is off"));
-        assert!(why.contains("ACP_CHAT"), "{what}: {why}");
+    if !ACP_CHAT {
+        for (what, r) in [("cancel", cancel.err()), ("events", events.err())] {
+            let why = r.unwrap_or_else(|| panic!("{what}: refused while ACP_CHAT is off"));
+            assert!(why.contains("ACP_CHAT"), "{what}: {why}");
+        }
+        return;
     }
+    // ACP-061: on in 0.6.1. The flag no longer refuses; the session itself answers (it has no
+    // live agent: cancel is a no-op, events say it ended).
+    assert_eq!(cancel, Ok(()));
+    let why = events.expect_err("no live agent behind the key");
+    assert!(
+        why.contains("has ended") && !why.contains("ACP_CHAT"),
+        "{why}"
+    );
 }
 
 #[test]
