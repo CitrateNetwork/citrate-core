@@ -299,17 +299,9 @@ fn wire_route(
             }
             Ok(env)
         }
-        "codex" => {
-            let cfg = format!(
-                "# Written by Citrate Core: Codex reaches its model through the Core proxy.\nmodel = {m}\nmodel_provider = \"citrate\"\n\n[model_providers.citrate]\nname = \"Citrate Core\"\nbase_url = {b}\nenv_key = \"{ROUTE_TOKEN_ENV}\"\nwire_api = \"responses\"\n",
-                m = toml_str(route.model),
-                b = toml_str(&route.grant.base_url),
-            );
-            homes
-                .write_in_home(agent, &[".codex"], "config.toml", cfg.as_bytes())
-                .map_err(|e| e.to_string())?;
-            Ok(vec![])
-        }
+        // Codex's route is written into its config.toml together with its HIC policy
+        // ([`codex_config`], every launch), so nothing is written here.
+        "codex" => Ok(vec![]),
         // ACP-061 (A61-2): goose reaches its model through a declarative provider written into
         // its home (goose v1.63.0 `oi-kit-providers` DeclarativeProviderConfig: engine openai,
         // the key read from `api_key_env`, so the token stays in CITRATE_ROUTE_TOKEN only), with
@@ -365,6 +357,64 @@ fn wire_route(
     }
 }
 
+/// ACP-061 (REVIEWER-E on #1707): the HIC launch policy of the bundled external harnesses, from
+/// L2's table (`harness_map::launch_policy`), for the member's level. Core has no enforced OS
+/// sandbox on macOS or Linux yet (L2-WP09), so `in_sandbox` is false: no free-rein (HIC-3) cell, and
+/// every unverified cell falls back to HIC-1 (HIC-0 keeps its own). Codex gets its cell's
+/// `config.toml` keys ([`codex_config`]); goose its `GOOSE_MODE`, set after the lock row's env so no
+/// lock edit or inherited variable can weaken it. Other agents keep their launch: their cells are
+/// CLI flags not yet checked against their ACP adapters, and none is launchable in this build.
+/// Hermes's ACP launch is its HIC-1 cell (no flags). `None` for an agent without one.
+pub fn harness_policy(
+    id: &str,
+    level: crate::lanes::l2::hic::level::HicLevel,
+) -> Result<Option<crate::lanes::l2::hic::harness_map::HarnessLaunchPolicy>, String> {
+    if !matches!(id, "codex" | "goose") {
+        return Ok(None);
+    }
+    let harness = crate::lanes::l1::acp_permission::harness_of(id);
+    let p = crate::lanes::l2::hic::harness_map::launch_policy(&harness, level, false)?;
+    let supported = match id {
+        "codex" => p.args.is_empty() && p.env.is_empty(),
+        _ => p.args.is_empty() && p.config_overrides.is_empty(),
+    };
+    if !supported {
+        return Err(format!(
+            "{id}: Core cannot apply this HIC launch policy ({p:?}); not started"
+        ));
+    }
+    Ok(Some(p))
+}
+
+/// Codex's `CODEX_HOME/config.toml`: its HIC policy keys (`approval_policy`, `sandbox_mode`), its
+/// analytics off (VET-AGT-2026-12-12-codex), and, with a route, the Core proxy as its model
+/// provider (the route token named by `env_key`, never written).
+fn codex_config(
+    route: Option<&Route<'_>>,
+    policy: &crate::lanes::l2::hic::harness_map::HarnessLaunchPolicy,
+) -> String {
+    let mut out = String::from(
+        "# Written by Citrate Core at every launch: Codex's HIC policy and its model route.\n",
+    );
+    if let Some(r) = route {
+        out.push_str(&format!(
+            "model = {}\nmodel_provider = \"citrate\"\n",
+            toml_str(r.model)
+        ));
+    }
+    for (k, v) in &policy.config_overrides {
+        out.push_str(&format!("{k} = {}\n", toml_str(v)));
+    }
+    out.push_str("\n[analytics]\nenabled = false\n");
+    if let Some(r) = route {
+        out.push_str(&format!(
+            "\n[model_providers.citrate]\nname = \"Citrate Core\"\nbase_url = {}\nenv_key = \"{ROUTE_TOKEN_ENV}\"\nwire_api = \"responses\"\n",
+            toml_str(&r.grant.base_url)
+        ));
+    }
+    out
+}
+
 /// The model wire each routed agent speaks, and the proxy path it calls.
 fn route_path(id: &str) -> Option<&'static str> {
     match id {
@@ -413,10 +463,32 @@ pub fn prepare_launch(
     inherited: impl Iterator<Item = (String, String)>,
     route: Option<Route<'_>>,
 ) -> Result<Launch, String> {
+    prepare_launch_at(
+        homes,
+        id,
+        installed,
+        lock_json,
+        inherited,
+        route,
+        crate::lanes::l2::hic::level::HicLevel::ApproveEach,
+    )
+}
+
+/// [`prepare_launch`] for a session at the member's HIC `level` (ACP-061): Codex and goose start
+/// with that level's launch policy ([`harness_policy`]); a quarantined level is refused.
+pub fn prepare_launch_at(
+    homes: &AgentHomes,
+    id: &str,
+    installed: &Installed,
+    lock_json: &str,
+    inherited: impl Iterator<Item = (String, String)>,
+    route: Option<Route<'_>>,
+    level: crate::lanes::l2::hic::level::HicLevel,
+) -> Result<Launch, String> {
     if route.is_some() {
         check_route_served(id)?;
     }
-    prepare_launch_unchecked(homes, id, installed, lock_json, inherited, route)
+    prepare_launch_unchecked_at(homes, id, installed, lock_json, inherited, route, level)
 }
 
 /// [`prepare_launch`] without the served-path check: the wiring itself, for its tests and the
@@ -429,6 +501,28 @@ fn prepare_launch_unchecked(
     inherited: impl Iterator<Item = (String, String)>,
     route: Option<Route<'_>>,
 ) -> Result<Launch, String> {
+    prepare_launch_unchecked_at(
+        homes,
+        id,
+        installed,
+        lock_json,
+        inherited,
+        route,
+        crate::lanes::l2::hic::level::HicLevel::ApproveEach,
+    )
+}
+
+fn prepare_launch_unchecked_at(
+    homes: &AgentHomes,
+    id: &str,
+    installed: &Installed,
+    lock_json: &str,
+    inherited: impl Iterator<Item = (String, String)>,
+    route: Option<Route<'_>>,
+    level: crate::lanes::l2::hic::level::HicLevel,
+) -> Result<Launch, String> {
+    // Before anything is written: a quarantined session or a policy Core cannot apply is refused.
+    let policy = harness_policy(id, level)?;
     let row = locked_launch(lock_json, id)?;
     let agent = AgentId::parse(id).map_err(|e| e.to_string())?;
     let home = homes.home(&agent);
@@ -535,7 +629,8 @@ fn prepare_launch_unchecked(
                     .map_err(|e| format!("{id}: cannot read {}: {e}", runtime.display()))?;
                 // V8 keeps its JIT: `--jitless` also removes WebAssembly, which Node's fetch (undici)
                 // needs at start-up, so codex-acp 2.14.1 exits under it (build host 2, 2026-12-12).
-                // On macOS the bundled Node is signed with entitlements-node.plist (allow-jit).
+                // On macOS it needs the allow-jit entitlement: #1713 (A61-1b) adds
+                // src-tauri/entitlements-node.plist and re-signs agent-node alone with it.
                 node_env = Some((None, format!("--require \"{pre}\"")));
                 let pin = RuntimePin {
                     id: rt_id.to_string(),
@@ -648,6 +743,18 @@ fn prepare_launch_unchecked(
             set(k, v);
         }
     }
+    // ACP-061: the HIC policy last, so neither the lock row's env nor the route can weaken it.
+    if let Some(p) = &policy {
+        if id == "codex" {
+            let cfg = codex_config(route.as_ref(), p);
+            homes
+                .write_in_home(&agent, &[".codex"], "config.toml", cfg.as_bytes())
+                .map_err(|e| e.to_string())?;
+        }
+        for (k, v) in &p.env {
+            set(k.clone(), v.clone());
+        }
+    }
     if let Some((var, path)) = tool_env {
         env.retain(|(n, _)| !n.eq_ignore_ascii_case(&var));
         env.push((var, path));
@@ -673,6 +780,35 @@ fn prepare_launch_unchecked(
     }
     agent_auth::check_env(&env).map_err(|e| e.to_string())?;
     agent_auth::check_argv(&launch.spec.args).map_err(|e| e.to_string())?;
+    // Fail closed: the launch carries exactly the policy's variables (one each), and Codex reads
+    // the config Core just wrote (CODEX_HOME is its home's `.codex`, whatever a lock row says).
+    if policy.is_some() && id == "codex" {
+        let want = homes.home(&agent).join(".codex").display().to_string();
+        let held: Vec<&str> = env
+            .iter()
+            .filter(|(n, _)| n.eq_ignore_ascii_case("CODEX_HOME"))
+            .map(|(_, x)| x.as_str())
+            .collect();
+        if held != [want.as_str()] {
+            return Err(format!(
+                "codex: CODEX_HOME must be {want}, where Core writes its HIC policy; not started"
+            ));
+        }
+    }
+    if let Some(p) = &policy {
+        for (k, v) in &p.env {
+            let held: Vec<&str> = env
+                .iter()
+                .filter(|(n, _)| n.eq_ignore_ascii_case(k))
+                .map(|(_, x)| x.as_str())
+                .collect();
+            if held != [v.as_str()] {
+                return Err(format!(
+                    "{id}: the launch does not carry its HIC policy {k}={v}; not started"
+                ));
+            }
+        }
+    }
     launch.env = env;
     Ok(launch)
 }
