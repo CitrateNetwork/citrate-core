@@ -56,6 +56,10 @@ on:
         description: "inspect | verify | full"
         required: false
         default: full
+      dmg_draft_release:
+        description: "Optional (acc/v0.6.0-g3 only): tag of a DRAFT release of this repo holding Citrate-Core_*_aarch64.dmg (not public); needs dmg_sha256"
+        required: false
+        default: ""
 
 permissions:
   contents: read
@@ -103,9 +107,14 @@ jobs:
 
   dmg:
     name: ${{ inputs.unsigned_smoke == true && 'UNSIGNED SMOKE of a dry-run DMG (not the release check)' || format('acceptance of a DMG ({0})', inputs.mode || 'full') }}
-    if: ${{ (github.event_name == 'workflow_dispatch' && inputs.dmg_url != '' && inputs.dmg_url != null) || (inputs.dmg_artifact != '' && inputs.dmg_artifact != null) }}
-    needs: self-test
+    if: ${{ (github.event_name == 'workflow_dispatch' && ((inputs.dmg_url != '' && inputs.dmg_url != null) || (inputs.dmg_draft_release != '' && inputs.dmg_draft_release != null))) || (inputs.dmg_artifact != '' && inputs.dmg_artifact != null) }}
+    # acc/v0.6.0-g3: no needs: the self-test of these harness bytes passed on #1701 (run 48957402718)
     runs-on: macos-15
+    # acc/v0.6.0-g3 only (never merged): a draft release is visible to the token only with
+    # contents: write. This breaks workflow_call from release.yml (which grants read), so this
+    # branch is dispatch-only.
+    permissions:
+      contents: write
     timeout-minutes: 60
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
@@ -163,10 +172,21 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           DMG_URL: ${{ inputs.dmg_url }}
           DMG_SHA256: ${{ inputs.dmg_sha256 }}
+          DMG_DRAFT: ${{ inputs.dmg_draft_release }}
         run: |
           set -euo pipefail
           mkdir -p "$RUNNER_TEMP/dl" "$RUNNER_TEMP/pinned"
-          if [ -n "${DMG_URL:-}" ]; then
+          if [ -n "${DMG_DRAFT:-}" ]; then
+            [[ "$DMG_DRAFT" =~ ^[A-Za-z0-9._-]+$ ]] || { echo "::error::bad draft tag"; exit 1; }
+            [[ "${DMG_SHA256:-}" =~ ^[0-9a-f]{64}$ ]] || { echo "::error::dmg_sha256 (64 hex) is required with dmg_draft_release"; exit 1; }
+            id="$(gh api "repos/$GITHUB_REPOSITORY/releases" --paginate -q ".[] | select(.draft and .tag_name == \"$DMG_DRAFT\") | .id" | head -1)"
+            [ -n "$id" ] || { echo "::error::no draft release $DMG_DRAFT"; exit 1; }
+            aid="$(gh api "repos/$GITHUB_REPOSITORY/releases/$id/assets" -q '.[] | select(.name | test("^Citrate-Core_.*_aarch64\\.dmg$")) | .id' | head -1)"
+            [ -n "$aid" ] || { echo "::error::no Citrate-Core_*_aarch64.dmg in draft $DMG_DRAFT"; exit 1; }
+            gh api -H "Accept: application/octet-stream" "repos/$GITHUB_REPOSITORY/releases/assets/$aid" > "$RUNNER_TEMP/dl/Citrate.dmg"
+            printf '%s\n' "$DMG_SHA256" > "$RUNNER_TEMP/dl/Citrate.dmg.sha256"
+            shasum -a 256 "$RUNNER_TEMP/dl/Citrate.dmg"
+          elif [ -n "${DMG_URL:-}" ]; then
             curl -fsSL --retry 3 -o "$RUNNER_TEMP/dl/Citrate.dmg" "$DMG_URL"
             printf '%s\n' "$DMG_SHA256" > "$RUNNER_TEMP/dl/Citrate.dmg.sha256"
           fi
