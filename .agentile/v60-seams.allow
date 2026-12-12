@@ -581,3 +581,22 @@ l0-wp09r src-tauri/src/lanes/l9/pqc_seal.rs
 # build ("ai.citrate.core") and "ai.citrate.core.devnet" only under the devnet-flavor feature.
 l0-wp05z src-tauri/src/ai.rs
 l0-wp05z src-tauri/src/mcp_servers.rs
+
+# L0-WP09v HERMES_NODE_WRITE_TOOLS on for RC2 (owner 2026-12-12: D-5, L1-Q1, F-27; the record
+# release/signoffs/HERMES_NODE_WRITE_TOOLS.json signed by the owner and the security lead gates
+# the value). The app's node MCP server is built with L1's HIC write gate (it was never wired, so
+# every Hermes write would have been refused), the L1 const flips with its table row, and the L1
+# and L6 tests and characterization pins that held "off" now hold "follows the signed flag".
+l0-wp09v ci/characterization.d/l1.json
+l0-wp09v ci/characterization.d/l6.json
+l0-wp09v src-tauri/src/hermes_mcp.rs
+l0-wp09v src-tauri/src/hermes_mcp_tests.rs
+l0-wp09v src-tauri/src/hermes_setup.rs
+l0-wp09v src-tauri/src/hermes_setup_tests.rs
+l0-wp09v src-tauri/src/lanes/l1/characterization/node_mcp_scope_characterize_tests.rs
+l0-wp09v src-tauri/src/lanes/l1/mcp_gateway_tests.rs
+l0-wp09v src-tauri/src/lanes/l1/node_write_gate.rs
+l0-wp09v src-tauri/src/lanes/l1/node_write_gate_tests.rs
+l0-wp09v src-tauri/src/lanes/l6/characterization/mcp_servers_char_tests.rs
+l0-wp09v src-tauri/src/node_mcp.rs
+l0-wp09v docs/MCP_MARKETPLACE.md

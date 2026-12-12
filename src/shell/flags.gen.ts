@@ -16,7 +16,7 @@ export interface FlagRow {
 }
 
 export const FLAG_ROWS: readonly FlagRow[] = [
-  { id: "HERMES_NODE_WRITE_TOOLS", lane: "L1", default: false, signoff: "required" },
+  { id: "HERMES_NODE_WRITE_TOOLS", lane: "L1", default: true, signoff: "required" },
   { id: "TRANSPORT_SIGNED_OFF", lane: "L7", default: false, signoff: "required" },
   { id: "MULTI_GROUP_DAEMON", lane: "L7", default: true, signoff: "none" },
   { id: "CONNECTIONS_V2", lane: "L6", default: false, signoff: "none" },
@@ -30,7 +30,7 @@ export const FLAG_ROWS: readonly FlagRow[] = [
 
 /** Each flag's value in this build. */
 export const FLAGS = {
-  HERMES_NODE_WRITE_TOOLS: false,
+  HERMES_NODE_WRITE_TOOLS: true,
   TRANSPORT_SIGNED_OFF: false,
   MULTI_GROUP_DAEMON: true,
   CONNECTIONS_V2: false,

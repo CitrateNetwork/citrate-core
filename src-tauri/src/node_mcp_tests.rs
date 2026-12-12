@@ -2567,7 +2567,8 @@ fn hermes_gets_at_most_one_live_token_and_losing_the_switch_revokes_it() {
         .filter(|t| t.label == label)
         .collect();
     assert_eq!(hermes.len(), 1, "the earlier Hermes token was revoked");
-    assert!(hermes[0].read_only);
+    // Its scope follows the signed-off HERMES_NODE_WRITE_TOOLS (on: a full token).
+    assert_eq!(hermes[0].read_only, !crate::hermes_mcp::HERMES_NODE_WRITE_TOOLS);
     // The revoked token is refused at once; the new one works; the member's token is untouched.
     let (st, _, _) = http(sv.port, "POST", &[auth(&first), json_ct()], &init_body());
     assert_eq!(st, 401);
@@ -2685,7 +2686,11 @@ fn members_cannot_issue_the_reserved_hermes_label_and_hermes_revocation_spares_m
 }
 
 #[test]
-fn hermes_token_over_http_is_read_only_whatever_the_client_asks() {
+fn hermes_token_over_http_without_the_hic_gate_queues_no_write() {
+    // HERMES_NODE_WRITE_TOOLS is on (signed off), so Hermes's token is a full token and is
+    // offered the write tools; a server built without the HIC write gate (NodeMcpState::new, as
+    // here) still refuses every Hermes write before anything is queued. The app builds its server
+    // with the gate (node_mcp::build_node_mcp_state; node_write_gate_tests l0_wp09v_*).
     let sv = serve();
     let label = crate::hermes_mcp::HERMES_NODE_TOKEN_LABEL;
     let h = sv.state.hermes_token(None).expect("issue").expose().to_string();
@@ -2694,7 +2699,7 @@ fn hermes_token_over_http_is_read_only_whatever_the_client_asks() {
         .status()
         .tokens
         .iter()
-        .any(|t| t.label == label && t.read_only));
+        .any(|t| t.label == label && !t.read_only));
     let (st, hdrs, _) = http(sv.port, "POST", &[auth(&h), json_ct()], &init_body());
     assert_eq!(st, 200);
     let sid = hdrs.get("mcp-session-id").cloned().unwrap_or_default();
@@ -2705,7 +2710,10 @@ fn hermes_token_over_http_is_read_only_whatever_the_client_asks() {
         &json!({"jsonrpc": "2.0", "id": 2, "method": "tools/call", "params": {"name": "pin_add", "arguments": {"cid": "bafyabc"}}}).to_string(),
     );
     assert_eq!(st, 200);
-    assert!(body.contains("limited to the read tools"), "{body}");
+    assert!(
+        body.contains("HIC gate") && body.contains("Nothing was queued"),
+        "{body}"
+    );
     assert_eq!(sv.state.status().pending_requests, 0);
     let (_, _, list) = http(
         sv.port,
@@ -2713,7 +2721,7 @@ fn hermes_token_over_http_is_read_only_whatever_the_client_asks() {
         &[auth(&h), json_ct(), ("Mcp-Session-Id", sid)],
         &json!({"jsonrpc": "2.0", "id": 3, "method": "tools/list"}).to_string(),
     );
-    assert!(!list.contains("\"tx_propose\"") && list.contains("\"chain_head\""), "{list}");
+    assert!(list.contains("\"tx_propose\"") && list.contains("\"chain_head\""), "{list}");
     sv.state.stop();
 }
 

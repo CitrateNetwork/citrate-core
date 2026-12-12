@@ -439,9 +439,11 @@ fn bearer_revoked_on_session_close() {
 
 #[test]
 fn write_tools_absent_and_refused() {
-    // CH-8 parity: the gateway offers exactly the read tools Hermes's read-only token is offered,
-    // in the same order, under `node__`.
-    const { assert!(!crate::hermes_mcp::HERMES_NODE_WRITE_TOOLS) };
+    // CH-8 parity: the gateway offers exactly the read tools a read-only node token is offered,
+    // in the same order, under `node__`. Its callers are read-only whatever
+    // HERMES_NODE_WRITE_TOOLS says: the flag is on (signed off) and the gateway still offers and
+    // runs no write tool.
+    const { assert!(crate::hermes_mcp::HERMES_NODE_WRITE_TOOLS) };
     let (gw, probe) = gateway();
     let b = gw.open_session("s").expect("mint");
     // Hermes's own session tools are the one exception (P1-1, lead 2026-11-29): below.
@@ -506,7 +508,8 @@ fn write_tools_absent_and_refused() {
 #[test]
 fn hermes_http_sidecar_keeps_env_allowlist() {
     // The Hermes HTTP sidecar keeps its own allowlist path (CITRATE_HERMES_MCP): its node entry is
-    // still Core's stdio shim on the node MCP port, read tools only, and the gateway is not in it.
+    // still Core's stdio shim on the node MCP port, its write tools following the signed-off
+    // HERMES_NODE_WRITE_TOOLS (on), and the gateway is not in it.
     use crate::hermes_mcp::{render_config, McpSettings, NodeTarget, MCP_CONFIG_ENV};
     assert_eq!(MCP_CONFIG_ENV, "CITRATE_HERMES_MCP");
     let exe = std::env::temp_dir().join("core-app");
@@ -528,7 +531,11 @@ fn hermes_http_sidecar_keeps_env_allowlist() {
     assert_eq!(e["transport"], json!("stdio"));
     assert_eq!(e["args"], json!([crate::node_mcp_http::STDIO_FLAG]));
     assert_eq!(e["env"]["CITRATE_NODE_MCP_PORT"], json!("47204"));
-    assert_eq!(e["allow_write_tools"], json!(false));
+    assert_eq!(
+        e["allow_write_tools"],
+        json!(crate::hermes_mcp::HERMES_NODE_WRITE_TOOLS)
+    );
+    assert_eq!(e["allow_write_tools"], json!(true));
     // The gateway is not in Hermes's allowlist: no gateway bearer, no HTTP entry on loopback
     // (the gateway's only form), and no entry with the gateway's server name.
     let text = v.to_string();

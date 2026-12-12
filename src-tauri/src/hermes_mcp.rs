@@ -18,19 +18,21 @@
 //!   only while the node's MCP server is on.
 //!
 //! `mem` and `scan` set `allow_write_tools = false`. `node` follows [`HERMES_NODE_WRITE_TOOLS`]
-//! (PENDING OWNER SIGN-OFF, A24; today `false`, read tools only), which also sets the scope of
-//! Hermes's connect token on the server, so a read-only token is neither offered nor allowed a
-//! write tool whatever the sidecar does. Were it turned on, its write tools would still never act
-//! on their own: each becomes a request the member approves in the app, and a transaction goes
-//! through the SignatureCeremony. MCP output is always untrusted to the loop, so the first MCP
-//! result taints the session and every effectful call after it also needs the member's decision on
-//! the sidecar's MCP approval card first.
+//! (on, by the owner's decisions D-5, L1-Q1 and F-27 and the signed record
+//! `release/signoffs/HERMES_NODE_WRITE_TOOLS.json`), which also sets the scope of Hermes's
+//! connect token on the server. The write tools never act on their own: the HIC gate
+//! (`lanes::l1::node_write_gate`) refuses each at HIC-0 or for a quarantined session, and
+//! otherwise each becomes a request the member approves in the app, and a transaction or deploy
+//! goes through the SignatureCeremony (faucet_request is the exception: it runs under the
+//! member's own faucet grant in Settings, see the record's packet). MCP output is always
+//! untrusted to the loop, so the first MCP result taints the session and every effectful call
+//! after it also needs the member's decision on the sidecar's MCP approval card first.
 //!
 //! Every server defaults to OFF ([`McpSettings::default`]). Owner 2026-11-14: on for new installs
-//! only. A real first run writes `node: true` (read tools only) through `hermes_setup`; an
+//! only. A real first run writes `node: true` through `hermes_setup`; an
 //! upgraded install keeps everything off until the member turns it on ("Turn on node tools" on
 //! the Agent page's Setup card, or Hermes › Controls). `mem` and `scan` stay off for everyone.
-//! Whether Hermes may be offered the node server's write tools is still PENDING OWNER SIGN-OFF.
+//! The node entry's write tools follow [`HERMES_NODE_WRITE_TOOLS`] (signed off, on).
 //!
 //! Keyless (Rule 3): nothing here holds a key or signs.
 
@@ -69,12 +71,14 @@ pub struct McpSettings {
 /// cannot issue a token with this label, so no other client can appear as Hermes on a card.
 pub const HERMES_NODE_TOKEN_LABEL: &str = "Hermes (built-in)";
 
-/// Whether Hermes is offered the node server's write tools. PENDING OWNER SIGN-OFF: `false`, so
-/// Hermes gets the read tools only. This one switch drives both sides: the sidecar's allowlist
-/// entry (`allow_write_tools`) and the scope of Hermes's connect token (a read-only token is not
-/// offered, and may not call, any write tool, whatever the sidecar does).
+/// Whether Hermes is offered the node server's write tools. On: the owner's decisions D-5
+/// (propose-only from HIC-1), L1-Q1 (all of them) and F-27 (agents start loose), with the record
+/// `release/signoffs/HERMES_NODE_WRITE_TOOLS.json` signed by the owner and the security lead
+/// (`flags_tests` refuses this value without it). This one switch drives both sides: the
+/// sidecar's allowlist entry (`allow_write_tools`) and the scope of Hermes's connect token (a
+/// read-only token is not offered, and may not call, any write tool, whatever the sidecar does).
 // @flag HERMES_NODE_WRITE_TOOLS
-pub const HERMES_NODE_WRITE_TOOLS: bool = false;
+pub const HERMES_NODE_WRITE_TOOLS: bool = true;
 
 /// The name of the built-in node entry (reserved for user-added servers in agent-mcp-host).
 pub const NODE_SERVER_NAME: &str = "node";
@@ -149,8 +153,8 @@ pub fn render_config(
                 "args": [crate::node_mcp_http::STDIO_FLAG],
                 "env": { NODE_TOKEN_ENV: t.token.expose(), NODE_PORT_ENV: t.port.to_string() },
                 "timeout_ms": CALL_TIMEOUT_MS,
-                // PENDING OWNER SIGN-OFF (A24): read tools only today. Writes would only create
-                // requests the member approves, but offering them to Hermes is the owner's call.
+                // Signed off (release/signoffs/HERMES_NODE_WRITE_TOOLS.json): every write is
+                // gated by HIC and becomes a request the member approves (card or ceremony).
                 "allow_write_tools": HERMES_NODE_WRITE_TOOLS,
             }));
         }
@@ -492,7 +496,7 @@ pub fn build_view(
                 available: node_available,
                 detail: if node_available {
                     if HERMES_NODE_WRITE_TOOLS {
-                        "Your node's MCP server: chain, wallet and cluster reads answer at once. A transaction, a cluster or invite change waits for your approval in the app, and a transaction is signed only through the signature ceremony. Hermes gets its own connect token, renewed at each start.".into()
+                        "Your node's MCP server: chain, wallet and cluster reads answer at once. A transaction, a deploy, a pin, a cluster or invite change waits for your approval in the app, and a transaction or deploy is signed only through the signature ceremony. A faucet top-up for a deploy is asked for only if you turned the faucet on in Settings. Hermes gets its own connect token, renewed at each start.".into()
                     } else {
                         "Read-only tools from your node's MCP server: chain and DAG status, contract reads, precompiles, your devices, groups and clusters. Hermes gets its own read-only connect token, renewed at each start.".into()
                     }

@@ -2,7 +2,7 @@
 created: 2026-10-01
 branch: hup/n4-node-mcp (updated on hup/n5-nodemcp-rest, hup/n6-mcp-host, hup/n7-chain-precompile-followups and hup/reroll-node-reset, 2026-10-01, 2026-10-04 and 2026-10-05)
 author: Larry Klosowski + Claude Opus 5.5
-status: implemented (HUP-S4.2 + S8.5; HUP-S4.1 Hermes entry); off by default; port, personal-memory scope, Hermes write tools and task TTL pending owner sign-off
+status: implemented (HUP-S4.2 + S8.5; HUP-S4.1 Hermes entry); off by default; Hermes write tools on with the signed record (L0-WP09v, 2026-12-12); port, personal-memory scope and task TTL pending owner sign-off
 ---
 
 # The citrate-node MCP server
@@ -73,22 +73,37 @@ MCP server is on. When it is on, at every Hermes start core:
    file (owner-only) because the sidecar hands it to the shim it starts; the server itself keeps
    only the hash, and the token stops working when it is replaced, revoked, or the app exits.
 
-Hermes is offered the read tools only (pending owner sign-off, A24), and this is enforced on both
-sides from one switch (`HERMES_NODE_WRITE_TOOLS` in `hermes_mcp.rs`): the sidecar entry says
-`allow_write_tools = false`, and Hermes's connect token itself is **read-only**. The server does
-not list write tools to a read-only token and refuses a call to one before anything is queued, so
-a sidecar that ignored its allowlist still could not raise an approval card. The shim checks the
-server's identity with the in-memory token exactly as it does with a member's token. The label
-`Hermes (built-in)` is reserved: a member cannot issue a token with it, so no client can appear as
-Hermes on an approval card, and revoking Hermes's tokens never touches a member's. Settings marks
-the token "read tools only".
+Hermes is offered the write tools, by one switch (`HERMES_NODE_WRITE_TOOLS` in `hermes_mcp.rs`,
+on since the owner's decisions D-5, L1-Q1 and F-27 and the owner and security-lead record
+`release/signoffs/HERMES_NODE_WRITE_TOOLS.json`; the build refuses the switch without a record that
+verifies). The switch sets both sides: the sidecar entry says `allow_write_tools = true`, and
+Hermes's connect token is a full token. Off, the entry says `false` and the token is
+**read-only**: the server does not list write tools to it and refuses a call to one before
+anything is queued, so a sidecar that ignored its allowlist still could not raise an approval card.
+The shim checks the server's identity with the in-memory token exactly as it does with a member's
+token. The label `Hermes (built-in)` is reserved: a member cannot issue a token with it, so no
+client can appear as Hermes on an approval card, and revoking Hermes's tokens never touches a
+member's.
 
-Were the switch turned on, write tools would still never act on their own: each would become a
-request in this server's approval inbox (shown in the app, labelled with the token), and a
-transaction is signed only through the SignatureCeremony. Once a Hermes session has read MCP output
-(always untrusted), an effectful MCP call also waits for the member on the sidecar's MCP approval
-card before it is even sent. The names `node` and `citrate-node` stay reserved, so a member-added
-server cannot take them.
+The write tools never act on their own:
+
+1. **HIC gate first** (`lanes/l1/node_write_gate.rs`): every write by Hermes's token goes through
+   the L2 HIC engine at the member's default level before anything is queued. HIC-0 (observe) or a
+   quarantine refuses it ("Nothing was queued"); a level store that cannot be read counts as HIC-1;
+   a level store that cannot be opened refuses every write. The gate never spends an HIC-2
+   envelope operation and never records an automatic allow.
+2. **Then the member**: `tx_propose` and `deploy_propose` open a SignatureCeremony (a deploy only
+   when the deploy gate is READY for exactly those bytes); `pin_add`, `cluster_join`,
+   `cluster_share`, `invite_create`, `invite_revoke` and `anchor_propose` become a request in this
+   server's approval inbox, shown in the app and labelled with the token. Nothing runs or signs
+   until the member approves; a declined request closes its ceremony and runs nothing.
+3. **`faucet_request` is the exception**: it opens no card. It asks the Citrate faucet for deploy
+   gas only for the member's own wallet, only while the member's faucet grant in Settings is on,
+   only when the balance is short for a READY deploy, at most once per 24 hours.
+
+Once a Hermes session has read MCP output (always untrusted), an effectful MCP call also waits for
+the member on the sidecar's MCP approval card before it is even sent. The names `node` and
+`citrate-node` stay reserved, so a member-added server cannot take them.
 
 ## What it offers
 
@@ -235,8 +250,8 @@ input requests, and `x-mcp-header` parameters.
 
 - The default port `47204`.
 - Whether a token may be scoped to the member's personal memory (today: never).
-- Whether Hermes is offered the node server's write tools (today: read tools only), and whether
-  its switch should default on (today: off).
+- Hermes's node write tools: decided (D-5, L1-Q1, F-27) and on with the signed record
+  `release/signoffs/HERMES_NODE_WRITE_TOOLS.json` (L0-WP09v).
 - The task TTL (30 minutes from creation) and polling interval (5 seconds).
 - The `deploy_propose` gas cap (30,000,000; default 2,000,000).
 - The bounds above (16 pending requests, 15-minute expiry, 16 live tokens, 5,000-block

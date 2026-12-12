@@ -292,7 +292,8 @@ fn the_initial_rows_are_the_spec_rows() {
                 "HERMES_NODE_WRITE_TOOLS",
                 "L1",
                 "src-tauri/src/hermes_mcp.rs",
-                false,
+                // On with its verified record (owner and security lead, L0-WP09v).
+                true,
                 Signoff::Required,
                 rec("HERMES_NODE_WRITE_TOOLS")
             ),
