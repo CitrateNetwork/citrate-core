@@ -1,50 +1,75 @@
 {
  "version": 1,
  "release": "0.6.0",
- "rc": null,
- "measured": "2026-11-30",
- "about": "State at the date above, before any 0.6.0 RC exists. Every evidence rev must be the RC commit before this can read ready. Update a line in the PR that produces its evidence.",
+ "rc": "884082c3a1e793a42a6dfc6b1b35737ac45151de",
+ "measured": "2026-12-12",
+ "about": "Measured at the 0.6.0 RC 884082c3 (core #1540 merge, label v0.6.0-rc.1) on 2026-12-12. A green line carries only evidence measured at the RC. A line that is not green keeps its state; its note says why and what closes it, so the owner can accept a named exception or the owning WP closes it. Update a line in the PR that produces its evidence.",
  "lines": [
   {
    "id": "ratchets",
    "title": "lq / ratchet green at the RC; BASELINE updated; no axis below lane start",
-   "state": "pending",
-   "note": "lq / ratchet is required on main; no RC yet; #1119 (read-only caller) and its compare pin are open",
+   "state": "green",
+   "note": "lq / ratchet green on the #1540 merge group and on the main push of the RC; lq / record (workflow_run, #1119) recorded the main-push measurement. The ratchet refuses any axis below its floor.",
    "evidence": [
     {
-     "url": "https://github.com/CitrateNetwork/citrate-core/actions/runs/46318158764",
-     "rev": "e08fdfc600a6caa2e0145dfb7dab6e079180cef0"
+     "url": "https://github.com/CitrateNetwork/citrate-core/actions/runs/48946036127",
+     "rev": "884082c3a1e793a42a6dfc6b1b35737ac45151de"
+    },
+    {
+     "url": "https://github.com/CitrateNetwork/citrate-core/actions/runs/48948967037",
+     "rev": "884082c3a1e793a42a6dfc6b1b35737ac45151de"
+    },
+    {
+     "url": "https://github.com/CitrateNetwork/citrate-core/actions/runs/48951629267",
+     "rev": "884082c3a1e793a42a6dfc6b1b35737ac45151de"
     }
    ]
   },
   {
    "id": "tripwires",
    "title": "no tripwire removed without a stricter replaced_by",
-   "state": "pending",
-   "note": "lq / tripwires is required on main; no RC yet",
+   "state": "green",
+   "note": "lq / tripwires green on the #1540 merge group and on the main push of the RC.",
    "evidence": [
     {
-     "url": "https://github.com/CitrateNetwork/citrate-core/actions/runs/46318158434",
-     "rev": "e08fdfc600a6caa2e0145dfb7dab6e079180cef0"
+     "url": "https://github.com/CitrateNetwork/citrate-core/actions/runs/48946036030",
+     "rev": "884082c3a1e793a42a6dfc6b1b35737ac45151de"
+    },
+    {
+     "url": "https://github.com/CitrateNetwork/citrate-core/actions/runs/48948967074",
+     "rev": "884082c3a1e793a42a6dfc6b1b35737ac45151de"
     }
    ]
   },
   {
    "id": "regression-suite",
    "title": "regression suite green on the RC merge group",
-   "state": "pending",
-   "note": "no RC merge group yet",
-   "evidence": []
+   "state": "green",
+   "note": "lq / regression green on the RC's merge group (#1540).",
+   "evidence": [
+    {
+     "url": "https://github.com/CitrateNetwork/citrate-core/actions/runs/48946036063",
+     "rev": "884082c3a1e793a42a6dfc6b1b35737ac45151de"
+    }
+   ]
   },
   {
    "id": "chain",
    "title": "one chain rev on every OS; rules fingerprint equals the cut; agreement x86_64, aarch64, macOS; Rule 6 passed; manifest pins and drift-check green",
    "state": "red",
-   "note": "No RC yet. Windows still on target rev 98c513ec and mem-mcp on 451857e0 (E14.1 open): scripts/ci/lq/reconverge.mjs (#1403) lists both, and its committed-file test fails the 0.6.0 version bump while either is left. For 72c8e029 vs the cut 68434069: rules fingerprint equal and Rule 6 bench passing, but agreement x86_64/aarch64/macOS and the Windows smoke records are missing. Node binary reproducibility: dated exception until rustc 1.101 (REPRO_BUILDS_0.6.0.md); pinned build container for the C inputs in review (#1463, #1466).",
+   "note": "Measured at the RC: one chain rev on every OS (node db6981ac668b on all four targets, runtime-deps assets download-back verified); lq-chain-agreement green on the #1540 merge group; the macOS smoke and both Windows smokes of the RC read chain 40204 and the soak genesis 0xe369690404ecbcaeeeca7e9706ee0398e25c8d35e49c9752ff3fa94fdcdff82e. Not measurable today: source-fingerprint.json, agreement-x86_64/aarch64.json and the Rule 6 bench for db6981ac668b (release/evidence/chain/db6981ac668b/EXCEPTION.md, owner exception 2026-12-11, tools follow-up #1695; bench runs at go-day J6 after block 5000), and the federation manifest pins + drift-check --enforce for the shipped revs (go-day J6). Closes with #1695 + the J6 bench + the federation pin PR, or an owner exception.",
    "evidence": [
     {
-     "url": "https://github.com/CitrateNetwork/citrate-core/pull/1403",
-     "rev": "3fbee1111218249b9ecaabeea8715c073c65c5fe"
+     "url": "https://github.com/CitrateNetwork/citrate-core/actions/runs/48946036159",
+     "rev": "884082c3a1e793a42a6dfc6b1b35737ac45151de"
+    },
+    {
+     "url": "https://github.com/CitrateNetwork/citrate-core/actions/runs/48949009669",
+     "rev": "884082c3a1e793a42a6dfc6b1b35737ac45151de"
+    },
+    {
+     "url": "https://github.com/CitrateNetwork/citrate-core/actions/runs/48949007623/job/150567281680",
+     "rev": "884082c3a1e793a42a6dfc6b1b35737ac45151de"
     }
    ]
   },
@@ -52,11 +77,11 @@
    "id": "tlc",
    "title": "every core spec in CI green; sibling specs green",
    "state": "pending",
-   "note": "Core: tla-models green on main (run 46359960594); 15 of 16 core specs run with EXPECT configs, SpendBudget (money path) had none and gets them in #1481. Siblings: TLC jobs merged in citrate-cluster#27 (+#29), citrate-comms#83, citrate-agent-runtime#136, citrate-settlement#13. Two agent-runtime mutant candidates survive (L1). No RC yet.",
+   "note": "Core: tla-models dispatched at the RC is green: all 16 core specs checked, 15 with EXPECT configs incl. SpendBudget, plus WebSigningBudget through its wrapper. Siblings (citrate-cluster, citrate-comms, citrate-agent-runtime, citrate-settlement) are measured at their own pinned revs, which this file's rev field (the core RC) cannot express. Closes with an owner exception that names the sibling TLC runs at the pinned revs, or a cross-repo evidence form.",
    "evidence": [
     {
-     "url": "https://github.com/CitrateNetwork/citrate-core/actions/runs/46359960594",
-     "rev": "46b702c50da21caa2d59c4753dd0052336d7de51"
+     "url": "https://github.com/CitrateNetwork/citrate-core/actions/runs/48957235787",
+     "rev": "884082c3a1e793a42a6dfc6b1b35737ac45151de"
     }
    ]
   },
@@ -64,11 +89,23 @@
    "id": "packaged-acceptance",
    "title": "acceptance on the RC's own packages, both Linux arches and macOS; 0.5.9 to 0.6.0 update e2e; #772, #765, #769 closed with root causes",
    "state": "red",
-   "note": "LQ-WP15 is on main: release.yml's acceptance-linux-aarch64 accepts the run's OWN packages (#1260, #1273), acceptance-macos the signed DMG (#1290); the 0.6.0 QA rehearsal dry run accepted its own aarch64 build (run 46375606934, job green; the run failed later at the macOS size gate, #1457). Open: the update from the live-feed 0.5.9 (#1275, #1276), the macOS unsigned smoke (#1352), x86_64 branch build, and pins.txt 'to' still 0.5.1 (0.5.9 Linux packages are not on a GitHub release). No RC yet.",
+   "note": "Measured at the RC: Linux aarch64 acceptance of this RC's own packages green (release.yml dry run); linux-native-acceptance at the RC green for packaged acceptance x86_64 + aarch64 and updater e2e x86_64 + aarch64 (update from the live 0.5.9 feed); Windows both smokes green in one run. Red: the macOS UNSIGNED SMOKE of the RC's DMG (verdict error: harness quit() JXA bug -> quit.clean/reap.quit error, uninstall.processes and uninstall.outside_files fail; data.locations lists undocumented ~/.citrate and ~/Citrate Workspace; sign.entitlements on the ad hoc build). #772 and #765 are open (the aarch64 RC run hit 'citrate not running after 60s' twice before passing). Closes with the MAC-ACCEPT harness/data-locations PR and a green macOS smoke (or the owner's signed-DMG acceptance) plus #772/#765 root causes, or an owner exception.",
    "evidence": [
     {
-     "url": "https://github.com/CitrateNetwork/citrate-core/actions/runs/46375606934",
-     "rev": "57da5f15f009dc35f534d8b278bbd6db9a6dcc09"
+     "url": "https://github.com/CitrateNetwork/citrate-core/actions/runs/48949007623",
+     "rev": "884082c3a1e793a42a6dfc6b1b35737ac45151de"
+    },
+    {
+     "url": "https://github.com/CitrateNetwork/citrate-core/actions/runs/48948967033",
+     "rev": "884082c3a1e793a42a6dfc6b1b35737ac45151de"
+    },
+    {
+     "url": "https://github.com/CitrateNetwork/citrate-core/actions/runs/48949009669",
+     "rev": "884082c3a1e793a42a6dfc6b1b35737ac45151de"
+    },
+    {
+     "url": "https://github.com/CitrateNetwork/citrate-core/actions/runs/48949007623/job/150567281680",
+     "rev": "884082c3a1e793a42a6dfc6b1b35737ac45151de"
     }
    ]
   },
@@ -76,11 +113,11 @@
    "id": "budgets",
    "title": "size budgets within (or an owner-approved raise merged); perf budgets within",
    "state": "red",
-   "note": "Size: macOS and Linux rows gated (owner-approved raise #1356: Linux = 0.5.9 + 5%). Perf: release/perf-budgets.json exists (#1385); first_token_ms_t0 baseline measured 10895.741 ms on ubuntu-24.04-arm (#1472, in review); launch and RSS baselines wait for 0.5.9 acceptance runs with the perf record (#1407). No RC yet.",
+   "note": "Measured at the RC: macOS size gate PASS, 0 over (dmg 625.9/700 MB, citrate-core 41.5/61.0, comms-member-daemon 9.8/13.0, node-agent 4.9/7.0). Not measured at the RC: Linux size rows (release.yml gates the macOS bundle only) and perf budgets (release/perf-budgets.json: launch_to_sidecars_s and idle RSS baselines are null; no perf-budget.mjs check of an RC run). Closes with size-budget.mjs over the RC Linux bundles and perf-budget.mjs check over the RC acceptance run records, or an owner exception.",
    "evidence": [
     {
-     "url": "https://github.com/CitrateNetwork/citrate-core/pull/1385",
-     "rev": "9f131b40144dc55ce6a357f37f4240c33300323a"
+     "url": "https://github.com/CitrateNetwork/citrate-core/actions/runs/48949007623",
+     "rev": "884082c3a1e793a42a6dfc6b1b35737ac45151de"
     }
    ]
   },
@@ -88,11 +125,19 @@
    "id": "static-ratchets",
    "title": "Rules 1, 5, 7, 8 green; locked builds",
    "state": "pending",
-   "note": "static ratchets run in lq / ratchet; the locked-builds rule (#1059) is in review; release builds pass --locked since #1036",
+   "note": "Measured at the RC: the Rule 5 frontmatter axis is in lq / ratchet (green); the release builds pass --locked (release.yml, release-windows.yml, linux-x86_64-build.sh, all green at the RC). Not met: the locked-builds rule #1059 is still open, and no core CI job enforces Rules 1, 7 and 8 as static checks at the RC. Closes with #1059 merged and the Rule 1/7/8 checks named, or an owner exception.",
    "evidence": [
     {
-     "url": "https://github.com/CitrateNetwork/citrate-core/pull/1036",
-     "rev": "4ccff87c2d3195e61c352b8615a3cef06fbf4a28"
+     "url": "https://github.com/CitrateNetwork/citrate-core/actions/runs/48948967037",
+     "rev": "884082c3a1e793a42a6dfc6b1b35737ac45151de"
+    },
+    {
+     "url": "https://github.com/CitrateNetwork/citrate-core/actions/runs/48949007623",
+     "rev": "884082c3a1e793a42a6dfc6b1b35737ac45151de"
+    },
+    {
+     "url": "https://github.com/CitrateNetwork/citrate-core/actions/runs/48949009669",
+     "rev": "884082c3a1e793a42a6dfc6b1b35737ac45151de"
     }
    ]
   },
@@ -100,28 +145,28 @@
    "id": "review-records",
    "title": "review records complete; every (P) WP owner-signed",
    "state": "pending",
-   "note": "lq / review-record is advisory (owner policy 2026-11-28); owner sign-offs are collected at the RC",
+   "note": "Not measurable by an agent: owner sign-off of every (P) WP at the RC (lq / review-record is advisory, owner policy 2026-11-28). Closes with the owner's sign-off record or an owner exception.",
    "evidence": []
   },
   {
    "id": "security-gates",
    "title": "G-SEC items that apply to what ships; payouts stay off until gsec-owner",
    "state": "pending",
-   "note": "owner decision 2026-11-29: TASK payouts dark in 0.6.0 (PAY-05 in 0.6.1); confirm the flag at the RC",
+   "note": "Needs the owner: the 2026-11-29 decision kept TASK payouts dark in 0.6.0 (PAY-05 in 0.6.1); owner round 8 (2026-12-09) turned FL payouts ON in the soak, and the 0.6.0 app cannot send SALT or join FL (owner decision 2026-12-11, in 0.6.1). Closes with the owner confirming which payout flags ship in 0.6.0 and the applicable G-SEC items, or an owner exception.",
    "evidence": []
   },
   {
    "id": "data-migrations",
    "title": "each one-way migration has a tested downgrade story (0.5.9 refuses cleanly, never deletes)",
    "state": "red",
-   "note": "no downgrade test exists yet for group history out of localStorage (E15.4), sealed stores (E15.7) or session persistence (E4.2)",
+   "note": "No downgrade test at the RC for group history out of localStorage (E15.4), sealed stores (E15.7) or session persistence (E4.2); 0.5.9 cannot reach the soak network after the switch (policy-min 0.6.0). Closes with the three downgrade tests or an owner exception.",
    "evidence": []
   },
   {
    "id": "canary",
    "title": "canary passed on the owner's machines (soak window, agreement, no crash loop, HIC, deploy, group chat, model download, update check)",
    "state": "pending",
-   "note": "runs after the RC is signed; machine mix and soak window are open owner questions",
+   "note": "Runs after the RC is signed (go-day G3, owner machines and a separate macOS user). Closes with the G3 canary record (sync to the soak head, sign-in, update gate, Store dark) or an owner exception.",
    "evidence": []
   }
  ]
