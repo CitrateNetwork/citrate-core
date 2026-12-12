@@ -252,7 +252,8 @@ impl ChatTools {
             .unwrap_or_default()
     }
 
-    /// Whether `lease`'s session is tainted (a test and diagnostics read).
+    /// Whether `lease`'s session is tainted (a test read).
+    #[cfg(test)]
     pub(crate) fn tainted(&self, lease: &str) -> bool {
         self.lock().get(lease).is_some_and(|s| s.tainted)
     }

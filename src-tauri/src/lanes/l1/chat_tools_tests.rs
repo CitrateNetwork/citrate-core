@@ -5,6 +5,9 @@ use super::*;
 use std::sync::Arc;
 use std::thread;
 
+/// The events a test's notify received: (published session key, body).
+type Seen = Arc<Mutex<Vec<(String, Value)>>>;
+
 fn tool(name: &str, effect: &str, trust: &str) -> Value {
     json!({
         "type": "function",
@@ -22,10 +25,10 @@ fn list() -> Value {
 }
 
 /// A registry whose notify records every event it was given.
-fn rig(wait: Duration) -> (Arc<ChatTools>, Arc<Mutex<Vec<(String, Value)>>>) {
+fn rig(wait: Duration) -> (Arc<ChatTools>, Seen) {
     let ct = Arc::new(ChatTools::with_wait(wait));
     ct.register("hermes:1", parse_tools(&list()).unwrap());
-    let seen: Arc<Mutex<Vec<(String, Value)>>> = Arc::default();
+    let seen: Seen = Arc::default();
     let s = seen.clone();
     ct.set_notify(Arc::new(move |published: &str, body: Value| {
         s.lock().unwrap().push((published.to_string(), body));
@@ -37,7 +40,7 @@ fn rig(wait: Duration) -> (Arc<ChatTools>, Arc<Mutex<Vec<(String, Value)>>>) {
 /// Answers the next event `seen` gets with `(status, content)`, from another thread.
 fn answer_next(
     ct: &Arc<ChatTools>,
-    seen: &Arc<Mutex<Vec<(String, Value)>>>,
+    seen: &Seen,
     status: &'static str,
     content: &'static str,
 ) -> thread::JoinHandle<Value> {
