@@ -106,3 +106,7 @@ __pycache__/
 # LQ-WP08 Rule 6 operator runs (scripts/ci/lq/bench-host.sh): the raw run files brought back from
 # the benchmark host before bench-ratchet.py record copies them into release/evidence/chain/<rev12>/runs/.
 .bench-runs/
+# ACP-061: codex-acp's entry script is staged at build time from its pinned npm tarball
+# (scripts/stage-agent-resources.mjs, pins in release/agents.lock.json); Core's Node preload
+# (src-tauri/agents/node/) is committed.
+src-tauri/agents/codex-acp/

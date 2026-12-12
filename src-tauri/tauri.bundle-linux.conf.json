@@ -12,7 +12,10 @@
       "binaries/ipfs",
       "binaries/comms-member-daemon",
       "binaries/cluster-daemon",
-      "binaries/hermes"
+      "binaries/hermes",
+      "binaries/goose-acp",
+      "binaries/codex",
+      "binaries/agent-node"
     ],
     "resources": [
       "llama/*",
@@ -32,7 +35,8 @@
       "../templates/erc721/**/*",
       "../templates/erc721-solady/**/*",
       "../templates/governor/**/*",
-      "../templates/hello-mint/**/*"
+      "../templates/hello-mint/**/*",
+      "agents/**/*"
     ],
     "linux": {
       "deb": {
