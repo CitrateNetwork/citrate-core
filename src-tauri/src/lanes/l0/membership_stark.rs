@@ -547,9 +547,9 @@ fn with_store<T: Send + 'static>(
     f(&SeedStore::new(dir, &keyring))
 }
 
-/// **membership_stark_identity**: the identity commitment on this device, if any. Data source: the
-/// sealed seed in `<app data>/membership/`, opened with the key in the OS keyring; only the
+/// **membership_stark_identity**: the identity commitment on this device, if any. Only the
 /// commitment (public) is returned.
+/// Data source: the sealed seed in `<app data>/membership/`, opened with the key in the OS keyring.
 #[tauri::command]
 pub async fn membership_stark_identity(app: tauri::AppHandle) -> Result<IdentityView, String> {
     crate::blocking::off_main(move || with_store(&app, |s| s.view())).await
@@ -557,6 +557,8 @@ pub async fn membership_stark_identity(app: tauri::AppHandle) -> Result<Identity
 
 /// **membership_stark_identity_create**: make the device's membership identity (a fresh seed,
 /// sealed) and return its commitment for the attestor to register. Refuses when one exists.
+/// Data source: a fresh seed from the OS RNG, sealed into `<app data>/membership/` with the key in
+/// the OS keyring; the commitment is computed from it locally.
 #[tauri::command]
 pub async fn membership_stark_identity_create(
     app: tauri::AppHandle,
