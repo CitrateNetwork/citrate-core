@@ -1753,7 +1753,46 @@ fn relay_bodies_with_escape_heavy_values_round_trip() {
 }
 
 #[test]
-fn connections_v2_ships_off() {
-    // Turning the flag on takes a deliberate edit here, after a recorded release-build connect.
-    assert!(!std::hint::black_box(CONNECTIONS_V2));
+fn connections_v2_ships_on() {
+    // 0.6.0 RC2 (owner 2026-12-12, go day; the RC2 walkthrough is the runtime relay proof).
+    // Turning it off again takes a deliberate edit here and in release/flags.json.
+    assert!(std::hint::black_box(CONNECTIONS_V2));
+}
+
+#[test]
+fn github_and_notion_report_configured_with_the_shipped_flag_and_slack_has_its_relay_row() {
+    // Native GitHub and Notion: the release plan (no dev file) under the compiled flag is the relay,
+    // with the public client id compiled in, on the relay's own provider row.
+    let mgr = ConnectionManager::for_tests(Box::new(NoNetwork), tmp("shipped").join("none"))
+        .with_v2(CONNECTIONS_V2);
+    for (svc, provider, redirect) in [
+        (Service::GitHub, "github", OAUTH_REDIRECT_URI),
+        (Service::Notion, "notion", HOSTED_REDIRECT_URI),
+    ] {
+        assert!(mgr.is_configured(svc), "{svc:?} is configured");
+        let setup = providers::setup_for(svc);
+        assert_eq!(setup.provider, provider);
+        assert_eq!(setup.mode, ClientMode::Relay);
+        assert!(setup.client_id.is_some() && setup.configured, "{svc:?}");
+        // The relay's registered redirect for this provider (citrate-identity
+        // src/oauth-relay/providers.ts: github = the core loopback, notion = the hosted bounce).
+        assert_eq!(svc.redirect_uri(), redirect, "{svc:?}");
+    }
+    assert_eq!(OAUTH_REDIRECT_URI, "http://127.0.0.1:8975/oauth/callback");
+    assert_eq!(
+        HOSTED_REDIRECT_URI,
+        "https://auth.citrate.ai/oauth/callback"
+    );
+    assert_eq!(relay::RELAY_PATH_PREFIX, "/oauth/relay/v1");
+    // Slack: not a native service; it is an MCP sign-in (gated by MCP_REMOTE_AUTH, not this flag)
+    // through the relay's `slack` row, with the Slack Core app's public id compiled in and the
+    // hosted bounce as its registered redirect.
+    use crate::connections::mcp_auth::registration;
+    assert_eq!(Service::from_id("slack"), None);
+    let resource = url::Url::parse("https://mcp.slack.com").expect("url");
+    let slack = registration::fixed_for("https://mcp.slack.com", &resource).expect("slack row");
+    assert_eq!(slack.provider, "slack");
+    assert!(slack.client_id.is_some_and(|id| !id.is_empty()));
+    assert_eq!(slack.redirect_uri, HOSTED_REDIRECT_URI);
+    assert_eq!(slack.reason, None);
 }
