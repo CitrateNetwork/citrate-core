@@ -581,3 +581,11 @@ l0-wp09r src-tauri/src/lanes/l9/pqc_seal.rs
 # build ("ai.citrate.core") and "ai.citrate.core.devnet" only under the devnet-flavor feature.
 l0-wp05z src-tauri/src/ai.rs
 l0-wp05z src-tauri/src/mcp_servers.rs
+# RC2 connections v2 on (owner 2026-12-12, go day: CONNECTIONS_V2 = true, GitHub and Notion connect), no-lane seam
+# branch fix/060-connections-on: the l0 flag table and its tests, and the l6 flag const and its tests.
+pr-1706 release/flags.json
+pr-1706 src-tauri/src/flags_tests.rs
+pr-1706 src-tauri/src/oauth_client/mod.rs
+pr-1706 src-tauri/src/oauth_client/tests.rs
+pr-1706 src/shell/flags.gen.ts
+pr-1706 src/shell/flags.test.ts
