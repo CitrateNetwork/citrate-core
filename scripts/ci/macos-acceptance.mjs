@@ -525,18 +525,49 @@ export function evaluateRpc(answer, net) {
 }
 
 // ---------------------------------------------------------------- data locations (pure)
-/** data-locations.txt: `<path relative to HOME> | <why>` per line, `#` comments. */
+/** The per-user folders macOS gives every app outside HOME (getconf), which data-locations.txt may
+ *  name as `$<NAME>/<path>`. */
+export const DARWIN_DIRS = ["DARWIN_USER_TEMP_DIR", "DARWIN_USER_CACHE_DIR"];
+
+/** data-locations.txt: `<path relative to HOME> | <why>` or `$<DARWIN_DIR>/<path> | <why>` per
+ *  line, `#` comments. A `*` in a path segment stands for any run of characters inside that
+ *  segment (macOS names some folders with a hash); a segment of only `*` is refused. */
 export function parseLocations(text) {
   const out = [];
   for (const raw of text.split("\n")) {
     const line = raw.replace(/#.*/, "").trim();
     if (!line) continue;
     const [p, ...why] = line.split("|");
-    const prefix = p.trim().replace(/\/+$/, "");
-    if (!prefix || prefix.startsWith("/") || prefix.split("/").includes("..")) throw new Error(`bad location line: ${raw}`);
-    out.push({ prefix, reason: why.join("|").trim() });
+    let prefix = p.trim().replace(/\/+$/, "");
+    let base = "HOME";
+    const b = /^\$([A-Z_]+)\/(.*)$/.exec(prefix);
+    if (b) {
+      if (!DARWIN_DIRS.includes(b[1])) throw new Error(`bad location line (unknown base $${b[1]}): ${raw}`);
+      base = b[1];
+      prefix = b[2];
+    }
+    const segs = prefix.split("/");
+    if (!prefix || prefix.startsWith("/") || prefix.startsWith("$") || segs.includes("..") || segs.some((s) => !s || /^\*+$/.test(s))) {
+      throw new Error(`bad location line: ${raw}`);
+    }
+    out.push({ base, prefix, reason: why.join("|").trim() });
   }
   return out;
+}
+
+const segmentMatches = (pattern, seg) => pattern.includes("*")
+  ? new RegExp(`^${pattern.split("*").map((x) => x.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")).join("[^/]*")}$`).test(seg)
+  : pattern === seg;
+
+/** How `p` relates to a documented location `prefix` under `base`: "in" (the location or below it),
+ *  "parent" (a folder that holds the location, e.g. ~/.citrate for ~/.citrate/models), or null. */
+export function locationMatch(p, base, prefix) {
+  if (!isInside(p, base)) return null;
+  const rel = p.slice(base.replace(/\/+$/, "").length + 1).split("/");
+  const pat = prefix.split("/");
+  const n = Math.min(rel.length, pat.length);
+  for (let i = 0; i < n; i++) if (!segmentMatches(pat[i], rel[i])) return null;
+  return rel.length >= pat.length ? "in" : "parent";
 }
 
 /** New files under `root` changed after `sinceMs`, depth-limited, skipping `exclude` subtrees and
@@ -569,22 +600,23 @@ export function isCitratePath(p, exeNames) {
   return /citrate/i.test(p) || p.split("/").some((s) => names.has(s));
 }
 
-/** Split new paths: Citrate's paths under a documented location of one of `homes` are documented,
- *  Citrate's other paths are undocumented (the check fails on them), the rest is unrelated. A
- *  parent directory of a documented location (e.g. Library/Application Support itself) is
- *  unrelated, as it is not Citrate's. */
-export function evaluateLocations(paths, homes, documented, exeNames, roots = homes) {
+/** Split new paths: Citrate's paths under a documented location are documented, Citrate's other
+ *  paths are undocumented (the check fails on them), the rest is unrelated. A HOME location is
+ *  looked up under each of `homes`, a `$DARWIN_*` one under `darwinDirs[name]` (absent: it
+ *  documents nothing). A parent directory of a documented location is not Citrate's data: one
+ *  without "citrate" in it (Library/Application Support) is unrelated, one with it (~/.citrate
+ *  for ~/.citrate/models) is documented as that location's parent, and nothing else below it is. */
+export function evaluateLocations(paths, homes, documented, exeNames, roots = homes, darwinDirs = {}) {
   const res = { documented: [], undocumented: [], unrelated: [] };
   // Attribute by the part below the scanned root: the run dir itself is named citrate-macos-acc-*.
   const below = (p) => {
     const r = roots.filter((x) => isInside(p, x)).sort((a, b) => b.length - a.length)[0];
     return r ? p.slice(r.replace(/\/+$/, "").length) : p;
   };
+  const basesOf = (d) => (d.base === "HOME" || !d.base ? homes : darwinDirs[d.base] ? [darwinDirs[d.base]] : []);
   for (const p of paths) {
     if (!isCitratePath(below(p), exeNames)) { res.unrelated.push(p); continue; }
-    const home = homes.find((h) => isInside(p, h));
-    const rel = home ? p.slice(home.replace(/\/+$/, "").length + 1) : null;
-    const hit = rel !== null && documented.find((d) => rel === d.prefix || rel.startsWith(d.prefix + "/"));
+    const hit = documented.some((d) => basesOf(d).some((b) => locationMatch(p, b, d.prefix) !== null));
     (hit ? res.documented : res.undocumented).push(p);
   }
   return { ok: res.undocumented.length === 0, ...res };
@@ -769,6 +801,20 @@ export function exitCodeFor(overall) {
 /** Only a release-mode full run that passed is evidence for G1 g1-macos. */
 export function isG1Evidence(v) {
   return v.mode === "full" && !v.unsigned_smoke && v.overall === "pass";
+}
+
+// ---------------------------------------------------------------- quit request (pure)
+/** The JXA (osascript -l JavaScript) that asks the app with `pid` to quit as Cmd-Q does, through
+ *  NSRunningApplication.terminate, and prints none | sent | refused.
+ *  The JXA ObjC bridge on macOS 15 reads a method that takes no argument as a property: reading
+ *  `a.terminate` already sends -terminate and yields its BOOL, so `a.terminate()` then fails with
+ *  "a.terminate is not a function" (0.6.0 RC smoke, run 48949007623). The script reads the member
+ *  once and calls it only when the bridge hands back a function, so -terminate is sent exactly
+ *  once under either bridge behaviour. */
+export function quitScript(pid) {
+  if (!Number.isInteger(pid) || pid <= 1) throw new Error(`quitScript: bad pid ${pid}`);
+  return `ObjC.import("AppKit"); var a = $.NSRunningApplication.runningApplicationWithProcessIdentifier(${pid}); ` +
+    `var r = "none"; if (!a.isNil()) { var t = a.terminate; if (typeof t === "function") t = a.terminate(); r = t === true ? "sent" : "refused"; } r`;
 }
 
 // ---------------------------------------------------------------- the run (macOS only)
@@ -995,11 +1041,10 @@ export async function runAcceptance(ctx, o) {
   };
   ctx.killOwn = killOwn;
   ctx.ownPids = ownPids;
+  // NSRunningApplication.terminate: the same quit request as Cmd-Q, addressed by pid. The real app
+  // and the self-test's stand-in (a Cocoa app) are both quit this way.
   const quit = (pid) => {
-    if (o.quitMethod === "term") { killOwn([pid], "SIGTERM"); return { ok: true, how: "SIGTERM (stand-in only)" }; }
-    // NSRunningApplication.terminate: the same quit request as Cmd-Q, addressed by pid.
-    const js = `ObjC.import("AppKit"); var a = $.NSRunningApplication.runningApplicationWithProcessIdentifier(${Number(pid)}); a.isNil() ? "none" : (a.terminate() ? "sent" : "refused")`;
-    const r = rn.mut("osascript", ["-l", "JavaScript", "-e", js]);
+    const r = rn.mut("osascript", ["-l", "JavaScript", "-e", quitScript(pid)]);
     return { ok: r.code === 0 && r.stdout.trim() === "sent", how: `NSRunningApplication.terminate -> ${r.stdout.trim() || r.stderr.trim()}` };
   };
   const ready = async (pid) => waitFor(T.launch, () => {
@@ -1091,6 +1136,13 @@ export async function runAcceptance(ctx, o) {
   return { ...finish(), exeNames: bundledExes };
 }
 
+/** The harness's own files among the paths found outside the run dir: the test-machine marker
+ *  file and its folder, matched by exact path only (never a subtree). */
+export function splitHarnessOwn(found, markerFile) {
+  const own = new Set([markerFile, path.dirname(markerFile)]);
+  return { kept: found.filter((p) => !own.has(p)), own: found.filter((p) => own.has(p)) };
+}
+
 /** After uninstall: what the app left in its isolated HOME, outside the run dir, and in the
  *  keychain. Each must be documented. */
 export function finalScans(ctx, o, exeNames) {
@@ -1111,9 +1163,12 @@ export function finalScans(ctx, o, exeNames) {
 
   // 2. outside the run dir: the real home, shared temp dirs.
   const roots = [{ root: realHome, maxDepth: 5 }, { root: "/private/tmp", maxDepth: 3 }, { root: "/Users/Shared", maxDepth: 3 }];
-  for (const k of ["DARWIN_USER_TEMP_DIR", "DARWIN_USER_CACHE_DIR"]) {
+  const darwinDirs = {};
+  for (const k of DARWIN_DIRS) {
     const r = rn.read("getconf", [k]);
-    if (r.code === 0 && r.stdout.trim()) { try { roots.push({ root: fs.realpathSync(r.stdout.trim()), maxDepth: 3 }); } catch { /* absent */ } }
+    if (r.code === 0 && r.stdout.trim()) {
+      try { darwinDirs[k] = fs.realpathSync(r.stdout.trim()); roots.push({ root: darwinDirs[k], maxDepth: 3 }); } catch { /* absent */ }
+    }
   }
   const exclude = [ctx.work, REPO_ROOT, ctx.logDirAbs, path.dirname(path.resolve(o.dmg)), o.pinnedDir && path.resolve(o.pinnedDir)]
     .filter(Boolean).map((p) => { try { return fs.realpathSync(p); } catch { return p; } });
@@ -1128,12 +1183,17 @@ export function finalScans(ctx, o, exeNames) {
     found = found.concat(w.found);
     meta.push({ root: r.root, seen: w.seen, unreadable: w.unreadable, capped: w.capped });
   }
+  // The harness's own test-machine marker (written by the runner job just before the run, so it
+  // can be newer than the run start) is not the app's: that file and its folder, by exact path. A
+  // file the app writes in the same folder is still found.
+  const { kept, own } = splitHarnessOwn(found, hostsFilePath(realHome));
   // A documented location under the real home is allowed too (cfprefsd writes preferences there
-  // on the app's behalf); anything else of Citrate's outside the run dir fails.
-  const lo = evaluateLocations(found, [realHome], documented, exeNames, roots.map((r) => r.root));
+  // on the app's behalf), and so is one in the per-user temp and cache folders macOS gives the
+  // app; anything else of Citrate's outside the run dir fails.
+  const lo = evaluateLocations(kept, [realHome], documented, exeNames, roots.map((r) => r.root), darwinDirs);
   checks.push({ id: "uninstall.outside_files", status: lo.ok ? "pass" : "fail",
     detail: lo.ok ? `no undocumented Citrate file outside the run dir (${lo.documented.length} documented, ${lo.unrelated.length} unrelated changes not counted)` : `${lo.undocumented.length} undocumented Citrate files outside the run dir: ${lo.undocumented.slice(0, 10).join(", ")}`,
-    evidence: { undocumented: lo.undocumented.slice(0, 200), documented: lo.documented.slice(0, 50), unrelated_sample: lo.unrelated.slice(0, 50), roots: meta } });
+    evidence: { undocumented: lo.undocumented.slice(0, 200), documented: lo.documented.slice(0, 50), harness_own: own, unrelated_sample: lo.unrelated.slice(0, 50), roots: meta, darwin_dirs: darwinDirs } });
 
   // 3. keychain items the run added: only documented services.
   const after = ctx.keychains.flatMap((k) => parseKeychainDump(rn.read("security", ["dump-keychain", k]).stdout));
@@ -1178,9 +1238,10 @@ function restoreKeychain(ctx) {
 // ---------------------------------------------------------------- self-test (stand-in app)
 // The stand-in's ipfs holds an unconnected UDP socket on an ephemeral port on all interfaces, as
 // kubo does with mDNS on, so the good mode exercises listener-policy.txt against real lsof output.
-// A stand-in Citrate Core.app (bash main executable; its two sidecars are one small C program
-// compiled here, so they are thin arm64/x86_64 binaries an ad hoc signature can run) packed into a
-// real DMG and run in a good mode and broken modes. The good one must give pass-unsigned-smoke;
+// A stand-in Citrate Core.app (a small Cocoa main executable that runs a bash script, so it is
+// quit the way the real app is, by NSRunningApplication.terminate; its two sidecars are one small
+// C program; all compiled here, so they are thin arm64/x86_64 binaries an ad hoc signature can
+// run) packed into a real DMG and run in a good mode and broken modes. The good one must give pass-unsigned-smoke;
 // each broken one must fail exactly its own check. Release-mode runs of the ad hoc stand-in must
 // fail the signing checks (negative control).
 export const SELF_TEST_MODES = [
@@ -1241,16 +1302,54 @@ int main(int argc, char **argv) {
 }
 `;
 
-export const STAND_IN_APP = `#!/bin/bash
+/** The stand-in's main executable: a Cocoa app (so it is an NSRunningApplication and gets the
+ *  quit Apple event the harness sends the real app) that runs Contents/Resources/stand-in.sh and,
+ *  when asked to quit, sends the script SIGTERM and waits for it. It ends when the script ends. */
+export const STAND_IN_APP_M = `/* Stand-in Citrate Core main executable for the macOS acceptance self-test. Not the app. */
+#import <AppKit/AppKit.h>
+#include <signal.h>
+#include <spawn.h>
+#include <sys/wait.h>
+extern char **environ;
+static pid_t script_pid = 0;
+@interface StandIn : NSObject <NSApplicationDelegate>
+@end
+@implementation StandIn
+- (void)applicationWillTerminate:(NSNotification *)note {
+  if (script_pid > 0) { int st; kill(script_pid, SIGTERM); waitpid(script_pid, &st, 0); script_pid = 0; }
+}
+@end
+int main(int argc, char **argv) {
+  @autoreleasepool {
+    NSString *script = [[[NSBundle mainBundle] resourcePath] stringByAppendingPathComponent:@"stand-in.sh"];
+    char *args[] = { "/bin/bash", (char *)[script fileSystemRepresentation], NULL };
+    if (posix_spawn(&script_pid, "/bin/bash", NULL, NULL, args, environ) != 0) return 70;
+    dispatch_source_t gone = dispatch_source_create(DISPATCH_SOURCE_TYPE_PROC, (uintptr_t)script_pid, DISPATCH_PROC_EXIT, dispatch_get_main_queue());
+    dispatch_source_set_event_handler(gone, ^{ if (script_pid > 0) { int st; waitpid(script_pid, &st, 0); script_pid = 0; exit(0); } });
+    dispatch_resume(gone);
+    NSApplication *app = [NSApplication sharedApplication];
+    StandIn *delegate = [StandIn new];
+    app.delegate = delegate;
+    [app run];
+  }
+  return 0;
+}
+`;
+
+/** Contents/Resources/stand-in.sh: the stand-in's behaviour (sidecars, modes, quit). A launch
+ *  first stops what the last one left (its pids, this script's own included, in ~/.selftest-pids)
+ *  unless the mode is noreap; SIGTERM (the Cocoa main's quit) stops the sidecars. */
+export const STAND_IN_SCRIPT = `#!/bin/bash
 # Stand-in Citrate Core for the macOS acceptance self-test. Not the app.
-D="$(cd "$(dirname "$0")" && pwd)"
-MODE="$(cat "$D/../Resources/selftest-mode")"
-PORT="$(cat "$D/../Resources/selftest-port")"
+R="$(cd "$(dirname "$0")" && pwd)"
+D="$R/../MacOS"
+MODE="$(cat "$R/selftest-mode")"
+PORT="$(cat "$R/selftest-port")"
 PF="$HOME/.selftest-pids"
 if [ "$MODE" != noreap ] && [ -f "$PF" ]; then
   while read -r p; do kill -KILL "$p" 2>/dev/null; done < "$PF"
 fi
-: > "$PF"
+echo $$ > "$PF"
 node_loop() {
   while :; do
     "$D/citrate" listen 127.0.0.1 "$PORT" & echo $! >> "$PF"; wait $!
@@ -1268,6 +1367,7 @@ mkdir -p "$HOME/Library/Application Support/ai.citrate.core" && : > "$HOME/Libra
 if [ "$MODE" = keychain ]; then /usr/bin/security add-generic-password -s ai.citrate.selftest-undocumented -a selftest -w x; fi
 quit() {
   while read -r p; do
+    [ "$p" = "$$" ] && continue
     if [ "$MODE" = leak ] && [ ! -f "$HOME/.selftest-leaked" ] && [ "$p" = "$IPFS" ]; then : > "$HOME/.selftest-leaked"; continue; fi
     kill -TERM "$p" 2>/dev/null
   done < "$PF"
@@ -1278,7 +1378,7 @@ while :; do sleep 1 & wait $!; done
 `;
 
 /** Compile the stand-in sidecar twice: the pinned build and a differently optimised one (other
- *  bytes, same behaviour) for the tampered mode. */
+ *  bytes, same behaviour) for the tampered mode; and the stand-in's Cocoa main executable. */
 function buildStandInSidecars(ctx) {
   const { rn } = ctx;
   const dir = fs.mkdtempSync(path.join(ctx.work, "stand-in-src-"));
@@ -1292,8 +1392,14 @@ function buildStandInSidecars(ctx) {
     const r = rn.mut("xcrun", ["clang", opt, "-o", out, src]);
     if (r.code !== 0) throw new Error(`the self-test needs a C compiler (xcode-select --install): ${r.stderr}`);
   }
+  // The Cocoa main executable (outside pinned/: it is not a sidecar).
+  const appSrc = path.join(dir, "stand-in-app.m");
+  const app = path.join(dir, "stand-in-app");
+  fs.writeFileSync(appSrc, STAND_IN_APP_M);
+  const ra = rn.mut("xcrun", ["clang", "-O2", "-fobjc-arc", "-framework", "AppKit", "-o", app, appSrc]);
+  if (ra.code !== 0) throw new Error(`the self-test could not build the stand-in's Cocoa main executable: ${ra.stderr}`);
   const sha = createHash("sha256").update(fs.readFileSync(good)).digest("hex");
-  return { dir, pinnedDir, good, other, sha };
+  return { dir, pinnedDir, good, other, app, sha };
 }
 
 function buildStandInDmg(ctx, mode, port, sc) {
@@ -1313,7 +1419,8 @@ function buildStandInDmg(ctx, mode, port, sc) {
 <key>CFBundlePackageType</key><string>APPL</string>
 </dict></plist>
 `);
-  fs.writeFileSync(path.join(mac, "Citrate Core"), STAND_IN_APP, { mode: 0o755 });
+  fs.copyFileSync(sc.app, path.join(mac, "Citrate Core"));
+  fs.writeFileSync(path.join(res, "stand-in.sh"), STAND_IN_SCRIPT, { mode: 0o755 });
   fs.copyFileSync(sc.good, path.join(mac, "citrate"));
   fs.copyFileSync(mode === "tampered-sidecar" ? sc.other : sc.good, path.join(mac, "ipfs"));
   if (mode === "extra-binary") fs.copyFileSync(sc.good, path.join(mac, "unlisted-helper"));
@@ -1459,11 +1566,11 @@ async function selfTest(base, o) {
   const sc = buildStandInSidecars(base);
   const spec = { release: "0.0.0-selftest", bins: ["citrate", "ipfs"], errors: [],
     sidecars: [{ id: "stand-in-node", bin: "citrate", sha256: sc.sha }, { id: "stand-in-ipfs", bin: "ipfs", sha256: sc.sha }],
-    // The stand-in's main executable is a bash script, which carries no entitlements in a signature
-    // (codesign embeds them in Mach-O only), so the self-test expects none on it; the sidecars are
-    // Mach-O and expect the release's (none). The release spec expects entitlements.plist on the app.
-    entitlements: { app: [], sidecar: releaseEntitlements(REPO_ROOT, "entitlements.plist").sidecar } };
-  const smoke = { ...o, pinnedDir: sc.pinnedDir, unsignedSmoke: true, quitMethod: "term", rpc: false, required: ["citrate", "ipfs"], restartTarget: "citrate" };
+    // The stand-in is signed as the release is (see buildStandInDmg), so it expects the release's
+    // entitlements: entitlements.plist on its (Mach-O) main executable, none on the sidecars.
+    entitlements: releaseEntitlements(REPO_ROOT, "entitlements.plist") };
+  // The stand-in is quit as the real app is (quit.clean, reap.quit): NSRunningApplication.terminate.
+  const smoke = { ...o, pinnedDir: sc.pinnedDir, unsignedSmoke: true, rpc: false, required: ["citrate", "ipfs"], restartTarget: "citrate" };
   let allOk = true;
   const report = (ok, what) => { deps.out(`${ok ? "OK  " : "BAD "} self-test ${what}`); allOk = allOk && ok; };
   for (const m of SELF_TEST_MODES) {
