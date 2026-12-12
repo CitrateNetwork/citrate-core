@@ -1,18 +1,19 @@
 ---
 created: 2026-12-12T20:00:00Z
+updated: 2026-12-12T22:00:00Z (faucet_request card, D-5; re-hash before signing)
 branch: feat/v60-l0-wp09v-hermes-node-write-tools
 author: Larry Klosowski (drafted by Claude Opus 5.5 for the owner and the security lead)
 status: active (review packet; the signed record pins this file by commit and SHA-256)
 ---
 
-# Sign-off packet: `HERMES_NODE_WRITE_TOOLS` (Citrate Core 0.6.0 RC2)
+# Sign-off packet: `HERMES_NODE_WRITE_TOOLS` (Citrate Core 0.6.1)
 
 This is the packet the owner and the security lead review and sign. The build check
 (`src-tauri/src/signoff.rs`, run by `flags_tests::flags_requiring_signoff_have_a_verified_record`)
 lets `HERMES_NODE_WRITE_TOOLS` be `true` only when `release/signoffs/HERMES_NODE_WRITE_TOOLS.json`
 carries both EIP-191 signatures over this file's commit and SHA-256, by the two keys registered in
 `release/signoffs/signers.json`. Signing says: "I reviewed this packet and the change it describes,
-and I accept the behaviour and the residual risks listed here for 0.6.0."
+and I accept the behaviour and the residual risks listed here for 0.6.1."
 
 ## 1. What turns on
 
@@ -44,7 +45,7 @@ From the 0.6.0 planset (citrate-federation, branch `plan/v60-agentic-cohort`, fe
   available (propose-only into the ceremony for chain effects), setup preselects HIC-3 in the
   workspace, and members tighten writes and deploys in settings."
 - Owner sign-off relayed by the lead 2026-11-30 ~05:00Z ("SIGNED OFF all Hermes node write tools,
-  still HIC-gated"), recorded in #1377. The owner chose on 2026-12-12 to ship it in RC2.
+  still HIC-gated"), recorded in #1377. On 2026-12-12 the owner moved it to 0.6.1 and asked for a card on faucet_request too (D-5).
 
 ## 3. The write tools and what each one does
 
@@ -59,7 +60,7 @@ From the 0.6.0 planset (citrate-federation, branch `plan/v60-agentic-cohort`, fe
 | `invite_create` | Action | Queues an approval card to create a one-time invite link; whoever opens it asks to join and the member approves or declines that separately. The approved result gives Hermes the link. |
 | `invite_revoke` | Action | Queues an approval card to revoke an outstanding invite. |
 | `hermes_session_send`, `hermes_session_stop` | Action | Queue an approval card to send text to, or stop, a Hermes session. |
-| `faucet_request` | Budgeted | **No per-call card.** Asks the Citrate faucet for deploy gas for the member's own wallet only, only while the member's faucet grant in Settings is on, only when the balance is short for a READY deploy, at most once per 24 hours. The grant is the member's consent (faucet ADR; `faucet_tests`). |
+| `faucet_request` | Budgeted | Queues an approval card (D-5). After the member approves, it asks the Citrate faucet for deploy gas for the member's own wallet only, only while the member's faucet grant in Settings is on, only when the balance is short for a READY deploy, at most once per 24 hours (`faucet_tests`). A declined card sends nothing. A member's own MCP client (not Hermes) still calls the faucet at once under the same rules. |
 
 ## 4. How every write is gated
 
@@ -74,14 +75,14 @@ In order, for a call made with Hermes's token (`node_mcp_protocol::tools_call`):
    opened refuses every write. Any other answer, including an HIC-2 envelope or HIC-3 sandbox that
    would allow, goes on to step 3: the gate never spends an envelope operation and never records
    an automatic allow.
-3. **The member.** Signature tools open the SignatureCeremony; Action tools become a request in the
-   node server's approval inbox, shown in the app with the token's label. Only the app's
+3. **The member.** Signature tools open the SignatureCeremony; Action tools and `faucet_request`
+   become a request in the node server's approval inbox, shown in the app with the token's label. Only the app's
    `node_mcp_decide` command, on the member's click, approves; a decline closes the ceremony and
    runs nothing. Requests expire after 15 minutes; at most 16 are pending.
 4. **Sidecar card.** Once a Hermes session has read MCP output (always untrusted), the sidecar also
    asks the member on its own MCP approval card before an effectful call is even sent.
 
-`faucet_request` passes steps 1, 2 and 4, then runs under the faucet's own rules (section 3).
+An approved `faucet_request` then also runs under the faucet's own rules (section 3).
 
 ## 5. Threat notes
 
@@ -100,8 +101,9 @@ In order, for a call made with Hermes's token (`node_mcp_protocol::tools_call`):
   could pass it on. Opening a link only asks to join; the member approves each join separately.
 - **Data leaving the machine.** `pin_add` and `cluster_share` send a file's CID to other machines
   of a group, only after the member approves the card.
-- **Faucet.** No per-call card (section 3). Worst case: one faucet drip of deploy gas per 24 hours
-  to the member's own wallet while the member's grant is on. No member funds move.
+- **Faucet.** A card per call, then the faucet's rules (section 3). Worst case after an approval:
+  one faucet drip of deploy gas per 24 hours to the member's own wallet while the member's grant
+  is on. No member funds move.
 - **Level scope.** Hermes's token names no chat session, so the gate judges every Hermes write at
   the member's **default** level (session id `hermes-node-mcp`). A per-session level or a
   quarantine set on one Hermes chat is not seen by this gate; HIC-0 as the default refuses every
@@ -116,13 +118,15 @@ Hermes's own token, the caller the HTTP transport builds from it):
 
 - `l0_wp09v_hermes_gets_a_full_token_and_is_offered_every_write_tool`
 - `l0_wp09v_no_hermes_write_runs_without_the_members_approval_at_any_level` (HIC-1, no answer,
-  unreadable store, HIC-2, HIC-3: every Signature and Action tool only becomes a pending request;
-  the two signature tools open their ceremony and nothing is signed; no faucet call)
+  unreadable store, HIC-2, HIC-3: every write tool, faucet_request included, only becomes a
+  pending request; the two signature tools open their ceremony and nothing is signed; no faucet
+  call)
 - `l0_wp09v_a_declined_card_refuses_the_write_and_nothing_can_run_it_after` (decline, then approve,
   start and finish are all refused; Hermes's `request_status` says `rejected`)
 - `l0_wp09v_hic_0_or_a_quarantine_refuses_every_hermes_write_before_anything_is_queued`
 - `l0_wp09v_a_level_store_that_cannot_be_opened_refuses_every_write`
-- `l0_wp09v_faucet_request_opens_no_card_and_runs_only_under_the_faucets_own_rules`
+- `l0_wp09v_hermes_faucet_request_waits_for_the_members_card_and_a_decline_sends_nothing`
+- `l0_wp09v_other_clients_keep_the_faucet_grant_as_their_consent`
 - `l0_wp09v_the_server_judges_hermes_as_tainted_at_the_default_level`
 
 Kept and still green: the L1-WP18a gate matrix (`node_write_gate_tests`), the L0-WP10p seam
@@ -133,13 +137,16 @@ CH-8 (`lq_ch8_node_mcp_scope`, its first test now pins "the token scope follows 
 
 ## 7. Not covered, for the record
 
+- **Security lead.** The owner names the security lead and registers both keys in
+  `signers.json` (section 8). No repo document names the person today.
+
 - **ACP chat.** Hermes over ACP (`ACP_CHAT`) reaches the node through the MCP gateway, whose tokens
   are read-only. With `ACP_CHAT` on, Hermes in an ACP chat has no node write tools; only the
   default (non-ACP) Hermes chat does.
 - **40204 publish** (L2-WP16, #1281) and L2's `contract_compile` / `deploy_gate_run` are not in the
   node MCP catalog in this build, so this record does not expose them.
 - **Runtime proof.** The behaviour is proven by tests on the server code. A walkthrough in the
-  packaged RC2 app (Hermes proposes a transaction, the member declines and then approves one) is
+  packaged app (Hermes proposes a transaction, the member declines and then approves one) is
   still to be recorded.
 
 ## 8. How to sign
@@ -157,7 +164,7 @@ CH-8 (`lq_ch8_node_mcp_scope`, its first test now pins "the token scope follows 
    date: <YYYY-MM-DD>
    repo: CitrateNetwork/citrate-core
    path: release/signoffs/HERMES_NODE_WRITE_TOOLS_SIGNOFF_PACKET.md
-   rev: <the 40-hex commit that added this file>
+   rev: <the 40-hex commit that last changed this file>
    sha256: <SHA-256 of this file at that commit>
    ```
 

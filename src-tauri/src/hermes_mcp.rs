@@ -23,8 +23,8 @@
 //! connect token on the server. The write tools never act on their own: the HIC gate
 //! (`lanes::l1::node_write_gate`) refuses each at HIC-0 or for a quarantined session, and
 //! otherwise each becomes a request the member approves in the app, and a transaction or deploy
-//! goes through the SignatureCeremony (faucet_request is the exception: it runs under the
-//! member's own faucet grant in Settings, see the record's packet). MCP output is always
+//! goes through the SignatureCeremony (a faucet request, once approved, still runs only under
+//! the member's own faucet grant in Settings). MCP output is always
 //! untrusted to the loop, so the first MCP result taints the session and every effectful call
 //! after it also needs the member's decision on the sidecar's MCP approval card first.
 //!
@@ -496,7 +496,7 @@ pub fn build_view(
                 available: node_available,
                 detail: if node_available {
                     if HERMES_NODE_WRITE_TOOLS {
-                        "Your node's MCP server: chain, wallet and cluster reads answer at once. A transaction, a deploy, a pin, a cluster or invite change waits for your approval in the app, and a transaction or deploy is signed only through the signature ceremony. A faucet top-up for a deploy is asked for only if you turned the faucet on in Settings. Hermes gets its own connect token, renewed at each start.".into()
+                        "Your node's MCP server: chain, wallet and cluster reads answer at once. A transaction, a deploy, a faucet top-up, a pin, a cluster or invite change waits for your approval in the app, and a transaction or deploy is signed only through the signature ceremony. An approved faucet top-up is sent only if you turned the faucet on in Settings. Hermes gets its own connect token, renewed at each start.".into()
                     } else {
                         "Read-only tools from your node's MCP server: chain and DAG status, contract reads, precompiles, your devices, groups and clusters. Hermes gets its own read-only connect token, renewed at each start.".into()
                     }

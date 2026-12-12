@@ -377,6 +377,19 @@ async fn run_action(app: &tauri::AppHandle, action: McpAction) -> Result<Value, 
                 "next": "Each raised card waits for the member's approval in Citrate Core before anything is signed.",
             }))
         }
+        // L0-WP09v (D-5): the member approved Hermes's faucet request; the faucet's own rules
+        // still decide whether anything is sent.
+        McpAction::FaucetRequest {
+            initcode_hash,
+            origin,
+        } => {
+            let app2 = app.clone();
+            let r = crate::blocking::off_main(move || {
+                crate::faucet::request_for_app(&app2, &initcode_hash, &origin)
+            })
+            .await?;
+            serde_json::to_value(r).map_err(|e| e.to_string())
+        }
         // HUP-S1.1: the member approved it; the app's Hermes client carries it to the session.
         a @ (McpAction::HermesSessionSend { .. } | McpAction::HermesSessionStop { .. }) => {
             let app2 = app.clone();

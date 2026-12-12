@@ -94,12 +94,14 @@ The write tools never act on their own:
    envelope operation and never records an automatic allow.
 2. **Then the member**: `tx_propose` and `deploy_propose` open a SignatureCeremony (a deploy only
    when the deploy gate is READY for exactly those bytes); `pin_add`, `cluster_join`,
-   `cluster_share`, `invite_create`, `invite_revoke` and `anchor_propose` become a request in this
-   server's approval inbox, shown in the app and labelled with the token. Nothing runs or signs
-   until the member approves; a declined request closes its ceremony and runs nothing.
-3. **`faucet_request` is the exception**: it opens no card. It asks the Citrate faucet for deploy
-   gas only for the member's own wallet, only while the member's faucet grant in Settings is on,
-   only when the balance is short for a READY deploy, at most once per 24 hours.
+   `cluster_share`, `invite_create`, `invite_revoke`, `anchor_propose` and (D-5) `faucet_request`
+   become a request in this server's approval inbox, shown in the app and labelled with the token.
+   Nothing runs or signs until the member approves; a declined request closes its ceremony and
+   runs nothing.
+3. **An approved `faucet_request`** still runs only under the faucet's own rules: the member's own
+   wallet, the member's faucet grant in Settings on, a balance short for a READY deploy, at most
+   once per 24 hours. (A member's own MCP client, not Hermes, calls the faucet at once under the
+   same rules.)
 
 Once a Hermes session has read MCP output (always untrusted), an effectful MCP call also waits for
 the member on the sidecar's MCP approval card before it is even sent. The names `node` and

@@ -359,11 +359,11 @@ fn args_for(name: &str) -> Value {
     }
 }
 
-/// The write tools that wait for the member's card (a SignatureCeremony or an approval request).
+/// The write tools that wait for the member's card when Hermes calls them: every one (D-5). The
+/// two Signature tools open a SignatureCeremony; the rest, faucet_request included, an approval
+/// request.
 fn carded_writes() -> Vec<&'static crate::node_mcp_tools::ToolDef> {
-    all_tools()
-        .filter(|t| matches!(t.kind, ToolKind::Signature | ToolKind::Action))
-        .collect()
+    all_tools().filter(|t| t.kind != ToolKind::Read).collect()
 }
 
 /// The app's server over `effects`, gated by the production closure over `level`, and the caller
@@ -589,34 +589,84 @@ fn l0_wp09v_a_level_store_that_cannot_be_opened_refuses_every_write() {
 }
 
 #[test]
-fn l0_wp09v_faucet_request_opens_no_card_and_runs_only_under_the_faucets_own_rules() {
-    // The one write without a per-call card (the review record names it): at HIC-1 the call
-    // reaches the faucet, whose own rules (the member's grant in Settings, own wallet only, a
-    // READY deploy, once per 24 hours) decide; faucet_tests pins those. At HIC-0 it never does.
+fn l0_wp09v_hermes_faucet_request_waits_for_the_members_card_and_a_decline_sends_nothing() {
+    // D-5: Hermes's faucet_request is a card like every other write. Nothing reaches the faucet
+    // until the member approves (node_mcp_decide runs it, under the faucet's own rules); a
+    // declined card never does. At HIC-0 it is refused before any card.
     let t = tool("faucet_request").expect("in the catalog");
     assert_eq!(t.kind, ToolKind::Budgeted);
-    assert_eq!(
-        all_tools().filter(|t| t.kind == ToolKind::Budgeted).count(),
-        1,
-        "a new uncarded write needs its own line in the review record"
-    );
     let effects = Arc::new(Effects::default());
     let (state, ctx) = hermes_server(&effects, LevelRead::Set(HicLevel::ApproveEach));
-    call_tool(&state, &ctx, t.name, args_for(t.name));
+    let r = call_tool(&state, &ctx, t.name, args_for(t.name));
+    assert_eq!(r["structuredContent"]["state"], "pending", "{r}");
     assert_eq!(
-        effects
-            .faucet
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .as_slice(),
-        ["mcp:Hermes (built-in) via hermes"],
-        "the faucet sees Hermes as the origin"
+        Effects::count(&effects.faucet),
+        0,
+        "nothing before the member decides"
     );
-    assert!(pending(&state).is_empty());
+    let queued = pending(&state);
+    assert_eq!(queued.len(), 1);
+    assert!(
+        queued[0].summary.contains("faucet"),
+        "{}",
+        queued[0].summary
+    );
+    assert_eq!(queued[0].origin, "mcp:Hermes (built-in) via hermes");
+    match &queued[0].kind {
+        crate::node_mcp_approvals::RequestKind::Action {
+            action:
+                crate::node_mcp_approvals::McpAction::FaucetRequest {
+                    initcode_hash,
+                    origin,
+                },
+        } => {
+            assert_eq!(initcode_hash, &format!("0x{}", "ab".repeat(32)));
+            assert_eq!(origin, "mcp:Hermes (built-in) via hermes");
+        }
+        other => panic!("not a faucet card: {other:?}"),
+    }
+    let inbox = state.shared().core.inbox().clone();
+    inbox
+        .begin_decision(&queued[0].id, false, 5)
+        .expect("decline");
+    assert!(inbox.begin_decision(&queued[0].id, true, 6).is_err());
+    assert_eq!(
+        Effects::count(&effects.faucet),
+        0,
+        "a declined card sends nothing"
+    );
+    // A bad hash queues nothing.
+    let bad = call_tool(&state, &ctx, t.name, json!({"initcode_hash": "0x12"}));
+    assert_eq!(bad["isError"], json!(true), "{bad}");
+    assert_eq!(pending(&state).len(), 1);
+    // HIC-0: refused before any card.
     let effects = Arc::new(Effects::default());
     let (state, ctx) = hermes_server(&effects, LevelRead::Set(HicLevel::Observe));
     call_tool(&state, &ctx, t.name, args_for(t.name));
+    assert!(pending(&state).is_empty());
     assert_eq!(Effects::count(&effects.faucet), 0);
+}
+
+#[test]
+fn l0_wp09v_other_clients_keep_the_faucet_grant_as_their_consent() {
+    // A member's own MCP client (not Hermes's reserved token) is unchanged: its faucet_request
+    // goes to the faucet at once, whose rules (the member's grant) decide.
+    let effects = Arc::new(Effects::default());
+    let state = NodeMcpState::with_write_gate(
+        effects.clone(),
+        TokenStore::in_memory(),
+        None,
+        write_gate_over(Arc::new(source(LevelRead::Set(HicLevel::ApproveEach)))),
+    );
+    let ctx = CallerCtx {
+        token_id: "member".into(),
+        token_label: "Claude Code".into(),
+        read_only: false,
+        client_name: None,
+    };
+    call_tool(&state, &ctx, "faucet_request", args_for("faucet_request"));
+    assert_eq!(Effects::count(&effects.faucet), 1);
+    assert!(pending(&state).is_empty());
 }
 
 #[test]
