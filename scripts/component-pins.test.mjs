@@ -731,9 +731,11 @@ describe("per-target source revs (source.target_revs)", () => {
     if (pinned) n.artifacts[WIN] = { sha256: "b".repeat(64), evidence: "test" };
     setManifest(r, m);
     // LQ-WP06: a per-target rev carries its committed source fingerprint against the base.
+    // The committed 98c513ec record is against the r1007 node rev; the synthetic one is re-based on
+    // the shipped node rev (the TOK1B cut's), which is what the check compares it with.
     const rec = JSON.parse(read(r, "release/evidence/chain/98c513ec47d8/source-fingerprint.json"));
     fs.mkdirSync(path.join(r, "release/evidence/chain", REV.slice(0, 12)), { recursive: true });
-    write(r, `release/evidence/chain/${REV.slice(0, 12)}/source-fingerprint.json`, JSON.stringify({ ...rec, rev: REV }));
+    write(r, `release/evidence/chain/${REV.slice(0, 12)}/source-fingerprint.json`, JSON.stringify({ ...rec, rev: REV, base: { ...rec.base, rev: n.source.rev } }));
     return n;
   };
 
@@ -790,14 +792,16 @@ describe("per-target source revs (source.target_revs)", () => {
 });
 
 describe("the committed Windows pins", () => {
-  it("pin the node at a target rev with both fingerprints and the smoke run, and pass the check", () => {
+  // Since the TOK1B cut (go-day F2) the Windows node is built from the cut's own chain rev: no
+  // per-target rev, one node rev on every OS (chain-touch policy 4).
+  it("pin the node at the cut's own rev on Windows (no target rev), and pass the check", () => {
     const m = JSON.parse(fs.readFileSync(path.join(repo, "release/components.json"), "utf8"));
     const n = m.components.find((c) => c.id === "citrate-node");
-    const tr = n.source.target_revs["x86_64-pc-windows-msvc"];
-    expect(tr.base).toBe(n.source.rev);
-    expect(tr.baseEquivalentFingerprint).toBe(JSON.parse(fs.readFileSync(path.join(repo, "release/network-cut.json"), "utf8")).consensusFingerprint);
-    expect(tr.consensusFingerprint).not.toBe(tr.baseEquivalentFingerprint);
-    expect(n.artifacts["x86_64-pc-windows-msvc"].runtime_deps_asset).toBe(`citrate-x86_64-pc-windows-msvc-${tr.rev.slice(0, 12)}`);
+    const cut = JSON.parse(fs.readFileSync(path.join(repo, "release/network-cut.json"), "utf8"));
+    expect(n.source.target_revs).toBeUndefined();
+    expect(n.source.rev).toBe(cut.chainRev);
+    expect(n.artifacts["x86_64-pc-windows-msvc"].runtime_deps_asset).toBe(`citrate-x86_64-pc-windows-msvc-${cut.chainRev.slice(0, 12)}`);
+    expect(read(repo, "src-tauri/runtime-deps.sha256")).toMatch(new RegExp(`^[0-9a-f]{64}  citrate-x86_64-pc-windows-msvc-${cut.chainRev.slice(0, 12)}\\.PROVENANCE\\.txt$`, "m"));
     expect(check(repo)).toEqual([]);
   });
 });

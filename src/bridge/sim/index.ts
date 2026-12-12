@@ -558,11 +558,13 @@ export function createSimBridge(host: SimHost): Omit<BridgeContract, "mode"> {
         assertSimAllowed("agent.earnings");
         const st = s();
         const wei = BigInt(Math.round(st.claimable * 1e18)).toString();
+        // The generated 40204 book's ContributionAccounting, the same pin core reads; omitted when
+        // the active network's book has none (the TOK1B block 0 deploys no ContributionAccounting).
+        const ca = (book.addresses as Record<string, string | undefined>).ContributionAccounting;
         return {
           claimableWei: wei,
           walletAddress: st.walletAddr,
-          // The generated 40204 book's ContributionAccounting, the same pin core reads.
-          contract: book.addresses.ContributionAccounting.toLowerCase(),
+          ...(ca ? { contract: ca.toLowerCase() } : {}),
         };
       },
       // CORE-C2-F-1 — the Claim button in web-dev. HONEST (Rule 1): the sim holds

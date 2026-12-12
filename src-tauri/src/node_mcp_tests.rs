@@ -759,16 +759,25 @@ fn resources_list_read_and_templates() {
         .contains("ValidatorRegistry"));
 }
 
-/// CORE-A1: the MCP address book carries the full canonical book, not only the app's 15 pins.
+/// CORE-A1: the MCP address book carries the full canonical book, not only the app's 12 pins.
+/// The TOK1B canonical book has 62 entries (36 contracts, 1 genesis, 2 governance, 22 precompiles
+/// and the emission pool holder) and none of the r1007-only contracts.
 #[test]
 fn the_mcp_address_book_lists_the_full_canonical_book() {
     let book = crate::node_mcp_protocol::address_book().expect("book");
     let full = book["book"].as_array().expect("full book");
-    assert!(full.len() > 80, "only {} entries", full.len());
-    for name in ["WrappedSALT", "EntryPoint", "CapsuleRegistry", "GovernanceTimelock"] {
+    assert_eq!(full.len(), 62, "the TOK1B canonical book");
+    for name in ["WorkMarket", "EntryPoint", "PQAccountFactory", "GovernanceTimelock"] {
         assert!(full.iter().any(|e| e["name"] == name), "{name} missing");
     }
-    assert!(book["addresses"]["ValidatorRegistry"].is_string());
+    for name in ["WrappedSALT", "CapsuleRegistry"] {
+        assert!(!full.iter().any(|e| e["name"] == name), "{name} is not in the TOK1B book");
+    }
+    assert_eq!(
+        book["addresses"]["ValidatorRegistryV2"],
+        "0x00076bab33b52ea8423d14074c5e26e9cf3c80b4"
+    );
+    assert!(book["addresses"].get("ValidatorRegistry").is_none());
 }
 
 // ---------------------------------------------------------------------------

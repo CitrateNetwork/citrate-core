@@ -18,6 +18,10 @@ import { readFileSync, readdirSync, statSync } from "node:fs";
 import { join } from "node:path";
 // S0 may show a genesis-checked network name (#349) read through wagmi; a static render has no
 // WagmiProvider, so that one hook reads "no block yet". Everything else in wagmi stays real.
+// The grant path needs a book with MembershipStakeVault and CitrateMemberSBT. The shipped TOK1B
+// book has neither (no treasury grant there: S4 goes straight to the node, see
+// grantStepTok1b.test.tsx), so this file runs the grant path on the r1007 book as 0.5.x shipped it.
+vi.mock("../../src-tauri/addresses/40204.json", async () => ({ default: (await import("../fl/fixtures/r1007-book.json")).default }));
 vi.mock("wagmi", async (orig) => ({
   ...(await orig<typeof import("wagmi")>()),
   useBlock: () => ({ data: undefined }),

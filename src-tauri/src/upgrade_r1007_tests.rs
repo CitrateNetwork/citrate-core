@@ -65,6 +65,9 @@ fn r1007_filled() -> crate::network_profile::ReadyNetwork {
     let mut p = crate::network_profile::profile("r1007")
         .unwrap_or_else(|e| panic!("r1007 profile: {e:?}"))
         .clone();
+    // The TOK1B cut retired r1007 (0.6.0); this case tests the 0.5.2 -> 0.5.3 move onto an r1007
+    // network, so the clone is un-retired.
+    p.retired = None;
     p.genesis_hash = Some(T_R1007_GENESIS.to_string());
     p.genesis_profile = Some("r1006".to_string());
     p.bootnodes = Some(T_R1007_BOOTNODES.iter().map(|s| s.to_string()).collect());
@@ -246,6 +249,8 @@ fn while_r1007_is_not_set_the_r1006_install_is_not_touched() {
     let mut r1007 = crate::network_profile::profile("r1007")
         .unwrap_or_else(|e| panic!("{e:?}"))
         .clone();
+    // Un-retired (the TOK1B cut retired r1007), so the refusal is the unset block 0 alone.
+    r1007.retired = None;
     r1007.genesis_hash = None;
     r1007
         .pending

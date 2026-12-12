@@ -27,6 +27,16 @@ import { flCollect } from "../fl/collect";
 import { collectPlan } from "../fl/fixtures/collect";
 import fs from "node:fs";
 import path from "node:path";
+// The open is an FL write: on the shipped TOK1B profile this build cannot send it (PQ send path in
+// the next update), so fl_round_open_propose refuses before any proposal. The tripwire checks each
+// tool's approval gate where the tool can act, so the build fact is turned on in this file; the
+// next-update refusal is covered in src/agent/flRoundOpenTool.test.ts.
+const sendFlag = vi.hoisted(() => ({ available: true }));
+vi.mock("../fl/joinAvailability", async (orig) => {
+  const m = await orig<typeof import("../fl/joinAvailability")>();
+  const f = () => sendFlag.available;
+  return { ...m, flSendAvailable: f, flJoinAvailable: f, flOpenAvailable: f };
+});
 
 const call = (name: string, args: Record<string, unknown> = {}): ToolCall => ({
   id: "c1",

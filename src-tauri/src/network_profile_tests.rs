@@ -5,6 +5,32 @@ use super::*;
 
 const NEXT: &str = "genesis-2026-12";
 
+/// genesis-2026-12 as it was before the TOK1B cut (every network value null with its reason): the
+/// shipped profile is now fully set, so the not-set behaviour is exercised on this fixture, built
+/// from the shipped file.
+fn unset_next() -> NetworkProfile {
+    const PRE_CUT: [(&str, &str); 11] = [
+        ("chainId", "owner decision D1 in the C2 genesis spec (recommended: keep 40204)"),
+        ("genesisHash", "recorded at the genesis cut"),
+        ("genesisProfile", "the citrate-chain genesis profile the genesis node build compiles (chain work item G1), added to nodeGenesisProfiles with its block 0"),
+        ("nodeNetwork", "the explicit genesis profile name from chain work item G1 (C2 decision D10)"),
+        ("rpcUrl", "chain team, with the fleet for the new genesis"),
+        ("explorerUrl", "chain team, with the explorer reindex for the new genesis"),
+        ("faucetUrl", "chain team, faucet policy D6"),
+        ("bootnodes", "chain team, from the bootnodes of the new genesis fleet (Join 7)"),
+        ("addressBook", "the address book generated after the genesis contract deploy (frozen at rehearsal 1)"),
+        ("addressBookSha256", "the sha256 of the canonical address book frozen at the genesis contract deploy"),
+        ("minChainRev", "the citrate-chain rev of the node built for the genesis"),
+    ];
+    shipped_profile_with(NEXT, |r| {
+        for (field, why) in PRE_CUT {
+            r[field] = serde_json::Value::Null;
+            r["pending"][field] = serde_json::json!(why);
+        }
+    })
+    .expect("the pre-cut genesis-2026-12 parses")
+}
+
 fn ready_alpha() -> ReadyNetwork {
     active_ready().expect("the active profile is ready")
 }
@@ -33,11 +59,15 @@ fn the_embedded_profiles_parse_and_the_active_one_exists() {
     assert!(matches!(parse(typo), Err(ProfileError::Malformed(_))));
 }
 
-/// The next genesis is defined but not set: every value is null with a reason, and nothing about
-/// it looks like a real value.
+/// The TOK1B cut set every value of genesis-2026-12. Before it, the profile was defined but not
+/// set: every value null with a reason, and nothing about it looked like a real value (checked on
+/// that pre-cut state, [`unset_next`]).
 #[test]
 fn the_next_genesis_profile_is_explicitly_not_set() {
-    let p = profile(NEXT).expect("the next-genesis profile exists");
+    let shipped = profile(NEXT).expect("the genesis-2026-12 profile exists");
+    assert!(shipped.missing().is_empty(), "{:?}", shipped.missing());
+    assert!(shipped.ready().is_ok());
+    let p = unset_next();
     let missing = p.missing();
     let names: Vec<&str> = missing.iter().map(|(k, _)| k.as_str()).collect();
     for field in [
@@ -223,7 +253,7 @@ fn the_gate_for_the_active_profile_carries_its_chain_id_and_genesis() {
 
 #[test]
 fn not_set_error_names_the_missing_values() {
-    let e = profile(NEXT).unwrap().ready().unwrap_err().to_string();
+    let e = unset_next().ready().unwrap_err().to_string();
     assert!(
         e.contains(NEXT) && e.contains("genesisHash") && e.contains("bootnodes"),
         "{e}"
@@ -345,7 +375,8 @@ fn the_webview_reads_the_same_profiles_file() {
 }
 
 /// K6: the signing gate is set only from a fully ready profile. The active profile gives a set
-/// gate; the next-genesis profile (every value null) would give one that refuses every signature.
+/// gate; a not-set profile (the pre-cut genesis-2026-12, every value null) gives one that refuses
+/// every signature.
 #[test]
 fn the_signing_gate_is_set_only_from_a_ready_profile() {
     let gate = active_gate();
@@ -353,7 +384,7 @@ fn the_signing_gate_is_set_only_from_a_ready_profile() {
     let r = active().unwrap().ready().unwrap();
     assert_eq!(gate.chain_id, Some(r.chain_id));
     assert_eq!(gate.genesis_hash.as_deref(), Some(r.genesis_hash.as_str()));
-    let next = profile("genesis-2026-12").unwrap();
+    let next = unset_next();
     assert!(next.ready().is_err());
     assert!(!next.expected_network().is_set());
     assert!(crate::rpc::with_added_network_gate(next.expected_network(), || {
@@ -1141,11 +1172,12 @@ fn r1007() -> &'static NetworkProfile {
     profile(R1007).expect("the r1007 profile exists")
 }
 
-/// CORE-N2: the r1007 cut (release/network-cut.json, 2026-11-12) is applied: r1007 is the active,
-/// ready profile, with the values the cut wrote and nothing pending.
+/// CORE-N2, then the TOK1B cut (release/network-cut.json, go-day 2026-12-11): genesis-2026-12 is
+/// the active, ready profile with the values the cut wrote and nothing pending; r1007 is retired
+/// (still known, so a 0.5.x data dir on it is named and set aside) and keeps its values.
 #[test]
 fn r1007_is_the_active_profile_after_the_genesis_cut() {
-    let p = r1007();
+    let p = profile(NEXT).expect("genesis-2026-12");
     assert!(p.missing().is_empty(), "{:?}", p.missing());
     assert!(p.pending.is_empty(), "{:?}", p.pending);
     assert_eq!(p.chain_id, Some(40204));
@@ -1156,18 +1188,29 @@ fn r1007_is_the_active_profile_after_the_genesis_cut() {
     assert_eq!(p.address_book.as_deref(), Some("addresses/40204.json"));
     assert_eq!(p.member_prune_retain, Some(10_000), "CORE-N5 / CV-7a");
     assert_eq!(p.retired, None);
-    assert_eq!(active_id().unwrap(), R1007);
-    let r = active_ready().expect("the active r1007 is ready");
+    assert_eq!(active_id().unwrap(), NEXT);
+    let r = active_ready().expect("the active genesis-2026-12 is ready");
     assert_eq!(
         r.genesis_hash,
-        "0xcf68634502b4fca1e977ac8dd35aa006bb40c04208d5cd55f1c2b508bba96631"
+        "0xe369690404ecbcaeeeca7e9706ee0398e25c8d35e49c9752ff3fa94fdcdff82e"
     );
-    assert_eq!(r.node_genesis.name, "r1007");
-    assert_eq!(r.min_chain_rev, "68434069de707e8454a1313a1f2e20ba449300f5");
+    assert_eq!(r.node_genesis.name, "tok1b");
+    assert_eq!(r.min_chain_rev, "db6981ac668b3235fa982be22d0b082db23b617d");
     assert_eq!(crate::addresses::genesis_hash(), r.genesis_hash);
     let gate = p.expected_network();
     assert_eq!(gate.chain_id, Some(40204));
     assert_eq!(gate.genesis_hash.as_deref(), Some(r.genesis_hash.as_str()));
+
+    let old = r1007();
+    assert_eq!(
+        old.retired.as_deref(),
+        Some("replaced by the TOK1B genesis in 0.6.0 (the network reroll); a 0.5.x node data dir on r1007 is set aside as chain.r1007.bak")
+    );
+    assert_eq!(
+        old.genesis_hash.as_deref(),
+        Some("0xcf68634502b4fca1e977ac8dd35aa006bb40c04208d5cd55f1c2b508bba96631")
+    );
+    assert!(matches!(old.ready(), Err(ProfileError::Retired { .. })));
 }
 
 /// CORE-N2: a retired profile stays known (a data dir from it can be named and set aside), but

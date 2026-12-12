@@ -11,6 +11,76 @@ members = ["src-tauri", "kit", "templates/renderer", "components", "crates/*"]
 [profile.dev]
 debug = "line-tables-only"
 
+# TOK1B B21: the STARK membership prover (citrate-stark over Plonky3) takes seconds per proof
+# unoptimized, and Plonky3's debug build re-checks every constraint inside prove. Dev and test builds
+# compile it optimized and without debug assertions (release builds already are).
+[profile.dev.package.citrate-stark]
+opt-level = 3
+debug-assertions = false
+[profile.dev.package.citrate-membership-prover]
+opt-level = 3
+debug-assertions = false
+[profile.dev.package.p3-air]
+opt-level = 3
+debug-assertions = false
+[profile.dev.package.p3-challenger]
+opt-level = 3
+debug-assertions = false
+[profile.dev.package.p3-commit]
+opt-level = 3
+debug-assertions = false
+[profile.dev.package.p3-dft]
+opt-level = 3
+debug-assertions = false
+[profile.dev.package.p3-field]
+opt-level = 3
+debug-assertions = false
+[profile.dev.package.p3-fri]
+opt-level = 3
+debug-assertions = false
+[profile.dev.package.p3-keccak]
+opt-level = 3
+debug-assertions = false
+[profile.dev.package.p3-koala-bear]
+opt-level = 3
+debug-assertions = false
+[profile.dev.package.p3-matrix]
+opt-level = 3
+debug-assertions = false
+[profile.dev.package.p3-maybe-rayon]
+opt-level = 3
+debug-assertions = false
+[profile.dev.package.p3-mds]
+opt-level = 3
+debug-assertions = false
+[profile.dev.package.p3-merkle-tree]
+opt-level = 3
+debug-assertions = false
+[profile.dev.package.p3-monty-31]
+opt-level = 3
+debug-assertions = false
+[profile.dev.package.p3-poseidon1]
+opt-level = 3
+debug-assertions = false
+[profile.dev.package.p3-poseidon2]
+opt-level = 3
+debug-assertions = false
+[profile.dev.package.p3-poseidon2-air]
+opt-level = 3
+debug-assertions = false
+[profile.dev.package.p3-security]
+opt-level = 3
+debug-assertions = false
+[profile.dev.package.p3-symmetric]
+opt-level = 3
+debug-assertions = false
+[profile.dev.package.p3-uni-stark]
+opt-level = 3
+debug-assertions = false
+[profile.dev.package.p3-util]
+opt-level = 3
+debug-assertions = false
+
 # L0-WP24h (lead decision 2026-12-10): the cheap release settings for the app binary. At main
 # 68193914 macOS bin/citrate-core was 62.7 MB against release/budgets.json's 61.0 MB row with no
 # release options set. Stripped symbols, one codegen unit and thin LTO (fat LTO's link time on the

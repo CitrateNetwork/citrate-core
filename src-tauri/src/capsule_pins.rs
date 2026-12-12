@@ -22,14 +22,17 @@ use sha2::{Digest, Sha256};
 use std::path::Path;
 
 /// `(capsule name, lowercase hex SHA-256 of capsules/<name>/<name>.cps)`.
+///
+/// B-6 (2026-12-11): the archives of citrate-agent-runtime e8008c36, re-signed (publisher.sig +
+/// publisher.dual) under the pinned soak capsule publisher keys; the sidecar at that rev requires both.
 pub const BUNDLED_CAPSULES: &[(&str, &str)] = &[
     (
         "echo-chain",
-        "4e20dcf03ab00f06053502c172734afc937260b9cd61cf1b809bc18948a5caf2",
+        "2f333e825c7814cd366d4a1f6b7383ec806caf1002929f77d70f80c7e89e6ee5",
     ),
     (
         "hello",
-        "ec776b378c980b76c68357c9ddfc5871b0d056a7064f1fe6e39770969d375403",
+        "582f0af95c9e7d8729acc57b57fa5cd69910b6759a6e828ae1f6cf6c10592e92",
     ),
 ];
 

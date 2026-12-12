@@ -14,6 +14,8 @@ pub(crate) mod canonical_json;
 // cfg(test): the release profile is the build that matters).
 pub(crate) mod flag_values;
 pub(crate) mod hooks;
+// TOK1B B21: the in-app STARK membership identity and mint (branch with no lane, seam rows pr-<n>).
+pub(crate) mod membership_stark;
 // L0-WP10x: the platform presence crates for L3-WP03 (compile tests only; no call site).
 pub(crate) mod presence_deps;
 // V60 SVC-1 (review M1): one owner of the node's data dir and block production.

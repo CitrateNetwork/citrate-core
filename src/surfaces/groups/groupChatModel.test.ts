@@ -19,7 +19,9 @@ import { draftActions, liveRoundSentence, liveRoundsFor, roundsLine, roundsToday
 import type { GroupMessage } from "../../bridge/domains";
 import { plainText } from "../../shell/slices/groups";
 import { bookOnlyState, readFlNetworkState, type FlReads } from "../../fl/networkState";
-import realBook from "../../../src-tauri/addresses/40204.json";
+import shippedBook from "../../../src-tauri/addresses/40204.json";
+// The r1007 book as 0.5.x shipped it (no WorkMarket); the TOK1B book (0.6.0) pins WorkMarket.
+import realBook from "../../fl/fixtures/r1007-book.json";
 
 const ME = "0x1111111111111111111111111111111111111111";
 const DANA = "0x2222222222222222222222222222222222222222";
@@ -244,7 +246,11 @@ describe("Hermes in a group answers only when mentioned, from the group's contex
 describe("round words (UI truth contract v1.2, #676), from Lane 1's FL network state", () => {
   const ZERO_UNITS = "0x" + "0".repeat(64);
   const reads = (over: Partial<FlReads> = {}): FlReads => ({ codeSize: async () => 1234, viewCall: async () => ZERO_UNITS, ...over });
-  it("today's book: Group rounds not live yet, both ledgers deployed, no rounds", async () => {
+  it("the shipped TOK1B book (WorkMarket and FRL pinned) with code at both: rounds can be offered", async () => {
+    expect(roundsToday(await readFlNetworkState(shippedBook, reads()))).toEqual({ kind: "live" });
+    expect(roundsToday(bookOnlyState(shippedBook)).kind).toBe("reading");
+  });
+  it("the r1007 book: Group rounds not live yet, both ledgers deployed, no rounds", async () => {
     const t = roundsToday(await readFlNetworkState(realBook, reads()));
     expect(t).toEqual({ kind: "not-live", detail: "Both ledgers are deployed, no rounds." });
     expect(roundsLine(t)).toBe("Group rounds not live yet. Both ledgers are deployed, no rounds.");
