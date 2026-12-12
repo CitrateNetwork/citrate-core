@@ -25,8 +25,10 @@ fn alert(id: &str, kind: &str) -> String {
 }
 
 #[test]
-fn the_flag_is_off_by_default() {
-    const { assert!(!WEBHOOKS) };
+fn the_flag_is_on_in_this_build() {
+    const { assert!(WEBHOOKS) };
+    // A release build reads only the compiled flag, so delivery starts whatever the environment.
+    assert!(super::events::webhooks_enabled());
 }
 
 #[test]
@@ -191,4 +193,100 @@ fn the_queue_is_bounded_and_drops_when_full() {
     assert_eq!(q.dropped(), 1);
     assert!(rx.try_recv().is_ok());
     assert!(q.offer(ev), "room again after one is taken");
+}
+
+#[test]
+fn ceremony_outcome_is_never_sent_while_it_has_no_source() {
+    // L6-WP17d: turning delivery on adds no event. No alert maps to ceremony_outcome, and an
+    // endpoint that picked only ceremony_outcome receives nothing from any alert.
+    for (id, kind) in [("node", "failed"), ("cluster", "recovered")] {
+        let ev = from_sidecar_alert(&alert(id, kind)).expect("an alert");
+        assert_ne!(ev.event, WebhookEvent::CeremonyOutcome);
+        let t = Recorder {
+            posted: Mutex::new(Vec::new()),
+        };
+        let only_ceremony = [ep(1, &[WebhookEvent::CeremonyOutcome])];
+        let out = dispatch(
+            &t,
+            &only_ceremony,
+            |_| Some(zeroize::Zeroizing::new(String::from("whsec_x"))),
+            &ev,
+            NOW,
+            |_| {},
+        );
+        assert!(out.is_empty(), "{out:?}");
+        assert!(t.posted.lock().expect("lock").is_empty());
+    }
+}
+
+/// One post: its headers and its body.
+type Post = (Vec<(String, String)>, String);
+
+/// Keeps every header of every post.
+struct Headers {
+    posts: Mutex<Vec<Post>>,
+}
+
+impl Transport for Headers {
+    fn resolve(&self, _host: &str, _port: u16) -> Result<Vec<IpAddr>, String> {
+        Ok(vec!["203.0.113.9".parse().expect("ip")])
+    }
+    fn post(
+        &self,
+        _url: &url::Url,
+        _pinned: &[IpAddr],
+        headers: &[(&str, String)],
+        body: &str,
+    ) -> Attempt {
+        self.posts.lock().expect("lock").push((
+            headers
+                .iter()
+                .map(|(k, v)| (k.to_string(), v.clone()))
+                .collect(),
+            body.to_string(),
+        ));
+        Attempt::Status(204)
+    }
+}
+
+#[test]
+fn an_alert_delivery_is_signed_with_the_endpoints_secret() {
+    // L6-WP17d: what a receiver checks (docs/WEBHOOKS.md), recomputed here with the HMAC crate
+    // directly: v1 = HMAC-SHA256(whole secret, "<t>.<body>"), t = the delivery time, and the
+    // delivery id header matches the body's id.
+    use hmac::Mac as _;
+    let secret = "whsec_0123456789abcdef";
+    let t = Headers {
+        posts: Mutex::new(Vec::new()),
+    };
+    let ev = from_sidecar_alert(&alert("node", "recovered")).expect("ev");
+    let recs = dispatch(
+        &t,
+        &[ep(7, &[WebhookEvent::NodeState])],
+        |_| Some(zeroize::Zeroizing::new(String::from(secret))),
+        &ev,
+        NOW,
+        |_| {},
+    );
+    assert_eq!(recs.len(), 1);
+    assert!(recs[0].ok, "{:?}", recs[0]);
+    let posts = t.posts.lock().expect("lock").clone();
+    assert_eq!(posts.len(), 1);
+    let (headers, body) = &posts[0];
+    let h = |name: &str| {
+        headers
+            .iter()
+            .find(|(k, _)| k.eq_ignore_ascii_case(name))
+            .map(|(_, v)| v.clone())
+            .unwrap_or_else(|| panic!("no {name} header"))
+    };
+    let mut mac =
+        hmac::Hmac::<sha2::Sha256>::new_from_slice(secret.as_bytes()).expect("any key length");
+    mac.update(format!("{NOW}.{body}").as_bytes());
+    let want = format!("t={NOW},v1={}", hex::encode(mac.finalize().into_bytes()));
+    assert_eq!(h("X-Citrate-Signature"), want);
+    assert_eq!(h("X-Citrate-Event"), "node_state");
+    let v: serde_json::Value = serde_json::from_str(body).expect("json");
+    assert_eq!(h("X-Citrate-Delivery"), v["id"].as_str().expect("id"));
+    assert_eq!(v["data"]["state"], "recovered");
 }
