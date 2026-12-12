@@ -22,7 +22,7 @@ const inFlight = new WeakMap<Store, Promise<boolean>>();
 /**
  * Provision the device wallet and stamp its address into `custodyAddr`. Resolves true once the
  * wallet exists, false when provisioning failed; never rejects. A failure is said once as a toast
- * (the words the wallet link used) and no address is invented in its place (Rule 1).
+ * (the wallet link's words) and no address is invented in its place (Rule 1).
  */
 export function ensureDeviceWallet(store: Store): Promise<boolean> {
   const pending = inFlight.get(store);
@@ -41,7 +41,7 @@ async function provision(store: Store): Promise<boolean> {
     if (address) store.setState({ custodyAddr: address });
     return true;
   } catch (err) {
-    store.toast("Wallet setup unavailable — " + String((err as Error).message ?? err));
+    store.toast("Wallet setup unavailable: " + String((err as Error).message ?? err));
     return false;
   }
 }

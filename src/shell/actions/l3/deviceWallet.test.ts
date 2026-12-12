@@ -23,12 +23,13 @@ describe("device wallet provisioning — no user action", () => {
     expect(store.state.custodyAddr).toBe("");
 
     store.setState({ stage: "s4" });
+    // Entering S4 itself asks for the wallet, synchronously, before anything else calls the helper.
+    expect(ensureSpy).toHaveBeenCalledTimes(1);
     // A repeated patch while already on S4 is not a second entry.
     store.setState({ stage: "s4" });
-    await ensureDeviceWallet(store); // joins the request S4 started
-
     expect(ensureSpy).toHaveBeenCalledTimes(1);
-    expect(store.state.custodyAddr).toBe(EOA);
+    await vi.waitFor(() => expect(store.state.custodyAddr).toBe(EOA));
+    expect(ensureSpy).toHaveBeenCalledTimes(1);
     // Provisioning is not linking: no signing ceremony opens.
     expect(linkSpy).not.toHaveBeenCalled();
     expect(store.state.walletReview).toBeNull();
@@ -74,7 +75,7 @@ describe("device wallet provisioning — no user action", () => {
     vi.spyOn(bridge.wallet, "ensureReady").mockRejectedValue(new Error("keyring unavailable"));
     expect(await ensureDeviceWallet(store)).toBe(false);
     expect(store.state.custodyAddr).toBe("");
-    expect(String(store.getSnapshot().toast ?? "")).toMatch(/Wallet setup unavailable.*keyring unavailable/);
+    expect(String(store.getSnapshot().toast ?? "")).toMatch(/^Wallet setup unavailable: .*keyring unavailable/);
   });
 });
 
