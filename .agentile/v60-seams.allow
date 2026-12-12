@@ -128,6 +128,9 @@ l0-wp05u src-tauri/src/lanes/l9/pq_release_keys.json
 l0-wp05u src-tauri/src/lanes/l9/catalog_pq_sig.rs
 l0-wp05u src-tauri/src/lanes/l9/update_commands_tests.rs
 l0-wp05u src-tauri/src/store_catalog.rs
+# Soak-signed release vector (G-SS3, 2026-12-10): the both-halves vector the lead signed with the
+# soak updater + catalog keys, verified against the pinned keys by update_commands_tests.rs.
+l0-wp05u src-tauri/src/lanes/l9/fixtures/soak-signed-vector-v1.json
 l0-wp05u src-tauri/src/store_catalog_tests.rs
 # L0-WP05v invites seam for lane L9 (L9-WP14 part 4b, owner PQ-parity rule): invites.rs (L0) mints
 # hybrid X-Wing invite keys, publishes the public key to the claims inbox and seals requests and
@@ -522,6 +525,9 @@ l0-wp10q src-tauri/src/lanes/l4/media_intake_tests.rs
 l0-wp10w src-tauri/src/lanes/l6/social_assertion.rs
 l0-wp10w src-tauri/src/lanes/l6/social_assertion_tests.rs
 l0-wp10w src-tauri/src/social.rs
+# L0-WP09q (CORE-MINT, owner round 8 item 5): the member PQAccount's sealed ML-DSA-65 key gets its
+# own seal domain (MEMBER_PQ_KEY) next to the STARK member seed's, in L9's domain table.
+l0-wp09q src-tauri/src/lanes/l9/pqc_seal.rs
 
 # L0-WP05y IPFS private-object seal as a per-call choice (owner round 8; re-host of #1633 after
 # REVIEWER-T): storage_add takes `private`; the Files tab seals, the group share does not (so

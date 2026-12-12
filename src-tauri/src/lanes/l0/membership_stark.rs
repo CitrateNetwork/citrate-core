@@ -28,10 +28,8 @@
 
 // The proving half (`prove_for`, `prove_with_app`, the chain reads, `gate`, the progress event)
 // has no wallet-EOA caller any more (lead decision 2026-12-10): its one caller is the member
-// PQAccount mint (`membership_pq_mint`, citrate-core#1645, which stacks on this PR). Until that
-// lands it is reached only by the tests below, so dead-code is allowed outside test builds; the
-// IPC surface is the two identity commands.
-#![cfg_attr(not(test), allow(dead_code))]
+// PQAccount mint (`membership_pq_mint`, citrate-core#1645). The IPC surface here is the two
+// identity commands.
 
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
@@ -57,7 +55,6 @@ const SEED_STEM: &str = "member-seed";
 const SEED_EXT: &str = "sealed";
 const DOMAIN: SealDomain = crate::lanes::l9::pqc_seal::MEMBER_SEED;
 /// The event a mint's stages are emitted on (payload [`ProgressEvent`]).
-#[cfg_attr(test, allow(dead_code))] // its caller is membership_pq_mint (#1645)
 pub const PROGRESS_EVENT: &str = "membership-stark://progress";
 /// The precompile every STARK membership network must name.
 pub const VERIFIER_PRECOMPILE: &str = "0x0000000000000000000000000000000000000131";
@@ -506,7 +503,6 @@ pub fn chain_rpc_url(profile: &crate::network_profile::NetworkProfile) -> Result
 }
 
 /// [`chain_rpc_url`] as a client.
-#[cfg_attr(test, allow(dead_code))] // its caller is membership_pq_mint (#1645)
 pub fn chain_rpc(
     profile: &crate::network_profile::NetworkProfile,
 ) -> Result<RpcClient<HttpTransport>, String> {
@@ -518,7 +514,6 @@ pub fn chain_rpc(
 // ------------------------------------------------------------------------------ commands
 
 /// [`prove_for`] with the app's sealed seed (for `membership_pq_mint`).
-#[cfg_attr(test, allow(dead_code))] // its caller is membership_pq_mint (#1645)
 pub fn prove_with_app<T: RpcTransport>(
     app: &tauri::AppHandle,
     rpc: &RpcClient<T>,
@@ -547,7 +542,7 @@ fn with_store<T: Send + 'static>(
     f(&SeedStore::new(dir, &keyring))
 }
 
-/// **membership_stark_identity**: the identity commitment on this device, if any. Only the
+/// **membership_stark_identity**: the identity commitment on this device, if any; only the
 /// commitment (public) is returned.
 /// Data source: the sealed seed in `<app data>/membership/`, opened with the key in the OS keyring.
 #[tauri::command]
@@ -557,8 +552,8 @@ pub async fn membership_stark_identity(app: tauri::AppHandle) -> Result<Identity
 
 /// **membership_stark_identity_create**: make the device's membership identity (a fresh seed,
 /// sealed) and return its commitment for the attestor to register. Refuses when one exists.
-/// Data source: a fresh seed from the OS RNG, sealed into `<app data>/membership/` with the key in
-/// the OS keyring; the commitment is computed from it locally.
+/// Data source: a fresh seed from the OS random source, sealed to `<app data>/membership/` under
+/// the key in the OS keyring.
 #[tauri::command]
 pub async fn membership_stark_identity_create(
     app: tauri::AppHandle,

@@ -1351,6 +1351,13 @@ fn wallet_key_material_is_reachable_only_through_the_key_module() {
         ("src-tauri/src/lanes/l8/fl_worker_key.rs", "SigningKey::from", 1),
         ("src-tauri/src/lanes/l8/fl_worker_key.rs", "sign_prehash_recoverable(", 1),
         ("src-tauri/src/lanes/l8/fl_worker_key.rs", "sign_digest", 2),
+        // lanes/l0/pq_member_account.rs (L0-WP09q, CORE-MINT; reviewed by REVIEWER-C3 on #1645):
+        // the member's ML-DSA-65 member key (wallet-core `PqKey`, sealed in its own pqc_seal
+        // domain MEMBER_PQ_KEY), never the custody wallet key. One `sign_digest`, in
+        // `complete_signature_for`: it signs only a hash Core itself prepared and holds (a UserOp
+        // hash or the identity binding's ERC-1271 digest), and only after the wallet's approved
+        // ceremony signature over the same 32 bytes recovers to the account's co-signer.
+        ("src-tauri/src/lanes/l0/pq_member_account.rs", "sign_digest", 1),
         // recovery_kit.rs: renders the node storage keys as words; not the wallet entropy.
         ("src-tauri/src/recovery_kit.rs", "from_entropy(", 1),
         // supervisor.rs: the two reviewed libc `kill` calls (SAFETY notes inline).
