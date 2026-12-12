@@ -58,7 +58,12 @@ Each step names its evidence. A step does not start until the previous one is gr
 6. **Canary** on the owner's machines (060-READINESS, "Canary"), with the node check from point 1
    above.
 7. **Version bump PR** with the release notes (test counts per Rule 2; `[critical]` if the owner
-   forces the update), then the signed cut on the release Mac.
+   forces the update), then the signed cut on the release Mac. `src-tauri/tauri.conf.json` is the
+   one version authority (B16, owner 2026-12-09): set it, run
+   `node scripts/component-pins.mjs sync-release` (writes `release/components.json` `release`,
+   which macOS packaged acceptance expects), and bump the hand-kept copies (package.json,
+   package-lock.json, src-tauri/Cargo.toml, the citrate-core entry of Cargo.lock).
+   `node scripts/component-pins.mjs check` (CI) fails while any copy differs.
 8. **Save the rollback copy first:** the live `latest.json` and its headers to
    `handoffs/060-rollback/latest.0.5.9.json` and `.headers` (060-ROLLBACK).
 9. **Publish, timed with the network switch** (owner go, Rule 10):
