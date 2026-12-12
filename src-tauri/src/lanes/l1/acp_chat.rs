@@ -2,17 +2,21 @@
 //! commands a conversation runs through when its provider kind is `"acp"` (src/agent/acpProvider.ts),
 //! and `agent_runtimes_list` for the harness picker (L1-WP20 part b).
 //!
-//! What runs in this build: the bundled Hermes (`hermes --acp`, the externalBin next to Core's
-//! executable, lock row `hermes` with `delivery: "bundled"` and `acp: "supported"`). Every other
-//! lock row is listed honestly with the reason it does not run here (its signed component waits on
-//! the signing ceremony, L1-WP13), and `agent_session_new` refuses it with that reason.
+//! What runs in this build: the agents in [`BUNDLED`], Core's launch table (ACP-061, A61-2), whose
+//! lock row says `delivery: "bundled"` and `acp: "supported"` and whose files Core finds in its own
+//! bundle: Hermes (`hermes --acp`), goose (`goose-acp`) and Codex (codex-acp on Core's bundled Node,
+//! driving the bundled `codex` CLI). Every other lock row is listed honestly with the reason it
+//! does not run here (its signed component waits on the signing ceremony, L1-WP13), and
+//! `agent_session_new` refuses it with that reason. On Windows only Hermes runs: the external
+//! agents wait on the L2-WP09 sandbox.
 //!
 //! One session:
-//! - a model route minted for it alone (label `ag:hermes:<16 hex>`): the member's chosen cloud
+//! - a model route minted for it alone (label `ag:<id>:<16 hex>`): the member's chosen cloud
 //!   model through the proxy when the chat asks for the cloud (only while remote sends are allowed,
 //!   checked again before every turn), else Core's own llama-server with no key; revoked when the
 //!   session closes and when the agent exits for any reason;
-//! - the system prompt the chat gives, written into the agent's own home;
+//! - for Hermes, the system prompt the chat gives, written into the agent's own home (goose and
+//!   Codex keep their own);
 //! - with a granted default workspace (L1-WP21) and `worktree`, its own git worktree there
 //!   (L1-WP04, `agent_runtime::open_session`); otherwise it runs in the agent's home;
 //! - the Core MCP gateway as its one MCP server (L1-WP16a, in `agent_runtime::start_session`);
@@ -39,8 +43,85 @@ use crate::hermes::agent_runtime::{self as rt, Route, WorktreeClose, WorktreeOut
 use crate::model_proxy::{LocalSource, ModelProxy, ProxyGrant, ProxyRoute};
 use citrate_acp_host::worktree::WorkDir;
 
-/// The one agent that runs over ACP in this build.
+/// The default agent, and the one whose system prompt Core writes.
 pub const HERMES: &str = "hermes";
+
+/// How a bundled agent's process starts (ACP-061, A61-2).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum BundledKind {
+    /// The externalBin `bin` (next to Core's executable) speaks ACP itself.
+    Native { bin: &'static str },
+    /// The lock row's entry script, shipped as a bundle resource under `dir`, runs on Core's
+    /// bundled Node (externalBin `runtime_bin`) with Core's preload (resource `preload`); the
+    /// script drives the externalBin `tool_bin`, named to it by `tool_env`.
+    NodeEntry {
+        runtime_bin: &'static str,
+        preload: &'static str,
+        dir: &'static str,
+        tool_bin: &'static str,
+        tool_env: &'static str,
+    },
+}
+
+/// One row of Core's bundled launch table. The ACP arguments and the wire are checked against the
+/// agent's lock row, so the table and the reviewed lock can never disagree at launch.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct BundledLaunch {
+    pub id: &'static str,
+    pub kind: BundledKind,
+    /// The arguments that put the agent in ACP mode (the lock row's `launch.args`).
+    pub args: &'static [&'static str],
+    /// The model wire it speaks through Core's proxy (the lock row's `wire`).
+    pub wire: &'static str,
+    /// Whether it runs on Windows in this build.
+    pub windows: bool,
+}
+
+/// Why the external agents do not run on Windows yet.
+pub const WINDOWS_REASON: &str =
+    "external agents run on Windows once the Windows agent sandbox (L2-WP09) lands";
+
+/// Core's bundled launch table: every agent that can run over ACP from Core's own bundle.
+pub const BUNDLED: &[BundledLaunch] = &[
+    BundledLaunch {
+        id: HERMES,
+        kind: BundledKind::Native { bin: "hermes" },
+        args: &["--acp"],
+        wire: "chat",
+        windows: true,
+    },
+    BundledLaunch {
+        id: "goose",
+        kind: BundledKind::Native { bin: "goose-acp" },
+        args: &[],
+        wire: "chat",
+        windows: false,
+    },
+    BundledLaunch {
+        id: "codex",
+        kind: BundledKind::NodeEntry {
+            runtime_bin: "agent-node",
+            preload: "agents/node/citrate/preload.cjs",
+            dir: "agents/codex-acp",
+            tool_bin: "codex",
+            tool_env: "CODEX_PATH",
+        },
+        args: &[],
+        wire: "responses",
+        windows: false,
+    },
+];
+
+/// Whether this build runs on Windows (a runtime constant: the flag table refuses the cfg macro in a file
+/// that carries a `// @flag` const).
+fn on_windows() -> bool {
+    std::env::consts::OS == "windows"
+}
+
+/// The launch table row of `id`.
+pub fn bundled_launch(id: &str) -> Option<&'static BundledLaunch> {
+    BUNDLED.iter().find(|b| b.id == id)
+}
 /// The largest member message sent as one ACP prompt.
 pub const MAX_PROMPT_TEXT_BYTES: usize = 256 * 1024;
 /// The longest an events read waits for a new event.
@@ -88,9 +169,14 @@ fn s(v: &Value, k: &str) -> String {
     v[k].as_str().unwrap_or_default().to_string()
 }
 
-/// Whether `row` runs in this build: only the bundled agent with plain ACP support whose binary
-/// Core found (`bundled` is that lookup).
-fn runnable(row: &Value, bundled: &Result<(), String>) -> Result<(), String> {
+/// Whether `row` runs in this build: a bundled agent with plain ACP support, in Core's launch
+/// table, allowed on this OS (`windows`), whose lock row agrees with the table and whose files
+/// Core found (`found` is that lookup).
+fn runnable(
+    row: &Value,
+    windows: bool,
+    found: &dyn Fn(&BundledLaunch) -> Result<(), String>,
+) -> Result<(), String> {
     let id = s(row, "id");
     if s(row, "delivery") != "bundled" {
         let why = row["installable_reason"]
@@ -108,21 +194,55 @@ fn runnable(row: &Value, bundled: &Result<(), String>) -> Result<(), String> {
             s(row, "label")
         ));
     }
-    if id != HERMES {
+    let Some(b) = bundled_launch(&id) else {
         return Err(format!(
             "{}: no bundled launch for {id} in this build",
             s(row, "label")
         ));
+    };
+    if windows && !b.windows {
+        return Err(format!(
+            "{}: not on Windows yet ({WINDOWS_REASON})",
+            s(row, "label")
+        ));
     }
-    bundled
-        .clone()
-        .map_err(|e| format!("{}: the bundled binary is missing ({e})", s(row, "label")))
+    agrees_with_lock(b, row)?;
+    found(b).map_err(|e| format!("{}: the bundled binary is missing ({e})", s(row, "label")))
 }
 
-/// The harness picker's rows, from the lock (never from constants in the webview).
+/// Refuses unless the lock row's ACP arguments, wire and runtime are the launch table's.
+pub fn agrees_with_lock(b: &BundledLaunch, row: &Value) -> Result<(), String> {
+    let args: Vec<&str> = row["launch"]["args"]
+        .as_array()
+        .map(|a| a.iter().filter_map(Value::as_str).collect())
+        .unwrap_or_default();
+    let runtime = s(row, "runtime");
+    let node = matches!(b.kind, BundledKind::NodeEntry { .. });
+    if args != b.args || s(row, "wire") != b.wire || (runtime == "node") != node {
+        return Err(format!(
+            "{}: the lock row and Core's launch table disagree (args {args:?} vs {:?}, wire {} vs {}, runtime {runtime}); not started",
+            b.id,
+            b.args,
+            s(row, "wire"),
+            b.wire
+        ));
+    }
+    Ok(())
+}
+
+/// The harness picker's rows, from the lock (never from constants in the webview), on this OS.
 pub fn runtimes_from_lock(
     lock_json: &str,
-    bundled: Result<(), String>,
+    found: &dyn Fn(&BundledLaunch) -> Result<(), String>,
+) -> Result<Vec<RuntimeInfo>, String> {
+    runtimes_from_lock_on(lock_json, on_windows(), found)
+}
+
+/// [`runtimes_from_lock`] for a given OS (`windows`).
+pub fn runtimes_from_lock_on(
+    lock_json: &str,
+    windows: bool,
+    found: &dyn Fn(&BundledLaunch) -> Result<(), String>,
 ) -> Result<Vec<RuntimeInfo>, String> {
     let lock: Value =
         serde_json::from_str(lock_json).map_err(|e| format!("agents.lock.json: {e}"))?;
@@ -132,7 +252,7 @@ pub fn runtimes_from_lock(
     Ok(rows
         .iter()
         .map(|r| {
-            let ok = runnable(r, &bundled);
+            let ok = runnable(r, windows, found);
             RuntimeInfo {
                 id: s(r, "id"),
                 label: s(r, "label"),
@@ -149,11 +269,21 @@ pub fn runtimes_from_lock(
         .collect())
 }
 
-/// Refuses unless `id` runs in this build (the reason says why not).
+/// Refuses unless `id` runs in this build on this OS (the reason says why not).
 pub fn check_runnable(
     lock_json: &str,
     id: &str,
-    bundled: Result<(), String>,
+    found: &dyn Fn(&BundledLaunch) -> Result<(), String>,
+) -> Result<(), String> {
+    check_runnable_on(lock_json, id, on_windows(), found)
+}
+
+/// [`check_runnable`] for a given OS (`windows`).
+pub fn check_runnable_on(
+    lock_json: &str,
+    id: &str,
+    windows: bool,
+    found: &dyn Fn(&BundledLaunch) -> Result<(), String>,
 ) -> Result<(), String> {
     let lock: Value =
         serde_json::from_str(lock_json).map_err(|e| format!("agents.lock.json: {e}"))?;
@@ -161,7 +291,7 @@ pub fn check_runnable(
         .as_array()
         .and_then(|rows| rows.iter().find(|r| r["id"].as_str() == Some(id)))
         .ok_or_else(|| format!("\"{id}\" is not an agent this build knows"))?;
-    runnable(row, &bundled)
+    runnable(row, windows, found)
 }
 
 /// The ACP prompt for one member message: a single text block, non-empty and bounded.
@@ -217,9 +347,10 @@ pub(crate) fn remember_for_test(key: &str, o: Opened) {
     opened().insert(key.to_string(), o);
 }
 
-/// A route label for one Hermes ACP session (revoked with the agent's routes on sign-out too).
-pub fn new_route_label() -> Result<String, String> {
-    let id = AgentId::parse(HERMES).map_err(|e| e.to_string())?;
+/// A route label for one ACP session of agent `agent` (revoked with the agent's routes on
+/// sign-out too).
+pub fn new_route_label(agent: &str) -> Result<String, String> {
+    let id = AgentId::parse(agent).map_err(|e| e.to_string())?;
     Ok(format!(
         "{}{:016x}",
         agent_auth::agent_route_prefix(&id),
@@ -298,9 +429,7 @@ where
         }
         None => {
             end();
-            Err(format!(
-                "{HERMES}: stopped while starting (the agent was signed out or removed)"
-            ))
+            Err("the agent was stopped while starting (signed out or removed)".into())
         }
     }
 }
@@ -363,42 +492,113 @@ fn mint_route<R: tauri::Runtime>(
     Ok((grant, model))
 }
 
-fn open_hermes<R: tauri::Runtime>(
+/// The files of bundled agent `b` in this app: its externalBins next to Core's executable and
+/// its resources in Core's resource folder.
+fn bundled_files<R: tauri::Runtime>(
     app: &tauri::AppHandle<R>,
+    b: &BundledLaunch,
+) -> Result<rt::Installed, String> {
+    use tauri::Manager;
+    match b.kind {
+        BundledKind::Native { bin } => {
+            let binary = if b.id == HERMES {
+                crate::hermes::resolve_hermes_bin(app)?
+            } else {
+                crate::supervisor::resolve_external_bin(app, bin)?
+            };
+            Ok(rt::Installed::Bundled { binary })
+        }
+        BundledKind::NodeEntry {
+            runtime_bin,
+            preload,
+            dir,
+            tool_bin,
+            tool_env,
+        } => {
+            let row = citrate_acp_host::registry::locked_launch(rt::AGENTS_LOCK_JSON, b.id)?;
+            let entry = row
+                .entry
+                .ok_or_else(|| format!("{}: the lock pins no entry script", b.id))?;
+            let res = app.path().resource_dir().map_err(|e| e.to_string())?;
+            let existing = |p: PathBuf| -> Result<PathBuf, String> {
+                if p.is_file() {
+                    Ok(p)
+                } else {
+                    Err(format!("{} not found in the app bundle", p.display()))
+                }
+            };
+            Ok(rt::Installed::BundledNode {
+                runtime: crate::supervisor::resolve_external_bin(app, runtime_bin)?,
+                preload: existing(res.join(preload))?,
+                entry: existing(res.join(dir).join(&entry.path))?,
+                tool: Some((
+                    tool_env.to_string(),
+                    crate::supervisor::resolve_external_bin(app, tool_bin)?,
+                )),
+            })
+        }
+    }
+}
+
+/// Whether bundled agent `b`'s files are in this app.
+fn found_in_app<R: tauri::Runtime>(
+    app: &tauri::AppHandle<R>,
+    b: &BundledLaunch,
+) -> Result<(), String> {
+    bundled_files(app, b).map(|_| ())
+}
+
+fn open_agent<R: tauri::Runtime>(
+    app: &tauri::AppHandle<R>,
+    id: &str,
     system_prompt: &str,
     cloud: bool,
     worktree: bool,
 ) -> Result<SessionOpened, String> {
-    let bin = crate::hermes::resolve_hermes_bin(app);
-    check_runnable(
-        rt::AGENTS_LOCK_JSON,
-        HERMES,
-        bin.as_ref().map(|_| ()).map_err(Clone::clone),
-    )?;
-    let bin = bin?;
-    rt::check_system_prompt(system_prompt)?;
+    let b = bundled_launch(id).ok_or_else(|| {
+        match check_runnable(rt::AGENTS_LOCK_JSON, id, &|_| Err("not bundled".into())) {
+            Err(why) => why,
+            Ok(()) => format!("{id}: no ACP launch for it in this build"),
+        }
+    })?;
+    check_runnable(rt::AGENTS_LOCK_JSON, id, &|b| found_in_app(app, b))?;
+    let installed = bundled_files(app, b)?;
+    if id == HERMES {
+        rt::check_system_prompt(system_prompt)?;
+    }
     let homes = homes_for_app(app)?;
     let proxy = crate::ai::proxy_for_app(app)?;
-    let label = new_route_label()?;
+    let label = new_route_label(id)?;
     let (grant, model) = mint_route(app, &proxy, &label, cloud)?;
     let revoke = |e: String| {
         proxy.revoke_session(&label);
         e
     };
-    let launch = rt::prepare_hermes_launch(
-        &homes,
-        &bin,
-        rt::AGENTS_LOCK_JSON,
-        std::env::vars(),
-        Route {
-            grant: &grant,
-            model: &model,
-        },
-        system_prompt,
-    )
+    let route = Route {
+        grant: &grant,
+        model: &model,
+    };
+    let launch = match &installed {
+        rt::Installed::Bundled { binary } if id == HERMES => rt::prepare_hermes_launch(
+            &homes,
+            binary,
+            rt::AGENTS_LOCK_JSON,
+            std::env::vars(),
+            route,
+            system_prompt,
+        ),
+        _ => rt::prepare_launch(
+            &homes,
+            id,
+            &installed,
+            rt::AGENTS_LOCK_JSON,
+            std::env::vars(),
+            Some(route),
+        ),
+    }
     .map_err(revoke)?;
     drop(grant);
-    let home = homes.home(&AgentId::parse(HERMES).map_err(|e| e.to_string())?);
+    let home = homes.home(&AgentId::parse(id).map_err(|e| e.to_string())?);
     let workspace = if worktree {
         granted_workspace(app)
     } else {
@@ -429,7 +629,7 @@ fn open_hermes<R: tauri::Runtime>(
     let (work_path, branch, work_reason) = work_of(work.as_ref(), &home);
     Ok(SessionOpened {
         session_id: key,
-        runtime_id: HERMES.into(),
+        runtime_id: id.into(),
         model,
         cloud,
         work_path,
@@ -439,21 +639,21 @@ fn open_hermes<R: tauri::Runtime>(
 }
 
 /// `agent_runtimes_list`: the harness picker's rows. Data source: `release/agents.lock.json` and
-/// whether Core's bundled Hermes binary is present.
-/// Data source: `release/agents.lock.json` (compiled in) and Core's bundled `hermes` binary.
+/// whether Core's bundled agent files are present.
+/// Data source: `release/agents.lock.json` (compiled in), Core's launch table (`BUNDLED`) and the
+/// bundled agents' files in the app (externalBins and resources).
 #[tauri::command]
 pub async fn agent_runtimes_list(app: tauri::AppHandle) -> Result<Vec<RuntimeInfo>, String> {
     acp_chat_on()?;
     crate::blocking::off_main(move || {
-        let bundled = crate::hermes::resolve_hermes_bin(&app).map(|_| ());
-        runtimes_from_lock(rt::AGENTS_LOCK_JSON, bundled)
+        runtimes_from_lock(rt::AGENTS_LOCK_JSON, &|b| found_in_app(&app, b))
     })
     .await
 }
 
-/// `agent_session_new { runtimeId, systemPrompt, cloud, worktree }`: start an ACP session with the
-/// runtime (only `hermes` runs in this build). Blocks until the agent answered `initialize` and
-/// `session/new`.
+/// `agent_session_new { runtimeId, systemPrompt, cloud, worktree }`: start an ACP session with a
+/// bundled runtime from Core's launch table (`BUNDLED`). Blocks until the agent answered
+/// `initialize` and `session/new`. `systemPrompt` is Hermes's; goose and Codex keep their own.
 /// Data source: the agent process's ACP stdio through Core's host, the model proxy, the grant store.
 #[tauri::command]
 pub async fn agent_session_new(
@@ -465,16 +665,7 @@ pub async fn agent_session_new(
 ) -> Result<SessionOpened, String> {
     acp_chat_on()?;
     crate::blocking::off_main(move || {
-        if runtime_id != HERMES {
-            // Every other agent waits on its signed delivery: answer the lock's reason, never a start.
-            return Err(
-                match check_runnable(rt::AGENTS_LOCK_JSON, &runtime_id, Err("not bundled".into())) {
-                    Err(why) => why,
-                    Ok(()) => format!("{runtime_id}: no ACP launch for it in this build"),
-                },
-            );
-        }
-        open_hermes(&app, &system_prompt, cloud, worktree)
+        open_agent(&app, &runtime_id, &system_prompt, cloud, worktree)
     })
     .await
 }
