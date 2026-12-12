@@ -4,11 +4,14 @@
 import { describe, it, expect } from "vitest";
 import { renderToStaticMarkup } from "react-dom/server";
 import { NetworkProfilePanel } from "./NetworkPanel";
-import { ACTIVE_PROFILE, PROFILES, type NetworkProfile } from "./profile";
+import { ACTIVE_PROFILE, type NetworkProfile } from "./profile";
+// The genesis-2026-12 profile as it shipped before the TOK1B reroll filled it (every value unset,
+// each with its pending reason): the unset case, now that the shipped profile is set.
+import unsetGenesis from "./fixtures/genesis-2026-12.unset.json";
 import type { NetworkCompat } from "../shell/networkCompat";
 
 const active = (): NetworkProfile => ({ ...ACTIVE_PROFILE!, pending: { ...ACTIVE_PROFILE!.pending } });
-const unsetProfile = (): NetworkProfile => PROFILES.find((p) => p.id === "genesis-2026-12")!;
+const unsetProfile = (): NetworkProfile => ({ id: "genesis-2026-12", ...unsetGenesis }) as NetworkProfile;
 
 function render(profile: NetworkProfile | null, status: NetworkCompat, live: string | null = null): string {
   return renderToStaticMarkup(<NetworkProfilePanel profile={profile} status={status} live={live} />);

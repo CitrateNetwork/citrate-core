@@ -1,7 +1,7 @@
 // CORE-A1 A1.5 — sim adapter contract. The sim adapter must delegate to the
 // bound host's live state (the prototype Store) so the 1:1 UI is preserved.
 import book from "../../src-tauri/addresses/40204.json";
-import { describe, it, expect } from "vitest";
+import { describe, it, expect, vi } from "vitest";
 import { createSimBridge, type SimHost } from "./sim";
 import type { AppState } from "../shell/state";
 import { DEFAULT_APP_CONFIG } from "./types";
@@ -126,8 +126,23 @@ describe("sim adapter contract (delegates to the host Store)", () => {
     // 9.41 SALT → wei string.
     expect(e.claimableWei).toBe("9410000000000000000");
     expect(e.walletAddress).toBe("0xabc");
-    // The contract is the generated 40204 book's ContributionAccounting, never a literal.
-    expect(e.contract).toBe(book.addresses.ContributionAccounting.toLowerCase());
+    // The contract is the generated 40204 book's ContributionAccounting, never a literal; the shipped
+    // TOK1B book has none, so the sim leaves it out rather than inventing one.
+    const ca = (book.addresses as Record<string, string | undefined>).ContributionAccounting;
+    expect(ca).toBeUndefined();
+    expect(e.contract).toBeUndefined();
+    expect(Object.keys(e).sort()).toEqual(["claimableWei", "walletAddress"]);
+  });
+
+  it("agent.earnings names the book's ContributionAccounting when the book has one (the r1007 book)", async () => {
+    const r1007 = (await import("../fl/fixtures/r1007-book.json")).default as { addresses: Record<string, string> };
+    vi.resetModules();
+    vi.doMock("../../src-tauri/addresses/40204.json", () => ({ default: r1007 }));
+    const { createSimBridge: create } = await import("./sim");
+    const { host } = fakeHost();
+    const e = await create(host).agent.earnings();
+    vi.doUnmock("../../src-tauri/addresses/40204.json");
+    expect(e.contract).toBe(r1007.addresses.ContributionAccounting.toLowerCase());
     expect(Object.keys(e).sort()).toEqual(["claimableWei", "contract", "walletAddress"]);
   });
 

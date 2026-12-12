@@ -3,7 +3,10 @@
 import { describe, expect, it, vi } from "vitest";
 import { act } from "react";
 import { createRoot } from "react-dom/client";
-import realBook from "../../src-tauri/addresses/40204.json";
+// The StateMatrix scenarios start from the r1007 book as 0.5.x shipped it (no WorkMarket, the
+// "today" / not-deployed state). The shipped TOK1B book pins WorkMarket (0.6.0), so these states are
+// fixtures, never the shipped book.
+import realBook from "./fixtures/r1007-book.json";
 import { bookOnlyState, readFlNetworkState, ROUNDS_NOT_LIVE, type FlNetworkState } from "./networkState";
 import { RoundRewardsCard } from "./RoundRewardsCard";
 

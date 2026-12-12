@@ -1,13 +1,14 @@
 // FL round cards (0.5.2, first cut): what the round ledgers say, read ONLY through the address book.
 //
 // Data source (Rule 7): the generated address book `src-tauri/addresses/40204.json` for the two
-// ledger addresses, then `eth_getCode` on 40204 (core's `contract_code_size`) for each. Group rounds
-// need both FederatedRoundLedger and PatronageLedger. They deploy at genesis with no rounds, and
-// rounds reach members only through WorkMarket (not on r1007), so the most this card can say is
-// "deployed, no rounds" (#676: never "dormant"). Until the book pins both, it says "Group rounds
-// not live yet" and reads nothing from the chain.
+// round contracts, then `eth_getCode` on 40204 (core's `contract_code_size`) for each. Group rounds
+// need the round ledger (FederatedRoundLedger) and the market that offers rounds to members
+// (WorkMarket), the same pair the FL network state calls "rounds-live" (networkState.ts), so every
+// FL view agrees (lead 2026-12-11; PatronageLedger is the cooperative's patronage ledger, not a
+// round prerequisite). Until the book pins both, the card says "Group rounds not live yet" and
+// reads nothing from the chain (#676: never "dormant").
 
-export const ROUND_LEDGERS = ["FederatedRoundLedger", "PatronageLedger"] as const;
+export const ROUND_LEDGERS = ["FederatedRoundLedger", "WorkMarket"] as const;
 export type RoundLedgerName = (typeof ROUND_LEDGERS)[number];
 
 /** The slice of the address book this module reads. */
@@ -29,8 +30,9 @@ export type GroupRoundsReading =
   | { kind: "no-code"; empty: RoundLedgerName[] }
   /** The code read failed: unknown, not zero. */
   | { kind: "unavailable"; reason: string }
-  /** Both ledgers have code, and no round can reach members yet. */
-  | { kind: "deployed-no-rounds"; ledgers: { name: RoundLedgerName; address: string; codeSize: number }[] };
+  /** Both have code: rounds can be offered on this network (whether this build can join one is
+   *  the view's question, joinAvailability.ts). */
+  | { kind: "deployed"; ledgers: { name: RoundLedgerName; address: string; codeSize: number }[] };
 
 const ADDRESS = /^0x[0-9a-f]{40}$/;
 const ZERO = "0x" + "0".repeat(40);
@@ -63,5 +65,5 @@ export async function readGroupRounds(book: RoundLedgerBook, codeSize: (address:
     return { kind: "unavailable", reason: e instanceof Error ? e.message : String(e) };
   }
   const empty = ledgers.filter((l) => !(l.codeSize > 0)).map((l) => l.name);
-  return empty.length ? { kind: "no-code", empty } : { kind: "deployed-no-rounds", ledgers };
+  return empty.length ? { kind: "no-code", empty } : { kind: "deployed", ledgers };
 }

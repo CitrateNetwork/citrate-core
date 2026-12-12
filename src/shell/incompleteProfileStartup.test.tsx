@@ -4,13 +4,15 @@
 // and the network gate renders the Update required notice.
 //
 // Nothing here mocks wagmi or the gate: only the embedded profiles file is replaced, with the
-// real file whose `active` names the real not-yet-set `genesis-2026-12` profile.
+// real file whose `active` names `genesis-2026-12`, with that profile as it shipped before the
+// TOK1B reroll set it (src/network/fixtures/genesis-2026-12.unset.json: every value unset).
 import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
 import { renderToStaticMarkup } from "react-dom/server";
 
 vi.mock("../../src-tauri/network/profiles.json", async (importOriginal) => {
-  const real = (await importOriginal()) as { default: { active: string } };
-  return { default: { ...real.default, active: "genesis-2026-12" } };
+  const real = (await importOriginal()) as { default: { active: string; profiles: Record<string, unknown> } };
+  const unset = (await import("../network/fixtures/genesis-2026-12.unset.json")).default;
+  return { default: { ...real.default, active: "genesis-2026-12", profiles: { ...real.default.profiles, "genesis-2026-12": unset } } };
 });
 
 const fetchSpy = vi.fn(async () => {

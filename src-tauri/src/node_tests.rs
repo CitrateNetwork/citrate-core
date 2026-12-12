@@ -283,7 +283,22 @@ fn spawn_env_never_sets_an_agent_precompile_height() {
 /// path, forks the state root, and wedges the node at block 2,580. This locks them in.
 #[test]
 fn spawn_env_carries_the_fleet_consensus_vars() {
-    // The r1005 fleet env (r1006 compiles these: see the RC52 tests below).
+    // The r1005 fleet env (r1006 compiles these: see the RC52 tests below). The shipped book is
+    // TOK1B's, which has no ValidatorRegistry, so this thread reads an r1007-shaped book with the
+    // registry r1006 compiles (the book an r1005-era spawn read).
+    let r1006_book = serde_json::json!({
+        "chainId": 40204,
+        "genesisHash": R1006_GENESIS_HASH,
+        "addresses": {
+            "CitrateMemberSBT": "0x883165132776171fbcfde2d3c789ef5bdb0d060d",
+            "MembershipStakeVault": "0xd6632ea2179d047d2460f1de90abcc519839555e",
+            "ValidatorRegistry": "0xf511327ef586908bc34990621e3624d5de4131cd",
+            "CitrateWalletFactory": "0x6ee3b59099c9c812cdf1c9e7e6ff166b2558434c",
+            "ContributionAccounting": "0x621395beb46a6f59c0e3a94ba5248db94af1896f",
+        }
+    })
+    .to_string();
+    crate::addresses::set_thread_test_book(&r1006_book).expect("the r1006 test book loads");
     let (mgr, _fake, _data) = stub_manager("consensus-env");
     let mgr = mgr.with_network(Ok(alpha_r1005_network()));
     let spec = mgr.build_spec();
@@ -332,6 +347,17 @@ fn spawn_env_carries_the_fleet_consensus_vars() {
         crate::addresses::validator_registry().to_ascii_lowercase(),
         "0xf511327ef586908bc34990621e3624d5de4131cd",
         "ValidatorRegistry must be the canonical r1006 address (compiled into the r1006 genesis)",
+    );
+    crate::addresses::clear_thread_test_book();
+    // The shipped TOK1B book has no ValidatorRegistry, and the active TOK1B network compiles its
+    // activations, so its spawn passes no validator override at all.
+    assert_eq!(crate::addresses::validator_registry(), "");
+    let active = crate::network_profile::active_ready().expect("the active profile is ready");
+    assert!(active.node_genesis.compiled_activations);
+    let tok1b_env = node_consensus_env(Some(&active));
+    assert_eq!(
+        tok1b_env,
+        vec![(NODE_BLOCK_V2_ENV.to_string(), NODE_BLOCK_V2_VALUE.to_string())]
     );
     // INVERTED 2026-07-30. This previously asserted the retain window MUST be
     // wired, on the reasoning that an unpruned desktop follower OOMs near 150k
@@ -1113,15 +1139,27 @@ fn manager_targets_the_address_book_genesis() {
     assert!(mgr.status().notice.is_none(), "a fresh dir is not a reset");
 }
 
+/// genesis-2026-12 before the TOK1B cut (genesisHash and bootnodes null with their reasons): the
+/// shipped profile is now set, so the not-set start is checked on this state.
+fn not_set_network() -> std::result::Result<crate::network_profile::ReadyNetwork, crate::network_profile::ProfileError> {
+    let p = crate::network_profile::shipped_profile_with("genesis-2026-12", |r| {
+        r["genesisHash"] = serde_json::Value::Null;
+        r["pending"]["genesisHash"] = serde_json::json!("recorded at the genesis cut");
+        r["bootnodes"] = serde_json::Value::Null;
+        r["pending"]["bootnodes"] =
+            serde_json::json!("chain team, from the bootnodes of the new genesis fleet (Join 7)");
+    })
+    .expect("the pre-cut genesis-2026-12 parses");
+    p.ready()
+}
+
 /// K6: a build whose network profile is not set starts no node and touches nothing: no data dir
 /// change, no marker, no node.toml, no storage key.
 #[test]
 fn k6_start_refuses_when_the_network_is_not_set() {
     let (mgr, fake, data) = stub_manager("k6-not-set");
-    let not_set = crate::network_profile::profile("genesis-2026-12")
-        .expect("the next-genesis profile exists")
-        .ready();
-    assert!(not_set.is_err(), "the next genesis is not set yet");
+    let not_set = not_set_network();
+    assert!(not_set.is_err(), "the pre-cut genesis is not set");
     let mgr = mgr.with_network(not_set);
     std::fs::create_dir_all(&data).unwrap();
     std::fs::write(data.join("CURRENT"), b"old chain").unwrap();
@@ -1751,9 +1789,7 @@ fn k6_an_interrupted_migration_is_untouched_while_not_ready_and_completes_for_th
 
     // A launch whose profile is not ready: refused, and the data dir is byte-for-byte unchanged.
     let before = dir_snapshot(&data);
-    let not_set = crate::network_profile::profile("genesis-2026-12")
-        .expect("profile")
-        .ready();
+    let not_set = not_set_network();
     let mgr = mgr.with_network(not_set);
     let err = mgr.start().expect_err("no network, no node");
     assert!(matches!(err, NodeError::Network(_)), "{err:?}");

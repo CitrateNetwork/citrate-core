@@ -165,10 +165,12 @@ export function createTauriBridge(): Omit<BridgeContract, "mode"> {
       // CORE — REAL balances: native liquid SALT via eth_getBalance + the real
       // claimable (ContributionAccounting) on 40204. Every field is a live read
       // (Rule 1). No self-stake: staking is through the validator bond (D-9).
-      async balances(): Promise<{ liquid: number; claimable: number; address: string }> {
-        const b = await invoke<{ liquidWei: string; claimableWei: string; address: string }>("wallet_balances");
+      // claimableWei is null when the active book has no ContributionAccounting (not available on
+      // this network): core read only the liquid balance.
+      async balances(): Promise<{ liquid: number; claimable: number | null; address: string }> {
+        const b = await invoke<{ liquidWei: string; claimableWei: string | null; address: string }>("wallet_balances");
         const toSalt = (wei: string) => Number(BigInt(wei)) / 1e18;
-        return { liquid: toSalt(b.liquidWei), claimable: toSalt(b.claimableWei), address: b.address };
+        return { liquid: toSalt(b.liquidWei), claimable: b.claimableWei == null ? null : toSalt(b.claimableWei), address: b.address };
       },
       // CORE item 4 — REAL indexed 40204 tx history from the CitrateScan `txlist`
       // endpoint (public, no-auth read via the Rust `wallet_activity` command;
@@ -332,7 +334,7 @@ export function createTauriBridge(): Omit<BridgeContract, "mode"> {
       // eth_call on 40204. Returns the single real claimable (wei) + its data
       // source; NO fabricated per-source breakdown (Rule 1). Requires the vault
       // unlocked (to read the wallet's public address; the key is never touched).
-      async earnings(): Promise<{ claimableWei: string; walletAddress: string; contract: string }> {
+      async earnings(): Promise<{ claimableWei: string; walletAddress: string; contract: string } | null> {
         return invoke("agent_earnings");
       },
       // CORE-C2-F-1 (@rule8) — the REAL claim. Read the on-chain claimable; if 0,
@@ -350,7 +352,9 @@ export function createTauriBridge(): Omit<BridgeContract, "mode"> {
       async claim(opts?: { validator: boolean; pubkey?: string | null }): Promise<ClaimResult> {
         const claimableWei = opts?.validator
           ? (await invoke<{ totalWei: string; claimableWei: string; proposerPubkey: string }>("node_validator_earnings", opts.pubkey ? { pubkey: opts.pubkey } : undefined)).claimableWei
-          : (await invoke<{ claimableWei: string; walletAddress: string; contract: string }>("agent_earnings")).claimableWei;
+          : (await invoke<{ claimableWei: string; walletAddress: string; contract: string } | null>("agent_earnings"))?.claimableWei;
+        // No claim contract in the active book: nothing to claim from on this network.
+        if (claimableWei == null) throw new Error("Claiming is available in the next update.");
         if (BigInt(claimableWei) === 0n) {
           return { kind: "nothing", claimableWei };
         }
