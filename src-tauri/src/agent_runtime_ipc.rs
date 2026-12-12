@@ -89,11 +89,6 @@ const PROMPT_FILE: &str = "acp-system-prompt.md";
 /// state live under it), and the id of the provider Core writes there.
 pub const GOOSE_ROOT_DIR: &str = ".goose";
 pub const GOOSE_PROVIDER_ID: &str = "citrate";
-/// ACP-061: Core's bundled Node runs without V8's JIT. Core re-signs every sidecar under the
-/// hardened runtime with no entitlements (release.yml), and V8 needs `allow-jit` to compile; the
-/// adapters it runs (codex-acp) relay JSON-RPC, which the interpreter handles.
-pub const BUNDLED_NODE_FLAGS: &str = "--jitless";
-
 /// The lock row's `delivery` for `id` (`bundled`, `signed_component`, ...).
 pub fn lock_delivery(lock_json: &str, id: &str) -> Result<String, String> {
     let lock: Value =
@@ -538,7 +533,10 @@ fn prepare_launch_unchecked(
                 }
                 let rt_sha = citrate_acp_host::registry::sha256_file(runtime)
                     .map_err(|e| format!("{id}: cannot read {}: {e}", runtime.display()))?;
-                node_env = Some((None, format!("--require \"{pre}\" {BUNDLED_NODE_FLAGS}")));
+                // V8 keeps its JIT: `--jitless` also removes WebAssembly, which Node's fetch (undici)
+                // needs at start-up, so codex-acp 2.14.1 exits under it (build host 2, 2026-12-12).
+                // On macOS the bundled Node is signed with entitlements-node.plist (allow-jit).
+                node_env = Some((None, format!("--require \"{pre}\"")));
                 let pin = RuntimePin {
                     id: rt_id.to_string(),
                     path: runtime.clone(),
