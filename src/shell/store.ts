@@ -4280,7 +4280,7 @@ export class Store {
     try {
       route = await this.sendRoute();
     } catch (err) {
-      this.toast("Send unavailable — " + String((err as Error).message ?? err));
+      this.toast("Send unavailable: " + String((err as Error).message ?? err));
       return;
     }
     if (route.kind === "pq") {
@@ -4288,7 +4288,7 @@ export class Store {
         const ready = await preparePqCall(route.io, to, amountWei, "0x");
         this.openPqReview("send", "Send SALT", ready);
       } catch (err) {
-        this.toast("Send unavailable — " + String((err as Error).message ?? err));
+        this.toast("Send unavailable: " + String((err as Error).message ?? err));
       }
       return;
     }
@@ -4842,7 +4842,7 @@ export class Store {
         io = await this.pqIo();
       } catch (err) {
         this.setState({ walletReview: null });
-        this.toast(r.label + " not sent — " + String((err as Error).message ?? err));
+        this.toast(r.label + " not sent: " + String((err as Error).message ?? err));
         await r.onResolved?.(false);
         return;
       }
@@ -4857,7 +4857,7 @@ export class Store {
         }
         this.setState({ walletReview: null });
         // core's sentence says whether anything was sent (a lost bundler answer names the hash).
-        this.toast(r.label + " — " + String((err as Error).message ?? err));
+        this.toast(r.label + ": " + String((err as Error).message ?? err));
         await r.onResolved?.(false);
         return;
       }

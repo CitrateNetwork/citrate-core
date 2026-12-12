@@ -107,7 +107,7 @@ describe("Feature: Send goes from the member account on a TOK1B network", () => 
     await store.walletSend(FRIEND, "1");
     expect(eoa).not.toHaveBeenCalled();
     expect(store.state.walletReview).toBeNull();
-    expect(toast.mock.calls.at(-1)?.[0]).toMatch(/Send unavailable .*keychain/);
+    expect(toast.mock.calls.at(-1)?.[0]).toMatch(/Send unavailable: .*keychain/);
   });
 
   it("Given a network without member accounts, then Send keeps the wallet transaction path", async () => {
