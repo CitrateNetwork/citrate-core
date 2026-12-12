@@ -590,3 +590,11 @@ pr-1704 src-tauri/src/provisioning_tests.rs
 pr-1704 src/shell/actions/l3/deviceWallet.test.ts
 pr-1704 src/shell/actions/l3/deviceWallet.ts
 pr-1704 src/shell/store.ts
+# RC2 connections v2 on (owner 2026-12-12, go day: CONNECTIONS_V2 = true, GitHub and Notion connect), no-lane seam
+# branch fix/060-connections-on: the l0 flag table and its tests, and the l6 flag const and its tests.
+pr-1706 release/flags.json
+pr-1706 src-tauri/src/flags_tests.rs
+pr-1706 src-tauri/src/oauth_client/mod.rs
+pr-1706 src-tauri/src/oauth_client/tests.rs
+pr-1706 src/shell/flags.gen.ts
+pr-1706 src/shell/flags.test.ts
