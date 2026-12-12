@@ -72,6 +72,18 @@ impl FixedClient {
 /// The Slack Core app's public OAuth client id (lead, 2026-11-28).
 pub(crate) const SLACK_CLIENT_ID: &str = "12717982880023.12719622703127";
 
+/// Why the Asana row has no compiled client id: the Citrate Core Asana MCP app is registered
+/// (owner, 2026-11-29) and the relay's `asana` row is deployed (citrate-identity #59), but its
+/// public client id is not compiled in yet.
+const ASANA_ID_PENDING: &str = "the Citrate Core Asana MCP app's public client id is not \
+     compiled into this build yet (relay row asana is deployed; docs/CONNECTIONS_RUNBOOK.md \
+     section 7)";
+
+/// Why the HubSpot row has no compiled client id (same state as Asana; relay row `hubspot`).
+const HUBSPOT_ID_PENDING: &str = "the Citrate Core HubSpot MCP auth app's public client id is \
+     not compiled into this build yet (relay row hubspot is deployed; \
+     docs/CONNECTIONS_RUNBOOK.md section 7)";
+
 /// The fixed rows (provider matrix 2026-11-28; lanes/L6 WP13 for GitHub).
 pub(crate) const FIXED_CLIENTS: &[FixedClient] = &[
     FixedClient {
@@ -134,6 +146,41 @@ pub(crate) const FIXED_CLIENTS: &[FixedClient] = &[
         authorize_host: None,
         // The Notion MCP server's PRM `resource` (provider matrix 2026-11-28).
         resources: &["https://mcp.notion.com/mcp"],
+    },
+    FixedClient {
+        provider: "asana",
+        // Asana's v2 MCP server names app.asana.com as its authorization server, which offers
+        // no CIMD and no DCR ("self-service pre-registration" of an MCP app). Metadata is
+        // published (authorize /-/oauth_authorize on the issuer's host, token /-/oauth_token,
+        // client_secret_post or _basic, PKCE S256, revocation /-/oauth_revoke; probed
+        // 2026-12-12), so no static endpoints.
+        issuer: "https://app.asana.com",
+        client_id: None,
+        redirect_uri: crate::connections::HOSTED_REDIRECT_URI,
+        reason: Some(ASANA_ID_PENDING),
+        static_endpoints: None,
+        // The PRM lists the one scope `default`, which discovery sends as it is.
+        scopes: None,
+        authorize_host: None,
+        // The Asana v2 MCP server's PRM `resource` (v1 /sse answers 410).
+        resources: &["https://mcp.asana.com/v2/mcp"],
+    },
+    FixedClient {
+        provider: "hubspot",
+        // HubSpot's MCP server is its own authorization server (user-level MCP auth app; no
+        // CIMD, no DCR). Authorize /oauth/authorize/user on the issuer's host, token
+        // /oauth/v3/token, client_secret_post only, PKCE S256, no revocation endpoint (probed
+        // 2026-12-12). Refresh tokens are single use; the relay passes the replacement through.
+        issuer: "https://mcp.hubspot.com",
+        client_id: None,
+        redirect_uri: crate::connections::HOSTED_REDIRECT_URI,
+        reason: Some(HUBSPOT_ID_PENDING),
+        static_endpoints: None,
+        // The PRM lists no scopes; the app's scopes are set on the HubSpot app itself.
+        scopes: None,
+        authorize_host: None,
+        // The HubSpot MCP server's PRM `resource` (endpoint `/`, resource without the slash).
+        resources: &["https://mcp.hubspot.com"],
     },
 ];
 

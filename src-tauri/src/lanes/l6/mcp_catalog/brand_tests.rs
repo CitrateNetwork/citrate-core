@@ -1,6 +1,7 @@
 //! L6-WP07: the verified brand servers pinned in the binary. Each row comes from the provider
 //! matrix (citrate-federation `.agentile/planset/2026-11-07-v060/evidence/
-//! L6-WP07_MCP_PROVIDER_MATRIX_2026-11-28.md`), status `supported` only.
+//! L6-WP07_MCP_PROVIDER_MATRIX_2026-11-28.md`), status `supported`, plus the two
+//! approval-dependent rows whose owner registration is done (Asana, HubSpot: `Client::Relay`).
 use super::brand::{Auth, Client, BRAND_SERVERS};
 use std::collections::BTreeSet;
 
@@ -26,6 +27,8 @@ fn brand_domains(id: &str) -> &'static [&'static str] {
         "sentry" => &["sentry.dev", "sentry.io"],
         "supabase" => &["supabase.com"],
         "neon" => &["neon.tech", "neon.com"],
+        "asana" => &["asana.com"],
+        "hubspot" => &["hubspot.com"],
         _ => &[],
     }
 }
@@ -122,7 +125,7 @@ fn auth_mode_declared() {
     for s in BRAND_SERVERS {
         match (s.auth, s.client) {
             (Auth::None, Client::NotNeeded) => {}
-            (Auth::Oauth, Client::Cimd | Client::CimdThenDcr | Client::Dcr) => {}
+            (Auth::Oauth, Client::Cimd | Client::CimdThenDcr | Client::Dcr | Client::Relay) => {}
             (a, c) => panic!("{}: auth {a:?} with client {c:?}", s.id),
         }
     }
@@ -151,7 +154,8 @@ fn write_tools_are_off_by_default() {
 fn count_is_the_supported_rows_of_the_matrix() {
     // The lane file asked for 20 to 30 entries. The matrix verified 13 rows as `supported` (18 with the five L7-WP16 Cloudflare rows)
     // without a pending registration; WP07 says an entry that cannot be verified is left out,
-    // never guessed. The floor rises as rows clear (matrix "Counts for WP07").
+    // never guessed. The floor rises as rows clear (matrix "Counts for WP07"): Asana and HubSpot
+    // cleared with their owner registrations and relay rows (`Client::Relay`, 2026-12-12).
     let ids: BTreeSet<&str> = BRAND_SERVERS.iter().map(|s| s.id).collect();
     let want: BTreeSet<&str> = [
         "notion",
@@ -172,6 +176,8 @@ fn count_is_the_supported_rows_of_the_matrix() {
         "sentry",
         "supabase",
         "neon",
+        "asana",
+        "hubspot",
     ]
     .into_iter()
     .collect();
@@ -181,16 +187,15 @@ fn count_is_the_supported_rows_of_the_matrix() {
 
 #[test]
 fn rows_that_are_not_supported_are_left_out() {
-    // approval-dependent (Slack, Gmail, Drive, Figma, Asana, HubSpot), supported only after an
-    // owner registration (GitHub after WP13, X after its redirect), unverified (PayPal, Discord),
-    // unsupported (LinkedIn) and deferred (Microsoft Work IQ).
+    // approval-dependent (Slack, Gmail, Drive, Figma), supported only after an owner
+    // registration (GitHub after WP13, X after its redirect), unverified (PayPal, Discord),
+    // unsupported (LinkedIn) and deferred (Microsoft Work IQ). Asana and HubSpot left this list
+    // when their registrations were done (`relay_rows_have_a_fixed_client_serving_their_url`).
     let banned = [
         "slack.com",
         "githubcopilot.com",
         "googleapis.com",
         "figma.com",
-        "asana.com",
-        "hubspot.com",
         "x.com",
         "paypal.com",
         "discord.com",
@@ -414,5 +419,48 @@ fn entries_point_only_at_cloudflare_hosts() {
     // And no other publisher's row points at a Cloudflare MCP host.
     for s in BRAND_SERVERS.iter().filter(|s| s.publisher != "Cloudflare") {
         assert!(!is_cloudflare_mcp_host(host(s.url)), "{}: {}", s.id, s.url);
+    }
+}
+
+/// A `Relay` row signs in only through a fixed row for its issuer that serves the row's URL
+/// (`mcp_auth::registration::fixed_for`); without one the member would reach a sign-in with no
+/// registration path. Only Asana and HubSpot are relay rows, and both use the hosted bounce
+/// that their Core apps and the relay's `asana` and `hubspot` rows are registered with.
+#[test]
+fn relay_rows_have_a_fixed_client_serving_their_url() {
+    use crate::connections::mcp_auth::registration::FIXED_CLIENTS;
+    let relay: Vec<&str> = BRAND_SERVERS
+        .iter()
+        .filter(|s| s.client == Client::Relay)
+        .map(|s| s.id)
+        .collect();
+    assert_eq!(relay, ["asana", "hubspot"]);
+    for s in BRAND_SERVERS.iter().filter(|s| s.client == Client::Relay) {
+        let url = url::Url::parse(s.url).unwrap_or_else(|e| panic!("{}: {e}", s.id));
+        let rows: Vec<_> = FIXED_CLIENTS.iter().filter(|r| r.serves(&url)).collect();
+        assert_eq!(
+            rows.len(),
+            1,
+            "{}: exactly one fixed row serves {}",
+            s.id,
+            s.url
+        );
+        let row = rows[0];
+        assert_eq!(
+            row.provider, s.id,
+            "{}: the relay provider is the row id",
+            s.id
+        );
+        assert_eq!(
+            row.redirect_uri,
+            crate::connections::HOSTED_REDIRECT_URI,
+            "{}: the Core app is registered with the hosted bounce",
+            s.id
+        );
+        assert!(
+            row.client_id.is_some() || row.reason.is_some(),
+            "{}: a row without a compiled id says why",
+            s.id
+        );
     }
 }
