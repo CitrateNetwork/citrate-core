@@ -293,6 +293,102 @@ fn bond_commitments_match_the_chain_frozen_vectors() {
     }
 }
 
+// B21 (owner 2026-12-07; ADR_BN254_DEPRECATION 2026-12-07): no BN254 or other pairing-curve /
+// SNARK code ships in the 0.6.0 app. citrate-commd (Poseidon over the BN254 field, used only by the
+// S2.2 bond builders above, which have no caller until bonds go live) is a dev-dependency, so its
+// arkworks stack (ark-bn254, ark-ec, ark-snark, ...) stays out of the release build. This fails if
+// any of those crates re-enters citrate-core's normal or build dependency graph on any target.
+const RELEASE_BANNED_CRATES: &[&str] = &[
+    "ark-bn254",
+    "ark-bls12-381",
+    "ark-groth16",
+    "bls12_381",
+    "blst",
+    "c-kzg",
+    "halo2_proofs",
+    "halo2curves",
+    "nova-snark",
+    "substrate-bn",
+];
+
+/// A crate the release graph must not hold: every arkworks crate, and the curve/SNARK crates above.
+fn release_banned(name: &str) -> bool {
+    name.starts_with("ark-") || RELEASE_BANNED_CRATES.contains(&name)
+}
+
+#[test]
+fn release_banned_names_cover_the_arkworks_and_curve_crates() {
+    for name in [
+        "ark-bn254",
+        "ark-ec",
+        "ark-snark",
+        "ark-crypto-primitives",
+        "halo2curves",
+        "blst",
+    ] {
+        assert!(release_banned(name), "{name}");
+    }
+    for name in [
+        "sha3",
+        "k256",
+        "citrate-pqc",
+        "citrate-commd",
+        "arkworks-free",
+    ] {
+        assert!(!release_banned(name), "{name}");
+    }
+}
+
+#[test]
+fn release_dependency_graph_has_no_bn254() {
+    let manifest = concat!(env!("CARGO_MANIFEST_DIR"), "/Cargo.toml");
+    let out = std::process::Command::new(env!("CARGO"))
+        .args([
+            "tree",
+            "--locked",
+            "--manifest-path",
+            manifest,
+            "-p",
+            "citrate-core",
+        ])
+        .args([
+            "-e",
+            "normal,build",
+            "--target",
+            "all",
+            "--prefix",
+            "none",
+            "--format",
+            "{p}",
+        ])
+        .output()
+        .expect("run cargo tree");
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    assert!(
+        out.status.success(),
+        "cargo tree failed: {}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let crates: BTreeSet<&str> = stdout
+        .lines()
+        .filter_map(|l| l.split_whitespace().next())
+        .collect();
+    // The tree really is citrate-core's (a silent empty run must not pass).
+    assert!(
+        crates.contains("citrate-core"),
+        "no citrate-core in:\n{stdout}"
+    );
+    assert!(
+        crates.contains("tauri"),
+        "no tauri in the release graph:\n{stdout}"
+    );
+    let found: Vec<&str> = crates.into_iter().filter(|c| release_banned(c)).collect();
+    assert!(
+        found.is_empty(),
+        "pairing-curve / SNARK crates in citrate-core's release dependency graph (B21): {found:?}"
+    );
+}
+
 #[test]
 fn register_model_calldata_is_abi_well_formed() {
     let c = bond_commitments(b"hello pin");
@@ -323,7 +419,30 @@ fn register_model_calldata_is_abi_well_formed() {
 // never hardcoded — so a genesis reroll is a book update, not a code change.
 #[test]
 fn bond_target_address_is_book_sourced_and_wellformed() {
-    let addr = crate::addresses::ipfs_incentives_v3().expect("the embedded r1007 book pins it");
+    // The shipped TOK1B book leaves IPFSIncentivesV3 out (it deploys later by governance), so the
+    // bond target is not available on this network.
+    assert_eq!(crate::addresses::ipfs_incentives_v3(), None);
+    // A book that pins it (r1007's, checksummed as the canonical book writes it) hands the bond
+    // path a well-formed, lowercased address.
+    let r1007_book = serde_json::json!({
+        "chainId": 40204,
+        "genesisHash": "0xcf68634502b4fca1e977ac8dd35aa006bb40c04208d5cd55f1c2b508bba96631",
+        "addresses": {
+            "CitrateMemberSBT": "0x883165132776171fbcfde2d3c789ef5bdb0d060d",
+            "MembershipStakeVault": "0xd6632ea2179d047d2460f1de90abcc519839555e",
+            "ValidatorRegistry": "0xf511327ef586908bc34990621e3624d5de4131cd",
+            "CitrateWalletFactory": "0x6ee3b59099c9c812cdf1c9e7e6ff166b2558434c",
+            "ContributionAccounting": "0x621395beb46a6f59c0e3a94ba5248db94af1896f",
+            "IPFSIncentivesV3": "0xC596CAAB803219F0F5B7E8639C0CFD3B3248B268",
+        }
+    })
+    .to_string();
+    crate::addresses::set_thread_test_book(&r1007_book).expect("the r1007 test book loads");
+    let addr = crate::addresses::ipfs_incentives_v3()
+        .expect("the r1007 book pins it")
+        .to_string();
+    crate::addresses::clear_thread_test_book();
+    assert_eq!(addr, "0xc596caab803219f0f5b7e8639c0cfd3b3248b268");
     assert!(
         addr.starts_with("0x") && addr.len() == 42,
         "not a 20-byte hex: {addr}"

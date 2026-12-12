@@ -79,6 +79,18 @@ pub(crate) const MEDIA_INTAKE: SealDomain = SealDomain {
     magic: b"CITRMED\0",
     hkdf_info: b"citrate.core.media.kek.v1",
 };
+/// The TOK1B membership seed (`membership_stark`, B21): the 32 bytes the STARK membership secret,
+/// identity commitment and nullifiers derive from.
+pub(crate) const MEMBER_SEED: SealDomain = SealDomain {
+    magic: b"CITRMSD\0",
+    hkdf_info: b"citrate.core.member-seed.kek.v1",
+};
+/// The member's post-quantum account key (`pq_member_account`, owner round 8 item 5): the 32-byte
+/// ML-DSA-65 seed of the hybrid PQAccount's signer.
+pub(crate) const MEMBER_PQ_KEY: SealDomain = SealDomain {
+    magic: b"CITRMPK\0",
+    hkdf_info: b"citrate.core.member-pq-key.kek.v1",
+};
 /// FL work settings (`fl_work`, own `FLW1` key record).
 pub(crate) const FL_WORK: SealDomain = SealDomain {
     magic: b"CITRFLW\0",
@@ -86,11 +98,13 @@ pub(crate) const FL_WORK: SealDomain = SealDomain {
 };
 /// Every domain above.
 #[cfg(test)]
-pub(crate) const DOMAINS: [&SealDomain; 5] = [
+pub(crate) const DOMAINS: [&SealDomain; 7] = [
     &HERMES_HISTORY,
     &FL_DATASETS,
     &GROUPS_HISTORY,
     &MEDIA_INTAKE,
+    &MEMBER_SEED,
+    &MEMBER_PQ_KEY,
     &FL_WORK,
 ];
 

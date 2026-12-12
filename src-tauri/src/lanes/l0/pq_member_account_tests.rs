@@ -1,0 +1,693 @@
+//! Tests for the member PQAccount (`pq_member_account`). Red first.
+//!
+//! `tests/fixtures/aa/member-account-v1.json` holds two independent halves for one member
+//! account, both generated on the build host: `rust` from citrate-wallet-core `pq_account` at
+//! citrate-chain#620 (key, config hash, CREATE2 address, userOpHash, a known-answer ML-DSA-65
+//! signature and the encoded account signature) and `ts` from the citrate-bundler sponsor's own
+//! encoders (`createAccount` factoryData, the CREATE2 address again, `execute` callData,
+//! paymasterAndData). Core must reproduce every value byte for byte.
+
+use std::cell::RefCell;
+use std::collections::HashMap;
+use std::sync::Mutex as StdMutex;
+use std::time::Duration;
+
+use serde_json::{json, Value};
+
+use super::*;
+use crate::custody::CustodyError;
+use crate::lanes::l0::aa_client::Service;
+use crate::network_profile::PqAccounts;
+use citrate_wallet_core::pq_account::{CTX_1271, CTX_USEROP};
+
+// ------------------------------------------------------------------------------ fixture
+
+fn fixture() -> Value {
+    serde_json::from_str(include_str!(
+        "../../../tests/fixtures/aa/member-account-v1.json"
+    ))
+    .expect("fixture json")
+}
+
+fn hx(v: &Value) -> Vec<u8> {
+    hex::decode(v.as_str().expect("hex string").trim_start_matches("0x")).expect("hex")
+}
+
+fn h20(v: &Value) -> [u8; 20] {
+    hx(v).try_into().expect("20 bytes")
+}
+
+fn h32(v: &Value) -> [u8; 32] {
+    hx(v).try_into().expect("32 bytes")
+}
+
+fn u128_hi_lo(w: &[u8]) -> (u128, u128) {
+    let hi = u128::from_be_bytes(w[..16].try_into().expect("16"));
+    let lo = u128::from_be_bytes(w[16..].try_into().expect("16"));
+    (hi, lo)
+}
+
+fn fixture_stack(f: &Value) -> AaStack {
+    let r = &f["rust"];
+    AaStack {
+        chain_id: r["chainId"].as_u64().expect("chainId"),
+        entry_point: h20(&r["entryPoint"]),
+        factory: h20(&r["factory"]),
+        implementation: h20(&r["implementation"]),
+        paymaster: [0x9a; 20],
+        bundler_url: "https://bundler.example/rpc".into(),
+        sponsor_url: "https://bundler.example/paymaster".into(),
+    }
+}
+
+/// The fixture's op, rebuilt as Core's unpacked UserOp from its packed fields.
+fn fixture_op(f: &Value) -> UserOp {
+    let o = &f["rust"]["op"];
+    let (vgl, cgl) = u128_hi_lo(&hx(&o["accountGasLimits"]));
+    let (prio, max) = u128_hi_lo(&hx(&o["gasFees"]));
+    let pvg = u128_hi_lo(&hx(&o["preVerificationGas"])).1;
+    let init = hx(&o["initCode"]);
+    let pmd = hx(&o["paymasterAndData"]);
+    UserOp {
+        sender: h20(&f["rust"]["account"]),
+        nonce: h32(&o["nonce"]),
+        factory: Some(init[..20].try_into().expect("factory")),
+        factory_data: init[20..].to_vec(),
+        call_data: hx(&o["callData"]),
+        call_gas_limit: cgl,
+        verification_gas_limit: vgl,
+        pre_verification_gas: pvg,
+        max_fee_per_gas: max,
+        max_priority_fee_per_gas: prio,
+        paymaster: Some(PaymasterFields {
+            address: pmd[..20].try_into().expect("pm"),
+            verification_gas_limit: u128::from_be_bytes(pmd[20..36].try_into().expect("16")),
+            post_op_gas_limit: u128::from_be_bytes(pmd[36..52].try_into().expect("16")),
+            data: pmd[52..].to_vec(),
+        }),
+        signature: vec![],
+    }
+}
+
+// ------------------------------------------------------------------------------ vectors
+
+#[test]
+fn the_member_account_matches_wallet_core_and_the_sponsor() {
+    let f = fixture();
+    let (r, t) = (&f["rust"], &f["ts"]);
+    let key = PqKey::from_seed(&h32(&r["seed"]));
+    assert_eq!(key.public_key().to_vec(), hx(&r["publicKey"]));
+    assert_eq!(key.public_key_hash(), h32(&r["publicKeyHash"]));
+
+    let acct = member_account(
+        &fixture_stack(&f),
+        key.public_key_hash(),
+        h20(&r["cosigner"]),
+    )
+    .expect("account");
+    assert_eq!(acct.config.config_hash(), h32(&r["configHash"]));
+    assert_eq!(acct.config.config_hash(), h32(&t["configHash"]));
+    assert_eq!(acct.address, h20(&r["account"]), "wallet-core CREATE2");
+    assert_eq!(acct.address, h20(&t["account"]), "sponsor predictAccount");
+    assert_eq!(
+        acct.factory_data,
+        hx(&t["factoryData"]),
+        "sponsor encodeCreateAccount"
+    );
+}
+
+#[test]
+fn execute_calldata_matches_the_sponsors_encoder() {
+    let t = &fixture()["ts"];
+    assert_eq!(
+        execute_calldata(&h20(&t["mintContract"]), 0, &hx(&t["mintData"])),
+        hx(&t["callData"])
+    );
+    assert_eq!(selector(EXECUTE_SIGNATURE), [0xb6, 0x1d, 0x27, 0xf6]);
+    assert_eq!(selector(GET_NONCE_SIGNATURE), [0x35, 0x56, 0x7e, 0x1a]);
+}
+
+#[test]
+fn the_op_packs_and_hashes_as_wallet_core_does() {
+    let f = fixture();
+    let op = fixture_op(&f);
+    let o = &f["rust"]["op"];
+    // The fixture op is the one the TS half encoded.
+    assert_eq!(op.call_data, hx(&f["ts"]["callData"]));
+    assert_eq!(op.packed().init_code, hx(&f["ts"]["initCode"]));
+    assert_eq!(
+        op.packed().paymaster_and_data,
+        hx(&f["ts"]["paymasterAndData"])
+    );
+    let p = packed_for_hash(&op);
+    assert_eq!(p.account_gas_limits.to_vec(), hx(&o["accountGasLimits"]));
+    assert_eq!(p.gas_fees.to_vec(), hx(&o["gasFees"]));
+    assert_eq!(
+        p.pre_verification_gas.to_vec(),
+        hx(&o["preVerificationGas"])
+    );
+    assert_eq!(
+        op_hash(&op, &fixture_stack(&f)),
+        h32(&f["rust"]["userOpHash"])
+    );
+}
+
+#[test]
+fn the_account_signature_layout_matches_wallet_core() {
+    let r = &fixture()["rust"];
+    let key = PqKey::from_seed(&h32(&r["seed"]));
+    let hash = h32(&r["userOpHash"]);
+    let sig = key
+        .sign_digest_with_randomness(PqContext::UserOp, &hash, &h32(&r["mldsaRandomness"]))
+        .expect("sign");
+    assert_eq!(
+        sig.to_vec(),
+        hx(&r["mldsaSignature"]),
+        "ML-DSA-65 known answer"
+    );
+    let enc = encode_signature(&[PqSigPart {
+        index: 0,
+        public_key: key.public_key().to_vec(),
+        signature: sig.to_vec(),
+        ecdsa: hx(&r["ecdsaSignature"]),
+    }]);
+    assert_eq!(enc, hx(&r["encodedSignature"]));
+    // The estimation stub has exactly the real signature's size.
+    assert_eq!(estimate_signature(key.public_key()).len(), enc.len());
+}
+
+// ------------------------------------------------------------------------------ signing
+
+fn wallet() -> (k256::ecdsa::SigningKey, [u8; 20]) {
+    let sk = k256::ecdsa::SigningKey::random(&mut rand::rngs::OsRng);
+    let point = sk.verifying_key().to_encoded_point(false);
+    let h = keccak(&point.as_bytes()[1..]);
+    let mut a = [0u8; 20];
+    a.copy_from_slice(&h[12..]);
+    (sk, a)
+}
+
+fn personal_sign(sk: &k256::ecdsa::SigningKey, hash: &[u8; 32]) -> Vec<u8> {
+    let (s, rid) = sk
+        .sign_prehash_recoverable(&eth_signed_message_hash(hash))
+        .expect("sign");
+    let mut out = s.to_bytes().to_vec();
+    out.push(rid.to_byte() + 27);
+    out
+}
+
+#[test]
+fn personal_sign_recovers_like_openzeppelin() {
+    let (sk, addr) = wallet();
+    let hash = keccak(b"op");
+    let sig = personal_sign(&sk, &hash);
+    assert_eq!(recover_personal(&hash, &sig), Ok(addr));
+    // Another hash recovers someone else.
+    assert_ne!(recover_personal(&keccak(b"other"), &sig).ok(), Some(addr));
+    // v must be 27/28 (a bare recovery id is refused), length 65, s low.
+    let mut raw_v = sig.clone();
+    raw_v[64] -= 27;
+    assert!(recover_personal(&hash, &raw_v).is_err());
+    assert!(recover_personal(&hash, &sig[..64]).is_err());
+    let s = k256::ecdsa::Signature::from_slice(&sig[..64]).expect("sig");
+    let (r, s_low) = s.split_scalars();
+    let high = k256::ecdsa::Signature::from_scalars(r, -*s_low).expect("high s");
+    let mut hs = high.to_bytes().to_vec();
+    hs.push(sig[64] ^ 1);
+    assert!(recover_personal(&hash, &hs).is_err(), "high s is refused");
+}
+
+fn test_stack() -> AaStack {
+    AaStack {
+        chain_id: 40204,
+        entry_point: [0xe0; 20],
+        factory: [0xfa; 20],
+        implementation: [0x1a; 20],
+        paymaster: [0x9a; 20],
+        bundler_url: "https://bundler.example/rpc".into(),
+        sponsor_url: "https://bundler.example/paymaster".into(),
+    }
+}
+
+#[test]
+fn the_pq_half_is_made_only_over_an_approved_co_signature() {
+    let (sk, addr) = wallet();
+    let key = PqKey::generate();
+    let acct = member_account(&test_stack(), key.public_key_hash(), addr).expect("account");
+    let hash = keccak(b"approved op");
+
+    let enc = complete_signature(&key, &acct, &hash, &personal_sign(&sk, &hash)).expect("signed");
+    // abi.encode(PQSig[1], bytes[1]): the ML-DSA signature over the hash verifies.
+    let sig_at = enc
+        .windows(SIGNATURE_LEN)
+        .position(|w| verify_digest(key.public_key(), CTX_USEROP, &hash, w));
+    assert!(
+        sig_at.is_some(),
+        "the encoded signature carries a valid ML-DSA-65 signature"
+    );
+
+    // A co-signature over another hash, or from another key, never unlocks the PQ key.
+    let other = personal_sign(&sk, &keccak(b"something else"));
+    assert!(complete_signature(&key, &acct, &hash, &other).is_err());
+    let (sk2, _) = wallet();
+    assert!(complete_signature(&key, &acct, &hash, &personal_sign(&sk2, &hash)).is_err());
+    // A key that is not the account's signer is refused.
+    let stranger = PqKey::generate();
+    assert!(complete_signature(&stranger, &acct, &hash, &personal_sign(&sk, &hash)).is_err());
+}
+
+#[test]
+fn the_config_is_one_hybrid_pair_without_guardians() {
+    let cfg = member_config([7u8; 32], [9u8; 20]).expect("config");
+    assert_eq!(cfg.signers, vec![[7u8; 32]]);
+    assert_eq!(cfg.signer_cosigners, vec![[9u8; 20]]);
+    assert_eq!((cfg.threshold, cfg.mode), (1, Mode::Hybrid));
+    assert!(cfg.guardians.is_empty());
+    assert!(
+        member_config([7u8; 32], [0u8; 20]).is_err(),
+        "a zero co-signer is refused"
+    );
+}
+
+// ------------------------------------------------------------------------------ sealed key
+
+#[derive(Default)]
+struct MemKeyring {
+    store: StdMutex<HashMap<String, Vec<u8>>>,
+}
+
+impl Keyring for MemKeyring {
+    fn get(&self, account: &str) -> std::result::Result<Option<Vec<u8>>, CustodyError> {
+        Ok(self.store.lock().expect("lock").get(account).cloned())
+    }
+    fn set(&self, account: &str, secret: &[u8]) -> std::result::Result<(), CustodyError> {
+        self.store
+            .lock()
+            .expect("lock")
+            .insert(account.to_string(), secret.to_vec());
+        Ok(())
+    }
+    fn delete(&self, account: &str) -> std::result::Result<(), CustodyError> {
+        self.store.lock().expect("lock").remove(account);
+        Ok(())
+    }
+}
+
+fn tmp(tag: &str) -> PathBuf {
+    let d = std::env::temp_dir().join(format!("pq-member-{tag}-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&d);
+    std::fs::create_dir_all(&d).expect("dir");
+    d
+}
+
+#[test]
+fn the_key_is_made_once_sealed_and_reopened() {
+    let dir = tmp("seal");
+    let kr = MemKeyring::default();
+    let store = PqKeyStore::new(&dir, &kr);
+    assert!(store.open().expect("open").is_none());
+    let k1 = store.open_or_create().expect("create");
+    let k2 = store.open_or_create().expect("reopen");
+    assert_eq!(k1.public_key_hash(), k2.public_key_hash(), "never replaced");
+    let k3 = store.open().expect("open").expect("present");
+    assert_eq!(k1.public_key_hash(), k3.public_key_hash());
+    // The file is sealed: the seed is not in it.
+    let bytes = std::fs::read(dir.join("member-pq-key.sealed")).expect("file");
+    let seed = k1.seed();
+    let seed: &[u8] = &seed[..];
+    assert!(!bytes.windows(32).any(|w| w == seed));
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn a_damaged_or_orphaned_key_fails_closed() {
+    let dir = tmp("damaged");
+    let kr = MemKeyring::default();
+    let store = PqKeyStore::new(&dir, &kr);
+    store.open_or_create().expect("create");
+    let path = dir.join("member-pq-key.sealed");
+    let mut bytes = std::fs::read(&path).expect("file");
+    let last = bytes.len() - 1;
+    bytes[last] ^= 1;
+    std::fs::write(&path, &bytes).expect("write");
+    assert!(store.open().is_err());
+    assert!(
+        store.open_or_create().is_err(),
+        "a damaged key is never replaced"
+    );
+
+    // The keychain entry gone while the file remains: refused, not re-made.
+    let dir2 = tmp("orphan");
+    let kr2 = MemKeyring::default();
+    let s2 = PqKeyStore::new(&dir2, &kr2);
+    s2.open_or_create().expect("create");
+    kr2.delete(KEY_ACCOUNT).expect("delete");
+    assert!(s2.open().is_err());
+    assert!(s2.open_or_create().is_err());
+    let _ = std::fs::remove_dir_all(&dir);
+    let _ = std::fs::remove_dir_all(&dir2);
+}
+
+// ------------------------------------------------------------------------------ the op
+
+/// The chain as the RPC answers (test double): code at the account, the nonce, the gas price.
+struct Chain {
+    code: Vec<u8>,
+    nonce: u64,
+    gas_price: u64,
+    seen: RefCell<Vec<String>>,
+}
+
+impl RpcTransport for Chain {
+    fn call(&self, body: Value) -> Result<Value, crate::rpc::RpcError> {
+        let method = body["method"].as_str().unwrap_or_default().to_string();
+        self.seen.borrow_mut().push(method.clone());
+        let result = match method.as_str() {
+            "eth_getCode" => json!(format!("0x{}", hex::encode(&self.code))),
+            "eth_gasPrice" => json!(format!("0x{:x}", self.gas_price)),
+            "eth_call" => {
+                let data = body["params"][0]["data"].as_str().unwrap_or_default();
+                assert!(data.starts_with("0x35567e1a"), "getNonce only");
+                json!(format!("0x{}", hex::encode(word_u64(self.nonce))))
+            }
+            other => panic!("unexpected {other}"),
+        };
+        Ok(json!({ "jsonrpc": "2.0", "id": body["id"], "result": result }))
+    }
+}
+
+/// The sponsor and the bundler as one recorder (each client posts to its own URL).
+struct Services {
+    seen: RefCell<Vec<(String, Value)>>,
+    /// The bundler's `eth_estimateUserOperationGas` answer.
+    estimate: Value,
+}
+
+impl JsonRpcPost for &Services {
+    fn post_json(&self, url: &str, body: &[u8], _t: Duration) -> Result<(u16, Vec<u8>), String> {
+        let req: Value = serde_json::from_slice(body).expect("json");
+        self.seen.borrow_mut().push((url.to_string(), req.clone()));
+        let method = req["method"].as_str().unwrap_or_default();
+        let pm = |data: &str| {
+            json!({
+                "paymaster": format!("0x{}", "9a".repeat(20)),
+                "paymasterData": data,
+                "paymasterVerificationGasLimit": "0x30d40",
+                "paymasterPostOpGasLimit": "0x0",
+            })
+        };
+        let result = match method {
+            "pm_getPaymasterStubData" => pm("0x00"),
+            "pm_getPaymasterData" => pm("0x5150"),
+            "eth_estimateUserOperationGas" => self.estimate.clone(),
+            other => panic!("unexpected {other}"),
+        };
+        let out = json!({ "jsonrpc": "2.0", "id": req["id"], "result": result });
+        Ok((200, serde_json::to_vec(&out).expect("json")))
+    }
+}
+
+/// The toy estimate most tests use (verification 1,000, call 10,000, pre-verification 100).
+fn toy_estimate() -> Value {
+    json!({
+        "preVerificationGas": "0x64",
+        "verificationGasLimit": "0x3e8",
+        "callGasLimit": "0x2710",
+    })
+}
+
+fn run_prepare(
+    code: Vec<u8>,
+) -> (
+    Result<PreparedOp, String>,
+    Vec<(String, Value)>,
+    MemberAccount,
+) {
+    run_prepare_with(code, toy_estimate())
+}
+
+fn run_prepare_with(
+    code: Vec<u8>,
+    estimate: Value,
+) -> (
+    Result<PreparedOp, String>,
+    Vec<(String, Value)>,
+    MemberAccount,
+) {
+    let stack = test_stack();
+    let key = PqKey::generate();
+    let acct = member_account(&stack, key.public_key_hash(), [0x77; 20]).expect("account");
+    let rpc = RpcClient::with_transport(Chain {
+        code,
+        nonce: 3,
+        gas_price: 1_000_000_000,
+        seen: RefCell::new(vec![]),
+    });
+    let svc = Services {
+        seen: RefCell::new(vec![]),
+        estimate,
+    };
+    let sponsor = AaClient::new(&svc, stack.sponsor_url.clone(), Service::Sponsor);
+    let bundler = AaClient::new(&svc, stack.bundler_url.clone(), Service::Bundler);
+    let out = prepare_sponsored_op(
+        &rpc,
+        &sponsor,
+        &bundler,
+        &stack,
+        &acct,
+        key.public_key(),
+        execute_calldata(&[0xb7; 20], 0, &[0x0c, 0x8e, 0x0e, 0x23]),
+    );
+    let seen = svc.seen.borrow().clone();
+    (out, seen, acct)
+}
+
+#[test]
+fn the_first_op_deploys_the_account_and_is_sponsored_at_the_estimated_limits() {
+    let (out, seen, acct) = run_prepare(vec![]);
+    let p = out.expect("prepared");
+    let methods: Vec<&str> = seen
+        .iter()
+        .map(|(_, r)| r["method"].as_str().unwrap_or_default())
+        .collect();
+    assert_eq!(
+        methods,
+        [
+            "pm_getPaymasterStubData",
+            "eth_estimateUserOperationGas",
+            "pm_getPaymasterData"
+        ]
+    );
+    assert!(p.deploying);
+    assert_eq!(p.op.factory, Some([0xfa; 20]));
+    assert_eq!(p.op.factory_data, acct.factory_data);
+    assert_eq!(p.op.sender, acct.address);
+    assert_eq!(p.op.nonce, word_u64(3));
+    // Margins over the estimate: verification +30 %, call +20 %, pre-verification +10 %.
+    assert_eq!(p.op.verification_gas_limit, 1300);
+    assert_eq!(p.op.call_gas_limit, 12_000);
+    assert_eq!(p.op.pre_verification_gas, 110);
+    // The final paymaster fields are the signed ones, and the op carries no signature yet.
+    assert_eq!(
+        p.op.paymaster.as_ref().map(|x| x.data.clone()),
+        Some(vec![0x51, 0x50])
+    );
+    assert!(p.op.signature.is_empty());
+    assert_eq!(p.hash, op_hash(&p.op, &test_stack()));
+    assert_eq!(
+        p.max_cost_wei,
+        (1300 + 12_000 + 200_000 + 110) * 1_000_000_000
+    );
+    // A deploying op names no creation context; the estimate ran with the full-size stub.
+    assert_eq!(seen[0].1["params"][3], json!({}));
+    let est_sig = seen[1].1["params"][0]["signature"].as_str().expect("sig");
+    assert!(
+        est_sig.len() > 2 * SIGNATURE_LEN,
+        "the stub signature is full size"
+    );
+    // The sponsor signs the limits the op is sent with.
+    assert_eq!(
+        seen[2].1["params"][0]["verificationGasLimit"],
+        json!("0x514")
+    );
+    assert_eq!(seen[0].0, "https://bundler.example/paymaster");
+    assert_eq!(seen[1].0, "https://bundler.example/rpc");
+}
+
+#[test]
+fn a_deployed_account_sends_its_creation_as_sponsor_context() {
+    let (out, seen, acct) = run_prepare(clone_runtime_code(&[0x1a; 20]));
+    let p = out.expect("prepared");
+    assert!(!p.deploying);
+    assert_eq!(p.op.factory, None);
+    assert!(p.op.factory_data.is_empty());
+    assert_eq!(
+        seen[0].1["params"][3],
+        json!({ "pqAccount": { "factoryData": format!("0x{}", hex::encode(&acct.factory_data)) } })
+    );
+}
+
+#[test]
+fn foreign_code_at_the_account_address_is_refused() {
+    let (out, seen, _) = run_prepare(vec![0x60, 0x00]);
+    assert!(out.unwrap_err().contains("not a PQAccount clone"));
+    assert!(seen.is_empty(), "no service was asked");
+}
+
+#[test]
+fn the_profile_stack_feeds_the_account() {
+    // The same stack read through the profile section gives the same address.
+    let p = PqAccounts {
+        entry_point: format!("0x{}", "e0".repeat(20)),
+        factory: format!("0x{}", "fa".repeat(20)),
+        implementation: format!("0x{}", "1a".repeat(20)),
+        paymaster: format!("0x{}", "9a".repeat(20)),
+        bundler_url: "https://bundler.example/rpc".into(),
+        sponsor_url: "https://bundler.example/paymaster".into(),
+    };
+    let s = AaStack::from_profile(Some(&p), Some(40204)).expect("stack");
+    assert_eq!(s, test_stack());
+}
+
+#[test]
+fn the_identity_binding_signature_is_the_accounts_erc1271_form() {
+    // identity verifies a counterfactual binding as PQAccount.isValidSignature would: ML-DSA-65
+    // under CTX_1271 over the ERC-1271 digest, and the co-signer's EIP-191 signature over the
+    // same digest.
+    let (sk, addr) = wallet();
+    let key = PqKey::generate();
+    let acct = member_account(&test_stack(), key.public_key_hash(), addr).expect("account");
+    let digest = keccak(b"erc1271 digest of a binding");
+
+    let enc = complete_signature_for(
+        &key,
+        &acct,
+        &digest,
+        &personal_sign(&sk, &digest),
+        PqContext::Erc1271,
+    )
+    .expect("signed");
+    let ok_1271 = enc
+        .windows(SIGNATURE_LEN)
+        .any(|w| verify_digest(key.public_key(), CTX_1271, &digest, w));
+    assert!(ok_1271, "the ML-DSA half verifies under CTX_1271");
+    let as_userop = enc
+        .windows(SIGNATURE_LEN)
+        .any(|w| verify_digest(key.public_key(), CTX_USEROP, &digest, w));
+    assert!(!as_userop, "and not under the UserOp context");
+
+    // The same co-signature rules as the UserOp path.
+    let other = personal_sign(&sk, &keccak(b"something else"));
+    assert!(complete_signature_for(&key, &acct, &digest, &other, PqContext::Erc1271).is_err());
+    // The UserOp entry point still signs under CTX_USEROP.
+    let uo =
+        complete_signature(&key, &acct, &digest, &personal_sign(&sk, &digest)).expect("userop");
+    assert!(uo.windows(SIGNATURE_LEN).any(|w| verify_digest(
+        key.public_key(),
+        CTX_USEROP,
+        &digest,
+        w
+    )));
+}
+
+// ------------------------------------------------------------------------------ the per-op gas cap
+
+// LEAD DECISION 2026-12-10 (REVIEWER-C3 on #1645 @d1b7e090): the sponsor and the gate refuse a
+// sponsored op whose verification + call + pre-verification + paymaster gas exceeds 24,000,000.
+// Core keeps its margins but never declares more than the cap, and refuses up front when the bare
+// estimate is already over it. Numbers from the STARK-SOAK rehearsal (host 2 ss-rehearsal
+// mint-pass): actualGasUsed 19,973,680, about 11M of it pre-verification (632 KB of calldata).
+
+const PM_GAS: u128 = 200_000;
+
+#[test]
+fn the_per_op_gas_cap_is_the_sponsors() {
+    assert_eq!(MAX_OP_GAS, 24_000_000);
+}
+
+#[test]
+fn realistic_estimates_under_the_cap_keep_their_full_margins() {
+    // C3's realistic estimate: pre-verification 10.2M, call 7M, verification 2M.
+    let (v, c, p) = clamp_to_op_cap(2_000_000, 7_000_000, 10_200_000, PM_GAS).expect("fits");
+    assert_eq!((v, c, p), (2_600_000, 8_400_000, 11_220_000));
+    assert!(v + c + p + PM_GAS <= MAX_OP_GAS);
+}
+
+#[test]
+fn rehearsal_sized_estimates_are_clamped_to_the_cap_never_below_the_estimate() {
+    // At least the rehearsal's 19.97M used: pre-verification 11M, call 7.5M, verification 2.5M.
+    // Full margins would declare 24.55M; the headroom goes to pre-verification, then call, then
+    // verification.
+    let (ev, ec, ep) = (2_500_000u128, 7_500_000u128, 11_000_000u128);
+    let (v, c, p) = clamp_to_op_cap(ev, ec, ep, PM_GAS).expect("clamped");
+    assert_eq!(v + c + p + PM_GAS, MAX_OP_GAS, "the whole cap, no more");
+    assert!(
+        v >= ev && c >= ec && p >= ep,
+        "never below the bare estimate"
+    );
+    assert_eq!(p, 12_100_000, "pre-verification keeps its full +10 %");
+    assert_eq!(c, 9_000_000, "call keeps its full +20 %");
+    assert_eq!(v, 2_700_000, "verification gets what is left");
+}
+
+#[test]
+fn a_bare_estimate_over_the_cap_is_refused_up_front() {
+    let e = clamp_to_op_cap(3_000_000, 9_000_000, 11_500_000, 600_000).expect_err("over");
+    assert!(e.contains("24,000,000"), "{e}");
+    assert!(e.contains("24,100,000"), "{e}");
+    assert!(e.contains("nothing was signed or sent"), "{e}");
+    // Exactly at the cap with no margin left is still sendable.
+    let (v, c, p) = clamp_to_op_cap(2_000_000, 9_000_000, 12_800_000, PM_GAS).expect("at the cap");
+    assert_eq!((v, c, p), (2_000_000, 9_000_000, 12_800_000));
+}
+
+fn hex_q(v: u128) -> String {
+    format!("0x{v:x}")
+}
+
+#[test]
+fn a_rehearsal_sized_mint_is_sponsored_within_the_cap() {
+    let est = json!({
+        "preVerificationGas": hex_q(11_000_000),
+        "verificationGasLimit": hex_q(2_500_000),
+        "callGasLimit": hex_q(7_500_000),
+    });
+    let (out, seen, _) = run_prepare_with(vec![], est);
+    let p = out.expect("prepared");
+    let pm = p.op.paymaster.as_ref().expect("paymaster");
+    let total = p.op.verification_gas_limit
+        + p.op.call_gas_limit
+        + p.op.pre_verification_gas
+        + pm.verification_gas_limit
+        + pm.post_op_gas_limit;
+    assert!(total <= MAX_OP_GAS, "declared {total}");
+    // The sponsor signed exactly the clamped limits.
+    assert_eq!(
+        seen[2].1["params"][0]["preVerificationGas"],
+        json!(hex_q(p.op.pre_verification_gas))
+    );
+    assert_eq!(
+        seen[2].1["params"][0]["verificationGasLimit"],
+        json!(hex_q(p.op.verification_gas_limit))
+    );
+}
+
+#[test]
+fn a_mint_over_the_cap_is_refused_before_the_sponsor_signs() {
+    let est = json!({
+        "preVerificationGas": hex_q(12_000_000),
+        "verificationGasLimit": hex_q(3_000_000),
+        "callGasLimit": hex_q(9_000_000),
+    });
+    let (out, seen, _) = run_prepare_with(vec![], est);
+    let e = out.expect_err("over the cap");
+    assert!(e.contains("24,000,000"), "{e}");
+    let methods: Vec<&str> = seen
+        .iter()
+        .map(|(_, r)| r["method"].as_str().unwrap_or_default())
+        .collect();
+    assert!(
+        !methods.contains(&"pm_getPaymasterData"),
+        "the sponsor was not asked to sign: {methods:?}"
+    );
+}

@@ -294,7 +294,7 @@ pub async fn config_keyring_status() -> std::result::Result<String, String> {
 
 /// Blocking body of [`config_keyring_status`]; reached only through [`crate::blocking::off_main`].
 pub fn config_keyring_status_sync() -> String {
-    match keyring::Entry::new("ai.citrate.core", "keyring-probe") {
+    match keyring::Entry::new(crate::flavor::KEYRING_SERVICE, "keyring-probe") {
         Ok(entry) => match entry.get_password() {
             // Reachable and either has or lacks the probe entry — both mean the
             // backend is available.

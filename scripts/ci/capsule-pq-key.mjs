@@ -23,17 +23,79 @@ export function agentRuntimePin(components) {
   return { repo: s.repo, rev: s.rev };
 }
 
+/**
+ * `src` with Rust comments removed: line comments (two slashes, doc comments included) to the end
+ * of the line, and block comments (slash-star to star-slash), which nest in Rust. String literals
+ * are kept as they are, so two slashes inside one
+ * is not a comment. A definition that exists only inside a comment is then not seen (REVIEWER-D,
+ * #1689 review 6294945889).
+ */
+export function stripRustComments(src) {
+  let out = "";
+  let i = 0;
+  while (i < src.length) {
+    const c = src[i];
+    const d = src[i + 1];
+    if (c === '"') {
+      let j = i + 1;
+      while (j < src.length && src[j] !== '"') j += src[j] === "\\" ? 2 : 1;
+      out += src.slice(i, j + 1);
+      i = j + 1;
+    } else if (c === "/" && d === "/") {
+      while (i < src.length && src[i] !== "\n") i++;
+    } else if (c === "/" && d === "*") {
+      let depth = 1;
+      i += 2;
+      while (i < src.length && depth > 0) {
+        if (src[i] === "/" && src[i + 1] === "*") {
+          depth++;
+          i += 2;
+        } else if (src[i] === "*" && src[i + 1] === "/") {
+          depth--;
+          i += 2;
+        } else i++;
+      }
+      out += " ";
+    } else {
+      out += c;
+      i++;
+    }
+  }
+  return out;
+}
+
 /** null when bundled_key.rs pins a well-formed ML-DSA-65 key; otherwise the reason. */
-export function checkBundledPqKey(src) {
+export function checkBundledPqKey(text) {
+  const src = stripRustComments(text);
   const m = /pub const BUNDLED_PUBLISHER_PQ_KEY\s*:\s*Option<&\[u8\]>\s*=\s*([\s\S]*?);\s*\n/.exec(src);
   if (!m) return "BUNDLED_PUBLISHER_PQ_KEY not found in bundled_key.rs";
   const rhs = m[1].trim();
   if (rhs === "None") return "BUNDLED_PUBLISHER_PQ_KEY is not pinned (None): run the key ceremony and pin the capsule key";
   if (/^Some\(\s*include_bytes!\(\s*"[^"]+"\s*\)\s*\)$/.test(rhs)) return null;
   const lit = /^Some\(\s*&\[([\s\S]*)\]\s*\)$/.exec(rhs);
-  if (!lit) return "BUNDLED_PUBLISHER_PQ_KEY is not Some(&[..]) or Some(include_bytes!(..))";
-  const n = (lit[1].match(/0x[0-9a-fA-F]{2}/g) ?? []).length;
-  if (n !== ML_DSA_65_PK) return `BUNDLED_PUBLISHER_PQ_KEY has ${n} bytes; an ML-DSA-65 key is ${ML_DSA_65_PK}`;
+  if (lit) return byteCount(lit[1], "BUNDLED_PUBLISHER_PQ_KEY");
+  // B-6 (agent-runtime e8008c36, #163): `Some(&NAME)` with `[pub] const NAME: [u8; 1952] = [..];` in the
+  // same file. Both the declared length and the listed bytes must be 1952.
+  const ref = /^Some\(\s*&\s*([A-Z_][A-Z0-9_]*)\s*\)$/.exec(rhs);
+  if (!ref) return "BUNDLED_PUBLISHER_PQ_KEY is not Some(&[..]), Some(&NAME) or Some(include_bytes!(..))";
+  const def = new RegExp(`(?:^|\\n)\\s*(?:pub(?:\\([a-z]+\\))?\\s+)?const\\s+${ref[1]}\\s*:\\s*\\[u8;\\s*(\\d+)\\]\\s*=\\s*\\[([\\s\\S]*?)\\];`).exec(src);
+  if (!def) return `${ref[1]} (referenced by BUNDLED_PUBLISHER_PQ_KEY) not found in bundled_key.rs`;
+  if (Number(def[1]) !== ML_DSA_65_PK) return `${ref[1]} is declared [u8; ${def[1]}]; an ML-DSA-65 key is ${ML_DSA_65_PK}`;
+  return byteCount(def[2], ref[1]);
+}
+
+/**
+ * null when `list` holds exactly an ML-DSA-65 public key's number of byte literals and they are not
+ * all the same value (an all-zero or single-valued array is a placeholder, never a minted key).
+ */
+function byteCount(list, what) {
+  const lits = list.match(/0x[0-9a-fA-F]{2}/g) ?? [];
+  const n = lits.length;
+  if (n !== ML_DSA_65_PK) return `${what} has ${n} bytes; an ML-DSA-65 key is ${ML_DSA_65_PK}`;
+  const first = lits[0].toLowerCase();
+  if (lits.every((b) => b.toLowerCase() === first)) {
+    return first === "0x00" ? `${what} is all zero, not a pinned key` : `${what} has the same byte (${first}) in every position, not a pinned key`;
+  }
   return null;
 }
 

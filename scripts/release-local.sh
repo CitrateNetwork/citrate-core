@@ -53,6 +53,19 @@
 #                       are signed, verify it against the pinned key, and embed it in latest.json
 #                       as citrate.updatePolicy. Needs RELEASE_NOTES with the [critical] marker
 #                       (0.5.3 and older read only that). The minimum may not exceed --version.
+#   Two phases (G-SS1, 0.6.0+: the feed's post-quantum signatures cover the exact final bytes):
+#     scripts/release-local.sh <the release or rehearsal arguments> --stage-only
+#       steps 1-5 (build, notarize, update files, minisign, latest.json WITHOUT pq), then STAGE.json
+#       (the arguments and the sha256 of every file in --out) and stop. Nothing is published.
+#       Sign the update files in --out with the updater PQ keys (soak-sign sign.sh run B), which
+#       gives one <platform>.pq.json per feed platform.
+#     scripts/release-local.sh <the same arguments> --from-stage --pq-dir <dir> [--publish ...]
+#       --out is the stage's folder. Nothing is rebuilt: STAGE.json must match these arguments and
+#       every file its recorded sha256; each <platform>.pq.json is verified against the pinned
+#       updater keys (src-tauri/src/lanes/l9/pq_release_keys.json, scripts/release/feed-pq.mjs)
+#       and merged into latest.json BEFORE SHA256SUMS; then steps 6-7 as usual.
+#     A real (non-rehearsal) release of 0.6.0 or later publishes ONLY this way: --publish without
+#     --from-stage --pq-dir is refused, so no 0.6.0+ feed goes out without its pq objects.
 #   scripts/release-local.sh --check-args ...   validate the arguments and stop (tests).
 #   scripts/release-local.sh --feed-check <latest.json> <origin url> <cdn url> <cdn origin host> <key>
 #                       the feed's CDN step alone (tests; L0-WP22): flush the feed key through doctl
@@ -107,6 +120,7 @@ Usage:
       --out <dir> [--windows-dir <dir> --windows-artifact-id <digits>]
       [--linux-arches <x86_64,aarch64>] [--policy-min <x.y.z>]
       [--publish --ack-public-windows-installer] [--publish-target <github|spaces>]
+      [--stage-only | --from-stage --pq-dir <dir>]
 
   scripts/release-local.sh --rehearsal --version <x.y.z> --app <path.app>
       --target <full commit SHA> --linux-dir <dir> --out <dir>
@@ -135,6 +149,9 @@ Options:
   --publish-target <github|spaces>   Publication target (default: github).
   --cleanup                          Delete rehearsal publication after verification.
   --policy-min <x.y.z>               Embed and sign a critical minimum-version policy.
+  --stage-only                       Steps 1-5 and STAGE.json; publish nothing (sign the files next).
+  --from-stage                       Publish phase: --out is the stage folder; nothing is rebuilt.
+  --pq-dir <dir>                     With --from-stage: one <platform>.pq.json per feed platform.
   --check-args                       Validate arguments and stop before ceremony operations.
   --select-dmg <bundle-dir>          Select the exact versioned DMG and stop.
   -h, --help                         Show this complete help.
@@ -170,7 +187,7 @@ if [ "${1:-}" = "--feed-check" ]; then
   exit 0
 fi
 
-VERSION="" LINUX_DIR="" WINDOWS_DIR="" WINDOWS_ARTIFACT_ID="" OUT="" APP="" TARGET="" SELECT_DMG="" POLICY_MIN="" REHEARSAL=0 PUBLISH=0 CLEANUP=0 CHECK_ONLY=0 ACK_PUBLIC_WINDOWS=0
+VERSION="" LINUX_DIR="" WINDOWS_DIR="" WINDOWS_ARTIFACT_ID="" OUT="" APP="" TARGET="" SELECT_DMG="" POLICY_MIN="" REHEARSAL=0 PUBLISH=0 CLEANUP=0 CHECK_ONLY=0 ACK_PUBLIC_WINDOWS=0 STAGE_ONLY=0 FROM_STAGE=0 PQ_DIR=""
 while [ $# -gt 0 ]; do
   case "$1" in
     --version) VERSION="${2:-}"; shift 2 ;;
@@ -189,6 +206,9 @@ while [ $# -gt 0 ]; do
     --check-args) CHECK_ONLY=1; shift ;;
     --select-dmg) SELECT_DMG="${2:-}"; shift 2 ;;
     --policy-min) POLICY_MIN="${2-}"; shift 2 ;;
+    --stage-only) STAGE_ONLY=1; shift ;;
+    --from-stage) FROM_STAGE=1; shift ;;
+    --pq-dir) PQ_DIR="${2-}"; shift 2 ;;
     -h|--help) show_help; exit 0 ;;
     *) die "unknown argument $1" ;;
   esac
@@ -377,7 +397,27 @@ if [ -n "$POLICY_MIN" ]; then
     *) die "--policy-min needs RELEASE_NOTES with the [critical] marker (the only push 0.5.3 and older read)" ;;
   esac
 fi
+# G-SS1: the two-phase release. PQ_GATE: the versions the app checks both halves of every update
+# for (scripts/ci/pq-release-keys.mjs gateApplies: x.y.z with major > 0 or minor >= 6).
+PQ_GATE=0
+python3 -c "import sys;a,b,c=map(int,sys.argv[1].split('.'));sys.exit(0 if a>0 or b>=6 else 1)" "$VERSION" && PQ_GATE=1
+if [ "$STAGE_ONLY" -eq 1 ]; then
+  [ "$PUBLISH" -eq 0 ] || die "--stage-only publishes nothing; drop --publish (it belongs to the --from-stage run)"
+  [ "$FROM_STAGE" -eq 0 ] || die "--stage-only and --from-stage are the two phases; pass one"
+  [ -z "$PQ_DIR" ] || die "--pq-dir belongs to the --from-stage run (the stage writes the files the PQ signatures cover)"
+  [ "$CLEANUP" -eq 0 ] || die "--cleanup belongs to a publishing run"
+fi
+[ -z "$PQ_DIR" ] || [ "$FROM_STAGE" -eq 1 ] || die "--pq-dir needs --from-stage: the PQ signatures cover a stage's exact files"
+if [ "$FROM_STAGE" -eq 1 ]; then
+  [ -n "$PQ_DIR" ] || [ "$PQ_GATE" -eq 0 ] || die "a $VERSION feed needs its PQ signatures: --from-stage --pq-dir <dir>"
+  [ -z "$PQ_DIR" ] || [ -d "$PQ_DIR" ] || die "--pq-dir $PQ_DIR is not a directory"
+fi
+if [ "$PUBLISH" -eq 1 ] && [ "$REHEARSAL" -eq 0 ] && [ "$PQ_GATE" -eq 1 ] && [ -z "$PQ_DIR" ]; then
+  die "a $VERSION release publishes only with the feed's PQ signatures: run --stage-only, sign the staged files, then --from-stage --pq-dir <dir> --publish"
+fi
 if [ "$CHECK_ONLY" -eq 1 ]; then
+  if [ "$STAGE_ONLY" -eq 1 ]; then say "stage only: steps 1-5 and STAGE.json in --out; nothing is published"; fi
+  if [ "$FROM_STAGE" -eq 1 ]; then say "from the stage in --out: nothing rebuilt; $([ -n "$PQ_DIR" ] && echo "PQ signatures from $PQ_DIR merged into latest.json before SHA256SUMS" || echo "no PQ signatures (version $VERSION is not gated)")"; fi
   if [ -n "$POLICY_MIN" ]; then say "update policy: minimum $POLICY_MIN, signed with the updater key at release time, embedded in latest.json"; fi
   if [ -n "$WINDOWS_DIR" ]; then
     say "Windows x86_64: $WINDOWS_FILE from $TARGET_SHA (provenance and SHA-256 verified)"
@@ -423,8 +463,12 @@ if [ -n "$WINDOWS_DIR" ]; then
 fi
 
 [ ! -L "$OUT" ] || die "--out $OUT must not be a symlink"
-mkdir -p "$OUT"
-[ -z "$(ls -A "$OUT")" ] || die "--out $OUT is not empty"
+if [ "$FROM_STAGE" -eq 1 ]; then
+  [ -f "$OUT/STAGE.json" ] || die "--from-stage: $OUT holds no STAGE.json (run --stage-only first)"
+else
+  mkdir -p "$OUT"
+  [ -z "$(ls -A "$OUT")" ] || die "--out $OUT is not empty"
+fi
 OUT="$(cd "$OUT" && pwd)"
 chmod 700 "$OUT"
 WORK="$OUT/.work"
@@ -717,6 +761,52 @@ check_dmg_version() {
   [ "$rc" -eq 0 ] || die "the app inside $1 is not version $APP_VERSION"
 }
 
+# The pinned minisign updater key, and the Windows re-check every later boundary runs.
+PUBKEY="$(python3 -c "import base64,sys;print(base64.b64decode(sys.argv[1]).decode().strip().splitlines()[-1])" "$V052_UPDATER_PUBKEY")"
+verify_windows_ready() {
+  local boundary="$1"
+  [ -n "$WINDOWS_DIR" ] || return 0
+  verify_windows_output "$boundary"
+  [ -f "$OUT/$WINDOWS_FILE.sig" ] || die "$WINDOWS_FILE.sig is missing $boundary"
+  base64 -d < "$OUT/$WINDOWS_FILE.sig" > "$WORK/$WINDOWS_FILE.recheck.minisig"
+  minisign -V -q -P "$PUBKEY" -m "$OUT/$WINDOWS_FILE" -x "$WORK/$WINDOWS_FILE.recheck.minisig" ||
+    die "$WINDOWS_FILE.sig does not verify $boundary"
+}
+# G-SS1: STAGE.json binds a stage to its arguments and bytes. stage_fields prints the arguments part
+# (the same for the stage and the --from-stage run, or the publish phase refuses).
+stage_fields() {
+  python3 - "$VERSION" "$TAG" "$TARGET_SHA" "$REHEARSAL" "$PUBLISH_TARGET" "$SHIPPED" "${WINDOWS_ARTIFACT_ID:-}" "${POLICY_MIN:-}" <<'PY'
+import hashlib, json, os, sys
+v, tag, target, reh, pt, shipped, win, pmin = sys.argv[1:]
+notes = os.environ.get("RELEASE_NOTES", "")
+print(json.dumps({"format": "citrate-core release stage v1", "version": v, "tag": tag, "target": target,
+                  "rehearsal": reh == "1", "publishTarget": pt, "linuxArches": shipped, "windowsArtifactId": win,
+                  "policyMin": pmin, "notesSha256": hashlib.sha256(notes.encode()).hexdigest()}, sort_keys=True))
+PY
+}
+# The sha256 of every regular file in --out (not .work, not STAGE.json), as JSON {name: sha256}.
+stage_files() {
+  python3 - "$OUT" <<'PY'
+import hashlib, json, os, stat, sys
+out = sys.argv[1]
+files = {}
+for n in sorted(os.listdir(out)):
+    if n in (".work", "STAGE.json"):
+        continue
+    p = os.path.join(out, n)
+    st = os.lstat(p)
+    if not stat.S_ISREG(st.st_mode):
+        raise SystemExit(f"{p} is not a regular file")
+    h = hashlib.sha256()
+    with open(p, "rb") as f:
+        for chunk in iter(lambda: f.read(1 << 20), b""):
+            h.update(chunk)
+    files[n] = h.hexdigest()
+print(json.dumps(files, sort_keys=True))
+PY
+}
+
+if [ "$FROM_STAGE" -eq 0 ]; then
 # ---- 1. build (real) or the given app (rehearsal) -----------------------------------------------
 if [ "$REHEARSAL" -eq 0 ]; then
   say "1/7 staging the reviewed third-party skills from the pinned runtime-deps asset"
@@ -805,16 +895,6 @@ fi
 say "4/7 signing the update files (tauri signer sign) and verifying each against the pinned key"
 # One release time: the feed's pub_date and the update policy's issuedAt.
 RELEASE_TS="$(date -u +%s)"
-PUBKEY="$(python3 -c "import base64,sys;print(base64.b64decode(sys.argv[1]).decode().strip().splitlines()[-1])" "$V052_UPDATER_PUBKEY")"
-verify_windows_ready() {
-  local boundary="$1"
-  [ -n "$WINDOWS_DIR" ] || return 0
-  verify_windows_output "$boundary"
-  [ -f "$OUT/$WINDOWS_FILE.sig" ] || die "$WINDOWS_FILE.sig is missing $boundary"
-  base64 -d < "$OUT/$WINDOWS_FILE.sig" > "$WORK/$WINDOWS_FILE.recheck.minisig"
-  minisign -V -q -P "$PUBKEY" -m "$OUT/$WINDOWS_FILE" -x "$WORK/$WINDOWS_FILE.recheck.minisig" ||
-    die "$WINDOWS_FILE.sig does not verify $boundary"
-}
 sign_update_file() (
   local file="$1"
   TAURI_SIGNING_PRIVATE_KEY="$(cat "$KEY_FILE")"
@@ -889,6 +969,61 @@ assert doc["domain"] == "citrate-core-update-policy/v1" and doc["minimumVersion"
 assert "[critical]" in json.load(open(feed))["notes"], "notes without [critical]"
 print("release-local: latest.json carries the signed update policy: minimum", want_min, "issuedAt", ts)
 PY
+fi
+
+if [ "$STAGE_ONLY" -eq 1 ]; then
+  verify_windows_ready "before the stage record"
+  python3 - "$OUT/STAGE.json" "$(stage_fields)" "$(stage_files)" <<'PY'
+import json, sys
+path, fields, files = sys.argv[1], json.loads(sys.argv[2]), json.loads(sys.argv[3])
+fields["files"] = files
+with open(path, "x") as f:
+    json.dump(fields, f, indent=2, sort_keys=True)
+    f.write("\n")
+PY
+  say "STAGED in $OUT: $(python3 -c "import json,sys;print(len(json.load(open(sys.argv[1]))['files']))" "$OUT/STAGE.json") files recorded in STAGE.json; latest.json carries no pq yet"
+  say "next: sign these exact update files with the updater PQ keys (one <platform>.pq.json per feed platform), then re-run with --from-stage --pq-dir <dir>"
+  exit 0
+fi
+else
+# ---- from a stage (G-SS1): nothing rebuilt or re-signed; the stage must be this release, unchanged --
+say "1-5/7 from the stage in $OUT (nothing rebuilt)"
+# A publish phase that stopped after merging (a failed upload) may be re-run: the staged, unsigned
+# latest.json is kept in .work on the first run and restored here; SHA256SUMS is rewritten in step 6.
+[ -f "$WORK/latest.staged.json" ] || cp -p "$OUT/latest.json" "$WORK/latest.staged.json"
+cp "$WORK/latest.staged.json" "$OUT/latest.json"
+rm -f "$OUT/SHA256SUMS"
+python3 - "$OUT/STAGE.json" "$(stage_fields)" "$(stage_files)" <<'PY' || die "the stage in $OUT is not this release's, or a staged file changed (see above)"
+import json, sys
+stage, fields, files = json.load(open(sys.argv[1])), json.loads(sys.argv[2]), json.loads(sys.argv[3])
+bad = [f"{k}: staged {stage.get(k)!r}, now {v!r}" for k, v in fields.items() if stage.get(k) != v]
+want = stage.get("files") or {}
+bad += [f"{n}: missing" for n in want if n not in files]
+bad += [f"{n}: not in the stage" for n in files if n not in want]
+bad += [f"{n}: sha256 {files[n]} is not the staged {want[n]}" for n in want if n in files and files[n] != want[n]]
+if not want or "latest.json" not in want:
+    bad.append("the stage records no latest.json")
+for b in bad:
+    print(f"release-local: stage mismatch: {b}", file=sys.stderr)
+raise SystemExit(1 if bad else 0)
+PY
+for f in Citrate-Core.app.tar.gz "${SIGNED_FILES[@]}"; do
+  [ -f "$OUT/$f" ] && [ -f "$OUT/$f.sig" ] || die "the stage has no $f or $f.sig"
+  base64 -d < "$OUT/$f.sig" > "$WORK/$f.restage.minisig"
+  minisign -V -q -P "$PUBKEY" -m "$OUT/$f" -x "$WORK/$f.restage.minisig" || die "$f.sig does not verify against the pinned updater key"
+done
+NOTES="${RELEASE_NOTES:-Citrate Core $VERSION}"
+if [ -n "$PQ_DIR" ]; then
+  say "5/7 merging the feed's PQ signatures from $PQ_DIR (each verified against the pinned updater keys)"
+  (cd "$ROOT" && node scripts/release/feed-pq.mjs merge --feed "$OUT/latest.json" --dir "$OUT" --pq-dir "$PQ_DIR" \
+    --keys "$ROOT/src-tauri/src/lanes/l9/pq_release_keys.json") || die "the PQ signatures in $PQ_DIR do not verify; latest.json is unchanged"
+fi
+fi
+# A 0.6.0+ feed that is published carries a PQ object on every platform that verifies against the
+# pinned keys, checked once more here, right before the checksums cover latest.json.
+if [ "$PQ_GATE" -eq 1 ] && [ -n "$PQ_DIR" ]; then
+  (cd "$ROOT" && node scripts/release/feed-pq.mjs check --feed "$OUT/latest.json" --dir "$OUT" \
+    --keys "$ROOT/src-tauri/src/lanes/l9/pq_release_keys.json") || die "latest.json's PQ signatures do not verify"
 fi
 
 # ---- 6. checksums ----------------------------------------------------------------------------

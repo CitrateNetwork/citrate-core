@@ -52,13 +52,18 @@ pub const STORE_CATALOG_PQ_URL: &str =
 const MAX_PQ_BYTES: u64 = 16 * 1024;
 const CATALOG_PQ_FILE: &str = "catalog.json.pq.json";
 
-/// The pinned catalog PQ keys (a test can override them for this thread).
+/// The pinned catalog PQ keys.
+#[cfg(not(test))]
 fn catalog_pq_keys() -> Option<crate::lanes::l9::update_pq_sig::ReleaseKeys> {
-    #[cfg(test)]
-    if let Some(k) = TEST_PQ_KEYS.with(|k| k.borrow().clone()) {
-        return Some(k);
-    }
     crate::lanes::l9::catalog_pq_sig::pinned_catalog_keys()
+}
+
+/// In tests the thread's `TEST_PQ_KEYS` alone decides (`None` = unpinned), so this suite does not
+/// depend on the keys the build pins: those are pinned and checked by
+/// `lanes::l9::update_commands_tests` (soak sitting, 2026-12-10).
+#[cfg(test)]
+fn catalog_pq_keys() -> Option<crate::lanes::l9::update_pq_sig::ReleaseKeys> {
+    TEST_PQ_KEYS.with(|k| k.borrow().clone())
 }
 
 #[cfg(test)]

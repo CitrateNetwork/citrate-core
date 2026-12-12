@@ -106,7 +106,7 @@ fn is_reserved_domain_tag(name: &str) -> bool {
 }
 
 /// OS keyring coordinates for the wrapping (master) key.
-const KEYRING_SERVICE: &str = "ai.citrate.core";
+const KEYRING_SERVICE: &str = crate::flavor::KEYRING_SERVICE;
 const KEYRING_MASTER_ACCOUNT: &str = "custody-master-key";
 /// OS keyring account for the monotonic high-water generation anchor (DR-1).
 /// Lives OUTSIDE the attacker-writable `custody.enc`, so a **filesystem-only**

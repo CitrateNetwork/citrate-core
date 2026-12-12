@@ -23,11 +23,6 @@
 //! the service's own reason code kept verbatim at the end. It never claims what happened to the
 //! op: the caller adds whether anything was signed or sent.
 
-// The caller (the in-app STARK membership mint from a member PQAccount) lands in the stacked PR
-// on the chain pin bump (CORE-MINT, codex/LOG.md 2026-12-09); until then only the tests call in, and
-// the production transport and its limits have no caller.
-#![allow(dead_code)]
-
 use std::cell::Cell;
 use std::time::Duration;
 

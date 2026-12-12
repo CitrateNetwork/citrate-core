@@ -1958,6 +1958,23 @@ impl AuthManager {
     /// classified as in [`classify_ureq`] (401 is `Unauthorized`, any other non-2xx
     /// `Rejected(status)`, never the body).
     pub fn post_json_to_authority(&self, path: &str, body: &str) -> Result<String> {
+        let (url, access) = self.authority_url_and_bearer(path)?;
+        self.http.post_json(&url, Some(access.as_str()), body)
+    }
+
+    /// CORE-MINT (bundler#25): `GET` `path` on THIS authority with the live session's access token
+    /// as the bearer, and return the response body. Same rules as [`Self::post_json_to_authority`]:
+    /// a plain absolute path on the pinned issuer only, `NotSignedIn` with no session,
+    /// `Unauthorized` without a request when the token has expired, and a non-2xx classified
+    /// (`Rejected(status)`, never the body). Used to read the member's PQAccount binding
+    /// (`GET /aa/pq-account`).
+    pub fn get_json_from_authority(&self, path: &str) -> Result<String> {
+        let (url, access) = self.authority_url_and_bearer(path)?;
+        self.http.get(&url, Some(access.as_str()))
+    }
+
+    /// The issuer URL for a plain absolute `path`, plus the live, unexpired access token.
+    fn authority_url_and_bearer(&self, path: &str) -> Result<(String, Zeroizing<String>)> {
         let plain = path.starts_with('/')
             && !path.starts_with("//")
             && !path.contains("..")
@@ -1979,7 +1996,7 @@ impl AuthManager {
             Zeroizing::new(sess.access_token.to_string())
         };
         let url = format!("{}{path}", self.cfg.issuer.trim_end_matches('/'));
-        self.http.post_json(&url, Some(access.as_str()), body)
+        Ok((url, access))
     }
 
     // --- A3.4: KYC seam -------------------------------------------------

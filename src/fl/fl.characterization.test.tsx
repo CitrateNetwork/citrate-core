@@ -13,14 +13,20 @@
 // names for this suite, with a stricter test, in a commit that says why.
 //
 // Fixtures are test-only (Rule 1): reads are injected fakes, and the one profile that opens
-// payouts is built here to show what the dark refusal stands in front of. No shipped profile does.
+// payouts is built here to show what the dark refusal stands in front of. At a826e441 no shipped
+// profile did; the 0.6.0 TOK1B profile (genesis-2026-12) ships payoutsOpen true (owner R8.4), so the
+// dark profile of a826e441 is built here too (AT_A826, the shipped profile with payoutsOpen false).
 import { describe, expect, it, vi } from "vitest";
-import realBook from "../../src-tauri/addresses/40204.json";
+// The characterized data is the r1007 book as it shipped at a826e441 (the TOK1B reroll replaced the
+// shipped book in 0.6.0), so the suite reads that book from a fixture and its expectations stay as
+// they were.
+import realBook from "./fixtures/r1007-book.json";
 import { ACTIVE_PROFILE, type NetworkProfile } from "../network/profile";
 import { bookOnlyState, contractSource, contractWords, DEPLOYED_NO_ROUNDS, readFlNetworkState, TOTAL_UNITS_SELECTOR, type FlBook, type FlReads } from "./networkState";
 import { JOIN_SIGNATURE, JOIN_WAITS_FOR_GSEC, joinIntent } from "./Matches";
 import type { OfferView } from "./market";
 import { BLANK_DRAFT, OPEN_NEEDS_BINDING, OPEN_WAITS_FOR_GSEC, openIntent, type OpenBinding, type RoundDraft } from "./roundDraft";
+import { OPEN_NEXT_UPDATE } from "./joinAvailability";
 
 const PATRONAGE = "0x41f68b9e710585b064459a0ec706148fbf503659";
 const FRL = "0x25fc02fbfad9589d0dde84f858d0962bfa0253c5";
@@ -32,6 +38,8 @@ const SALT = 10n ** 18n;
 const withWm = (extra: Record<string, string | undefined> = {}): FlBook => ({ addresses: { ...realBook.addresses, WorkMarket: WM, ...extra } });
 /** Test-only: a profile that opens payouts (no shipped profile does). */
 const OPENED = { ...(ACTIVE_PROFILE as NetworkProfile), payoutsOpen: true } as NetworkProfile;
+/** The shipped profile's payouts flag as it was at a826e441 (r1007: false). */
+const AT_A826 = { ...(ACTIVE_PROFILE as NetworkProfile), payoutsOpen: false } as NetworkProfile;
 
 type Answer<T> = T | Error;
 /** Injected chain reads that record every call. Code size 1000 and a zero word unless told otherwise. */
@@ -198,7 +206,10 @@ describe("L8-TODAY: the FL network state and the dark writes as they are at a826
     const live = await readFlNetworkState(withWm(), lr.reads);
     expect(live).toMatchObject({ phase: "rounds-live", payouts: "dark", payoutsReason: "payouts are not open on r1007" });
     expect(lr.gate).toHaveBeenCalledTimes(1);
-    expect((await readFlNetworkState(withWm(), recorder().reads)).payouts).toBe("dark");
+    expect((await readFlNetworkState(withWm(), recorder().reads, AT_A826)).payouts).toBe("dark");
+    // 0.6.0 (intended change): the shipped TOK1B profile opens payouts, so with no gate answer the
+    // profile flag alone opens them; core's gate (above) still closes them with its reason.
+    expect((await readFlNetworkState(withWm(), recorder().reads)).payouts).toBe("open");
   });
 
   it("today_join_refused_while_dark", async () => {
@@ -236,11 +247,19 @@ describe("L8-TODAY: the FL network state and the dark writes as they are at a826
     expect(refusal(() => openIntent(filled, binding, dark))).toBe(`${OPEN_WAITS_FOR_GSEC} payouts are not open on r1007`);
     const unread = await readFlNetworkState(withWm(), recorder({ gate: () => new Error("ipc down") }).reads);
     expect(refusal(() => openIntent(filled, binding, unread))).toBe(`${OPEN_WAITS_FOR_GSEC} the payouts gate was not read: ipc down`);
-    const noReason = await readFlNetworkState(withWm(), recorder().reads);
+    const noReason = await readFlNetworkState(withWm(), recorder().reads, AT_A826);
     expect(refusal(() => openIntent(filled, binding, noReason))).toBe(OPEN_WAITS_FOR_GSEC);
+    // 0.6.0 (intended change): on the shipped TOK1B profile the dark refusal is gone and the next
+    // check (the coordinator's binding) speaks.
+    const shipped = await readFlNetworkState(withWm(), recorder().reads);
+    // Go-day (lead 2026-12-11): on the shipped profile this build cannot send the open (PQ send
+    // path in the next update), so that refusal speaks first; where it can, the binding is next.
+    expect(refusal(() => openIntent(filled, null, shipped))).toBe(OPEN_NEXT_UPDATE);
+    expect(refusal(() => openIntent(filled, null, shipped, true))).toBe(OPEN_NEEDS_BINDING);
 
     // Only once payouts are open does the next check (the coordinator's binding) speak.
     const opened = await readFlNetworkState(withWm(), recorder().reads, OPENED);
-    expect(refusal(() => openIntent(filled, null, opened))).toBe(OPEN_NEEDS_BINDING);
+    // (Where this build can send the open; the shipped TOK1B profile cannot, see above.)
+    expect(refusal(() => openIntent(filled, null, opened, true))).toBe(OPEN_NEEDS_BINDING);
   });
 });

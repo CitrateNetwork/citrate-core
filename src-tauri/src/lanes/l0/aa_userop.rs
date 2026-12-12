@@ -16,11 +16,6 @@
 //!
 //! Nothing here is secret: a UserOp and its signature are public once sent.
 
-// The caller (the in-app STARK membership mint from a member PQAccount) lands in the stacked PR
-// on the chain pin bump (CORE-MINT, codex/LOG.md 2026-12-09); until then only the tests call in, and
-// the production transport and its limits have no caller.
-#![allow(dead_code)]
-
 use serde_json::{Map, Value};
 
 /// The largest callData Core sends: the chain's large-input cap for a STARK membership mint

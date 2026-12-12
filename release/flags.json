@@ -65,6 +65,13 @@
       "where": "src-tauri/src/lanes/l3/data_hygiene.rs",
       "default": true,
       "signoff": "none"
+    },
+    {
+      "id": "ACP_CHAT",
+      "lane": "L1",
+      "where": "src-tauri/src/lanes/l1/acp_chat.rs",
+      "default": false,
+      "signoff": "none"
     }
   ]
 }

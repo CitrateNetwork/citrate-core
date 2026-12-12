@@ -12,6 +12,9 @@ import { type ThreadParent } from "./slices/chatHistory";
 import * as l4ChatHistory from "./actions/l4/chatHistory";
 import * as l3Auth from "./actions/l3/auth";
 import * as l1Turn from "./actions/l1/turn";
+import { chooseAcpProvider } from "./actions/l1/acpChat";
+import { flag } from "./flags";
+import { agentPlaceLabel, agentProfile } from "../agent/agentProfile";
 import "./launch";
 import { runLaunchHooks } from "./launch/registry";
 import * as l4ThreadEdit from "./actions/l4/threadEdit";
@@ -98,6 +101,7 @@ import { locate, resolveRoute } from "./places";
 import { reachedStep } from "../privacy/joinFunnel";
 import { ACTIVE_PROFILE, isReady as isProfileReady } from "../network/profile";
 import { launchS3Recheck } from "../setup/firstRun/stageMigration";
+import { CLAIM_NEXT_UPDATE, claimOnNetwork } from "./claimAvailability";
 
 /** Q-E.1 — plain-language labels for the sim "can only be signed and sent in the desktop app" toast. */
 /**
@@ -1359,6 +1363,27 @@ export class Store {
       // D-11 (ADR P-5): the cloud model the member chose for Hermes, through the core proxy. Never
       // under Local model only (core refuses it there too); it needs the sidecar loop.
       const cloudChoice = cloudModelFor(preferred, route, this.state.hermesSidecarLoop, BRIDGE_MODE);
+      // L1-WP09 (seam): chat over ACP first, when the ACP_CHAT flag is on and core lists the
+      // member's harness as runnable (src/shell/actions/l1/acpChat.ts). Null keeps the order below
+      // unchanged: the HTTP sidecar loop, then the existing fallbacks.
+      if ((kind === "local" || cloudChoice) && BRIDGE_MODE === "tauri") {
+        const acp = await chooseAcpProvider({
+          enabled: flag("ACP_CHAT"),
+          desktop: true,
+          harness: agentProfile().harness,
+          agentName: agentPlaceLabel,
+          cloud: !!cloudChoice,
+          systemPrompt: () => this.sidecarSystemPrompt(),
+          runtimesList: () => bridge.acp.runtimesList(),
+          api: bridge.acp,
+          notice: (t) => this.toast(t),
+        });
+        if (acp) {
+          if (!(opts.keepSession && this.provider && this.sidecarKey === acp.key)) this.replaceProvider(acp.provider, acp.key);
+          this.reflectProvider();
+          return;
+        }
+      }
       // 0.5.4: one fresh read; a failed read is "unreadable", never "not running" (sidecarLiveness.ts).
       const sidecarReading =
         (kind === "local" || cloudChoice) && this.state.hermesSidecarLoop && BRIDGE_MODE === "tauri"
@@ -2274,7 +2299,8 @@ export class Store {
       // device's wallet is the one the authority serves as `wallet_address` —
       // if they differ, a validator bond would be paid somewhere unspendable.
       if (b.address) patch.custodyAddr = b.address;
-      if (b.claimable >= 0) {
+      // null: claimable is not available on this network (no ContributionAccounting in the book).
+      if (b.claimable != null && b.claimable >= 0) {
         patch.claimable = b.claimable;
         // Only claim a "chain" data source for a REAL read (Tauri). In web-dev the
         // sim bridge echoes AppState, so labeling it chain-sourced would be a
@@ -4098,6 +4124,12 @@ export class Store {
   }
 
   async claimRewards(): Promise<void> {
+    // No claim target on this network (the book pins neither ContributionAccounting nor the bond
+    // path's MembershipStakeVault): say so and build nothing (core refuses the same way).
+    if (!claimOnNetwork()) {
+      this.toast(CLAIM_NEXT_UPDATE);
+      return;
+    }
     // C1-V review round 2: choose the claim path from the SAME signal Rust's user_claim uses
     // (grant_status::claims_through_bond: bondDeployed && (hasValidator || bondActivated)), read now.
     // Registry stake is NOT that signal, and neither is hasValidator alone: after a full exit both

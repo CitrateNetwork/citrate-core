@@ -2334,6 +2334,29 @@ fn cv_production_reads_the_build_pin_and_it_is_empty_or_valid() {
     }
 }
 
+/// The soak key sitting (2026-12-10, `ceremony_kind` soak) minted the identity ML-DSA-65 token
+/// key. Source: `identity.pq_pin` of the sitting's outputs file (POST-import sha256
+/// baeb62b99b77c92d78b72b88ea59296efe4f9664bd98d937ef21bcc4159c81af). The build pins exactly
+/// that key: its kid, one key (no successor yet), 1952 bytes, SHA-256 of the key bytes.
+#[test]
+fn cv_the_build_pins_the_soak_sitting_identity_key() {
+    use base64::Engine as _;
+    use sha2::Digest as _;
+    let pin = crate::identity_pq_pin::IDENTITY_PQ_PIN;
+    citrate_pqc::jws::PqPinSet::parse(pin).expect("the committed identity pin parses");
+    let (kid, key) = pin.split_once(':').expect("<kid>:<base64url key>");
+    assert_eq!(kid, "citrate-soak-pq-a1058a139f423782");
+    assert!(!key.contains(','), "one key, no rotation successor");
+    let key = base64::engine::general_purpose::URL_SAFE_NO_PAD
+        .decode(key)
+        .expect("base64url");
+    assert_eq!(key.len(), 1952);
+    assert_eq!(
+        hex::encode(sha2::Sha256::digest(&key)),
+        "a1058a139f423782aaa0ec14de950aba445a3dc7096c0023f3e00cb494fd8068"
+    );
+}
+
 #[test]
 fn cv_a_refresh_without_the_ml_dsa_half_is_refused() {
     let auth = MockAuthority::start();
@@ -2356,4 +2379,92 @@ fn cv_rsa_keys_under_3072_bits_are_refused() {
     assert!(rsa_modulus_bits(TEST_RSA2_N) < RSA_MIN_BITS);
     assert_eq!(rsa_modulus_bits("not base64!"), 0);
     assert_eq!(rsa_modulus_bits("AAAA"), 0);
+}
+
+/// CORE-MINT (bundler#25): records what `get_json_from_authority` sent.
+#[derive(Default)]
+struct RecordingGet {
+    calls: StdMutex<Vec<(String, Option<String>)>>,
+}
+struct RecordingGetClient(Arc<RecordingGet>);
+impl HttpClient for RecordingGetClient {
+    fn get(&self, url: &str, bearer: Option<&str>) -> Result<String> {
+        self.0
+            .calls
+            .lock()
+            .unwrap()
+            .push((url.to_string(), bearer.map(str::to_string)));
+        Ok("{\"account\":\"0x\"}".to_string())
+    }
+    fn post_form(&self, _url: &str, _form: &[(&str, &str)]) -> Result<String> {
+        Err(AuthError::Network)
+    }
+}
+
+/// The member's bearer goes to the pinned issuer origin only, on a plain path, for a GET too
+/// (the member PQAccount binding read, `GET /aa/pq-account`).
+#[test]
+fn core_mint_get_json_from_authority_sends_the_bearer_to_the_issuer_only() {
+    let rec = Arc::new(RecordingGet::default());
+    let mgr = AuthManager::new(
+        AuthorityConfig::production(),
+        Box::new(RecordingGetClient(rec.clone())),
+    );
+    assert_eq!(
+        mgr.get_json_from_authority("/aa/pq-account"),
+        Err(AuthError::NotSignedIn)
+    );
+    mgr.set_session(
+        "FIXTURE-MEMBER-AT",
+        3600,
+        Claims {
+            sub: "did:citrate:fixture".to_string(),
+            ..Claims::default()
+        },
+    );
+    assert_eq!(
+        mgr.get_json_from_authority("/aa/pq-account").expect("got"),
+        "{\"account\":\"0x\"}"
+    );
+    {
+        let calls = rec.calls.lock().unwrap();
+        assert_eq!(calls.len(), 1);
+        assert_eq!(calls[0].0, "https://auth.citrate.ai/aa/pq-account");
+        assert_eq!(calls[0].1.as_deref(), Some("FIXTURE-MEMBER-AT"));
+    }
+    for bad in [
+        "aa",
+        "//evil.example/x",
+        "/x?y",
+        "/../x",
+        "https://evil.example/x",
+    ] {
+        assert_eq!(
+            mgr.get_json_from_authority(bad),
+            Err(AuthError::Rejected(400)),
+            "{bad}"
+        );
+    }
+    assert_eq!(
+        rec.calls.lock().unwrap().len(),
+        1,
+        "no refused path was sent"
+    );
+    mgr.set_session(
+        "FIXTURE-MEMBER-AT-OLD",
+        0,
+        Claims {
+            sub: "did:citrate:fixture".to_string(),
+            ..Claims::default()
+        },
+    );
+    assert_eq!(
+        mgr.get_json_from_authority("/aa/pq-account"),
+        Err(AuthError::Unauthorized)
+    );
+    assert_eq!(
+        rec.calls.lock().unwrap().len(),
+        1,
+        "an expired token is never sent"
+    );
 }

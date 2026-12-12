@@ -225,7 +225,7 @@ jobs:
           set -euo pipefail
           tc="$(node scripts/component-pins.mjs field "${{ matrix.id }}" build.toolchain 2>/dev/null || true)"
           if [ -n "$tc" ] && [ "$tc" != undefined ]; then
-            [[ "$tc" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || { echo "::error::build.toolchain '$tc' is not x.y.z"; exit 1; }
+            [[ "$tc" =~ ^1\.[0-9]+\.[0-9]+$ ]] || { echo "::error::build.toolchain '$tc' is not an exact stable 1.N.M"; exit 1; }
             rustup toolchain install "$tc" --profile minimal --target "$TRIPLE"
           fi
 
@@ -254,6 +254,7 @@ jobs:
           # declared one (build.toolchain, else the manifest's toolchain.rust) must all agree; the
           # provenance records what rustc reported, never a workflow variable.
           used="$(sed -n 's/^toolchain : //p' "$log" | head -1)"
+          [[ "$used" =~ ^1\.[0-9]+\.[0-9]+$ ]] || { echo "::error::$c: the build log names toolchain '$used', not an exact stable 1.N.M"; exit 1; }
           BUILT_RUSTC="$(RUSTUP_TOOLCHAIN="$used" rustc -V | awk '{print $2}')"
           echo "rustc     : $BUILT_RUSTC" | tee -a "$log"
           [ -n "$used" ] && [ "$BUILT_RUSTC" = "$used" ] || { echo "::error::$c built with toolchain '$used' but that rustc reports '$BUILT_RUSTC'"; exit 1; }

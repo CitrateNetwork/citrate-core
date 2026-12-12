@@ -12,6 +12,14 @@ import { NodeStatusView } from "../Node";
 import { NodeRewards } from "./NodeRewards";
 import { storageSlice } from "../../shell/slices/storage";
 import { NodeAdvancedView, type AdvancedReads } from "./NodeAdvanced";
+// The claim flows here run on a network whose book pins a claim target (the r1007 book): the
+// shipped TOK1B book pins none, so Claim is not offered there (claimAvailability.test.ts).
+vi.mock("../../shell/claimAvailability", async (orig) => {
+  const real = await orig<typeof import("../../shell/claimAvailability")>();
+  const r1007 = (await import("../../fl/fixtures/r1007-book.json")).default as { addresses: Record<string, string | undefined> };
+  return { ...real, claimOnNetwork: (a?: Record<string, string | undefined>) => real.claimOnNetwork(a ?? r1007.addresses) };
+});
+
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 

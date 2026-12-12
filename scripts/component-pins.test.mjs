@@ -23,6 +23,9 @@ import {
   revFor,
   stagedDigestErrors,
   stagedRequirementErrors,
+  syncRelease,
+  VERSION_AUTHORITY,
+  versionAuthorityErrors,
 } from "./component-pins.mjs";
 
 const repo = path.join(path.dirname(fileURLToPath(import.meta.url)), "..");
@@ -40,6 +43,9 @@ const FILES = [
   ".github/workflows/release.yml",
   ".github/workflows/release-windows.yml",
   "docs/RELEASE.md",
+  "package.json",
+  "package-lock.json",
+  "Cargo.lock",
 ];
 
 const tmpDirs = [];
@@ -253,8 +259,8 @@ describe("component-pins check", () => {
     delete comp(m, "node-agent").artifacts["aarch64-unknown-linux-gnu"];
     comp(m, "node-agent").pending = { "aarch64-unknown-linux-gnu": "release.yml dry run on ubuntu-24.04-arm: build-component.sh --print-digest, then upload and pin" };
     setManifest(r, m);
-    edit(r, ".github/workflows/release.yml", "              node-agent-aarch64-unknown-linux-gnu-5f08a58ab351\n", "");
-    edit(r, "src-tauri/runtime-deps.sha256", "  node-agent-aarch64-unknown-linux-gnu-5f08a58ab351\n", "  node-agent-aarch64-unknown-linux-gnu-unused\n");
+    edit(r, ".github/workflows/release.yml", "              node-agent-aarch64-unknown-linux-gnu-0148b013616d-sha256-83f223de077cda66b70c14eee1a8921f32ec7d462c67dd720f2b5fa614b32552\n", "");
+    edit(r, "src-tauri/runtime-deps.sha256", "  node-agent-aarch64-unknown-linux-gnu-0148b013616d-sha256-83f223de077cda66b70c14eee1a8921f32ec7d462c67dd720f2b5fa614b32552\n", "  node-agent-aarch64-unknown-linux-gnu-unused\n");
     expect(check(r)).toEqual([]);
   });
 
@@ -530,7 +536,7 @@ describe("component requires (mem-mcp store key file)", () => {
     const m = manifest(r);
     comp(m, "node-agent").source.rev = "2".repeat(40);
     setManifest(r, m);
-    expect(errorsOf(r)).toMatch(/'node-agent' aarch64-apple-darwin: runtime-deps asset node-agent-aarch64-apple-darwin-5f08a58ab351 is not the build of the pinned rev \(expected node-agent-aarch64-apple-darwin-222222222222\)/);
+    expect(errorsOf(r)).toMatch(/'node-agent' aarch64-apple-darwin: runtime-deps asset node-agent-aarch64-apple-darwin-0148b013616d-sha256-c0b45bc0c22b0109bf32f637fa82505e94fb5d927f6eb191df1a8070af688b72 is not the build of the pinned rev \(expected node-agent-aarch64-apple-darwin-222222222222\)/);
   });
 
   it.each([true, false])("checks a digest-named sidecar against its exact pin (match = %s)", (matches) => {
@@ -541,7 +547,8 @@ describe("component requires (mem-mcp store key file)", () => {
     const old = artifact.runtime_deps_asset;
     const digest = pinnedDigest(m, parsePins(read(r, "src-tauri/runtime-deps.sha256")), "node-agent", t);
     const suffix = matches ? digest : (digest[0] === "a" ? "b" : "a") + digest.slice(1);
-    const named = `${old}-sha256-${suffix}`;
+    // The pin may already be digest-named (node-agent 0148b013, L0-WP18f): name it from the rev-named base.
+    const named = `${old.replace(/-sha256-[0-9a-f]{64}$/, "")}-sha256-${suffix}`;
     artifact.runtime_deps_asset = named;
     setManifest(r, m);
     edit(r, "src-tauri/runtime-deps.sha256", old, named);
@@ -559,7 +566,8 @@ describe("component requires (mem-mcp store key file)", () => {
     const old = artifact.runtime_deps_asset;
     const digest = pinnedDigest(m, parsePins(read(r, "src-tauri/runtime-deps.sha256")), "node-agent", t);
     const suffix = matches ? digest : (digest[0] === "a" ? "b" : "a") + digest.slice(1);
-    const named = `${old}-sha256-${suffix}`;
+    // The pin may already be digest-named (node-agent 0148b013, L0-WP18f): name it from the rev-named base.
+    const named = `${old.replace(/-sha256-[0-9a-f]{64}$/, "")}-sha256-${suffix}`;
     artifact.runtime_deps_asset = named;
     setManifest(r, m);
     edit(r, "src-tauri/runtime-deps.sha256", old, named);
@@ -657,11 +665,12 @@ describe("L0-WP18: mem-mcp on one rev on every OS, with the tenant keyring wrapp
   });
 });
 
-describe("L4-WP07 / L9-WP12: comms-member-daemon on citrate-comms 250d1fc2 (PQ MLS default, state at rest CPS-1)", () => {
+describe("L4-WP07 / L9-WP12 / L0-WP18g: comms-member-daemon on citrate-comms 6386e571 (250d1fc2 PQ MLS default + CPS-1, plus the #97 release profile)", () => {
   // citrate-comms main 250d1fc2: bb6a515e (serde_json RUSTSEC fix) + #92 (new MLS groups use the
   // post-quantum suite by default) + #89 (L9-WP12 part 2: the member daemon's MLS state snapshot is
-  // written as CPS-1, HKDF-SHA-256 + AES-256-GCM via citrate-pqc sym).
-  const COMMS_REV = "250d1fc20d0f49e3d9580d000666841c3a3c0954";
+  // written as CPS-1, HKDF-SHA-256 + AES-256-GCM via citrate-pqc sym). 6386e571 = 250d1fc2 + #97 (release
+  // profile: fat LTO, 1 CGU, stripped; the 0.6.0 size gate), no code change.
+  const COMMS_REV = "6386e5710fae88ba98360fa289035cf5b00a7b45";
   it("one rev on every target", () => {
     const c = comp(manifest(repo), "comms-member-daemon");
     expect(c.source.rev).toBe(COMMS_REV);
@@ -670,9 +679,9 @@ describe("L4-WP07 / L9-WP12: comms-member-daemon on citrate-comms 250d1fc2 (PQ M
   it("every unix release target is pinned to digest-named runner bytes of that rev", () => {
     const c = comp(manifest(repo), "comms-member-daemon");
     for (const t of ["aarch64-apple-darwin", "x86_64-unknown-linux-gnu", "aarch64-unknown-linux-gnu"]) {
-      expect(c.artifacts[t].runtime_deps_asset).toMatch(new RegExp(`^comms-member-daemon-${t}-250d1fc20d0f-sha256-[0-9a-f]{64}$`));
+      expect(c.artifacts[t].runtime_deps_asset).toMatch(new RegExp(`^comms-member-daemon-${t}-6386e5710fae-sha256-[0-9a-f]{64}$`));
     }
-    expect(c.artifacts["x86_64-pc-windows-msvc"].runtime_deps_asset).toBe("comms-member-daemon-x86_64-pc-windows-msvc-250d1fc20d0f");
+    expect(c.artifacts["x86_64-pc-windows-msvc"].runtime_deps_asset).toBe("comms-member-daemon-x86_64-pc-windows-msvc-6386e5710fae");
     expect(c.pending ?? {}).toEqual({});
   });
 });
@@ -728,9 +737,11 @@ describe("per-target source revs (source.target_revs)", () => {
     if (pinned) n.artifacts[WIN] = { sha256: "b".repeat(64), evidence: "test" };
     setManifest(r, m);
     // LQ-WP06: a per-target rev carries its committed source fingerprint against the base.
+    // The committed 98c513ec record is against the r1007 node rev; the synthetic one is re-based on
+    // the shipped node rev (the TOK1B cut's), which is what the check compares it with.
     const rec = JSON.parse(read(r, "release/evidence/chain/98c513ec47d8/source-fingerprint.json"));
     fs.mkdirSync(path.join(r, "release/evidence/chain", REV.slice(0, 12)), { recursive: true });
-    write(r, `release/evidence/chain/${REV.slice(0, 12)}/source-fingerprint.json`, JSON.stringify({ ...rec, rev: REV }));
+    write(r, `release/evidence/chain/${REV.slice(0, 12)}/source-fingerprint.json`, JSON.stringify({ ...rec, rev: REV, base: { ...rec.base, rev: n.source.rev } }));
     return n;
   };
 
@@ -787,14 +798,16 @@ describe("per-target source revs (source.target_revs)", () => {
 });
 
 describe("the committed Windows pins", () => {
-  it("pin the node at a target rev with both fingerprints and the smoke run, and pass the check", () => {
+  // Since the TOK1B cut (go-day F2) the Windows node is built from the cut's own chain rev: no
+  // per-target rev, one node rev on every OS (chain-touch policy 4).
+  it("pin the node at the cut's own rev on Windows (no target rev), and pass the check", () => {
     const m = JSON.parse(fs.readFileSync(path.join(repo, "release/components.json"), "utf8"));
     const n = m.components.find((c) => c.id === "citrate-node");
-    const tr = n.source.target_revs["x86_64-pc-windows-msvc"];
-    expect(tr.base).toBe(n.source.rev);
-    expect(tr.baseEquivalentFingerprint).toBe(JSON.parse(fs.readFileSync(path.join(repo, "release/network-cut.json"), "utf8")).consensusFingerprint);
-    expect(tr.consensusFingerprint).not.toBe(tr.baseEquivalentFingerprint);
-    expect(n.artifacts["x86_64-pc-windows-msvc"].runtime_deps_asset).toBe(`citrate-x86_64-pc-windows-msvc-${tr.rev.slice(0, 12)}`);
+    const cut = JSON.parse(fs.readFileSync(path.join(repo, "release/network-cut.json"), "utf8"));
+    expect(n.source.target_revs).toBeUndefined();
+    expect(n.source.rev).toBe(cut.chainRev);
+    expect(n.artifacts["x86_64-pc-windows-msvc"].runtime_deps_asset).toBe(`citrate-x86_64-pc-windows-msvc-${cut.chainRev.slice(0, 12)}`);
+    expect(read(repo, "src-tauri/runtime-deps.sha256")).toMatch(new RegExp(`^[0-9a-f]{64}  citrate-x86_64-pc-windows-msvc-${cut.chainRev.slice(0, 12)}\\.PROVENANCE\\.txt$`, "m"));
     expect(check(repo)).toEqual([]);
   });
 });
@@ -1027,6 +1040,121 @@ describe("node-consensus-paths reads the evidence only when asked", () => {
     const mod = await import("./component-pins.mjs");
     expect(mod.NODE_CONSENSUS_PATHS).toBeUndefined();
     expect(fs.readFileSync(path.join(repo, "scripts/component-pins.mjs"), "utf8")).toMatch(/process\.stdout\.write\(nodeConsensusPaths\(\)\.join/);
+  });
+});
+
+// B16 (owner 2026-12-09, round 7 item 7): src-tauri/tauri.conf.json `version` is the ONE place the
+// app version is set. release/components.json `release` (what macOS packaged acceptance expects of
+// the bundle, scripts/ci/macos-acceptance.mjs releaseBundleSpec) is generated from it by
+// `component-pins.mjs sync-release`, and `check` (the CI node job) fails on any copy that differs:
+// components.json, package.json, package-lock.json (root and packages[""]), src-tauri/Cargo.toml
+// and the citrate-core entry of Cargo.lock. A platform overlay may not set its own version.
+describe("version authority: src-tauri/tauri.conf.json (B16)", () => {
+  const authority = (root) => JSON.parse(read(root, "src-tauri/tauri.conf.json")).version;
+  const setAuthority = (root, v) => {
+    const c = JSON.parse(read(root, "src-tauri/tauri.conf.json"));
+    edit(root, "src-tauri/tauri.conf.json", `"version": "${c.version}"`, `"version": "${v}"`);
+  };
+
+  it("names tauri.conf.json as the authority", () => {
+    expect(VERSION_AUTHORITY).toBe("src-tauri/tauri.conf.json");
+  });
+
+  it("this repository is converged: components.json release equals the tauri.conf.json version", () => {
+    expect(versionAuthorityErrors(repo)).toEqual([]);
+    expect(manifest(repo).release).toBe(authority(repo));
+  });
+
+  it("fails when release/components.json release differs from the authority", () => {
+    const r = fixture();
+    const m = manifest(r);
+    m.release = "0.5.2";
+    setManifest(r, m);
+    expect(errorsOf(r)).toContain(`release/components.json release '0.5.2' is not the ${VERSION_AUTHORITY} version '${authority(r)}'`);
+  });
+
+  it("fails when the authority moves and the generated release does not", () => {
+    const r = fixture();
+    setAuthority(r, "9.8.7");
+    const e = errorsOf(r);
+    expect(e).toContain(`release/components.json release '${manifest(r).release}' is not the ${VERSION_AUTHORITY} version '9.8.7'`);
+    // every hand-kept copy is named, so a partial bump cannot pass
+    for (const f of ["package.json", "package-lock.json", "package-lock.json packages[\"\"]", "src-tauri/Cargo.toml", "Cargo.lock citrate-core"]) {
+      expect(e).toContain(`${f} version '${authority(repo)}' is not the ${VERSION_AUTHORITY} version '9.8.7'`);
+    }
+  });
+
+  it("fails on each hand-kept copy alone", () => {
+    const v = authority(repo);
+    const cases = [
+      ["package.json", (r) => edit(r, "package.json", `"version": "${v}"`, `"version": "0.0.1"`), "package.json"],
+      ["src-tauri/Cargo.toml", (r) => edit(r, "src-tauri/Cargo.toml", `version = "${v}"`, `version = "0.0.1"`), "src-tauri/Cargo.toml"],
+      ["Cargo.lock", (r) => edit(r, "Cargo.lock", `name = "citrate-core"\nversion = "${v}"`, `name = "citrate-core"\nversion = "0.0.1"`), "Cargo.lock citrate-core"],
+      ["package-lock.json root", (r) => {
+        const j = JSON.parse(read(r, "package-lock.json"));
+        j.version = "0.0.1";
+        write(r, "package-lock.json", JSON.stringify(j, null, 2) + "\n");
+      }, "package-lock.json"],
+      ["package-lock.json packages[\"\"]", (r) => {
+        const j = JSON.parse(read(r, "package-lock.json"));
+        j.packages[""].version = "0.0.1";
+        write(r, "package-lock.json", JSON.stringify(j, null, 2) + "\n");
+      }, 'package-lock.json packages[""]'],
+    ];
+    for (const [, mutate, label] of cases) {
+      const r = fixture();
+      mutate(r);
+      const e = versionAuthorityErrors(r);
+      expect(e).toEqual([`${label} version '0.0.1' is not the ${VERSION_AUTHORITY} version '${v}'`]);
+    }
+  });
+
+  it("a platform overlay may not set its own version", () => {
+    const r = fixture();
+    const f = "src-tauri/tauri.bundle-linux.conf.json";
+    const j = JSON.parse(read(r, f));
+    j.version = authority(r);
+    write(r, f, JSON.stringify(j, null, 2) + "\n");
+    expect(versionAuthorityErrors(r)).toEqual([`${f} sets "version"; only ${VERSION_AUTHORITY} may`]);
+  });
+
+  it("refuses an authority that is not x.y.z[-pre]", () => {
+    const r = fixture();
+    setAuthority(r, "0.6");
+    expect(versionAuthorityErrors(r)).toContain(`${VERSION_AUTHORITY} version '0.6' is not x.y.z[-pre]`);
+  });
+
+  it("sync-release generates release from the authority, changing only that line", () => {
+    const r = fixture();
+    const v = authority(r);
+    const m = manifest(r);
+    m.release = "0.5.2";
+    setManifest(r, m);
+    const before = read(r, "release/components.json");
+    expect(syncRelease(r)).toEqual({ from: "0.5.2", to: v, changed: true });
+    const after = read(r, "release/components.json");
+    expect(after.split("\n").filter((l, i) => l !== before.split("\n")[i])).toEqual([`  "release": "${v}",`]);
+    expect(versionAuthorityErrors(r)).toEqual([]);
+    expect(syncRelease(r)).toEqual({ from: v, to: v, changed: false });
+  });
+
+  it("the CLI: check fails on a mismatch; sync-release converges it", () => {
+    const r = fixture();
+    const m = manifest(r);
+    m.release = "0.5.2";
+    setManifest(r, m);
+    const cli = path.join(repo, "scripts", "component-pins.mjs");
+    let failed = false;
+    try {
+      execFileSync(process.execPath, [cli, "check", "--root", r], { stdio: "pipe" });
+    } catch (e) {
+      failed = true;
+      expect(String(e.stderr)).toContain("release/components.json release '0.5.2'");
+    }
+    expect(failed).toBe(true);
+    const out = execFileSync(process.execPath, [cli, "sync-release", "--root", r], { encoding: "utf8" });
+    expect(out).toContain(`release/components.json release 0.5.2 -> ${authority(r)}`);
+    expect(versionAuthorityErrors(r)).toEqual([]);
   });
 });
 

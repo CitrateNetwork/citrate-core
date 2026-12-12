@@ -198,4 +198,5 @@ release_values! {
     CONNECTIONS_V2 = crate::connections::oauth_client::CONNECTIONS_V2;
     MCP_REMOTE_AUTH = crate::connections::mcp_auth::MCP_REMOTE_AUTH;
     SENSITIVE_GC = crate::lanes::l3::data_hygiene::SENSITIVE_GC;
+    ACP_CHAT = crate::lanes::l1::acp_chat::ACP_CHAT;
 }
