@@ -525,6 +525,9 @@ l0-wp10q src-tauri/src/lanes/l4/media_intake_tests.rs
 l0-wp10w src-tauri/src/lanes/l6/social_assertion.rs
 l0-wp10w src-tauri/src/lanes/l6/social_assertion_tests.rs
 l0-wp10w src-tauri/src/social.rs
+# L0-WP09q (CORE-MINT, owner round 8 item 5): the member PQAccount's sealed ML-DSA-65 key gets its
+# own seal domain (MEMBER_PQ_KEY) next to the STARK member seed's, in L9's domain table.
+l0-wp09q src-tauri/src/lanes/l9/pqc_seal.rs
 
 # L0-WP05y IPFS private-object seal as a per-call choice (owner round 8; re-host of #1633 after
 # REVIEWER-T): storage_add takes `private`; the Files tab seals, the group share does not (so
