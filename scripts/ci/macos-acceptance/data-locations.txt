@@ -1,10 +1,13 @@
 # created: 2026-10-27 | branch: rc52/macos-acceptance | author: Larry Klosowski + Claude Opus 5.5 (MAC lane)
 # status: active (RC52 WP-H-MACOS). Where Citrate Core may keep files under HOME on macOS. A file of
 # Citrate's anywhere else fails data.locations (in the run's isolated HOME) or
-# uninstall.outside_files (outside the run dir). One per line: <path relative to HOME> | <why>.
+# uninstall.outside_files (outside the run dir). One per line: <path relative to HOME> | <why>, or
+# $DARWIN_USER_TEMP_DIR/<path> | <why> and $DARWIN_USER_CACHE_DIR/<path> | <why> for the per-user
+# temp and cache folders macOS gives every app (getconf; outside HOME, checked by
+# uninstall.outside_files only). A * stands for any characters inside one path segment.
 # The first four are the app's own roots (src-tauri/src/local_data.rs app_roots, which "Delete
 # local data" removes); scripts/ci/macos-acceptance.test.mjs fails if app_roots changes without
-# this list. The last four are written by macOS on the app's behalf.
+# this list. The next four are written by macOS on the app's behalf.
 Library/Application Support/ai.citrate.core     | Tauri app_data_dir, app_local_data_dir, app_config_dir: wallet vault, node data, IPFS repo, models, settings
 Library/Caches/ai.citrate.core                  | Tauri app_cache_dir (WebKit also caches here)
 Library/Logs/ai.citrate.core                    | Tauri app_log_dir
@@ -13,3 +16,15 @@ Library/HTTPStorages/ai.citrate.core            | NSURLSession cookies and HSTS 
 Library/HTTPStorages/ai.citrate.core.binarycookies | NSURLSession cookie file (macOS)
 Library/Preferences/ai.citrate.core.plist       | NSUserDefaults (window state), written by cfprefsd (macOS)
 Library/Saved Application State/ai.citrate.core.savedState | window restoration (macOS)
+#
+# Outside ~/Library (2026-12-12, MAC-ACCEPT on the 0.6.0 RC 884082c3; first seen by the RC's
+# unsigned smoke, release run 48949007623). Owner, then purpose:
+Citrate Workspace                               | citrate-core (L1-WP21, owner answer L1-Q5; new in 0.6.0): the member's default agent workspace, made 0700 on a fresh install and granted to the agent (src-tauri/src/lanes/l1/workspace_default.rs WORKSPACE_DIR_NAME, hermes_setup.rs workspace_on_first_run). Member content: "Delete local data" and uninstall leave it
+.citrate/models                                 | citrate-chain node sidecar (binaries/citrate): created empty at node start by core/mcp/src/gguf_engine.rs GGUFEngineConfig::default + create_dir_all (via execution.rs, MCPService::new in node/src/main.rs), at the 0.5.9 node pin 68434069 as at the 0.6.0 pin db6981ac. Core never reads it (its models are in Application Support/ai.citrate.core/models). ~/.citrate itself passes only as this folder's parent
+$DARWIN_USER_TEMP_DIR/citrate-core-*            | citrate-core: the owner-only folder the node and memory storage key files are handed over in (src-tauri/src/node.rs storage_key_path, memory.rs store_key_path; per install, named by install_key_id). The key files are removed at stop; the folder stays until macOS clears the temp folder
+$DARWIN_USER_TEMP_DIR/ai.citrate.core           | macOS for the webview: the app's temporary folder (WebKit/JavaScriptCoreDebug, MediaCache, ModelElement); cleared by macOS
+$DARWIN_USER_TEMP_DIR/com.apple.WebKit.Networking+citrate_core-* | macOS: temp folder of the webview's WebKit networking process, named after the app's executable (BlobRegistryFiles); cleared by macOS
+$DARWIN_USER_TEMP_DIR/com.apple.WebKit.WebContent+citrate_core-* | macOS: temp folder of the webview's WebKit content process, named after the app's executable; cleared by macOS
+$DARWIN_USER_CACHE_DIR/ai.citrate.core          | macOS: the app's per-user cache (Metal shader cache com.apple.metalfe)
+$DARWIN_USER_CACHE_DIR/com.apple.WebKit.Networking+citrate_core-* | macOS: cache folder of the webview's WebKit networking process
+$DARWIN_USER_CACHE_DIR/com.apple.WebKit.WebContent+citrate_core-* | macOS: cache of the webview's WebKit content process (Metal shader caches com.apple.metal, com.apple.metalfe)

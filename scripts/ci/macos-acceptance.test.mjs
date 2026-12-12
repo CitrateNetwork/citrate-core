@@ -19,6 +19,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
+import vm from "node:vm";
 import * as H from "./macos-acceptance.mjs";
 
 const here = path.dirname(fileURLToPath(import.meta.url));
@@ -453,6 +454,83 @@ describe("data locations", () => {
     expect(o.undocumented).toEqual(["/private/tmp/citrate-node.sock"]);
     expect(o.unrelated).toEqual(["/private/tmp/other", "/Users/citrate-tester/Library/Caches/x"]);
   });
+  it("parses $DARWIN_USER_TEMP_DIR / $DARWIN_USER_CACHE_DIR lines and * inside a segment, and refuses anything wider", () => {
+    const d = H.parseLocations("$DARWIN_USER_TEMP_DIR/citrate-core-* | key folder\n$DARWIN_USER_CACHE_DIR/ai.citrate.core | cache\n.citrate/models | node\n");
+    expect(d).toEqual([
+      { base: "DARWIN_USER_TEMP_DIR", prefix: "citrate-core-*", reason: "key folder" },
+      { base: "DARWIN_USER_CACHE_DIR", prefix: "ai.citrate.core", reason: "cache" },
+      { base: "HOME", prefix: ".citrate/models", reason: "node" },
+    ]);
+    for (const bad of ["$TMPDIR/x | other base", "$DARWIN_USER_TEMP_DIR/ | the whole folder", "$DARWIN_USER_TEMP_DIR | no path",
+      "$DARWIN_USER_TEMP_DIR/* | any", "Library/*/x | any segment", ".citrate/** | any", "$DARWIN_USER_TEMP_DIR/../x | escape"]) {
+      expect(() => H.parseLocations(bad + "\n"), bad).toThrow(/bad location/);
+    }
+  });
+  it("the 0.6.0 RC smoke's leftovers are each documented, and their neighbours are not (run 48949007623)", () => {
+    const iso = "/Users/runner/work/_temp/macacc/citrate-macos-acc-fPuCPB/run.8DRASm/home";
+    const T = "/private/var/folders/h1/3fttc54x7z3g2knkcdc1ckch0000gn/T";
+    const C = "/private/var/folders/h1/3fttc54x7z3g2knkcdc1ckch0000gn/C";
+    const dirs = { DARWIN_USER_TEMP_DIR: T, DARWIN_USER_CACHE_DIR: C };
+    // data.locations (the isolated HOME): the three paths the RC run failed on
+    const inHome = [`${iso}/.citrate`, `${iso}/Citrate Workspace`, `${iso}/.citrate/models`];
+    const h = H.evaluateLocations(inHome, [iso], doc, ["citrate", "ipfs"], [iso]);
+    expect(h).toMatchObject({ ok: true, documented: inHome, undocumented: [] });
+    // uninstall.outside_files: the 18 macOS temp and cache paths of that run (the other two were
+    // the harness's own marker, below)
+    const outside = [
+      `${T}/ai.citrate.core`, `${T}/citrate-core-fb35d45eb3372663`,
+      `${T}/com.apple.WebKit.Networking+citrate_core-17e47b4b28c78483`, `${T}/com.apple.WebKit.WebContent+citrate_core-17e47b4b28c78483`,
+      `${T}/com.apple.WebKit.Networking+citrate_core-17e47b4b28c78483/BlobRegistryFiles-78VhGWg9`,
+      `${T}/com.apple.WebKit.Networking+citrate_core-17e47b4b28c78483/BlobRegistryFiles-Tl2pwIhP`,
+      `${T}/com.apple.WebKit.Networking+citrate_core-17e47b4b28c78483/BlobRegistryFiles-aMeYD1OG`,
+      `${T}/ai.citrate.core/WebKit`, `${T}/ai.citrate.core/WebKit/JavaScriptCoreDebug`, `${T}/ai.citrate.core/WebKit/MediaCache`,
+      `${T}/ai.citrate.core/WebKit/ModelElement`, `${C}/ai.citrate.core`,
+      `${C}/com.apple.WebKit.Networking+citrate_core-17e47b4b28c78483`, `${C}/com.apple.WebKit.WebContent+citrate_core-17e47b4b28c78483`,
+      `${C}/com.apple.WebKit.WebContent+citrate_core-17e47b4b28c78483/com.apple.WebKit.WebContent`,
+      `${C}/com.apple.WebKit.WebContent+citrate_core-17e47b4b28c78483/com.apple.WebKit.WebContent/com.apple.metal`,
+      `${C}/com.apple.WebKit.WebContent+citrate_core-17e47b4b28c78483/com.apple.WebKit.WebContent/com.apple.metalfe`,
+      `${C}/ai.citrate.core/com.apple.metalfe`,
+    ];
+    const roots = ["/Users/runner", "/private/tmp", T, C];
+    const o = H.evaluateLocations(outside, ["/Users/runner"], doc, ["citrate", "ipfs"], roots, dirs);
+    expect(o).toMatchObject({ ok: true, undocumented: [] });
+    expect(o.documented).toHaveLength(18);
+    // neighbours stay undocumented: other names in the same folders, the HOME data of the app
+    // outside its documented folders, and the macOS folders when getconf gave nothing (fail closed)
+    const near = [`${T}/citrate-node.sock`, `${T}/ai.citrate.core-other/x`, `${C}/citrate-core-x`, `${T}/com.apple.WebKit.GPU+citrate_core-1`,
+      `${iso}/.citrate/wallet`, `${iso}/.citrate/models-old`, `${iso}/Citrate Workspace2`];
+    const n = H.evaluateLocations(near, [iso], doc, ["citrate", "ipfs"], [iso, T, C], dirs);
+    expect(n.documented).toEqual([]);
+    expect(n.undocumented).toEqual(near);
+    expect(H.evaluateLocations(outside, ["/Users/runner"], doc, ["citrate"], roots).undocumented).toEqual(outside);
+    // a $DARWIN location never matches under HOME, a HOME one never under a macOS folder
+    expect(H.evaluateLocations([`${iso}/ai.citrate.core`], [iso], doc, [], [iso]).ok).toBe(false);
+    expect(H.evaluateLocations([`${T}/Library/Logs/ai.citrate.core/x`], [iso], doc, [], [T], dirs).ok).toBe(false);
+  });
+  it("locationMatch: in, parent (a folder holding the location) or nothing", () => {
+    expect(H.locationMatch("/h/.citrate/models/x.gguf", "/h", ".citrate/models")).toBe("in");
+    expect(H.locationMatch("/h/.citrate/models", "/h", ".citrate/models")).toBe("in");
+    expect(H.locationMatch("/h/.citrate", "/h", ".citrate/models")).toBe("parent");
+    expect(H.locationMatch("/h/.citrate/keystore", "/h", ".citrate/models")).toBe(null);
+    expect(H.locationMatch("/h", "/h", ".citrate/models")).toBe(null);
+    expect(H.locationMatch("/other/.citrate/models", "/h", ".citrate/models")).toBe(null);
+    expect(H.locationMatch("/t/citrate-core-ab12/storage.key", "/t", "citrate-core-*")).toBe("in");
+    expect(H.locationMatch("/t/citrate-core", "/t", "citrate-core-*")).toBe(null);
+    expect(H.locationMatch("/t/x/citrate-core-1", "/t", "citrate-core-*")).toBe(null);
+    expect(H.locationMatch("/t/com.apple.WebKit.Networking+citrate_core-1", "/t", "com.apple.WebKit.Networking+citrate_core-*")).toBe("in");
+    expect(H.locationMatch("/t/com.apple.WebKit.NetworkingXcitrate_core-1", "/t", "com.apple.WebKit.Networking+citrate_core-*")).toBe(null);
+  });
+  it("the harness's own test-machine marker is set apart by exact path, never as a subtree", () => {
+    const marker = H.hostsFilePath("/Users/runner");
+    const found = ["/Users/runner/.config", "/Users/runner/.config/citrate", marker, "/Users/runner/.config/citrate/other"];
+    expect(H.splitHarnessOwn(found, marker)).toEqual({
+      own: ["/Users/runner/.config/citrate", marker],
+      kept: ["/Users/runner/.config", "/Users/runner/.config/citrate/other"],
+    });
+    // what is kept is still judged: a file of the app next to the marker fails
+    const r = H.evaluateLocations(H.splitHarnessOwn(found, marker).kept, ["/Users/runner"], doc, [], ["/Users/runner"]);
+    expect(r.undocumented).toEqual(["/Users/runner/.config/citrate/other"]);
+  });
   it("attributes by name: citrate anywhere, or a sidecar name or .ipfs as a path segment", () => {
     expect(H.isCitratePath("/u/.ipfs/config", [])).toBe(true);
     expect(H.isCitratePath("/tmp/hermes/x", ["hermes"])).toBe(true);
@@ -839,17 +917,72 @@ describe("verdict", () => {
     }
     expect(new Set(modes.map((m) => m.mode)).size).toBe(modes.length);
   });
-  it("the stand-in app is valid bash and its sidecar is plain C (no shell, no Citrate code)", () => {
-    const r = spawnSync("bash", ["-n"], { input: H.STAND_IN_APP, encoding: "utf8" });
+  it("the stand-in script is valid bash and its sidecar is plain C (no shell, no Citrate code)", () => {
+    const r = spawnSync("bash", ["-n"], { input: H.STAND_IN_SCRIPT, encoding: "utf8" });
     expect(r.status, r.stderr).toBe(0);
-    expect(H.STAND_IN_APP).toMatch(/^#!\/bin\/bash\n/);
+    expect(H.STAND_IN_SCRIPT).toMatch(/^#!\/bin\/bash\n/);
     for (const m of H.SELF_TEST_MODES.filter((x) => x.run === "full" && x.mode !== "good")) {
-      expect(H.STAND_IN_APP, m.mode).toMatch(new RegExp(`"\\$MODE" !?= ${m.mode}\\b`));
+      expect(H.STAND_IN_SCRIPT, m.mode).toMatch(new RegExp(`"\\$MODE" !?= ${m.mode}\\b`));
     }
     // leak mode leaks on the first quit only, so it breaks quit.clean and not the later reap.quit
-    expect(H.STAND_IN_APP).toMatch(/"\$MODE" = leak \] && \[ ! -f "\$HOME\/\.selftest-leaked" \]/);
+    expect(H.STAND_IN_SCRIPT).toMatch(/"\$MODE" = leak \] && \[ ! -f "\$HOME\/\.selftest-leaked" \]/);
+    // the script records its own pid, so a launch after the Cocoa main was killed (reap) stops
+    // the orphaned script too; its quit trap skips itself
+    expect(H.STAND_IN_SCRIPT).toMatch(/^echo \$\$ > "\$PF"$/m);
+    expect(H.STAND_IN_SCRIPT).toMatch(/\[ "\$p" = "\$\$" \] && continue/);
+    // the sidecars run from a resolved Contents/MacOS path: ps shows that path, and the harness
+    // attributes a sidecar to the app by it (a "Resources/../MacOS" path is not inside MacOS)
+    expect(H.STAND_IN_SCRIPT).toContain('D="$(cd "$R/../MacOS" && pwd)"');
+    expect(H.STAND_IN_SCRIPT).not.toMatch(/\.\.\/MacOS\/(citrate|ipfs)/);
     expect(H.STAND_IN_SIDECAR_C).toMatch(/int main\(int argc, char \*\*argv\)/);
     expect(H.STAND_IN_SIDECAR_C).not.toMatch(/system\(|exec[lv]p?\(/);
+  });
+});
+
+// ------------------------------------------------------------------ quit request (JXA)
+// The JXA ObjC bridge is emulated here in both forms: a no-argument method read as a property
+// (reading it sends the message: macOS 15, the 0.6.0 RC smoke) and as a function.
+describe("quit request (NSRunningApplication.terminate through JXA)", () => {
+  const runJxa = (src, { nil = false, bridge = "property", answer = true } = {}) => {
+    const seen = { sent: 0, pid: null };
+    const a = { isNil: () => nil };
+    const send = () => { seen.sent++; return answer; };
+    if (bridge === "property") Object.defineProperty(a, "terminate", { get: send });
+    else a.terminate = send;
+    const ctx = vm.createContext({
+      ObjC: { import: () => undefined },
+      $: { NSRunningApplication: { runningApplicationWithProcessIdentifier: (pid) => { seen.pid = pid; return a; } } },
+    });
+    return { out: vm.runInContext(src, ctx), ...seen };
+  };
+  it("sends -terminate exactly once and says sent, whichever way the bridge hands it back", () => {
+    for (const bridge of ["property", "function"]) {
+      expect(runJxa(H.quitScript(4386), { bridge }), bridge).toEqual({ out: "sent", sent: 1, pid: 4386 });
+      expect(runJxa(H.quitScript(4386), { bridge, answer: false }), bridge).toEqual({ out: "refused", sent: 1, pid: 4386 });
+      expect(runJxa(H.quitScript(4386), { bridge, nil: true }), bridge).toEqual({ out: "none", sent: 0, pid: 4386 });
+    }
+  });
+  it("the RC's script failed exactly as the smoke did under the property bridge (the regression this guards)", () => {
+    const rc = `ObjC.import("AppKit"); var a = $.NSRunningApplication.runningApplicationWithProcessIdentifier(4386); a.isNil() ? "none" : (a.terminate() ? "sent" : "refused")`;
+    expect(() => runJxa(rc, { bridge: "property" })).toThrow(/a\.terminate is not a function/);
+  });
+  it("takes only a real pid (it is put into the script)", () => {
+    for (const bad of [0, 1, -5, 1.5, NaN, "123", "1); evil()"]) expect(() => H.quitScript(bad), String(bad)).toThrow(/bad pid/);
+  });
+  it("the harness quits the real app and the stand-in through it, with no other quit path", () => {
+    const src = read(path.join(here, "macos-acceptance.mjs"));
+    expect(src).toContain('rn.mut("osascript", ["-l", "JavaScript", "-e", quitScript(pid)])');
+    expect(src).not.toMatch(/quitMethod === "term"|quitMethod: "term"|SIGTERM \(stand-in only\)/);
+    // the stand-in is a Cocoa app (an NSRunningApplication), so the self-test exercises this path
+    expect(H.STAND_IN_APP_M).toMatch(/#import <AppKit\/AppKit\.h>/);
+    expect(H.STAND_IN_APP_M).toMatch(/\[NSApplication sharedApplication\]/);
+    expect(H.STAND_IN_APP_M).toMatch(/\[app run\]/);
+    expect(H.STAND_IN_APP_M).toMatch(/applicationWillTerminate:/);
+    expect(H.STAND_IN_APP_M).toMatch(/posix_spawn\(&script_pid, "\/bin\/bash"/);
+    expect(H.STAND_IN_APP_M).toContain('@"stand-in.sh"');
+    expect(H.STAND_IN_APP_M).not.toMatch(/system\(|exec[lv]p?\(|popen\(/);
+    expect(src).toContain('fs.copyFileSync(sc.app, path.join(mac, "Citrate Core"))');
+    expect(src).toContain('fs.writeFileSync(path.join(res, "stand-in.sh"), STAND_IN_SCRIPT, { mode: 0o755 })');
   });
 });
 
@@ -919,6 +1052,18 @@ describe("tripwires", () => {
     for (const p of ["Library/Application Support/ai.citrate.core", "Library/Caches/ai.citrate.core", "Library/Logs/ai.citrate.core", "Library/WebKit/ai.citrate.core"]) {
       expect(doc).toContain(p);
     }
+  });
+  it("the folders the app makes outside ~/Library are documented (workspace, storage-key runtime folder)", () => {
+    const doc = H.parseLocations(read(path.join(here, "macos-acceptance", "data-locations.txt")));
+    const ws = /pub const WORKSPACE_DIR_NAME: &str = "([^"]+)";/.exec(read(path.join(repo, "src-tauri", "src", "lanes", "l1", "workspace_default.rs")));
+    expect(ws).not.toBeNull();
+    expect(doc.filter((d) => d.base === "HOME").map((d) => d.prefix)).toContain(ws[1]);
+    const node = read(path.join(repo, "src-tauri", "src", "node.rs"));
+    const mem = read(path.join(repo, "src-tauri", "src", "memory.rs"));
+    expect(node).toMatch(/\.join\(format!\("citrate-core-\{\}", install_key_id\(&self\.data_dir\)\)\)/);
+    expect(mem).toMatch(/"citrate-core-\{\}",\s*crate::node::install_key_id\(&mem_dir\)/);
+    expect(node).toMatch(/libc::_CS_DARWIN_USER_TEMP_DIR/);
+    expect(doc).toContainEqual(expect.objectContaining({ base: "DARWIN_USER_TEMP_DIR", prefix: "citrate-core-*" }));
   });
   it("the harness's bundle id, product and spec follow the app and the release workflow", () => {
     const conf = JSON.parse(read(path.join(repo, "src-tauri", "tauri.conf.json")));
