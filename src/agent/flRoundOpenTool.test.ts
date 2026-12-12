@@ -1,9 +1,12 @@
-// 0.5.4 Hermes x FL WP-H5: fl_round_open_propose. The r1007 state goes through the store's real
-// handleTool with the shipped address book; the 0.6.0 states (test-only: WorkMarket pinned, the gate
+// 0.5.4 Hermes x FL WP-H5: fl_round_open_propose. The r1007 state (the fixture book) and the
+// shipped TOK1B state go through the store's real handleTool; the 0.6.0 states (test-only: WorkMarket pinned, the gate
 // open, a binding) drive the module. Drafts and bindings here are TEST-ONLY fixtures.
 import { describe, it, expect, vi, afterEach, beforeEach } from "vitest";
 import { decodeFunctionData, toFunctionSelector, type Hex } from "viem";
-import realBook from "../../src-tauri/addresses/40204.json";
+import shippedBook from "../../src-tauri/addresses/40204.json";
+// The r1007 book as 0.5.x shipped it (no WorkMarket): the not-live state. The shipped TOK1B book
+// (0.6.0) pins WorkMarket and FederatedRoundLedger.
+import realBook from "../fl/fixtures/r1007-book.json";
 import { store } from "../shell/store";
 import { bridge } from "../bridge";
 import { AGENT_TOOLS, READ_ONLY_AGENT_TOOLS, type ToolCall } from "./harness";
@@ -12,6 +15,17 @@ import { runFlRoundOpen, type FlRoundOpenDeps } from "./flRoundOpenTool";
 import { readFlNetworkState, type FlReads } from "../fl/networkState";
 import { OPEN_NEEDS_BINDING, OPEN_SIGNATURE, WORK_MARKET_OPEN_ABI, saveRoundDraft } from "../fl/roundDraft";
 import { FILLED_DRAFT, ROUND_BINDING, payoutsOpenNetwork } from "../fl/fixtures/market";
+import { OPEN_NEXT_UPDATE } from "../fl/joinAvailability";
+// The open is an FL write. These tests drive the tool where this build can send it (an EOA network
+// or the release with the PQ send path); the shipped TOK1B profile cannot (PQ_FL_SEND_IN_BUILD
+// false), which "refuses with the next-update words" covers by turning the flag off.
+const sendFlag = vi.hoisted(() => ({ available: true }));
+vi.mock("../fl/joinAvailability", async (orig) => {
+  const m = await orig<typeof import("../fl/joinAvailability")>();
+  const f = () => sendFlag.available;
+  return { ...m, flSendAvailable: f, flJoinAvailable: f, flOpenAvailable: f };
+});
+
 
 const call: ToolCall = { id: "c1", name: "fl_round_open_propose", arguments: "{}" };
 const noop = () => {};
@@ -44,12 +58,23 @@ describe("fl_round_open_propose", () => {
     expect(annotationFor("fl_round_open_propose")).toEqual({ effect: "spend", trust: "trusted" });
   });
 
-  it("on this network says group rounds are not live, keeps the draft and proposes nothing (handleTool)", async () => {
+  it("on the r1007 book says group rounds are not live, keeps the draft and proposes nothing (handleTool)", async () => {
+    vi.spyOn(store, "flNetworkState").mockImplementation(() => readFlNetworkState(realBook, reads));
     saveRoundDraft({ ...FILLED_DRAFT });
     const propose = vi.spyOn(store, "proposeContractCall");
     const out = await store.handleTool(call, "m1", noop);
     expect(out).toMatch(/Group rounds not live yet\. WorkMarket is not available yet on this network/);
     expect(out).toContain("The draft stays saved");
+    expect(propose).not.toHaveBeenCalled();
+  });
+
+  it("on this network (the shipped TOK1B book, payouts open) it goes past the rounds check to the role check, and proposes nothing (handleTool)", async () => {
+    vi.spyOn(store, "flNetworkState").mockImplementation(() => readFlNetworkState(shippedBook, reads));
+    saveRoundDraft({ ...FILLED_DRAFT });
+    const propose = vi.spyOn(store, "proposeContractCall");
+    const out = await store.handleTool(call, "m1", noop);
+    expect(out).not.toMatch(/Group rounds not live yet/);
+    expect(out).toBe("You are not on this group's live roster. Only owners and admins can open a round (WorkMarket does not check this, so the app does). Nothing was proposed.");
     expect(propose).not.toHaveBeenCalled();
   });
 
@@ -119,6 +144,20 @@ describe("fl_round_open_propose", () => {
     expect(intent.calldata.slice(0, 10)).toBe(toFunctionSelector(OPEN_SIGNATURE));
     expect(decodeFunctionData({ abi: WORK_MARKET_OPEN_ABI, data: intent.calldata as Hex }).args[0]).toMatchObject({ requirementsCid: "bafkreifixture", maxWorkers: 8 });
     expect(out.result).toMatch(/600(\.0+)? SALT escrowed.*HIC-1.*Hermes cannot sign it/);
+  });
+
+  // Go-day (lead 2026-12-11): where this build cannot send the open, nothing is proposed and the
+  // tool says it arrives in the next update.
+  it("refuses with the next-update words where this build cannot send the open, proposing nothing", async () => {
+    sendFlag.available = false;
+    try {
+      const propose = vi.fn(async () => ({ proposed: true }));
+      const out = await runFlRoundOpen(deps({ propose }));
+      expect(propose).not.toHaveBeenCalled();
+      expect(out.result).toContain(OPEN_NEXT_UPDATE);
+    } finally {
+      sendFlag.available = true;
+    }
   });
 
   it("reports core's refusal before the card in its own words", async () => {

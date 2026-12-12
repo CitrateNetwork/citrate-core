@@ -421,8 +421,11 @@ fn nothing_is_authorized_while_work_market_is_not_pinned() {
         ),
         Decision::Within { .. }
     ));
-    // This build's address book carries no WorkMarket (r1007): the command answers Unavailable.
-    assert_eq!(crate::addresses::work_market(), None);
+    // This build's address book (TOK1B) pins WorkMarket: the command evaluates the facts.
+    assert_eq!(
+        crate::addresses::work_market(),
+        Some("0x8e7669f170bd20df8af7f6d73a36873d85ad6bb3")
+    );
 }
 
 #[test]

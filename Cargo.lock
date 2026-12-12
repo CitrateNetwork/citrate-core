@@ -125,6 +125,12 @@ dependencies = [
 ]
 
 [[package]]
+name = "allocator-api2"
+version = "0.2.21"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "683d7910e743518b0e34f1186f92494becacb047c7b6bf616c96772180fef923"
+
+[[package]]
 name = "android_system_properties"
 version = "0.1.5"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -201,7 +207,7 @@ dependencies = [
  "ark-std",
  "derivative",
  "hashbrown 0.13.2",
- "itertools",
+ "itertools 0.10.5",
  "num-traits",
  "zeroize",
 ]
@@ -218,8 +224,8 @@ dependencies = [
  "ark-std",
  "derivative",
  "digest 0.10.7",
- "itertools",
- "num-bigint",
+ "itertools 0.10.5",
+ "num-bigint 0.4.8",
  "num-traits",
  "paste",
  "rustc_version",
@@ -242,7 +248,7 @@ version = "0.4.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "7abe79b0e4288889c4574159ab790824d0033b9fdcb2a112a3182fac2e514565"
 dependencies = [
- "num-bigint",
+ "num-bigint 0.4.8",
  "num-traits",
  "proc-macro2",
  "quote",
@@ -283,7 +289,7 @@ dependencies = [
  "ark-serialize-derive",
  "ark-std",
  "digest 0.10.7",
- "num-bigint",
+ "num-bigint 0.4.8",
 ]
 
 [[package]]
@@ -563,7 +569,7 @@ dependencies = [
  "bitflags 2.13.0",
  "cexpr",
  "clang-sys",
- "itertools",
+ "itertools 0.10.5",
  "log",
  "prettyplease",
  "proc-macro2",
@@ -590,7 +596,7 @@ dependencies = [
  "regex",
  "rustc-hash",
  "shlex 2.0.1",
- "syn 2.0.118",
+ "syn 3.0.10",
 ]
 
 [[package]]
@@ -601,7 +607,6 @@ checksum = "db40d3dfbeab4e031d78c844642fa0caa0b0db11ce1607ac9d2986dff1405c69"
 dependencies = [
  "bs58",
  "hmac 0.12.1",
- "k256",
  "rand_core 0.6.4",
  "ripemd",
  "secp256k1",
@@ -989,7 +994,7 @@ dependencies = [
 [[package]]
 name = "citrate-commd"
 version = "0.1.0"
-source = "git+https://github.com/CitrateNetwork/citrate-chain.git?rev=68434069de707e8454a1313a1f2e20ba449300f5#68434069de707e8454a1313a1f2e20ba449300f5"
+source = "git+https://github.com/CitrateNetwork/citrate-chain.git?rev=db6981ac668b3235fa982be22d0b082db23b617d#db6981ac668b3235fa982be22d0b082db23b617d"
 dependencies = [
  "ark-bn254",
  "ark-crypto-primitives",
@@ -1033,6 +1038,7 @@ dependencies = [
  "citrate-commd",
  "citrate-components",
  "citrate-core-kit",
+ "citrate-membership-prover",
  "citrate-pqc",
  "citrate-templates",
  "citrate-wallet-core",
@@ -1118,6 +1124,20 @@ dependencies = [
 ]
 
 [[package]]
+name = "citrate-membership-prover"
+version = "0.1.0"
+dependencies = [
+ "citrate-stark",
+ "hex",
+ "rand 0.8.7",
+ "rayon",
+ "serde",
+ "serde_json",
+ "sha3 0.10.9",
+ "zeroize",
+]
+
+[[package]]
 name = "citrate-pqc"
 version = "0.1.0"
 source = "git+https://github.com/CitrateNetwork/citrate-pqc?rev=37b956ce7364836b508334784d7fcdda5264621a#37b956ce7364836b508334784d7fcdda5264621a"
@@ -1143,6 +1163,34 @@ dependencies = [
 ]
 
 [[package]]
+name = "citrate-stark"
+version = "0.1.0"
+source = "git+https://github.com/CitrateNetwork/citrate-chain.git?rev=db6981ac668b3235fa982be22d0b082db23b617d#db6981ac668b3235fa982be22d0b082db23b617d"
+dependencies = [
+ "p3-air",
+ "p3-challenger",
+ "p3-commit",
+ "p3-dft",
+ "p3-field",
+ "p3-fri",
+ "p3-keccak",
+ "p3-koala-bear",
+ "p3-matrix",
+ "p3-maybe-rayon",
+ "p3-merkle-tree",
+ "p3-poseidon2",
+ "p3-poseidon2-air",
+ "p3-security",
+ "p3-symmetric",
+ "p3-uni-stark",
+ "postcard",
+ "rand 0.10.4",
+ "serde",
+ "tiny-keccak",
+ "zeroize",
+]
+
+[[package]]
 name = "citrate-templates"
 version = "0.1.0"
 dependencies = [
@@ -1155,7 +1203,7 @@ dependencies = [
 [[package]]
 name = "citrate-wallet-core"
 version = "0.4.0"
-source = "git+https://github.com/CitrateNetwork/citrate-chain.git?rev=68434069de707e8454a1313a1f2e20ba449300f5#68434069de707e8454a1313a1f2e20ba449300f5"
+source = "git+https://github.com/CitrateNetwork/citrate-chain.git?rev=db6981ac668b3235fa982be22d0b082db23b617d#db6981ac668b3235fa982be22d0b082db23b617d"
 dependencies = [
  "anyhow",
  "base64 0.22.1",
@@ -1164,9 +1212,10 @@ dependencies = [
  "ed25519-dalek 2.2.0",
  "hex",
  "hmac 0.12.1",
- "k256",
+ "libcrux-ml-dsa",
  "rand 0.8.7",
  "rlp",
+ "secp256k1",
  "serde",
  "serde_json",
  "sha2 0.10.9",
@@ -1211,6 +1260,15 @@ name = "cmov"
 version = "0.5.4"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "0c9ea0ac24bc397ab3c98583a3c9ba74fa56b09a4449bbe172b9b1ddb016027a"
+
+[[package]]
+name = "cobs"
+version = "0.3.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "0fa961b519f0b462e3a3b4a34b64d119eeaca1d59af726fe450bbba07a9fc0a1"
+dependencies = [
+ "thiserror 2.0.18",
+]
 
 [[package]]
 name = "combine"
@@ -1438,6 +1496,25 @@ name = "crossbeam-channel"
 version = "0.5.16"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "d85363c37faeca707aef026efa9f3b34d077bce547e48f770770625c6013679e"
+dependencies = [
+ "crossbeam-utils",
+]
+
+[[package]]
+name = "crossbeam-deque"
+version = "0.8.8"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "622f3fc73690be383c7214310406f28a90e6edeadc3cea882f9d71e495b9711a"
+dependencies = [
+ "crossbeam-epoch",
+ "crossbeam-utils",
+]
+
+[[package]]
+name = "crossbeam-epoch"
+version = "0.9.21"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "dc74980687109a3b14c72fd458107bf0baa1da1a1a805e178d15501ba9b86d9d"
 dependencies = [
  "crossbeam-utils",
 ]
@@ -2003,6 +2080,18 @@ name = "embed_plist"
 version = "1.2.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "4ef6b89e5b37196644d8796de5268852ff179b44e96276cf4290264843743bb7"
+
+[[package]]
+name = "embedded-io"
+version = "0.4.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "ef1a6892d9eef45c8fa6b9e0086428a2cca8491aca8f787c534a3d6d0bcb3ced"
+
+[[package]]
+name = "embedded-io"
+version = "0.6.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "edd0f118536f44f5ccd48bcb8b111bdc3de888b58c74639dfb034a357d0f206d"
 
 [[package]]
 name = "endi"
@@ -2673,6 +2762,11 @@ name = "hashbrown"
 version = "0.17.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "ed5909b6e89a2db4456e54cd5f673791d7eca6732202bbf2a9cc504fe2f9b84a"
+dependencies = [
+ "allocator-api2",
+ "equivalent",
+ "foldhash",
+]
 
 [[package]]
 name = "hax-lib"
@@ -2681,7 +2775,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "01a33cb227f97ee5c419064c31d7c55a7d895f28d8019ccdadc311cc036500c4"
 dependencies = [
  "hax-lib-macros 0.3.7",
- "num-bigint",
+ "num-bigint 0.4.8",
  "num-traits",
 ]
 
@@ -2692,7 +2786,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "fb3bfcfc915e894c331662e4ac76706b777a5956535ea24535f4df30da04b1bf"
 dependencies = [
  "hax-lib-macros 0.4.2",
- "num-bigint",
+ "num-bigint 0.4.8",
  "num-traits",
 ]
 
@@ -2936,7 +3030,7 @@ dependencies = [
  "js-sys",
  "log",
  "wasm-bindgen",
- "windows-core 0.61.2",
+ "windows-core 0.62.2",
 ]
 
 [[package]]
@@ -3164,6 +3258,15 @@ name = "itertools"
 version = "0.10.5"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "b0fd2260e829bddf4cb6ea802289de2f86d6a7a690192fbe91b3f46e0f2c8473"
+dependencies = [
+ "either",
+]
+
+[[package]]
+name = "itertools"
+version = "0.15.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "8b4baf93f58d4425749ca49a51c50ebab072c5df6994d08fed93541c331481dc"
 dependencies = [
  "either",
 ]
@@ -3602,6 +3705,12 @@ dependencies = [
 ]
 
 [[package]]
+name = "libm"
+version = "0.2.16"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "b6d2cec3eae94f9f509c767b45932f1ada8350c4bdb85af2fcab4a3c14807981"
+
+[[package]]
 name = "libredox"
 version = "0.1.18"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -3854,6 +3963,16 @@ name = "num-bigint"
 version = "0.4.8"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "c89e69e7e0f03bea5ef08013795c25018e101932225a656383bd384495ecc367"
+dependencies = [
+ "num-integer",
+ "num-traits",
+]
+
+[[package]]
+name = "num-bigint"
+version = "0.5.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "93e7820bc0a80a0238e650327316f929ba18d5be054b647490a3a6a339f3e7c0"
 dependencies = [
  "num-integer",
  "num-traits",
@@ -4206,6 +4325,290 @@ dependencies = [
 ]
 
 [[package]]
+name = "p3-air"
+version = "0.8.0"
+source = "git+https://github.com/CitrateNetwork/citrate-chain.git?rev=db6981ac668b3235fa982be22d0b082db23b617d#db6981ac668b3235fa982be22d0b082db23b617d"
+dependencies = [
+ "hashbrown 0.17.1",
+ "p3-field",
+ "p3-matrix",
+ "serde",
+ "thiserror 2.0.18",
+ "tracing",
+]
+
+[[package]]
+name = "p3-challenger"
+version = "0.8.0"
+source = "git+https://github.com/CitrateNetwork/citrate-chain.git?rev=db6981ac668b3235fa982be22d0b082db23b617d#db6981ac668b3235fa982be22d0b082db23b617d"
+dependencies = [
+ "p3-field",
+ "p3-keccak",
+ "p3-maybe-rayon",
+ "p3-symmetric",
+ "p3-util",
+ "thiserror 2.0.18",
+ "tracing",
+]
+
+[[package]]
+name = "p3-commit"
+version = "0.8.0"
+source = "git+https://github.com/CitrateNetwork/citrate-chain.git?rev=db6981ac668b3235fa982be22d0b082db23b617d#db6981ac668b3235fa982be22d0b082db23b617d"
+dependencies = [
+ "itertools 0.15.0",
+ "p3-dft",
+ "p3-field",
+ "p3-matrix",
+ "p3-maybe-rayon",
+ "p3-util",
+ "serde",
+ "thiserror 2.0.18",
+]
+
+[[package]]
+name = "p3-dft"
+version = "0.8.0"
+source = "git+https://github.com/CitrateNetwork/citrate-chain.git?rev=db6981ac668b3235fa982be22d0b082db23b617d#db6981ac668b3235fa982be22d0b082db23b617d"
+dependencies = [
+ "itertools 0.15.0",
+ "p3-field",
+ "p3-matrix",
+ "p3-maybe-rayon",
+ "p3-util",
+ "spin",
+ "tracing",
+]
+
+[[package]]
+name = "p3-field"
+version = "0.8.0"
+source = "git+https://github.com/CitrateNetwork/citrate-chain.git?rev=db6981ac668b3235fa982be22d0b082db23b617d#db6981ac668b3235fa982be22d0b082db23b617d"
+dependencies = [
+ "itertools 0.15.0",
+ "num-bigint 0.5.1",
+ "p3-maybe-rayon",
+ "p3-util",
+ "paste",
+ "rand 0.10.4",
+ "serde",
+ "tracing",
+]
+
+[[package]]
+name = "p3-fri"
+version = "0.8.0"
+source = "git+https://github.com/CitrateNetwork/citrate-chain.git?rev=db6981ac668b3235fa982be22d0b082db23b617d#db6981ac668b3235fa982be22d0b082db23b617d"
+dependencies = [
+ "itertools 0.15.0",
+ "p3-challenger",
+ "p3-commit",
+ "p3-dft",
+ "p3-field",
+ "p3-matrix",
+ "p3-maybe-rayon",
+ "p3-security",
+ "p3-util",
+ "rand 0.10.4",
+ "serde",
+ "spin",
+ "thiserror 2.0.18",
+ "tracing",
+]
+
+[[package]]
+name = "p3-keccak"
+version = "0.8.0"
+source = "git+https://github.com/CitrateNetwork/citrate-chain.git?rev=db6981ac668b3235fa982be22d0b082db23b617d#db6981ac668b3235fa982be22d0b082db23b617d"
+dependencies = [
+ "cpufeatures 0.3.1",
+ "p3-symmetric",
+ "p3-util",
+ "tiny-keccak",
+]
+
+[[package]]
+name = "p3-koala-bear"
+version = "0.8.0"
+source = "git+https://github.com/CitrateNetwork/citrate-chain.git?rev=db6981ac668b3235fa982be22d0b082db23b617d#db6981ac668b3235fa982be22d0b082db23b617d"
+dependencies = [
+ "p3-field",
+ "p3-mds",
+ "p3-monty-31",
+ "p3-poseidon1",
+ "p3-poseidon2",
+ "p3-symmetric",
+ "rand 0.10.4",
+]
+
+[[package]]
+name = "p3-matrix"
+version = "0.8.0"
+source = "git+https://github.com/CitrateNetwork/citrate-chain.git?rev=db6981ac668b3235fa982be22d0b082db23b617d#db6981ac668b3235fa982be22d0b082db23b617d"
+dependencies = [
+ "itertools 0.15.0",
+ "p3-field",
+ "p3-maybe-rayon",
+ "p3-util",
+ "rand 0.10.4",
+ "serde",
+ "tracing",
+]
+
+[[package]]
+name = "p3-maybe-rayon"
+version = "0.8.0"
+source = "git+https://github.com/CitrateNetwork/citrate-chain.git?rev=db6981ac668b3235fa982be22d0b082db23b617d#db6981ac668b3235fa982be22d0b082db23b617d"
+dependencies = [
+ "rayon",
+]
+
+[[package]]
+name = "p3-mds"
+version = "0.8.0"
+source = "git+https://github.com/CitrateNetwork/citrate-chain.git?rev=db6981ac668b3235fa982be22d0b082db23b617d#db6981ac668b3235fa982be22d0b082db23b617d"
+dependencies = [
+ "p3-dft",
+ "p3-field",
+ "p3-symmetric",
+ "p3-util",
+ "rand 0.10.4",
+]
+
+[[package]]
+name = "p3-merkle-tree"
+version = "0.8.0"
+source = "git+https://github.com/CitrateNetwork/citrate-chain.git?rev=db6981ac668b3235fa982be22d0b082db23b617d#db6981ac668b3235fa982be22d0b082db23b617d"
+dependencies = [
+ "itertools 0.15.0",
+ "p3-commit",
+ "p3-field",
+ "p3-matrix",
+ "p3-maybe-rayon",
+ "p3-symmetric",
+ "p3-util",
+ "rand 0.10.4",
+ "serde",
+ "spin",
+ "thiserror 2.0.18",
+ "tracing",
+]
+
+[[package]]
+name = "p3-monty-31"
+version = "0.8.0"
+source = "git+https://github.com/CitrateNetwork/citrate-chain.git?rev=db6981ac668b3235fa982be22d0b082db23b617d#db6981ac668b3235fa982be22d0b082db23b617d"
+dependencies = [
+ "itertools 0.15.0",
+ "num-bigint 0.5.1",
+ "p3-dft",
+ "p3-field",
+ "p3-matrix",
+ "p3-maybe-rayon",
+ "p3-mds",
+ "p3-poseidon1",
+ "p3-poseidon2",
+ "p3-symmetric",
+ "p3-util",
+ "rand 0.10.4",
+ "serde",
+ "spin",
+ "tracing",
+]
+
+[[package]]
+name = "p3-poseidon1"
+version = "0.8.0"
+source = "git+https://github.com/CitrateNetwork/citrate-chain.git?rev=db6981ac668b3235fa982be22d0b082db23b617d#db6981ac668b3235fa982be22d0b082db23b617d"
+dependencies = [
+ "p3-field",
+ "p3-mds",
+ "p3-symmetric",
+ "rand 0.10.4",
+]
+
+[[package]]
+name = "p3-poseidon2"
+version = "0.8.0"
+source = "git+https://github.com/CitrateNetwork/citrate-chain.git?rev=db6981ac668b3235fa982be22d0b082db23b617d#db6981ac668b3235fa982be22d0b082db23b617d"
+dependencies = [
+ "p3-field",
+ "p3-mds",
+ "p3-symmetric",
+ "p3-util",
+ "rand 0.10.4",
+ "thiserror 2.0.18",
+]
+
+[[package]]
+name = "p3-poseidon2-air"
+version = "0.8.0"
+source = "git+https://github.com/CitrateNetwork/citrate-chain.git?rev=db6981ac668b3235fa982be22d0b082db23b617d#db6981ac668b3235fa982be22d0b082db23b617d"
+dependencies = [
+ "p3-air",
+ "p3-field",
+ "p3-matrix",
+ "p3-maybe-rayon",
+ "p3-poseidon2",
+ "rand 0.10.4",
+ "thiserror 2.0.18",
+ "tracing",
+]
+
+[[package]]
+name = "p3-security"
+version = "0.8.0"
+source = "git+https://github.com/CitrateNetwork/citrate-chain.git?rev=db6981ac668b3235fa982be22d0b082db23b617d#db6981ac668b3235fa982be22d0b082db23b617d"
+dependencies = [
+ "libm",
+ "p3-air",
+ "p3-commit",
+ "p3-field",
+ "serde",
+ "thiserror 2.0.18",
+]
+
+[[package]]
+name = "p3-symmetric"
+version = "0.8.0"
+source = "git+https://github.com/CitrateNetwork/citrate-chain.git?rev=db6981ac668b3235fa982be22d0b082db23b617d#db6981ac668b3235fa982be22d0b082db23b617d"
+dependencies = [
+ "itertools 0.15.0",
+ "p3-field",
+ "p3-util",
+ "serde",
+ "thiserror 2.0.18",
+]
+
+[[package]]
+name = "p3-uni-stark"
+version = "0.8.0"
+source = "git+https://github.com/CitrateNetwork/citrate-chain.git?rev=db6981ac668b3235fa982be22d0b082db23b617d#db6981ac668b3235fa982be22d0b082db23b617d"
+dependencies = [
+ "itertools 0.15.0",
+ "p3-air",
+ "p3-challenger",
+ "p3-commit",
+ "p3-field",
+ "p3-matrix",
+ "p3-maybe-rayon",
+ "p3-security",
+ "p3-util",
+ "serde",
+ "thiserror 2.0.18",
+ "tracing",
+]
+
+[[package]]
+name = "p3-util"
+version = "0.8.0"
+source = "git+https://github.com/CitrateNetwork/citrate-chain.git?rev=db6981ac668b3235fa982be22d0b082db23b617d#db6981ac668b3235fa982be22d0b082db23b617d"
+dependencies = [
+ "p3-maybe-rayon",
+ "serde",
+]
+
+[[package]]
 name = "pango"
 version = "0.18.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -4498,6 +4901,18 @@ dependencies = [
  "opaque-debug",
  "universal-hash",
  "zeroize",
+]
+
+[[package]]
+name = "postcard"
+version = "1.2.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "5431b3dcfdf6d1985c87d11f267a171c0dec0a8cd544c6727b747d36365f1fca"
+dependencies = [
+ "cobs",
+ "embedded-io 0.4.0",
+ "embedded-io 0.6.1",
+ "serde",
 ]
 
 [[package]]
@@ -4862,6 +5277,26 @@ name = "raw-window-handle"
 version = "0.6.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "20675572f6f24e9e76ef639bc5552774ed45f1c30e2951e1e99c59888861c539"
+
+[[package]]
+name = "rayon"
+version = "1.12.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "fb39b166781f92d482534ef4b4b1b2568f42613b53e5b6c160e24cfbfa30926d"
+dependencies = [
+ "either",
+ "rayon-core",
+]
+
+[[package]]
+name = "rayon-core"
+version = "1.13.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "22e18b0f0062d30d4230b2e85ff77fdfe4326feb054b9783a3460d8435c8ab91"
+dependencies = [
+ "crossbeam-deque",
+ "crossbeam-utils",
+]
 
 [[package]]
 name = "rcgen"
@@ -5634,7 +6069,7 @@ version = "0.6.4"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "0d585997b0ac10be3c5ee635f1bab02d512760d14b7c468801ac8a01d9ae5f1d"
 dependencies = [
- "num-bigint",
+ "num-bigint 0.4.8",
  "num-traits",
  "thiserror 2.0.18",
  "time",
@@ -5743,6 +6178,15 @@ dependencies = [
  "gobject-sys",
  "libc",
  "system-deps",
+]
+
+[[package]]
+name = "spin"
+version = "0.12.3"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "0134f9043ed38b087ac4f7d4af44c79e2c9e5094421fe3164f435ce585953b10"
+dependencies = [
+ "lock_api",
 ]
 
 [[package]]
@@ -6400,7 +6844,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "32497e9a4c7b38532efcdebeef879707aa9f794296a4f0244f6f69e9bc8574bd"
 dependencies = [
  "fastrand",
- "getrandom 0.4.3",
+ "getrandom 0.3.4",
  "once_cell",
  "rustix",
  "windows-sys 0.61.2",

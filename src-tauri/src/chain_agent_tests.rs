@@ -80,30 +80,28 @@ fn optional_pins_are_read_only_when_well_formed() {
     );
 }
 
-/// Honest-state tripwire (flipped by HUP fan-out 6): the shipped book pins both registries, the
-/// addresses citrate-chain's canonical 40204 book names and `scripts/sync-addresses.py --rpc`
-/// found code at (2026-10-04; re-earned 2026-10-06 for the r1005 reroll, genesis 0x1dcfc490…,
-/// live eth_getCode 1,880 / 1,530 bytes). A reroll or redeploy that moves them fails this on purpose: the
-/// surface, the schedule and the anvil rehearsal must then be rechecked.
+/// Honest-state tripwire (flipped by HUP fan-out 6, flipped back by the TOK1B reroll): the
+/// TOK1B block-0 book (genesis-2026-12, genesis 0xe369690404ec) carries neither registry, so the
+/// shipped book pins neither. A redeploy that adds them fails this on purpose: the surface, the
+/// schedule and the anvil rehearsal must then be rechecked.
 #[test]
 fn the_shipped_book_pins_the_anchor_and_benchmark_registries() {
-    assert_eq!(
-        anchor_registry().as_deref(),
-        Some("0xab87534ef027b52bb6233e889f758767127bf47a")
-    );
-    assert_eq!(
-        benchmark_registry().as_deref(),
-        Some("0x1231b7629d7febd3bf24b0ce8788b944b10242c5")
-    );
+    assert_eq!(anchor_registry(), None);
+    assert_eq!(benchmark_registry(), None);
 }
 
-/// Pinned does not mean on: the member's settings still default to off, so the shipped book
-/// starts no schedule and shares nothing until the member turns a feature on.
+/// Without a pin nothing runs, whatever the settings say; with one, the member's settings still
+/// default to off, so the shipped book starts no schedule and shares nothing until the member
+/// turns a feature on.
 #[test]
 fn a_pinned_registry_changes_nothing_until_the_member_turns_it_on() {
     let off = ChainSettings::default();
     assert_eq!(
         anchor_gate(anchor_registry().as_deref(), &off),
+        AnchorGate::NotDeployed
+    );
+    assert_eq!(
+        anchor_gate(Some("0x00000000000000000000000000000000000000ab"), &off),
         AnchorGate::Off
     );
     assert!(!off.anchor_nightly && !off.share_benchmarks);

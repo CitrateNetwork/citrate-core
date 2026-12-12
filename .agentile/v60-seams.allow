@@ -417,6 +417,10 @@ l0-wp10o src/onboarding/checkoutInFlight.test.tsx
 # byte-identical across two build roots, and the ratchet fails until its expectation says "same".
 # The expectations file is LQ's; the LQ owner asked for this one line in this PR (LOG 04:15Z).
 l0-wp10r scripts/ci/lq/repro-expect.json
+# B-6 (2026-12-11, core #1689): the hermes row of L1's agents lock names the bundled sidecar commit, and
+# agent_auth_lock_tests::hermes_runs_over_acp_from_the_bundle_at_the_shipped_sidecar_commit holds it to
+# release/components.json, so the re-pin to agent-runtime e8008c36 moves it in the same PR.
+l0-wp10r release/agents.lock.json
 
 # L0-WP10n: L7-WP12 (#1287, PQ pairing session) carried as an L0 seam with the K6 wallet-key row
 # (kit/src/wallet_tests.rs, L0's): fleet_pairing.rs .sign( 2 -> 3 must land with the third call.
@@ -558,6 +562,12 @@ pr-1604 src/shell/actions/l3/auth.ts
 pr-1604 src/shell/flags.gen.ts
 pr-1604 src/shell/session/sensitiveData.test.ts
 pr-1604 src/shell/session/sensitiveData.ts
+
+# L0-WP09r the 0.6.0 TOK1B network cut, app-crate half (lead decision 2026-12-10: AR-L0-WP09r,
+# branch feat/v60-l0-wp09r-network-cut; supersedes core#1650). The in-app STARK membership prover
+# (B21) seals the member seed under its own L9 seal domain (MEMBER_SEED, CITRMSD, its own HKDF
+# info) next to the other app domains; one constant + its entry in the test-only DOMAINS list.
+l0-wp09r src-tauri/src/lanes/l9/pqc_seal.rs
 
 # L0-WP05z devnet QA flavour (owner ask 2026-12-09: test the 0.6.0 Core UI against a throwaway
 # devnet on the owner's Mac; supersedes core#1639). One constant per file moves from the literal

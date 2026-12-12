@@ -558,15 +558,30 @@ fn the_launch_after_a_completed_switch_keeps_the_dir_and_reports_nothing() {
 
 #[test]
 fn a_build_whose_new_genesis_is_not_set_leaves_the_r1005_install_untouched() {
-    // P2/P5: the real, unset genesis-2026-12 profile. No migration step runs.
+    // P2/P5: genesis-2026-12 as it was before the TOK1B cut (its genesis and bootnodes unset):
+    // the shipped profile is now set, so the unset state is built from the shipped file. No
+    // migration step runs.
     let root = scratch("unset");
     let app = install_v051_on_r1005(&root);
     let node_kr = MapKeyring::from_fixture("node-r1005.keyring.json");
     let custody_kr = MapKeyring::from_fixture("custody.keyring.json");
-    let unset = crate::network_profile::profile("genesis-2026-12")
-        .unwrap_or_else(|e| panic!("{e:?}"))
-        .ready();
-    assert!(unset.is_err(), "genesis-2026-12 is not set in this build");
+    assert!(
+        crate::network_profile::profile("genesis-2026-12")
+            .unwrap_or_else(|e| panic!("{e:?}"))
+            .ready()
+            .is_ok(),
+        "the TOK1B cut set genesis-2026-12"
+    );
+    let unset = crate::network_profile::shipped_profile_with("genesis-2026-12", |r| {
+        r["genesisHash"] = serde_json::Value::Null;
+        r["pending"]["genesisHash"] = serde_json::json!("recorded at the genesis cut");
+        r["bootnodes"] = serde_json::Value::Null;
+        r["pending"]["bootnodes"] =
+            serde_json::json!("chain team, from the bootnodes of the new genesis fleet (Join 7)");
+    })
+    .unwrap_or_else(|e| panic!("{e:?}"))
+    .ready();
+    assert!(unset.is_err(), "the pre-cut genesis-2026-12 is not set");
     let before = manifest(
         &app,
         &[

@@ -22,7 +22,22 @@ import { citrate } from "../chain";
 import { rpcHost } from "../network/profile";
 import book from "../../src-tauri/addresses/40204.json";
 
-export const VALIDATOR_REGISTRY = book.addresses.ValidatorRegistry as `0x${string}`;
+const BOOK = book.addresses as Record<string, string | undefined>;
+/**
+ * The validator registry the display reads, from the active network's book: ValidatorRegistryV2
+ * when the book has it (TOK1B), else ValidatorRegistry (r1006/r1007). Display only.
+ */
+export const VALIDATOR_REGISTRY = (BOOK.ValidatorRegistryV2 ?? BOOK.ValidatorRegistry ?? "") as `0x${string}`;
+/**
+ * True when the registry is ValidatorRegistryV2. V2 has none of the v1 views read here (isActive,
+ * validatorInfo, currentEpoch, activeSet, minStake, activeCount), so they are not sent to it: each
+ * such read fails with this reason and the display shows "—" (rule 2), never a reverted call.
+ */
+export const VALIDATOR_REGISTRY_IS_V2 = Boolean(BOOK.ValidatorRegistryV2);
+export const V2_HAS_NO_V1_VIEWS = "ValidatorRegistryV2 has no v1 validator views (isActive, validatorInfo, activeSet, minStake)";
+const v1Only = (what: string) => {
+  if (VALIDATOR_REGISTRY_IS_V2) throw new Error(`${what}: ${V2_HAS_NO_V1_VIEWS}`);
+};
 
 export const REGISTRY_ABI = [
   { type: "function", name: "isActive", stateMutability: "view", inputs: [{ type: "bytes32" }], outputs: [{ type: "bool" }] },
@@ -210,6 +225,7 @@ export function createChainReads(): ChainReads {
   return {
     async validatorActivation(pubkey) {
       const client = clientFor("the validator state");
+      v1Only("the validator state");
       const read = <F extends "isActive" | "validatorInfo" | "currentEpoch">(functionName: F, args?: readonly [`0x${string}`]) =>
         client.readContract({ address: VALIDATOR_REGISTRY, abi: REGISTRY_ABI, functionName, args } as never);
       const [isActive, info, epoch] = await Promise.all([
@@ -221,6 +237,7 @@ export function createChainReads(): ChainReads {
     },
     async validatorCounts() {
       const client = clientFor("the validator counts");
+      v1Only("the validator counts");
       const [set, epoch] = await Promise.all([
         client.readContract({ address: VALIDATOR_REGISTRY, abi: REGISTRY_ABI, functionName: "activeSet" }),
         client.readContract({ address: VALIDATOR_REGISTRY, abi: REGISTRY_ABI, functionName: "currentEpoch" }),
@@ -234,6 +251,7 @@ export function createChainReads(): ChainReads {
     },
     async minStakeWei() {
       const client = clientFor("the validator minimum stake");
+      v1Only("the validator minimum stake");
       return client.readContract({ address: VALIDATOR_REGISTRY, abi: REGISTRY_ABI, functionName: "minStake" });
     },
     async blockSeconds() {

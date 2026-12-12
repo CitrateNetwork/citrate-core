@@ -359,6 +359,11 @@ macro_rules! v60_commands_l0 {
             // SignatureCeremony; signs nothing here).
             agent_sbt::agent_sbt_status,
             agent_sbt::agent_sbt_mint,
+            // TOK1B B21: the in-app STARK membership identity (no command takes or returns the
+            // member seed; membership_stark module notes). There is no wallet-EOA mint command:
+            // the member mint is the PQAccount's sponsored UserOp (PQ-mandatory, owner R3.1).
+            lanes::l0::membership_stark::membership_stark_identity,
+            lanes::l0::membership_stark::membership_stark_identity_create,
             // IPFS — the bundled kubo daemon (artifact/model pin/add on 127.0.0.1:5001). Started
             // here; it stops with the app.
             ipfs::ipfs_start,

@@ -125,7 +125,10 @@ afterEach(() => {
 describe("the shipped r1006 profile", () => {
   it("is retired by the r1007 cut and keeps its values, so a 0.5.2 data dir on r1006 is still named", () => {
     const d = JSON.parse(fs.readFileSync(shippedProfiles, "utf8"));
-    expect(d.active).toBe("r1007");
+    // Since the TOK1B reroll (go-day F2) genesis-2026-12 is active and r1007 is retired too; r1006
+    // keeps the retirement the r1007 cut gave it.
+    expect(d.active).toBe("genesis-2026-12");
+    expect(d.profiles.r1007.retired).toMatch(/TOK1B/);
     expect(d.profiles.r1006.retired).toMatch(/r1007/);
     const before = JSON.parse(fs.readFileSync(realProfiles, "utf8")).profiles.r1006;
     expect({ ...d.profiles.r1006, retired: undefined }).toEqual({ ...before, retired: undefined });

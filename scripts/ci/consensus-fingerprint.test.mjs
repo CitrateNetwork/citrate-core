@@ -15,9 +15,11 @@ const here = path.dirname(fileURLToPath(import.meta.url));
 const REPO = path.join(here, "..", "..");
 const SCRIPT = path.join(here, "consensus-fingerprint.py");
 const FIXTURE = path.join(REPO, "fixtures", "consensus-fingerprint", "windows-98c513ec.json");
-const CUT = JSON.parse(fs.readFileSync(path.join(REPO, "release", "network-cut.json"), "utf8"));
-const BASE = CUT.chainRev;
-const WANT = CUT.consensusFingerprint;
+// The fixture is an r1007 node, so it is checked against the r1007 cut it was built for (chain
+// 68434069, fingerprint 0xa2f16115, the cut shipped until the TOK1B reroll of 2026-12-11), not
+// against whichever cut ships now: the TOK1B cut has no per-target node rev (one rev on every OS).
+const BASE = "68434069de707e8454a1313a1f2e20ba449300f5";
+const WANT = "0xa2f16115438794f0410b187c99a14e34";
 const python = ["python3", "python"].find((p) => spawnSync(p, ["--version"]).status === 0);
 
 const tmp = [];

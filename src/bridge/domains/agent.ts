@@ -22,7 +22,10 @@ export interface AgentDomain {
    * contract exposes none, so the Earning tab's sim validation/pinning/compute
    * split is NOT fabricated for live reads (Rule 1 / I-3).
    */
-  earnings(): Promise<{ claimableWei: string; walletAddress: string; contract: string }>;
+  // contract: the book's ContributionAccounting; absent on a network whose book has none (TOK1B).
+  // null: the active book has no ContributionAccounting, so earnings are not available on this
+  // network (core reads nothing).
+  earnings(): Promise<{ claimableWei: string; walletAddress: string; contract?: string } | null>;
   /**
    * CORE-C2-F-1 (@rule8) — the USER Claim button. Reads the REAL claimable
    * (`ContributionAccounting.claimable(addr)` eth_call), then EITHER bridges the

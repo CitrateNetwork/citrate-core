@@ -20,6 +20,7 @@ import { shortNet } from "../shell/netScope";
 import { OnChainSbtEmblem } from "../identity/SbtEmblem";
 import { BRIDGE_MODE } from "../bridge/mode";
 import { RegisteredAgents } from "../onboarding/AgentIdentityStep";
+import { StarkMembershipCard } from "../identity/StarkMembershipCard";
 import { readStakeSalt, readsValidatorRewards, saltFromWei, STAKE_NOT_READ, validatorDash } from "../shell/chainTruth";
 import { memberKeyRuleKey } from "../shell/store";
 import { rpcHost, CHAIN_ID_TEXT } from "../network/profile";
@@ -535,6 +536,9 @@ export function Wallet({ store, s }: SurfaceProps) {
               </span>
             </div>
           </div>
+
+          {/* TOK1B B21: the membership identity and STARK mint (core proves on this device). */}
+          {BRIDGE_MODE === "tauri" && s.signedIn && <StarkMembershipCard />}
 
           <div className="surface" style={{ display: "flex", flexDirection: "column" }}>
             <div style={{ padding: "12px 16px", borderBottom: "1px solid var(--line-1)", fontSize: 13.5, fontWeight: 500 }}>Registered agents</div>
