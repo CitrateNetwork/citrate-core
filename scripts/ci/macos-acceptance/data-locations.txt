@@ -25,6 +25,10 @@ $DARWIN_USER_TEMP_DIR/citrate-core-*            | citrate-core: the owner-only f
 $DARWIN_USER_TEMP_DIR/ai.citrate.core           | macOS for the webview: the app's temporary folder (WebKit/JavaScriptCoreDebug, MediaCache, ModelElement); cleared by macOS
 $DARWIN_USER_TEMP_DIR/com.apple.WebKit.Networking+citrate_core-* | macOS: temp folder of the webview's WebKit networking process, named after the app's executable (BlobRegistryFiles); cleared by macOS
 $DARWIN_USER_TEMP_DIR/com.apple.WebKit.WebContent+citrate_core-* | macOS: temp folder of the webview's WebKit content process, named after the app's executable; cleared by macOS
+$DARWIN_USER_TEMP_DIR/com.apple.WebKit.Networking+ai.citrate.core | macOS: as above for a signed app, where WebKit names the folder after the bundle id (signed 0.6.0 DMG, run 49007412994); cleared by macOS
+$DARWIN_USER_TEMP_DIR/com.apple.WebKit.WebContent+ai.citrate.core | macOS: as above for a signed app (bundle id); cleared by macOS
+$DARWIN_USER_CACHE_DIR/com.apple.WebKit.Networking+ai.citrate.core | macOS: as above for a signed app (bundle id)
+$DARWIN_USER_CACHE_DIR/com.apple.WebKit.WebContent+ai.citrate.core | macOS: as above for a signed app (bundle id; Metal shader caches)
 $DARWIN_USER_CACHE_DIR/ai.citrate.core          | macOS: the app's per-user cache (Metal shader cache com.apple.metalfe)
 $DARWIN_USER_CACHE_DIR/com.apple.WebKit.Networking+citrate_core-* | macOS: cache folder of the webview's WebKit networking process
 $DARWIN_USER_CACHE_DIR/com.apple.WebKit.WebContent+citrate_core-* | macOS: cache of the webview's WebKit content process (Metal shader caches com.apple.metal, com.apple.metalfe)

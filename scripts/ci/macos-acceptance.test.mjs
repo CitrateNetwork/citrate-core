@@ -507,6 +507,20 @@ describe("data locations", () => {
     expect(H.evaluateLocations([`${iso}/ai.citrate.core`], [iso], doc, [], [iso]).ok).toBe(false);
     expect(H.evaluateLocations([`${T}/Library/Logs/ai.citrate.core/x`], [iso], doc, [], [T], dirs).ok).toBe(false);
   });
+  it("a signed app's WebKit folders are named after the bundle id: documented (signed 0.6.0 DMG, run 49007412994)", () => {
+    const T = "/private/var/folders/h1/3fttc54x7z3g2knkcdc1ckch0000gn/T";
+    const C = "/private/var/folders/h1/3fttc54x7z3g2knkcdc1ckch0000gn/C";
+    const signed = [
+      `${T}/com.apple.WebKit.Networking+ai.citrate.core`, `${T}/com.apple.WebKit.WebContent+ai.citrate.core`,
+      `${T}/com.apple.WebKit.Networking+ai.citrate.core/BlobRegistryFiles-Jn7LEmGP`,
+      `${C}/com.apple.WebKit.Networking+ai.citrate.core`, `${C}/com.apple.WebKit.WebContent+ai.citrate.core`,
+      `${C}/com.apple.WebKit.WebContent+ai.citrate.core/com.apple.WebKit.WebContent/com.apple.metalfe`,
+    ];
+    const r = H.evaluateLocations(signed, ["/Users/runner"], doc, ["citrate"], ["/Users/runner", T, C], { DARWIN_USER_TEMP_DIR: T, DARWIN_USER_CACHE_DIR: C });
+    expect(r).toMatchObject({ ok: true, documented: signed });
+    // only this bundle id: another app's id that merely starts with it is not ours
+    expect(H.evaluateLocations([`${T}/com.apple.WebKit.Networking+ai.citrate.core.devnet`], ["/Users/runner"], doc, [], [T], { DARWIN_USER_TEMP_DIR: T }).ok).toBe(false);
+  });
   it("locationMatch: in, parent (a folder holding the location) or nothing", () => {
     expect(H.locationMatch("/h/.citrate/models/x.gguf", "/h", ".citrate/models")).toBe("in");
     expect(H.locationMatch("/h/.citrate/models", "/h", ".citrate/models")).toBe("in");
@@ -917,7 +931,7 @@ describe("verdict", () => {
     }
     expect(new Set(modes.map((m) => m.mode)).size).toBe(modes.length);
   });
-  it("the stand-in script is valid bash and its sidecar is plain C (no shell, no Citrate code)", () => {
+  it("the stand-in app is valid bash and its sidecar is plain C (no shell, no Citrate code)", () => {
     const r = spawnSync("bash", ["-n"], { input: H.STAND_IN_SCRIPT, encoding: "utf8" });
     expect(r.status, r.stderr).toBe(0);
     expect(H.STAND_IN_SCRIPT).toMatch(/^#!\/bin\/bash\n/);
