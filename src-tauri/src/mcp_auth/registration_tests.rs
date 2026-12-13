@@ -259,9 +259,11 @@ fn a_refused_registration_is_reported_and_nothing_is_sealed() {
 }
 
 #[test]
-fn the_fixed_relay_rows_are_github_slack_notion_asana_and_hubspot_with_public_ids_only() {
+fn the_fixed_relay_rows_are_github_slack_and_notion_with_public_ids_only() {
+    // The first three rows (lanes/L6 WP06); Asana and HubSpot follow them
+    // (the_fixed_relay_rows_add_asana_and_hubspot_after_them).
     let names: Vec<&str> = FIXED_CLIENTS.iter().map(|r| r.provider).collect();
-    assert_eq!(names, vec!["github", "slack", "notion", "asana", "hubspot"]);
+    assert_eq!(names[..3], ["github", "slack", "notion"]);
     for row in FIXED_CLIENTS {
         assert!(
             row.client_id.is_some() != row.reason.is_some(),
@@ -924,4 +926,33 @@ fn asana_and_hubspot_offer_no_cimd_or_dcr_so_the_relay_row_is_the_only_path() {
             "{provider}"
         );
     }
+}
+
+#[test]
+fn the_fixed_relay_rows_add_asana_and_hubspot_after_them() {
+    let names: Vec<&str> = FIXED_CLIENTS.iter().map(|r| r.provider).collect();
+    assert_eq!(names, ["github", "slack", "notion", "asana", "hubspot"]);
+    for p in ["asana", "hubspot"] {
+        let row = FIXED_CLIENTS.iter().find(|r| r.provider == p).expect(p);
+        assert!(row.client_id.is_some() && row.reason.is_none(), "{p}");
+        assert_eq!(
+            row.redirect_uri,
+            crate::connections::HOSTED_REDIRECT_URI,
+            "{p}"
+        );
+    }
+    assert_eq!(
+        FIXED_CLIENTS
+            .iter()
+            .find(|r| r.provider == "asana")
+            .and_then(|r| r.client_id),
+        Some(ASANA_CLIENT_ID)
+    );
+    assert_eq!(
+        FIXED_CLIENTS
+            .iter()
+            .find(|r| r.provider == "hubspot")
+            .and_then(|r| r.client_id),
+        Some(HUBSPOT_CLIENT_ID)
+    );
 }
