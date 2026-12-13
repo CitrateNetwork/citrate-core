@@ -133,6 +133,19 @@ pub const MAX_EVENTS_WAIT_MS: u64 = 25_000;
 // @flag ACP_CHAT
 pub(crate) const ACP_CHAT: bool = false;
 
+/// ACP-061 (A61-3a): whether chat runs Hermes, the default harness, over ACP without the member
+/// picking it. Off until Hermes over ACP has the HTTP chat's tools (A61-3b) and the parity eval over
+/// ACP (L1-WP22, `scripts/eval-sidecar.mjs`) scores within the HTTP run; until then Hermes stays on
+/// the HTTP sidecar and only a harness the member picks (goose, Codex) runs over ACP. Not a
+/// release flag: it flips in the PR that carries the parity evidence.
+pub const HERMES_ACP_PARITY: bool = false;
+
+/// Whether chat uses agent `id` over ACP by default: Hermes only once [`HERMES_ACP_PARITY`]
+/// (`parity`) holds; every other agent only when the member picks it.
+pub fn acp_by_default(id: &str, parity: bool) -> bool {
+    id == HERMES && parity
+}
+
 /// Refuses unless chat over ACP is on (`on` is [`ACP_CHAT`] outside tests).
 pub fn chat_gate(on: bool) -> Result<(), String> {
     if on {
@@ -161,6 +174,8 @@ pub struct RuntimeInfo {
     pub acp: String,
     /// Whether a session can start with this agent in this build.
     pub runnable: bool,
+    /// Whether chat uses it over ACP without the member picking it ([`acp_by_default`]).
+    pub acp_default: bool,
     /// Why not, when it cannot.
     pub reason: Option<String>,
 }
@@ -263,6 +278,7 @@ pub fn runtimes_from_lock_on(
                 delivery: s(r, "delivery"),
                 acp: s(r, "acp"),
                 runnable: ok.is_ok(),
+                acp_default: acp_by_default(&s(r, "id"), HERMES_ACP_PARITY),
                 reason: ok.err(),
             }
         })

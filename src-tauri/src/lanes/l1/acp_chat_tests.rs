@@ -454,3 +454,31 @@ fn route_labels_are_per_agent_so_each_agents_sign_out_revokes_its_own() {
     }
     assert!(new_route_label("Not An Id").is_err());
 }
+
+// --- ACP-061 (A61-3a): Hermes over ACP by default only once parity is proven. ---
+
+#[test]
+fn hermes_runs_over_acp_by_default_only_once_parity_is_proven_and_others_only_when_picked() {
+    assert!(!acp_by_default(HERMES, false));
+    assert!(acp_by_default(HERMES, true));
+    for id in ["goose", "codex", "claude", "nope"] {
+        assert!(
+            !acp_by_default(id, true),
+            "{id} runs over ACP only when picked"
+        );
+    }
+    let rows = runtimes_from_lock(LOCK, &|_| Ok(())).unwrap();
+    for r in &rows {
+        assert_eq!(
+            r.acp_default,
+            r.id == HERMES && HERMES_ACP_PARITY,
+            "{}: ACP by default only for Hermes, and only with parity",
+            r.id
+        );
+    }
+    let v = serde_json::to_value(&rows[0]).unwrap();
+    assert!(
+        v.get("acpDefault").is_some(),
+        "the webview reads acpDefault: {v}"
+    );
+}
