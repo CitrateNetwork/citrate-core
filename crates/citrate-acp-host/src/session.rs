@@ -35,6 +35,10 @@ pub struct HostConfig {
     /// Its value is exempt from `scan` in the environment only: it may sit in no other variable,
     /// and no frame, prompt or argument the host writes may contain it.
     pub route_env: Option<String>,
+    /// Test hook only (Core passes `None`): a mode violation's kill is sent once this is notified,
+    /// so a test can make the agent finish everything it sends after the violation and check that
+    /// none of it gets through. With `None` the kill is sent at once.
+    pub kill_hold: Option<Arc<tokio::sync::Notify>>,
 }
 
 pub struct SessionStart {
@@ -210,6 +214,10 @@ fn end_turn(events: &EventLog, t: &TurnState, r: &Result<String, String>, killed
         };
     }
 }
+
+/// What a turn that ends after a mode violation answers.
+pub const MODE_VIOLATION_ENDED: &str =
+    "the agent switched itself out of the session mode Core set; the session was ended";
 
 /// ACP's "authentication required" error code.
 pub const AUTH_REQUIRED: i32 = -32000;
@@ -602,6 +610,8 @@ async fn drive<O, I>(
     let violation = Arc::new(tokio::sync::Notify::new());
     let (violated_n, violated_r) = (violated.clone(), violated.clone());
     let (violation_n, violation_r) = (violation.clone(), violation.clone());
+    let violated_p = violated.clone();
+    let hold = cfg.kill_hold.clone();
     let result = Client
         .v1()
         .name(cfg.client_name.clone())
@@ -617,7 +627,18 @@ async fn drive<O, I>(
                     violation_n.notify_waiters();
                     ev_update.push_update(r_update.value(update));
                     ev_update.push("mode_violation", r_update.value(v));
-                    let _ = kill.send(true);
+                    match hold.clone() {
+                        Some(h) => {
+                            let k = kill.clone();
+                            tokio::spawn(async move {
+                                h.notified().await;
+                                let _ = k.send(true);
+                            });
+                        }
+                        None => {
+                            let _ = kill.send(true);
+                        }
+                    }
                     return Ok(());
                 }
                 ev_update.push_update(r_update.value(update));
@@ -768,12 +789,20 @@ async fn drive<O, I>(
                     Cmd::Prompt(blocks, reply) => {
                         let sent = cx.send_request(cast::<PromptRequest>(json!({"sessionId": sid, "prompt": blocks}))?);
                         let (events, turn, r_cmd) = (events.clone(), turn.clone(), r_cmds.clone());
+                        let violated_t = violated_p.clone();
                         cx.spawn(async move {
                             let (answer, killed) = match sent.block_task().await {
                                 Ok(resp) => (Ok(to_json(&resp.stop_reason)?.as_str().unwrap_or("").to_string()), false),
                                 Err(_) if turn.cancelling.load(SeqCst) => (Ok("cancelled".to_string()), true),
                                 Err(e) if is_incoming_transport_closed(&e) => (Err(EXITED_MID_TURN.to_string()), false),
                                 Err(e) => (Err(format!("session/prompt failed: {}", r_cmd.text(&e.message))), false),
+                            };
+                            // A turn that ends after a mode violation is never an answer, whatever
+                            // the agent replied before the kill landed.
+                            let (answer, killed) = if violated_t.load(SeqCst) {
+                                (Err(MODE_VIOLATION_ENDED.to_string()), killed)
+                            } else {
+                                (answer, killed)
                             };
                             end_turn(&events, &turn, &answer, killed);
                             let _ = reply.send(answer);

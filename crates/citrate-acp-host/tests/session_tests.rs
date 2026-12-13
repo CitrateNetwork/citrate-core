@@ -56,6 +56,7 @@ fn host_with(cancel_grace: Duration) -> (AcpHost, Frames) {
         init_timeout: Duration::from_secs(20),
         cancel_grace,
         route_env: Some(ROUTE_ENV.into()),
+        kill_hold: None,
     })
     .expect("host");
     (host, frames)
@@ -1217,6 +1218,7 @@ fn after_a_mode_violation_a_burst_of_output_and_a_permission_request_never_get_t
         init_timeout: Duration::from_secs(20),
         cancel_grace: Duration::from_secs(3),
         route_env: Some(ROUTE_ENV.into()),
+        kill_hold: None,
     })
     .expect("host");
     let s = start_mode(&h, "mode-burst", mode_env(), "read-only")
@@ -1278,6 +1280,7 @@ fn a_card_still_open_at_the_violation_is_cancelled_never_allowed() {
         init_timeout: Duration::from_secs(20),
         cancel_grace: Duration::from_secs(3),
         route_env: Some(ROUTE_ENV.into()),
+        kill_hold: None,
     })
     .expect("host");
     let s = start_mode(&h, "mode-card", mode_env(), "read-only")
@@ -1311,4 +1314,123 @@ fn a_card_still_open_at_the_violation_is_cancelled_never_allowed() {
             .any(|e| e.kind == "permission" || e.kind == "message_chunk"),
         "no record after the violation: {evs:?}"
     );
+}
+
+// REVIEWER-E on #1726 (follow-up): deterministic guard tests. The kill is held (HostConfig
+// kill_hold) until the test releases it, so the agent always finishes its whole burst: the switch,
+// a chunk, a permission request (whose answer it waits for) and a closing chunk. Without the
+// notification guard the chunks always reach the log; without the permission guard the request
+// always reaches the policy. No sleeps.
+fn held_host(
+    policy: Arc<dyn citrate_acp_host::permission::PermissionPolicy>,
+    hold: Arc<tokio::sync::Notify>,
+) -> AcpHost {
+    AcpHost::new(HostConfig {
+        client_name: "citrate-core-test".into(),
+        client_version: "0.0.0".into(),
+        scan: Arc::new(scan),
+        policy,
+        tap: None,
+        init_timeout: Duration::from_secs(20),
+        cancel_grace: Duration::from_secs(3),
+        route_env: Some(ROUTE_ENV.into()),
+        kill_hold: Some(hold),
+    })
+    .expect("host")
+}
+
+#[test]
+fn with_the_kill_held_nothing_after_a_mode_violation_reaches_the_log_or_the_policy() {
+    let policy = Arc::new(CountingPolicy(Default::default()));
+    let hold = Arc::new(tokio::sync::Notify::new());
+    let h = held_host(policy.clone(), hold.clone());
+    let s = start_mode(&h, "mode-held", mode_env(), "read-only")
+        .unwrap_or_else(|e| panic!("{}", e.reason));
+    let pid = s.pid();
+    // The agent runs its whole burst and ends its turn; the kill has not been sent.
+    let r = s.prompt(text("mode-burst agent"));
+    assert_eq!(
+        r,
+        Err(citrate_acp_host::session::MODE_VIOLATION_ENDED.to_string()),
+        "the turn is never an answer"
+    );
+    assert!(
+        alive(pid),
+        "the kill is still held, so everything the agent sent was handled first"
+    );
+    let evs = s.events(0, Duration::ZERO).0;
+    let at = evs
+        .iter()
+        .position(|e| e.kind == "mode_violation")
+        .expect("a mode_violation event");
+    assert!(
+        !evs.iter().any(|e| e.kind == "message_chunk"),
+        "no chunk reached the log: {evs:?}"
+    );
+    assert!(
+        !evs.iter().any(|e| e.kind == "permission"),
+        "no permission record: {evs:?}"
+    );
+    for e in &evs[at + 1..] {
+        assert!(
+            matches!(e.kind.as_str(), "error" | "exited"),
+            "only the host's end records after the violation: {e:?}"
+        );
+    }
+    assert_eq!(
+        policy.0.load(SeqCst),
+        0,
+        "the HIC policy never saw the request"
+    );
+    hold.notify_one();
+    assert!(
+        wait_dead(pid, Duration::from_secs(10)),
+        "released, the kill ends the agent"
+    );
+}
+
+#[test]
+fn with_the_kill_held_the_agent_is_told_cancelled_for_its_request() {
+    // The agent's closing chunk carries the outcome it got; the host drops it from the log, so the
+    // proof is on the wire: the host's own frame answered the request "cancelled".
+    let frames: Frames = Arc::default();
+    let f = frames.clone();
+    let hold = Arc::new(tokio::sync::Notify::new());
+    let h = AcpHost::new(HostConfig {
+        client_name: "citrate-core-test".into(),
+        client_version: "0.0.0".into(),
+        scan: Arc::new(scan),
+        policy: Arc::new(CountingPolicy(Default::default())),
+        tap: Some(Arc::new(move |d, line: &str| {
+            f.lock().expect("frames").push((d, line.to_string()))
+        })),
+        init_timeout: Duration::from_secs(20),
+        cancel_grace: Duration::from_secs(3),
+        route_env: Some(ROUTE_ENV.into()),
+        kill_hold: Some(hold.clone()),
+    })
+    .expect("host");
+    let s = start_mode(&h, "mode-held-wire", mode_env(), "read-only")
+        .unwrap_or_else(|e| panic!("{}", e.reason));
+    let _ = s.prompt(text("mode-burst agent"));
+    let wire = frames.lock().expect("frames").clone();
+    let answered: Vec<&String> = wire
+        .iter()
+        .filter(|(d, l)| {
+            *d == Direction::ToAgent && l.contains("\"outcome\"") && l.contains("cancelled")
+        })
+        .map(|(_, l)| l)
+        .collect();
+    assert_eq!(
+        answered.len(),
+        1,
+        "the request was answered cancelled, once: {wire:?}"
+    );
+    assert!(
+        !wire
+            .iter()
+            .any(|(d, l)| *d == Direction::ToAgent && l.contains("allow")),
+        "never an allow"
+    );
+    hold.notify_one();
 }
