@@ -101,9 +101,14 @@ describe("committed pins.txt", () => {
   const rows = fs.readFileSync(path.join(HERE, "pins.txt"), "utf8").split("\n")
     .filter((l) => l.trim() && !l.startsWith("#")).map((l) => l.trim().split(/\s+/));
 
-  it("pins 0.5.9, the release members run today, as \"to\" on both arches and both kinds", () => {
+  it("pins 0.6.0, the release members run today, as \"to\" on both arches and both kinds", () => {
     const to = rows.filter((r) => r[0] === "to").map((r) => `${r[1]} ${r[2]} ${r[3]}`).sort();
-    expect(to).toEqual(["0.5.9 aarch64 AppImage", "0.5.9 aarch64 deb", "0.5.9 x86_64 AppImage", "0.5.9 x86_64 deb"]);
+    expect(to).toEqual(["0.6.0 aarch64 AppImage", "0.6.0 aarch64 deb", "0.6.0 x86_64 AppImage", "0.6.0 x86_64 deb"]);
+  });
+
+  it("pins 0.5.9, the release members updated over, as \"from\" on both arches and both kinds", () => {
+    const from = rows.filter((r) => r[0] === "from").map((r) => `${r[1]} ${r[2]} ${r[3]}`).sort();
+    expect(from).toEqual(["0.5.9 aarch64 AppImage", "0.5.9 aarch64 deb", "0.5.9 x86_64 AppImage", "0.5.9 x86_64 deb"]);
   });
 
   it("commits the updater signature of every CDN row, naming that file", () => {
