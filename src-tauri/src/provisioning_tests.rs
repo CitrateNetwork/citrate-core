@@ -139,3 +139,24 @@ fn ensure_ready_fails_closed_when_keychain_reset_loses_passphrase() {
     );
     assert!(!v2.is_unlocked(), "the vault was not silently re-provisioned");
 }
+
+#[test]
+fn concurrent_fresh_provisioning_mints_exactly_one_wallet() {
+    // Launch-time provisioning, the onboarding S4 entry and the comms identity all run without user
+    // action and can overlap on a fresh install. Serialized by PROVISION_LOCK, exactly one call
+    // mints, and every call returns that one wallet's address (none is replaced after being shown).
+    let v = vault_over(Arc::new(MemKeyring::default()), unique_envelope_path());
+    let results: Vec<WalletReady> = std::thread::scope(|scope| {
+        let handles: Vec<_> = (0..8).map(|_| scope.spawn(|| ensure_ready_inner(&v))).collect();
+        handles
+            .into_iter()
+            .map(|h| h.join().expect("thread").expect("provision succeeds"))
+            .collect()
+    });
+    let minted = results.iter().filter(|r| r.created).count();
+    assert_eq!(minted, 1, "exactly one call mints the wallet");
+    let stored = crate::wallet::address(&v).expect("a wallet is stored");
+    for r in &results {
+        assert_eq!(r.address, stored.address, "every caller sees the stored wallet");
+    }
+}

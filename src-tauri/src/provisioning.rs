@@ -30,12 +30,31 @@ pub struct WalletReady {
     pub created: bool,
 }
 
+/// Serializes provisioning across the whole process. `wallet::create` checks for
+/// an existing wallet and then seals a new one; two provisioning calls racing on a
+/// fresh install (the launch-time `wallet_ensure_ready`, the onboarding S4 one and
+/// the comms identity, which all run without user action) could both see
+/// `NotFound` and both mint, and the second seal would replace the first wallet
+/// after its address was already handed out. Holding this lock across the
+/// read-then-mint makes exactly one call mint and every other call read that
+/// wallet back.
+static PROVISION_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
 /// Testable core of [`wallet_ensure_ready`], over a plain `&CustodyVault` so it
 /// runs headless without a Tauri runtime. Idempotently device-provisions the
 /// vault, then ensures the wallet exists, returning its public address.
-fn ensure_ready_inner(
+///
+/// Also the provisioning step of the comms identity (`comms::provision_comms_seed`),
+/// so a member who never opened the wallet link still gets a comms identity: one
+/// function mints the device wallet, wherever it is first needed.
+pub(crate) fn ensure_ready_inner(
     vault: &crate::custody::CustodyVault,
 ) -> std::result::Result<WalletReady, String> {
+    // A poisoned lock only means another provisioning call panicked; the vault's
+    // own state is still the truth, so read it again under the recovered guard.
+    let _guard = PROVISION_LOCK
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
     // 1. Seamless device-bound provisioning: init + unlock the vault under the
     //    keyring-held device passphrase (no user passphrase). Fails closed on an
     //    unreachable / reset keychain rather than clobbering an existing vault.
