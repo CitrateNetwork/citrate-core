@@ -240,6 +240,21 @@ l0-wp09f src-tauri/src/lanes/l1/acp_chat_tests.rs
 # flag-off probe in its tests follows the const.
 l0-wp09g src-tauri/src/lanes/l1/acp_chat.rs
 l0-wp09g src-tauri/src/lanes/l1/acp_chat_tests.rs
+# L0-WP09h (ACP-061, live check 2026-12-12, evidence sha256 f8c794bf): Codex 0.177.3 refuses
+# approval_policy "untrusted" and codex-acp's default session mode overrides the config. L2's
+# Codex cells become on-request with the level's sandbox and ACP session mode (read-only at HIC-0
+# and HIC-1, workspace-write at HIC-2; never agent or agent-full-access), and Core sets that mode
+# with session/set_mode right after session/new (L1's launch and ACP host), refusing the session
+# if it cannot.
+l0-wp09h src-tauri/src/lanes/l2/hic/harness_map.rs
+l0-wp09h src-tauri/src/lanes/l2/hic/harness_map_tests.rs
+l0-wp09h src-tauri/src/agent_runtime_ipc.rs
+l0-wp09h src-tauri/src/agent_runtime_ipc_tests.rs
+l0-wp09h crates/citrate-acp-host/src/session.rs
+l0-wp09h crates/citrate-acp-host/tests/session_tests.rs
+l0-wp09h crates/citrate-acp-host/tests/permission_tests.rs
+l0-wp09h crates/citrate-acp-host/tests/real_adapter_probe.rs
+l0-wp09h crates/citrate-acp-host/tests/support/test_agent.rs
 
 # L3-WP19b (#1577, #825): the session generation guard in kit's OIDC manager (L0's kit/src) that keeps a
 # refresh started before a sign-out from writing after it. Keyed to this PR.
