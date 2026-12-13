@@ -457,9 +457,10 @@ fn relay_rows_have_a_fixed_client_serving_their_url() {
             "{}: the Core app is registered with the hosted bounce",
             s.id
         );
+        // The public client id is compiled in, so the row is chosen, never skipped.
         assert!(
-            row.client_id.is_some() || row.reason.is_some(),
-            "{}: a row without a compiled id says why",
+            row.client_id.is_some() && row.reason.is_none(),
+            "{}: a relay brand row needs its compiled client id",
             s.id
         );
     }

@@ -850,6 +850,8 @@ const HUBSPOT_RES: &str = "https://mcp.hubspot.com";
 
 #[test]
 fn asana_and_hubspot_rows_serve_only_their_own_mcp_servers_through_the_hosted_bounce() {
+    assert_eq!(ASANA_CLIENT_ID.len(), 16);
+    assert_eq!(HUBSPOT_CLIENT_ID.len(), 36, "HubSpot client ids are UUIDs");
     for (provider, issuer, resource, endpoint) in [
         ("asana", "https://app.asana.com", ASANA_RES, ASANA_RES),
         // HubSpot's endpoint has a trailing slash its PRM resource does not (matrix quirk 1).
@@ -897,6 +899,11 @@ fn asana_and_hubspot_offer_no_cimd_or_dcr_so_the_relay_row_is_the_only_path() {
             "{provider}"
         );
         let row = fixed_for(issuer, &url(resource)).unwrap();
+        // Both public ids are compiled in (owner registrations, relay rows deployed).
+        assert!(
+            row.client_id.is_some() && row.reason.is_none(),
+            "{provider}"
+        );
         match (row.client_id, choose(&m, &url(resource))) {
             // With the public id compiled in, the pre-registered client is chosen.
             (Some(id), Ok(Choice::Fixed(r))) => {

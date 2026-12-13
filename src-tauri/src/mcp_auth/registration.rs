@@ -72,17 +72,14 @@ impl FixedClient {
 /// The Slack Core app's public OAuth client id (lead, 2026-11-28).
 pub(crate) const SLACK_CLIENT_ID: &str = "12717982880023.12719622703127";
 
-/// Why the Asana row has no compiled client id: the Citrate Core Asana MCP app is registered
-/// (owner, 2026-11-29) and the relay's `asana` row is deployed (citrate-identity #59), but its
-/// public client id is not compiled in yet.
-const ASANA_ID_PENDING: &str = "the Citrate Core Asana MCP app's public client id is not \
-     compiled into this build yet (relay row asana is deployed; docs/CONNECTIONS_RUNBOOK.md \
-     section 7)";
+/// The Citrate Core Asana MCP app's public OAuth client id (owner registration 2026-11-29,
+/// `identity.oauth-relay/ASANA_CLIENT_ID`). Public: it is in every authorize URL. Its secret is in
+/// the relay's `asana` row (citrate-identity #59).
+pub(crate) const ASANA_CLIENT_ID: &str = "1220971699890585";
 
-/// Why the HubSpot row has no compiled client id (same state as Asana; relay row `hubspot`).
-const HUBSPOT_ID_PENDING: &str = "the Citrate Core HubSpot MCP auth app's public client id is \
-     not compiled into this build yet (relay row hubspot is deployed; \
-     docs/CONNECTIONS_RUNBOOK.md section 7)";
+/// The Citrate Core HubSpot MCP auth app's public OAuth client id
+/// (`identity.oauth-relay/HUBSPOT_CLIENT_ID`). Its secret is in the relay's `hubspot` row.
+pub(crate) const HUBSPOT_CLIENT_ID: &str = "8a266d10-08aa-4257-a5af-812dd94ec6be";
 
 /// The fixed rows (provider matrix 2026-11-28; lanes/L6 WP13 for GitHub).
 pub(crate) const FIXED_CLIENTS: &[FixedClient] = &[
@@ -155,9 +152,9 @@ pub(crate) const FIXED_CLIENTS: &[FixedClient] = &[
         // client_secret_post or _basic, PKCE S256, revocation /-/oauth_revoke; probed
         // 2026-12-12), so no static endpoints.
         issuer: "https://app.asana.com",
-        client_id: None,
+        client_id: Some(ASANA_CLIENT_ID),
         redirect_uri: crate::connections::HOSTED_REDIRECT_URI,
-        reason: Some(ASANA_ID_PENDING),
+        reason: None,
         static_endpoints: None,
         // The PRM lists the one scope `default`, which discovery sends as it is.
         scopes: None,
@@ -172,9 +169,9 @@ pub(crate) const FIXED_CLIENTS: &[FixedClient] = &[
         // /oauth/v3/token, client_secret_post only, PKCE S256, no revocation endpoint (probed
         // 2026-12-12). Refresh tokens are single use; the relay passes the replacement through.
         issuer: "https://mcp.hubspot.com",
-        client_id: None,
+        client_id: Some(HUBSPOT_CLIENT_ID),
         redirect_uri: crate::connections::HOSTED_REDIRECT_URI,
-        reason: Some(HUBSPOT_ID_PENDING),
+        reason: None,
         static_endpoints: None,
         // The PRM lists no scopes; the app's scopes are set on the HubSpot app itself.
         scopes: None,

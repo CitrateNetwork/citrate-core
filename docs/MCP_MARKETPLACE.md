@@ -53,8 +53,7 @@ of 20 entries is not met: an entry that cannot be verified is left out, never gu
 are off by default on every row. Asana and HubSpot offer no CIMD or DCR; their owner
 registrations are done, so they are pinned with `Client::Relay` (registration `relay`): the
 pre-registered Citrate Core app, a fixed row in `src-tauri/src/mcp_auth/registration.rs`, its
-secret in the auth.citrate.ai relay. Checked 2026-12-12. Until a row's public client id is compiled
-in, its sign-in answers "not configured" with that reason. Tests: `cargo test -p citrate-core --lib
+secret in the auth.citrate.ai relay, the app's public client id compiled in. Checked 2026-12-12. Tests: `cargo test -p citrate-core --lib
 mcp_catalog`.
 
 ## Search all (L6-WP09: implemented, IPC wired, UI in L6-WP11)
