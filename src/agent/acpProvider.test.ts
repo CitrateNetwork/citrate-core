@@ -276,3 +276,43 @@ describe("L1-WP09 bridge contract: bridge.acp session members invoke the registe
     ]);
   });
 });
+
+// ACP-061: core ends a session whose agent switched itself out of the mode core set; the member is
+// told why, and the next send opens a new session.
+describe("ACP-061 mode lock", () => {
+  it("a mode violation fails the turn with core's reason, not the later exit", async () => {
+    const r = rig(async (log) => {
+      log.push("mode", { sessionUpdate: "current_mode_update", currentModeId: "agent" });
+      log.push("mode_violation", { expected: "read-only", got: "agent", message: "the agent switched itself to the mode \"agent\", not the mode \"read-only\" Core set; the session was ended" });
+      log.push("exited", {});
+      throw new Error("the agent exited during the turn");
+    });
+    const p = provider(r.api, "codex");
+    await expect(p.send({ messages: user("x"), callbacks: callbacks().cb })).rejects.toThrow(/switched itself to the mode "agent".*session was ended/);
+    await p.send({ messages: user("again"), callbacks: callbacks().cb }).catch(() => undefined);
+    expect(r.calls.filter((c) => c === "new")).toHaveLength(2);
+  });
+
+  it("stepOf maps mode_violation to a failure with the host's message", () => {
+    expect(stepOf({ seq: 1, kind: "mode_violation", body: { message: "m" } }, new Map())).toEqual({ kind: "failed", reason: "m" });
+  });
+});
+
+describe("ACP-061 mode lock: nothing after a violation reaches the member (REVIEWER-E)", () => {
+  it("a chunk and a permission ask in the same page after mode_violation are not applied", async () => {
+    const r = rig(async (log) => {
+      log.push("mode_violation", { expected: "read-only", got: "agent", message: "the agent switched itself to the mode \"agent\"; the session was ended" });
+      log.push("message_chunk", { role: "agent", content: { type: "text", text: "leaked" } });
+      log.push("permission", { verdict: "pending", hicCardId: "card-9", toolCallId: "t9", title: "edit", toolKind: "edit" });
+      log.push("tool_call", { toolCallId: "t9", title: "edit", kind: "edit" });
+      throw new Error("the agent exited during the turn");
+    });
+    const asked: AgentPermissionAsk[] = [];
+    const c = callbacks({ onAgentPermission: async (a) => (asked.push(a), true) });
+    await expect(provider(r.api, "codex").send({ messages: user("x"), callbacks: c.cb })).rejects.toThrow(/switched itself to the mode "agent"/);
+    expect(c.tokens).toEqual([]);
+    expect(asked).toEqual([]);
+    expect(r.decided).toEqual([]);
+    expect(c.activity.some((e) => e.kind === "tool_start" || e.kind === "approval")).toBe(false);
+  });
+});

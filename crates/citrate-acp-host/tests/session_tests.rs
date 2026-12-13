@@ -1064,3 +1064,208 @@ fn mode_offered_reads_available_modes_only() {
         "current alone is not an offer"
     );
 }
+
+// ACP-061: once Core has set the session's mode, an agent that moves itself to another mode is
+// stopped: the host records a `mode_violation` (raised to the member) and ends the session.
+fn mode_env() -> Vec<(String, String)> {
+    vec![(
+        "ACP_TEST_AGENT_MODES".to_string(),
+        "read-only,agent,agent-full-access".to_string(),
+    )]
+}
+
+#[test]
+fn an_agent_that_switches_itself_to_another_mode_is_stopped_and_the_member_is_told() {
+    let (h, _) = host();
+    let s = start_mode(&h, "mode-flip", mode_env(), "read-only")
+        .unwrap_or_else(|e| panic!("{}", e.reason));
+    let pid = s.pid();
+    let r = s.prompt(text("mode agent"));
+    assert!(r.is_err(), "the turn does not end as answered: {r:?}");
+    let evs = s.events(0, Duration::ZERO).0;
+    let v = evs
+        .iter()
+        .find(|e| e.kind == "mode_violation")
+        .expect("a mode_violation event");
+    assert_eq!(v.body["expected"], "read-only");
+    assert_eq!(v.body["got"], "agent");
+    assert!(v.body["message"]
+        .as_str()
+        .unwrap()
+        .contains("session was ended"));
+    assert!(
+        !texts(&s)
+            .iter()
+            .any(|t| t.contains("after the mode change")),
+        "nothing the agent said after the switch is shown"
+    );
+    assert!(
+        wait_dead(pid, Duration::from_secs(5)),
+        "the agent's process is gone"
+    );
+}
+
+#[test]
+fn the_same_mode_or_no_mode_from_core_is_not_a_violation() {
+    let (h, _) = host();
+    let s = start_mode(&h, "mode-same", mode_env(), "read-only")
+        .unwrap_or_else(|e| panic!("{}", e.reason));
+    assert_eq!(s.prompt(text("mode read-only")).unwrap(), "end_turn");
+    assert!(!s
+        .events(0, Duration::ZERO)
+        .0
+        .iter()
+        .any(|e| e.kind == "mode_violation"));
+    // Without a mode from Core (goose, Hermes), the agent's own mode changes are only recorded.
+    let s2 = start_in(&h, &tmp("mode-none-core"), mode_env(), vec![]);
+    assert_eq!(s2.prompt(text("mode agent")).unwrap(), "end_turn");
+    let evs = s2.events(0, Duration::ZERO).0;
+    assert!(
+        evs.iter().any(|e| e.kind == "mode") && !evs.iter().any(|e| e.kind == "mode_violation")
+    );
+}
+
+#[test]
+fn mode_violation_is_only_a_current_mode_update_away_from_cores_mode() {
+    use citrate_acp_host::session::mode_violation;
+    let up = |m: &str| json!({"sessionUpdate": "current_mode_update", "currentModeId": m});
+    assert!(mode_violation(Some("read-only"), &up("agent")).is_some());
+    assert!(mode_violation(Some("read-only"), &up("agent-full-access")).is_some());
+    assert!(
+        mode_violation(
+            Some("read-only"),
+            &json!({"sessionUpdate": "current_mode_update"})
+        )
+        .is_some(),
+        "a missing mode id counts"
+    );
+    assert!(mode_violation(Some("read-only"), &up("read-only")).is_none());
+    assert!(mode_violation(None, &up("agent")).is_none());
+    assert!(mode_violation(
+        Some("read-only"),
+        &json!({"sessionUpdate": "agent_message_chunk"})
+    )
+    .is_none());
+}
+
+// REVIEWER-E on #1726 (review 6317041413): after a mode violation nothing the agent sends gets
+// through before the kill lands. The agent switches mode and, in the same write burst (no sleep),
+// sends a chunk and a permission request: neither reaches the log, the HIC policy or the member.
+struct CountingPolicy(std::sync::atomic::AtomicUsize);
+impl citrate_acp_host::permission::PermissionPolicy for CountingPolicy {
+    fn decide(
+        &self,
+        _ask: &citrate_acp_host::permission::PermissionAsk,
+    ) -> citrate_acp_host::permission::Verdict {
+        self.0.fetch_add(1, SeqCst);
+        citrate_acp_host::permission::Verdict::Allow("would allow".into())
+    }
+}
+
+#[test]
+fn after_a_mode_violation_a_burst_of_output_and_a_permission_request_never_get_through() {
+    let policy = Arc::new(CountingPolicy(Default::default()));
+    let h = AcpHost::new(HostConfig {
+        client_name: "citrate-core-test".into(),
+        client_version: "0.0.0".into(),
+        scan: Arc::new(scan),
+        policy: policy.clone(),
+        tap: None,
+        init_timeout: Duration::from_secs(20),
+        cancel_grace: Duration::from_secs(3),
+        route_env: Some(ROUTE_ENV.into()),
+    })
+    .expect("host");
+    let s = start_mode(&h, "mode-burst", mode_env(), "read-only")
+        .unwrap_or_else(|e| panic!("{}", e.reason));
+    let r = s.prompt(text("mode-burst agent"));
+    assert!(r.is_err(), "the turn is not answered: {r:?}");
+    let evs = s.events(0, Duration::ZERO).0;
+    let at = evs
+        .iter()
+        .position(|e| e.kind == "mode_violation")
+        .expect("a mode_violation event");
+    for e in &evs[at + 1..] {
+        assert!(
+            matches!(e.kind.as_str(), "exited" | "error" | "stopped"),
+            "only the host's end records after the violation: {e:?}"
+        );
+    }
+    assert!(
+        !evs.iter().any(|e| e.kind == "permission"),
+        "no permission record: {evs:?}"
+    );
+    assert!(
+        !evs.iter().any(|e| e.kind == "message_chunk"),
+        "no chunk reached the log: {evs:?}"
+    );
+    assert_eq!(
+        policy.0.load(SeqCst),
+        0,
+        "the HIC policy never saw the request"
+    );
+}
+
+#[test]
+fn a_card_still_open_at_the_violation_is_cancelled_never_allowed() {
+    use citrate_acp_host::permission::{oneshot, Answer, PermissionAsk, PermissionPolicy, Verdict};
+    // A policy that opens a card and keeps its answer sender, so the card stays open.
+    struct Card(Mutex<Vec<oneshot::Sender<Verdict>>>);
+    impl PermissionPolicy for Card {
+        fn decide(&self, _: &PermissionAsk) -> Verdict {
+            Verdict::Deny("unused".into())
+        }
+        fn answer(&self, _: &PermissionAsk) -> Answer {
+            let (tx, rx) = oneshot::channel();
+            self.0.lock().unwrap().push(tx);
+            Answer::Later {
+                card_id: "card-1".into(),
+                decided: rx,
+                expires_in: Duration::from_secs(60),
+            }
+        }
+    }
+    let card = Arc::new(Card(Mutex::new(vec![])));
+    let h = AcpHost::new(HostConfig {
+        client_name: "citrate-core-test".into(),
+        client_version: "0.0.0".into(),
+        scan: Arc::new(scan),
+        policy: card.clone(),
+        tap: None,
+        init_timeout: Duration::from_secs(20),
+        cancel_grace: Duration::from_secs(3),
+        route_env: Some(ROUTE_ENV.into()),
+    })
+    .expect("host");
+    let s = start_mode(&h, "mode-card", mode_env(), "read-only")
+        .unwrap_or_else(|e| panic!("{}", e.reason));
+    // The request opens a card; the switch arrives while it is open.
+    let r = s.prompt(text("permission-mode agent"));
+    assert!(r.is_err(), "the turn is not answered: {r:?}");
+    let senders = card.0.lock().unwrap();
+    assert_eq!(senders.len(), 1, "one card was opened, before the switch");
+    // The card's waiting task answered the agent "cancelled" and let go of the card: its answer
+    // channel is closed, and the member's allow can no longer reach the agent.
+    let end = Instant::now() + Duration::from_secs(5);
+    while !senders[0].is_closed() {
+        assert!(Instant::now() < end, "the open card was not cancelled");
+        std::thread::yield_now();
+    }
+    let evs = s.events(0, Duration::ZERO).0;
+    let at = evs
+        .iter()
+        .position(|e| e.kind == "mode_violation")
+        .expect("a mode_violation event");
+    assert!(
+        evs[..at]
+            .iter()
+            .any(|e| e.kind == "permission" && e.body["verdict"] == "pending"),
+        "the card was shown before the switch"
+    );
+    assert!(
+        !evs[at + 1..]
+            .iter()
+            .any(|e| e.kind == "permission" || e.kind == "message_chunk"),
+        "no record after the violation: {evs:?}"
+    );
+}
