@@ -1649,6 +1649,68 @@ fn one_person_may_sign_both_roles_only_in_a_beta_single_signer_record() {
     assert!(notice.contains("beta single-signer") && notice.contains("audit reverts"));
 }
 
+/// Owner decision 2026-12-13 (on #1735): the beta single-signer exception applies only to the
+/// allowlisted sign-offs (ACP_CHAT, HERMES_NODE_WRITE_TOOLS). Any other sign-off keeps the
+/// two-person rule even when its record carries `"beta_single_signer": true`.
+#[test]
+fn the_beta_single_signer_exception_applies_only_to_the_allowlisted_sign_offs() {
+    use sha2::{Digest, Sha256};
+    assert_eq!(
+        signoff::BETA_SINGLE_SIGNER_IDS,
+        ["ACP_CHAT", "HERMES_NODE_WRITE_TOOLS"]
+    );
+    let key = "11".repeat(32);
+    let addr = crate::comms::address_from_secret_hex(&key).expect("address");
+    let packet = b"# packet\n".to_vec();
+    let registry = serde_json::json!({ "owner": addr, "security-lead": addr }).to_string();
+    let one_person = |spec: &Spec| {
+        let pk = serde_json::json!({
+            "repo": spec.packet_repo, "path": format!("release/signoffs/{}_SIGNOFF_PACKET.md", spec.id),
+            "rev": "0d067df5".repeat(5), "sha256": hex::encode(Sha256::digest(&packet)),
+        });
+        let sign = |role: &str| {
+            let msg = signoff::signing_message(&spec.id, role, "the-owner", "2026-12-13", &pk);
+            let sig = crate::device_link::sign_eip191(&key, &msg).expect("sign");
+            serde_json::json!({ "role": role, "github": "the-owner", "date": "2026-12-13", "sig": sig })
+        };
+        serde_json::json!({
+            "wp": spec.id, "packet": pk, "beta_single_signer": true,
+            "signers": [sign("owner"), sign("security-lead")],
+        })
+        .to_string()
+    };
+    let gate = |spec: &Spec, record: String| {
+        let files = [
+            (signoff::record_path(&spec.id), record.into_bytes()),
+            (signoff::packet_path(&spec.id), packet.clone()),
+            (signoff::SIGNERS.to_string(), registry.clone().into_bytes()),
+        ];
+        signoff::gate(spec, true, &move |rel: &str| {
+            files.iter().find(|(p, _)| p == rel).map(|(_, b)| b.clone())
+        })
+    };
+    let spec = |id: &str, repo: &str| Spec {
+        id: id.into(),
+        packet_repo: repo.into(),
+    };
+    // Allowed: one person signs both roles of an allowlisted sign-off.
+    for id in signoff::BETA_SINGLE_SIGNER_IDS {
+        let s = spec(id, "CitrateNetwork/citrate-core");
+        assert_eq!(gate(&s, one_person(&s)), Ok(()), "{id}");
+    }
+    // Refused: the same record shape for any other sign-off keeps the two-person rule.
+    for (id, repo) in [
+        ("TRANSPORT_SIGNED_OFF", "CitrateNetwork/citrate-core"),
+        ("PQC_CLAIMS_ALLOWED", "CitrateNetwork/citrate-core"),
+        ("CL-S4", "CitrateNetwork/citrate-cluster"),
+        ("A_FUTURE_SIGN_OFF", "CitrateNetwork/citrate-core"),
+    ] {
+        let s = spec(id, repo);
+        let e = gate(&s, one_person(&s)).expect_err(id);
+        assert!(e.contains("different people"), "{id}: {e}");
+    }
+}
+
 /// Review round 3 (#838): the named tripwire gates on the code's value, not only the table's. A
 /// const flipped to true in its file while the table still says false needs its record too.
 #[test]

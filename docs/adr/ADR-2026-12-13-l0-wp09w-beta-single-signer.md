@@ -26,6 +26,10 @@ beta. One person may sign both the owner and the security-lead roles until the a
 
 - A record may carry `"beta_single_signer": true`. Only then may both roles have the same
   registered key and/or the same GitHub handle.
+- **Only for the allowlisted sign-offs** (owner decision 2026-12-13, on #1735):
+  `signoff::BETA_SINGLE_SIGNER_IDS` = `ACP_CHAT`, `HERMES_NODE_WRITE_TOOLS`. Every other sign-off
+  (TRANSPORT_SIGNED_OFF, PQC_CLAIMS_ALLOWED, the mesh sign-off CL-S4, and any later one) keeps the
+  two-person rule even when its record carries the field.
 - Without that field, or with it `false`, the old rule holds unchanged: different keys and
   different people.
 - The exception never removes a signature. The record still needs exactly one signature per role,
@@ -36,7 +40,9 @@ beta. One person may sign both the owner and the security-lead roles until the a
   the repository.
 
 Tests: `flags_tests::one_person_may_sign_both_roles_only_in_a_beta_single_signer_record` covers
-both paths. It checks refusal without the field (same handle; same key with different handles),
+both paths, and `flags_tests::the_beta_single_signer_exception_applies_only_to_the_allowlisted_sign_offs`
+covers the allowlist (both allowed ids accept one signer; TRANSPORT_SIGNED_OFF,
+PQC_CLAIMS_ALLOWED, CL-S4 and an unlisted id refuse the same record). It checks refusal without the field (same handle; same key with different handles),
 acceptance with it (same key and handle; same key only; two people), and that the exception
 neither accepts a reused signature, a missing signature nor an unregistered key. It also checks
 the logged notice.
@@ -46,7 +52,7 @@ the logged notice.
 - During the beta, one compromised or mistaken signer can turn on a `required` flag alone. That is
   the risk the owner accepted for 0.6.1. The member-side guards (HIC cards, approval ceremonies,
   the ACP mode lock) are unchanged by this decision.
-- **The audit reverts this.** The revert removes `Record::beta_single_signer` and its two checks
+- **The audit reverts this.** The revert removes `Record::beta_single_signer`, `BETA_SINGLE_SIGNER_IDS` and their checks
   in `signoff.rs`, and this ADR is then superseded. Any record still carrying the field
   fails to parse (`deny_unknown_fields`), so each beta sign-off must be re-signed by two people
   before its flag can stay on.
