@@ -26,7 +26,9 @@ No count axis goes down; the PR removes one test and adds two.
 
 Removed test, and what replaces it (same file):
 
-- `pins 0.5.9, the release members run today, as "to" on both arches and both kinds` is replaced by:
+- `pins 0.5.9, the release members run today, as "to" on both arches and both kinds` (in the
+  source, `pins 0.5.9, the release members run today, as \"to\" on both arches and both kinds`)
+  is replaced by:
   - `pins 0.6.0, the release members run today, as "to" on both arches and both kinds`;
   - `pins 0.5.9, the release members updated over, as "from" on both arches and both kinds`.
 
