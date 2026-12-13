@@ -228,6 +228,8 @@ export function stagedDigestErrors(manifest, pins, dir, target, { allowUnpinned 
     if (!c.external_bin) continue;
     const file = path.join(dir, `${path.basename(c.external_bin)}-${target}${ext}`);
     const a = (c.artifacts || {})[target];
+    // ACP-061: a component that does not ship on this target (skip_targets) is not staged here.
+    if (!a && c.skip_targets && c.skip_targets[target]) continue;
     if (!a) {
       if (allowUnpinned) unpinned.push(c.id);
       else errors.push(`'${c.id}' ${target}: no pinned bytes for this target (${(c.pending && c.pending[target]) || "no artifact"}); a release stages only pinned bytes`);
@@ -325,6 +327,8 @@ export function workflowSteps(text) {
 // (docs/RELEASE_LINUX.md), so its pins stay inline and release.yml does not stage it.
 export const MAC_TARGET = "aarch64-apple-darwin";
 export const RELEASE_TARGETS = [MAC_TARGET, "aarch64-unknown-linux-gnu"];
+/** ACP-061: the bundle overlays of the OS a skippable target ships on (skip_targets). */
+export const SKIP_OVERLAY_OS = [[/-pc-windows-msvc$/, /windows/]];
 // Hosted runner images GitHub has retired: a job on one is never started, so a tag push would
 // build and publish nothing (macos-14 stopped in 2026-11: "The configuration
 // 'macos-14-arm64-us-default' is not supported").
@@ -718,6 +722,31 @@ export function check(root) {
   const byBin = new Map(comps.map((c) => [c.external_bin, c]));
   for (const [bin, files] of bins) if (!byBin.has(bin)) err(`externalBin ${bin} (${files.join(", ")}) has no component in release/components.json`);
   for (const c of comps) if (!bins.has(c.external_bin)) err(`'${c.id}': external_bin ${c.external_bin} is in no bundle overlay`);
+
+  // `skip_targets` (ACP-061): a target a component does not ship on, with the reason. Never also
+  // pinned or pending there, never a release target of release.yml (those stage every component),
+  // and no bundle overlay for that OS lists the component's externalBin.
+  for (const c of comps) {
+    if (c.skip_targets === undefined) continue;
+    if (!c.skip_targets || typeof c.skip_targets !== "object" || Array.isArray(c.skip_targets)) {
+      err(`'${c.id}': skip_targets must map a target to a reason`);
+      continue;
+    }
+    for (const [t, reason] of Object.entries(c.skip_targets)) {
+      if (typeof reason !== "string" || !reason.trim()) err(`'${c.id}' ${t}: skip_targets needs a reason`);
+      if ((c.artifacts || {})[t]) err(`'${c.id}' ${t}: pinned and skipped at once`);
+      if (c.pending && c.pending[t]) err(`'${c.id}' ${t}: pending and skipped at once`);
+      if (RELEASE_TARGETS.includes(t)) err(`'${c.id}' ${t}: a release target ships every component; it cannot be skipped`);
+      const os = SKIP_OVERLAY_OS.find(([re]) => re.test(t));
+      if (!os) {
+        err(`'${c.id}' ${t}: skip_targets names a target with no known bundle overlay`);
+        continue;
+      }
+      for (const [bin, files] of bins) {
+        if (bin === c.external_bin && files.some((f) => os[1].test(f))) err(`'${c.id}' ${t}: skipped, but ${files.filter((f) => os[1].test(f)).join(", ")} lists ${bin}`);
+      }
+    }
+  }
 
   // Build scripts: each scripts/build-*.sh that builds a component delegates to the pinned engine
   // and never runs cargo or a download itself (the class of bug: building whatever HEAD a local

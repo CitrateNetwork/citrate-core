@@ -48,7 +48,13 @@ impl Playback {
 }
 
 impl JsonRpcPost for &Playback {
-    fn post_json(&self, url: &str, body: &[u8], _t: Duration) -> Result<(u16, Vec<u8>), String> {
+    fn post_json(
+        &self,
+        url: &str,
+        body: &[u8],
+        _t: Duration,
+        _h: &[(&'static str, String)],
+    ) -> Result<(u16, Vec<u8>), String> {
         self.seen.borrow_mut().push((
             url.to_string(),
             serde_json::from_slice(body).expect("request json"),

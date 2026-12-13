@@ -40,7 +40,7 @@ use super::pq_account_binding::{
     BindState, BIND_PATH, BIND_TTL_SECS,
 };
 use super::pq_member_account::{
-    complete_signature, complete_signature_for, execute_calldata, member_account,
+    complete_signature, complete_signature_for, creation_proof, execute_calldata, member_account,
     prepare_sponsored_op, MemberAccount, PqKeyStore, KEY_DIR,
 };
 
@@ -608,7 +608,7 @@ pub async fn membership_pq_mint_submit(
         op.check().map_err(|e| format!("{e}; nothing was sent"))?;
         let bundler = AaClient::bundler(UreqPost, &m.stack);
         let accepted = bundler
-            .send(&op, &m.stack)
+            .send_for(&op, &m.stack, creation_proof(&op, &m.account))
             .map_err(|e| send_error(e, &m.hash))?;
         if accepted != m.hash {
             return Err(format!(

@@ -456,6 +456,23 @@ fn route_labels_are_per_agent_so_each_agents_sign_out_revokes_its_own() {
     assert!(new_route_label("Not An Id").is_err());
 }
 
+#[test]
+fn the_shipped_lock_runs_hermes_goose_and_codex_on_macos_and_linux_and_only_hermes_on_windows() {
+    let unix = runtimes_from_lock_on(LOCK, false, &|_| Ok(())).unwrap();
+    let win = runtimes_from_lock_on(LOCK, true, &|_| Ok(())).unwrap();
+    for id in [HERMES, "goose", "codex"] {
+        assert!(
+            unix.iter().find(|r| r.id == id).unwrap().runnable,
+            "{id} on macOS/Linux"
+        );
+        assert_eq!(
+            win.iter().find(|r| r.id == id).unwrap().runnable,
+            id == HERMES,
+            "{id} on Windows"
+        );
+    }
+}
+
 // --- ACP-061 (A61-3a): Hermes over ACP by default only once parity is proven. ---
 
 #[test]

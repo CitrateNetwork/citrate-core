@@ -806,6 +806,23 @@ print(json.dumps(files, sort_keys=True))
 PY
 }
 
+# The overlay the macOS release bundles with (release.yml uses the same file).
+MAC_OVERLAY="$ROOT/src-tauri/tauri.bundle-lite.conf.json"
+resign_and_check_app() {
+  "$ROOT/scripts/macos-sidecar-entitlements.sh" resign "$APP" "$IDENTITY" "$MAC_OVERLAY" ||
+    die "re-signing $APP_NAME with its entitlements failed"
+  "$ROOT/scripts/macos-sidecar-entitlements.sh" check "$APP" "$MAC_OVERLAY" ||
+    die "$APP_NAME's entitlements are wrong (the app must hold entitlements.plist, agent-node entitlements-node.plist (allow-jit only), every other sidecar entitlements-sidecar.plist)"
+}
+# A rehearsal's DMG: the given app at the volume root, signed.
+rehearsal_dmg() {
+  rm -rf "$WORK/dmg-src" && mkdir -p "$WORK/dmg-src"
+  ditto "$APP" "$WORK/dmg-src/$APP_NAME"
+  hdiutil create -quiet -volname "Citrate Core" -srcfolder "$WORK/dmg-src" -ov -format UDZO "$WORK/app.dmg"
+  rm -rf "$WORK/dmg-src"
+  codesign --force --timestamp --sign "$IDENTITY" "$WORK/app.dmg"
+}
+
 if [ "$FROM_STAGE" -eq 0 ]; then
 # ---- 1. build (real) or the given app (rehearsal) -----------------------------------------------
 if [ "$REHEARSAL" -eq 0 ]; then
@@ -846,6 +863,12 @@ if [ "$REHEARSAL" -eq 0 ]; then
   BUNDLE="$ROOT/target/aarch64-apple-darwin/release/bundle"
   APP="$BUNDLE/macos/$APP_NAME"
   [ -d "$APP" ] || die "the build left no $APP_NAME under $BUNDLE"
+  # L0-REQ-1 part 2, as release.yml: Tauri signs every externalBin with entitlements.plist, so the
+  # sidecars would hold the app's microphone. Re-sign them with entitlements-sidecar.plist
+  # (agent-node, which runs codex-acp: entitlements-node.plist, allow-jit only; ACP-061) and
+  # re-seal the app with entitlements.plist, then check every binary (0.6.0 RC1 signed DMG, harness
+  # run 49007412994: sign.entitlements failed on all eight sidecars).
+  resign_and_check_app
   DMG_SRC="$(select_dmg "$BUNDLE")"
   cp "$DMG_SRC" "$WORK/app.dmg"
 else
@@ -857,8 +880,11 @@ else
   cp -R "$APP" "$WORK/$APP_NAME"
   APP="$WORK/$APP_NAME"
   codesign --force --deep --options runtime --timestamp --sign "$IDENTITY" "$APP"
-  hdiutil create -quiet -volname "Citrate Core" -srcfolder "$APP" -ov -format UDZO "$WORK/app.dmg"
-  codesign --force --timestamp --sign "$IDENTITY" "$WORK/app.dmg"
+  # --deep gives no binary the app's entitlements: re-sign as a release build is (main executable
+  # with entitlements.plist, agent-node with entitlements-node.plist, every other sidecar with
+  # entitlements-sidecar.plist), then check.
+  resign_and_check_app
+  rehearsal_dmg
 fi
 # The built (or given) app carries every sidecar and every staged resource, read from its
 # Contents/MacOS and Contents/Resources only: the app and its binaries are never run.
@@ -869,15 +895,34 @@ check_app_version "$APP"
 check_dmg_version "$WORK/app.dmg"
 
 # ---- 2. notarize and staple ------------------------------------------------------------------
-say "2/7 notarizing the DMG (this waits for Apple)"
-xcrun notarytool submit "$WORK/app.dmg" --keychain-profile "$NOTARY_PROFILE" --wait --output-format json \
-  > "$WORK/notary.json"
-STATUS="$(python3 -c "import json;print(json.load(open('$WORK/notary.json')).get('status',''))")"
-[ "$STATUS" = "Accepted" ] || die "notarization status '$STATUS' (see $WORK/notary.json; xcrun notarytool log <id>)"
-xcrun stapler staple "$WORK/app.dmg" >/dev/null
+# notarize <file> <json out>: submit, wait, and require Accepted.
+notarize() {
+  local status
+  xcrun notarytool submit "$1" --keychain-profile "$NOTARY_PROFILE" --wait --output-format json > "$2"
+  status="$(python3 -c "import json,sys;print(json.load(open(sys.argv[1])).get('status',''))" "$2")"
+  [ "$status" = "Accepted" ] || die "notarization status '$status' for $(basename "$1") (see $2; xcrun notarytool log <id>)"
+}
+# As release.yml: the APP is notarized and stapled first, the DMG is rebuilt around the stapled app,
+# then the DMG is notarized and stapled. Stapling only the DMG left the app inside it without a
+# ticket (0.6.0 RC1 signed DMG, harness run 49007412994: notarization.staple failed on the app).
+say "2/7 notarizing the app (this waits for Apple)"
+rm -f "$WORK/app-notarize.zip"
+ditto -c -k --keepParent "$APP" "$WORK/app-notarize.zip"
+notarize "$WORK/app-notarize.zip" "$WORK/notary-app.json"
+rm -f "$WORK/app-notarize.zip"
 xcrun stapler staple "$APP" >/dev/null
-xcrun stapler validate "$WORK/app.dmg" >/dev/null || die "the DMG ticket does not validate"
 xcrun stapler validate "$APP" >/dev/null || die "the app ticket does not validate"
+say "2/7 rebuilding the DMG around the stapled app"
+if [ "$REHEARSAL" -eq 0 ]; then
+  "$ROOT/scripts/macos-sidecar-entitlements.sh" dmg-replace "$WORK/app.dmg" "$APP" "$IDENTITY"
+else
+  rehearsal_dmg
+fi
+check_dmg_version "$WORK/app.dmg"
+say "2/7 notarizing the DMG (this waits for Apple)"
+notarize "$WORK/app.dmg" "$WORK/notary.json"
+xcrun stapler staple "$WORK/app.dmg" >/dev/null
+xcrun stapler validate "$WORK/app.dmg" >/dev/null || die "the DMG ticket does not validate"
 spctl -a -t exec -vv "$APP" 2>&1 | grep -q "source=Notarized Developer ID" || die "Gatekeeper does not accept the app as Notarized Developer ID"
 
 # ---- 3. update files -------------------------------------------------------------------------

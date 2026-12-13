@@ -264,6 +264,7 @@ pub fn host_config() -> HostConfig {
         init_timeout: Duration::from_secs(90),
         cancel_grace: Duration::from_secs(5),
         route_env: Some(ROUTE_TOKEN_ENV.into()),
+        kill_hold: None,
     }
 }
 

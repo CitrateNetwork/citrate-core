@@ -107,7 +107,13 @@ impl Services {
 }
 
 impl JsonRpcPost for &Services {
-    fn post_json(&self, url: &str, body: &[u8], _t: Duration) -> Result<(u16, Vec<u8>), String> {
+    fn post_json(
+        &self,
+        url: &str,
+        body: &[u8],
+        _t: Duration,
+        _h: &[(&'static str, String)],
+    ) -> Result<(u16, Vec<u8>), String> {
         let req: Value = serde_json::from_slice(body).expect("json");
         self.seen.borrow_mut().push((url.to_string(), req.clone()));
         let pm = |data: &str| {
@@ -354,7 +360,13 @@ fn a_zero_value_contract_call_may_deploy_the_account() {
 fn a_bundler_without_the_networks_entry_point_is_refused_before_the_sponsor() {
     struct OtherEp(RefCell<Vec<String>>);
     impl JsonRpcPost for &OtherEp {
-        fn post_json(&self, _u: &str, body: &[u8], _t: Duration) -> Result<(u16, Vec<u8>), String> {
+        fn post_json(
+            &self,
+            _u: &str,
+            body: &[u8],
+            _t: Duration,
+            _h: &[(&'static str, String)],
+        ) -> Result<(u16, Vec<u8>), String> {
             let req: Value = serde_json::from_slice(body).expect("json");
             self.0
                 .borrow_mut()
