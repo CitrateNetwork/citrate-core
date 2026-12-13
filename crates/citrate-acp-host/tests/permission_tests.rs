@@ -83,6 +83,7 @@ fn start(h: &AcpHost, name: &str) -> Session {
         cwd: d,
         mcp_servers: vec![],
         authenticate: None,
+        mode: None,
         abort: None,
     })
     .unwrap_or_else(|e| panic!("start: {}", e.reason))

@@ -12,6 +12,7 @@
 
 import type { Brief } from "../bridge/domains";
 import type { CeremonyView } from "../bridge/types";
+import type { PqCallReady } from "../wallet/pqCall";
 import type { ApprovalCard, HicRequirement } from "../agent/approvalCards";
 import type { DeployGateRecord } from "../agent/deployGate";
 import type { RunRecord } from "../agent/runTimeline";
@@ -271,6 +272,12 @@ export interface WalletReview {
   kind: "send" | "stake" | "claim" | "wallet-link" | "device-link" | "agent" | "social" | "deploy" | "directory-publish" | "directory-revoke" | "contract-call" | "web-sign-in";
   label: string;
   view: CeremonyView;
+  /**
+   * PQ-SEND (0.6.1): set when this review is a call from the member's post-quantum account
+   * (`pq_call_prepare`): `view` is its personal_sign ceremony over the operation hash, approve
+   * goes to `pq_call_submit` (never signing.broadcast) and reject to `pq_call_cancel`.
+   */
+  pq?: PqCallReady;
   spendSummary?: string;
   /** True once the user has ticked the raw-mode ack (undecodable calldata). */
   rawAck: boolean;

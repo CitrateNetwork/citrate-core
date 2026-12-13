@@ -58,6 +58,20 @@ pub enum Installed {
     /// launch hashes the file when it is prepared and the host checks that hash again just before
     /// the spawn, so a file swapped in between is refused.
     Bundled { binary: PathBuf },
+    /// ACP-061 (A61-2): a Node agent that ships inside Core's signed app bundle (lock
+    /// `delivery: "bundled"`, runtime `node`): Core's bundled Node (`runtime`, an externalBin),
+    /// Core's preload and the agent's entry script (bundle resources), and optionally one native
+    /// tool the script drives, named to it by an environment variable (Codex: the `codex` CLI as
+    /// `CODEX_PATH`). The entry and the preload are pinned (the lock's entry sha256, the
+    /// compiled-in preload text); the runtime and the tool are hashed when the launch is prepared
+    /// and checked again just before the spawn (their trust root is the bundle signature, which
+    /// re-signs them on macOS, so their bytes differ from the upstream pins).
+    BundledNode {
+        runtime: PathBuf,
+        preload: PathBuf,
+        entry: PathBuf,
+        tool: Option<(String, PathBuf)>,
+    },
 }
 
 /// The variable naming the model Hermes's route is bound to (agent-runtime `acp_main::ROUTE_MODEL_ENV`).
@@ -71,6 +85,10 @@ pub const MAX_PROMPT_BYTES: usize = 64 * 1024;
 const PROMPT_DIR: &str = ".citrate";
 const PROMPT_FILE: &str = "acp-system-prompt.md";
 
+/// ACP-061: the folder inside goose's home that `GOOSE_PATH_ROOT` names (its config, data and
+/// state live under it), and the id of the provider Core writes there.
+pub const GOOSE_ROOT_DIR: &str = ".goose";
+pub const GOOSE_PROVIDER_ID: &str = "citrate";
 /// The lock row's `delivery` for `id` (`bundled`, `signed_component`, ...).
 pub fn lock_delivery(lock_json: &str, id: &str) -> Result<String, String> {
     let lock: Value =
@@ -99,6 +117,13 @@ pub struct Launch {
     /// [`prepare_launch`], the session's worktree or workspace after [`place_launch`].
     cwd: PathBuf,
     confine: Confine,
+    /// ACP-061 (A61-3b): the chat tools this session offers through the gateway (`chat__*`),
+    /// registered under its lease before the agent starts.
+    chat_tools: Option<Vec<crate::lanes::l1::chat_tools::ChatTool>>,
+
+    /// ACP-061: the ACP session mode Core sets right after `session/new` (the HIC cell's,
+    /// `harness_map::check_acp_mode`-checked; Codex only). The start is refused if it cannot be set.
+    acp_mode: Option<String>,
 }
 
 /// The install-folder check of one launch, kept so it runs again at start.
@@ -111,6 +136,10 @@ struct Confine {
     home: PathBuf,
     /// L1-WP09: the pinned file is Core's own bundled binary, not a file in the install folder.
     bundled: bool,
+    /// ACP-061: bundled files the agent runs that the host's pin does not cover (Codex's `codex`
+    /// CLI, which the Node adapter spawns): each must still be a regular file outside the home and
+    /// the launch folder, with the sha256 it had when the launch was prepared.
+    extra: Vec<PinnedFile>,
 }
 
 /// A bundled agent's binary must be an absolute path to a regular file (never a link) that is not
@@ -154,13 +183,38 @@ impl Launch {
             ("the launch folder", self.cwd.as_path()),
         ];
         if c.bundled {
-            if c.runtime_dir.is_some() || self.spec.runtime.is_some() {
+            let id = &self.spec.id;
+            if c.runtime_dir.is_some() {
                 return Err(format!(
-                    "{}: a bundled agent runs no separate runtime; not started",
-                    self.spec.id
+                    "{id}: a bundled agent runs nothing from the install folder; not started"
                 ));
             }
-            return check_bundled_binary(&self.spec.id, &self.spec.pinned_file, &deny);
+            check_bundled_binary(id, &self.spec.pinned_file, &deny)?;
+            if let Some(rt) = &self.spec.runtime {
+                check_bundled_binary(id, &rt.path, &deny)?;
+                match &rt.preload {
+                    Some(p) => check_bundled_binary(id, &p.path, &deny)?,
+                    None => return Err(format!("{id}: no Node preload; not started")),
+                }
+            }
+            for p in &c.extra {
+                check_bundled_binary(id, &p.path, &deny)?;
+                let got = citrate_acp_host::registry::sha256_file(&p.path)
+                    .map_err(|e| format!("{id}: cannot read {}: {e}", p.path.display()))?;
+                if got != p.sha256 {
+                    return Err(format!(
+                        "{id}: {} changed after the launch was prepared; not started",
+                        p.path.display()
+                    ));
+                }
+            }
+            return Ok(());
+        }
+        if !c.extra.is_empty() {
+            return Err(format!(
+                "{}: only a bundled launch carries extra bundled files; not started",
+                self.spec.id
+            ));
         }
         c.layout
             .check_launchable(&c.agent_dir, &self.spec.pinned_file, &deny)?;
@@ -252,16 +306,47 @@ fn wire_route(
             }
             Ok(env)
         }
-        "codex" => {
-            let cfg = format!(
-                "# Written by Citrate Core: Codex reaches its model through the Core proxy.\nmodel = {m}\nmodel_provider = \"citrate\"\n\n[model_providers.citrate]\nname = \"Citrate Core\"\nbase_url = {b}\nenv_key = \"{ROUTE_TOKEN_ENV}\"\nwire_api = \"responses\"\n",
-                m = toml_str(route.model),
-                b = toml_str(&route.grant.base_url),
-            );
+        // Codex's route is written into its config.toml together with its HIC policy
+        // ([`codex_config`], every launch), so nothing is written here.
+        "codex" => Ok(vec![]),
+        // ACP-061 (A61-2): goose reaches its model through a declarative provider written into
+        // its home (goose v1.63.0 `oi-kit-providers` DeclarativeProviderConfig: engine openai,
+        // the key read from `api_key_env`, so the token stays in CITRATE_ROUTE_TOKEN only), with
+        // its config root pinned to the home (`GOOSE_PATH_ROOT`) and the provider and model
+        // chosen by name (`GOOSE_PROVIDER`, `GOOSE_MODEL`).
+        "goose" => {
+            let model = route.model.trim();
+            if model.is_empty() || model.len() > 200 || model.chars().any(char::is_control) {
+                return Err("goose: the route's model is not a model id".into());
+            }
+            let provider = json!({
+                "name": GOOSE_PROVIDER_ID,
+                "engine": "openai",
+                "display_name": "Citrate Core",
+                "description": "Written by Citrate Core: goose reaches its model through the Core proxy.",
+                "api_key_env": ROUTE_TOKEN_ENV,
+                "base_url": route.grant.base_url,
+                "models": [{"name": model, "context_limit": null}],
+                "headers": null,
+                "timeout_seconds": null,
+                "supports_streaming": true,
+                "dynamic_models": false,
+            });
+            let text = serde_json::to_string_pretty(&provider).map_err(|e| e.to_string())?;
             homes
-                .write_in_home(agent, &[".codex"], "config.toml", cfg.as_bytes())
+                .write_in_home(
+                    agent,
+                    &[GOOSE_ROOT_DIR, "config", "custom_providers"],
+                    &format!("{GOOSE_PROVIDER_ID}.json"),
+                    text.as_bytes(),
+                )
                 .map_err(|e| e.to_string())?;
-            Ok(vec![])
+            let root = homes.home(agent).join(GOOSE_ROOT_DIR);
+            Ok(vec![
+                ("GOOSE_PATH_ROOT".to_string(), root.display().to_string()),
+                ("GOOSE_PROVIDER".to_string(), GOOSE_PROVIDER_ID.to_string()),
+                ("GOOSE_MODEL".to_string(), model.to_string()),
+            ])
         }
         // L1-WP09: Hermes reads its route from the launch environment only (agent-runtime
         // `acp_main::route_from`): the base URL and token come from `launch_env`, the model here.
@@ -279,13 +364,72 @@ fn wire_route(
     }
 }
 
+/// ACP-061 (REVIEWER-E on #1707): the HIC launch policy of the bundled external harnesses, from
+/// L2's table (`harness_map::launch_policy`), for the member's level. Core has no enforced OS
+/// sandbox on macOS or Linux yet (L2-WP09), so `in_sandbox` is false: no free-rein (HIC-3) cell, and
+/// every unverified cell falls back to HIC-1 (HIC-0 keeps its own). Codex gets its cell's
+/// `config.toml` keys ([`codex_config`]); goose its `GOOSE_MODE`, set after the lock row's env so no
+/// lock edit or inherited variable can weaken it. Other agents keep their launch: their cells are
+/// CLI flags not yet checked against their ACP adapters, and none is launchable in this build.
+/// Hermes's ACP launch is its HIC-1 cell (no flags). `None` for an agent without one.
+pub fn harness_policy(
+    id: &str,
+    level: crate::lanes::l2::hic::level::HicLevel,
+) -> Result<Option<crate::lanes::l2::hic::harness_map::HarnessLaunchPolicy>, String> {
+    if !matches!(id, "codex" | "goose") {
+        return Ok(None);
+    }
+    let harness = crate::lanes::l1::acp_permission::harness_of(id);
+    let p = crate::lanes::l2::hic::harness_map::launch_policy(&harness, level, false)?;
+    let supported = match id {
+        "codex" => p.args.is_empty() && p.env.is_empty(),
+        _ => p.args.is_empty() && p.config_overrides.is_empty(),
+    };
+    if !supported {
+        return Err(format!(
+            "{id}: Core cannot apply this HIC launch policy ({p:?}); not started"
+        ));
+    }
+    Ok(Some(p))
+}
+
+/// Codex's `CODEX_HOME/config.toml`: its HIC policy keys (`approval_policy`, `sandbox_mode`), its
+/// analytics off (VET-AGT-2026-12-12-codex), and, with a route, the Core proxy as its model
+/// provider (the route token named by `env_key`, never written).
+fn codex_config(
+    route: Option<&Route<'_>>,
+    policy: &crate::lanes::l2::hic::harness_map::HarnessLaunchPolicy,
+) -> String {
+    let mut out = String::from(
+        "# Written by Citrate Core at every launch: Codex's HIC policy and its model route.\n",
+    );
+    if let Some(r) = route {
+        out.push_str(&format!(
+            "model = {}\nmodel_provider = \"citrate\"\n",
+            toml_str(r.model)
+        ));
+    }
+    for (k, v) in &policy.config_overrides {
+        out.push_str(&format!("{k} = {}\n", toml_str(v)));
+    }
+    out.push_str("\n[analytics]\nenabled = false\n");
+    if let Some(r) = route {
+        out.push_str(&format!(
+            "\n[model_providers.citrate]\nname = \"Citrate Core\"\nbase_url = {}\nenv_key = \"{ROUTE_TOKEN_ENV}\"\nwire_api = \"responses\"\n",
+            toml_str(&r.grant.base_url)
+        ));
+    }
+    out
+}
+
 /// The model wire each routed agent speaks, and the proxy path it calls.
 fn route_path(id: &str) -> Option<&'static str> {
     match id {
         "claude" => Some("/v1/messages"),
         "codex" => Some("/v1/responses"),
-        // L1-WP09: Hermes speaks Chat Completions (lock `wire: "chat"`).
-        "hermes" => Some("/v1/chat/completions"),
+        // L1-WP09: Hermes speaks Chat Completions (lock `wire: "chat"`); so does goose's
+        // openai engine (ACP-061).
+        "hermes" | "goose" => Some("/v1/chat/completions"),
         _ => None,
     }
 }
@@ -326,10 +470,32 @@ pub fn prepare_launch(
     inherited: impl Iterator<Item = (String, String)>,
     route: Option<Route<'_>>,
 ) -> Result<Launch, String> {
+    prepare_launch_at(
+        homes,
+        id,
+        installed,
+        lock_json,
+        inherited,
+        route,
+        crate::lanes::l2::hic::level::HicLevel::ApproveEach,
+    )
+}
+
+/// [`prepare_launch`] for a session at the member's HIC `level` (ACP-061): Codex and goose start
+/// with that level's launch policy ([`harness_policy`]); a quarantined level is refused.
+pub fn prepare_launch_at(
+    homes: &AgentHomes,
+    id: &str,
+    installed: &Installed,
+    lock_json: &str,
+    inherited: impl Iterator<Item = (String, String)>,
+    route: Option<Route<'_>>,
+    level: crate::lanes::l2::hic::level::HicLevel,
+) -> Result<Launch, String> {
     if route.is_some() {
         check_route_served(id)?;
     }
-    prepare_launch_unchecked(homes, id, installed, lock_json, inherited, route)
+    prepare_launch_unchecked_at(homes, id, installed, lock_json, inherited, route, level)
 }
 
 /// [`prepare_launch`] without the served-path check: the wiring itself, for its tests and the
@@ -342,6 +508,28 @@ fn prepare_launch_unchecked(
     inherited: impl Iterator<Item = (String, String)>,
     route: Option<Route<'_>>,
 ) -> Result<Launch, String> {
+    prepare_launch_unchecked_at(
+        homes,
+        id,
+        installed,
+        lock_json,
+        inherited,
+        route,
+        crate::lanes::l2::hic::level::HicLevel::ApproveEach,
+    )
+}
+
+fn prepare_launch_unchecked_at(
+    homes: &AgentHomes,
+    id: &str,
+    installed: &Installed,
+    lock_json: &str,
+    inherited: impl Iterator<Item = (String, String)>,
+    route: Option<Route<'_>>,
+    level: crate::lanes::l2::hic::level::HicLevel,
+) -> Result<Launch, String> {
+    // Before anything is written: a quarantined session or a policy Core cannot apply is refused.
+    let policy = harness_policy(id, level)?;
     let row = locked_launch(lock_json, id)?;
     let agent = AgentId::parse(id).map_err(|e| e.to_string())?;
     let home = homes.home(&agent);
@@ -352,7 +540,11 @@ fn prepare_launch_unchecked(
     // Node agents: Core's Node first on PATH (an adapter that starts `node` by name gets it) and
     // Core's preload in NODE_OPTIONS (every Node process it starts drops the home's global
     // module folders).
-    let mut node_env: Option<(PathBuf, String)> = None;
+    // (the folder put first on PATH, if any; NODE_OPTIONS)
+    let mut node_env: Option<(Option<PathBuf>, String)> = None;
+    // ACP-061: a bundled Node agent's tool (its variable, path and pin).
+    let mut extra: Vec<PinnedFile> = vec![];
+    let mut tool_env: Option<(String, String)> = None;
     let (command, pinned_file, sha256, runtime, runtime_dir, mut args) =
         match (row.runtime.as_str(), installed) {
             ("native", Installed::Native { binary, sha256 }) => {
@@ -371,8 +563,100 @@ fn prepare_launch_unchecked(
             }
             (_, Installed::Bundled { .. }) => {
                 return Err(format!(
-                    "{id}: only a native agent ships in Core's bundle; not started"
+                    "{id}: only a native agent ships in Core's bundle as one binary; not started"
                 ))
+            }
+            ("native", Installed::BundledNode { .. }) => {
+                return Err(format!(
+                    "{id}: a native agent does not run on Core's bundled Node; not started"
+                ))
+            }
+            (
+                rt_id,
+                Installed::BundledNode {
+                    runtime,
+                    preload,
+                    entry,
+                    tool,
+                },
+            ) => {
+                if lock_delivery(lock_json, id)? != "bundled" {
+                    return Err(format!(
+                        "{id}: the lock does not deliver this agent in Core's bundle; not started"
+                    ));
+                }
+                let locked = row
+                    .entry
+                    .clone()
+                    .ok_or_else(|| format!("{id}: the lock pins no entry script; not started"))?;
+                if !entry.ends_with(&locked.path) {
+                    return Err(format!(
+                        "{id}: the bundled entry {} is not the lock's entry {}; not started",
+                        entry.display(),
+                        locked.path
+                    ));
+                }
+                if !preload.ends_with(NODE_PRELOAD_PATH) {
+                    return Err(format!(
+                    "{id}: the bundled preload {} is not Core's {NODE_PRELOAD_PATH}; not started",
+                    preload.display()
+                ));
+                }
+                let deny = [("the agent's home", home.as_path())];
+                for f in [runtime, preload, entry] {
+                    check_bundled_binary(id, f, &deny)?;
+                }
+                let pre = preload.display().to_string();
+                if pre.contains(['"', '\\']) {
+                    return Err(format!(
+                        "{id}: the bundled preload {pre} cannot be quoted in NODE_OPTIONS"
+                    ));
+                }
+                if let Some((var, path)) = tool {
+                    let ok = !var.is_empty()
+                        && var
+                            .bytes()
+                            .all(|b| b.is_ascii_uppercase() || b.is_ascii_digit() || b == b'_')
+                        && !var.starts_with("NODE_");
+                    if !ok {
+                        return Err(format!(
+                            "{id}: {var} cannot name the bundled tool; not started"
+                        ));
+                    }
+                    check_bundled_binary(id, path, &deny)?;
+                    let sha256 = citrate_acp_host::registry::sha256_file(path)
+                        .map_err(|e| format!("{id}: cannot read {}: {e}", path.display()))?;
+                    extra.push(PinnedFile {
+                        path: path.clone(),
+                        sha256,
+                    });
+                    tool_env = Some((var.clone(), path.display().to_string()));
+                }
+                let rt_sha = citrate_acp_host::registry::sha256_file(runtime)
+                    .map_err(|e| format!("{id}: cannot read {}: {e}", runtime.display()))?;
+                // V8 keeps its JIT: `--jitless` also removes WebAssembly, which Node's fetch (undici)
+                // needs at start-up, so codex-acp 2.14.1 exits under it (build host 2, 2026-12-12).
+                // On macOS it needs the allow-jit entitlement: #1713 (A61-1b) adds
+                // src-tauri/entitlements-node.plist and re-signs agent-node alone with it.
+                node_env = Some((None, format!("--require \"{pre}\"")));
+                let pin = RuntimePin {
+                    id: rt_id.to_string(),
+                    path: runtime.clone(),
+                    sha256: rt_sha,
+                    preload: Some(PinnedFile {
+                        path: preload.clone(),
+                        sha256: node_preload_sha256(),
+                    }),
+                };
+                let args = vec!["--require".into(), pre, entry.display().to_string()];
+                (
+                    runtime.clone(),
+                    entry.clone(),
+                    locked.sha256,
+                    Some(pin),
+                    None,
+                    args,
+                )
             }
             ("native", Installed::FromLock) => {
                 return Err(format!(
@@ -406,7 +690,7 @@ fn prepare_launch_unchecked(
                 let bin = path
                     .parent()
                     .ok_or_else(|| format!("{id}: the runtime binary has no folder"))?;
-                node_env = Some((bin.to_path_buf(), format!("--require \"{pre}\"")));
+                node_env = Some((Some(bin.to_path_buf()), format!("--require \"{pre}\"")));
                 let file = agent_dir.join(&entry.path);
                 let pin = RuntimePin {
                     id: rt.id,
@@ -438,13 +722,20 @@ fn prepare_launch_unchecked(
         agent_dir,
         runtime_dir,
         home: home.clone(),
-        bundled: matches!(installed, Installed::Bundled { .. }),
+        bundled: matches!(
+            installed,
+            Installed::Bundled { .. } | Installed::BundledNode { .. }
+        ),
+        extra,
     };
     let mut launch = Launch {
         spec,
         env: vec![],
         cwd: home,
         confine,
+        chat_tools: None,
+
+        acp_mode: None,
     };
     launch.check_confined()?;
     let mut env = homes
@@ -462,12 +753,36 @@ fn prepare_launch_unchecked(
             set(k, v);
         }
     }
+    // ACP-061: the HIC policy last, so neither the lock row's env nor the route can weaken it.
+    if let Some(p) = &policy {
+        if id == "codex" {
+            let cfg = codex_config(route.as_ref(), p);
+            homes
+                .write_in_home(&agent, &[".codex"], "config.toml", cfg.as_bytes())
+                .map_err(|e| e.to_string())?;
+        }
+        for (k, v) in &p.env {
+            set(k.clone(), v.clone());
+        }
+    }
+    if let Some((var, path)) = tool_env {
+        env.retain(|(n, _)| !n.eq_ignore_ascii_case(&var));
+        env.push((var, path));
+    }
     if let Some((bin, opts)) = &node_env {
-        let path = match env.iter().find(|(k, _)| k == "PATH") {
-            Some((_, p)) if !p.is_empty() => format!("{}:{p}", bin.display()),
-            _ => bin.display().to_string(),
-        };
-        for (k, v) in [("PATH", path), ("NODE_OPTIONS", opts.clone())] {
+        // A bundled Node is not put on PATH: it sits next to every other sidecar, and the
+        // adapters Core bundles start their tool by its absolute path.
+        let path = bin
+            .as_ref()
+            .map(|bin| match env.iter().find(|(k, _)| k == "PATH") {
+                Some((_, p)) if !p.is_empty() => format!("{}:{p}", bin.display()),
+                _ => bin.display().to_string(),
+            });
+        let sets = path
+            .map(|p| ("PATH", p))
+            .into_iter()
+            .chain([("NODE_OPTIONS", opts.clone())]);
+        for (k, v) in sets {
             env.retain(|(n, _)| !n.eq_ignore_ascii_case(k));
             env.push((k.to_string(), v));
         }
@@ -475,6 +790,46 @@ fn prepare_launch_unchecked(
     }
     agent_auth::check_env(&env).map_err(|e| e.to_string())?;
     agent_auth::check_argv(&launch.spec.args).map_err(|e| e.to_string())?;
+    // ACP-061: the mode codex-acp runs in is Core's, never its own default.
+    if let Some(p) = &policy {
+        crate::lanes::l2::hic::harness_map::check_acp_mode(
+            &crate::lanes::l1::acp_permission::harness_of(id),
+            p.acp_mode.as_deref(),
+        )?;
+        if id == "codex" && p.acp_mode.is_none() {
+            return Err("codex: its HIC policy names no ACP session mode; not started".into());
+        }
+        launch.acp_mode = p.acp_mode.clone();
+    }
+    // Fail closed: the launch carries exactly the policy's variables (one each), and Codex reads
+    // the config Core just wrote (CODEX_HOME is its home's `.codex`, whatever a lock row says).
+    if policy.is_some() && id == "codex" {
+        let want = homes.home(&agent).join(".codex").display().to_string();
+        let held: Vec<&str> = env
+            .iter()
+            .filter(|(n, _)| n.eq_ignore_ascii_case("CODEX_HOME"))
+            .map(|(_, x)| x.as_str())
+            .collect();
+        if held != [want.as_str()] {
+            return Err(format!(
+                "codex: CODEX_HOME must be {want}, where Core writes its HIC policy; not started"
+            ));
+        }
+    }
+    if let Some(p) = &policy {
+        for (k, v) in &p.env {
+            let held: Vec<&str> = env
+                .iter()
+                .filter(|(n, _)| n.eq_ignore_ascii_case(k))
+                .map(|(_, x)| x.as_str())
+                .collect();
+            if held != [v.as_str()] {
+                return Err(format!(
+                    "{id}: the launch does not carry its HIC policy {k}={v}; not started"
+                ));
+            }
+        }
+    }
     launch.env = env;
     Ok(launch)
 }
@@ -615,6 +970,18 @@ pub fn start_session(l: Launch) -> Result<String, Box<StartFailure>> {
             stderr_tail: String::new(),
         })
     })?;
+    // ACP-061 (A61-3b): before the agent starts, so its first `tools/list` has them; they go with
+    // the lease (a failed start drops it and them).
+    if let Some(tools) = l.chat_tools {
+        gateway_sessions::register_chat_tools(&lease, tools).map_err(|reason| {
+            Box::new(StartFailure {
+                reason,
+                initialize: None,
+                auth_required: false,
+                stderr_tail: String::new(),
+            })
+        })?;
+    }
     let started = reg.host.start(SessionStart {
         spec: l.spec,
         env: l.env,
@@ -622,6 +989,7 @@ pub fn start_session(l: Launch) -> Result<String, Box<StartFailure>> {
         mcp_servers: vec![gateway],
         authenticate: None,
         abort: Some(pending.flag.clone()),
+        mode: l.acp_mode,
     })?;
     // An agent that exits on its own loses its bearer then, not only at end_session; if it has
     // exited already, the bearer is revoked here.
@@ -813,6 +1181,17 @@ impl Launch {
     /// The id of the agent a launch runs (its lock row id).
     pub fn agent_id(&self) -> &str {
         &self.spec.id
+    }
+
+    /// ACP-061 (A61-3b): the session offers `tools` as `chat__*` gateway tools.
+    pub fn with_chat_tools(mut self, tools: Vec<crate::lanes::l1::chat_tools::ChatTool>) -> Self {
+        self.chat_tools = Some(tools);
+        self
+    }
+
+    /// ACP-061: the ACP session mode the start sets right after `session/new`.
+    pub fn acp_mode(&self) -> Option<&str> {
+        self.acp_mode.as_deref()
     }
 }
 

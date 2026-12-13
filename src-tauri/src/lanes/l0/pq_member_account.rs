@@ -383,16 +383,43 @@ pub fn entry_point_nonce<T: RpcTransport>(
     })
 }
 
-/// A hybrid signature of the right size for gas estimation: the member's real public key (so the
-/// account's key-hash check passes and the ML-DSA precompile runs), a zero ML-DSA signature and a
-/// zero classical one. It verifies nothing.
+/// The verification gas limit the estimate op declares. The bundler (eth-infinitism v0.7) runs
+/// `simulateHandleOp` with the op's own limits and fills a MISSING `verificationGasLimit` with
+/// 10,000,000; Core always sends the field, so it sends that value (0 made every estimate fail in
+/// simulation, PQ-SEND devnet e2e 2026-12-13 finding 1). The sponsor's stub prices the op with it
+/// (10M x the gas price stays under its per-op cost cap) and the declared limit comes from the
+/// estimate, never from this value.
+pub const ESTIMATE_VERIFICATION_GAS: u128 = 10_000_000;
+
+/// Filler for the estimate signature's ML-DSA and ECDSA bytes. Calldata costs 4 gas per zero byte
+/// and 16 per non-zero byte (EIP-2028), and a real signature is (almost) all non-zero bytes, so a
+/// zero filler under-prices preVerificationGas by 12 gas per byte (~40k gas for one hybrid pair;
+/// the bundler then refuses the real op, devnet e2e finding 2). Non-zero filler prices the stub at
+/// or above the real signature.
+pub const ESTIMATE_FILLER: u8 = 0x5a;
+
+/// A hybrid signature of the right size AND calldata cost for gas estimation: the member's real
+/// public key (so the account's key-hash check passes and the ML-DSA precompile runs), and
+/// non-zero filler for the ML-DSA signature and the classical one (v = 27). It verifies nothing.
 pub fn estimate_signature(public_key: &[u8; PUBLIC_KEY_LEN]) -> Vec<u8> {
+    let mut ecdsa = vec![ESTIMATE_FILLER; 64];
+    ecdsa.push(27);
     encode_signature(&[PqSigPart {
         index: 0,
         public_key: public_key.to_vec(),
-        signature: vec![0u8; SIGNATURE_LEN],
-        ecdsa: vec![0u8; 65],
+        signature: vec![ESTIMATE_FILLER; SIGNATURE_LEN],
+        ecdsa,
     }])
+}
+
+/// Extra preVerificationGas for the sponsor's stub `paymasterData`: its ML-DSA-65 signature is
+/// zeros in the stub and random bytes in the signed fields, so each zero byte of the stub will
+/// cost 12 more calldata gas (EIP-2028) than the estimate counted.
+pub fn layout_zero_byte_gas(op: &UserOp) -> u128 {
+    op.paymaster
+        .as_ref()
+        .map(|p| 12 * p.data.iter().filter(|b| **b == 0).count() as u128)
+        .unwrap_or(0)
 }
 
 fn with_margin(v: u128, pct: u128) -> u128 {
@@ -473,6 +500,14 @@ pub fn packed_for_hash(op: &UserOp) -> PackedUserOp {
     }
 }
 
+/// The creation proof to send with `op` from `account`: its `createAccount` calldata when the op
+/// does not deploy it (the account is on chain), none for a deploying op (its initCode is the proof).
+pub fn creation_proof<'a>(op: &UserOp, account: &'a MemberAccount) -> Option<&'a [u8]> {
+    op.factory
+        .is_none()
+        .then_some(account.factory_data.as_slice())
+}
+
 /// EntryPoint v0.7 `getUserOpHash` of `op` on `stack`.
 pub fn op_hash(op: &UserOp, stack: &AaStack) -> [u8; 32] {
     user_op_hash(&packed_for_hash(op), &stack.entry_point, stack.chain_id)
@@ -531,7 +566,7 @@ pub fn prepare_sponsored_op<T: RpcTransport, P: JsonRpcPost>(
         factory_data,
         call_data,
         call_gas_limit: 0,
-        verification_gas_limit: 0,
+        verification_gas_limit: ESTIMATE_VERIFICATION_GAS,
         pre_verification_gas: 0,
         max_fee_per_gas: gas_price,
         max_priority_fee_per_gas: gas_price,
@@ -545,7 +580,12 @@ pub fn prepare_sponsored_op<T: RpcTransport, P: JsonRpcPost>(
         .paymaster_estimate_fields(&op, stack, &ctx)
         .map_err(|e| e.explain())?;
     op.paymaster = Some(layout.paymaster);
-    let est = bundler.estimate_gas(&op, stack).map_err(|e| e.explain())?;
+    // A deployed account sends its creation proof to the gate (CREATION_HEADER): its memo of an
+    // earlier proof lapses after 30 days unused, and a block-0 account never had one.
+    let creation = deployed.then_some(account.factory_data.as_slice());
+    let est = bundler
+        .estimate_gas_for(&op, stack, creation)
+        .map_err(|e| e.explain())?;
     if let (Some(pm), Some(v)) = (op.paymaster.as_mut(), est.paymaster_verification_gas_limit) {
         pm.verification_gas_limit = pm.verification_gas_limit.max(v);
     }
@@ -553,7 +593,8 @@ pub fn prepare_sponsored_op<T: RpcTransport, P: JsonRpcPost>(
     let (v, c, p) = clamp_to_op_cap(
         est.verification_gas_limit,
         est.call_gas_limit,
-        est.pre_verification_gas,
+        est.pre_verification_gas
+            .saturating_add(layout_zero_byte_gas(&op)),
         paymaster_gas(&op),
     )?;
     op.verification_gas_limit = v;

@@ -214,6 +214,18 @@ export interface CoreState {
    * EOA. Empty until a real balances() read lands (never fabricated).
    */
   custodyAddr: string;
+  /**
+   * PQ-SEND (0.6.1): the member's post-quantum account when the active network sends through it
+   * (profile `pqAccounts`; TOK1B refuses EOA value). Then `liquid` is THAT account's balance and
+   * Send, contract calls and FL join/withdraw go from it. Empty when the network has none, when
+   * this device has no member key yet, or before the first read (pq_call_account).
+   */
+  pqAddr: string;
+  /**
+   * PQ-SEND: the wallet key's own balance (eth_getBalance of the EOA), shown beside the member
+   * account's when `pqAddr` is set; null otherwise or before a read.
+   */
+  eoaLiquid: number | null;
   socketPath: string;
   deviceId: string;
   pins: Pin[];
@@ -360,6 +372,8 @@ export function freshCore(pid: string): CoreState {
     coreMembershipUrl: "https://core-membership.vercel.app",
     walletAddr: makeAddr(P.name),
     custodyAddr: "",
+    pqAddr: "",
+    eoaLiquid: null,
     socketPath: "~/.citrate/core/memory/" + first + ".sock",
     deviceId: "dev_" + makeAddr(P.name + "::device").slice(2, 12),
     pins: [],

@@ -67,14 +67,11 @@ fn native_rows_mirror_the_vault_and_the_provider_registry() {
     assert_eq!(gh.connected_at, Some(7));
     assert_eq!(gh.client_mode, Some("relay"));
     assert_eq!(gh.trust, TrustBadge::VerifiedBrand);
-    let gdrive = rows
-        .iter()
-        .find(|r| r.id == "native:gdrive")
-        .expect("gdrive");
-    assert!(!gdrive.connected && !gdrive.configured);
+    let hf = rows.iter().find(|r| r.id == "native:hf").expect("hf");
+    assert!(!hf.connected && !hf.configured);
     // The reason names the missing registration (the compiled registry's own text).
-    let why = gdrive.not_configured_reason.as_deref().expect("reason");
-    assert!(why.contains("Google"), "{why}");
+    let why = hf.not_configured_reason.as_deref().expect("reason");
+    assert!(why.contains("Hugging Face"), "{why}");
     // With connections v2 off, the reason says so instead.
     let rows = build(
         &native(&[], &[]),

@@ -21,6 +21,7 @@ import * as l4ThreadEdit from "./actions/l4/threadEdit";
 import * as l8Proposals from "./actions/l8/proposals";
 import * as l5LocalModel from "./actions/l5/localModel";
 import * as l3Onboarding from "./actions/l3/onboarding";
+import { ensureDeviceWallet } from "./actions/l3/deviceWallet";
 import { PREFERRED_CHAT_ID } from "./actions/l1/turn";
 // L0-WP07c: the turn helpers moved to actions/l1/turn.ts; every name is still exported here.
 export { GATEWAY_CONSENT_UNAVAILABLE, LOCAL_ASK_NOT_SENT, LOCAL_ONLY_NOT_SENT, LOCAL_ROUTE_POLL_MS, LOCAL_START_WAIT_MS, PREFERRED_CHAT_ID, SELF_GATED_TOOLS } from "./actions/l1/turn";
@@ -40,6 +41,7 @@ import { Activity, AppState, CerSpec, ChatMsg, ChatProposal, ChatRoundDraft, Log
 import { NET_STAMP_FIELD, type NetRead } from "./netScope";
 import type { CeremonyView } from "../bridge/types";
 import { SignedTxExpired } from "../bridge/types";
+import { approvePqCall, callStatusLine, callSummary, cancelPqCall, defaultPqCallIo, loadPqCallAccount, pqCallStatus, preparePqCall, saltFromWei, saltText, type PqCallAccount, type PqCallIo, type PqCallReady } from "../wallet/pqCall";
 import { agentEffectKey, broadcastFailure } from "./broadcastOutcome";
 import { neverHeldMembership, newClaimSession, walletLinked } from "./actions/l3/membership";
 export { broadcastFailure };
@@ -617,6 +619,9 @@ export interface StoreInternals {
   updateGrantDelayed: Store["updateGrantDelayed"];
 }
 
+/** PQ-SEND: how a value send or contract call leaves this device (see Store.sendRoute). */
+type SendRoute = { kind: "eoa" } | { kind: "pq"; io: PqCallIo };
+
 export class Store {
   state: AppState;
   private subs = new Set<() => void>();
@@ -923,11 +928,16 @@ export class Store {
     const patch = typeof u === "function" ? u(this.state) : u;
     // HUP-S0.6: an empty patch changes nothing — don't re-render the whole app for it.
     if (!patch || Object.keys(patch).length === 0) return;
+    const prevStage = this.state.stage;
     this.state = { ...this.state, ...patch };
     this.snap = this.state;
     this.subs.forEach((cb) => cb());
     // 0.5.4: a changed thread (or a turn that just finished) is kept in the chat history.
     if ("chatMsgs" in patch || "chatStatus" in patch) this.scheduleChatArchive();
+    // 0.6.0: entering S4 ("Wallet ready") provisions the device wallet, so the step shows a real
+    // key whichever way it was reached (S3 Continue, the free path, a resumed setup). Idempotent
+    // and shared with any provisioning already in flight (actions/l3/deviceWallet.ts).
+    if (patch.stage === "s4" && prevStage !== "s4") void ensureDeviceWallet(this);
   }
 
   // ---------- 0.5.4 — Hermes chat history (slices/chatHistory.ts) ----------
@@ -1095,11 +1105,18 @@ export class Store {
         // → public/free. The refresh token is a custody slot, so this MUST run after
         // the unlock above (a locked vault fails the read closed).
         void this.resumeSession();
-        // Real wallet balances (native liquid + claimable) — folded once on launch;
-        // the Wallet surface also refreshes on mount + after a settled ceremony.
-        void this.refreshWallet();
-        // Item 4 — the real indexed tx history (CitrateScan txlist), folded on launch.
-        void this.refreshActivity();
+        // 0.6.0: provision the device wallet once per launch, with no user action. It was minted
+        // only by linkWallet() (membership checkout, Node activation, checkout guards); membership
+        // is optional, so a member who skipped it had no wallet and the comms identity and every
+        // wallet read failed "wallet: no wallet stored". Idempotent (created:false on a device that
+        // has one), signs nothing; linking stays its own step. The reads below need the wallet.
+        void ensureDeviceWallet(this).finally(() => {
+          // Real wallet balances (native liquid + claimable) — folded once on launch;
+          // the Wallet surface also refreshes on mount + after a settled ceremony.
+          void this.refreshWallet();
+          // Item 4 — the real indexed tx history (CitrateScan txlist), folded on launch.
+          void this.refreshActivity();
+        });
       });
     }
   }
@@ -2285,6 +2302,58 @@ export class Store {
     this.onEnter();
   }
 
+  /** PQ-SEND: the io for the member-account commands (tests replace it). */
+  pqIo: () => Promise<PqCallIo> = defaultPqCallIo;
+  /** PQ-SEND: how long to wait between receipt reads of a sent member-account call. */
+  pqPollMs = 3000;
+
+  /** The member account read, or null when it could not be read (the caller keeps its figure). */
+  private async pqAccountOrNull(): Promise<PqCallAccount | null> {
+    try {
+      return await loadPqCallAccount(await this.pqIo());
+    } catch {
+      return null;
+    }
+  }
+
+  /**
+   * PQ-SEND: the route for a value send or contract call. `eoa` when the active network has no
+   * post-quantum account stack (the plain wallet transaction path); `pq` with the io when it
+   * does. A failed read refuses (throws): on a network that needs the member account, falling
+   * back to the wallet key would only build a transaction the chain refuses.
+   */
+  private async sendRoute(): Promise<SendRoute> {
+    const io = await this.pqIo();
+    const acct = await loadPqCallAccount(io);
+    return acct.available ? { kind: "pq", io } : { kind: "eoa" };
+  }
+
+  /** Open the wallet review for a prepared member-account call (HIC-1); nothing is signed. */
+  private openPqReview(kind: WalletReview["kind"], label: string, ready: PqCallReady): void {
+    this.openWalletReview(kind, label, ready.ceremony, callSummary(ready, label).join(" "));
+    if (this.state.walletReview) this.setState({ walletReview: { ...this.state.walletReview, pq: ready } });
+  }
+
+  /** Follow a sent member-account call to its receipt (bounded), then re-read the wallet. */
+  private async followPqCall(io: PqCallIo, label: string, hash: string): Promise<void> {
+    for (let i = 0; i < 20; i++) {
+      await new Promise((res) => setTimeout(res, this.pqPollMs));
+      let st;
+      try {
+        st = await pqCallStatus(io, hash);
+      } catch {
+        continue;
+      }
+      if (st.state === "included") {
+        this.toast(callStatusLine(label, st, hash));
+        await this.refreshWallet();
+        await this.refreshActivity();
+        return;
+      }
+    }
+    this.toast(callStatusLine(label, null, hash) + " Check it again later; nothing more was sent.");
+  }
+
   /**
    * CORE — pull REAL wallet balances (native `liquid` SALT via eth_getBalance +
    * the real `claimable` via ContributionAccounting) and fold them into AppState.
@@ -2294,7 +2363,19 @@ export class Store {
   async refreshWallet(): Promise<void> {
     try {
       const b = await bridge.wallet.balances();
-      const patch: Partial<AppState> = { liquid: b.liquid };
+      const patch: Partial<AppState> = { liquid: b.liquid, pqAddr: "", eoaLiquid: null };
+      // PQ-SEND: on a network that sends through the member's post-quantum account (TOK1B), the
+      // spendable balance is that account's (pq_call_account: eth_getBalance of it); the wallet
+      // key's own balance is kept beside it. A failed read keeps the EOA figure, never a guess.
+      const pq = await this.pqAccountOrNull();
+      if (pq?.available && pq.address) {
+        const pqLiquid = saltFromWei(pq.balanceWei);
+        if (pqLiquid !== null) {
+          patch.liquid = pqLiquid;
+          patch.eoaLiquid = b.liquid;
+          patch.pqAddr = pq.address;
+        }
+      }
       // The address that actually signs. Folded so the UI can tell whether this
       // device's wallet is the one the authority serves as `wallet_address` —
       // if they differ, a validator bond would be paid somewhere unspendable.
@@ -4193,6 +4274,24 @@ export class Store {
    * settle — honest message, no fake transfer.
    */
   async walletSend(to: string, amountWei: string): Promise<void> {
+    // PQ-SEND: on a network whose value lives at member accounts (TOK1B), Send is
+    // execute(to, value, "") from the member's post-quantum account, sponsored (pq_call_prepare).
+    let route: SendRoute;
+    try {
+      route = await this.sendRoute();
+    } catch (err) {
+      this.toast("Send unavailable: " + String((err as Error).message ?? err));
+      return;
+    }
+    if (route.kind === "pq") {
+      try {
+        const ready = await preparePqCall(route.io, to, amountWei, "0x");
+        this.openPqReview("send", "Send SALT", ready);
+      } catch (err) {
+        this.toast("Send unavailable: " + String((err as Error).message ?? err));
+      }
+      return;
+    }
     let view: Awaited<ReturnType<typeof bridge.wallet.send>>;
     try {
       view = await bridge.wallet.send(to, amountWei);
@@ -4274,6 +4373,15 @@ export class Store {
     }
     if (!selector || selector.toLowerCase() !== input.calldata.slice(0, 10).toLowerCase()) {
       throw new Error("the call's name does not match its calldata; nothing was proposed");
+    }
+    // PQ-SEND: FL join/withdraw, the contract reader's writes and Hermes proposals go from the
+    // member's post-quantum account where the network needs it (pq_call_prepare checks the
+    // recipient's code, the balance and the FL payouts gate first, as contract_write_propose does).
+    const route = await this.sendRoute();
+    if (route.kind === "pq") {
+      const ready = await preparePqCall(route.io, input.address, input.valueWei || "0", input.calldata);
+      this.openPqReview("contract-call", "Contract call · " + input.label, ready);
+      return { proposed: true };
     }
     const view = await bridge.contracts.proposeWrite(input.address, input.calldata, input.valueWei);
     this.openWalletReview("contract-call", "Contract call · " + input.label, view);
@@ -4407,13 +4515,9 @@ export class Store {
     // mints the wallet silently, returning the real custody EOA. We stamp it into
     // custodyAddr so walletIsLinked() has the custody side even before the first
     // balances read lands. Idempotent — a no-op on an already-provisioned device.
-    try {
-      const { address } = await bridge.wallet.ensureReady();
-      if (address) this.setState({ custodyAddr: address });
-    } catch (err) {
-      this.toast("Wallet setup unavailable — " + String((err as Error).message ?? err));
-      return;
-    }
+    // 0.6.0: launch and S4 provision it too (actions/l3/deviceWallet.ts); this stays
+    // so a link never runs without a wallet. A failure was already said as a toast.
+    if (!(await ensureDeviceWallet(this))) return;
     let view: Awaited<ReturnType<typeof bridge.wallet.linkRequest>>;
     try {
       view = await bridge.wallet.linkRequest();
@@ -4729,6 +4833,42 @@ export class Store {
     this.setState({ walletReview: { ...r, approving: true } });
     // HUP-S2.6 — the member approved this review (HIC-1): record it.
     this.recordDecision("ceremony.approval", true, r.kind + ": " + r.label, r.spendSummary ?? r.hic?.reason ?? "the member approved the wallet review");
+    // PQ-SEND: a member-account call is a personal_sign over its operation hash, finished and
+    // sent by core (pq_call_submit). It never reaches signing.broadcast.
+    if (r.pq) {
+      const ready = r.pq;
+      let io: PqCallIo;
+      try {
+        io = await this.pqIo();
+      } catch (err) {
+        this.setState({ walletReview: null });
+        this.toast(r.label + " not sent: " + String((err as Error).message ?? err));
+        await r.onResolved?.(false);
+        return;
+      }
+      let hash: string;
+      try {
+        hash = await approvePqCall(io, ready, ack);
+      } catch (err) {
+        try {
+          await cancelPqCall(io, ready);
+        } catch {
+          /* best-effort cleanup: the ceremony or the prepared call may already be gone */
+        }
+        this.setState({ walletReview: null });
+        // core's sentence says whether anything was sent (a lost bundler answer names the hash).
+        this.toast(r.label + ": " + String((err as Error).message ?? err));
+        await r.onResolved?.(false);
+        return;
+      }
+      this.setState({ walletReview: null });
+      const amount = ready.valueWei === "0" ? "no SALT moved" : "−" + saltText(ready.valueWei) + " SALT";
+      this.addActivity(r.label, amount, hash);
+      this.toast(callStatusLine(r.label, null, hash));
+      void this.followPqCall(io, r.label, hash);
+      await r.onResolved?.(true, hash);
+      return;
+    }
     // A wallet LINK is not a transaction: it is a personal_sign whose proof is
     // POSTed to the authority. It must never reach signing.broadcast, which would
     // try to send a tx. Route it to the dedicated command, which signs, submits,
@@ -4993,7 +5133,8 @@ export class Store {
     try {
       // The link path has its own reject: it also drops the one-time challenge
       // nonce, so a declined link cannot be resumed with a stale nonce.
-      if (r.kind === "wallet-link") await bridge.wallet.linkReject(r.view.id);
+      if (r.pq) await cancelPqCall(await this.pqIo(), r.pq);
+      else if (r.kind === "wallet-link") await bridge.wallet.linkReject(r.view.id);
       else if (r.kind === "device-link") await bridge.cluster.linkDeviceReject(r.view.id);
       // HUP-S2.3: a declined sign-in also tells the page that asked.
       else if (r.kind === "web-sign-in") await signInApi.current?.reject(r.view.id);

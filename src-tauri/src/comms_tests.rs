@@ -282,6 +282,53 @@ fn comms_seed_fails_closed_when_wallet_not_ready() {
     assert!(kr.0.lock().unwrap().is_empty(), "no identity sealed on a fail-closed derive");
 }
 
+// ---- 0.6.0 fresh install: the comms identity provisions the device wallet itself ----
+
+/// A real custody vault over an in-memory keyring at a fresh envelope path: a fresh install, with no
+/// vault and no wallet yet.
+fn fresh_vault(tag: &str) -> crate::custody::CustodyVault {
+    let path = tmp_dir(tag).join("custody.enc");
+    crate::custody::CustodyVault::new(Box::new(FakeKeyring::new()), path, 0)
+}
+
+#[test]
+fn comms_identity_on_a_fresh_install_provisions_the_wallet_and_derives() {
+    // The 0.6.0 RC bug: a member who skipped membership never reached the wallet-link step, so no
+    // wallet was minted and the comms identity failed "wallet: no wallet stored". Through
+    // derive_comms_seed the first comms start provisions the device wallet and derives from it.
+    let vault = fresh_vault("fresh-comms");
+    assert!(
+        crate::wallet::address(&vault).is_err(),
+        "precondition: a fresh install has no wallet"
+    );
+    let comms_kr = FakeKeyring::new();
+    let seed = load_or_derive_comms_seed(&comms_kr, || derive_comms_seed(&vault))
+        .expect("comms identity derives on a fresh install");
+    let bytes = hex::decode(&*seed).expect("hex");
+    assert_eq!(bytes.len(), COMMS_SEED_LEN);
+    assert!(k256::ecdsa::SigningKey::from_slice(&bytes).is_ok(), "a valid secp256k1 scalar");
+    // The wallet now exists, and it is the one the comms key was derived from (deterministic).
+    assert!(crate::wallet::address(&vault).is_ok(), "the device wallet was provisioned");
+    let again = derive_comms_seed(&vault).expect("derive again");
+    assert_eq!(&again[..], &bytes[..], "same wallet, same comms identity");
+    // Provisioning read the wallet back; it did not mint a second one.
+    let ready = crate::provisioning::ensure_ready_inner(&vault).expect("ensure_ready");
+    assert!(!ready.created, "the comms start already minted the only wallet");
+}
+
+#[test]
+fn comms_identity_does_not_replace_an_existing_wallet() {
+    // An installed device already has a wallet: the comms derive must use THAT wallet, never mint.
+    let vault = fresh_vault("existing-comms");
+    let first = crate::provisioning::ensure_ready_inner(&vault).expect("provision");
+    assert!(first.created);
+    let seed = derive_comms_seed(&vault).expect("derive");
+    let after = crate::wallet::address(&vault).expect("wallet still there");
+    assert_eq!(after.address, first.address, "the existing wallet is kept");
+    let direct = crate::wallet::derive_scoped_secret(&vault, COMMS_IDENTITY_INFO).expect("direct derive");
+    assert_eq!(&seed[..], &direct[..], "the comms key is the existing wallet's scoped key");
+}
+
 #[test]
 fn start_reaches_running_then_stop_is_clean() {
     let (mgr, _dir) = stub_manager("wiring");

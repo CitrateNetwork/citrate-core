@@ -40,7 +40,7 @@ use super::pq_account_binding::{
     BindState, BIND_PATH, BIND_TTL_SECS,
 };
 use super::pq_member_account::{
-    complete_signature, complete_signature_for, execute_calldata, member_account,
+    complete_signature, complete_signature_for, creation_proof, execute_calldata, member_account,
     prepare_sponsored_op, MemberAccount, PqKeyStore, KEY_DIR,
 };
 
@@ -185,7 +185,8 @@ fn stack_net_profile() -> Result<
     Ok((stack, net, profile))
 }
 
-fn wallet_address(app: &tauri::AppHandle) -> Result<[u8; 20], String> {
+/// The unlocked wallet's address (the member account's co-signer). Also used by `pq_call`.
+pub(super) fn wallet_address(app: &tauri::AppHandle) -> Result<[u8; 20], String> {
     let custody = tauri::Manager::try_state::<crate::custody::CustodyState>(app)
         .ok_or_else(|| "internal: managed state unavailable".to_string())?;
     membership_stark::parse_addr(
@@ -195,7 +196,8 @@ fn wallet_address(app: &tauri::AppHandle) -> Result<[u8; 20], String> {
     )
 }
 
-fn with_keys<T>(
+/// The sealed member key store in the protected app-data folder. Also used by `pq_call`.
+pub(super) fn with_keys<T>(
     app: &tauri::AppHandle,
     f: impl FnOnce(&PqKeyStore<'_>) -> Result<T, String>,
 ) -> Result<T, String> {
@@ -606,7 +608,7 @@ pub async fn membership_pq_mint_submit(
         op.check().map_err(|e| format!("{e}; nothing was sent"))?;
         let bundler = AaClient::bundler(UreqPost, &m.stack);
         let accepted = bundler
-            .send(&op, &m.stack)
+            .send_for(&op, &m.stack, creation_proof(&op, &m.account))
             .map_err(|e| send_error(e, &m.hash))?;
         if accepted != m.hash {
             return Err(format!(

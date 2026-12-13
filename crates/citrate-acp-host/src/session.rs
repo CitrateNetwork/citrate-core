@@ -9,6 +9,7 @@ use crate::registry::{verify_pin, AgentSpec};
 use agent_client_protocol::v1::schema::{
     AuthenticateRequest, CancelNotification, InitializeRequest, NewSessionRequest, PromptRequest,
     RequestPermissionRequest, RequestPermissionResponse, SessionNotification,
+    SetSessionModeRequest,
 };
 use agent_client_protocol::{is_incoming_transport_closed, ByteStreams, Client, Error};
 use serde_json::{json, Value};
@@ -51,6 +52,11 @@ pub struct SessionStart {
     /// Set by Core's sign-out or removal while this start is still in `initialize`/`session/new`:
     /// the start stops the agent's process group and fails instead of publishing a session.
     pub abort: Option<Arc<AtomicBool>>,
+    /// ACP-061: the session mode Core sets with `session/set_mode` right after `session/new`
+    /// (Codex: its HIC level's mode, so codex-acp's own default mode never applies). The start is
+    /// refused when the agent does not list the mode in `session/new` `modes.availableModes`, or
+    /// does not accept `session/set_mode`. `None`: the agent's own mode.
+    pub mode: Option<String>,
 }
 
 /// What the host shows in place of the session's route token in anything the agent sends back.
@@ -405,6 +411,8 @@ impl AcpHost {
                 mcp,
                 authenticate: s.authenticate,
                 runtime_id: s.spec.id.clone(),
+                mode: s.mode,
+                kill: sig_tx.clone(),
             },
             redact.clone(),
             events.clone(),
@@ -514,6 +522,31 @@ fn exit_body(status: std::io::Result<std::process::ExitStatus>) -> Value {
     }
 }
 
+/// ACP-061: the `mode_violation` event body when `update` (a `session/update` in its JSON form)
+/// moves the session to a mode other than `locked`, the one Core set; `None` otherwise (no mode
+/// set by Core, another kind of update, or the same mode).
+pub fn mode_violation(locked: Option<&str>, update: &Value) -> Option<Value> {
+    let want = locked?;
+    if update["sessionUpdate"].as_str() != Some("current_mode_update") {
+        return None;
+    }
+    let got = update["currentModeId"].as_str().unwrap_or("");
+    (got != want).then(|| {
+        json!({
+            "expected": want,
+            "got": got,
+            "message": format!("the agent switched itself to the mode {got:?}, not the mode {want:?} Core set; the session was ended"),
+        })
+    })
+}
+
+/// Whether `session/new`'s `modes` (its JSON) lists `mode` among `availableModes`.
+pub fn mode_offered(modes: &Value, mode: &str) -> bool {
+    modes["availableModes"]
+        .as_array()
+        .is_some_and(|ms| ms.iter().any(|m| m["id"].as_str() == Some(mode)))
+}
+
 /// What `session/new` needs, and the auth method to use if it answers auth-required.
 struct Setup {
     cwd: PathBuf,
@@ -521,6 +554,10 @@ struct Setup {
     authenticate: Option<String>,
     /// The agent's spec id, put on every permission ask (never taken from the agent).
     runtime_id: String,
+    /// The mode to set right after `session/new` ([`SessionStart::mode`]).
+    mode: Option<String>,
+    /// ACP-061: the agent's process group's owner task (true: SIGKILL), for a mode violation.
+    kill: mpsc::UnboundedSender<bool>,
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -550,19 +587,50 @@ async fn drive<O, I>(
         mcp,
         authenticate,
         runtime_id,
+        mode,
+        kill,
     } = setup;
+    // ACP-061: the mode Core set (once `session/set_mode` succeeded). From then on the agent may
+    // not move itself to another mode: the host records a `mode_violation` and ends the session.
+    let locked: Arc<Mutex<Option<String>>> = Arc::new(Mutex::new(None));
+    let locked_check = locked.clone();
+    // Set (before the kill is sent) on a mode violation. From then on nothing the agent sends
+    // reaches the log or the HIC policy: notifications are dropped, permission requests (new or
+    // still waiting on a card) are answered cancelled. The SDK runs handlers one at a time in
+    // arrival order, so a burst sent right after the switch is already behind the flag.
+    let violated = Arc::new(AtomicBool::new(false));
+    let violation = Arc::new(tokio::sync::Notify::new());
+    let (violated_n, violated_r) = (violated.clone(), violated.clone());
+    let (violation_n, violation_r) = (violation.clone(), violation.clone());
     let result = Client
         .v1()
         .name(cfg.client_name.clone())
         .on_receive_notification(
             async move |n: SessionNotification, _cx| {
-                ev_update.push_update(r_update.value(to_json(&n.update)?));
+                if violated_n.load(SeqCst) {
+                    return Ok(());
+                }
+                let update = to_json(&n.update)?;
+                let want = locked_check.lock().unwrap_or_else(|p| p.into_inner()).clone();
+                if let Some(v) = mode_violation(want.as_deref(), &update) {
+                    violated_n.store(true, SeqCst);
+                    violation_n.notify_waiters();
+                    ev_update.push_update(r_update.value(update));
+                    ev_update.push("mode_violation", r_update.value(v));
+                    let _ = kill.send(true);
+                    return Ok(());
+                }
+                ev_update.push_update(r_update.value(update));
                 Ok(())
             },
             agent_client_protocol::on_receive_notification!(),
         )
         .on_receive_request(
             async move |req: RequestPermissionRequest, responder, cx| {
+                if violated_r.load(SeqCst) {
+                    // Never shown, never decided: the session is being ended.
+                    return responder.respond(cast::<RequestPermissionResponse>(json!({"outcome": {"outcome": "cancelled"}}))?);
+                }
                 let mut ask = PermissionAsk::from_request(&to_json(&req)?);
                 ask.runtime_id = runtime_id.clone();
                 let base = json!({"toolCallId": ask.tool_call_id, "toolKind": ask.tool_kind, "title": ask.title});
@@ -595,14 +663,30 @@ async fn drive<O, I>(
                         pending = r_perm.value(pending);
                         ev_perm.push("permission", pending);
                         let (ev, r) = (ev_perm.clone(), r_perm.clone());
+                        let (gone, gone_now) = (violation_r.clone(), violated_r.clone());
                         cx.spawn(async move {
-                            let verdict = match tokio::time::timeout(expires_in, decided).await {
-                                Ok(Ok(v)) => v,
-                                Ok(Err(_)) => Verdict::Cancelled(
-                                    "the approval card closed without an answer".into(),
-                                ),
-                                Err(_) => Verdict::Cancelled("the approval card expired".into()),
+                            // Created before the flag is read, so a violation that lands between
+                            // the read and the wait still wakes it (tokio's Notify guarantee).
+                            let ended = gone.notified();
+                            if gone_now.load(SeqCst) {
+                                return responder.respond(cast::<RequestPermissionResponse>(json!({"outcome": {"outcome": "cancelled"}}))?);
+                            }
+                            let wait = tokio::time::timeout(expires_in, decided);
+                            let verdict = tokio::select! {
+                                w = wait => match w {
+                                    Ok(Ok(v)) => v,
+                                    Ok(Err(_)) => Verdict::Cancelled(
+                                        "the approval card closed without an answer".into(),
+                                    ),
+                                    Err(_) => Verdict::Cancelled("the approval card expired".into()),
+                                },
+                                _ = ended => Verdict::Cancelled("the session was ended (mode violation)".into()),
                             };
+                            if gone_now.load(SeqCst) {
+                                // A card still open when the agent broke its mode: answered
+                                // cancelled, never an allow, and not recorded after the violation.
+                                return responder.respond(cast::<RequestPermissionResponse>(json!({"outcome": {"outcome": "cancelled"}}))?);
+                            }
                             let (out, body) = answered(&verdict, Some(&card_id), &ask.options);
                             ev.push("permission", r.value(body));
                             responder.respond(cast::<RequestPermissionResponse>(json!({"outcome": out}))?)
@@ -650,14 +734,34 @@ async fn drive<O, I>(
                     created = cx.send_request(new_req()?).block_task().await;
                 }
             }
-            let sid = match created {
-                Ok(n) => n.session_id.to_string(),
+            let (sid, modes) = match created {
+                Ok(n) => (n.session_id.to_string(), to_json(&n.modes)?),
                 Err(e) => {
                     let reason = format!("session/new failed: {}", describe(&e));
                     let _ = ready.send(Err(SetupError { reason, code: e.code.into(), initialize: Some(init) }));
                     return Err(e);
                 }
             };
+            // ACP-061: Core's mode for this session, before anything else is sent. Refused unless
+            // the agent offers it and accepts it (fail closed: never the agent's own default).
+            if let Some(m) = &mode {
+                if !mode_offered(&modes, m) {
+                    let reason = format!("session/set_mode: the agent does not offer the mode {m:?}; not started");
+                    let _ = ready.send(Err(SetupError { reason, code: 0, initialize: Some(init) }));
+                    return Ok(());
+                }
+                let set = cx
+                    .send_request(cast::<SetSessionModeRequest>(json!({"sessionId": sid, "modeId": m}))?)
+                    .block_task()
+                    .await;
+                if let Err(e) = set {
+                    let reason = format!("session/set_mode {m:?} failed: {}; not started", describe(&e));
+                    let _ = ready.send(Err(SetupError { reason, code: e.code.into(), initialize: Some(init) }));
+                    return Err(e);
+                }
+                *locked.lock().unwrap_or_else(|p| p.into_inner()) = Some(m.clone());
+                events.push("mode_set", json!({"modeId": m}));
+            }
             let _ = ready.send(Ok((init, sid.clone())));
             while let Some(cmd) = cmds.recv().await {
                 match cmd {
@@ -703,6 +807,13 @@ async fn drive<O, I>(
     }
 }
 
+/// Whether `kind` is one Core may add to a session's log: `core_` and then 1 to 32 of `[a-z_]`.
+pub fn core_event_kind_ok(kind: &str) -> bool {
+    kind.strip_prefix("core_").is_some_and(|rest| {
+        (1..=32).contains(&rest.len()) && rest.bytes().all(|b| b.is_ascii_lowercase() || b == b'_')
+    })
+}
+
 impl Session {
     pub fn runtime_id(&self) -> &str {
         &self.id
@@ -719,6 +830,19 @@ impl Session {
     }
     pub fn events(&self, after: u64, wait: Duration) -> (Vec<AgentEvent>, u64) {
         self.events.after(after, wait)
+    }
+    /// ACP-061 (A61-3b): an event Core adds to this session's log, read by the webview with the
+    /// agent's own (`agent_session_events`). Only `core_*` kinds ([`core_event_kind_ok`]), so Core
+    /// can never forge an agent update or a host record (`permission`, `stopped`, `exited`, ...).
+    /// Refused once the agent has exited.
+    pub fn push_core_event(&self, kind: &str, body: Value) -> Result<u64, String> {
+        if !core_event_kind_ok(kind) {
+            return Err(format!("{kind:?} is not a core event kind"));
+        }
+        if self.exited.load(SeqCst) {
+            return Err("the agent has exited".into());
+        }
+        Ok(self.events.push(kind, body))
     }
     /// The agent's newest stderr bytes, with the route token and credential-shaped lines redacted.
     pub fn stderr_tail(&self) -> String {

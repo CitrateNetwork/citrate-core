@@ -7,7 +7,7 @@ const LOCK: &str = rt::AGENTS_LOCK_JSON;
 
 #[test]
 fn the_picker_lists_every_lock_row_from_core_not_from_constants() {
-    let rows = runtimes_from_lock(LOCK, Ok(())).unwrap();
+    let rows = runtimes_from_lock(LOCK, &|_| Ok(())).unwrap();
     let lock: Value = serde_json::from_str(LOCK).unwrap();
     let ids: Vec<&str> = lock["agents"]
         .as_array()
@@ -26,36 +26,48 @@ fn the_picker_lists_every_lock_row_from_core_not_from_constants() {
     }
 }
 
+// The name predates the launch table (Rule 2 keeps it): every bundled row runs, Hermes among them.
 #[test]
 fn only_the_bundled_hermes_runs_and_every_other_agent_says_why_not() {
-    let rows = runtimes_from_lock(LOCK, Ok(())).unwrap();
+    let rows = runtimes_from_lock(LOCK, &|_| Ok(())).unwrap();
     for r in &rows {
-        if r.id == HERMES {
-            assert!(r.runnable, "Hermes runs from the bundle: {r:?}");
-            assert_eq!(r.delivery, "bundled");
-            assert_eq!(r.acp, "supported");
-        } else {
-            assert!(!r.runnable, "{}: nothing else runs in this build", r.id);
-            let why = r.reason.as_deref().unwrap();
+        if r.delivery == "bundled" {
             assert!(
-                why.contains("not installable in this build"),
-                "{}: {why}",
+                bundled_launch(&r.id).is_some(),
+                "{}: a bundled row has a launch",
                 r.id
             );
+            if std::env::consts::OS != "windows" || bundled_launch(&r.id).unwrap().windows {
+                assert!(r.runnable, "{} runs from the bundle: {r:?}", r.id);
+            }
+            continue;
         }
+        assert!(!r.runnable, "{}: nothing else runs in this build", r.id);
+        let why = r.reason.as_deref().unwrap();
+        assert!(
+            why.contains("not installable in this build"),
+            "{}: {why}",
+            r.id
+        );
     }
-    assert!(check_runnable(LOCK, HERMES, Ok(())).is_ok());
-    assert!(check_runnable(LOCK, "codex", Ok(()))
+    let h = rows.iter().find(|r| r.id == HERMES).unwrap();
+    assert!(
+        h.runnable && h.delivery == "bundled" && h.acp == "supported",
+        "{h:?}"
+    );
+    assert!(check_runnable(LOCK, HERMES, &|_| Ok(())).is_ok());
+    assert!(check_runnable(LOCK, "gemini", &|_| Ok(()))
         .unwrap_err()
         .contains("not installable"));
-    assert!(check_runnable(LOCK, "nope", Ok(()))
+    assert!(check_runnable(LOCK, "nope", &|_| Ok(()))
         .unwrap_err()
         .contains("not an agent this build knows"));
 }
 
 #[test]
 fn hermes_does_not_run_when_its_bundled_binary_is_missing() {
-    let rows = runtimes_from_lock(LOCK, Err("hermes not found next to the app".into())).unwrap();
+    let rows =
+        runtimes_from_lock(LOCK, &|_| Err("hermes not found next to the app".into())).unwrap();
     let h = rows.iter().find(|r| r.id == HERMES).unwrap();
     assert!(!h.runnable);
     assert!(
@@ -65,7 +77,7 @@ fn hermes_does_not_run_when_its_bundled_binary_is_missing() {
             .contains("bundled binary is missing"),
         "{h:?}"
     );
-    assert!(check_runnable(LOCK, HERMES, Err("gone".into())).is_err());
+    assert!(check_runnable(LOCK, HERMES, &|_| Err("gone".into())).is_err());
 }
 
 #[test]
@@ -76,7 +88,7 @@ fn hermes_does_not_run_from_a_lock_that_says_it_does_not_speak_acp() {
             a["acp"] = json!("pending");
         }
     }
-    let e = check_runnable(&lock.to_string(), HERMES, Ok(())).unwrap_err();
+    let e = check_runnable(&lock.to_string(), HERMES, &|_| Ok(())).unwrap_err();
     assert!(e.contains("does not speak ACP"), "{e}");
 }
 
@@ -125,8 +137,8 @@ fn only_sessions_this_module_opened_are_reachable_and_closing_forgets_them() {
 #[test]
 fn route_labels_are_agent_routes_so_sign_out_revokes_them_too() {
     let id = AgentId::parse(HERMES).unwrap();
-    let a = new_route_label().unwrap();
-    let b = new_route_label().unwrap();
+    let a = new_route_label(HERMES).unwrap();
+    let b = new_route_label(HERMES).unwrap();
     assert!(a.starts_with(&agent_auth::agent_route_prefix(&id)), "{a}");
     assert_ne!(a, b, "one route per session");
 }
@@ -169,13 +181,14 @@ fn a_failed_start_names_the_reason_and_a_bounded_redacted_tail() {
 // --- REVIEWER-T on #1636 (review 6271742367), non-blocking notes done in #1642. ---
 
 /// The six commands the webview can reach, by name.
-const COMMANDS: [&str; 6] = [
+const COMMANDS: [&str; 7] = [
     "agent_runtimes_list",
     "agent_session_new",
     "agent_session_prompt",
     "agent_session_cancel",
     "agent_session_events",
     "agent_session_close",
+    "agent_session_tool_result",
 ];
 
 /// Whether `stmt` is exactly `acp_chat_on()?;`.
@@ -304,4 +317,215 @@ fn the_chat_gate_opens_only_when_the_flag_is_on() {
         chat_gate(ACP_CHAT),
         "the commands read the const"
     );
+}
+
+// --- ACP-061 (A61-2): the bundled launch table. ---
+
+/// The lock with goose and Codex delivered in Core's bundle, as A61-1a writes them: goose runs the
+/// native `goose-acp` (no ACP argument), Codex the codex-acp entry on Node.
+fn lock_with_bundled_externals() -> String {
+    let mut v: Value = serde_json::from_str(LOCK).unwrap();
+    for a in v["agents"].as_array_mut().unwrap() {
+        match a["id"].as_str().unwrap() {
+            "goose" => {
+                a["delivery"] = json!("bundled");
+                a["launch"]["cmd"] = json!("goose-acp");
+                a["launch"]["args"] = json!([]);
+            }
+            "codex" => a["delivery"] = json!("bundled"),
+            _ => {}
+        }
+    }
+    v.to_string()
+}
+
+#[test]
+fn every_launch_table_row_has_a_lock_row_with_its_wire() {
+    let lock: Value = serde_json::from_str(LOCK).unwrap();
+    for b in BUNDLED {
+        let row = lock["agents"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|r| r["id"] == b.id)
+            .unwrap_or_else(|| panic!("{}: no lock row", b.id));
+        assert_eq!(row["wire"].as_str(), Some(b.wire), "{}", b.id);
+        assert!(
+            AgentId::parse(b.id).is_ok(),
+            "{}: an agent id Core knows",
+            b.id
+        );
+    }
+    assert_eq!(bundled_launch("goose").unwrap().wire, "chat");
+    assert_eq!(bundled_launch("codex").unwrap().wire, "responses");
+    assert_eq!(bundled_launch(HERMES).unwrap().args, &["--acp"]);
+    assert!(bundled_launch("gemini").is_none());
+}
+
+#[test]
+fn goose_and_codex_run_from_the_bundle_on_macos_and_linux_when_the_lock_bundles_them() {
+    let lock = lock_with_bundled_externals();
+    let rows = runtimes_from_lock_on(&lock, false, &|_| Ok(())).unwrap();
+    for id in [HERMES, "goose", "codex"] {
+        let r = rows.iter().find(|r| r.id == id).unwrap();
+        assert!(r.runnable, "{r:?}");
+    }
+    for id in ["claude", "gemini", "grok", "muse"] {
+        let r = rows.iter().find(|r| r.id == id).unwrap();
+        assert!(!r.runnable, "{id} is not bundled");
+    }
+    assert!(check_runnable_on(&lock, "goose", false, &|_| Ok(())).is_ok());
+    assert!(check_runnable_on(&lock, "codex", false, &|_| Ok(())).is_ok());
+}
+
+#[test]
+fn on_windows_only_hermes_runs_and_the_others_name_the_sandbox() {
+    let lock = lock_with_bundled_externals();
+    let rows = runtimes_from_lock_on(&lock, true, &|_| Ok(())).unwrap();
+    assert!(rows.iter().find(|r| r.id == HERMES).unwrap().runnable);
+    for id in ["goose", "codex"] {
+        let r = rows.iter().find(|r| r.id == id).unwrap();
+        assert!(!r.runnable, "{id} does not run on Windows");
+        let why = r.reason.as_deref().unwrap();
+        assert!(
+            why.contains("not on Windows yet") && why.contains("L2-WP09"),
+            "{why}"
+        );
+        let e = check_runnable_on(&lock, id, true, &|_| Ok(())).unwrap_err();
+        assert!(e.contains("L2-WP09"), "{e}");
+    }
+}
+
+#[test]
+fn a_bundled_agent_whose_files_are_missing_says_so() {
+    let lock = lock_with_bundled_externals();
+    let found = |b: &BundledLaunch| -> Result<(), String> {
+        if b.id == "codex" {
+            Err("bundled sidecar 'codex' not found".into())
+        } else {
+            Ok(())
+        }
+    };
+    let rows = runtimes_from_lock_on(&lock, false, &found).unwrap();
+    let c = rows.iter().find(|r| r.id == "codex").unwrap();
+    assert!(!c.runnable);
+    assert!(
+        c.reason
+            .as_deref()
+            .unwrap()
+            .contains("bundled binary is missing"),
+        "{c:?}"
+    );
+    assert!(rows.iter().find(|r| r.id == "goose").unwrap().runnable);
+}
+
+#[test]
+fn a_lock_row_that_disagrees_with_the_launch_table_is_refused() {
+    for (id, field, value, why) in [
+        ("goose", "wire", json!("responses"), "wire"),
+        ("codex", "wire", json!("chat"), "wire"),
+        ("codex", "runtime", json!("native"), "runtime"),
+        (HERMES, "args", json!([]), "args"),
+        ("goose", "args", json!(["acp"]), "args"),
+    ] {
+        let mut v: Value = serde_json::from_str(&lock_with_bundled_externals()).unwrap();
+        for a in v["agents"].as_array_mut().unwrap() {
+            if a["id"] == id {
+                if field == "args" {
+                    a["launch"]["args"] = value.clone();
+                } else {
+                    a[field] = value.clone();
+                }
+            }
+        }
+        let e = check_runnable_on(&v.to_string(), id, false, &|_| Ok(())).unwrap_err();
+        assert!(
+            e.contains("disagree") && e.contains(why),
+            "{id} {field}: {e}"
+        );
+    }
+}
+
+#[test]
+fn route_labels_are_per_agent_so_each_agents_sign_out_revokes_its_own() {
+    for id in [HERMES, "goose", "codex"] {
+        let a = AgentId::parse(id).unwrap();
+        let l = new_route_label(id).unwrap();
+        assert!(l.starts_with(&agent_auth::agent_route_prefix(&a)), "{l}");
+    }
+    assert!(new_route_label("Not An Id").is_err());
+}
+
+#[test]
+fn the_shipped_lock_runs_hermes_goose_and_codex_on_macos_and_linux_and_only_hermes_on_windows() {
+    let unix = runtimes_from_lock_on(LOCK, false, &|_| Ok(())).unwrap();
+    let win = runtimes_from_lock_on(LOCK, true, &|_| Ok(())).unwrap();
+    for id in [HERMES, "goose", "codex"] {
+        assert!(
+            unix.iter().find(|r| r.id == id).unwrap().runnable,
+            "{id} on macOS/Linux"
+        );
+        assert_eq!(
+            win.iter().find(|r| r.id == id).unwrap().runnable,
+            id == HERMES,
+            "{id} on Windows"
+        );
+    }
+}
+
+// --- ACP-061 (A61-3a): Hermes over ACP by default only once parity is proven. ---
+
+#[test]
+fn hermes_runs_over_acp_by_default_only_once_parity_is_proven_and_others_only_when_picked() {
+    assert!(!acp_by_default(HERMES, false));
+    assert!(acp_by_default(HERMES, true));
+    for id in ["goose", "codex", "claude", "nope"] {
+        assert!(
+            !acp_by_default(id, true),
+            "{id} runs over ACP only when picked"
+        );
+    }
+    let rows = runtimes_from_lock(LOCK, &|_| Ok(())).unwrap();
+    for r in &rows {
+        assert_eq!(
+            r.acp_default,
+            r.id == HERMES && HERMES_ACP_PARITY,
+            "{}: ACP by default only for Hermes, and only with parity",
+            r.id
+        );
+    }
+    let v = serde_json::to_value(&rows[0]).unwrap();
+    assert!(
+        v.get("acpDefault").is_some(),
+        "the webview reads acpDefault: {v}"
+    );
+}
+
+// --- ACP-061 (A61-3b): the chat's tools for Hermes over ACP. ---
+
+#[test]
+fn only_hermes_takes_the_chats_tools_and_an_empty_list_is_none() {
+    let tools = json!([{
+        "type": "function",
+        "function": {"name": "journal_read", "description": "read", "parameters": {"type": "object", "properties": {}}},
+        "annotations": {"effect": "none", "trust": "trusted"},
+    }]);
+    let t = chat_tools_for(HERMES, Some(&tools)).unwrap().unwrap();
+    assert_eq!(t[0].name, "journal_read");
+    for id in ["goose", "codex"] {
+        let e = chat_tools_for(id, Some(&tools)).unwrap_err();
+        assert!(e.contains("Hermes only"), "{e}");
+        assert!(
+            chat_tools_for(id, None).unwrap().is_none(),
+            "{id} without tools starts"
+        );
+    }
+    assert!(chat_tools_for(HERMES, None).unwrap().is_none());
+    assert!(chat_tools_for(HERMES, Some(&json!([]))).unwrap().is_none());
+    assert!(chat_tools_for(HERMES, Some(&Value::Null))
+        .unwrap()
+        .is_none());
+    let unannotated =
+        json!([{"type": "function", "function": {"name": "x", "parameters": {"type": "object"}}}]);
+    assert!(chat_tools_for(HERMES, Some(&unannotated)).is_err());
 }

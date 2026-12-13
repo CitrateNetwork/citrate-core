@@ -235,6 +235,21 @@ l0-wp09d src-tauri/src/agent_runtime_ipc.rs
 # gone before its exit hook registers has its model route revoked at once. Tests in the L1 file.
 l0-wp09f src-tauri/src/lanes/l1/acp_chat.rs
 l0-wp09f src-tauri/src/lanes/l1/acp_chat_tests.rs
+# L0-WP09h (ACP-061, live check 2026-12-12, evidence sha256 f8c794bf): Codex 0.177.3 refuses
+# approval_policy "untrusted" and codex-acp's default session mode overrides the config. L2's
+# Codex cells become on-request with the level's sandbox and ACP session mode (read-only at HIC-0
+# and HIC-1, workspace-write at HIC-2; never agent or agent-full-access), and Core sets that mode
+# with session/set_mode right after session/new (L1's launch and ACP host), refusing the session
+# if it cannot.
+l0-wp09h src-tauri/src/lanes/l2/hic/harness_map.rs
+l0-wp09h src-tauri/src/lanes/l2/hic/harness_map_tests.rs
+l0-wp09h src-tauri/src/agent_runtime_ipc.rs
+l0-wp09h src-tauri/src/agent_runtime_ipc_tests.rs
+l0-wp09h crates/citrate-acp-host/src/session.rs
+l0-wp09h crates/citrate-acp-host/tests/session_tests.rs
+l0-wp09h crates/citrate-acp-host/tests/permission_tests.rs
+l0-wp09h crates/citrate-acp-host/tests/real_adapter_probe.rs
+l0-wp09h crates/citrate-acp-host/tests/support/test_agent.rs
 
 # L3-WP19b (#1577, #825): the session generation guard in kit's OIDC manager (L0's kit/src) that keeps a
 # refresh started before a sign-out from writing after it. Keyed to this PR.
@@ -581,8 +596,31 @@ l0-wp09r src-tauri/src/lanes/l9/pqc_seal.rs
 # build ("ai.citrate.core") and "ai.citrate.core.devnet" only under the devnet-flavor feature.
 l0-wp05z src-tauri/src/ai.rs
 l0-wp05z src-tauri/src/mcp_servers.rs
+# RC2 wallet-provision blocker (owner 2026-12-12; lead approved the l0/l3/l4 touches as seams), no-lane seam
+# branch fix/060-device-wallet-provision: provision the device wallet at launch, S4 and the comms identity.
+pr-1704 src-tauri/src/comms.rs
+pr-1704 src-tauri/src/comms_tests.rs
+pr-1704 src-tauri/src/provisioning.rs
+pr-1704 src-tauri/src/provisioning_tests.rs
+pr-1704 src/shell/actions/l3/deviceWallet.test.ts
+pr-1704 src/shell/actions/l3/deviceWallet.ts
+pr-1704 src/shell/store.ts
+# RC2 connections v2 on (owner 2026-12-12, go day: CONNECTIONS_V2 = true, GitHub and Notion connect), no-lane seam
+# branch fix/060-connections-on: the l0 flag table and its tests, and the l6 flag const and its tests.
+pr-1706 release/flags.json
+pr-1706 src-tauri/src/flags_tests.rs
+pr-1706 src-tauri/src/oauth_client/mod.rs
+pr-1706 src-tauri/src/oauth_client/tests.rs
+pr-1706 src/shell/flags.gen.ts
+pr-1706 src/shell/flags.test.ts
 
-# L0-WP09v HERMES_NODE_WRITE_TOOLS on for RC2 (owner 2026-12-12: D-5, L1-Q1, F-27; the record
+# L0-WP09t PQ-SEND PS-2 (0.6.1, sprint citrate-federation 2026-12-11-pq-send-061): on a TOK1B
+# network FL join and withdraw go from the member's post-quantum account (store.proposeContractCall
+# -> pq_call), so the Rounds route reads the worker's WorkMarket state at that account (one helper,
+# three call sites: useMyWork twice and the payouts wallet prop).
+l0-wp09t src/fl/RoundsRoute.tsx
+
+# L0-WP09v HERMES_NODE_WRITE_TOOLS on for 0.6.1 (owner 2026-12-12: D-5, L1-Q1, F-27; the record
 # release/signoffs/HERMES_NODE_WRITE_TOOLS.json signed by the owner and the security lead gates
 # the value). The app's node MCP server is built with L1's HIC write gate (it was never wired, so
 # every Hermes write would have been refused), the L1 const flips with its table row, and the L1

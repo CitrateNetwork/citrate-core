@@ -317,7 +317,7 @@ fn the_initial_rows_are_the_spec_rows() {
                 "CONNECTIONS_V2",
                 "L6",
                 "src-tauri/src/oauth_client/mod.rs",
-                false,
+                true,
                 Signoff::NotNeeded,
                 None
             ),
