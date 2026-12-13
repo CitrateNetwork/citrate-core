@@ -561,6 +561,12 @@ jobs:
           [ "${#app[@]}" = 1 ] && [ -d "${app[0]}" ] || { echo "::error::expected one .app under $B/macos"; exit 1; }
           scripts/macos-sidecar-entitlements.sh resign "${app[0]}" - src-tauri/tauri.bundle-lite.conf.json
           scripts/macos-sidecar-entitlements.sh check "${app[0]}" src-tauri/tauri.bundle-lite.conf.json
+          # The smoke's DMG holds the re-signed app, not Tauri's (0.6.0 RC smoke, run 48949007623:
+          # sign.entitlements failed on the app Tauri packed before the re-sign). Ad hoc: unsigned DMG.
+          V="$(node -p 'require("./src-tauri/tauri.conf.json").version')"
+          dmg=( "$B"/dmg/*_"$V"_aarch64.dmg )
+          [ "${#dmg[@]}" = 1 ] && [ -f "${dmg[0]}" ] || { echo "::error::expected one $V DMG under $B/dmg"; ls -R "$B" | head -40; exit 1; }
+          scripts/macos-sidecar-entitlements.sh dmg-replace "${dmg[0]}" "${app[0]}" -
           {
             echo "### Bundle (dry run, unsigned, not published)"
             echo
