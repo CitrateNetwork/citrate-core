@@ -191,6 +191,15 @@ async fn main() -> Result<(), Error> {
                     let verb = words.next().unwrap_or("");
                     let arg = words.next().unwrap_or("").to_string();
                     match verb {
+                        // ACP-061: the agent switches its own session mode to `arg`, then waits
+                        // before it answers (a host that ends the session never sees the answer).
+                        "mode" => {
+                            cx2.send_notification(cast::<SessionNotification>(json!({"sessionId": sid,
+                                "update": {"sessionUpdate": "current_mode_update", "currentModeId": arg}}))?)?;
+                            tokio::time::sleep(std::time::Duration::from_millis(400)).await;
+                            cx2.send_notification(chunk(&sid, "after the mode change")?)?;
+                            responder.respond(stop("end_turn")?)
+                        }
                         "updates" => {
                             let n: usize = arg.parse().unwrap_or(0);
                             for i in 0..n {

@@ -412,6 +412,7 @@ impl AcpHost {
                 authenticate: s.authenticate,
                 runtime_id: s.spec.id.clone(),
                 mode: s.mode,
+                kill: sig_tx.clone(),
             },
             redact.clone(),
             events.clone(),
@@ -521,6 +522,24 @@ fn exit_body(status: std::io::Result<std::process::ExitStatus>) -> Value {
     }
 }
 
+/// ACP-061: the `mode_violation` event body when `update` (a `session/update` in its JSON form)
+/// moves the session to a mode other than `locked`, the one Core set; `None` otherwise (no mode
+/// set by Core, another kind of update, or the same mode).
+pub fn mode_violation(locked: Option<&str>, update: &Value) -> Option<Value> {
+    let want = locked?;
+    if update["sessionUpdate"].as_str() != Some("current_mode_update") {
+        return None;
+    }
+    let got = update["currentModeId"].as_str().unwrap_or("");
+    (got != want).then(|| {
+        json!({
+            "expected": want,
+            "got": got,
+            "message": format!("the agent switched itself to the mode {got:?}, not the mode {want:?} Core set; the session was ended"),
+        })
+    })
+}
+
 /// Whether `session/new`'s `modes` (its JSON) lists `mode` among `availableModes`.
 pub fn mode_offered(modes: &Value, mode: &str) -> bool {
     modes["availableModes"]
@@ -537,6 +556,8 @@ struct Setup {
     runtime_id: String,
     /// The mode to set right after `session/new` ([`SessionStart::mode`]).
     mode: Option<String>,
+    /// ACP-061: the agent's process group's owner task (true: SIGKILL), for a mode violation.
+    kill: mpsc::UnboundedSender<bool>,
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -567,13 +588,26 @@ async fn drive<O, I>(
         authenticate,
         runtime_id,
         mode,
+        kill,
     } = setup;
+    // ACP-061: the mode Core set (once `session/set_mode` succeeded). From then on the agent may
+    // not move itself to another mode: the host records a `mode_violation` and ends the session.
+    let locked: Arc<Mutex<Option<String>>> = Arc::new(Mutex::new(None));
+    let locked_check = locked.clone();
     let result = Client
         .v1()
         .name(cfg.client_name.clone())
         .on_receive_notification(
             async move |n: SessionNotification, _cx| {
-                ev_update.push_update(r_update.value(to_json(&n.update)?));
+                let update = to_json(&n.update)?;
+                let want = locked_check.lock().unwrap_or_else(|p| p.into_inner()).clone();
+                if let Some(v) = mode_violation(want.as_deref(), &update) {
+                    ev_update.push_update(r_update.value(update));
+                    ev_update.push("mode_violation", r_update.value(v));
+                    let _ = kill.send(true);
+                    return Ok(());
+                }
+                ev_update.push_update(r_update.value(update));
                 Ok(())
             },
             agent_client_protocol::on_receive_notification!(),
@@ -692,6 +726,7 @@ async fn drive<O, I>(
                     let _ = ready.send(Err(SetupError { reason, code: e.code.into(), initialize: Some(init) }));
                     return Err(e);
                 }
+                *locked.lock().unwrap_or_else(|p| p.into_inner()) = Some(m.clone());
                 events.push("mode_set", json!({"modeId": m}));
             }
             let _ = ready.send(Ok((init, sid.clone())));

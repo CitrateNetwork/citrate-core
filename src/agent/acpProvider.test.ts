@@ -276,3 +276,24 @@ describe("L1-WP09 bridge contract: bridge.acp session members invoke the registe
     ]);
   });
 });
+
+// ACP-061: core ends a session whose agent switched itself out of the mode core set; the member is
+// told why, and the next send opens a new session.
+describe("ACP-061 mode lock", () => {
+  it("a mode violation fails the turn with core's reason, not the later exit", async () => {
+    const r = rig(async (log) => {
+      log.push("mode", { sessionUpdate: "current_mode_update", currentModeId: "agent" });
+      log.push("mode_violation", { expected: "read-only", got: "agent", message: "the agent switched itself to the mode \"agent\", not the mode \"read-only\" Core set; the session was ended" });
+      log.push("exited", {});
+      throw new Error("the agent exited during the turn");
+    });
+    const p = provider(r.api, "codex");
+    await expect(p.send({ messages: user("x"), callbacks: callbacks().cb })).rejects.toThrow(/switched itself to the mode "agent".*session was ended/);
+    await p.send({ messages: user("again"), callbacks: callbacks().cb }).catch(() => undefined);
+    expect(r.calls.filter((c) => c === "new")).toHaveLength(2);
+  });
+
+  it("stepOf maps mode_violation to a failure with the host's message", () => {
+    expect(stepOf({ seq: 1, kind: "mode_violation", body: { message: "m" } }, new Map())).toEqual({ kind: "failed", reason: "m" });
+  });
+});
