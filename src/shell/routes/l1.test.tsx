@@ -13,7 +13,7 @@ import type { AgentRuntimeInfo } from "../../bridge/lanes/l1";
 
 const row = (over: Partial<AgentRuntimeInfo>): AgentRuntimeInfo => ({
   id: "hermes", label: "Hermes", version: "4e0f6f9165c79aa1", license: "Apache-2.0", wire: "chat", vetted: "vetting",
-  delivery: "bundled", acp: "supported", runnable: true, reason: null, ...over,
+  delivery: "bundled", acp: "supported", runnable: true, acpDefault: false, reason: null, ...over,
 });
 const rows = [
   row({}),
