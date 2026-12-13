@@ -128,6 +128,32 @@ fn the_owned_list_matches_the_bundled_sidecars() {
     assert!(checked > 0);
 }
 
+/// ACP-061 (review 6318490135 on #1713): the bundled external agents' binaries are owned
+/// sidecars, so a goose-acp, Codex CLI or agent-node left by a crashed run is stopped at the next
+/// start, and each resolves through the launcher resolver rather than "not an owned sidecar".
+#[test]
+fn the_bundled_external_agents_are_owned_sidecars() {
+    for name in ["goose-acp", "codex", "agent-node"] {
+        assert!(
+            crate::OWNED_SIDECARS.contains(&name),
+            "{name} must be on OWNED_SIDECARS: {:?}",
+            crate::OWNED_SIDECARS
+        );
+    }
+    let lib = include_str!("lib.rs");
+    let resolver = lib
+        .split("fn resolve_owned_sidecar")
+        .nth(1)
+        .and_then(|s| s.split("\n}\n").next())
+        .expect("resolve_owned_sidecar exists");
+    assert!(
+        resolver.contains(
+            "\"goose-acp\" | \"codex\" | \"agent-node\" => supervisor::resolve_external_bin(app, name)"
+        ),
+        "the external agents resolve to their bundled externalBins"
+    );
+}
+
 /// CORE-D1: both llama-server sidecars (local chat in `serve.rs`, embeddings in `embed_serve.rs`)
 /// run the one bundled `llama/llama-server`, and a crashed run can leave either holding its
 /// loopback port. The startup sweep must cover that binary.
