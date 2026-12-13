@@ -185,7 +185,8 @@ fn stack_net_profile() -> Result<
     Ok((stack, net, profile))
 }
 
-fn wallet_address(app: &tauri::AppHandle) -> Result<[u8; 20], String> {
+/// The unlocked wallet's address (the member account's co-signer). Also used by `pq_call`.
+pub(super) fn wallet_address(app: &tauri::AppHandle) -> Result<[u8; 20], String> {
     let custody = tauri::Manager::try_state::<crate::custody::CustodyState>(app)
         .ok_or_else(|| "internal: managed state unavailable".to_string())?;
     membership_stark::parse_addr(
@@ -195,7 +196,8 @@ fn wallet_address(app: &tauri::AppHandle) -> Result<[u8; 20], String> {
     )
 }
 
-fn with_keys<T>(
+/// The sealed member key store in the protected app-data folder. Also used by `pq_call`.
+pub(super) fn with_keys<T>(
     app: &tauri::AppHandle,
     f: impl FnOnce(&PqKeyStore<'_>) -> Result<T, String>,
 ) -> Result<T, String> {

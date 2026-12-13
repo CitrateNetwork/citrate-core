@@ -21,6 +21,8 @@ pub(crate) mod membership_stark;
 pub(crate) mod membership_pq_mint;
 // bundler#25 / identity#95: the member PQAccount's identity binding (POST /aa/pq-account).
 pub(crate) mod pq_account_binding;
+// PQ-SEND PS-1 (0.6.1): one call (value send or contract call) from the member PQAccount.
+pub(crate) mod pq_call;
 pub(crate) mod pq_member_account;
 // L0-WP10x: the platform presence crates for L3-WP03 (compile tests only; no call site).
 pub(crate) mod presence_deps;
