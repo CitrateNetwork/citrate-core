@@ -82,7 +82,7 @@ pub(crate) struct McpCatalogEntry {
     pub(crate) reviewed_at: Option<String>,
     /// The publisher's own page for the server.
     pub(crate) source_url: String,
-    /// `cimd`, `cimd_then_dcr`, `dcr` or `none`; `unknown` as for `auth`.
+    /// `cimd`, `cimd_then_dcr`, `dcr`, `relay` or `none`; `unknown` as for `auth`.
     pub(crate) registration: String,
     pub(crate) write_tools_default: bool,
 }

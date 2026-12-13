@@ -181,13 +181,14 @@ fn a_failed_start_names_the_reason_and_a_bounded_redacted_tail() {
 // --- REVIEWER-T on #1636 (review 6271742367), non-blocking notes done in #1642. ---
 
 /// The six commands the webview can reach, by name.
-const COMMANDS: [&str; 6] = [
+const COMMANDS: [&str; 7] = [
     "agent_runtimes_list",
     "agent_session_new",
     "agent_session_prompt",
     "agent_session_cancel",
     "agent_session_events",
     "agent_session_close",
+    "agent_session_tool_result",
 ];
 
 /// Whether `stmt` is exactly `acp_chat_on()?;`.
@@ -455,6 +456,23 @@ fn route_labels_are_per_agent_so_each_agents_sign_out_revokes_its_own() {
     assert!(new_route_label("Not An Id").is_err());
 }
 
+#[test]
+fn the_shipped_lock_runs_hermes_goose_and_codex_on_macos_and_linux_and_only_hermes_on_windows() {
+    let unix = runtimes_from_lock_on(LOCK, false, &|_| Ok(())).unwrap();
+    let win = runtimes_from_lock_on(LOCK, true, &|_| Ok(())).unwrap();
+    for id in [HERMES, "goose", "codex"] {
+        assert!(
+            unix.iter().find(|r| r.id == id).unwrap().runnable,
+            "{id} on macOS/Linux"
+        );
+        assert_eq!(
+            win.iter().find(|r| r.id == id).unwrap().runnable,
+            id == HERMES,
+            "{id} on Windows"
+        );
+    }
+}
+
 // --- ACP-061 (A61-3a): Hermes over ACP by default only once parity is proven. ---
 
 #[test]
@@ -481,4 +499,33 @@ fn hermes_runs_over_acp_by_default_only_once_parity_is_proven_and_others_only_wh
         v.get("acpDefault").is_some(),
         "the webview reads acpDefault: {v}"
     );
+}
+
+// --- ACP-061 (A61-3b): the chat's tools for Hermes over ACP. ---
+
+#[test]
+fn only_hermes_takes_the_chats_tools_and_an_empty_list_is_none() {
+    let tools = json!([{
+        "type": "function",
+        "function": {"name": "journal_read", "description": "read", "parameters": {"type": "object", "properties": {}}},
+        "annotations": {"effect": "none", "trust": "trusted"},
+    }]);
+    let t = chat_tools_for(HERMES, Some(&tools)).unwrap().unwrap();
+    assert_eq!(t[0].name, "journal_read");
+    for id in ["goose", "codex"] {
+        let e = chat_tools_for(id, Some(&tools)).unwrap_err();
+        assert!(e.contains("Hermes only"), "{e}");
+        assert!(
+            chat_tools_for(id, None).unwrap().is_none(),
+            "{id} without tools starts"
+        );
+    }
+    assert!(chat_tools_for(HERMES, None).unwrap().is_none());
+    assert!(chat_tools_for(HERMES, Some(&json!([]))).unwrap().is_none());
+    assert!(chat_tools_for(HERMES, Some(&Value::Null))
+        .unwrap()
+        .is_none());
+    let unannotated =
+        json!([{"type": "function", "function": {"name": "x", "parameters": {"type": "object"}}}]);
+    assert!(chat_tools_for(HERMES, Some(&unannotated)).is_err());
 }

@@ -836,6 +836,13 @@ async fn drive<O, I>(
     }
 }
 
+/// Whether `kind` is one Core may add to a session's log: `core_` and then 1 to 32 of `[a-z_]`.
+pub fn core_event_kind_ok(kind: &str) -> bool {
+    kind.strip_prefix("core_").is_some_and(|rest| {
+        (1..=32).contains(&rest.len()) && rest.bytes().all(|b| b.is_ascii_lowercase() || b == b'_')
+    })
+}
+
 impl Session {
     pub fn runtime_id(&self) -> &str {
         &self.id
@@ -852,6 +859,19 @@ impl Session {
     }
     pub fn events(&self, after: u64, wait: Duration) -> (Vec<AgentEvent>, u64) {
         self.events.after(after, wait)
+    }
+    /// ACP-061 (A61-3b): an event Core adds to this session's log, read by the webview with the
+    /// agent's own (`agent_session_events`). Only `core_*` kinds ([`core_event_kind_ok`]), so Core
+    /// can never forge an agent update or a host record (`permission`, `stopped`, `exited`, ...).
+    /// Refused once the agent has exited.
+    pub fn push_core_event(&self, kind: &str, body: Value) -> Result<u64, String> {
+        if !core_event_kind_ok(kind) {
+            return Err(format!("{kind:?} is not a core event kind"));
+        }
+        if self.exited.load(SeqCst) {
+            return Err("the agent has exited".into());
+        }
+        Ok(self.events.push(kind, body))
     }
     /// The agent's newest stderr bytes, with the route token and credential-shaped lines redacted.
     pub fn stderr_tail(&self) -> String {

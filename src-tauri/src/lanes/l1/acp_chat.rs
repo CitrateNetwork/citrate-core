@@ -564,6 +564,25 @@ fn found_in_app<R: tauri::Runtime>(
     bundled_files(app, b).map(|_| ())
 }
 
+/// ACP-061 (A61-3b): the chat tools a session of `id` offers: the list the webview sent, checked
+/// (`chat_tools::parse_tools`). Only Hermes takes them: the other agents' access to the member's
+/// app tools is an owner decision that has not been made. `None`, null or an empty list: none.
+pub fn chat_tools_for(
+    id: &str,
+    tools: Option<&Value>,
+) -> Result<Option<Vec<super::chat_tools::ChatTool>>, String> {
+    let Some(v) = tools.filter(|v| !v.is_null() && v.as_array().is_none_or(|a| !a.is_empty()))
+    else {
+        return Ok(None);
+    };
+    if id != HERMES {
+        return Err(format!(
+            "{id}: the chat's tools are offered to Hermes only in this build"
+        ));
+    }
+    super::chat_tools::parse_tools(v).map(Some)
+}
+
 /// ACP-061: the HIC level a new session of an external agent launches at: the member's level for
 /// a new session (`LevelStore::read(None)`, their setup default). With the level store off, no
 /// answer or an unreadable store, HIC-1 (fail closed: never a wider launch). A quarantined level is
@@ -585,6 +604,7 @@ fn open_agent<R: tauri::Runtime>(
     system_prompt: &str,
     cloud: bool,
     worktree: bool,
+    tools: Option<&Value>,
 ) -> Result<SessionOpened, String> {
     let b = bundled_launch(id).ok_or_else(|| {
         match check_runnable(rt::AGENTS_LOCK_JSON, id, &|_| Err("not bundled".into())) {
@@ -593,6 +613,7 @@ fn open_agent<R: tauri::Runtime>(
         }
     })?;
     check_runnable(rt::AGENTS_LOCK_JSON, id, &|b| found_in_app(app, b))?;
+    let chat_tools = chat_tools_for(id, tools)?;
     let installed = bundled_files(app, b)?;
     if id == HERMES {
         rt::check_system_prompt(system_prompt)?;
@@ -629,6 +650,10 @@ fn open_agent<R: tauri::Runtime>(
         ),
     }
     .map_err(revoke)?;
+    let launch = match chat_tools {
+        Some(t) => launch.with_chat_tools(t),
+        None => launch,
+    };
     drop(grant);
     let home = homes.home(&AgentId::parse(id).map_err(|e| e.to_string())?);
     let workspace = if worktree {
@@ -683,10 +708,12 @@ pub async fn agent_runtimes_list(app: tauri::AppHandle) -> Result<Vec<RuntimeInf
     .await
 }
 
-/// `agent_session_new { runtimeId, systemPrompt, cloud, worktree }`: start an ACP session with a
-/// bundled runtime from Core's launch table (`BUNDLED`). Blocks until the agent answered
+/// `agent_session_new { runtimeId, systemPrompt, cloud, worktree, tools }`: start an ACP session
+/// with a bundled runtime from Core's launch table (`BUNDLED`). Blocks until the agent answered
 /// `initialize` and `session/new`. `systemPrompt` is Hermes's; goose and Codex keep their own.
-/// Data source: the agent process's ACP stdio through Core's host, the model proxy, the grant store.
+/// `tools` (Hermes only, ACP-061 A61-3b): the chat's tool list, offered as `chat__*` gateway tools.
+/// Data source: the agent process's ACP stdio through Core's host, the model proxy, the grant store,
+/// and the chat's tool list from the webview (`annotatedAgentTools()`).
 #[tauri::command]
 pub async fn agent_session_new(
     app: tauri::AppHandle,
@@ -694,10 +721,37 @@ pub async fn agent_session_new(
     system_prompt: String,
     cloud: bool,
     worktree: bool,
+    tools: Option<Value>,
 ) -> Result<SessionOpened, String> {
     acp_chat_on()?;
     crate::blocking::off_main(move || {
-        open_agent(&app, &runtime_id, &system_prompt, cloud, worktree)
+        open_agent(
+            &app,
+            &runtime_id,
+            &system_prompt,
+            cloud,
+            worktree,
+            tools.as_ref(),
+        )
+    })
+    .await
+}
+
+/// `agent_session_tool_result { sessionId, callId, status, content }` (ACP-061 A61-3b): the
+/// webview's answer to a `core_tool_call` event of a session this module opened; `status` is ok,
+/// denied or error. Refused for a call that is not waiting.
+/// Data source: the webview's run of the chat tool; the gateway's waiting call (`chat_tools.rs`).
+#[tauri::command]
+pub async fn agent_session_tool_result(
+    session_id: String,
+    call_id: String,
+    status: String,
+    content: String,
+) -> Result<(), String> {
+    acp_chat_on()?;
+    crate::blocking::off_main(move || {
+        opened_session(&session_id)?;
+        super::gateway_sessions::answer_chat_tool(&session_id, &call_id, &status, &content)
     })
     .await
 }

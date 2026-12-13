@@ -60,6 +60,7 @@
 //! unchanged.
 #![cfg_attr(not(test), allow(dead_code))]
 
+use super::chat_tools::{ChatTools, CHAT_SERVER};
 use crate::lanes::l2::hic::action::{ActionClass, ActionCost, ActionScope};
 use crate::lanes::l2::hic::engine::{Decision, DenyCode};
 use crate::node_mcp_http::{read_request, HttpRequest, HttpResponse, DEFAULT_PORT, MCP_PATH};
@@ -103,7 +104,7 @@ const NODE_OFF: &str = "node tools are off: the member's node MCP setting is off
 const SOCKET_TIMEOUT: Duration = Duration::from_secs(15);
 /// Shown as the caller in the node core's call log (never on a card: the caller is read-only).
 const CALLER_LABEL: &str = "Agent session (gateway)";
-const INSTRUCTIONS: &str = "Citrate Core's tools for this agent session. node__* tools read this member's Citrate node (chain 40204) and answer at once. member__notify_member sends the member a short notification from you, within their quiet hours and your hourly limit. Nothing here signs, spends or changes the member's files or chain state.";
+const INSTRUCTIONS: &str = "Citrate Core's tools for this agent session. node__* tools read this member's Citrate node (chain 40204) and answer at once. member__notify_member sends the member a short notification from you, within their quiet hours and your hourly limit. chat__* tools (when this session has them) are the member's Citrate Core app tools, the same the chat offers: each runs in the member's app, and an effectful one may wait for the member's decision or a signing ceremony. Nothing here signs or spends without the member.";
 
 /// L1-WP16c: one tool a lane offers ACP agents through the gateway, under its own server name
 /// (`<server>__<name>`). Mounted only for tools that need no approval card, because the lane's
@@ -380,6 +381,8 @@ pub(crate) struct McpGateway {
     node_on: NodeToggle,
     lanes: Option<LaneTools>,
     decider: Option<LaneDecider>,
+    /// ACP-061 (A61-3b): each session's chat tools (`chat__*`), by lease key.
+    chat: Arc<ChatTools>,
     bearers: Bearers,
     running: Mutex<HashMap<String, usize>>,
 }
@@ -442,6 +445,7 @@ impl McpGateway {
             core,
             node_on,
             lanes: None,
+            chat: Arc::new(ChatTools::default()),
             bearers: Bearers::default(),
             decider: None,
             running: Mutex::new(HashMap::new()),
@@ -482,6 +486,9 @@ impl McpGateway {
             if t.server == NODE_SERVER {
                 return Err(format!("{}: `node` is the node tools' server", t.name));
             }
+            if t.server == CHAT_SERVER {
+                return Err(format!("{}: `chat` is the chat tools' server", t.name));
+            }
             let n = namespaced(t.server, t.name).ok_or_else(|| {
                 format!("{}__{}: not a valid gateway tool name", t.server, t.name)
             })?;
@@ -520,15 +527,22 @@ impl McpGateway {
         }
     }
 
-    /// Lane tools go after the node tools in a `tools/list` reply.
-    fn append_lane_tools(&self, reply: &mut Value) {
-        let Some(lanes) = &self.lanes else { return };
+    /// Lane tools go after the node tools in a `tools/list` reply, then the session's chat tools.
+    fn append_lane_tools(&self, session: &str, reply: &mut Value) {
         if let Some(list) = reply
             .pointer_mut("/result/tools")
             .and_then(Value::as_array_mut)
         {
-            list.extend(lanes.tools.iter().filter_map(lane_tool_json));
+            if let Some(lanes) = &self.lanes {
+                list.extend(lanes.tools.iter().filter_map(lane_tool_json));
+            }
+            list.extend(self.chat.list(session));
         }
+    }
+
+    /// ACP-061 (A61-3b): the chat tools of every session (registered by lease key).
+    pub(crate) fn chat_tools(&self) -> &Arc<ChatTools> {
+        &self.chat
     }
 
     /// A running-request slot of `session`, or `None` when it runs [`MAX_PER_SESSION`] already.
@@ -554,8 +568,10 @@ impl McpGateway {
         self.bearers.mint(session)
     }
 
-    /// Revoke the bearer of `session`; true when it held one.
+    /// Revoke the bearer of `session`; true when it held one. Its chat tools go with it, and a
+    /// chat tool call it has waiting ends with an error.
     pub(crate) fn close_session(&self, session: &str) -> bool {
+        self.chat.remove(session);
         self.bearers.revoke(session)
     }
 
@@ -674,7 +690,7 @@ impl McpGateway {
             "ping" => rpc_result(&id, json!({})),
             "tools/list" if !self.node_on() => {
                 let mut reply = rpc_result(&id, json!({"tools": []}));
-                self.append_lane_tools(&mut reply);
+                self.append_lane_tools(session, &mut reply);
                 reply
             }
             "tools/list" => {
@@ -699,11 +715,23 @@ impl McpGateway {
                         }
                     });
                 }
-                self.append_lane_tools(&mut reply);
+                self.append_lane_tools(session, &mut reply);
                 reply
             }
             "tools/call" => {
                 let name = params.and_then(|p| p.get("name")).and_then(Value::as_str);
+                // ACP-061 (A61-3b): a chat tool runs in the member's app (chat_tools.rs).
+                if let Some((CHAT_SERVER, tool)) = name.and_then(split_namespaced) {
+                    let args = params
+                        .and_then(|p| p.get("arguments"))
+                        .cloned()
+                        .unwrap_or_else(|| json!({}));
+                    let published = self.bearers.published(session);
+                    return Some(rpc_result(
+                        &id,
+                        self.chat.call(session, published.as_deref(), tool, &args),
+                    ));
+                }
                 if let Some(t) = name.and_then(|n| self.lanes.as_ref()?.find(n)) {
                     let args = params
                         .and_then(|p| p.get("arguments"))

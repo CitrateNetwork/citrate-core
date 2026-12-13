@@ -117,6 +117,10 @@ pub struct Launch {
     /// [`prepare_launch`], the session's worktree or workspace after [`place_launch`].
     cwd: PathBuf,
     confine: Confine,
+    /// ACP-061 (A61-3b): the chat tools this session offers through the gateway (`chat__*`),
+    /// registered under its lease before the agent starts.
+    chat_tools: Option<Vec<crate::lanes::l1::chat_tools::ChatTool>>,
+
     /// ACP-061: the ACP session mode Core sets right after `session/new` (the HIC cell's,
     /// `harness_map::check_acp_mode`-checked; Codex only). The start is refused if it cannot be set.
     acp_mode: Option<String>,
@@ -730,6 +734,8 @@ fn prepare_launch_unchecked_at(
         env: vec![],
         cwd: home,
         confine,
+        chat_tools: None,
+
         acp_mode: None,
     };
     launch.check_confined()?;
@@ -965,6 +971,18 @@ pub fn start_session(l: Launch) -> Result<String, Box<StartFailure>> {
             stderr_tail: String::new(),
         })
     })?;
+    // ACP-061 (A61-3b): before the agent starts, so its first `tools/list` has them; they go with
+    // the lease (a failed start drops it and them).
+    if let Some(tools) = l.chat_tools {
+        gateway_sessions::register_chat_tools(&lease, tools).map_err(|reason| {
+            Box::new(StartFailure {
+                reason,
+                initialize: None,
+                auth_required: false,
+                stderr_tail: String::new(),
+            })
+        })?;
+    }
     let started = reg.host.start(SessionStart {
         spec: l.spec,
         env: l.env,
@@ -1164,6 +1182,12 @@ impl Launch {
     /// The id of the agent a launch runs (its lock row id).
     pub fn agent_id(&self) -> &str {
         &self.spec.id
+    }
+
+    /// ACP-061 (A61-3b): the session offers `tools` as `chat__*` gateway tools.
+    pub fn with_chat_tools(mut self, tools: Vec<crate::lanes::l1::chat_tools::ChatTool>) -> Self {
+        self.chat_tools = Some(tools);
+        self
     }
 
     /// ACP-061: the ACP session mode the start sets right after `session/new`.

@@ -1451,3 +1451,107 @@ fn the_deciders_ask_and_deny_reach_the_lane_unchanged() {
         assert_eq!(seen.lock().unwrap()[0].2, gate_word(&answer));
     }
 }
+
+// --- ACP-061 (A61-3b): the chat's tools for the session that registered them, and no other. ---
+
+fn chat_tool_list() -> Vec<crate::lanes::l1::chat_tools::ChatTool> {
+    crate::lanes::l1::chat_tools::parse_tools(&json!([{
+        "type": "function",
+        "function": {"name": "journal_read", "description": "read the journal", "parameters": {"type": "object", "properties": {}}},
+        "annotations": {"effect": "none", "trust": "trusted"},
+    }]))
+    .unwrap()
+}
+
+#[test]
+fn chat_tools_are_listed_and_called_only_in_their_own_session_and_close_with_it() {
+    let (gw, _probe) = gateway();
+    let a = gw.open_session("hermes:1").expect("mint a");
+    let b = gw.open_session("goose:2").expect("mint b");
+    gw.chat_tools().register("hermes:1", chat_tool_list());
+    assert!(listed(&gw, a.expose()).contains(&"chat__journal_read".to_string()));
+    assert!(
+        !listed(&gw, b.expose())
+            .iter()
+            .any(|n| n.starts_with("chat__")),
+        "another session does not see them"
+    );
+    // The other session's call is "unknown tool", before anything is sent to the app.
+    let sent: Arc<Mutex<Vec<(String, Value)>>> = Arc::default();
+    let s2 = sent.clone();
+    gw.chat_tools()
+        .set_notify(Arc::new(move |p: &str, v: Value| {
+            s2.lock().unwrap().push((p.to_string(), v));
+            Ok(())
+        }));
+    let r = body(&gw.handle(
+        PORT,
+        &post(Some(b.expose()), &call("chat__journal_read"), &[]),
+    ));
+    assert_eq!(r["result"]["content"][0]["text"], "unknown tool");
+    // In its own session, before the session is published, nothing runs either.
+    let r = body(&gw.handle(
+        PORT,
+        &post(Some(a.expose()), &call("chat__journal_read"), &[]),
+    ));
+    assert!(r["result"]["content"][0]["text"]
+        .as_str()
+        .unwrap()
+        .contains("not published"));
+    assert!(sent.lock().unwrap().is_empty());
+    let before = node_calls(&gw);
+    // Published: the call reaches the app under the published key; answered from another thread.
+    assert!(gw.bind_session("hermes:1", "hermes:acp-1"));
+    let g2 = gw.clone();
+    let s3 = sent.clone();
+    let answerer = std::thread::spawn(move || {
+        let end = std::time::Instant::now() + std::time::Duration::from_secs(5);
+        loop {
+            if let Some((p, v)) = s3.lock().unwrap().pop() {
+                assert_eq!(p, "hermes:acp-1");
+                g2.chat_tools()
+                    .answer(
+                        "hermes:1",
+                        v["callId"].as_str().unwrap(),
+                        "ok",
+                        "two entries",
+                    )
+                    .unwrap();
+                return;
+            }
+            assert!(std::time::Instant::now() < end, "no call reached the app");
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+    });
+    let r = body(&gw.handle(
+        PORT,
+        &post(Some(a.expose()), &call("chat__journal_read"), &[]),
+    ));
+    answerer.join().unwrap();
+    assert_eq!(r["result"]["content"][0]["text"], "two entries");
+    assert_eq!(r["result"]["isError"], false);
+    assert_eq!(
+        node_calls(&gw),
+        before,
+        "a chat tool never touches the node core"
+    );
+    // Closing the session drops its chat tools.
+    assert!(gw.close_session("hermes:1"));
+    assert!(gw.chat_tools().list("hermes:1").is_empty());
+}
+
+#[test]
+fn no_lane_may_mount_tools_under_the_chat_server() {
+    let (gw, _) = gateway();
+    let gw = Arc::try_unwrap(gw).ok().expect("sole owner");
+    let t = LaneTool {
+        server: "chat",
+        name: "journal_read",
+        title: "t",
+        description: "d",
+        input_schema: || json!({"type": "object"}),
+    };
+    let handler: LaneHandler = Arc::new(|_: &LaneCall<'_>, _: &str, _: &Value| None);
+    let e = gw.with_lane_tools(vec![t], handler).err().expect("refused");
+    assert!(e.contains("chat tools' server"), "{e}");
+}

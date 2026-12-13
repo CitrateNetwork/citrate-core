@@ -260,8 +260,10 @@ fn a_refused_registration_is_reported_and_nothing_is_sealed() {
 
 #[test]
 fn the_fixed_relay_rows_are_github_slack_and_notion_with_public_ids_only() {
+    // The first three rows (lanes/L6 WP06); Asana and HubSpot follow them
+    // (the_fixed_relay_rows_add_asana_and_hubspot_after_them).
     let names: Vec<&str> = FIXED_CLIENTS.iter().map(|r| r.provider).collect();
-    assert_eq!(names, vec!["github", "slack", "notion"]);
+    assert_eq!(names[..3], ["github", "slack", "notion"]);
     for row in FIXED_CLIENTS {
         assert!(
             row.client_id.is_some() != row.reason.is_some(),
@@ -838,4 +840,119 @@ fn the_sealed_dcr_record_is_serialized_without_reallocating() {
     )
     .unwrap();
     assert_eq!(old.client_secret_expires_at, None);
+}
+
+// Asana and HubSpot: owner-registered Core MCP apps, relay rows `asana` and `hubspot`
+// (citrate-identity #59). Metadata as published (probed 2026-12-12).
+
+const ASANA_AS: &str = r#"{"issuer":"https://app.asana.com","authorization_endpoint":"https://app.asana.com/-/oauth_authorize","token_endpoint":"https://app.asana.com/-/oauth_token","revocation_endpoint":"https://app.asana.com/-/oauth_revoke","response_types_supported":["code"],"grant_types_supported":["authorization_code","refresh_token"],"token_endpoint_auth_methods_supported":["client_secret_post","client_secret_basic"],"code_challenge_methods_supported":["S256"]}"#;
+const ASANA_RES: &str = "https://mcp.asana.com/v2/mcp";
+const HUBSPOT_AS: &str = r#"{"issuer":"https://mcp.hubspot.com","authorization_endpoint":"https://mcp.hubspot.com/oauth/authorize/user","token_endpoint":"https://mcp.hubspot.com/oauth/v3/token","scopes_supported":[],"response_types_supported":["code"],"grant_types_supported":["authorization_code","refresh_token"],"token_endpoint_auth_methods_supported":["client_secret_post"],"code_challenge_methods_supported":["S256"]}"#;
+const HUBSPOT_RES: &str = "https://mcp.hubspot.com";
+
+#[test]
+fn asana_and_hubspot_rows_serve_only_their_own_mcp_servers_through_the_hosted_bounce() {
+    assert_eq!(ASANA_CLIENT_ID.len(), 16);
+    assert_eq!(HUBSPOT_CLIENT_ID.len(), 36, "HubSpot client ids are UUIDs");
+    for (provider, issuer, resource, endpoint) in [
+        ("asana", "https://app.asana.com", ASANA_RES, ASANA_RES),
+        // HubSpot's endpoint has a trailing slash its PRM resource does not (matrix quirk 1).
+        (
+            "hubspot",
+            "https://mcp.hubspot.com",
+            HUBSPOT_RES,
+            "https://mcp.hubspot.com/",
+        ),
+    ] {
+        let row = fixed_for(issuer, &url(resource))
+            .unwrap_or_else(|| panic!("{provider}: no row for its own resource"));
+        assert_eq!(row.provider, provider);
+        assert!(row.serves(&url(endpoint)), "{provider}: {endpoint}");
+        assert_eq!(row.redirect_uri, crate::connections::HOSTED_REDIRECT_URI);
+        // Both issuers publish RFC 8414 metadata and authorize on their own host.
+        assert_eq!(row.static_endpoints, None, "{provider}");
+        assert_eq!(row.authorize_host, None, "{provider}");
+        assert!(
+            fixed_metadata(issuer, &url(resource)).is_none(),
+            "{provider}"
+        );
+        // A server elsewhere that names the issuer never gets the row (confused deputy).
+        assert!(fixed_for(issuer, &other()).is_none(), "{provider}");
+        assert!(fixed_for(issuer, &url("https://mcp.asana.com.evil.example/v2/mcp")).is_none());
+    }
+    // Asana's v1 path is shut down (410); the row does not cover it.
+    assert!(fixed_for("https://app.asana.com", &url("https://mcp.asana.com/sse")).is_none());
+}
+
+#[test]
+fn asana_and_hubspot_offer_no_cimd_or_dcr_so_the_relay_row_is_the_only_path() {
+    for (provider, doc, issuer, resource) in [
+        ("asana", ASANA_AS, "https://app.asana.com", ASANA_RES),
+        (
+            "hubspot",
+            HUBSPOT_AS,
+            "https://mcp.hubspot.com",
+            HUBSPOT_RES,
+        ),
+    ] {
+        let m = meta(doc, issuer);
+        assert!(
+            !m.cimd_supported && m.registration_endpoint.is_none(),
+            "{provider}"
+        );
+        let row = fixed_for(issuer, &url(resource)).unwrap();
+        // Both public ids are compiled in (owner registrations, relay rows deployed).
+        assert!(
+            row.client_id.is_some() && row.reason.is_none(),
+            "{provider}"
+        );
+        match (row.client_id, choose(&m, &url(resource))) {
+            // With the public id compiled in, the pre-registered client is chosen.
+            (Some(id), Ok(Choice::Fixed(r))) => {
+                assert_eq!(r.provider, provider);
+                assert_eq!(r.client_id, Some(id));
+            }
+            // Without it, the member is told which registration is missing, never a guess.
+            (None, Err(McpAuthError::NotConfigured(why))) => {
+                assert_eq!(Some(why), row.reason, "{provider}");
+                assert!(why.contains(provider), "{provider}: {why}");
+            }
+            (id, other) => panic!("{provider}: id {id:?} chose {other:?}"),
+        }
+        // Another resource naming the same issuer has no path at all.
+        assert_eq!(
+            choose(&m, &other()).unwrap_err(),
+            McpAuthError::NoRegistrationPath,
+            "{provider}"
+        );
+    }
+}
+
+#[test]
+fn the_fixed_relay_rows_add_asana_and_hubspot_after_them() {
+    let names: Vec<&str> = FIXED_CLIENTS.iter().map(|r| r.provider).collect();
+    assert_eq!(names, ["github", "slack", "notion", "asana", "hubspot"]);
+    for p in ["asana", "hubspot"] {
+        let row = FIXED_CLIENTS.iter().find(|r| r.provider == p).expect(p);
+        assert!(row.client_id.is_some() && row.reason.is_none(), "{p}");
+        assert_eq!(
+            row.redirect_uri,
+            crate::connections::HOSTED_REDIRECT_URI,
+            "{p}"
+        );
+    }
+    assert_eq!(
+        FIXED_CLIENTS
+            .iter()
+            .find(|r| r.provider == "asana")
+            .and_then(|r| r.client_id),
+        Some(ASANA_CLIENT_ID)
+    );
+    assert_eq!(
+        FIXED_CLIENTS
+            .iter()
+            .find(|r| r.provider == "hubspot")
+            .and_then(|r| r.client_id),
+        Some(HUBSPOT_CLIENT_ID)
+    );
 }
