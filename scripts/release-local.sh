@@ -812,7 +812,7 @@ resign_and_check_app() {
   "$ROOT/scripts/macos-sidecar-entitlements.sh" resign "$APP" "$IDENTITY" "$MAC_OVERLAY" ||
     die "re-signing $APP_NAME with its entitlements failed"
   "$ROOT/scripts/macos-sidecar-entitlements.sh" check "$APP" "$MAC_OVERLAY" ||
-    die "$APP_NAME's entitlements are wrong (the app must hold entitlements.plist, each sidecar entitlements-sidecar.plist)"
+    die "$APP_NAME's entitlements are wrong (the app must hold entitlements.plist, agent-node entitlements-node.plist (allow-jit only), every other sidecar entitlements-sidecar.plist)"
 }
 # A rehearsal's DMG: the given app at the volume root, signed.
 rehearsal_dmg() {
@@ -864,7 +864,8 @@ if [ "$REHEARSAL" -eq 0 ]; then
   APP="$BUNDLE/macos/$APP_NAME"
   [ -d "$APP" ] || die "the build left no $APP_NAME under $BUNDLE"
   # L0-REQ-1 part 2, as release.yml: Tauri signs every externalBin with entitlements.plist, so the
-  # sidecars would hold the app's microphone. Re-sign them with entitlements-sidecar.plist and
+  # sidecars would hold the app's microphone. Re-sign them with entitlements-sidecar.plist
+  # (agent-node, which runs codex-acp: entitlements-node.plist, allow-jit only; ACP-061) and
   # re-seal the app with entitlements.plist, then check every binary (0.6.0 RC1 signed DMG, harness
   # run 49007412994: sign.entitlements failed on all eight sidecars).
   resign_and_check_app
@@ -880,7 +881,8 @@ else
   APP="$WORK/$APP_NAME"
   codesign --force --deep --options runtime --timestamp --sign "$IDENTITY" "$APP"
   # --deep gives no binary the app's entitlements: re-sign as a release build is (main executable
-  # with entitlements.plist, each sidecar with entitlements-sidecar.plist), then check.
+  # with entitlements.plist, agent-node with entitlements-node.plist, every other sidecar with
+  # entitlements-sidecar.plist), then check.
   resign_and_check_app
   rehearsal_dmg
 fi
