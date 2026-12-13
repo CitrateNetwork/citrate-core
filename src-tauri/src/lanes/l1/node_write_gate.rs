@@ -45,16 +45,20 @@ use std::sync::Arc;
 /// set on one Hermes chat is not seen here; HIC-0 (observe) as the default refuses every write.
 pub(crate) const NODE_MCP_SESSION: &str = "hermes-node-mcp";
 
-/// The node write tools the owner's sign-off exposes to Hermes (the ones in today's catalog).
+/// The node write tools the owner's sign-off exposes to Hermes: every non-read tool in today's
+/// catalog (the 11 the sign-off packet lists), each gated here.
 pub(crate) const WRITE_TOOLS: &[&str] = &[
     "tx_propose",
     "deploy_propose",
     "faucet_request",
     "pin_add",
+    "anchor_propose",
     "cluster_join",
     "cluster_share",
     "invite_create",
     "invite_revoke",
+    "hermes_session_send",
+    "hermes_session_stop",
 ];
 
 /// Who is calling, from the node MCP caller (never from the agent's arguments).

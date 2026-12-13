@@ -18,7 +18,7 @@ opposite of the rule and cannot be kept under their names.
 ## Decision
 
 Axis: removed tests (the `lq / ratchet` rule "a test the diff removes and does not add back").
-No count axis goes down; the PR removes four tests by rename and adds nine `l0_wp09v_*` tests.
+No count axis goes down; the PR removes four tests by rename and adds eight `l0_wp09v_*` tests.
 
 Removed tests, and what replaces each:
 

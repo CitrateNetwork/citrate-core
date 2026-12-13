@@ -62,6 +62,17 @@ fn every_write_tool_in_the_catalog_has_an_hic_class_and_no_read_does() {
         let t = tool(name).unwrap_or_else(|| panic!("{name} is in the node catalog"));
         assert_ne!(t.kind, ToolKind::Read, "{name}");
     }
+    // WRITE_TOOLS is exactly the catalog's non-read tools (the 11 the sign-off packet lists), so a
+    // write added later fails here until it is listed and reviewed.
+    let mut catalog: Vec<&str> = crate::node_mcp_tools::all_tools()
+        .filter(|t| t.kind != ToolKind::Read)
+        .map(|t| t.name)
+        .collect();
+    let mut listed: Vec<&str> = WRITE_TOOLS.to_vec();
+    catalog.sort_unstable();
+    listed.sort_unstable();
+    assert_eq!(listed, catalog);
+    assert_eq!(WRITE_TOOLS.len(), 11);
     assert_eq!(
         class_for("tx_propose", ToolKind::Signature),
         Some(ActionClass::ChainTxPropose)
