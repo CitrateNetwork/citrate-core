@@ -194,7 +194,7 @@ launchd. That is why the marker is mandatory and why the machine must be one you
   may hold), `keychain-allowlist.txt` (keychain services that may stay after uninstall),
   `data-locations.txt` (where the app may write under HOME, and in the per-user temp and cache
   folders macOS gives it, `$DARWIN_USER_TEMP_DIR` and `$DARWIN_USER_CACHE_DIR`; each with its
-  owner and purpose). The runner's test-machine marker (`~/.config/citrate/...`) is the harness's
+  owner and purpose; a path ending in `=` is exact: the folder passes, anything left in it fails). The runner's test-machine marker (`~/.config/citrate/...`) is the harness's
   own file and is set apart by exact path in `uninstall.outside_files`.
 
 ## CI

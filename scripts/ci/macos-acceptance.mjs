@@ -531,14 +531,17 @@ export const DARWIN_DIRS = ["DARWIN_USER_TEMP_DIR", "DARWIN_USER_CACHE_DIR"];
 
 /** data-locations.txt: `<path relative to HOME> | <why>` or `$<DARWIN_DIR>/<path> | <why>` per
  *  line, `#` comments. A `*` in a path segment stands for any run of characters inside that
- *  segment (macOS names some folders with a hash); a segment of only `*` is refused. */
+ *  segment (macOS names some folders with a hash); a segment of only `*` is refused. A path
+ *  ending in `=` is exact: that path (and its parent folders) is documented, nothing below it. */
 export function parseLocations(text) {
   const out = [];
   for (const raw of text.split("\n")) {
     const line = raw.replace(/#.*/, "").trim();
     if (!line) continue;
     const [p, ...why] = line.split("|");
-    let prefix = p.trim().replace(/\/+$/, "");
+    let prefix = p.trim();
+    const exact = prefix.endsWith("=");
+    prefix = prefix.replace(/=$/, "").replace(/\/+$/, "");
     let base = "HOME";
     const b = /^\$([A-Z_]+)\/(.*)$/.exec(prefix);
     if (b) {
@@ -547,10 +550,10 @@ export function parseLocations(text) {
       prefix = b[2];
     }
     const segs = prefix.split("/");
-    if (!prefix || prefix.startsWith("/") || prefix.startsWith("$") || segs.includes("..") || segs.some((s) => !s || /^\*+$/.test(s))) {
+    if (!prefix || prefix.startsWith("/") || prefix.startsWith("$") || prefix.includes("=") || segs.includes("..") || segs.some((s) => !s || /^\*+$/.test(s))) {
       throw new Error(`bad location line: ${raw}`);
     }
-    out.push({ base, prefix, reason: why.join("|").trim() });
+    out.push({ base, prefix, exact, reason: why.join("|").trim() });
   }
   return out;
 }
@@ -559,15 +562,17 @@ const segmentMatches = (pattern, seg) => pattern.includes("*")
   ? new RegExp(`^${pattern.split("*").map((x) => x.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")).join("[^/]*")}$`).test(seg)
   : pattern === seg;
 
-/** How `p` relates to a documented location `prefix` under `base`: "in" (the location or below it),
- *  "parent" (a folder that holds the location, e.g. ~/.citrate for ~/.citrate/models), or null. */
-export function locationMatch(p, base, prefix) {
+/** How `p` relates to a documented location `prefix` under `base`: "in" (the location, or below it
+ *  unless `exact`), "parent" (a folder that holds the location, e.g. ~/.citrate for
+ *  ~/.citrate/models), or null. */
+export function locationMatch(p, base, prefix, exact = false) {
   if (!isInside(p, base)) return null;
   const rel = p.slice(base.replace(/\/+$/, "").length + 1).split("/");
   const pat = prefix.split("/");
   const n = Math.min(rel.length, pat.length);
   for (let i = 0; i < n; i++) if (!segmentMatches(pat[i], rel[i])) return null;
-  return rel.length >= pat.length ? "in" : "parent";
+  if (rel.length < pat.length) return "parent";
+  return rel.length === pat.length || !exact ? "in" : null;
 }
 
 /** New files under `root` changed after `sinceMs`, depth-limited, skipping `exclude` subtrees and
@@ -616,7 +621,7 @@ export function evaluateLocations(paths, homes, documented, exeNames, roots = ho
   const basesOf = (d) => (d.base === "HOME" || !d.base ? homes : darwinDirs[d.base] ? [darwinDirs[d.base]] : []);
   for (const p of paths) {
     if (!isCitratePath(below(p), exeNames)) { res.unrelated.push(p); continue; }
-    const hit = documented.some((d) => basesOf(d).some((b) => locationMatch(p, b, d.prefix) !== null));
+    const hit = documented.some((d) => basesOf(d).some((b) => locationMatch(p, b, d.prefix, !!d.exact) !== null));
     (hit ? res.documented : res.undocumented).push(p);
   }
   return { ok: res.undocumented.length === 0, ...res };
