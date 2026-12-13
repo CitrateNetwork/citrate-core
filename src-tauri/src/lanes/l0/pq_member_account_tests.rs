@@ -742,18 +742,18 @@ fn the_estimate_signature_costs_at_least_the_real_signatures_calldata_gas() {
     let acct = member_account(&test_stack(), key.public_key_hash(), addr).expect("account");
     let hash = keccak(b"approved op");
     let real = complete_signature(&key, &acct, &hash, &personal_sign(&sk, &hash)).expect("signed");
-    let stub = estimate_signature(key.public_key());
-    assert_eq!(stub.len(), real.len(), "same size");
+    let placeholder = estimate_signature(key.public_key());
+    assert_eq!(placeholder.len(), real.len(), "same size");
     assert!(
-        calldata_gas(&stub) >= calldata_gas(&real),
-        "stub {} < real {} calldata gas",
-        calldata_gas(&stub),
+        calldata_gas(&placeholder) >= calldata_gas(&real),
+        "placeholder {} < real {} calldata gas",
+        calldata_gas(&placeholder),
         calldata_gas(&real)
     );
 }
 
 #[test]
-fn the_stub_paymaster_datas_zero_bytes_are_priced_into_pre_verification() {
+fn the_layout_paymaster_datas_zero_bytes_are_priced_into_pre_verification() {
     let mut op = UserOp {
         sender: [1; 20],
         nonce: [0; 32],
@@ -768,14 +768,14 @@ fn the_stub_paymaster_datas_zero_bytes_are_priced_into_pre_verification() {
         paymaster: None,
         signature: vec![],
     };
-    assert_eq!(stub_zero_byte_gas(&op), 0);
+    assert_eq!(layout_zero_byte_gas(&op), 0);
     op.paymaster = Some(PaymasterFields {
         address: [0x9a; 20],
         verification_gas_limit: 1,
         post_op_gas_limit: 0,
         data: vec![0, 0, 7, 0],
     });
-    assert_eq!(stub_zero_byte_gas(&op), 36);
+    assert_eq!(layout_zero_byte_gas(&op), 36);
 }
 
 #[test]

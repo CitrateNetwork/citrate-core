@@ -415,7 +415,7 @@ pub fn estimate_signature(public_key: &[u8; PUBLIC_KEY_LEN]) -> Vec<u8> {
 /// Extra preVerificationGas for the sponsor's stub `paymasterData`: its ML-DSA-65 signature is
 /// zeros in the stub and random bytes in the signed fields, so each zero byte of the stub will
 /// cost 12 more calldata gas (EIP-2028) than the estimate counted.
-pub fn stub_zero_byte_gas(op: &UserOp) -> u128 {
+pub fn layout_zero_byte_gas(op: &UserOp) -> u128 {
     op.paymaster
         .as_ref()
         .map(|p| 12 * p.data.iter().filter(|b| **b == 0).count() as u128)
@@ -594,7 +594,7 @@ pub fn prepare_sponsored_op<T: RpcTransport, P: JsonRpcPost>(
         est.verification_gas_limit,
         est.call_gas_limit,
         est.pre_verification_gas
-            .saturating_add(stub_zero_byte_gas(&op)),
+            .saturating_add(layout_zero_byte_gas(&op)),
         paymaster_gas(&op),
     )?;
     op.verification_gas_limit = v;
