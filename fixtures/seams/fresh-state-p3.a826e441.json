@@ -83,6 +83,7 @@
   "dl": {},
   "earnSource": "sim",
   "entitlement": "active",
+  "eoaLiquid": null,
   "graphQ": "",
   "hasGrant": true,
   "hasSbt": true,
@@ -209,6 +210,7 @@
     }
   ],
   "pollIn": 20,
+  "pqAddr": "",
   "producers": null,
   "producersError": null,
   "queue": [],
