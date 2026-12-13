@@ -227,6 +227,16 @@ fn sponsor_reason(reason: &str) -> &'static str {
             "the operation would cost more than the sponsor pays for one operation"
         }
         "zero_cost_op" => "the network quoted a zero gas price, which the sponsor does not sponsor",
+        // PQ-SEND: the sponsor's answers for a member mint or a member's own WorkMarket call.
+        "kyc_refused" => {
+            "Citrate's sponsor pays for this only for a member whose identity check (KYC) is current"
+        }
+        "mint_would_revert" => {
+            "the call would fail on the network (the sponsor simulated it), so the sponsor did not pay for it"
+        }
+        "mint_simulation_unavailable" => {
+            "the sponsor could not check the call against the network right now"
+        }
         "rate_limited" | "locked_out" => {
             "the sponsor is limiting requests from this account or address"
         }
