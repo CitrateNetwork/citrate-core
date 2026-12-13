@@ -594,14 +594,27 @@ async fn drive<O, I>(
     // not move itself to another mode: the host records a `mode_violation` and ends the session.
     let locked: Arc<Mutex<Option<String>>> = Arc::new(Mutex::new(None));
     let locked_check = locked.clone();
+    // Set (before the kill is sent) on a mode violation. From then on nothing the agent sends
+    // reaches the log or the HIC policy: notifications are dropped, permission requests (new or
+    // still waiting on a card) are answered cancelled. The SDK runs handlers one at a time in
+    // arrival order, so a burst sent right after the switch is already behind the flag.
+    let violated = Arc::new(AtomicBool::new(false));
+    let violation = Arc::new(tokio::sync::Notify::new());
+    let (violated_n, violated_r) = (violated.clone(), violated.clone());
+    let (violation_n, violation_r) = (violation.clone(), violation.clone());
     let result = Client
         .v1()
         .name(cfg.client_name.clone())
         .on_receive_notification(
             async move |n: SessionNotification, _cx| {
+                if violated_n.load(SeqCst) {
+                    return Ok(());
+                }
                 let update = to_json(&n.update)?;
                 let want = locked_check.lock().unwrap_or_else(|p| p.into_inner()).clone();
                 if let Some(v) = mode_violation(want.as_deref(), &update) {
+                    violated_n.store(true, SeqCst);
+                    violation_n.notify_waiters();
                     ev_update.push_update(r_update.value(update));
                     ev_update.push("mode_violation", r_update.value(v));
                     let _ = kill.send(true);
@@ -614,6 +627,10 @@ async fn drive<O, I>(
         )
         .on_receive_request(
             async move |req: RequestPermissionRequest, responder, cx| {
+                if violated_r.load(SeqCst) {
+                    // Never shown, never decided: the session is being ended.
+                    return responder.respond(cast::<RequestPermissionResponse>(json!({"outcome": {"outcome": "cancelled"}}))?);
+                }
                 let mut ask = PermissionAsk::from_request(&to_json(&req)?);
                 ask.runtime_id = runtime_id.clone();
                 let base = json!({"toolCallId": ask.tool_call_id, "toolKind": ask.tool_kind, "title": ask.title});
@@ -646,14 +663,30 @@ async fn drive<O, I>(
                         pending = r_perm.value(pending);
                         ev_perm.push("permission", pending);
                         let (ev, r) = (ev_perm.clone(), r_perm.clone());
+                        let (gone, gone_now) = (violation_r.clone(), violated_r.clone());
                         cx.spawn(async move {
-                            let verdict = match tokio::time::timeout(expires_in, decided).await {
-                                Ok(Ok(v)) => v,
-                                Ok(Err(_)) => Verdict::Cancelled(
-                                    "the approval card closed without an answer".into(),
-                                ),
-                                Err(_) => Verdict::Cancelled("the approval card expired".into()),
+                            // Created before the flag is read, so a violation that lands between
+                            // the read and the wait still wakes it (tokio's Notify guarantee).
+                            let ended = gone.notified();
+                            if gone_now.load(SeqCst) {
+                                return responder.respond(cast::<RequestPermissionResponse>(json!({"outcome": {"outcome": "cancelled"}}))?);
+                            }
+                            let wait = tokio::time::timeout(expires_in, decided);
+                            let verdict = tokio::select! {
+                                w = wait => match w {
+                                    Ok(Ok(v)) => v,
+                                    Ok(Err(_)) => Verdict::Cancelled(
+                                        "the approval card closed without an answer".into(),
+                                    ),
+                                    Err(_) => Verdict::Cancelled("the approval card expired".into()),
+                                },
+                                _ = ended => Verdict::Cancelled("the session was ended (mode violation)".into()),
                             };
+                            if gone_now.load(SeqCst) {
+                                // A card still open when the agent broke its mode: answered
+                                // cancelled, never an allow, and not recorded after the violation.
+                                return responder.respond(cast::<RequestPermissionResponse>(json!({"outcome": {"outcome": "cancelled"}}))?);
+                            }
                             let (out, body) = answered(&verdict, Some(&card_id), &ask.options);
                             ev.push("permission", r.value(body));
                             responder.respond(cast::<RequestPermissionResponse>(json!({"outcome": out}))?)

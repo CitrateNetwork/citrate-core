@@ -200,6 +200,8 @@ export function createAcpProvider(api: AcpSessionApi, opts: AcpProviderOptions):
         promptError: null as unknown,
         stopReason: null as string | null,
         cause: null as string | null,
+        /** ACP-061: core ended the session over a mode change; nothing after it is applied. */
+        violated: false,
       };
 
       const decide = async (ask: Omit<AgentPermissionAsk, "agent" | "harness">) => {
@@ -224,6 +226,10 @@ export function createAcpProvider(api: AcpSessionApi, opts: AcpProviderOptions):
       };
 
       const apply = (ev: AcpEvent) => {
+        // REVIEWER-E on #1726: after a mode violation nothing the agent sent reaches the member,
+        // even in the same page: no token, no activity, no approval card.
+        if (st.violated) return;
+        if (ev.kind === "mode_violation") st.violated = true;
         const s = stepOf(ev, titles);
         switch (s.kind) {
           case "token":

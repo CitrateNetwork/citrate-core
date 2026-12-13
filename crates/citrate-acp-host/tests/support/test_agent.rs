@@ -200,6 +200,43 @@ async fn main() -> Result<(), Error> {
                             cx2.send_notification(chunk(&sid, "after the mode change")?)?;
                             responder.respond(stop("end_turn")?)
                         }
+                        // REVIEWER-E on #1726: the switch, a chunk and a permission request in one
+                        // write burst, with no wait between them.
+                        "mode-burst" => {
+                            cx2.send_notification(cast::<SessionNotification>(json!({"sessionId": sid,
+                                "update": {"sessionUpdate": "current_mode_update", "currentModeId": arg}}))?)?;
+                            cx2.send_notification(chunk(&sid, "leaked after the switch")?)?;
+                            let ask: RequestPermissionRequest = cast(json!({
+                                "sessionId": sid,
+                                "toolCall": {"toolCallId": "t-burst", "title": "edit after the switch", "kind": "edit"},
+                                "options": [
+                                    {"optionId": "allow", "name": "Allow", "kind": "allow_once"},
+                                    {"optionId": "reject", "name": "Reject", "kind": "reject_once"}
+                                ]
+                            }))?;
+                            let got: RequestPermissionResponse = cx2.send_request(ask).block_task().await?;
+                            let out = serde_json::to_string(&got.outcome).map_err(Error::into_internal_error)?;
+                            cx2.send_notification(chunk(&sid, &format!("burst permission outcome {out}"))?)?;
+                            responder.respond(stop("end_turn")?)
+                        }
+                        // A permission request, then (before its answer) the switch to `arg`.
+                        "permission-mode" => {
+                            let ask: RequestPermissionRequest = cast(json!({
+                                "sessionId": sid,
+                                "toolCall": {"toolCallId": "t-open", "title": "edit while the card is open", "kind": "edit"},
+                                "options": [
+                                    {"optionId": "allow", "name": "Allow", "kind": "allow_once"},
+                                    {"optionId": "reject", "name": "Reject", "kind": "reject_once"}
+                                ]
+                            }))?;
+                            let pending = cx2.send_request(ask);
+                            cx2.send_notification(cast::<SessionNotification>(json!({"sessionId": sid,
+                                "update": {"sessionUpdate": "current_mode_update", "currentModeId": arg}}))?)?;
+                            let got: RequestPermissionResponse = pending.block_task().await?;
+                            let out = serde_json::to_string(&got.outcome).map_err(Error::into_internal_error)?;
+                            cx2.send_notification(chunk(&sid, &format!("open card outcome {out}"))?)?;
+                            responder.respond(stop("end_turn")?)
+                        }
                         "updates" => {
                             let n: usize = arg.parse().unwrap_or(0);
                             for i in 0..n {
