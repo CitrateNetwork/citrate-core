@@ -6,6 +6,12 @@
 //! `release/signoffs/signers.json`, and the packet copy committed beside the record
 //! (`<id>_SIGNOFF_PACKET.md`) hashes to the signed sha256.
 //!
+//! **Beta single signer** (owner decision 2026-12-12, ADR-2026-12-13-l0-wp09w): until the
+//! federation audit, a record that carries `"beta_single_signer": true` may have one person sign
+//! both roles (the same registered key and the same GitHub handle). Both signatures are still
+//! required, each over its own role's message. Without that field the two roles must be different
+//! people, as before. The verifier logs every record that uses the exception; the audit reverts it.
+//!
 //! It is a build gate: only tests read it. A record for a security-sensitive item holds only a hash
 //! of the reviewed packet, never the findings.
 
@@ -15,7 +21,8 @@ use serde::Deserialize;
 /// can verify.
 pub(crate) const SIGNERS: &str = "release/signoffs/signers.json";
 
-/// The roles that must both sign, each by a different person.
+/// The roles that must both sign, each by a different person (unless the record is a
+/// [`Record::beta_single_signer`] record).
 const ROLES: [&str; 2] = ["owner", "security-lead"];
 
 /// One sign-off: its id (the record's `wp`, the record file's stem) and the repo the reviewed
@@ -71,6 +78,18 @@ pub(crate) struct Record {
     pub wp: String,
     pub packet: Packet,
     pub signers: Vec<Signer>,
+    /// Owner decision 2026-12-12 (beta, until the audit): one person may sign both roles. Absent
+    /// means `false`: the owner and the security lead must be different people and keys.
+    #[serde(default)]
+    pub beta_single_signer: bool,
+}
+
+/// The notice [`verify`] logs for a record that used the beta single-signer exception.
+pub(crate) fn beta_single_signer_notice(id: &str, github: &str) -> String {
+    format!(
+        "sign-off {id}: one signer ({github}) signed both the owner and security-lead roles under \
+         the beta single-signer exception (owner decision 2026-12-12); the audit reverts it"
+    )
 }
 
 /// `release/signoffs/signers.json`: exactly one address per role.
@@ -152,7 +171,7 @@ pub(crate) fn verify(spec: &Spec, text: &str, packet: &[u8], registry: &str) -> 
     let mut seen: Vec<String> = Vec::new();
     for role in ROLES {
         let want = canon(reg.address(role));
-        if seen.contains(&want) {
+        if seen.contains(&want) && !r.beta_single_signer {
             return Err("the owner and the security lead must be different keys".into());
         }
         seen.push(want.clone());
@@ -168,7 +187,22 @@ pub(crate) fn verify(spec: &Spec, text: &str, packet: &[u8], registry: &str) -> 
             ));
         }
     }
+    if r.beta_single_signer && single_signer(&r, &seen) {
+        let who = r.signers.first().map_or("", |s| s.github.trim());
+        eprintln!("{}", beta_single_signer_notice(&spec.id, who));
+    }
     Ok(())
+}
+
+/// Whether one person holds both roles: the same registered key or the same GitHub handle.
+pub(crate) fn single_signer(r: &Record, keys: &[String]) -> bool {
+    let same_key = keys.len() == 2 && keys[0] == keys[1];
+    let handles: Vec<String> = r
+        .signers
+        .iter()
+        .map(|s| s.github.trim().to_ascii_lowercase())
+        .collect();
+    same_key || (handles.len() == 2 && handles[0] == handles[1])
 }
 
 fn hex_of_len(s: &str, n: usize) -> bool {
@@ -189,7 +223,8 @@ fn is_date(s: &str) -> bool {
 }
 
 /// The record's shape: it is for `spec.id`, pins a packet in `spec.packet_repo` by commit and
-/// digest, and carries exactly one well-formed signature per role, by different people.
+/// digest, and carries exactly one well-formed signature per role, by different people (or, for a
+/// `beta_single_signer` record, possibly the same person).
 pub(crate) fn validate(spec: &Spec, text: &str) -> Result<Record, String> {
     let r: Record =
         serde_json::from_str(text).map_err(|e| format!("not a sign-off record: {e}"))?;
@@ -227,7 +262,7 @@ pub(crate) fn validate(spec: &Spec, text: &str) -> Result<Record, String> {
             return Err(format!("the {role} signature must be 65 bytes of hex"));
         }
         let who = s.github.trim().to_ascii_lowercase();
-        if people.contains(&who) {
+        if people.contains(&who) && !r.beta_single_signer {
             return Err("the owner and the security lead must be different people".into());
         }
         people.push(who);
