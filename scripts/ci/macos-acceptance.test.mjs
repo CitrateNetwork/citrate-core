@@ -457,14 +457,44 @@ describe("data locations", () => {
   it("parses $DARWIN_USER_TEMP_DIR / $DARWIN_USER_CACHE_DIR lines and * inside a segment, and refuses anything wider", () => {
     const d = H.parseLocations("$DARWIN_USER_TEMP_DIR/citrate-core-* | key folder\n$DARWIN_USER_CACHE_DIR/ai.citrate.core | cache\n.citrate/models | node\n");
     expect(d).toEqual([
-      { base: "DARWIN_USER_TEMP_DIR", prefix: "citrate-core-*", reason: "key folder" },
-      { base: "DARWIN_USER_CACHE_DIR", prefix: "ai.citrate.core", reason: "cache" },
-      { base: "HOME", prefix: ".citrate/models", reason: "node" },
+      { base: "DARWIN_USER_TEMP_DIR", prefix: "citrate-core-*", exact: false, reason: "key folder" },
+      { base: "DARWIN_USER_CACHE_DIR", prefix: "ai.citrate.core", exact: false, reason: "cache" },
+      { base: "HOME", prefix: ".citrate/models", exact: false, reason: "node" },
     ]);
     for (const bad of ["$TMPDIR/x | other base", "$DARWIN_USER_TEMP_DIR/ | the whole folder", "$DARWIN_USER_TEMP_DIR | no path",
-      "$DARWIN_USER_TEMP_DIR/* | any", "Library/*/x | any segment", ".citrate/** | any", "$DARWIN_USER_TEMP_DIR/../x | escape"]) {
+      "$DARWIN_USER_TEMP_DIR/* | any", "Library/*/x | any segment", ".citrate/** | any", "$DARWIN_USER_TEMP_DIR/../x | escape", "a=b/c | = inside", "= | exact nothing"]) {
       expect(() => H.parseLocations(bad + "\n"), bad).toThrow(/bad location/);
     }
+  });
+  it("a trailing = makes a location exact: the folder passes, nothing below it does (review 6316846486)", () => {
+    expect(H.parseLocations("$DARWIN_USER_TEMP_DIR/citrate-core-*= | key folder\n.citrate/models= | node\n")).toEqual([
+      { base: "DARWIN_USER_TEMP_DIR", prefix: "citrate-core-*", exact: true, reason: "key folder" },
+      { base: "HOME", prefix: ".citrate/models", exact: true, reason: "node" },
+    ]);
+    expect(H.locationMatch("/t/citrate-core-ab12", "/t", "citrate-core-*", true)).toBe("in");
+    expect(H.locationMatch("/t/citrate-core-ab12/storage.key", "/t", "citrate-core-*", true)).toBe(null);
+    expect(H.locationMatch("/h/.citrate", "/h", ".citrate/models", true)).toBe("parent");
+    expect(H.locationMatch("/h/.citrate/models/x.gguf", "/h", ".citrate/models", true)).toBe(null);
+    // the shipped list: these two are exact, the macOS-owned folders keep their subtree
+    const byPrefix = Object.fromEntries(doc.map((d) => [`${d.base}:${d.prefix}`, d.exact]));
+    expect(byPrefix["DARWIN_USER_TEMP_DIR:citrate-core-*"]).toBe(true);
+    expect(byPrefix["HOME:.citrate/models"]).toBe(true);
+    expect(byPrefix["DARWIN_USER_TEMP_DIR:ai.citrate.core"]).toBe(false);
+    expect(byPrefix["HOME:Library/Application Support/ai.citrate.core"]).toBe(false);
+  });
+  it("a storage key or a model left in an exact folder fails; the folders themselves pass", () => {
+    const iso = "/w/run.1/home";
+    const T = "/private/var/folders/xy/T";
+    const dirs = { DARWIN_USER_TEMP_DIR: T };
+    const ok = [`${T}/citrate-core-ab12`, `${iso}/.citrate`, `${iso}/.citrate/models`];
+    const left = [`${T}/citrate-core-ab12/storage.key`, `${T}/citrate-core-ab12/mem-store.key`, `${iso}/.citrate/models/x.gguf`];
+    const r = H.evaluateLocations([...ok, ...left], [iso], doc, ["citrate"], [iso, T], dirs);
+    expect(r.documented).toEqual(ok);
+    expect(r.undocumented).toEqual(left);
+    expect(r.ok).toBe(false);
+    // the key file names are the ones the app writes there
+    expect(read(path.join(repo, "src-tauri", "src", "node.rs"))).toContain('const NODE_STORAGE_KEY_FILE: &str = "storage.key";');
+    expect(read(path.join(repo, "src-tauri", "src", "memory.rs"))).toContain('const MEM_STORE_KEY_FILE: &str = "mem-store.key";');
   });
   it("the 0.6.0 RC smoke's leftovers are each documented, and their neighbours are not (run 48949007623)", () => {
     const iso = "/Users/runner/work/_temp/macacc/citrate-macos-acc-fPuCPB/run.8DRASm/home";
@@ -522,13 +552,13 @@ describe("data locations", () => {
     expect(H.evaluateLocations([`${T}/com.apple.WebKit.Networking+ai.citrate.core.devnet`], ["/Users/runner"], doc, [], [T], { DARWIN_USER_TEMP_DIR: T }).ok).toBe(false);
   });
   it("locationMatch: in, parent (a folder holding the location) or nothing", () => {
-    expect(H.locationMatch("/h/.citrate/models/x.gguf", "/h", ".citrate/models")).toBe("in");
+    expect(H.locationMatch("/h/.citrate/models/x.gguf", "/h", ".citrate/models")).toBe("in"); // subtree form
     expect(H.locationMatch("/h/.citrate/models", "/h", ".citrate/models")).toBe("in");
     expect(H.locationMatch("/h/.citrate", "/h", ".citrate/models")).toBe("parent");
     expect(H.locationMatch("/h/.citrate/keystore", "/h", ".citrate/models")).toBe(null);
     expect(H.locationMatch("/h", "/h", ".citrate/models")).toBe(null);
     expect(H.locationMatch("/other/.citrate/models", "/h", ".citrate/models")).toBe(null);
-    expect(H.locationMatch("/t/citrate-core-ab12/storage.key", "/t", "citrate-core-*")).toBe("in");
+    expect(H.locationMatch("/t/citrate-core-ab12/storage.key", "/t", "citrate-core-*")).toBe("in"); // subtree form
     expect(H.locationMatch("/t/citrate-core", "/t", "citrate-core-*")).toBe(null);
     expect(H.locationMatch("/t/x/citrate-core-1", "/t", "citrate-core-*")).toBe(null);
     expect(H.locationMatch("/t/com.apple.WebKit.Networking+citrate_core-1", "/t", "com.apple.WebKit.Networking+citrate_core-*")).toBe("in");
@@ -1077,7 +1107,7 @@ describe("tripwires", () => {
     expect(node).toMatch(/\.join\(format!\("citrate-core-\{\}", install_key_id\(&self\.data_dir\)\)\)/);
     expect(mem).toMatch(/"citrate-core-\{\}",\s*crate::node::install_key_id\(&mem_dir\)/);
     expect(node).toMatch(/libc::_CS_DARWIN_USER_TEMP_DIR/);
-    expect(doc).toContainEqual(expect.objectContaining({ base: "DARWIN_USER_TEMP_DIR", prefix: "citrate-core-*" }));
+    expect(doc).toContainEqual(expect.objectContaining({ base: "DARWIN_USER_TEMP_DIR", prefix: "citrate-core-*", exact: true }));
   });
   it("the harness's bundle id, product and spec follow the app and the release workflow", () => {
     const conf = JSON.parse(read(path.join(repo, "src-tauri", "tauri.conf.json")));
