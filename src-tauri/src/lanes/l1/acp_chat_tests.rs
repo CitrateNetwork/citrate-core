@@ -471,3 +471,31 @@ fn the_shipped_lock_runs_hermes_goose_and_codex_on_macos_and_linux_and_only_herm
         );
     }
 }
+
+// --- ACP-061 (A61-3a): Hermes over ACP by default only once parity is proven. ---
+
+#[test]
+fn hermes_runs_over_acp_by_default_only_once_parity_is_proven_and_others_only_when_picked() {
+    assert!(!acp_by_default(HERMES, false));
+    assert!(acp_by_default(HERMES, true));
+    for id in ["goose", "codex", "claude", "nope"] {
+        assert!(
+            !acp_by_default(id, true),
+            "{id} runs over ACP only when picked"
+        );
+    }
+    let rows = runtimes_from_lock(LOCK, &|_| Ok(())).unwrap();
+    for r in &rows {
+        assert_eq!(
+            r.acp_default,
+            r.id == HERMES && HERMES_ACP_PARITY,
+            "{}: ACP by default only for Hermes, and only with parity",
+            r.id
+        );
+    }
+    let v = serde_json::to_value(&rows[0]).unwrap();
+    assert!(
+        v.get("acpDefault").is_some(),
+        "the webview reads acpDefault: {v}"
+    );
+}
