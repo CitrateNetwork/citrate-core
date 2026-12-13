@@ -20,7 +20,8 @@
 //!
 //! **Taint (the sidecar's rule, kept here).** Each tool carries the reviewed annotations
 //! (`src/agent/toolAnnotations.ts`): `effect` none | write | spend | sign and `trust` trusted |
-//! untrusted. Once a call to an untrusted tool has returned output in this session, every later
+//! untrusted. Once a call to an untrusted tool has been answered in this session (its output, and
+//! also its error or denied text, which can carry what others wrote), every later
 //! effectful call is sent with `hic: "required"`, so the webview's handler asks the member before it
 //! runs. Spend and sign tools go through their own ceremonies in the handler whatever the taint.
 //!
@@ -330,7 +331,9 @@ impl ChatTools {
             if let Some(Some(a)) = s.pending.get(&call_id).cloned() {
                 s.pending.remove(&call_id);
                 let ok = a.status == "ok";
-                if ok && t.trust == Trust::Untrusted {
+                // ACP-061 hardening (REVIEWER-E on #1720): an untrusted tool's error or denied
+                // answer reaches the agent too, so any answer taints, not only a success.
+                if t.trust == Trust::Untrusted {
                     s.tainted = true;
                 }
                 return result(&a.content, !ok);

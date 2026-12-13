@@ -294,6 +294,7 @@ pub(crate) fn register_chat_tools(
     lease: &Lease,
     tools: Vec<super::chat_tools::ChatTool>,
 ) -> Result<(), String> {
+    super::acp_chat::chat_tools_gate(super::acp_chat::HERMES_ACP_PARITY)?;
     let g = GATEWAY
         .get()
         .ok_or("the Core MCP gateway is not set up; the session was not started")?;

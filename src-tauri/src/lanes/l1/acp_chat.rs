@@ -128,10 +128,13 @@ pub const MAX_PROMPT_TEXT_BYTES: usize = 256 * 1024;
 pub const MAX_EVENTS_WAIT_MS: u64 = 25_000;
 
 /// L0 flag table (release/flags.json): chat over ACP. Off, every command in this module refuses,
-/// so the webview cannot start (or reach) a Hermes ACP session; on only with the lead's OK after
-/// the packaged first-turn and HIC-card check and the Hermes vetting record.
+/// so the webview cannot start (or reach) an ACP session. ACP-061 (A61-6): on in Core 0.6.1 (owner
+/// sequencing 2026-12-12, the F-2/L1-Q2 fallback), with Hermes still on the HTTP sidecar until its
+/// ACP tool parity is proven (`HERMES_ACP_PARITY`), so ACP serves the harness the member picks
+/// (goose, Codex). The row needs the owner's sign-off record (release/signoffs/ACP_CHAT.json): the
+/// flag-table test refuses an on value without it.
 // @flag ACP_CHAT
-pub(crate) const ACP_CHAT: bool = false;
+pub(crate) const ACP_CHAT: bool = true;
 
 /// ACP-061 (A61-3a): whether chat runs Hermes, the default harness, over ACP without the member
 /// picking it. Off until Hermes over ACP has the HTTP chat's tools (A61-3b) and the parity eval over
@@ -144,6 +147,35 @@ pub const HERMES_ACP_PARITY: bool = false;
 /// (`parity`) holds; every other agent only when the member picks it.
 pub fn acp_by_default(id: &str, parity: bool) -> bool {
     id == HERMES && parity
+}
+
+/// ACP-061 hardening (REVIEWER-E on #1720): while Hermes's tool parity is not proven
+/// ([`HERMES_ACP_PARITY`] off), Core itself refuses a Hermes ACP session, so a direct webview invoke
+/// of `agent_session_new` cannot start one whatever the webview's own choice says.
+pub fn hermes_acp_gate(id: &str, parity: bool) -> Result<(), String> {
+    if id == HERMES && !parity {
+        return Err(
+            "hermes: Hermes runs over ACP only once its tool parity is proven (HERMES_ACP_PARITY \
+             is off in this build); chat uses the Hermes sidecar"
+                .into(),
+        );
+    }
+    Ok(())
+}
+
+/// ACP-061 hardening (REVIEWER-E on #1720): no `chat__*` tool is registered for any session while
+/// [`HERMES_ACP_PARITY`] is off. Checked when the list is read ([`chat_tools_for`]) and again where
+/// the gateway registers it (`gateway_sessions::register_chat_tools`).
+pub fn chat_tools_gate(parity: bool) -> Result<(), String> {
+    if parity {
+        Ok(())
+    } else {
+        Err(
+            "the chat's tools are offered over ACP only once Hermes's tool parity is proven \
+             (HERMES_ACP_PARITY is off in this build)"
+                .into(),
+        )
+    }
 }
 
 /// Refuses unless chat over ACP is on (`on` is [`ACP_CHAT`] outside tests).
@@ -567,9 +599,11 @@ fn found_in_app<R: tauri::Runtime>(
 /// ACP-061 (A61-3b): the chat tools a session of `id` offers: the list the webview sent, checked
 /// (`chat_tools::parse_tools`). Only Hermes takes them: the other agents' access to the member's
 /// app tools is an owner decision that has not been made. `None`, null or an empty list: none.
+/// A list is refused while Hermes's tool parity (`parity`, [`HERMES_ACP_PARITY`]) is not proven.
 pub fn chat_tools_for(
     id: &str,
     tools: Option<&Value>,
+    parity: bool,
 ) -> Result<Option<Vec<super::chat_tools::ChatTool>>, String> {
     let Some(v) = tools.filter(|v| !v.is_null() && v.as_array().is_none_or(|a| !a.is_empty()))
     else {
@@ -580,6 +614,7 @@ pub fn chat_tools_for(
             "{id}: the chat's tools are offered to Hermes only in this build"
         ));
     }
+    chat_tools_gate(parity)?;
     super::chat_tools::parse_tools(v).map(Some)
 }
 
@@ -606,6 +641,7 @@ fn open_agent<R: tauri::Runtime>(
     worktree: bool,
     tools: Option<&Value>,
 ) -> Result<SessionOpened, String> {
+    hermes_acp_gate(id, HERMES_ACP_PARITY)?;
     let b = bundled_launch(id).ok_or_else(|| {
         match check_runnable(rt::AGENTS_LOCK_JSON, id, &|_| Err("not bundled".into())) {
             Err(why) => why,
@@ -613,7 +649,7 @@ fn open_agent<R: tauri::Runtime>(
         }
     })?;
     check_runnable(rt::AGENTS_LOCK_JSON, id, &|b| found_in_app(app, b))?;
-    let chat_tools = chat_tools_for(id, tools)?;
+    let chat_tools = chat_tools_for(id, tools, HERMES_ACP_PARITY)?;
     let installed = bundled_files(app, b)?;
     if id == HERMES {
         rt::check_system_prompt(system_prompt)?;

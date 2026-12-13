@@ -155,9 +155,9 @@ fn an_effectful_call_after_untrusted_output_needs_the_members_decision() {
     );
     assert_eq!(h.join().unwrap()["hic"], "none");
     assert!(!ct.tainted("hermes:1"));
-    // An untrusted read that failed does not taint.
-    let h = answer_next(&ct, &seen, "error", "no node");
-    ct.call("hermes:1", Some("hermes:acp-1"), "groups_list", &json!({}));
+    // A trusted read does not taint.
+    let h = answer_next(&ct, &seen, "ok", "entries");
+    ct.call("hermes:1", Some("hermes:acp-1"), "journal_read", &json!({}));
     h.join().unwrap();
     assert!(!ct.tainted("hermes:1"));
     // An untrusted read that returned output does.
@@ -342,4 +342,32 @@ fn a_session_holds_at_most_max_pending_calls_and_a_failed_notify_releases_its_sl
     for w in waiters {
         assert_eq!(w.join().unwrap()["isError"], true);
     }
+}
+
+/// ACP-061 hardening (REVIEWER-E on #1720): an untrusted tool's error or denied answer reaches the
+/// agent as text too (it can carry what others wrote), so it taints like a success.
+#[test]
+fn an_untrusted_tools_error_or_denied_answer_also_taints() {
+    for status in ["error", "denied"] {
+        let (ct, seen) = rig(Duration::from_secs(5));
+        let h = answer_next(&ct, &seen, status, "text other people wrote");
+        let r = ct.call("hermes:1", Some("hermes:acp-1"), "groups_list", &json!({}));
+        h.join().unwrap();
+        assert_eq!(r["isError"], true, "{status} is not a success");
+        assert!(ct.tainted("hermes:1"), "{status} taints");
+        let h = answer_next(&ct, &seen, "ok", "appended");
+        ct.call(
+            "hermes:1",
+            Some("hermes:acp-1"),
+            "journal_append",
+            &json!({}),
+        );
+        assert_eq!(h.join().unwrap()["hic"], "required", "after {status}");
+    }
+    // A trusted tool's error does not taint.
+    let (ct, seen) = rig(Duration::from_secs(5));
+    let h = answer_next(&ct, &seen, "error", "no journal");
+    ct.call("hermes:1", Some("hermes:acp-1"), "journal_read", &json!({}));
+    h.join().unwrap();
+    assert!(!ct.tainted("hermes:1"));
 }
