@@ -384,9 +384,22 @@ struct Services {
 }
 
 impl JsonRpcPost for &Services {
-    fn post_json(&self, url: &str, body: &[u8], _t: Duration) -> Result<(u16, Vec<u8>), String> {
+    fn post_json(
+        &self,
+        url: &str,
+        body: &[u8],
+        _t: Duration,
+        headers: &[(&'static str, String)],
+    ) -> Result<(u16, Vec<u8>), String> {
         let req: Value = serde_json::from_slice(body).expect("json");
-        self.seen.borrow_mut().push((url.to_string(), req.clone()));
+        // The recorded copy carries the creation header (null when none was sent).
+        let mut rec = req.clone();
+        rec["_creation"] = headers
+            .iter()
+            .find(|(k, _)| *k == crate::lanes::l0::aa_client::CREATION_HEADER)
+            .map(|(_, v)| json!(v))
+            .unwrap_or(Value::Null);
+        self.seen.borrow_mut().push((url.to_string(), rec));
         let method = req["method"].as_str().unwrap_or_default();
         let pm = |data: &str| {
             json!({
@@ -486,7 +499,8 @@ fn the_first_op_deploys_the_account_and_is_sponsored_at_the_estimated_limits() {
     // Margins over the estimate: verification +30 %, call +20 %, pre-verification +10 %.
     assert_eq!(p.op.verification_gas_limit, 1300);
     assert_eq!(p.op.call_gas_limit, 12_000);
-    assert_eq!(p.op.pre_verification_gas, 110);
+    // Pre-verification: (100 + 12 for the stub paymasterData's one zero byte) + 10 %.
+    assert_eq!(p.op.pre_verification_gas, 123);
     // The final paymaster fields are the signed ones, and the op carries no signature yet.
     assert_eq!(
         p.op.paymaster.as_ref().map(|x| x.data.clone()),
@@ -496,7 +510,7 @@ fn the_first_op_deploys_the_account_and_is_sponsored_at_the_estimated_limits() {
     assert_eq!(p.hash, op_hash(&p.op, &test_stack()));
     assert_eq!(
         p.max_cost_wei,
-        (1300 + 12_000 + 200_000 + 110) * 1_000_000_000
+        (1300 + 12_000 + 200_000 + 123) * 1_000_000_000
     );
     // A deploying op names no creation context; the estimate ran with the full-size stub.
     assert_eq!(seen[0].1["params"][3], json!({}));
@@ -690,4 +704,127 @@ fn a_mint_over_the_cap_is_refused_before_the_sponsor_signs() {
         !methods.contains(&"pm_getPaymasterData"),
         "the sponsor was not asked to sign: {methods:?}"
     );
+}
+
+// ------------------------------------------------------------------------------ estimate gas (PQ-SEND devnet e2e 2026-12-13)
+//
+// The devnet end to end (citrate-swarm/evidence/pqsend-e2e-20261213, TOK1B rehearsal chain,
+// citrate-bundler #30) found the estimate op unusable: verificationGasLimit 0 failed the bundler's
+// simulateHandleOp, and the all-zero stub signature under-priced preVerificationGas so the bundler
+// refused the real op. Red on the code before this change.
+
+/// EIP-2028 calldata gas of `b` (4 per zero byte, 16 per non-zero byte).
+fn calldata_gas(b: &[u8]) -> u64 {
+    b.iter().map(|x| if *x == 0 { 4 } else { 16 }).sum()
+}
+
+#[test]
+fn the_estimate_op_declares_the_bundlers_default_verification_limit() {
+    let (out, seen, _) = run_prepare(vec![]);
+    out.expect("prepared");
+    // eth-infinitism fills a MISSING verificationGasLimit with 10,000,000; Core sends that value.
+    for i in [0, 1] {
+        assert_eq!(
+            seen[i].1["params"][0]["verificationGasLimit"],
+            json!("0x989680"),
+            "request {i} ({})",
+            seen[i].1["method"]
+        );
+    }
+    assert_eq!(ESTIMATE_VERIFICATION_GAS, 10_000_000);
+    const { assert!(ESTIMATE_VERIFICATION_GAS < MAX_OP_GAS) };
+}
+
+#[test]
+fn the_estimate_signature_costs_at_least_the_real_signatures_calldata_gas() {
+    let (sk, addr) = wallet();
+    let key = PqKey::generate();
+    let acct = member_account(&test_stack(), key.public_key_hash(), addr).expect("account");
+    let hash = keccak(b"approved op");
+    let real = complete_signature(&key, &acct, &hash, &personal_sign(&sk, &hash)).expect("signed");
+    let stub = estimate_signature(key.public_key());
+    assert_eq!(stub.len(), real.len(), "same size");
+    assert!(
+        calldata_gas(&stub) >= calldata_gas(&real),
+        "stub {} < real {} calldata gas",
+        calldata_gas(&stub),
+        calldata_gas(&real)
+    );
+}
+
+#[test]
+fn the_stub_paymaster_datas_zero_bytes_are_priced_into_pre_verification() {
+    let mut op = UserOp {
+        sender: [1; 20],
+        nonce: [0; 32],
+        factory: None,
+        factory_data: vec![],
+        call_data: vec![],
+        call_gas_limit: 0,
+        verification_gas_limit: 0,
+        pre_verification_gas: 0,
+        max_fee_per_gas: 1,
+        max_priority_fee_per_gas: 1,
+        paymaster: None,
+        signature: vec![],
+    };
+    assert_eq!(stub_zero_byte_gas(&op), 0);
+    op.paymaster = Some(PaymasterFields {
+        address: [0x9a; 20],
+        verification_gas_limit: 1,
+        post_op_gas_limit: 0,
+        data: vec![0, 0, 7, 0],
+    });
+    assert_eq!(stub_zero_byte_gas(&op), 36);
+}
+
+#[test]
+fn a_deployed_account_sends_its_creation_proof_to_the_gate_and_a_deploying_one_does_not() {
+    let (out, seen, acct) = run_prepare(clone_runtime_code(&[0x1a; 20]));
+    let p = out.expect("prepared");
+    let proof = json!(format!("0x{}", hex::encode(&acct.factory_data)));
+    // the bundler's estimate carries the header; the sponsor calls do not need it
+    assert_eq!(seen[1].1["method"], json!("eth_estimateUserOperationGas"));
+    assert_eq!(seen[1].1["_creation"], proof);
+    assert_eq!(seen[0].1["_creation"], Value::Null);
+    assert_eq!(
+        creation_proof(&p.op, &acct),
+        Some(acct.factory_data.as_slice())
+    );
+
+    let (out, seen, acct) = run_prepare(vec![]);
+    let p = out.expect("prepared");
+    assert_eq!(
+        seen[1].1["_creation"],
+        Value::Null,
+        "the initCode is the proof"
+    );
+    assert_eq!(creation_proof(&p.op, &acct), None);
+}
+
+#[test]
+fn the_bundler_client_puts_the_creation_proof_on_the_request() {
+    let svc = Services {
+        seen: RefCell::new(vec![]),
+        estimate: toy_estimate(),
+    };
+    let stack = test_stack();
+    let bundler = AaClient::new(&svc, stack.bundler_url.clone(), Service::Bundler);
+    let op = UserOp {
+        sender: [1; 20],
+        nonce: [0; 32],
+        factory: None,
+        factory_data: vec![],
+        call_data: vec![],
+        call_gas_limit: 0,
+        verification_gas_limit: 0,
+        pre_verification_gas: 0,
+        max_fee_per_gas: 1,
+        max_priority_fee_per_gas: 1,
+        paymaster: None,
+        signature: vec![],
+    };
+    // The fake answers eth_estimateUserOperationGas only; the header is what is checked here.
+    let _ = bundler.estimate_gas_for(&op, &stack, Some(&[0xab, 0xcd]));
+    assert_eq!(svc.seen.borrow()[0].1["_creation"], json!("0xabcd"));
 }
