@@ -261,6 +261,15 @@ pub(crate) fn install_from_app<R: Runtime>(app: &AppHandle<R>) {
         crate::lanes::l3::agent_tools::call_l3_tool(&app3, call.agent, tool, args)
     });
     let gw = McpGateway::new(core.clone(), node_on.clone());
+    // ACP-061 (A61-3b): a chat tool call reaches the webview as a `core_tool_call` event in the
+    // published session's own ACP event log (read with the agent's events).
+    gw.chat_tools()
+        .set_notify(Arc::new(|published: &str, body: Value| {
+            crate::hermes::agent_runtime::session(published)
+                .ok_or_else(|| "the agent session has ended".to_string())?
+                .push_core_event(super::chat_tools::CALL_EVENT, body)
+                .map(|_| ())
+        }));
     match gw.with_lane_tools(l3_lane_tools(), handler) {
         Ok(gw) => {
             install_gateway(gw);
@@ -278,6 +287,34 @@ pub(crate) fn lease(agent: &str) -> Result<(Lease, Value), String> {
         .get()
         .ok_or("the Core MCP gateway is not set up; the session was not started")?
         .lease(agent)
+}
+
+/// ACP-061 (A61-3b): `lease`'s session offers the chat tools `tools` (before its agent starts).
+pub(crate) fn register_chat_tools(
+    lease: &Lease,
+    tools: Vec<super::chat_tools::ChatTool>,
+) -> Result<(), String> {
+    let g = GATEWAY
+        .get()
+        .ok_or("the Core MCP gateway is not set up; the session was not started")?;
+    g.gw.chat_tools().register(lease.key(), tools);
+    Ok(())
+}
+
+/// ACP-061 (A61-3b): the webview's answer to chat tool call `call_id` of the published session
+/// `session`. Only a session whose lease is kept (published) can be answered.
+pub(crate) fn answer_chat_tool(
+    session: &str,
+    call_id: &str,
+    status: &str,
+    content: &str,
+) -> Result<(), String> {
+    let g = GATEWAY.get().ok_or("the Core MCP gateway is not set up")?;
+    let key = lock(&g.leases)
+        .get(session)
+        .map(|l| l.key.clone())
+        .ok_or("this agent session has no gateway (it was closed)")?;
+    g.gw.chat_tools().answer(&key, call_id, status, content)
 }
 
 /// [`GatewaySessions::keep`] on the app's gateway.

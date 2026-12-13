@@ -18,6 +18,7 @@
 import type { ChatProvider } from "../../../agent/harness";
 import { createAcpProvider, type AcpOpened, type AcpSessionApi } from "../../../agent/acpProvider";
 import type { AgentRuntimeInfo } from "../../../bridge/lanes/l1";
+import { annotatedAgentTools } from "../../../agent/toolAnnotations";
 
 /** The default harness, which runs over ACP only once core reports its tool parity. */
 export const HERMES_HARNESS = "hermes";
@@ -40,6 +41,9 @@ export interface AcpChoiceDeps {
   api: AcpSessionApi;
   /** Told once per new session where the agent works. */
   notice?: (text: string) => void;
+  /** ACP-061: the chat's tools for a Hermes session (default: `annotatedAgentTools()`, the core
+   *  and lane tools the HTTP chat offers). Other agents get none (core refuses them). */
+  tools?: () => unknown[];
 }
 
 export interface AcpChoice {
@@ -74,6 +78,7 @@ export async function chooseAcpProvider(d: AcpChoiceDeps): Promise<AcpChoice | n
     worktree: true,
     label,
     onOpened: (o) => d.notice?.(openedNotice(d.agentName(), o)),
+    ...(row.id === HERMES_HARNESS ? { tools: d.tools ?? (() => annotatedAgentTools()) } : {}),
   });
   return { provider, key: JSON.stringify({ acp: row.id, cloud: d.cloud }) };
 }

@@ -971,6 +971,49 @@ fn exit_hooks_run_once_when_the_agent_exits() {
     assert_eq!(runs.load(SeqCst), 1, "never twice");
 }
 
+// ACP-061 (A61-3b): Core adds its own events (a webview tool call) to a session's log; only
+// `core_*` kinds, so Core can never forge an agent update or a host record.
+#[test]
+fn core_events_join_the_log_in_order_and_only_core_kinds_are_accepted() {
+    let (h, _) = host();
+    let s = start_in(&h, &tmp("core-ev"), vec![], vec![]);
+    let (_, before) = s.events(0, Duration::ZERO);
+    let seq = s
+        .push_core_event(
+            "core_tool_call",
+            json!({"callId": "cw-1", "name": "journal_read"}),
+        )
+        .expect("a core kind is accepted");
+    assert_eq!(seq, before + 1, "the next sequence number in the same log");
+    let (evs, _) = s.events(before, Duration::ZERO);
+    assert_eq!(evs.len(), 1);
+    assert_eq!(evs[0].kind, "core_tool_call");
+    assert_eq!(evs[0].body["callId"], "cw-1");
+    for bad in [
+        "permission",
+        "stopped",
+        "exited",
+        "message_chunk",
+        "core_",
+        "core_X",
+        "core_a-b",
+        "corex",
+        "",
+    ] {
+        assert!(
+            s.push_core_event(bad, json!({})).is_err(),
+            "{bad:?} refused"
+        );
+    }
+    assert!(citrate_acp_host::session::core_event_kind_ok(
+        "core_tool_call"
+    ));
+    assert!(!citrate_acp_host::session::core_event_kind_ok(&format!(
+        "core_{}",
+        "a".repeat(33)
+    )));
+}
+
 // ACP-061: Core sets the session's mode right after `session/new` (Codex: its HIC level's mode)
 // and refuses the session when the agent does not offer that mode or does not accept it.
 fn start_mode(

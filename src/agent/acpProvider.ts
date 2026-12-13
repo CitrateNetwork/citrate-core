@@ -20,7 +20,7 @@
 // No bridge import here: the API is injected (as sidecarProvider), so this module keeps no store
 // cycle and its tests drive it with a real event sequence.
 // =====================================================================
-import type { AgentPermissionAsk, ChatProvider, SendOpts, TurnActivityEvent } from "./harness";
+import type { AgentPermissionAsk, ChatProvider, SendOpts, ToolCall, ToolCallMeta, TurnActivityEvent } from "./harness";
 import { TurnStopped } from "./harness";
 
 /** One session event as core reports it (bridge `AcpSessionEvent`). */
@@ -43,12 +43,14 @@ export interface AcpOpened {
 
 /** The session API the provider runs on (bridge.acp in the app). */
 export interface AcpSessionApi {
-  sessionNew(runtimeId: string, systemPrompt: string, cloud: boolean, worktree: boolean): Promise<AcpOpened>;
+  sessionNew(runtimeId: string, systemPrompt: string, cloud: boolean, worktree: boolean, tools?: unknown[] | null): Promise<AcpOpened>;
   sessionPrompt(sessionId: string, text: string): Promise<{ stopReason: string }>;
   sessionCancel(sessionId: string): Promise<void>;
   sessionEvents(sessionId: string, after: number, waitMs: number): Promise<{ events: AcpEvent[]; lastSeq: number }>;
   sessionClose(sessionId: string): Promise<unknown>;
   permissionDecide(cardId: string, allow: boolean): Promise<void>;
+  /** ACP-061: the answer to a `core_tool_call` event (a chat tool the agent called). */
+  sessionToolResult(sessionId: string, callId: string, status: "ok" | "denied" | "error", content: string): Promise<void>;
 }
 
 export interface AcpProviderOptions {
@@ -66,6 +68,19 @@ export interface AcpProviderOptions {
   label: string;
   /** A newly opened session (for the chat's notice of where the agent works). */
   onOpened?: (o: AcpOpened) => void;
+  /** ACP-061 (Hermes only): the chat's tool list for a new session, offered to the agent as
+   *  `chat__*` tools of core's MCP gateway; each call comes back as a `core_tool_call` event and
+   *  runs through `callbacks.onToolCall`, as the HTTP chat's core-hosted calls do. */
+  tools?: () => unknown[];
+}
+
+/** Posted back when the member stopped the turn before a chat tool ran. */
+export const TOOL_STOPPED = "the member stopped this turn; the tool was not run";
+
+/** A chat tool result's status: a result that says the member declined is "denied" (the HTTP
+ *  chat's rule, sidecarProvider `statusOf`), anything else "ok". */
+export function toolStatusOf(result: string): "ok" | "denied" {
+  return /\bdeclined\b/i.test(result) ? "denied" : "ok";
 }
 
 /** How long one events read waits for news. */
@@ -96,6 +111,7 @@ export type Step =
   | { kind: "thinking" }
   | { kind: "activity"; ev: TurnActivityEvent; status?: "tool" }
   | { kind: "ask"; ask: Omit<AgentPermissionAsk, "agent" | "harness"> }
+  | { kind: "core_tool"; call: ToolCall; hic: boolean; hicReason?: string }
   | { kind: "stopped"; stopReason: string }
   | { kind: "failed"; reason: string }
   | { kind: "none" };
@@ -134,6 +150,19 @@ export function stepOf(ev: AcpEvent, titles: Map<string, string>): Step {
       if (b.verdict !== "pending" || !cardId) return { kind: "none" };
       return { kind: "ask", ask: { cardId, callId: str(b.toolCallId), title: str(b.title) || "a tool", toolKind: str(b.toolKind) || "other" } };
     }
+    case "core_tool_call": {
+      // ACP-061: core sends a JSON string of an object (checked against the tool's schema).
+      const callId = str(b.callId);
+      const name = str(b.name);
+      if (!callId || !name) return { kind: "none" };
+      const hic = b.hic === "required";
+      return {
+        kind: "core_tool",
+        call: { id: callId, name, arguments: str(b.arguments) || "{}" },
+        hic,
+        ...(hic && str(b.hicReason) ? { hicReason: str(b.hicReason) } : {}),
+      };
+    }
     case "stopped":
       return { kind: "stopped", stopReason: str(b.stopReason) || "end_turn" };
     case "error":
@@ -158,7 +187,7 @@ export function createAcpProvider(api: AcpSessionApi, opts: AcpProviderOptions):
     if (sessionId) return Promise.resolve(sessionId);
     if (!opening) {
       opening = api
-        .sessionNew(opts.runtimeId, opts.systemPrompt(), opts.cloud, opts.worktree)
+        .sessionNew(opts.runtimeId, opts.systemPrompt(), opts.cloud, opts.worktree, opts.tools ? opts.tools() : null)
         .then((o) => {
           sessionId = o.sessionId;
           lastSeq = 0;
@@ -225,6 +254,42 @@ export function createAcpProvider(api: AcpSessionApi, opts: AcpProviderOptions):
         }
       };
 
+      // ACP-061: one chat tool call, run as the HTTP chat runs a core-hosted call. A call core
+      // marked hic "required" reaches the handler with that mark, which holds it for the member.
+      const runTool = async (call: ToolCall, hic: boolean, hicReason?: string) => {
+        callbacks.onStatus("tool");
+        let result: string;
+        let status: "ok" | "denied" | "error";
+        if (signal?.aborted) {
+          result = TOOL_STOPPED;
+          status = "denied";
+        } else {
+          try {
+            const meta: ToolCallMeta | undefined = hic ? { hic: "required", ...(hicReason ? { hicReason } : {}) } : undefined;
+            result = await (meta ? callbacks.onToolCall(call, meta) : callbacks.onToolCall(call));
+            status = toolStatusOf(result);
+          } catch (e) {
+            if (e instanceof TurnStopped) {
+              result = TOOL_STOPPED;
+              status = "denied";
+            } else {
+              result = e instanceof Error ? e.message : String(e);
+              status = "error";
+            }
+          }
+        }
+        try {
+          await api.sessionToolResult(id, call.id, status, result);
+        } catch (e) {
+          // Core stopped waiting (timed out, or the session closed): the result was not used.
+          callbacks.onActivity?.({
+            kind: "notice",
+            text: `${opts.agentName()} stopped waiting for ${call.name} before its result arrived, so the result was not used.`,
+          });
+          void e;
+        }
+      };
+
       const apply = (ev: AcpEvent) => {
         // REVIEWER-E on #1726: after a mode violation nothing the agent sent reaches the member,
         // even in the same page: no token, no activity, no approval card.
@@ -246,6 +311,10 @@ export function createAcpProvider(api: AcpSessionApi, opts: AcpProviderOptions):
           case "activity":
             if (s.status === "tool") callbacks.onStatus("tool");
             callbacks.onActivity?.(s.ev);
+            break;
+          case "core_tool":
+            // Not awaited: the agent waits on core, and core waits for this answer.
+            void runTool(s.call, s.hic, s.hicReason);
             break;
           case "ask":
             // Not awaited: the turn waits on core, and core waits on the card. A card left open

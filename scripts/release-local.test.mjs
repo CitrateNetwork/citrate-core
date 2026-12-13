@@ -460,8 +460,81 @@ describe("release-local.sh source", () => {
     expect(at("notarytool submit")).toBeLessThan(at('xcrun stapler staple "$APP"'));
     expect(at('xcrun stapler staple "$APP"')).toBeLessThan(at("-czf \"$OUT/Citrate-Core.app.tar.gz\""));
     expect(at("-czf \"$OUT/Citrate-Core.app.tar.gz\"")).toBeLessThan(at("tauri signer sign"));
-    expect(src).toContain('[ "$STATUS" = "Accepted" ]');
+    expect(src).toContain('[ "$status" = "Accepted" ]');
     expect(src).toContain("source=Notarized Developer ID");
+  });
+
+  it("re-signs as release.yml does: sidecars with entitlements-sidecar.plist, the app with entitlements.plist, then checks (L0-REQ-1 part 2)", () => {
+    // 0.6.0 RC1 signed DMG (macos-acceptance run 49007412994): every sidecar held the microphone.
+    expect(src).toContain('MAC_OVERLAY="$ROOT/src-tauri/tauri.bundle-lite.conf.json"');
+    expect(src).toContain('"$ROOT/scripts/macos-sidecar-entitlements.sh" resign "$APP" "$IDENTITY" "$MAC_OVERLAY"');
+    expect(src).toContain('"$ROOT/scripts/macos-sidecar-entitlements.sh" check "$APP" "$MAC_OVERLAY"');
+    // the overlay is the one the build used, and release.yml re-signs with the same one
+    expect(at("--config src-tauri/tauri.bundle-lite.conf.json")).toBeGreaterThan(-1);
+    const wf = fs.readFileSync(path.join(repo, ".github/workflows/release.yml"), "utf8");
+    expect(wf).toContain('scripts/macos-sidecar-entitlements.sh resign "${app[0]}" "$APPLE_SIGNING_IDENTITY" src-tauri/tauri.bundle-lite.conf.json');
+    // after the build (both the built app and the rehearsal's --deep signing), before any notarization
+    const calls = [...src.matchAll(/^\s*resign_and_check_app\s*$/gm)].map((m) => m.index);
+    expect(calls).toHaveLength(2);
+    expect(calls[0]).toBeGreaterThan(at("npx --no-install tauri build"));
+    expect(calls[1]).toBeGreaterThan(at('codesign --force --deep --options runtime --timestamp --sign "$IDENTITY" "$APP"'));
+    for (const c of calls) expect(c).toBeLessThan(at("notarytool submit"));
+    for (const c of calls) expect(c).toBeLessThan(at('notarize "$WORK/app-notarize.zip"'));
+  });
+
+  it("notarizes and staples the APP, rebuilds the DMG around it, then notarizes and staples the DMG (as release.yml)", () => {
+    // 0.6.0 RC1 signed DMG: the app inside the DMG had no ticket (notarization.staple failed).
+    const order = [
+      'ditto -c -k --keepParent "$APP" "$WORK/app-notarize.zip"',
+      'notarize "$WORK/app-notarize.zip" "$WORK/notary-app.json"',
+      'xcrun stapler staple "$APP"',
+      'xcrun stapler validate "$APP"',
+      '"$ROOT/scripts/macos-sidecar-entitlements.sh" dmg-replace "$WORK/app.dmg" "$APP" "$IDENTITY"',
+      'check_dmg_version "$WORK/app.dmg"\nsay "2/7 notarizing the DMG',
+      'notarize "$WORK/app.dmg" "$WORK/notary.json"',
+      'xcrun stapler staple "$WORK/app.dmg"',
+      'xcrun stapler validate "$WORK/app.dmg"',
+      'cp "$WORK/app.dmg" "$OUT/Citrate-Core_${VERSION}_aarch64.dmg"',
+    ].map(at);
+    expect([...order].sort((a, b) => a - b)).toEqual(order);
+    // one submission each: the app's zip and the DMG, through the one helper
+    expect(src.match(/xcrun notarytool submit/g)).toHaveLength(1);
+    expect(src.match(/^\s*notarize "/gm)).toHaveLength(2);
+    // a rehearsal's DMG is rebuilt the same way, with the app at the volume root (check_dmg_version reads it there)
+    expect(src).toContain('ditto "$APP" "$WORK/dmg-src/$APP_NAME"');
+    expect(src).toContain('hdiutil create -quiet -volname "Citrate Core" -srcfolder "$WORK/dmg-src" -ov -format UDZO "$WORK/app.dmg"');
+    expect(src).not.toContain('-srcfolder "$APP"');
+  });
+
+  it("notarize requires Accepted and names the file it refused (bash 3.2, set -u)", () => {
+    const fn = /\nnotarize\(\) \{\n[\s\S]*?\n\}\n/.exec(src);
+    expect(fn, "notarize() in release-local.sh").not.toBeNull();
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), "rl-notarize-"));
+    try {
+      fs.writeFileSync(path.join(dir, "xcrun"), '#!/usr/bin/env bash\nprintf \'{"id":"x","status":"%s"}\\n\' "$FAKE_STATUS"\n', { mode: 0o755 });
+      const run = (status) => spawnSync(BASH, ["-c", `set -euo pipefail\ndie() { echo "DIE $*" >&2; exit 9; }\nNOTARY_PROFILE=p\n${fn[0]}\nnotarize "$1" "$2"\necho done`,
+        "t", path.join(dir, "app.dmg"), path.join(dir, "n.json")], { encoding: "utf8", env: { ...process.env, PATH: `${dir}:${process.env.PATH}`, FAKE_STATUS: status } });
+      const ok = run("Accepted");
+      expect(ok.status, ok.stderr).toBe(0);
+      expect(ok.stdout.trim()).toBe("done");
+      expect(JSON.parse(fs.readFileSync(path.join(dir, "n.json"), "utf8")).status).toBe("Accepted");
+      for (const bad of ["Invalid", "In Progress", ""]) {
+        const r = run(bad);
+        expect(r.status, bad).toBe(9);
+        expect(r.stderr).toContain(`notarization status '${bad}' for app.dmg`);
+      }
+    } finally { fs.rmSync(dir, { recursive: true, force: true }); }
+  });
+
+  it("release.yml's dry run puts the re-signed app into the DMG the unsigned smoke accepts", () => {
+    const wf = fs.readFileSync(path.join(repo, ".github/workflows/release.yml"), "utf8");
+    const start = wf.indexOf("- name: Build the bundle unsigned (dry run)");
+    expect(start).toBeGreaterThan(0);
+    const step = wf.slice(start, wf.indexOf("\n      - name:", start + 10));
+    const i = (s) => { const k = step.indexOf(s); expect(k, s).toBeGreaterThan(-1); return k; };
+    expect(i('macos-sidecar-entitlements.sh resign "${app[0]}" -')).toBeLessThan(i('macos-sidecar-entitlements.sh check "${app[0]}"'));
+    expect(i('macos-sidecar-entitlements.sh check "${app[0]}"')).toBeLessThan(i('macos-sidecar-entitlements.sh dmg-replace "${dmg[0]}" "${app[0]}" -'));
+    expect(i('macos-sidecar-entitlements.sh dmg-replace "${dmg[0]}" "${app[0]}" -')).toBeLessThan(i('cp "${dmg[0]}" "out-unsigned/'));
   });
 
   it("verifies every signature against the pinned updater key, and points latest.json at the release", () => {
