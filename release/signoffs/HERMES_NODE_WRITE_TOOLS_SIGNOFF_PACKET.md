@@ -1,6 +1,6 @@
 ---
 created: 2026-12-12T20:00:00Z
-updated: 2026-12-12T22:00:00Z (faucet_request card, D-5; re-hash before signing)
+updated: 2026-12-13 (faucet_request card, D-5; beta single signer, #1735; final for signing)
 branch: feat/v60-l0-wp09v-hermes-node-write-tools
 author: Larry Klosowski (drafted by Claude Opus 5.5 for the owner and the security lead)
 status: active (review packet; the signed record pins this file by commit and SHA-256)
@@ -11,8 +11,8 @@ status: active (review packet; the signed record pins this file by commit and SH
 This is the packet the owner and the security lead review and sign. The build check
 (`src-tauri/src/signoff.rs`, run by `flags_tests::flags_requiring_signoff_have_a_verified_record`)
 lets `HERMES_NODE_WRITE_TOOLS` be `true` only when `release/signoffs/HERMES_NODE_WRITE_TOOLS.json`
-carries both EIP-191 signatures over this file's commit and SHA-256, by the two keys registered in
-`release/signoffs/signers.json`. Signing says: "I reviewed this packet and the change it describes,
+carries both EIP-191 signatures (role `owner` and role `security-lead`) over this file's commit and
+SHA-256, each by the key registered for that role in `release/signoffs/signers.json`. Signing says: "I reviewed this packet and the change it describes,
 and I accept the behaviour and the residual risks listed here for 0.6.1."
 
 ## 1. What turns on
@@ -137,8 +137,13 @@ CH-8 (`lq_ch8_node_mcp_scope`, its first test now pins "the token scope follows 
 
 ## 7. Not covered, for the record
 
-- **Security lead.** The owner names the security lead and registers both keys in
-  `signers.json` (section 8). No repo document names the person today.
+- **One signer for the beta.** Owner decision (2026-12-12/13, #1735, ADR-2026-12-13-l0-wp09w):
+  the owner is also the security lead for this sign-off, under the beta single-signer exception,
+  which is allowlisted to `ACP_CHAT` and `HERMES_NODE_WRITE_TOOLS` only. Both roles are signed
+  by the owner (GitHub `SaulBuilds`) with one dedicated key, the 1Password item "citrate-core
+  release sign-off", address `0x8f4f62af3be9c013dfe13891efc4656146aa9053`, registered for both
+  roles in `signers.json`. No second person reviews this change before the beta; the audit
+  reverts the exception, and this record must then be re-signed by two people.
 
 - **ACP chat.** Hermes over ACP (`ACP_CHAT`) reaches the node through the MCP gateway, whose tokens
   are read-only. With `ACP_CHAT` on, Hermes in an ACP chat has no node write tools; only the
@@ -151,16 +156,16 @@ CH-8 (`lq_ch8_node_mcp_scope`, its first test now pins "the token scope follows 
 
 ## 8. How to sign
 
-1. Register both addresses in `release/signoffs/signers.json`, exactly:
-   `{ "owner": "0x<owner address>", "security-lead": "0x<security lead address>" }`. They must
-   be different keys.
+1. `release/signoffs/signers.json` registers the key for each role. For this beta sign-off both
+   roles are `0x8f4f62af3be9c013dfe13891efc4656146aa9053` (section 7); outside the
+   single-signer exception they must be different keys.
 2. Each signer makes an EIP-191 `personal_sign` signature (65 bytes, low-s) over this exact text,
    eight lines joined by `\n`, no trailing newline (`signoff::signing_message`):
 
    ```
    citrate-core HERMES_NODE_WRITE_TOOLS sign-off v1
    role: <owner | security-lead>
-   github: <the signer's GitHub handle>
+   github: SaulBuilds
    date: <YYYY-MM-DD>
    repo: CitrateNetwork/citrate-core
    path: release/signoffs/HERMES_NODE_WRITE_TOOLS_SIGNOFF_PACKET.md
@@ -168,6 +173,6 @@ CH-8 (`lq_ch8_node_mcp_scope`, its first test now pins "the token scope follows 
    sha256: <SHA-256 of this file at that commit>
    ```
 
-3. Commit `release/signoffs/HERMES_NODE_WRITE_TOOLS.json` with both signatures (shape in
-   `signoff::Record`; the two GitHub handles must differ). `cargo test flags_tests` then passes
-   with the flag on.
+3. Commit `release/signoffs/HERMES_NODE_WRITE_TOOLS.json` with both signatures and
+   `"beta_single_signer": true` (shape in `signoff::Record`; without that field the two GitHub
+   handles and keys must differ). `cargo test flags_tests` then passes with the flag on.
