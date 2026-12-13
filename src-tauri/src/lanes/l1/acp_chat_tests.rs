@@ -493,22 +493,89 @@ fn only_hermes_takes_the_chats_tools_and_an_empty_list_is_none() {
         "function": {"name": "journal_read", "description": "read", "parameters": {"type": "object", "properties": {}}},
         "annotations": {"effect": "none", "trust": "trusted"},
     }]);
-    let t = chat_tools_for(HERMES, Some(&tools)).unwrap().unwrap();
+    let t = chat_tools_for(HERMES, Some(&tools), true).unwrap().unwrap();
     assert_eq!(t[0].name, "journal_read");
     for id in ["goose", "codex"] {
-        let e = chat_tools_for(id, Some(&tools)).unwrap_err();
+        let e = chat_tools_for(id, Some(&tools), true).unwrap_err();
         assert!(e.contains("Hermes only"), "{e}");
         assert!(
-            chat_tools_for(id, None).unwrap().is_none(),
+            chat_tools_for(id, None, true).unwrap().is_none(),
             "{id} without tools starts"
         );
     }
-    assert!(chat_tools_for(HERMES, None).unwrap().is_none());
-    assert!(chat_tools_for(HERMES, Some(&json!([]))).unwrap().is_none());
-    assert!(chat_tools_for(HERMES, Some(&Value::Null))
+    assert!(chat_tools_for(HERMES, None, true).unwrap().is_none());
+    assert!(chat_tools_for(HERMES, Some(&json!([])), true)
+        .unwrap()
+        .is_none());
+    assert!(chat_tools_for(HERMES, Some(&Value::Null), true)
         .unwrap()
         .is_none());
     let unannotated =
         json!([{"type": "function", "function": {"name": "x", "parameters": {"type": "object"}}}]);
-    assert!(chat_tools_for(HERMES, Some(&unannotated)).is_err());
+    assert!(chat_tools_for(HERMES, Some(&unannotated), true).is_err());
+}
+
+// --- ACP-061 hardening (REVIEWER-E on #1720): Core refuses Hermes over ACP, and every chat tool
+// registration, while HERMES_ACP_PARITY is off. ---
+
+#[test]
+fn hermes_over_acp_and_chat_tools_are_refused_in_rust_until_parity() {
+    let tools = json!([{
+        "type": "function",
+        "function": {"name": "journal_read", "description": "read", "parameters": {"type": "object", "properties": {}}},
+        "annotations": {"effect": "none", "trust": "trusted"},
+    }]);
+    // Hermes: refused without parity, allowed with it. goose and Codex are unaffected.
+    let e = hermes_acp_gate(HERMES, false).unwrap_err();
+    assert!(e.contains("HERMES_ACP_PARITY"), "{e}");
+    assert_eq!(hermes_acp_gate(HERMES, true), Ok(()));
+    for id in ["goose", "codex"] {
+        assert_eq!(hermes_acp_gate(id, false), Ok(()), "{id}");
+    }
+    // A tool list: refused without parity even for Hermes; nothing to refuse when there is none.
+    let e = chat_tools_for(HERMES, Some(&tools), false).unwrap_err();
+    assert!(e.contains("HERMES_ACP_PARITY"), "{e}");
+    assert!(chat_tools_for(HERMES, Some(&tools), true)
+        .unwrap()
+        .is_some());
+    assert!(chat_tools_for(HERMES, None, false).unwrap().is_none());
+    assert!(chat_tools_for("goose", None, false).unwrap().is_none());
+    assert!(chat_tools_gate(false).is_err());
+    assert_eq!(chat_tools_gate(true), Ok(()));
+}
+
+/// The gates are wired where a webview invoke lands: `open_agent` (behind `agent_session_new`)
+/// checks Hermes first and passes the build's parity to `chat_tools_for`, and the gateway checks
+/// again before it registers any `chat__*` tool.
+#[test]
+fn the_parity_gates_are_wired_into_the_session_start_and_the_gateway_registration() {
+    let src = include_str!("acp_chat.rs");
+    let open = src
+        .split("fn open_agent<")
+        .nth(1)
+        .and_then(|s| s.split("\n}\n").next())
+        .expect("open_agent");
+    let gate = open
+        .find("hermes_acp_gate(id, HERMES_ACP_PARITY)?;")
+        .expect("open_agent refuses Hermes without parity");
+    let launch = open
+        .find("bundled_launch(id)")
+        .expect("open_agent launches");
+    assert!(gate < launch, "the Hermes gate runs before anything else");
+    assert!(open.contains("chat_tools_for(id, tools, HERMES_ACP_PARITY)?"));
+    let gw = include_str!("gateway_sessions.rs");
+    let reg = gw
+        .split("fn register_chat_tools(")
+        .nth(1)
+        .and_then(|s| s.split("\n}\n").next())
+        .expect("register_chat_tools");
+    assert!(
+        reg.contains("chat_tools_gate(super::acp_chat::HERMES_ACP_PARITY)?;"),
+        "the gateway registers no chat tool without parity"
+    );
+    let at = reg.find("chat_tools_gate").unwrap();
+    assert!(
+        at < reg.find(".register(").expect("registers"),
+        "checked before registering"
+    );
 }
