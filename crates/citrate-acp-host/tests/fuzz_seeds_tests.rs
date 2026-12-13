@@ -85,3 +85,33 @@ fn the_event_log_stays_bounded_and_in_order() {
     );
     assert_eq!(evs[0].seq, 51);
 }
+
+/// L1-WP23c: the acp-fuzz nightly's session_update crash (2026-12-13, run 49071829295,
+/// `crash-10b0f9cf72e5f120f5cb448684c062de4d23eab2`) was a `user_message_chunk` that carried its
+/// own `role` (an object). The host already replaced it with `"user"`; the property, not the
+/// mapper, was wrong. The input stays in the corpus, and the host's role wins over the agent's
+/// on both chunk kinds.
+#[test]
+fn a_chunk_role_the_agent_sends_is_replaced_by_the_hosts() {
+    let crash =
+        include_bytes!("../fuzz/corpus/session_update/nightly-2026-12-13-crash-10b0f9cf.json");
+    check_session_update(crash);
+    let log = EventLog::default();
+    let v: serde_json::Value = serde_json::from_slice(crash).expect("the crash input is JSON");
+    assert!(v["role"].is_object());
+    log.push_update(v);
+    log.push_update(serde_json::json!({
+        "sessionUpdate": "agent_message_chunk",
+        "role": "user",
+        "content": {"type": "text", "text": "x"},
+    }));
+    log.push_update(serde_json::json!({"sessionUpdate": "tool_call", "role": "agent"}));
+    let (evs, _) = log.after(0, std::time::Duration::ZERO);
+    assert_eq!(evs[0].body["role"], "user");
+    assert_eq!(evs[1].body["role"], "agent");
+    assert_eq!(evs[2].kind, "tool_call");
+    assert_eq!(
+        evs[2].body["role"], "agent",
+        "passed through untouched, not added"
+    );
+}
