@@ -72,6 +72,7 @@ fn start_in(host: &AcpHost, cwd: &Path, env: Vec<(String, String)>, mcp: Vec<Val
         cwd: cwd.to_path_buf(),
         mcp_servers: mcp,
         authenticate: None,
+        mode: None,
         abort: None,
     })
     .unwrap_or_else(|e| panic!("start: {}", e.reason))
@@ -227,6 +228,7 @@ fn pin_mismatch_refuses_spawn() {
             cwd: tmp("pin2"),
             mcp_servers: vec![],
             authenticate: None,
+            mode: None,
             abort: None,
         })
         .err()
@@ -387,6 +389,7 @@ fn credential_in_env_or_argv_refuses_spawn() {
         cwd: tmp("envkey"),
         mcp_servers: vec![],
         authenticate: None,
+        mode: None,
         abort: None,
     });
     assert!(r.err().expect("refused").reason.contains("credential"));
@@ -398,6 +401,7 @@ fn credential_in_env_or_argv_refuses_spawn() {
         cwd: tmp("argvkey"),
         mcp_servers: vec![],
         authenticate: None,
+        mode: None,
         abort: None,
     });
     assert!(r.err().expect("refused").reason.contains("credential"));
@@ -500,6 +504,7 @@ fn session_new_auth_required_keeps_the_agents_auth_methods() {
             cwd: tmp("auth"),
             mcp_servers: vec![],
             authenticate: None,
+            mode: None,
             abort: None,
         })
         .err()
@@ -527,6 +532,7 @@ fn relative_command_is_refused_before_spawn() {
             cwd: tmp("rel"),
             mcp_servers: vec![],
             authenticate: None,
+            mode: None,
             abort: None,
         })
         .err()
@@ -580,6 +586,7 @@ fn route_token_rides_only_in_the_route_env_and_never_in_a_frame() {
             cwd: tmp("route2"),
             mcp_servers: vec![],
             authenticate: None,
+            mode: None,
             abort: None,
         });
         assert!(r.err().expect("refused").reason.contains("credential"));
@@ -612,6 +619,7 @@ fn start_with(h: &AcpHost, sp: AgentSpec, env: Vec<(String, String)>, cwd: &Path
         cwd: cwd.to_path_buf(),
         mcp_servers: vec![],
         authenticate: None,
+        mode: None,
         abort: None,
     }
 }
@@ -877,6 +885,7 @@ fn a_gateway_bearer_never_reaches_events_taps_stderr_or_failure_reasons() {
             cwd: tmp("gw-bearer-fail"),
             mcp_servers: vec![gateway_entry()],
             authenticate: None,
+            mode: None,
             abort: None,
         })
         .err()
@@ -960,4 +969,98 @@ fn exit_hooks_run_once_when_the_agent_exits() {
     assert!(late.load(SeqCst), "a late hook runs at once");
     s.shutdown();
     assert_eq!(runs.load(SeqCst), 1, "never twice");
+}
+
+// ACP-061: Core sets the session's mode right after `session/new` (Codex: its HIC level's mode)
+// and refuses the session when the agent does not offer that mode or does not accept it.
+fn start_mode(
+    h: &AcpHost,
+    dir: &str,
+    env: Vec<(String, String)>,
+    mode: &str,
+) -> Result<Session, Box<citrate_acp_host::StartFailure>> {
+    let mut st = start_with(h, spec(), env, &tmp(dir));
+    st.mode = Some(mode.to_string());
+    h.start(st)
+}
+
+#[test]
+fn the_session_mode_is_set_right_after_session_new() {
+    let (h, _) = host();
+    let seen = tmp("mode-seen-file").join("mode");
+    let env = vec![
+        (
+            "ACP_TEST_AGENT_MODES".to_string(),
+            "agent,read-only,workspace-write".to_string(),
+        ),
+        (
+            "ACP_TEST_AGENT_MODE_SEEN".to_string(),
+            seen.display().to_string(),
+        ),
+    ];
+    let s = start_mode(&h, "mode-set", env, "read-only").unwrap_or_else(|e| panic!("{}", e.reason));
+    assert_eq!(
+        std::fs::read_to_string(&seen).unwrap(),
+        "read-only",
+        "the agent got Core's mode"
+    );
+    let evs = s.events(0, Duration::ZERO).0;
+    assert!(
+        evs.iter()
+            .any(|e| e.kind == "mode_set" && e.body["modeId"] == "read-only"),
+        "{evs:?}"
+    );
+}
+
+#[test]
+fn a_mode_the_agent_does_not_offer_refuses_the_session() {
+    let (h, _) = host();
+    let env = vec![(
+        "ACP_TEST_AGENT_MODES".to_string(),
+        "agent,agent-full-access".to_string(),
+    )];
+    let e = start_mode(&h, "mode-missing", env, "read-only")
+        .err()
+        .expect("refused");
+    assert!(
+        e.reason.contains("does not offer the mode") && e.reason.contains("read-only"),
+        "{}",
+        e.reason
+    );
+    // An agent with no modes at all is refused too.
+    let e = start_mode(&h, "mode-none", vec![], "read-only")
+        .err()
+        .expect("refused");
+    assert!(e.reason.contains("does not offer the mode"), "{}", e.reason);
+}
+
+#[test]
+fn an_agent_that_refuses_set_mode_refuses_the_session() {
+    let (h, _) = host();
+    let env = vec![
+        ("ACP_TEST_AGENT_MODES".to_string(), "read-only".to_string()),
+        ("ACP_TEST_AGENT_SET_MODE_ERROR".to_string(), "1".to_string()),
+    ];
+    let e = start_mode(&h, "mode-err", env, "read-only")
+        .err()
+        .expect("refused");
+    assert!(
+        e.reason.contains("session/set_mode") && e.reason.contains("failed"),
+        "{}",
+        e.reason
+    );
+}
+
+#[test]
+fn mode_offered_reads_available_modes_only() {
+    use citrate_acp_host::session::mode_offered;
+    let m =
+        json!({"currentModeId": "agent", "availableModes": [{"id": "agent"}, {"id": "read-only"}]});
+    assert!(mode_offered(&m, "read-only"));
+    assert!(!mode_offered(&m, "workspace-write"));
+    assert!(!mode_offered(&json!(null), "read-only"));
+    assert!(
+        !mode_offered(&json!({"currentModeId": "read-only"}), "read-only"),
+        "current alone is not an offer"
+    );
 }
