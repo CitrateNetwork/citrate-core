@@ -140,8 +140,9 @@ filter must select the module test block that includes the suite file
   private probe file during a check and into the spawn-time allowlist at Hermes start (see
   [MCP_USER_SERVERS.md](MCP_USER_SERVERS.md), Files); this test does not pin those.
 - `char_max_servers_is_16`: at most 16 servers, the runtime's limit.
-- `char_hermes_node_write_tools_off`: Hermes is offered the node server's read tools only, pending
-  the owner's sign-off.
+- `char_hermes_node_write_tools_follow_the_signed_flag`: Hermes's node entry allows write tools
+  exactly as `HERMES_NODE_WRITE_TOOLS` says (on with the owner and security-lead record; each
+  write is HIC-gated and approved by the member).
 
 ### L6-CH-3 Store (`src-tauri/src/lanes/l6/characterization/store_char_tests.rs`)
 

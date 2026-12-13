@@ -1,0 +1,24 @@
+{
+  "wp": "HERMES_NODE_WRITE_TOOLS",
+  "packet": {
+    "repo": "CitrateNetwork/citrate-core",
+    "path": "release/signoffs/HERMES_NODE_WRITE_TOOLS_SIGNOFF_PACKET.md",
+    "rev": "e5a635c022a5ab65a40bee1463a593399101672a",
+    "sha256": "69aa9e1c633d98ce5f5fafb182c9e6a8b0c21dd6135f9490421458ea7d6ba71b"
+  },
+  "signers": [
+    {
+      "role": "owner",
+      "github": "SaulBuilds",
+      "date": "2026-12-13",
+      "sig": "0xbcfab267636f29560f4e06f6775b0e8266f3fdcee18b83fb625c4969377f3db7434e22d5d2d772fb969a29604143e342f06a9c2974ad54f5b69d8d8e7a621bad1b"
+    },
+    {
+      "role": "security-lead",
+      "github": "SaulBuilds",
+      "date": "2026-12-13",
+      "sig": "0x39ffbcc94a1883b75e8a156074f3abb44c25ea037105e349772addf43bedbff7469b3a06b26f7cee1da4cd3c882bba243fd9a6e35dbfc2dd3d00f1814e9a13ee1b"
+    }
+  ],
+  "beta_single_signer": true
+}

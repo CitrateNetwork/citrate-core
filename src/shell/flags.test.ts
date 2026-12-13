@@ -47,7 +47,8 @@ describe("flags.gen.ts", () => {
   });
 
   it("keeps today's values (a sign-off flips them, never this table alone)", () => {
-    expect(flag("HERMES_NODE_WRITE_TOOLS")).toBe(false);
+    // On with the owner and security-lead record release/signoffs/HERMES_NODE_WRITE_TOOLS.json.
+    expect(flag("HERMES_NODE_WRITE_TOOLS")).toBe(true);
     expect(flag("TRANSPORT_SIGNED_OFF")).toBe(false);
     expect(flag("MULTI_GROUP_DAEMON")).toBe(true);
     // 0.6.0 RC2 (owner 2026-12-12, go day): connections v2 ships on.

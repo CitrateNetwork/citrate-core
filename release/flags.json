@@ -5,7 +5,7 @@
       "id": "HERMES_NODE_WRITE_TOOLS",
       "lane": "L1",
       "where": "src-tauri/src/hermes_mcp.rs",
-      "default": false,
+      "default": true,
       "signoff": "required",
       "record": "release/signoffs/HERMES_NODE_WRITE_TOOLS.json"
     },
