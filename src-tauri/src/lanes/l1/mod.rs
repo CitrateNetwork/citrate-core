@@ -30,3 +30,4 @@ mod node_write_gate_tests;
 pub(crate) mod mcp_audit;
 // L1-WP09: chat over ACP (the agent_session_* commands and the harness picker's list).
 pub(crate) mod acp_chat;
+pub(crate) mod chat_tools;

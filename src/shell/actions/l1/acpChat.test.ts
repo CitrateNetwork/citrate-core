@@ -76,3 +76,41 @@ describe("L1-WP09 provider choice", () => {
     expect(openedNotice("Juniper", { ...base, branch: null, workPath: "/home/agent", workReason: "no granted workspace" })).toContain("/home/agent (no granted workspace)");
   });
 });
+
+describe("ACP-061 chat tools for Hermes over ACP", () => {
+  it("a Hermes session gets the chat's tools; a goose session gets none", async () => {
+    const opened: { runtimeId: string; tools?: unknown[] | null }[] = [];
+    const api = {
+      sessionNew: async (runtimeId: string, _s: string, cloud: boolean, _w: boolean, tools?: unknown[] | null) => {
+        opened.push({ runtimeId, tools });
+        return { sessionId: `${runtimeId}:1`, runtimeId, model: "m", cloud, workPath: "/w", branch: null, workReason: null };
+      },
+      sessionPrompt: async () => ({ stopReason: "end_turn" }),
+      sessionCancel: async () => undefined,
+      sessionEvents: async () => ({ events: [{ seq: 1, kind: "stopped", body: { stopReason: "end_turn" } }], lastSeq: 1 }),
+      sessionClose: async () => undefined,
+      permissionDecide: async () => undefined,
+      sessionToolResult: async () => undefined,
+    } as unknown as AcpSessionApi;
+    const cb = { onStatus: () => undefined, onToken: () => undefined, onToolCall: async () => "" };
+    const h = await chooseAcpProvider(deps({ api, tools: () => [{ name: "t" }] }));
+    await h!.provider.send({ messages: [{ role: "user", content: "hi" }], callbacks: cb });
+    const g = await chooseAcpProvider(deps({ api, harness: "goose", runtimesList: async () => [gooseRow] }));
+    await g!.provider.send({ messages: [{ role: "user", content: "hi" }], callbacks: cb });
+    expect(opened).toEqual([{ runtimeId: "hermes", tools: [{ name: "t" }] }, { runtimeId: "goose", tools: null }]);
+  });
+
+  it("by default the Hermes tool list is the HTTP chat's annotated tools", async () => {
+    let tools: unknown[] | null | undefined;
+    const api = {
+      sessionNew: async (_r: string, _s: string, cloud: boolean, _w: boolean, t?: unknown[] | null) => ((tools = t), { sessionId: "hermes:1", runtimeId: "hermes", model: "m", cloud, workPath: "/w", branch: null, workReason: null }),
+      sessionPrompt: async () => ({ stopReason: "end_turn" }),
+      sessionEvents: async () => ({ events: [{ seq: 1, kind: "stopped", body: { stopReason: "end_turn" } }], lastSeq: 1 }),
+    } as unknown as AcpSessionApi;
+    const h = await chooseAcpProvider(deps({ api }));
+    await h!.provider.send({ messages: [{ role: "user", content: "hi" }], callbacks: { onStatus: () => undefined, onToken: () => undefined, onToolCall: async () => "" } });
+    const names = (tools ?? []).map((t) => (t as { function: { name: string } }).function.name);
+    expect(names).toContain("journal_read");
+    expect((tools ?? []).every((t) => typeof (t as { annotations?: { effect?: string } }).annotations?.effect === "string")).toBe(true);
+  });
+});

@@ -32,5 +32,6 @@ export function simAcp(_host: SimHost): AcpDomain {
     sessionEvents: no("sessionEvents"),
     sessionClose: no("sessionClose"),
     permissionDecide: no("permissionDecide"),
+    sessionToolResult: no("sessionToolResult"),
   };
 }
