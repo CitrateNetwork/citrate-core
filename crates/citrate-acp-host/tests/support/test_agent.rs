@@ -31,12 +31,16 @@
 //! `<file>` (what it really received, before the host redacts anything it sends back), and
 //! `ACP_TEST_AGENT_NEW_ERROR=echo` makes it refuse `session/new` with an error whose data echoes
 //! the first MCP server header value it was given. `ACP_TEST_AGENT_SESSION_ID=<id>` sets the
-//! session id it answers (default `test-s1`).
+//! session id it answers (default `test-s1`). `ACP_TEST_AGENT_MODES=a,b` makes `session/new` offer
+//! those session modes (current: the first); `session/set_mode` then records the mode it was set to
+//! in the file `ACP_TEST_AGENT_MODE_SEEN` (when given), and `ACP_TEST_AGENT_SET_MODE_ERROR=1`
+//! makes it refuse every `session/set_mode`.
 
 use agent_client_protocol::v1::schema::{
     AuthenticateRequest, AuthenticateResponse, CancelNotification, InitializeRequest,
     InitializeResponse, NewSessionRequest, NewSessionResponse, PromptRequest, PromptResponse,
     RequestPermissionRequest, RequestPermissionResponse, SessionNotification,
+    SetSessionModeRequest, SetSessionModeResponse,
 };
 use agent_client_protocol::{Agent, ByteStreams, Error};
 use serde_json::{json, Value};
@@ -129,7 +133,27 @@ async fn main() -> Result<(), Error> {
                     return responder.respond_with_error(Error::auth_required());
                 }
                 let sid = std::env::var("ACP_TEST_AGENT_SESSION_ID").unwrap_or("test-s1".into());
-                responder.respond(cast::<NewSessionResponse>(json!({"sessionId": sid}))?)
+                let mut resp = json!({"sessionId": sid});
+                if let Ok(list) = std::env::var("ACP_TEST_AGENT_MODES") {
+                    let ids: Vec<&str> = list.split(',').filter(|m| !m.is_empty()).collect();
+                    resp["modes"] = json!({
+                        "currentModeId": ids.first().copied().unwrap_or(""),
+                        "availableModes": ids.iter().map(|m| json!({"id": m, "name": m})).collect::<Vec<_>>(),
+                    });
+                }
+                responder.respond(cast::<NewSessionResponse>(resp)?)
+            },
+            agent_client_protocol::on_receive_request!(),
+        )
+        .on_receive_request(
+            async move |req: SetSessionModeRequest, responder, _cx| {
+                if std::env::var("ACP_TEST_AGENT_SET_MODE_ERROR").is_ok() {
+                    return responder.respond_with_error(Error::invalid_params());
+                }
+                if let Ok(f) = std::env::var("ACP_TEST_AGENT_MODE_SEEN") {
+                    std::fs::write(f, req.mode_id.to_string()).map_err(Error::into_internal_error)?;
+                }
+                responder.respond(cast::<SetSessionModeResponse>(json!({}))?)
             },
             agent_client_protocol::on_receive_request!(),
         )
