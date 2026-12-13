@@ -120,6 +120,10 @@ pub struct Launch {
     /// ACP-061 (A61-3b): the chat tools this session offers through the gateway (`chat__*`),
     /// registered under its lease before the agent starts.
     chat_tools: Option<Vec<crate::lanes::l1::chat_tools::ChatTool>>,
+
+    /// ACP-061: the ACP session mode Core sets right after `session/new` (the HIC cell's,
+    /// `harness_map::check_acp_mode`-checked; Codex only). The start is refused if it cannot be set.
+    acp_mode: Option<String>,
 }
 
 /// The install-folder check of one launch, kept so it runs again at start.
@@ -730,6 +734,8 @@ fn prepare_launch_unchecked_at(
         cwd: home,
         confine,
         chat_tools: None,
+
+        acp_mode: None,
     };
     launch.check_confined()?;
     let mut env = homes
@@ -784,6 +790,17 @@ fn prepare_launch_unchecked_at(
     }
     agent_auth::check_env(&env).map_err(|e| e.to_string())?;
     agent_auth::check_argv(&launch.spec.args).map_err(|e| e.to_string())?;
+    // ACP-061: the mode codex-acp runs in is Core's, never its own default.
+    if let Some(p) = &policy {
+        crate::lanes::l2::hic::harness_map::check_acp_mode(
+            &crate::lanes::l1::acp_permission::harness_of(id),
+            p.acp_mode.as_deref(),
+        )?;
+        if id == "codex" && p.acp_mode.is_none() {
+            return Err("codex: its HIC policy names no ACP session mode; not started".into());
+        }
+        launch.acp_mode = p.acp_mode.clone();
+    }
     // Fail closed: the launch carries exactly the policy's variables (one each), and Codex reads
     // the config Core just wrote (CODEX_HOME is its home's `.codex`, whatever a lock row says).
     if policy.is_some() && id == "codex" {
@@ -972,6 +989,7 @@ pub fn start_session(l: Launch) -> Result<String, Box<StartFailure>> {
         mcp_servers: vec![gateway],
         authenticate: None,
         abort: Some(pending.flag.clone()),
+        mode: l.acp_mode,
     })?;
     // An agent that exits on its own loses its bearer then, not only at end_session; if it has
     // exited already, the bearer is revoked here.
@@ -1169,6 +1187,11 @@ impl Launch {
     pub fn with_chat_tools(mut self, tools: Vec<crate::lanes::l1::chat_tools::ChatTool>) -> Self {
         self.chat_tools = Some(tools);
         self
+    }
+
+    /// ACP-061: the ACP session mode the start sets right after `session/new`.
+    pub fn acp_mode(&self) -> Option<&str> {
+        self.acp_mode.as_deref()
     }
 }
 

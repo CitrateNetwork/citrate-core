@@ -9,6 +9,7 @@ use crate::registry::{verify_pin, AgentSpec};
 use agent_client_protocol::v1::schema::{
     AuthenticateRequest, CancelNotification, InitializeRequest, NewSessionRequest, PromptRequest,
     RequestPermissionRequest, RequestPermissionResponse, SessionNotification,
+    SetSessionModeRequest,
 };
 use agent_client_protocol::{is_incoming_transport_closed, ByteStreams, Client, Error};
 use serde_json::{json, Value};
@@ -51,6 +52,11 @@ pub struct SessionStart {
     /// Set by Core's sign-out or removal while this start is still in `initialize`/`session/new`:
     /// the start stops the agent's process group and fails instead of publishing a session.
     pub abort: Option<Arc<AtomicBool>>,
+    /// ACP-061: the session mode Core sets with `session/set_mode` right after `session/new`
+    /// (Codex: its HIC level's mode, so codex-acp's own default mode never applies). The start is
+    /// refused when the agent does not list the mode in `session/new` `modes.availableModes`, or
+    /// does not accept `session/set_mode`. `None`: the agent's own mode.
+    pub mode: Option<String>,
 }
 
 /// What the host shows in place of the session's route token in anything the agent sends back.
@@ -405,6 +411,7 @@ impl AcpHost {
                 mcp,
                 authenticate: s.authenticate,
                 runtime_id: s.spec.id.clone(),
+                mode: s.mode,
             },
             redact.clone(),
             events.clone(),
@@ -514,6 +521,13 @@ fn exit_body(status: std::io::Result<std::process::ExitStatus>) -> Value {
     }
 }
 
+/// Whether `session/new`'s `modes` (its JSON) lists `mode` among `availableModes`.
+pub fn mode_offered(modes: &Value, mode: &str) -> bool {
+    modes["availableModes"]
+        .as_array()
+        .is_some_and(|ms| ms.iter().any(|m| m["id"].as_str() == Some(mode)))
+}
+
 /// What `session/new` needs, and the auth method to use if it answers auth-required.
 struct Setup {
     cwd: PathBuf,
@@ -521,6 +535,8 @@ struct Setup {
     authenticate: Option<String>,
     /// The agent's spec id, put on every permission ask (never taken from the agent).
     runtime_id: String,
+    /// The mode to set right after `session/new` ([`SessionStart::mode`]).
+    mode: Option<String>,
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -550,6 +566,7 @@ async fn drive<O, I>(
         mcp,
         authenticate,
         runtime_id,
+        mode,
     } = setup;
     let result = Client
         .v1()
@@ -650,14 +667,33 @@ async fn drive<O, I>(
                     created = cx.send_request(new_req()?).block_task().await;
                 }
             }
-            let sid = match created {
-                Ok(n) => n.session_id.to_string(),
+            let (sid, modes) = match created {
+                Ok(n) => (n.session_id.to_string(), to_json(&n.modes)?),
                 Err(e) => {
                     let reason = format!("session/new failed: {}", describe(&e));
                     let _ = ready.send(Err(SetupError { reason, code: e.code.into(), initialize: Some(init) }));
                     return Err(e);
                 }
             };
+            // ACP-061: Core's mode for this session, before anything else is sent. Refused unless
+            // the agent offers it and accepts it (fail closed: never the agent's own default).
+            if let Some(m) = &mode {
+                if !mode_offered(&modes, m) {
+                    let reason = format!("session/set_mode: the agent does not offer the mode {m:?}; not started");
+                    let _ = ready.send(Err(SetupError { reason, code: 0, initialize: Some(init) }));
+                    return Ok(());
+                }
+                let set = cx
+                    .send_request(cast::<SetSessionModeRequest>(json!({"sessionId": sid, "modeId": m}))?)
+                    .block_task()
+                    .await;
+                if let Err(e) = set {
+                    let reason = format!("session/set_mode {m:?} failed: {}; not started", describe(&e));
+                    let _ = ready.send(Err(SetupError { reason, code: e.code.into(), initialize: Some(init) }));
+                    return Err(e);
+                }
+                events.push("mode_set", json!({"modeId": m}));
+            }
             let _ = ready.send(Ok((init, sid.clone())));
             while let Some(cmd) = cmds.recv().await {
                 match cmd {
