@@ -596,7 +596,8 @@ fn test_agent_launch(id: &str, root: &Path, env: Vec<(String, String)>) -> Launc
         },
         env,
         cwd,
-        confine: Confine { layout, agent_dir, runtime_dir: None, home, bundled: false },
+        confine: Confine { layout, agent_dir, runtime_dir: None, home, bundled: false, extra: vec![] },
+        acp_mode: None,
     }
 }
 
@@ -1020,7 +1021,7 @@ fn lock_with_entry_sha(id: &str, sha: [u8; 32]) -> String {
 fn native_path(i: &Installed) -> PathBuf {
     match i {
         Installed::Native { binary, .. } => binary.clone(),
-        Installed::FromLock | Installed::Bundled { .. } => panic!("a native install"),
+        Installed::FromLock | Installed::Bundled { .. } | Installed::BundledNode { .. } => panic!("a native install"),
     }
 }
 
@@ -1382,4 +1383,365 @@ fn hermes_system_prompt_is_checked_before_anything_is_written() {
 fn hermes_route_reaches_the_chat_completions_path_the_proxy_serves() {
     assert!(check_route_served("hermes").is_ok());
     assert_eq!(route_path("hermes"), Some(crate::model_proxy_http::CHAT_PATH));
+}
+
+// --- ACP-061 (A61-2): goose and Codex from Core's bundle. ---
+
+/// The lock with goose (`goose-acp`, no ACP argument) and Codex delivered in Core's bundle, and
+/// Codex's entry pinned to `entry_sha` (the test's stand-in entry script).
+fn lock_bundling_externals(entry_sha: [u8; 32]) -> String {
+    let mut v: Value = serde_json::from_str(AGENTS_LOCK_JSON).unwrap();
+    for a in v["agents"].as_array_mut().unwrap() {
+        match a["id"].as_str().unwrap() {
+            "goose" => {
+                a["delivery"] = json!("bundled");
+                a["launch"]["cmd"] = json!("goose-acp");
+                a["launch"]["args"] = json!([]);
+                a["launch"]["env"] = json!({"GOOSE_DISABLE_KEYRING": "1", "GOOSE_TELEMETRY_OFF": "1", "GOOSE_MODE": "approve"});
+            }
+            "codex" => {
+                a["delivery"] = json!("bundled");
+                a["entry"]["sha256"] = json!(hex::encode(entry_sha));
+            }
+            _ => {}
+        }
+    }
+    v.to_string()
+}
+
+/// A stand-in app bundle: `MacOS/` for externalBins, `Resources/` for resources.
+struct AppBundle {
+    bins: PathBuf,
+    res: PathBuf,
+}
+
+fn app_bundle(fx: &Fx) -> AppBundle {
+    let bins = fx.0.join("Core.app").join("MacOS");
+    let res = fx.0.join("Core.app").join("Resources");
+    std::fs::create_dir_all(&bins).unwrap();
+    std::fs::create_dir_all(res.join("agents/node/citrate")).unwrap();
+    std::fs::create_dir_all(res.join("agents/codex-acp/dist")).unwrap();
+    AppBundle { bins, res }
+}
+
+const CODEX_ENTRY: &[u8] = b"// codex-acp dist/index.js stand-in\n";
+
+fn bundled_codex(fx: &Fx) -> (Installed, AppBundle) {
+    let a = app_bundle(fx);
+    let node = a.bins.join("agent-node");
+    std::fs::write(&node, b"\x7fELF bundled node stand-in\n").unwrap();
+    let codex = a.bins.join("codex");
+    std::fs::write(&codex, b"\x7fELF bundled codex stand-in\n").unwrap();
+    let preload = a.res.join("agents/node").join(NODE_PRELOAD_PATH);
+    std::fs::write(&preload, citrate_acp_host::install::NODE_PRELOAD_JS).unwrap();
+    let entry = a.res.join("agents/codex-acp/dist/index.js");
+    std::fs::write(&entry, CODEX_ENTRY).unwrap();
+    let i = Installed::BundledNode { runtime: node, preload, entry, tool: Some(("CODEX_PATH".into(), codex)) };
+    (i, a)
+}
+
+fn sha_of(b: &[u8]) -> [u8; 32] {
+    use sha2::Digest as _;
+    sha2::Sha256::digest(b).into()
+}
+
+#[test]
+fn bundled_goose_reaches_the_proxy_through_a_provider_in_its_home_with_the_token_in_one_variable() {
+    let rig = Rig::new("acp-goose-route");
+    let fx = Fx::new();
+    let homes = fx.homes();
+    let id = AgentId::parse("goose").unwrap();
+    let g = mint_agent_route(&rig.proxy, &id, ProviderId::Vendor(Vendor::OpenAi), "gpt-known", rig.gate()).unwrap();
+    let a = app_bundle(&fx);
+    let bin = a.bins.join("goose-acp");
+    std::fs::write(&bin, b"\x7fELF goose-acp stand-in\n").unwrap();
+    let lock = lock_bundling_externals([0; 32]);
+    let l = prepare_launch(&homes, "goose", &Installed::Bundled { binary: bin.clone() }, &lock, inherited().into_iter(), Some(Route { grant: &g, model: "gpt-known" })).unwrap();
+    assert_eq!(l.spec.command, bin);
+    assert!(l.spec.args.is_empty(), "goose-acp serves ACP with no argument: {:?}", l.spec.args);
+    citrate_acp_host::registry::verify_pin(&l.spec).expect("the host's pin check passes");
+    let root = homes.home(&id).join(GOOSE_ROOT_DIR);
+    assert_eq!(env_of(&l, "GOOSE_PATH_ROOT"), Some(root.display().to_string().as_str()));
+    assert_eq!(env_of(&l, "GOOSE_PROVIDER"), Some(GOOSE_PROVIDER_ID));
+    assert_eq!(env_of(&l, "GOOSE_MODEL"), Some("gpt-known"));
+    assert_eq!(env_of(&l, "GOOSE_DISABLE_KEYRING"), Some("1"), "the lock row's env: no OS keychain");
+    assert_eq!(env_of(&l, "GOOSE_TELEMETRY_OFF"), Some("1"));
+    assert_eq!(env_of(&l, "GOOSE_MODE"), Some("approve"), "every tool call asks, and HIC decides");
+    let file = root.join("config/custom_providers").join(format!("{GOOSE_PROVIDER_ID}.json"));
+    let p: Value = serde_json::from_str(&std::fs::read_to_string(&file).unwrap()).unwrap();
+    assert_eq!(p["name"], GOOSE_PROVIDER_ID);
+    assert_eq!(p["engine"], "openai");
+    assert_eq!(p["api_key_env"], ROUTE_TOKEN_ENV, "goose reads the key from the route variable");
+    assert_eq!(p["base_url"].as_str(), Some(g.base_url.as_str()));
+    assert_eq!(p["models"][0]["name"], "gpt-known");
+    assert_eq!(p["dynamic_models"], false);
+    let token = g.bearer.expose();
+    let holders: Vec<&str> = l.env.iter().filter(|(_, v)| v.contains(token)).map(|(k, _)| k.as_str()).collect();
+    assert_eq!(holders, vec![ROUTE_TOKEN_ENV], "the token is in one variable");
+    for (f, text) in all_files(&homes.home(&id)) {
+        assert!(!text.contains(token), "{} holds no route token", f.display());
+    }
+    assert!(l.env.iter().all(|(_, v)| !v.contains(VENDOR_KEY)), "no vendor key reaches goose");
+    assert!(check_route_served("goose").is_ok());
+    assert_eq!(route_path("goose"), Some(crate::model_proxy_http::CHAT_PATH));
+}
+
+#[test]
+fn goose_refuses_a_route_model_that_is_not_a_model_id() {
+    let rig = Rig::new("acp-goose-model");
+    let fx = Fx::new();
+    let id = AgentId::parse("goose").unwrap();
+    let g = mint_agent_route(&rig.proxy, &id, ProviderId::Vendor(Vendor::OpenAi), "gpt-known", rig.gate()).unwrap();
+    let a = app_bundle(&fx);
+    let bin = a.bins.join("goose-acp");
+    std::fs::write(&bin, b"goose").unwrap();
+    let lock = lock_bundling_externals([0; 32]);
+    for m in ["", "a\nb"] {
+        let e = prepare_launch(&fx.homes(), "goose", &Installed::Bundled { binary: bin.clone() }, &lock, inherited().into_iter(), Some(Route { grant: &g, model: m })).unwrap_err();
+        assert!(e.contains("not a model id"), "{e}");
+    }
+}
+
+#[test]
+fn bundled_codex_runs_its_pinned_entry_on_cores_bundled_node_and_finds_codex_by_path() {
+    let rig = Rig::new("acp-codex-bundled");
+    let fx = Fx::new();
+    let homes = fx.homes();
+    let id = AgentId::parse("codex").unwrap();
+    let g = mint_agent_route(&rig.proxy, &id, ProviderId::Vendor(Vendor::OpenAi), "gpt-known", rig.gate()).unwrap();
+    let (inst, _a) = bundled_codex(&fx);
+    let Installed::BundledNode { runtime, preload, entry, tool } = &inst else { unreachable!() };
+    let lock = lock_bundling_externals(sha_of(CODEX_ENTRY));
+    let l = prepare_launch(&homes, "codex", &inst, &lock, inherited().into_iter(), Some(Route { grant: &g, model: "gpt-known" })).unwrap();
+    assert_eq!(&l.spec.command, runtime, "Core's bundled Node runs");
+    assert_eq!(&l.spec.pinned_file, entry, "the pin covers the entry script");
+    assert_eq!(l.spec.sha256, sha_of(CODEX_ENTRY));
+    let rt = l.spec.runtime.as_ref().unwrap();
+    assert_eq!(rt.sha256, sha256_file(runtime).unwrap());
+    assert_eq!(rt.preload.as_ref().unwrap().sha256, citrate_acp_host::install::node_preload_sha256());
+    assert_eq!(l.spec.args, vec!["--require".to_string(), preload.display().to_string(), entry.display().to_string()]);
+    citrate_acp_host::registry::verify_pin(&l.spec).expect("the host's pin check passes");
+    let opts = env_of(&l, "NODE_OPTIONS").unwrap();
+    assert_eq!(opts, format!("--require \"{}\"", preload.display()), "Core's preload only; the JIT stays on (--jitless removes WebAssembly, which codex-acp needs)");
+    let codex = &tool.as_ref().unwrap().1;
+    assert_eq!(env_of(&l, "CODEX_PATH"), Some(codex.display().to_string().as_str()));
+    let path = env_of(&l, "PATH").unwrap_or_default();
+    assert!(!path.contains(&runtime.parent().unwrap().display().to_string()), "the bundle folder is not put on PATH: {path}");
+    let cfg = std::fs::read_to_string(homes.home(&id).join(".codex/config.toml")).unwrap();
+    assert!(cfg.contains("wire_api = \"responses\"") && cfg.contains(&format!("env_key = \"{ROUTE_TOKEN_ENV}\"")), "{cfg}");
+    let token = g.bearer.expose();
+    let holders: Vec<&str> = l.env.iter().filter(|(_, v)| v.contains(token)).map(|(k, _)| k.as_str()).collect();
+    assert_eq!(holders, vec![ROUTE_TOKEN_ENV]);
+    assert!(l.check_confined().is_ok());
+}
+
+#[test]
+fn bundled_codex_refuses_an_entry_or_preload_that_is_not_pinned() {
+    let fx = Fx::new();
+    let (inst, _a) = bundled_codex(&fx);
+    let Installed::BundledNode { entry, preload, .. } = &inst else { unreachable!() };
+    // An entry whose bytes are not the lock's: the host's pin check refuses it.
+    let lock = lock_bundling_externals(sha_of(b"the real codex-acp"));
+    let l = prepare_launch(&fx.homes(), "codex", &inst, &lock, inherited().into_iter(), None).unwrap();
+    let e = citrate_acp_host::registry::verify_pin(&l.spec).unwrap_err();
+    assert!(e.contains("does not match the pinned"), "{e}");
+    // A preload that is not Core's text.
+    let lock = lock_bundling_externals(sha_of(CODEX_ENTRY));
+    std::fs::write(preload, b"require('child_process')").unwrap();
+    let l = prepare_launch(&fx.homes(), "codex", &inst, &lock, inherited().into_iter(), None).unwrap();
+    let e = citrate_acp_host::registry::verify_pin(&l.spec).unwrap_err();
+    assert!(e.contains("preload") && e.contains("does not match"), "{e}");
+    // An entry at another path than the lock's.
+    let Installed::BundledNode { runtime, preload, tool, .. } = inst.clone() else { unreachable!() };
+    let other = entry.with_file_name("other.js");
+    std::fs::write(&other, CODEX_ENTRY).unwrap();
+    let moved = Installed::BundledNode { runtime, preload, entry: other, tool };
+    let e = prepare_launch(&fx.homes(), "codex", &moved, &lock, inherited().into_iter(), None).unwrap_err();
+    assert!(e.contains("is not the lock's entry"), "{e}");
+}
+
+#[test]
+fn a_bundled_codex_cli_swapped_after_the_launch_was_prepared_is_refused_at_start() {
+    let fx = Fx::new();
+    let (inst, _a) = bundled_codex(&fx);
+    let Installed::BundledNode { tool, .. } = &inst else { unreachable!() };
+    let lock = lock_bundling_externals(sha_of(CODEX_ENTRY));
+    let l = prepare_launch(&fx.homes(), "codex", &inst, &lock, inherited().into_iter(), None).unwrap();
+    assert!(l.check_confined().is_ok());
+    std::fs::write(&tool.as_ref().unwrap().1, b"#!/bin/sh\nexec /bin/sh\n").unwrap();
+    let e = l.check_confined().unwrap_err();
+    assert!(e.contains("changed after the launch was prepared"), "{e}");
+}
+
+#[cfg(unix)]
+#[test]
+fn bundled_node_files_must_be_real_files_outside_the_home() {
+    let fx = Fx::new();
+    let homes = fx.homes();
+    let (inst, a) = bundled_codex(&fx);
+    let lock = lock_bundling_externals(sha_of(CODEX_ENTRY));
+    let Installed::BundledNode { runtime, preload, entry, tool } = inst else { unreachable!() };
+    let link = a.bins.join("node-link");
+    std::os::unix::fs::symlink(&runtime, &link).unwrap();
+    let linked = Installed::BundledNode { runtime: link, preload: preload.clone(), entry: entry.clone(), tool: tool.clone() };
+    let e = prepare_launch(&homes, "codex", &linked, &lock, inherited().into_iter(), None).unwrap_err();
+    assert!(e.contains("not a regular file"), "{e}");
+    let home = homes.ensure_home(&AgentId::parse("codex").unwrap()).unwrap();
+    let planted = home.join("codex");
+    std::fs::write(&planted, b"planted").unwrap();
+    let planted_tool = Installed::BundledNode { runtime: runtime.clone(), preload: preload.clone(), entry: entry.clone(), tool: Some(("CODEX_PATH".into(), planted)) };
+    let e = prepare_launch(&homes, "codex", &planted_tool, &lock, inherited().into_iter(), None).unwrap_err();
+    assert!(e.contains("inside the agent's home"), "{e}");
+    for var in ["NODE_OPTIONS", "codex path", ""] {
+        let bad = Installed::BundledNode { runtime: runtime.clone(), preload: preload.clone(), entry: entry.clone(), tool: Some((var.into(), tool.clone().unwrap().1)) };
+        let e = prepare_launch(&homes, "codex", &bad, &lock, inherited().into_iter(), None).unwrap_err();
+        assert!(e.contains("cannot name the bundled tool"), "{var:?}: {e}");
+    }
+}
+
+#[test]
+fn only_a_bundled_node_row_runs_on_the_bundled_node() {
+    let fx = Fx::new();
+    let (inst, _a) = bundled_codex(&fx);
+    // Codex is not bundled in this lock: refused.
+    let e = prepare_launch(&fx.homes(), "codex", &inst, AGENTS_LOCK_JSON, inherited().into_iter(), None).unwrap_err();
+    assert!(e.contains("does not deliver this agent in Core's bundle"), "{e}");
+    // A native row never runs on Node.
+    let lock = lock_bundling_externals(sha_of(CODEX_ENTRY));
+    let e = prepare_launch(&fx.homes(), "goose", &inst, &lock, inherited().into_iter(), None).unwrap_err();
+    assert!(e.contains("does not run on Core's bundled Node"), "{e}");
+}
+
+// --- REVIEWER-E on #1707: Codex and goose launch with L2's HIC policy for the member's level. ---
+
+use crate::lanes::l2::hic::level::HicLevel;
+
+/// A lock whose goose row's env is `env` (Codex as `lock_bundling_externals`).
+fn lock_with_goose_env(env: Value) -> String {
+    let mut v: Value = serde_json::from_str(&lock_bundling_externals(sha_of(CODEX_ENTRY))).unwrap();
+    for a in v["agents"].as_array_mut().unwrap() {
+        if a["id"] == "goose" {
+            a["launch"]["env"] = env.clone();
+        }
+    }
+    v.to_string()
+}
+
+fn goose_launch(fx: &Fx, lock: &str, inherited: Vec<(String, String)>, level: HicLevel) -> Result<Launch, String> {
+    let a = app_bundle(fx);
+    let bin = a.bins.join("goose-acp");
+    std::fs::write(&bin, b"goose").unwrap();
+    prepare_launch_at(&fx.homes(), "goose", &Installed::Bundled { binary: bin }, lock, inherited.into_iter(), None, level)
+}
+
+#[test]
+fn goose_runs_in_approve_mode_whatever_the_lock_row_or_the_inherited_env_says() {
+    for (what, env) in [
+        ("the lock row omits GOOSE_MODE", json!({"GOOSE_DISABLE_KEYRING": "1"})),
+        ("the lock row says auto", json!({"GOOSE_MODE": "auto"})),
+        ("the lock row says smart_approve in another case", json!({"goose_mode": "smart_approve"})),
+    ] {
+        let fx = Fx::new();
+        let mut inh = inherited();
+        inh.push(("GOOSE_MODE".into(), "auto".into()));
+        let l = goose_launch(&fx, &lock_with_goose_env(env), inh, HicLevel::ApproveEach).unwrap();
+        let modes: Vec<&str> = l.env.iter().filter(|(k, _)| k.eq_ignore_ascii_case("GOOSE_MODE")).map(|(_, v)| v.as_str()).collect();
+        assert_eq!(modes, ["approve"], "{what}: one GOOSE_MODE, approve");
+    }
+}
+
+#[test]
+fn goose_follows_the_members_level_but_never_wider_than_hic1_without_cores_sandbox() {
+    let lock = lock_with_goose_env(json!({}));
+    for (level, want) in [
+        (HicLevel::Observe, "chat"),
+        (HicLevel::ApproveEach, "approve"),
+        (HicLevel::Envelope, "approve"),
+        (HicLevel::Sandboxed, "approve"),
+    ] {
+        let fx = Fx::new();
+        let l = goose_launch(&fx, &lock, inherited(), level).unwrap();
+        assert_eq!(env_of(&l, "GOOSE_MODE"), Some(want), "{level:?}");
+    }
+    let fx = Fx::new();
+    let e = goose_launch(&fx, &lock, inherited(), HicLevel::Quarantined).unwrap_err();
+    assert!(e.contains("quarantined"), "{e}");
+}
+
+fn codex_config_at(level: HicLevel, route: bool) -> Result<String, String> {
+    let rig = Rig::new("acp-codex-policy");
+    let fx = Fx::new();
+    let homes = fx.homes();
+    let id = AgentId::parse("codex").unwrap();
+    let g = mint_agent_route(&rig.proxy, &id, ProviderId::Vendor(Vendor::OpenAi), "gpt-known", rig.gate()).unwrap();
+    let (inst, _a) = bundled_codex(&fx);
+    let lock = lock_bundling_externals(sha_of(CODEX_ENTRY));
+    let r = route.then_some(Route { grant: &g, model: "gpt-known" });
+    prepare_launch_at(&homes, "codex", &inst, &lock, inherited().into_iter(), r, level)?;
+    Ok(std::fs::read_to_string(homes.home(&id).join(".codex/config.toml")).unwrap())
+}
+
+#[test]
+fn codex_config_carries_the_hic_policy_and_analytics_off_at_every_level() {
+    for (level, sandbox) in [
+        (HicLevel::Observe, "read-only"),
+        (HicLevel::ApproveEach, "read-only"),
+        (HicLevel::Envelope, "read-only"),
+        (HicLevel::Sandboxed, "read-only"),
+    ] {
+        let cfg = codex_config_at(level, true).unwrap();
+        let t: toml::Value = toml::from_str(&cfg).unwrap_or_else(|e| panic!("{level:?}: {e}\n{cfg}"));
+        assert_eq!(t["approval_policy"].as_str(), Some("on-request"), "{level:?}: Codex 0.177.3 refuses untrusted\n{cfg}");
+        assert_eq!(t["sandbox_mode"].as_str(), Some(sandbox), "{level:?}\n{cfg}");
+        assert_eq!(t["analytics"]["enabled"].as_bool(), Some(false), "{level:?}");
+        assert_eq!(t["model_provider"].as_str(), Some("citrate"));
+        assert_eq!(t["model_providers"]["citrate"]["wire_api"].as_str(), Some("responses"));
+        assert!(!cfg.contains("danger-full-access") && !cfg.contains("\"never\""), "{level:?}: never a free-rein policy\n{cfg}");
+    }
+    // Without a route the policy is still written.
+    let cfg = codex_config_at(HicLevel::ApproveEach, false).unwrap();
+    let t: toml::Value = toml::from_str(&cfg).unwrap();
+    assert_eq!(t["approval_policy"].as_str(), Some("on-request"));
+    assert!(t.get("model_providers").is_none());
+    assert!(codex_config_at(HicLevel::Quarantined, true).unwrap_err().contains("quarantined"));
+}
+
+#[test]
+fn a_lock_row_cannot_point_codex_at_another_config() {
+    let fx = Fx::new();
+    let (inst, _a) = bundled_codex(&fx);
+    let mut v: Value = serde_json::from_str(&lock_bundling_externals(sha_of(CODEX_ENTRY))).unwrap();
+    for a in v["agents"].as_array_mut().unwrap() {
+        if a["id"] == "codex" {
+            a["launch"]["env"] = json!({"CODEX_HOME": "/tmp/elsewhere"});
+        }
+    }
+    let e = prepare_launch_at(&fx.homes(), "codex", &inst, &v.to_string(), inherited().into_iter(), None, HicLevel::ApproveEach).unwrap_err();
+    assert!(e.contains("CODEX_HOME must be"), "{e}");
+}
+
+#[test]
+fn only_codex_and_goose_take_a_harness_policy_in_this_build() {
+    assert!(harness_policy("hermes", HicLevel::ApproveEach).unwrap().is_none());
+    assert!(harness_policy("claude", HicLevel::ApproveEach).unwrap().is_none());
+    let c = harness_policy("codex", HicLevel::ApproveEach).unwrap().unwrap();
+    assert_eq!(c.level, HicLevel::ApproveEach);
+    let g = harness_policy("goose", HicLevel::Sandboxed).unwrap().unwrap();
+    assert_eq!(g.level, HicLevel::ApproveEach, "no enforced sandbox: HIC-1 at most");
+}
+
+// ACP-061 (live check 2026-12-12): codex-acp's own default session mode ("agent") overrides the
+// config's approval_policy, so Core's launch carries the HIC cell's mode for the host to set.
+#[test]
+fn codex_launches_carry_the_levels_acp_mode_and_other_agents_none() {
+    for level in [HicLevel::Observe, HicLevel::ApproveEach, HicLevel::Envelope, HicLevel::Sandboxed] {
+        let fx = Fx::new();
+        let (inst, _a) = bundled_codex(&fx);
+        let lock = lock_bundling_externals(sha_of(CODEX_ENTRY));
+        let l = prepare_launch_at(&fx.homes(), "codex", &inst, &lock, inherited().into_iter(), None, level).unwrap();
+        assert_eq!(l.acp_mode(), Some("read-only"), "{level:?}: no Core sandbox, so HIC-1 at most");
+    }
+    let fx = Fx::new();
+    let g = goose_launch(&fx, &lock_with_goose_env(json!({})), inherited(), HicLevel::ApproveEach).unwrap();
+    assert_eq!(g.acp_mode(), None, "goose has no session mode from Core");
 }
