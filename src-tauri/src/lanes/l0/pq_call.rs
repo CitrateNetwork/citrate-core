@@ -43,8 +43,8 @@ use super::aa_client::{AaClient, AaError, AaStack, JsonRpcPost, UreqPost};
 use super::aa_userop::UserOp;
 use super::membership_pq_mint::{wallet_address, with_keys, PqMintStatus, PENDING_TTL};
 use super::pq_member_account::{
-    complete_signature, execute_calldata, is_deployed, member_account, prepare_sponsored_op,
-    MemberAccount, PreparedOp,
+    complete_signature, creation_proof, execute_calldata, is_deployed, member_account,
+    prepare_sponsored_op, MemberAccount, PreparedOp,
 };
 use crate::rpc::{RpcClient, RpcTransport};
 use citrate_wallet_core::pq_account::{clone_runtime_code, PUBLIC_KEY_LEN};
@@ -498,7 +498,7 @@ pub async fn pq_call_submit(
         op.check().map_err(|e| format!("{e}; nothing was sent"))?;
         let bundler = AaClient::bundler(UreqPost, &c.stack);
         let accepted = bundler
-            .send(&op, &c.stack)
+            .send_for(&op, &c.stack, creation_proof(&op, &c.account))
             .map_err(|e| send_error(e, &c.hash))?;
         if accepted != c.hash {
             return Err(format!(

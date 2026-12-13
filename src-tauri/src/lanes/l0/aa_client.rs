@@ -128,13 +128,20 @@ impl AaStack {
 
 // ------------------------------------------------------------------------------ transport
 
-/// One JSON POST: the HTTP status and the body (at most `MAX_RESPONSE_BYTES`).
+/// The gate's header carrying a deployed PQAccount's creation proof (citrate-bundler
+/// `gate/src/anon-sponsored.ts` CREATION_HEADER): its `createAccount(cfg, userSalt)` calldata.
+pub const CREATION_HEADER: &str = "x-citrate-pq-account-creation";
+
+/// One JSON POST with extra request headers: the HTTP status and the body (at most
+/// `MAX_RESPONSE_BYTES`). Every transport must send `headers` (a dropped creation proof makes the
+/// gate refuse a deployed account it has no memo for).
 pub trait JsonRpcPost {
     fn post_json(
         &self,
         url: &str,
         body: &[u8],
         timeout: Duration,
+        headers: &[(&'static str, String)],
     ) -> Result<(u16, Vec<u8>), String>;
 }
 
@@ -147,18 +154,21 @@ impl JsonRpcPost for UreqPost {
         url: &str,
         body: &[u8],
         timeout: Duration,
+        headers: &[(&'static str, String)],
     ) -> Result<(u16, Vec<u8>), String> {
         crate::rpc::check_rpc_allowed().map_err(|e| e.to_string())?;
         check_endpoint_url(url, "service URL")?;
-        let mut resp = ureq::post(url)
+        let mut req = ureq::post(url)
             .config()
             .timeout_global(Some(timeout))
             .max_redirects(0)
             .http_status_as_error(false)
             .build()
-            .header("content-type", "application/json")
-            .send(body)
-            .map_err(|e| e.to_string())?;
+            .header("content-type", "application/json");
+        for (k, v) in headers {
+            req = req.header(*k, v.as_str());
+        }
+        let mut resp = req.send(body).map_err(|e| e.to_string())?;
         let status = resp.status().as_u16();
         let bytes = resp
             .body_mut()
@@ -424,13 +434,29 @@ impl<P: JsonRpcPost> AaClient<P> {
 
     /// One JSON-RPC 2.0 call: the `result`, or the service's error object as [`AaError::Rpc`].
     pub fn call(&self, method: &str, params: Value, timeout: Duration) -> Result<Value, AaError> {
+        self.call_with(method, params, timeout, None)
+    }
+
+    /// [`Self::call`], with a deployed account's creation proof in [`CREATION_HEADER`] when
+    /// `creation` is set (the gate admits an anonymous sponsored op from a deployed block-0-factory
+    /// account only with that proof or its own memo of an earlier one, which lapses).
+    pub fn call_with(
+        &self,
+        method: &str,
+        params: Value,
+        timeout: Duration,
+        creation: Option<&[u8]>,
+    ) -> Result<Value, AaError> {
+        let headers: Vec<(&'static str, String)> = creation
+            .map(|fd| vec![(CREATION_HEADER, hex0x(fd))])
+            .unwrap_or_default();
         let id = self.next_id.get();
         self.next_id.set(id.wrapping_add(1));
         let body = json!({ "jsonrpc": "2.0", "id": id, "method": method, "params": params });
         let bytes = serde_json::to_vec(&body).map_err(|e| self.bad(e.to_string()))?;
         let (status, resp) = self
             .post
-            .post_json(&self.url, &bytes, timeout)
+            .post_json(&self.url, &bytes, timeout, &headers)
             .map_err(|e| AaError::Unreachable(self.service, e))?;
         let parsed: Option<Value> = serde_json::from_slice(&resp).ok();
         let Some(v) = parsed.filter(Value::is_object) else {
@@ -579,12 +605,25 @@ impl<P: JsonRpcPost> AaClient<P> {
         self.sponsorship(&r, stack)
     }
 
-    /// `eth_estimateUserOperationGas`.
+    /// `eth_estimateUserOperationGas` without a creation proof (tests).
+    #[cfg(test)]
     pub fn estimate_gas(&self, op: &UserOp, stack: &AaStack) -> Result<GasEstimate, AaError> {
-        let r = self.call(
+        self.estimate_gas_for(op, stack, None)
+    }
+
+    /// `eth_estimateUserOperationGas`, with the sender's creation proof (`createAccount` calldata) when the
+    /// account is already deployed ([`Self::call_with`]).
+    pub fn estimate_gas_for(
+        &self,
+        op: &UserOp,
+        stack: &AaStack,
+        creation: Option<&[u8]>,
+    ) -> Result<GasEstimate, AaError> {
+        let r = self.call_with(
             "eth_estimateUserOperationGas",
             json!([op.to_rpc(), hex0x(&stack.entry_point)]),
             BUNDLER_TIMEOUT,
+            creation,
         )?;
         let q = |k: &str| {
             r.get(k)
@@ -604,12 +643,25 @@ impl<P: JsonRpcPost> AaClient<P> {
         })
     }
 
-    /// `eth_sendUserOperation`: the userOpHash the bundler accepted.
+    /// `eth_sendUserOperation` without a creation proof (tests).
+    #[cfg(test)]
     pub fn send(&self, op: &UserOp, stack: &AaStack) -> Result<[u8; 32], AaError> {
-        let r = self.call(
+        self.send_for(op, stack, None)
+    }
+
+    /// `eth_sendUserOperation`: the userOpHash the bundler accepted. With the sender's creation proof when the account is already deployed
+    /// ([`Self::call_with`]).
+    pub fn send_for(
+        &self,
+        op: &UserOp,
+        stack: &AaStack,
+        creation: Option<&[u8]>,
+    ) -> Result<[u8; 32], AaError> {
+        let r = self.call_with(
             "eth_sendUserOperation",
             json!([op.to_rpc(), hex0x(&stack.entry_point)]),
             BUNDLER_TIMEOUT,
+            creation,
         )?;
         parse_word(&r, "userOpHash").map_err(|e| self.bad(e))
     }
