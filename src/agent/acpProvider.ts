@@ -140,6 +140,9 @@ export function stepOf(ev: AcpEvent, titles: Map<string, string>): Step {
       return { kind: "failed", reason: str(b.message) || "the agent connection failed" };
     case "exited":
       return { kind: "failed", reason: "the agent stopped" };
+    case "mode_violation":
+      // ACP-061: the agent moved itself out of the mode Core set; core ended the session.
+      return { kind: "failed", reason: str(b.message) || "the agent switched itself to another mode; the session was ended" };
     default:
       return { kind: "none" };
   }
@@ -196,6 +199,9 @@ export function createAcpProvider(api: AcpSessionApi, opts: AcpProviderOptions):
         promptDone: false,
         promptError: null as unknown,
         stopReason: null as string | null,
+        cause: null as string | null,
+        /** ACP-061: core ended the session over a mode change; nothing after it is applied. */
+        violated: false,
       };
 
       const decide = async (ask: Omit<AgentPermissionAsk, "agent" | "harness">) => {
@@ -220,6 +226,10 @@ export function createAcpProvider(api: AcpSessionApi, opts: AcpProviderOptions):
       };
 
       const apply = (ev: AcpEvent) => {
+        // REVIEWER-E on #1726: after a mode violation nothing the agent sent reaches the member,
+        // even in the same page: no token, no activity, no approval card.
+        if (st.violated) return;
+        if (ev.kind === "mode_violation") st.violated = true;
         const s = stepOf(ev, titles);
         switch (s.kind) {
           case "token":
@@ -247,6 +257,8 @@ export function createAcpProvider(api: AcpSessionApi, opts: AcpProviderOptions):
             break;
           case "failed":
             st.failure = s.reason;
+            // ACP-061: core ended the session over a mode change; that is what the member is told.
+            if (ev.kind === "mode_violation") st.cause = s.reason;
             break;
         }
       };
@@ -299,7 +311,7 @@ export function createAcpProvider(api: AcpSessionApi, opts: AcpProviderOptions):
         // An agent that exited cannot take the next turn; the next send opens a new session.
         if (st.failure !== null) forget();
         const e = st.promptError;
-        const why = e instanceof Error ? e.message : e !== null ? String(e) : st.failure;
+        const why = st.cause ?? (e instanceof Error ? e.message : e !== null ? String(e) : st.failure);
         throw new Error(`${opts.agentName()} could not answer: ${why}`);
       }
       const note = reason ? STOP_NOTES[reason] : undefined;
