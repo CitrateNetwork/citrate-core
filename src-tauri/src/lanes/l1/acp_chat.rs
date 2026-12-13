@@ -128,10 +128,13 @@ pub const MAX_PROMPT_TEXT_BYTES: usize = 256 * 1024;
 pub const MAX_EVENTS_WAIT_MS: u64 = 25_000;
 
 /// L0 flag table (release/flags.json): chat over ACP. Off, every command in this module refuses,
-/// so the webview cannot start (or reach) a Hermes ACP session; on only with the lead's OK after
-/// the packaged first-turn and HIC-card check and the Hermes vetting record.
+/// so the webview cannot start (or reach) an ACP session. ACP-061 (A61-6): on in Core 0.6.1 (owner
+/// sequencing 2026-12-12, the F-2/L1-Q2 fallback), with Hermes still on the HTTP sidecar until its
+/// ACP tool parity is proven (`HERMES_ACP_PARITY`), so ACP serves the harness the member picks
+/// (goose, Codex). The row needs the owner's sign-off record (release/signoffs/ACP_CHAT.json): the
+/// flag-table test refuses an on value without it.
 // @flag ACP_CHAT
-pub(crate) const ACP_CHAT: bool = false;
+pub(crate) const ACP_CHAT: bool = true;
 
 /// ACP-061 (A61-3a): whether chat runs Hermes, the default harness, over ACP without the member
 /// picking it. Off until Hermes over ACP has the HTTP chat's tools (A61-3b) and the parity eval over

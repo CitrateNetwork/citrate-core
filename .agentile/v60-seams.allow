@@ -235,6 +235,11 @@ l0-wp09d src-tauri/src/agent_runtime_ipc.rs
 # gone before its exit hook registers has its model route revoked at once. Tests in the L1 file.
 l0-wp09f src-tauri/src/lanes/l1/acp_chat.rs
 l0-wp09f src-tauri/src/lanes/l1/acp_chat_tests.rs
+# L0-WP09g (ACP-061 A61-6, Core 0.6.1): ACP_CHAT on with a required owner sign-off
+# (release/signoffs/ACP_CHAT.json); the const in L1's acp_chat.rs flips with the row, and the
+# flag-off probe in its tests follows the const.
+l0-wp09g src-tauri/src/lanes/l1/acp_chat.rs
+l0-wp09g src-tauri/src/lanes/l1/acp_chat_tests.rs
 # L0-WP09h (ACP-061, live check 2026-12-12, evidence sha256 f8c794bf): Codex 0.177.3 refuses
 # approval_policy "untrusted" and codex-acp's default session mode overrides the config. L2's
 # Codex cells become on-request with the level's sandbox and ACP session mode (read-only at HIC-0
