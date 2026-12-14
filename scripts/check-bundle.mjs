@@ -383,7 +383,11 @@ export function checkLayout(o, binDir, resDir, { exact = false } = {}) {
     if (!st || !st.isFile()) problems.push(`${binLabel}/${bin.name} is missing`);
     else if (st.size === 0) problems.push(`${binLabel}/${bin.name} is empty`);
     else if ((st.mode & 0o111) === 0) problems.push(`${binLabel}/${bin.name} is not executable`);
-    else if (fs.existsSync(bin.staged)) compareFile(bin.staged, p, `${binLabel}/${bin.name}`, exact, problems);
+    else if (fs.existsSync(bin.staged)) {
+      // A static executable ships byte for byte in every bundle (isStaticElf).
+      const isStatic = isStaticElf(fs.readFileSync(bin.staged));
+      compareFile(bin.staged, p, `${binLabel}/${bin.name}${isStatic ? " (static executable)" : ""}`, exact || isStatic, problems);
+    }
   }
   for (const r of exp.resources) {
     const p = path.join(resDir, r.bundled);
@@ -399,6 +403,29 @@ export function checkLayout(o, binDir, resDir, { exact = false } = {}) {
     compareFile(r.staged, p, r.bundled, exact, problems);
   }
   return { problems, checked: { binaries: exp.binaries.length, resources: exp.resources.length } };
+}
+
+/** A static (or static-pie) ELF executable: it has program headers, a PT_LOAD and no PT_INTERP.
+ *  The AppImage's RPATH patching never applies to one (it loads no shared library) and breaks it:
+ *  patchelf moves a static-pie's PT_DYNAMIC, and the binary then crashes at start (the bundled
+ *  Codex CLI in a release candidate). So a static sidecar must ship as staged, byte for byte. */
+export function isStaticElf(b) {
+  if (b.length < 64 || b.subarray(0, 4).toString("latin1") !== "\x7fELF") return false;
+  const is64 = b[4] === 2;
+  const le = b[5] === 1;
+  const u16 = (o) => (le ? b.readUInt16LE(o) : b.readUInt16BE(o));
+  const u32 = (o) => (le ? b.readUInt32LE(o) : b.readUInt32BE(o));
+  const phoff = is64 ? Number(le ? b.readBigUInt64LE(0x20) : b.readBigUInt64BE(0x20)) : u32(0x1c);
+  const phentsize = u16(is64 ? 0x36 : 0x2a);
+  const phnum = u16(is64 ? 0x38 : 0x2c);
+  if (!phnum || phentsize < (is64 ? 56 : 32) || phoff + phnum * phentsize > b.length) return false;
+  let load = false;
+  for (let i = 0; i < phnum; i++) {
+    const type = u32(phoff + i * phentsize);
+    if (type === 3) return false; // PT_INTERP: dynamically linked
+    if (type === 1) load = true; // PT_LOAD
+  }
+  return load;
 }
 
 /** Where an AppImage's squashfs starts: the end of its ELF section headers. */
