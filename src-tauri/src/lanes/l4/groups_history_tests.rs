@@ -1150,7 +1150,10 @@ fn a_link_in_place_of_the_owed_record_counts_as_owed() {
     s.append(G1, vec![msg("m1", SECRET, 10)]).unwrap();
     // No removal was begun; a link to nothing sits where the record goes.
     std::os::unix::fs::symlink(dir.join("no-such-file"), owed(&dir)).unwrap();
-    assert!(s.load(G1, None, 10).is_err(), "closed, never read as not owed");
+    assert!(
+        s.load(G1, None, 10).is_err(),
+        "closed, never read as not owed"
+    );
     assert_eq!(s.settle_removal(), Ok(true));
     assert!(std::fs::symlink_metadata(owed(&dir)).is_err());
     assert!(kr.raw().is_none() && !file(&dir, G1).exists());
@@ -1267,7 +1270,10 @@ fn reads_and_writes_are_refused_by_flag_and_by_gate_and_removals_never_are() {
     // gated, flag on, gate open
     assert!(command_refusal(true, true, true).is_none());
     assert!(command_refusal(true, false, true).is_some_and(|m| m.contains(FLAG)));
-    assert_eq!(command_refusal(true, true, false).as_deref(), Some(NOT_CLAIMED));
+    assert_eq!(
+        command_refusal(true, true, false).as_deref(),
+        Some(NOT_CLAIMED)
+    );
     assert!(command_refusal(true, false, false).is_some());
     for (flag, gate) in [(true, true), (true, false), (false, true), (false, false)] {
         assert!(command_refusal(false, flag, gate).is_none());
