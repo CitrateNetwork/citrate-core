@@ -7,7 +7,8 @@
 //
 // Data source (Rule 7): membership_node_grant_status (src-tauri/src/lanes/l0/node_grant.rs):
 // MemberSBTv2.memberOf(account), NodeGrantPool.bondRequirement(), NodeGrantPool.bondOf(tokenId)
-// on the chain RPC, addresses from the embedded address book. `account` is the member account
+// on the chain RPC. The membership contract is the active network profile's; the pool is found
+// through the chain's own wiring (token, validator registry, pool). `account` is the member account
 // (pq_call_account), not the wallet key.
 //
 // This read is display only. It is deliberately not folded into `hasGrant` / `bondedStake`, which

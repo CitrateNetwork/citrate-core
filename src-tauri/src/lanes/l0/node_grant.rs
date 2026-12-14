@@ -6,11 +6,17 @@
 //! `crate::grant_status` (MembershipStakeVault, CitrateMemberSBT, MemberBond) has no contract to
 //! read on such a network.
 //!
-//! Data source (Rule 7), all `eth_call` on the app's chain RPC (`RpcClient::citrate`), addresses from the embedded
-//! address book only (`crate::addresses`):
-//!   1. `MemberSBTv2.memberOf(account)` gives `(tokenId, status, until)`;
-//!   2. `NodeGrantPool.bondOf(tokenId)` gives `(status, owner, granted, the owner's own stake, unbondAt)`;
-//!   3. `NodeGrantPool.bondRequirement()` gives the grant size in wei.
+//! Data source (Rule 7), all `eth_call` on the app's chain RPC (`RpcClient::citrate`). The only
+//! pinned address is the membership contract the active network profile already names
+//! (`starkMembership.mintContract`, `MemberSBTv2`). The pool is found through the chain's own
+//! sealed wiring, so no second pin can drift at a reroll:
+//!   1. `MemberSBTv2.slasher()` is the `ValidatorRegistryV2` (immutable in the token contract);
+//!   2. `ValidatorRegistryV2.grantPool()` is the `NodeGrantPool` (bound once);
+//!   3. `NodeGrantPool.eligibility()` must be that same `MemberSBTv2`, or the read is refused;
+//!   4. `MemberSBTv2.memberOf(account)` gives `(tokenId, status, until)`;
+//!   5. `NodeGrantPool.bondRequirement()` gives the grant size in wei;
+//!   6. `NodeGrantPool.bondOf(tokenId)` gives `(status, owner, granted, the owner's own stake,
+//!      unbondAt)`, read only when the account holds a token.
 //!
 //! `account` is the member's post-quantum account (`pq_call_account`), which holds the
 //! membership token: not the wallet key and not the identity's `wallet_address` claim.
@@ -26,11 +32,17 @@ const MEMBER_OF_SELECTOR: [u8; 4] = [0x3b, 0x4c, 0x98, 0x91];
 const BOND_OF_SELECTOR: [u8; 4] = [0xc6, 0x0d, 0xf2, 0x58];
 /// `keccak256("bondRequirement()")[..4]`. Pinned; drift-tested.
 const BOND_REQUIREMENT_SELECTOR: [u8; 4] = [0xf0, 0x27, 0x3d, 0x0d];
+/// `keccak256("slasher()")[..4]` (MemberSBTv2: the validator registry). Pinned; drift-tested.
+const SLASHER_SELECTOR: [u8; 4] = [0xb1, 0x34, 0x42, 0x71];
+/// `keccak256("grantPool()")[..4]` (ValidatorRegistryV2). Pinned; drift-tested.
+const GRANT_POOL_SELECTOR: [u8; 4] = [0x3f, 0x64, 0x0c, 0x72];
+/// `keccak256("eligibility()")[..4]` (NodeGrantPool: its membership contract). Pinned; drift-tested.
+const ELIGIBILITY_SELECTOR: [u8; 4] = [0x0d, 0xc1, 0x40, 0x00];
 
-/// Shown when the embedded book has no node grant pool (an r1007 book, or a TOK1B book generated
-/// before the pool was carried). Nothing is read.
+/// Shown when the active network profile names no `MemberSBTv2` (an r1007 profile): there is no
+/// node grant pool to look for. Nothing is read.
 pub(crate) const NOT_ON_NETWORK: &str =
-    "This version does not have the node grant contract for this network, so it cannot read a node grant.";
+    "This network has no node grant pool in this version, so there is no node grant to read.";
 
 /// Why the read failed. The text is shown to the member as is.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -85,7 +97,7 @@ impl BondStatus {
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct NodeGrantStatus {
-    /// False when this build's address book has no node grant pool: nothing was read.
+    /// False when the active network names no membership contract: nothing was read.
     pub available: bool,
     /// Why not, in words, when `available` is false.
     pub reason: Option<String>,
@@ -169,33 +181,58 @@ fn address_word(w: &[u8]) -> Option<String> {
     }
 }
 
-/// Read the node grant of `account` from the book's `MemberSBTv2` and `NodeGrantPool`.
-/// `book` is `(member_sbt_v2, node_grant_pool)`; with either missing nothing is read and the
-/// answer says so. Any failed or short read is an error: an unknown grant is never shown as none.
+/// One address-returning getter: a non-zero address, or an error naming what was asked.
+fn address_of<T: crate::rpc::RpcTransport>(
+    rpc: &crate::rpc::RpcClient<T>,
+    to: &str,
+    selector: [u8; 4],
+    what: &str,
+) -> Result<String, NodeGrantError> {
+    let ret = rpc
+        .eth_call(call(to, selector, None))
+        .map_err(|e| NodeGrantError::Rpc(e.to_string()))?;
+    address_word(words(&ret, 1, what)?[0])
+        .ok_or_else(|| NodeGrantError::Decode(format!("{what} is the zero address")))
+}
+
+/// Read the node grant of `account`. `member_sbt` is the active profile's `MemberSBTv2`; with
+/// none, nothing is read and the answer says so. The pool is found through the token's validator
+/// registry and must name the token back. Any failed, short or mismatched read is an error: an
+/// unknown grant is never shown as none.
 pub(crate) fn read_node_grant<T: crate::rpc::RpcTransport>(
     rpc: &crate::rpc::RpcClient<T>,
-    book: (Option<&str>, Option<&str>),
+    member_sbt: Option<&str>,
     account: &str,
 ) -> Result<NodeGrantStatus, NodeGrantError> {
     let account = validate_address(account)?;
-    let (Some(sbt), Some(pool)) = book else {
+    let Some(sbt) = member_sbt else {
         return Ok(NodeGrantStatus::not_on_network());
     };
+    let sbt = format!("0x{}", validate_address(sbt)?);
     let eth_call = |c: serde_json::Value| {
         rpc.eth_call(c)
             .map_err(|e| NodeGrantError::Rpc(e.to_string()))
     };
 
+    let registry = address_of(rpc, &sbt, SLASHER_SELECTOR, "MemberSBTv2.slasher")?;
+    let pool = address_of(rpc, &registry, GRANT_POOL_SELECTOR, "ValidatorRegistryV2.grantPool")?;
+    let names = address_of(rpc, &pool, ELIGIBILITY_SELECTOR, "NodeGrantPool.eligibility")?;
+    if names != sbt {
+        return Err(NodeGrantError::Decode(format!(
+            "the node grant pool {pool} names membership contract {names}, not {sbt}"
+        )));
+    }
+
     let mut account_word = [0u8; 32];
     let raw = hex::decode(&account).map_err(|e| NodeGrantError::BadAddress(e.to_string()))?;
     account_word[12..32].copy_from_slice(&raw);
-    let ret = eth_call(call(sbt, MEMBER_OF_SELECTOR, Some(account_word)))?;
+    let ret = eth_call(call(&sbt, MEMBER_OF_SELECTOR, Some(account_word)))?;
     let m = words(&ret, 3, "MemberSBTv2.memberOf")?;
     let token_id = u128_word(m[0], "token id")?;
     let member_status = u8::try_from(u128_word(m[1], "member status")?)
         .map_err(|_| NodeGrantError::Decode("member status out of range".into()))?;
 
-    let ret = eth_call(call(pool, BOND_REQUIREMENT_SELECTOR, None))?;
+    let ret = eth_call(call(&pool, BOND_REQUIREMENT_SELECTOR, None))?;
     let requirement = u128_word(
         words(&ret, 1, "NodeGrantPool.bondRequirement")?[0],
         "bond requirement",
@@ -204,7 +241,7 @@ pub(crate) fn read_node_grant<T: crate::rpc::RpcTransport>(
     let mut status = NodeGrantStatus {
         available: true,
         reason: None,
-        pool: Some(pool.to_string()),
+        pool: Some(pool.clone()),
         token_id: None,
         member_status,
         bond_status: BondStatus::None,
@@ -222,7 +259,7 @@ pub(crate) fn read_node_grant<T: crate::rpc::RpcTransport>(
 
     let mut id_word = [0u8; 32];
     id_word[16..32].copy_from_slice(&token_id.to_be_bytes());
-    let ret = eth_call(call(pool, BOND_OF_SELECTOR, Some(id_word)))?;
+    let ret = eth_call(call(&pool, BOND_OF_SELECTOR, Some(id_word)))?;
     let b = words(&ret, 5, "NodeGrantPool.bondOf")?;
     status.bond_status = BondStatus::from_word(u128_word(b[0], "bond status")?)?;
     status.bond_owner = address_word(b[1]);
@@ -235,17 +272,19 @@ pub(crate) fn read_node_grant<T: crate::rpc::RpcTransport>(
 
 /// **membership_node_grant_status**: the node grant of the member's account on a network whose
 /// grant is a `NodeGrantPool` bond (TOK1B).
-/// Data source: the embedded address book's `MemberSBTv2` and `NodeGrantPool` and the app's
-/// chain RPC (`eth_call` of `memberOf`, `bondRequirement`, `bondOf`). Read only; arms nothing.
+/// Data source: the active network profile's `starkMembership.mintContract` (`MemberSBTv2`) and
+/// the app's chain RPC (`eth_call` of `slasher`, `grantPool`, `eligibility`, `memberOf`,
+/// `bondRequirement`, `bondOf`). Read only; arms nothing.
 #[tauri::command]
 pub async fn membership_node_grant_status(account: String) -> Result<NodeGrantStatus, String> {
     crate::blocking::off_main(move || {
+        let profile = crate::network_profile::active().map_err(|e| e.to_string())?;
+        let sbt = profile
+            .stark_membership
+            .as_ref()
+            .map(|m| m.mint_contract.as_str());
         let rpc = crate::rpc::RpcClient::citrate();
-        let book = (
-            crate::addresses::member_sbt_v2(),
-            crate::addresses::node_grant_pool(),
-        );
-        read_node_grant(&rpc, book, &account).map_err(|e| e.to_string())
+        read_node_grant(&rpc, sbt, &account).map_err(|e| e.to_string())
     })
     .await
 }

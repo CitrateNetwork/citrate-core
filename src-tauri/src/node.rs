@@ -995,12 +995,6 @@ impl NodeManager {
     /// and one read is ~30 RPC calls).
     fn mining_gate(&self) -> std::result::Result<(), MiningHold> {
         const TTL: Duration = Duration::from_secs(30);
-        // L0-WP28a: no producer path for this network in this build. Checked before the cache and
-        // before any read, so no arm path can pass it.
-        if let Some(hold) = crate::mining_gate::network_hold(crate::addresses::validator_registry())
-        {
-            return Err(hold);
-        }
         let mut guard = self.gate_cache.lock().unwrap_or_else(|e| e.into_inner());
         if let Some((verdict, at)) = guard.as_ref() {
             if at.elapsed() < TTL {

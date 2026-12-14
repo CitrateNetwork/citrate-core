@@ -102,7 +102,7 @@ describe("nodeGrantLine", () => {
   it("an unknown grant is never shown as no grant", () => {
     for (const l of [
       nodeGrantLine({ kind: "failed", message: "node grant: the network read failed: timeout" }),
-      nodeGrantLine(read({ available: false, reason: "This version does not have the node grant contract for this network, so it cannot read a node grant.", pool: null, tokenId: null })),
+      nodeGrantLine(read({ available: false, reason: "This network has no node grant pool in this version, so there is no node grant to read.", pool: null, tokenId: null })),
       nodeGrantLine(read({ bondStatus: "other" as never })),
     ]) {
       expect(l.value).toBe("— · not read");

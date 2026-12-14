@@ -124,14 +124,6 @@ struct Addresses {
     /// L5-WP17: optional. The adapter library reads "not in this build's address book" without it.
     #[serde(rename = "LoRAFactory", default)]
     lora_factory: String,
-    /// L0-WP28a: the TOK1B membership token (STARK mode). Optional: absent on an r1007 book.
-    #[serde(rename = "MemberSBTv2", default)]
-    member_sbt_v2: String,
-    /// L0-WP28a: the TOK1B node grant pool (the grant and the validator bond, keyed by MemberSBTv2
-    /// token id). Optional: absent on an r1007 book and on a TOK1B book generated before the sync
-    /// script carried it; the node grant read then says so and reads nothing.
-    #[serde(rename = "NodeGrantPool", default)]
-    node_grant_pool: String,
 }
 
 fn book() -> &'static Book {
@@ -172,8 +164,6 @@ fn normalized(mut b: Book) -> Book {
     b.addresses.lora_factory = b.addresses.lora_factory.to_ascii_lowercase();
     b.addresses.agent_sbt = b.addresses.agent_sbt.to_ascii_lowercase();
     b.addresses.organization_sbt = b.addresses.organization_sbt.to_ascii_lowercase();
-    b.addresses.member_sbt_v2 = b.addresses.member_sbt_v2.to_ascii_lowercase();
-    b.addresses.node_grant_pool = b.addresses.node_grant_pool.to_ascii_lowercase();
     b.genesis_hash = b.genesis_hash.to_ascii_lowercase();
     b
 }
@@ -269,18 +259,6 @@ pub fn work_market() -> Option<&'static str> {
 #[allow(dead_code)]
 pub fn lora_factory() -> Option<&'static str> {
     optional(&book().addresses.lora_factory)
-}
-
-/// `MemberSBTv2`: the TOK1B membership token. `memberOf(account)` gives the token id the node
-/// grant is keyed by. `None` when the book has no entry (an r1007 book).
-pub fn member_sbt_v2() -> Option<&'static str> {
-    optional(&book().addresses.member_sbt_v2)
-}
-
-/// `NodeGrantPool`: the TOK1B node grant and validator bond (`bondOf(tokenId)`,
-/// `bondRequirement()`). `None` when the book has no entry, never a guessed address.
-pub fn node_grant_pool() -> Option<&'static str> {
-    optional(&book().addresses.node_grant_pool)
 }
 
 /// `IPFSIncentivesV3` — the model-storage bond contract (CX-S2.2 `registerModel`). REROLL-SENSITIVE:
@@ -605,65 +583,6 @@ mod tests {
                 "LoRAFactory is the zero address"
             );
         }
-    }
-
-    /// L0-WP28a: the TOK1B grant pins are the book's own entries, lowercased, and `None` (never "")
-    /// when the book has none. The shipped TOK1B book carries MemberSBTv2; NodeGrantPool is read
-    /// from whatever the generated book says, so this holds before and after the book carries it.
-    #[test]
-    fn node_grant_pins_are_the_books_entries_or_none() {
-        let raw: serde_json::Value = serde_json::from_str(BOOK_JSON).expect("embedded book parses");
-        for (name, got) in [
-            ("MemberSBTv2", member_sbt_v2()),
-            ("NodeGrantPool", node_grant_pool()),
-        ] {
-            let want = raw["addresses"][name]
-                .as_str()
-                .filter(|s| !s.is_empty())
-                .map(str::to_ascii_lowercase);
-            assert_eq!(got.map(str::to_owned), want, "{name}");
-            if let Some(a) = got {
-                assert!(is_address(a), "{name} is not a 20-byte 0x address: {a}");
-                assert_ne!(a, format!("0x{}", "0".repeat(40)), "{name} is zero");
-            }
-        }
-        assert!(
-            member_sbt_v2().is_some(),
-            "the shipped TOK1B book pins MemberSBTv2"
-        );
-        // An r1007 book has neither.
-        let a = |n: u8| format!("0x{}", format!("{n:02X}").repeat(20));
-        let r1007 = serde_json::json!({
-            "chainId": 40204,
-            "genesisHash": format!("0x{}", "cd".repeat(32)),
-            "addresses": {
-                "CitrateMemberSBT": a(0x11), "MembershipStakeVault": a(0xAA),
-                "ValidatorRegistry": a(0x22), "CitrateWalletFactory": a(0x33),
-                "ContributionAccounting": a(0x55),
-            }
-        })
-        .to_string();
-        set_thread_test_book(&r1007).expect("an r1007 book loads");
-        assert_eq!(member_sbt_v2(), None);
-        assert_eq!(node_grant_pool(), None);
-        // A TOK1B book that carries both reads them lowercased.
-        let tok1b = serde_json::json!({
-            "chainId": 40204,
-            "genesisHash": format!("0x{}", "7c".repeat(32)),
-            "bookKind": "tok1b",
-            "addresses": { "MemberSBTv2": a(0xC1), "NodeGrantPool": a(0xB5), "ModelRegistry": a(0x08) }
-        })
-        .to_string();
-        set_thread_test_book(&tok1b).expect("a TOK1B book loads");
-        assert_eq!(
-            member_sbt_v2(),
-            Some(a(0xC1).to_ascii_lowercase()).as_deref()
-        );
-        assert_eq!(
-            node_grant_pool(),
-            Some(a(0xB5).to_ascii_lowercase()).as_deref()
-        );
-        clear_thread_test_book();
     }
 
     /// No duplicate pins: two different contracts sharing an address means the book
