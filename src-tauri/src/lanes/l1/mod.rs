@@ -32,6 +32,6 @@ pub(crate) mod mcp_audit;
 pub(crate) mod acp_chat;
 pub(crate) mod chat_tools;
 // L1-WP26a: connector tools on the gateway (the member's connectors and remote MCP servers).
+pub(crate) mod connector_app;
 pub(crate) mod connector_tools;
 pub(crate) mod connector_upstream;
-pub(crate) mod connector_app;

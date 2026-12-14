@@ -303,7 +303,8 @@ fn segment<'a>(args: &'a Value, key: &str, max: usize) -> Result<&'a str, String
 /// `base` plus path segments (each encoded as one segment) and query pairs. The host and the
 /// scheme are the compiled base's: no argument can change them.
 fn build(base: &str, segments: &[&str], query: &[(&str, &str)]) -> Result<Url, String> {
-    let mut url = Url::parse(base).map_err(|_| "the connector's address is malformed".to_string())?;
+    let mut url =
+        Url::parse(base).map_err(|_| "the connector's address is malformed".to_string())?;
     {
         let mut p = url
             .path_segments_mut()
@@ -331,14 +332,22 @@ fn get(url: Url, headers: &'static [(&'static str, &'static str)]) -> Plan {
 fn gh_search(a: &Value) -> Result<Plan, String> {
     let q = text(a, "query", 256)?;
     Ok(get(
-        build(GITHUB, &["search", "issues"], &[("q", q), ("per_page", "20")])?,
+        build(
+            GITHUB,
+            &["search", "issues"],
+            &[("q", q), ("per_page", "20")],
+        )?,
         GITHUB_HEADERS,
     ))
 }
 
 fn gh_repos(_: &Value) -> Result<Plan, String> {
     Ok(get(
-        build(GITHUB, &["user", "repos"], &[("per_page", "30"), ("sort", "updated")])?,
+        build(
+            GITHUB,
+            &["user", "repos"],
+            &[("per_page", "30"), ("sort", "updated")],
+        )?,
         GITHUB_HEADERS,
     ))
 }
@@ -355,7 +364,13 @@ fn gh_get_issue(a: &Value) -> Result<Plan, String> {
     Ok(get(
         build(
             GITHUB,
-            &["repos", segment(a, "owner", 100)?, segment(a, "repo", 100)?, "issues", &n],
+            &[
+                "repos",
+                segment(a, "owner", 100)?,
+                segment(a, "repo", 100)?,
+                "issues",
+                &n,
+            ],
             &[],
         )?,
         GITHUB_HEADERS,
@@ -365,7 +380,12 @@ fn gh_get_issue(a: &Value) -> Result<Plan, String> {
 fn gh_create_issue(a: &Value) -> Result<Plan, String> {
     let url = build(
         GITHUB,
-        &["repos", segment(a, "owner", 100)?, segment(a, "repo", 100)?, "issues"],
+        &[
+            "repos",
+            segment(a, "owner", 100)?,
+            segment(a, "repo", 100)?,
+            "issues",
+        ],
         &[],
     )?;
     let mut body = json!({"title": text(a, "title", 256)?});
@@ -433,7 +453,11 @@ fn notion_append(a: &Value) -> Result<Plan, String> {
     let t = text(a, "text", 2000)?;
     Ok(Plan {
         method: "PATCH",
-        url: build(NOTION, &["blocks", segment(a, "block_id", 64)?, "children"], &[])?,
+        url: build(
+            NOTION,
+            &["blocks", segment(a, "block_id", 64)?, "children"],
+            &[],
+        )?,
         body: Some(json!({"children": [{"object": "block", "type": "paragraph",
             "paragraph": {"rich_text": [{"type": "text", "text": {"content": t}}]}}]})),
         headers: NOTION_HEADERS,
@@ -466,7 +490,10 @@ fn drive_meta(a: &Value) -> Result<Plan, String> {
         build(
             DRIVE,
             &["files", segment(a, "file_id", 128)?],
-            &[("fields", "id,name,mimeType,modifiedTime,size,webViewLink,owners(displayName)")],
+            &[(
+                "fields",
+                "id,name,mimeType,modifiedTime,size,webViewLink,owners(displayName)",
+            )],
         )?,
         &[],
     ))
@@ -476,7 +503,11 @@ fn sheets_get(a: &Value) -> Result<Plan, String> {
     Ok(get(
         build(
             SHEETS,
-            &[segment(a, "spreadsheet_id", 128)?, "values", text(a, "range", 128)?],
+            &[
+                segment(a, "spreadsheet_id", 128)?,
+                "values",
+                text(a, "range", 128)?,
+            ],
             &[],
         )?,
         &[],
@@ -507,7 +538,11 @@ fn cal_id(a: &Value) -> Result<&str, String> {
 }
 
 fn cal_list(a: &Value) -> Result<Plan, String> {
-    let mut q = vec![("singleEvents", "true"), ("orderBy", "startTime"), ("maxResults", "25")];
+    let mut q = vec![
+        ("singleEvents", "true"),
+        ("orderBy", "startTime"),
+        ("maxResults", "25"),
+    ];
     if let Some(t) = opt_text(a, "time_min", 40)? {
         q.push(("timeMin", t));
     }
@@ -543,21 +578,213 @@ fn s(desc: &str) -> Value {
 
 /// The native connector tools. A write is a write here, whatever the provider's token allows.
 pub(crate) const NATIVE_TOOLS: &[NativeTool] = &[
-    NativeTool { server: "github", connector: "native:github", name: "search_issues", title: "Search issues and pull requests", description: "Search GitHub issues and pull requests the member can see (GitHub search syntax).", write: false, scope: Some("repo"), schema: || obj(json!({"query": s("GitHub search text")}), &["query"]), plan: gh_search },
-    NativeTool { server: "github", connector: "native:github", name: "list_my_repos", title: "List my repositories", description: "List the member's repositories, most recently updated first.", write: false, scope: Some("repo"), schema: || obj(json!({}), &[]), plan: gh_repos },
-    NativeTool { server: "github", connector: "native:github", name: "get_issue", title: "Read an issue", description: "Read one issue or pull request by number.", write: false, scope: Some("repo"), schema: || obj(json!({"owner": s("Repository owner"), "repo": s("Repository name"), "number": {"type": "integer", "minimum": 1}}), &["owner", "repo", "number"]), plan: gh_get_issue },
-    NativeTool { server: "github", connector: "native:github", name: "create_issue", title: "Create an issue", description: "Create an issue in a repository. The member approves each one.", write: true, scope: Some("repo"), schema: || obj(json!({"owner": s("Repository owner"), "repo": s("Repository name"), "title": s("Issue title"), "body": s("Issue text")}), &["owner", "repo", "title"]), plan: gh_create_issue },
-    NativeTool { server: "github", connector: "native:github", name: "comment_on_issue", title: "Comment on an issue", description: "Add a comment to an issue or pull request. The member approves each one.", write: true, scope: Some("repo"), schema: || obj(json!({"owner": s("Repository owner"), "repo": s("Repository name"), "number": {"type": "integer", "minimum": 1}, "body": s("Comment text")}), &["owner", "repo", "number", "body"]), plan: gh_comment },
-    NativeTool { server: "notion", connector: "native:notion", name: "search", title: "Search Notion", description: "Search the pages and databases the member shared with Citrate Core.", write: false, scope: None, schema: || obj(json!({"query": s("Search text")}), &["query"]), plan: notion_search },
-    NativeTool { server: "notion", connector: "native:notion", name: "get_page", title: "Read a page's properties", description: "Read one Notion page's properties by id.", write: false, scope: None, schema: || obj(json!({"page_id": s("Page id")}), &["page_id"]), plan: notion_page },
-    NativeTool { server: "notion", connector: "native:notion", name: "get_blocks", title: "Read a page's content", description: "Read the content blocks of a page or block.", write: false, scope: None, schema: || obj(json!({"block_id": s("Page or block id")}), &["block_id"]), plan: notion_blocks },
-    NativeTool { server: "notion", connector: "native:notion", name: "append_text", title: "Add a paragraph", description: "Add one paragraph to the end of a page or block. The member approves each one.", write: true, scope: None, schema: || obj(json!({"block_id": s("Page or block id"), "text": s("Paragraph text")}), &["block_id", "text"]), plan: notion_append },
-    NativeTool { server: "gdrive", connector: "native:gdrive", name: "search_files", title: "Search Drive", description: "Search the member's Google Drive files by their text.", write: false, scope: Some(SCOPE_DRIVE), schema: || obj(json!({"query": s("Words to find")}), &["query"]), plan: drive_search },
-    NativeTool { server: "gdrive", connector: "native:gdrive", name: "get_file_metadata", title: "Read a file's details", description: "Read one Drive file's name, type, size, owner and link.", write: false, scope: Some(SCOPE_DRIVE), schema: || obj(json!({"file_id": s("File id")}), &["file_id"]), plan: drive_meta },
-    NativeTool { server: "gsheets", connector: "native:gsheets", name: "get_values", title: "Read cells", description: "Read a range of cells from a spreadsheet (A1 notation).", write: false, scope: Some(SCOPE_SHEETS), schema: || obj(json!({"spreadsheet_id": s("Spreadsheet id"), "range": s("A1 range, for example Sheet1!A1:D20")}), &["spreadsheet_id", "range"]), plan: sheets_get },
-    NativeTool { server: "gsheets", connector: "native:gsheets", name: "append_values", title: "Append rows", description: "Append rows after a range in a spreadsheet. The member approves each one.", write: true, scope: Some(SCOPE_SHEETS), schema: || obj(json!({"spreadsheet_id": s("Spreadsheet id"), "range": s("A1 range to append after"), "values": {"type": "array", "items": {"type": "array"}}}), &["spreadsheet_id", "range", "values"]), plan: sheets_append },
-    NativeTool { server: "gcal", connector: "native:gcal", name: "list_events", title: "List events", description: "List upcoming events on a calendar (the primary one unless named).", write: false, scope: Some(SCOPE_CAL), schema: || obj(json!({"calendar_id": s("Calendar id; omit for the primary calendar"), "time_min": s("RFC 3339 start"), "time_max": s("RFC 3339 end")}), &[]), plan: cal_list },
-    NativeTool { server: "gcal", connector: "native:gcal", name: "create_event", title: "Create an event", description: "Create a calendar event. The member approves each one.", write: true, scope: Some(SCOPE_CAL), schema: || obj(json!({"calendar_id": s("Calendar id; omit for the primary calendar"), "summary": s("Event title"), "start": s("RFC 3339 start"), "end": s("RFC 3339 end"), "description": s("Event notes")}), &["summary", "start", "end"]), plan: cal_create },
+    NativeTool {
+        server: "github",
+        connector: "native:github",
+        name: "search_issues",
+        title: "Search issues and pull requests",
+        description:
+            "Search GitHub issues and pull requests the member can see (GitHub search syntax).",
+        write: false,
+        scope: Some("repo"),
+        schema: || obj(json!({"query": s("GitHub search text")}), &["query"]),
+        plan: gh_search,
+    },
+    NativeTool {
+        server: "github",
+        connector: "native:github",
+        name: "list_my_repos",
+        title: "List my repositories",
+        description: "List the member's repositories, most recently updated first.",
+        write: false,
+        scope: Some("repo"),
+        schema: || obj(json!({}), &[]),
+        plan: gh_repos,
+    },
+    NativeTool {
+        server: "github",
+        connector: "native:github",
+        name: "get_issue",
+        title: "Read an issue",
+        description: "Read one issue or pull request by number.",
+        write: false,
+        scope: Some("repo"),
+        schema: || {
+            obj(
+                json!({"owner": s("Repository owner"), "repo": s("Repository name"), "number": {"type": "integer", "minimum": 1}}),
+                &["owner", "repo", "number"],
+            )
+        },
+        plan: gh_get_issue,
+    },
+    NativeTool {
+        server: "github",
+        connector: "native:github",
+        name: "create_issue",
+        title: "Create an issue",
+        description: "Create an issue in a repository. The member approves each one.",
+        write: true,
+        scope: Some("repo"),
+        schema: || {
+            obj(
+                json!({"owner": s("Repository owner"), "repo": s("Repository name"), "title": s("Issue title"), "body": s("Issue text")}),
+                &["owner", "repo", "title"],
+            )
+        },
+        plan: gh_create_issue,
+    },
+    NativeTool {
+        server: "github",
+        connector: "native:github",
+        name: "comment_on_issue",
+        title: "Comment on an issue",
+        description: "Add a comment to an issue or pull request. The member approves each one.",
+        write: true,
+        scope: Some("repo"),
+        schema: || {
+            obj(
+                json!({"owner": s("Repository owner"), "repo": s("Repository name"), "number": {"type": "integer", "minimum": 1}, "body": s("Comment text")}),
+                &["owner", "repo", "number", "body"],
+            )
+        },
+        plan: gh_comment,
+    },
+    NativeTool {
+        server: "notion",
+        connector: "native:notion",
+        name: "search",
+        title: "Search Notion",
+        description: "Search the pages and databases the member shared with Citrate Core.",
+        write: false,
+        scope: None,
+        schema: || obj(json!({"query": s("Search text")}), &["query"]),
+        plan: notion_search,
+    },
+    NativeTool {
+        server: "notion",
+        connector: "native:notion",
+        name: "get_page",
+        title: "Read a page's properties",
+        description: "Read one Notion page's properties by id.",
+        write: false,
+        scope: None,
+        schema: || obj(json!({"page_id": s("Page id")}), &["page_id"]),
+        plan: notion_page,
+    },
+    NativeTool {
+        server: "notion",
+        connector: "native:notion",
+        name: "get_blocks",
+        title: "Read a page's content",
+        description: "Read the content blocks of a page or block.",
+        write: false,
+        scope: None,
+        schema: || obj(json!({"block_id": s("Page or block id")}), &["block_id"]),
+        plan: notion_blocks,
+    },
+    NativeTool {
+        server: "notion",
+        connector: "native:notion",
+        name: "append_text",
+        title: "Add a paragraph",
+        description:
+            "Add one paragraph to the end of a page or block. The member approves each one.",
+        write: true,
+        scope: None,
+        schema: || {
+            obj(
+                json!({"block_id": s("Page or block id"), "text": s("Paragraph text")}),
+                &["block_id", "text"],
+            )
+        },
+        plan: notion_append,
+    },
+    NativeTool {
+        server: "gdrive",
+        connector: "native:gdrive",
+        name: "search_files",
+        title: "Search Drive",
+        description: "Search the member's Google Drive files by their text.",
+        write: false,
+        scope: Some(SCOPE_DRIVE),
+        schema: || obj(json!({"query": s("Words to find")}), &["query"]),
+        plan: drive_search,
+    },
+    NativeTool {
+        server: "gdrive",
+        connector: "native:gdrive",
+        name: "get_file_metadata",
+        title: "Read a file's details",
+        description: "Read one Drive file's name, type, size, owner and link.",
+        write: false,
+        scope: Some(SCOPE_DRIVE),
+        schema: || obj(json!({"file_id": s("File id")}), &["file_id"]),
+        plan: drive_meta,
+    },
+    NativeTool {
+        server: "gsheets",
+        connector: "native:gsheets",
+        name: "get_values",
+        title: "Read cells",
+        description: "Read a range of cells from a spreadsheet (A1 notation).",
+        write: false,
+        scope: Some(SCOPE_SHEETS),
+        schema: || {
+            obj(
+                json!({"spreadsheet_id": s("Spreadsheet id"), "range": s("A1 range, for example Sheet1!A1:D20")}),
+                &["spreadsheet_id", "range"],
+            )
+        },
+        plan: sheets_get,
+    },
+    NativeTool {
+        server: "gsheets",
+        connector: "native:gsheets",
+        name: "append_values",
+        title: "Append rows",
+        description: "Append rows after a range in a spreadsheet. The member approves each one.",
+        write: true,
+        scope: Some(SCOPE_SHEETS),
+        schema: || {
+            obj(
+                json!({"spreadsheet_id": s("Spreadsheet id"), "range": s("A1 range to append after"), "values": {"type": "array", "items": {"type": "array"}}}),
+                &["spreadsheet_id", "range", "values"],
+            )
+        },
+        plan: sheets_append,
+    },
+    NativeTool {
+        server: "gcal",
+        connector: "native:gcal",
+        name: "list_events",
+        title: "List events",
+        description: "List upcoming events on a calendar (the primary one unless named).",
+        write: false,
+        scope: Some(SCOPE_CAL),
+        schema: || {
+            obj(
+                json!({"calendar_id": s("Calendar id; omit for the primary calendar"), "time_min": s("RFC 3339 start"), "time_max": s("RFC 3339 end")}),
+                &[],
+            )
+        },
+        plan: cal_list,
+    },
+    NativeTool {
+        server: "gcal",
+        connector: "native:gcal",
+        name: "create_event",
+        title: "Create an event",
+        description: "Create a calendar event. The member approves each one.",
+        write: true,
+        scope: Some(SCOPE_CAL),
+        schema: || {
+            obj(
+                json!({"calendar_id": s("Calendar id; omit for the primary calendar"), "summary": s("Event title"), "start": s("RFC 3339 start"), "end": s("RFC 3339 end"), "description": s("Event notes")}),
+                &["summary", "start", "end"],
+            )
+        },
+        plan: cal_create,
+    },
 ];
 
 fn native(server: &str, tool: &str) -> Option<&'static NativeTool> {
@@ -616,10 +843,11 @@ fn bounded(s: &str, max: usize) -> String {
 /// stream that carries our `id`.
 pub(crate) fn rpc_answer(reply: &UpReply, id: u64) -> Result<Value, String> {
     let body = String::from_utf8_lossy(&reply.body);
-    let is_stream = reply
-        .content_type
-        .as_deref()
-        .is_some_and(|c| c.trim_start().to_ascii_lowercase().starts_with("text/event-stream"));
+    let is_stream = reply.content_type.as_deref().is_some_and(|c| {
+        c.trim_start()
+            .to_ascii_lowercase()
+            .starts_with("text/event-stream")
+    });
     let found = if is_stream {
         body.lines()
             .filter_map(|l| l.strip_prefix("data:"))
@@ -646,7 +874,11 @@ pub(crate) fn rpc_answer(reply: &UpReply, id: u64) -> Result<Value, String> {
 /// How one call ended, for the audit line and the tests.
 #[derive(Clone, Debug, PartialEq, Eq)]
 enum Sent {
-    Ok { status: u16, text: String, truncated: bool },
+    Ok {
+        status: u16,
+        text: String,
+        truncated: bool,
+    },
     Refused(&'static str, String),
 }
 
@@ -676,7 +908,14 @@ fn caller_label(c: &Caller<'_>) -> String {
     format!("gw:{clean}")
 }
 
-fn tool_json(server: &str, name: &str, title: &str, description: &str, schema: Value, write: bool) -> Option<Value> {
+fn tool_json(
+    server: &str,
+    name: &str,
+    title: &str,
+    description: &str,
+    schema: Value,
+    write: bool,
+) -> Option<Value> {
     Some(json!({
         "name": namespaced(server, name)?,
         "title": title,
@@ -710,7 +949,11 @@ pub(crate) fn decode_args(args: &Value) -> Option<Vec<(String, String)>> {
             // Structure is shown as its JSON; it must still fit whole.
             _ => v.to_string(),
         };
-        if shown.len() > 2000 || shown.chars().any(|c| c.is_control() && c != '\n' && c != '\t') {
+        if shown.len() > 2000
+            || shown
+                .chars()
+                .any(|c| c.is_control() && c != '\n' && c != '\t')
+        {
             return None;
         }
         rows.push((k.clone(), shown));
@@ -719,17 +962,36 @@ pub(crate) fn decode_args(args: &Value) -> Option<Vec<(String, String)>> {
 }
 
 /// The card for one call: who is asked of, what runs, where it goes, and every argument.
-pub(crate) fn card_detail(connector: &str, server: &str, tool: &str, write: bool, host: &str, args: &Value) -> CardDetail {
+pub(crate) fn card_detail(
+    connector: &str,
+    server: &str,
+    tool: &str,
+    write: bool,
+    host: &str,
+    args: &Value,
+) -> CardDetail {
     let mut rows = vec![
         ("Connector".to_string(), connector.to_string()),
         ("Tool".to_string(), format!("{server}__{tool}")),
-        ("Kind".to_string(), if write { "write (changes something in the service)" } else { "read" }.to_string()),
+        (
+            "Kind".to_string(),
+            if write {
+                "write (changes something in the service)"
+            } else {
+                "read"
+            }
+            .to_string(),
+        ),
         ("Sends to".to_string(), host.to_string()),
     ];
     match decode_args(args) {
         Some(decoded) => {
             rows.extend(decoded);
-            CardDetail { rows, raw: None, requires_raw_ack: false }
+            CardDetail {
+                rows,
+                raw: None,
+                requires_raw_ack: false,
+            }
         }
         None => CardDetail {
             rows,
@@ -777,7 +1039,10 @@ impl ConnectorTools {
             msg["id"] = json!(id);
         }
         let body = msg.to_string();
-        let mut headers = vec![("Content-Type", "application/json"), ("MCP-Protocol-Version", MCP_VERSION)];
+        let mut headers = vec![
+            ("Content-Type", "application/json"),
+            ("MCP-Protocol-Version", MCP_VERSION),
+        ];
         if let Some(sid) = session {
             headers.push(("Mcp-Session-Id", sid));
         }
@@ -806,7 +1071,13 @@ impl ConnectorTools {
     }
 
     /// Open an MCP session with `s` and run one request in it.
-    fn remote_request(&self, caller: &str, s: &RemoteServer, method: &str, params: Value) -> Result<Value, Sent> {
+    fn remote_request(
+        &self,
+        caller: &str,
+        s: &RemoteServer,
+        method: &str,
+        params: Value,
+    ) -> Result<Value, Sent> {
         let init = self.rpc(
             caller,
             s,
@@ -817,23 +1088,31 @@ impl ConnectorTools {
                 "clientInfo": {"name": "citrate-core", "version": env!("CARGO_PKG_VERSION")}}),
         )?;
         if !(200..300).contains(&init.status) {
-            return Err(Sent::Refused("upstream", format!("the server answered {} to the MCP handshake", init.status)));
+            return Err(Sent::Refused(
+                "upstream",
+                format!("the server answered {} to the MCP handshake", init.status),
+            ));
         }
         rpc_answer(&init, 1).map_err(|e| Sent::Refused("upstream", e))?;
-        let sid = init
-            .session_id
-            .as_deref()
-            .filter(|v| !v.is_empty() && v.len() <= 256 && v.bytes().all(|b| (0x21..=0x7e).contains(&b)));
+        let sid = init.session_id.as_deref().filter(|v| {
+            !v.is_empty() && v.len() <= 256 && v.bytes().all(|b| (0x21..=0x7e).contains(&b))
+        });
         // The server may answer 202 with no body; its status is not this call's result.
         let _ = self.rpc(caller, s, sid, None, "notifications/initialized", json!({}))?;
         let reply = self.rpc(caller, s, sid, Some(2), method, params)?;
         if !(200..300).contains(&reply.status) {
-            return Err(Sent::Refused("upstream", format!("the server answered {}", reply.status)));
+            return Err(Sent::Refused(
+                "upstream",
+                format!("the server answered {}", reply.status),
+            ));
         }
         let truncated = reply.truncated;
         let v = rpc_answer(&reply, 2).map_err(|e| {
             if truncated {
-                Sent::Refused("too_large", "the server's answer was too large to read".into())
+                Sent::Refused(
+                    "too_large",
+                    "the server's answer was too large to read".into(),
+                )
             } else {
                 Sent::Refused("upstream", e)
             }
@@ -872,8 +1151,14 @@ impl ConnectorTools {
                                     .unwrap_or_default();
                                 Some(RemoteTool {
                                     name: n.to_string(),
-                                    title: bounded(t.get("title").and_then(Value::as_str).unwrap_or(n), 120),
-                                    description: bounded(t.get("description").and_then(Value::as_str).unwrap_or(""), 1024),
+                                    title: bounded(
+                                        t.get("title").and_then(Value::as_str).unwrap_or(n),
+                                        120,
+                                    ),
+                                    description: bounded(
+                                        t.get("description").and_then(Value::as_str).unwrap_or(""),
+                                        1024,
+                                    ),
                                     schema: t
                                         .get("inputSchema")
                                         .filter(|x| x.is_object())
@@ -906,8 +1191,21 @@ impl ConnectorTools {
         let mut ready: HashMap<&str, bool> = HashMap::new();
         let mut out: Vec<Value> = NATIVE_TOOLS
             .iter()
-            .filter(|t| *ready.entry(t.connector).or_insert_with(|| self.deps.tokens.ready(t.connector)))
-            .filter_map(|t| tool_json(t.server, t.name, t.title, t.description, (t.schema)(), t.write))
+            .filter(|t| {
+                *ready
+                    .entry(t.connector)
+                    .or_insert_with(|| self.deps.tokens.ready(t.connector))
+            })
+            .filter_map(|t| {
+                tool_json(
+                    t.server,
+                    t.name,
+                    t.title,
+                    t.description,
+                    (t.schema)(),
+                    t.write,
+                )
+            })
             .collect();
         for s in self.remotes() {
             let Ok(tools) = self.remote_tools(&label, &s) else {
@@ -920,7 +1218,14 @@ impl ConnectorTools {
                 }
                 // The server's own words are shown as its words, never as Core's.
                 let description = format!("[{} says] {}", s.name, t.description);
-                out.extend(tool_json(&s.name, &t.name, &t.title, &description, t.schema, write));
+                out.extend(tool_json(
+                    &s.name,
+                    &t.name,
+                    &t.title,
+                    &description,
+                    t.schema,
+                    write,
+                ));
             }
         }
         out
@@ -936,7 +1241,10 @@ impl ConnectorTools {
             }
             seen.push(t.connector);
             let live = self.deps.tokens.ready(t.connector);
-            let count = NATIVE_TOOLS.iter().filter(|x| x.connector == t.connector).count() as u32;
+            let count = NATIVE_TOOLS
+                .iter()
+                .filter(|x| x.connector == t.connector)
+                .count() as u32;
             out.push(ServerReport {
                 connector_id: t.connector.to_string(),
                 live,
@@ -990,7 +1298,11 @@ impl ConnectorTools {
                 host,
             };
             return Some(self.gated(caller, &ask, args_bytes.as_bytes(), || {
-                let bearer = match self.deps.tokens.bearer(t.connector, &plan.url, t.scope, &label) {
+                let bearer = match self
+                    .deps
+                    .tokens
+                    .bearer(t.connector, &plan.url, t.scope, &label)
+                {
                     Ok(b) => b,
                     Err(e) => return Sent::Refused(e.code, e.message),
                 };
@@ -1010,8 +1322,14 @@ impl ConnectorTools {
                 match sent {
                     Err(e) => Sent::Refused("network", e),
                     Ok(r) if r.status == 401 => {
-                        self.deps.tokens.unauthorized(t.connector, r.www_authenticate.as_deref());
-                        Sent::Refused("unauthorized", "the service refused this sign-in; connect it again in Connections".into())
+                        self.deps
+                            .tokens
+                            .unauthorized(t.connector, r.www_authenticate.as_deref());
+                        Sent::Refused(
+                            "unauthorized",
+                            "the service refused this sign-in; connect it again in Connections"
+                                .into(),
+                        )
                     }
                     Ok(r) => {
                         let r = scrub(r, bearer.as_str());
@@ -1024,7 +1342,10 @@ impl ConnectorTools {
                 }
             }));
         }
-        let s = self.remotes().into_iter().find(|s| remote_name(s).is_ok_and(|n| n == server))?;
+        let s = self
+            .remotes()
+            .into_iter()
+            .find(|s| remote_name(s).is_ok_and(|n| n == server))?;
         if !args.is_object() {
             return Some(tool_err("arguments must be a JSON object"));
         }
@@ -1039,7 +1360,9 @@ impl ConnectorTools {
             return Some(tool_err("unknown tool"));
         };
         let write = policy::classify(&s.url, tool, &t.hints) == ToolClass::Write;
-        if let policy::Decision::Blocked(why) = policy::decide(&s.url, tool, &t.hints, s.writes_enabled) {
+        if let policy::Decision::Blocked(why) =
+            policy::decide(&s.url, tool, &t.hints, s.writes_enabled)
+        {
             return Some(tool_err(why));
         }
         let connector = format!("mcp:{}", s.connector_id);
@@ -1053,8 +1376,16 @@ impl ConnectorTools {
             detail: card_detail(&connector, server, tool, write, &host, args),
             host,
         };
-        Some(self.gated(caller, &ask, args_bytes.as_bytes(), || {
-            match self.remote_request(&label, &s, "tools/call", json!({"name": tool, "arguments": args})) {
+        Some(self.gated(
+            caller,
+            &ask,
+            args_bytes.as_bytes(),
+            || match self.remote_request(
+                &label,
+                &s,
+                "tools/call",
+                json!({"name": tool, "arguments": args}),
+            ) {
                 Err(e) => e,
                 Ok(v) => {
                     let failed = v.get("isError").and_then(Value::as_bool) == Some(true);
@@ -1068,21 +1399,35 @@ impl ConnectorTools {
                                 .join("\n")
                         })
                         .filter(|t| !t.is_empty())
-                        .unwrap_or_else(|| v.get("structuredContent").map(Value::to_string).unwrap_or_default());
+                        .unwrap_or_else(|| {
+                            v.get("structuredContent")
+                                .map(Value::to_string)
+                                .unwrap_or_default()
+                        });
                     Sent::Ok {
                         status: if failed { 400 } else { 200 },
                         truncated: text.len() > MAX_RESULT_BYTES,
                         text,
                     }
                 }
-            }
-        }))
+            },
+        ))
     }
 
     /// The HIC decision, the audit line around the effect, and the untrusted result.
-    fn gated(&self, caller: &Caller<'_>, ask: &Ask, args: &[u8], run: impl FnOnce() -> Sent) -> Value {
+    fn gated(
+        &self,
+        caller: &Caller<'_>,
+        ask: &Ask,
+        args: &[u8],
+        run: impl FnOnce() -> Sent,
+    ) -> Value {
         let kind = if ask.write { "action" } else { "read" };
-        let begin = |v| self.deps.audit.begin(caller, &ask.server, &ask.tool, kind, v, args);
+        let begin = |v| {
+            self.deps
+                .audit
+                .begin(caller, &ask.server, &ask.tool, kind, v, args)
+        };
         // Every write asks: a card even where the member's policy would allow it.
         let (seq, card) = match self.deps.approver.decide(caller, ask, ask.write) {
             Pre::Deny(reason) => {
@@ -1096,7 +1441,9 @@ impl ConnectorTools {
                 if let Ok(seq) = begin(AuditVerdict::Deny) {
                     let _ = self.deps.audit.end(seq, "denied");
                 }
-                return tool_err("Not run: a write needs the member's approval card, and none could be opened.");
+                return tool_err(
+                    "Not run: a write needs the member's approval card, and none could be opened.",
+                );
             }
             Pre::Allow => match begin(AuditVerdict::Allow) {
                 Ok(seq) => (seq, None),
@@ -1111,7 +1458,10 @@ impl ConnectorTools {
             let (word, line) = match wait() {
                 CardAnswer::Allowed => ("", ""),
                 CardAnswer::Declined => ("declined", "Not run: the member declined it."),
-                CardAnswer::Expired => ("expired", "Not run: the approval expired before the member answered."),
+                CardAnswer::Expired => (
+                    "expired",
+                    "Not run: the approval expired before the member answered.",
+                ),
             };
             if !word.is_empty() {
                 let _ = self.deps.audit.end(seq, word);
@@ -1120,8 +1470,15 @@ impl ConnectorTools {
         }
         let sent = run();
         let (outcome, reply) = match &sent {
-            Sent::Refused(code, message) => ((*code).to_string(), tool_err(&format!("Not completed: {message}"))),
-            Sent::Ok { status, text, truncated } => {
+            Sent::Refused(code, message) => (
+                (*code).to_string(),
+                tool_err(&format!("Not completed: {message}")),
+            ),
+            Sent::Ok {
+                status,
+                text,
+                truncated,
+            } => {
                 // Whatever came back is outside content: this session now holds some.
                 self.deps.taint.mark(caller.session);
                 let ok = (200..300).contains(status);
@@ -1132,7 +1489,11 @@ impl ConnectorTools {
                     body.push_str("\n[The reply was longer than Core passes on and was cut here.]");
                 }
                 (
-                    if ok { "ok".to_string() } else { format!("http_{status}") },
+                    if ok {
+                        "ok".to_string()
+                    } else {
+                        format!("http_{status}")
+                    },
                     json!({
                         "content": [{"type": "text", "text": body}],
                         "structuredContent": {"connector": ask.connector, "tool": ask.tool, "status": status,
@@ -1144,7 +1505,9 @@ impl ConnectorTools {
         };
         match self.deps.audit.end(seq, &outcome) {
             Ok(()) => reply,
-            Err(_) => tool_err("The call ran, but its end could not be recorded, so its result is withheld."),
+            Err(_) => tool_err(
+                "The call ran, but its end could not be recorded, so its result is withheld.",
+            ),
         }
     }
 }
@@ -1159,7 +1522,11 @@ fn scrub(mut r: UpReply, bearer: &str) -> UpReply {
         let text = String::from_utf8_lossy(&r.body).replace(bearer, REDACTED);
         r.body = text.into_bytes();
     }
-    for h in [&mut r.www_authenticate, &mut r.session_id, &mut r.content_type] {
+    for h in [
+        &mut r.www_authenticate,
+        &mut r.session_id,
+        &mut r.content_type,
+    ] {
         if h.as_deref().is_some_and(|v| v.contains(bearer)) {
             *h = None;
         }

@@ -273,12 +273,9 @@ impl Cards {
         now_ms: u64,
     ) -> Result<(), String> {
         let mut open = self.lock();
-        let needs_ack = open.get(card_id).is_some_and(|p| {
-            p.view
-                .detail
-                .as_ref()
-                .is_some_and(|d| d.requires_raw_ack)
-        });
+        let needs_ack = open
+            .get(card_id)
+            .is_some_and(|p| p.view.detail.as_ref().is_some_and(|d| d.requires_raw_ack));
         if allow && needs_ack && !raw_ack {
             return Err(RAW_ACK_NEEDED.into());
         }

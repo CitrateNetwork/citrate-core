@@ -35,7 +35,9 @@ pub(crate) fn refused_answer(ips: &[std::net::IpAddr]) -> Option<&'static str> {
         return Some("the service's address could not be found");
     }
     if ips.iter().any(|ip| !is_global_ip(*ip)) {
-        return Some("the service's name answers with an address that is not public, so nothing was sent");
+        return Some(
+            "the service's name answers with an address that is not public, so nothing was sent",
+        );
     }
     None
 }
@@ -73,7 +75,8 @@ impl Upstream for PinnedHttps {
         if let Some(why) = refused_answer(&ips) {
             return Err(why.to_string());
         }
-        let left = remaining(deadline).map_err(|_| "the service did not answer in time".to_string())?;
+        let left =
+            remaining(deadline).map_err(|_| "the service did not answer in time".to_string())?;
         let config = ureq::Agent::config_builder()
             .https_only(true)
             .max_redirects(0)
@@ -85,7 +88,9 @@ impl Upstream for PinnedHttps {
         let agent = ureq::Agent::with_parts(
             config,
             ureq::unversioned::transport::DefaultConnector::new(),
-            crate::fl_collect::PinnedResolver(crate::fl_collect::pinned_socket_addrs(req.url, &ips)),
+            crate::fl_collect::PinnedResolver(crate::fl_collect::pinned_socket_addrs(
+                req.url, &ips,
+            )),
         );
         let auth = zeroize::Zeroizing::new(format!("Bearer {}", req.bearer));
         let sent = match req.method {

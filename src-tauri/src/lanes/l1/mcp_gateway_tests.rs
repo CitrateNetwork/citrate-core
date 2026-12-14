@@ -1612,7 +1612,10 @@ fn connector_tools_reach_a_published_session_only_and_run_through_their_own_gate
     // A node tool still answers as before, and is not recorded as a connector call.
     let before = w.audit.lines.lock().unwrap().len();
     let reads = offered_reads();
-    let node = ask(&namespaced(NODE_SERVER, &reads[0]).expect("name"), json!({}));
+    let node = ask(
+        &namespaced(NODE_SERVER, &reads[0]).expect("name"),
+        json!({}),
+    );
     assert!(node.get("result").is_some() || node.get("error").is_some());
     assert_eq!(w.audit.lines.lock().unwrap().len(), before);
 }

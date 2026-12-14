@@ -73,16 +73,11 @@ impl Tokens for AppTokens {
     }
 
     fn ready(&self, connector: &str) -> bool {
-        matches!(
-            bearer::with_app(&self.0, |b| b.ready(connector)),
-            Ok(Ok(_))
-        )
+        matches!(bearer::with_app(&self.0, |b| b.ready(connector)), Ok(Ok(_)))
     }
 
     fn unauthorized(&self, connector: &str, www_authenticate: Option<&str>) {
-        let _ = bearer::with_app(&self.0, |b| {
-            b.on_unauthorized(connector, www_authenticate)
-        });
+        let _ = bearer::with_app(&self.0, |b| b.on_unauthorized(connector, www_authenticate));
     }
 }
 
@@ -378,7 +373,10 @@ mod tests {
 
     #[test]
     fn a_chat_session_key_is_the_agent_and_a_plain_id() {
-        assert_eq!(hermes_session_key("s-1_a.b").as_deref(), Ok("hermes:s-1_a.b"));
+        assert_eq!(
+            hermes_session_key("s-1_a.b").as_deref(),
+            Ok("hermes:s-1_a.b")
+        );
         for bad in ["", "a b", "a:b", "a/b", "a\n", &"x".repeat(65)] {
             assert!(hermes_session_key(bad).is_err(), "{bad:?}");
         }
@@ -418,7 +416,10 @@ mod tests {
         assert!(action_request(&caller, &ask)
             .summary
             .ends_with("[this session has read outside content]"));
-        let read = Ask { write: false, ..ask };
+        let read = Ask {
+            write: false,
+            ..ask
+        };
         assert_eq!(action_request(&caller, &read).class, ActionClass::McpRead);
     }
 
