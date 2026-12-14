@@ -32,7 +32,23 @@ export const TRIPLE = "x86_64-unknown-linux-gnu";
 const ROOT = path.join(path.dirname(fileURLToPath(import.meta.url)), "..", "..");
 const DATA = [/^skills-bundle-[0-9a-f]{12}\.tar\.gz$/, /^bge-base-en-v1\.5-f16\.gguf$/, /^bge-base-en-v1\.5\.tar\.gz$/, /^knowledge-corpus\.tar\.gz$/];
 
-const json = (root, rel) => JSON.parse(fs.readFileSync(path.join(root, rel), "utf8"));
+/** Reads a repo JSON file without rounding an integer (#1684): release/network-cut.json carries
+ *  validator_activation_height = u64::MAX, which a plain JSON.parse reads as a nearby double. An
+ *  integer a double cannot hold exactly comes back as a BigInt made from its own digits (the
+ *  reviver's source text, Node 22+); a number that cannot be read exactly and is not plain digits
+ *  throws, and so does a runtime without the source text. Every other value is what JSON.parse
+ *  gives. (scripts/ci/lq/chain-touch.mjs has the same reader; that file runs alone, as one file
+ *  taken from the default branch, so it cannot share a module.) */
+export function readJson(root, rel) {
+  return JSON.parse(fs.readFileSync(path.join(root, rel), "utf8"), (_key, v, ctx) => {
+    if (typeof v !== "number" || Number.isSafeInteger(v) || (Number.isFinite(v) && !Number.isInteger(v))) return v;
+    const src = ctx && typeof ctx.source === "string" ? ctx.source : null;
+    if (src === null) throw new Error(`${rel}: a JSON integer above 2^53 cannot be read exactly on this Node (needs Node 22+)`);
+    if (!/^-?[0-9]+$/.test(src)) throw new Error(`${rel}: JSON number ${src.slice(0, 40)} cannot be read exactly`);
+    return BigInt(src);
+  });
+}
+const json = readJson;
 
 export function pins(root = ROOT) {
   const m = new Map();
