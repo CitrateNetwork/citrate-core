@@ -3380,3 +3380,194 @@ fn agent_precompile_tools_encode_and_decode_without_touching_the_node() {
     // A fork precompile is not in the callable table: precompile_call refuses it.
     assert!(crate::node_mcp_tools::precompile_at(&crate::node_mcp_tools::precompile_address(0x0121)).is_none());
 }
+
+// ---------------------------------------------------------------------------
+// 0.6.2 hardening: the built-in agent's connect token is bound to its first holder
+// ---------------------------------------------------------------------------
+
+fn holder(v: u8) -> (&'static str, String) {
+    ("X-Citrate-Holder", hex::encode([v; 32]))
+}
+
+/// `tools/list` and one `pin_add` call for `token` with the extra `headers`: (the list, the call).
+fn list_and_write(sv: &Served, token: &str, extra: &[(&'static str, String)]) -> (String, String) {
+    let mut h = vec![auth(token), json_ct()];
+    h.extend(extra.iter().cloned());
+    let (st, hdrs, _) = http(sv.port, "POST", &h, &init_body());
+    assert_eq!(st, 200);
+    h.push(("Mcp-Session-Id", hdrs.get("mcp-session-id").cloned().unwrap_or_default()));
+    let (_, _, list) = http(
+        sv.port,
+        "POST",
+        &h,
+        &json!({"jsonrpc": "2.0", "id": 2, "method": "tools/list"}).to_string(),
+    );
+    let (_, _, call) = http(
+        sv.port,
+        "POST",
+        &h,
+        &json!({"jsonrpc": "2.0", "id": 3, "method": "tools/call", "params": {"name": "pin_add", "arguments": {"cid": "bafyabc"}}}).to_string(),
+    );
+    (list, call)
+}
+
+#[test]
+fn the_built_in_agents_token_keeps_its_full_scope_only_for_its_first_holder() {
+    let sv = serve();
+    let h = sv.state.hermes_token(None).expect("issue").expose().to_string();
+    // The first holder (the shim core's own agent starts) is offered the write tools.
+    let (list, _) = list_and_write(&sv, &h, &[holder(1)]);
+    assert!(list.contains("\"tx_propose\"") && list.contains("\"chain_head\""), "{list}");
+    // The same token from any other holder, or with no holder value, has the read tools only:
+    // no write tool is listed, a write call is refused, and nothing is queued for the member.
+    for other in [vec![holder(2)], vec![], vec![("X-Citrate-Holder", "zz".to_string())]] {
+        let (list, call) = list_and_write(&sv, &h, &other);
+        assert!(list.contains("\"chain_head\""), "{list}");
+        assert!(!list.contains("\"tx_propose\"") && !list.contains("\"pin_add\""), "{list}");
+        assert!(call.contains("limited to the read tools"), "{call}");
+        assert!(!call.contains("HIC gate"), "the write gate is never reached: {call}");
+    }
+    assert_eq!(sv.state.status().pending_requests, 0);
+    // The first holder still has its scope afterwards.
+    let (list, _) = list_and_write(&sv, &h, &[holder(1)]);
+    assert!(list.contains("\"tx_propose\""), "{list}");
+    sv.state.stop();
+}
+
+#[test]
+fn a_member_token_is_not_bound_to_a_holder() {
+    let sv = serve();
+    for extra in [vec![], vec![holder(1)], vec![holder(2)]] {
+        let (list, _) = list_and_write(&sv, &sv.token, &extra);
+        assert!(list.contains("\"tx_propose\""), "{list}");
+    }
+    sv.state.stop();
+}
+
+#[test]
+fn a_newly_issued_built_in_token_binds_its_own_first_holder() {
+    let sv = serve();
+    let first = sv.state.hermes_token(None).expect("issue").expose().to_string();
+    let (list, _) = list_and_write(&sv, &first, &[holder(1)]);
+    assert!(list.contains("\"tx_propose\""), "{list}");
+    // A start of the agent issues a new token (the old one is revoked): its own first holder
+    // binds, whatever held the earlier one.
+    let second = sv.state.hermes_token(None).expect("issue").expose().to_string();
+    assert_ne!(first, second);
+    let (list, _) = list_and_write(&sv, &second, &[holder(7)]);
+    assert!(list.contains("\"tx_propose\""), "{list}");
+    let (list, _) = list_and_write(&sv, &second, &[holder(1)]);
+    assert!(!list.contains("\"tx_propose\""), "{list}");
+    sv.state.stop();
+}
+
+#[test]
+fn the_token_store_binds_only_in_memory_tokens_and_only_a_well_formed_holder() {
+    use crate::node_mcp_token::HolderScope;
+    let store = TokenStore::in_memory();
+    let member = store.issue("Claude Code", 1).expect("issue");
+    let built_in = store
+        .issue_ephemeral(crate::hermes_mcp::HERMES_NODE_TOKEN_LABEL, false, 1)
+        .expect("issue");
+    let a = hex::encode([1u8; 32]);
+    let b = hex::encode([2u8; 32]);
+    assert_eq!(store.holder_scope(&member.id, None), HolderScope::NotBound);
+    assert_eq!(store.holder_scope(&member.id, Some(&a)), HolderScope::NotBound);
+    // No value, a short one, a long one and one that is not hex never bind and never match.
+    for bad in [None, Some(""), Some("abcd"), Some(&format!("{a}00")[..]), Some(&"g".repeat(64)[..])] {
+        assert_eq!(store.holder_scope(&built_in.id, bad), HolderScope::Other, "{bad:?}");
+    }
+    assert_eq!(store.holder_scope(&built_in.id, Some(&a)), HolderScope::Holder);
+    assert_eq!(store.holder_scope(&built_in.id, Some(&b)), HolderScope::Other);
+    assert_eq!(store.holder_scope(&built_in.id, Some(&a.to_uppercase())), HolderScope::Holder);
+    // What the server acts on: the first holder keeps the token's own label and scope; any other
+    // presenter is a read-only caller under another label, so nothing it does can carry the
+    // built-in agent's name.
+    let label = crate::hermes_mcp::HERMES_NODE_TOKEN_LABEL;
+    let mine = store.verify_held(&built_in.connect_token, Some(&a), 2).expect("live");
+    assert_eq!((mine.label.as_str(), mine.read_only), (label, false));
+    let theirs = store.verify_held(&built_in.connect_token, Some(&b), 2).expect("live");
+    assert_eq!(
+        (theirs.label.as_str(), theirs.read_only, theirs.id == mine.id),
+        (crate::node_mcp_token::OTHER_HOLDER_LABEL, true, true)
+    );
+    let full = store.verify_held(&member.connect_token, None, 2).expect("live");
+    assert_eq!((full.label.as_str(), full.read_only), ("Claude Code", false));
+    assert!(store.verify_held("cnmcp_nope", Some(&a), 2).is_none());
+    // Revoking the token forgets its holder.
+    assert!(store.revoke(&built_in.id).expect("revoke"));
+    assert_eq!(store.holder_scope(&built_in.id, Some(&a)), HolderScope::NotBound);
+}
+
+/// Records every request's headers and answers like a server that proves its identity.
+struct HolderRecorder {
+    token: String,
+    seen: std::sync::Mutex<Vec<HashMap<String, String>>>,
+}
+
+impl crate::node_mcp_http::ShimTransport for HolderRecorder {
+    fn post(
+        &self,
+        body: &str,
+        headers: &[(String, String)],
+    ) -> Result<(u16, HashMap<String, String>, String), String> {
+        let h: HashMap<String, String> = headers
+            .iter()
+            .map(|(k, v)| (k.to_ascii_lowercase(), v.clone()))
+            .collect();
+        let mut out = HashMap::new();
+        if let Some(ch) = h.get(crate::node_mcp_http::IDENTITY_CHALLENGE_HEADER) {
+            let mut nonce = [0u8; 32];
+            hex::decode_to_slice(ch, &mut nonce).map_err(|e| e.to_string())?;
+            out.insert(
+                crate::node_mcp_http::IDENTITY_HEADER.to_string(),
+                crate::node_mcp_token::identity_proof_for(&self.token, &nonce),
+            );
+            self.seen.lock().map_err(|e| e.to_string())?.push(h);
+            return Ok((204, out, String::new()));
+        }
+        self.seen.lock().map_err(|e| e.to_string())?.push(h);
+        let id = serde_json::from_str::<Value>(body)
+            .ok()
+            .and_then(|v| v.get("id").cloned())
+            .unwrap_or(Value::Null);
+        Ok((200, out, json!({"jsonrpc": "2.0", "id": id, "result": {}}).to_string()))
+    }
+}
+
+#[test]
+fn the_stdio_shim_presents_one_holder_value_per_process_only_with_the_token() {
+    let run = || {
+        let t = HolderRecorder {
+            token: "cnmcp_test".into(),
+            seen: Default::default(),
+        };
+        let input = format!(
+            "{}\n{}\n",
+            json!({"jsonrpc": "2.0", "id": 1, "method": "ping"}),
+            json!({"jsonrpc": "2.0", "id": 2, "method": "ping"})
+        );
+        let mut out: Vec<u8> = Vec::new();
+        assert_eq!(run_stdio_shim(std::io::Cursor::new(input), &mut out, &t, "cnmcp_test"), 0);
+        t.seen.into_inner().expect("seen")
+    };
+    let seen = run();
+    let with_token: Vec<_> = seen.iter().filter(|h| h.contains_key("authorization")).collect();
+    assert_eq!(with_token.len(), 2);
+    let value = with_token[0].get("x-citrate-holder").cloned().expect("a holder value");
+    assert_eq!(value.len(), 64);
+    assert!(value.bytes().all(|b| b.is_ascii_hexdigit()));
+    assert!(with_token.iter().all(|h| h.get("x-citrate-holder") == Some(&value)));
+    // The identity challenge carries neither the token nor the holder value.
+    assert!(seen
+        .iter()
+        .filter(|h| !h.contains_key("authorization"))
+        .all(|h| !h.contains_key("x-citrate-holder")));
+    // Another process (another run) draws another value.
+    let again = run();
+    let other = again
+        .iter()
+        .find_map(|h| h.get("x-citrate-holder").cloned())
+        .expect("a holder value");
+    assert_ne!(value, other);
+}
