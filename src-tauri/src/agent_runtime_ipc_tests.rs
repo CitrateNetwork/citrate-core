@@ -1702,6 +1702,18 @@ fn codex_config_at(level: HicLevel, route: bool) -> Result<String, String> {
     Ok(std::fs::read_to_string(homes.home(&id).join(".codex/config.toml")).unwrap())
 }
 
+// ACP-LOCALFIX (0.6.2, inventory A-11): Codex 0.177.3 offers its model the hosted web_search tool
+// unless its config says otherwise. Core's proxy carries function tools only and refuses a
+// request that holds a hosted one, so Core's config switches it off, with or without a route.
+#[test]
+fn codex_config_switches_the_hosted_web_search_tool_off() {
+    for route in [true, false] {
+        let cfg = codex_config_at(HicLevel::ApproveEach, route).unwrap();
+        let top = cfg.split("\n[").next().unwrap_or("");
+        assert!(top.lines().any(|l| l == "web_search = \"disabled\""), "a top-level key, route {route}: {cfg}");
+    }
+}
+
 #[test]
 fn codex_config_carries_the_hic_policy_and_analytics_off_at_every_level() {
     for (level, sandbox) in [
