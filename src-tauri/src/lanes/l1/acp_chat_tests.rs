@@ -181,8 +181,9 @@ fn a_failed_start_names_the_reason_and_a_bounded_redacted_tail() {
 // --- REVIEWER-T on #1636 (review 6271742367), non-blocking notes done in #1642. ---
 
 /// The six commands the webview can reach, by name.
-const COMMANDS: [&str; 7] = [
+const COMMANDS: [&str; 8] = [
     "agent_runtimes_list",
+    "agent_session_list",
     "agent_session_new",
     "agent_session_prompt",
     "agent_session_cancel",
