@@ -15,6 +15,8 @@
 //
 // Policy stays in the shared code, not here: joinIntent refuses until payouts open (G-SEC) and
 // refuses a full or closed offer; core's payouts gate replaces its payouts check when it lands.
+// The build's join gate (joinAvailability.ts flJoinAvailable, the one the Join button follows) is
+// read here too, so the tool never proposes a join the button would not.
 // Matching is never by amount (rankMatches). On r1007 WorkMarket is not pinned, so both tools say
 // "Group rounds not live yet" from the data and read nothing else.
 //
@@ -24,6 +26,7 @@
 import { NOT_AVAILABLE, ROUNDS_NOT_LIVE, type FlNetworkState } from "../fl/networkState";
 import { hiddenWords, matchOffer, rankMatches, splitOffers, type MachineFacts, type MarketView, type OfferView } from "../fl/market";
 import { joinIntent } from "../fl/Matches";
+import { flJoinAvailable, JOIN_NEXT_UPDATE } from "../fl/joinAvailability";
 import type { WorkerTerms } from "../fl/workerTerms";
 import { saltText } from "../fl/format";
 import { fenceUntrusted } from "./untrusted";
@@ -50,6 +53,9 @@ export interface FlMarketDeps {
   machine: () => Promise<MachineFacts>;
   /** Opens the wallet review for exactly this call (store.proposeContractCall). */
   propose: (intent: JoinIntent) => Promise<unknown>;
+  /** Whether this build can send the join on this network; defaults to flJoinAvailable() for the
+   *  active profile, the gate the Join button follows (joinAvailability.ts). */
+  joinAvailable?: boolean;
 }
 
 export interface FlMarketOutcome {
@@ -155,6 +161,9 @@ async function joinPropose(args: Record<string, unknown>, deps: FlMarketDeps): P
   const { terms, machine } = await context(deps);
   const m = matchOffer(o, terms, machine);
   if (!m.joinable) return { status: "ok", result: `Offer ${id} is not one this machine can join. ${m.whyLabel} ${m.why} Nothing was proposed.` };
+  // The same build gate as the Join button (Matches, GroupRoundsCard, RoundCards): where the
+  // button is disabled, the tool proposes nothing either.
+  if (!(deps.joinAvailable ?? flJoinAvailable())) return { status: "ok", result: `Offer ${id} cannot be joined from here yet: ${JOIN_NEXT_UPDATE}. Nothing was proposed.` };
   let intent: JoinIntent;
   try {
     intent = joinIntent(o, net);
