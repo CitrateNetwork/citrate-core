@@ -49,6 +49,7 @@ import { LinkMachineSheet } from "../net/LinkMachineSheet";
 import { flag } from "../shell/flags";
 import { useHighControl } from "../shell/highControl";
 import { MachinesView } from "../net/MachinesView";
+import { FirewallCheck } from "../net/FirewallCheck";
 import { capacityModel, eligibilityModel, hardwareLine, peersRead, type ProbeReading, type RoundRequirements } from "./clusterBoard";
 import { Card, Chip, Eyebrow, KV, Note, Unknown, type KVRow } from "../fl/primitives";
 import { useFlNetworkState, type UseFlNetworkStateOptions } from "../fl/useFlNetworkState";
@@ -439,6 +440,14 @@ export function Cluster({ store, s, fleet, requirements = null, desktop = BRIDGE
         {connectChoice && (
           <div className="surface" style={{ padding: "12px 16px" }}>
             <MachinesView net={bridge.net} />
+          </div>
+        )}
+
+        {/* L7-WP04d: what this machine's firewall says about the ports other machines reach it on
+            (core `net_firewall_hints`, read-only; read only when the member asks). */}
+        {desktop && (
+          <div className="surface" style={{ padding: "12px 16px" }}>
+            <FirewallCheck net={bridge.net} />
           </div>
         )}
 
