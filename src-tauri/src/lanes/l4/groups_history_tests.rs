@@ -866,7 +866,10 @@ fn a_removal_that_fails_stays_owed_and_is_done_by_the_retry() {
     assert!(s.erase(None).is_err());
     assert!(owed(&dir).exists(), "a failed removal is still owed");
     assert!(file(&dir, G1).exists());
-    assert!(s.load(G1, None, 10).is_err(), "and the history stays closed");
+    assert!(
+        s.load(G1, None, 10).is_err(),
+        "and the history stays closed"
+    );
     // The retry (the next start, or the member asking again) finishes it.
     assert_eq!(s.settle_removal(), Ok(true));
     assert!(kr.inner.raw().is_none() && !file(&dir, G1).exists() && !owed(&dir).exists());
@@ -883,7 +886,10 @@ fn erase_all_clears_the_owed_record_only_after_everything_is_gone() {
     std::fs::create_dir(file(&dir, G3)).unwrap();
     s.mark_removal_owed().unwrap();
     assert!(s.erase(None).is_err());
-    assert!(owed(&dir).exists(), "not everything is gone, so it is still owed");
+    assert!(
+        owed(&dir).exists(),
+        "not everything is gone, so it is still owed"
+    );
     std::fs::remove_dir(file(&dir, G3)).unwrap();
     s.erase(None).unwrap();
     assert!(!owed(&dir).exists() && kr.raw().is_none());
@@ -900,7 +906,11 @@ fn a_removal_that_was_called_off_leaves_the_history_open() {
     s.clear_removal_owed().unwrap();
     assert_eq!(all(&s, G1).len(), 1);
     assert_eq!(s.settle_removal(), Ok(false));
-    assert_eq!(all(&s, G1).len(), 1, "settling with nothing owed removes nothing");
+    assert_eq!(
+        all(&s, G1).len(),
+        1,
+        "settling with nothing owed removes nothing"
+    );
 }
 
 #[test]
@@ -1013,7 +1023,11 @@ fn erase_all_forgets_whose_history_it_was() {
     s.append(G1, vec![msg("m1", SECRET, 10)]).unwrap();
     s.erase(None).unwrap();
     assert!(!dir.join("member").exists());
-    assert_eq!(s.claim(MEMBER_B), Ok(Claim::Kept), "nothing was left to remove");
+    assert_eq!(
+        s.claim(MEMBER_B),
+        Ok(Claim::Kept),
+        "nothing was left to remove"
+    );
 }
 
 #[test]
