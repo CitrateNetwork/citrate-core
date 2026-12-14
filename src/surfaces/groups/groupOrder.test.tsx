@@ -22,6 +22,7 @@ import { freshState } from "../../shell/state";
 import { groupsSlice, reloadMessages } from "../../shell/slices/groups";
 import type { Store } from "../../shell/store";
 import type { Group, GroupMember, GroupMessage } from "../../bridge/domains";
+import { contrast, cssBlock, parseColor } from "../../a11y/contrastMath";
 
 // L4-WP11: a message whose rendering throws (the marker below) must stay inside its boundary.
 vi.mock("../../components/Markdown", async (orig) => {
@@ -99,8 +100,12 @@ const shownTexts = () =>
     return (c.textContent ?? "").trim();
   });
 const arrive = async (m: GroupMessage) => {
-  vi.spyOn(bridge.groups, "messages").mockResolvedValue([m]);
+  const mailbox = vi.spyOn(bridge.groups, "messages").mockResolvedValue([m]);
   await act(async () => reloadMessages(GROUP.id));
+  // A mailbox is drained by the read: the next one finds it empty. Left answering `m` for every
+  // group, the component's own 4 s read would deliver it again, into whichever group is open by
+  // then, and a test that takes longer than 4 s on a loaded host would see it there.
+  mailbox.mockResolvedValue([]);
 };
 
 /** jsdom has no layout: give the thread a height of ITEM_PX per message, a 600 px pane and a
@@ -288,6 +293,62 @@ describe("0.6.2: newest at the bottom, composer at the bottom", { timeout: 30_00
     expect(jump()).toBeNull();
   });
 
+  it("a_slow_run_of_the_switch_does_not_deliver_the_first_groups_message_into_the_second", { timeout: 120_000 }, async () => {
+    // The same steps as the test above, with more than 4 s of wall clock between the arrival and
+    // the switch (what a loaded host does on its own): the component's 4 s read runs in the second
+    // group and must find nothing there that belongs to the first.
+    const OTHER: Group = { ...GROUP, id: "g-other", name: "Second Lab" };
+    const others = Array.from({ length: 70 }, (_, i) => ({ ...msg("o" + (i + 1), DANA, "o" + (i + 1), i + 1), groupId: OTHER.id }));
+    seed(many(60));
+    vi.spyOn(bridge.groups, "list").mockResolvedValue([GROUP, OTHER]);
+    groupsSlice.set({ groups: [GROUP, OTHER], history: { [GROUP.id]: many(60), [OTHER.id]: others } });
+    // Only the interval is faked: rendering and the follow keep their real clocks.
+    vi.useFakeTimers({ toFake: ["setInterval", "clearInterval"] });
+    try {
+      const l = await open();
+      await l.readAt(1200);
+      await arrive(msg("61", DANA, "m61", 61));
+      await act(async () => groupsSlice.set({ selectedId: OTHER.id, messages: others }));
+      // Three of the component's reads go by in the second group.
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(13_000);
+      });
+      expect(shownTexts()).toHaveLength(50);
+      expect(shownTexts()[49]).toBe("o70");
+      expect(shownTexts()).not.toContain("m61");
+      await act(async () => groupsSlice.set({ messages: [...others, { ...msg("o71", DANA, "o71", 71), groupId: OTHER.id }] }));
+      expect(shownTexts()[50]).toBe("o71");
+      expect(l.top()).toBe(51 * ITEM_PX);
+      expect(jump()).toBeNull();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  // Draws 120 messages several times: give it room on a loaded runner.
+  it("a_floor_that_left_the_window_keeps_the_page_the_reader_loaded", { timeout: 120_000 }, async () => {
+    seed(many(120));
+    const l = await open();
+    // Load older twice: the whole 120 are shown and the floor is the oldest message.
+    await l.readAt(0);
+    await act(async () => btn("Load older messages")!.click());
+    await l.readAt(0);
+    await act(async () => btn("Load older messages")!.click());
+    expect(shownTexts()).toHaveLength(120);
+    expect(shownTexts()[0]).toBe("m1");
+    await l.readAt(0);
+    // A message arrives and the memory window drops its oldest item, which was the floor.
+    const next = [...many(120).slice(1), msg("121", DANA, "m121", 121)];
+    await act(async () => groupsSlice.set({ messages: next, history: { [GROUP.id]: next } }));
+    // Not the newest 50: everything still in the window stays on screen above the reader.
+    expect(shownTexts()).toHaveLength(120);
+    expect(shownTexts()[0]).toBe("m2");
+    expect(shownTexts()[119]).toBe("m121");
+    // They are reading, so the arrival is counted on the control and nothing is followed.
+    expect(jump()!.textContent).toBe("1 new message");
+    expect(l.top()).toBe(0);
+  });
+
   it("jump_scrolls_to_bottom_smooth_or_instant_under_reduced_motion", async () => {
     seed(many(60));
     const l = await open();
@@ -354,6 +415,54 @@ describe("0.6.2: newest at the bottom, composer at the bottom", { timeout: 30_00
     // scrolled back up in WebKit).
     expect(css).toMatch(/\.grp-thread-scroll > :first-child \{ margin-top: auto; \}/);
     expect(css.match(/\.grp-thread-scroll \{[^}]*\}/)?.[0] ?? "").not.toMatch(/justify-content/);
+  });
+
+  it("thread_focus_ring_meets_three_to_one_on_every_surface_in_both_registers", () => {
+    const groupsCss = readFileSync(join(__dirname, "groups.css"), "utf8");
+    const tokensCss = readFileSync(join(__dirname, "..", "..", "styles", "tokens.css"), "utf8");
+    // The ring's colour, as written in the rule.
+    const head = ".grp-thread-scroll:focus-visible {";
+    const at = groupsCss.indexOf(head);
+    expect(at).toBeGreaterThanOrEqual(0);
+    const rule = groupsCss.slice(at + head.length, groupsCss.indexOf("}", at));
+    const lead = "outline: 2px solid ";
+    const from = rule.indexOf(lead);
+    expect(from).toBeGreaterThanOrEqual(0);
+    const written = rule.slice(from + lead.length, rule.indexOf(";", from)).trim();
+    expect(written).toBe("var(--focus-color, var(--accent-deep))");
+    // Resolve var(--name, fallback) against a register's tokens: the token when the register
+    // defines it, else the fallback.
+    const resolve = (value: string, tokens: Record<string, string>, depth = 0): string => {
+      const v = value.trim();
+      if (!v.startsWith("var(") || depth > 8) return v;
+      const inner = v.slice(4, v.lastIndexOf(")"));
+      const comma = inner.indexOf(",");
+      const name = (comma < 0 ? inner : inner.slice(0, comma)).trim();
+      const fallback = comma < 0 ? "" : inner.slice(comma + 1);
+      const hit = tokens[name];
+      if (hit !== undefined) return resolve(hit, tokens, depth + 1);
+      expect(fallback, `${name} has no value and no fallback`).not.toBe("");
+      return resolve(fallback, tokens, depth + 1);
+    };
+    const charter = cssBlock(tokensCss, ':root,\n[data-register="charter"]');
+    const instrument = { ...charter, ...cssBlock(tokensCss, '[data-register="instrument"] {') };
+    const NON_TEXT = 3; // WCAG 2.2 SC 1.4.11, a focus indicator against what it sits on
+    const seen: Record<string, number> = {};
+    for (const [register, tokens] of [["charter", charter], ["instrument", instrument]] as const) {
+      const ring = parseColor(resolve(written, tokens));
+      expect(ring[3], `${register}: the ring colour is opaque`).toBe(1);
+      for (const srf of ["--srf-0", "--srf-1", "--srf-2"]) {
+        const ratio = contrast(ring, parseColor(tokens[srf]));
+        seen[`${register} ${srf}`] = Math.round(ratio * 100) / 100;
+        expect(ratio, `${register}: ring ${resolve(written, tokens)} on ${srf} ${tokens[srf]}`).toBeGreaterThanOrEqual(NON_TEXT);
+      }
+    }
+    // The measured ratios, so a token change that moves them is seen here.
+    expect(seen["charter --srf-0"]).toBeCloseTo(4.02, 1);
+    // What the rule must not go back to: the brand lime on the light surfaces is under 3:1.
+    for (const srf of ["--srf-0", "--srf-1", "--srf-2"]) {
+      expect(contrast(parseColor(charter["--accent"]), parseColor(charter[srf]))).toBeLessThan(NON_TEXT);
+    }
   });
 
   it("history_load_is_not_news", async () => {
