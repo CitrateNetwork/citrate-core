@@ -22,6 +22,11 @@
 .grp-composer { padding: 10px 22px 14px; border-top: 1px solid var(--line-1); display: flex; flex-direction: column; gap: 6px; flex-shrink: 0; }
 .grp-thread-status { padding: 8px 22px; border-top: 1px solid var(--line-1); display: flex; flex-direction: column; gap: 6px; flex-shrink: 0; }
 .grp-load-older { align-self: center; flex-shrink: 0; }
+/* L4-WP22b: a group's unread count in the list, and the line above the first unread message in
+   the thread (register tokens only). */
+.grp-unread { flex-shrink: 0; min-width: 18px; padding: 1px 6px; box-sizing: border-box; border-radius: 999px; background: var(--accent); color: var(--on-accent); font-size: 11px; font-weight: 600; line-height: 16px; text-align: center; }
+.grp-new-since { display: flex; align-items: center; gap: 10px; flex-shrink: 0; color: var(--accent-text); font-size: 11px; font-weight: 600; }
+.grp-new-since::before, .grp-new-since::after { content: ""; flex: 1; height: 1px; background: var(--accent); opacity: 0.5; }
 /* The thread is a focusable region (arrows, Page Up and Down, Home, End scroll it): its focus
    ring sits inside the pane, where the column does not clip it. */
 .grp-thread-scroll:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; }
