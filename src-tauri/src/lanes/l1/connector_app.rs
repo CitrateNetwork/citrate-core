@@ -247,9 +247,7 @@ impl Taint for AppTaint {
 /// Whether a readiness answer from the bearer seam means the connection exists. `None`: it
 /// cannot be told now (the app is starting or shutting down). A locked vault, a lapsed token or
 /// a missing Citrate session still mean a connection the member made.
-fn connection_exists<T>(
-    answer: Result<Result<T, BearerRefusal>, BearerRefusal>,
-) -> Option<bool> {
+fn connection_exists<T>(answer: Result<Result<T, BearerRefusal>, BearerRefusal>) -> Option<bool> {
     match answer {
         Err(_) | Ok(Err(BearerRefusal::Unavailable)) => None,
         Ok(Ok(_)) => Some(true),
@@ -562,9 +560,17 @@ mod tests {
         let ids = native_connectors();
         assert_eq!(
             ids,
-            ["native:gcal", "native:gdrive", "native:github", "native:gsheets", "native:notion"]
+            [
+                "native:gcal",
+                "native:gdrive",
+                "native:github",
+                "native:gsheets",
+                "native:notion"
+            ]
         );
-        assert!(ids.iter().all(|c| super::super::connector_reads::valid_connector(c)));
+        assert!(ids
+            .iter()
+            .all(|c| super::super::connector_reads::valid_connector(c)));
     }
 
     #[test]

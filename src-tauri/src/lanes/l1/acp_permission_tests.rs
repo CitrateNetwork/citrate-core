@@ -485,7 +485,10 @@ fn a_forced_card_is_planned_from_the_matrix_alone_with_no_allow_record_and_no_en
             route,
             reason,
         } => {
-            assert_eq!(approval_id, crate::lanes::l2::hic::engine::approval_id(&read, T0));
+            assert_eq!(
+                approval_id,
+                crate::lanes::l2::hic::engine::approval_id(&read, T0)
+            );
             assert_eq!(route, ApprovalRoute::ControlDecision);
             assert_eq!(reason, FORCED_REASON);
         }
@@ -493,7 +496,8 @@ fn a_forced_card_is_planned_from_the_matrix_alone_with_no_allow_record_and_no_en
     }
     // Where the matrix itself asks, its own route and reason are kept.
     let write = connector_request(ActionClass::McpWrite);
-    let engine_says = crate::lanes::l2::hic::engine::evaluate(&source.policy("goose:wp26b", T0), &write, T0);
+    let engine_says =
+        crate::lanes::l2::hic::engine::evaluate(&source.policy("goose:wp26b", T0), &write, T0);
     match (forced_plan(&source, &write, T0), engine_says) {
         (
             Forced::Card { route, reason, .. },
@@ -505,11 +509,17 @@ fn a_forced_card_is_planned_from_the_matrix_alone_with_no_allow_record_and_no_en
         (Forced::Card { reason, .. }, crate::lanes::l2::hic::engine::Verdict::Allow { .. }) => {
             assert_eq!(reason, FORCED_REASON)
         }
-        (got, want) => panic!("the plan follows the matrix: {want:?}, {}", matches!(got, Forced::Deny(_))),
+        (got, want) => panic!(
+            "the plan follows the matrix: {want:?}, {}",
+            matches!(got, Forced::Deny(_))
+        ),
     }
     // A quarantined session is refused before any card.
     let quarantined = Counting(Level(HicLevel::Quarantined, None), uses.clone());
-    assert!(matches!(forced_plan(&quarantined, &read, T0), Forced::Deny(_)));
+    assert!(matches!(
+        forced_plan(&quarantined, &read, T0),
+        Forced::Deny(_)
+    ));
     // Planning a card used no envelope. It has no recorder to write an allow record with: the
     // member's answer is what the gateway's audit log records.
     assert_eq!(uses.load(std::sync::atomic::Ordering::SeqCst), 0);

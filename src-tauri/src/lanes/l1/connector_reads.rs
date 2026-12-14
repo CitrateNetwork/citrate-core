@@ -235,7 +235,8 @@ mod tests {
     fn the_first_run_record_is_written_once() {
         let d = dir("once");
         let s = ReadSwitches::new(&d);
-        s.record_first_run(&["native:github".into()]).expect("record");
+        s.record_first_run(&["native:github".into()])
+            .expect("record");
         s.set("native:github", true).expect("set");
         // A later call (the next run, with more connections) changes nothing.
         s.record_first_run(&["native:github".into(), "native:gcal".into()])
@@ -276,7 +277,15 @@ mod tests {
         for ok in ["native:github", "mcp:linear-1", "native:g_cal2"] {
             assert!(valid_connector(ok), "{ok}");
         }
-        for bad in ["", "github", "native:", "other:x", "native:GitHub", "mcp:a/b", "mcp:a b"] {
+        for bad in [
+            "",
+            "github",
+            "native:",
+            "other:x",
+            "native:GitHub",
+            "mcp:a/b",
+            "mcp:a b",
+        ] {
             assert!(!valid_connector(bad), "{bad}");
         }
         assert!(!valid_connector(&format!("mcp:{}", "a".repeat(65))));

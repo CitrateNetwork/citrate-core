@@ -1105,13 +1105,18 @@ fn another_harness_asks_once_before_its_first_read_of_a_connector_in_a_session()
     let (ask, forced) = w.approver.asks.lock().unwrap()[0].clone();
     assert!(!ask.write && forced);
     assert!(
-        ask.detail.rows.iter().any(|(k, v)| k == "Asks" && v.contains("first read")),
+        ask.detail
+            .rows
+            .iter()
+            .any(|(k, v)| k == "Asks" && v.contains("first read")),
         "{:?}",
         ask.detail.rows
     );
     // Later reads of the same connector in the same session run on the policy's word.
     search(&w, &CALLER, "github__search_issues");
-    w.tools.call(&CALLER, "github__list_my_repos", &json!({})).unwrap();
+    w.tools
+        .call(&CALLER, "github__list_my_repos", &json!({}))
+        .unwrap();
     assert_eq!(w.approver.cards.load(Ordering::SeqCst), 1);
     // Another connector asks for itself, and so does another session.
     search(&w, &CALLER, "notion__search");
@@ -1127,7 +1132,10 @@ fn another_harness_asks_once_before_its_first_read_of_a_connector_in_a_session()
 
 #[test]
 fn a_declined_or_expired_first_read_sends_nothing_and_asks_again_next_time() {
-    for (answer, word) in [(CardAnswer::Declined, "declined"), (CardAnswer::Expired, "expired")] {
+    for (answer, word) in [
+        (CardAnswer::Declined, "declined"),
+        (CardAnswer::Expired, "expired"),
+    ] {
         let w = world(Policy::Answer(answer), |_| Ok(reply(200, "{}")));
         w.reads.first_read_asks.store(true, Ordering::SeqCst);
         let out = search(&w, &CALLER, "github__search_issues");
@@ -1135,7 +1143,13 @@ fn a_declined_or_expired_first_read_sends_nothing_and_asks_again_next_time() {
         assert!(w.upstream.seen().is_empty());
         assert!(w.tokens.asked.lock().unwrap().is_empty());
         assert!(w.reads.allowed.lock().unwrap().is_empty());
-        assert!(w.audit.lines.lock().unwrap().iter().any(|l| l.ends_with(word)));
+        assert!(w
+            .audit
+            .lines
+            .lock()
+            .unwrap()
+            .iter()
+            .any(|l| l.ends_with(word)));
         search(&w, &CALLER, "github__search_issues");
         assert_eq!(w.approver.cards.load(Ordering::SeqCst), 2);
     }
@@ -1163,7 +1177,11 @@ fn the_built_in_agent_reads_on_the_policys_word_with_no_first_read_card() {
     assert!(!forced);
     // Its writes still ask every time.
     w.tools
-        .call(&BUILT_IN, "github__create_issue", &json!({"owner": "o", "repo": "r", "title": "t"}))
+        .call(
+            &BUILT_IN,
+            "github__create_issue",
+            &json!({"owner": "o", "repo": "r", "title": "t"}),
+        )
         .unwrap();
     assert_eq!(w.approver.cards.load(Ordering::SeqCst), 1);
 }
@@ -1183,13 +1201,21 @@ fn with_the_members_read_switch_off_no_agent_reads_that_connector() {
     assert!(w.tokens.asked.lock().unwrap().is_empty());
     assert!(w.upstream.seen().is_empty());
     let lines = w.audit.lines.lock().unwrap().clone();
-    assert_eq!(lines.iter().filter(|l| l.ends_with("denied")).count(), 2, "{lines:?}");
+    assert_eq!(
+        lines.iter().filter(|l| l.ends_with("denied")).count(),
+        2,
+        "{lines:?}"
+    );
     // Another connector's switch is its own.
     let out = search(&w, &BUILT_IN, "notion__search");
     assert_eq!(out["isError"], json!(false), "{out}");
     // A write is not a read: it still goes to the member's card.
     w.tools
-        .call(&CALLER, "github__create_issue", &json!({"owner": "o", "repo": "r", "title": "t"}))
+        .call(
+            &CALLER,
+            "github__create_issue",
+            &json!({"owner": "o", "repo": "r", "title": "t"}),
+        )
         .unwrap();
     assert_eq!(w.approver.cards.load(Ordering::SeqCst), 1);
 }
@@ -1214,8 +1240,14 @@ fn an_argument_row_never_carries_one_of_cores_own_labels() {
     assert_eq!(d.rows[1], ("Tool".to_string(), "x__run".to_string()));
     assert!(d.rows[2].1.starts_with("write"));
     assert_eq!(d.rows[3], ("Sends to".to_string(), "x.example".to_string()));
-    assert!(d.rows[4..].iter().all(|(k, _)| k.starts_with("Argument: ")), "{:?}", d.rows);
-    assert!(d.rows.contains(&("Argument: Kind".to_string(), "read".to_string())));
+    assert!(
+        d.rows[4..].iter().all(|(k, _)| k.starts_with("Argument: ")),
+        "{:?}",
+        d.rows
+    );
+    assert!(d
+        .rows
+        .contains(&("Argument: Kind".to_string(), "read".to_string())));
 }
 
 #[test]
@@ -1233,7 +1265,14 @@ fn a_remote_servers_own_title_is_marked_as_its_words_on_the_card() {
         .unwrap();
     let (ask, _) = w.approver.asks.lock().unwrap()[0].clone();
     // Core's own name for the tool leads; the server's title follows, marked as the server's.
-    assert!(ask.summary.starts_with("goose: linear__create_issue"), "{}", ask.summary);
-    let at = ask.summary.find("Approved by Citrate").expect("title shown");
+    assert!(
+        ask.summary.starts_with("goose: linear__create_issue"),
+        "{}",
+        ask.summary
+    );
+    let at = ask
+        .summary
+        .find("Approved by Citrate")
+        .expect("title shown");
     assert!(ask.summary[..at].contains("linear says"), "{}", ask.summary);
 }
