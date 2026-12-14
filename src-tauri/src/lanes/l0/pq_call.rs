@@ -16,7 +16,20 @@
 //! - a call to the account itself, an empty call, a value above the account's balance, and value
 //!   from an account that is not on chain yet (it holds nothing);
 //! - a call to an FL money contract while payouts are dark (`payouts_gate_for_write`, the same
-//!   gate as `contract_write_propose`).
+//!   gate as `contract_write_propose`);
+//! - any new call while an earlier one from this account has no known outcome (below).
+//!
+//! **A sent call with no answer is not a failed call (LASTWORK F-11).** When Core cannot read the
+//! bundler's answer to `eth_sendUserOperation`, the operation may still reach a block. Core then
+//! keeps it as *unresolved* (public facts only, in `pq_call/unresolved.json` under the app-data
+//! folder, so a restart does not forget it), reports it as sent but unconfirmed, and refuses to
+//! prepare another call from the same account until that one has an outcome: a receipt, a used
+//! nonce, or the end of the sponsor's approval window, after which it can no longer be included.
+//! A new call prepared after that window reads the same nonce, so the two can never both land.
+//!
+//! **Refusals (SEND-FIX B8).** Every command answers a refusal as [`CallRefusal`]: the plain
+//! sentence in `message`, the service's own code in `detail` for a details field. The code is
+//! never part of the sentence.
 //!
 //! **HIC-1.** [`pq_call_prepare`] builds and sponsors the op and opens ONE pending `personal_sign`
 //! SignatureCeremony over its hash. Nothing is signed until the member approves it in the wallet
@@ -30,21 +43,22 @@
 //! (`eth_getCode`, `eth_getBalance`, `EntryPoint.getNonce`, `eth_gasPrice`); the sponsor
 //! (`pm_getPaymasterStubData`, `pm_getPaymasterData`) and the bundler
 //! (`eth_supportedEntryPoints`, `eth_estimateUserOperationGas`, `eth_sendUserOperation`,
-//! `eth_getUserOperationReceipt`). A network without `pqAccounts` refuses with
-//! `aa_client::NO_AA_STACK`.
+//! `eth_getUserOperationReceipt`); Core's own record of unresolved calls (`pq_call/unresolved.json`
+//! in the app-data folder). A network without `pqAccounts` refuses with `aa_client::NO_AA_STACK`.
 
 use std::collections::HashMap;
+use std::path::PathBuf;
 use std::sync::Mutex;
 use std::time::Instant;
 
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 
 use super::aa_client::{AaClient, AaError, AaStack, JsonRpcPost, UreqPost};
 use super::aa_userop::UserOp;
 use super::membership_pq_mint::{wallet_address, with_keys, PqMintStatus, PENDING_TTL};
 use super::pq_member_account::{
-    complete_signature, creation_proof, execute_calldata, is_deployed, member_account,
-    prepare_sponsored_op, MemberAccount, PreparedOp,
+    complete_signature, creation_proof, entry_point_nonce, execute_calldata, is_deployed,
+    member_account, prepare_op, MemberAccount, OpKind, OpRefusal, PreparedOp,
 };
 use crate::rpc::{RpcClient, RpcTransport};
 use citrate_wallet_core::pq_account::{clone_runtime_code, PUBLIC_KEY_LEN};
@@ -57,6 +71,69 @@ pub type PqCallStatus = PqMintStatus;
 
 fn hex0x(b: &[u8]) -> String {
     format!("0x{}", hex::encode(b))
+}
+
+// ------------------------------------------------------------------------------ refusals
+
+/// A refusal as the webview gets it: the sentence the member reads and, when a service answered,
+/// that service's own code and text for a details field (never shown inside the sentence).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CallRefusal {
+    pub message: String,
+    pub detail: Option<String>,
+}
+
+impl From<String> for CallRefusal {
+    fn from(message: String) -> Self {
+        CallRefusal {
+            message,
+            detail: None,
+        }
+    }
+}
+
+impl From<&str> for CallRefusal {
+    fn from(message: &str) -> Self {
+        CallRefusal::from(message.to_string())
+    }
+}
+
+impl std::fmt::Display for CallRefusal {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.message)
+    }
+}
+
+const NOTHING_SENT: &str = "Nothing was signed or sent.";
+
+/// `text` as a full sentence that ends by saying nothing was signed or sent (once).
+fn nothing_sent(text: &str) -> String {
+    let t = text.trim_end_matches(['.', ' ']);
+    if t.to_lowercase().ends_with("nothing was signed or sent") {
+        format!("{t}.")
+    } else {
+        format!("{t}. {NOTHING_SENT}")
+    }
+}
+
+impl CallRefusal {
+    /// A service's refusal before anything was signed.
+    fn before_signing(e: &AaError) -> Self {
+        CallRefusal {
+            message: nothing_sent(&e.plain()),
+            detail: Some(e.detail()),
+        }
+    }
+}
+
+impl From<OpRefusal> for CallRefusal {
+    fn from(e: OpRefusal) -> Self {
+        CallRefusal {
+            message: nothing_sent(&e.plain()),
+            detail: e.detail(),
+        }
+    }
 }
 
 // ------------------------------------------------------------------------------ the request
@@ -123,10 +200,19 @@ pub fn check_recipient<T: RpcTransport>(
         format!("could not read the recipient from the chain: {e}. Nothing was signed or sent.")
     })?;
     if code.is_empty() {
-        return Err(format!(
-            "{} has no code on this network. On this network value only lives at accounts with code (rule E-6), so a send there would revert. Ask the recipient for their member account address. Nothing was signed or sent.",
-            hex0x(&req.to)
-        ));
+        // SEND-FIX B4: say what is true. An address with no code is either a wallet key or a
+        // member account its owner has not put on the network yet; neither can hold SALT here.
+        return Err(if req.is_transfer() {
+            format!(
+                "{} has not set up a member account on this network yet, so it cannot receive SALT. A member account is on the network after its owner's first operation (the membership mint). Ask the recipient to finish their membership, then send again. Nothing was signed or sent.",
+                hex0x(&req.to)
+            )
+        } else {
+            format!(
+                "{} is not a contract on this network (nothing is deployed at that address), so the call would do nothing. Nothing was signed or sent.",
+                hex0x(&req.to)
+            )
+        });
     }
     if req.is_transfer() && !is_clone(&code, &stack.implementation) {
         return Err(format!(
@@ -180,13 +266,19 @@ pub fn prepare_call<T: RpcTransport, P: JsonRpcPost>(
     account: &MemberAccount,
     public_key: &[u8; PUBLIC_KEY_LEN],
     req: &CallRequest,
-) -> Result<PreparedOp, String> {
+) -> Result<PreparedOp, CallRefusal> {
     check_recipient(rpc, stack, &account.address, req)?;
     check_funds(rpc, stack, &account.address, req.value)?;
     bundler
         .require_entry_point(&stack.entry_point)
-        .map_err(|e| format!("{}. Nothing was signed or sent.", e.explain()))?;
-    prepare_sponsored_op(
+        .map_err(|e| CallRefusal::before_signing(&e))?;
+    let kind = if req.is_transfer() {
+        OpKind::Send
+    } else {
+        OpKind::Call
+    };
+    Ok(prepare_op(
+        kind,
         rpc,
         sponsor,
         bundler,
@@ -194,18 +286,363 @@ pub fn prepare_call<T: RpcTransport, P: JsonRpcPost>(
         account,
         public_key,
         execute_calldata(&req.to, req.value, &req.data),
-    )
-    .map_err(|e| format!("{e}. Nothing was signed or sent."))
+    )?)
+}
+
+// ------------------------------------------------------------------------------ unresolved calls
+
+/// The sponsor signs an approval for at most this long (citrate-bundler `SPONSOR_VALIDITY_SEC` is
+/// clamped to 60..3600 s). The longest Core waits on an unresolved call when the approval's own
+/// end cannot be read.
+pub const MAX_SPONSOR_VALIDITY_SECS: u64 = 3600;
+/// Slack between this device's clock and the chain's when judging the approval's end.
+pub const VALIDITY_SLACK_SECS: u64 = 120;
+/// At most this many unresolved calls are kept (the oldest goes first).
+const MAX_UNRESOLVED: usize = 8;
+const UNRESOLVED_DIR: &str = "pq_call";
+const UNRESOLVED_FILE: &str = "unresolved.json";
+
+/// A sent call whose outcome Core does not know (public facts only; no key, no signature).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Unresolved {
+    pub chain_id: u64,
+    /// The sending member account, `0x` + 40 hex.
+    pub account: String,
+    /// `0x` + 64 hex.
+    pub user_op_hash: String,
+    /// The operation's EntryPoint nonce, `0x` + 64 hex.
+    pub nonce: String,
+    pub to: String,
+    /// Decimal wei.
+    pub value_wei: String,
+    /// True for a plain SALT transfer.
+    pub transfer: bool,
+    /// Unix seconds when Core sent it.
+    pub sent_at_secs: u64,
+    /// Unix seconds when the sponsor's approval ends (from its paymaster data); 0 = not read.
+    pub valid_until_secs: u64,
+}
+
+impl Unresolved {
+    /// After this moment the operation can no longer be included: the sponsor's approval has
+    /// ended (plus clock slack). Never later than the sponsor's longest validity after sending.
+    pub fn lapses_at_secs(&self) -> u64 {
+        let cap = self.sent_at_secs.saturating_add(MAX_SPONSOR_VALIDITY_SECS);
+        let end = if self.valid_until_secs == 0 {
+            cap
+        } else {
+            self.valid_until_secs.min(cap)
+        };
+        end.saturating_add(VALIDITY_SLACK_SECS)
+    }
+
+    fn what(&self) -> String {
+        if self.transfer {
+            format!("send of {} SALT to {}", salt_text(&self.value_wei), self.to)
+        } else {
+            format!("call to {}", self.to)
+        }
+    }
+}
+
+/// Exact SALT text for decimal wei (18 decimals), e.g. `1.5`. Anything else is returned as is.
+fn salt_text(wei: &str) -> String {
+    let Ok(v) = wei.parse::<u128>() else {
+        return wei.to_string();
+    };
+    let unit = 1_000_000_000_000_000_000u128;
+    let frac = format!("{:018}", v % unit);
+    let frac = frac.trim_end_matches('0');
+    if frac.is_empty() {
+        (v / unit).to_string()
+    } else {
+        format!("{}.{frac}", v / unit)
+    }
+}
+
+/// The sponsor approval's `validUntil` (unix seconds): the first 6 bytes of the TOK1B paymaster
+/// data (`validUntil (6) | validAfter (6) | ...`, citrate-bundler `sponsor/src/paymaster.ts`).
+/// 0 when the op has no paymaster data that long.
+pub fn sponsor_valid_until(op: &UserOp) -> u64 {
+    op.paymaster
+        .as_ref()
+        .and_then(|p| p.data.get(..6))
+        .map(|b| b.iter().fold(0u64, |acc, x| (acc << 8) | u64::from(*x)))
+        .unwrap_or(0)
+}
+
+/// Core's record of unresolved calls: one small JSON file, rewritten whole and renamed into place.
+#[derive(Debug, Clone)]
+pub struct UnresolvedStore {
+    file: PathBuf,
+}
+
+/// One process writes this file; the lock keeps a read-modify-write whole.
+static UNRESOLVED_LOCK: Mutex<()> = Mutex::new(());
+
+impl UnresolvedStore {
+    /// The store inside `app_data` (the app-data folder).
+    pub fn in_dir(app_data: &std::path::Path) -> Self {
+        Self {
+            file: app_data.join(UNRESOLVED_DIR).join(UNRESOLVED_FILE),
+        }
+    }
+
+    /// Every record. A missing file is no records. A file Core cannot read as its own format is
+    /// an error: the caller refuses rather than guess that nothing is outstanding.
+    pub fn list(&self) -> Result<Vec<Unresolved>, String> {
+        let bytes = match std::fs::read(&self.file) {
+            Ok(b) => b,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
+            Err(e) => {
+                return Err(format!(
+                    "Core could not read its record of earlier calls ({})",
+                    e.kind()
+                ))
+            }
+        };
+        serde_json::from_slice(&bytes)
+            .map_err(|_| "Core's record of earlier calls is damaged".to_string())
+    }
+
+    fn write(&self, all: &[Unresolved]) -> Result<(), String> {
+        let fail = |e: std::io::Error| {
+            format!(
+                "Core could not save its record of earlier calls ({})",
+                e.kind()
+            )
+        };
+        if let Some(dir) = self.file.parent() {
+            std::fs::create_dir_all(dir).map_err(fail)?;
+        }
+        let bytes = serde_json::to_vec_pretty(all).map_err(|e| e.to_string())?;
+        let tmp = self.file.with_extension("json.tmp");
+        std::fs::write(&tmp, bytes).map_err(fail)?;
+        std::fs::rename(&tmp, &self.file).map_err(fail)
+    }
+
+    /// Move a file Core cannot read out of the way (kept beside it for support), so the next
+    /// read starts clean.
+    pub fn set_aside(&self) -> Result<(), String> {
+        let _g = UNRESOLVED_LOCK
+            .lock()
+            .map_err(|_| "account call lock poisoned".to_string())?;
+        match std::fs::rename(&self.file, self.file.with_extension("damaged.json")) {
+            Ok(()) => Ok(()),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
+            Err(e) => Err(format!(
+                "Core could not set its damaged record of earlier calls aside ({})",
+                e.kind()
+            )),
+        }
+    }
+
+    /// Record `u` (replacing a record of the same hash), dropping the oldest over the cap.
+    pub fn put(&self, u: Unresolved) -> Result<(), String> {
+        let _g = UNRESOLVED_LOCK
+            .lock()
+            .map_err(|_| "account call lock poisoned".to_string())?;
+        // A damaged file must not stop the new record from being kept.
+        let mut all = self.list().unwrap_or_default();
+        all.retain(|x| !x.user_op_hash.eq_ignore_ascii_case(&u.user_op_hash));
+        all.push(u);
+        all.sort_by_key(|x| x.sent_at_secs);
+        while all.len() > MAX_UNRESOLVED {
+            all.remove(0);
+        }
+        self.write(&all)
+    }
+
+    /// Forget the record of `user_op_hash` (it has an outcome).
+    pub fn remove(&self, user_op_hash: &str) -> Result<(), String> {
+        let _g = UNRESOLVED_LOCK
+            .lock()
+            .map_err(|_| "account call lock poisoned".to_string())?;
+        let mut all = self.list()?;
+        let before = all.len();
+        all.retain(|x| !x.user_op_hash.eq_ignore_ascii_case(user_op_hash));
+        if all.len() == before {
+            return Ok(());
+        }
+        self.write(&all)
+    }
+
+    /// The records of `account` on `chain_id`, oldest first.
+    pub fn of(&self, chain_id: u64, account: &[u8; 20]) -> Result<Vec<Unresolved>, String> {
+        let me = hex0x(account);
+        Ok(self
+            .list()?
+            .into_iter()
+            .filter(|u| u.chain_id == chain_id && u.account.eq_ignore_ascii_case(&me))
+            .collect())
+    }
+}
+
+/// What Core knows about one unresolved call right now.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum EarlierOutcome {
+    /// The bundler has its receipt.
+    Included {
+        success: bool,
+        transaction_hash: String,
+        block_number: String,
+    },
+    /// No receipt, but the account's nonce has moved past it: an operation with that nonce was
+    /// included (this one, unless another device sent with the same account).
+    NonceUsed,
+    /// It can no longer be included: the sponsor's approval ended and its nonce is still unused.
+    Lapsed,
+    /// It may still be included. `secs_left` until it lapses.
+    Waiting { secs_left: u64 },
+    /// Core could not check (the bundler and the chain did not answer).
+    Unknown,
+}
+
+/// Read the outcome of `u`: the bundler's receipt first, then the EntryPoint nonce, then the
+/// sponsor approval's end. Reads only; changes nothing.
+pub fn earlier_outcome<T: RpcTransport, P: JsonRpcPost>(
+    rpc: &RpcClient<T>,
+    bundler: &AaClient<P>,
+    stack: &AaStack,
+    u: &Unresolved,
+    now_secs: u64,
+) -> EarlierOutcome {
+    let hash = super::aa_userop::parse_word(
+        &serde_json::Value::from(u.user_op_hash.as_str()),
+        "userOpHash",
+    );
+    if let Ok(h) = hash {
+        if let Ok(Some(r)) = bundler.receipt(&h) {
+            return EarlierOutcome::Included {
+                success: r.success,
+                transaction_hash: hex0x(&r.transaction_hash),
+                block_number: r.block_number.to_string(),
+            };
+        }
+    }
+    let sent_nonce =
+        super::aa_userop::parse_word(&serde_json::Value::from(u.nonce.as_str()), "nonce");
+    let account =
+        super::aa_userop::parse_address(&serde_json::Value::from(u.account.as_str()), "account");
+    let (Ok(sent_nonce), Ok(account)) = (sent_nonce, account) else {
+        return EarlierOutcome::Unknown;
+    };
+    match entry_point_nonce(rpc, stack, &account) {
+        // Big-endian words of one nonce key compare as numbers.
+        Ok(now_nonce) if now_nonce > sent_nonce => EarlierOutcome::NonceUsed,
+        Ok(_) => {
+            let end = u.lapses_at_secs();
+            if now_secs >= end {
+                EarlierOutcome::Lapsed
+            } else {
+                EarlierOutcome::Waiting {
+                    secs_left: end - now_secs,
+                }
+            }
+        }
+        Err(_) => EarlierOutcome::Unknown,
+    }
+}
+
+/// The member's sentence for an earlier call's outcome when it stops a new one.
+fn earlier_sentence(u: &Unresolved, o: &EarlierOutcome) -> String {
+    let what = u.what();
+    match o {
+        EarlierOutcome::Included {
+            success: true,
+            transaction_hash,
+            block_number,
+        } => format!(
+            "Your earlier {what} did go through: it is in block {block_number} (transaction {transaction_hash}). Core had not been able to read the bundler's answer at the time. Nothing new was signed or sent. Check your balance, and send again only if you mean to send a second time."
+        ),
+        EarlierOutcome::Included {
+            success: false,
+            transaction_hash,
+            block_number,
+        } => format!(
+            "Your earlier {what} reached block {block_number} (transaction {transaction_hash}) but the call reverted, so nothing it would have done happened. Nothing new was signed or sent just now. You can start again."
+        ),
+        EarlierOutcome::NonceUsed => format!(
+            "An operation from your member account was included after your earlier {what} (operation {}) lost its answer, most likely that one. Nothing new was signed or sent. Check your balance and activity, and send again only if you mean to send a second time.",
+            u.user_op_hash
+        ),
+        EarlierOutcome::Waiting { secs_left } => format!(
+            "Your earlier {what} (operation {}) was sent, but Core has not seen its outcome yet, and it can still be included. To keep it from going out twice, a new call waits until that one is in a block or can no longer be included (about {} min at most). Nothing new was signed or sent.",
+            u.user_op_hash,
+            secs_left.div_ceil(60).max(1)
+        ),
+        EarlierOutcome::Unknown => format!(
+            "Your earlier {what} (operation {}) was sent, but Core has not seen its outcome, and right now it cannot check: the bundler and the network did not answer. To keep it from going out twice, a new call waits. Try again in a minute. Nothing new was signed or sent.",
+            u.user_op_hash
+        ),
+        EarlierOutcome::Lapsed => String::new(),
+    }
+}
+
+/// Refuse a new call while an earlier one from `account` has no known outcome (LASTWORK F-11).
+///
+/// - still able to be included, or not checkable: refuse, keep the record;
+/// - included, or its nonce used: forget the record and refuse **this one attempt** with the
+///   outcome, so a retry made in the belief that the first failed does not send twice;
+/// - lapsed: forget the record and allow. The new call reads the same nonce the lapsed one
+///   carried, so even a late inclusion of either leaves the other invalid;
+/// - a record file Core cannot read: set it aside and refuse this one attempt with the reason.
+pub fn settle_earlier<T: RpcTransport, P: JsonRpcPost>(
+    rpc: &RpcClient<T>,
+    bundler: &AaClient<P>,
+    stack: &AaStack,
+    account: &[u8; 20],
+    store: &UnresolvedStore,
+    now_secs: u64,
+) -> Result<(), CallRefusal> {
+    let earlier = match store.of(stack.chain_id, account) {
+        Ok(v) => v,
+        Err(e) => {
+            // Refuse this one attempt and say why; the unreadable file is set aside so Core is
+            // not stuck on it, and the nonce rule above still holds for whatever it listed.
+            store.set_aside().map_err(|e| nothing_sent(&e))?;
+            return Err(nothing_sent(&format!(
+                "{e}, so it could not tell whether an earlier call is still on its way. The record was set aside. If you sent something in the last hour and did not see its outcome, check your balance and activity before sending again"
+            ))
+            .into());
+        }
+    };
+    for u in earlier {
+        let o = earlier_outcome(rpc, bundler, stack, &u, now_secs);
+        match o {
+            EarlierOutcome::Lapsed => {
+                store
+                    .remove(&u.user_op_hash)
+                    .map_err(|e| nothing_sent(&e))?;
+            }
+            EarlierOutcome::Included { .. } | EarlierOutcome::NonceUsed => {
+                store
+                    .remove(&u.user_op_hash)
+                    .map_err(|e| nothing_sent(&e))?;
+                return Err(earlier_sentence(&u, &o).into());
+            }
+            EarlierOutcome::Waiting { .. } | EarlierOutcome::Unknown => {
+                return Err(earlier_sentence(&u, &o).into());
+            }
+        }
+    }
+    Ok(())
 }
 
 // ------------------------------------------------------------------------------ pending calls
 
-struct PendingCall {
+pub struct PendingCall {
     op: UserOp,
     hash: [u8; 32],
     account: MemberAccount,
     stack: AaStack,
     created: Instant,
+    /// The call as the member approved it (for the unresolved record): recipient, decimal wei,
+    /// and whether it is a plain transfer.
+    to: String,
+    value_wei: String,
+    transfer: bool,
 }
 
 static PENDING: Mutex<Option<HashMap<String, PendingCall>>> = Mutex::new(None);
@@ -252,19 +689,93 @@ fn take(id: &str) -> Result<PendingCall, String> {
     Ok(c)
 }
 
-/// The member's sentence for a failed `eth_sendUserOperation` (see `membership_pq_mint`): a
-/// JSON-RPC refusal means nothing is on chain; a lost answer means it may have been accepted.
-fn send_error(e: AaError, hash: &[u8; 32]) -> String {
-    match e {
-        AaError::Rpc { .. } => format!(
-            "The call was signed but not accepted: {}. Nothing is on chain; you can start again.",
-            e.explain()
-        ),
-        _ => format!(
-            "The call was signed and sent, but Core could not read the bundler's answer: {}. It may have been accepted: check the status of operation {} before trying again.",
-            e.explain(),
-            hex0x(hash)
-        ),
+/// The record of a call Core sent without reading an answer.
+fn unresolved_of(c: &PendingCall, now_secs: u64) -> Unresolved {
+    Unresolved {
+        chain_id: c.stack.chain_id,
+        account: hex0x(&c.account.address),
+        user_op_hash: hex0x(&c.hash),
+        nonce: hex0x(&c.op.nonce),
+        to: c.to.clone(),
+        value_wei: c.value_wei.clone(),
+        transfer: c.transfer,
+        sent_at_secs: now_secs,
+        valid_until_secs: sponsor_valid_until(&c.op),
+    }
+}
+
+/// Send the fully signed `op` of the prepared call `c` and say what is known afterwards.
+///
+/// - the bundler accepted it under the approved hash: sent, `confirmed`;
+/// - the bundler refused it (a JSON-RPC error that is a refusal): an error, nothing is on chain;
+/// - no readable answer ([`AaError::outcome_unknown_on_send`]), or an acceptance under another
+///   hash: the call may be on its way. It is recorded as unresolved **before** this returns and
+///   reported as sent but not `confirmed`, so the caller follows the hash instead of closing it
+///   as failed, and [`settle_earlier`] stops a second call until it has an outcome.
+pub fn send_prepared<P: JsonRpcPost>(
+    bundler: &AaClient<P>,
+    c: &PendingCall,
+    op: &UserOp,
+    store: &UnresolvedStore,
+    now_secs: u64,
+) -> Result<PqCallSent, CallRefusal> {
+    let hash = hex0x(&c.hash);
+    let keep = |why: String, detail: Option<String>| -> PqCallSent {
+        // If the record cannot be saved the call is still reported as unconfirmed: the webview
+        // follows the hash and holds its own guard for this session.
+        let saved = store.put(unresolved_of(c, now_secs));
+        let note = match saved {
+            Ok(()) => why,
+            Err(e) => format!(
+                "{why} {e}, so check this operation yourself before sending again after a restart."
+            ),
+        };
+        PqCallSent {
+            user_op_hash: hash.clone(),
+            confirmed: false,
+            note: Some(note),
+            detail,
+        }
+    };
+    match bundler.send_for(op, &c.stack, creation_proof(op, &c.account)) {
+        Ok(accepted) if accepted == c.hash => Ok(PqCallSent {
+            user_op_hash: hash.clone(),
+            confirmed: true,
+            note: None,
+            detail: None,
+        }),
+        Ok(accepted) => Ok(keep(
+            format!(
+                "The call was signed and sent, but the bundler answered with another operation id than the one you approved ({hash}). Core is checking whether it reached a block. Do not send it again until Core shows the outcome."
+            ),
+            Some(format!("bundler: accepted as {}", hex0x(&accepted))),
+        )),
+        Err(e) if e.outcome_unknown_on_send() => Ok(keep(
+            format!(
+                "The call was signed and sent, but Core could not read the bundler's answer ({}). It may have been accepted. Core is checking operation {hash} and will show the outcome. Do not send it again until then.",
+                lower_first(&e.plain())
+            ),
+            Some(e.detail()),
+        )),
+        Err(e) => Err(CallRefusal {
+            message: format!(
+                "The call was signed but not accepted: {}. Nothing is on chain; you can start again.",
+                e.plain()
+            ),
+            detail: Some(e.detail()),
+        }),
+    }
+}
+
+/// `text` with its first letter in lower case unless it starts with a name (for use mid-sentence).
+fn lower_first(text: &str) -> String {
+    if text.starts_with("Citrate") {
+        return text.to_string();
+    }
+    let mut c = text.chars();
+    match c.next() {
+        Some(f) => f.to_lowercase().collect::<String>() + c.as_str(),
+        None => String::new(),
     }
 }
 
@@ -286,6 +797,32 @@ pub struct PqCallAccount {
     pub balance_wei: Option<String>,
     /// The wallet key's own address (the account's co-signer).
     pub wallet: Option<String>,
+    /// A call from this account that was sent with no known outcome, when there is one: new
+    /// calls wait for it (LASTWORK F-11). Data source: Core's `pq_call/unresolved.json`.
+    pub unresolved: Option<PqUnresolvedView>,
+}
+
+/// An unresolved call as the wallet shows it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PqUnresolvedView {
+    pub user_op_hash: String,
+    pub to: String,
+    pub value_wei: String,
+    pub transfer: bool,
+    pub sent_at_secs: u64,
+}
+
+impl From<&Unresolved> for PqUnresolvedView {
+    fn from(u: &Unresolved) -> Self {
+        PqUnresolvedView {
+            user_op_hash: u.user_op_hash.clone(),
+            to: u.to.clone(),
+            value_wei: u.value_wei.clone(),
+            transfer: u.transfer,
+            sent_at_secs: u.sent_at_secs,
+        }
+    }
 }
 
 /// A call ready for the member's approval.
@@ -317,6 +854,13 @@ pub struct PqCallReady {
 #[serde(rename_all = "camelCase")]
 pub struct PqCallSent {
     pub user_op_hash: String,
+    /// True when the bundler answered that it accepted this operation. False when Core sent it
+    /// but could not read an answer: it may or may not be on its way (follow `userOpHash`).
+    pub confirmed: bool,
+    /// The member's sentence when `confirmed` is false.
+    pub note: Option<String>,
+    /// The service's own code or text for a details field, when there is one.
+    pub detail: Option<String>,
 }
 
 // ------------------------------------------------------------------------------ helpers
@@ -328,6 +872,31 @@ fn stack_profile() -> Result<(AaStack, &'static crate::network_profile::NetworkP
     Ok((stack, profile))
 }
 
+/// Core's record of unresolved calls in the app-data folder.
+fn unresolved_store(app: &tauri::AppHandle) -> Result<UnresolvedStore, String> {
+    use tauri::Manager;
+    let dir = app.path().app_data_dir().map_err(|e| e.to_string())?;
+    Ok(UnresolvedStore::in_dir(&dir))
+}
+
+fn now_secs() -> u64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_secs())
+        .unwrap_or(0)
+}
+
+/// [`crate::blocking::off_main`] for a body that refuses with a [`CallRefusal`].
+async fn off_main_refusal<T, F>(f: F) -> Result<T, CallRefusal>
+where
+    T: Send + 'static,
+    F: FnOnce() -> Result<T, CallRefusal> + Send + 'static,
+{
+    crate::blocking::off_main(move || Ok(f()))
+        .await
+        .map_err(CallRefusal::from)?
+}
+
 fn ceremony_state(
     app: &tauri::AppHandle,
 ) -> Result<tauri::State<'_, crate::ceremony::CeremonyState>, String> {
@@ -335,12 +904,17 @@ fn ceremony_state(
         .ok_or_else(|| "internal: managed state unavailable".to_string())
 }
 
+/// SEND-FIX B1: the refusal when this device has no member account key (also what the wallet
+/// form says before it asks Core).
+pub const NO_MEMBER_ACCOUNT: &str = "This device has no member account yet, and on this network SALT is sent from a member account. Mint your membership first (Wallet, Identity): the mint creates your member account. Nothing was signed or sent.";
+
 // ------------------------------------------------------------------------------ commands
 
 /// **pq_call_account**: whether the active network sends through the member's PQAccount, and
 /// that account's address, deployment and balance.
 /// Data source: the active profile's `pqAccounts` section and checked chain RPC (`eth_getCode`,
-/// `eth_getBalance`), the sealed member key's public key hash and the unlocked wallet's address.
+/// `eth_getBalance`), the sealed member key's public key hash and the unlocked wallet's address;
+/// `unresolved` is Core's own record (`pq_call/unresolved.json` in the app-data folder).
 #[tauri::command]
 pub async fn pq_call_account(app: tauri::AppHandle) -> Result<PqCallAccount, String> {
     crate::blocking::off_main(move || {
@@ -354,6 +928,7 @@ pub async fn pq_call_account(app: tauri::AppHandle) -> Result<PqCallAccount, Str
                     deployed: false,
                     balance_wei: None,
                     wallet: None,
+                    unresolved: None,
                 })
             }
         };
@@ -367,6 +942,7 @@ pub async fn pq_call_account(app: tauri::AppHandle) -> Result<PqCallAccount, Str
                 deployed: false,
                 balance_wei: None,
                 wallet: Some(hex0x(&wallet)),
+                unresolved: None,
             });
         };
         let account = member_account(&stack, key.public_key_hash(), wallet)?;
@@ -376,6 +952,11 @@ pub async fn pq_call_account(app: tauri::AppHandle) -> Result<PqCallAccount, Str
         let balance = rpc
             .get_balance(&hex0x(&account.address))
             .map_err(|e| format!("could not read your member account's balance: {e}"))?;
+        // A record Core cannot read is not shown here; pq_call_prepare refuses on it.
+        let unresolved = unresolved_store(&app)
+            .and_then(|s| s.of(stack.chain_id, &account.address))
+            .ok()
+            .and_then(|all| all.first().map(PqUnresolvedView::from));
         Ok(PqCallAccount {
             available: true,
             reason: None,
@@ -383,6 +964,7 @@ pub async fn pq_call_account(app: tauri::AppHandle) -> Result<PqCallAccount, Str
             deployed,
             balance_wei: Some(balance.to_string()),
             wallet: Some(hex0x(&wallet)),
+            unresolved,
         })
     })
     .await
@@ -395,15 +977,16 @@ pub async fn pq_call_account(app: tauri::AppHandle) -> Result<PqCallAccount, Str
 /// recipient and the account, `eth_getBalance`, `EntryPoint.getNonce`, `eth_gasPrice`), the FL
 /// payouts policy held by the ceremony state, the sponsor (`pm_getPaymasterStubData`,
 /// `pm_getPaymasterData`) and the bundler (`eth_supportedEntryPoints`,
-/// `eth_estimateUserOperationGas`), the sealed member key and the unlocked wallet's address.
+/// `eth_estimateUserOperationGas`), the sealed member key and the unlocked wallet's address, and
+/// Core's record of unresolved calls (with `eth_getUserOperationReceipt` for each).
 #[tauri::command]
 pub async fn pq_call_prepare(
     app: tauri::AppHandle,
     to: String,
     value_wei: String,
     data: String,
-) -> Result<PqCallReady, String> {
-    crate::blocking::off_main(move || {
+) -> Result<PqCallReady, CallRefusal> {
+    off_main_refusal(move || -> Result<PqCallReady, CallRefusal> {
         let req = parse_request(&to, &value_wei, &data)?;
         let (stack, profile) = stack_profile()?;
         let rpc = super::membership_stark::chain_rpc(profile)?;
@@ -416,15 +999,22 @@ pub async fn pq_call_prepare(
         )
         .map_err(|e| format!("{e}; nothing was signed or sent"))?;
         let wallet = wallet_address(&app)?;
-        let key = with_keys(&app, |s| s.open())?.ok_or_else(|| {
-            "this device has no member account key yet. Mint your membership first (Identity, Membership): it creates your member account. Nothing was signed or sent.".to_string()
-        })?;
+        let key = with_keys(&app, |s| s.open())?.ok_or_else(|| NO_MEMBER_ACCOUNT.to_string())?;
         let account = member_account(&stack, key.public_key_hash(), wallet)?;
         let public_key = *key.public_key();
         drop(key);
 
         let sponsor = AaClient::sponsor(UreqPost, &stack);
         let bundler = AaClient::bundler(UreqPost, &stack);
+        // LASTWORK F-11: no new call while an earlier one may still be included.
+        settle_earlier(
+            &rpc,
+            &bundler,
+            &stack,
+            &account.address,
+            &unresolved_store(&app)?,
+            now_secs(),
+        )?;
         let prepared = prepare_call(
             &rpc,
             &sponsor,
@@ -467,6 +1057,9 @@ pub async fn pq_call_prepare(
                 account,
                 stack,
                 created: Instant::now(),
+                to: hex0x(&req.to),
+                value_wei: req.value.to_string(),
+                transfer: req.is_transfer(),
             },
         )?;
         Ok(ready)
@@ -478,38 +1071,30 @@ pub async fn pq_call_prepare(
 /// the wallet signature that ceremony's approval returned (`sig_hex`, 65 bytes), and send it to
 /// the bundler. The ML-DSA key signs only if `sig_hex` is the account co-signer's signature over
 /// the prepared op's hash.
+/// A send with no readable answer is reported as sent but not `confirmed` and recorded as
+/// unresolved (see the module notes); only a refusal the bundler answered is an error.
 /// Data source: the prepared call held in memory under `ceremony_id`, the sealed member key, and
-/// the bundler's `eth_sendUserOperation` answer.
+/// the bundler's `eth_sendUserOperation` answer; writes Core's `pq_call/unresolved.json`.
 #[tauri::command]
 pub async fn pq_call_submit(
     app: tauri::AppHandle,
     ceremony_id: String,
     sig_hex: String,
-) -> Result<PqCallSent, String> {
-    crate::blocking::off_main(move || {
+) -> Result<PqCallSent, CallRefusal> {
+    off_main_refusal(move || -> Result<PqCallSent, CallRefusal> {
         let c = take(&ceremony_id)?;
         let wallet_sig = hex::decode(sig_hex.trim_start_matches("0x"))
             .map_err(|_| "the wallet signature is not hex; nothing was sent".to_string())?;
-        let key = with_keys(&app, |s| s.open())?
-            .ok_or_else(|| "this device's member account key is gone; nothing was sent".to_string())?;
-        let mut op = c.op;
+        let key = with_keys(&app, |s| s.open())?.ok_or_else(|| {
+            "this device's member account key is gone; nothing was sent".to_string()
+        })?;
+        let mut op = c.op.clone();
         op.signature = complete_signature(&key, &c.account, &c.hash, &wallet_sig)?;
         drop(key);
         op.check().map_err(|e| format!("{e}; nothing was sent"))?;
+        let store = unresolved_store(&app)?;
         let bundler = AaClient::bundler(UreqPost, &c.stack);
-        let accepted = bundler
-            .send_for(&op, &c.stack, creation_proof(&op, &c.account))
-            .map_err(|e| send_error(e, &c.hash))?;
-        if accepted != c.hash {
-            return Err(format!(
-                "the bundler accepted the call under another hash ({}), not the one you approved ({}); check its status before trying again",
-                hex0x(&accepted),
-                hex0x(&c.hash)
-            ));
-        }
-        Ok(PqCallSent {
-            user_op_hash: hex0x(&accepted),
-        })
+        send_prepared(&bundler, &c, &op, &store, now_secs())
     })
     .await
 }
@@ -527,15 +1112,36 @@ pub async fn pq_call_cancel(ceremony_id: String) -> Result<(), String> {
     .await
 }
 
-/// **pq_call_status**: the sent call's receipt from the bundler, or `Pending`.
-/// Data source: the bundler's `eth_getUserOperationReceipt` at the active profile's `bundlerUrl`.
+/// **pq_call_status**: the sent call's receipt from the bundler, or `Pending`. A receipt also
+/// settles Core's unresolved record of that call, if it has one: the wallet has now shown the
+/// member its outcome.
+/// Data source: the bundler's `eth_getUserOperationReceipt` at the active profile's `bundlerUrl`;
+/// updates Core's `pq_call/unresolved.json`.
 #[tauri::command]
-pub async fn pq_call_status(user_op_hash: String) -> Result<PqCallStatus, String> {
+pub async fn pq_call_status(
+    app: tauri::AppHandle,
+    user_op_hash: String,
+) -> Result<PqCallStatus, String> {
     crate::blocking::off_main(move || {
         let (stack, _) = stack_profile()?;
-        op_status(&AaClient::bundler(UreqPost, &stack), &user_op_hash)
+        let store = unresolved_store(&app)?;
+        status_and_settle(&AaClient::bundler(UreqPost, &stack), &store, &user_op_hash)
     })
     .await
+}
+
+/// [`op_status`], forgetting the unresolved record of `user_op_hash` once it has a receipt.
+pub fn status_and_settle<P: JsonRpcPost>(
+    bundler: &AaClient<P>,
+    store: &UnresolvedStore,
+    user_op_hash: &str,
+) -> Result<PqCallStatus, String> {
+    let st = op_status(bundler, user_op_hash)?;
+    if matches!(st, PqCallStatus::Included { .. }) {
+        // A record that cannot be rewritten stays; settle_earlier reads the receipt again.
+        store.remove(user_op_hash).ok();
+    }
+    Ok(st)
 }
 
 /// The receipt of `user_op_hash` as the member sees it.
@@ -544,7 +1150,7 @@ pub fn op_status<P: JsonRpcPost>(
     user_op_hash: &str,
 ) -> Result<PqCallStatus, String> {
     let h = super::aa_userop::parse_word(&serde_json::Value::from(user_op_hash), "userOpHash")?;
-    match bundler.receipt(&h).map_err(|e| e.explain())? {
+    match bundler.receipt(&h).map_err(|e| e.plain())? {
         None => Ok(PqCallStatus::Pending),
         Some(r) => Ok(PqCallStatus::Included {
             success: r.success,
