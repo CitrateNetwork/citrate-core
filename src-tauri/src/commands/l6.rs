@@ -88,6 +88,8 @@ macro_rules! v60_commands_l6 {
             lanes::l6::connectors::connectors_list,
             // L6-WP11b: disconnect one of those rows (revoked at the provider where supported).
             lanes::l6::connectors::connector_revoke,
+            // L6-WP11d: is that row answering (an unauthenticated MCP probe; no token sent).
+            lanes::l6::connectors::connector_health,
             lanes::l6::webhooks::webhooks_list,
             lanes::l6::webhooks::webhook_add,
             lanes::l6::webhooks::webhook_remove,

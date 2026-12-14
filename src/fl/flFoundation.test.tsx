@@ -5,7 +5,10 @@ import { describe, expect, it, vi } from "vitest";
 import { renderToStaticMarkup } from "react-dom/server";
 import { act } from "react";
 import { createRoot } from "react-dom/client";
-import realBook from "../../src-tauri/addresses/40204.json";
+import shippedBook from "../../src-tauri/addresses/40204.json";
+// The r1007 book as 0.5.x shipped it (the "today" state: no WorkMarket). TOK1B (0.6.0) ships a book
+// with WorkMarket, so the today state is exercised from this fixture, never from the shipped book.
+import realBook from "./fixtures/r1007-book.json";
 import { ACTIVE_PROFILE, type NetworkProfile } from "../network/profile";
 import {
   bookOnlyState,
@@ -36,6 +39,7 @@ import { loadWorkerTerms, saveWorkerTerms, TERMS_NEED_DESKTOP, termsProblem, typ
 import { RoundsNotLive } from "./RoundsNotLive";
 import { ContractTable } from "./ContractTable";
 import { FlBand } from "./FlBand";
+import { PayoutsView } from "./Payouts";
 import { CANONICAL_ROUTES, locate, registerFor, resolveRoute } from "../shell/places";
 
 const WM = "0x" + "ab".repeat(20);
@@ -50,6 +54,8 @@ const reads = (over: Partial<FlReads> = {}): FlReads => ({
 });
 
 const withWorkMarket: FlBook = { addresses: { ...realBook.addresses, WorkMarket: WM } };
+/** The shipped profile with payouts closed: the dark state (the shipped TOK1B profile opens them). */
+const DARK = { ...(ACTIVE_PROFILE as NetworkProfile), payoutsOpen: false } as NetworkProfile;
 
 /** Words the FL surfaces must never render (copy deck). */
 const BANNED = /\b(earn|earns|earned|earning|earnings|income|projected|estimate|yield|APY|APR|profit|investment|USD|dormant|Final|Settled|HITL|users?)\b|!|\$/;
@@ -117,17 +123,21 @@ describe("FL network state: today's book (r1007)", () => {
 
 describe("FL network state: 0.6.0 states render only when the data shows them", () => {
   it("WorkMarket pinned with code: rounds live, payouts dark until the profile opens them", async () => {
-    const s = await readFlNetworkState(withWorkMarket, reads());
+    const s = await readFlNetworkState(withWorkMarket, reads(), DARK);
     expect(s.phase).toBe("rounds-live");
     expect(s.payouts).toBe("dark");
     expect(contractWords(s.contracts.FederatedRoundLedger).text).toBe("deployed");
   });
-  it("payouts open only on a profile that says payoutsOpen: true (no shipped profile does)", async () => {
+  it("payouts open only on a profile that says payoutsOpen: true (the shipped TOK1B profile does)", async () => {
     const open = { ...(ACTIVE_PROFILE as NetworkProfile), payoutsOpen: true } as NetworkProfile;
-    expect(payoutsEnabledBy(ACTIVE_PROFILE)).toBe(false);
+    expect(payoutsEnabledBy(DARK)).toBe(false);
+    expect(payoutsEnabledBy(null)).toBe(false);
     expect(payoutsEnabledBy(open)).toBe(true);
+    expect(payoutsEnabledBy(ACTIVE_PROFILE)).toBe(true);
     const s = await readFlNetworkState(withWorkMarket, reads(), open);
     expect(s.payouts).toBe("open");
+    const d = await readFlNetworkState(withWorkMarket, reads(), DARK);
+    expect(d.payouts).toBe("dark");
   });
   it("core's payouts gate (fl_payouts_status) is authoritative over the profile flag", async () => {
     const flagged = { ...(ACTIVE_PROFILE as NetworkProfile), payoutsOpen: true } as NetworkProfile;
@@ -153,6 +163,48 @@ describe("FL network state: 0.6.0 states render only when the data shows them", 
     expect(pinOf({ addresses: { WorkMarket: "0x" + "0".repeat(40) } }, "WorkMarket")).toBeNull();
     expect(pinOf({ addresses: { WorkMarket: "0x1234" } }, "WorkMarket")).toBeNull();
     expect(pinOf({ addresses: { WorkMarket: WM.toUpperCase().replace("0X", "0x") } }, "WorkMarket")).toBe(WM);
+  });
+});
+
+describe("FL network state: the shipped TOK1B book and profile (genesis-2026-12, 0.6.0)", () => {
+  const WORK_MARKET = "0x8e7669f170bd20df8af7f6d73a36873d85ad6bb3";
+  const FRL = "0x3c3c3f978cf13888d57caa63fe14b24b1470f55e";
+  const FRV = "0x4b3bb025d8ad5fa99aeb086c0cbeb314e610c070";
+  const DATASET_REGISTRY = "0xc327a049a5921802c11f3489b9ab2694e2747925";
+  // Lead 2026-12-11: the app book carries every contract the profile's flCodePins pin.
+  it("pins WorkMarket, FederatedRoundLedger, FLRoundVerifier and DatasetRegistry (the profile's flCodePins), and not PatronageLedger or LoRAFactory", () => {
+    expect(pinOf(shippedBook, "WorkMarket")).toBe(WORK_MARKET);
+    expect(pinOf(shippedBook, "FederatedRoundLedger")).toBe(FRL);
+    expect(pinOf(shippedBook, "FLRoundVerifier")).toBe(FRV);
+    expect(pinOf(shippedBook, "DatasetRegistry")).toBe(DATASET_REGISTRY);
+    for (const n of ["PatronageLedger", "LoRAFactory"] as const) expect(pinOf(shippedBook, n)).toBeNull();
+    for (const n of ["WorkMarket", "FederatedRoundLedger", "FLRoundVerifier", "DatasetRegistry"] as const) {
+      expect(pinOf(shippedBook, n)).toBe((ACTIVE_PROFILE as NetworkProfile).flCodePins![n].address);
+    }
+  });
+  it("is 'reading' from the book alone (WorkMarket is pinned), with payouts dark until the code is read", () => {
+    const s = bookOnlyState(shippedBook);
+    expect(s.phase).toBe("reading");
+    expect(s.payouts).toBe("dark");
+    expect(s.contracts.WorkMarket).toEqual({ kind: "reading", address: WORK_MARKET });
+    expect(s.contracts.PatronageLedger.kind).toBe("not-in-book");
+  });
+  it("with code at both pins: rounds live and payouts open (the profile's payoutsOpen), no totalUnits() read", async () => {
+    const r = reads();
+    const s = await readFlNetworkState(shippedBook, r);
+    expect((r.codeSize as ReturnType<typeof vi.fn>).mock.calls.map((c) => c[0]).sort()).toEqual([FRL, WORK_MARKET, FRV, DATASET_REGISTRY].sort());
+    expect(contractWords(s.contracts.FLRoundVerifier).text).toBe("deployed");
+    expect(contractWords(s.contracts.DatasetRegistry).text).toBe("deployed");
+    expect(r.viewCall).not.toHaveBeenCalled();
+    expect(s.phase).toBe("rounds-live");
+    expect(s.payouts).toBe("open");
+    expect(contractWords(s.contracts.FederatedRoundLedger).text).toBe("deployed");
+    expect(contractWords(s.contracts.PatronageLedger).text).toBe(NOT_AVAILABLE);
+    expect(contractWords(s.contracts.LoRAFactory).text).toBe(NOT_AVAILABLE);
+  });
+  it("core's gate still closes them: a code mismatch is dark with core's reason", async () => {
+    const s = await readFlNetworkState(shippedBook, reads({ payoutsStatus: async () => ({ open: false, reason: "WorkMarket's code does not match its pin" }) }));
+    expect(s).toMatchObject({ phase: "rounds-live", payouts: "dark", payoutsReason: "WorkMarket's code does not match its pin" });
   });
 });
 
@@ -486,10 +538,27 @@ describe("Groups › Rounds sub-tabs render the honest Today state", async () =>
       expect(el.textContent ?? "").not.toMatch(BANNED);
     });
   }
-  it("payouts says Not available yet on this network while WorkMarket is absent", () => {
-    const h = html("groups/rounds/payouts");
+  // Registered tripwire (ui-truth): kept under its name. The shipped TOK1B book pins WorkMarket, so
+  // the absent-WorkMarket words are checked on the Payouts view over the r1007 book fixture (0.5.x,
+  // no WorkMarket); the shipped-book state is the next test.
+  it("payouts says Not available yet on this network while WorkMarket is absent", async () => {
+    const state = await readFlNetworkState(realBook, reads());
+    const h = renderToStaticMarkup(
+      <PayoutsView state={state} receipts={null} pullWei={null} wallet={"0x5b02" + "0".repeat(32) + "19fe"} chainNow={Date.UTC(2026, 10, 20, 10, 0) / 1000}
+        ov={null} ovError={null} go={() => {}} save={async (n) => `Saved ${n} to Downloads`} act={async () => {}} />,
+    );
     expect(h).toContain("Not available yet on this network");
     expect(h).toContain("WorkMarket is not deployed on this network, so there are no payouts to show.");
+  });
+  it("payouts: the shipped TOK1B book pins WorkMarket, so before its code is read the page says reading and nothing can be signed", () => {
+    // Was (r1007 book, no WorkMarket): "Not available yet on this network". The not-deployed words
+    // are covered from the r1007 book fixture in payouts.test.tsx.
+    const h = html("groups/rounds/payouts");
+    const el = document.createElement("div");
+    el.innerHTML = h;
+    expect(el.textContent).toContain("unknown: reading WorkMarket");
+    expect(el.textContent).toContain("Nothing here can be signed yet.");
+    expect(h).not.toContain("WorkMarket is not deployed on this network, so there are no payouts to show.");
   });
   it("open a round says there is no Open button and the draft can be saved", () => {
     const h = html("groups/rounds/open");

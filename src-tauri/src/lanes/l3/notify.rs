@@ -1,9 +1,12 @@
 //! OS notifications, the core (L3-WP13 part a; lanes/L3_SHELL_ONBOARDING_NAV_NOTIFY.md 3.1 and
 //! L3-WP13). Owned by L3.
 //!
-//! This part has no OS plugin yet: it checks and cleans a request, decides whether a notification
-//! would show and why not (`notify_post` answers `Unsupported` in this build), and keeps the
-//! member's choices. Part b adds the plugin (an L0 dependency PR) and the permission commands;
+//! Part a checks and cleans a request, decides whether a notification would show and why not, and
+//! keeps the member's choices. Part b registers tauri-plugin-notification (L3's hooks.rs), reads
+//! the OS permission from it, asks for it only through `notify_permission_request` (the member's
+//! Allow in the app, never at launch), shows an allowed notification with a title and body only,
+//! and remembers the last shown item for the click (macOS and Windows focus the app; Linux uses
+//! the plain default click);
 //! L3-WP14 adds quiet hours and the per-agent rate limit to the decision.
 //!
 //! A notification only ever says something and opens the app on its route. It never carries an
@@ -305,10 +308,80 @@ pub async fn notify_prefs_set(
     crate::blocking::off_main(move || save_prefs(&notify_dir(&app)?, prefs)).await
 }
 
-/// The OS permission in this build. It has no OS notification plugin yet (part b adds
-/// tauri-plugin-notification through an L0 dependency PR), so it cannot show one: `Unsupported`.
-pub(crate) fn os_permission() -> NotifyPermission {
-    NotifyPermission::Unsupported
+/// The notification plugin, registered by L3's `hooks::plugins` (L0-WP04 lane plugin seam).
+pub(crate) fn plugin<R: tauri::Runtime>() -> tauri::plugin::TauriPlugin<R> {
+    tauri_plugin_notification::init()
+}
+
+/// The plugin's permission state as the decision reads it. A prompt not shown yet is `NotAsked`.
+pub(crate) fn permission_from(
+    state: tauri_plugin_notification::PermissionState,
+) -> NotifyPermission {
+    use tauri_plugin_notification::PermissionState as P;
+    match state {
+        P::Granted => NotifyPermission::Granted,
+        P::Denied => NotifyPermission::Denied,
+        P::Prompt | P::PromptWithRationale => NotifyPermission::NotAsked,
+    }
+}
+
+/// The OS permission, from the plugin. A plugin that cannot answer cannot show: `Unsupported`.
+pub(crate) fn os_permission<R: tauri::Runtime>(app: &tauri::AppHandle<R>) -> NotifyPermission {
+    use tauri_plugin_notification::NotificationExt;
+    match app.notification().permission_state() {
+        Ok(state) => permission_from(state),
+        Err(_) => NotifyPermission::Unsupported,
+    }
+}
+
+/// How long after a notification was shown a focus of the window still opens its item.
+pub(crate) const CLICK_WINDOW_MS: u64 = 30_000;
+
+/// The last notification shown: its route and item, and when (for the click, step 4).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PostedItem {
+    pub route: String,
+    pub item_id: String,
+    #[serde(skip)]
+    pub at_ms: u64,
+}
+
+static LAST_POSTED: std::sync::Mutex<Option<PostedItem>> = std::sync::Mutex::new(None);
+
+pub(crate) fn remember_posted(req: &NotifyRequest, now_ms: u64) {
+    let mut last = LAST_POSTED.lock().unwrap_or_else(|e| e.into_inner());
+    *last = Some(PostedItem {
+        route: req.route.clone(),
+        item_id: req.item_id.clone(),
+        at_ms: now_ms,
+    });
+}
+
+/// The item to open when the window gains focus at `now_ms`: the last one shown, once, and only
+/// within [`CLICK_WINDOW_MS`].
+pub(crate) fn posted_for_click(now_ms: u64) -> Option<PostedItem> {
+    let mut last = LAST_POSTED.lock().unwrap_or_else(|e| e.into_inner());
+    let item = last.take()?;
+    (now_ms.saturating_sub(item.at_ms) <= CLICK_WINDOW_MS).then_some(item)
+}
+
+fn now_ms() -> u64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_millis() as u64)
+        .unwrap_or(0)
+}
+
+/// Show one checked notification: a title and a body, nothing else (no action, no reply).
+fn show<R: tauri::Runtime>(app: &tauri::AppHandle<R>, req: &NotifyRequest) -> Result<(), String> {
+    use tauri_plugin_notification::NotificationExt;
+    app.notification()
+        .builder()
+        .title(&req.title)
+        .body(&req.body)
+        .show()
+        .map_err(|e| e.to_string())
 }
 
 pub(crate) fn main_window_focused<R: tauri::Runtime>(app: &tauri::AppHandle<R>) -> bool {
@@ -318,8 +391,8 @@ pub(crate) fn main_window_focused<R: tauri::Runtime>(app: &tauri::AppHandle<R>) 
         .unwrap_or(false)
 }
 
-/// Check, clean and decide one notification. Nothing reaches the OS in this build: the outcome
-/// says why (`Unsupported` until part b), and the caller keeps the item in the inbox.
+/// Check, clean, decide and (when the outcome is `Shown`) show one notification. The caller keeps
+/// the item in the inbox whatever the outcome.
 pub(crate) fn post<R: tauri::Runtime>(
     app: &tauri::AppHandle<R>,
     req: &NotifyRequest,
@@ -332,19 +405,117 @@ pub(crate) fn post<R: tauri::Runtime>(
         Ok(p) => p,
         Err(reason) => return NotifyOutcome::Rejected { reason },
     };
-    decide(&prefs, os_permission(), main_window_focused(app), &req)
+    let outcome = decide(&prefs, os_permission(app), main_window_focused(app), &req);
+    if outcome != NotifyOutcome::Shown {
+        return outcome;
+    }
+    match show(app, &req) {
+        Ok(()) => {
+            remember_posted(&req, now_ms());
+            NotifyOutcome::Shown
+        }
+        Err(reason) => NotifyOutcome::Rejected { reason },
+    }
 }
 
 /// **notify_post**: ask for one OS notification (an agent task finished, a setup step, a node
 /// alert). Returns why it did or did not show; the inbox keeps the item either way.
 /// Data source: the request, `<app local data>/notify/prefs.json`, the main window's focus and
-/// the OS permission (none in this build: `Unsupported`).
+/// the OS permission (the notification plugin).
 #[tauri::command]
 pub async fn notify_post(
     app: tauri::AppHandle,
     request: NotifyRequest,
 ) -> Result<NotifyOutcome, String> {
     crate::blocking::off_main(move || Ok(post(&app, &request))).await
+}
+
+/// **notify_permission_get**: the OS permission, without asking.
+/// Data source: tauri-plugin-notification's permission state.
+#[tauri::command]
+pub async fn notify_permission_get(app: tauri::AppHandle) -> Result<NotifyPermission, String> {
+    crate::blocking::off_main(move || Ok(os_permission(&app))).await
+}
+
+/// **notify_permission_request**: show the OS prompt. Called only from the member's Allow in the
+/// app (the inbox card or Settings, Notifications), never at launch.
+/// Data source: tauri-plugin-notification's permission request.
+#[tauri::command]
+pub async fn notify_permission_request(app: tauri::AppHandle) -> Result<NotifyPermission, String> {
+    crate::blocking::off_main(move || {
+        use tauri_plugin_notification::NotificationExt;
+        app.notification()
+            .request_permission()
+            .map(permission_from)
+            .map_err(|e| e.to_string())
+    })
+    .await
+}
+
+/// **notify_take_clicked**: the item of the last notification shown, when the window gained focus
+/// within 30 s of it (macOS and Windows focus the app on a click); `None` otherwise. Taken once.
+/// Data source: the in-memory last-shown item.
+#[tauri::command]
+pub fn notify_take_clicked() -> Option<PostedItem> {
+    posted_for_click(now_ms())
+}
+
+/// L3-WP14c: most waiting items one call may name (the inbox keeps at most 200 sticky items per
+/// source).
+pub(crate) const MAX_WAITING_IDS: usize = 200;
+
+/// The waiting set as the webview names it: each id a plain source key, at most
+/// [`MAX_WAITING_IDS`]. Duplicates collapse.
+pub(crate) fn waiting_ids(ids: &[String]) -> Result<std::collections::BTreeSet<String>, String> {
+    if ids.len() > MAX_WAITING_IDS {
+        return Err(format!("at most {MAX_WAITING_IDS} waiting items"));
+    }
+    if let Some(bad) = ids.iter().find(|id| !item_id_ok(id)) {
+        return Err(format!(
+            "a waiting item id is not a plain source key ({} characters)",
+            bad.len()
+        ));
+    }
+    Ok(ids.iter().cloned().collect())
+}
+
+/// The notification for the waiting set `ids`, when it grew since the last call: one per growth,
+/// naming how many wait and never what ([`super::notify_router::WaitingCoalescer`]). A refused
+/// list leaves the coalescer as it was.
+pub(crate) fn waiting_request(
+    c: &mut super::notify_router::WaitingCoalescer,
+    ids: &[String],
+) -> Result<Option<NotifyRequest>, String> {
+    let set = waiting_ids(ids)?;
+    Ok(c.update(&set))
+}
+
+/// The app's coalescer for the waiting set.
+#[derive(Default)]
+pub struct WaitingState(std::sync::Mutex<super::notify_router::WaitingCoalescer>);
+
+/// **notify_waiting**: the inbox's current waiting set (agent approvals; the ceremony queue
+/// next). When it grew, one OS notification says how many things wait and opens the inbox; it
+/// carries no approve or sign action. Returns what happened to it, or null when nothing grew.
+/// Data source: the ids the inbox holds, `<app local data>/notify/prefs.json`, the main window's
+/// focus and the OS permission.
+#[tauri::command]
+pub async fn notify_waiting(
+    app: tauri::AppHandle,
+    ids: Vec<String>,
+) -> Result<Option<NotifyOutcome>, String> {
+    crate::blocking::off_main(move || {
+        use tauri::Manager;
+        let st = app
+            .try_state::<WaitingState>()
+            .ok_or("the waiting notifier is not ready")?;
+        let req = {
+            let mut c = st.0.lock().unwrap_or_else(|e| e.into_inner());
+            waiting_request(&mut c, &ids)?
+        };
+        Ok(req.map(|r| post(&app, &r)))
+    })
+    .await
 }
 
 #[cfg(test)]

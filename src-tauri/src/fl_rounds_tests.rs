@@ -559,7 +559,14 @@ fn env_override_wins_and_is_labelled() {
     assert_eq!(c.source, CoordinatorSource::Invalid);
     assert_eq!(c.url, None);
     let empty = fl_with_store("env-empty");
+    // With no env and no setting, the shipped TOK1B profile's published coordinator is used.
     let c = resolve_coordinator(&empty, None);
+    assert_eq!(c.source, CoordinatorSource::Profile);
+    assert_eq!(c.url.as_deref(), Some("https://fl.citrate.ai"));
+    assert_eq!(c.operator.as_deref(), Some("Citrate"));
+    assert_eq!(c.operator_address.as_deref(), Some("0xd76a68a7d491fde6404b5f2ce596382f146b398c"));
+    // A network that publishes none leaves the source None.
+    let c = resolve_coordinator_with(&empty, None, Err(crate::network_profile::FL_COORDINATOR_PENDING.into()));
     assert_eq!(c.source, CoordinatorSource::None);
 }
 
@@ -1336,6 +1343,7 @@ fn citrate_default() -> Result<crate::network_profile::FlCoordinator, String> {
         url: "https://fl.citrate.example".into(),
         operator: "Citrate".into(),
         operator_address: "0x1f5a08c54ef5ae68f098eb056183d6e5ba266a85".into(),
+        operator_mldsa_pub: None,
     })
 }
 
@@ -1377,6 +1385,7 @@ fn profile_coordinator_must_be_https() {
         url: "http://127.0.0.1:8080".into(),
         operator: "Citrate".into(),
         operator_address: "0x1f5a08c54ef5ae68f098eb056183d6e5ba266a85".into(),
+        operator_mldsa_pub: None,
     });
     let c = resolve_coordinator_with(&fl, None, http);
     assert_eq!(c.source, CoordinatorSource::None, "loopback http is a developer override, never a network default");

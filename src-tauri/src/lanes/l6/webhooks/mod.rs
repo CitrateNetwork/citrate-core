@@ -1,7 +1,7 @@
 //! L6-WP17: webhook endpoints (lanes/L6 WP17, docs/WEBHOOKS.md). 17a: the endpoints are saved
 //! and their signing secrets kept in the keychain ([`store`]). 17b: signed delivery with retries
 //! and a delivery log ([`deliver`]); `webhook_test` sends a ping on the member's click, and
-//! [`events`] delivers node and cluster alerts automatically behind the `WEBHOOKS` flag (off).
+//! [`events`] delivers node and cluster alerts automatically behind the `WEBHOOKS` flag (on).
 //!
 //! Data source (Rule 7): `<app local data>/webhooks/endpoints.json`, the keychain items
 //! `webhook-secret:<id>` under the app's keyring service, and `<app local data>/webhooks/

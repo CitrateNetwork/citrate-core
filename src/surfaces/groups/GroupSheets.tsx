@@ -18,6 +18,7 @@ import { bridge } from "../../bridge";
 import { JoinCard } from "../HaveAnInvite";
 import { isInviteLink } from "../inviteLink";
 import { createGroup, groupsSlice } from "../../shell/slices/groups";
+import { SHARE_READABLE_NOTE } from "./shareCopy";
 import { addAndShareFile, clusterSlice, isJoined, joinCluster, loadMyFiles, selectClusterGroup, shareClusterFile } from "../../shell/slices/cluster";
 
 function Sheet({ title, onClose, children, focusKey }: { title: string; onClose: () => void; children: ReactNode; focusKey: string }) {
@@ -194,6 +195,7 @@ export function ShareFileSheet({ store, groupId, onClose, preset = [] }: { store
   return (
     <Sheet title="Share a file with the group" onClose={onClose} focusKey="share">
       <p className="grp-note">The group's cluster co-pins it, so the file stays available while any member holding it is online.</p>
+      <p className="grp-note" data-testid="share-readable-note"><b>{SHARE_READABLE_NOTE}</b> Files you added in Node › Storage › Files are sealed to this device, so members cannot open them; to share one readably, pick it from disk here.</p>
       {cl.error && <div role="alert" className="grp-alert">{cl.error}</div>}
       {preset.length > 0 && (
         <div className="fl-card grp-pad" data-testid="share-preset">

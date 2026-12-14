@@ -35,6 +35,14 @@ import { freshState, type AppState } from "../shell/state";
 import type { ChainReads } from "../shell/chainTruth";
 import { bridge } from "../bridge";
 import type { GrantStatus } from "../bridge/domains";
+// The claim flows here run on a network whose book pins a claim target (the r1007 book): the
+// shipped TOK1B book pins none, so Claim is not offered there (claimAvailability.test.ts).
+vi.mock("../shell/claimAvailability", async (orig) => {
+  const real = await orig<typeof import("../shell/claimAvailability")>();
+  const r1007 = (await import("../fl/fixtures/r1007-book.json")).default as { addresses: Record<string, string | undefined> };
+  return { ...real, claimOnNetwork: (a?: Record<string, string | undefined>) => real.claimOnNetwork(a ?? r1007.addresses) };
+});
+
 
 const WEI = 10n ** 18n;
 const wei = (salt: number) => (BigInt(salt) * WEI).toString();

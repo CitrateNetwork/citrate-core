@@ -12,6 +12,16 @@ import { ADAPTER_SHA, flOverview, gateRecord } from "../fl/fixtures/gate";
 import { DATASET_ID, cleanPreview, datasetList, publishPreview } from "../fl/fixtures/datasets";
 import { FILLED_DRAFT, ROUND_BINDING, VRAM_24GB_REPORT, oneOfferMarket, payoutsOpenNetwork } from "../fl/fixtures/market";
 import { saveRoundDraft } from "../fl/roundDraft";
+// The open is an FL write. The annotation tests drive each tool where this build can send it (an EOA network
+// or the release with the PQ send path); the shipped TOK1B profile cannot (PQ_FL_SEND_IN_BUILD
+// false), which src/agent/flRoundOpenTool.test.ts covers. An annotation describes the tool's capability.
+const sendFlag = vi.hoisted(() => ({ available: true }));
+vi.mock("../fl/joinAvailability", async (orig) => {
+  const m = await orig<typeof import("../fl/joinAvailability")>();
+  const f = () => sendFlag.available;
+  return { ...m, flSendAvailable: f, flJoinAvailable: f, flOpenAvailable: f };
+});
+
 import { flCollect } from "../fl/collect";
 import { collectPlan } from "../fl/fixtures/collect";
 

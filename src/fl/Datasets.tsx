@@ -16,6 +16,9 @@
 //  - Publish: fl_dataset_publish_propose, after core's gate (every source's license and the PII
 //    scan of exactly those rows); the DatasetRegistry record opens in the wallet only where the
 //    address book pins DatasetRegistry. There is no publish button on this pane.
+// Versions (L8-WP09a, DatasetLibrary.tsx): every dataset in the sealed store (fl_dataset_list)
+// with its version chain; a clean can also be previewed here as a diff, and accepting writes
+// version N+1 and keeps N.
 // =====================================================================
 import { useEffect, useState } from "react";
 import type { FlRoundsDomain, FlTrainingSet, FlTrajectoryStatus } from "../bridge/domains";
@@ -35,6 +38,9 @@ import {
 } from "./folderSource";
 import { runForAgent, type FlRunReport } from "./collect";
 import { desktopSiteSourceIo, SiteSource, type SiteSourceIo } from "./SiteSource";
+import { bridge } from "../bridge";
+import type { FlDatasetList, FlDatasetsDomain } from "./datasetTypes";
+import { CleanPane, DatasetRows, VersionChain } from "./DatasetLibrary";
 
 export type BuildSource = "files" | "traj" | "scrape";
 
@@ -47,13 +53,16 @@ export interface DatasetsViewProps {
   folder?: FolderSourceIo;
   /** The Collect from a site source (L8-WP08b); the desktop IO is used when not given. */
   site?: SiteSourceIo;
+  /** The sealed dataset store (L8-WP09a); the bridge's is used when not given. */
+  ds?: FlDatasetsDomain;
 }
 
 function errText(e: unknown): string {
   return e instanceof Error ? e.message : String(e);
 }
 
-export function DatasetsView({ state, fl, toast, go, folder, site }: DatasetsViewProps) {
+export function DatasetsView({ state, fl, toast, go, folder, site, ds: dsGiven }: DatasetsViewProps) {
+  const ds = dsGiven ?? bridge.flDatasets;
   const [st, setSt] = useState<FlTrajectoryStatus | null>(null);
   const [err, setErr] = useState<string | null>(null);
   const [built, setBuilt] = useState<FlTrainingSet | null>(null);
@@ -69,6 +78,25 @@ export function DatasetsView({ state, fl, toast, go, folder, site }: DatasetsVie
   const [created, setCreated] = useState<FlDatasetCreateOutcome | null>(null);
   const [sio, setSio] = useState<SiteSourceIo | null>(site ?? null);
   const [collected, setCollected] = useState<FlRunReport | null>(null);
+  const [lib, setLib] = useState<FlDatasetList | null>(null);
+  const [libErr, setLibErr] = useState<string | null>(null);
+  const [sel, setSel] = useState<string | null>(null);
+
+  const loadLib = (want?: string) =>
+    ds.list().then(
+      (l) => {
+        setLib(l);
+        setLibErr(null);
+        setSel((cur) => {
+          const pick = want ?? cur;
+          return pick && l.datasets.some((d) => d.id === pick) ? pick : (l.datasets[0]?.id ?? null);
+        });
+      },
+      (e) => setLibErr(errText(e)),
+    );
+  useEffect(() => {
+    void loadLib();
+  }, [ds]);
 
   const refresh = () =>
     fl.trajectoryStatus().then(
@@ -106,6 +134,7 @@ export function DatasetsView({ state, fl, toast, go, folder, site }: DatasetsVie
 
   const onCollected = (r: FlRunReport) => {
     setCollected(r);
+    void loadLib(r.version?.dataset);
     setCreated(null);
     setBuilt(null);
     setBuild(null);
@@ -131,6 +160,7 @@ export function DatasetsView({ state, fl, toast, go, folder, site }: DatasetsVie
     const out = await x.create({ name, dataClass, source: { kind: "folder", path }, consentStatement: folderConsentStatement(name, path) });
     setCreated(out);
     setCollected(null);
+    void loadLib(out.version.dataset);
     setBuilt(null);
     setBuild(null);
     setFolderPath(null);
@@ -179,6 +209,7 @@ export function DatasetsView({ state, fl, toast, go, folder, site }: DatasetsVie
   const registry = contractWords(state.contracts.DatasetRegistry).text;
   const consentOn = st?.settings.enabled === true;
   const folderReady = fio?.mode === "tauri" && folderPath !== null && dsName.trim() !== "" && dsName.trim().length <= 120 && DATA_CLASS_RE.test(dataClass);
+  const selD = lib?.datasets.find((d) => d.id === sel) ?? null;
   const buildOff = busy || (build === "traj" ? !consentOn : build === "files" ? !folderReady || grantAsk : true);
 
   return (
@@ -204,7 +235,7 @@ export function DatasetsView({ state, fl, toast, go, folder, site }: DatasetsVie
           <span style={{ fontSize: 12.5 }}>
             Datasets: <Unknown reason="the training data store was not read" />
           </span>
-        ) : count === 0 && !built ? (
+        ) : count === 0 && !built && !(lib && lib.datasets.length > 0) ? (
           <Card testid="datasets-empty">
             <b style={{ fontWeight: 500, fontSize: 13 }}>No datasets yet</b>
             <span className="fl-muted" style={{ fontSize: 12 }}>
@@ -223,13 +254,19 @@ export function DatasetsView({ state, fl, toast, go, folder, site }: DatasetsVie
             </span>
           </button>
         )}
+        {lib && lib.datasets.length > 0 && <DatasetRows list={lib} selected={sel} onSelect={(id) => setSel(id)} />}
+        {libErr && (
+          <p role="alert" style={{ margin: 0, fontSize: 12, color: "var(--warn)" }}>
+            The dataset store could not be read: {libErr}
+          </p>
+        )}
         <Note>Local first. Nothing is shared unless you publish a version.</Note>
       </aside>
 
       <section className="fl-main" aria-labelledby="ds-h">
         <div style={{ display: "flex", alignItems: "baseline", gap: 10, flexWrap: "wrap" }}>
           <h1 id="ds-h" className="fl-disp" style={{ fontSize: 22 }}>
-            {created ? "Dataset from a folder" : built || (count ?? 0) > 0 ? "Verified Hermes conversations" : "Datasets"}
+            {created ? "Dataset from a folder" : selD && !built && !collected ? selD.name : built || (count ?? 0) > 0 ? "Verified Hermes conversations" : "Datasets"}
           </h1>
           {built && <span className="mono fl-faint" style={{ fontSize: 11.5 }}>sha256 {shortHex(built.sha256, 10, 6)}</span>}
         </div>
@@ -294,7 +331,7 @@ export function DatasetsView({ state, fl, toast, go, folder, site }: DatasetsVie
                   { k: "SHA-256", v: <span className="mono">{built.sha256}</span> },
                 ]}
               />
-              <Note>This build keeps one version per build. A version chain arrives with dataset versions.</Note>
+              <Note>A training set from Hermes conversations is kept one per build. Datasets built from a folder or a site keep a version chain.</Note>
               <div style={{ display: "flex", gap: 8 }}>
                 <button type="button" className="btn btn-ghost" onClick={() => go("groups/rounds")}>
                   Offer to rounds
@@ -305,7 +342,7 @@ export function DatasetsView({ state, fl, toast, go, folder, site }: DatasetsVie
             <p className="fl-muted" style={{ margin: 0, fontSize: 13 }}>
               {count} training set{count === 1 ? " is" : "s are"} assembled on this device. Build again to see a set's rows and hash here.
             </p>
-          ) : (
+          ) : selD ? null : (
             <p className="fl-muted" style={{ margin: 0, fontSize: 13 }}>
               No datasets yet. Build a dataset to start.
             </p>
@@ -318,6 +355,24 @@ export function DatasetsView({ state, fl, toast, go, folder, site }: DatasetsVie
             </span>
           </Card>
         )}
+        {pane === "overview" && selD && <VersionChain d={selD} />}
+        {pane === "clean" &&
+          (selD ? (
+            <CleanPane
+              ds={ds}
+              d={selD}
+              toast={toast}
+              onApplied={(v) => {
+                void loadLib(v.dataset);
+              }}
+            />
+          ) : libErr ? (
+            <Note>The dataset store could not be read, so there is nothing to clean: {libErr}</Note>
+          ) : lib === null ? (
+            <span className="fl-muted" style={{ fontSize: 13 }}>Reading the datasets on this device.</span>
+          ) : (
+            <Note>Build a dataset first: cleaning works on a dataset's newest version, from a folder or a site.</Note>
+          ))}
         {pane === "publish" && (
           <Card testid="publish-hermes">
             <b style={{ fontWeight: 500, fontSize: 13 }}>DatasetRegistry: {registry}</b>

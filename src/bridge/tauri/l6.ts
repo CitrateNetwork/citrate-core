@@ -3,6 +3,7 @@
 // `./invoke`.
 import type {
   AgentSignInView,
+  ConnectorHealth,
   ConnectorView,
   McpCatalogDomain,
   McpCatalogView,
@@ -22,6 +23,9 @@ export const tauriMcpCatalog: McpCatalogDomain = {
   },
   connectorRevoke(connectorId) {
     return invoke<ConnectorView>("connector_revoke", { connectorId });
+  },
+  connectorHealth(connectorId) {
+    return invoke<ConnectorHealth>("connector_health", { connectorId });
   },
   installStage(entryId) {
     return invoke<McpInstallOutcome<McpInstallStaged>>("mcp_install_stage", { entryId });

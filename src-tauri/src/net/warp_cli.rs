@@ -17,10 +17,8 @@
 //! reports `Registration Missing`. The install locations below are the clients' default ones and are
 //! confirmed on real machines in L7-WP21.
 //!
-//! Not wired yet: `net_status` (`net/status.rs`) reads only part a. Reporting this answer in
-//! `NetStatus.warp` waits on L7-WP08a (core #1164), which edits the same reading; until then nothing
-//! calls [`detect`] outside tests.
-#![cfg_attr(not(test), allow(dead_code))]
+//! Wired by L7-WP17 part c: `net_status` reports this answer as `NetStatus.warp.client`, asked
+//! only when WARP is up or chosen (`status::with_warp_client`).
 
 use std::io::Read;
 use std::path::{Path, PathBuf};

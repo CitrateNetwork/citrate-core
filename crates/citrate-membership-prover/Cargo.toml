@@ -1,0 +1,28 @@
+# citrate-membership-prover (TOK1B B21, ADR_BN254_DEPRECATION M5/M6): the in-app STARK membership
+# prover. It replaces the Semaphore/Groth16 (BN254) prover of #1512/#1534. No Tauri dependency, so
+# it is tested on its own; src-tauri links it and keeps the member seed sealed.
+#
+# ONE source of truth for the statement: citrate-stark (citrate-chain crates/citrate-stark: the
+# AIR_MEMBERSHIP_V2 prover and the verifier precompile 0x0131 runs), pinned at the bundled node's
+# chain rev like every other chain crate (scripts/component-pins.mjs). Rule 12 [[drift]] row in
+# citrate-federation manifest.toml first.
+[package]
+license = "BUSL-1.1"
+name = "citrate-membership-prover"
+version = "0.1.0"
+description = "citrate-membership-prover: in-app STARK membership proofs for the TOK1B mint (B21)."
+authors = ["Citrate Network"]
+edition = "2021"
+publish = false
+
+[dependencies]
+citrate-stark = { git = "https://github.com/CitrateNetwork/citrate-chain.git", rev = "db6981ac668b3235fa982be22d0b082db23b617d", features = ["parallel"] }
+rayon = "1"
+zeroize = { version = "1", features = ["derive"] }
+rand = "0.8"
+sha3 = "0.10"
+hex = "0.4"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+
+[dev-dependencies]

@@ -209,12 +209,28 @@ pub struct CallLogEntry {
 
 const CALL_LOG_CAP: usize = 100;
 
+/// L0-WP10p (L0 seam for L1-WP18a, core #1377): the HIC gate in front of every write tool a
+/// Hermes caller calls (`crate::lanes::l1::node_write_gate::gate`, built by L1 over the L2 HIC
+/// engine). It returns `Some(Refuse(why))` to stop the call before anything is queued, and
+/// `Some(Propose { .. })` or `None` to let it go on to the approval card or ceremony as before.
+pub(crate) type WriteGate = dyn Fn(
+        &CallerCtx,
+        &str,
+        ToolKind,
+        &Value,
+        u64,
+    ) -> Option<crate::lanes::l1::node_write_gate::GateOutcome>
+    + Send
+    + Sync;
+
 /// The server core: backend + inbox + call log.
 pub struct McpCore {
     backend: Arc<dyn NodeBackend>,
     inbox: Arc<ApprovalInbox>,
     calls: Mutex<std::collections::VecDeque<CallLogEntry>>,
     clock: fn() -> u64,
+    /// The HIC gate for Hermes writes. None = not wired: a Hermes write is refused (fail closed).
+    write_gate: Option<Arc<WriteGate>>,
 }
 
 /// Wall-clock Unix ms.
@@ -291,6 +307,38 @@ impl McpCore {
             inbox,
             calls: Mutex::new(Default::default()),
             clock: now_ms,
+            write_gate: None,
+        }
+    }
+
+    /// The HIC gate every Hermes write tool call passes first (L0-WP10p; L1 wires it in
+    /// node_mcp.rs). Without it a Hermes write is refused before anything is queued.
+    #[cfg_attr(not(test), allow(dead_code))]
+    pub(crate) fn with_write_gate(mut self, gate: Arc<WriteGate>) -> Self {
+        self.write_gate = Some(gate);
+        self
+    }
+
+    /// For a write tool called by Hermes's own connect token: the reason it is refused before
+    /// anything is queued, or None to go on. Other callers and read tools are not gated here.
+    fn hermes_write_refusal(
+        &self,
+        ctx: &CallerCtx,
+        name: &str,
+        kind: ToolKind,
+        args: &Value,
+    ) -> Option<String> {
+        if kind == ToolKind::Read || ctx.token_label != crate::hermes_mcp::HERMES_NODE_TOKEN_LABEL {
+            return None;
+        }
+        let Some(gate) = &self.write_gate else {
+            return Some(format!(
+                "{name} was not run: the HIC gate for Hermes is not available in this build. Nothing was queued."
+            ));
+        };
+        match gate(ctx, name, kind, args, self.now()) {
+            Some(crate::lanes::l1::node_write_gate::GateOutcome::Refuse(why)) => Some(why),
+            _ => None,
         }
     }
 
@@ -538,6 +586,10 @@ impl McpCore {
             .get("arguments")
             .cloned()
             .unwrap_or_else(|| json!({}));
+        if let Some(why) = self.hermes_write_refusal(ctx, name, def.kind, &args) {
+            self.log_call(ctx, "tools/call", Some(name), false);
+            return rpc_result(id, tool_err(&why));
+        }
         let outcome =
             tools::reject_unknown(&args, &(def.input_schema)()).and_then(|_| match def.kind {
                 ToolKind::Read => self.read_tool(ctx, name, &args).map(Reply::Value),
@@ -546,6 +598,11 @@ impl McpCore {
                     .map(|r| Reply::Request(Box::new(r))),
                 ToolKind::Action => self
                     .action_tool(ctx, name, &args)
+                    .map(|r| Reply::Request(Box::new(r))),
+                // D-5: Hermes's own token gets a card for the faucet too; other clients keep the
+                // member's faucet grant as their consent.
+                ToolKind::Budgeted if Self::is_hermes(ctx) => self
+                    .budgeted_card(ctx, name, &args)
                     .map(|r| Reply::Request(Box::new(r))),
                 ToolKind::Budgeted => self.budgeted_tool(ctx, name, &args).map(Reply::Value),
             });
@@ -785,21 +842,58 @@ impl McpCore {
 
     /// HUP-S6.5: tools that run inside a member-granted budget. Core decides the recipient, the
     /// need and the timing; the caller only names the deploy.
+    /// A call made with Hermes's own connect token.
+    fn is_hermes(ctx: &CallerCtx) -> bool {
+        ctx.token_label == crate::hermes_mcp::HERMES_NODE_TOKEN_LABEL
+    }
+
+    /// `faucet_request`'s init code hash, lower-cased, or why it is refused.
+    fn initcode_hash_arg(args: &Value) -> Result<String, String> {
+        let h = tools::arg_str(args, "initcode_hash")?;
+        let hex_ok = h
+            .strip_prefix("0x")
+            .is_some_and(|x| x.len() == 64 && x.chars().all(|c| c.is_ascii_hexdigit()));
+        if !hex_ok {
+            return Err("initcode_hash must be a 0x-prefixed 32-byte hash".to_string());
+        }
+        Ok(h.to_ascii_lowercase())
+    }
+
     fn budgeted_tool(&self, ctx: &CallerCtx, name: &str, args: &Value) -> Result<Value, String> {
         match name {
             "faucet_request" => {
-                let h = tools::arg_str(args, "initcode_hash")?;
-                let hex_ok = h
-                    .strip_prefix("0x")
-                    .is_some_and(|x| x.len() == 64 && x.chars().all(|c| c.is_ascii_hexdigit()));
-                if !hex_ok {
-                    return Err("initcode_hash must be a 0x-prefixed 32-byte hash".to_string());
-                }
-                self.backend
-                    .faucet_request(&ctx.origin(), &h.to_ascii_lowercase())
+                let h = Self::initcode_hash_arg(args)?;
+                self.backend.faucet_request(&ctx.origin(), &h)
             }
             other => Err(format!("unknown budgeted tool {other}")),
         }
+    }
+
+    /// L0-WP09v (D-5): a budgeted tool called by Hermes becomes an approval card; the app runs
+    /// it only after the member approves (`node_mcp::run_action`).
+    fn budgeted_card(
+        &self,
+        ctx: &CallerCtx,
+        name: &str,
+        args: &Value,
+    ) -> Result<McpRequest, String> {
+        let action = match name {
+            "faucet_request" => McpAction::FaucetRequest {
+                initcode_hash: Self::initcode_hash_arg(args)?,
+                origin: ctx.origin(),
+            },
+            other => return Err(format!("unknown budgeted tool {other}")),
+        };
+        let summary = action.summary();
+        let (req, close) = self.inbox.submit(
+            &ctx.token_id,
+            &ctx.origin(),
+            RequestKind::Action { action },
+            summary,
+            self.now(),
+        )?;
+        self.close(close);
+        Ok(req)
     }
 
     /// Deploy-and-confirm (and tx-and-confirm): for an APPROVED signature request whose result

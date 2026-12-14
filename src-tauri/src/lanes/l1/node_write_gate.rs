@@ -24,26 +24,41 @@
 //! call that still went to the card).
 //!
 //! Reads are not gated here: CH-8's read scope is unchanged. The node MCP dispatch
-//! (`node_mcp_protocol.rs`, L0) calls [`gate`] for a Hermes caller through an L0 seam; until it
-//! does, nothing calls this module. Data source (Rule 7): the engine's `PolicySource` (the L2
-//! level store and envelope store) and the call's own name and arguments.
+//! (`node_mcp_protocol.rs`, L0) calls [`gate`] for a Hermes caller through the L0-WP10p seam;
+//! [`write_gate_over`] is the closure the app's node MCP server is built with
+//! (`node_mcp::build_node_mcp_state`, L0-WP09v), over the app's level store
+//! ([`write_gate_for_app`]). Data source (Rule 7): the engine's `PolicySource` (the L2 level
+//! store `<app data>/agent/hic-levels.json`) and the call's own name and arguments.
+// `WRITE_TOOLS` and `GateOutcome::Propose { asked }` are read by tests and the review record only.
 #![cfg_attr(not(test), allow(dead_code))]
 
 use crate::lanes::l2::hic::action::{ActionClass, ActionCost, ActionRequest, ActionScope, Harness};
 use crate::lanes::l2::hic::engine::{evaluate, PolicySource, Verdict};
+use crate::node_mcp_protocol::{CallerCtx, WriteGate};
 use crate::node_mcp_tools::ToolKind;
 use serde_json::Value;
+use std::sync::Arc;
 
-/// The node write tools the owner's sign-off exposes to Hermes (the ones in today's catalog).
+/// The session the node MCP server judges Hermes's writes as. Hermes reaches the node server
+/// through its own connect token, which names no chat session, so the level in force is the
+/// member's default level (or HIC-1 when there is no answer). A per-session level or quarantine
+/// set on one Hermes chat is not seen here; HIC-0 (observe) as the default refuses every write.
+pub(crate) const NODE_MCP_SESSION: &str = "hermes-node-mcp";
+
+/// The node write tools the owner's sign-off exposes to Hermes: every non-read tool in today's
+/// catalog (the 11 the sign-off packet lists), each gated here.
 pub(crate) const WRITE_TOOLS: &[&str] = &[
     "tx_propose",
     "deploy_propose",
     "faucet_request",
     "pin_add",
+    "anchor_propose",
     "cluster_join",
     "cluster_share",
     "invite_create",
     "invite_revoke",
+    "hermes_session_send",
+    "hermes_session_stop",
 ];
 
 /// Who is calling, from the node MCP caller (never from the agent's arguments).
@@ -141,4 +156,55 @@ pub(crate) fn gate(
             asked: format!("{name} is inside the session's policy, but a node write tool always asks the member"),
         },
     })
+}
+
+/// The caller the gate judges for a Hermes node MCP call. Tainted always: the node server cannot
+/// see whether the chat read untrusted content, so it never lets an HIC-2 envelope stand in for
+/// the member (a taint only ever turns an allow into an ask; it never refuses).
+pub(crate) fn hermes_caller(_ctx: &CallerCtx) -> GateCaller {
+    GateCaller {
+        session_id: NODE_MCP_SESSION.to_string(),
+        agent_id: "hermes".to_string(),
+        tainted: true,
+    }
+}
+
+/// The write gate the node MCP server calls for every write by Hermes's own connect token,
+/// over `source`.
+pub(crate) fn write_gate_over(source: Arc<dyn PolicySource>) -> Arc<WriteGate> {
+    Arc::new(
+        move |ctx: &CallerCtx, name: &str, kind: ToolKind, args: &Value, now_ms: u64| {
+            gate(
+                source.as_ref(),
+                &hermes_caller(ctx),
+                name,
+                kind,
+                args,
+                now_ms,
+            )
+        },
+    )
+}
+
+/// A gate that refuses every write, with `why` (the level store could not be opened). Fail
+/// closed: nothing is queued.
+pub(crate) fn refusing_gate(why: String) -> Arc<WriteGate> {
+    Arc::new(
+        move |_: &CallerCtx, name: &str, kind: ToolKind, _: &Value, _: u64| {
+            (kind != ToolKind::Read).then(|| {
+                GateOutcome::Refuse(format!(
+                    "{name} was not run: the HIC level store is not available ({why}). Nothing was queued."
+                ))
+            })
+        },
+    )
+}
+
+/// The app's write gate: [`write_gate_over`] the level store under `<app data>/agent`. A store
+/// that cannot be opened gives [`refusing_gate`].
+pub(crate) fn write_gate_for_app<R: tauri::Runtime>(app: &tauri::AppHandle<R>) -> Arc<WriteGate> {
+    match crate::lanes::l2::hic::store::LevelStore::for_app(app) {
+        Ok(store) => write_gate_over(Arc::new(store)),
+        Err(e) => refusing_gate(e),
+    }
 }

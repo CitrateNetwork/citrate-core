@@ -67,12 +67,13 @@ pub struct ProviderSetup {
     pub reason: Option<&'static str>,
 }
 
-/// The connections v2 flag (lanes/L6 WP05): the provider registry and relay mode. Off until a
-/// release build has a recorded relay connect (runtime-proven); off means "not configured",
-/// never the dev file. Its row in `release/flags.json` (L0-WP09): lane L6, default false,
-/// sign-off none.
+/// The connections v2 flag (lanes/L6 WP05): the provider registry and relay mode. On for 0.6.0
+/// RC2 (owner 2026-12-12, go day; the RC2 walkthrough is the runtime relay proof). Off would mean
+/// "not configured", never the dev file. Its row in `release/flags.json` (L0-WP09): lane L6,
+/// default true, sign-off none (the table's sign-off field takes only a signed record; the
+/// owner's decision is recorded here and in the PR).
 // @flag CONNECTIONS_V2
-pub(crate) const CONNECTIONS_V2: bool = false;
+pub(crate) const CONNECTIONS_V2: bool = true;
 
 /// Whether connections v2 is on for this run. A debug build can turn it on with
 /// `CITRATE_CONNECTIONS_V2=1` to exercise the relay path against auth.citrate.ai; a release
