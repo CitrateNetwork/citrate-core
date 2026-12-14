@@ -37,7 +37,7 @@ import { NetworkProfilePanel, useNetworkState } from "../network/NetworkPanel";
 import { bridge, type AppConfig } from "../bridge";
 import { DiagnosticReport } from "../components/DiagnosticReport";
 import { PersonaPicker } from "../components/PersonaPicker";
-import { browserSpeech } from "../agent/speech";
+import { useAppVoices } from "../voice/useAppVoices";
 import { ComponentUpdates } from "../components/ComponentUpdates";
 import { updateCheckText, useSharedAppUpdate } from "../shell/updater";
 import type { AiProviderStatus, ConnectionInfo } from "../bridge/domains";
@@ -191,6 +191,8 @@ export function Settings({ store, s, sections, heading = "Settings" }: { store: 
   // when signed in, falling back to the sim persona only in web-dev.
   const id = store.identity();
   const effTier = s.entitlement === "lapsed" ? "free" : s.tier;
+  // L5-WP12b: the voices of the engine that reads replies aloud (system voices when core has them).
+  const personaVoices = useAppVoices(s.sSec === "personas");
   // C1-P: the plan line's price is read from core-membership (cached in the store).
   useEffect(() => (s.sSec === "billing" ? store.watchMembershipPrice() : undefined), [s.sSec, store]);
 
@@ -1187,7 +1189,7 @@ export function Settings({ store, s, sections, heading = "Settings" }: { store: 
                 onRemoveCustom={(id) => store.removeCustomPersona(id)}
                 readAloud={s.hermesReadAloud}
                 onReadAloud={(on) => store.setHermesReadAloud(on)}
-                speechVoices={browserSpeech().voices()}
+                speechVoices={personaVoices}
               />
             </div>
           </div>
