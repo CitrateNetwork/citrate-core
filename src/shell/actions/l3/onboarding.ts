@@ -262,6 +262,17 @@ export function endS3Check(store: Store): void {
 }
 
 /**
+ * L3-WP19c: the live claim read that rides beside a chain grant read in pollMembership and
+ * pollGrant. It folds the claim for display when it works and never rejects, so the grant read
+ * is judged on its own. Data source: store.authUserinfo (the live /userinfo, through liveClaim).
+ */
+function claimReadForDisplay(store: Store): Promise<void> {
+  return store.authUserinfo().catch(() => {
+    /* honest no-op: the last folded claim stands; the grant read beside it decides */
+  });
+}
+
+/**
  * CORE-D3.C — poll while S3 is "paying" (Tauri only), advancing to "settled"
  * ONLY once the REAL on-chain membership grant lands: `MembershipStakeVault`
  * attributes at least its own READ VALIDATOR_STAKE_REQUIREMENT() to the member AND the member holds the SBT
@@ -309,8 +320,11 @@ export function pollMembership(store: Store, attempt = 0, gen = storeInternals(s
     // slow tick. core-membership caches the verdict 15 s.
     if (attempt % 6 === 0 || attempt >= FAST_ATTEMPTS) void internals.readSignerHealth();
     const member = store.identity().wallet;
-    // Read the REAL on-chain grant; fold /userinfo for display (never the decision).
-    void Promise.all([bridge.membership.grantStatus(member), store.authUserinfo()])
+    // Read the REAL on-chain grant; fold /userinfo for display (never the decision). L3-WP19c:
+    // the two are read independently. A claim read that fails, or is refused locally while a
+    // failed session round is waited out (actions/l3/auth.ts liveClaim), must not drop the chain
+    // read beside it: the grant alone settles S3.
+    void Promise.all([bridge.membership.grantStatus(member), claimReadForDisplay(store)])
       .then(([grant]) => {
         if (store.state.s3 !== "paying" || gen !== internals.s3PollGen) return;
         // ONLY the genuine on-chain grant settles S3 — never the pre-payment
@@ -515,8 +529,9 @@ export function pollGrant(store: Store, attempt = 0): void {
     if (store.state.s5 !== "settling") return; // resolved or navigated away
     const member = store.identity().wallet;
     // Read the REAL on-chain grant (attributedStake + SBT) and re-check the live
-    // entitlement leg. Both must be real for S5 to settle (Rule 1).
-    void Promise.all([bridge.membership.grantStatus(member), store.authUserinfo()])
+    // entitlement leg. The grant settles S5 (see below); the claim only refines the tier, so
+    // (L3-WP19c) a claim read that fails or is refused locally does not drop the chain read.
+    void Promise.all([bridge.membership.grantStatus(member), claimReadForDisplay(store)])
       .then(([grant]) => {
         if (store.state.s5 !== "settling") return;
         const grantOnChain = isGrantOnChain(grant);

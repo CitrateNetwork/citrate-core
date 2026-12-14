@@ -32,11 +32,13 @@
 // every 2 s for hours, every call a 401: a session the authority no longer accepts was read again
 // by every poll tick, with nothing counting the failures. Now a 401 that one refresh does not cure
 // is a failed round; rounds back off (doubling, capped, jittered), and after SESSION_RETRY_MAX of
-// them, or at once when the authority declines the refresh, the session is marked ended and no
-// caller reaches the authority again until a sign-in (resetSessionRecovery).
+// them the session is given up here ("notUnlocked": the sealed session stays in core) and no caller
+// reaches the authority again until a sign-in (resetSessionRecovery). The session is ended at once
+// ("ended") for one reason only: core reports that the token endpoint refused the refresh
+// (refreshFailureKind "refused"). The error text never decides.
 
 import type { AuthStatus } from "../../../bridge/types";
-import { classifyRefreshFailure, type ResumeEnd } from "../../session/resume";
+import { refreshFailureKind, type ResumeEnd } from "../../session/resume";
 import type { AppState } from "../../state";
 import type { Store } from "../../store";
 
@@ -133,22 +135,36 @@ export interface SessionRecovery {
   /** No request is made before this time (ms since the epoch); 0 when there is nothing to wait for. */
   notBefore: number;
   /**
-   * Set once the session is given up: "ended" (the authority declined the refresh, or still
-   * answered 401 after it), "notUnlocked" (the refresh could not run: the custody vault stayed
-   * locked, or the authority could not be reached). Cleared only by a sign-in.
+   * Set once the session is given up: "ended" (core reports the token endpoint refused the
+   * refresh: the one case in which the sealed session is erased), "notUnlocked" (SESSION_RETRY_MAX
+   * rounds in a row did not renew it: the vault stayed locked, the authority could not be reached
+   * or kept failing, or it still answered 401 after a refresh; the sealed session is kept).
+   * Cleared only by a sign-in.
    */
   ended: ResumeEnd;
+  /** The member was put on the sign-in prompt for this (actions/l3/auth.ts endSession), once. */
+  prompted: boolean;
   /** The refresh the last failed round was counted for, so callers that shared it count it once. */
   lastRound: Promise<AuthStatus> | null;
-  /** The wipe of the ended session in core (actions/l3/auth.ts endSession); a sign-in waits for it. */
+  /**
+   * The wipe of a refused session in core (actions/l3/auth.ts endSession); a sign-in waits for
+   * it. Null for a session that was only given up: nothing is wiped then.
+   */
   wiping: Promise<void> | null;
 }
 
-/** At most this many failed rounds before the session is given up. */
-export const SESSION_RETRY_MAX = 5;
+/**
+ * At most this many failed rounds in a row before the session is given up. With the waits below
+ * that is 15 waits: 5, 10, 20, 40, 80 and 160 s, then nine at the 5 minute cap, so the sixteenth
+ * failed round comes 50 minutes 15 seconds after the first at the longest (no jitter taken off)
+ * and about 25 minutes at the shortest (every wait halved). Long enough to sit out a short outage of the
+ * authority, an app update of it, or a member away from a keychain prompt; and at the cap it is
+ * 12 rounds an hour, which is not a loop. sessionRetrySchedule states it; the tests assert it.
+ */
+export const SESSION_RETRY_MAX = 16;
 /** The wait after the first failed round; it doubles with each further one. */
 export const SESSION_BACKOFF_BASE_MS = 5_000;
-/** The longest wait between two rounds. */
+/** The longest wait between two rounds. Reached from the seventh failed round on. */
 export const SESSION_BACKOFF_CAP_MS = 5 * 60_000;
 
 /** The session was given up: nothing is asked of the authority until the member signs in. */
@@ -168,8 +184,16 @@ export function sessionBackoffMs(failures: number, random: number): number {
   return whole * (0.5 + 0.5 * r);
 }
 
+/**
+ * The waits between failed rounds until the session is given up, in order, for one jitter value
+ * (`random` in [0, 1); 1 is the longest, 0 the shortest): SESSION_RETRY_MAX - 1 of them.
+ */
+export function sessionRetrySchedule(random: number): number[] {
+  return Array.from({ length: SESSION_RETRY_MAX - 1 }, (_, i) => sessionBackoffMs(i + 1, random));
+}
+
 function newSessionRecovery(): SessionRecovery {
-  return { failures: 0, notBefore: 0, ended: null, lastRound: null, wiping: null };
+  return { failures: 0, notBefore: 0, ended: null, prompted: false, lastRound: null, wiping: null };
 }
 
 /** A sign-in (or a launch resume that worked) starts the count again. */
@@ -190,26 +214,31 @@ export interface SessionClock {
 const SYSTEM_CLOCK: SessionClock = { now: () => Date.now(), random: () => Math.random() };
 
 /**
- * Count one failed round, once per refresh however many callers shared it. "declined": the
- * authority refused the refresh, so the session is over now. "stale": the refresh worked and the
- * claim still read 401. "blocked": the refresh could not run (vault locked, no network).
+ * Count one failed round, once per refresh however many callers shared it.
+ *  - "refused": core reports that the token endpoint refused the refresh (refreshFailureKind
+ *    "refused"). The authority's own decision: the session is over now.
+ *  - "waited": every other failed round. The refresh could not be completed (the vault stayed
+ *    locked, the authority was not reached, timed out or answered an error, the answer failed a
+ *    check, or the failure carries no kind at all), or it worked and the claim still read 401.
+ *    None of these says the session is over, so the round is waited out and tried again; after
+ *    SESSION_RETRY_MAX in a row the session is given up as "notUnlocked", which erases nothing.
  */
 function noteFailedRound(
   session: ClaimSession,
   round: Promise<AuthStatus>,
-  kind: "declined" | "stale" | "blocked",
+  kind: "refused" | "waited",
   clock: SessionClock,
 ): void {
   const r = session.recovery;
   if (r.ended || r.lastRound === round) return;
   r.lastRound = round;
-  if (kind === "declined") {
+  if (kind === "refused") {
     r.ended = "ended";
     return;
   }
   r.failures += 1;
   if (r.failures >= SESSION_RETRY_MAX) {
-    r.ended = kind === "stale" ? "ended" : "notUnlocked";
+    r.ended = "notUnlocked";
     return;
   }
   r.notBefore = clock.now() + sessionBackoffMs(r.failures, clock.random());
@@ -232,7 +261,8 @@ export const SIGNED_OUT_DURING_READ = "auth: signed out while the claim was bein
  *
  * L3-WP19c (core#1754), so that no caller can ask without end:
  *  - a 401 the refresh did not cure is a failed round (noteFailedRound). Until its wait is over
- *    the read is refused here with SESSION_BACKING_OFF and no request is made;
+ *    the read is refused here with SESSION_BACKING_OFF and no request is made. Only a refresh the
+ *    token endpoint refused (core's kind "refused") ends the session at once;
  *  - once the session is given up (`session.recovery.ended`) every read is refused here with
  *    SESSION_ENDED and no request is made, until resetSessionRecovery (a sign-in).
  * The caller that owns the store turns `ended` into the signed-out state and the sign-in prompt
@@ -267,7 +297,7 @@ export async function readLiveClaim(
       await round;
     } catch (refreshErr) {
       if (sameSession()) {
-        noteFailedRound(session, round, classifyRefreshFailure(refreshErr) === "ended" ? "declined" : "blocked", clock);
+        noteFailedRound(session, round, refreshFailureKind(refreshErr) === "refused" ? "refused" : "waited", clock);
       }
       throw refreshErr;
     } finally {
@@ -283,7 +313,7 @@ export async function readLiveClaim(
     try {
       claim = await auth.userinfo();
     } catch (again) {
-      if (isSessionExpiredError(again) && sameSession()) noteFailedRound(session, round, "stale", clock);
+      if (isSessionExpiredError(again) && sameSession()) noteFailedRound(session, round, "waited", clock);
       throw again;
     }
   }

@@ -12,10 +12,12 @@
 // on-chain grant (bridge.membership.grantStatus, chain 40204). Unchanged.
 //
 // L3-WP19c (core#1754): every read of the live claim goes through liveClaim, so a session the
-// authority no longer accepts is renewed once, then waited on, then ended (endSession): signed out
-// here, wiped in core, and the sign-in prompt says why. Data sources: the same bridge.auth calls,
-// plus bridge.custody.ensureUnlocked (the device-bound vault unlock launch already uses) before a
-// refresh or a sign-in, because the refresh token is a custody slot and the vault locks itself.
+// authority no longer accepts is renewed once, then waited on, then given up (endSession): signed
+// out here, and the sign-in prompt says why. The sealed session is erased in core only when the
+// token endpoint refused it; a session that merely could not be renewed stays sealed, as on the
+// launch path. Data sources: the same bridge.auth calls, plus bridge.custody.ensureUnlocked (the
+// device-bound vault unlock launch already uses) at a sign-in. A refresh needs no unlock from this
+// side: core opens a locked vault for the refresh alone and locks it again (kit auth_refresh).
 
 import type { GrantStatus } from "../../../bridge/domains";
 import type { AuthStatus } from "../../../bridge/types";
@@ -379,25 +381,31 @@ function signedOutState(): Partial<AppState> {
 
 /**
  * L3-WP19c (core#1754): the session was given up (readLiveClaim marked it ended). Put the member
- * in the signed-out state and on the sign-in prompt, which says why: "ended" (the authority
- * declined the session) or "notUnlocked" (it could not be renewed from this computer). Runs once
- * per ended session; a sign-in clears it.
+ * in the signed-out state and on the sign-in prompt, which says why: "ended" (the token endpoint
+ * refused the session) or "notUnlocked" (it could not be renewed from this computer). Runs once
+ * per given-up session; a sign-in clears it.
  *
  * Unlike a deliberate sign-out (authLogout) this erases none of the member's local data (inbox,
  * group links, lane slices): the member did not ask to leave, and the same member is expected
  * back. A different member signing in is handled where it always was (applyAuthStatus).
  *
- * The stale session is wiped in core as well (bridge.auth.logout: it clears the in-memory access
- * token and the sealed refresh token, and revokes it when it can), best effort and at most once.
+ * Only a refused session ("ended") is wiped in core (bridge.auth.logout: it clears the in-memory
+ * access token and the sealed refresh token, and revokes it when it can), best effort and at most
+ * once. A session that could not be renewed ("notUnlocked") is NOT wiped: nothing says the
+ * authority gave it up, so the sealed session stays where it is, exactly as when a launch resume
+ * cannot reach the authority (resumeSession), and the next launch can resume it.
  * Nothing is logged, and no token reaches this side of the bridge.
  */
 export function endSession(store: Store, reason: Exclude<ResumeEnd, null>): void {
   const internals = storeInternals(store);
   const session = internals.claimSession;
-  if (session.recovery.wiping) return;
-  session.recovery.wiping = bridge.auth.logout().catch(() => {
-    /* best effort: the signed-out state below stands without it */
-  });
+  if (session.recovery.prompted) return;
+  session.recovery.prompted = true;
+  if (reason === "ended") {
+    session.recovery.wiping = bridge.auth.logout().catch(() => {
+      /* best effort: the signed-out state below stands without it */
+    });
+  }
   store.stopEntitlementPoll();
   // A claim read still in flight must fold nothing (as on sign-out).
   session.epoch++;
@@ -412,11 +420,12 @@ export function endSession(store: Store, reason: Exclude<ResumeEnd, null>): void
  * L3-WP19c (core#1754): the one way this module reads the live claim. readLiveClaim renews an
  * expired session once and refuses locally while a failed round is waited out or after the
  * session is given up; when it is given up, the member is signed out and prompted (endSession).
- * The refresh unlocks the custody vault first: the refresh token is a custody slot and the vault
- * locks itself after the auto-lock window (30 minutes by default) while the access token lasts an
- * hour, so on an app left open the refresh could never run. The unlock is the device-bound one
- * launch uses (store.custodyEnsureUnlocked); it never throws, and a vault that stays locked is a
- * failed round like any other.
+ * The refresh token is a custody slot and the vault locks itself after the auto-lock window (30
+ * minutes by default) while the access token lasts an hour, so on an app left open the refresh
+ * meets a locked vault. Core handles that inside the refresh (kit auth_refresh, L0-WP29): it opens
+ * a locked vault with the device-bound unlock for the refresh alone and locks it again, so a
+ * refresh from a timer does not leave the vault open behind it. Nothing is unlocked from this side,
+ * and a vault that cannot be opened is a failed round like any other.
  */
 async function liveClaim(store: Store): Promise<AuthStatus> {
   const session = storeInternals(store).claimSession;
@@ -424,10 +433,7 @@ async function liveClaim(store: Store): Promise<AuthStatus> {
     return await readLiveClaim(
       {
         userinfo: () => bridge.auth.userinfo(),
-        refresh: async () => {
-          await store.custodyEnsureUnlocked();
-          return bridge.auth.refresh();
-        },
+        refresh: () => bridge.auth.refresh(),
         logout: () => bridge.auth.logout(),
       },
       session,
