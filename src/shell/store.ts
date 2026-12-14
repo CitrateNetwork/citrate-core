@@ -41,7 +41,7 @@ import { Activity, AppState, CerSpec, ChatMsg, ChatProposal, ChatRoundDraft, Log
 import { NET_STAMP_FIELD, type NetRead } from "./netScope";
 import type { CeremonyView } from "../bridge/types";
 import { SignedTxExpired } from "../bridge/types";
-import { NO_MEMBER_ACCOUNT, approvePqCall, callStatusLine, callSummary, cancelPqCall, defaultPqCallIo, loadPqCallAccount, pqCallStatus, pqRouteOf, preparePqCall, saltFromWei, saltText, toPqCallError, unconfirmedLine, type PqCallAccount, type PqCallIo, type PqCallReady } from "../wallet/pqCall";
+import { NO_MEMBER_ACCOUNT, approvePqCall, callStatusLine, callSummary, reviewView, cancelPqCall, defaultPqCallIo, loadPqCallAccount, pqCallStatus, pqRouteOf, preparePqCall, saltFromWei, saltText, toPqCallError, unconfirmedLine, type CallOrigin, type PqCallAccount, type PqCallIo, type PqCallReady } from "../wallet/pqCall";
 import { recordUiError } from "./errorRing";
 import { agentEffectKey, broadcastFailure } from "./broadcastOutcome";
 import { neverHeldMembership, newClaimSession, walletLinked } from "./actions/l3/membership";
@@ -2382,7 +2382,7 @@ export class Store {
 
   /** Open the wallet review for a prepared member-account call (HIC-1); nothing is signed. */
   private openPqReview(kind: WalletReview["kind"], label: string, ready: PqCallReady): void {
-    this.openWalletReview(kind, label, ready.ceremony, callSummary(ready, label).join(" "));
+    this.openWalletReview(kind, label, reviewView(ready), callSummary(ready, label).join(" "));
     if (this.state.walletReview) this.setState({ walletReview: { ...this.state.walletReview, pq: ready } });
   }
 
@@ -4460,7 +4460,7 @@ export class Store {
    * and approves or rejects it. Nothing signs here (Rule 3). A refusal (the estimate failed, no
    * wallet) is thrown back to the reader as the honest reason; no review opens.
    */
-  async proposeContractCall(input: { address: string; calldata: string; valueWei: string; label: string }): Promise<{ proposed: true }> {
+  async proposeContractCall(input: { address: string; calldata: string; valueWei: string; label: string; origin?: CallOrigin }): Promise<{ proposed: true }> {
     if (this.state.walletReview) throw new Error("another approval is already waiting in the main window; finish it first");
     // FL G-SEC PAY-15: one proposal at a time. A second call while core is still opening the
     // first ceremony (before walletReview is set) is refused, so a double press signs nothing twice.
@@ -4475,7 +4475,7 @@ export class Store {
 
   private contractCallInFlight = false;
 
-  private async proposeContractCallOnce(input: { address: string; calldata: string; valueWei: string; label: string }): Promise<{ proposed: true }> {
+  private async proposeContractCallOnce(input: { address: string; calldata: string; valueWei: string; label: string; origin?: CallOrigin }): Promise<{ proposed: true }> {
     // The label becomes the review's title, so the main window checks it against the calldata
     // instead of trusting the pop-out: its selector must equal the call's first 4 bytes.
     let selector = "";
@@ -4495,7 +4495,7 @@ export class Store {
       // LASTWORK F-11: an earlier call with no known outcome holds this one back.
       const held = await this.pqEarlierBlocks(route.io);
       if (held) throw new Error(held);
-      const ready = await preparePqCall(route.io, input.address, input.valueWei || "0", input.calldata);
+      const ready = await preparePqCall(route.io, input.address, input.valueWei || "0", input.calldata, input.origin);
       this.openPqReview("contract-call", "Contract call · " + input.label, ready);
       return { proposed: true };
     }

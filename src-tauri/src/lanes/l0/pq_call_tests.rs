@@ -485,6 +485,7 @@ fn pending_call(created: Instant) -> PendingCall {
         to: a(&FRIEND),
         value_wei: "1500000000000000000".into(),
         transfer: true,
+        requires_raw_ack: false,
     }
 }
 

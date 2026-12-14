@@ -27,6 +27,8 @@ function ready(to: string, valueWei: string, data: string): PqCallReady {
     maxCostWei: "1000",
     userOpHash: HASH,
     expiresInSecs: 540,
+    // Core's decode of the call (these fixtures are calls core understands).
+    review: { action: data === "0x" ? `Send ${valueWei} wei to ${to}` : `Call ${data.slice(0, 10)} on ${to}`, destination: to, valueWei, selector: data === "0x" ? null : data.slice(0, 10), data, requiresRawAck: false, origin: "local-user" },
   };
 }
 

@@ -181,7 +181,28 @@ export interface PqCallReady {
   maxCostWei: string;
   userOpHash: string;
   expiresInSecs: number;
+  /** Core's review of the call. Absent only from a core older than this field: a contract call
+   *  without it is treated as raw (`reviewView`). */
+  review?: CallReview;
 }
+
+/** Mirrors Rust `CallReview`: the call as core's transaction decoder reads it, or the raw call. */
+export interface CallReview {
+  /** The decoded action, or "Unrecognized". */
+  action: string;
+  destination: string;
+  valueWei: string;
+  selector: string | null;
+  /** The whole calldata (`0x` for a plain send). */
+  data: string;
+  /** Core could not decode the call: approving needs the explicit raw acknowledgement. */
+  requiresRawAck: boolean;
+  /** Who asked, from core's closed list: "local-user", "agent:hermes" or "unknown requester". */
+  origin: string;
+}
+
+/** Who proposed a call, as the webview names it to core (core maps anything else to unknown). */
+export type CallOrigin = "agent:hermes";
 
 /** Mirrors Rust `PqCallStatus` (the mint's shape). */
 export type PqCallStatus =
@@ -216,15 +237,52 @@ export function saltText(wei: string): string {
   return frac ? `${whole}.${frac}` : whole.toString();
 }
 
+/** Whether the member must acknowledge raw data before approving: core says so, and a contract
+ *  call that came back with no review at all is raw too (never shown as decoded). */
+function isRaw(r: PqCallReady): boolean {
+  return r.review ? r.review.requiresRawAck : r.data !== "0x";
+}
+
+/**
+ * The ceremony view the wallet review draws for a member-account call. The ceremony itself signs
+ * the operation's hash; what the member reads is the call inside it, as core decoded it: action,
+ * target, value and who asked. A call core could not decode keeps `requiresRawAck`, so the review
+ * shows the raw-data state and Approve waits for the acknowledgement (core's submit checks it
+ * again).
+ */
+export function reviewView(r: PqCallReady): CeremonyView {
+  const transfer = r.data === "0x";
+  const raw = isRaw(r);
+  const action = r.review?.action ?? (transfer ? `Send ${saltText(r.valueWei)} SALT to ${r.to}` : "Unrecognized");
+  return {
+    ...r.ceremony,
+    origin: r.review?.origin ?? r.ceremony.origin,
+    decoded: { action, destination: r.review?.destination ?? r.to, cost: `${saltText(r.review?.valueWei ?? r.valueWei)} SALT sent with the call; the network fee is sponsored` },
+    requiresRawAck: raw,
+  };
+}
+
 /** What the member approves, one line each, in plain words; every value is core's. */
 export function callSummary(r: PqCallReady, label: string): string[] {
   const transfer = r.data === "0x";
-  const lines = transfer
-    ? [`Send ${saltText(r.valueWei)} SALT from your member account ${r.account} to ${r.to}.`]
-    : [
-        `${label}: call ${r.to} from your member account ${r.account} (calldata ${r.data.slice(0, 10)}, ${(r.data.length - 2) / 2} bytes).`,
-        r.valueWei === "0" ? "It moves no SALT." : `It sends ${saltText(r.valueWei)} SALT with the call.`,
-      ];
+  const lines: string[] = [];
+  if (transfer) {
+    lines.push(`Send ${saltText(r.valueWei)} SALT from your member account ${r.account} to ${r.to}.`);
+  } else if (isRaw(r)) {
+    // Never dressed as legible: the target, the value, the selector and every byte, as they are.
+    lines.push(
+      `Core cannot decode this call, so the raw data is shown. Target ${r.to}, from your member account ${r.account}.`,
+      `Its calldata ${r.review?.selector ?? r.data.slice(0, 10)}, ${(r.data.length - 2) / 2} bytes, as it is: ${r.data}`,
+      `The requester calls it "${label}". That name is theirs, not core's reading of the data.`,
+      r.valueWei === "0" ? "It moves no SALT." : `It sends ${saltText(r.valueWei)} SALT with the call.`,
+    );
+  } else {
+    lines.push(
+      `${label}: ${r.review?.action ?? ""} Target ${r.to}, from your member account ${r.account}.`,
+      r.valueWei === "0" ? "It moves no SALT." : `It sends ${saltText(r.valueWei)} SALT with the call.`,
+    );
+  }
+  if (r.review && r.review.origin !== "local-user") lines.push(`Asked for by: ${r.review.origin}.`);
   lines.push(`Citrate's sponsor (paymaster ${r.paymaster}) pays the network fee. You pay no fee.`);
   if (r.deploying) lines.push("This first operation also creates your member account on the network.");
   lines.push(
@@ -241,10 +299,11 @@ export async function loadPqCallAccount(io: PqCallIo): Promise<PqCallAccount> {
 }
 
 /** Check and build one call; returns it pending the member's approval. Signs nothing. */
-export async function preparePqCall(io: PqCallIo, to: string, valueWei: string, data: string): Promise<PqCallReady> {
+export async function preparePqCall(io: PqCallIo, to: string, valueWei: string, data: string, origin?: CallOrigin): Promise<PqCallReady> {
   if (io.mode !== "tauri") throw new Error(DESKTOP_ONLY);
   try {
-    return await io.invoke<PqCallReady>("pq_call_prepare", { to, valueWei, data });
+    // `origin` is named only when an agent proposed the call; without it core reads the member.
+    return await io.invoke<PqCallReady>("pq_call_prepare", origin ? { to, valueWei, data, origin } : { to, valueWei, data });
   } catch (err) {
     throw toPqCallError(err);
   }
@@ -267,7 +326,7 @@ export async function approvePqCall(io: PqCallIo, r: PqCallReady, rawAck: boolea
     throw toPqCallError(err);
   }
   try {
-    const sent = await io.invoke<Partial<PqCallSent> & { userOpHash: string }>("pq_call_submit", { ceremonyId: r.ceremony.id, sigHex: sig.sigHex });
+    const sent = await io.invoke<Partial<PqCallSent> & { userOpHash: string }>("pq_call_submit", rawAck ? { ceremonyId: r.ceremony.id, sigHex: sig.sigHex, rawAck: true } : { ceremonyId: r.ceremony.id, sigHex: sig.sigHex });
     return { userOpHash: sent.userOpHash, confirmed: sent.confirmed ?? true, note: sent.note ?? null, detail: sent.detail ?? null };
   } catch (err) {
     if (err instanceof Error && err.name === "InvokeTimeout") {
