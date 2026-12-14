@@ -38,6 +38,18 @@ export const tauriConversations: ConversationsDomain = {
   async commsLinkErase() {
     await invoke<null>("comms_link_erase");
   },
+  commsUnlinkRequest() {
+    return invoke<CeremonyView>("comms_unlink_request");
+  },
+  commsUnlinkApprove(id, rawAck) {
+    return invoke<CommsLinkView>("comms_unlink_approve", { id, rawAck });
+  },
+  commsUnlinkExport() {
+    return invoke<CommsLinkPayload | null>("comms_unlink_export");
+  },
+  commsUnlinkIngest(sender, payload) {
+    return invoke<boolean>("comms_unlink_ingest", { sender, payload });
+  },
   mediaPut(name, mime, path, bytes) {
     // Tauri decodes `Vec<u8>` from a JSON array of numbers, so the bytes go as a plain array.
     return invoke<MediaBlobRef>("media_intake_put", { name, mime, path, bytes: bytes ? Array.from(bytes) : null });

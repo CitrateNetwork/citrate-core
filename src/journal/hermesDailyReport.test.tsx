@@ -5,7 +5,7 @@ import { describe, it, expect, vi } from "vitest";
 import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { HermesDailyReport, type ReportInvoke } from "./HermesDailyReport";
-import { d27Rows, formatSalt, meteringRows, utcDay, type DailyResponse, type ChainStatus } from "./meteringView";
+import { anchorUnavailable, d27Rows, formatSalt, meteringRows, utcDay, type DailyResponse, type ChainStatus } from "./meteringView";
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 
@@ -202,6 +202,22 @@ describe("D-27 measures", () => {
 });
 
 describe("HermesDailyReport", () => {
+  it("where the network admits no anchor, the toggle stays disabled even with a registry pinned", async () => {
+    const st = chain({ deployed: true });
+    st.anchor.gate = "not_on_network";
+    st.anchor.statusLine = "Nightly anchoring is not available on this network: account actions here go through post-quantum accounts, and an anchor is a single-key transaction. Decision records stay on this device.";
+    const invoke = makeInvoke({ hermes_metering_daily: () => daily(), hermes_chain_status: () => st });
+    const { host, root } = await mount(<HermesDailyReport mode="tauri" invoke={invoke} now={() => NOW} />);
+    expect(q(host, "hm-anchor-line")?.textContent).toContain("not available on this network");
+    expect(q<HTMLInputElement>(host, "hm-anchor-toggle")?.disabled).toBe(true);
+    expect(host.textContent ?? "").not.toContain("Closed days waiting to be batched");
+    expect(anchorUnavailable("not_on_network")).toBe(true);
+    expect(anchorUnavailable("not_deployed")).toBe(true);
+    expect(anchorUnavailable("off")).toBe(false);
+    expect(anchorUnavailable("ready")).toBe(false);
+    root.unmount();
+  });
+
   it("outside the desktop app it says so and calls nothing", async () => {
     const invoke = makeInvoke({});
     const { host, root } = await mount(<HermesDailyReport mode="sim" invoke={invoke} now={() => NOW} />);
