@@ -416,9 +416,13 @@ const GATE_UPSTREAM_UNREACHABLE: i64 = -32003;
 /// refused by the network or the EntryPoint and the operation is in no block (citrate-bundler,
 /// SEAM "a reason for an operation that was sent and not included").
 pub const BUNDLE_REFUSED: i64 = -32004;
-/// The message of [`BUNDLE_REFUSED`] starts with one of these words, then `: <text>`.
-const OP_DROPPED: &str = "op_dropped";
-const BUNDLE_RETRIED: &str = "bundle_refused";
+/// The message of [`BUNDLE_REFUSED`] is one of these words, a colon, then text. The word is
+/// matched whole, with its colon: a longer word that starts the same way is not it.
+const OP_DROPPED: &str = "op_dropped:";
+const BUNDLE_RETRIED: &str = "bundle_refused:";
+/// The bundler has no record of the operation. This is not a refusal and says nothing about
+/// whether the operation was or will be included: Core reads it as "no answer".
+const OP_UNKNOWN: &str = "op_unknown:";
 
 /// What the bundler said about an operation it sent and the network refused.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -479,20 +483,16 @@ fn refusal_reason(text: &str) -> &'static str {
         .unwrap_or("the reason it gave is in the details")
 }
 
-/// A [`BUNDLE_REFUSED`] answer read into [`SendRefusal`], or `None` for a message that starts
-/// with neither word.
+/// A [`BUNDLE_REFUSED`] answer read into [`SendRefusal`], or `None` for a message that is
+/// neither reason word with its colon ([`OP_UNKNOWN`] among them: it is not a refusal).
 fn bundle_refusal(message: &str) -> Option<SendRefusal> {
-    let m = message.trim_start();
-    let dropped = if m.starts_with(OP_DROPPED) {
-        true
-    } else if m.starts_with(BUNDLE_RETRIED) {
-        false
-    } else {
-        return None;
+    let (dropped, text) = match message.strip_prefix(OP_DROPPED) {
+        Some(text) => (true, text),
+        None => (false, message.strip_prefix(BUNDLE_RETRIED)?),
     };
     Some(SendRefusal {
         dropped,
-        why: refusal_reason(m).to_string(),
+        why: refusal_reason(text).to_string(),
     })
 }
 
@@ -540,6 +540,9 @@ impl AaError {
                         "the network refused the bundle that carried the operation ({}); the bundler still holds it and will try again",
                         r.why
                     ),
+                    None if msg.starts_with(OP_UNKNOWN) => {
+                        "the bundler has no record of the operation".to_string()
+                    }
                     None => bundler_code(code).to_string(),
                 };
             }

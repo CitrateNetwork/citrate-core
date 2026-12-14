@@ -520,6 +520,7 @@ fn pending_call(created: Instant) -> PendingCall {
         to: a(&FRIEND),
         value_wei: "1500000000000000000".into(),
         transfer: true,
+        replaced: vec![],
     }
 }
 
@@ -1139,7 +1140,7 @@ fn a_used_nonce_without_a_receipt_counts_as_included() {
 }
 
 #[test]
-fn a_lapsed_call_is_forgotten_and_the_next_one_carries_the_same_nonce() {
+fn a_lapsed_call_is_replaced_and_the_next_one_carries_the_same_nonce() {
     let store = UnresolvedStore::in_dir(&scratch("lapsed"));
     let m = member();
     let mut c = sent_call();
@@ -1177,7 +1178,8 @@ fn a_lapsed_call_is_forgotten_and_the_next_one_carries_the_same_nonce() {
         earlier_outcome(&rpc, &bundler_of(&svc), &stack(), &u, NOW + 30),
         EarlierOutcome::Waiting { secs_left: 1 }
     );
-    // At the end it can no longer be included: forgotten, and a new call may be prepared.
+    // At the end it can no longer be included: a new call may be prepared. Its record stays,
+    // marked lapsed, until that new call has its own record (R2-1).
     rpc.transport().block_time.set(Some(u.lapses_at_secs()));
     assert_eq!(
         settle_earlier(
@@ -1190,7 +1192,9 @@ fn a_lapsed_call_is_forgotten_and_the_next_one_carries_the_same_nonce() {
         ),
         Ok(())
     );
-    assert_eq!(store.list(), Ok(vec![]));
+    let kept = store.list().expect("readable");
+    assert_eq!(kept.len(), 1);
+    assert_eq!(kept[0].settled, Some(EarlierOutcome::Lapsed));
     // The new call reads the nonce the lapsed one carried, so the two can never both land.
     let (out, _) = run_with(&m, funded(&m), Services::new(), &transfer(FRIEND, 1000));
     assert_eq!(hex0x(&out.expect("prepared").op.nonce), u.nonce);
@@ -1312,7 +1316,9 @@ fn the_record_is_bounded_and_holds_no_secret_fields() {
                 sent_at_secs: NOW + i,
                 valid_until_secs: 0,
                 phase: SendPhase::NoAnswer,
-                settled: None,
+                // Calls with a known outcome: only those make room over the cap (the cap test
+                // of round 2 covers the ones that still hold).
+                settled: Some(EarlierOutcome::NonceUsed),
             })
             .expect("put");
     }
@@ -1401,8 +1407,8 @@ fn the_account_read_ends_the_hold_of_a_call_that_can_no_longer_be_included() {
     assert_eq!(hold.settled[0].user_op_hash, HASH42);
     let line = &hold.settled[0].message;
     assert!(
-        line.contains("no longer can"),
-        "the lapsed line does not say it can no longer be included"
+        line.contains("the time the sponsor approved it for has ended"),
+        "the lapsed line does not say the approval's time has ended"
     );
     assert!(
         line.contains("You can send again"),
@@ -1800,7 +1806,8 @@ fn a_record_core_cannot_check_against_the_chain_still_ends_by_time() {
     )
     .expect("a new call is allowed");
     assert_eq!(replaced.len(), 1);
-    assert!(store.list().expect("readable").is_empty());
+    // R2-1: the ended record stays until the call that replaces it has its own record.
+    assert_eq!(store.list().expect("readable").len(), 1);
 }
 
 // ---- S3: the network's time, and a nonce that binds the replacement
@@ -2121,7 +2128,14 @@ fn settle_at(
     svc: &Services,
     now: u64,
 ) -> Result<Vec<Replaced>, CallRefusal> {
-    settle_earlier_bound(rpc, &bundler_of(svc), &stack(), &m.account.address, store, now)
+    settle_earlier_bound(
+        rpc,
+        &bundler_of(svc),
+        &stack(),
+        &m.account.address,
+        store,
+        now,
+    )
 }
 
 /// The new call a member approves in place of the ended ones: same account, same nonce, its
@@ -2183,7 +2197,11 @@ fn an_ended_call_still_binds_after_a_prepare_that_was_abandoned() {
     assert_eq!(hex0x(&first.op.nonce), u.nonce);
     // The record is still there: nothing has replaced it yet.
     let kept = store.list().expect("readable");
-    assert_eq!(kept.len(), 1, "the ended record went at prepare, not at send");
+    assert_eq!(
+        kept.len(),
+        1,
+        "the ended record went at prepare, not at send"
+    );
     assert_eq!(kept[0].user_op_hash, HASH42);
 
     // The member cancels that review. The earlier call is included after all.
@@ -2278,7 +2296,11 @@ fn the_ended_record_goes_when_the_replacing_calls_record_is_written() {
     let c = replacing_call(&m, &replaced);
 
     // The bundler answers a refusal: nothing went out, so the earlier record still binds.
-    let no = Services::new().refusing("eth_sendUserOperation", -32602, "AA25 invalid account nonce");
+    let no = Services::new().refusing(
+        "eth_sendUserOperation",
+        -32602,
+        "AA25 invalid account nonce",
+    );
     assert!(send_prepared(&bundler_of(&no), &c, &c.op, &store, NOW + 810).is_err());
     let kept = store.list().expect("readable");
     assert_eq!(kept.len(), 1);
@@ -2289,7 +2311,11 @@ fn the_ended_record_goes_when_the_replacing_calls_record_is_written() {
     let sent = send_prepared(&bundler_of(&lost), &c, &c.op, &store, NOW + 820).expect("sent");
     assert!(!sent.confirmed);
     let kept = store.list().expect("readable");
-    assert_eq!(kept.len(), 1, "the ended record stays beside its replacement");
+    assert_eq!(
+        kept.len(),
+        1,
+        "the ended record stays beside its replacement"
+    );
     assert_eq!(kept[0].user_op_hash, hex0x(&c.hash));
     assert_eq!(kept[0].nonce, replaced[0].record.nonce);
     assert_eq!(kept[0].settled, None);
@@ -2343,8 +2369,8 @@ fn a_dropped_status_is_only_shown_as_dropped_after_a_nonce_read() {
     let store = UnresolvedStore::in_dir(&scratch("r2-status-dropped-free"));
     lost_call(&store, &m, 600);
     let rpc = RpcClient::with_transport(funded(&m));
-    let st = status_and_settle(&rpc, &bundler_of(&gone), &stack(), &store, HASH42)
-        .expect("a status");
+    let st =
+        status_and_settle(&rpc, &bundler_of(&gone), &stack(), &store, HASH42).expect("a status");
     assert!(matches!(st, PqCallStatus::Refused { dropped: true, .. }));
     assert!(rpc.transport().nonce_reads.get() >= 1);
     assert!(matches!(
@@ -2461,7 +2487,8 @@ fn the_cap_never_drops_a_record_that_is_still_unsettled() {
     let kept = store.list().expect("readable");
     assert_eq!(kept.len(), 8);
     assert!(
-        kept.iter().any(|u| u.user_op_hash == rec(0, None).user_op_hash),
+        kept.iter()
+            .any(|u| u.user_op_hash == rec(0, None).user_op_hash),
         "the oldest unsettled record was dropped"
     );
     assert!(!kept.iter().any(|u| u.settled.is_some()));

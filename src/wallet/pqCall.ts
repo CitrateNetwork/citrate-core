@@ -203,7 +203,10 @@ export type PqCallStatus =
   | { state: "included"; success: boolean; transactionHash: string; blockNumber: string }
   // The network refused the bundle that carried the operation (the bundler's -32004 answer).
   // `dropped`: the bundler will not send it again. `message` is core's plain reason.
-  | { state: "refused"; dropped: boolean; message: string; detail: string | null };
+  | { state: "refused"; dropped: boolean; message: string; detail: string | null }
+  // The bundler says it dropped the operation, but core read the account and its operation
+  // number is used: an operation was included. Never shown as dropped (SEND-FIX2 round 2).
+  | { state: "nonceUsed" };
 
 export interface PqCallIo {
   mode: "sim" | "tauri";
@@ -324,6 +327,9 @@ export function callStatusLine(label: string, s: PqCallStatus | null, hash: stri
     return s.dropped
       ? `${label} was refused by the network and the bundler dropped it: ${s.message}. Operation ${hash} will not be sent again and nothing moved. You can start again.`
       : `${label} was refused by the network on its last try (${s.message}). The bundler still holds operation ${hash} and will try again. Do not send it again.`;
+  }
+  if (s.state === "nonceUsed") {
+    return `${label}: an operation from your member account was included after operation ${hash} was sent, most likely that one. Check your balance and activity, and send again only if you mean to send a second time.`;
   }
   if (s.success) return `${label} included in block ${s.blockNumber} (transaction ${s.transactionHash}).`;
   return `${label} was included in block ${s.blockNumber} (transaction ${s.transactionHash}), but the call reverted: nothing it would have done happened.`;

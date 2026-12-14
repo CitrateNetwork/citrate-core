@@ -2433,6 +2433,20 @@ export class Store {
           await this.refreshActivity();
           return;
         }
+        // SEND-FIX2 round 2: the bundler calls it dropped, but core read the account and its
+        // operation number is used. That is never shown as dropped: the wallet read shows
+        // core's own sentence for it (the `settled` list of pq_call_account).
+        if (st.state === "nonceUsed") {
+          if (this.state.pqUnresolved?.hash === hash) this.setState({ pqUnresolved: null });
+          await this.refreshWallet();
+          if (!this.pqToldSettled.has(hash)) {
+            // The account read did not answer: say it here, once.
+            this.pqToldSettled.add(hash);
+            this.noticeSend(callStatusLine(label, st, hash), null);
+          }
+          await this.refreshActivity();
+          return;
+        }
         // SEND-FIX2: the bundler says the network refused the bundle that carried it. That is
         // shown as refused with its reason, never left as "waiting". Dropped ends the wait;
         // otherwise the bundler tries again and the call is followed on.

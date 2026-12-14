@@ -878,10 +878,7 @@ fn only_the_two_reason_words_are_a_refusal_and_op_unknown_is_named() {
     );
     assert_eq!(unknown.refused_after_send(), None);
     let plain = unknown.plain();
-    assert!(
-        plain.contains("has no record of the operation"),
-        "{plain}"
-    );
+    assert!(plain.contains("has no record of the operation"), "{plain}");
     assert!(!plain.contains("refused"), "{plain}");
     assert!(!plain.contains("op_unknown"), "{plain}");
     assert!(unknown.detail().contains("op_unknown"));
