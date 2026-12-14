@@ -101,14 +101,32 @@ describe("committed pins.txt", () => {
   const rows = fs.readFileSync(path.join(HERE, "pins.txt"), "utf8").split("\n")
     .filter((l) => l.trim() && !l.startsWith("#")).map((l) => l.trim().split(/\s+/));
 
-  it("pins 0.6.1, the release members run today, as \"to\" on both arches and both kinds", () => {
-    const to = rows.filter((r) => r[0] === "to").map((r) => `${r[1]} ${r[2]} ${r[3]}`).sort();
-    expect(to).toEqual(["0.6.1 aarch64 AppImage", "0.6.1 aarch64 deb", "0.6.1 x86_64 AppImage", "0.6.1 x86_64 deb"]);
+  // Version-free on purpose (ADR-2026-12-14-l0-wp30g): which release is "to" is checked against the
+  // live feed by --check-pins, so these cases do not have to be replaced at every release.
+  const combos = ["aarch64 AppImage", "aarch64 deb", "x86_64 AppImage", "x86_64 deb"];
+  const of = (role) => rows.filter((r) => r[0] === role);
+  const num = (v) => v.split(".").map(Number);
+  const older = (a, b) => { const x = num(a), y = num(b); for (let i = 0; i < 3; i++) if (x[i] !== y[i]) return x[i] < y[i]; return false; };
+
+  it("pins one release as \"to\" on both arches and both kinds", () => {
+    expect(of("to").map((r) => `${r[2]} ${r[3]}`).sort()).toEqual(combos);
+    expect([...new Set(of("to").map((r) => r[1]))]).toHaveLength(1);
+    expect(of("to")[0][1].split(".")).toHaveLength(3);
   });
 
-  it("pins 0.6.0, the release members updated over, as \"from\" on both arches and both kinds", () => {
-    const from = rows.filter((r) => r[0] === "from").map((r) => `${r[1]} ${r[2]} ${r[3]}`).sort();
-    expect(from).toEqual(["0.6.0 aarch64 AppImage", "0.6.0 aarch64 deb", "0.6.0 x86_64 AppImage", "0.6.0 x86_64 deb"]);
+  it("pins one earlier release as \"from\" on both arches and both kinds", () => {
+    expect(of("from").map((r) => `${r[2]} ${r[3]}`).sort()).toEqual(combos);
+    expect([...new Set(of("from").map((r) => r[1]))]).toHaveLength(1);
+    expect(older(of("from")[0][1], of("to")[0][1])).toBe(true);
+  });
+
+  it("has no row besides the four \"to\" and the four \"from\", each with a 64-hex sha256", () => {
+    expect(rows).toHaveLength(8);
+    for (const r of rows) {
+      expect(r).toHaveLength(6);
+      expect(r[4]).toHaveLength(64);
+      expect([...r[4]].every((c) => "0123456789abcdef".includes(c))).toBe(true);
+    }
   });
 
   it("commits the updater signature of every CDN row, naming that file", () => {

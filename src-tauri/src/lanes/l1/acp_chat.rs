@@ -140,8 +140,11 @@ pub(crate) const ACP_CHAT: bool = true;
 /// ACP-061 (A61-3a): whether chat runs Hermes, the default harness, over ACP without the member
 /// picking it. Off until Hermes over ACP has the HTTP chat's tools (A61-3b) and the parity eval over
 /// ACP (L1-WP22, `scripts/eval-sidecar.mjs`) scores within the HTTP run; until then Hermes stays on
-/// the HTTP sidecar and only a harness the member picks (goose, Codex) runs over ACP. Not a
-/// release flag: it flips in the PR that carries the parity evidence.
+/// the HTTP sidecar and only a harness the member picks (goose, Codex) runs over ACP. Row in
+/// `release/flags.json` (L0-WP09i): lane L1, default false, sign-off required. It flips only in
+/// the PR that carries the parity evidence and the verified record
+/// `release/signoffs/HERMES_ACP_PARITY.json` (`flags_tests` refuses a true value without it).
+// @flag HERMES_ACP_PARITY
 pub const HERMES_ACP_PARITY: bool = false;
 
 /// Whether chat uses agent `id` over ACP by default: Hermes only once [`HERMES_ACP_PARITY`]

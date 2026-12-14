@@ -38,6 +38,11 @@ targetRules = ["generic-api-key"]
 regexes = ['''^FIXTURE-WP06-(AT|GH|RT)$''']
 
 [[allowlists]]
+description = "L6-WP20 connector bearer and connection tests (src-tauri/src/lanes/l6/bearer_tests.rs, src-tauri/src/oauth_client/tests.rs): sealed token record and provider token JSON fixtures whose access_token and refresh_token values are literal FIXTURE-WP20 labels, never a credential. The entry applies only to the generic-api-key rule and only to a secret that is exactly one of the 5 labels the #1767, #1770 and #1773 commit ranges contain (enumerated, no character class). Any other value, including another FIXTURE-WP20 label, is still flagged, and every other rule still runs on these lines. Regex-only on the secret because gitleaks 8.30 with condition AND plus a path allows the whole path; a per-line gitleaks:allow added now would not clear the PR range scan. scripts/seams-snapshot.test.mjs pins the list."
+targetRules = ["generic-api-key"]
+regexes = ['''^FIXTURE-WP20-(AT|AT-NEW|G-AT|G-RT|RT-NEW)$''']
+
+[[allowlists]]
 description = "L0-WP10b (citrate-pqc intake): in Cargo.lock the generic-api-key rule reads the crates.io package names libcrux-sha3 and libcrux-secrets (public Cryspen crates, listed in a dependencies array after a checksum line) as a secret. The entry applies only to the generic-api-key rule and only to a secret that is exactly one of those two package names; every other value, and every other rule, is still checked. Regex-only on the secret because gitleaks 8.30 with condition AND plus a path allows the whole path."
 targetRules = ["generic-api-key"]
 regexes = ['''^libcrux-(sha3|secrets)$''']
