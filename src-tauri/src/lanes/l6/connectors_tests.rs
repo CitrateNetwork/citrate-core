@@ -211,6 +211,7 @@ fn the_agent_column_mirrors_the_gateway_report() {
             live,
             tool_count: tools,
             error: (!live).then(|| "upstream 401".to_string()),
+            held: 0,
         }],
     };
     let rows = build(&both, true, &reg, true, &none, &report(true, 3));
@@ -410,6 +411,7 @@ fn a_row_the_bearer_seam_refuses_is_not_an_agent_tool() {
             live: true,
             tool_count: 3,
             error: None,
+            held: 0,
         }],
     };
     let natives = native(
@@ -571,6 +573,7 @@ fn carried(servers: &[(&str, bool, u32, Option<&str>)]) -> GatewayReport {
                 live: *live,
                 tool_count: *tools,
                 error: error.map(str::to_string),
+                held: 0,
             })
             .collect(),
     }
@@ -739,7 +742,7 @@ fn a_signed_in_server_that_is_turned_on_and_carried_is_an_agent_tool() {
             truncated: false,
         }),
     );
-    gate.record_signed_in(&reg.servers[0], &report);
+    gate.record_signed_in(&reg.servers[0], &report, Vec::new());
     let token = review_token(&gate, &reg.servers[0]);
     apply_enable(&mut reg, &gate, "slack", &token).expect("turn on");
 
@@ -749,6 +752,30 @@ fn a_signed_in_server_that_is_turned_on_and_carried_is_an_agent_tool() {
     assert!(row.connected && row.agent_tools.live);
     assert_eq!(row.agent_tools.count, 4);
     assert!(row.server.as_ref().expect("server").enabled);
+    assert!(!row.server.as_ref().expect("server").tools_changed);
+
+    // Review round 2 (E-1): the gateway holds back a tool that is not one the member reviewed.
+    // The row says so while its other tools stay in use, and when none is left the reason is
+    // the gateway's own sentence.
+    let mut held = carried(&[("slack", true, 3, None)]);
+    held.servers[0].held = 1;
+    let some = rows(&reg, &held);
+    let row = some.iter().find(|r| r.id == "mcp:slack").expect("row");
+    assert!(row.agent_tools.live && row.agent_tools.count == 3);
+    assert!(row.server.as_ref().expect("server").tools_changed);
+    let changed = crate::lanes::l1::connector_tools::TOOLS_CHANGED;
+    let mut all = carried(&[("slack", false, 0, Some(changed))]);
+    all.servers[0].held = 4;
+    let gone = rows(&reg, &all);
+    let row = gone.iter().find(|r| r.id == "mcp:slack").expect("row");
+    assert!(!row.agent_tools.live && row.server.as_ref().expect("server").tools_changed);
+    assert!(row
+        .agent_tools
+        .reason
+        .as_deref()
+        .is_some_and(|r| r.starts_with("Tools changed, review again.")));
+    let json = serde_json::to_value(row).expect("json");
+    assert_eq!(json["server"]["toolsChanged"], true);
 
     // Turned on, and the gateway offers the agent none of its tools: the row says why, in the
     // gateway's words, and is not an agent tool.

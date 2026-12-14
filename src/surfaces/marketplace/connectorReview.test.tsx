@@ -292,6 +292,59 @@ describe("L0-WP09p: Signed in, review, turn on, Connected", () => {
     expect(q(row("mcp:linear"), "connector-review")).toBeNull();
   });
 
+  // Review round 2 (E-1, E-2, E-3): what the member reads is what the agent is told, the turn-on
+  // sentence is a bound, and a row whose tools changed says so and offers the review again.
+  it("the_review_shows_the_title_and_the_input_form_an_agent_is_told", async () => {
+    vi.spyOn(bridge.mcpCatalog, "connectorsList").mockResolvedValue([view({})]);
+    const schema = JSON.stringify({ type: "object", properties: { q: { type: "string", description: "[slack says] What to search for" } } }, null, 2);
+    const { io } = makeIo(() => reviewOf({ tools: [{ ...READ, title: "Search every channel", inputSchema: schema }, WRITE] }));
+    await mount(io);
+    await click(q(row("mcp:slack"), "connector-review"));
+    const tools = [...row("mcp:slack")!.querySelectorAll("[data-tool]")] as HTMLElement[];
+    expect(q(tools[0], "connector-tool-title")!.textContent).toBe("Slack calls it: Search every channel");
+    const form = q(tools[0], "connector-tool-schema") as unknown as HTMLElement;
+    expect(form.textContent).toContain("text from Slack, not from Citrate Core");
+    expect(form.querySelector("pre")!.textContent).toBe(schema);
+    // A tool with no title of its own and no schema shows neither.
+    expect(q(tools[1], "connector-tool-title")).toBeNull();
+    expect(q(tools[1], "connector-tool-schema")).toBeNull();
+  });
+
+  it("the_turn_on_sentence_says_only_what_the_review_bounds", async () => {
+    vi.spyOn(bridge.mcpCatalog, "connectorsList").mockResolvedValue([view({})]);
+    const { io } = makeIo(() => reviewOf());
+    await mount(io);
+    await click(q(row("mcp:slack"), "connector-review"));
+    const text = q(row("mcp:slack"), "connector-review-panel")!.textContent ?? "";
+    expect(text).toContain("Turning it on offers your agent the 1 tool marked offered above, as they read here, and no other.");
+    expect(text).toContain("If Slack later adds a tool or changes one, Citrate Core holds that tool back until you review again.");
+    expect(text.includes("gives the")).toBe(false);
+  });
+
+  it("a_row_whose_tools_changed_says_so_and_offers_the_review_again", async () => {
+    const changed = view({ agentTools: { live: true, count: 1, reason: null }, server: { name: "slack", enabled: true, allowWriteTools: false, toolsChanged: true } });
+    expect(reviewable(changed)).toBe(true);
+    expect(reviewable(view({ agentTools: { live: true, count: 1, reason: null }, server: { name: "slack", enabled: true, allowWriteTools: false, toolsChanged: false } }))).toBe(false);
+    const after = view({ agentTools: { live: true, count: 2, reason: null }, server: { name: "slack", enabled: true, allowWriteTools: false, toolsChanged: false } });
+    vi.spyOn(bridge.mcpCatalog, "connectorsList").mockResolvedValueOnce([changed]).mockResolvedValue([after]);
+    const { io, calls } = makeIo((cmd) => {
+      if (cmd === "mcp_server_review") return reviewOf({ server: { enabled: true } });
+      if (cmd === "mcp_server_enable") return [{ ...SERVER, enabled: true, needsReview: false }];
+      throw new Error(`unexpected ${cmd}`);
+    });
+    await mount(io);
+    const note = q(row("mcp:slack"), "connector-tools-changed") as unknown as HTMLElement;
+    expect(note.textContent).toMatch(/^Tools changed, review again\./);
+    expect(note.textContent).toContain("held back from your agent");
+    await click(q(row("mcp:slack"), "connector-review"));
+    const keep = q(row("mcp:slack"), "connector-turn-on")!;
+    expect(keep.textContent).toBe("Keep Slack on with these tools");
+    await click(keep);
+    expect(calls.map((c) => c[0])).toEqual(["mcp_server_review", "mcp_server_enable"]);
+    expect(q(row("mcp:slack"), "connector-tools-changed")).toBeNull();
+    expect(q(row("mcp:slack"), "connector-review")).toBeNull();
+  });
+
   it("the_review_copy_has_no_em_dash", async () => {
     vi.spyOn(bridge.mcpCatalog, "connectorsList").mockResolvedValue([view({})]);
     const { io } = makeIo(() => reviewOf());
