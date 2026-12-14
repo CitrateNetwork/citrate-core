@@ -128,8 +128,8 @@ describe("readLiveClaim: a refresh that cannot run (vault locked, network down)"
       const auth = deadAuth(failure);
       const session = newClaimSession();
       const clock = manualClock();
-      // A caller every 2 s for a day.
-      for (let i = 0; i < 43_200; i++) {
+      // A caller every 2 s for an hour (the rounds are over in the first minutes).
+      for (let i = 0; i < 1_800; i++) {
         await readLiveClaim(auth, session, clock).catch(() => {});
         clock.t += 2_000;
       }
@@ -144,7 +144,7 @@ describe("readLiveClaim: a refresh that cannot run (vault locked, network down)"
     const auth = { ...deadAuth(DECLINED), refresh: vi.fn(async () => CLAIM) };
     const session = newClaimSession();
     const clock = manualClock();
-    for (let i = 0; i < 43_200; i++) {
+    for (let i = 0; i < 1_800; i++) {
       await readLiveClaim(auth, session, clock).catch(() => {});
       clock.t += 2_000;
     }
