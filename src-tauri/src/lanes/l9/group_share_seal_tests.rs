@@ -332,3 +332,132 @@ fn the_same_share_under_another_groups_name_is_named_as_such() {
         Some(ShareRefusal::WrongGroup)
     );
 }
+
+// ---- Hardening (review of #1786). Red first: each of these failed before the change.
+
+/// A key list split into its head (up to the entry count) and its entries.
+fn entries_of(manifest: &[u8]) -> (usize, Vec<Vec<u8>>) {
+    let glen = u16::from_be_bytes([manifest[9], manifest[10]]) as usize;
+    let count_at = 11 + glen + 32;
+    let n = u16::from_be_bytes([manifest[count_at], manifest[count_at + 1]]) as usize;
+    let mut i = count_at + 2;
+    let mut out = Vec::new();
+    for _ in 0..n {
+        let len = u32::from_be_bytes(manifest[i + 32..i + 36].try_into().unwrap()) as usize;
+        out.push(manifest[i..i + 36 + len].to_vec());
+        i += 36 + len;
+    }
+    (count_at, out)
+}
+
+#[test]
+fn a_clear_object_next_to_a_key_list_is_refused() {
+    let (a_sk, a) = member(1);
+    let s = seal_for_members(GROUP, FILE, &[a]).unwrap();
+    // A key list says "this share is sealed": bytes that are not that sealed object are an
+    // error, never handed back as the file.
+    assert!(open_share(
+        &a_sk,
+        GROUP,
+        b"some other plain bytes",
+        Some(&s.manifest[..])
+    )
+    .is_err());
+    assert!(open_share(&a_sk, GROUP, b"", Some(&s.manifest[..])).is_err());
+}
+
+#[test]
+fn an_object_of_another_version_is_refused_and_never_read_as_clear() {
+    let (a_sk, a) = member(1);
+    let s = seal_for_members(GROUP, FILE, &[a]).unwrap();
+    for v in [0u8, 1, 3, 0xFF] {
+        let mut other = s.object.clone();
+        other[8] = v;
+        assert!(
+            open_share(&a_sk, GROUP, &other, Some(&s.manifest[..])).is_err(),
+            "version {v} with a key list"
+        );
+        assert!(
+            open_share(&a_sk, GROUP, &other, None).is_err(),
+            "version {v} without one"
+        );
+    }
+}
+
+#[test]
+fn no_changed_or_cut_sealed_object_reads_as_clear() {
+    let (a_sk, a) = member(1);
+    let s = seal_for_members(GROUP, FILE, &[a]).unwrap();
+    // Every single-bit change and every cut of the sealed object is an error.
+    for at in 0..s.object.len() {
+        for bit in 0..8 {
+            let mut o = s.object.clone();
+            o[at] ^= 1 << bit;
+            assert!(
+                open_share(&a_sk, GROUP, &o, Some(&s.manifest[..])).is_err(),
+                "byte {at} bit {bit}"
+            );
+        }
+    }
+    for cut in 0..s.object.len() {
+        assert!(
+            open_share(&a_sk, GROUP, &s.object[..cut], Some(&s.manifest[..])).is_err(),
+            "cut at {cut}"
+        );
+    }
+}
+
+#[test]
+fn a_key_list_with_an_entry_dropped_or_made_up_opens_for_nobody() {
+    let (a_sk, a) = member(1);
+    let (b_sk, b) = member(2);
+    let s = seal_for_members(GROUP, FILE, &[a, b]).unwrap();
+    let (count_at, entries) = entries_of(&s.manifest);
+    // One entry dropped.
+    let mut cut = s.manifest[..count_at].to_vec();
+    cut.extend_from_slice(&1u16.to_be_bytes());
+    cut.extend_from_slice(&entries[0]);
+    assert!(open_share(&a_sk, GROUP, &s.object, Some(&cut[..])).is_err());
+    assert!(open_share(&b_sk, GROUP, &s.object, Some(&cut[..])).is_err());
+    // One entry made up.
+    let mut padded = s.manifest[..count_at].to_vec();
+    padded.extend_from_slice(&3u16.to_be_bytes());
+    padded.extend_from_slice(&entries[0]);
+    padded.extend_from_slice(&entries[1]);
+    padded.extend_from_slice(&[0xEE; 32]);
+    padded.extend_from_slice(&4u32.to_be_bytes());
+    padded.extend_from_slice(&[1, 2, 3, 4]);
+    assert!(open_share(&a_sk, GROUP, &s.object, Some(&padded[..])).is_err());
+    assert!(open_share(&b_sk, GROUP, &s.object, Some(&padded[..])).is_err());
+    // The entries in another order.
+    let mut swapped = s.manifest[..count_at + 2].to_vec();
+    swapped.extend_from_slice(&entries[1]);
+    swapped.extend_from_slice(&entries[0]);
+    assert!(open_share(&a_sk, GROUP, &s.object, Some(&swapped[..])).is_err());
+    // The key list as it was sealed still opens for both.
+    assert_eq!(
+        opened(open_share(&a_sk, GROUP, &s.object, Some(&s.manifest[..])).unwrap()),
+        FILE
+    );
+    assert_eq!(
+        opened(open_share(&b_sk, GROUP, &s.object, Some(&s.manifest[..])).unwrap()),
+        FILE
+    );
+}
+
+#[test]
+fn the_group_id_has_one_canonical_form() {
+    let (a_sk, a) = member(1);
+    let lower = "ab".repeat(32);
+    let upper = format!("0x{}", "AB".repeat(32));
+    let s = seal_for_members(&upper, FILE, &[a]).unwrap();
+    // The same 32-byte group id opens whatever its case or prefix.
+    assert_eq!(
+        opened(open_share(&a_sk, &lower, &s.object, Some(&s.manifest[..])).unwrap()),
+        FILE
+    );
+    assert_eq!(
+        opened(open_share(&a_sk, &upper, &s.object, Some(&s.manifest[..])).unwrap()),
+        FILE
+    );
+}
