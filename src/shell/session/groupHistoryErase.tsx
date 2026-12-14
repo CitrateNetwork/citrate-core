@@ -7,13 +7,33 @@
 // `eraseAllGroupHistory` (shell/slices/groups.ts), which also empties the copy in memory and the
 // 0.5.x plain copy, and lets appends already on their way land first.
 //
-// What this does not do: it removes nothing from other members' devices or from the relay, and
-// the notice below lives in memory only (a restart after a failed removal shows no notice; the
-// next sign-out tries again).
+// After review (0.6.2), with L4-WP08g underneath:
+// - The removal is recorded on disk BEFORE the session is ended (`beginSignOutGroupHistoryRemoval`)
+//   and the record is cleared only when the key and every file are seen to be gone. A removal that
+//   failed, or an app that stopped part way, is finished at the next start before the session is
+//   read (`settleOwedGroupHistoryRemoval`), and the sign-in screen says so. Until it is done the
+//   store refuses every read and write.
+// - From the start of sign-out the groups slice is closed: nothing read from the relay is kept or
+//   sealed.
+// - The history belongs to the member who was signed in (`claimGroupHistoryAtSignIn`): a different
+//   member signing in on this device starts with none of it (it is removed before the board
+//   opens); the same member signing back in after a session that ended by itself keeps it.
+//
+// What this does not do: it removes nothing from other members' devices or from the relay. A
+// session that ends by itself removes nothing at that moment. History sealed by a build before
+// this one names no member and goes to the first member who signs in. If both the record and the
+// removal fail in one sign-out, only the notice in memory says so.
 import { useState } from "react";
 import { Unavailable } from "../../bridge/types";
 import { createSlice } from "../slices/createSlice";
-import { eraseAllGroupHistory } from "../slices/groups";
+import {
+  beginGroupHistoryRemoval,
+  cancelGroupHistoryRemoval,
+  claimGroupHistory,
+  closeGroupHistory,
+  eraseAllGroupHistory,
+  settleGroupHistoryRemoval,
+} from "../slices/groups";
 
 /** The line in the log-out question. */
 export const GROUP_HISTORY_REMOVED_LINE =
@@ -22,6 +42,17 @@ export const GROUP_HISTORY_REMOVED_LINE =
 /** What the member is told when the removal failed. */
 export const groupHistoryNotRemoved = (reason: string): string =>
   `You are logged out, but group chat history on this device was not removed (${reason}). It is still sealed on this device.`;
+
+/** Said when a removal owed from an earlier sign-out was finished at this start. */
+export const GROUP_HISTORY_REMOVED_AT_START = "Group chat history on this device is removed.";
+
+/** Said to a member who signs in after a different member used this device. */
+export const GROUP_HISTORY_OTHER_MEMBER_REMOVED =
+  "Group chat history left on this device by another member was removed. Yours starts now.";
+
+/** Said when history from an earlier session could not be removed, so group chat stays closed. */
+export const groupHistoryStaysClosed = (reason: string): string =>
+  `Group chat on this device stays closed: history from an earlier session could not be removed (${reason}). It is tried again while you are signed in.`;
 
 export interface SignOutEraseState {
   /** Why the last sign-out could not remove the sealed group history, or null. */
@@ -51,6 +82,87 @@ async function eraseTwice(): Promise<string | null> {
   return reason;
 }
 
+/** Sign-out, before the session is ended: close the group history and record on disk that it is
+ *  to be removed. Never throws: sign-out goes on, and the removal is still tried. */
+export async function beginSignOutGroupHistoryRemoval(): Promise<void> {
+  claimedFor = null;
+  claiming = null;
+  try {
+    await beginGroupHistoryRemoval();
+  } catch {
+    /* the record could not be written; the history is closed and the removal below still runs */
+  }
+}
+
+/** Ending the session failed: the member is still signed in, so nothing is owed. Never throws. */
+export async function cancelSignOutGroupHistoryRemoval(member: string | null): Promise<void> {
+  try {
+    await cancelGroupHistoryRemoval();
+    claimedFor = member;
+  } catch {
+    /* the record stays, the history stays closed, and the next start finishes the removal */
+  }
+}
+
+/** The app start, before the sealed session is read: finish a removal that is owed and say so on
+ *  the sign-in screen; one that still fails is said there with a retry. Never throws. */
+export async function settleOwedGroupHistoryRemoval(): Promise<void> {
+  try {
+    if (await settleGroupHistoryRemoval()) signOutErase.set({ groupHistory: null, removedOnRetry: true });
+  } catch (e) {
+    signOutErase.set({ groupHistory: reasonOf(e), removedOnRetry: false });
+  }
+}
+
+/** The member the group history is open for in this run of the app, or null. */
+let claimedFor: string | null = null;
+/** The member a claim is being answered for. */
+let claiming: string | null = null;
+/** The last failure said, so a claim that keeps failing is said once. */
+let lastClaimFailure: string | null = null;
+
+/** A new run of the app, or a test: no member has claimed. */
+export function forgetGroupHistoryClaim(): void {
+  claimedFor = null;
+  claiming = null;
+  lastClaimFailure = null;
+}
+
+/** A signed-in claim was folded. Synchronously closes the group history unless it is already open
+ *  for this member, then claims it: the store removes what belonged to another member (or what an
+ *  earlier sign-out still owed) before anything opens. `member` is the authority subject; with
+ *  none, the history stays closed. `notice` tells the member what was removed or why it is closed. */
+export function claimGroupHistoryAtSignIn(member: string | null, notice: (text: string) => void): void {
+  if (!member) {
+    claimedFor = null;
+    claiming = null;
+    closeGroupHistory();
+    return;
+  }
+  if (claimedFor === member || claiming === member) return;
+  claimedFor = null;
+  claiming = member;
+  // claimGroupHistory closes the history before its first await.
+  void claimGroupHistory(member).then(
+    (claim) => {
+      if (claiming !== member) return;
+      claiming = null;
+      claimedFor = member;
+      lastClaimFailure = null;
+      if (claim === "kept") return;
+      signOutErase.set({ groupHistory: null, removedOnRetry: false });
+      notice(claim === "removed_other_member" ? GROUP_HISTORY_OTHER_MEMBER_REMOVED : GROUP_HISTORY_REMOVED_AT_START);
+    },
+    (e: unknown) => {
+      if (claiming !== member) return;
+      claiming = null;
+      const reason = reasonOf(e);
+      if (reason !== lastClaimFailure) notice(groupHistoryStaysClosed(reason));
+      lastClaimFailure = reason;
+    },
+  );
+}
+
 /** Sign-out: remove the sealed group history. Never throws: sign-out stands either way. Returns
  *  the reason when the history could not be removed, else null. */
 export async function eraseGroupHistoryAtSignOut(): Promise<string | null> {
@@ -73,7 +185,7 @@ export function SignOutEraseNotice() {
   if (st.groupHistory === null) {
     return st.removedOnRetry ? (
       <div role="status" data-testid="group-history-removed" style={{ fontSize: 12.5, color: "var(--tx-2)", maxWidth: 460 }}>
-        Group chat history on this device is removed.
+        {GROUP_HISTORY_REMOVED_AT_START}
       </div>
     ) : null;
   }
