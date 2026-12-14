@@ -240,3 +240,50 @@ fn a_lost_send_answer_never_claims_nothing_is_on_chain() {
     );
     assert!(refused.contains("Nothing is on chain"), "{refused}");
 }
+
+// ------------------------------------------------------------------ plain sentences on the card (0.6.2)
+
+/// The mint card shows one line. A service's refusal reads as a sentence there; the service's own
+/// code and text are kept apart from it (the details the diagnostics ring keeps).
+#[test]
+fn a_refused_mint_reads_as_a_sentence_without_the_service_code() {
+    use crate::lanes::l0::aa_client::Service;
+    let hash = [0xcd; 32];
+    for (code, message) in [
+        (-32521, "the op's inner call reverts in simulation"),
+        (-32500, "verificationGas should have extra 2000 gas"),
+        (-32602, "sponsored op gas 30000000 is above the per-op cap"),
+    ] {
+        let text = send_error(
+            AaError::Rpc {
+                service: Service::Bundler,
+                code,
+                message: message.into(),
+                retry_after_sec: None,
+            },
+            &hash,
+        )
+        .to_string();
+        assert!(!text.contains(&code.to_string()), "{text}");
+        assert!(!text.contains("bundler:"), "{text}");
+        assert!(!text.contains(message), "{text}");
+        assert!(text.contains("Nothing is on chain"), "{text}");
+    }
+    let lost = send_error(
+        AaError::Unreachable(Service::Bundler, "tls handshake eof".into()),
+        &hash,
+    )
+    .to_string();
+    assert!(!lost.contains("tls handshake eof"), "{lost}");
+    assert!(lost.contains("may have been accepted"), "{lost}");
+}
+
+/// No mint command builds its error from the one-line form that carries the service code.
+#[test]
+fn the_mint_commands_never_put_a_service_code_in_the_members_sentence() {
+    let src = include_str!("membership_pq_mint.rs");
+    assert!(
+        !src.contains(&[".expl", "ain()"].concat()),
+        "a mint error is built from the sentence-and-code form"
+    );
+}

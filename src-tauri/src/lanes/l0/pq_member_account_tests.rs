@@ -447,6 +447,22 @@ fn run_prepare_with(
     Vec<(String, Value)>,
     MemberAccount,
 ) {
+    run_prepare_call(
+        code,
+        estimate,
+        execute_calldata(&[0xb7; 20], 0, &[0x0c, 0x8e, 0x0e, 0x23]),
+    )
+}
+
+fn run_prepare_call(
+    code: Vec<u8>,
+    estimate: Value,
+    call_data: Vec<u8>,
+) -> (
+    Result<PreparedOp, String>,
+    Vec<(String, Value)>,
+    MemberAccount,
+) {
     let stack = test_stack();
     let key = PqKey::generate();
     let acct = member_account(&stack, key.public_key_hash(), [0x77; 20]).expect("account");
@@ -469,7 +485,7 @@ fn run_prepare_with(
         &stack,
         &acct,
         key.public_key(),
-        execute_calldata(&[0xb7; 20], 0, &[0x0c, 0x8e, 0x0e, 0x23]),
+        call_data,
     );
     let seen = svc.seen.borrow().clone();
     (out, seen, acct)
@@ -616,7 +632,7 @@ const PM_GAS: u128 = 200_000;
 
 #[test]
 fn the_per_op_gas_cap_is_the_sponsors() {
-    assert_eq!(MAX_OP_GAS, 24_000_000);
+    assert_eq!(MAX_OP_GAS, 28_000_000);
 }
 
 #[test]
@@ -706,6 +722,59 @@ fn a_mint_over_the_cap_is_refused_before_the_sponsor_signs() {
     assert!(
         !methods.contains(&"pm_getPaymasterData"),
         "the sponsor was not asked to sign: {methods:?}"
+    );
+}
+
+// ------------------------------------------------------------------------------ a proof-sized first operation (0.6.2)
+//
+// The membership mint is a member's first operation and carries a proof of about 630 KB. For an
+// account with no code yet the bundler's call figure is the node's estimate of sending the call
+// data to an address with no code: the node's buffer (twice) over the call data's own cost, with
+// no execution in it. The call data's cost is already paid by pre-verification gas.
+
+/// `execute(mint, 0, <a proof of 630,000 non-zero bytes>)`.
+fn proof_sized_call() -> Vec<u8> {
+    let proof: Vec<u8> = (0..630_000u32).map(|i| (i % 251) as u8 + 1).collect();
+    execute_calldata(&[0xb7; 20], 0, &proof)
+}
+
+#[test]
+fn a_first_mint_whose_call_figure_is_only_call_data_cost_is_prepared_within_the_cap() {
+    let call_data = proof_sized_call();
+    let intrinsic = 21_000 + u128::from(calldata_gas(&call_data));
+    let (est_v, est_c, est_p) = (2_200_000u128, 2 * intrinsic, 10_600_000u128);
+    let est = json!({
+        "preVerificationGas": hex_q(est_p),
+        "verificationGasLimit": hex_q(est_v),
+        "callGasLimit": hex_q(est_c),
+    });
+    let (out, _, _) = run_prepare_call(vec![], est, call_data);
+    let p = out.expect("prepared");
+    assert!(p.deploying);
+    let pm = p.op.paymaster.as_ref().expect("paymaster");
+    let total = p.op.verification_gas_limit
+        + p.op.call_gas_limit
+        + p.op.pre_verification_gas
+        + pm.verification_gas_limit
+        + pm.post_op_gas_limit;
+    assert!(total <= MAX_OP_GAS, "declared {total}");
+    // The call keeps its figure less the call data's own cost, and never the doubled figure.
+    assert!(
+        p.op.call_gas_limit >= est_c - intrinsic,
+        "call {}",
+        p.op.call_gas_limit
+    );
+    assert!(p.op.call_gas_limit < est_c, "call {}", p.op.call_gas_limit);
+    // Pre-verification keeps its full margin; verification keeps headroom over the estimate.
+    assert!(
+        p.op.pre_verification_gas >= est_p + est_p / 10,
+        "pre-verification {}",
+        p.op.pre_verification_gas
+    );
+    assert!(
+        p.op.verification_gas_limit >= est_v + 100_000,
+        "verification {}",
+        p.op.verification_gas_limit
     );
 }
 
