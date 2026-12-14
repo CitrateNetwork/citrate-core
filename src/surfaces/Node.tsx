@@ -486,7 +486,7 @@ function noticeFor(word: string, store: Store): { title: string; body: string; r
 function ValidatorCard({ store, s, pageWord }: { store: Store; s: AppState; pageWord: string }) {
   const offer = activationOffer(pageWord, s);
   const bond = bondFlags(s);
-  // L0-WP26a: on a NodeGrantPool network the card tells the node grant as that pool reports it for
+  // L0-WP27a: on a NodeGrantPool network the card tells the node grant as that pool reports it for
   // the member account. Display only; block production stays held on such a network in this build.
   const nodeGrantRows = nodeGrantNetwork();
   const nodeGrant = useNodeGrant(nodeGrantRows ? s.pqAddr : "");

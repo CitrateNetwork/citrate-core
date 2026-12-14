@@ -124,10 +124,10 @@ struct Addresses {
     /// L5-WP17: optional. The adapter library reads "not in this build's address book" without it.
     #[serde(rename = "LoRAFactory", default)]
     lora_factory: String,
-    /// L0-WP26a: the TOK1B membership token (STARK mode). Optional: absent on an r1007 book.
+    /// L0-WP27a: the TOK1B membership token (STARK mode). Optional: absent on an r1007 book.
     #[serde(rename = "MemberSBTv2", default)]
     member_sbt_v2: String,
-    /// L0-WP26a: the TOK1B node grant pool (the grant and the validator bond, keyed by MemberSBTv2
+    /// L0-WP27a: the TOK1B node grant pool (the grant and the validator bond, keyed by MemberSBTv2
     /// token id). Optional: absent on an r1007 book and on a TOK1B book generated before the sync
     /// script carried it; the node grant read then says so and reads nothing.
     #[serde(rename = "NodeGrantPool", default)]
@@ -607,7 +607,7 @@ mod tests {
         }
     }
 
-    /// L0-WP26a: the TOK1B grant pins are the book's own entries, lowercased, and `None` (never "")
+    /// L0-WP27a: the TOK1B grant pins are the book's own entries, lowercased, and `None` (never "")
     /// when the book has none. The shipped TOK1B book carries MemberSBTv2; NodeGrantPool is read
     /// from whatever the generated book says, so this holds before and after the book carries it.
     #[test]

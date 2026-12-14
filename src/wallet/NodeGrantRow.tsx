@@ -1,4 +1,4 @@
-// L0-WP26a: the node grant row of the Wallet (Staking) and Node (Validator) pages on a
+// L0-WP27a: the node grant row of the Wallet (Staking) and Node (Validator) pages on a
 // NodeGrantPool network. Data source: membership_node_grant_status (see ./nodeGrant.ts).
 import { useEffect, useState } from "react";
 import { defaultNodeGrantIo, nodeGrantLine, readNodeGrant, type NodeGrantIo, type NodeGrantRead } from "./nodeGrant";

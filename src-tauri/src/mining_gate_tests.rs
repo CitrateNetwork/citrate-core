@@ -256,7 +256,7 @@ fn gather_without_a_coinbase_reads_nothing() {
     assert_eq!(evaluate(&ev), Err(MiningHold::NoCoinbase));
 }
 
-/// L0-WP26a: a network whose book has no r1007 ValidatorRegistry (TOK1B) holds production before
+/// L0-WP27a: a network whose book has no r1007 ValidatorRegistry (TOK1B) holds production before
 /// any network read; an r1007 book does not.
 #[test]
 fn a_network_without_the_v1_registry_holds_production() {

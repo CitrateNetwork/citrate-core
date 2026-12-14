@@ -60,7 +60,7 @@ export function Wallet({ store, s }: SurfaceProps) {
   // Unknown is not zero (rule 2): null until a stakeOf read returns this session.
   const stakeRead = readStakeSalt(s);
   const staked = s.bondedStake;
-  // L0-WP26a: on a network whose grant is a NodeGrantPool bond (no MembershipStakeVault in the
+  // L0-WP27a: on a network whose grant is a NodeGrantPool bond (no MembershipStakeVault in the
   // book) the grant rows read that pool for the member account. Display only: it is not folded
   // into hasGrant / bondedStake.
   const nodeGrantRows = nodeGrantNetwork();

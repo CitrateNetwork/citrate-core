@@ -70,7 +70,7 @@ pub struct MiningEvidence {
 /// Why production is held. The text is shown to the member as is.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum MiningHold {
-    /// L0-WP26a: this build has no producer path for the active network (see [`network_hold`]).
+    /// L0-WP27a: this build has no producer path for the active network (see [`network_hold`]).
     NoProducerPathOnNetwork,
     NoCoinbase,
     NodeRpcDown,
@@ -118,7 +118,7 @@ impl std::fmt::Display for MiningHold {
     }
 }
 
-/// L0-WP26a: the hold that comes before every network read. This build's producer path (grant
+/// L0-WP27a: the hold that comes before every network read. This build's producer path (grant
 /// read, bond activation, coinbase) is written against the r1007 `ValidatorRegistry`. On a network
 /// whose address book has none (TOK1B: the grant is a `NodeGrantPool` bond and producers register
 /// with `ValidatorRegistryV2`), a desktop node here is not a registered producer and must not
