@@ -16,6 +16,9 @@ pub(crate) mod flag_values;
 pub(crate) mod hooks;
 // TOK1B B21: the in-app STARK membership identity and mint (branch with no lane, seam rows pr-<n>).
 pub(crate) mod membership_stark;
+// MINT-062 (0.6.2): register the device's membership commitment with identity
+// (POST /membership/stark/commitment) and read where it stands.
+pub(crate) mod membership_stark_register;
 // L0-WP09q (CORE-MINT, owner round 8 item 5): the member's post-quantum account (sealed ML-DSA-65
 // key + wallet co-signer) and the sponsored UserOperation mint from it.
 pub(crate) mod membership_pq_mint;

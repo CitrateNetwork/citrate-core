@@ -364,6 +364,9 @@ macro_rules! v60_commands_l0 {
             // the member mint is the PQAccount's sponsored UserOp (PQ-mandatory, owner R3.1).
             lanes::l0::membership_stark::membership_stark_identity,
             lanes::l0::membership_stark::membership_stark_identity_create,
+            // MINT-062: register the commitment (public) with identity and read its standing.
+            lanes::l0::membership_stark_register::membership_stark_register,
+            lanes::l0::membership_stark_register::membership_stark_registration,
             // L0-WP09q: the mint from the member's post-quantum account (UserOp, sponsored). No
             // command takes or returns a key; submit signs only over an approved co-signature.
             lanes::l0::membership_pq_mint::membership_pq_account,
