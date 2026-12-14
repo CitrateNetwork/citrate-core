@@ -598,7 +598,7 @@ mod tests {
             .map(|v| v.as_str().expect("address string"))
             .collect();
         // 12 + FLRoundVerifier and DatasetRegistry: the app book carries every FL contract the
-        // profile's flCodePins pin (lead 2026-12-11). + NodeGrantPool (L0-WP27b): the node grant.
+        // profile's flCodePins pin (lead 2026-12-11). + NodeGrantPool (L0-WP28b): the node grant.
         assert_eq!(
             all.len(),
             15,
