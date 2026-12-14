@@ -205,6 +205,11 @@ pub enum AuthError {
     NotSignedIn,
     /// The custody vault is locked or unavailable (cannot store/read the token).
     Custody,
+    /// The token endpoint answered a refresh grant with the OAuth error `invalid_grant` (RFC 6749
+    /// section 5.2): the authority's own decision that this refresh token is over (revoked, expired
+    /// or already rotated). The ONLY refresh failure that ends a session. A failure to reach the
+    /// token endpoint, a timeout, or any other answer is [`Self::Network`] or [`Self::Rejected`].
+    GrantRefused,
     /// A network/transport error talking to the authority. RESERVED for genuine
     /// transport failures (DNS, TLS, connection refused, timeout) — never a
     /// reply the authority actually sent. See [`Self::Unauthorized`] /
@@ -243,6 +248,10 @@ impl std::fmt::Display for AuthError {
         let s = match self {
             AuthError::StateMismatch => "auth: callback state mismatch (rejected)",
             AuthError::TokenExchange => "auth: token exchange rejected",
+            // Keeps the words the app's launch notice already reads for a declined session.
+            AuthError::GrantRefused => {
+                "auth: token exchange rejected: the authority declined this session"
+            }
             AuthError::IdTokenInvalid => "auth: id_token validation failed",
             AuthError::IdentityPqNotPinned => {
                 "auth: this build pins no identity ML-DSA-65 key; sign-in is refused until a build with the pinned key"
@@ -261,6 +270,88 @@ impl std::fmt::Display for AuthError {
     }
 }
 impl std::error::Error for AuthError {}
+
+/// What a failed silent refresh means for the caller's next step. This, not the error text, is
+/// what the app decides on (`auth_refresh` carries it across the invoke boundary in
+/// [`RefreshFailure`]). It holds no token, no claim and no part of any response body.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub enum RefreshFailureKind {
+    /// The token endpoint declined the refresh token ([`AuthError::GrantRefused`]). The session
+    /// is over; the only kind for which the caller may end and erase it.
+    Refused,
+    /// The refresh could not be completed and nothing says the session is over: the authority
+    /// was not reached, timed out, or answered something other than a decision on the token.
+    /// The sealed token is still the member's session; try again later.
+    Transient,
+    /// The sealed token could not be read or stored on this computer (vault locked or
+    /// unavailable, or no token sealed).
+    Locked,
+    /// There is no session to refresh, or a sign-out or sign-in overtook this refresh (#825).
+    NotSignedIn,
+    /// The answer failed this build's own checks (signature, issuer, audience, subject).
+    Invalid,
+}
+
+/// The error `auth_refresh` returns: the kind to decide on and the text to show or log. Like
+/// every [`AuthError`] text it is free of token material (ADV-9).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct RefreshFailure {
+    pub kind: RefreshFailureKind,
+    pub message: String,
+}
+
+impl AuthError {
+    /// Classify a failed [`AuthManager::refresh`]. Exhaustive on purpose: a new variant must be
+    /// given a kind here before it compiles, and nothing falls into `Refused` by default.
+    pub fn refresh_failure_kind(&self) -> RefreshFailureKind {
+        match self {
+            AuthError::GrantRefused => RefreshFailureKind::Refused,
+            AuthError::Custody => RefreshFailureKind::Locked,
+            AuthError::NotSignedIn => RefreshFailureKind::NotSignedIn,
+            AuthError::IdTokenInvalid
+            | AuthError::IdentityPqNotPinned
+            | AuthError::StateMismatch => RefreshFailureKind::Invalid,
+            AuthError::Network
+            | AuthError::Unauthorized
+            | AuthError::Rejected(_)
+            | AuthError::Unavailable
+            | AuthError::Timeout
+            | AuthError::TokenExchange
+            | AuthError::SignInCancelled => RefreshFailureKind::Transient,
+        }
+    }
+}
+
+impl From<AuthError> for RefreshFailure {
+    fn from(e: AuthError) -> Self {
+        RefreshFailure {
+            kind: e.refresh_failure_kind(),
+            message: e.to_string(),
+        }
+    }
+}
+
+/// The body of an OAuth error response (RFC 6749 section 5.2). Only the code is read.
+#[derive(Deserialize)]
+struct OAuthErrorBody {
+    error: String,
+}
+
+/// What a non-2xx answer of the token endpoint to a refresh grant means. Only a 400 or 401 whose
+/// body is an OAuth error with the code `invalid_grant` is the authority declining the token.
+/// Every other status (a 5xx, a 429, a proxy's error page, another OAuth code) carries the
+/// status only and is not a decision about the session. The body is never kept (ADV-9).
+fn refresh_refusal(status: u16, body: &str) -> AuthError {
+    if matches!(status, 400 | 401) {
+        if let Ok(answer) = serde_json::from_str::<OAuthErrorBody>(body) {
+            if answer.error == "invalid_grant" {
+                return AuthError::GrantRefused;
+            }
+        }
+    }
+    AuthError::Rejected(status)
+}
 
 impl From<CustodyError> for AuthError {
     fn from(_: CustodyError) -> Self {
@@ -881,6 +972,14 @@ pub trait HttpClient: Send + Sync {
     /// `POST url` with `application/x-www-form-urlencoded` body → body string.
     /// Used for `/token` + `/revoke`.
     fn post_form(&self, url: &str, form: &[(&str, &str)]) -> Result<String>;
+    /// `POST url` with a form body, returning the status and the body whatever the status is.
+    /// Only a failure to get an answer at all is an `Err` ([`AuthError::Network`]). The refresh
+    /// grant uses it, because there the answer decides whether the session is over
+    /// ([`refresh_refusal`]) and a lost request must never read as that decision. The default
+    /// keeps a test fake that only knows `post_form` working.
+    fn post_form_answer(&self, url: &str, form: &[(&str, &str)]) -> Result<(u16, String)> {
+        self.post_form(url, form).map(|body| (200, body))
+    }
     /// `POST url` with a JSON body and an optional bearer → body string.
     ///
     /// The identity ↔ wallet registry (`/identity/:sub/wallets`) is the first
@@ -954,6 +1053,28 @@ impl HttpClient for UreqClient {
         resp.body_mut()
             .read_to_string()
             .map_err(|_| AuthError::TokenExchange)
+    }
+
+    fn post_form_answer(&self, url: &str, form: &[(&str, &str)]) -> Result<(u16, String)> {
+        let body = encode_form(form);
+        // A non-2xx is handed back as a response (not an `Err`), so the caller reads what the
+        // token endpoint said. What is left as an `Err` is a request that got no answer.
+        let mut resp = ureq::post(url)
+            .config()
+            .timeout_global(Some(OIDC_HTTP_TIMEOUT))
+            .http_status_as_error(false)
+            .build()
+            .header("Content-Type", "application/x-www-form-urlencoded")
+            .header("Accept", "application/json")
+            .send(&body)
+            .map_err(|_| AuthError::Network)?;
+        let status = resp.status().as_u16();
+        // An answer cut off mid-body is a transport fault as well.
+        let text = resp
+            .body_mut()
+            .read_to_string()
+            .map_err(|_| AuthError::Network)?;
+        Ok((status, text))
     }
 
     fn post_json(&self, url: &str, bearer: Option<&str>, body: &str) -> Result<String> {
@@ -1623,6 +1744,10 @@ impl AuthManager {
     /// `custody_get`, never an invoke), exchange it at `/token`, rotate the
     /// stored token, and refresh the in-memory access token + claims. Survives an
     /// app restart because the token lives in the vault, not memory.
+    ///
+    /// What a failure means is in its variant: only [`AuthError::GrantRefused`] says the session
+    /// is over ([`AuthError::refresh_failure_kind`]). On every other failure the sealed token is
+    /// left as it was.
     pub fn refresh(&self, vault: &CustodyVault) -> Result<AuthStatus> {
         // #825: the generation this refresh belongs to; nothing is written if it moved.
         let started = *self.generation();
@@ -1632,7 +1757,7 @@ impl AuthManager {
         let refresh_str = std::str::from_utf8(&refresh)
             .map_err(|_| AuthError::Custody)?
             .to_string();
-        let body = self.http.post_form(
+        let (status, body) = self.http.post_form_answer(
             &endpoints.token,
             &[
                 ("grant_type", "refresh_token"),
@@ -1640,6 +1765,9 @@ impl AuthManager {
                 ("client_id", &self.cfg.client_id),
             ],
         )?;
+        if !(200..300).contains(&status) {
+            return Err(refresh_refusal(status, &body));
+        }
         let tokens: TokenResponse =
             serde_json::from_str(&body).map_err(|_| AuthError::TokenExchange)?;
 
@@ -1695,6 +1823,17 @@ impl AuthManager {
             self.set_session_claims(claims.clone());
         }
         Ok(AuthStatus::from_claims(&claims))
+    }
+
+    /// [`Self::refresh`] for a caller that has no other use for the vault (the `auth_refresh`
+    /// command). A vault that is locked is opened for this refresh alone and locked again when
+    /// it returns, so a refresh in the background does not leave the vault open behind it
+    /// ([`CustodyVault::auto_unlock_scoped`]). A vault that was open, or that anyone else asked
+    /// to open meanwhile, stays open. If the vault cannot be opened the refresh fails closed
+    /// as [`AuthError::Custody`], as it did before.
+    pub fn refresh_scoped(&self, vault: &CustodyVault) -> Result<AuthStatus> {
+        let _open = vault.auto_unlock_scoped();
+        self.refresh(vault)
     }
 
     // --- A3.3: live /userinfo re-check ----------------------------------
@@ -2274,12 +2413,18 @@ pub async fn auth_userinfo(auth: State<'_, AuthState>) -> std::result::Result<Au
 /// ASYNC so Tauri runs it OFF the main thread. This runs at launch for a returning user (a vaulted
 /// refresh token exists) and makes up to three blocking HTTP round-trips (discovery + token +
 /// userinfo); on the main thread that was the login pinwheel. Bounded by `OIDC_HTTP_TIMEOUT`.
+///
+/// The error is a [`RefreshFailure`]: `kind` says what the failure means (only `refused` is the
+/// authority declining the session), `message` is the same token-free text as before. A locked
+/// vault is opened for the refresh alone ([`AuthManager::refresh_scoped`]).
 #[tauri::command]
 pub async fn auth_refresh(
     auth: State<'_, AuthState>,
     custody: State<'_, crate::custody::CustodyState>,
-) -> std::result::Result<AuthStatus, String> {
-    auth.0.refresh(&custody.0).map_err(err_str)
+) -> std::result::Result<AuthStatus, RefreshFailure> {
+    auth.0
+        .refresh_scoped(&custody.0)
+        .map_err(RefreshFailure::from)
 }
 
 /// `auth_logout` — revoke + clear the vault slot + wipe memory. Returns `()`.

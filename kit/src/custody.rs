@@ -569,6 +569,52 @@ pub struct CustodyVault {
 #[derive(Default)]
 struct VaultInner {
     session: Option<Session>,
+    /// Set while the session exists only for scoped borrowers
+    /// ([`CustodyVault::auto_unlock_scoped`]); `None` once any caller asked for the vault itself.
+    scoped: Option<ScopedSession>,
+    /// How many times a caller asked for the vault to be open and got it
+    /// ([`CustodyVault::keep_open`]). A scope reads it to learn that someone asked while it was
+    /// opening the vault.
+    open_requests: u64,
+}
+
+/// A session opened by [`CustodyVault::auto_unlock_scoped`] that nobody else has asked for.
+struct ScopedSession {
+    /// The session's `unlocked_at`: which session this is. Two sessions never share it, because
+    /// making one takes an Argon2id run.
+    opened_at: Instant,
+    /// Live [`ScopedUnlock`] guards on it. The last one to go locks the vault.
+    borrowers: u32,
+}
+
+/// Held by a caller that needed the vault open for one piece of work
+/// ([`CustodyVault::auto_unlock_scoped`]). Dropping it locks the vault again if this scope
+/// opened it and no other caller asked for it since.
+pub struct ScopedUnlock<'a> {
+    vault: &'a CustodyVault,
+    /// The session this guard borrows, when a scope opened it; `None` when the vault was open
+    /// already or another caller asked for it (then dropping the guard changes nothing).
+    borrowed: Option<Instant>,
+}
+
+impl Drop for ScopedUnlock<'_> {
+    fn drop(&mut self) {
+        let Some(at) = self.borrowed else { return };
+        let mut inner = self.vault.lock_inner();
+        let last = match inner.scoped.as_mut() {
+            Some(scoped) if scoped.opened_at == at => {
+                scoped.borrowers = scoped.borrowers.saturating_sub(1);
+                scoped.borrowers == 0
+            }
+            // Another caller asked for the vault, or this session is gone: nothing to undo.
+            _ => false,
+        };
+        if last {
+            inner.scoped = None;
+            // Zeroizing<[u8;N]> wipes on drop.
+            inner.session = None;
+        }
+    }
 }
 
 impl CustodyVault {
@@ -1133,9 +1179,27 @@ impl CustodyVault {
     /// derived key. Wrong passphrase / no vault → `Denied` (no oracle). Enforces
     /// the N-attempt lockout with a cooloff.
     pub fn unlock(&self, passphrase: &mut [u8]) -> Result<()> {
+        let result = self.unlock_unclaimed(passphrase);
+        if result.is_ok() {
+            self.keep_open();
+        }
+        result
+    }
+
+    /// [`Self::unlock`] without recording that a caller asked for the vault
+    /// ([`Self::keep_open`]): the part a scoped open shares with it.
+    fn unlock_unclaimed(&self, passphrase: &mut [u8]) -> Result<()> {
         let result = self.unlock_inner(passphrase);
         passphrase.zeroize(); // scrub the caller's inbound passphrase (spec)
         result
+    }
+
+    /// A caller asked for the vault to be open and it is: the session is no longer one that
+    /// only scoped borrowers hold, so no [`ScopedUnlock`] will lock it.
+    fn keep_open(&self) {
+        let mut inner = self.lock_inner();
+        inner.open_requests = inner.open_requests.wrapping_add(1);
+        inner.scoped = None;
     }
 
     /// Seamless device-bound provisioning (owner decision): idempotently make the
@@ -1159,6 +1223,81 @@ impl CustodyVault {
     /// still hold funds. The real recovery for a lost keychain is the BIP39 seed
     /// (D-B1-1). `init`/`unlock` each zeroize the passphrase copy they are handed.
     pub fn ensure_auto_unlocked(&self) -> Result<()> {
+        let result = self.auto_unlock();
+        if result.is_ok() {
+            self.keep_open();
+        }
+        result
+    }
+
+    /// Open the vault for one piece of work and lock it again afterwards, when it was locked.
+    ///
+    /// For a caller that runs in the background and has no other use for the vault (the session
+    /// refresh, which reads and re-seals one slot). The device-bound unlock is the same as
+    /// [`Self::ensure_auto_unlocked`]; the difference is what happens when the returned guard is
+    /// dropped:
+    /// - the vault was open already: nothing (the guard borrows nothing);
+    /// - this call opened it: it is locked again, unless a caller asked for the vault meanwhile
+    ///   through [`Self::ensure_auto_unlocked`] or [`Self::unlock`], in which case it stays open
+    ///   for that caller with the auto-lock window it already has;
+    /// - several scopes overlap: the last one to finish locks it.
+    ///
+    /// Fails closed exactly like [`Self::ensure_auto_unlocked`].
+    pub fn auto_unlock_scoped(&self) -> Result<ScopedUnlock<'_>> {
+        let asked_before = {
+            let mut inner = self.lock_inner();
+            self.expire_if_stale(&mut inner);
+            if let Some(at) = inner.session.as_ref().map(|s| s.unlocked_at) {
+                return Ok(self.borrow_scoped(&mut inner, at, false));
+            }
+            inner.open_requests
+        };
+        // `auto_unlock` takes the mutex itself (the unlock critical section), so it is not held
+        // here. A caller that asks for the vault in this gap is seen through `open_requests`.
+        self.auto_unlock()?;
+        let mut inner = self.lock_inner();
+        let Some(at) = inner.session.as_ref().map(|s| s.unlocked_at) else {
+            // Locked again already (a `lock`, or a zero-length window): nothing is borrowed.
+            return Ok(ScopedUnlock {
+                vault: self,
+                borrowed: None,
+            });
+        };
+        let unasked = inner.open_requests == asked_before;
+        Ok(self.borrow_scoped(&mut inner, at, unasked))
+    }
+
+    /// Join the scoped session `at`, or start one when `may_start` (this scope opened the vault
+    /// and nobody asked for it). Otherwise the guard borrows nothing.
+    fn borrow_scoped(
+        &self,
+        inner: &mut VaultInner,
+        at: Instant,
+        may_start: bool,
+    ) -> ScopedUnlock<'_> {
+        let borrowed = match inner.scoped.as_mut() {
+            Some(scoped) if scoped.opened_at == at => {
+                scoped.borrowers = scoped.borrowers.saturating_add(1);
+                Some(at)
+            }
+            _ if may_start => {
+                inner.scoped = Some(ScopedSession {
+                    opened_at: at,
+                    borrowers: 1,
+                });
+                Some(at)
+            }
+            _ => None,
+        };
+        ScopedUnlock {
+            vault: self,
+            borrowed,
+        }
+    }
+
+    /// The body of [`Self::ensure_auto_unlocked`], without recording that a caller asked for
+    /// the vault ([`Self::keep_open`]).
+    fn auto_unlock(&self) -> Result<()> {
         // Idempotent fast path: an already-unlocked session needs nothing.
         if self.is_unlocked() {
             return Ok(());
@@ -1171,9 +1310,9 @@ impl CustodyVault {
             let mut init_pass = *pass; // stack copy; `init` zeroizes it
             self.init(&mut init_pass)?;
         }
-        // Unlock the session under the same passphrase (`unlock` zeroizes its arg).
-        let mut unlock_pass = *pass; // stack copy; `unlock` zeroizes it
-        self.unlock(&mut unlock_pass)
+        // Unlock the session under the same passphrase (`unlock_unclaimed` zeroizes its arg).
+        let mut unlock_pass = *pass; // stack copy; `unlock_unclaimed` zeroizes it
+        self.unlock_unclaimed(&mut unlock_pass)
         // `pass` (Zeroizing) wipes on drop here.
     }
 
@@ -1429,6 +1568,7 @@ impl CustodyVault {
         let mut inner = self.lock_inner();
         // Zeroizing<[u8;N]> wipes on drop; take() drops the session here.
         inner.session = None;
+        inner.scoped = None;
     }
 
     /// Auto-lock: if the session is older than the configured window, drop it.
@@ -1446,6 +1586,7 @@ impl CustodyVault {
             .unwrap_or(false);
         if stale {
             inner.session = None;
+            inner.scoped = None;
         }
     }
 
