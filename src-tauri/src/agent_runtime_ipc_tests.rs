@@ -1387,6 +1387,25 @@ fn hermes_route_reaches_the_chat_completions_path_the_proxy_serves() {
     assert_eq!(route_path("hermes"), Some(crate::model_proxy_http::CHAT_PATH));
 }
 
+// ACP-LOCALFIX (0.6.2, inventory A-05): `/v1/messages` is served (L1-WP12), so Claude Agent's
+// routed launch is no longer refused for its path. A local model route serves fewer paths than a
+// cloud one, and says so before an agent starts.
+#[test]
+fn claude_route_reaches_the_messages_path_the_proxy_serves() {
+    assert!(check_route_served("claude").is_ok());
+    assert_eq!(route_path("claude"), Some(crate::model_proxy_http::MESSAGES_PATH));
+}
+
+#[test]
+fn a_local_route_serves_the_chat_and_responses_wires_only() {
+    for id in ["hermes", "goose", "codex"] {
+        assert!(check_local_route_served(id).is_ok(), "{id}");
+    }
+    let e = check_local_route_served("claude").unwrap_err();
+    assert!(e.contains("/v1/messages") && e.contains("local model"), "{e}");
+    assert!(check_local_route_served("nobody").is_err());
+}
+
 // --- ACP-061 (A61-2): goose and Codex from Core's bundle. ---
 
 /// The lock with goose (`goose-acp`, no ACP argument) and Codex delivered in Core's bundle, and
