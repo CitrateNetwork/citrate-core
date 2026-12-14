@@ -819,7 +819,7 @@ fn an_accepted_call_is_confirmed_and_its_record_is_kept_until_its_outcome() {
     );
     assert!(
         hold.unresolved.as_ref().is_some_and(|u| u.accepted),
-        "{hold:?}"
+        "the accepted call is not listed as the hold"
     );
     // Its receipt ends the record.
     svc.receipt = included(true);
@@ -1400,8 +1400,14 @@ fn the_account_read_ends_the_hold_of_a_call_that_can_no_longer_be_included() {
     assert_eq!(hold.settled[0].outcome, "lapsed");
     assert_eq!(hold.settled[0].user_op_hash, HASH42);
     let line = &hold.settled[0].message;
-    assert!(line.contains("no longer can"), "{line}");
-    assert!(line.contains("You can send again"), "{line}");
+    assert!(
+        line.contains("no longer can"),
+        "the lapsed line does not say it can no longer be included"
+    );
+    assert!(
+        line.contains("You can send again"),
+        "the lapsed line does not say a new send is possible"
+    );
     // Nothing was built, sponsored or sent to find that out.
     assert!(
         svc.methods()
@@ -1974,13 +1980,16 @@ fn a_refused_bundle_is_shown_as_refused_not_as_pending() {
     assert_eq!(hold.unresolved, None);
     assert_eq!(hold.settled[0].outcome, "dropped");
     let line = &hold.settled[0].message;
-    assert!(line.contains("refused by the network"), "{line}");
+    assert!(
+        line.contains("refused by the network"),
+        "the dropped line does not say refused"
+    );
     assert!(
         line.contains("the sponsor's approval had expired"),
-        "{line}"
+        "the dropped line does not give the reason"
     );
     for raw in ["AA32", "-32004", "op_dropped"] {
-        assert!(!line.contains(raw), "{raw} in the member's copy: {line}");
+        assert!(!line.contains(raw), "{raw} in the member's copy");
     }
     assert!(hold.settled[0]
         .detail
