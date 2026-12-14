@@ -289,3 +289,25 @@ jobs:
         run: npm run test
       - name: build
         run: npm run build
+
+  # #1675: the updater feed's ML-DSA-65 half is verified by scripts/release/feed-pq.mjs with node's
+  # own crypto, which has ML-DSA-65 from node 24 (OpenSSL 3.5). The node job above runs vitest on
+  # node 22, where those signature cases are skipped; this job runs the same file on node 24 with
+  # FEED_PQ_REQUIRE_MLDSA=1, so a node without ML-DSA-65 fails here instead of skipping.
+  feed-pq:
+    name: feed-pq (node 24)
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+        with:
+          node-version: 24
+          cache: npm
+      - run: npm ci
+      - name: feed-pq signature cases (ML-DSA-65 required)
+        env:
+          FEED_PQ_REQUIRE_MLDSA: "1"
+        run: npx vitest run scripts/release/feed-pq.test.mjs
