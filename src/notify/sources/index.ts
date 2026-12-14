@@ -6,9 +6,12 @@ import { approvalsSource } from "./approvals";
 import { nodeAlertsSource } from "./node";
 import { mentionsSource } from "./mentions";
 import { setupSource } from "./setup";
+import { agentSessionsSource } from "../../agent/sessions/inboxSource";
 
 registerInboxSource(approvalsSource);
 registerInboxSource(nodeAlertsSource);
 registerInboxSource(setupSource);
 registerInboxSource(agentPingSource);
 registerInboxSource(mentionsSource);
+// 0.6.2 (A-04): approvals waiting in agent sessions opened beside the main chat.
+registerInboxSource(agentSessionsSource);

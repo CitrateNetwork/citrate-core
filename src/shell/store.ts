@@ -708,6 +708,9 @@ export class Store {
   // FIX 1b: when the last focus/visibility re-check ran (throttle).
   private lastFocusRecheckAt = Number.NEGATIVE_INFINITY;
   provider: ChatProvider | null = null;
+  /** 0.6.2 (A-04): the last provider choice put chat on the member's cloud model through core's
+   *  proxy. An agent session opened beside the main chat uses the same route. */
+  chatCloudRoute = false;
   /** #756 review: what the current Hermes provider's session was opened with (null = the provider
    *  is not a Hermes one). A held message reuses that provider while this is unchanged. */
   private sidecarKey: string | null = null;
@@ -1380,6 +1383,7 @@ export class Store {
       // D-11 (ADR P-5): the cloud model the member chose for Hermes, through the core proxy. Never
       // under Local model only (core refuses it there too); it needs the sidecar loop.
       const cloudChoice = cloudModelFor(preferred, route, this.state.hermesSidecarLoop, BRIDGE_MODE);
+      this.chatCloudRoute = !!cloudChoice;
       // L1-WP09 (seam): chat over ACP first, when the ACP_CHAT flag is on and core lists the
       // member's harness as runnable (src/shell/actions/l1/acpChat.ts). Null keeps the order below
       // unchanged: the HTTP sidecar loop, then the existing fallbacks.
