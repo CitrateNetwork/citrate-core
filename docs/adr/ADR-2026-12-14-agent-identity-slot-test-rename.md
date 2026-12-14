@@ -30,6 +30,41 @@ Renamed test (old name, then new name):
   - old: no_identity_slot_until_l1_wp20
   - new: identity_slot_holds_the_agent_chip (asserts the slot is rendered and holds the chip)
 
+## Carried from core#1758 while it is not on main
+
+core#1771 is built on core#1758 (its branch is merged in), so until core#1758 is on main the diff
+of core#1771 against main also holds that PR's eleven renames. `lq / ratchet` asks one record to
+name every removed test in the diff, so they are repeated here. They are core#1758's, decided and
+explained in `ADR-2026-12-14-chat-newest-at-bottom-test-renames.md`; this record adds nothing to
+them. Same axis: removed tests. Old name, then new name:
+
+- `src/components/chatLayout.test.ts`
+  - old: shouldFollowTop_within_40px_of_top
+  - new: shouldFollow_within_80px_of_bottom
+- `src/surfaces/groups/groupOrder.test.tsx`
+  - old: composer_precedes_thread_in_dom
+  - new: composer_follows_thread_in_dom
+  - old: newest_message_first_after_composer
+  - new: newest_message_last_above_composer
+  - old: load_older_reveals_next_page
+  - new: load_older_reveals_next_page_above_and_keeps_the_readers_place
+  - old: new_message_while_reading_older_shows_pill_not_jump
+  - new: new_message_while_reading_older_shows_jump_with_count_not_a_yank
+  - old: at_the_top_a_new_message_shows_in_place_without_a_pill
+  - new: near_the_bottom_a_new_message_is_followed_without_a_control
+  - old: your_own_message_while_reading_older_brings_the_view_to_the_top
+  - new: your_own_message_while_reading_older_brings_the_view_to_the_bottom
+  - old: switching_groups_opens_the_next_group_at_the_top
+  - new: switching_groups_opens_the_next_group_at_the_bottom
+  - old: pill_scrolls_to_top_smooth_or_instant_under_reduced_motion
+  - new: jump_scrolls_to_bottom_smooth_or_instant_under_reduced_motion
+- `src/surfaces/groups/groupThreadView.test.ts`
+  - old: newest_first_top_level
+  - new: newest_last_top_level
+- `src/surfaces/groupsHonesty.test.tsx`
+  - old: empty_state_has_composer_first_when_group_selected
+  - new: empty_state_has_composer_last_when_group_selected
+
 ## Consequences
 
 - The empty slot has no test left, on purpose: it no longer ships.
