@@ -24,6 +24,7 @@ import { latestVersion } from "../agent/flDatasetTools";
 import type { FlDatasetsDomain, FlPublication } from "./datasetTypes";
 import type { FlBook } from "./networkState";
 import { datasetIdFor, PUBLISH_SIGNATURE, publishCalldata, registryPrev, registryState, type RegistryReads } from "./datasetRegistry";
+import { flSendAvailable } from "./joinAvailability";
 
 export interface PublishToolDeps {
   ds: Pick<FlDatasetsDomain, "list" | "publishPreview" | "publish" | "published">;
@@ -34,6 +35,9 @@ export interface PublishToolDeps {
   publisher: () => string;
   /** Open the wallet review for one contract call (store.proposeContractCall). */
   propose: (input: { address: string; calldata: string; valueWei: string; label: string }) => Promise<unknown>;
+  /** Whether this build can send the record on this network; defaults to flSendAvailable() for
+   *  the active profile (a PQ-account network waits for the PQ send path, joinAvailability.ts). */
+  sendAvailable?: boolean;
 }
 
 export interface PublishOutcome {
@@ -49,6 +53,7 @@ export async function proposeRegistryRecord(name: string, p: FlPublication, deps
   const st = await registryState(deps.book, deps.reads);
   if (st.kind === "not-deployed") return `The DatasetRegistry record waits: ${st.reason}. Core keeps the publication, and the record can be proposed once this network has DatasetRegistry.`;
   if (st.kind === "unknown") return `Could not read whether this network has DatasetRegistry (${st.reason}), so no registry record was proposed.`;
+  if (!(deps.sendAvailable ?? flSendAvailable())) return "The DatasetRegistry record waits: recording it from the app is available in the next update. Core keeps the publication, and nothing was proposed or signed.";
   const publisher = deps.publisher().trim();
   if (!/^0x[0-9a-fA-F]{40}$/.test(publisher)) return "This device's wallet address has not been read yet, so no registry record was proposed.";
   try {

@@ -147,7 +147,7 @@
         "src-tauri/src/node_mcp_protocol.rs",
         "src-tauri/src/node_mcp_tools.rs"
       ],
-      "pins": "node MCP for Hermes is read-only: a read-only token is offered exactly the Read tools and refused every Signature, Action and Budgeted tool before anything is proposed or queued",
+      "pins": "Hermes's node MCP token is read-only exactly when HERMES_NODE_WRITE_TOOLS is off (signed off: on); a read-only token is offered exactly the Read tools and refused every Signature, Action and Budgeted tool before anything is proposed or queued",
       "keepsGreen": [
         "src-tauri/src/hermes_mcp_tests.rs",
         "src-tauri/src/node_mcp_tests.rs"

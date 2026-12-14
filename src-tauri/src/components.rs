@@ -30,6 +30,27 @@ pub const COMPONENT_MANIFEST_URL: &str =
 pub const COMPONENT_MANIFEST_SIG_URL: &str =
     "https://citrate-cdn.nyc3.cdn.digitaloceanspaces.com/downloads/components/stable/manifest.json.minisig";
 const MAX_SIG_BYTES: u64 = 4096;
+/// L9-WP18 (owner decision 2026-12-07): the detached post-quantum half of the manifest signature
+/// (`release-sign catalog --name components`), required once catalog keys are pinned.
+pub const COMPONENT_MANIFEST_PQ_URL: &str =
+    "https://citrate-cdn.nyc3.cdn.digitaloceanspaces.com/downloads/components/stable/manifest.json.pq.json";
+const MAX_PQ_BYTES: u64 = 16 * 1024;
+
+/// The PQ half of the component manifest: before catalog keys are pinned nothing is fetched;
+/// once pinned, `fetch_pq` must yield an object whose Ed25519 + ML-DSA-65 halves both verify
+/// over exactly `manifest` under the name "components" (no minisign-only path).
+pub(crate) fn manifest_pq_check(
+    pinned: Option<&crate::lanes::l9::update_pq_sig::ReleaseKeys>,
+    manifest: &[u8],
+    fetch_pq: impl FnOnce() -> Result<Vec<u8>, String>,
+) -> Result<(), String> {
+    if pinned.is_none() {
+        return Ok(());
+    }
+    let pq = fetch_pq().map_err(|e| format!("the manifest's post-quantum signature: {e}"))?;
+    crate::lanes::l9::catalog_pq_sig::check_detached(pinned, "components", manifest, Some(&pq))
+        .map(|_| ())
+}
 pub(crate) const BUNDLE_JSON: &str = include_str!("../../components/toolchain-bundle.json");
 
 #[derive(Debug, Clone, Serialize)]
@@ -328,6 +349,11 @@ fn update_locked(
     let seen = store.state().map_err(|e| e.to_string())?.last_manifest;
     let vm =
         verify_manifest(&manifest, &sig, key, seen.as_ref(), now).map_err(|e| e.to_string())?;
+    // L9-WP18: both halves once catalog keys are pinned, before anything is recorded or installed.
+    let pinned = crate::lanes::l9::catalog_pq_sig::pinned_catalog_keys();
+    manifest_pq_check(pinned.as_ref(), &manifest, || {
+        fetch_vec(&fetcher, COMPONENT_MANIFEST_PQ_URL, MAX_PQ_BYTES)
+    })?;
     store.record_manifest(&vm).map_err(|e| e.to_string())?;
     match store
         .install(&vm, name, platform, key, &fetcher, &EntrypointsPresent, now)

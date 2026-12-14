@@ -1079,16 +1079,24 @@ fn provision_comms_seed<R: tauri::Runtime>(app: &tauri::AppHandle<R>) -> Result<
     use tauri::Manager;
     let keyring = crate::custody::OsKeyring::legacy();
     let custody = app.state::<crate::custody::CustodyState>();
-    load_or_derive_comms_seed(&keyring, || {
-        // Device-bound auto-unlock (no user passphrase in the beta model), then derive. A locked or
-        // absent wallet surfaces as an honest error string → WalletNotReady.
-        custody
-            .0
-            .ensure_auto_unlocked()
-            .map_err(|e| format!("custody vault unavailable: {e}"))?;
-        crate::wallet::derive_scoped_secret(&custody.0, COMMS_IDENTITY_INFO)
-            .map_err(|e| e.to_string())
-    })
+    load_or_derive_comms_seed(&keyring, || derive_comms_seed(&custody.0))
+}
+
+/// Derive the comms identity from THIS device's custody wallet, provisioning the wallet first.
+///
+/// 0.6.0 (fresh-install bug): the device wallet used to be minted only inside the wallet-link step
+/// of the membership checkout. A member who skipped membership (optional on TOK1B) had no wallet,
+/// so the derive below failed `wallet: no wallet stored` and comms refused to start. Provisioning
+/// here goes through the same idempotent, process-serialized `provisioning::ensure_ready_inner` the
+/// app calls at launch: device-bound auto-unlock, then mint the wallet only if none exists. No new
+/// key-material path: the wallet key never leaves the vault, only the one-way scoped key does.
+/// A reset keychain or a corrupt vault still fails closed → `WalletNotReady`.
+fn derive_comms_seed(
+    vault: &crate::custody::CustodyVault,
+) -> std::result::Result<Zeroizing<[u8; COMMS_SEED_LEN]>, String> {
+    crate::provisioning::ensure_ready_inner(vault)
+        .map_err(|e| format!("device wallet unavailable: {e}"))?;
+    crate::wallet::derive_scoped_secret(vault, COMMS_IDENTITY_INFO).map_err(|e| e.to_string())
 }
 
 /// Derive the EVM address (lowercase hex, **no** `0x`) of a secp256k1 secret hex — the member's

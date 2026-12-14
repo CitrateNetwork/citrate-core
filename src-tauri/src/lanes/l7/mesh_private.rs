@@ -5,10 +5,12 @@
 //! operator) mesh listens only on this machine's private-link addresses, one listen address per
 //! private address, on the mesh port. It never listens on an unspecified address (`0.0.0.0`,
 //! `::`), a loopback address or a public address. With no private address it stays off and says
-//! why ([`NO_PRIVATE_LINK`]). The operator's `CITRATE_CLUSTER_LISTEN` still wins and is labelled
-//! as the operator's.
+//! why ([`NO_PRIVATE_LINK`]). The operator's `CITRATE_CLUSTER_LISTEN` still wins, is labelled as
+//! the operator's and runs exactly as today (part 2 review: the operator runbooks listen on
+//! `0.0.0.0`, which the daemon refuses in private-only mode; an operator who wants private-only
+//! sets `CITRATE_CLUSTER_PRIVATE_ONLY=1` themselves, and the daemon inherits it).
 //!
-//! Whenever the decision turns libp2p on, it also asks the daemon to stay private
+//! Whenever the default mesh turns libp2p on, it also asks the daemon to stay private
 //! (`private_only`): dial only private addresses and never a relay, so the relay list is not
 //! forwarded (`forward_relays` is false).
 //!
@@ -16,12 +18,11 @@
 //! listener's filter), less IPv6 link-local addresses, which a listen multiaddr cannot carry
 //! without a zone.
 //!
-//! Wiring (part 2): `cluster_mesh::current` calls this with the machine's addresses, `cluster.rs`
-//! forwards `CITRATE_CLUSTER_PRIVATE_ONLY=1` and the comma-separated listen list, and the daemon
-//! filters listen and dial by range (citrate-cluster). Until then the mesh stays as today: off
-//! unless an operator turns it on, because `TRANSPORT_SIGNED_OFF` is `false`.
-
-#![cfg_attr(not(test), allow(dead_code))]
+//! Wiring (part 2): `cluster_mesh::current` calls this through `cluster_mesh::decide_with_links`
+//! with the machine's addresses (read only when a default mesh could run), `cluster.rs` forwards
+//! `CITRATE_CLUSTER_PRIVATE_ONLY=1` and the comma-separated listen list and keeps the relay list
+//! from the daemon, and the daemon filters listen and dial by range (citrate-cluster #28, #30).
+//! The mesh stays off by default because `TRANSPORT_SIGNED_OFF` is `false`.
 
 use std::net::IpAddr;
 
@@ -83,8 +84,8 @@ pub(crate) fn decide_private(
         return PrivateMeshDecision {
             source: MeshSource::Operator,
             listen: vec![l.to_string()],
-            private_only: true,
-            forward_relays: false,
+            private_only: false,
+            forward_relays: true,
             reason: None,
         };
     }

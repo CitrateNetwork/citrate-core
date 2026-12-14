@@ -9,7 +9,10 @@ import { encodeFunctionResult, decodeFunctionData, type Hex } from "viem";
 import { WORK_MARKET_ABI } from "./workMarketReads";
 import { readFlNetworkState } from "./networkState";
 import { WITHDRAW_SIGNATURE, withdrawCalldata } from "./workMarketReads";
-import realBook from "../../src-tauri/addresses/40204.json";
+// The StateMatrix scenarios start from the r1007 book as 0.5.x shipped it (no WorkMarket, the
+// "today" / not-deployed state). The shipped TOK1B book pins WorkMarket (0.6.0), so these states are
+// fixtures, never the shipped book.
+import realBook from "./fixtures/r1007-book.json";
 import { NOT_ON_CHAIN } from "./myWork";
 import type { ChainOffer, ChainRound } from "./workMarketReads";
 

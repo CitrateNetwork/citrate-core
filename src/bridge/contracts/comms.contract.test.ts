@@ -184,3 +184,50 @@ describe("L4-WP18e bridge contract: the picker opens from Rust", () => {
     expect(isUnavailable(err)).toBe(true);
   });
 });
+
+// L4-WP08: the group identity link members invoke the frozen comms_link_* commands; the preview has
+// no wallet or group identity and says so, and its sign-out erase has nothing to remove.
+describe("L4-WP08 bridge contract: group identity link", () => {
+  const P = { wallet: "0x11", comms: "0x22", chainId: 40204, nonce: "1.ab", issuedAtMs: 1, signature: "0x33" };
+  it("tauri_comms_link_members_invoke_the_frozen_commands", async () => {
+    const calls: Array<[string, unknown]> = [];
+    vi.resetModules();
+    vi.doMock("../tauri/invoke", () => ({
+      invoke: async (cmd: string, args: unknown) => {
+        calls.push([cmd, args]);
+        if (cmd === "comms_link_statement") return "Citrate group identity link";
+        if (cmd === "comms_link_ingest") return true;
+        return null;
+      },
+    }));
+    const { tauriConversations: t } = await import("../tauri/l4");
+    await t.commsLinkRequest();
+    expect(await t.commsLinkStatement("7")).toBe("Citrate group identity link");
+    await t.commsLinkApprove("7", false);
+    await t.commsLinkExport();
+    expect(await t.commsLinkIngest("0x22", P)).toBe(true);
+    await expect(t.commsLinkForget()).resolves.toBeUndefined();
+    await expect(t.commsLinkErase()).resolves.toBeUndefined();
+    expect(calls).toEqual([
+      ["comms_link_request", undefined],
+      ["comms_link_statement", { id: "7" }],
+      ["comms_link_approve", { id: "7", rawAck: false }],
+      ["comms_link_export", undefined],
+      ["comms_link_ingest", { sender: "0x22", payload: P }],
+      ["comms_link_forget", undefined],
+      ["comms_link_erase", undefined],
+    ]);
+    vi.doUnmock("../tauri/invoke");
+    vi.resetModules();
+  });
+
+  it("sim_has_no_link_and_says_so", async () => {
+    const { simConversations } = await import("../sim/l4");
+    const { isUnavailable } = await import("../types");
+    const sim = simConversations({} as never);
+    const err = await sim.commsLinkRequest().then(() => null, (e: unknown) => e);
+    expect(isUnavailable(err)).toBe(true);
+    expect(String((err as Error).message)).toContain("no group identity link");
+    await expect(sim.commsLinkErase()).resolves.toBeUndefined();
+  });
+});

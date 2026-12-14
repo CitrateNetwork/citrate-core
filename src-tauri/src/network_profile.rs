@@ -100,8 +100,59 @@ struct RawProfile {
     /// without it is still ready.
     #[serde(default)]
     fl_coordinator: Option<FlCoordinator>,
+    /// TOK1B B21: the network's STARK membership verifier. Absent = none (the in-app mint refuses).
+    #[serde(default)]
+    stark_membership: Option<StarkMembership>,
+    /// TOK1B (ADR_PQ_ACCOUNTS): the network's post-quantum account stack. Absent = none (Core
+    /// sends no account operations on this network).
+    #[serde(default)]
+    pq_accounts: Option<PqAccounts>,
     #[serde(default)]
     pending: BTreeMap<String, String>,
+}
+
+/// TOK1B B21 (ADR 2026-12-07): the network's STARK membership settings (`starkMembership`). Absent
+/// = the network has no precompile 0x0131, so the in-app membership mint fails closed
+/// (`membership_stark::gate`). Written by the genesis cut for a network that activates 0x0131.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct StarkMembership {
+    /// The verifier precompile, `0x` + 40 hex (0x...0131).
+    pub verifier_precompile: String,
+    /// The AIR id the precompile dispatches membership proofs on.
+    pub air_id: u32,
+    /// The one parameter set the precompile accepts for that AIR.
+    pub param_set: String,
+    /// The membership mint contract (`MemberSBTv2`), `0x` + 40 hex.
+    pub mint_contract: String,
+    /// The `AttestorRegistry`, `0x` + 40 hex.
+    pub attestor_registry: String,
+    /// The registry scope (credScope) membership is proved in.
+    pub cred_scope: u8,
+    /// The registry's deployment block (where the event scan starts; 0 for a block-0 contract).
+    pub registry_from_block: u64,
+}
+
+/// TOK1B (ADR_PQ_ACCOUNTS_2026-12-07, owner round 8 item 5): the network's post-quantum account
+/// stack as its profile publishes it (`pqAccounts`), written at the genesis cut from the ceremony
+/// book (contracts) and the cutover (service URLs). Absent = the network has none, and Core sends
+/// no UserOperation there. Read it only through `lanes::l0::aa_client::AaStack::from_profile`,
+/// which checks every value.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct PqAccounts {
+    /// EntryPoint v0.7, `0x` + 40 hex.
+    pub entry_point: String,
+    /// `PQAccountFactory` (citrate-chain#618), `0x` + 40 hex.
+    pub factory: String,
+    /// The `PQAccount` implementation the factory clones, `0x` + 40 hex.
+    pub implementation: String,
+    /// The block-0 `Tok1bVerifyingPaymaster`, `0x` + 40 hex.
+    pub paymaster: String,
+    /// The bundler gate's JSON-RPC URL (`https://<host>/rpc`).
+    pub bundler_url: String,
+    /// The ERC-7677 sponsor's URL (`https://<host>/paymaster`).
+    pub sponsor_url: String,
 }
 
 /// The network's FL coordinator as a profile publishes it (`flCoordinator`). Read it only through
@@ -115,6 +166,23 @@ pub struct FlCoordinator {
     pub operator: String,
     /// The operator's address on the network (`0x` + 40 hex, returned lowercase).
     pub operator_address: String,
+    /// L0-WP02k (seam for L8): the coordinator's ML-DSA-65 catalogue public key (`0x` + 1952
+    /// bytes hex, returned lowercase), the post-quantum half of the hybrid catalogue signature.
+    /// Absent = not pinned yet; the L8 verifier then refuses every catalogue (fails closed).
+    #[serde(default)]
+    pub operator_mldsa_pub: Option<String>,
+}
+
+/// Length in bytes of an ML-DSA-65 public key (FIPS 204).
+pub const MLDSA65_PUBLIC_KEY_LEN: usize = 1952;
+
+/// `0x` + exactly [`MLDSA65_PUBLIC_KEY_LEN`] bytes of hex, returned lowercase.
+fn check_mldsa65_pub(raw: &str) -> Option<String> {
+    let hex = raw.strip_prefix("0x")?;
+    if hex.len() != MLDSA65_PUBLIC_KEY_LEN * 2 || !hex.bytes().all(|b| b.is_ascii_hexdigit()) {
+        return None;
+    }
+    Some(format!("0x{}", hex.to_ascii_lowercase()))
 }
 
 /// Why [`NetworkProfile::fl_coordinator`] has nothing to return when a profile publishes none.
@@ -232,6 +300,11 @@ pub struct NetworkProfile {
     /// The FL coordinator as written (unchecked); private: [`Self::fl_coordinator`] is the only
     /// way out.
     fl_coordinator: Option<FlCoordinator>,
+    /// TOK1B B21: the STARK membership verifier settings; `None` = the network has no 0x0131.
+    pub stark_membership: Option<StarkMembership>,
+    /// TOK1B: the post-quantum account stack as written (checked by `AaStack::from_profile`);
+    /// `None` = the network has none.
+    pub pq_accounts: Option<PqAccounts>,
     /// For each unset field: what sets it.
     pub pending: BTreeMap<String, String>,
 }
@@ -405,6 +478,22 @@ pub fn node_genesis(name: &str) -> Option<&'static NodeGenesis> {
         .find(|g| g.name == name)
 }
 
+/// A shipped profile with `edit` applied to its JSON, parsed like the shipped file (tests in other
+/// modules: the profile a command must read from).
+#[cfg(test)]
+pub(crate) fn shipped_profile_with(
+    id: &str,
+    edit: impl Fn(&mut serde_json::Value),
+) -> Result<NetworkProfile, ProfileError> {
+    let mut v: serde_json::Value =
+        serde_json::from_str(PROFILES_JSON).map_err(|e| ProfileError::Malformed(e.to_string()))?;
+    edit(&mut v["profiles"][id]);
+    let (_, all) = parse(&v.to_string())?;
+    all.into_iter()
+        .find(|p| p.id == id)
+        .ok_or_else(|| ProfileError::Malformed(format!("no profile {id}")))
+}
+
 fn parse(json: &str) -> Result<(String, Vec<NetworkProfile>), ProfileError> {
     let file: ProfilesFile =
         serde_json::from_str(json).map_err(|e| ProfileError::Malformed(e.to_string()))?;
@@ -435,6 +524,8 @@ fn parse(json: &str) -> Result<(String, Vec<NetworkProfile>), ProfileError> {
             payouts_open: p.payouts_open,
             fl_code_pins: p.fl_code_pins.map(fl_pins_in_order).unwrap_or_default(),
             fl_coordinator: p.fl_coordinator,
+            stark_membership: p.stark_membership,
+            pq_accounts: p.pq_accounts,
             pending: p.pending,
         })
         .collect();
@@ -513,6 +604,22 @@ pub fn profile_for_genesis(genesis: &str) -> Option<&'static NetworkProfile> {
     })
 }
 
+/// Tests outside this module (flavor_wiring_tests): the embedded profiles file.
+#[cfg(test)]
+pub(crate) const PROFILES_JSON_FOR_TESTS: &str = PROFILES_JSON;
+
+/// Tests outside this module: the active profile of `json`, checked against the embedded
+/// genesis table.
+#[cfg(test)]
+pub(crate) fn ready_active_from_json_for_tests(json: &str) -> Result<ReadyNetwork, ProfileError> {
+    let (active, profiles) = parse(json)?;
+    let p = profiles
+        .iter()
+        .find(|p| p.id == active)
+        .ok_or_else(|| ProfileError::UnknownProfile(active.clone()))?;
+    p.ready_with(node_genesis_profiles()?)
+}
+
 /// The network this build targets, with every value set and checked. Fails closed.
 pub fn active_ready() -> Result<ReadyNetwork, ProfileError> {
     active()?.ready()
@@ -535,6 +642,17 @@ fn is_lower_hex_nonzero(s: &str, len: usize) -> bool {
     s.len() == len
         && s.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
         && s.bytes().any(|b| b != b'0')
+}
+
+/// `http://127.0.0.1:<port>` exactly (an optional trailing `/`): the devnet QA tunnel.
+fn is_loopback_http(v: &str) -> bool {
+    let Some(rest) = v.strip_prefix("http://127.0.0.1:") else {
+        return false;
+    };
+    let port = rest.strip_suffix('/').unwrap_or(rest);
+    !port.is_empty()
+        && port.bytes().all(|b| b.is_ascii_digit())
+        && port.parse::<u16>().map(|p| p > 0).unwrap_or(false)
 }
 
 /// `noise_<64 hex>@<host>:<port>`, the form the node verifies at the Noise handshake.
@@ -620,10 +738,20 @@ impl NetworkProfile {
                 self.id
             )
         })?;
+        let operator_mldsa_pub = match &c.operator_mldsa_pub {
+            None => None,
+            Some(raw) => Some(check_mldsa65_pub(raw).ok_or_else(|| {
+                format!(
+                    "{}: flCoordinator.operatorMldsaPub is not an ML-DSA-65 public key (0x + {} bytes hex)",
+                    self.id, MLDSA65_PUBLIC_KEY_LEN
+                )
+            })?),
+        };
         Ok(FlCoordinator {
             url: c.url.clone(),
             operator: operator.to_string(),
             operator_address,
+            operator_mldsa_pub,
         })
     }
 
@@ -737,6 +865,9 @@ impl NetworkProfile {
             let v = v.clone().unwrap_or_default();
             match v.strip_prefix("https://") {
                 Some(host) if !host.is_empty() && !host.contains(char::is_whitespace) => Ok(v),
+                // A devnet QA build (kit flavor.rs) may name its loopback SSH tunnel in plain
+                // http; a release build never accepts plain http.
+                _ if citrate_core_kit::flavor::IS_DEVNET && is_loopback_http(&v) => Ok(v),
                 _ => Err(invalid(field, format!("{v:?} is not an https URL"))),
             }
         };

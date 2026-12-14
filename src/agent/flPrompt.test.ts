@@ -2,7 +2,11 @@
 // only tools this build has; every FL tool has guidance; the "no card" list is exactly the reviewed
 // authority-lowering tools; and the not-live wording is the UI truth contract's.
 import { describe, expect, it } from "vitest";
-import realBook from "../../src-tauri/addresses/40204.json";
+import shippedBook from "../../src-tauri/addresses/40204.json";
+// The r1007 book as 0.5.x shipped it (no WorkMarket): the "Today" facts. The shipped TOK1B book
+// (0.6.0) pins WorkMarket and FederatedRoundLedger.
+import realBook from "../fl/fixtures/r1007-book.json";
+import { ACTIVE_PROFILE } from "../network/profile";
 import { AGENT_SYSTEM_PROMPT, AGENT_TOOLS, AUTHORITY_LOWERING_AGENT_TOOLS } from "./harness";
 import * as P from "./flPrompt";
 import * as NS from "../fl/networkState";
@@ -93,7 +97,21 @@ describe("the FL prompt follows the truth contract and the copy rules", () => {
 });
 
 describe("the FL facts in Hermes's live snapshot", () => {
-  it("say what the shipped book has (Today, 0.5.4)", () => {
+  it("say what the shipped TOK1B book and profile have (0.6.0: WorkMarket pinned, payouts opened by the profile)", () => {
+    const s = flSnapshot(shippedBook, ACTIVE_PROFILE);
+    expect(s.contracts.WorkMarket).toBe(PINNED);
+    expect(s.contracts.FederatedRoundLedger).toBe(PINNED);
+    expect(s.contracts.PatronageLedger).toBe(NS.NOT_AVAILABLE);
+    expect(s.contracts.LoRAFactory).toBe(NS.NOT_AVAILABLE);
+    // Lead 2026-12-11: the app book carries every FL contract the profile's flCodePins pin.
+    expect(s.contracts.FLRoundVerifier).toBe(PINNED);
+    expect(s.contracts.DatasetRegistry).toBe(PINNED);
+    expect(s.groupRounds).toMatch(/WorkMarket is pinned/);
+    expect(s.payouts).toBe("opened by the network profile; read them with a tool");
+    expect(s.training).toBe(NS.NO_TRAINING_YET);
+  });
+
+  it("say what the r1007 book had (Today, 0.5.4)", () => {
     const s = flSnapshot(realBook, { label: "r1007" } as never);
     expect(s.contracts.WorkMarket).toBe(NS.NOT_AVAILABLE);
     expect(s.contracts.DatasetRegistry).toBe(NS.NOT_AVAILABLE);

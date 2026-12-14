@@ -3,5 +3,9 @@
 # removed (drag to Trash does not touch the keychain). One service per line: <service> <where>.
 # scripts/ci/macos-acceptance.test.mjs fails if the app code names a keychain service that is not
 # listed here, or if a listed service is no longer used.
+# Devnet QA test build only (kit/src/flavor.rs, devnet build feature; bundle id ai.citrate.core.devnet).
+# Never allowed after a release run, so they are comments here, not rows:
+# DEVNET ai.citrate.core.devnet          the devnet build's vault, provider and MCP secrets
+# DEVNET ai.citrate.core.devnet.custody  the devnet build's custody keyring
 ai.citrate.core          vault master, node storage key, provider and MCP secrets (kit/src/custody.rs, src-tauri/src/node.rs, ai.rs, mcp_servers.rs)
 ai.citrate.core.custody  custody keyring of the app (src-tauri/src/lib.rs CUSTODY_KEYRING_SERVICE)

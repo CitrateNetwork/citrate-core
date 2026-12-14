@@ -118,12 +118,12 @@ const BOND_WORD: &str = "0x00000000000000000000000000000000000000000000000000000
 ///
 /// Re-earned 2026-10-06 for the r1005 reroll (genesis 0x1dcfc490…, chain 2979a157): DGX core-pin, book via sync-addresses.py --rpc, live eth_getCode non-empty (vault = the ERC1967 PROXY, 109 bytes; implementation slot 0x72035977…); `0x` at the previous pin.
 /// Re-earned 2026-10-27 for r1006 (genesis 0xa3651a27…, node chain 9a32147e): the canonical r1006 book (citrate-chain contracts/addresses/r1006/40204.json at a857443e, sha256 724e3843…), every contract in block 0; book via sync-addresses.py without --rpc (no public r1006 RPC until the cutover), so not yet confirmed with a live eth_getCode.
+/// TOK1B reroll (genesis-2026-12, 2026-12-11): the TOK1B block 0 has no MembershipStakeVault
+/// (an r1007 contract), so the canonical book names none and the accessor reads empty: every grant
+/// read fails closed on it.
 #[test]
 fn membership_stake_vault_is_the_canonical_40204_value() {
-    assert_eq!(
-        membership_stake_vault(),
-        "0xd6632ea2179d047d2460f1de90abcc519839555e"
-    );
+    assert_eq!(membership_stake_vault(), "");
 }
 
 /// The SBT address MUST be the canonical 40204.json value.
@@ -139,12 +139,11 @@ fn membership_stake_vault_is_the_canonical_40204_value() {
 ///
 /// Re-earned 2026-10-06 for the r1005 reroll (genesis 0x1dcfc490…, chain 2979a157): DGX core-pin, book via sync-addresses.py --rpc, live eth_getCode non-empty (10,219 bytes); `0x` at the previous pin.
 /// Re-earned 2026-10-27 for r1006 (genesis 0xa3651a27…, node chain 9a32147e): the canonical r1006 book (citrate-chain contracts/addresses/r1006/40204.json at a857443e, sha256 724e3843…), every contract in block 0; book via sync-addresses.py without --rpc (no public r1006 RPC until the cutover), so not yet confirmed with a live eth_getCode.
+/// TOK1B reroll (genesis-2026-12): membership is MemberSBTv2 (STARK mode); the TOK1B block 0 has
+/// no CitrateMemberSBT, so the accessor reads empty.
 #[test]
 fn citrate_member_sbt_is_the_canonical_40204_value() {
-    assert_eq!(
-        citrate_member_sbt(),
-        "0x883165132776171fbcfde2d3c789ef5bdb0d060d"
-    );
+    assert_eq!(citrate_member_sbt(), "");
 }
 
 /// The pinned `attributedStake(address)` selector is the REAL keccak of the
@@ -817,9 +816,10 @@ impl R1005Replay {
         (v["member"].as_str().unwrap_or_default().to_string(), Self(calls))
     }
 }
-/// The recording was made on r1005. Since the RC52 fill the embedded book is r1006's, so the
-/// contracts the app reads (book addresses) are mapped to the r1005 addresses the recording holds;
-/// selectors, arguments and the bond clone address are compared as recorded.
+/// The recording was made on r1005. The embedded book is TOK1B's (no r1007-era contracts), so the
+/// replay tests install an r1007-shaped thread test book with the r1005 addresses
+/// ([`with_r1005_book`]); the mapping below then maps each address to itself. Selectors, arguments
+/// and the bond clone address are compared as recorded.
 fn as_recorded_on_r1005(to: &str) -> String {
     let book = [
         (membership_stake_vault(), "0xa93f7f688a8f212e0cad59edbd1f7d3592151751"),
@@ -846,10 +846,35 @@ impl RpcTransport for R1005Replay {
 }
 
 const R1005_BOND: &str = "0x88fdccc0d0f6a3906803f339e20026b5d8d1d73b";
+
+/// Run `f` with an r1007-shaped book on this thread carrying the r1005 contracts the recording
+/// reads (the vault, the SBT and the ValidatorRegistry); the other required pins are fixtures.
+fn with_r1005_book<T>(f: impl FnOnce() -> T) -> T {
+    let book = serde_json::json!({
+        "chainId": 40204,
+        "genesisHash": "0x1dcfc4909dd9fdcb0f03c823d627e4b2032cc86bef5fc4561030d6c64b9775f1",
+        "addresses": {
+            "MembershipStakeVault": "0xa93f7f688a8f212e0cad59edbd1f7d3592151751",
+            "CitrateMemberSBT": "0xf8ad11f6d3aefa605e2ebf7c81ed08a2b38b3a3c",
+            "ValidatorRegistry": "0xde4f679632be7810d915f637cc6a72bf076a3bd9",
+            "CitrateWalletFactory": "0x3333333333333333333333333333333333333333",
+            "ContributionAccounting": "0x5555555555555555555555555555555555555555",
+        }
+    })
+    .to_string();
+    crate::addresses::set_thread_test_book(&book).expect("the r1005 test book loads");
+    let out = f();
+    crate::addresses::clear_thread_test_book();
+    out
+}
 const R1005_KEY: &str = "0xb4a646a56e3946943f0014459e88595c45737745e0421e201ac1d3f9320ff748";
 
 #[test]
 fn r1005_member_resolves_to_its_activated_bond_and_key() {
+    with_r1005_book(r1005_member_resolves_to_its_activated_bond_and_key_body)
+}
+
+fn r1005_member_resolves_to_its_activated_bond_and_key_body() {
     let (member, t) = R1005Replay::load();
     let rpc = RpcClient::with_transport(t);
     let g = read_grant_status(&rpc, &member).expect("every read is in the recording");
@@ -868,6 +893,10 @@ fn r1005_member_resolves_to_its_activated_bond_and_key() {
 
 #[test]
 fn r1005_member_rewards_are_read_for_the_bond_key_and_match_the_claim() {
+    with_r1005_book(r1005_member_rewards_are_read_for_the_bond_key_and_match_the_claim_body)
+}
+
+fn r1005_member_rewards_are_read_for_the_bond_key_and_match_the_claim_body() {
     let (member, t) = R1005Replay::load();
     let rpc = RpcClient::with_transport(t);
     let g = read_grant_status(&rpc, &member).expect("grant");

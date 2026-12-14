@@ -5,9 +5,12 @@
 //! `.agentile/planset/2026-11-07-v060/evidence/L6-WP07_MCP_PROVIDER_MATRIX_2026-11-28.md`): the
 //! endpoint answered an unauthenticated probe, its protected-resource and authorization-server
 //! metadata were read, and a registration path the app can use today (CIMD or DCR) is advertised.
-//! Rows that need a publisher approval or an owner registration first (Slack, GitHub, Google,
-//! Figma, Asana, HubSpot, X), unverified rows (PayPal, Discord), LinkedIn (no server) and
-//! Microsoft Work IQ (deferred) are left out, never guessed. The verification procedure is in
+//! Asana and HubSpot offer neither; their owner registration is done (2026-11-29), so they are
+//! pinned with [`Client::Relay`]: the pre-registered Citrate Core app whose secret is in the
+//! auth.citrate.ai relay (`mcp_auth::registration::FIXED_CLIENTS`).
+//! Rows that still need a publisher approval or an owner registration first (Slack, GitHub,
+//! Google, Figma, X), unverified rows (PayPal, Discord), LinkedIn (no server) and Microsoft Work
+//! IQ (deferred) are left out, never guessed. The verification procedure is in
 //! docs/MCP_MARKETPLACE.md.
 //!
 //! A pinned row can be overridden only by a newer record in a verified signed subregistry
@@ -41,6 +44,9 @@ pub(crate) enum Client {
     CimdThenDcr,
     /// Dynamic Client Registration (registered once per issuer).
     Dcr,
+    /// The provider's pre-registered Citrate Core client: a fixed row in
+    /// `mcp_auth::registration::FIXED_CLIENTS`, its secret in the auth.citrate.ai relay.
+    Relay,
     /// No sign-in.
     NotNeeded,
 }
@@ -51,6 +57,7 @@ impl Client {
             Client::Cimd => "cimd",
             Client::CimdThenDcr => "cimd_then_dcr",
             Client::Dcr => "dcr",
+            Client::Relay => "relay",
             Client::NotNeeded => "none",
         }
     }
@@ -102,6 +109,10 @@ const fn oauth(
 
 const CF_DOCS: &str =
     "https://developers.cloudflare.com/agents/model-context-protocol/mcp-servers-for-cloudflare/";
+
+/// Asana and HubSpot rows: endpoints, PRM and authorization server metadata probed again
+/// 2026-12-12 (the matrix probe was 2026-11-28).
+const RELAY_CHECKED: &str = "2026-12-12";
 
 /// L7-WP16: the Cloudflare product servers added from Cloudflare's published list (the page
 /// above and the cloudflare/mcp-server-cloudflare README), probed unauthenticated on 2026-11-29:
@@ -293,4 +304,28 @@ pub(crate) const BRAND_SERVERS: &[BrandServer] = &[
         Client::Cimd,
         "https://neon.com/docs/ai/neon-mcp-server",
     ),
+    BrandServer {
+        checked: RELAY_CHECKED,
+        ..oauth(
+            "asana",
+            "Asana",
+            "Asana",
+            "Search and read tasks, projects and goals in your Asana workspace.",
+            "https://mcp.asana.com/v2/mcp",
+            Client::Relay,
+            "https://developers.asana.com/docs/using-asanas-mcp-server",
+        )
+    },
+    BrandServer {
+        checked: RELAY_CHECKED,
+        ..oauth(
+            "hubspot",
+            "HubSpot",
+            "HubSpot",
+            "Search and read HubSpot CRM records. Your HubSpot account admin connects first.",
+            "https://mcp.hubspot.com/",
+            Client::Relay,
+            "https://developers.hubspot.com/mcp",
+        )
+    },
 ];

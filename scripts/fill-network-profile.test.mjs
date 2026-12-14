@@ -125,7 +125,10 @@ afterEach(() => {
 describe("the shipped r1006 profile", () => {
   it("is retired by the r1007 cut and keeps its values, so a 0.5.2 data dir on r1006 is still named", () => {
     const d = JSON.parse(fs.readFileSync(shippedProfiles, "utf8"));
-    expect(d.active).toBe("r1007");
+    // Since the TOK1B reroll (go-day F2) genesis-2026-12 is active and r1007 is retired too; r1006
+    // keeps the retirement the r1007 cut gave it.
+    expect(d.active).toBe("genesis-2026-12");
+    expect(d.profiles.r1007.retired).toMatch(/TOK1B/);
     expect(d.profiles.r1006.retired).toMatch(/r1007/);
     const before = JSON.parse(fs.readFileSync(realProfiles, "utf8")).profiles.r1006;
     expect({ ...d.profiles.r1006, retired: undefined }).toEqual({ ...before, retired: undefined });
@@ -448,10 +451,12 @@ describe("check-network-profile.sh (release tripwire, G0)", SLOW, () => {
 
   // L0-WP01t: `flCoordinator` is an optional key the release check reads with the Rust rule
   // (network_profile.rs fl_coordinator): exactly url, operator and operatorAddress; an https URL
-  // with a plain host; a named operator; a non-zero address. Absent or null = not published.
+  // with a plain host; a named operator; a non-zero address; optional operatorMldsaPub (L0-WP02k,
+  // 0x + 1952 bytes hex). Absent or null = not published.
   it("flCoordinator is optional, and checked like the Rust accessor when present", () => {
     const ok = { url: "https://coordinator.example.org/fl", operator: "Citrate Inc.", operatorAddress: "0x2655d9fbbe599e75ff6e53790f99ebc9a20c93bf" };
-    for (const value of [undefined, null, ok]) {
+    const pq = { ...ok, operatorMldsaPub: "0x" + "ab".repeat(1952) };
+    for (const value of [undefined, null, ok, pq, { ...ok, operatorMldsaPub: null }]) {
       const d = read();
       if (value !== undefined) d.profiles["alpha-r1005"].flCoordinator = value;
       fs.writeFileSync(profiles, JSON.stringify(d, null, 2) + "\n");
@@ -473,6 +478,8 @@ describe("check-network-profile.sh (release tripwire, G0)", SLOW, () => {
       { ...ok, operator: "Citrate\u202e Inc." },
       { ...ok, operatorAddress: "0x1234" },
       { ...ok, operatorAddress: "0x0000000000000000000000000000000000000000" },
+      { ...ok, operatorMldsaPub: "0x" + "ab".repeat(1951) },
+      { ...ok, operatorMldsaPub: "ab".repeat(1952) },
       "https://coordinator.example.org",
     ]) {
       const d = read();

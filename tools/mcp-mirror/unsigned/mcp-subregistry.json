@@ -1,0 +1,203 @@
+{
+  "schema": 1,
+  "sequence": 1,
+  "issued_at": 1796020797,
+  "expires_at": 1797230397,
+  "servers": [
+    {
+      "name": "app.linear/linear",
+      "title": "Linear",
+      "description": "Find and manage issues, projects, and documents in your Linear workspace.",
+      "version": "1.0.2",
+      "remotes": [
+        {
+          "type": "streamable-http",
+          "url": "https://mcp.linear.app/mcp/readonly"
+        }
+      ],
+      "packages": [],
+      "_meta": {
+        "ai.citrate/curation": {
+          "trust": "verified_brand",
+          "reviewedAt": "2026-11-28"
+        }
+      }
+    },
+    {
+      "name": "co.huggingface/hf-mcp-server",
+      "title": "Hugging Face",
+      "description": "Connect to Hugging Face Hub and thousands of Gradio AI Applications",
+      "version": "0.2.33",
+      "remotes": [
+        {
+          "type": "streamable-http",
+          "url": "https://huggingface.co/mcp"
+        }
+      ],
+      "packages": [],
+      "_meta": {
+        "ai.citrate/curation": {
+          "trust": "verified_brand",
+          "reviewedAt": "2026-11-28"
+        }
+      }
+    },
+    {
+      "name": "com.atlassian/atlassian-mcp-server",
+      "title": "Atlassian (Jira and Confluence)",
+      "description": "Connect to Atlassian Jira, Confluence, Loom, and more to search, create, and manage your work.",
+      "version": "2.0.0",
+      "remotes": [
+        {
+          "type": "streamable-http",
+          "url": "https://mcp.atlassian.com/v2/mcp"
+        }
+      ],
+      "packages": [],
+      "_meta": {
+        "ai.citrate/curation": {
+          "trust": "verified_brand",
+          "reviewedAt": "2026-11-28"
+        }
+      }
+    },
+    {
+      "name": "com.cloudflare.mcp/mcp",
+      "title": "Cloudflare",
+      "description": "Cloudflare MCP servers",
+      "version": "1.0.0",
+      "remotes": [
+        {
+          "type": "streamable-http",
+          "url": "https://bindings.mcp.cloudflare.com/mcp"
+        },
+        {
+          "type": "streamable-http",
+          "url": "https://browser.mcp.cloudflare.com/mcp"
+        },
+        {
+          "type": "streamable-http",
+          "url": "https://casb.mcp.cloudflare.com/mcp"
+        },
+        {
+          "type": "streamable-http",
+          "url": "https://containers.mcp.cloudflare.com/mcp"
+        },
+        {
+          "type": "streamable-http",
+          "url": "https://dex.mcp.cloudflare.com/mcp"
+        },
+        {
+          "type": "streamable-http",
+          "url": "https://docs.mcp.cloudflare.com/mcp"
+        },
+        {
+          "type": "streamable-http",
+          "url": "https://observability.mcp.cloudflare.com/mcp"
+        }
+      ],
+      "packages": [],
+      "_meta": {
+        "ai.citrate/curation": {
+          "trust": "verified_brand",
+          "reviewedAt": "2026-11-29"
+        }
+      }
+    },
+    {
+      "name": "com.neon/mcp",
+      "title": "Neon",
+      "description": "Official Neon MCP server for managing Neon projects and Lakebase Postgres databases.",
+      "version": "2.0.0",
+      "remotes": [
+        {
+          "type": "streamable-http",
+          "url": "https://mcp.neon.tech/mcp"
+        }
+      ],
+      "packages": [],
+      "_meta": {
+        "ai.citrate/curation": {
+          "trust": "verified_brand",
+          "reviewedAt": "2026-11-28"
+        }
+      }
+    },
+    {
+      "name": "com.notion/mcp",
+      "title": "Notion",
+      "description": "Official Notion MCP server",
+      "version": "1.0.1",
+      "remotes": [
+        {
+          "type": "streamable-http",
+          "url": "https://mcp.notion.com/mcp"
+        }
+      ],
+      "packages": [],
+      "_meta": {
+        "ai.citrate/curation": {
+          "trust": "verified_brand",
+          "reviewedAt": "2026-11-28"
+        }
+      }
+    },
+    {
+      "name": "com.stripe/mcp",
+      "title": "Stripe",
+      "description": "MCP server integrating with Stripe - tools for customers, products, payments, and more.",
+      "version": "0.2.4",
+      "remotes": [
+        {
+          "type": "streamable-http",
+          "url": "https://mcp.stripe.com"
+        }
+      ],
+      "packages": [],
+      "_meta": {
+        "ai.citrate/curation": {
+          "trust": "verified_brand",
+          "reviewedAt": "2026-11-28"
+        }
+      }
+    },
+    {
+      "name": "com.supabase/mcp",
+      "title": "Supabase",
+      "description": "MCP server for interacting with the Supabase platform",
+      "version": "0.21.0",
+      "remotes": [
+        {
+          "type": "streamable-http",
+          "url": "https://mcp.supabase.com/mcp"
+        }
+      ],
+      "packages": [],
+      "_meta": {
+        "ai.citrate/curation": {
+          "trust": "verified_brand",
+          "reviewedAt": "2026-11-28"
+        }
+      }
+    },
+    {
+      "name": "com.vercel/vercel-mcp",
+      "title": "Vercel",
+      "description": "An MCP server for Vercel",
+      "version": "0.0.3",
+      "remotes": [
+        {
+          "type": "streamable-http",
+          "url": "https://mcp.vercel.com"
+        }
+      ],
+      "packages": [],
+      "_meta": {
+        "ai.citrate/curation": {
+          "trust": "verified_brand",
+          "reviewedAt": "2026-11-28"
+        }
+      }
+    }
+  ]
+}

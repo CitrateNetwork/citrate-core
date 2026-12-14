@@ -166,6 +166,7 @@ fn real_adapter_initialize_session_prompt_cancel_cleanup() {
         init_timeout: Duration::from_secs(90),
         cancel_grace: Duration::from_secs(5),
         route_env: Some("CITRATE_ROUTE_TOKEN".into()),
+        kill_hold: None,
     })
     .expect("host");
     let mut summary =
@@ -176,6 +177,7 @@ fn real_adapter_initialize_session_prompt_cancel_cleanup() {
         cwd: PathBuf::from(var("ACP_PROBE_CWD")),
         mcp_servers: vec![],
         authenticate: std::env::var("ACP_PROBE_AUTH_METHOD").ok(),
+        mode: None,
         abort: None,
     });
     match started {

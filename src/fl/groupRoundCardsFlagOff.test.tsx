@@ -19,6 +19,12 @@
 // L8-WP11a (0.6.0): the Rounds snapshot was re-taken on purpose again. The root route now shows the
 // Train together view (src/fl/together, its round list not read yet in this render) above the
 // Matches content; the Matches markup below it, the tab strips and the chat snapshot are unchanged.
+//
+// TOK1B reroll (0.6.0, network cut core#1654): both snapshots were re-taken on purpose. The shipped
+// profile and book are now the TOK1B ones: the band's network label is genesis-2026-12's, the book
+// pins WorkMarket (the hub's first render is the read in flight, data-phase "reading", and the
+// chat rail says "Reading the round ledgers.") and does not pin PatronageLedger or LoRAFactory
+// ("Not available yet on this network"). The flag did not change anything.
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { renderToStaticMarkup } from "react-dom/server";
 import { WagmiProvider } from "wagmi";

@@ -51,5 +51,28 @@ export function simMedia(_host: SimHost): MediaDomain {
     async voiceModelDownload() {
       throw new Unavailable("media", "voiceModelDownload", "the on-device speech model needs the desktop app");
     },
+    async saveEvalRun() {
+      throw new Unavailable("media", "saveEvalRun", "saving an adapter eval run needs the desktop app");
+    },
+    async evalBegin() {
+      throw new Unavailable("media", "evalBegin", "testing an adapter needs the desktop app");
+    },
+    async evalComplete() {
+      throw new Unavailable("media", "evalComplete", "testing an adapter needs the desktop app");
+    },
+    async evalEnd() {
+      throw new Unavailable("media", "evalEnd", "testing an adapter needs the desktop app");
+    },
+    async ttsStatus() {
+      // The browser preview reads aloud through the page's own speechSynthesis (src/agent/speech.ts),
+      // not through this member; no system service is reachable from here.
+      throw new Unavailable("media", "ttsStatus", "the system voices need the desktop app");
+    },
+    async speak() {
+      throw new Unavailable("media", "speak", "reading aloud with the system voices needs the desktop app");
+    },
+    async stopSpeaking() {
+      throw new Unavailable("media", "stopSpeaking", "reading aloud with the system voices needs the desktop app");
+    },
   };
 }

@@ -65,12 +65,21 @@ jobs:
           branch="bot/lq-ratchet-$short"
           mkdir -p "$(dirname "$f")"
           cp lq-measured/lq-head.json "$f"
-          git config user.name "github-actions[bot]"
-          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-          git add "$f"
-          git commit -s -m "chore(lq): ratchet.json measured at main $short"
-          if ! git push origin "HEAD:refs/heads/$branch"; then
-            echo "::warning title=lq / record::could not push $branch; the measured file is the lq-ratchet-measured artifact of $RUN_URL"
+          # The commit is made through the REST git data API with the workflow token, so GitHub
+          # signs it: main requires signed commits, and a bot `git commit` here is unsigned
+          # (#1552 could never enter the merge queue). Its one parent is the measured commit.
+          msg="chore(lq): ratchet.json measured at main $short
+
+          Signed-off-by: github-actions[bot] <41898282+github-actions[bot]@users.noreply.github.com>"
+          blob=$(gh api "repos/$GITHUB_REPOSITORY/git/blobs" -f encoding=base64 \
+            -f content="$(base64 -w0 "$f")" --jq .sha)
+          base_tree=$(gh api "repos/$GITHUB_REPOSITORY/git/commits/$MEASURED_SHA" --jq .tree.sha)
+          tree=$(gh api "repos/$GITHUB_REPOSITORY/git/trees" -f base_tree="$base_tree" \
+            -f "tree[][path]=$f" -f "tree[][mode]=100644" -f "tree[][type]=blob" -f "tree[][sha]=$blob" --jq .sha)
+          commit=$(gh api "repos/$GITHUB_REPOSITORY/git/commits" -f message="$msg" -f tree="$tree" \
+            -f "parents[]=$MEASURED_SHA" --jq .sha)
+          if ! gh api "repos/$GITHUB_REPOSITORY/git/refs" -f ref="refs/heads/$branch" -f sha="$commit" --silent; then
+            echo "::warning title=lq / record::could not create $branch; the measured file is the lq-ratchet-measured artifact of $RUN_URL"
             exit 0
           fi
           if ! gh pr create --base main --head "$branch" \
