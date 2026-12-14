@@ -39,6 +39,14 @@ struct Chain {
     nonce: Cell<u64>,
     /// The nonce read fails (the chain does not answer).
     nonce_down: Cell<bool>,
+    /// The latest block's timestamp (the network's time); `None` = the block read fails.
+    block_time: Cell<Option<u64>>,
+    /// The code read fails.
+    code_down: Cell<bool>,
+    /// The nonce `EntryPoint.getNonce` answers from its `nonce_moves_after`-th read on (the
+    /// chain moving on between two reads of one command).
+    nonce_then: Cell<Option<(usize, u64)>>,
+    nonce_reads: Cell<usize>,
 }
 
 impl Chain {
@@ -49,6 +57,10 @@ impl Chain {
             seen: RefCell::new(vec![]),
             nonce: Cell::new(5),
             nonce_down: Cell::new(false),
+            block_time: Cell::new(Some(NOW)),
+            code_down: Cell::new(false),
+            nonce_then: Cell::new(None),
+            nonce_reads: Cell::new(0),
         }
     }
     fn with_code(mut self, at: &[u8; 20], code: Vec<u8>) -> Self {
@@ -70,10 +82,21 @@ impl RpcTransport for Chain {
             .unwrap_or_default()
             .to_lowercase();
         let result = match method.as_str() {
-            "eth_getCode" => json!(format!(
-                "0x{}",
-                hex::encode(self.code.get(&addr).cloned().unwrap_or_default())
-            )),
+            "eth_getCode" => {
+                if self.code_down.get() {
+                    return Err(crate::rpc::RpcError::Transport(
+                        "connect timeout to 203.0.113.7:8545".into(),
+                    ));
+                }
+                json!(format!(
+                    "0x{}",
+                    hex::encode(self.code.get(&addr).cloned().unwrap_or_default())
+                ))
+            }
+            "eth_getBlockByNumber" => match self.block_time.get() {
+                Some(t) => json!({ "number": "0x64", "timestamp": format!("0x{t:x}") }),
+                None => return Err(crate::rpc::RpcError::Transport("down".into())),
+            },
             "eth_getBalance" => json!(format!(
                 "0x{:x}",
                 self.balance.get(&addr).copied().unwrap_or(0)
@@ -85,7 +108,13 @@ impl RpcTransport for Chain {
                 if self.nonce_down.get() {
                     return Err(crate::rpc::RpcError::Transport("down".into()));
                 }
-                json!(format!("0x{:064x}", self.nonce.get()))
+                let read = self.nonce_reads.get();
+                self.nonce_reads.set(read + 1);
+                let nonce = match self.nonce_then.get() {
+                    Some((from, later)) if read >= from => later,
+                    _ => self.nonce.get(),
+                };
+                json!(format!("0x{nonce:064x}"))
             }
             other => panic!("unexpected {other}"),
         };
@@ -354,7 +383,13 @@ fn value_from_an_account_not_on_chain_or_above_its_balance_is_refused() {
         .with_balance(&m.account.address, 999);
     let (out, asked) = run(&m, chain, &transfer(FRIEND, 1000));
     let e = out.unwrap_err();
-    assert!(e.contains("999 wei") && e.contains("1000 wei"), "{e}");
+    // SEND-FIX2 S6: the member's sentence speaks in SALT, never in wei.
+    assert!(
+        e.contains("holds 0.000000000000000999 SALT")
+            && e.contains("the 0.000000000000001 SALT this call sends"),
+        "{e}"
+    );
+    assert!(!e.contains("wei"), "{e}");
     assert!(asked.is_empty());
 }
 
@@ -759,14 +794,39 @@ fn included(success: bool) -> Value {
 }
 
 #[test]
-fn an_accepted_call_is_confirmed_and_leaves_no_record() {
+fn an_accepted_call_is_confirmed_and_its_record_is_kept_until_its_outcome() {
     let store = UnresolvedStore::in_dir(&scratch("accepted"));
-    let svc = Services::new();
+    let mut svc = Services::new();
     let c = sent_call();
     let sent = send_prepared(&bundler_of(&svc), &c, &c.op, &store, NOW).expect("sent");
     assert_eq!(sent.user_op_hash, HASH42);
     assert!(sent.confirmed);
     assert_eq!(sent.note, None);
+    // SEND-FIX2 S2: the record stays, marked accepted, so a restart before the receipt still
+    // knows a call is on its way.
+    let kept = store.list().expect("readable");
+    assert_eq!(kept.len(), 1);
+    assert_eq!(kept[0].user_op_hash, HASH42);
+    assert_eq!(kept[0].phase, SendPhase::Accepted);
+    let rpc = RpcClient::with_transport(Chain::new());
+    let hold = account_hold(
+        &rpc,
+        &bundler_of(&svc),
+        &stack(),
+        &c.account.address,
+        &store,
+        NOW + 5,
+    );
+    assert!(
+        hold.unresolved.as_ref().is_some_and(|u| u.accepted),
+        "{hold:?}"
+    );
+    // Its receipt ends the record.
+    svc.receipt = included(true);
+    assert!(matches!(
+        status_and_settle(&bundler_of(&svc), &store, HASH42),
+        Ok(PqCallStatus::Included { success: true, .. })
+    ));
     assert_eq!(store.list(), Ok(vec![]));
 }
 
@@ -799,6 +859,8 @@ fn a_lost_bundler_answer_is_kept_as_unresolved_not_closed_as_failed() {
     assert_eq!(kept[0].value_wei, "1500000000000000000");
     assert!(kept[0].transfer);
     assert_eq!(kept[0].sent_at_secs, NOW);
+    assert_eq!(kept[0].phase, SendPhase::NoAnswer);
+    assert_eq!(kept[0].settled, None);
 }
 
 #[test]
@@ -1107,19 +1169,16 @@ fn a_lapsed_call_is_forgotten_and_the_next_one_carries_the_same_nonce() {
     assert_eq!(u.lapses_at_secs(), until + VALIDITY_SLACK_SECS);
 
     let svc = Services::new();
-    let rpc = RpcClient::with_transport(funded(&m));
-    // One second before the end (plus slack) it still waits.
+    let chain = funded(&m);
+    // One second of the network's time before the end (plus slack) it still waits.
+    chain.block_time.set(Some(u.lapses_at_secs() - 1));
+    let rpc = RpcClient::with_transport(chain);
     assert_eq!(
-        earlier_outcome(
-            &rpc,
-            &bundler_of(&svc),
-            &stack(),
-            &u,
-            u.lapses_at_secs() - 1
-        ),
+        earlier_outcome(&rpc, &bundler_of(&svc), &stack(), &u, NOW + 30),
         EarlierOutcome::Waiting { secs_left: 1 }
     );
     // At the end it can no longer be included: forgotten, and a new call may be prepared.
+    rpc.transport().block_time.set(Some(u.lapses_at_secs()));
     assert_eq!(
         settle_earlier(
             &rpc,
@@ -1127,7 +1186,7 @@ fn a_lapsed_call_is_forgotten_and_the_next_one_carries_the_same_nonce() {
             &stack(),
             &m.account.address,
             &store,
-            u.lapses_at_secs()
+            NOW + 30
         ),
         Ok(())
     );
@@ -1149,6 +1208,8 @@ fn an_approval_end_core_cannot_read_is_capped_at_the_sponsors_longest_validity()
         transfer: true,
         sent_at_secs: NOW,
         valid_until_secs: 0,
+        phase: SendPhase::NoAnswer,
+        settled: None,
     };
     let cap = NOW + MAX_SPONSOR_VALIDITY_SECS + VALIDITY_SLACK_SECS;
     assert_eq!(u.lapses_at_secs(), cap);
@@ -1250,6 +1311,8 @@ fn the_record_is_bounded_and_holds_no_secret_fields() {
                 transfer: true,
                 sent_at_secs: NOW + i,
                 valid_until_secs: 0,
+                phase: SendPhase::NoAnswer,
+                settled: None,
             })
             .expect("put");
     }
@@ -1260,4 +1323,694 @@ fn the_record_is_bounded_and_holds_no_secret_fields() {
     for k in ["signature", "key", "seed", "paymasterData"] {
         assert!(!text.to_lowercase().contains(&k.to_lowercase()), "{k}");
     }
+}
+
+// ------------------------------------------------------------------------------ SEND-FIX2
+
+/// A call whose answer was lost at `NOW`, with a sponsor approval that ends `valid_for` seconds
+/// later by the network's time. The member is `m`.
+fn lost_call(store: &UnresolvedStore, m: &Member, valid_for: u64) -> Unresolved {
+    let mut c = sent_call();
+    c.account = m.account.clone();
+    c.op.sender = m.account.address;
+    let mut data = (NOW + valid_for).to_be_bytes()[2..].to_vec();
+    data.extend_from_slice(&[0u8; 6]);
+    c.op.paymaster = Some(crate::lanes::l0::aa_userop::PaymasterFields {
+        address: [0x9a; 20],
+        verification_gas_limit: 1,
+        post_op_gas_limit: 0,
+        data,
+    });
+    send_prepared(
+        &bundler_of(&Services::new().losing("eth_sendUserOperation")),
+        &c,
+        &c.op,
+        store,
+        NOW,
+    )
+    .expect("unconfirmed");
+    store.list().expect("readable")[0].clone()
+}
+
+fn hold_of(
+    store: &UnresolvedStore,
+    m: &Member,
+    chain: Chain,
+    svc: &Services,
+    now: u64,
+) -> AccountHold {
+    let rpc = RpcClient::with_transport(chain);
+    account_hold(
+        &rpc,
+        &bundler_of(svc),
+        &stack(),
+        &m.account.address,
+        store,
+        now,
+    )
+}
+
+// ---- S1: a hold ends without a new call being prepared
+
+#[test]
+fn the_account_read_ends_the_hold_of_a_call_that_can_no_longer_be_included() {
+    let dir = scratch("s1-lapsed");
+    let store = UnresolvedStore::in_dir(&dir);
+    let m = member();
+    let u = lost_call(&store, &m, 600);
+    let svc = Services::new();
+
+    // While it may still be included, the account read lists it as the hold.
+    let chain = funded(&m);
+    chain.block_time.set(Some(NOW + 100));
+    let hold = hold_of(&store, &m, chain, &svc, NOW + 100);
+    assert_eq!(
+        hold.unresolved.as_ref().map(|v| v.user_op_hash.as_str()),
+        Some(HASH42)
+    );
+    assert!(hold.settled.is_empty());
+
+    // The approval has ended by the network's time. No call is prepared: the account read
+    // alone settles it. It is not listed as a hold any longer, and the member is told.
+    let chain = funded(&m);
+    chain.block_time.set(Some(NOW + 600 + VALIDITY_SLACK_SECS));
+    let hold = hold_of(&store, &m, chain, &svc, NOW + 800);
+    assert_eq!(hold.unresolved, None, "a lapsed call still holds new ones");
+    assert_eq!(hold.settled.len(), 1);
+    assert_eq!(hold.settled[0].outcome, "lapsed");
+    assert_eq!(hold.settled[0].user_op_hash, HASH42);
+    let line = &hold.settled[0].message;
+    assert!(line.contains("no longer can"), "{line}");
+    assert!(line.contains("You can send again"), "{line}");
+    // Nothing was built, sponsored or sent to find that out.
+    assert!(
+        svc.methods()
+            .iter()
+            .all(|m| m == "eth_getUserOperationReceipt"),
+        "{:?}",
+        svc.methods()
+    );
+
+    // It holds after a restart neither (a new store over the same folder), and without asking
+    // the services again: the outcome is in the record.
+    let again = UnresolvedStore::in_dir(&dir);
+    let asked_before = svc.methods().len();
+    let chain = funded(&m);
+    chain.block_time.set(None);
+    let hold = hold_of(&again, &m, chain, &svc, NOW + 900);
+    assert_eq!(hold.unresolved, None);
+    assert_eq!(hold.settled[0].outcome, "lapsed");
+    assert_eq!(svc.methods().len(), asked_before);
+
+    // The record is kept for the next call's nonce check, then forgotten by that call.
+    assert_eq!(
+        again.list().expect("readable")[0].settled,
+        Some(EarlierOutcome::Lapsed)
+    );
+    let rpc = RpcClient::with_transport(funded(&m));
+    let replaced = settle_earlier_bound(
+        &rpc,
+        &bundler_of(&svc),
+        &stack(),
+        &m.account.address,
+        &again,
+        NOW + 900,
+    )
+    .expect("a new call may be prepared");
+    assert_eq!(replaced.len(), 1);
+    assert_eq!(replaced[0].nonce, u.nonce);
+    assert_eq!(again.list(), Ok(vec![]));
+}
+
+#[test]
+fn a_hold_says_when_it_ends_at_the_latest() {
+    let store = UnresolvedStore::in_dir(&scratch("s1-ends"));
+    let m = member();
+    lost_call(&store, &m, 600);
+    let svc = Services::new();
+    let chain = funded(&m);
+    chain.block_time.set(Some(NOW + 100));
+    let v = hold_of(&store, &m, chain, &svc, NOW + 100)
+        .unresolved
+        .expect("held");
+    // validUntil + slack, less the network's time now.
+    assert_eq!(v.ends_in_secs, 600 + VALIDITY_SLACK_SECS - 100);
+    assert!(v.checked);
+    assert!(!v.accepted);
+
+    // When neither the bundler nor the network answers, the hold is still listed with an end:
+    // the bound on this device's clock (the sponsor's longest validity after sending).
+    let down = Services::new().losing("eth_getUserOperationReceipt");
+    let chain = funded(&m);
+    chain.nonce_down.set(true);
+    let v = hold_of(&store, &m, chain, &down, NOW + 100)
+        .unresolved
+        .expect("held");
+    assert!(!v.checked);
+    assert_eq!(
+        v.ends_in_secs,
+        MAX_SPONSOR_VALIDITY_SECS + VALIDITY_SLACK_SECS - 100
+    );
+    assert_eq!(store.list().expect("readable")[0].settled, None);
+}
+
+#[test]
+fn the_account_read_reports_an_included_call_and_the_next_attempt_is_still_told_once() {
+    let store = UnresolvedStore::in_dir(&scratch("s1-included"));
+    let m = member();
+    lost_call(&store, &m, 600);
+    let mut svc = Services::new();
+    svc.receipt = included(true);
+    let chain = funded(&m);
+    chain.nonce.set(6);
+    let hold = hold_of(&store, &m, chain, &svc, NOW + 20);
+    assert_eq!(hold.unresolved, None);
+    assert_eq!(hold.settled.len(), 1);
+    assert_eq!(hold.settled[0].outcome, "included");
+    assert!(hold.settled[0].message.contains("did go through"));
+    assert!(hold.settled[0].message.contains("block 42"));
+    // The record is not forgotten by a read: a retry made without having seen that line is
+    // still stopped once, with the outcome.
+    let chain = funded(&m);
+    chain.nonce.set(6);
+    let rpc = RpcClient::with_transport(chain);
+    let e = settle_earlier(
+        &rpc,
+        &bundler_of(&svc),
+        &stack(),
+        &m.account.address,
+        &store,
+        NOW + 30,
+    )
+    .expect_err("told once");
+    assert!(e.message.contains("did go through"), "{e}");
+    assert_eq!(store.list(), Ok(vec![]));
+}
+
+#[test]
+fn another_accounts_or_networks_call_is_not_this_accounts_hold() {
+    let store = UnresolvedStore::in_dir(&scratch("s1-scope"));
+    let m = member();
+    lost_call(&store, &m, 600);
+    let svc = Services::new();
+    let other = member();
+    assert_eq!(
+        hold_of(&store, &other, funded(&other), &svc, NOW + 10),
+        AccountHold::default()
+    );
+    let mut other_net = stack();
+    other_net.chain_id = 1;
+    let rpc = RpcClient::with_transport(funded(&m));
+    assert_eq!(
+        account_hold(
+            &rpc,
+            &bundler_of(&svc),
+            &other_net,
+            &m.account.address,
+            &store,
+            NOW + 10
+        ),
+        AccountHold::default()
+    );
+    assert!(svc.methods().is_empty(), "nothing was asked for them");
+}
+
+#[test]
+fn a_settled_record_is_forgotten_a_day_after_its_end() {
+    let store = UnresolvedStore::in_dir(&scratch("s1-prune"));
+    let m = member();
+    lost_call(&store, &m, 600);
+    store
+        .settle(HASH42, &EarlierOutcome::Lapsed)
+        .expect("settled");
+    let end = NOW + MAX_SPONSOR_VALIDITY_SECS + VALIDITY_SLACK_SECS + SETTLED_KEEP_SECS;
+    store.prune(end - 1).expect("prune");
+    assert_eq!(store.list().expect("readable").len(), 1);
+    store.prune(end).expect("prune");
+    assert_eq!(store.list(), Ok(vec![]));
+    // A call with no outcome is never pruned by age.
+    lost_call(&store, &m, 600);
+    store.prune(end + 1_000_000).expect("prune");
+    assert_eq!(store.list().expect("readable").len(), 1);
+}
+
+// ---- S2: the record exists before the operation leaves the device
+
+/// A bundler that, when the send reaches it, notes what Core's record held at that moment, and
+/// then acts as told.
+struct AtSend<'a> {
+    store: &'a UnresolvedStore,
+    record_at_send: RefCell<Option<Vec<Unresolved>>>,
+    then: Then,
+}
+
+enum Then {
+    /// The answer never arrives.
+    Lose,
+    /// The process dies while the send is in flight.
+    Die,
+}
+
+impl JsonRpcPost for &AtSend<'_> {
+    fn post_json(
+        &self,
+        _url: &str,
+        body: &[u8],
+        _t: Duration,
+        _h: &[(&'static str, String)],
+    ) -> Result<(u16, Vec<u8>), String> {
+        let req: Value = serde_json::from_slice(body).expect("json");
+        assert_eq!(req["method"], "eth_sendUserOperation");
+        *self.record_at_send.borrow_mut() = Some(self.store.list().expect("readable"));
+        match self.then {
+            Then::Lose => Err("connection reset".into()),
+            Then::Die => panic!("the app was closed while the send was in flight"),
+        }
+    }
+}
+
+#[test]
+fn the_record_is_written_before_the_operation_leaves_the_device() {
+    let store = UnresolvedStore::in_dir(&scratch("s2-first"));
+    let c = sent_call();
+    let probe = AtSend {
+        store: &store,
+        record_at_send: RefCell::new(None),
+        then: Then::Lose,
+    };
+    let bundler = AaClient::new(&probe, stack().bundler_url.clone(), Service::Bundler);
+    send_prepared(&bundler, &c, &c.op, &store, NOW).expect("unconfirmed");
+    let at_send = probe
+        .record_at_send
+        .borrow()
+        .clone()
+        .expect("the send was reached");
+    assert_eq!(at_send.len(), 1, "no record when the operation left");
+    assert_eq!(at_send[0].user_op_hash, HASH42);
+    assert_eq!(at_send[0].nonce, format!("0x{:064x}", 5));
+    assert_eq!(at_send[0].phase, SendPhase::Sending);
+    // Afterwards it is marked with what Core knows of the answer.
+    assert_eq!(
+        store.list().expect("readable")[0].phase,
+        SendPhase::NoAnswer
+    );
+}
+
+#[test]
+fn a_send_cut_off_in_flight_still_holds_a_new_call_after_a_restart() {
+    let dir = scratch("s2-cut");
+    let m = member();
+    let mut c = sent_call();
+    c.account = m.account.clone();
+    c.op.sender = m.account.address;
+    {
+        let store = UnresolvedStore::in_dir(&dir);
+        let probe = AtSend {
+            store: &store,
+            record_at_send: RefCell::new(None),
+            then: Then::Die,
+        };
+        let bundler = AaClient::new(&probe, stack().bundler_url.clone(), Service::Bundler);
+        let died = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            let _ = send_prepared(&bundler, &c, &c.op, &store, NOW);
+        }));
+        assert!(died.is_err(), "the send was cut off");
+    }
+    // A new process: only the folder is left.
+    let store = UnresolvedStore::in_dir(&dir);
+    let kept = store.of(40204, &m.account.address).expect("readable");
+    assert_eq!(kept.len(), 1, "nothing is left to stop a second send");
+    assert_eq!(kept[0].phase, SendPhase::Sending);
+    // Before any new send is allowed, the bundler is asked for that hash.
+    let svc = Services::new();
+    let rpc = RpcClient::with_transport(funded(&m));
+    let e = settle_earlier(
+        &rpc,
+        &bundler_of(&svc),
+        &stack(),
+        &m.account.address,
+        &store,
+        NOW + 20,
+    )
+    .expect_err("a new call waits");
+    assert!(e.message.contains(HASH42), "{e}");
+    assert_eq!(svc.methods(), ["eth_getUserOperationReceipt"]);
+    assert_eq!(
+        svc.seen.borrow()[0].1["params"][0],
+        json!(HASH42),
+        "asked for the cut-off operation's hash"
+    );
+    // And the wallet shows it as a hold with an end.
+    let hold = hold_of(&store, &m, funded(&m), &svc, NOW + 20);
+    assert!(hold
+        .unresolved
+        .is_some_and(|v| !v.accepted && v.ends_in_secs > 0));
+
+    // It did land: the retry is stopped with the outcome, and nothing goes out twice.
+    let mut svc = Services::new();
+    svc.receipt = included(true);
+    let chain = funded(&m);
+    chain.nonce.set(6);
+    let rpc = RpcClient::with_transport(chain);
+    let e = settle_earlier(
+        &rpc,
+        &bundler_of(&svc),
+        &stack(),
+        &m.account.address,
+        &store,
+        NOW + 40,
+    )
+    .expect_err("told once");
+    assert!(e.message.contains("did go through"), "{e}");
+    assert_eq!(svc.count("eth_sendUserOperation"), 0);
+}
+
+#[test]
+fn when_the_record_cannot_be_written_nothing_is_sent() {
+    // The record's folder cannot be made: a file stands where it should be.
+    let dir = scratch("s2-nowrite");
+    std::fs::write(dir.join("pq_call"), b"not a folder").expect("write");
+    let store = UnresolvedStore::in_dir(&dir);
+    let svc = Services::new();
+    let c = sent_call();
+    let e = send_prepared(&bundler_of(&svc), &c, &c.op, &store, NOW).expect_err("not sent");
+    assert_eq!(svc.count("eth_sendUserOperation"), 0, "it was sent anyway");
+    assert!(e.message.contains("was not sent"), "{e}");
+    assert!(e.message.contains("Nothing is on chain"), "{e}");
+}
+
+#[test]
+fn a_record_from_before_the_phase_field_still_reads_and_holds() {
+    let dir = scratch("s2-oldformat");
+    std::fs::create_dir_all(dir.join("pq_call")).expect("dir");
+    let m = member();
+    let old = json!([{
+        "chainId": 40204,
+        "account": a(&m.account.address),
+        "userOpHash": HASH42,
+        "nonce": format!("0x{:064x}", 5),
+        "to": a(&FRIEND),
+        "valueWei": "1",
+        "transfer": true,
+        "sentAtSecs": NOW,
+        "validUntilSecs": NOW + 600,
+    }]);
+    std::fs::write(
+        dir.join("pq_call").join("unresolved.json"),
+        serde_json::to_vec(&old).expect("json"),
+    )
+    .expect("write");
+    let store = UnresolvedStore::in_dir(&dir);
+    let kept = store.list().expect("the earlier format reads");
+    assert_eq!(kept[0].phase, SendPhase::NoAnswer);
+    assert_eq!(kept[0].settled, None);
+    let svc = Services::new();
+    assert!(hold_of(&store, &m, funded(&m), &svc, NOW + 10)
+        .unresolved
+        .is_some());
+}
+
+// ---- S3: the network's time, and a nonce that binds the replacement
+
+#[test]
+fn the_end_of_a_hold_is_judged_by_the_networks_time_not_this_devices_clock() {
+    let store = UnresolvedStore::in_dir(&scratch("s3-clock"));
+    let m = member();
+    let u = lost_call(&store, &m, 600);
+    let svc = Services::new();
+    // This device's clock is two hours ahead of the network when the call is sent and after.
+    let ahead = Unresolved {
+        sent_at_secs: NOW + 7200,
+        ..u.clone()
+    };
+    let chain = funded(&m);
+    chain.block_time.set(Some(NOW + 30));
+    let rpc = RpcClient::with_transport(chain);
+    // 30 s after sending: by the device's clock the approval ended long ago; by the network's
+    // it has 570 s left (plus slack). The call can still be included, so it holds.
+    assert_eq!(
+        earlier_outcome(&rpc, &bundler_of(&svc), &stack(), &ahead, NOW + 7230),
+        EarlierOutcome::Waiting {
+            secs_left: 570 + VALIDITY_SLACK_SECS
+        }
+    );
+    // A device clock that stands still does not lengthen the hold either: the network's time
+    // ends it.
+    rpc.transport()
+        .block_time
+        .set(Some(NOW + 600 + VALIDITY_SLACK_SECS));
+    assert_eq!(
+        earlier_outcome(&rpc, &bundler_of(&svc), &stack(), &u, NOW),
+        EarlierOutcome::Lapsed
+    );
+}
+
+#[test]
+fn without_the_networks_time_only_the_sponsors_longest_validity_ends_a_hold() {
+    let store = UnresolvedStore::in_dir(&scratch("s3-notime"));
+    let m = member();
+    let u = lost_call(&store, &m, 600);
+    let svc = Services::new();
+    let chain = funded(&m);
+    chain.block_time.set(None);
+    let rpc = RpcClient::with_transport(chain);
+    // Past validUntil by this device's clock, but the network's time cannot be read: no guess.
+    let longest = MAX_SPONSOR_VALIDITY_SECS + VALIDITY_SLACK_SECS;
+    assert_eq!(
+        earlier_outcome(&rpc, &bundler_of(&svc), &stack(), &u, NOW + 1000),
+        EarlierOutcome::Waiting {
+            secs_left: longest - 1000
+        }
+    );
+    // The bound still ends it: a hold always has an end.
+    assert_eq!(
+        earlier_outcome(&rpc, &bundler_of(&svc), &stack(), &u, NOW + longest),
+        EarlierOutcome::Lapsed
+    );
+    // A sponsor approval far in the future is bounded the same way, network time or not.
+    let far = Unresolved {
+        valid_until_secs: u64::MAX,
+        ..u
+    };
+    assert_eq!(far.secs_left(Some(NOW), NOW + longest), 0);
+    assert_eq!(far.secs_left(Some(NOW), NOW + 20), longest - 20);
+}
+
+#[test]
+fn a_call_that_replaces_a_lapsed_one_must_carry_its_nonce() {
+    let store = UnresolvedStore::in_dir(&scratch("s3-nonce"));
+    let m = member();
+    let u = lost_call(&store, &m, 600);
+    let lapsed_at = NOW + 600 + VALIDITY_SLACK_SECS;
+
+    // The lapsed call's nonce (5) is still unused when Core checks it, and is used by the time
+    // the new call reads it (the earlier call was included in between after all).
+    let svc = Services::new();
+    let chain = funded(&m);
+    chain.block_time.set(Some(lapsed_at));
+    chain.nonce_then.set(Some((1, 6)));
+    let rpc = RpcClient::with_transport(chain);
+    let sponsor = AaClient::new(&svc, stack().sponsor_url.clone(), Service::Sponsor);
+    let replaced = settle_earlier_bound(
+        &rpc,
+        &bundler_of(&svc),
+        &stack(),
+        &m.account.address,
+        &store,
+        NOW + 800,
+    )
+    .expect("lapsed: a new call may be prepared");
+    assert_eq!(replaced.len(), 1);
+    let e = prepare_replacing(
+        &replaced,
+        &rpc,
+        &sponsor,
+        &bundler_of(&svc),
+        &stack(),
+        &m.account,
+        m.key.public_key(),
+        &transfer(FRIEND, 1000),
+    )
+    .expect_err("the new call would be a second send");
+    assert!(
+        e.message.contains("was included while Core was preparing"),
+        "{e}"
+    );
+    assert!(e.message.contains(HASH42), "{e}");
+    assert!(e.message.contains("Nothing new was signed or sent"), "{e}");
+    assert_eq!(svc.count("eth_sendUserOperation"), 0);
+
+    // With the nonce unmoved the replacement is prepared, on the very nonce the lapsed call had.
+    let store = UnresolvedStore::in_dir(&scratch("s3-nonce-ok"));
+    lost_call(&store, &m, 600);
+    let chain = funded(&m);
+    chain.block_time.set(Some(lapsed_at));
+    let rpc = RpcClient::with_transport(chain);
+    let replaced = settle_earlier_bound(
+        &rpc,
+        &bundler_of(&svc),
+        &stack(),
+        &m.account.address,
+        &store,
+        NOW + 800,
+    )
+    .expect("lapsed");
+    let prepared = prepare_replacing(
+        &replaced,
+        &rpc,
+        &sponsor,
+        &bundler_of(&svc),
+        &stack(),
+        &m.account,
+        m.key.public_key(),
+        &transfer(FRIEND, 1000),
+    )
+    .expect("prepared");
+    assert_eq!(hex0x(&prepared.op.nonce), u.nonce);
+    // No earlier call to replace: nothing binds the nonce.
+    assert_eq!(nonce_still_free(&prepared.op.nonce, &[]), Ok(()));
+}
+
+// ---- the bundler's answer for a refused bundle (-32004)
+
+#[test]
+fn a_refused_bundle_is_shown_as_refused_not_as_pending() {
+    let store = UnresolvedStore::in_dir(&scratch("refused-status"));
+    let m = member();
+    let u = lost_call(&store, &m, 600);
+
+    // The bundler still holds it and tries again: refused, not dropped; the hold stays.
+    let retry = Services::new().refusing(
+        "eth_getUserOperationReceipt",
+        -32004,
+        "bundle_refused: the EntryPoint refused the operation: AA95 out of gas",
+    );
+    let st = status_and_settle(&bundler_of(&retry), &store, HASH42).expect("a status");
+    let PqCallStatus::Refused {
+        dropped,
+        message,
+        detail,
+    } = &st
+    else {
+        panic!("{st:?} is not refused");
+    };
+    assert!(!dropped);
+    assert_eq!(message, "the bundle ran out of gas");
+    assert!(detail
+        .as_deref()
+        .is_some_and(|d| d.contains("-32004") && d.contains("AA95")));
+    assert_eq!(store.list().expect("readable")[0].settled, None);
+    assert!(hold_of(&store, &m, funded(&m), &retry, NOW + 10)
+        .unresolved
+        .is_some());
+
+    // Dropped: it will not be sent again. The status says so, and the hold ends.
+    let gone = Services::new().refusing(
+        "eth_getUserOperationReceipt",
+        -32004,
+        "op_dropped: the EntryPoint refused the operation: AA32 paymaster expired or not due",
+    );
+    let st = status_and_settle(&bundler_of(&gone), &store, HASH42).expect("a status");
+    assert!(
+        matches!(&st, PqCallStatus::Refused { dropped: true, message, .. } if message == "the sponsor's approval had expired"),
+        "{st:?}"
+    );
+    let wire = serde_json::to_value(&st).expect("json");
+    assert_eq!(wire["state"], "refused");
+    assert_eq!(wire["dropped"], true);
+    let hold = hold_of(&store, &m, funded(&m), &gone, NOW + 20);
+    assert_eq!(hold.unresolved, None);
+    assert_eq!(hold.settled[0].outcome, "dropped");
+    let line = &hold.settled[0].message;
+    assert!(line.contains("refused by the network"), "{line}");
+    assert!(
+        line.contains("the sponsor's approval had expired"),
+        "{line}"
+    );
+    for raw in ["AA32", "-32004", "op_dropped"] {
+        assert!(!line.contains(raw), "{raw} in the member's copy: {line}");
+    }
+    assert!(hold.settled[0]
+        .detail
+        .as_deref()
+        .is_some_and(|d| d.contains("AA32")));
+
+    // The call that replaces a dropped one is bound to its nonce, like a lapsed one's.
+    let rpc = RpcClient::with_transport(funded(&m));
+    let replaced = settle_earlier_bound(
+        &rpc,
+        &bundler_of(&gone),
+        &stack(),
+        &m.account.address,
+        &store,
+        NOW + 30,
+    )
+    .expect("a new call may be prepared");
+    assert_eq!(replaced[0].nonce, u.nonce);
+}
+
+#[test]
+fn a_dropped_operation_whose_nonce_was_used_is_not_called_dropped() {
+    let store = UnresolvedStore::in_dir(&scratch("refused-nonce"));
+    let m = member();
+    let u = lost_call(&store, &m, 600);
+    let gone = Services::new().refusing(
+        "eth_getUserOperationReceipt",
+        -32004,
+        "op_dropped: replaced",
+    );
+    let chain = funded(&m);
+    chain.nonce.set(6);
+    let rpc = RpcClient::with_transport(chain);
+    assert_eq!(
+        earlier_outcome(&rpc, &bundler_of(&gone), &stack(), &u, NOW + 5),
+        EarlierOutcome::NonceUsed
+    );
+    // A -32004 answer Core cannot place (neither reason word) ends nothing.
+    let odd = Services::new().refusing("eth_getUserOperationReceipt", -32004, "something else");
+    let rpc = RpcClient::with_transport(funded(&m));
+    assert!(matches!(
+        earlier_outcome(&rpc, &bundler_of(&odd), &stack(), &u, NOW + 5),
+        EarlierOutcome::Waiting { .. }
+    ));
+    assert!(op_status(&bundler_of(&odd), HASH42).is_err());
+}
+
+// ---- S6: no chain-client text in the member's sentence
+
+#[test]
+fn a_failed_chain_read_is_a_plain_sentence_with_the_clients_text_kept_apart() {
+    let m = member();
+    let chain = funded(&m);
+    chain.code_down.set(true);
+    let (out, asked) = run_with(&m, chain, Services::new(), &transfer(FRIEND, 1));
+    let e = out.expect_err("refused");
+    assert!(e.message.contains("could not read the recipient"), "{e}");
+    assert!(e.message.ends_with("Nothing was signed or sent."), "{e}");
+    for raw in ["203.0.113.7", "timeout", "transport", "8545"] {
+        assert!(
+            !e.message.to_lowercase().contains(raw),
+            "{raw} in the member's copy: {e}"
+        );
+    }
+    assert!(
+        e.detail
+            .as_deref()
+            .is_some_and(|d| d.contains("203.0.113.7")),
+        "{:?}",
+        e.detail
+    );
+    assert!(asked.is_empty());
+    // The same holds for the pub String forms other callers use.
+    let rpc = RpcClient::with_transport({
+        let c = funded(&m);
+        c.code_down.set(true);
+        c
+    });
+    let s = check_recipient(&rpc, &stack(), &m.account.address, &transfer(FRIEND, 1))
+        .expect_err("refused");
+    assert!(!s.contains("203.0.113.7"), "{s}");
+    let s = check_funds(&rpc, &stack(), &m.account.address, 1).expect_err("refused");
+    assert!(s.contains("could not read your member account"), "{s}");
+    assert!(!s.contains("203.0.113.7"), "{s}");
 }
