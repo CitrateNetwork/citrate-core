@@ -381,6 +381,8 @@ macro_rules! v60_commands_l0 {
             lanes::l0::pq_call::pq_call_submit,
             lanes::l0::pq_call::pq_call_cancel,
             lanes::l0::pq_call::pq_call_status,
+            // L0-WP26a: the node grant of the member account on a NodeGrantPool network. Read only.
+            lanes::l0::node_grant::membership_node_grant_status,
             // IPFS — the bundled kubo daemon (artifact/model pin/add on 127.0.0.1:5001). Started
             // here; it stops with the app.
             ipfs::ipfs_start,
