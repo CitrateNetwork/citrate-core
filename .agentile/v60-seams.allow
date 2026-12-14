@@ -643,3 +643,9 @@ l0-wp09v src-tauri/src/lanes/l1/node_write_gate_tests.rs
 l0-wp09v src-tauri/src/lanes/l6/characterization/mcp_servers_char_tests.rs
 l0-wp09v src-tauri/src/node_mcp.rs
 l0-wp09v docs/MCP_MARKETPLACE.md
+
+# L0-WP09j (0.6.2 scope inventory C-03, F-02): MCP_REMOTE_AUTH on. PREPARED, NOT TO MERGE until a
+# release-candidate build of this branch has one recorded remote MCP sign-in that an agent then
+# used through L1's gateway (docs/adr/ADR-2026-12-14-l0-wp09j-mcp-remote-auth-on.md).
+l0-wp09j src-tauri/src/mcp_auth/mod.rs
+l0-wp09j src-tauri/src/mcp_auth/flow_tests.rs

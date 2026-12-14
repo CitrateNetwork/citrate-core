@@ -61,11 +61,11 @@ mod registration_tests;
 #[cfg(test)]
 mod token_source_tests;
 
-/// The MCP remote authorization flag (lanes/L6 WP06). Off until a release build has a recorded
-/// connect through L1's gateway (runtime-proven). Off: `connect` refuses with `Disabled` before
-/// any network call. Row in `release/flags.json`: lane L6, default false, sign-off none.
+/// The MCP remote authorization flag (lanes/L6 WP06). On (L0-WP09j): a member can sign in to a
+/// remote MCP server from Connections. When off, `connect` refuses with `Disabled` before any
+/// network call. Row in `release/flags.json`: lane L6, default true, sign-off none.
 // @flag MCP_REMOTE_AUTH
-pub(crate) const MCP_REMOTE_AUTH: bool = false;
+pub(crate) const MCP_REMOTE_AUTH: bool = true;
 
 /// Whether MCP remote authorization is on for this run. A debug build can turn it on with
 /// `CITRATE_MCP_REMOTE_AUTH=1`; a release build reads only the compiled flag.
