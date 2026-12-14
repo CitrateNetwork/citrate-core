@@ -148,6 +148,21 @@ you check it and look over what it offers", with a different check and a differe
   tools (`<server>__<tool>`), each call decided by the HIC policy, each write behind an approval
   card, each call in the audit log, with the sign-in attached by Core per request. The Hermes
   sidecar's own server list (`sidecar_servers`) never names a server that signs in.
+- **The review pins the tools.** The screen shows everything an agent is told of each tool: its
+  name, the server's title and description, and its input schema as Core hands it on (every
+  `description` and `title` in it cut and marked as the server's words; a schema over 16 KiB, too
+  deeply nested, or holding hidden or direction-turning characters elsewhere is not carried and
+  the tool is not offered). Turning the server on saves each listed tool's name and a SHA-256
+  digest of what the server said of it (`reviewed_tools` in `mcp-servers.json`; names and digests
+  only). From then on the gateway offers a tool only while its digest is a saved one. A tool the
+  server adds, or changes in any of those parts, is held back and cannot be called; the row says
+  "Tools changed, review again" and offers the review, which pins the new list.
+- **A sign-out ends the review.** Disconnecting the connection turns its saved server off and
+  drops its reviewed tools, so a later sign-in, to any account, starts at a new review.
+- **Who can make the gateway read a server's tools again.** Core's own Rust code, by a function
+  call, when a connection is made or removed or a saved server is turned on, turned off, edited
+  or removed. The event `l6:connectors-changed` only tells the screens to reload; any Core
+  window can emit it, and the gateway does not listen to it.
 - **Where the member does it.** On the row itself (Settings › Connections and Marketplace ›
   Connected: "Review its tools", then "Turn on"), or in this panel.
 

@@ -56,6 +56,10 @@ export interface McpProbeTool {
   trust: string;
   offered: boolean;
   skipReason: string | null;
+  /** A server that signs in: the server's title for the tool, cleaned and cut by core. */
+  title?: string | null;
+  /** A server that signs in: the input schema an agent is given for the tool, as JSON text. */
+  inputSchema?: string | null;
 }
 
 export interface McpProbeReport {

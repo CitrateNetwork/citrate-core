@@ -11,6 +11,10 @@
 // review's token: core refuses it unless it checked the entry exactly as it stands). Tools that may
 // change things stay off until the member turns them on for this server (`mcp_server_save`, the
 // editor's own command), which needs a new check.
+// The review shows everything an agent is told of a tool: its name, the server's title and
+// description, and its input schema as core hands it on. Turning on pins exactly the listed
+// tools; a tool the server adds or changes later is held back by core, and the row offers the
+// review again (`server.toolsChanged`).
 import { useState } from "react";
 import type { ConnectorView } from "../../bridge/lanes/l6";
 import {
@@ -37,9 +41,9 @@ const TONE: Record<BadgeTone, string> = {
 
 /** Whether a row offers the review of its saved server: a remote row with a sealed sign-in that
  *  needs no new sign-in, whose saved server the agent cannot use yet (turned off, or turned on
- *  with none of its tools offered). */
+ *  with none of its tools offered) or whose tools are no longer the ones the member reviewed. */
 export function reviewable(v: ConnectorView): boolean {
-  return v.kind === "remote_mcp" && v.connected && !v.authRequired && !!v.server && !v.agentTools.live;
+  return v.kind === "remote_mcp" && v.connected && !v.authRequired && !!v.server && (!v.agentTools.live || !!v.server.toolsChanged);
 }
 
 export function ConnectorReview({ v, io = desktopMcpIo, onChanged }: { v: ConnectorView; io?: () => Promise<McpIo>; onChanged: () => void }) {
@@ -114,6 +118,11 @@ export function ConnectorReview({ v, io = desktopMcpIo, onChanged }: { v: Connec
 
   return (
     <span style={{ display: "flex", flexDirection: "column", gap: 6 }}>
+      {!review && v.server?.toolsChanged && (
+        <span data-testid="connector-tools-changed" role="status" style={{ ...muted, color: "var(--warn)" }}>
+          Tools changed, review again. {v.name} now lists a tool that is not one you reviewed. That tool is held back from your agent until you review.
+        </span>
+      )}
       {!review && (
         <span style={{ display: "flex", gap: 8 }}>
           <button type="button" className="btn btn-ghost" data-testid="connector-review" disabled={busy} onClick={() => void run(check)}>
@@ -153,10 +162,23 @@ export function ConnectorReview({ v, io = desktopMcpIo, onChanged }: { v: Connec
                     ))}
                     <span style={{ fontSize: 11, color: t.offered ? "var(--tx-2)" : "var(--tx-3)" }}>{t.offered ? "offered to your agent" : "not offered"}</span>
                   </span>
+                  {t.title && t.title !== t.name && (
+                    <span data-testid="connector-tool-title" style={{ fontSize: 11.5, color: "var(--tx-2)" }}>
+                      {v.name} calls it: {t.title}
+                    </span>
+                  )}
                   {t.description && (
                     <span style={{ fontSize: 11.5, color: "var(--tx-2)" }}>
                       {v.name} says: {t.description}
                     </span>
+                  )}
+                  {t.inputSchema && (
+                    <details data-testid="connector-tool-schema">
+                      <summary style={{ fontSize: 11, color: "var(--tx-3)", cursor: "pointer" }}>What your agent is told about its inputs (text from {v.name}, not from Citrate Core)</summary>
+                      <pre className="mono" style={{ fontSize: 10.5, color: "var(--tx-2)", whiteSpace: "pre-wrap", wordBreak: "break-word", maxHeight: 220, overflow: "auto", margin: "4px 0 0" }}>
+                        {t.inputSchema}
+                      </pre>
+                    </details>
                   )}
                   {!t.offered && t.skipReason && <span style={{ ...muted, color: "var(--tx-3)" }}>{t.skipReason}</span>}
                 </span>
@@ -176,8 +198,8 @@ export function ConnectorReview({ v, io = desktopMcpIo, onChanged }: { v: Connec
               <span style={muted}>
                 {offered === 0
                   ? "No tool would be offered as it stands, so turning it on gives your agent nothing yet."
-                  : `Turning it on gives ${offered === 1 ? "the 1 offered tool" : `the ${offered} offered tools`} to your agent through Citrate Core.`}{" "}
-                A tool that may change things asks you each time, on an approval card. Each call is written to the agent audit log.
+                  : `Turning it on offers your agent ${offered === 1 ? "the 1 tool marked offered above" : `the ${offered} tools marked offered above`}, as they read here, and no other.`}{" "}
+                If {v.name} later adds a tool or changes one, Citrate Core holds that tool back until you review again. A tool that may change things asks you each time, on an approval card. Each call is written to the agent audit log.
               </span>
             </>
           ) : (
@@ -190,7 +212,7 @@ export function ConnectorReview({ v, io = desktopMcpIo, onChanged }: { v: Connec
           )}
           <span style={{ display: "flex", gap: 8 }}>
             <button type="button" className="btn" data-testid="connector-turn-on" disabled={busy || !review.canEnable || !probe.ok} onClick={() => void turnOn()}>
-              Turn on {v.name}
+              {v.server?.enabled ? `Keep ${v.name} on with these tools` : `Turn on ${v.name}`}
             </button>
             <button type="button" className="btn btn-ghost" disabled={busy} onClick={() => setReview(null)}>
               Close

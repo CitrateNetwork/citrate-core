@@ -395,7 +395,14 @@ export function McpServersPanel({ io }: { io: () => Promise<McpIo> }) {
                     ))}
                     <span style={{ fontSize: 11, color: t.offered ? "var(--tx-2)" : "var(--tx-3)" }}>{t.offered ? (review.server.signsIn ? "offered to your agent" : "offered to Hermes") : "not offered"}</span>
                   </span>
+                  {t.title && t.title !== t.name && <span style={{ fontSize: 11.5, color: "var(--tx-2)" }}>The server calls it: {t.title}</span>}
                   {t.description && <span style={{ fontSize: 11.5, color: "var(--tx-2)" }}>{t.description}</span>}
+                  {t.inputSchema && (
+                    <details>
+                      <summary style={{ fontSize: 11, color: "var(--tx-3)", cursor: "pointer" }}>What your agent is told about its inputs (the server's text)</summary>
+                      <pre className="mono" style={{ fontSize: 10.5, color: "var(--tx-2)", whiteSpace: "pre-wrap", wordBreak: "break-word", maxHeight: 220, overflow: "auto", margin: "4px 0 0" }}>{t.inputSchema}</pre>
+                    </details>
+                  )}
                   {!t.offered && t.skipReason && <span style={note}>{t.skipReason}</span>}
                 </div>
               ))}
@@ -407,7 +414,7 @@ export function McpServersPanel({ io }: { io: () => Promise<McpIo> }) {
           )}
           <span style={note}>
             {review.server.signsIn
-              ? "Turning it on gives its offered tools to your agent through Citrate Core. A tool that may change things asks you each time."
+              ? "Turning it on offers your agent the tools marked offered above, as they read here, and no other. A tool the server adds or changes later is held back until you review again. A tool that may change things asks you each time."
               : "Turning it on writes it to the list Hermes reads. It takes effect the next time Hermes starts."}
           </span>
           <span style={{ display: "flex", gap: 8 }}>

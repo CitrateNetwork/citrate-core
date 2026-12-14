@@ -66,6 +66,8 @@ pub(crate) struct GatewayServer {
     pub(crate) live: bool,
     pub(crate) tool_count: u32,
     pub(crate) error: Option<String>,
+    /// Tools the server lists now that are not the ones the member reviewed (held back).
+    pub(crate) held: u32,
 }
 
 /// L1's gateway report.
@@ -107,6 +109,9 @@ pub(crate) struct ServerRef {
     pub(crate) enabled: bool,
     /// The member's per-server switch for tools that change things.
     pub(crate) allow_write_tools: bool,
+    /// The server lists a tool now that is not one the member reviewed (added or changed
+    /// since): that tool is held back from every agent until the member reviews again.
+    pub(crate) tools_changed: bool,
 }
 
 /// `ConnectorView` (lanes/L6 section 3.4).
@@ -406,6 +411,10 @@ pub(crate) fn build_with(
                 name: s.name.clone(),
                 enabled: crate::mcp_servers::enabled_servers(servers).any(|e| e.name == s.name),
                 allow_write_tools: s.allow_write_tools,
+                tools_changed: gateway
+                    .servers
+                    .iter()
+                    .any(|g| g.connector_id.as_deref() == Some(id) && g.held > 0),
             }),
         });
     }
@@ -603,8 +612,23 @@ pub(crate) async fn connector_revoke(
         .await?
         .iter()
         .any(|r| r.id == connector_id && !r.connected);
+    let mut outcome = outcome;
     if gone {
         crate::lanes::l6::sign_in::attempts().revoked(&connector_id);
+        // A sign-out ends the review too: the saved server is turned off and a later sign-in
+        // (to any account) starts at a new review of its tools.
+        if let Some(Target::Mcp(c)) = target(&connector_id) {
+            let (app3, id3) = (app.clone(), c.to_string());
+            let cleared =
+                crate::blocking::off_main(move || crate::mcp_servers::signed_out(&app3, &id3))
+                    .await;
+            if let (Err(e), true) = (cleared, outcome.is_ok()) {
+                outcome = Err(format!(
+                    "Disconnected, but its saved server could not be turned off: {e}"
+                ));
+            }
+        }
+        crate::lanes::l1::connector_app::connectors_changed();
         use tauri::Emitter as _;
         let _ = app.emit(
             crate::lanes::l6::sign_in::CHANGED_EVENT,

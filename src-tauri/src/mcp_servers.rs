@@ -457,6 +457,30 @@ pub struct StoredServer {
     /// before it existed keeps its exact bytes and fingerprint.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub auth: Option<AuthRef>,
+    /// L0-WP09p: the tools of a server that signs in, as the member reviewed them when they
+    /// turned it on (each by name and digest). The agent gateway offers a listed tool only while
+    /// its digest is one of these. Not written when empty, so every other entry keeps its bytes.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub reviewed_tools: Vec<ToolPin>,
+}
+
+/// One reviewed tool of a server that signs in: its name and the digest of what the server said
+/// of it at the review (`lanes::l1::connector_tools::tool_digest`: name, title, description,
+/// input schema, marks). Holds none of the words themselves.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ToolPin {
+    pub name: String,
+    pub digest: String,
+}
+
+/// The pins the gateway offers `s`'s tools by: the saved ones, only while the review they came
+/// from is of the entry as it stands.
+pub(crate) fn reviewed_pins(s: &StoredServer) -> Vec<ToolPin> {
+    if review_matches(s) {
+        s.reviewed_tools.clone()
+    } else {
+        Vec::new()
+    }
 }
 
 /// The registry file.
@@ -536,6 +560,14 @@ pub struct ProbeTool {
     pub offered: bool,
     #[serde(default)]
     pub skip_reason: Option<String>,
+    /// A server that signs in: the server's title for the tool, cleaned and cut, as an agent is
+    /// given it (there marked as the server's words). The sidecar's probe sends none.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub title: Option<String>,
+    /// A server that signs in: the input schema an agent is given for the tool, as JSON text
+    /// (its descriptions cut and marked as the server's words).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub input_schema: Option<String>,
 }
 
 /// The dry-run probe's report (the runtime's `probe::ProbeReport`).
@@ -1062,12 +1094,14 @@ pub fn apply_save(
         enabled: false,
         reviewed: None,
         auth,
+        reviewed_tools: Vec::new(),
     };
     if let Some(p) = &prev {
         // Keep the review only when nothing that runs has changed.
         if p.enabled && review_matches(p) && fingerprint(p) == fingerprint(&next) {
             next.enabled = true;
             next.reviewed = p.reviewed.clone();
+            next.reviewed_tools = p.reviewed_tools.clone();
         }
     }
     match prev_idx {
@@ -1100,10 +1134,36 @@ pub fn apply_disable(reg: &mut Registry, gate: &mut ReviewGate, name: &str) -> b
         Some(s) => {
             s.enabled = false;
             s.reviewed = None;
+            s.reviewed_tools.clear();
             true
         }
         None => false,
     }
+}
+
+/// A sign-out of connection `connector_id` (the id without `mcp:`): every saved server that
+/// signs in with it is turned off and its review and reviewed tools are dropped, so a later
+/// sign-in (to any account) starts at a new review. Returns the names it changed.
+pub fn apply_signed_out(
+    reg: &mut Registry,
+    gate: &mut ReviewGate,
+    connector_id: &str,
+) -> Vec<String> {
+    let mut changed = Vec::new();
+    for s in reg.servers.iter_mut().filter(|s| {
+        s.auth
+            .as_ref()
+            .is_some_and(|a| a.connector_id == connector_id)
+    }) {
+        gate.forget(&s.name);
+        if s.enabled || s.reviewed.is_some() || !s.reviewed_tools.is_empty() {
+            s.enabled = false;
+            s.reviewed = None;
+            s.reviewed_tools.clear();
+            changed.push(s.name.clone());
+        }
+    }
+    changed
 }
 
 /// Successful probes in this app session: server name → the fingerprint that was probed. Process
@@ -1112,6 +1172,9 @@ pub fn apply_disable(reg: &mut Registry, gate: &mut ReviewGate, name: &str) -> b
 pub struct ReviewGate {
     salt: [u8; 32],
     probed: HashMap<String, String>,
+    /// A server that signs in: the tools of its last good check, by name and digest. They are
+    /// part of its review token and become the saved entry's `reviewed_tools` at turn-on.
+    pins: HashMap<String, Vec<ToolPin>>,
 }
 
 impl Default for ReviewGate {
@@ -1122,6 +1185,7 @@ impl Default for ReviewGate {
         ReviewGate {
             salt,
             probed: HashMap::new(),
+            pins: HashMap::new(),
         }
     }
 }
@@ -1136,14 +1200,20 @@ impl ReviewGate {
     pub fn record(&mut self, s: &StoredServer, r: &ProbeReport) {
         let good = s.auth.is_none() && Self::clean(r);
         self.keep(s, good);
+        self.pins.remove(&s.name);
     }
 
     /// Record the agent gateway's check of a server that signs in ([`signed_in_report`]). Counts
     /// only for a server whose sign-in reference names its current URL, on a successful check
-    /// whose every tool is untrusted; any other result clears an earlier one.
-    pub fn record_signed_in(&mut self, s: &StoredServer, r: &ProbeReport) {
+    /// whose every tool is untrusted; any other result clears an earlier one. `pins` are the
+    /// tools that check listed ([`pins_of`]): the review token covers them, and turning the
+    /// server on saves exactly them.
+    pub fn record_signed_in(&mut self, s: &StoredServer, r: &ProbeReport, pins: Vec<ToolPin>) {
         let good = sign_in_for(s).is_some() && Self::clean(r);
         self.keep(s, good);
+        if good {
+            self.pins.insert(s.name.clone(), pins);
+        }
     }
 
     fn clean(r: &ProbeReport) -> bool {
@@ -1155,6 +1225,7 @@ impl ReviewGate {
             self.probed.insert(s.name.clone(), fingerprint(s));
         } else {
             self.probed.remove(&s.name);
+            self.pins.remove(&s.name);
         }
     }
 
@@ -1165,6 +1236,7 @@ impl ReviewGate {
     /// Forget a server (removed or renamed).
     pub fn forget(&mut self, name: &str) {
         self.probed.remove(name);
+        self.pins.remove(name);
     }
 }
 
@@ -1174,6 +1246,18 @@ pub fn review_token(gate: &ReviewGate, s: &StoredServer) -> String {
     let mut h = Sha256::new();
     h.update(gate.salt);
     h.update(fingerprint(s).as_bytes());
+    // A server that signs in: the token is of the entry and of the tools the check listed.
+    for p in gate
+        .pins
+        .get(&s.name)
+        .map(Vec::as_slice)
+        .unwrap_or_default()
+    {
+        h.update([0u8]);
+        h.update(p.name.as_bytes());
+        h.update([0u8]);
+        h.update(p.digest.as_bytes());
+    }
     hex::encode(h.finalize())
 }
 
@@ -1200,6 +1284,9 @@ pub fn apply_enable(
     }
     s.reviewed = Some(fingerprint(s));
     s.enabled = true;
+    // A server that signs in is turned on with the tools of the check the member looked over,
+    // and no others (a server with no sign-in has none: the sidecar carries it).
+    s.reviewed_tools = gate.pins.get(name).cloned().unwrap_or_default();
     Ok(())
 }
 
@@ -1439,11 +1526,26 @@ pub(crate) fn signed_in_report(
                     trust: "untrusted".to_string(),
                     offered: t.offered,
                     skip_reason: t.skip_reason.map(str::to_string),
+                    title: Some(t.title),
+                    input_schema: t.schema,
                 })
                 .collect(),
             ..base
         },
     }
+}
+
+/// The pins of a gateway check: every tool it listed that the gateway can carry by name, with
+/// the digest of what the server said of it.
+pub(crate) fn pins_of(l: &crate::lanes::l1::connector_tools::ReviewListing) -> Vec<ToolPin> {
+    l.tools
+        .iter()
+        .filter(|t| t.carried)
+        .map(|t| ToolPin {
+            name: t.name.clone(),
+            digest: t.digest.clone(),
+        })
+        .collect()
 }
 
 /// Build the review screen for `s` from its probe.
@@ -1724,6 +1826,19 @@ pub fn startup<R: tauri::Runtime>(app: &tauri::AppHandle<R>) {
     });
 }
 
+/// A sign-out of connection `connector_id` reached the saved list ([`apply_signed_out`]): its
+/// servers are off and unreviewed on disk. Blocking: call it off the main thread.
+/// Data source: `mcp-servers.json`.
+pub(crate) fn signed_out(app: &tauri::AppHandle, connector_id: &str) -> Result<(), String> {
+    let mut g = gate().lock().unwrap_or_else(|e| e.into_inner());
+    let st = store(app)?;
+    let mut reg = st.load()?;
+    if !apply_signed_out(&mut reg, &mut g, connector_id).is_empty() {
+        st.save(&reg)?;
+    }
+    Ok(())
+}
+
 /// The Connections row (`mcp:<connectorId>`) of the server named `name`, when it signs in.
 fn row_of(reg: &Registry, name: &str) -> Option<String> {
     let s = reg.servers.iter().find(|s| s.name == name)?;
@@ -1731,10 +1846,13 @@ fn row_of(reg: &Registry, name: &str) -> Option<String> {
 }
 
 /// Say that a signed-in server was turned on or off, edited or removed: the Connections list is
-/// read again and the agent gateway drops the tool lists it kept (`l6:connectors-changed`, the
-/// event a sign-in and a disconnect emit). The payload is the row id and nothing else.
+/// read again (`l6:connectors-changed`, the event a sign-in and a disconnect emit; its payload is
+/// the row id and nothing else) and the agent gateway drops the tool lists it kept (a direct
+/// call, `connector_app::connectors_changed`).
 fn rows_changed(app: &tauri::AppHandle, rows: impl IntoIterator<Item = String>) {
     use tauri::Emitter as _;
+    // The gateway is told by a call, never by the event (the event is for the screens).
+    crate::lanes::l1::connector_app::connectors_changed();
     let mut seen: Vec<String> = Vec::new();
     for row in rows {
         if seen.contains(&row) {
@@ -1892,10 +2010,11 @@ fn mcp_server_review_sync(app: &tauri::AppHandle, name: &str) -> Result<ReviewRe
     if let Some(remote) = crate::lanes::l1::connector_app::remote_of(&entry) {
         // The check can take up to a minute; the registry lock is not held meanwhile.
         let listing = crate::lanes::l1::connector_app::review_check(app, &remote);
+        let pins = listing.as_ref().map(pins_of).unwrap_or_default();
         let report = signed_in_report(&entry, listing);
         let mut g = gate().lock().unwrap_or_else(|e| e.into_inner());
         let current = st.load()?.servers.into_iter().find(|s| s.name == name);
-        g.record_signed_in(&entry, &report);
+        g.record_signed_in(&entry, &report, pins);
         return match current {
             Some(cur) if fingerprint(&cur) == fingerprint(&entry) => Ok(ReviewResult {
                 errors: Vec::new(),

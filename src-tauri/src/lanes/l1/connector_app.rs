@@ -229,6 +229,8 @@ pub(crate) fn remote_of(s: &crate::mcp_servers::StoredServer) -> Option<RemoteSe
         connector_id: connector_id.to_string(),
         url,
         writes_enabled: s.allow_write_tools,
+        // The tools the member reviewed, only while the review is of the entry as it stands.
+        pins: crate::mcp_servers::reviewed_pins(s),
     })
 }
 
@@ -286,10 +288,17 @@ pub(crate) fn install(app: &tauri::AppHandle) -> Option<Arc<ConnectorTools>> {
         servers: Arc::new(AppServers(app.clone())),
         taint: Arc::new(AppTaint),
     }));
-    // L6 says when a connector was connected, disconnected or changed: the lists are read again.
-    let on_change = tools.clone();
-    tauri::Listener::listen_any(app, "l6:connectors-changed", move |_| on_change.forget());
     Some(TOOLS.get_or_init(|| tools).clone())
+}
+
+/// L6 says a connector was connected, disconnected, turned on or off, or edited: the gateway
+/// reads each remote server's tools again at the next use. A plain function call from Core's own
+/// Rust code (`sign_in`, `connector_revoke`, the saved-server commands). The gateway listens to
+/// no event for this, so nothing a webview or another process can emit reaches it.
+pub(crate) fn connectors_changed() {
+    if let Some(t) = TOOLS.get() {
+        t.forget();
+    }
 }
 
 /// L6's gateway report (lanes/L6 section 3.6): whether the gateway serves connector tools and
@@ -316,6 +325,7 @@ pub(crate) fn connector_report(app: &tauri::AppHandle) -> GatewayReport {
                 live: r.live,
                 tool_count: r.tool_count,
                 error: r.error,
+                held: r.held,
             })
             .collect(),
     }

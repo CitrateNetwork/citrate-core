@@ -346,6 +346,8 @@ fn now_secs() -> u64 {
 
 fn changed(app: &tauri::AppHandle, connector_id: &str) {
     use tauri::Emitter as _;
+    // The gateway is told by a call, never by the event (the event is for the screens).
+    crate::lanes::l1::connector_app::connectors_changed();
     let _ = app.emit(
         CHANGED_EVENT,
         serde_json::json!({ "connectorId": connector_id }),
