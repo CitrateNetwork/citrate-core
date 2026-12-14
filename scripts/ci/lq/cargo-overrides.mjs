@@ -338,7 +338,9 @@ export function cargoFindings(files) {
         if (lockWrite) add("writes or removes Cargo.lock (a build after it is not the committed lock)");
         // A message is inert only without a redirect, tee or pipe. Those can write a script or
         // feed a later shell, so inspect any visible cargo/tauri word inside the text as well.
-        const inertMessage = !runsText && !/[>|]/.test(cmd) && !/\btee\b/i.test(cmd);
+        // A redirect onto an open descriptor (`>&2`, `1>&2`) writes no file, so it is not one of those.
+        const noFdDup = cmd.replace(/\d*>&\d+(?![\w./$])/g, " ");
+        const inertMessage = !runsText && !/[>|]/.test(noFdDup) && !/\btee\b/i.test(cmd);
         if (inertMessage && /^(?:echo|printf|Write-Host|Write-Output)$/i.test(tokens[0] || "")) continue;
         // A brace expansion that makes a cargo or tauri word (`{cargo,} build`, `{c,}argo`) builds the
         // command at expansion time, out of sight of the checks below (review round 5): refused.
