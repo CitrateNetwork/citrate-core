@@ -135,6 +135,9 @@ rm -rf "$B/appimage" "$B/deb"
 APPIMAGE_EXTRACT_AND_RUN=1 NO_STRIP=1 npx tauri build --target "$TRIPLE" --config src-tauri/tauri.bundle-linux.conf.json -- --locked
 ai=( "$B"/appimage/*_"$V"_*.AppImage ); deb=( "$B"/deb/*_"$V"_*.deb )
 [ "${#ai[@]}" = 1 ] && [ -f "${ai[0]}" ] && [ "${#deb[@]}" = 1 ] && [ -f "${deb[0]}" ] || die "expected one AppImage and one .deb for $V"
+# The AppImage step sets RUNPATH on every ELF in usr/bin, which breaks a static-pie sidecar (0.6.1
+# RC1: Codex). Put each static sidecar back as staged, then run its --version from the image.
+node scripts/release/appimage-restore-static.mjs --appimage "${ai[0]}" --overlay src-tauri/tauri.bundle-linux.conf.json --target "$TRIPLE" --smoke
 node scripts/check-bundle.mjs deb --deb "${deb[0]}" --overlay src-tauri/tauri.bundle-linux.conf.json --target "$TRIPLE"
 node scripts/check-bundle.mjs appimage --appimage "${ai[0]}" --overlay src-tauri/tauri.bundle-linux.conf.json --target "$TRIPLE"
 cp "${ai[0]}" "$OUT/Citrate-Core-linux-x86_64.AppImage"

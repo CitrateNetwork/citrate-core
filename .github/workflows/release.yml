@@ -902,6 +902,11 @@ jobs:
           ai=( "$B"/appimage/*_"$V"_*.AppImage ); deb=( "$B"/deb/*_"$V"_*.deb )
           [ "${#ai[@]}" = 1 ] && [ -f "${ai[0]}" ] && [ "${#deb[@]}" = 1 ] && [ -f "${deb[0]}" ] \
             || { echo "::error::expected one $V AppImage and one .deb under $B"; ls -R "$B" | head -40; exit 1; }
+          # The AppImage step sets RUNPATH on every ELF in usr/bin, which breaks a static-pie sidecar
+          # (0.6.1 RC1: Codex). Put each static sidecar back as staged, then run its --version from
+          # the image on this arm64 runner (scripts/release/appimage-restore-static.mjs).
+          node scripts/release/appimage-restore-static.mjs --appimage "${ai[0]}" \
+            --overlay src-tauri/tauri.bundle-linux.conf.json --target "$TRIPLE" --smoke
           mkdir -p out
           cp "${ai[0]}" out/Citrate-Core-linux-aarch64.AppImage
           cp "${deb[0]}" out/Citrate-Core-linux-aarch64.deb
