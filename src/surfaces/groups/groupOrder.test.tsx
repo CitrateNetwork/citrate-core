@@ -238,11 +238,19 @@ describe("0.6.2: newest at the bottom, composer at the bottom", { timeout: 30_00
   it("your_own_message_while_reading_older_brings_the_view_to_the_bottom", async () => {
     seed(many(60));
     const l = await open();
+    // From 1200 px the new bottom is more than three panes away: the view lands there at once
+    // (a long glide would show the control on its way down).
     await l.readAt(1200);
     await arrive(msg("61", ME, "mine", 61));
-    expect(l.scrollTo).toHaveBeenLastCalledWith({ top: 51 * ITEM_PX, behavior: "smooth" });
+    expect(l.scrollTo).toHaveBeenLastCalledWith({ top: 51 * ITEM_PX, behavior: "auto" });
+    expect(l.top()).toBe(51 * ITEM_PX);
     expect(jump()).toBeNull();
     expect(shownTexts()[50]).toBe("mine");
+    // From within three panes of the new bottom it glides.
+    await l.readAt(52 * ITEM_PX - PANE_PX - 3 * PANE_PX);
+    await arrive(msg("62", ME, "mine too", 62));
+    expect(l.scrollTo).toHaveBeenLastCalledWith({ top: 52 * ITEM_PX, behavior: "smooth" });
+    expect(jump()).toBeNull();
   });
 
   it("sending_returns_to_the_bottom_at_once", async () => {
@@ -410,7 +418,8 @@ describe("0.6.2: newest at the bottom, composer at the bottom", { timeout: 30_00
     expect(t.getAttribute("aria-label")).toBe("Messages in Orchard Lab");
     // Its focus ring is drawn inside the pane, where the column does not clip it.
     const css = readFileSync(join(__dirname, "groups.css"), "utf8");
-    expect(css).toMatch(/\.grp-thread-scroll:focus-visible \{[^}]*outline: 2px solid var\(--accent\)/);
+    // (Its colour and contrast: thread_focus_ring_meets_three_to_one_on_every_surface_in_both_registers.)
+    expect(css).toContain(".grp-thread-scroll:focus-visible { outline: 2px solid var(--focus-color, var(--accent-deep)); outline-offset: -2px; }");
     // A short thread sits at the bottom, against the composer, without flex-end (which cannot be
     // scrolled back up in WebKit).
     expect(css).toMatch(/\.grp-thread-scroll > :first-child \{ margin-top: auto; \}/);
