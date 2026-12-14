@@ -12,11 +12,10 @@
 # 704c750835fd...; key id 8EC382DD107F08C5; 4/4 files verify, prehashed Ed25519 plus the trusted
 # comment naming the file). "from" = 0.5.9, the release members updated over (sigs/v0.5.9/, the
 # 0.5.9 feed cad048d0b57f...). Before this, "from" was 0.4.1 from its GitHub release.
-# 2026-12-14 (0.6.2 prep, packaged ACP acceptance): "to" = 0.6.1, live since 2026-12-14 (feed
-# latest.json sha256 639576076fa4...; key id 8EC382DD107F08C5; 4/4 files verify, prehashed Ed25519
-# plus the trusted comment naming the file; sigs/v0.6.1/). 0.6.1 is the first release that bundles
-# goose and Codex. "from" = 0.6.0, the release members updated over (sigs/v0.6.0/). sigs/v0.5.9/
-# stays: pins.test.mjs reads a real signature from it.
+# 2026-12-14 (0.6.2 prep): "to" = 0.6.1, live since 2026-12-14 (feed latest.json sha256
+# 639576076fa4...; key id 8EC382DD107F08C5; 4/4 files verify, prehashed Ed25519 plus the trusted
+# comment naming the file; sigs/v0.6.1/). "from" = 0.6.0, the release members updated over
+# (sigs/v0.6.0/, rows unchanged from when they were "to"). Before this, "from" was 0.5.9.
 # role version arch kind sha256 url
 to   0.6.1 aarch64 deb      efce01c540b83dfecd30965924982bc3352d571c24e07e51d454011e984b0194 https://citrate-cdn.nyc3.cdn.digitaloceanspaces.com/downloads/updater/v0.6.1/Citrate-Core-linux-aarch64.deb
 to   0.6.1 aarch64 AppImage f9af67592f79439963d42234139412b45f445219dde23520a4c2a7c6a6813644 https://citrate-cdn.nyc3.cdn.digitaloceanspaces.com/downloads/updater/v0.6.1/Citrate-Core-linux-aarch64.AppImage
