@@ -148,6 +148,8 @@ const LONG: Record<string, number> = {
   membership_pq_mint_prepare: 630_000, // STARK proof, then the same sponsor and bundler calls
   membership_pq_mint_submit: 90_000,
   membership_pq_mint_status: 20_000,
+  // L0-WP29: two identity reads (the member's session) and two chain reads, each bounded in Rust.
+  membership_standing: 45_000,
   // Join-8: the send half of sign_prepare + sign_send_prepared polls the same 60 s receipt budget.
   sign_send_prepared: 75_000,
   // Join-8: the activation read is bounded Rust-side by READ_BUDGET (30 s) plus one RPC (6 s).

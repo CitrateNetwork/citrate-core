@@ -1023,7 +1023,9 @@ pub async fn pq_call_prepare(
             &account,
             &public_key,
             &req,
-        )?;
+        )
+        // L0-WP29 (D4): a sponsor kyc_refused is told as the member's own standing.
+        .map_err(|r| super::membership_standing::call_refusal(&app, &account.address, r))?;
 
         let view = ceremony.0.request(crate::ceremony::SignatureIntent {
             origin: "local-user".to_string(),

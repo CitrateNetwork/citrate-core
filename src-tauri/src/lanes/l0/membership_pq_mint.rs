@@ -41,7 +41,7 @@ use super::pq_account_binding::{
 };
 use super::pq_member_account::{
     complete_signature, complete_signature_for, creation_proof, execute_calldata, member_account,
-    prepare_sponsored_op, MemberAccount, PqKeyStore, KEY_DIR,
+    prepare_op, MemberAccount, OpKind, PqKeyStore, KEY_DIR,
 };
 
 /// The sponsor's paymaster signature validity (citrate-bundler sponsor `SPONSOR_VALIDITY_SEC`,
@@ -532,7 +532,8 @@ pub async fn membership_pq_mint_prepare(
         bundler
             .require_entry_point(&stack.entry_point)
             .map_err(|e| format!("{}. Nothing was signed or sent.", e.explain()))?;
-        let prepared = prepare_sponsored_op(
+        let prepared = prepare_op(
+            OpKind::Mint,
             &rpc,
             &sponsor,
             &bundler,
@@ -541,7 +542,8 @@ pub async fn membership_pq_mint_prepare(
             &public_key,
             call_data,
         )
-        .map_err(|e| format!("{e}. Nothing was signed or sent."))?;
+        // L0-WP29 (D4): a sponsor kyc_refused is told as the member's own standing.
+        .map_err(|e| super::membership_standing::mint_refusal(&app, &account.address, e))?;
 
         let ceremony = tauri::Manager::try_state::<crate::ceremony::CeremonyState>(&app)
             .ok_or_else(|| "internal: managed state unavailable".to_string())?;

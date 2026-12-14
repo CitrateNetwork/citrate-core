@@ -240,6 +240,7 @@ commands.allow = [
   "membership_pq_mint_submit",
   "membership_pq_mint_cancel",
   "membership_pq_mint_status",
+  "membership_standing",
   "pq_call_account",
   "pq_call_prepare",
   "pq_call_submit",

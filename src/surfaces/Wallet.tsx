@@ -27,6 +27,7 @@ import { memberKeyRuleKey } from "../shell/store";
 import { rpcHost, CHAIN_ID_TEXT } from "../network/profile";
 import { grantExplanation } from "../data/grantCopy";
 import { payerBalance, receiveView, routeShown, sendBlocker, sendHint } from "../wallet/pqCall";
+import { MembershipStandingLine } from "../wallet/MembershipStandingLine";
 
 const fmtI = (n: number) => Math.round(n).toLocaleString("en-US");
 const fmt2 = (n: number) => n.toLocaleString("en-US", { minimumFractionDigits: 2, maximumFractionDigits: 2 });
@@ -273,6 +274,8 @@ export function Wallet({ store, s }: SurfaceProps) {
           source · {src}
         </span>
       </div>
+      {/* L0-WP29 (D4): where the member stands on the way to a membership, asked from identity. */}
+      {BRIDGE_MODE === "tauri" && s.signedIn && <MembershipStandingLine onVerify={() => void store.kycStart()} />}
 
       {/* ---------------- Overview ---------------- */}
       {s.wTab === "overview" && (

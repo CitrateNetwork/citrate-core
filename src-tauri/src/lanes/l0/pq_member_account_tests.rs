@@ -462,7 +462,10 @@ fn run_prepare_with(
     };
     let sponsor = AaClient::new(&svc, stack.sponsor_url.clone(), Service::Sponsor);
     let bundler = AaClient::new(&svc, stack.bundler_url.clone(), Service::Bundler);
-    let out = prepare_sponsored_op(
+    // The membership mint's op, with a refusal as one line (as the mint card shows it when Core
+    // has no standing to explain it with, `membership_standing::explain_mint_refusal`).
+    let out = prepare_op(
+        OpKind::Mint,
         &rpc,
         &sponsor,
         &bundler,
@@ -470,7 +473,8 @@ fn run_prepare_with(
         &acct,
         key.public_key(),
         execute_calldata(&[0xb7; 20], 0, &[0x0c, 0x8e, 0x0e, 0x23]),
-    );
+    )
+    .map_err(|e| e.explain());
     let seen = svc.seen.borrow().clone();
     (out, seen, acct)
 }

@@ -596,30 +596,6 @@ pub struct PreparedOp {
     pub max_cost_wei: u128,
 }
 
-/// [`prepare_op`] for the membership mint, with a refusal as one line (sentence and service code:
-/// the mint card has no details field).
-pub fn prepare_sponsored_op<T: RpcTransport, P: JsonRpcPost>(
-    rpc: &RpcClient<T>,
-    sponsor: &AaClient<P>,
-    bundler: &AaClient<P>,
-    stack: &AaStack,
-    account: &MemberAccount,
-    public_key: &[u8; PUBLIC_KEY_LEN],
-    call_data: Vec<u8>,
-) -> Result<PreparedOp, String> {
-    prepare_op(
-        OpKind::Mint,
-        rpc,
-        sponsor,
-        bundler,
-        stack,
-        account,
-        public_key,
-        call_data,
-    )
-    .map_err(|e| e.explain())
-}
-
 /// Build the op for one call from the member's account: account state and fees from the chain,
 /// the sponsor's stub, the bundler's estimate (plus margins), then the sponsor's signed fields.
 /// Nothing is signed by the member here. `kind` names the operation in Core's own refusals.

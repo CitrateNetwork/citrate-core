@@ -213,7 +213,11 @@ fn each_kyc_standing_has_its_own_sentence_and_next_step_in_both_scopes() {
         (Kyc::Expired, "kyc_expired", "expired"),
         (Kyc::NotAdult, "kyc_not_adult", "date of birth"),
         (Kyc::NoPerson, "kyc_no_person", "one person check"),
-        (Kyc::PersonRevoked, "kyc_person_revoked", "one person record"),
+        (
+            Kyc::PersonRevoked,
+            "kyc_person_revoked",
+            "one person record",
+        ),
     ];
     let mut seen = std::collections::HashSet::new();
     for (kyc, want_code, phrase) in cases {
@@ -221,7 +225,10 @@ fn each_kyc_standing_has_its_own_sentence_and_next_step_in_both_scopes() {
             let c = copy_for(&Facts { kyc, ..verified() }, scope).expect("a sentence");
             assert_eq!(c.code, want_code);
             assert!(c.text.contains(phrase), "{}: {}", want_code, c.text);
-            assert!(c.next.is_some_and(|n| !n.is_empty()), "{want_code} has a next step");
+            assert!(
+                c.next.is_some_and(|n| !n.is_empty()),
+                "{want_code} has a next step"
+            );
             assert!(!c.ok);
         }
         assert!(seen.insert(want_code), "{want_code} is used once");
@@ -232,13 +239,33 @@ fn each_kyc_standing_has_its_own_sentence_and_next_step_in_both_scopes() {
 fn the_next_step_for_a_fixable_verification_is_to_verify_again() {
     for kyc in [Kyc::Rejected, Kyc::Expired, Kyc::NotAdult, Kyc::NoPerson] {
         let c = copy_for(&Facts { kyc, ..verified() }, Scope::Sponsor).expect("a sentence");
-        assert!(c.next.is_some_and(|n| n.starts_with("Verify again")), "{}", c.code);
+        assert!(
+            c.next.is_some_and(|n| n.starts_with("Verify again")),
+            "{}",
+            c.code
+        );
     }
-    let c = copy_for(&Facts { kyc: Kyc::Rejected, ..verified() }, Scope::Sponsor).expect("copy");
+    let c = copy_for(
+        &Facts {
+            kyc: Kyc::Rejected,
+            ..verified()
+        },
+        Scope::Sponsor,
+    )
+    .expect("copy");
     assert!(c.next.is_some_and(|n| n.contains("readable document")));
     // In review: nothing for the member to do, and the sentence says so.
-    let c = copy_for(&Facts { kyc: Kyc::NeedsReview, ..verified() }, Scope::Sponsor).expect("copy");
-    assert!(c.next.is_some_and(|n| n.contains("do not need to do anything")));
+    let c = copy_for(
+        &Facts {
+            kyc: Kyc::NeedsReview,
+            ..verified()
+        },
+        Scope::Sponsor,
+    )
+    .expect("copy");
+    assert!(c
+        .next
+        .is_some_and(|n| n.contains("do not need to do anything")));
 }
 
 #[test]
@@ -476,10 +503,16 @@ fn the_copy_is_plain_no_dashes_no_codes_no_reward_words() {
     ];
     for c in all_copy() {
         for text in [Some(c.text), c.next].into_iter().flatten() {
-            assert!(!text.contains('\u{2014}') && !text.contains('\u{2013}'), "{text}");
+            assert!(
+                !text.contains('\u{2014}') && !text.contains('\u{2013}'),
+                "{text}"
+            );
             assert!(!text.contains(" - ") && !text.contains("--"), "{text}");
             assert!(text.ends_with('.'), "a full sentence: {text}");
-            assert!(!text.contains('(') || text.contains("(Wallet, Identity)"), "{text}");
+            assert!(
+                !text.contains('(') || text.contains("(Wallet, Identity)"),
+                "{text}"
+            );
             let lower = text.to_lowercase();
             for word in banned {
                 assert!(!lower.contains(&word.to_lowercase()), "{word} in: {text}");
@@ -508,7 +541,9 @@ fn only_the_sponsors_kyc_code_is_a_kyc_refusal() {
     assert!(is_kyc_refusal(Some(&kyc_refused().detail())));
     assert!(!is_kyc_refusal(None));
     assert!(!is_kyc_refusal(Some("sponsor: -32001 paymaster_paused")));
-    assert!(!is_kyc_refusal(Some("sponsor: -32001 not_kyc_refused_at_all")));
+    assert!(!is_kyc_refusal(Some(
+        "sponsor: -32001 not_kyc_refused_at_all"
+    )));
     // The bundler's gate saying the same word is not the sponsor's member rule.
     assert!(!is_kyc_refusal(Some("bundler: -32001 kyc_refused")));
     assert!(!is_kyc_refusal(Some("sponsor: unreachable: kyc_refusedx")));
@@ -530,7 +565,11 @@ fn a_kyc_refused_send_reads_as_the_members_own_reason_with_the_code_in_details_o
     for (kyc, phrase) in cases {
         let r = explain_call_refusal(generic.clone(), || Facts { kyc, ..verified() });
         assert!(r.message.contains(phrase), "{}", r.message);
-        assert!(r.message.ends_with("Nothing was signed or sent."), "{}", r.message);
+        assert!(
+            r.message.ends_with("Nothing was signed or sent."),
+            "{}",
+            r.message
+        );
         assert_eq!(r.message.matches("Nothing was signed or sent").count(), 1);
         for raw in ["kyc_refused", "-32001", "sponsor:"] {
             assert!(!r.message.contains(raw), "{raw} in {}", r.message);
@@ -542,7 +581,9 @@ fn a_kyc_refused_send_reads_as_the_members_own_reason_with_the_code_in_details_o
         account: Binding::NotBound,
         ..verified()
     });
-    assert!(r.message.contains("not registered with your Citrate identity"));
+    assert!(r
+        .message
+        .contains("not registered with your Citrate identity"));
     assert!(!r.message.contains("KYC"));
 }
 
@@ -594,12 +635,18 @@ fn a_mint_refusal_core_cannot_explain_is_the_one_line_it_was() {
     // Standing unknown (an older identity): today's line, code in brackets, nothing kept aside.
     let e = OpRefusal::Service(kyc_refused());
     let (line, detail) = explain_mint_refusal(&e, || Facts::UNREAD);
-    assert_eq!(line, format!("{}. Nothing was signed or sent.", e.explain()));
+    assert_eq!(
+        line,
+        format!("{}. Nothing was signed or sent.", e.explain())
+    );
     assert_eq!(detail, None);
     // Any other refusal: identity is not asked.
     let other = OpRefusal::Other("this mint needs too much gas".into());
     let (line, detail) = explain_mint_refusal(&other, || panic!("identity was asked"));
-    assert_eq!(line, "this mint needs too much gas. Nothing was signed or sent.");
+    assert_eq!(
+        line,
+        "this mint needs too much gas. Nothing was signed or sent."
+    );
     assert_eq!(detail, None);
 }
 
@@ -616,7 +663,9 @@ fn the_view_carries_the_sentence_the_facts_and_the_code_apart() {
     assert_eq!(v["applies"], true);
     assert_eq!(v["copy"]["code"], "kyc_needs_review");
     assert_eq!(v["copy"]["ok"], false);
-    assert!(v["copy"]["text"].as_str().is_some_and(|t| t.contains("in review")));
+    assert!(v["copy"]["text"]
+        .as_str()
+        .is_some_and(|t| t.contains("in review")));
     assert!(v["copy"]["next"].is_string());
     assert_eq!(v["facts"]["kyc"], "needs_review");
     assert_eq!(v["facts"]["signedIn"], true);
