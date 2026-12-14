@@ -24,6 +24,9 @@ pub(crate) mod pq_account_binding;
 // PQ-SEND PS-1 (0.6.1): one call (value send or contract call) from the member PQAccount.
 pub(crate) mod pq_call;
 pub(crate) mod pq_member_account;
+// L0-WP29 (owner decision D4): the member's own membership standing, read from identity with
+// the member's session, and the one mapping from a standing to plain copy.
+pub(crate) mod membership_standing;
 // L0-WP10x: the platform presence crates for L3-WP03 (compile tests only; no call site).
 pub(crate) mod presence_deps;
 // V60 SVC-1 (review M1): one owner of the node's data dir and block production.
