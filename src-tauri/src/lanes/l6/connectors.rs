@@ -9,6 +9,10 @@
 //!   reference names their current URL (`mcp_servers::sign_in_for`), and the sealed record in
 //!   `connection-mcp-<connectorId>` (`mcp_auth::store::read`), which counts only when it serves
 //!   that URL; the trust badge from the brand rows pinned in the binary (`brand::BRAND_SERVERS`);
+//! - offered rows (`mcp:<id>`, L6-WP20b): the working-set servers pinned in the binary that are
+//!   not saved yet (`sign_in::unsaved_offers`), each a row to sign in from;
+//! - the state of a row (`sign_in::state_of`): what is sealed, the token source's reconnect
+//!   notice, and the sign-in attempts of this run of the app (in memory);
 //! - the agent column: L1's MCP gateway report (`mcp_gateway_status`, section 3.6). This build has
 //!   no gateway, so the report is the build's real state: not running, no servers.
 //!
@@ -19,8 +23,9 @@ use serde::Serialize;
 
 use crate::connections::mcp_auth::token_source::Revoked;
 use crate::connections::{ConnectionStatus, Service};
-use crate::lanes::l6::mcp_catalog::brand::{Client, BRAND_SERVERS};
-use crate::lanes::l6::mcp_catalog::{normalize_url, TrustBadge};
+use crate::lanes::l6::mcp_catalog::brand::{BrandServer, Client};
+use crate::lanes::l6::mcp_catalog::TrustBadge;
+use crate::lanes::l6::sign_in::{state_of, Phase};
 use crate::mcp_servers::{sign_in_for, Registry};
 
 /// The gateway's reason while it is not part of the build (same words as the Marketplace's
@@ -91,6 +96,11 @@ pub(crate) struct ConnectorView {
     /// L6-WP11e: a remote MCP row whose sign-in expired or was refused and cannot be renewed;
     /// core asked the member to reconnect (`l6:connector-auth-required`) for this very record.
     pub(crate) auth_required: bool,
+    /// L6-WP20b: `not_connected`, `connecting`, `connected`, `needs_reconsent`, `revoked` or
+    /// `error` (`sign_in::state_of`, the one place it is decided).
+    pub(crate) state: &'static str,
+    /// Why the row is in `error` or `needs_reconsent`; `None` otherwise. The flow's own words.
+    pub(crate) state_reason: Option<String>,
 }
 
 /// A native service's status and whether its flow can start in this run.
@@ -174,8 +184,8 @@ fn agent_tools(report: &GatewayReport, connector_id: Option<&str>) -> AgentTools
     }
 }
 
-/// Every row: the native services in `ALL_SERVICES` order, then each saved server whose sign-in
-/// names its URL, in file order. `record(connectorId, url)` reads a sealed record's metadata.
+/// Every row with no offers and no attempt of this run known ([`build_with`]); the tests' form.
+#[cfg(test)]
 pub(crate) fn build(
     native: &[NativeRow],
     v2_on: bool,
@@ -183,6 +193,32 @@ pub(crate) fn build(
     mcp_sign_in_on: bool,
     record: &dyn Fn(&str, &str) -> Option<RecordMeta>,
     gateway: &GatewayReport,
+) -> Vec<ConnectorView> {
+    build_with(
+        native,
+        v2_on,
+        servers,
+        mcp_sign_in_on,
+        record,
+        gateway,
+        &[],
+        &|_| None,
+    )
+}
+
+/// Every row: the native services in `ALL_SERVICES` order, then each saved server whose sign-in
+/// names its URL, in file order, then each of `offers` (the working-set servers not saved yet,
+/// `sign_in::unsaved_offers`). `record(connectorId, url)` reads a sealed record's metadata;
+/// `phase(rowId)` is what this run of the app saw of the row's last sign-in (L6-WP20b).
+pub(crate) fn build_with(
+    native: &[NativeRow],
+    v2_on: bool,
+    servers: &Registry,
+    mcp_sign_in_on: bool,
+    record: &dyn Fn(&str, &str) -> Option<RecordMeta>,
+    gateway: &GatewayReport,
+    offers: &[&BrandServer],
+    phase: &dyn Fn(&str) -> Option<Phase>,
 ) -> Vec<ConnectorView> {
     let mut rows: Vec<ConnectorView> = native
         .iter()
@@ -195,8 +231,10 @@ pub(crate) fn build(
                     V2_OFF.to_string()
                 }
             });
+            let id = format!("native:{}", n.service.id());
+            let (state, state_reason) = state_of(n.status.connected, false, phase(&id).as_ref());
             ConnectorView {
-                id: format!("native:{}", n.service.id()),
+                id,
                 name: service_name(n.service).to_string(),
                 kind: "native",
                 // Compiled into the app, as a pinned brand row is.
@@ -209,6 +247,8 @@ pub(crate) fn build(
                 configured: n.configured,
                 not_configured_reason: reason,
                 auth_required: false,
+                state: state.as_str(),
+                state_reason,
             }
         })
         .collect();
@@ -216,18 +256,16 @@ pub(crate) fn build(
         let Some((id, url)) = sign_in_for(s) else {
             continue;
         };
-        let brand = BRAND_SERVERS
-            .iter()
-            .find(|b| normalize_url(b.url) == normalize_url(url.as_str()));
+        // A pinned row: a Marketplace brand row, or a working-set row pinned for sign-in.
+        let brand = crate::lanes::l6::sign_in::pinned_at(url.as_str());
         let meta = record(id, url.as_str()).filter(|m| m.serves);
-        let brand_mode = brand.and_then(|b| match b.client {
-            Client::Cimd | Client::CimdThenDcr => Some("cimd"),
-            Client::Dcr => Some("dcr"),
-            Client::Relay => Some("relay"),
-            Client::NotNeeded => None,
-        });
+        let brand_mode = brand.and_then(brand_mode);
+        let row_id = format!("mcp:{id}");
+        let auth_required = meta.as_ref().is_some_and(|m| m.auth_required);
+        let (state, state_reason) =
+            state_of(meta.is_some(), auth_required, phase(&row_id).as_ref());
         rows.push(ConnectorView {
-            id: format!("mcp:{id}"),
+            id: row_id,
             name: brand.map_or_else(|| s.name.clone(), |b| b.name.to_string()),
             kind: "remote_mcp",
             trust: if brand.is_some() {
@@ -245,10 +283,44 @@ pub(crate) fn build(
                 .or(brand_mode),
             configured: mcp_sign_in_on,
             not_configured_reason: (!mcp_sign_in_on).then(|| MCP_SIGN_IN_OFF.to_string()),
-            auth_required: meta.as_ref().is_some_and(|m| m.auth_required),
+            auth_required,
+            state: state.as_str(),
+            state_reason,
+        });
+    }
+    // L6-WP20b: the working-set servers that are not saved yet, so each has a row to sign in
+    // from. A sealed record without its saved server is not a connection the agent could use, so
+    // such a row reads not connected (its record's scope and time are not shown).
+    for b in offers {
+        let row_id = format!("mcp:{}", b.id);
+        let (state, state_reason) = state_of(false, false, phase(&row_id).as_ref());
+        rows.push(ConnectorView {
+            id: row_id,
+            name: b.name.to_string(),
+            kind: "remote_mcp",
+            trust: TrustBadge::VerifiedBrand,
+            connected: false,
+            scope: None,
+            connected_at: None,
+            agent_tools: agent_tools(gateway, Some(b.id)),
+            client_mode: brand_mode(b),
+            configured: mcp_sign_in_on,
+            not_configured_reason: (!mcp_sign_in_on).then(|| MCP_SIGN_IN_OFF.to_string()),
+            auth_required: false,
+            state: state.as_str(),
+            state_reason,
         });
     }
     rows
+}
+
+fn brand_mode(b: &BrandServer) -> Option<&'static str> {
+    match b.client {
+        Client::Cimd | Client::CimdThenDcr => Some("cimd"),
+        Client::Dcr => Some("dcr"),
+        Client::Relay => Some("relay"),
+        Client::NotNeeded => None,
+    }
 }
 
 /// **connectors_list**: every connection the member can make, with its state.
@@ -290,13 +362,19 @@ pub(crate) async fn connectors_list(app: tauri::AppHandle) -> Result<Vec<Connect
                     .auth_required(vault, id, rec.connected_at),
             })
         };
-        Ok(build(
+        let now = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_or(0, |d| d.as_secs());
+        let phase = |row: &str| crate::lanes::l6::sign_in::attempts().get(row, now);
+        Ok(build_with(
             &native,
             crate::connections::oauth_client::connections_v2_enabled(),
             &reg,
             crate::connections::mcp_auth::mcp_remote_auth_enabled(),
             &record,
             &GatewayReport::not_in_build(),
+            &crate::lanes::l6::sign_in::unsaved_offers(&reg),
+            &phase,
         ))
     })
     .await
@@ -384,6 +462,20 @@ pub(crate) async fn connector_revoke(
         }
     })
     .await;
+    // L6-WP20b: the sign-in is gone from this computer whatever the provider answered (only a
+    // locked vault leaves it, and then the row still reads connected), so the row says revoked.
+    let gone = connectors_list(app.clone())
+        .await?
+        .iter()
+        .any(|r| r.id == connector_id && !r.connected);
+    if gone {
+        crate::lanes::l6::sign_in::attempts().revoked(&connector_id);
+        use tauri::Emitter as _;
+        let _ = app.emit(
+            crate::lanes::l6::sign_in::CHANGED_EVENT,
+            serde_json::json!({ "connectorId": connector_id }),
+        );
+    }
     let after = connectors_list(app.clone()).await?;
     let row = after
         .into_iter()
