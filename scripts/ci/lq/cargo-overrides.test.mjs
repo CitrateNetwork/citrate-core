@@ -385,6 +385,19 @@ describe("review round 7: generated shell input fails closed", () => {
     const text = "name: x\njobs:\n  a:\n    steps:\n      - run: |\n          echo ready\n      - run: |\n          bash scripts/ci/checked-in.sh\n";
     expect(at(text)).toEqual([]);
   });
+  it.each([
+    ["to stderr", 'echo "a git credential is on disk after cargo fetch; refusing" >&2'],
+    ["to stderr, descriptor named", 'echo "cargo build --release would run here" 1>&2'],
+  ])("a message redirected onto an open descriptor (%s) is still a message", (_, command) => {
+    expect(at(wf(command)), command).toEqual([]);
+  });
+  it.each([
+    ["a file", "echo 'cargo build --release' > b.sh"],
+    ["a file named like a descriptor", "echo 'cargo build --release' >&2.sh"],
+    ["stderr joined to a pipe into a shell", "echo 'cargo build --release' 2>&1 | bash"],
+  ])("a message redirected to %s is judged", (_, command) => {
+    expect(at(wf(command)).length, command).toBeGreaterThan(0);
+  });
   it("refuses an encoded script written to a variable path then executed", () => {
     const text = "name: x\njobs:\n  a:\n    steps:\n      - run: |\n          echo dHJ1ZQ== | base64 -d > \"$RUNNER_TEMP/b.sh\"\n          bash \"$RUNNER_TEMP/b.sh\"\n";
     expect(at(text).length).toBeGreaterThan(0);
