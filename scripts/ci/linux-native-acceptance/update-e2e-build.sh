@@ -8,8 +8,12 @@
 #        with the throwaway key (`tauri signer sign`, as the release signs its Linux artifacts)
 #        and, for the negative case, with a second throwaway key.
 # The app refuses to start without its bundled sidecars, so both builds bundle the sidecars of a
-# published release package (--sidecars-from: the pinned, sha256-checked 0.5.1 .deb K1-L fetches),
-# copied into src-tauri/binaries/ (git-ignored) under this host's target triple.
+# published release package (--sidecars-from: the pinned, sha256-checked .deb K1-L fetches),
+# copied into src-tauri/binaries/ (git-ignored) under this host's target triple. A sidecar the
+# tree bundles but the pinned release does not carry (the agents #1713 added: goose-acp, codex,
+# agent-node) comes from the tree's own pinned download instead (scripts/build-component.sh, whose
+# bytes must match release/components.json), and only if its component is a `download` kind: a
+# missing cargo-built or manual sidecar is refused, never built here.
 #
 # Both keys are generated here, into the output dir, and the private halves are deleted before the
 # script exits. The release updater keys are never read: TAURI_SIGNING_* is cleared, and the
@@ -19,13 +23,17 @@
 #
 # Usage: scripts/ci/linux-native-acceptance/update-e2e-build.sh --out DIR --sidecars-from DEB
 #          [--from-version V] [--to-version V] [--port P] [--overlay-only]
-#   --overlay-only  write the keys' public halves and the two overlays, build nothing (any OS)
+#        scripts/ci/linux-native-acceptance/update-e2e-build.sh --plan-sidecars DIR
+#   --overlay-only   write the keys' public halves and the two overlays, build nothing (any OS)
+#   --plan-sidecars  DIR is an extracted release package (usr/bin/...): print where each sidecar
+#                    comes from ("release <name>" or "tree <name> <component id>") and stop;
+#                    exit 1 if one has no source (any OS)
 # Docs: docs/UPDATER_E2E.md. Runs in CI (.github/workflows/linux-native-acceptance.yml).
 set -euo pipefail
 unset TAURI_SIGNING_PRIVATE_KEY TAURI_SIGNING_PRIVATE_KEY_PATH TAURI_SIGNING_PRIVATE_KEY_PASSWORD
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../../.." && pwd)"
-OUT="" FROM_V=0.5.1 TO_V=0.5.2 PORT=18477 OVERLAY_ONLY=0 SIDECARS_DEB=""
+OUT="" FROM_V=0.5.1 TO_V=0.5.2 PORT=18477 OVERLAY_ONLY=0 SIDECARS_DEB="" PLAN_DIR=""
 # The sidecars the Linux release bundles (src-tauri/tauri.bundle-linux.conf.json externalBin).
 SIDECARS="$(python3 -I -c 'import json,sys; print(" ".join(p.split("/")[-1] for p in json.load(open(sys.argv[1]))["bundle"]["externalBin"]))' \
   "$(cd "$(dirname "${BASH_SOURCE[0]}")/../../.." && pwd)/src-tauri/tauri.bundle-linux.conf.json")"
@@ -37,10 +45,38 @@ while [ $# -gt 0 ]; do
     --port) PORT="$2"; shift 2 ;;
     --overlay-only) OVERLAY_ONLY=1; shift ;;
     --sidecars-from) SIDECARS_DEB="$2"; shift 2 ;;
-    -h|--help) sed -n '2,26p' "$0"; exit 0 ;;
+    --plan-sidecars) PLAN_DIR="$2"; shift 2 ;;
+    -h|--help) sed -n '2,34p' "$0"; exit 0 ;;
     *) echo "unknown argument: $1" >&2; exit 2 ;;
   esac
 done
+
+# Where each sidecar comes from, given an extracted release package: "release <name>" when the
+# package carries usr/bin/<name>; otherwise "tree <name> <id>" when release/components.json has a
+# `download`-kind component whose external_bin is binaries/<name>. Anything else is an error.
+plan_sidecars() { # extracted-dir
+  python3 -I - "$1" "$ROOT/release/components.json" $SIDECARS <<'PY2'
+import json, os, sys
+root, comps, names = sys.argv[1], sys.argv[2], sys.argv[3:]
+by_bin = {c.get("external_bin"): c for c in json.load(open(comps)).get("components", [])}
+bad = 0
+for n in names:
+    if os.path.isfile(os.path.join(root, "usr", "bin", n)):
+        print(f"release {n}")
+        continue
+    c = by_bin.get(f"binaries/{n}")
+    if c and (c.get("build") or {}).get("kind") == "download":
+        print(f"tree {n} {c['id']}")
+        continue
+    kind = (c.get("build") or {}).get("kind") if c else "no component"
+    print(f"the pinned release has no usr/bin/{n}, and it is not a download component ({kind}); "
+          "refusing to build it here", file=sys.stderr)
+    bad = 1
+sys.exit(bad)
+PY2
+}
+if [ -n "$PLAN_DIR" ]; then plan_sidecars "$PLAN_DIR"; exit $?; fi
+
 [ -n "$OUT" ] || { echo "--out DIR is required" >&2; exit 2; }
 mkdir -p "$OUT/keys" && chmod 0700 "$OUT/keys"
 OUT="$(cd "$OUT" && pwd)"
@@ -87,12 +123,19 @@ echo "overlays: $OUT/overlay-from.json $OUT/overlay-to.json (throwaway key $(bas
 TRIPLE="$(rustc -vV | sed -n 's/^host: //p')"
 SC_TMP="$(mktemp -d "$OUT/sidecars.XXXXXX")"
 dpkg-deb -x "$SIDECARS_DEB" "$SC_TMP"
-for n in $SIDECARS; do
-  [ -f "$SC_TMP/usr/bin/$n" ] || { echo "$SIDECARS_DEB has no usr/bin/$n" >&2; exit 1; }
-  install -m 0755 "$SC_TMP/usr/bin/$n" "$ROOT/src-tauri/binaries/$n-$TRIPLE"
-done
+PLAN="$(plan_sidecars "$SC_TMP")" || { echo "$SIDECARS_DEB: no source for every sidecar (above)" >&2; exit 1; }
+FROM_RELEASE="" FROM_TREE=""
+while read -r src n id; do
+  case "$src" in
+    release) install -m 0755 "$SC_TMP/usr/bin/$n" "$ROOT/src-tauri/binaries/$n-$TRIPLE"
+             FROM_RELEASE="$FROM_RELEASE $n" ;;
+    tree)    "$ROOT/scripts/build-component.sh" "$id" --target "$TRIPLE" --out-dir "$ROOT/src-tauri/binaries"
+             FROM_TREE="$FROM_TREE $n" ;;
+  esac
+done <<<"$PLAN"
 rm -rf -- "${SC_TMP:?}"
-echo "sidecars from $(dpkg-deb -f "$SIDECARS_DEB" Package Version | tr '\n' ' '): $SIDECARS"
+echo "sidecars from $(dpkg-deb -f "$SIDECARS_DEB" Package Version | tr '\n' ' '):$FROM_RELEASE"
+[ -z "$FROM_TREE" ] || echo "sidecars from the tree's pinned downloads (not in that release):$FROM_TREE"
 TARGET_DIR="${CARGO_TARGET_DIR:-$ROOT/target}"
 build() { # version overlay out
   local v="$1" conf="$2" out="$3" ai

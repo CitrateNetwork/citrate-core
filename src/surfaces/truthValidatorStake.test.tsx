@@ -36,6 +36,14 @@ import { createDemoProvider, type AgentContext, type ToolCall } from "../agent/h
 import { bridge } from "../bridge";
 import type { GrantStatus } from "../bridge/domains";
 import book from "../../src-tauri/addresses/40204.json";
+// The claim flows here run on a network whose book pins a claim target (the r1007 book): the
+// shipped TOK1B book pins none, so Claim is not offered there (claimAvailability.test.ts).
+vi.mock("../shell/claimAvailability", async (orig) => {
+  const real = await orig<typeof import("../shell/claimAvailability")>();
+  const r1007 = (await import("../fl/fixtures/r1007-book.json")).default as { addresses: Record<string, string | undefined> };
+  return { ...real, claimOnNetwork: (a?: Record<string, string | undefined>) => real.claimOnNetwork(a ?? r1007.addresses) };
+});
+
 
 const WEI = 10n ** 18n;
 // Contract v1.1 §1: the registry activation readings (isActive, validatorInfo.actEpoch, currentEpoch).
@@ -286,12 +294,39 @@ describe("V9 — captions name the real source and the address book", () => {
     expect(html).not.toContain("source · local node");
   });
 
+  // Since the TOK1B reroll the bundled book has no MembershipStakeVault or CitrateMemberSBT: S5
+  // offers no grant and its data-source line names the book's MemberSBTv2 (lead decision 2026-12-11).
   it("the grant step's data-source line uses the bundled address book", () => {
     const html = renderToStaticMarkup(<S5 store={stub} s={member({ s5: "idle" })} />);
     expect(html).not.toContain("0x0ace…267e");
     expect(html).not.toContain("0x7be0…a7c4");
-    expect(html).toContain(book.addresses.MembershipStakeVault.slice(0, 6));
-    expect(html).toContain(book.addresses.CitrateMemberSBT.slice(0, 6));
+    const a = book.addresses as Record<string, string | undefined>;
+    expect(a.MembershipStakeVault).toBeUndefined();
+    expect(a.CitrateMemberSBT).toBeUndefined();
+    expect(html).toContain('data-testid="s5-no-grant"');
+    expect(html).toContain("No membership grant on this network");
+    expect(html).toContain(a.MemberSBTv2!.slice(0, 6));
+    expect(html).not.toContain("Begin the ceremony");
+  });
+
+  it("on a book with the grant contracts (the r1007 book) the grant line names that book's addresses", async () => {
+    const r1007 = (await import("../fl/fixtures/r1007-book.json")).default as { addresses: Record<string, string> };
+    vi.resetModules();
+    vi.doMock("../../src-tauri/addresses/40204.json", () => ({ default: r1007 }));
+    const { S5: S5r1007 } = await import("../onboarding/Onboarding");
+    vi.doUnmock("../../src-tauri/addresses/40204.json");
+    const html = renderToStaticMarkup(<S5r1007 store={stub} s={member({ s5: "idle" })} />);
+    expect(html).toContain("Begin the ceremony");
+    expect(html).toContain(r1007.addresses.MembershipStakeVault.slice(0, 6));
+    expect(html).toContain(r1007.addresses.CitrateMemberSBT.slice(0, 6));
+  });
+
+  it("grantStepAvailable follows the book: both grant contracts, never a network name", async () => {
+    const { grantStepAvailable } = await import("../onboarding/Onboarding");
+    const r1007 = (await import("../fl/fixtures/r1007-book.json")).default as { addresses: Record<string, string> };
+    expect(grantStepAvailable(r1007)).toBe(true);
+    expect(grantStepAvailable(book as never)).toBe(false);
+    expect(grantStepAvailable({ addresses: { ...r1007.addresses, CitrateMemberSBT: undefined as never } })).toBe(false);
   });
 });
 

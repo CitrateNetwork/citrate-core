@@ -278,6 +278,8 @@ l2 src-tauri/src/contract_compile*.rs
 l2 src-tauri/src/node_mcp_tools_deploy*.rs
 l2 components/**
 l2 kit/src/ceremony.rs
+# L2-WP06b (money path, owner merge): the durable per-wallet nonce allocator and its tests (L0-WP10v).
+l2 kit/src/nonce_alloc*.rs
 l2 src/shell/slices/ceremony.ts
 l2 src/agent/hic*
 l2 src/agent/contractForge*

@@ -5,6 +5,12 @@ use super::*;
 use std::collections::BTreeSet;
 use std::sync::Mutex;
 
+// The keychain services of the flavour under test (kit/src/flavor.rs): "ai.citrate.core" and
+// "ai.citrate.core.custody" in a release build (pinned by kit flavor_tests), the ".devnet" ones
+// in a devnet QA build, so the delete-my-data plan is checked against the services it really uses.
+const SVC: &str = citrate_core_kit::flavor::KEYRING_SERVICE;
+const CUSTODY_SVC: &str = citrate_core_kit::flavor::CUSTODY_KEYRING_SERVICE;
+
 fn tmp_root(tag: &str) -> std::path::PathBuf {
     use rand::RngCore;
     let mut r = [0u8; 8];
@@ -174,7 +180,7 @@ fn a_data_dir_not_named_for_this_app_plans_nothing_there() {
 
 #[test]
 fn keychain_list_is_core_owned_and_never_touches_the_shared_custody_accounts() {
-    let kc = FakeKeychain::with(&[("ai.citrate.core", "node-storage-key")]);
+    let kc = FakeKeychain::with(&[(SVC, "node-storage-key")]);
     let plan = build_plan(
         &AppRoots {
             data_dir: tmp_root("kc").join(BUNDLE_ID),
@@ -185,7 +191,7 @@ fn keychain_list_is_core_owned_and_never_touches_the_shared_custody_accounts() {
     );
     for k in &plan.keychain {
         assert!(
-            !(k.service == "ai.citrate.core" && k.account.starts_with("custody-")),
+            !(k.service == SVC && k.account.starts_with("custody-")),
             "the legacy service's custody accounts belong to another app: {k:?}"
         );
     }
@@ -199,7 +205,7 @@ fn keychain_list_is_core_owned_and_never_touches_the_shared_custody_accounts() {
     let wallet: Vec<_> = plan
         .keychain
         .iter()
-        .filter(|k| k.service == "ai.citrate.core.custody")
+        .filter(|k| k.service == CUSTODY_SVC)
         .collect();
     assert_eq!(wallet.len(), 4);
     assert!(wallet.iter().all(|k| k.action == Action::Keep));
@@ -209,7 +215,7 @@ fn keychain_list_is_core_owned_and_never_touches_the_shared_custody_accounts() {
 fn a_custom_default_ai_provider_is_listed_and_a_malformed_id_is_not() {
     let kc = FakeKeychain::default();
     kc.texts.lock().unwrap().push((
-        "ai.citrate.core".into(),
+        SVC.into(),
         "ai-default".into(),
         "my-local".into(),
     ));
@@ -224,7 +230,7 @@ fn a_custom_default_ai_provider_is_listed_and_a_malformed_id_is_not() {
     assert!(plan.keychain.iter().any(|k| k.account == "ai-my-local"));
     let kc2 = FakeKeychain::default();
     kc2.texts.lock().unwrap().push((
-        "ai.citrate.core".into(),
+        SVC.into(),
         "ai-default".into(),
         "../custody-master-key".into(),
     ));
@@ -239,7 +245,7 @@ fn a_custom_default_ai_provider_is_listed_and_a_malformed_id_is_not() {
     assert!(plan2
         .keychain
         .iter()
-        .all(|k| !k.account.contains("custody") || k.service == "ai.citrate.core.custody"));
+        .all(|k| !k.account.contains("custody") || k.service == CUSTODY_SVC));
 }
 
 #[test]
@@ -301,10 +307,10 @@ fn execute_deletes_exactly_the_planned_items() {
     let base = tmp_root("exec");
     let roots = layout(&base);
     let kc = FakeKeychain::with(&[
-        ("ai.citrate.core", "node-storage-key"),
-        ("ai.citrate.core", "memory-store-key"),
-        ("ai.citrate.core.custody", "custody-master-key"),
-        ("ai.citrate.core", "custody-master-key"), // another app's: must survive
+        (SVC, "node-storage-key"),
+        (SVC, "memory-store-key"),
+        (CUSTODY_SVC, "custody-master-key"),
+        (SVC, "custody-master-key"), // another app's: must survive
     ]);
     let plan = build_plan(
         &roots,
@@ -321,13 +327,13 @@ fn execute_deletes_exactly_the_planned_items() {
     assert!(!roots.data_dir.join("config.json").exists());
     assert!(!roots.data_dir.join("node").exists());
     assert!(!roots.others[0].0.join("c.bin").exists());
-    assert!(!kc.has("ai.citrate.core", "node-storage-key"));
-    assert!(!kc.has("ai.citrate.core", "memory-store-key"));
-    assert!(kc.has("ai.citrate.core.custody", "custody-master-key"));
-    assert!(kc.has("ai.citrate.core", "custody-master-key"));
+    assert!(!kc.has(SVC, "node-storage-key"));
+    assert!(!kc.has(SVC, "memory-store-key"));
+    assert!(kc.has(CUSTODY_SVC, "custody-master-key"));
+    assert!(kc.has(SVC, "custody-master-key"));
     assert!(report
         .keychain_deleted
-        .contains(&"ai.citrate.core/node-storage-key".to_string()));
+        .contains(&format!("{SVC}/node-storage-key")));
     std::fs::remove_dir_all(&base).unwrap();
 }
 
@@ -336,8 +342,8 @@ fn execute_with_wallet_removes_the_vault_and_its_keys() {
     let base = tmp_root("wallet");
     let roots = layout(&base);
     let kc = FakeKeychain::with(&[
-        ("ai.citrate.core.custody", "custody-master-key"),
-        ("ai.citrate.core.custody", "custody-auto-passphrase"),
+        (CUSTODY_SVC, "custody-master-key"),
+        (CUSTODY_SVC, "custody-auto-passphrase"),
     ]);
     let plan = build_plan(
         &roots,
@@ -350,8 +356,8 @@ fn execute_with_wallet_removes_the_vault_and_its_keys() {
     let report = execute_plan(&plan, &kc);
     assert!(report.failed.is_empty(), "{:?}", report.failed);
     assert!(!roots.data_dir.join("custody.enc").exists());
-    assert!(!kc.has("ai.citrate.core.custody", "custody-master-key"));
-    assert!(!kc.has("ai.citrate.core.custody", "custody-auto-passphrase"));
+    assert!(!kc.has(CUSTODY_SVC, "custody-master-key"));
+    assert!(!kc.has(CUSTODY_SVC, "custody-auto-passphrase"));
     std::fs::remove_dir_all(&base).unwrap();
 }
 
@@ -378,7 +384,7 @@ fn a_symlink_inside_app_data_is_removed_without_following_it() {
 fn keychain_failures_are_reported_not_hidden() {
     let base = tmp_root("kcfail");
     let roots = layout(&base);
-    let up = FakeKeychain::with(&[("ai.citrate.core", "node-storage-key")]);
+    let up = FakeKeychain::with(&[(SVC, "node-storage-key")]);
     let plan = build_plan(&roots, &up, DeleteOptions::default());
     let down = FakeKeychain {
         down: true,
@@ -388,7 +394,7 @@ fn keychain_failures_are_reported_not_hidden() {
     assert!(report
         .keychain_failed
         .iter()
-        .any(|f| f.item == "ai.citrate.core/node-storage-key"));
+        .any(|f| f.item == format!("{SVC}/node-storage-key")));
     std::fs::remove_dir_all(&base).unwrap();
 }
 
@@ -487,7 +493,7 @@ fn mcp_server_env_items_are_listed_and_deleted_with_local_data() {
 fn the_sealed_group_history_key_is_listed_and_deleted() {
     let account = crate::lanes::l4::groups_history::KEY_ACCOUNT;
     assert_eq!(account, "groups-history-key-v1");
-    let kc = FakeKeychain::with(&[("ai.citrate.core", account)]);
+    let kc = FakeKeychain::with(&[(SVC, account)]);
     // The sealed files sit in the data dir's groups-history folder, which goes with the rest.
     let data = tmp_root("gh").join(BUNDLE_ID);
     let folder = data.join("groups-history");
@@ -505,11 +511,11 @@ fn the_sealed_group_history_key_is_listed_and_deleted() {
     let k = plan
         .keychain
         .iter()
-        .find(|k| k.service == "ai.citrate.core" && k.account == account)
+        .find(|k| k.service == SVC && k.account == account)
         .unwrap_or_else(|| panic!("the group history key is not in the plan: {:#?}", plan.keychain));
     assert_eq!(k.present, Some(true));
     assert_eq!(k.action, Action::Delete);
     let report = execute_plan(&plan, &kc);
-    assert!(!kc.has("ai.citrate.core", account), "the key survived the delete: {report:?}");
+    assert!(!kc.has(SVC, account), "the key survived the delete: {report:?}");
     assert!(!folder.exists(), "the sealed history folder survived the delete: {report:?}");
 }

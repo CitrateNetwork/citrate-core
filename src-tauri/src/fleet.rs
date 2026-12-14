@@ -704,7 +704,7 @@ pub fn build_hints(bound: &[SocketAddr]) -> Vec<String> {
 }
 
 /// The primary LAN address: the local end of a UDP "connect" (sends no packet).
-fn primary_lan_ip() -> Option<IpAddr> {
+pub(crate) fn primary_lan_ip() -> Option<IpAddr> {
     let s = UdpSocket::bind("0.0.0.0:0").ok()?;
     s.connect("192.0.2.1:9").ok()?;
     let ip = s.local_addr().ok()?.ip();

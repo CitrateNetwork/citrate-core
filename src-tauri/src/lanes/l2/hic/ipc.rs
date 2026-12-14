@@ -11,9 +11,12 @@
 //! approval event carries a summary and a deep link (`citrate://approvals/<id>`) and never an
 //! approve or reject action: a notification built from it can only open the approval (F-13).
 //!
-//! The kill switch [`hic_stop_all`] marks every known session quarantined and stops the Hermes
-//! sidecar, which ends every agent session it runs (L1 has no per-session stop yet; when the ACP
-//! host lands, its sessions are stopped through the same [`SessionStopper`]).
+//! The kill switch [`hic_stop_all`] ends every agent session the app runs and marks every known
+//! session quarantined: first the ACP host's sessions ([`AgentSessionStopper`], L1), whose Core MCP
+//! gateway bearers are revoked before any process stops, then the Hermes sidecar
+//! ([`SessionStopper`]), whose node MCP connect token is revoked with it. Each half runs whatever
+//! the other did, and the switch fails closed: a session it cannot confirm stopped is still marked
+//! X and is reported as a failure, never as stopped.
 
 use serde::Serialize;
 
@@ -93,10 +96,15 @@ pub struct HicDefaultView {
 #[serde(rename_all = "camelCase")]
 pub struct StopAllView {
     /// Sessions this stop marked X: every session with a level of its own and every running
-    /// session the stopper named.
+    /// session a stopper named.
     pub stopped_sessions: usize,
-    /// Running sessions the stopper stopped, or `None` when it cannot list them (core #1007).
+    /// Running Hermes sessions stopped, or `None` when Hermes cannot list them (core #1007).
     pub live_stopped: Option<usize>,
+    /// ACP agent sessions stopped and confirmed ended.
+    pub agent_sessions_stopped: usize,
+    /// ACP agent sessions (or starts in flight) not confirmed stopped: marked X, their bearers
+    /// revoked, and named in `error`.
+    pub unconfirmed: Vec<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub error: Option<String>,
 }
@@ -171,11 +179,145 @@ pub trait HicEvents {
     fn approval_requested(&self, ev: &HicApprovalRequested);
 }
 
-/// What stops every agent session (the Hermes sidecar in production).
+/// What stops every Hermes session (the Hermes sidecar in production).
 pub trait SessionStopper {
     /// Stops every running agent session. `Ok(Some(ids))` names the sessions it stopped, so they
     /// are marked X even without a level of their own; `Ok(None)` when it cannot list them.
     fn stop_all_sessions(&self) -> Result<Option<Vec<String>>, String>;
+}
+
+/// What stopping every ACP agent session did (L1's ACP host in production).
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct AgentSessionsStopped {
+    /// Sessions (`<agent id>:<ACP session id>`) whose agent was stopped and seen to exit.
+    pub stopped: Vec<String>,
+    /// Further sessions stopped and confirmed ended that the host counted without naming them
+    /// (L1's `stop_all_agent_sessions` answers each agent with a count).
+    pub unnamed: usize,
+    /// Sessions, or agents with a session or start in flight, not confirmed stopped. Their bearers
+    /// are revoked anyway.
+    pub unconfirmed: Vec<String>,
+    /// Core MCP gateway bearers that still verify after the stop (anything but 0 is a failure).
+    pub bearers_left: usize,
+}
+
+/// What stops every ACP agent session: revokes every Core MCP gateway bearer, then stops each
+/// session and every start in flight, then checks that none is left. A stop, not a ban.
+pub trait AgentSessionStopper {
+    fn stop_all_agent_sessions(&self) -> AgentSessionsStopped;
+}
+
+/// Both halves of the kill switch's stop, before anything is marked.
+struct AgentsStopped {
+    hermes: Option<Vec<String>>,
+    acp: AgentSessionsStopped,
+    errors: Vec<String>,
+}
+
+impl AgentsStopped {
+    /// Every session to mark X: the Hermes sessions named, and every ACP session stopped or not
+    /// confirmed stopped. An entry that names an agent but no session (no `:`) is reported, never
+    /// written as a session's level.
+    fn to_mark(&self) -> Vec<String> {
+        let mut v = self.hermes.clone().unwrap_or_default();
+        v.extend(
+            self.acp
+                .stopped
+                .iter()
+                .chain(&self.acp.unconfirmed)
+                .filter(|s| s.contains(':'))
+                .cloned(),
+        );
+        v
+    }
+
+    /// ACP sessions stopped and confirmed ended, named or counted.
+    fn acp_stopped(&self) -> usize {
+        self.acp.stopped.len() + self.acp.unnamed
+    }
+}
+
+/// Stops every agent: the ACP sessions first (their bearers go before any process does), then
+/// Hermes. Each half runs whatever the other did, a panic included; every failure is reported.
+fn stop_every_agent(hermes: &dyn SessionStopper, acp: &dyn AgentSessionStopper) -> AgentsStopped {
+    use std::panic::{catch_unwind, AssertUnwindSafe};
+    let mut errors = Vec::new();
+    let acp_out =
+        catch_unwind(AssertUnwindSafe(|| acp.stop_all_agent_sessions())).unwrap_or_else(|_| {
+            errors.push(
+                "the ACP agent sessions could not be stopped (their stop failed); \
+                 stop each agent from its card or quit Citrate Core"
+                    .to_string(),
+            );
+            AgentSessionsStopped::default()
+        });
+    if !acp_out.unconfirmed.is_empty() {
+        errors.push(format!(
+            "{} agent session(s) not confirmed stopped (their Core bearers are revoked): {}",
+            acp_out.unconfirmed.len(),
+            acp_out.unconfirmed.join(", ")
+        ));
+    }
+    if acp_out.bearers_left > 0 {
+        errors.push(format!(
+            "{} Core MCP gateway bearer(s) still verify after stop all",
+            acp_out.bearers_left
+        ));
+    }
+    let hermes_out = match catch_unwind(AssertUnwindSafe(|| hermes.stop_all_sessions())) {
+        Ok(Ok(live)) => live,
+        Ok(Err(e)) => {
+            errors.push(e);
+            None
+        }
+        Err(_) => {
+            errors.push("Hermes could not be stopped (its stop failed)".to_string());
+            None
+        }
+    };
+    AgentsStopped {
+        hermes: hermes_out,
+        acp: acp_out,
+        errors,
+    }
+}
+
+/// `hic_stop_all` when the level store cannot be opened: every agent is still stopped (the switch
+/// is unconditional) and nothing is marked; `store_error` and every stop failure are reported.
+pub fn stop_agents_only(
+    hermes: &dyn SessionStopper,
+    acp: &dyn AgentSessionStopper,
+    store_error: String,
+) -> StopAllView {
+    let a = stop_every_agent(hermes, acp);
+    let agent_sessions_stopped = a.acp_stopped();
+    let error = std::iter::once(store_error)
+        .chain(a.errors)
+        .collect::<Vec<_>>()
+        .join("; ");
+    StopAllView {
+        stopped_sessions: 0,
+        live_stopped: a.hermes.as_ref().map(Vec::len),
+        agent_sessions_stopped,
+        unconfirmed: a.acp.unconfirmed,
+        error: Some(error),
+    }
+}
+
+/// The Hermes half: revoke Hermes's node MCP connect token first (credentials go before
+/// processes, as on the ACP side, so a stop that fails or panics cannot leave it live; a later
+/// start mints a new one), then `stop`, then check it is no longer started.
+pub fn hermes_stop_then_revoke(
+    stop: impl FnOnce() -> Result<(), String>,
+    still_started: impl FnOnce() -> bool,
+    revoke_token: impl FnOnce(),
+) -> Result<Option<Vec<String>>, String> {
+    revoke_token();
+    stop()?;
+    if still_started() {
+        return Err("Hermes is still running after stop all".into());
+    }
+    Ok(None)
 }
 
 /// The view of one session (or, with `None`, of a session with no level of its own).
@@ -290,18 +432,16 @@ pub fn stop_all(
     rec: &dyn ChangeRecorder,
     events: &dyn HicEvents,
     stopper: &dyn SessionStopper,
+    acp: &dyn AgentSessionStopper,
     now_ms: u64,
 ) -> StopAllView {
-    let (live, stop_error) = match stopper.stop_all_sessions() {
-        Ok(live) => (live, None),
-        Err(e) => (None, Some(e)),
-    };
+    let agents = stop_every_agent(stopper, acp);
     let StopAll {
         quarantined,
         default_withdrawn,
         store_error,
         record_error,
-    } = store.stop_all(now_ms, rec, live.as_deref().unwrap_or(&[]));
+    } = store.stop_all(now_ms, rec, &agents.to_mark());
     for (s, before) in &quarantined {
         events.quarantined(&QuarantinedEvent {
             session_id: s.clone(),
@@ -324,13 +464,17 @@ pub fn stop_all(
             by: "quarantine",
         });
     }
-    let error = [store_error, record_error, stop_error]
+    let agent_sessions_stopped = agents.acp_stopped();
+    let error = [store_error, record_error]
         .into_iter()
         .flatten()
+        .chain(agents.errors)
         .collect::<Vec<_>>();
     StopAllView {
         stopped_sessions: quarantined.len(),
-        live_stopped: live.as_ref().map(Vec::len),
+        live_stopped: agents.hermes.as_ref().map(Vec::len),
+        agent_sessions_stopped,
+        unconfirmed: agents.acp.unconfirmed,
         error: (!error.is_empty()).then(|| error.join("; ")),
     }
 }
@@ -366,12 +510,89 @@ struct HermesStopper<'a>(&'a tauri::AppHandle);
 
 impl SessionStopper for HermesStopper<'_> {
     /// The Hermes sidecar stops as a whole; it does not list its sessions to Core yet (the L1
-    /// session list), so the running sessions are not named.
+    /// session list), so the running sessions are not named. Its node MCP connect token is
+    /// revoked whatever the stop did.
     fn stop_all_sessions(&self) -> Result<Option<Vec<String>>, String> {
+        use tauri::Manager;
+        let revoke = || {
+            if let Some(node) = self.0.try_state::<crate::node_mcp::NodeMcpState>() {
+                node.revoke_hermes_tokens();
+            }
+        };
         match crate::hermes::existing_manager() {
-            Some(_) => crate::hermes::hermes_stop_sync(self.0.clone()).map(|()| None),
-            None => Ok(Some(Vec::new())),
+            Some(m) => hermes_stop_then_revoke(
+                || crate::hermes::hermes_stop_sync(self.0.clone()),
+                || m.is_started(),
+                revoke,
+            ),
+            None => {
+                revoke();
+                Ok(Some(Vec::new()))
+            }
         }
+    }
+}
+
+/// What the ACP host's stop did, from L1's answers: `first` is the stop
+/// (`agent_runtime_ipc::stop_all_agent_sessions`: each agent with the session keys it stopped,
+/// bearers revoked), `second` the same stop run again at once. A session key the second pass
+/// stopped outlived the first stop (a start that raced it): not confirmed stopped, and marked X
+/// all the same. An agent the second pass found with no session key had only a start in flight:
+/// reported by its agent id. `bearers` revokes an agent's remaining Core MCP gateway bearers and
+/// answers how many it found; any is a failure. Fails closed: only a key stopped by the first pass
+/// and not found again counts as stopped.
+pub fn acp_outcome(
+    first: Vec<(String, Vec<String>)>,
+    second: Vec<(String, Vec<String>)>,
+    mut bearers: impl FnMut(&str) -> usize,
+) -> AgentSessionsStopped {
+    let again: std::collections::BTreeSet<&str> = second
+        .iter()
+        .flat_map(|(_, keys)| keys.iter().map(String::as_str))
+        .collect();
+    let stopped = first
+        .iter()
+        .flat_map(|(_, keys)| keys.iter())
+        .filter(|k| !again.contains(k.as_str()))
+        .cloned()
+        .collect();
+    let mut unconfirmed = Vec::new();
+    for (a, keys) in &second {
+        if keys.is_empty() {
+            unconfirmed.push(a.clone());
+        } else {
+            unconfirmed.extend(keys.iter().cloned());
+        }
+    }
+    let mut checked = std::collections::BTreeSet::new();
+    let mut bearers_left = 0;
+    for (a, _) in first.iter().chain(&second) {
+        if checked.insert(a.as_str()) {
+            bearers_left += bearers(a);
+        }
+    }
+    AgentSessionsStopped {
+        stopped,
+        unnamed: 0,
+        unconfirmed,
+        bearers_left,
+    }
+}
+
+/// The ACP host's stop of every agent session (L1, `agent_runtime_ipc.rs`): each live session and
+/// start in flight ends and its Core MCP gateway bearer is revoked; a second pass and a bearer
+/// recheck confirm it ([`acp_outcome`]).
+struct AcpStopper;
+
+impl AgentSessionStopper for AcpStopper {
+    fn stop_all_agent_sessions(&self) -> AgentSessionsStopped {
+        let first = crate::hermes::agent_runtime::stop_all_agent_sessions();
+        let second = crate::hermes::agent_runtime::stop_all_agent_sessions();
+        acp_outcome(
+            first,
+            second,
+            crate::lanes::l1::gateway_sessions::release_agent,
+        )
     }
 }
 
@@ -482,7 +703,8 @@ pub async fn hic_default_set_confirm(
 }
 
 /// **hic_stop_all**: the kill switch (04 section 5): immediate, unconditional, recorded.
-/// Data source: the Hermes sidecar (stopped first), then the level store
+/// Data source: the ACP host's live session registry and Core MCP gateway bearers
+/// (`agent_runtime_ipc`) and the Hermes sidecar (all stopped first), then the level store
 /// `<app data>/agent/hic-levels.json` ([`LevelStore`]); records to core's HIC outbox.
 #[tauri::command]
 pub async fn hic_stop_all(app: tauri::AppHandle) -> Result<StopAllView, String> {
@@ -492,23 +714,11 @@ pub async fn hic_stop_all(app: tauri::AppHandle) -> Result<StopAllView, String> 
             &AppRecorder(&app),
             &AppEvents(&app),
             &HermesStopper(&app),
+            &AcpStopper,
             now_ms(),
         )),
         // No store path: still stop every agent process (the switch is unconditional).
-        Err(e) => {
-            let (live, stop) = match HermesStopper(&app).stop_all_sessions() {
-                Ok(live) => (live, None),
-                Err(s) => (None, Some(s)),
-            };
-            Ok(StopAllView {
-                stopped_sessions: 0,
-                live_stopped: live.as_ref().map(Vec::len),
-                error: Some(match stop {
-                    Some(s) => format!("{e}; {s}"),
-                    None => e,
-                }),
-            })
-        }
+        Err(e) => Ok(stop_agents_only(&HermesStopper(&app), &AcpStopper, e)),
     })
     .await
 }

@@ -4,8 +4,9 @@ use std::sync::Mutex;
 
 use super::engine::ApprovalRoute;
 use super::ipc::{
-    approval_requested, default_set_confirm, default_view, level_view, lower_confirm,
-    raise_control, stop_all, valid_approval_id, HicApprovalRequested, HicEvents, LevelChangedEvent,
+    acp_outcome, approval_requested, default_set_confirm, default_view, hermes_stop_then_revoke,
+    level_view, lower_confirm, raise_control, stop_agents_only, stop_all, valid_approval_id,
+    AgentSessionStopper, AgentSessionsStopped, HicApprovalRequested, HicEvents, LevelChangedEvent,
     QuarantinedEvent, SessionStopper, APPROVAL_LINK_PREFIX, EVENT_APPROVAL_REQUESTED,
     EVENT_LEVEL_CHANGED, EVENT_QUARANTINED,
 };
@@ -237,7 +238,7 @@ fn stop_all_marks_running_sessions_without_a_level_of_their_own() {
         fail: false,
         live: Some(vec!["s1".into(), "live-a".into(), "bad id!".into()]),
     };
-    let v = stop_all(&s, &rec, &ev, &stopper, NOW + 3);
+    let v = stop_all(&s, &rec, &ev, &stopper, &NoAcp, NOW + 3);
     assert_eq!(v.error, None);
     assert_eq!(v.stopped_sessions, 2, "s1 and live-a are now X");
     assert_eq!(
@@ -266,7 +267,10 @@ fn stop_all_marks_running_sessions_without_a_level_of_their_own() {
         fail: false,
         live: None,
     };
-    assert_eq!(stop_all(&s, &rec, &ev, &none, NOW + 4).live_stopped, None);
+    assert_eq!(
+        stop_all(&s, &rec, &ev, &none, &NoAcp, NOW + 4).live_stopped,
+        None
+    );
 }
 
 #[test]
@@ -286,7 +290,7 @@ fn stop_all_quarantines_every_session_and_records_it() {
         fail: false,
         live: None,
     };
-    let v = stop_all(&s, &rec, &ev, &stopper, NOW + 4);
+    let v = stop_all(&s, &rec, &ev, &stopper, &NoAcp, NOW + 4);
     assert_eq!(v.stopped_sessions, 2);
     assert_eq!(v.error, None);
     assert_eq!(*stopper.calls.lock().unwrap_or_else(|e| e.into_inner()), 1);
@@ -332,7 +336,7 @@ fn stop_all_quarantines_every_session_and_records_it() {
     );
     // A second stop all marks nothing new: no level change for an already quarantined session.
     let before = changed.len();
-    stop_all(&s, &rec, &ev, &stopper, NOW + 6);
+    stop_all(&s, &rec, &ev, &stopper, &NoAcp, NOW + 6);
     assert_eq!(
         ev.changed.lock().unwrap_or_else(|e| e.into_inner()).len(),
         before
@@ -382,7 +386,7 @@ fn stop_all_is_unconditional() {
         fail: true,
         live: None,
     };
-    let v = stop_all(&s, &Rec::failing(), &ev, &stopper, NOW);
+    let v = stop_all(&s, &Rec::failing(), &ev, &stopper, &NoAcp, NOW);
     assert_eq!(*stopper.calls.lock().unwrap_or_else(|e| e.into_inner()), 1);
     let err = v.error.expect("reported");
     assert!(err.contains("outbox") && err.contains("Hermes"), "{err}");
@@ -399,7 +403,10 @@ fn stop_all_is_unconditional() {
         fail: false,
         live: None,
     };
-    assert_eq!(stop_all(&off, &Rec::default(), &ev, &ok, NOW).error, None);
+    assert_eq!(
+        stop_all(&off, &Rec::default(), &ev, &ok, &NoAcp, NOW).error,
+        None
+    );
     assert_eq!(*ok.calls.lock().unwrap_or_else(|e| e.into_inner()), 1);
 }
 
@@ -434,7 +441,7 @@ fn stop_all_stops_the_agents_before_it_touches_the_store() {
         rec: &rec,
         seen: Mutex::new(Vec::new()),
     };
-    let v = stop_all(&s, &rec, &ev, &stopper, NOW + 4);
+    let v = stop_all(&s, &rec, &ev, &stopper, &NoAcp, NOW + 4);
     assert_eq!(v.error, None);
     assert_eq!(
         *stopper.seen.lock().unwrap_or_else(|e| e.into_inner()),
@@ -464,7 +471,7 @@ fn stop_all_announces_nothing_it_could_not_save() {
         fail: false,
         live: None,
     };
-    let v = stop_all(&broken, &rec2, &ev2, &stopper, NOW + 5);
+    let v = stop_all(&broken, &rec2, &ev2, &stopper, &NoAcp, NOW + 5);
     assert_eq!(*stopper.calls.lock().unwrap_or_else(|e| e.into_inner()), 1);
     assert!(v.error.is_some(), "the store error is reported");
     assert_eq!(v.stopped_sessions, 0);
@@ -482,4 +489,430 @@ fn stop_all_announces_nothing_it_could_not_save() {
     assert_eq!(std::fs::read(s.file()).expect("file"), before);
     assert_eq!(level_view(&s, Some("s1")).level, HicLevel::ApproveEach);
     assert_eq!(level_view(&s, Some("new")).level, HicLevel::Sandboxed);
+}
+
+// ---- the kill switch ends every agent, ACP agents included (L2-WP04, 04 section 5) ----
+
+/// No ACP agent session runs (the tests above are about the Hermes half and the store).
+struct NoAcp;
+
+impl AgentSessionStopper for NoAcp {
+    fn stop_all_agent_sessions(&self) -> AgentSessionsStopped {
+        AgentSessionsStopped::default()
+    }
+}
+
+/// An ACP host's stop that answers `out` and notes its call in `order`.
+struct Acp<'a> {
+    out: AgentSessionsStopped,
+    order: &'a Mutex<Vec<&'static str>>,
+    panics: bool,
+}
+
+impl AgentSessionStopper for Acp<'_> {
+    fn stop_all_agent_sessions(&self) -> AgentSessionsStopped {
+        self.order
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .push("acp");
+        if self.panics {
+            panic!("the ACP host's registry is poisoned");
+        }
+        self.out.clone()
+    }
+}
+
+/// A Hermes stop that notes its call in `order`.
+struct Hermes<'a> {
+    fail: bool,
+    order: &'a Mutex<Vec<&'static str>>,
+}
+
+impl SessionStopper for Hermes<'_> {
+    fn stop_all_sessions(&self) -> Result<Option<Vec<String>>, String> {
+        self.order
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .push("hermes");
+        if self.fail {
+            Err("Hermes did not stop".into())
+        } else {
+            Ok(None)
+        }
+    }
+}
+
+fn acp_out(stopped: &[&str], unconfirmed: &[&str], bearers_left: usize) -> AgentSessionsStopped {
+    AgentSessionsStopped {
+        stopped: stopped.iter().map(|s| s.to_string()).collect(),
+        unconfirmed: unconfirmed.iter().map(|s| s.to_string()).collect(),
+        bearers_left,
+        ..Default::default()
+    }
+}
+
+fn order(o: &Mutex<Vec<&'static str>>) -> Vec<&'static str> {
+    o.lock().unwrap_or_else(|e| e.into_inner()).clone()
+}
+
+#[test]
+fn stop_all_ends_every_acp_session_as_well_as_hermes() {
+    let s = LevelStore::new(tmp("stop-acp"));
+    let rec = Rec::default();
+    let ev = Events::default();
+    let o = Mutex::new(Vec::new());
+    let acp = Acp {
+        out: acp_out(&["claude:a1", "codex:b2"], &[], 0),
+        order: &o,
+        panics: false,
+    };
+    let v = stop_all(
+        &s,
+        &rec,
+        &ev,
+        &Hermes {
+            fail: false,
+            order: &o,
+        },
+        &acp,
+        NOW,
+    );
+    assert_eq!(v.error, None);
+    // The ACP half runs first: it revokes every Core MCP gateway bearer before any process stops.
+    assert_eq!(order(&o), ["acp", "hermes"]);
+    assert_eq!(v.agent_sessions_stopped, 2);
+    assert!(v.unconfirmed.is_empty());
+    assert_eq!(v.stopped_sessions, 2, "both ACP sessions are marked X");
+    let json = serde_json::to_value(&v).expect("json");
+    assert_eq!(json["agentSessionsStopped"], 2);
+    assert_eq!(json["unconfirmed"], serde_json::json!([]));
+    for id in ["claude:a1", "codex:b2"] {
+        assert_eq!(
+            level_view(&s, Some(id)).level,
+            HicLevel::Quarantined,
+            "{id}"
+        );
+    }
+}
+
+#[test]
+fn stop_all_fails_closed_when_an_acp_session_is_not_confirmed_stopped() {
+    let s = LevelStore::new(tmp("stop-acp-unconfirmed"));
+    let rec = Rec::default();
+    let ev = Events::default();
+    let o = Mutex::new(Vec::new());
+    let acp = Acp {
+        out: acp_out(&["claude:a1"], &["codex:b2"], 0),
+        order: &o,
+        panics: false,
+    };
+    let v = stop_all(
+        &s,
+        &rec,
+        &ev,
+        &Hermes {
+            fail: false,
+            order: &o,
+        },
+        &acp,
+        NOW,
+    );
+    let err = v.error.expect("an unconfirmed stop is a failure");
+    assert!(
+        err.contains("codex:b2") && err.contains("not confirmed stopped"),
+        "{err}"
+    );
+    assert_eq!(v.unconfirmed, ["codex:b2"]);
+    assert_eq!(v.agent_sessions_stopped, 1);
+    // Marked X all the same: resuming it by id keeps it quarantined.
+    for id in ["claude:a1", "codex:b2"] {
+        assert_eq!(
+            level_view(&s, Some(id)).level,
+            HicLevel::Quarantined,
+            "{id}"
+        );
+    }
+    assert_eq!(
+        rec.kinds().last().map(String::as_str),
+        Some(KIND_QUARANTINE)
+    );
+}
+
+#[test]
+fn stop_all_reports_a_gateway_bearer_that_still_verifies() {
+    let s = LevelStore::new(tmp("stop-acp-bearer"));
+    let o = Mutex::new(Vec::new());
+    let acp = Acp {
+        out: acp_out(&["claude:a1"], &[], 1),
+        order: &o,
+        panics: false,
+    };
+    let v = stop_all(
+        &s,
+        &Rec::default(),
+        &Events::default(),
+        &Hermes {
+            fail: false,
+            order: &o,
+        },
+        &acp,
+        NOW,
+    );
+    let err = v.error.expect("a bearer left is a failure");
+    assert!(err.contains("1 Core MCP gateway bearer"), "{err}");
+}
+
+#[test]
+fn each_half_of_the_stop_runs_whatever_the_other_did() {
+    // Hermes fails: the ACP sessions are still stopped and marked, and both are reported.
+    let s = LevelStore::new(tmp("stop-halves"));
+    let o = Mutex::new(Vec::new());
+    let acp = Acp {
+        out: acp_out(&["claude:a1"], &[], 0),
+        order: &o,
+        panics: false,
+    };
+    let v = stop_all(
+        &s,
+        &Rec::default(),
+        &Events::default(),
+        &Hermes {
+            fail: true,
+            order: &o,
+        },
+        &acp,
+        NOW,
+    );
+    assert_eq!(order(&o), ["acp", "hermes"]);
+    assert!(v.error.expect("reported").contains("Hermes did not stop"));
+    assert_eq!(
+        level_view(&s, Some("claude:a1")).level,
+        HicLevel::Quarantined
+    );
+    // The ACP stop panics: Hermes is still stopped and the failure is reported, never a success.
+    let s2 = LevelStore::new(tmp("stop-halves-panic"));
+    let o2 = Mutex::new(Vec::new());
+    let boom = Acp {
+        out: AgentSessionsStopped::default(),
+        order: &o2,
+        panics: true,
+    };
+    let v2 = stop_all(
+        &s2,
+        &Rec::default(),
+        &Events::default(),
+        &Hermes {
+            fail: false,
+            order: &o2,
+        },
+        &boom,
+        NOW,
+    );
+    assert_eq!(order(&o2), ["acp", "hermes"]);
+    let err = v2.error.expect("reported");
+    assert!(err.contains("agent sessions could not be stopped"), "{err}");
+}
+
+#[test]
+fn without_a_level_store_stop_all_still_ends_every_agent() {
+    let o = Mutex::new(Vec::new());
+    let acp = Acp {
+        out: acp_out(&["claude:a1"], &["codex:b2"], 0),
+        order: &o,
+        panics: false,
+    };
+    let v = stop_agents_only(
+        &Hermes {
+            fail: false,
+            order: &o,
+        },
+        &acp,
+        "no app data folder".into(),
+    );
+    assert_eq!(order(&o), ["acp", "hermes"]);
+    assert_eq!(v.stopped_sessions, 0, "nothing could be marked");
+    assert_eq!(v.agent_sessions_stopped, 1);
+    assert_eq!(v.unconfirmed, ["codex:b2"]);
+    let err = v.error.expect("reported");
+    assert!(
+        err.contains("no app data folder") && err.contains("codex:b2"),
+        "{err}"
+    );
+}
+
+#[test]
+fn the_hermes_stop_revokes_its_node_token_whatever_the_stop_did() {
+    for (stop_ok, still_started, want_err) in [
+        (true, false, None),
+        (false, false, Some("Hermes did not stop")),
+        (true, true, Some("still running")),
+    ] {
+        let revoked = Mutex::new(0);
+        let r = hermes_stop_then_revoke(
+            || {
+                if stop_ok {
+                    Ok(())
+                } else {
+                    Err("Hermes did not stop".into())
+                }
+            },
+            || still_started,
+            || *revoked.lock().unwrap_or_else(|e| e.into_inner()) += 1,
+        );
+        assert_eq!(*revoked.lock().unwrap_or_else(|e| e.into_inner()), 1);
+        match want_err {
+            None => assert_eq!(r, Ok(None)),
+            Some(w) => assert!(r.expect_err("a failure").contains(w)),
+        }
+    }
+}
+
+#[test]
+fn the_hermes_node_token_is_revoked_even_when_the_stop_panics() {
+    // Credentials go before processes: a panic inside the Hermes stop (caught by stop_every_agent)
+    // must not leave Hermes's node MCP connect token live.
+    let revoked = Mutex::new(0);
+    let r = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        hermes_stop_then_revoke(
+            || panic!("hermes_stop_sync panicked"),
+            || false,
+            || *revoked.lock().unwrap_or_else(|e| e.into_inner()) += 1,
+        )
+    }));
+    assert!(
+        r.is_err(),
+        "the panic propagates to stop_every_agent's catch"
+    );
+    assert_eq!(*revoked.lock().unwrap_or_else(|e| e.into_inner()), 1);
+}
+
+// ---- the adapter over the ACP host's stop (L1 `agent_runtime_ipc::stop_all_agent_sessions`) ----
+
+fn agents(v: &[(&str, &[&str])]) -> Vec<(String, Vec<String>)> {
+    v.iter()
+        .map(|(a, keys)| (a.to_string(), keys.iter().map(|k| k.to_string()).collect()))
+        .collect()
+}
+
+#[test]
+fn acp_outcome_names_every_session_the_host_stopped() {
+    let mut asked = Vec::new();
+    let out = acp_outcome(
+        agents(&[
+            ("claude", &["claude:s1", "claude:s2"]),
+            ("codex", &["codex:s3"]),
+        ]),
+        Vec::new(),
+        |a| {
+            asked.push(a.to_string());
+            0
+        },
+    );
+    assert_eq!(out.stopped, ["claude:s1", "claude:s2", "codex:s3"]);
+    assert_eq!(out.unnamed, 0);
+    assert!(out.unconfirmed.is_empty());
+    assert_eq!(out.bearers_left, 0);
+    // Every agent stopped has its bearers checked (and revoked) once more.
+    assert_eq!(asked, ["claude", "codex"]);
+}
+
+#[test]
+fn acp_outcome_fails_closed_on_a_session_still_live_after_the_stop() {
+    // The second pass still found codex with a session that raced the stop (codex:s9) and a
+    // pending start of gemini with no session key yet; claude still held a bearer. All failures.
+    let out = acp_outcome(
+        agents(&[("claude", &["claude:s1"]), ("codex", &["codex:s3"])]),
+        agents(&[("codex", &["codex:s9"]), ("gemini", &[])]),
+        |a| usize::from(a == "claude"),
+    );
+    assert_eq!(out.stopped, ["claude:s1", "codex:s3"]);
+    assert_eq!(out.unconfirmed, ["codex:s9", "gemini"]);
+    assert_eq!(out.bearers_left, 1);
+}
+
+#[test]
+fn stop_all_marks_a_raced_acp_session_x_from_the_real_answer_shape() {
+    // The production adapter's output (acp_outcome over L1's answer), not a hand-built report:
+    // the session that outlived the stop and the ones stopped are all quarantined.
+    let s = LevelStore::new(tmp("stop-acp-real-shape"));
+    let o = Mutex::new(Vec::new());
+    let acp = Acp {
+        out: acp_outcome(
+            agents(&[("claude", &["claude:s1"]), ("codex", &["codex:s3"])]),
+            agents(&[("codex", &["codex:s9"])]),
+            |_| 0,
+        ),
+        order: &o,
+        panics: false,
+    };
+    let v = stop_all(
+        &s,
+        &Rec::default(),
+        &Events::default(),
+        &Hermes {
+            fail: false,
+            order: &o,
+        },
+        &acp,
+        NOW,
+    );
+    assert!(v
+        .error
+        .expect("an unconfirmed stop is a failure")
+        .contains("codex:s9"));
+    assert_eq!(v.unconfirmed, ["codex:s9"]);
+    for id in ["claude:s1", "codex:s3", "codex:s9"] {
+        assert_eq!(
+            level_view(&s, Some(id)).level,
+            HicLevel::Quarantined,
+            "{id}"
+        );
+    }
+}
+
+#[test]
+fn stop_all_reports_sessions_the_host_stopped_without_naming_them() {
+    let s = LevelStore::new(tmp("stop-acp-unnamed"));
+    let o = Mutex::new(Vec::new());
+    let acp = Acp {
+        out: AgentSessionsStopped {
+            unnamed: 2,
+            ..Default::default()
+        },
+        order: &o,
+        panics: false,
+    };
+    let v = stop_all(
+        &s,
+        &Rec::default(),
+        &Events::default(),
+        &Hermes {
+            fail: false,
+            order: &o,
+        },
+        &acp,
+        NOW,
+    );
+    assert_eq!(v.error, None);
+    assert_eq!(v.agent_sessions_stopped, 2);
+    // An unconfirmed agent id (no session id) is reported but never written as a session level.
+    let s2 = LevelStore::new(tmp("stop-acp-agent-id"));
+    let acp2 = Acp {
+        out: acp_out(&[], &["codex"], 0),
+        order: &o,
+        panics: false,
+    };
+    let v2 = stop_all(
+        &s2,
+        &Rec::default(),
+        &Events::default(),
+        &Hermes {
+            fail: false,
+            order: &o,
+        },
+        &acp2,
+        NOW,
+    );
+    assert!(v2.error.expect("reported").contains("codex"));
+    assert_eq!(v2.stopped_sessions, 0);
 }

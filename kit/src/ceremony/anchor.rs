@@ -27,7 +27,7 @@ use std::collections::BTreeMap;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Mutex;
 
-use citrate_wallet_core::{sign_eip155_legacy_tx, LegacyTxFields};
+use citrate_wallet_core::{sign_eip155_legacy_tx, LegacyTxFields, Secp256k1Key};
 use serde::{Deserialize, Serialize};
 use sha3::{Digest, Keccak256};
 use zeroize::Zeroizing;
@@ -192,6 +192,19 @@ fn load_key(keyring: &dyn Keyring) -> Result<Option<k256::ecdsa::SigningKey>> {
     k256::ecdsa::SigningKey::from_slice(&bytes)
         .map(Some)
         .map_err(|_| AnchorError::KeyCorrupt)
+}
+
+/// Sign the anchor transaction with the stored anchor key. citrate-wallet-core signs with
+/// libsecp256k1 (`Secp256k1Key`, which erases its scalar on drop) since chain#620; the stored key
+/// bytes and the address derivation are unchanged, and RFC 6979 makes the signature the same bytes
+/// the k256 signer produced (pinned by `the_anchor_signature_is_unchanged_by_the_libsecp256k1_signer`).
+fn sign_with_anchor_key(
+    signer: &k256::ecdsa::SigningKey,
+    fields: &LegacyTxFields,
+) -> Result<citrate_wallet_core::SignedTx> {
+    let secret = Zeroizing::new(signer.to_bytes().to_vec());
+    let key = Secp256k1Key::from_slice(&secret).map_err(|_| AnchorError::Sign)?;
+    sign_eip155_legacy_tx(&key, fields, ANCHOR_CHAIN_ID).map_err(|_| AnchorError::Sign)
 }
 
 /// The anchor key's address, or `None` when no key exists yet.
@@ -582,8 +595,7 @@ impl AnchorCeremony {
             value: 0,
             data,
         };
-        let signed = sign_eip155_legacy_tx(&signer, &fields, ANCHOR_CHAIN_ID)
-            .map_err(|_| AnchorError::Sign)?;
+        let signed = sign_with_anchor_key(&signer, &fields)?;
         drop(signer);
         let in_flight = AnchorReceipt {
             day: p.req.day,

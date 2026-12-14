@@ -2,13 +2,13 @@
 // citrate-core: the member's agent profile (L1-WP20 part a, planset v060 lanes/L1_AGENT_RUNTIME.md)
 //
 // The member names their agent and picks an avatar; the Agent place label (L3, E13) and the chat
-// header (L4) read the name from here through agentPlaceLabel(); Hermes stays the harness until
-// the harness picker lands. The profile is an L1 slice kept on this device
+// header (L4) read the name from here through agentPlaceLabel(); the harness (L1-WP20 part b) is
+// the agent runtime chat runs over ACP, Hermes by default. The profile is an L1 slice kept on this device
 // (citrate-core.v60.l1.agent-profile). Every read is checked, so a saved value that is not a valid
 // profile reads as the default, never as raw text.
 //
-// Not in this part (honest scope): the harness picker (it lists core's agent_runtimes_list, after
-// WP09). The avatar file store is core's (`<app data>/agent/avatar/<sha256>`, L1-WP20c,
+// The harness picker lists core's agent_runtimes_list (L1-WP20b, setAgentHarness keeps only a
+// runnable one). The avatar file store is core's (`<app data>/agent/avatar/<sha256>`, L1-WP20c,
 // bridge.acp.avatarSave/avatarRead); keepAgentAvatar checks a picture here first, then keeps only
 // the name core answered. checkAvatarFile is the same check core applies before it keeps a file.
 //
@@ -22,7 +22,9 @@ export type AgentAvatar = { kind: "builtin"; id: string } | { kind: "file"; sha2
 export interface AgentProfile {
   name: string;
   avatar: AgentAvatar;
-  /** The agent runtime that answers chat. Only "hermes" until the harness picker (WP20 part b). */
+  /** The agent runtime that answers chat over ACP (an agents-lock id; "hermes" by default). Set
+   *  only to a harness core lists as runnable (setAgentHarness); chat falls back to the HTTP Hermes
+   *  loop when the stored one does not run in this build (src/shell/actions/l1/acpChat.ts). */
   harness: string;
 }
 
@@ -34,6 +36,9 @@ export const AGENT_PROFILE_STORAGE_KEY = "citrate-core.v60.l1.agent-profile" as 
 const DEFAULT_AVATAR: AgentAvatar = Object.freeze({ kind: "builtin", id: "default" }) as AgentAvatar;
 const BUILTIN_ID = /^[a-z0-9][a-z0-9-]{0,31}$/;
 const SHA256_HEX = /^[0-9a-f]{64}$/;
+/** An agents-lock id (Rust `agent_auth::AgentId`). */
+const HARNESS_ID = /^[a-z][a-z0-9-]{0,31}$/;
+export const DEFAULT_HARNESS = "hermes";
 
 function defaults(): AgentProfile {
   return { name: DEFAULT_AGENT_NAME, avatar: { ...DEFAULT_AVATAR }, harness: "hermes" };
@@ -71,8 +76,7 @@ export function agentProfile(): AgentProfile {
   return {
     name: name || DEFAULT_AGENT_NAME,
     avatar: validAvatar(raw.avatar) ? (raw.avatar as AgentAvatar) : { ...DEFAULT_AVATAR },
-    // Only Hermes is a harness in this part; the picker (part b) widens this from core's list.
-    harness: "hermes",
+    harness: typeof raw.harness === "string" && HARNESS_ID.test(raw.harness) ? raw.harness : DEFAULT_HARNESS,
   };
 }
 
@@ -85,6 +89,25 @@ export function agentPlaceLabel(): string {
 export function setAgentName(raw: string): string | null {
   if (typeof raw !== "string") return "the name must be text";
   profileSlice.set({ name: sanitizeAgentName(raw) || DEFAULT_AGENT_NAME });
+  return null;
+}
+
+/** L1-WP20b: one row of core's harness list (bridge `AgentRuntimeInfo`, agent_runtimes_list). */
+export interface HarnessRow {
+  id: string;
+  runnable: boolean;
+  reason: string | null;
+  label: string;
+}
+
+/** L1-WP20b: pick the harness. Only an id core's own list (`rows`, from agent_runtimes_list, never
+ *  constants here) reports as runnable in this build is kept. Returns null, or why not. */
+export function setAgentHarness(id: string, rows: readonly HarnessRow[]): string | null {
+  const row = rows.find((r) => r.id === id);
+  if (!row) return "this agent is not one this build knows";
+  if (row.runnable !== true) return row.reason || `${row.label} does not run in this build`;
+  if (!HARNESS_ID.test(id)) return "this agent id is not valid";
+  profileSlice.set({ harness: id });
   return null;
 }
 

@@ -11,6 +11,7 @@
 // again, on the canonical path, before it reads anything.
 // =====================================================================
 import type { GrantsChange, GrantsView } from "../agent/grants/grants";
+import { consentStatement } from "../agent/flDatasetTools";
 import type { FlDatasetCreateOutcome, FlDatasetCreateRequest } from "./datasetTypes";
 
 export interface FolderSourceIo {
@@ -54,10 +55,10 @@ export function folderName(path: string): string {
   return parts.length ? parts[parts.length - 1] : path;
 }
 
-/** The consent words the member agrees to in the Build dialog (the same words as the Hermes
- * create card, `flDatasetTools.consentStatement`). */
+/** The consent words the member agrees to in the Build dialog: the Hermes create card's own
+ * words (`flDatasetTools.consentStatement`, one source, Rule 9). */
 export function folderConsentStatement(name: string, path: string): string {
-  return `Read the text, Markdown and JSON files in ${path} into my local dataset "${name}". It stays sealed on this device.`;
+  return consentStatement(name, { kind: "folder", path });
 }
 
 /** The production IO: the dialog plugin, the grant commands and the dataset create. */

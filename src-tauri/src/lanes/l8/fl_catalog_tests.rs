@@ -70,6 +70,8 @@ fn sign_with(body: &Value, k: &SigningKey) -> Value {
     raw.push(27 + rec.to_byte());
     let mut env = body.clone();
     env["sig"] = json!(format!("0x{}", hex::encode(raw)));
+    // Hybrid: the coordinator's ML-DSA-65 half over the same body (test key).
+    test_pq::add_pq_half(body, &mut env);
     env
 }
 
@@ -78,7 +80,7 @@ fn signed(body: &Value) -> Vec<u8> {
 }
 
 fn verify(bytes: &[u8]) -> Result<Catalogue, CatalogueError> {
-    verify_catalogue(bytes, OPERATOR, CHAIN, ISSUED + 30, 0)
+    verify_catalogue(bytes, OPERATOR, Some(test_pq::pub_hex()), CHAIN, ISSUED + 30, 0)
 }
 
 #[test]
@@ -91,6 +93,7 @@ fn test_signer_reproduces_the_coordinator_signature() {
 fn parses_v1_catalogue_exactly() {
     let mut env = golden_body();
     env["sig"] = json!(GOLDEN_SIG);
+    test_pq::add_pq_half(&golden_body(), &mut env);
     let c = verify(&serde_json::to_vec(&env).expect("json")).expect("verified");
     assert_eq!(c.issued_at, ISSUED);
     assert_eq!(c.rounds.len(), 2);
@@ -129,13 +132,14 @@ fn operator_address_any_case_and_is_validated() {
     assert!(verify_catalogue(
         &b,
         &OPERATOR.to_uppercase().replacen("0X", "0x", 1),
+        Some(test_pq::pub_hex()),
         CHAIN,
         ISSUED,
         0
     )
     .is_ok());
     assert_eq!(
-        verify_catalogue(&b, "0x1234", CHAIN, ISSUED, 0).unwrap_err(),
+        verify_catalogue(&b, "0x1234", Some(test_pq::pub_hex()), CHAIN, ISSUED, 0).unwrap_err(),
         CatalogueError::BadOperator
     );
 }
@@ -242,14 +246,14 @@ fn only_version_1_and_integers() {
 #[test]
 fn stale_or_future_catalogue_refused() {
     let b = signed(&golden_body());
-    assert!(verify_catalogue(&b, OPERATOR, CHAIN, ISSUED + MAX_AGE_SECS, 0).is_ok());
+    assert!(verify_catalogue(&b, OPERATOR, Some(test_pq::pub_hex()), CHAIN, ISSUED + MAX_AGE_SECS, 0).is_ok());
     assert_eq!(
-        verify_catalogue(&b, OPERATOR, CHAIN, ISSUED + MAX_AGE_SECS + 1, 0).unwrap_err(),
+        verify_catalogue(&b, OPERATOR, Some(test_pq::pub_hex()), CHAIN, ISSUED + MAX_AGE_SECS + 1, 0).unwrap_err(),
         CatalogueError::Stale
     );
-    assert!(verify_catalogue(&b, OPERATOR, CHAIN, ISSUED - MAX_FUTURE_SECS, 0).is_ok());
+    assert!(verify_catalogue(&b, OPERATOR, Some(test_pq::pub_hex()), CHAIN, ISSUED - MAX_FUTURE_SECS, 0).is_ok());
     assert_eq!(
-        verify_catalogue(&b, OPERATOR, CHAIN, ISSUED - MAX_FUTURE_SECS - 1, 0).unwrap_err(),
+        verify_catalogue(&b, OPERATOR, Some(test_pq::pub_hex()), CHAIN, ISSUED - MAX_FUTURE_SECS - 1, 0).unwrap_err(),
         CatalogueError::FromFuture
     );
     assert!(CatalogueError::Stale.reason().contains("clock"));
@@ -368,10 +372,10 @@ fn catalogue_roundtrip_canonical_json() {
 fn an_older_list_than_one_already_accepted_is_refused() {
     let b = signed(&golden_body());
     assert!(
-        verify_catalogue(&b, OPERATOR, CHAIN, ISSUED, ISSUED).is_ok(),
+        verify_catalogue(&b, OPERATOR, Some(test_pq::pub_hex()), CHAIN, ISSUED, ISSUED).is_ok(),
         "the same list again"
     );
-    let e = verify_catalogue(&b, OPERATOR, CHAIN, ISSUED, ISSUED + 1).unwrap_err();
+    let e = verify_catalogue(&b, OPERATOR, Some(test_pq::pub_hex()), CHAIN, ISSUED, ISSUED + 1).unwrap_err();
     assert_eq!(e, CatalogueError::Older);
     assert!(e.reason().contains("older list"));
 }
@@ -480,7 +484,7 @@ fn non_latin_marks_and_format_characters_are_capped_or_stripped() {
 #[test]
 fn a_list_for_another_chain_is_refused() {
     let b = signed(&golden_body());
-    let e = verify_catalogue(&b, OPERATOR, 1, ISSUED, 0).unwrap_err();
+    let e = verify_catalogue(&b, OPERATOR, Some(test_pq::pub_hex()), 1, ISSUED, 0).unwrap_err();
     assert_eq!(e, CatalogueError::OtherChain);
     assert_eq!(e.reason(), "the coordinator's list is for another network");
     // A list without a chainId is not this version's shape.
@@ -560,4 +564,54 @@ fn terms_urls_follow_the_shared_vector() {
     for (u, ok) in TERMS_URL_CASES {
         assert_eq!(valid_terms_url(u), *ok, "{u:?}");
     }
+}
+
+
+// ---- Hybrid catalogue signatures (L0-WP02k seam for L8; lead decision 2026-12-09) ----
+
+#[test]
+fn both_halves_are_required() {
+    let env = sign_with(&golden_body(), &key(0x7001));
+    let ok = serde_json::to_vec(&env).unwrap();
+    assert!(verify_catalogue(&ok, OPERATOR, Some(test_pq::pub_hex()), CHAIN, ISSUED + 30, 0).is_ok());
+    // No pinned ML-DSA key on the profile: fail closed.
+    assert_eq!(verify_catalogue(&ok, OPERATOR, None, CHAIN, ISSUED + 30, 0).unwrap_err(), CatalogueError::NoPqKey);
+    // A malformed pinned key: fail closed.
+    assert_eq!(verify_catalogue(&ok, OPERATOR, Some("0x1234"), CHAIN, ISSUED + 30, 0).unwrap_err(), CatalogueError::NoPqKey);
+    // The classical half alone is refused.
+    let mut classical_only = env.clone();
+    classical_only.as_object_mut().unwrap().remove("sigMldsa65");
+    let b = serde_json::to_vec(&classical_only).unwrap();
+    assert_eq!(verify_catalogue(&b, OPERATOR, Some(test_pq::pub_hex()), CHAIN, ISSUED + 30, 0).unwrap_err(), CatalogueError::PqUnsigned);
+    // Another ML-DSA key's signature, or a flipped byte, is refused.
+    let mut other = golden_body();
+    other["sig"] = env["sig"].clone();
+    test_pq::add_pq_half_with(&golden_body(), &mut other, [0x99u8; 32]);
+    let b = serde_json::to_vec(&other).unwrap();
+    assert_eq!(verify_catalogue(&b, OPERATOR, Some(test_pq::pub_hex()), CHAIN, ISSUED + 30, 0).unwrap_err(), CatalogueError::BadPqSignature);
+    let mut flipped = env.clone();
+    let s = flipped["sigMldsa65"].as_str().unwrap().to_string();
+    let last = if s.ends_with('0') { '1' } else { '0' };
+    flipped["sigMldsa65"] = json!(format!("{}{}", &s[..s.len() - 1], last));
+    let b = serde_json::to_vec(&flipped).unwrap();
+    assert_eq!(verify_catalogue(&b, OPERATOR, Some(test_pq::pub_hex()), CHAIN, ISSUED + 30, 0).unwrap_err(), CatalogueError::BadPqSignature);
+    // The ML-DSA half alone (no classical) is refused too.
+    let mut pq_only = env;
+    pq_only.as_object_mut().unwrap().remove("sig");
+    let b = serde_json::to_vec(&pq_only).unwrap();
+    assert_eq!(verify_catalogue(&b, OPERATOR, Some(test_pq::pub_hex()), CHAIN, ISSUED + 30, 0).unwrap_err(), CatalogueError::Unsigned);
+}
+
+/// The envelope citrate-compute-pool's coordinator signs (its `write_core_golden`, test keys)
+/// verifies here byte for byte: both repos agree on the body, the digest and the ML-DSA context.
+#[test]
+fn the_coordinators_golden_envelope_verifies() {
+    let g: Value = serde_json::from_str(include_str!("../../../../fixtures/fl/fl-catalogue-hybrid-golden.json")).unwrap();
+    let body = serde_json::to_vec(&g["envelope"]).unwrap();
+    let op = g["operatorAddress"].as_str().unwrap();
+    let pk = g["operatorMldsaPub"].as_str().unwrap();
+    let issued = g["envelope"]["issuedAt"].as_u64().unwrap();
+    let c = verify_catalogue(&body, op, Some(pk), 40204, issued + 30, 0).expect("golden verifies");
+    assert_eq!(c.rounds.len(), 0);
+    assert_eq!(verify_catalogue(&body, op, Some(test_pq::pub_hex()), 40204, issued + 30, 0).unwrap_err(), CatalogueError::BadPqSignature);
 }

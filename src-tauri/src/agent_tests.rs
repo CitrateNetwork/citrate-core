@@ -832,7 +832,7 @@ fn user_claim_bridges_a_real_pending_ceremony() {
 
     let claimable = 5 * 10u128.pow(18); // 5 SALT
     let (id, req) = mgr
-        .bridge_user_claim(&ceremony, &v, &rpc, claimable, crate::earnings::contribution_accounting())
+        .bridge_user_claim(&ceremony, &v, &rpc, claimable, ACCOUNTING_R1007)
         .expect("user claim bridges");
     // The bridged request is the user-claim id space (C2-F-3) + real claimRewards().
     assert_eq!(req.id, crate::earnings::USER_CLAIM_ID);
@@ -841,6 +841,28 @@ fn user_claim_bridges_a_real_pending_ceremony() {
     let view = ceremony.status(&id).expect("ceremony pending");
     assert_eq!(view.origin, crate::agent::AGENT_ORIGIN);
     assert!(id.parse::<u64>().is_ok(), "a ceremony id, not a signature");
+}
+
+/// r1007's ContributionAccounting: a claim contract on a network whose book pins one. The shipped
+/// TOK1B book pins none, so these bridge tests name it explicitly.
+const ACCOUNTING_R1007: &str = "0x621395beb46a6f59c0e3a94ba5248db94af1896f";
+
+/// Go-day (lead 2026-12-11): a user claim with no target (the shipped TOK1B book has no
+/// ContributionAccounting) is refused before any gas estimate: no RPC call, no ceremony.
+#[test]
+fn user_claim_without_a_target_mints_no_ceremony() {
+    let (v, _p) = vault_with_wallet();
+    let ceremony = SignatureCeremony::new();
+    let mgr = mock_manager(Box::new(MockSupervisionSync::new(vec![])));
+    // No RPC answer is scripted: a gas estimate would fail the test with a transport error.
+    let rpc = RpcClient::with_transport(MockRpc::new(vec![]));
+    assert_eq!(crate::earnings::contribution_accounting(), "");
+    let r = mgr.bridge_user_claim(&ceremony, &v, &rpc, 5 * 10u128.pow(18), crate::earnings::contribution_accounting());
+    match r {
+        Err(AgentError::NoClaimTarget(m)) => assert!(m.contains("available in the next update"), "{m}"),
+        other => panic!("a claim without a target must be refused, got {other:?}"),
+    }
+    assert!(ceremony.status("1").is_none(), "no ceremony minted for a claim without a target");
 }
 
 /// C2-F-1 (honest zero): a caller with NOTHING to claim gets an honest
@@ -894,7 +916,7 @@ fn user_claim_and_node_agent_id_zero_do_not_alias() {
 
     // Bridge the USER claim (USER_CLAIM_ID) and the node-agent request (id 0).
     let (user_id, user_req) = mgr
-        .bridge_user_claim(&ceremony, &v, &rpc, 5 * 10u128.pow(18), crate::earnings::contribution_accounting())
+        .bridge_user_claim(&ceremony, &v, &rpc, 5 * 10u128.pow(18), ACCOUNTING_R1007)
         .expect("user claim bridges");
     let (na_id, na_req) = mgr
         .bridge_one_pending(&ceremony, &v, &rpc)
@@ -1262,13 +1284,14 @@ fn live_real_node_agent_handshake() {
 #[test]
 fn user_claim_request_targets_whatever_contract_it_is_given() {
     let bond = "0xd9ff524e1e1959440e4c5f18aa0fe8b54f01752b";
-    let to_bond = crate::earnings::user_claim_request_to(1, bond);
+    let to_bond = crate::earnings::user_claim_request_to(1, bond).expect("bond target");
     assert_eq!(to_bond.to, bond, "a validator claim must go to the member's bond");
 
-    let to_contrib = crate::earnings::user_claim_request(1);
+    // r1007's ContributionAccounting (the shipped TOK1B book has none; there the request is
+    // refused, see earnings `a_claim_without_a_target_is_never_built`).
+    let to_contrib = crate::earnings::user_claim_request_to(1, ACCOUNTING_R1007).expect("accounting target");
     assert_eq!(
-        to_contrib.to,
-        crate::earnings::contribution_accounting(),
+        to_contrib.to, ACCOUNTING_R1007,
         "a non-validator claim still goes to ContributionAccounting"
     );
 
@@ -1282,8 +1305,9 @@ fn user_claim_request_targets_whatever_contract_it_is_given() {
 fn a_validator_claim_never_silently_targets_contribution_accounting() {
     // NEGATIVE CONTROL: the bug was that the bond address was ignored entirely.
     let bond = "0xd9ff524e1e1959440e4c5f18aa0fe8b54f01752b";
-    let req = crate::earnings::user_claim_request_to(1, bond);
+    let req = crate::earnings::user_claim_request_to(1, bond).expect("bond target");
     assert_ne!(req.to, crate::earnings::contribution_accounting());
+    assert_ne!(req.to, ACCOUNTING_R1007);
 }
 
 // ---------------------------------------------------------------------------------------------

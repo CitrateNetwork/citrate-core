@@ -61,6 +61,14 @@ pub enum McpAction {
     HermesSessionStop {
         session: String,
     },
+    /// L0-WP09v (D-5): Hermes's `faucet_request`, which waits for the member's card like every
+    /// other Hermes write. After approval it runs under the faucet's own rules (the member's grant
+    /// in Settings, own wallet only, a READY deploy, once per 24 hours). `origin` is the caller's
+    /// origin, as the faucet records it.
+    FaucetRequest {
+        initcode_hash: String,
+        origin: String,
+    },
 }
 
 impl McpAction {
@@ -88,6 +96,9 @@ impl McpAction {
             McpAction::HermesSessionStop { session } => {
                 format!("Stop the turn Hermes session {session} is running")
             }
+            McpAction::FaucetRequest { initcode_hash, .. } => format!(
+                "Ask the Citrate faucet for deploy gas for your own wallet (deploy init code {initcode_hash}). It is sent only if your faucet grant in Settings is on, your balance is short for this deploy, and no top-up was sent in the last 24 hours"
+            ),
         }
     }
 }

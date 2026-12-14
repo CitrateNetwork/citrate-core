@@ -68,6 +68,13 @@ export const NAME_MAP = {
   // collide (citrate-chain scripts/addresses/emit_root_book.py): DeployQuorumS6.s.sol deploys this
   // second AnchorRegistry (src/cit_agent/AnchorRegistry.sol) for Quorum.
   "Quorum.AnchorRegistry": { contract: "AnchorRegistry" },
+  // The TOK1B block-0 book (citrate-chain script/lib/Tok1bBlock0Book.sol, deployed by
+  // Tok1bCeremony.sol): its one paymaster and the team vesting wallet carry generic book names.
+  Paymaster: { contract: "Tok1bVerifyingPaymaster" },
+  TeamVesting: { contract: "Tok1bTeamVesting" },
+  // The D1 emission pool holder (0x...c17a7ee001) is a codeless balance holder the node credits,
+  // not a contract.
+  emissionPoolHolder: { abi: null, note: "codeless emission pool holder, no contract" },
 };
 /** Book names matching this prefix are TeamVestingWallet instances (DeployTeamVesting.s.sol). */
 const TEAM_VESTING_PREFIX = "TeamVesting_";

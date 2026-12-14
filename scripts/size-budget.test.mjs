@@ -331,6 +331,17 @@ describe("CLI exit codes", () => {
 
 describe("committed release/budgets.json", () => {
   const file = path.join(repoRoot, "release", "budgets.json");
+  // ACP-061 (owner decision 2026-12-13): limits raised from the 0.6.1 estimates (case below).
+  const ACP061_RAISED = {
+    "artifacts/linux-x86_64/appimage": 985_000_000,
+    "artifacts/linux-x86_64/deb": 910_000_000,
+    "artifacts/linux-aarch64/appimage": 960_000_000,
+    "artifacts/linux-aarch64/deb": 890_000_000,
+    // 0.6.1 RC1 (release.yml run 49184589312): the macOS rows the agents grew, raised from that measurement.
+    "components/macos-aarch64/app": 1_620_000_000,
+    "artifacts/macos-aarch64/dmg": 870_000_000,
+    "components/macos-aarch64/resources/licenses": 1_300_000,
+  };
 
   it("is valid", () => {
     expect(() => loadBudgets(file)).not.toThrow();
@@ -361,7 +372,7 @@ describe("committed release/budgets.json", () => {
     expect(tgz.maxBytes).toBeGreaterThanOrEqual(MEASURED_2026_10_04.appTarGz);
     // Owner decision 2026-10-06: the Mac bundle ships the BGE GGUF and the embedded corpus, so the
     // installer budgets were raised to these exact values (re-measure and tighten at the v0.5.0 build).
-    expect(dmg.maxBytes).toBe(700_000_000);
+    expect(dmg.maxBytes).toBe(ACP061_RAISED["artifacts/macos-aarch64/dmg"]);
     expect(tgz.maxBytes).toBe(710_000_000);
     expect(dmg.baselineBytes).toBe(MEASURED_2026_10_04.dmg);
     expect(tgz.baselineBytes).toBe(MEASURED_2026_10_04.appTarGz);
@@ -383,7 +394,8 @@ describe("committed release/budgets.json", () => {
     // Owner decision 2026-10-06: the app now carries the BGE GGUF and the embedded corpus, so its
     // budget was raised on purpose (re-measure and tighten at the v0.5.0 build).
     expect(b.components["macos-aarch64/app"].baselineBytes).toBe(MEASURED_2026_10_04.app);
-    expect(b.components["macos-aarch64/app"].maxBytes).toBe(1_200_000_000);
+    // ACP-061 (owner decision 2026-12-13): raised again from the 0.6.1 estimate (case below).
+    expect(b.components["macos-aarch64/app"].maxBytes).toBe(ACP061_RAISED["components/macos-aarch64/app"]);
     const tight = [
       ["bin/hermes", MEASURED_2026_10_04.hermes],
       ["bin/citrate-core", MEASURED_2026_10_04.citrateCore],
@@ -420,20 +432,21 @@ describe("committed release/budgets.json", () => {
     for (const [key, bytes] of Object.entries(MEASURED_AFTER_PREP)) {
       const [section, ...rest] = key.split("/");
       const row = b[section][rest.join("/")];
-      expect(row.measuredBytes, key).toBe(bytes);
-      expect(row.measured, key).toMatch(/pending owner sign-off/);
+      // ACP-061: a row raised from the 0.6.1 estimate keeps this measurement as measuredPrep*.
+      expect(row.measuredPrepBytes ?? row.measuredBytes, key).toBe(bytes);
+      expect(row.measuredPrep ?? row.measured, key).toMatch(/pending owner sign-off/);
       expect(row.maxBytes, key).toBeGreaterThanOrEqual(bytes);
     }
     // The re-measurement did not move the budgets; the owner decision of 2026-10-06 (GGUF + embedded
     // corpus on macOS) raised them to these values.
-    expect(b.artifacts["macos-aarch64/dmg"].maxBytes).toBe(700_000_000);
+    expect(b.artifacts["macos-aarch64/dmg"].maxBytes).toBe(ACP061_RAISED["artifacts/macos-aarch64/dmg"]);
     expect(b.artifacts["macos-aarch64/app.tar.gz"].maxBytes).toBe(710_000_000);
-    expect(b.components["macos-aarch64/app"].maxBytes).toBe(1_200_000_000);
+    expect(b.components["macos-aarch64/app"].maxBytes).toBe(ACP061_RAISED["components/macos-aarch64/app"]);
     // The savings the prep was for: the llama runtime and the Hermes sidecar.
     const llama = b.components["macos-aarch64/resources/llama"];
     expect(llama.baselineBytes - llama.measuredBytes).toBeGreaterThan(30_000_000);
     expect(MEASURED_2026_10_04.hermes - b.components["macos-aarch64/bin/hermes"].measuredBytes).toBeGreaterThan(3_000_000);
-    expect(MEASURED_2026_10_04.app - b.components["macos-aarch64/app"].measuredBytes).toBeGreaterThan(30_000_000);
+    expect(MEASURED_2026_10_04.app - b.components["macos-aarch64/app"].measuredPrepBytes).toBeGreaterThan(30_000_000);
   });
 
   // LQ-WP16, 2026-11-30: the shipped 0.5.9 macOS app (the feed's darwin-aarch64 updater asset,
@@ -470,6 +483,14 @@ describe("committed release/budgets.json", () => {
     "macos-aarch64/app": 1_055_000_000,
   };
   const row = (b, key) => { const [section, ...rest] = key.split("/"); return b[section][rest.join("/")]; };
+  // ACP-061 (owner decision 2026-12-13): the 0.6.1 estimates (release/budgets.json acp061Estimate)
+  // and the limits raised from them, + 10% next 5 MB, until the 0.6.1 dry run measures the packages.
+  const ACP061_ESTIMATE = {
+    "artifacts/linux-x86_64/appimage": 891_262_643,
+    "artifacts/linux-x86_64/deb": 823_797_447,
+    "artifacts/linux-aarch64/appimage": 870_569_406,
+    "artifacts/linux-aarch64/deb": 807_024_786,
+  };
 
   it("records the shipped 0.5.9 measurement on every macOS row it has, and the 0.5.9 app passes --strict", () => {
     const b = loadBudgets(file);
@@ -557,6 +578,62 @@ describe("committed release/budgets.json", () => {
     }
   });
 
+  it("ACP-061: the Linux packages and the macOS app are raised to the 0.6.1 estimate + 10%, next 5 MB, until the dry run measures them", () => {
+    const b = loadBudgets(file);
+    const next5 = (n) => Math.ceil((n * 1.1) / 5_000_000) * 5_000_000;
+    for (const [key, est] of Object.entries(ACP061_ESTIMATE)) {
+      const r = row(b, key);
+      expect(r.measuredBytes, key).toBe(est);
+      expect(r.maxBytes, key).toBe(next5(est));
+      expect(r.maxBytes, key).toBe(ACP061_RAISED[key]);
+      expect(r.measured, key).toMatch(/^ESTIMATE, not a package measurement/);
+      expect(r.raisedBecause, key).toMatch(/Owner decision 2026-12-13/);
+      expect(r.acp061Estimate.replace(/,/g, ""), key).toContain(String(est));
+    }
+    // The raise check accepts it against the rows as they were (measured bytes, where, why).
+    const before = JSON.parse(JSON.stringify(b));
+    for (const [key, was] of Object.entries({
+      "artifacts/linux-x86_64/appimage": 755_000_000, "artifacts/linux-x86_64/deb": 685_000_000,
+      "artifacts/linux-aarch64/appimage": 730_000_000, "artifacts/linux-aarch64/deb": 665_000_000,
+      "components/macos-aarch64/app": 1_200_000_000,
+    })) {
+      const r = row(before, key);
+      r.maxBytes = was;
+      delete r.measuredBytes; delete r.measured; delete r.raisedBecause;
+    }
+    expect(checkRaises(before, b)).toEqual([]);
+  });
+
+  it("0.6.1 RC1: the macOS DMG, the app and the licence texts are raised from the dry run's measurement + 10%", () => {
+    const b = loadBudgets(file);
+    const dmg = b.artifacts["macos-aarch64/dmg"];
+    const lic = b.components["macos-aarch64/resources/licenses"];
+    const app = b.components["macos-aarch64/app"];
+    // release.yml run 49184589312 (core 0caa45ac): dmg 789.3 MB (size-budget prints 0.1 MB), the licence texts 1,108,086 B.
+    expect(dmg.measuredBytes).toBe(789_300_000);
+    expect(dmg.maxBytes).toBe(Math.ceil((dmg.measuredBytes * 1.1) / 5_000_000) * 5_000_000);
+    expect(lic.measuredBytes).toBe(1_108_086);
+    expect(lic.maxBytes).toBe(Math.ceil((lic.measuredBytes * 1.1) / 100_000) * 100_000);
+    // app: 1.47 GB, 107.7% of 1365000000 (size-budget prints 0.01 GB, 0.1%); + 10%, next 5 MB at both ends of that range.
+    expect(app.measuredBytes).toBe(1_470_105_000);
+    for (const bytes of [1_470_036_750, 1_470_173_250]) expect(app.maxBytes).toBe(Math.ceil((bytes * 1.1) / 5_000_000) * 5_000_000);
+    expect(app.measured).not.toMatch(/^ESTIMATE/);
+    for (const r of [dmg, lic, app]) {
+      expect(r.measured).toContain("actions/runs/49184589312");
+      expect(r.raisedBecause).toMatch(/Owner decision 2026-12-13/);
+    }
+    // The raise check accepts it against the rows as they were before the raise.
+    const before = JSON.parse(JSON.stringify(b));
+    for (const [r, was, prevBytes, prev] of [
+      [before.artifacts["macos-aarch64/dmg"], 700_000_000, dmg.measuredPrepBytes, dmg.measuredPrep],
+      [before.components["macos-aarch64/resources/licenses"], 1_000_000, lic.measuredPrepBytes, lic.measuredPrep],
+      [before.components["macos-aarch64/app"], 1_365_000_000, 1_237_344_498, "ESTIMATE, not a package measurement (ACP-061)"],
+    ]) {
+      r.maxBytes = was; r.measuredBytes = prevBytes; r.measured = prev; delete r.raisedBecause;
+    }
+    expect(checkRaises(before, b)).toEqual([]);
+  });
+
   // LQ-WP16: Linux is gated from 0.6.0, set from the shipped 0.5.9 packages (feed latest.json,
   // downloads/updater/v0.5.9/) + 5%, rounded up to the next 5 MB (the artifact rule).
   const LINUX_059 = {
@@ -573,7 +650,10 @@ describe("committed release/budgets.json", () => {
       expect(r, id).toBeDefined();
       expect(r.release059Bytes, id).toBe(bytes);
       expect(r.release059Sha256, id).toBe(sha);
-      expect(r.maxBytes, id).toBe(Math.ceil((bytes * 1.05) / 5_000_000) * 5_000_000);
+      // ACP-061 (owner decision 2026-12-13): every Linux package is raised from the 0.6.1
+      // estimate (case below); the 0.5.9 + 5% rule stays the floor it was raised from.
+      expect(r.maxBytes, id).toBeGreaterThanOrEqual(Math.ceil((bytes * 1.05) / 5_000_000) * 5_000_000);
+      expect(r.maxBytes, id).toBe(ACP061_RAISED[`artifacts/${id}`]);
     }
     const linuxNull = Object.entries(b.artifacts).filter(([id, r]) => id.startsWith("linux-") && r.maxBytes === null);
     expect(linuxNull.map(([id]) => id)).toEqual([]);
