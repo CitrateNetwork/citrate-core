@@ -105,7 +105,14 @@ fn the_body_is_the_commitment_and_nothing_else() {
     // Upper-case hex is sent canonical (identity lower-cases; the answer is compared either way).
     let up = format!("0x{}", OURS[2..].to_ascii_uppercase());
     assert_eq!(register_body(&up).expect("body"), body);
-    for bad in ["", "0x", "0x12", &OURS[2..], &format!("{OURS}00"), &format!("0x{}", "zz".repeat(48))] {
+    for bad in [
+        "",
+        "0x",
+        "0x12",
+        &OURS[2..],
+        &format!("{OURS}00"),
+        &format!("0x{}", "zz".repeat(48)),
+    ] {
         assert!(register_body(bad).is_err(), "{bad}");
     }
 }
@@ -169,7 +176,11 @@ fn the_device_secret_never_leaves_only_the_commitment_is_sent() {
     assert_eq!(sent.len(), 1, "one request");
     assert_eq!(sent[0].0, COMMITMENT_PATH);
     let v: Value = serde_json::from_str(&sent[0].1).expect("json");
-    assert_eq!(v, json!({ "commitment": commitment }), "only the commitment");
+    assert_eq!(
+        v,
+        json!({ "commitment": commitment }),
+        "only the commitment"
+    );
     for e in &encodings {
         assert!(!sent[0].1.contains(e.as_str()), "the seed was sent");
         let wire = serde_json::to_string(&view).expect("json");
@@ -195,7 +206,10 @@ fn the_commands_take_no_argument_and_read_only_the_public_view() {
         assert!(sig.contains("Result<RegistrationView, String>"), "{sig}");
         let body = &chunk[chunk.find('{').expect("body")..];
         let body = &body[..body.find("\n}\n").expect("end")];
-        assert!(body.contains("membership_stark::identity_with_app"), "{body}");
+        assert!(
+            body.contains("membership_stark::identity_with_app"),
+            "{body}"
+        );
         for bad in ["open(", "expose_for_sealing", "secret()", "MemberSeed"] {
             assert!(!body.contains(bad), "a command touches {bad}");
         }
@@ -240,14 +254,23 @@ fn queued_is_registered_but_not_ready_to_mint() {
 fn committed_with_a_current_verification_is_ready_to_mint() {
     let extra = json!({"leafIndex": 7, "root": "0x01", "siblings": ["0x02"], "pathIndex": 7});
     let v = register_with(Some(OURS), |_, _| {
-        Ok(view_json("committed", &OURS.to_ascii_uppercase().replacen("0X", "0x", 1), "verified", extra.clone()))
+        Ok(view_json(
+            "committed",
+            &OURS.to_ascii_uppercase().replacen("0X", "0x", 1),
+            "verified",
+            extra.clone(),
+        ))
     })
     .expect("ok");
     assert_eq!(v.state, RegistrationState::Committed);
     assert!(v.mint_ready);
     assert_eq!(v.leaf_index, Some(7));
     assert!(v.message.contains("member 7"), "{}", v.message);
-    assert!(v.message.contains("prove membership and prepare the mint"), "{}", v.message);
+    assert!(
+        v.message.contains("prove membership and prepare the mint"),
+        "{}",
+        v.message
+    );
     // The path is not passed to the webview: the mint rebuilds the tree from the chain.
     let wire = serde_json::to_string(&v).expect("json");
     assert!(!wire.contains("siblings"), "{wire}");
@@ -262,10 +285,18 @@ fn committed_without_a_current_verification_is_not_ready() {
         ("kyc_not_verified", "not verified"),
         ("not_adult", "verified adult"),
     ] {
-        let v = read_view(&view_json("committed", OURS, k, json!({"leafIndex": 3})), OURS).expect("ok");
+        let v = read_view(
+            &view_json("committed", OURS, k, json!({"leafIndex": 3})),
+            OURS,
+        )
+        .expect("ok");
         assert_eq!(v.state, RegistrationState::Committed, "{k}");
         assert!(!v.mint_ready, "{k}");
-        assert!(v.message.contains("needs a current verification"), "{k}: {}", v.message);
+        assert!(
+            v.message.contains("needs a current verification"),
+            "{k}: {}",
+            v.message
+        );
         assert!(v.message.contains(says), "{k}: {}", v.message);
     }
     // An unknown standing is not taken as verified.
@@ -276,16 +307,29 @@ fn committed_without_a_current_verification_is_not_ready() {
 
 #[test]
 fn revoked_says_so() {
-    let v = read_view(&view_json("revoked", OURS, "person_revoked", json!({})), OURS).expect("ok");
+    let v = read_view(
+        &view_json("revoked", OURS, "person_revoked", json!({})),
+        OURS,
+    )
+    .expect("ok");
     assert_eq!(v.state, RegistrationState::Revoked);
     assert!(!v.mint_ready);
-    assert!(v.message.contains("removed from the member tree"), "{}", v.message);
+    assert!(
+        v.message.contains("removed from the member tree"),
+        "{}",
+        v.message
+    );
 }
 
 #[test]
 fn a_post_answer_for_another_commitment_is_refused() {
     let e = register_with(Some(OURS), |_, _| {
-        Ok(view_json("committed", OTHER, "verified", json!({"leafIndex": 1})))
+        Ok(view_json(
+            "committed",
+            OTHER,
+            "verified",
+            json!({"leafIndex": 1}),
+        ))
     })
     .expect_err("another commitment");
     assert!(e.contains("different membership identity"), "{e}");
@@ -330,9 +374,18 @@ fn no_identity_on_this_device_sends_nothing() {
 #[test]
 fn every_refusal_has_its_own_remedy() {
     let cases: [(CodedError, &str); 24] = [
-        (CodedError::bare(AuthError::NotSignedIn), "Sign in to your Citrate identity first"),
-        (CodedError::bare(AuthError::Unauthorized), "sign-in has expired"),
-        (CodedError::bare(AuthError::Network), "could not reach Citrate's identity service"),
+        (
+            CodedError::bare(AuthError::NotSignedIn),
+            "Sign in to your Citrate identity first",
+        ),
+        (
+            CodedError::bare(AuthError::Unauthorized),
+            "sign-in has expired",
+        ),
+        (
+            CodedError::bare(AuthError::Network),
+            "could not reach Citrate's identity service",
+        ),
         (refused(400, "invalid_commitment"), "well formed"),
         (refused(400, "invalid_request"), "well formed"),
         (refused(413, "body_too_large"), "well formed"),
@@ -342,17 +395,32 @@ fn every_refusal_has_its_own_remedy() {
         (refused(403, "no_person"), "one-person check"),
         (refused(403, "person_revoked"), "no longer active"),
         (refused(403, "client_not_permitted"), "Update Citrate Core"),
-        (refused(403, "new_code"), "verification is complete and current"),
+        (
+            refused(403, "new_code"),
+            "verification is complete and current",
+        ),
         (refused(409, "commitment_in_use"), "already in use"),
-        (refused(409, "commitment_already_registered"), "from another device or an earlier install"),
-        (refused(409, "person_has_other_account"), "another Citrate account"),
+        (
+            refused(409, "commitment_already_registered"),
+            "from another device or an earlier install",
+        ),
+        (
+            refused(409, "person_has_other_account"),
+            "another Citrate account",
+        ),
         (refused(429, "too_many_requests"), "Wait an hour"),
         (refused(429, "rotate_too_soon"), "changed recently"),
         (refused(503, "stark_attestor_starting"), "starting up"),
         (refused(503, "stark_attestor_unconfigured"), "not open"),
         (refused(503, "attestor_halted"), "paused"),
-        (CodedError::bare(AuthError::Rejected(503)), "not available right now"),
-        (refused(502, "chain_or_store_unavailable"), "trying again is safe"),
+        (
+            CodedError::bare(AuthError::Rejected(503)),
+            "not available right now",
+        ),
+        (
+            refused(502, "chain_or_store_unavailable"),
+            "trying again is safe",
+        ),
         (refused(500, "boom"), "answered 500"),
     ];
     for (err, says) in cases {
@@ -379,19 +447,37 @@ fn a_status_read_maps_404_to_not_registered_and_another_commitment_to_elsewhere(
     assert_eq!(v.state, RegistrationState::None);
     assert!(!v.mint_ready);
 
-    let v = status_with(Some(OURS), |_| Ok(view_json("committed", OTHER, "verified", json!({"leafIndex": 2}))))
-        .expect("elsewhere");
+    let v = status_with(Some(OURS), |_| {
+        Ok(view_json(
+            "committed",
+            OTHER,
+            "verified",
+            json!({"leafIndex": 2}),
+        ))
+    })
+    .expect("elsewhere");
     assert_eq!(v.state, RegistrationState::Elsewhere);
     assert!(!v.mint_ready, "never mint against another device's leaf");
     assert!(v.message.contains("another device"), "{}", v.message);
 
-    let v = status_with(Some(OURS), |_| Ok(view_json("committed", OURS, "verified", json!({"leafIndex": 2}))))
-        .expect("on chain");
+    let v = status_with(Some(OURS), |_| {
+        Ok(view_json(
+            "committed",
+            OURS,
+            "verified",
+            json!({"leafIndex": 2}),
+        ))
+    })
+    .expect("on chain");
     assert!(v.mint_ready);
 
-    let e = status_with(Some(OURS), |_| Err(refused(503, "stark_attestor_starting"))).expect_err("starting");
+    let e = status_with(Some(OURS), |_| Err(refused(503, "stark_attestor_starting")))
+        .expect_err("starting");
     assert!(e.contains("starting up"), "{e}");
-    assert!(!e.contains("Nothing was registered"), "a read registers nothing either way: {e}");
+    assert!(
+        !e.contains("Nothing was registered"),
+        "a read registers nothing either way: {e}"
+    );
 }
 
 // ------------------------------------------------------------------------------ copy rules
@@ -401,9 +487,21 @@ fn a_status_read_maps_404_to_not_registered_and_another_commitment_to_elsewhere(
 #[test]
 fn the_member_copy_follows_the_writing_rules() {
     for m in all_messages() {
-        assert!(!m.contains('\u{2014}') && !m.contains('\u{2013}'), "dash: {m}");
+        assert!(
+            !m.contains('\u{2014}') && !m.contains('\u{2013}'),
+            "dash: {m}"
+        );
         let lower = m.to_lowercase();
-        for bad in ["token", "reward", "salt", "earn", "airdrop", "yield", "dogfood", "will be able"] {
+        for bad in [
+            "token",
+            "reward",
+            "salt",
+            "earn",
+            "airdrop",
+            "yield",
+            "dogfood",
+            "will be able",
+        ] {
             assert!(!lower.contains(bad), "{bad}: {m}");
         }
     }
@@ -414,5 +512,8 @@ fn the_poll_stays_inside_identitys_status_rate_limit() {
     // identity allows 120 status reads per member per hour (STATUS_REQUESTS_PER_USER_PER_HOUR).
     let per_hour = 3600 / POLL_SECS;
     assert!(per_hour <= 120 / 2, "the card leaves room for other reads");
-    assert!(u64::from(POLL_TRIES) * POLL_SECS >= 2 * 600, "covers two default flush windows");
+    assert!(
+        u64::from(POLL_TRIES) * POLL_SECS >= 2 * 600,
+        "covers two default flush windows"
+    );
 }

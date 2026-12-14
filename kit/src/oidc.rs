@@ -905,8 +905,7 @@ pub trait HttpClient: Send + Sync {
     /// [`Self::post_json`], keeping the authority's refusal code on a non-2xx ([`CodedError`]).
     /// Default: [`Self::post_json`] with no code.
     fn post_json_coded(&self, url: &str, bearer: Option<&str>, body: &str) -> CodedResult<String> {
-        self.post_json(url, bearer, body)
-            .map_err(CodedError::bare)
+        self.post_json(url, bearer, body).map_err(CodedError::bare)
     }
 }
 
@@ -2099,8 +2098,7 @@ impl AuthManager {
         let (url, access) = self
             .authority_url_and_bearer(path)
             .map_err(CodedError::bare)?;
-        self.http
-            .post_json_coded(&url, Some(access.as_str()), body)
+        self.http.post_json_coded(&url, Some(access.as_str()), body)
     }
 
     /// MINT-062: [`Self::get_json_from_authority`] that keeps the authority's refusal code.

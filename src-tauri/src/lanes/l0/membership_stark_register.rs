@@ -90,9 +90,7 @@ const KYC_STATUSES: [&str; 6] = [
 
 /// `0x` + 96 hex (48 bytes, the 12-limb commitment).
 pub fn is_commitment(s: &str) -> bool {
-    s.len() == 98
-        && s.starts_with("0x")
-        && s[2..].bytes().all(|b| b.is_ascii_hexdigit())
+    s.len() == 98 && s.starts_with("0x") && s[2..].bytes().all(|b| b.is_ascii_hexdigit())
 }
 
 fn is_address(s: &str) -> bool {
@@ -132,7 +130,9 @@ fn kyc_sentence(code: &str) -> &'static str {
 
 /// Read identity's `StarkMembershipView` for this device's commitment `ours`.
 pub fn read_view(body: &str, ours: &str) -> Result<RegistrationView, String> {
-    let bad = || "Citrate's identity service sent an answer Core does not understand; nothing on this device changed.".to_string();
+    let bad = || {
+        "Citrate's identity service sent an answer Core does not understand; nothing on this device changed.".to_string()
+    };
     let v: Value = serde_json::from_str(body).map_err(|_| bad())?;
     let status = v["status"].as_str().ok_or_else(bad)?;
     let commitment = v["commitment"].as_str().ok_or_else(bad)?;
