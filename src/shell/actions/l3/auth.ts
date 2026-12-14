@@ -24,6 +24,7 @@ import { storeInternals } from "../../storeInternals";
 import { readLiveClaim } from "./membership";
 import { classifyRefreshFailure, settleResume } from "../../session/resume";
 import { clearSignOutKeys, resetMemberSlices } from "../../session/sensitiveData";
+import { eraseGroupHistoryAtSignOut, groupHistoryNotRemoved } from "../../session/groupHistoryErase";
 
 /**
  * A3-03 — is an entitlement `expiresAt` claim in the past (or anomalous)?
@@ -496,6 +497,13 @@ export async function authLogout(store: Store): Promise<void> {
   // the revoke above succeeded: a failed sign-out leaves the member signed in with their state.
   resetMemberSlices();
   clearSignOutKeys();
+  // L3-WP08c: the sealed group chat history kept on this device goes with the session (its key
+  // first, then the files). Last, so the app already shows the signed-out state, and after
+  // invalidateGroupActivitySession above, so a drain still on its way seals nothing new. A removal
+  // that failed twice is said here and on the sign-in screen (SignOutEraseNotice), where the member
+  // can try it again; sign-out stands either way.
+  const notRemoved = await eraseGroupHistoryAtSignOut();
+  if (notRemoved !== null) store.toast(groupHistoryNotRemoved(notRemoved));
 }
 
 /** Open KYC in the browser; S2 status then arrives via userinfo polling. */
