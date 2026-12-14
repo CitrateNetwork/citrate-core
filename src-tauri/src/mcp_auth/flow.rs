@@ -306,6 +306,11 @@ pub(crate) struct Grant {
     pub expires_in: Option<u64>,
     #[serde(default)]
     pub scope: Option<String>,
+    /// Tokens the same answer carried beside this grant's own (a Slack answer with a user token
+    /// both at the top level and under `authed_user`, [`decode_grant_for`]). Never stored or
+    /// sent as a bearer: a grant with any is refused, and [`exchange`] revokes them with it.
+    #[serde(skip)]
+    pub(crate) stray: Vec<SecretString>,
 }
 
 impl std::fmt::Debug for Grant {
@@ -313,7 +318,92 @@ impl std::fmt::Debug for Grant {
         f.debug_struct("Grant")
             .field("access_token", &"<redacted>")
             .field("expires_in", &self.expires_in)
+            .field("stray", &self.stray.len())
             .finish()
+    }
+}
+
+/// A Slack relay answer before it is a [`Grant`]. The relay's rebuilt body (citrate-identity
+/// `docs/OAUTH_RELAY.md`, `src/oauth-relay/slack.ts`) carries the user token at the top level
+/// (`oauth.v2.user.access`) or under `authed_user` (`oauth.v2.access`), with its own
+/// `token_type`, `refresh_token`, `expires_in` and `scope`.
+#[derive(Deserialize)]
+struct SlackAnswer {
+    #[serde(default)]
+    access_token: Option<SecretString>,
+    #[serde(default)]
+    token_type: Option<String>,
+    #[serde(default)]
+    refresh_token: Option<SecretString>,
+    #[serde(default)]
+    expires_in: Option<u64>,
+    #[serde(default)]
+    scope: Option<String>,
+    #[serde(default)]
+    authed_user: Option<SlackAuthedUser>,
+}
+
+#[derive(Deserialize)]
+struct SlackAuthedUser {
+    #[serde(default)]
+    access_token: Option<SecretString>,
+    #[serde(default)]
+    token_type: Option<String>,
+    #[serde(default)]
+    refresh_token: Option<SecretString>,
+    #[serde(default)]
+    expires_in: Option<u64>,
+    #[serde(default)]
+    scope: Option<String>,
+}
+
+/// The fixed code a token answer is refused with when it carries tokens in two places, so which
+/// one the grant is cannot be told ([`Grant::stray`]).
+pub(crate) const AMBIGUOUS_GRANT: &str = "ambiguous_grant";
+
+fn present(t: Option<SecretString>) -> Option<SecretString> {
+    t.filter(|t| !t.is_blank())
+}
+
+impl SlackAnswer {
+    /// The grant: the top-level token, or the `authed_user` one when the top level has none (its
+    /// scope falls back to the top-level `scope`). Tokens in both places make every one of them
+    /// stray on a grant built from the top level, so it is refused and revoked.
+    fn into_grant(self) -> Option<Grant> {
+        let user = self.authed_user;
+        let top_access = present(self.access_token);
+        let top_refresh = present(self.refresh_token);
+        let (u_access, u_refresh, u_type, u_expires, u_scope) = match user {
+            Some(u) => (
+                present(u.access_token),
+                present(u.refresh_token),
+                u.token_type,
+                u.expires_in,
+                u.scope,
+            ),
+            None => (None, None, None, None, None),
+        };
+        if let Some(access_token) = top_access {
+            let stray: Vec<SecretString> = u_access.into_iter().chain(u_refresh).collect();
+            return Some(Grant {
+                access_token,
+                token_type: self.token_type,
+                refresh_token: top_refresh,
+                expires_in: self.expires_in,
+                scope: self.scope,
+                stray,
+            });
+        }
+        let access_token = u_access?;
+        Some(Grant {
+            access_token,
+            token_type: u_type,
+            // A top-level refresh token beside an `authed_user` access token is not this grant's.
+            stray: top_refresh.into_iter().collect(),
+            refresh_token: u_refresh,
+            expires_in: u_expires,
+            scope: u_scope.or(self.scope),
+        })
     }
 }
 
@@ -342,7 +432,10 @@ pub(crate) fn parse_grant_for(
     status: u16,
     body: &str,
 ) -> Result<Grant, McpAuthError> {
-    let g = decode_grant(status, body)?;
+    let g = decode_grant_for(client, status, body)?;
+    if !g.stray.is_empty() {
+        return Err(McpAuthError::TokenRejected(AMBIGUOUS_GRANT));
+    }
     if !accepts_token_type(client, g.token_type.as_deref()) {
         return Err(McpAuthError::TokenRejected(NOT_BEARER));
     }
@@ -363,6 +456,26 @@ pub(crate) fn decode_grant(status: u16, body: &str) -> Result<Grant, McpAuthErro
     Ok(g)
 }
 
+/// [`decode_grant`] for a reply to `client`: the Slack relay row also reads a token under
+/// `authed_user` ([`SlackAnswer`]); every other client reads the RFC 6749 top-level fields only.
+pub(crate) fn decode_grant_for(
+    client: &Client,
+    status: u16,
+    body: &str,
+) -> Result<Grant, McpAuthError> {
+    if !is_slack_relay(client) || !(200..300).contains(&status) {
+        return decode_grant(status, body);
+    }
+    let a: SlackAnswer = serde_json::from_str(body)
+        .map_err(|_| McpAuthError::TokenRejected(super::UNKNOWN_OAUTH_ERROR))?;
+    a.into_grant()
+        .ok_or(McpAuthError::TokenRejected(super::UNKNOWN_OAUTH_ERROR))
+}
+
+fn is_slack_relay(client: &Client) -> bool {
+    matches!(client, Client::Relay { provider, .. } if *provider == SLACK_USER_TOKEN_PROVIDER)
+}
+
 fn bearer_type(token_type: Option<&str>) -> bool {
     token_type.is_some_and(|t| t.eq_ignore_ascii_case("bearer"))
 }
@@ -378,10 +491,7 @@ pub(crate) fn accepts_token_type(client: &Client, token_type: Option<&str>) -> b
     if bearer_type(token_type) {
         return true;
     }
-    matches!(
-        client,
-        Client::Relay { provider, .. } if *provider == SLACK_USER_TOKEN_PROVIDER
-    ) && token_type.is_some_and(|t| t.eq_ignore_ascii_case("user"))
+    is_slack_relay(client) && token_type.is_some_and(|t| t.eq_ignore_ascii_case("user"))
 }
 
 /// The form fields every token request carries for `client` (client id and, for a confidential
@@ -498,6 +608,10 @@ pub(crate) fn exchange(
     code: &str,
 ) -> Result<Grant, McpAuthError> {
     let grant = exchange_unchecked(net, relay, req, code)?;
+    if !grant.stray.is_empty() {
+        revoke_unused(net, relay, req, &grant);
+        return Err(McpAuthError::TokenRejected(AMBIGUOUS_GRANT));
+    }
     if !accepts_token_type(&req.client, grant.token_type.as_deref()) {
         revoke_unused(net, relay, req, &grant);
         return Err(McpAuthError::TokenRejected(NOT_BEARER));
@@ -520,7 +634,7 @@ fn exchange_unchecked(
         let out = relay
             .post(provider, RelayOp::Token, &body)
             .map_err(relay_err)?;
-        return decode_grant(200, &out);
+        return decode_grant_for(&req.client, 200, &out);
     }
     let mut form: Vec<(&str, &str)> = vec![
         ("grant_type", "authorization_code"),
@@ -536,7 +650,7 @@ fn exchange_unchecked(
         &req.client,
         &form,
     )?;
-    decode_grant(reply.status, &reply.body)
+    decode_grant_for(&req.client, reply.status, &reply.body)
 }
 
 /// The outcome of a connect, free of any secret.
@@ -608,12 +722,62 @@ fn revoke_unused(
     req: &AuthRequest,
     grant: &Grant,
 ) {
+    revoke_grant(
+        net,
+        relay,
+        &req.client,
+        req.discovered.auth_server.revocation_endpoint.as_ref(),
+        grant,
+    );
+}
+
+/// A token reply for `client` that may be stored: [`parse_grant_for`], except that a 2xx grant
+/// refused for its tokens (stray tokens, a `token_type` the client cannot use) is revoked first
+/// ([`revoke_grant`]), since nothing will store it. The refresh path uses this.
+pub(crate) fn parse_grant_or_revoke(
+    net: &dyn McpHttp,
+    relay: Option<&dyn RelayTransport>,
+    client: &Client,
+    revocation_endpoint: Option<&url::Url>,
+    status: u16,
+    body: &str,
+) -> Result<Grant, McpAuthError> {
+    let g = decode_grant_for(client, status, body)?;
+    let refused = if !g.stray.is_empty() {
+        Some(AMBIGUOUS_GRANT)
+    } else if !accepts_token_type(client, g.token_type.as_deref()) {
+        Some(NOT_BEARER)
+    } else {
+        None
+    };
+    match refused {
+        Some(code) => {
+            revoke_grant(net, relay, client, revocation_endpoint, &g);
+            Err(McpAuthError::TokenRejected(code))
+        }
+        None => Ok(g),
+    }
+}
+
+/// Revoke every token of `grant` best effort, as [`revoke_unused`] describes, for `client`.
+fn revoke_grant(
+    net: &dyn McpHttp,
+    relay: Option<&dyn RelayTransport>,
+    client: &Client,
+    revocation_endpoint: Option<&url::Url>,
+    grant: &Grant,
+) {
     let mut tokens: Vec<(&str, &'static str)> = Vec::with_capacity(2);
     if let Some(rt) = grant.refresh_token.as_ref().filter(|t| !t.is_blank()) {
         tokens.push((rt.expose(), "refresh_token"));
     }
     tokens.push((grant.access_token.expose(), "access_token"));
-    if let Client::Relay { provider, .. } = &req.client {
+    for t in &grant.stray {
+        // A stray token's kind is not known; the relay takes `{ token }` only, and RFC 7009 makes
+        // the hint optional (the server searches every kind).
+        tokens.push((t.expose(), ""));
+    }
+    if let Client::Relay { provider, .. } = client {
         if let Some(relay) = relay {
             for (token, _) in &tokens {
                 if let Ok(body) = relay_revoke_body(token) {
@@ -623,10 +787,10 @@ fn revoke_unused(
         }
         return;
     }
-    let Some(endpoint) = &req.discovered.auth_server.revocation_endpoint else {
+    let Some(endpoint) = revocation_endpoint else {
         return;
     };
-    let basic = match &req.client {
+    let basic = match client {
         Client::Confidential {
             client_id,
             secret,
@@ -635,8 +799,11 @@ fn revoke_unused(
         _ => None,
     };
     for (token, hint) in tokens {
-        let mut form: Vec<(&str, &str)> = vec![("token", token), ("token_type_hint", hint)];
-        client_fields(&req.client, &mut form);
+        let mut form: Vec<(&str, &str)> = vec![("token", token)];
+        if !hint.is_empty() {
+            form.push(("token_type_hint", hint));
+        }
+        client_fields(client, &mut form);
         let _ = http::send(net, endpoint, Request::PostForm { form: &form, basic });
     }
 }

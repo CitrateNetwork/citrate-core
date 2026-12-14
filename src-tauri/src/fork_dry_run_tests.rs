@@ -152,6 +152,35 @@ fn the_binary_comes_from_the_env_override_or_the_component_store() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+/// L2-WP13: the fork Core ships beside its own executable (a Tauri `externalBin`) is used after
+/// the developer override and before the component store.
+#[test]
+fn bundled_fork_is_resolved_after_env_and_before_components() {
+    let dir = std::env::temp_dir().join(format!("citrate-fork-bundled-{}", std::process::id()));
+    let (app, env_dir) = (dir.join("app"), dir.join("env"));
+    std::fs::create_dir_all(&app).expect("dir");
+    std::fs::create_dir_all(&env_dir).expect("dir");
+    let bundled = app.join(if cfg!(windows) { "citrate-fork.exe" } else { "citrate-fork" });
+    std::fs::write(&bundled, b"x").expect("write");
+    let over = env_dir.join("citrate-fork");
+    std::fs::write(&over, b"x").expect("write");
+    let o = over.to_string_lossy().to_string();
+    // The override wins, and a named missing override is never replaced by the bundle.
+    assert_eq!(resolve_fork_bin_in(Some(&o), Some(&app), None), Some(over.clone()));
+    let missing = env_dir.join("nope").to_string_lossy().to_string();
+    assert_eq!(resolve_fork_bin_in(Some(&missing), Some(&app), None), None);
+    // No override: the bundled binary, even when a component store is given.
+    assert_eq!(resolve_fork_bin_in(None, Some(&app), Some(&dir)), Some(bundled.clone()));
+    assert_eq!(resolve_fork_bin_in(Some(" "), Some(&app), None), Some(bundled.clone()));
+    // A folder of that name, or a link, is not a bundled binary.
+    std::fs::remove_file(&bundled).expect("rm");
+    std::fs::create_dir(&bundled).expect("mkdir");
+    assert_eq!(resolve_fork_bin_in(None, Some(&app), None), None);
+    // Nothing bundled (a dev build): the existing order, unchanged.
+    assert_eq!(resolve_fork_bin_in(None, None, None), resolve_fork_bin(None, None));
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
 #[test]
 fn no_binary_is_not_installed_and_the_gate_fails() {
     let (ic, _) = fixture(BELNAP);

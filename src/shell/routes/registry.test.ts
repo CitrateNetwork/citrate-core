@@ -6,7 +6,7 @@ import { createElement, type ReactElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { readFileSync, readdirSync } from "node:fs";
 import { join } from "node:path";
-import { RESERVED_ROUTES, registerSurfaces, surfaceForRoute, type SurfaceDecl } from "./registry";
+import { LANES, RESERVED_ROUTES, registerSurfaces, registeredRoutes, registeredRoutesOf, surfaceForRoute, type SurfaceDecl } from "./registry";
 import { CANONICAL_ROUTES, LEGACY_ROUTES, PLACES, ROUTABLE, locate, registerFor, resolveRoute } from "../places";
 import { PlaceView, surfaceFor } from "../PlaceView";
 import { ROUTES } from "../Sidebar";
@@ -191,3 +191,21 @@ describe("L0-WP08 route registry", () => {
     expect(callers).toEqual(["shell/places.ts", "shell/routes/registry.ts"]);
   });
 });
+
+describe("L0-WP08b per-lane route lists", () => {
+  it("lists a lane's routes in registration order, and the lanes are L0 to L9", () => {
+    expect(LANES).toEqual(["L0", "L1", "L2", "L3", "L4", "L5", "L6", "L7", "L8", "L9"]);
+    registerSurfaces([decl("marketplace/wp08b-a", "L7"), decl("marketplace/wp08b-b", "L7")]);
+    expect(registeredRoutesOf("L7")).toEqual(expect.arrayContaining(["marketplace/wp08b-a", "marketplace/wp08b-b"]));
+    const l7 = registeredRoutesOf("L7");
+    expect(l7.indexOf("marketplace/wp08b-a")).toBeLessThan(l7.indexOf("marketplace/wp08b-b"));
+    expect(registeredRoutesOf("L5")).not.toContain("marketplace/wp08b-a");
+    for (const r of registeredRoutes()) expect(LANES.filter((l) => registeredRoutesOf(l).includes(r))).toHaveLength(1);
+  });
+
+  it("each lane owns a route test file of its own to pin its list", () => {
+    const map = readFileSync(join(__dirname, "../../../.agentile/v60-ownership.map"), "utf8");
+    for (let n = 0; n <= 9; n++) expect(map).toMatch(new RegExp(`^l${n} src/shell/routes/l${n}\\.test\\.tsx$`, "m"));
+  });
+});
+

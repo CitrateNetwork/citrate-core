@@ -1,6 +1,6 @@
 ---
 created: 2026-10-01
-branch: hup/n3-release-gates (updated on hup/n6-size-licence and hup/n7-size-licence-release-prep, 2026-10-04)
+branch: hup/n3-release-gates (updated on hup/n6-size-licence and hup/n7-size-licence-release-prep, 2026-10-04; feat/v60-l0-wp21h-lq-wp16-macos-budget, 2026-11-30)
 author: Larry Klosowski + Claude Opus 5.5
 status: active
 ---
@@ -41,6 +41,48 @@ node scripts/size-budget.mjs --strict                         # also fail on unb
 Windows installers are measured as artifacts only (the bundle dir has no unpacked payload).
 Linux payload discovery (AppDir / deb `data/usr`) is covered by fixture tests; it has not yet run
 against a real Linux build.
+
+## Shipped 0.5.9 measurement and two raised rows (2026-11-30, LQ-WP16, pending owner sign-off)
+
+Every `release.yml` dry run on the 0.6.0 line failed its macOS size gate (runs 46335598442 and
+46339567053), so the dry-run DMG never reached acceptance. The cause is not new in 0.6.0: the
+**shipped 0.5.9 app** was already over two rows. Measured from the feed's 0.5.9 darwin-aarch64
+updater asset (`Citrate-Core.app.tar.gz`, 626,028,993 bytes, sha256 `2e326933...0cfbc2`), unpacked
+on a build host and checked with `node scripts/size-budget.mjs --arch aarch64`. Every macOS row now
+records its 0.5.9 size as `release059Bytes`.
+
+| Id | Old budget | 0.5.9 shipped | 0.6.0 dry run 46339567053 | New budget | 0.6.0 use |
+|---|---:|---:|---:|---:|---:|
+| `macos-aarch64/bin/citrate` | 59,000,000 | 59,208,304 (100.4%) | 59.0 MB (rebuilt on the runner) | 66,000,000 | 89% |
+| `macos-aarch64/bin/citrate-core` | 40,000,000 | 48,888,816 (122.2%) | 51.9 MB | 54,000,000 | 96% |
+| `macos-aarch64/resources/_up_` | none (unbudgeted) | 83,798 | 83.8 kB | 1,000,000 | 8% |
+
+Rule: the component rule of this file, measured + 10%, rounded up to the next MB, from the
+**shipped** release (the larger and the real one). `baselineBytes` is unchanged on every row; the
+change is recorded in each row's `raised` field. No other row moved. All other 0.6.0 dry-run rows
+are within their budgets (largest: `resources/models` 90.8%, `bin/ipfs` 90.1%, `bin/mem-mcp` 90.0%).
+
+Why the two rows grew: `bin/citrate-core` went from 38.8 MB (2026-10-04) to 48.9 MB in 0.5.9 (the
+0.5.x features) and 51.9 MB on the 0.6.0 line, so 0.6.0 is at 96% of the new budget and the next
+large feature on the app binary needs a reviewed raise again. `bin/citrate` is the pinned node; it
+was 0.4% over in 0.5.9.
+
+**Linux is gated from 0.6.0.** The four Linux rows are set from the shipped 0.5.9 packages (the
+feed's `latest.json`, `downloads/updater/v0.5.9/`), + 5%, rounded up to the next 5 MB (the
+artifact rule). `release059Sha256` records the measured bytes.
+
+| Id | 0.5.9 shipped | sha256 | Budget |
+|---|---:|---|---:|
+| `linux-x86_64/appimage` | 716,204,536 | `c90a228d...` | 755,000,000 |
+| `linux-x86_64/deb` | 648,739,340 | `9b0fc89f...` | 685,000,000 |
+| `linux-aarch64/appimage` | 694,397,448 | `8d7e5bb3...` | 730,000,000 |
+| `linux-aarch64/deb` | 630,852,828 | `b0927956...` | 665,000,000 |
+
+`release.yml`'s Linux aarch64 job does not run `size-budget.mjs` yet (an L0 follow-up); x86_64
+is built on the Linux host, so step 5 of `docs/RELEASE.md` checks it there.
+
+Owner sign-off: these raises and new rows are a reviewed PR that keeps `baselineBytes` on every
+existing row and needs the owner's OK (LQ-WP16 budget rule).
 
 ## 0.5.0-line measurement and re-set budgets (2026-10-04, pending owner sign-off)
 

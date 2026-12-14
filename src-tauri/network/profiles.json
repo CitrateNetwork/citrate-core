@@ -1,6 +1,6 @@
 {
   "_comment": "The network profiles this build knows (K6 network switch). ONE source for chain id, genesis, node network, RPC, explorer, faucet, bootnodes, address book (path and the sha256 of the canonical book it came from) and the minimum node chain rev, read by the Rust side (src-tauri/src/network_profile.rs) and the webview (src/network/profile.ts). `active` is the network this build targets. A value that is not known yet is null and named in `pending` with what sets it; it is never a placeholder. A profile with any null field is not ready, and the app refuses to start a node or sign against it. `genesisProfile` is the `[chain] genesis_profile` the app writes into the node config; it chooses the block 0 the node builds and must be a key of `nodeGenesisProfiles`. `nodeGenesisProfiles` lists the genesis profiles the bundled node (scripts/build-sidecar.sh MIN_CHAIN_REV) builds: `genesisHash` is the block 0 it builds on chain 40204 (a profile naming it must have that genesis), `nodeDefault` says the node also builds it when the config names no genesis profile, and `compiledActivations` says the genesis compiles its ValidatorRegistry and activation height, so the app passes no CITRATE_VALIDATOR_* override (the node refuses one that differs). Optional per-profile keys: `memberPruneRetain` (blocks a member node keeps; the chain store is pruned to that many, never fewer than the 10,000-block undo window, ADR CV-7a; absent = full history) `retired` (why the network is retired: the profile stays known so a data dir from it can be named and set aside, but it is refused like an unset one) and `nodeCheckpoint` (`interval`, `committeeSize`, `voteDepth`: the `[checkpoint]` values the node config repeats on a genesis that compiles them, which the node refuses to start without; written by the cut from its `chainParams`; absent = the template's section). The r1007 genesis cut fills the r1007 profile from release/network-cut.json (scripts/network-cut.py). `payoutsOpen` (G-SEC PAY-14; absent = false) says whether FL payouts are open on the network; it takes effect only where `flCodePins` (G-SEC PAY-11) pins each FL contract's address and keccak256 of its runtime code (from the network's root book, CV-12) and the live code matches, checked in Rust before payouts open and before each FL signature (src-tauri payouts gate, kit/src/payouts_gate.rs). A contract not on the network has a null address and codeHash and a `pending` reason.",
-  "active": "r1007",
+  "active": "genesis-2026-12",
   "nodeGenesisProfiles": {
     "testnet_beta": {
       "genesisHash": "0x1dcfc4909dd9fdcb0f03c823d627e4b2032cc86bef5fc4561030d6c64b9775f1",
@@ -14,6 +14,11 @@
     },
     "r1007": {
       "genesisHash": "0xcf68634502b4fca1e977ac8dd35aa006bb40c04208d5cd55f1c2b508bba96631",
+      "nodeDefault": false,
+      "compiledActivations": true
+    },
+    "tok1b": {
+      "genesisHash": "0xe369690404ecbcaeeeca7e9706ee0398e25c8d35e49c9752ff3fa94fdcdff82e",
       "nodeDefault": false,
       "compiledActivations": true
     }
@@ -114,33 +119,85 @@
         "interval": 50,
         "committeeSize": 100,
         "voteDepth": 3
-      }
+      },
+      "retired": "replaced by the TOK1B genesis in 0.6.0 (the network reroll); a 0.5.x node data dir on r1007 is set aside as chain.r1007.bak"
     },
     "genesis-2026-12": {
       "label": "Citrate network (genesis 2026-12-01)",
-      "chainId": null,
-      "genesisHash": null,
-      "genesisProfile": null,
-      "nodeNetwork": null,
-      "rpcUrl": null,
-      "explorerUrl": null,
-      "faucetUrl": null,
-      "bootnodes": null,
-      "addressBook": null,
-      "addressBookSha256": null,
-      "minChainRev": null,
-      "pending": {
-        "chainId": "owner decision D1 in the C2 genesis spec (recommended: keep 40204)",
-        "genesisHash": "recorded at the genesis cut",
-        "genesisProfile": "the citrate-chain genesis profile the genesis node build compiles (chain work item G1), added to nodeGenesisProfiles with its block 0",
-        "nodeNetwork": "the explicit genesis profile name from chain work item G1 (C2 decision D10)",
-        "rpcUrl": "chain team, with the fleet for the new genesis",
-        "explorerUrl": "chain team, with the explorer reindex for the new genesis",
-        "faucetUrl": "chain team, faucet policy D6",
-        "bootnodes": "chain team, from the bootnodes of the new genesis fleet (Join 7)",
-        "addressBook": "the address book generated after the genesis contract deploy (frozen at rehearsal 1)",
-        "addressBookSha256": "the sha256 of the canonical address book frozen at the genesis contract deploy",
-        "minChainRev": "the citrate-chain rev of the node built for the genesis"
+      "chainId": 40204,
+      "genesisHash": "0xe369690404ecbcaeeeca7e9706ee0398e25c8d35e49c9752ff3fa94fdcdff82e",
+      "genesisProfile": "tok1b",
+      "nodeNetwork": "testnet",
+      "rpcUrl": "https://rpc.citrate.ai",
+      "explorerUrl": "https://explorer.citrate.ai",
+      "faucetUrl": "https://faucet.citrate.ai",
+      "bootnodes": [
+        "noise_f356d3ebb07371eaad371b3960272f9d58fc457cde409c34549ef03776b78141@boot1.citrate.ai:30303",
+        "noise_4ed281386422f6a65b92d8760d24baa82bb1b476e9dd3e21d5a070d026802c07@boot2.citrate.ai:30303",
+        "noise_2b4924671e0babc9f52eb1695c72141a9c639e17ad95a2a2d2a715eae34a420e@boot3.citrate.ai:30303",
+        "noise_6ee549718d522c9ccc122585dfedef72aea8df24f4a2bb0264e7658a91118b4a@rpc.citrate.ai:30303"
+      ],
+      "addressBook": "addresses/40204.json",
+      "addressBookSha256": "1496cef3522f169b6cd517f1ca7e0b8d5286bd2c34e22c7eec079a6337a20655",
+      "minChainRev": "db6981ac668b3235fa982be22d0b082db23b617d",
+      "memberPruneRetain": 10000,
+      "pending": {},
+      "nodeCheckpoint": {
+        "interval": 50,
+        "committeeSize": 100,
+        "voteDepth": 3
+      },
+      "pqAccounts": {
+        "entryPoint": "0x6d4179b8d1e8a0e66eefd1726782aaf7f519019c",
+        "factory": "0x24f277ecf319748da2bf58b217b3de9009b0fa5b",
+        "implementation": "0x9a3086fe346a8da51e17a2d89e36d5e74fdee4d8",
+        "paymaster": "0x3a515eed7191df0f8b453ecd974b6551c9a7d258",
+        "bundlerUrl": "https://bundler.citrate.ai/rpc",
+        "sponsorUrl": "https://bundler.citrate.ai/paymaster"
+      },
+      "starkMembership": {
+        "verifierPrecompile": "0x0000000000000000000000000000000000000131",
+        "airId": 2,
+        "paramSet": "KB8-K384-SHA3_384-R8-Q140-QP20-BP10-A2-IB",
+        "mintContract": "0xb35848ea81b1070849641d382b6052b486c7ad3c",
+        "attestorRegistry": "0x5bf351473d0cb68806325e97d617e1ff68b8e87a",
+        "credScope": 1,
+        "registryFromBlock": 0
+      },
+      "flCoordinator": {
+        "url": "https://fl.citrate.ai",
+        "operator": "Citrate",
+        "operatorAddress": "0xd76a68a7d491fde6404b5f2ce596382f146b398c",
+        "operatorMldsaPub": "0xeed11c99213bf13ce8f0bf1c591f809e672c29fc0e7dda4ff6ab686103be7f47cc87ef0038b64c1a043494c98b947810cec9e8d914932e6f3c16663cd379bd161c14cd624b3ba5339cf13ae897dfb2b83bb18a0b2bce835dcd248202fe1d613f3031d268cb750d56abdf68706061c33ee548bfcc3279148b4b3adfa44c0d94cfdfac28bd88697ad7c6b4409e227561136827373993af1c7555e9d721a20555572d08ed9859101dff241e24ed61e16fa2141f2dcae01247dbdf55cacbfe466669f749c32da7dbcbf98d7c1b96f103942d1d4a87c2c46f78eae8c61cb4d597d57e0a333fbadf6a31a4d469f3935c48de2fd6fcbe66e4db2a74c3f340613d66007fe474bd0219872d95daf8dfea8fd46e387128e10c822a56e0b7175e1f17fddc5d18d75b373af37fa663240661eb7a2ff3430bc3fa8a1ae29e4d6ec84f901f651114b0513d04466fb64f63629faa3238dcdce7b85fb15abe9b61a2024a366f19f8bf0ceafbe1064845a45539c25eb96c69d5c4dc7eef95711d934ca70dd0fa4e22c6f4f33d28396deeff960499e7cac9ab9295f4b910d79a01bbc287de6477e4788d50d44dc941bff7a5fbb85e6b7ef34657c2771bea1e8462d0bdc5ca2fd0c3abc6379eb6607c48d8be013fd76bf00e4e5865e29228a8dff7c362cb650aed5607c79a981cf19854e8e333b4db14ed2d606deaa79d37ec54990f571e4ce8e92f31e0991f5d78e4fdeb83f997ecea9ce7351c528449e31e38440025893212488d9360f67e523f5ee273eeff4d50ee110c4eaf430e9ca122b394baf5934e42e8484af4c6fc72144bf784535cad4ac2788ee382a414fadcfb546306803ec9c00e91cf0db5cad7d5cbca6c8a8b7182b75b212984a111e497ee62843ab85a95c4904ba0ccf925e05cdd9990119a026717dd21ce0db5f9d30b9c441a6869c2235b8ff0c601190bf0823292abb120c393fa7018859aad592c4f3e0d547d60f9b8e5640971b46fef1027c1284a96e8f6486a434a84e9cc978b298b4d0c48d7518bf8684422f0d4c48f0e5626b76c56f0ea37235120972c95a024d48044124baf35265d7f37147c6d897feb6ea9e8457c005292ad5e9d10b7121f0c98e6b67707097b0f53407f18c7e5f42b8e0e22554d55c1c7454315a77621f08393e2d8399536ef2c685dfa984c5a64be82dd0e4d813381b5bc5333c93289faf71882c1bfa73661da0511460d8c7b81d04492437c0765ddd7223ba0ced11e03ccf34d67c2b510cd0202f247ff31fcec6c6af1f14db5b8266afccd99112be1fea29422f35048b1f89af5d282345e2569607f0edb755b2949e431f9818d26907f74b2c66b6e357a8b5828f13ece9c6f2e8a29781b580dd6454934bf3751e2fd5ae0bad418bfff065f0c558ece3b0dff41df5cae20a633be324cece52588415f27f39d7669f6dbdd968ff201f7e02d94f59ba3525dd57c3fcd9700b6c3da73e0204bbe9a8006877a00927e1b34d965188b5153f119c85b8ac6eb7215310de95a37d40177f0cc6a4df8556bb5341402a630b4a344c4daa3b0235673e66eb8a56d9f2e2bce3f8d5247acd5d069d3ddc916472d64296942f8768367a024021370b5d95eda5f65c5681d3dd3f2e3dffd90dd888290aa49d96c443efdf7f02657635caab0774559ef111731d713d929ee547e7c41400c41106f7b2a0f5bb1b1827f44f65ed71d2df40d4c82dc5906443d83c951d477fc97f5dc254fad7142b67f518a18e9c37e6cc3e38a9f3deff2e34c6b475cdb6f594a435a9eaa4b8c22982c320fb8d56891a276d890a51e12439cfb13f6ffab80e66deb88162313af62795642b8657e2bdb983b367b22373fc065e6c96dcd59c90c936e52ce2b1ac8315b63cc2e707fb53e532049b4d2f5ecf914c767d456ae99a8f404c2193674d297794e2051702888b59dbe42484529c9f13c269e703d395915e3728f7353a7c1f49f5cb88c724ab55125414922e0e7464acc3d27f74188c8bba85ab66f1d54ab3f4fff3f228a2c65eec0ab66419dad3268c62e3255f647dc86d47aa0613d2fd57f06b79e244fb8ba6754587f26cd23f2cffc13c198a7ad14dd02eea39a492914849e121278f1797ce1b8b1b0dcab6716fbf9764dcf1c1fe53ff3fbc4b191f73b0727e8de6235e6247eea92b0d8bc2218522019a37af0711eb141928189b5e4a6c0fca8ac7a8cba00bc6dd91918944223317191d1b9e1da3561b8bb9c594b561b1147d2d44da560cb04dc312972cf7d5b3bc3ca500dc703b1085af4a18f22c3467f90c83f576b92045077e9104d3e1878155c4d356752fdbe5127a2cb9ee49522b16daccc10203aed749bcff19f2d23cd9a2dce980b0cfaf6037f690eaf94723cf674485d53ba8a8bea789b3d0a3954e3f5f84dbbd659067314385718086972bac8f6f3f0303b0bc5c581a88f3018cae5874cbb1f20100e5e053d7ad2d7ba0595c96a23f0da2a6b2731cbb164e2d66ad9b4c242bb0891a8aa098a1145706479a289eae621dceddb7f66f88cfaca112572551399d30aefaa47e53f419a4427cf68d8010ead5c868900cf0ff8aa413719993b095e7d988d2e10d83ffc779a3ed60a211d612fc40876be2ef23549b0634a92b743938af4e69cb88933d907b15afc1082c9a1d33183488389ad7a77e7ef74ae54ca17c63a5cacd631268be0c63def0f40da71ec1653f72e546be05c09458920f2468fb82e6082edb680e1d3b1fac933b0d14cd9442cbaaad7148e41bbb2751433"
+      },
+      "payoutsOpen": true,
+      "flCodePins": {
+        "WorkMarket": {
+          "address": "0x8e7669f170bd20df8af7f6d73a36873d85ad6bb3",
+          "codeHash": "0xa314592c0565a60ca564ec029fc0a57b3b5c34162ec5363a14b39e0336343b1e"
+        },
+        "FLRoundVerifier": {
+          "address": "0x4b3bb025d8ad5fa99aeb086c0cbeb314e610c070",
+          "codeHash": "0x6acdc488e141b5ac75e5eef48e87ffe9bbc1023fc5042aea348fff784ebf187e"
+        },
+        "FederatedRoundLedger": {
+          "address": "0x3c3c3f978cf13888d57caa63fe14b24b1470f55e",
+          "codeHash": "0x542a2cb3ea0febdf15ecd02774af4d7765d7e6c3e9558cb9b00305fb3bc28455"
+        },
+        "DatasetRegistry": {
+          "address": "0xc327a049a5921802c11f3489b9ab2694e2747925",
+          "codeHash": "0xfa71f7e34bc8b9b508d1465c981d82bfab637844098526d2732d98589523438a"
+        },
+        "PatronageLedger": {
+          "address": null,
+          "codeHash": null,
+          "pending": "not in the genesis-2026-12 root book; pinned when it is deployed there"
+        },
+        "LoRAFactory": {
+          "address": null,
+          "codeHash": null,
+          "pending": "not in the genesis-2026-12 root book; pinned when it is deployed there"
+        }
       }
     }
   }

@@ -2,7 +2,15 @@
 // invokes one registered L2 command (src-tauri/src/commands/l2.rs) through `./invoke`.
 import { invoke } from "./invoke";
 import type { HicDomain } from "../lanes/l2";
-import type { HicDefaultView, HicLevelConfirmation, HicLevelView, HicStopAllView } from "../../agent/hic";
+import type {
+  HicDefaultView,
+  HicEnvelopeConfirmation,
+  HicEnvelopeView,
+  HicLevelConfirmation,
+  HicLevelView,
+  HicShellAutoDecideView,
+  HicStopAllView,
+} from "../../agent/hic";
 
 export const tauriHic: HicDomain = {
   levelGet(sessionId) {
@@ -28,5 +36,20 @@ export const tauriHic: HicDomain = {
   },
   stopAll() {
     return invoke<HicStopAllView>("hic_stop_all", {});
+  },
+  envelopeList() {
+    return invoke<HicEnvelopeView[]>("hic_envelope_list", {});
+  },
+  envelopeGrantPrepare(terms, sessionId) {
+    return invoke<HicEnvelopeConfirmation>("hic_envelope_grant_prepare", { terms, sessionId });
+  },
+  envelopeGrantConfirm(id) {
+    return invoke<HicEnvelopeView>("hic_envelope_grant_confirm", { id });
+  },
+  envelopeRevoke(envelopeId) {
+    return invoke<HicEnvelopeView[]>("hic_envelope_revoke", { envelopeId });
+  },
+  shellAutoDecide(sessionId, id) {
+    return invoke<HicShellAutoDecideView>("hic_shell_auto_decide", { sessionId, id });
   },
 };

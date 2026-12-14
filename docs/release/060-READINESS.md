@@ -2,13 +2,61 @@
 created: 2026-11-28
 branch: feat/v60-lq-wp08-bench-ratchet
 author: Larry Klosowski
-status: active (Rule 6 section; other LQ sections are added by their WPs)
+status: active (readiness gate LQ-WP20; Rule 6 LQ-WP08; other LQ sections are added by their WPs)
 ---
 
 # 0.6.0 release readiness (LQ non-regression guard)
 
 Planset 2026-11-07-v060, `lanes/LQ_NON_REGRESSION_GUARD.md`. Evidence per citrate-chain rev lives in
 `release/evidence/chain/<rev12>/`.
+
+## Readiness gate (LQ-WP20)
+
+The release lane asks LQ for go; LQ answers with the gate:
+
+```
+node scripts/ci/lq/readiness.mjs check --file scripts/ci/lq/readiness-060.json --rc <RC commit>
+```
+
+It answers READY only when all twelve lines are green and every evidence link is https and was
+measured at the RC commit. Otherwise it answers NOT READY and names each red line: red, pending,
+no evidence, a stale rev, or no RC. A line is updated in the PR that produces its evidence. The
+gate does not move for schedule.
+
+State on 2026-11-29 (no RC exists yet; the checklist file holds the detail and the links):
+
+| # | Line | State | What is missing |
+|---|---|---|---|
+| 1 | Ratchets | pending | an RC; #1119 and the compare pin (lq / ratchet judged from main) |
+| 2 | Tripwire registry | pending | an RC |
+| 3 | Regression suite | pending | an RC merge group |
+| 4 | Chain | red | Windows still on 98c513ec (E14.1); no macOS agreement leg; bench records not host-signed; bench build not reproducible (#1068) |
+| 5 | TLC | red | 13 of 15 core specs not in CI (LQ-WP09); no sibling TLC (LQ-WP10) |
+| 6 | Packaged acceptance | red | runs 0.5.1 packages, not the RC's (LQ-WP15); #769, #772, #765 open (LQ-WP13, WP14) |
+| 7 | Budgets | red | Linux size rows null; no perf budgets (LQ-WP16) |
+| 8 | Static ratchets | pending | an RC; locked-builds rule #1059 in review |
+| 9 | Review records | pending | owner sign-offs at the RC |
+| 10 | Security gates | pending | payouts flag confirmed off at the RC (owner decision 2026-11-29) |
+| 11 | Data migrations | red | no downgrade tests for E15.4, E15.7, E4.2 |
+| 12 | Canary | pending | runs after the RC is signed |
+
+### Canary (owner machines first, no beta channel)
+
+1. Build and sign the RC. The release lane saves the live `latest.json` and its headers to
+   `handoffs/060-rollback/latest.0.5.9.json` and `.headers` (the 058/059 pattern).
+2. The owner installs the RC directly, not through the feed, on the canary machines. An agent never
+   launches the app.
+3. Soak: on each machine, node agreement with r1007 (the block hash at a recent height equals
+   `rpc.citrate.ai`'s), no crash-loop status, the Agent place works with HIC, one deploy to the
+   local devnet, a group chat send and receive, a model download, and an update check that reads
+   the feed.
+4. Only then publish to the feed. Rollback: `docs/release/060-ROLLBACK.md`.
+
+Owner questions (not decided here):
+- Which canary machines, and on which OS mix (guard spec open question 3)?
+- How long is the soak window (48 h proposed)?
+- Is 0.6.0 published with `[critical]` notes? Is `--policy-min 0.6.0` signed, and when? The
+  proposal is only after 72 h on the feed with no rollback trigger (open question 4).
 
 ## Rule 6 benchmark ratchet (LQ-WP08)
 

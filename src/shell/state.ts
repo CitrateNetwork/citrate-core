@@ -12,11 +12,13 @@
 
 import type { Brief } from "../bridge/domains";
 import type { CeremonyView } from "../bridge/types";
+import type { PqCallReady } from "../wallet/pqCall";
 import type { ApprovalCard, HicRequirement } from "../agent/approvalCards";
 import type { DeployGateRecord } from "../agent/deployGate";
 import type { RunRecord } from "../agent/runTimeline";
 import type { WorkerTerms, WorkerTermsReceipt } from "../fl/workerTerms";
 import type { ChatAttachment } from "../agent/chatAttachments";
+import type { MediaAttachment } from "../components/mediaIntake";
 import type { RoundDraft } from "../fl/roundDraft";
 import { BRIDGE_MODE } from "../bridge/mode";
 import { personaFor, type Persona } from "./state/persona";
@@ -30,6 +32,7 @@ import { freshL6, L6_PERSIST_SCOPE, type L6State } from "./state/l6";
 import { freshL7, L7_PERSIST_SCOPE, type L7State } from "./state/l7";
 import { freshL8, L8_PERSIST_SCOPE, type L8State } from "./state/l8";
 import { freshL9, L9_PERSIST_SCOPE, type L9State } from "./state/l9";
+import { migrateLegacyStage } from "../setup/firstRun/stageMigration";
 import {
   appendNetArchive,
   currentNetKey,
@@ -141,6 +144,10 @@ export interface ChatMsg {
   roundDraft?: ChatRoundDraft;
   /** #690: what the member attached to this message with @ (shown as chips; told to Hermes). */
   attachments?: ChatAttachment[];
+  /** L4-WP18 (L4 section 2.2): the files the member dropped, pasted or picked into this message,
+   *  each a sealed blob (src/components/mediaIntake.ts). Chips in the transcript; what the model
+   *  receives is L5's. Absent on messages with no media. */
+  media?: MediaAttachment[];
 }
 /** Board 07: a round draft card. Only core writes it; only the member's click opens the draft. */
 export interface ChatRoundDraft {
@@ -174,6 +181,8 @@ export interface QueuedChat {
   steer: boolean;
   /** #690: what was attached with @ when it was typed. */
   attachments?: ChatAttachment[];
+  /** L4-WP18f: the media chips it was typed with (sealed blobs). */
+  media?: MediaAttachment[];
   /** The conversation it was typed in. It is only ever sent there. */
   threadId: string;
 }
@@ -263,6 +272,12 @@ export interface WalletReview {
   kind: "send" | "stake" | "claim" | "wallet-link" | "device-link" | "agent" | "social" | "deploy" | "directory-publish" | "directory-revoke" | "contract-call" | "web-sign-in";
   label: string;
   view: CeremonyView;
+  /**
+   * PQ-SEND (0.6.1): set when this review is a call from the member's post-quantum account
+   * (`pq_call_prepare`): `view` is its personal_sign ceremony over the operation hash, approve
+   * goes to `pq_call_submit` (never signing.broadcast) and reject to `pq_call_cancel`.
+   */
+  pq?: PqCallReady;
   spendSummary?: string;
   /** True once the user has ticked the raw-mode ack (undecodable calldata). */
   rawAck: boolean;
@@ -616,6 +631,8 @@ export function loadState(netKey: string = currentNetKey()): AppState {
       saved.networkNotice = { at, from, to: netKey, node: null, archived };
     }
   }
+  // L3-WP01b: a 0.5.9 wizard stage (s2..s7) lands in the app after sign-in, every field kept.
+  if (saved) saved = migrateLegacyStage(saved);
   if (saved) Object.assign(base, saved, { queue: [], toast: null, demoOpen: false, chatStatus: "ready", chatRouteHold: null, chatQueue: [], chatHermesDown: null });
   // CLAUDE.md Rule 3: there is no signature-policy setting (every signature goes through the
   // ceremony; the one exception is a budgeted web sign-in). An older build persisted one, so drop

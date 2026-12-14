@@ -35,7 +35,20 @@ const head: CSSProperties = { fontSize: 12.5, fontWeight: 500 };
 const mono: CSSProperties = { fontFamily: "var(--font-mono)", fontSize: 11 };
 const msg = (e: unknown) => (e instanceof Error ? e.message : String(e));
 
-export function ContractForgePanel({ ops, restartHermes }: { ops: ContractForgeOps; restartHermes?: () => Promise<void> }) {
+/**
+ * `currentSessionId` (L2-WP14): the Hermes conversation the member has open, from the shell. When
+ * the mount passes it, the gate runs on that session and there is no session-id field; `null`
+ * means no conversation is open. Left out (a mount that does not pass it yet), the field stays.
+ */
+export function ContractForgePanel({
+  ops,
+  restartHermes,
+  currentSessionId,
+}: {
+  ops: ContractForgeOps;
+  restartHermes?: () => Promise<void>;
+  currentSessionId?: string | null;
+}) {
   const [cat, setCat] = useState<TemplateCatalog | null>(null);
   const [catErr, setCatErr] = useState<string | null>(null);
   const [tid, setTid] = useState("erc20");
@@ -43,7 +56,9 @@ export function ContractForgePanel({ ops, restartHermes }: { ops: ContractForgeO
   const [outDir, setOutDir] = useState("");
   const [rendered, setRendered] = useState<TemplateRenderView | null>(null);
   const [renderErr, setRenderErr] = useState<string | null>(null);
-  const [session, setSession] = useState("");
+  const [typedSession, setSession] = useState("");
+  const fromShell = currentSessionId !== undefined;
+  const session = fromShell ? (currentSessionId ?? "") : typedSession;
   const [project, setProject] = useState("");
   const [artifact, setArtifact] = useState("");
   const [gate, setGate] = useState<ToolchainGateResult | null>(null);
@@ -188,7 +203,13 @@ export function ContractForgePanel({ ops, restartHermes }: { ops: ContractForgeO
         <span style={note}>
           After Hermes ran forge_test, slither_scan, aderyn_scan and medusa_fuzz on the project, core reads their raw reports and decides. A fork dry run is still required for READY.
         </span>
-        <input className="input" data-testid="cf-session" placeholder="Hermes session id" value={session} onChange={(e) => setSession(e.target.value)} style={mono} />
+        {fromShell ? (
+          <span data-testid="cf-current-session" style={note}>
+            {currentSessionId ? `Runs from the conversation you have open (${currentSessionId}).` : "Open a Hermes conversation first: the gate reads that conversation's toolchain runs."}
+          </span>
+        ) : (
+          <input className="input" data-testid="cf-session" placeholder="Hermes session id" value={typedSession} onChange={(e) => setSession(e.target.value)} style={mono} />
+        )}
         <input className="input" data-testid="cf-project" placeholder="Project folder" value={project} onChange={(e) => setProject(e.target.value)} style={mono} />
         <input className="input" data-testid="cf-artifact" placeholder="Artifact under out/, e.g. Token.sol/LemonDrops.json" value={artifact} onChange={(e) => setArtifact(e.target.value)} style={mono} />
         <button className="btn btn-sm btn-secondary" data-testid="cf-gate" disabled={busy || !session.trim() || !project.trim() || !artifact.trim()} onClick={() => void runGate()}>

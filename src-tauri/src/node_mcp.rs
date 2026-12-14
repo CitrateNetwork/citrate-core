@@ -67,9 +67,32 @@ pub struct NodeMcpStatus {
 }
 
 impl NodeMcpState {
-    /// Build the state around any backend (tests use fixtures; the app uses `LiveBackend`).
+    /// Build the state around any backend, without the Hermes write gate (tests use fixtures;
+    /// the app builds its server with [`Self::with_write_gate`]).
+    #[cfg_attr(not(test), allow(dead_code))]
     pub fn new(backend: Arc<dyn NodeBackend>, tokens: TokenStore, dir: Option<PathBuf>) -> Self {
-        let core = Arc::new(McpCore::new(backend, Arc::new(ApprovalInbox::new())));
+        Self::from_core(
+            McpCore::new(backend, Arc::new(ApprovalInbox::new())),
+            tokens,
+            dir,
+        )
+    }
+
+    /// [`Self::new`] with the HIC gate every write by Hermes's own connect token passes first
+    /// (L1-WP18a, `lanes::l1::node_write_gate`). The app builds its server this way; without a
+    /// gate a Hermes write is refused before anything is queued.
+    pub(crate) fn with_write_gate(
+        backend: Arc<dyn NodeBackend>,
+        tokens: TokenStore,
+        dir: Option<PathBuf>,
+        gate: Arc<crate::node_mcp_protocol::WriteGate>,
+    ) -> Self {
+        let core = McpCore::new(backend, Arc::new(ApprovalInbox::new())).with_write_gate(gate);
+        Self::from_core(core, tokens, dir)
+    }
+
+    fn from_core(core: McpCore, tokens: TokenStore, dir: Option<PathBuf>) -> Self {
+        let core = Arc::new(core);
         NodeMcpState {
             shared: Arc::new(ServerShared::new(core, Arc::new(tokens))),
             server: Mutex::new(None),
@@ -299,7 +322,10 @@ pub fn build_node_mcp_state(app: &tauri::AppHandle) -> NodeMcpState {
     };
     let backend: Arc<dyn NodeBackend> =
         Arc::new(crate::node_mcp_live::LiveBackend::new(app.clone()));
-    let state = NodeMcpState::new(backend, tokens, dir);
+    // L1-WP18a: every write by Hermes's own token passes the HIC engine first (a denial refuses
+    // it before anything is queued; anything else still waits for the member's card or ceremony).
+    let gate = crate::lanes::l1::node_write_gate::write_gate_for_app(app);
+    let state = NodeMcpState::with_write_gate(backend, tokens, dir, gate);
     if state.config().enabled {
         // A failed bind is recorded in last_error and shown in Settings; the app still starts.
         let _ = state.start_on(state.port());
@@ -350,6 +376,19 @@ async fn run_action(app: &tauri::AppHandle, action: McpAction) -> Result<Value, 
                 "skipped": report.skipped.iter().map(|(day, why)| json!({"day": day, "why": why})).collect::<Vec<_>>(),
                 "next": "Each raised card waits for the member's approval in Citrate Core before anything is signed.",
             }))
+        }
+        // L0-WP09v (D-5): the member approved Hermes's faucet request; the faucet's own rules
+        // still decide whether anything is sent.
+        McpAction::FaucetRequest {
+            initcode_hash,
+            origin,
+        } => {
+            let app2 = app.clone();
+            let r = crate::blocking::off_main(move || {
+                crate::faucet::request_for_app(&app2, &initcode_hash, &origin)
+            })
+            .await?;
+            serde_json::to_value(r).map_err(|e| e.to_string())
         }
         // HUP-S1.1: the member approved it; the app's Hermes client carries it to the session.
         a @ (McpAction::HermesSessionSend { .. } | McpAction::HermesSessionStop { .. }) => {

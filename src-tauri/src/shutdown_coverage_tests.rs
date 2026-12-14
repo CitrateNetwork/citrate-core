@@ -59,10 +59,8 @@ impl Drop for Reaper {
 /// child process, so the stop path is exercised against a live pid and not a mock.
 #[cfg(unix)]
 fn long_lived_bin(dir: &Path, name: &str) -> PathBuf {
-    use std::os::unix::fs::PermissionsExt;
     let p = dir.join(name);
-    std::fs::write(&p, "#!/bin/sh\nexec sleep 600\n").expect("write stand-in");
-    std::fs::set_permissions(&p, std::fs::Permissions::from_mode(0o755)).expect("chmod");
+    write_executable(&p, "#!/bin/sh\nexec sleep 600\n");
     p
 }
 
@@ -99,6 +97,59 @@ fn manager_with_embed(d: &Path, token_path: PathBuf) -> HermesManager {
     .with_embed(embed)
 }
 
+/// Start the manager `build()` makes (fresh free_port() picks each time). A start refused because
+/// the control port was taken between the pick and the start's own check (`PortInUse`; other test
+/// threads bind loopback ports too) is retried with fresh ports: start() refuses before it spawns
+/// anything. Any other error fails the test. Same as hermes_browser_tests::start_on_a_free_port.
+#[cfg(unix)]
+fn start_with_free_ports(build: impl Fn() -> HermesManager) -> HermesManager {
+    const TRIES: usize = 20;
+    for _ in 0..TRIES {
+        let mgr = build();
+        match mgr.start() {
+            Ok(()) => return mgr,
+            Err(crate::hermes::HermesError::PortInUse(_)) => continue,
+            Err(e) => panic!("hermes starts: {e:?}"),
+        }
+    }
+    panic!("no free control port in {TRIES} tries")
+}
+
+/// The retry above is exercised directly: the first manager's control port is taken (as another
+/// test thread could take it between free_port() and start()), so start() refuses with PortInUse
+/// before spawning anything; the helper builds again with a fresh port and starts.
+#[cfg(unix)]
+#[test]
+fn a_control_port_taken_after_the_pick_is_retried_with_a_fresh_one() {
+    let d = tmp("port-retry");
+    let held = std::cell::RefCell::new(Vec::new());
+    let builds = std::cell::Cell::new(0);
+    let mgr = start_with_free_ports(|| {
+        builds.set(builds.get() + 1);
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("bind");
+        let port = listener.local_addr().expect("addr").port();
+        if builds.get() == 1 {
+            held.borrow_mut().push(listener); // the first pick is taken before start()
+        }
+        HermesManager::new(
+            long_lived_bin(&d, "hermes"),
+            d.join("bearer.token"),
+            d.join("hermes-crashes.log"),
+        )
+        .with_control_addr(&format!("127.0.0.1:{port}"))
+        .with_health_interval(Duration::from_secs(600))
+    });
+    assert_eq!(
+        builds.get(),
+        2,
+        "one refused start, then a start on a fresh port"
+    );
+    if let Some(pid) = mgr.sidecar_pid_for_test() {
+        let _reaper = Reaper(vec![pid]);
+        mgr.stop();
+    }
+}
+
 /// Quit path: `shutdown_all_sidecars` -> `hermes::shutdown()` -> `HermesManager::stop()`. Both the
 /// Hermes child and the embedding server child are gone when it returns, and the embed key file
 /// is removed.
@@ -106,8 +157,7 @@ fn manager_with_embed(d: &Path, token_path: PathBuf) -> HermesManager {
 #[test]
 fn quit_stops_the_embedding_server_together_with_hermes() {
     let d = tmp("quit");
-    let mgr = manager_with_embed(&d, d.join("bearer.token"));
-    mgr.start().expect("hermes starts");
+    let mgr = start_with_free_ports(|| manager_with_embed(&d, d.join("bearer.token")));
     let embed = mgr.embed_for_test().expect("embed wired");
     let mut pids = (None, None);
     wait_for("both children", Duration::from_secs(10), || {
@@ -305,4 +355,30 @@ fn live_a_hermes_worker_exits_when_the_process_holding_its_stdin_is_killed() {
     };
     assert!(status.success(), "EOF is a clean exit: {status:?}");
     let _ = std::fs::remove_dir_all(&d);
+}
+
+/// Write an executable stand-in from a child process that exits before the stand-in runs.
+///
+/// Not `std::fs::write` + chmod: that holds the file open for writing in this test process, and
+/// the tests run on many threads that spawn children; a child forked during the write inherits
+/// the descriptor until it execs, and running the file while any writer is open fails with
+/// ETXTBSY ("Text file busy"). Same cause and fix as fork_dry_run_tests' script() (#1086) and
+/// owned_cleanup_tests' fixture copy.
+#[cfg(unix)]
+fn write_executable(path: &std::path::Path, body: impl AsRef<[u8]>) {
+    use std::io::Write as _;
+    let mut child = std::process::Command::new("/bin/sh")
+        .args(["-c", "cat > \"$1\" && chmod 755 \"$1\"", "sh"])
+        .arg(path)
+        .stdin(std::process::Stdio::piped())
+        .spawn()
+        .expect("run sh to write the stand-in");
+    child
+        .stdin
+        .take()
+        .expect("stdin")
+        .write_all(body.as_ref())
+        .expect("write the stand-in");
+    let status = child.wait().expect("wait for sh");
+    assert!(status.success(), "write stand-in {}", path.display());
 }

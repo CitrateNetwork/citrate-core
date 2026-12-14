@@ -13,6 +13,7 @@
 import { createSlice } from "./createSlice";
 import { bridge } from "../../bridge";
 import { confirmRunning, withHermesStart } from "./hermesRunning";
+import { setHermesIntent } from "./agentRuntimeIntent";
 import type { AgentSkill, AgentApproval, AgentHarnessStatus, RegistrySkill } from "../../bridge/domains";
 
 export type RuntimeId = "hermes" | "openclaw" | "grok";
@@ -148,6 +149,8 @@ export async function startRuntime(id: RuntimeId): Promise<string | null> {
     }));
     return `the ${rt.label} adapter isn't available in this build yet`;
   }
+  // L1-WP08: the member's Start (and a restart) means "run Hermes", also at the next launch.
+  if (id === "hermes") setHermesIntent("run");
   // Idempotent: ignore a tap while a spawn is in flight or it is already up.
   if (agentSlice.get().busy || rt.state === "starting" || rt.state === "running") {
     return `the app already has ${rt.label} starting or running`;
@@ -205,6 +208,8 @@ export async function stopRuntime(id: RuntimeId): Promise<string | null> {
     agentSlice.set((s) => ({ attached: s.attached.map((r) => (r.id === id ? { ...r, state: "off", error: null } : r)) }));
     return null;
   }
+  // L1-WP08: the member's Stop is kept: Hermes does not start by itself at the next launch.
+  if (id === "hermes") setHermesIntent("stopped");
   agentSlice.set({ busy: true });
   try {
     await bridge.agentHarness.stop();

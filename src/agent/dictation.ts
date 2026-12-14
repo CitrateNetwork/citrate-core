@@ -1,18 +1,27 @@
 // =====================================================================
 // Hermes P4 / WP4.1 — voice-to-text (dictation).
 //
-// On-device by default: the browser's Web Speech API (Chrome/Edge) transcribes
-// locally with no backend. This generalizes the journal's proven dictation loop so
-// ANY chat input can use it. Honest fallback (Rule 1): where Web Speech is absent,
-// `supported` is false and the caller shows "typing works everywhere" rather than a
-// fake mic.
+// The engine is the webview's Web Speech recognition (where the webview exposes it). It does not
+// necessarily run on this machine: in Chromium-based webviews (WebView2 on Windows) the audio goes to the
+// browser vendor's speech service, and WebKit's recognition may use the system's server-side
+// recognizer. The label and note below say so (L5-WP11 honesty fix; spec E19). Honest fallback
+// (Rule 1): where Web Speech is absent, `supported` is false and the caller shows "typing works
+// everywhere" rather than a fake mic.
 //
-// Higher-quality upgrade (follow-on): the on-device whisper sidecar / gateway
-// `POST /v1/audio/transcriptions` (OpenAI-compatible, confirmed by the DGX team). That
-// path records audio and posts it; it slots in behind the same caller UI when the
-// sidecar is bundled / the gateway STT endpoint merges. Until then, Web Speech is the
-// real, working on-device path.
+// L5-WP11 replaces this path with native capture in core and a local whisper engine (a signed
+// component), with provider transcription through the member's key as the other choice. Until
+// then, Web Speech is the only dictation path and it is labelled for what it is.
 // =====================================================================
+
+/** The dictation engine this build uses. */
+export const DICTATION_ENGINE = "web_speech" as const;
+
+/** The mic button's label (L4 shows it on the composer's dictation button). */
+export const DICTATION_LABEL = "Dictate (system speech service)";
+
+/** What the member is told about where their voice goes. */
+export const DICTATION_NOTE =
+  "Dictation uses your system's speech service through the app's web view. That service may send your voice to its provider (for example Apple, Google or Microsoft) to turn it into text. Typing works everywhere.";
 
 /** Append a newly-finalized fragment to the current input text without doubling
  *  spaces or leading whitespace. Pure — the transcript-accumulation rule the DOM
@@ -44,7 +53,7 @@ type SpeechWindow = typeof window & {
   webkitSpeechRecognition?: new () => SpeechLike;
 };
 
-/** Is on-device browser dictation available here? (Chrome/Edge expose it.) */
+/** Is the webview's Web Speech dictation available here? */
 export function dictationSupported(): boolean {
   if (typeof window === "undefined") return false;
   const w = window as SpeechWindow;

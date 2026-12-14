@@ -1,0 +1,42 @@
+# created: 2026-11-30 | branch: feat/v60-l0-wp14-pr-title-warning
+# author: Larry Klosowski (L0 lane, L0-WP14; Claude Opus 5.5)
+# status: active
+#
+# pr-title (L0-WP14): a lane PR's title carries AR-L<N>-WPNN of its branch's lane, the board item
+# key. WARNING ONLY for now (lead ruling 2026-11-30): a bad title is an annotation and the job stays
+# green; it becomes --enforce (and a required check) after the open feat/v60-* titles are renamed.
+#
+# Untrusted input: the PR title and branch. They reach the script only through env (never a ${{ }}
+# inside run:), the script prints them with workflow-command syntax neutralised, and the script is
+# the BASE's copy (checkout of the base sha), so a PR cannot change what judges it. Read-only token.
+name: pr-title
+
+on:
+  pull_request:
+    types: [opened, edited, reopened, synchronize]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: pr-title-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
+
+jobs:
+  title:
+    name: pr-title (warning)
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          ref: ${{ github.event.pull_request.base.sha }}
+          persist-credentials: false
+          sparse-checkout: scripts/pr-title-check.mjs
+          sparse-checkout-cone-mode: false
+      - name: Title carries the branch lane's WP id (warning)
+        env:
+          PR_TITLE: ${{ github.event.pull_request.title }}
+          PR_BRANCH: ${{ github.head_ref }}
+        run: |
+          if [ -f scripts/pr-title-check.mjs ]; then node scripts/pr-title-check.mjs; else echo "pr-title: the base has no checker yet (this PR adds it)"; fi

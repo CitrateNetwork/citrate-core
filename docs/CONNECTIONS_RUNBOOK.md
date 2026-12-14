@@ -79,7 +79,7 @@ describe them as final.
 | # | Portal | Registration | Redirect URI(s) | Secret goes to | Verified |
 |---|---|---|---|---|---|
 | 1 | GitHub | OAuth App under CitrateNetwork (owner decision 2026-11-27) | `http://127.0.0.1:8975/oauth/callback` | relay env `GITHUB_CLIENT_SECRET` | pending: no release-build sign-in through the relay recorded (L6-WP05 test plan) |
-| 2 | Google Cloud | one project, consent screen External, Desktop client; verification and restricted-scope assessment | `http://127.0.0.1:8975/oauth/callback` (Desktop clients accept any loopback port) | relay env `GOOGLE_CLIENT_SECRET` once the relay has a Google row | pending: relay has no Google row and the release registry reads "not configured" |
+| 2 | Google Cloud | one project, consent screen External, Desktop client; verification and restricted-scope assessment | `http://127.0.0.1:8975/oauth/callback` (Desktop clients accept any loopback port) | relay env `GOOGLE_CLIENT_SECRET` (relay row `google`, citrate-identity #99) | pending: relay row deployed and the public id compiled in; no release-build sign-in recorded yet, and Google verification not submitted (test users only) |
 | 3 | Notion | public integration, read content (+ insert for drafts) | `https://auth.citrate.ai/oauth/callback` | relay env `NOTION_CLIENT_SECRET` | pending: client id not yet compiled into the release registry; no sign-in recorded |
 | 4 | Slack | Slack app A0CM5JALP3R (user scopes only); distribution later | `https://auth.citrate.ai/oauth/callback` | relay env `SLACK_CLIENT_SECRET` | pending: token exchange untested; no sign-in recorded (L6-WP14) |
 | 5 | Linear | none: Linear MCP accepts CIMD | `http://127.0.0.1:8975/oauth/callback` (in the CIMD document; nothing to register) | none (public CIMD client) | pending: no recorded MCP sign-in (L6-WP06) |
@@ -139,8 +139,11 @@ describe them as final.
   Google row (citrate-identity). Google's installed-app rules treat a Desktop client secret as not
   confidential, but Citrate Core still embeds no client secret in a build (L6-WP05); the relay is
   the route, and the Google MCP servers need the secret on the token call.
-- **Status:** configured. Not on the relay; the release registry reads "not configured"
-  (`GOOGLE_NOT_REGISTERED`). Verification not submitted.
+- **Status:** configured; vaulted (`identity.oauth-relay`, `GOOGLE_CLIENT_ID` and
+  `GOOGLE_CLIENT_SECRET`); the relay's `google` row (citrate-identity #99: token, refresh and
+  revoke; loopback redirect only) is deployed, and the Desktop client's public id is compiled into
+  the release registry (`GOOGLE_CLIENT_ID`). Not runtime-proven. Verification not submitted: until
+  Google verifies the app, only the listed test users can connect.
 
 ### 2.3 Notion
 
@@ -400,10 +403,12 @@ The relay, its provider table and its deploy checklist are documented once, in c
 | `GITHUB_CLIENT_ID`, `GITHUB_CLIENT_SECRET` | 2.1 |
 | `NOTION_CLIENT_ID`, `NOTION_CLIENT_SECRET` | 2.3 |
 | `SLACK_CLIENT_ID`, `SLACK_CLIENT_SECRET` | 2.4 |
+| `GOOGLE_CLIENT_ID`, `GOOGLE_CLIENT_SECRET` | 2.2 (the Desktop client; not the identity sign-in client `CITRATE_AA_GOOGLE_*`) |
+| `ASANA_CLIENT_ID`, `ASANA_CLIENT_SECRET`, `HUBSPOT_CLIENT_ID`, `HUBSPOT_CLIENT_SECRET` | 7 |
 | `LINKEDIN_CLIENT_ID`, `LINKEDIN_CLIENT_SECRET` | 2.10 (LinkedIn routes, not the relay endpoints) |
 | `OAUTH_RELAY` | `0` turns every relay route off (rollback) |
 
-Google and Hugging Face get rows when the relay adds them. A missing pair makes the relay answer
+Hugging Face gets a row when the relay adds one. A missing pair makes the relay answer
 503 `not_configured` without calling the provider.
 
 Rotating a client secret:
@@ -448,10 +453,15 @@ redirect is never added to a Homestead app.
 
 From the L6-WP07 matrix; each needs an owner action before it can be a Core brand server:
 
-- **Asana:** v2 moved to pre-registered MCP apps. Create a "Citrate Core" MCP app; the relay has no
-  Asana row yet.
-- **HubSpot:** a user-level MCP auth app (PKCE); the HubSpot account admin connects first. The relay
-  has no HubSpot row yet.
+- **Asana:** v2 moved to pre-registered MCP apps. The "Citrate Core" MCP app is registered with
+  redirect `https://auth.citrate.ai/oauth/callback`, vaulted in `identity.oauth-relay`, and the
+  relay's `asana` row is deployed (citrate-identity #59). Core pins it as a brand server with
+  `Client::Relay` and a fixed row (`mcp_auth/registration.rs`) with the app's public client id
+  compiled in (`ASANA_CLIENT_ID`). Not runtime-proven.
+- **HubSpot:** a user-level MCP auth app (PKCE); the HubSpot account admin connects first.
+  Registered with redirect `https://auth.citrate.ai/oauth/callback`, vaulted, relay row `hubspot`
+  deployed (no revocation endpoint; single-use refresh tokens). Core state as for Asana
+  (`HUBSPOT_CLIENT_ID`). Not runtime-proven. This is not Homestead's HubSpot CRM app (section 6).
 - **Figma:** join the MCP client catalog waitlist; nothing to register until Figma approves.
 
 ## 8. Keeping this runbook current

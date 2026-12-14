@@ -110,7 +110,7 @@ const ROWS: Row[] = [
   { method: "setChatContext", target: l1Turn.setChatContext, args: ["journal", false] },
   { method: "takeCallRefusal", target: l1Turn.takeCallRefusal, args: ["c-delegate-2"] },
   { method: "chatRunLive", target: l1Turn.chatRunLive, args: [] },
-  { method: "queueChat", target: l1Turn.queueChat, args: ["later", []] },
+  { method: "queueChat", target: l1Turn.queueChat, args: ["later", [], []] },
   { method: "steerChat", target: l1Turn.steerChat, args: ["now"] },
   { method: "dropQueuedChat", target: l1Turn.dropQueuedChat, args: ["q-delegate-1"] },
   { method: "drainChatQueue", target: l1Turn.drainChatQueue, args: ["done"] },

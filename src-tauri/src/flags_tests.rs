@@ -19,34 +19,59 @@ fn repo_root() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).join("..")
 }
 
-/// Every Rust file under `src-tauri/src/`, as (repo-relative path, text).
-fn sources() -> Vec<(String, String)> {
-    fn walk(dir: &Path, rel: &str, out: &mut Vec<(String, String)>) {
-        let mut entries: Vec<_> = std::fs::read_dir(dir)
-            .expect("read src dir")
-            .map(|e| e.expect("dir entry").path())
-            .collect();
+/// Every Rust file under `root`'s `src-tauri/src/`, as (repo-relative path, text). A symlink
+/// anywhere in the tree is refused, and so is a file name outside `[A-Za-z0-9_.-]` or one ending
+/// in `.rs` only when case is ignored (a case-folding file system could open it for a `.rs` name).
+fn rust_sources(root: &Path) -> Result<Vec<(String, String)>, String> {
+    fn walk(dir: &Path, rel: &str, out: &mut Vec<(String, String)>) -> Result<(), String> {
+        let mut entries: Vec<PathBuf> = std::fs::read_dir(dir)
+            .map_err(|e| format!("{rel}: {e}"))?
+            .map(|e| e.map(|e| e.path()).map_err(|e| format!("{rel}: {e}")))
+            .collect::<Result<_, _>>()?;
         entries.sort();
         for p in entries {
             let name = p
                 .file_name()
                 .and_then(|n| n.to_str())
-                .expect("utf-8 name")
+                .ok_or_else(|| format!("{rel}: a file name that is not UTF-8"))?
                 .to_string();
             let rel = format!("{rel}/{name}");
-            if p.is_dir() {
-                walk(&p, &rel, out);
+            // Never followed: a symlink could bring in text the compiler reads from elsewhere,
+            // and a `#[path]` that stays in the tree by its text must stay in it on disk.
+            let meta = std::fs::symlink_metadata(&p).map_err(|e| format!("{rel}: {e}"))?;
+            if meta.file_type().is_symlink() {
+                return Err(format!("{rel}: a symlink under src-tauri/src/"));
+            }
+            if meta.is_dir() {
+                walk(&p, &rel, out)?;
+            } else if !name
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'.' | b'-'))
+            {
+                // A case-folding file system can map a non-ASCII name onto a `.rs` one (U+017F
+                // folds to `s` on APFS); only plain names are read (re-review of #1020).
+                return Err(format!("{rel}: a name outside [A-Za-z0-9_.-]"));
+            } else if name.to_ascii_lowercase().ends_with(".rs") && !name.ends_with(".rs") {
+                // A case-folding file system opens `x.RS` for `#[path = "x.rs"]` (review of
+                // #1020, B4); the scan reads only exact `.rs` names, so refuse the rest.
+                return Err(format!(
+                    "{rel}: a Rust source whose extension is not exactly .rs"
+                ));
             } else if name.ends_with(".rs") {
-                out.push((rel, std::fs::read_to_string(&p).expect("read source")));
+                let text = std::fs::read_to_string(&p).map_err(|e| format!("{rel}: {e}"))?;
+                out.push((rel, text));
             }
         }
+        Ok(())
     }
     let mut out = Vec::new();
-    walk(
-        &repo_root().join("src-tauri/src"),
-        "src-tauri/src",
-        &mut out,
-    );
+    walk(&root.join("src-tauri/src"), "src-tauri/src", &mut out)?;
+    Ok(out)
+}
+
+/// Every Rust file under `src-tauri/src/`, as (repo-relative path, text).
+fn sources() -> Vec<(String, String)> {
+    let out = rust_sources(&repo_root()).expect("read src-tauri/src");
     assert!(
         out.len() > 150,
         "found {} Rust files; the walk is broken",
@@ -173,6 +198,10 @@ fn defaults_match_the_code() {
             "MCP_REMOTE_AUTH",
             crate::connections::mcp_auth::MCP_REMOTE_AUTH,
         ),
+        // L3-WP08 part b: the start-up data-hygiene sweep.
+        ("SENSITIVE_GC", crate::lanes::l3::data_hygiene::SENSITIVE_GC),
+        // L1-WP09: chat over ACP; every acp_chat command refuses while it is off.
+        ("ACP_CHAT", crate::lanes::l1::acp_chat::ACP_CHAT),
     ];
     let t = table();
     for (id, value) in compiled {
@@ -263,7 +292,8 @@ fn the_initial_rows_are_the_spec_rows() {
                 "HERMES_NODE_WRITE_TOOLS",
                 "L1",
                 "src-tauri/src/hermes_mcp.rs",
-                false,
+                // On with its verified record (owner and security lead, L0-WP09v).
+                true,
                 Signoff::Required,
                 rec("HERMES_NODE_WRITE_TOOLS")
             ),
@@ -287,7 +317,7 @@ fn the_initial_rows_are_the_spec_rows() {
                 "CONNECTIONS_V2",
                 "L6",
                 "src-tauri/src/oauth_client/mod.rs",
-                false,
+                true,
                 Signoff::NotNeeded,
                 None
             ),
@@ -306,6 +336,43 @@ fn the_initial_rows_are_the_spec_rows() {
                 false,
                 Signoff::Required,
                 rec("PQC_CLAIMS_ALLOWED")
+            ),
+            // L5-WP07 (#1207): the Local model card's image understanding, table-only, off.
+            (
+                "MODELS_LOCAL_VISION",
+                "L5",
+                flags::TABLE_PATH,
+                false,
+                Signoff::NotNeeded,
+                None
+            ),
+            // L7-WP08g: the connect-choice rollback (net.connectChoice), table-only, on.
+            (
+                "NET_CONNECT_CHOICE",
+                "L7",
+                flags::TABLE_PATH,
+                true,
+                Signoff::NotNeeded,
+                None
+            ),
+            // L3-WP08 part b: the start-up data-hygiene sweep, on.
+            (
+                "SENSITIVE_GC",
+                "L3",
+                "src-tauri/src/lanes/l3/data_hygiene.rs",
+                true,
+                Signoff::NotNeeded,
+                None
+            ),
+            // L1-WP09: chat over ACP (provider kind "acp"), the const in acp_chat.rs that every ACP
+            // command checks first, off until the lead's OK.
+            (
+                "ACP_CHAT",
+                "L1",
+                "src-tauri/src/lanes/l1/acp_chat.rs",
+                true,
+                Signoff::Required,
+                rec("ACP_CHAT")
             ),
         ]
     );
@@ -775,6 +842,54 @@ fn a_macro_that_shadows_a_listed_macro_is_refused_crate_wide() {
         "use std::include as inc;\ninc!(\"x.inc\");\n",
         "include!(\"../review_out.rs\");\n",
         "include!(\"/etc/x.rs\");\n",
+        // Review of #1020, B3: the include resolver refuses what the #[path] resolver refuses.
+        "include!(\"C:/x.rs\");\n",
+        "include!(\"x.rs:y.rs\");\n",
+        "include!(\"x y.rs\");\n",
+        // Re-review: rustc resolves an include! written in a macro body against the call site's
+        // file, so a `..` cannot be resolved by the scan; every `..` is refused.
+        "include!(\"sub/../x.rs\");\n",
+        concat!(
+            "#[macro_export]\nmacro",
+            "_rules! inc { () => { include!(\"../x.rs\"); }; }\n"
+        ),
+        // Third review: a macro called through a metavariable (`$i!`) takes `include` or
+        // `macro_rules` from its caller and runs it on a literal the scan never checks.
+        concat!(
+            "macro",
+            "_rules! m { ($i:ident $($r:tt)*) => { $i!(\"/tmp/x.rs\"); }; }\nm!(include!(\"x.rs\"));\n"
+        ),
+        concat!(
+            "macro",
+            "_rules! m { ($d:ident) => { $d! format { () => {} } }; }\nm!(macro",
+            "_rules);\n"
+        ),
+        // Round 5: the `!`, the name or the `$` arrives as a token, so no `$name!` is written; the
+        // caller still has to write `include` or `macro_rules` inside a macro's tokens.
+        concat!(
+            "macro",
+            "_rules! m { ($i:tt $b:tt $g:tt) => { $i $b (\"/tmp/x.rs\"); }; }\nm!(include ! (\"ok.rs\"));\n"
+        ),
+        concat!(
+            "macro",
+            "_rules! m { ($a:tt $b:tt $n:tt $x:tt) => { $a $b $x { () => {} } }; }\nm!(macro",
+            "_rules ! ok format);\n"
+        ),
+        concat!(
+            "macro",
+            "_rules! m { ($($s:ident)* ! $g:tt) => { $($s)* ! (\"/tmp/x.rs\"); }; }\nm!(include ! (\"ok.rs\"));\n"
+        ),
+        // Round 6: raw identifiers name the same macros.
+        concat!(
+            "macro",
+            "_rules! m { ($i:tt $b:tt $g:tt) => { $i $b (\"/tmp/x.rs\"); }; }\nm!(r#include ! (\"ok.rs\"));\n"
+        ),
+        concat!(
+            "macro",
+            "_rules! m { ($a:tt $b:tt $n:tt $x:tt) => { $a $b $x { () => {} } }; }\nm!(r#macro",
+            "_rules ! ok format);\n"
+        ),
+        "macro_rules! m { ($n:ident) => { r#mod $n; }; }\nm!(helper);\n",
     ] {
         let lib = ("src-tauri/src/lib.rs".to_string(), other.to_string());
         let found = flags::mismatches(&t, &[alpha.clone(), lib]);
@@ -783,6 +898,23 @@ fn a_macro_that_shadows_a_listed_macro_is_refused_crate_wide() {
             "{other:?}: {found:?}"
         );
     }
+    // Third review: from a file two levels down, `../x.rs` is still in the tree by the scan's
+    // reading, but a macro body's include resolves at the call site; `..` is refused anyway.
+    let deep = (
+        "src-tauri/src/a/b.rs".to_string(),
+        concat!(
+            "#[macro_export]\nmacro",
+            "_rules! inc { () => { include!(\"../x.rs\"); }; }\n"
+        )
+        .to_string(),
+    );
+    let found = flags::mismatches(&t, &[alpha.clone(), deep]);
+    assert!(
+        found
+            .iter()
+            .any(|m| m.contains("src-tauri/src/a/b.rs") && m.contains("an include of")),
+        "{found:?}"
+    );
     let fine = (
         "src-tauri/src/lib.rs".to_string(),
         concat!(
@@ -982,6 +1114,18 @@ fn each_flag_file_is_mounted_by_one_plain_mod_line() {
             "mcp_auth",
             Some("mcp_auth/mod.rs"),
         ),
+        (
+            "src-tauri/src/lanes/l3/data_hygiene.rs",
+            "src-tauri/src/lanes/l3/mod.rs",
+            "data_hygiene",
+            None,
+        ),
+        (
+            "src-tauri/src/lanes/l1/acp_chat.rs",
+            "src-tauri/src/lanes/l1/mod.rs",
+            "acp_chat",
+            None,
+        ),
     ];
     let mut files: Vec<&str> = mounts.iter().map(|m| m.0).collect();
     files.sort();
@@ -1088,6 +1232,227 @@ fn path_literals_naming(src: &str, rel: &str) -> usize {
     n
 }
 
+// --- L0-WP09c: a `#[path]` mount never reaches outside src-tauri/src/ or at a non-.rs file. The
+// file it mounts is never one of the scanned sources, so every check above would pass on text
+// the compiler does not build. Built with concat! where the attribute is real syntax, so this
+// file's own tokens do not trip the crate-wide scan. ---
+
+/// `#[path]` attributes a flag file's own `mod` items, or a parent's mount line, may not carry:
+/// outside the tree, not a `.rs` file, or not provably inside (any `..`: the compiler's base is
+/// the module's directory, which an inline module, an `include!` or a macro can move).
+const REFUSED_MOUNTS: &[&str] = &[
+    concat!("#[pa", "th = \"../../outside.rs\"]\nmod helper;\n"),
+    concat!(
+        "#[pa",
+        "th = \"../../src-tauri/src/../x.rs\"]\nmod helper;\n"
+    ),
+    concat!("#[pa", "th = \"../src/x.rs\"]\nmod helper;\n"),
+    concat!("#[pa", "th = \"sub/../alpha_helper.rs\"]\nmod helper;\n"),
+    concat!("#[pa", "th = \"/etc/helper.rs\"]\nmod helper;\n"),
+    concat!("#[pa", "th = r#\"/etc/helper.rs\"#]\nmod helper;\n"),
+    concat!(
+        "#[pa",
+        "th = \"\\u{2e}\\u{2e}/\\u{2e}\\u{2e}/outside.rs\"]\nmod helper;\n"
+    ),
+    concat!("#[pa", "th = \"..\\\\..\\\\outside.rs\"]\nmod helper;\n"),
+    concat!("#[pa", "th = \"helper.inc\"]\nmod helper;\n"),
+    concat!("#[pa", "th = \"helper\"]\nmod helper;\n"),
+    concat!(
+        "#[cfg_attr(not(test), pa",
+        "th = \"../../outside.rs\")]\nmod helper;\n"
+    ),
+    concat!(
+        "#[cfg(test)]\n#[pa",
+        "th = \"../../outside_tests.rs\"]\nmod tests;\n"
+    ),
+    concat!(
+        "pub(crate) mod inner {\n    #[pa",
+        "th = \"../../outside.rs\"]\n    mod helper;\n}\n"
+    ),
+    concat!(
+        "mod inner {\n    #[pa",
+        "th = \"../x.rs\"]\n    mod helper;\n}\n"
+    ),
+    concat!("#[pa", "th = \"../..\"]\nmod inner {\n    mod helper;\n}\n"),
+    concat!(
+        "mod inner {\n    #![pa",
+        "th = \"../..\"]\n    mod helper;\n}\n"
+    ),
+    concat!("#[pa", "th = concat!(\"/etc/\", \"x.rs\")]\nmod helper;\n"),
+    concat!(
+        "macro_rules! mount { () => { #[pa",
+        "th = \"/etc/x.rs\"] mod helper; }; }\n"
+    ),
+    // Review of #1020, B1: the attribute's `#` reaches the body as a macro token.
+    concat!(
+        "macro_rules! m { ($h:tt) => { $h [pa",
+        "th = \"/tmp/x.rs\"] mod helper; }; }\nm!(#);\n"
+    ),
+    // B2: the `path` name arrives in a macro variable, whole or as the key.
+    concat!(
+        "macro_rules! m { ($m:meta) => { #[$m] mod helper; }; }\nm!(pa",
+        "th = \"/tmp/x.rs\");\n"
+    ),
+    concat!(
+        "macro_rules! m { ($k:ident) => { #[$k = \"/tmp/x.rs\"] mod helper; }; }\nm!(pa",
+        "th);\n"
+    ),
+    // B1 and B2 share a root: only a `mod` item takes `#[path]`, so no macro emits one.
+    "macro_rules! m { ($n:ident) => { mod $n; }; }\nm!(helper);\n",
+    concat!(
+        "macro_rules! m { () => { #[pa",
+        "th = \"helper.rs\"] mod helper; }; }\nm!();\n"
+    ),
+    // B3: a `:` (a Windows drive, an NTFS stream) or any other character outside [A-Za-z0-9_./-].
+    concat!("#[pa", "th = \"C:/x.rs\"]\nmod helper;\n"),
+    concat!("#[pa", "th = \"x.rs:y.rs\"]\nmod helper;\n"),
+    concat!("#[pa", "th = \"hel per.rs\"]\nmod helper;\n"),
+    concat!("#[pa", "th = \"~/x.rs\"]\nmod helper;\n"),
+    // Re-review of #1020: `macro name(..) {..}` (decl_macro) and `${..}` expressions are macro
+    // text too, and a body that names no `mod` still builds one through `if !x { .. }`-shaped
+    // tokens only when it is a macro, which keyword guards keep apart.
+    concat!(
+        "macro m($h:tt) { $h [pa",
+        "th = \"/tmp/x.rs\"] mod helper; }\n"
+    ),
+    "macro_rules! m { () => { ${concat(mo, d)} helper; }; }\n",
+];
+
+#[test]
+fn a_flag_files_path_mount_from_outside_the_tree_is_refused() {
+    let t = table_of(serde_json::json!([alpha_row(false)]));
+    let f = "src-tauri/src/alpha.rs";
+    for extra in REFUSED_MOUNTS {
+        let src = with(extra);
+        assert!(
+            flags::marked_consts(f, &src).is_err(),
+            "marked_consts refuses {extra:?}"
+        );
+        let found = flags::mismatches(&t, &[(f.to_string(), src)]);
+        assert!(
+            found.iter().any(|m| m.contains(f)),
+            "mismatches refuses {extra:?}: {found:?}"
+        );
+    }
+    // In-tree mounts of .rs files stay fine.
+    for extra in [
+        concat!(
+            "#[cfg(test)]\n#[pa",
+            "th = \"alpha_tests.rs\"]\nmod tests;\n"
+        ),
+        concat!("#[pa", "th = \"./alpha/helper.rs\"]\nmod helper;\n"),
+        // `if !x { .. }` and `while !x { .. }` are not macro calls.
+        concat!(
+            "fn f(x: bool) { let mut pa",
+            "th = 0; if !x { pa",
+            "th = 1; } while !x { let _ = pa",
+            "th; break; } }\n"
+        ),
+        concat!(
+            "mod inner {\n    #[pa",
+            "th = \"helper.rs\"]\n    mod helper;\n}\n"
+        ),
+    ] {
+        let src = with(extra);
+        assert!(flags::marked_consts(f, &src).is_ok(), "{extra:?}");
+        assert!(
+            flags::mismatches(&t, &[(f.to_string(), src)]).is_empty(),
+            "{extra:?}"
+        );
+    }
+}
+
+#[test]
+fn a_mount_line_that_swaps_in_a_file_from_outside_the_tree_is_refused() {
+    let t = table_of(serde_json::json!([alpha_row(false)]));
+    let alpha = ("src-tauri/src/alpha.rs".to_string(), SOURCE.to_string());
+    let parent = "src-tauri/src/lib.rs";
+    for mount in REFUSED_MOUNTS
+        .iter()
+        .map(|m| m.replace("helper", "alpha"))
+        .chain([
+            concat!("#[pa", "th = \"../../elsewhere/alpha.rs\"]\nmod alpha;\n").to_string(),
+            concat!("#[pa", "th = \"alpha.rs.txt\"]\npub(crate) mod alpha;\n").to_string(),
+        ])
+    {
+        let lib = (parent.to_string(), mount.clone());
+        let found = flags::mismatches(&t, &[alpha.clone(), lib]);
+        assert!(
+            found.iter().any(|m| m.contains(parent)),
+            "{mount:?}: {found:?}"
+        );
+    }
+    let fine = (
+        parent.to_string(),
+        concat!(
+            "#[pa",
+            "th = \"alpha.rs\"]\nmod alpha;\n",
+            "#[pa",
+            "th = \"oauth_client/mod.rs\"]\npub(crate) mod oauth_client;\n",
+            "#[cfg(test)]\n#[pa",
+            "th = \"lanes/l4/x_tests.rs\"]\nmod x_tests;\n",
+        )
+        .to_string(),
+    );
+    assert!(flags::mismatches(&t, &[alpha, fine]).is_empty());
+}
+
+/// The scanned tree is the tree the compiler reads: a symlink under src-tauri/src/ (to a file or
+/// a directory, in or out of the tree) is refused, never followed.
+#[cfg(unix)]
+#[test]
+fn a_symlink_under_src_tauri_src_is_refused() {
+    use std::os::unix::fs::symlink;
+    let nanos = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .expect("clock")
+        .as_nanos();
+    let root = std::env::temp_dir().join(format!("l0wp09c-{}-{nanos}", std::process::id()));
+    let src = root.join("src-tauri/src");
+    let outside = root.join("outside");
+    std::fs::create_dir_all(&src).expect("mkdir src");
+    std::fs::create_dir_all(&outside).expect("mkdir outside");
+    std::fs::write(src.join("lib.rs"), b"mod alpha;\n").expect("write lib");
+    std::fs::write(outside.join("alpha.rs"), SOURCE).expect("write outside");
+    assert_eq!(rust_sources(&root).map(|s| s.len()), Ok(1));
+    symlink(outside.join("alpha.rs"), src.join("alpha.rs")).expect("file link");
+    assert!(rust_sources(&root).is_err(), "a symlinked file");
+    std::fs::remove_file(src.join("alpha.rs")).expect("unlink");
+    symlink(&outside, src.join("alpha")).expect("dir link");
+    assert!(rust_sources(&root).is_err(), "a symlinked directory");
+    std::fs::remove_dir_all(&root).expect("cleanup");
+}
+
+/// Review of #1020, B4: on a case-folding file system `#[path = "x.rs"]` opens `x.RS`, which a
+/// walk that reads only `*.rs` would skip. A name that ends in `.rs` when case is ignored, but not
+/// exactly, is refused.
+#[test]
+fn a_source_whose_extension_differs_only_in_case_is_refused() {
+    let nanos = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .expect("clock")
+        .as_nanos();
+    // Re-review: U+017F folds to `s` on APFS, so `alpha.r\u{17f}` opens as `alpha.rs`; any name
+    // outside [A-Za-z0-9_.-] is refused.
+    for name in [
+        "alpha.RS",
+        "alpha.Rs",
+        "alpha.rS",
+        "alpha.r\u{17f}",
+        "al pha.rs",
+    ] {
+        let root =
+            std::env::temp_dir().join(format!("l0wp09c-case-{}-{nanos}", std::process::id()));
+        let src = root.join("src-tauri/src");
+        std::fs::create_dir_all(src.join("sub")).expect("mkdir src");
+        std::fs::write(src.join("lib.rs"), b"mod alpha;\n").expect("write lib");
+        assert_eq!(rust_sources(&root).map(|s| s.len()), Ok(1));
+        std::fs::write(src.join("sub").join(name), SOURCE).expect("write odd case");
+        assert!(rust_sources(&root).is_err(), "{name}");
+        std::fs::remove_dir_all(&root).expect("cleanup");
+    }
+}
+
 /// The Gherkin above on a scratch tree: a flipped flag fails without a verified record.
 #[test]
 fn a_flipped_flag_without_a_verified_record_fails() {
@@ -1165,6 +1530,186 @@ fn a_flipped_flag_without_a_verified_record_fails() {
         signoff::validate(&cl, &record).is_err(),
         "a record for another sign-off"
     );
+}
+
+/// L0-WP09w (owner decision 2026-12-12, ADR-2026-12-13-l0-wp09w): for the beta, until the audit,
+/// one person may sign both roles, but only in a record that says `"beta_single_signer": true`.
+/// Without it, the same key or the same handle for both roles is refused as before. Either way
+/// both signatures are required, each over its own role's message.
+#[test]
+fn one_person_may_sign_both_roles_only_in_a_beta_single_signer_record() {
+    use sha2::{Digest, Sha256};
+    let spec = Spec {
+        id: "ACP_CHAT".into(),
+        packet_repo: "CitrateNetwork/citrate-core".into(),
+    };
+    let (owner_key, sec_key) = ("11".repeat(32), "22".repeat(32));
+    let addr = |k: &str| crate::comms::address_from_secret_hex(k).expect("address");
+    let packet = b"# packet\n".to_vec();
+    let pk = serde_json::json!({
+        "repo": "CitrateNetwork/citrate-core", "path": "release/signoffs/ACP_CHAT_SIGNOFF_PACKET.md",
+        "rev": "0d067df5".repeat(5), "sha256": hex::encode(Sha256::digest(&packet)),
+    });
+    let signer = |role: &str, gh: &str, key: &str| {
+        let msg = signoff::signing_message(&spec.id, role, gh, "2026-12-13", &pk);
+        let sig = crate::device_link::sign_eip191(key, &msg).expect("sign");
+        serde_json::json!({ "role": role, "github": gh, "date": "2026-12-13", "sig": sig })
+    };
+    let record = |beta: Option<bool>, signers: serde_json::Value| {
+        let mut r = serde_json::json!({ "wp": spec.id, "packet": pk, "signers": signers });
+        if let Some(b) = beta {
+            r["beta_single_signer"] = serde_json::json!(b);
+        }
+        r.to_string()
+    };
+    let registry = |o: &str, s: &str| {
+        serde_json::json!({ "owner": addr(o), "security-lead": addr(s) }).to_string()
+    };
+    let gate = |record: &str, registry: &str| {
+        let files = [
+            (signoff::record_path(&spec.id), record.as_bytes().to_vec()),
+            (signoff::packet_path(&spec.id), packet.clone()),
+            (signoff::SIGNERS.to_string(), registry.as_bytes().to_vec()),
+        ];
+        signoff::gate(&spec, true, &move |rel: &str| {
+            files.iter().find(|(p, _)| p == rel).map(|(_, b)| b.clone())
+        })
+    };
+    let one = serde_json::json!([
+        signer("owner", "the-owner", &owner_key),
+        signer("security-lead", "the-owner", &owner_key)
+    ]);
+    let same = registry(&owner_key, &owner_key);
+
+    // Without the field, or with it false: one person for both roles is refused.
+    for beta in [None, Some(false)] {
+        let e = gate(&record(beta, one.clone()), &same).expect_err("one person, no exception");
+        assert!(e.contains("different people"), "{e}");
+    }
+    // Same key, different handles: still refused without the exception.
+    let same_key = serde_json::json!([
+        signer("owner", "the-owner", &owner_key),
+        signer("security-lead", "another-handle", &owner_key)
+    ]);
+    let e = gate(&record(None, same_key.clone()), &same).expect_err("one key, no exception");
+    assert!(e.contains("different keys"), "{e}");
+
+    // With the exception: one person signing both roles verifies, by key and by handle.
+    assert_eq!(gate(&record(Some(true), one.clone()), &same), Ok(()));
+    assert_eq!(gate(&record(Some(true), same_key), &same), Ok(()));
+    // Two people still verify with the field set.
+    let two = serde_json::json!([
+        signer("owner", "the-owner", &owner_key),
+        signer("security-lead", "the-sec-lead", &sec_key)
+    ]);
+    assert_eq!(
+        gate(
+            &record(Some(true), two.clone()),
+            &registry(&owner_key, &sec_key)
+        ),
+        Ok(())
+    );
+    assert_eq!(
+        gate(&record(None, two), &registry(&owner_key, &sec_key)),
+        Ok(())
+    );
+
+    // The exception never drops a signature: both roles must sign their own message.
+    let owner_sig = signer("owner", "the-owner", &owner_key);
+    let mut reused = owner_sig.clone();
+    reused["role"] = serde_json::json!("security-lead");
+    let e = gate(
+        &record(Some(true), serde_json::json!([owner_sig.clone(), reused])),
+        &same,
+    )
+    .expect_err("the owner's signature reused for the security lead");
+    assert!(
+        e.contains("security-lead signature is not by the registered"),
+        "{e}"
+    );
+    let e = gate(&record(Some(true), serde_json::json!([owner_sig])), &same)
+        .expect_err("one signature only");
+    assert!(e.contains("exactly one signature per role"), "{e}");
+    // A key that is not registered still fails.
+    let e = gate(
+        &record(Some(true), one.clone()),
+        &registry(&sec_key, &sec_key),
+    )
+    .expect_err("unregistered key");
+    assert!(e.contains("not by the registered owner key"), "{e}");
+
+    // What the verifier logs, and when.
+    let parsed = signoff::validate(&spec, &record(Some(true), one)).expect("valid");
+    assert!(parsed.beta_single_signer);
+    assert!(
+        signoff::single_signer(&parsed, &["a".into(), "b".into()]),
+        "same handle"
+    );
+    let notice = signoff::beta_single_signer_notice("ACP_CHAT", "the-owner");
+    assert!(notice.contains("ACP_CHAT") && notice.contains("the-owner"));
+    assert!(notice.contains("beta single-signer") && notice.contains("audit reverts"));
+}
+
+/// Owner decision 2026-12-13 (on #1735): the beta single-signer exception applies only to the
+/// allowlisted sign-offs (ACP_CHAT, HERMES_NODE_WRITE_TOOLS). Any other sign-off keeps the
+/// two-person rule even when its record carries `"beta_single_signer": true`.
+#[test]
+fn the_beta_single_signer_exception_applies_only_to_the_allowlisted_sign_offs() {
+    use sha2::{Digest, Sha256};
+    assert_eq!(
+        signoff::BETA_SINGLE_SIGNER_IDS,
+        ["ACP_CHAT", "HERMES_NODE_WRITE_TOOLS"]
+    );
+    let key = "11".repeat(32);
+    let addr = crate::comms::address_from_secret_hex(&key).expect("address");
+    let packet = b"# packet\n".to_vec();
+    let registry = serde_json::json!({ "owner": addr, "security-lead": addr }).to_string();
+    let one_person = |spec: &Spec| {
+        let pk = serde_json::json!({
+            "repo": spec.packet_repo, "path": format!("release/signoffs/{}_SIGNOFF_PACKET.md", spec.id),
+            "rev": "0d067df5".repeat(5), "sha256": hex::encode(Sha256::digest(&packet)),
+        });
+        let sign = |role: &str| {
+            let msg = signoff::signing_message(&spec.id, role, "the-owner", "2026-12-13", &pk);
+            let sig = crate::device_link::sign_eip191(&key, &msg).expect("sign");
+            serde_json::json!({ "role": role, "github": "the-owner", "date": "2026-12-13", "sig": sig })
+        };
+        serde_json::json!({
+            "wp": spec.id, "packet": pk, "beta_single_signer": true,
+            "signers": [sign("owner"), sign("security-lead")],
+        })
+        .to_string()
+    };
+    let gate = |spec: &Spec, record: String| {
+        let files = [
+            (signoff::record_path(&spec.id), record.into_bytes()),
+            (signoff::packet_path(&spec.id), packet.clone()),
+            (signoff::SIGNERS.to_string(), registry.clone().into_bytes()),
+        ];
+        signoff::gate(spec, true, &move |rel: &str| {
+            files.iter().find(|(p, _)| p == rel).map(|(_, b)| b.clone())
+        })
+    };
+    let spec = |id: &str, repo: &str| Spec {
+        id: id.into(),
+        packet_repo: repo.into(),
+    };
+    // Allowed: one person signs both roles of an allowlisted sign-off.
+    for id in signoff::BETA_SINGLE_SIGNER_IDS {
+        let s = spec(id, "CitrateNetwork/citrate-core");
+        assert_eq!(gate(&s, one_person(&s)), Ok(()), "{id}");
+    }
+    // Refused: the same record shape for any other sign-off keeps the two-person rule.
+    for (id, repo) in [
+        ("TRANSPORT_SIGNED_OFF", "CitrateNetwork/citrate-core"),
+        ("PQC_CLAIMS_ALLOWED", "CitrateNetwork/citrate-core"),
+        ("CL-S4", "CitrateNetwork/citrate-cluster"),
+        ("A_FUTURE_SIGN_OFF", "CitrateNetwork/citrate-core"),
+    ] {
+        let s = spec(id, repo);
+        let e = gate(&s, one_person(&s)).expect_err(id);
+        assert!(e.contains("different people"), "{id}: {e}");
+    }
 }
 
 /// Review round 3 (#838): the named tripwire gates on the code's value, not only the table's. A

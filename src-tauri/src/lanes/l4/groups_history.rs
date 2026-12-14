@@ -79,10 +79,9 @@ pub const MAX_IMPORT_BYTES: usize = 64 * 1024 * 1024;
 /// the session only; it never goes back to plaintext.
 pub const FLAG: &str = "CITRATE_GROUPS_SEALED_HISTORY";
 
-const DOMAIN: SealDomain = SealDomain {
-    magic: b"CITRGHS\0",
-    hkdf_info: b"citrate.core.groups-history.kek.v1",
-};
+/// Magic `CITRGHS\0`, label `citrate.core.groups-history.kek.v1` (kept with every other domain in
+/// `lanes::l9::pqc_seal`).
+const DOMAIN: SealDomain = crate::lanes::l9::pqc_seal::GROUPS_HISTORY;
 const PREFIX: &str = "g-";
 const EXT: &str = "sealed";
 /// The erase marker (not `*.sealed`, so it is never listed as a group).

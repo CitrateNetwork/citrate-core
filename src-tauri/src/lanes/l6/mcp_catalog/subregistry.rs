@@ -62,7 +62,7 @@ const MAX_CACHE_BYTES: u64 = 2 * MAX_SUBREGISTRY_BYTES as u64 + 2 * MAX_SIG_BYTE
 const REGISTRY_SEARCH: &str = "https://registry.modelcontextprotocol.io/v0.1/servers?search=";
 
 /// The official registry name of each pinned brand row that is listed there (the same names as
-/// `tools/mcp-mirror/curation.json`). Rows absent here (Cloudflare API, Sentry) are not in the
+/// `tools/mcp-mirror/curation.json`). Rows absent here (Cloudflare API, Cloudflare Agents SDK docs, Sentry) are not in the
 /// official registry, so no signed record can replace them.
 pub(crate) const PINNED_REGISTRY_NAMES: &[(&str, &str)] = &[
     ("notion", "com.notion/mcp"),
@@ -74,6 +74,10 @@ pub(crate) const PINNED_REGISTRY_NAMES: &[(&str, &str)] = &[
     ("cloudflare-bindings", "com.cloudflare.mcp/mcp"),
     ("cloudflare-observability", "com.cloudflare.mcp/mcp"),
     ("cloudflare-docs", "com.cloudflare.mcp/mcp"),
+    ("cloudflare-containers", "com.cloudflare.mcp/mcp"),
+    ("cloudflare-browser", "com.cloudflare.mcp/mcp"),
+    ("cloudflare-dex", "com.cloudflare.mcp/mcp"),
+    ("cloudflare-casb", "com.cloudflare.mcp/mcp"),
     ("supabase", "com.supabase/mcp"),
     ("neon", "com.neon/mcp"),
 ];

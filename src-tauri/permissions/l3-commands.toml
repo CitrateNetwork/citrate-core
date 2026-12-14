@@ -9,4 +9,17 @@
 [[permission]]
 identifier = "l3-commands"
 description = "Lane L3 app commands, for the main window only (pop-outs get none)."
-commands.allow = []
+commands.allow = [
+  "notify_prefs_get",
+  "notify_prefs_set",
+  "notify_post",
+  "notify_waiting",
+  "notify_permission_get",
+  "notify_permission_request",
+  "notify_take_clicked",
+  # L3-WP14b: the webview's UTC offset, for quiet hours in local time.
+  "notify_set_utc_offset",
+  "tray_prefs_get",
+  "tray_prefs_set",
+  "tray_set_waiting",
+]

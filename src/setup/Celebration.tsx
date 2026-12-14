@@ -50,7 +50,7 @@ export function Celebration({ entry, onClose }: { entry: SetupEntry; onClose: ()
         <span style={{ display: "block", fontSize: 12.5 }}>{entry.def.title}</span>
         <span style={{ display: "block", fontSize: 11.5, color: "var(--tx-3)", lineHeight: 1.5 }}>{entry.def.why}</span>
       </span>
-      <button className="btn btn-ghost btn-sm" onClick={onClose} aria-label={`Close: ${entry.def.title} is done`}>
+      <button className="btn btn-ghost btn-sm" onClick={onClose} aria-label={`OK, close: ${entry.def.title} is done`}>
         OK
       </button>
     </div>

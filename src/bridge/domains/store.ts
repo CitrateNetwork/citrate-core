@@ -65,6 +65,13 @@ export interface StoreBudget {
   maxSpendSalt: string;
 }
 
+/** L6-WP20: where an app listing downloads from (the signed artifact). */
+export interface StoreDownload {
+  url: string;
+  sha256: string;
+  sizeBytes: number;
+}
+
 export interface StoreListing {
   id: string;
   kind: StoreListingKind;
@@ -83,6 +90,8 @@ export interface StoreListing {
   installable: boolean;
   installNote: string | null;
   installed: boolean;
+  /** L6-WP20: an app's signed download; the Store never installs an app. */
+  download?: StoreDownload | null;
 }
 
 export interface StoreCatalogView {

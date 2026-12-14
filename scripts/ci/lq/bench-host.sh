@@ -4,19 +4,20 @@
 # status: active
 #
 # Rule 6 operator script (LQ-WP08). Runs from an operator checkout of citrate-core; drives the
-# benchmark host over SSH. Owner decision 2026-11-28 (guard spec open question 5): the host is
-# citrate-core-linux-build-2 (16 dedicated vCPU, 32 GB). There is no CI workflow for this: the
+# benchmark host over SSH. Owner decision 2026-11-30 06:45Z: the host is citrate-core-linux-build
+# (build host 1; 2026-11-28 it was citrate-core-linux-build-2), and every run happens on it in its own
+# network namespace (unshare --net, loopback only; bench-host-run.sh). There is no CI workflow for this: the
 # planset adds none, and CI holds no SSH key to a fleet host. CI checks the committed record instead
 # (scripts/ci/lq/bench-ratchet.py check, run by scripts/ci/lq/bench-ratchet.test.mjs).
 #
 # usage: scripts/ci/lq/bench-host.sh --chain <citrate-chain checkout> --base <rev> [--head <rev>]
-#          [--host citrate-core-linux-build-2] [--rounds 3] [--signers "64 256"] [--wait-idle <min>]
+#          [--host citrate-core-linux-build] [--rounds 3] [--signers "64 256"] [--wait-idle <min>]
 #   Writes the runs to release/evidence/chain/<rev under test, 12>/ via bench-ratchet.py record
 #   (bench.json, bench.md); the raw run files stay in .bench-runs/<id>/ (git-ignored; kept
 #   or deleted by the operator, their sha256 is in bench.json). Exit 0 pass, 1 a run or threshold failed, 2 usage or a host refusal.
 set -euo pipefail
 here=$(cd "$(dirname "$0")" && pwd); repo=$(cd "$here/../../.." && pwd)
-HOST=citrate-core-linux-build-2 WAIT=0 ROUNDS=3 SIGNERS="64 256" CHAIN="" BASE="" HEAD=""
+HOST=citrate-core-linux-build WAIT=0 ROUNDS=3 SIGNERS="64 256" CHAIN="" BASE="" HEAD=""
 usage() { sed -n '12,16p' "$0" >&2; exit 2; }
 while [ $# -gt 0 ]; do
   case $1 in
@@ -49,6 +50,13 @@ ssh_() { ssh -o BatchMode=yes "$HOST" "$@"; }
 # The host must have room and be idle at the start (a shared host can get busy mid-run; each run's
 # start load is recorded in progress.txt and carried into the record).
 ssh_ 'test ! -e /root/DISK_LOW' || { echo "bench-host: $HOST has /root/DISK_LOW" >&2; exit 2; }
+# Room for two node builds and the runs (swarm rule): at least 25 GB free on /root and 3 GB available
+# memory, checked before anything is copied.
+room=$(ssh_ "df -BG --output=avail /root | tail -1 | tr -dc 0-9; echo ' '\$(awk '/^MemAvailable:/{print int(\$2/1048576)}' /proc/meminfo)") \
+  || { echo "bench-host: cannot read df/free on $HOST" >&2; exit 2; }
+read -r disk_g mem_g <<<"$room"
+[ "${disk_g:-0}" -ge 25 ] && [ "${mem_g:-0}" -ge 3 ] \
+  || { echo "bench-host: $HOST has ${disk_g:-?} GB free on /root and ${mem_g:-?} GB memory available; needs 25 GB and 3 GB" >&2; exit 2; }
 # --wait-idle <minutes>: poll every minute until the host is idle, up to that long.
 # Builds, nodes (another run's citrate-base/head included) and another run's harness all count.
 busy() { ssh_ "a=\$(pgrep -c -x 'cargo|rustc|citrate|citrate-bench|citrate-base|citrate-head'); b=\$(pgrep -c -f '[b]ench-host-run.sh'); echo \$(( \${a:-0} + \${b:-0} ))"; }

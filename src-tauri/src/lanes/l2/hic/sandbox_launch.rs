@@ -1,6 +1,8 @@
 //! L2-WP09, Core's half of the agent sandbox: the sandbox Core asks for when it starts an agent
-//! session ([`spec_for`]) and the folders it prepares for it ([`prepare_dirs`]). What the launch
-//! actually got (the launch record, which caps the session's level) follows in the next part.
+//! session ([`spec_for`]), the folders it prepares for it ([`prepare_dirs`]), and what the launch
+//! actually got ([`LaunchRecord`]), which caps the session's level ([`level_cap`]) and feeds the
+//! level view ([`sandbox_view_for`]). A sign that the sandbox did not hold quarantines the
+//! session (`quarantine`).
 //!
 //! The OS sandbox itself is citrate-agent-runtime `agent-shell::agent_sandbox` (Seatbelt on macOS,
 //! bubblewrap on Linux; Windows per ADR-2026-11-28 in L2-WP11b). [`SessionSandboxSpec`] carries
@@ -19,8 +21,12 @@
 //! folder, and the harness's state folder under Core's cache. Everything Core keeps (app data,
 //! config, node data, keys) and the member's credential folders are deny roots.
 
+use super::ipc::{sandbox_view, SandboxView};
+use super::level::HicLevel;
 use citrate_acp_host::worktree::WorkDir;
+use std::collections::HashMap;
 use std::path::{Path, PathBuf};
+use std::sync::Mutex;
 
 /// Credential, keychain and wallet folders under the member's home that no agent may read, even
 /// through a read root above them (the sandbox's deny roots; `grant_deny.rs` keeps the
@@ -299,4 +305,222 @@ pub fn prepare_dirs(spec: &SessionSandboxSpec) -> Result<(), String> {
         private_level(s)?;
     }
     Ok(())
+}
+
+/// What a launch actually got (from the sandbox's own summary).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct LaunchRecord {
+    pub session_id: String,
+    /// `seatbelt`, `bubblewrap`, `appcontainer` or `none`.
+    pub backend: &'static str,
+    pub enforced: bool,
+    /// `denied` (no network), `proxy` (L2-WP10) or `allowed` (not enforced).
+    pub network: &'static str,
+    /// Why the sandbox is not enforced.
+    pub reason: Option<String>,
+    pub worktree: PathBuf,
+    pub at_ms: u64,
+    /// The effective user id Core ran as when it started the agent (`launcher_euid`).
+    pub core_euid: u32,
+}
+
+/// The effective user id of this process (`u32::MAX` off Unix, where there is no root uid).
+pub fn launcher_euid() -> u32 {
+    #[cfg(unix)]
+    {
+        // SAFETY: geteuid has no preconditions and cannot fail.
+        unsafe { libc::geteuid() }
+    }
+    #[cfg(not(unix))]
+    {
+        u32::MAX
+    }
+}
+
+impl LaunchRecord {
+    /// `ActionRequest::in_sandbox` for this session's requests: set by Core from this record,
+    /// never by the agent. A launch by a root Core is never counted as enforced: the sandbox is
+    /// built for an unprivileged member.
+    pub fn in_sandbox(&self) -> bool {
+        self.enforced && self.core_euid != 0
+    }
+}
+
+/// HIC-3 only with an enforced sandbox: a session with no launch record, one whose sandbox is not
+/// enforced, or one Core started as root, runs at HIC-1. Other levels are unchanged.
+pub fn level_cap(level: HicLevel, launch: Option<&LaunchRecord>) -> HicLevel {
+    match level {
+        HicLevel::Sandboxed if !launch.is_some_and(LaunchRecord::in_sandbox) => {
+            HicLevel::ApproveEach
+        }
+        other => other,
+    }
+}
+
+/// The level view's sandbox: the session's launch record when there is one, else what this
+/// platform's backend would give (core #1007).
+pub fn sandbox_view_for(launch: Option<&LaunchRecord>) -> SandboxView {
+    match launch {
+        Some(r) => SandboxView {
+            backend: r.backend,
+            network: r.network,
+        },
+        None => sandbox_view(),
+    }
+}
+
+/// The launch records of running sessions (one per session; the newest launch wins).
+#[derive(Default)]
+pub struct LaunchRegistry(Mutex<HashMap<String, LaunchRecord>>);
+
+impl LaunchRegistry {
+    pub fn put(&self, r: LaunchRecord) {
+        let mut m = self.0.lock().unwrap_or_else(|e| e.into_inner());
+        m.insert(r.session_id.clone(), r);
+    }
+    pub fn get(&self, session_id: &str) -> Option<LaunchRecord> {
+        let m = self.0.lock().unwrap_or_else(|e| e.into_inner());
+        m.get(session_id).cloned()
+    }
+    pub fn remove(&self, session_id: &str) {
+        let mut m = self.0.lock().unwrap_or_else(|e| e.into_inner());
+        m.remove(session_id);
+    }
+}
+
+// ------------------------------------------------------------------------------------------------
+// Windows: the sandbox's crash journal (L2-WP11b)
+// ------------------------------------------------------------------------------------------------
+//
+// The Windows sandbox changes the permissions of member files for a session (grants on the
+// session folders, protected copies on `.git`, `.env*` and deny roots) and puts them back when the
+// session ends. It writes each change to a journal first, so a crash, kill or power loss is undone
+// at the next start (citrate-agent-runtime `agent_sandbox_windows::recover_journals`). Recovery
+// rewrites whatever permissions a journal lists with the member's full rights, so the journal
+// folder is a privileged input: it must sit under Core's own folders (a deny root, never granted)
+// and outside everything a session may read or write, and recovery must run before any session
+// starts. These are Core's halves of both conditions; the runtime call lands with Core's
+// dependency on the agent runtime crates (an L0 seam).
+
+/// The folder the Windows sandbox journals to: `<app local data>/agent/sandbox-journal`.
+pub fn sandbox_journal_dir(app_local_data: &Path) -> PathBuf {
+    app_local_data.join("agent").join("sandbox-journal")
+}
+
+/// Whether `a` is `b` or inside it, or `b` is inside `a` (compared on resolved prefixes).
+fn overlaps(a: &Path, b: &Path) -> bool {
+    a.starts_with(b) || b.starts_with(a)
+}
+
+/// Refuses a journal folder that is relative, equal to, inside, or holding any folder the session
+/// `spec` may write or read, or not inside one of Core's own folders (`core_dirs`: the app data,
+/// local data and config folders).
+pub fn check_journal_dir(
+    spec: &SessionSandboxSpec,
+    dir: &Path,
+    core_dirs: &[PathBuf],
+) -> Result<(), String> {
+    if !dir.is_absolute() {
+        return Err(format!(
+            "refused: the sandbox journal folder {} is relative",
+            dir.display()
+        ));
+    }
+    let d = canonical_prefix(dir);
+    let mut roots = spec.write_roots();
+    roots.extend(spec.read_roots.iter().cloned());
+    if let Some(r) = roots.iter().find(|r| overlaps(&d, &canonical_prefix(r))) {
+        return Err(format!(
+            "refused: the sandbox journal folder {} overlaps the session folder {}",
+            dir.display(),
+            r.display()
+        ));
+    }
+    if !core_dirs.iter().any(|c| d.starts_with(canonical_prefix(c))) {
+        return Err(format!(
+            "refused: the sandbox journal folder {} is not inside Core's own folders",
+            dir.display()
+        ));
+    }
+    Ok(())
+}
+
+/// Makes the journal folder (and its parents), the last level owner-only and never through a
+/// link, or accepts an existing one that passes the same check.
+pub fn prepare_journal_dir(dir: &Path) -> Result<(), String> {
+    let parent = dir
+        .parent()
+        .ok_or("refused: the sandbox journal folder has no parent")?;
+    std::fs::create_dir_all(parent)
+        .map_err(|e| format!("cannot make {}: {e}", parent.display()))?;
+    private_level(dir)
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum RecoveryState {
+    Pending,
+    Done(usize),
+    Failed(String),
+}
+
+/// Whether this start replayed the sandbox journals an earlier run left (Windows). Core records
+/// the result of `recover_journals` once, at start, before any session; a Windows sandbox launch
+/// is refused until then. A failed recovery keeps its journals for the next start and is shown;
+/// it does not stop new sessions, whose AppContainer profiles are new.
+#[derive(Debug)]
+pub struct JournalRecovery(Mutex<RecoveryState>);
+
+impl JournalRecovery {
+    /// Recovery has not run yet.
+    pub fn pending() -> Self {
+        JournalRecovery(Mutex::new(RecoveryState::Pending))
+    }
+
+    /// Pending on Windows; elsewhere there is no journal, so nothing to wait for.
+    pub fn for_this_platform() -> Self {
+        let s = if cfg!(windows) {
+            RecoveryState::Pending
+        } else {
+            RecoveryState::Done(0)
+        };
+        JournalRecovery(Mutex::new(s))
+    }
+
+    /// The result of `recover_journals`: how many journals were undone, or why it failed.
+    pub fn record(&self, r: Result<usize, String>) {
+        let mut s = self.0.lock().unwrap_or_else(|e| e.into_inner());
+        *s = match r {
+            Ok(n) => RecoveryState::Done(n),
+            Err(e) => RecoveryState::Failed(e),
+        };
+    }
+
+    /// `Ok` once recovery ran at this start.
+    pub fn launch_allowed(&self) -> Result<(), String> {
+        match &*self.0.lock().unwrap_or_else(|e| e.into_inner()) {
+            RecoveryState::Pending => Err(
+                "refused: the sandbox journals from the last run have not been recovered yet"
+                    .into(),
+            ),
+            RecoveryState::Done(_) | RecoveryState::Failed(_) => Ok(()),
+        }
+    }
+
+    /// How many journals this start undid, once recovery succeeded.
+    pub fn recovered(&self) -> Option<usize> {
+        match &*self.0.lock().unwrap_or_else(|e| e.into_inner()) {
+            RecoveryState::Done(n) => Some(*n),
+            _ => None,
+        }
+    }
+
+    /// Why recovery failed, for the member.
+    pub fn problem(&self) -> Option<String> {
+        match &*self.0.lock().unwrap_or_else(|e| e.into_inner()) {
+            RecoveryState::Failed(e) => Some(format!(
+                "Undoing an interrupted sandbox session's permission changes failed ({e}); Core tries again at the next start."
+            )),
+            _ => None,
+        }
+    }
 }

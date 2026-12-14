@@ -17,7 +17,9 @@ if [ ! -d node_modules ]; then skip deps "node_modules absent — run '$PM insta
   [ "$FAST" -eq 0 ] && for g in test build; do has "$g" && gate "$g" $PM run "$g" || skip "$g" "no '$g' script"; done
 fi
 cargotoml="$(find . -maxdepth 3 -name Cargo.toml -not -path '*/target/*' | head -1)"
-if [ -n "$cargotoml" ] && [ "$FAST" -eq 0 ]; then d="$(dirname "$cargotoml")"; gate "rust-clippy" bash -c "cd '$d' && cargo clippy --quiet -- -D warnings"; else skip rust-clippy "fast mode or no Cargo"; fi
+# L0-WP15, owner rule: no cargo builds on the Mac. UNAME_OVERRIDE is for scripts/ci/local-ci.test.mjs.
+if [ "${UNAME_OVERRIDE:-$(uname -s)}" = Darwin ]; then skip rust-clippy "no cargo builds on the Mac: run fmt, clippy and test on a Linux build host (citrate-core-linux-build-2)"
+elif [ -n "$cargotoml" ] && [ "$FAST" -eq 0 ]; then d="$(dirname "$cargotoml")"; gate "rust-clippy" bash -c "cd '$d' && cargo clippy --quiet -- -D warnings"; else skip rust-clippy "fast mode or no Cargo"; fi
 echo; echo "──── local CI summary ────"
 for i in "${!N[@]}"; do c="$G"; [ "${S[$i]}" = FAIL ] && c="$R"; [ "${S[$i]}" = SKIP ] && c="$Y"; printf "  %s%-6s%s %s\n" "$c" "${S[$i]}" "$X" "${N[$i]}"; done
 [ "$FAILED" -eq 0 ] && { echo "${G}LOCAL CI PASSED${X}"; exit 0; } || { echo "${R}LOCAL CI FAILED${X}"; exit 1; }

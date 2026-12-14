@@ -558,11 +558,13 @@ export function createSimBridge(host: SimHost): Omit<BridgeContract, "mode"> {
         assertSimAllowed("agent.earnings");
         const st = s();
         const wei = BigInt(Math.round(st.claimable * 1e18)).toString();
+        // The generated 40204 book's ContributionAccounting, the same pin core reads; omitted when
+        // the active network's book has none (the TOK1B block 0 deploys no ContributionAccounting).
+        const ca = (book.addresses as Record<string, string | undefined>).ContributionAccounting;
         return {
           claimableWei: wei,
           walletAddress: st.walletAddr,
-          // The generated 40204 book's ContributionAccounting, the same pin core reads.
-          contract: book.addresses.ContributionAccounting.toLowerCase(),
+          ...(ca ? { contract: ca.toLowerCase() } : {}),
         };
       },
       // CORE-C2-F-1 — the Claim button in web-dev. HONEST (Rule 1): the sim holds
@@ -752,7 +754,9 @@ export function createSimBridge(host: SimHost): Omit<BridgeContract, "mode"> {
         const st = s();
         const rank = RANK[st.tier] ?? 0;
         const paid = rank > RANK.free && st.entitlement === "active";
-        // 32,000 SALT in wei — the validator stake requirement a granted member meets.
+        // The sim's stand-in for the vault's VALIDATOR_STAKE_REQUIREMENT() read (there is no chain
+        // here). Returned as stakeRequirementWei, so the sim settles by the same rule as the app:
+        // against the requirement in the read, never one the app holds.
         const REQUIREMENT_WEI = (32000n * 10n ** 18n).toString();
         const SIM_BOND = "0x00000000000000000000000000000000000b0d1e";
         return paid
@@ -760,6 +764,7 @@ export function createSimBridge(host: SimHost): Omit<BridgeContract, "mode"> {
           // NOT a CREATE2 projection and must never be presented as one.
           ? {
               attributedStakeWei: REQUIREMENT_WEI,
+              stakeRequirementWei: REQUIREMENT_WEI,
               attributedPrincipalWei: REQUIREMENT_WEI,
               hasSbt: true,
               bondAddress: SIM_BOND,
@@ -772,6 +777,7 @@ export function createSimBridge(host: SimHost): Omit<BridgeContract, "mode"> {
             }
           : {
               attributedStakeWei: "0",
+              stakeRequirementWei: REQUIREMENT_WEI,
               attributedPrincipalWei: "0",
               hasSbt: false,
               bondAddress: SIM_BOND,

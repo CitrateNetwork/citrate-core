@@ -12,11 +12,16 @@
 //! - The mesh: `cluster_mesh::status_at_dir` (the same answer as `cluster_mesh_status`).
 //!
 //! What is not read yet, and how it is reported:
-//! - The member's link choice (`net_choose_link`, L7-WP08) does not exist, so `link` is the best
-//!   private link this machine has: its own tailnet when Tailscale is running with an address,
-//!   else the local network, else `none`.
-//! - Cloudflare WARP detection is L7-WP17. Until then `warp.present` is `false`, and a WARP
-//!   address (inside 100.64.0.0/10) counts as a local-network address here.
+//! - The member's link choice (`net_choose_link`, L7-WP08, `net/link.json`): `link` is that choice
+//!   when there is one, else the best private link this machine has (its own tailnet when
+//!   Tailscale is running with an address, else WARP, else the local network, else `none`). Each
+//!   kind is checked on its own: when the chosen one has no address here, the note says so; the
+//!   mesh link security always follows the best link that is up.
+//! - Cloudflare WARP (L7-WP17 part a, `net::warp`): an address in WARP's default device range that
+//!   Tailscale does not claim is a WARP address; `warp.present` says whether one is among this
+//!   machine's addresses. While Tailscale is installed but unread (`Unknown`, `Starting`: no self
+//!   addresses), no WARP is claimed, since the address may be Tailscale's. A custom WARP range, or
+//!   WARP off the primary route, is not seen yet.
 //! - The PQ session layer (L7-WP12, L9) is not on any link, so the mesh is never reported as
 //!   post-quantum: `classify` with `PqState::Missing`.
 //!
@@ -41,7 +46,7 @@ use serde::Serialize;
 use super::link_security::{classify, LinkKind, LinkSecurity, PqState};
 use super::private_links::{private_listen_addrs, PrivateLinkPolicy};
 use crate::cluster_mesh::MeshStatus;
-use crate::fleet_tailscale::{TailscaleReport, TailscaleVia};
+use crate::fleet_tailscale::{TailscaleReport, TailscaleVia, TsState};
 
 /// The event the watcher emits (L7 section 3.5, frozen).
 pub(crate) const STATUS_EVENT: &str = "net://status-changed";
@@ -74,12 +79,16 @@ pub(crate) struct StatusNotice {
 /// does not answer, so this bounds those runs to one per interval.
 pub(crate) const WATCH_INTERVAL: Duration = Duration::from_secs(20);
 
-/// Cloudflare WARP on this machine (L7-WP17 fills it in; until then not detected).
+/// Cloudflare WARP on this machine (L7-WP17): a WARP address by its range (part a) and, when WARP
+/// is up or chosen, the WARP client's own answer (part c).
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub(crate) struct WarpView {
     pub present: bool,
     pub ips: Vec<String>,
+    /// `warp-cli status` (`net::warp_cli`, read-only). Absent when it was not asked.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub client: Option<super::warp_cli::WarpClient>,
 }
 
 /// One reading of this machine's network (L7 section 3.2 `NetStatus`).
@@ -105,6 +114,8 @@ pub(crate) struct NetReading {
     pub via: TailscaleVia,
     pub lan: Option<IpAddr>,
     pub mesh: MeshStatus,
+    /// The member's link choice (`net/link.json`, L7-WP08), if any.
+    pub choice: Option<LinkKind>,
 }
 
 /// The status a reading gives.
@@ -119,33 +130,93 @@ pub(crate) fn build(r: NetReading) -> NetStatus {
             .iter()
             .any(|t| t.parse::<IpAddr>().ok() == Some(*ip))
     };
-    let link = if addrs.iter().any(from_tailscale) {
+    // Every address Tailscale reports as its own, in any state: WARP's range overlaps Tailscale's.
+    let tailscale_ips: Vec<IpAddr> = r
+        .tailscale
+        .self_ips
+        .iter()
+        .filter_map(|s| s.parse().ok())
+        .collect();
+    // Tailscale installed but not read yet (no self addresses) may own an address in WARP's range
+    // (it draws from all of 100.64.0.0/10), so WARP is not claimed then (review #1162).
+    let tailscale_unread = tailscale_ips.is_empty()
+        && matches!(r.tailscale.state, TsState::Unknown | TsState::Starting);
+    let warp = if tailscale_unread {
+        WarpView::default()
+    } else {
+        super::warp::warp_view(&addrs, &tailscale_ips)
+    };
+    // The link that is up on this machine now; `link` reports the member's choice when there is one.
+    let active = if addrs.iter().any(from_tailscale) {
         LinkKind::TailnetOwn
+    } else if warp.present {
+        LinkKind::Warp
     } else if !addrs.is_empty() {
         // Every address here is on a private range (`private_listen_addrs`).
         LinkKind::Lan
     } else {
         LinkKind::None
     };
+    let link = r.choice.unwrap_or(active);
+    // The mesh runs over what is up, whatever was chosen.
     let mesh_link_security = if r.mesh.on {
-        classify(link, &PqState::Missing)
+        classify(active, &PqState::Missing)
     } else {
         LinkSecurity::None
     };
-    let note = match link {
+    // Whether each kind is up here, on its own (the chosen link need not be the best one).
+    let lan_up = addrs
+        .iter()
+        .any(|ip| super::warp::link_kind_of(*ip, &tailscale_ips) == Some(LinkKind::Lan));
+    let is_up = |k: LinkKind| match k {
+        LinkKind::TailnetOwn => addrs.iter().any(from_tailscale),
+        LinkKind::Warp => warp.present,
+        LinkKind::Lan => lan_up,
+        LinkKind::TailnetManaged | LinkKind::None => false,
+    };
+    let up_note = |k: LinkKind| match k {
         LinkKind::TailnetOwn => "This machine is on your tailnet (Tailscale), a private link to \
             your other machines on it."
             .to_string(),
-        LinkKind::Lan => "This machine has a local network address only. Machines on other \
-            networks need a private link such as Tailscale."
+        LinkKind::Warp => "This machine is on Cloudflare WARP. Your other machines in the same \
+            Zero Trust organization can reach it when the organization allows device-to-device \
+            traffic."
+            .to_string(),
+        LinkKind::Lan if active == LinkKind::Lan => "This machine has a local network address \
+            only. Machines on other networks need a private link such as Tailscale."
+            .to_string(),
+        LinkKind::Lan => "This machine is on your local network, a private link to your other \
+            machines on the same network."
             .to_string(),
         _ => "No private link is set up on this machine.".to_string(),
+    };
+    let note = match r.choice {
+        Some(c) if !is_up(c) => {
+            let chosen = match c {
+                LinkKind::TailnetOwn => "your own Tailscale",
+                LinkKind::Warp => "Cloudflare WARP",
+                LinkKind::Lan => "the same local network",
+                LinkKind::TailnetManaged => "the Citrate-managed network",
+                LinkKind::None => "no link",
+            };
+            let why = match c {
+                LinkKind::TailnetOwn => {
+                    "Tailscale is not running or not signed in on this machine."
+                }
+                LinkKind::Warp => "No WARP address was found on this machine.",
+                LinkKind::Lan => "No local network address was found on this machine.",
+                _ => "It is not set up on this machine.",
+            };
+            format!("You chose {chosen}, but it is not up yet. {why}")
+        }
+        Some(c) => up_note(c),
+        None => up_note(active),
     };
     NetStatus {
         link,
         tailscale: r.tailscale,
         tailscale_via: r.via,
-        warp: WarpView::default(),
+        warp,
         private_addrs: addrs.iter().map(IpAddr::to_string).collect(),
         pairing_port: crate::fleet::PAIRING_PORT,
         mesh: r.mesh,
@@ -158,12 +229,27 @@ pub(crate) fn build(r: NetReading) -> NetStatus {
 /// main thread.
 pub(crate) fn read_now(app_data: Option<&Path>) -> NetStatus {
     let (tailscale, via) = crate::fleet_tailscale::detect_tailscale_via(app_data);
-    build(NetReading {
+    let s = build(NetReading {
         tailscale,
         via,
         lan: crate::fleet::primary_lan_ip(),
         mesh: crate::cluster_mesh::status_at_dir(app_data),
-    })
+        choice: app_data.and_then(super::link_choice::load_choice),
+    });
+    with_warp_client(s, super::warp_cli::detect)
+}
+
+/// L7-WP17 part c: add the WARP client's own answer, asked only when WARP is up on this machine
+/// or is the member's choice. A machine that does not use WARP never runs `warp-cli` (the watcher
+/// reads every [`WATCH_INTERVAL`]).
+pub(crate) fn with_warp_client(
+    mut s: NetStatus,
+    ask: impl FnOnce() -> super::warp_cli::WarpClient,
+) -> NetStatus {
+    if s.warp.present || s.link == LinkKind::Warp {
+        s.warp.client = Some(ask());
+    }
+    s
 }
 
 /// The fields of `next` that differ from `prev` (every field when there is no `prev`).
@@ -282,6 +368,23 @@ pub async fn net_status(app: tauri::AppHandle) -> Result<NetStatus, String> {
     crate::blocking::off_main(move || {
         let dir = app.path().app_data_dir().ok();
         Ok(read_now(dir.as_deref()))
+    })
+    .await
+}
+
+/// **Command: net_choose_link** (L7 section 3.1, P(WP08)). Save the member's link choice and
+/// return the status with it. `none` clears the choice; the Citrate-managed network is refused.
+/// Data source: `<app data>/net/link.json` (written here), then the same reading as `net_status`.
+#[tauri::command]
+pub async fn net_choose_link(app: tauri::AppHandle, kind: LinkKind) -> Result<NetStatus, String> {
+    use tauri::Manager;
+    crate::blocking::off_main(move || {
+        let dir = app
+            .path()
+            .app_data_dir()
+            .map_err(|_| "This machine has no app data folder.".to_string())?;
+        super::link_choice::save_choice(&dir, kind)?;
+        Ok(read_now(Some(&dir)))
     })
     .await
 }

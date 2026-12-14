@@ -27,6 +27,12 @@ describe("worker terms in core", () => {
     await expect(saveWorkerTerms({ ...terms, floorSaltPerUnit: "x" })).rejects.toThrow(/floor/);
     expect(invoke).not.toHaveBeenCalled();
   });
+  it("terms with no floor set save as null: the app writes no money value (lead 2026-11-30)", async () => {
+    invoke.mockResolvedValueOnce({ savedAt: 6, termsHash: "cd".repeat(32), sealed: true });
+    const noFloor = { ...terms, floorSaltPerUnit: null };
+    await expect(saveWorkerTerms(noFloor)).resolves.toMatchObject({ sealed: true });
+    expect(invoke).toHaveBeenCalledWith("fl_work_terms_save", { terms: noFloor });
+  });
   it("load reads fl_work_terms_get (null when none)", async () => {
     invoke.mockResolvedValueOnce(null);
     await expect(loadWorkerTerms()).resolves.toBeNull();

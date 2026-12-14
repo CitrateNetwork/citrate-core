@@ -10,8 +10,9 @@
 //   1. The section states the REAL payoff — face + invite-by-@handle.
 //   2. The explicit no-import disclaimer is present (Rule 1: X/Discord don't expose followers).
 //   3. The false "pending backend" flag was removed from the social section. L6-WP17a: Webhooks is
-//      saved by core now, so it drops the flag too and says "saved, not sent yet" instead; only the
-//      SaaS section keeps "pending backend" (exactly 1, down from 2).
+//      saved by core now, so it drops the flag too. L6-WP17d: node and cluster events are sent
+//      automatically, so it says "node and cluster events sent" and that ceremony outcomes are
+//      not sent yet; only the SaaS section keeps "pending backend" (exactly 1, down from 2).
 import { describe, it, expect } from "vitest";
 import { renderToStaticMarkup } from "react-dom/server";
 
@@ -54,7 +55,9 @@ describe("Connections — CONNECT-S3 social repositioning honesty", () => {
     // Social identity wrongly carried it, and 2 until L6-WP17a wired the webhook store.
     const occurrences = html.split("pending backend").length - 1;
     expect(occurrences).toBe(1);
-    // Webhooks states its real state: saved, nothing sent yet.
-    expect(html).toContain("saved, not sent yet");
+    // Webhooks states its real state: node and cluster events are sent; ceremony outcomes are not.
+    expect(html).toContain("node and cluster events sent");
+    expect(html).toContain("Ceremony outcomes are not sent yet in this build.");
+    expect(html).not.toContain("saved, events not sent yet");
   });
 });

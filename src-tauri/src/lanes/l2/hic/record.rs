@@ -2,11 +2,10 @@
 //!
 //! Three new record kinds: `hic.decision` (an `Allow` the engine gave, with decision
 //! `auto_read_only`, `auto_within_budget` or `auto_in_sandbox`), `hic.level_changed` and
-//! `hic.quarantine` (`approved`). The outbox's validator (`hic_records::validate`, L0) and the
-//! sidecar's `POST /records/core` (citrate-agent-runtime) do not accept these kinds yet, so today
-//! every write here is refused and the engine answers `Deny{RecordFailed}`: it fails closed. The
-//! kinds become writable through an L0 seam that adds them to the validator together with the
-//! sidecar change, so an export never stalls on a kind the sidecar refuses.
+//! `hic.quarantine` (`approved`). The outbox's validator (`hic_records::validate`, L0) accepts them
+//! since the #1006 seam, which merges only once the pinned sidecar's `POST /records/core`
+//! (citrate-agent-runtime) accepts them too, so an export never stalls on a kind the sidecar
+//! refuses. A write that still fails makes the engine answer `Deny{RecordFailed}`: it fails closed.
 
 use super::action::ActionRequest;
 use super::engine::{AllowBasis, DecisionRecorder};

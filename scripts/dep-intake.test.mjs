@@ -12,7 +12,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
-import { cargoLockPackages, cargoPathCrates, checkIntake, fedRepo, federationPins, npmLockPackages, sourceOrigin } from "./dep-intake.mjs";
+import { cargoLockPackages, cargoPathCrates, checkIntake, fedRepo, federationPins, npmLockPackages, scannedTokenPasting, sourceOrigin } from "./dep-intake.mjs";
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 const repoRoot = path.resolve(here, "..");
@@ -334,4 +334,77 @@ describe("this repo", () => {
     const names = JSON.parse(r.stdout).packages.map((p) => p.name);
     expect(names).toContain("citrate-core");
   }, CARGO_START_MS);
+});
+
+// The flags table scan (src-tauri/src/flags.rs) and the K6 module scan (kit/src/wallet_tests.rs)
+// read tokens and cannot see identifiers a token-pasting macro builds (`[<inc lude>]` can make
+// `include`). So the crates they scan (citrate-core, citrate-core-kit) never depend on one
+// directly; a transitive copy inside another crate does not reach their sources (core #1020 review).
+describe("token-pasting macros (flags and K6 scans)", () => {
+  const lock = (coreDeps, kitDeps = []) =>
+    [
+      "version = 4",
+      "",
+      "[[package]]",
+      'name = "citrate-core"',
+      'version = "0.5.9"',
+      "dependencies = [",
+      ...coreDeps.map((d) => ` "${d}",`),
+      "]",
+      "",
+      "[[package]]",
+      'name = "citrate-core-kit"',
+      'version = "0.1.0"',
+      "dependencies = [",
+      ...kitDeps.map((d) => ` "${d}",`),
+      "]",
+      "",
+      "[[package]]",
+      'name = "core-models"',
+      'version = "0.0.7"',
+      'source = "registry+https://github.com/rust-lang/crates.io-index"',
+      "dependencies = [",
+      ' "pastey",',
+      "]",
+      "",
+    ].join("\n");
+
+  it("refuses paste or pastey as a direct dependency of a scanned crate, in any lock form", () => {
+    expect(scannedTokenPasting(lock(["paste"]))).toEqual(["citrate-core depends on paste directly (reached from citrate-core)"]);
+    expect(scannedTokenPasting(lock(["serde"], ["pastey 0.2.3"]))).toEqual(["citrate-core-kit depends on pastey directly (reached from citrate-core-kit)"]);
+    expect(scannedTokenPasting(lock(["paste 1.0.15 (registry+https://github.com/rust-lang/crates.io-index)"]))).toHaveLength(1);
+  });
+
+  it("a workspace crate the scanned crates depend on is judged too (it could re-export paste)", () => {
+    const text = lock(["citrate-components"]) + [
+      "[[package]]",
+      'name = "citrate-components"',
+      'version = "0.1.0"',
+      "dependencies = [",
+      ' "citrate-templates",',
+      "]",
+      "",
+      "[[package]]",
+      'name = "citrate-templates"',
+      'version = "0.1.0"',
+      "dependencies = [",
+      ' "paste",',
+      "]",
+      "",
+    ].join("\n");
+    expect(scannedTokenPasting(text)).toEqual(["citrate-templates depends on paste directly (reached from citrate-core)"]);
+  });
+
+  it("a transitive copy inside another crate is fine", () => {
+    expect(scannedTokenPasting(lock(["core-models", "serde"]))).toEqual([]);
+  });
+
+  it("this repo's scanned crates take none", () => {
+    expect(scannedTokenPasting(fs.readFileSync(path.join(repoRoot, "Cargo.lock"), "utf8"))).toEqual([]);
+  });
+
+  it("the CLI check reports it (ci.yml node job runs `dep-intake.mjs check`)", () => {
+    const src = fs.readFileSync(path.join(here, "dep-intake.mjs"), "utf8");
+    expect(src.slice(src.indexOf("function main("))).toMatch(/scannedTokenPasting\(lockText\)/);
+  });
 });

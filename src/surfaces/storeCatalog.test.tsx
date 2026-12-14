@@ -186,6 +186,24 @@ describe("catalog states", () => {
     expect(page).not.toContain("Review and install");
   });
 
+  // L6-WP20: an app is downloaded from its signed page, with its SHA-256 shown; it never says
+  // "not installable yet" and never offers the Store's install.
+  it("no_not_installable_text_for_shipped_kinds", () => {
+    const l = listing({
+      kind: "app",
+      installable: false,
+      installNote: null,
+      sha256: "ab".repeat(32),
+      download: { url: "https://store.test/studio.dmg", sha256: "ab".repeat(32), sizeBytes: 3 },
+    });
+    const page = renderToStaticMarkup(<ListingPage l={l} installed={null} onBack={() => {}} onInstall={() => {}} />);
+    expect(page).not.toContain("Not installable yet");
+    expect(page).not.toContain("Review and install");
+    expect(page).toContain('href="https://store.test/studio.dmg"');
+    expect(page).toContain("Download");
+    expect(page).toContain("ab".repeat(32));
+  });
+
   it("an installable listing shows its declared permissions and budget before any install", () => {
     const page = renderToStaticMarkup(<ListingPage l={listing()} installed={null} onBack={() => {}} onInstall={() => {}} />);
     expect(page).toContain("Declared permissions");

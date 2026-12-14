@@ -5,11 +5,14 @@
 import { describe, expect, it, vi } from "vitest";
 import { act } from "react";
 import { createRoot } from "react-dom/client";
-import realBook from "../../src-tauri/addresses/40204.json";
+// The StateMatrix scenarios start from the r1007 book as 0.5.x shipped it (no WorkMarket, the
+// "today" / not-deployed state). The shipped TOK1B book pins WorkMarket (0.6.0), so these states are
+// fixtures, never the shipped book.
+import realBook from "./fixtures/r1007-book.json";
 import type { FlOverview, FlRoundsDomain } from "../bridge/domains";
 import { readFlNetworkState } from "./networkState";
 import type { EnvelopeRecord } from "./authority";
-import { SETTINGS_WORK_ROUTE, WorkSettingsView } from "./WorkSettings";
+import { DEFAULT_TERMS, SETTINGS_WORK_ROUTE, WorkSettingsView } from "./WorkSettings";
 import type { WorkerTerms } from "./workerTerms";
 import { locate, registerFor } from "../shell/places";
 
@@ -28,6 +31,7 @@ async function mount(o: {
   off?: () => Promise<EnvelopeRecord | null>;
   sig?: string;
   domain?: FlRoundsDomain;
+  device?: import("react").ReactNode;
 } = {}) {
   const state = await readFlNetworkState(realBook, reads);
   const el = document.createElement("div");
@@ -49,6 +53,7 @@ async function mount(o: {
         go={() => {}}
         terms={{ load: o.load ?? (async () => null), save }}
         envelope={{ read: o.read ?? (async () => null), approve, off }}
+        device={o.device}
       />,
     ),
   );
@@ -98,6 +103,18 @@ describe("Terms (StateMatrix)", () => {
   it("Unavailable: a failed read is said, and Save waits for nothing invented", async () => {
     const m = await mount({ load: async () => Promise.reject(new Error("terms.sealed does not open on this device")) });
     expect(m.el.querySelector('[role="alert"]')!.textContent).toContain("terms.sealed does not open on this device");
+    m.done();
+  });
+  it("no floor by default: the field is empty, the card says Floor not set, and null is saved", async () => {
+    const m = await mount();
+    expect(DEFAULT_TERMS.floorSaltPerUnit).toBeNull();
+    const i = m.el.querySelector<HTMLInputElement>('[data-testid="terms-floor"]')!;
+    expect(i.value).toBe("");
+    expect(i.placeholder).toBe("not set");
+    await m.click("Save terms");
+    expect(m.el.querySelector('[data-testid="terms-confirm"]')!.textContent).toContain("Floor not set · 23:00 to 07:00");
+    await m.click("Confirm");
+    expect(m.save).toHaveBeenCalledWith(expect.objectContaining({ floorSaltPerUnit: null }));
     m.done();
   });
   it("malformed terms cannot be saved", async () => {
@@ -192,6 +209,19 @@ describe("Payout address", () => {
     const m = await mount();
     await m.click("Payout address");
     expect(m.el.textContent).toContain("Payouts land in your WorkMarket pull balance");
+    m.done();
+  });
+});
+
+describe("Settings › Work › This computer (L8-WP11d)", () => {
+  it("the enrollment section is listed and opens only when the route passes it", async () => {
+    const without = await mount();
+    expect([...without.el.querySelectorAll("nav button")].map((b) => b.textContent)).not.toContain("This computer");
+    without.done();
+    const m = await mount({ device: <span data-testid="device-slot">enroll</span> });
+    expect(m.el.querySelector('[data-testid="device-slot"]')).toBeNull();
+    await m.click("This computer");
+    expect(m.el.querySelector('[data-testid="device-slot"]')).not.toBeNull();
     m.done();
   });
 });

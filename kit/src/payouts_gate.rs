@@ -157,8 +157,11 @@ const fn sel(
 
 /// The gated functions. Signatures are the canonical ABI forms of citrate-chain
 /// `contracts/src/work/WorkMarket.sol`, `FederatedRoundLedger.sol`, `data/DatasetRegistry.sol`
-/// and `LoRAFactory.sol` (origin/main b2e91167; WorkMarket checked against `forge inspect
-/// methodIdentifiers`, the others against `src-tauri/abis/signatures.json`).
+/// and `LoRAFactory.sol` (WorkMarket at origin/main 95b1102c, the hardened market, checked
+/// against `forge inspect methodIdentifiers`; the others at b2e91167 against
+/// `src-tauri/abis/signatures.json`). The governance bond-floor setters (`setMinCoordinatorBond`,
+/// `setMinJoinBond`) are not listed: at the pinned WorkMarket they are gated as
+/// [`MoneyClass::OtherWorkMarketWrite`] like every other write.
 pub const MONEY_SELECTORS: &[MoneySelector] = {
     use FlContract::*;
     use MoneyClass::*;
@@ -189,7 +192,7 @@ pub const MONEY_SELECTORS: &[MoneySelector] = {
         sel(WorkMarket, "sweepReserve(uint256)", Refund, true),
         sel(
             WorkMarket,
-            "challengeInclusion(uint256,(address,bytes32,bytes32,bytes)[])",
+            "challengeInclusion(uint256,(address,bytes32,bytes32,uint64,bytes))",
             Challenge,
             true,
         ),

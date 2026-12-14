@@ -11,8 +11,9 @@
 //! * builds the dry-run plan: create the gated init code, then optionally a test mint
 //!   (`mint(uint256)` at `PRICE * quantity`, the hello-mint / erc721 template's mint, which is
 //!   the S6.6 after-deploy test run on the fork first);
-//! * runs the `citrate-fork` binary (from `CITRATE_FORK_BIN`, else the installed
-//!   `citrate-fork` component) with the plan on stdin, bounded in time and output;
+//! * runs the `citrate-fork` binary (from `CITRATE_FORK_BIN`, else the one bundled beside the
+//!   app's executable (L2-WP13), else the installed `citrate-fork` component) with the plan on
+//!   stdin, bounded in time and output;
 //! * turns its report into the gate's [`ForkDryRunInput`], binding `txInputHex` to the init
 //!   code the fork actually executed;
 //! * reads a report back as evidence for the gate parser ([`citrate_fork_evidence`]).
@@ -143,16 +144,43 @@ pub fn build_plan(initcode: &[u8], from: &str, mint: Option<&TestMint>) -> Resul
     }))
 }
 
+/// The fork's file name on this OS.
+fn fork_file_name() -> String {
+    if cfg!(windows) {
+        format!("{FORK_COMPONENT}.exe")
+    } else {
+        FORK_COMPONENT.to_string()
+    }
+}
+
 /// Where the `citrate-fork` binary is: `CITRATE_FORK_BIN` when it names a file, else the
 /// installed component's entrypoint. `None` when neither exists (the gate item then FAILs as
-/// not installed).
+/// not installed). Nothing bundled: the order before L2-WP13 (kept for its characterization test).
+#[cfg(test)]
 pub fn resolve_fork_bin(
     env_value: Option<&str>,
+    components_root: Option<&Path>,
+) -> Option<PathBuf> {
+    resolve_fork_bin_in(env_value, None, components_root)
+}
+
+/// L2-WP13 resolution order: `CITRATE_FORK_BIN` (developers; a named missing file is never
+/// replaced), then the fork bundled beside Core's own executable (`bundled_dir`, the Tauri
+/// `externalBin` folder; a plain file only, never a link or a folder), then the installed
+/// component. A dev build has nothing bundled and keeps the old order.
+pub fn resolve_fork_bin_in(
+    env_value: Option<&str>,
+    bundled_dir: Option<&Path>,
     components_root: Option<&Path>,
 ) -> Option<PathBuf> {
     if let Some(p) = env_value.map(str::trim).filter(|p| !p.is_empty()) {
         let p = PathBuf::from(p);
         return p.is_file().then_some(p);
+    }
+    if let Some(p) = bundled_dir.map(|d| d.join(fork_file_name())) {
+        if std::fs::symlink_metadata(&p).is_ok_and(|m| m.is_file()) {
+            return Some(p);
+        }
     }
     let root = components_root?;
     if !root.join("state.json").exists() {
@@ -162,16 +190,12 @@ pub fn resolve_fork_bin(
         .ok()?
         .current_dir(FORK_COMPONENT)
         .ok()??;
-    let exe = if cfg!(windows) {
-        format!("{FORK_COMPONENT}.exe")
-    } else {
-        FORK_COMPONENT.to_string()
-    };
-    let p = dir.join(exe);
+    let p = dir.join(fork_file_name());
     p.is_file().then_some(p)
 }
 
-/// The fork binary for the running app: `CITRATE_FORK_BIN`, else the installed component.
+/// The fork binary for the running app: `CITRATE_FORK_BIN`, else the one bundled beside the
+/// app's executable, else the installed component.
 pub fn resolve_fork_bin_for_app(app_h: &tauri::AppHandle) -> Option<PathBuf> {
     use tauri::Manager as _;
     let components = app_h
@@ -180,7 +204,11 @@ pub fn resolve_fork_bin_for_app(app_h: &tauri::AppHandle) -> Option<PathBuf> {
         .ok()
         .map(|d| d.join("components"));
     let env = std::env::var(FORK_BIN_ENV).ok();
-    resolve_fork_bin(env.as_deref(), components.as_deref())
+    let bundled = std::env::current_exe()
+        .ok()
+        .filter(|p| p.is_absolute())
+        .and_then(|p| p.parent().map(Path::to_path_buf));
+    resolve_fork_bin_in(env.as_deref(), bundled.as_deref(), components.as_deref())
 }
 
 /// The tool version a report names (`engine engineVersion`), read from the report itself so

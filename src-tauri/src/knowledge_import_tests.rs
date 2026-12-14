@@ -31,7 +31,6 @@ fn fixture_corpus() -> PathBuf {
 /// A fake importer: prints `stdout` and exits with `code`. Records its argv.
 #[cfg(unix)]
 fn fake_importer(dir: &Path, stdout: &str, code: i32) -> PathBuf {
-    use std::os::unix::fs::PermissionsExt;
     let p = dir.join("fake-mem-mcp.sh");
     let argv = dir.join("argv.txt");
     let body = format!(
@@ -40,8 +39,7 @@ fn fake_importer(dir: &Path, stdout: &str, code: i32) -> PathBuf {
         stdout.trim_end(),
         code
     );
-    std::fs::write(&p, body).unwrap();
-    std::fs::set_permissions(&p, std::fs::Permissions::from_mode(0o755)).unwrap();
+    write_executable(&p, body);
     p
 }
 
@@ -330,11 +328,9 @@ fn a_missing_importer_binary_is_a_failure_not_a_skip() {
 fn a_silent_importer_is_killed_and_reported() {
     // An older bundled mem-mcp without `import-corpus` would treat the arguments
     // as a store path and serve forever. No first line within the bound → fail.
-    use std::os::unix::fs::PermissionsExt;
     let dir = tmp_dir("silent");
     let bin = dir.join("old-mem-mcp.sh");
-    std::fs::write(&bin, "#!/bin/sh\nexec sleep 30\n").unwrap();
-    std::fs::set_permissions(&bin, std::fs::Permissions::from_mode(0o755)).unwrap();
+    write_executable(&bin, "#!/bin/sh\nexec sleep 30\n");
     let mut p = plan(&dir, bin);
     p.first_line_timeout = std::time::Duration::from_millis(500);
     let t0 = std::time::Instant::now();
@@ -395,7 +391,6 @@ impl crate::memory::MemoryTransport for NoTransport {
 /// prints a successful run.
 #[cfg(unix)]
 fn daemon_and_importer(dir: &Path) -> PathBuf {
-    use std::os::unix::fs::PermissionsExt;
     let p = dir.join("mem-mcp-both.sh");
     let pid = dir.join("daemon.pid");
     let body = format!(
@@ -417,8 +412,7 @@ exec sleep 30
         pid = pid.display(),
         lines = done_lines(FIXTURE_DIGEST)
     );
-    std::fs::write(&p, body).unwrap();
-    std::fs::set_permissions(&p, std::fs::Permissions::from_mode(0o755)).unwrap();
+    write_executable(&p, body);
     p
 }
 
@@ -573,7 +567,6 @@ fn read_pid(path: &Path) -> Option<u32> {
 /// one progress line) and waits to be killed; `ignore_term` makes it ignore SIGTERM.
 #[cfg(unix)]
 fn resumable_importer(dir: &Path, ignore_term: bool) -> PathBuf {
-    use std::os::unix::fs::PermissionsExt;
     let p = dir.join("resumable-mem-mcp.sh");
     let trap = if ignore_term { "trap '' TERM\n" } else { "" };
     let block = if ignore_term {
@@ -613,8 +606,7 @@ exit 0
         blockf = dir.join("block").display(),
         d = FIXTURE_DIGEST,
     );
-    std::fs::write(&p, body).unwrap();
-    std::fs::set_permissions(&p, std::fs::Permissions::from_mode(0o755)).unwrap();
+    write_executable(&p, body);
     p
 }
 
@@ -735,7 +727,6 @@ fn no_importer_starts_once_app_quit_began() {
 /// As [`daemon_and_importer`], but the importer prints `verified` and then waits to be killed.
 #[cfg(unix)]
 fn daemon_and_slow_importer(dir: &Path) -> PathBuf {
-    use std::os::unix::fs::PermissionsExt;
     let p = dir.join("mem-mcp-slow.sh");
     let body = format!(
         r#"#!/bin/sh
@@ -751,8 +742,7 @@ exec sleep 30
         dpid = dir.join("daemon.pid").display(),
         d = FIXTURE_DIGEST,
     );
-    std::fs::write(&p, body).unwrap();
-    std::fs::set_permissions(&p, std::fs::Permissions::from_mode(0o755)).unwrap();
+    write_executable(&p, body);
     p
 }
 
@@ -803,20 +793,16 @@ fn app_quit_during_an_import_does_not_restart_the_memory_daemon() {
 #[cfg(unix)]
 #[test]
 fn the_memory_daemon_refuses_to_start_while_an_importer_holds_the_store() {
-    use std::os::unix::fs::PermissionsExt;
     let dir = tmp_dir("refuse");
     // Finishes on its own after a short wait (the global registry is never shut down in tests).
     let bin = dir.join("slow-done.sh");
-    std::fs::write(
-        &bin,
+    write_executable(&bin,
         format!(
             "#!/bin/sh\nif [ \"$1\" = \"import-corpus\" ]; then\n  echo $$ > '{}'\n  sleep 2\n  cat <<'LINES'\n{}\nLINES\n  exit 0\nfi\nexec sleep 30\n",
             dir.join("importer.pid").display(),
             done_lines(FIXTURE_DIGEST)
         ),
-    )
-    .unwrap();
-    std::fs::set_permissions(&bin, std::fs::Permissions::from_mode(0o755)).unwrap();
+    );
     let model = dir.join("bge");
     std::fs::create_dir_all(&model).unwrap();
     let store = dir.join("memory/store.bge.memdag");
@@ -1042,4 +1028,30 @@ fn the_import_rolls_an_interrupted_restore_back_before_importing() {
     assert_eq!(r.state, "imported", "{r:?}");
     assert_eq!(std::fs::read(dir.join("memory/store.bge.memdag/CURRENT")).unwrap(), b"previous");
     assert!(!dir.join("memory.before-restore-20261019-120000").exists());
+}
+
+/// Write an executable stand-in from a child process that exits before the stand-in runs.
+///
+/// Not `std::fs::write` + chmod: that holds the file open for writing in this test process, and
+/// the tests run on many threads that spawn children; a child forked during the write inherits
+/// the descriptor until it execs, and running the file while any writer is open fails with
+/// ETXTBSY ("Text file busy"). Same cause and fix as fork_dry_run_tests' script() (#1086) and
+/// owned_cleanup_tests' fixture copy.
+#[cfg(unix)]
+fn write_executable(path: &std::path::Path, body: impl AsRef<[u8]>) {
+    use std::io::Write as _;
+    let mut child = std::process::Command::new("/bin/sh")
+        .args(["-c", "cat > \"$1\" && chmod 755 \"$1\"", "sh"])
+        .arg(path)
+        .stdin(std::process::Stdio::piped())
+        .spawn()
+        .expect("run sh to write the stand-in");
+    child
+        .stdin
+        .take()
+        .expect("stdin")
+        .write_all(body.as_ref())
+        .expect("write the stand-in");
+    let status = child.wait().expect("wait for sh");
+    assert!(status.success(), "write stand-in {}", path.display());
 }

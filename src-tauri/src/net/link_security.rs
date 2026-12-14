@@ -65,8 +65,17 @@ impl LinkSecurity {
 }
 
 /// The one hybrid session suite a link may be reported post-quantum for (L7 section 3.3, consumed
-/// from L9 E15.5; L9 freezes the name, and a change here is a change to this test-pinned string).
-pub(crate) const PQ_SUITE: &str = "X25519MLKEM768-HKDF-SHA384-AES256GCM";
+/// from L9 E15.5). L9 froze it on 2026-11-30 (LOG "L9 INTERFACE link_pq"): `pq-inner/1`, X-Wing-768
+/// (ML-KEM-768 + X25519) ephemeral KEM, HKDF-SHA-256, AES-256-GCM, carried on [`PQ_PROTOCOL`]. A
+/// change needs an L9 ADR and changes this test-pinned string.
+pub(crate) const PQ_SUITE: &str = "pq-inner/1";
+
+/// The libp2p protocol id of [`PQ_SUITE`] (`citrate_pqc::channel::PROTOCOL`, test-pinned).
+pub(crate) const PQ_PROTOCOL: &str = "/citrate/pq-inner/1.0.0";
+
+/// The value of the cluster daemon's per-peer `linkPq` that means the pq-inner handshake completed
+/// on that peer's own connection (L9's frozen daemon IPC).
+const LINK_PQ_HYBRID: &str = "hybrid";
 
 /// The state of the hybrid session on one link, as the daemon or the pairing channel reports it.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -89,6 +98,30 @@ pub(crate) fn classify(link: LinkKind, pq: &PqState) -> LinkSecurity {
     match pq {
         PqState::Established { suite } if suite == PQ_SUITE => LinkSecurity::PqHybridE2e,
         _ => LinkSecurity::ClassicalE2e,
+    }
+}
+
+/// One mesh peer's hybrid-session state from the daemon's `linkPq`. Only an online peer whose own
+/// connection reports exactly `"hybrid"` has the session; anything else, absent included, has none.
+pub(crate) fn peer_pq_state(online: bool, link_pq: Option<&str>) -> PqState {
+    match (online, link_pq) {
+        (true, Some(LINK_PQ_HYBRID)) => PqState::Established {
+            suite: PQ_SUITE.to_string(),
+        },
+        _ => PqState::Missing,
+    }
+}
+
+/// One mesh peer's link protection, for the peer list. `None` when the peer is offline (no link now)
+/// or the daemon does not report `linkPq` (an older daemon: nothing is claimed either way). A mesh
+/// link is libp2p Noise end to end, so a reported peer is at least classical end to end.
+pub(crate) fn classify_peer(online: bool, link_pq: Option<&str>) -> Option<LinkSecurity> {
+    if !online || link_pq.is_none() {
+        return None;
+    }
+    match peer_pq_state(online, link_pq) {
+        PqState::Established { suite } if suite == PQ_SUITE => Some(LinkSecurity::PqHybridE2e),
+        _ => Some(LinkSecurity::ClassicalE2e),
     }
 }
 

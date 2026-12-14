@@ -525,6 +525,18 @@ impl ConnectionListener {
         })?
     }
 
+    /// L6-WP16b: wait for the relay callback carrying the flow's own `state` and return its whole
+    /// query ([`classify_loopback_query`]); drive-bys get a 400 and the wait goes on.
+    fn wait_for_query(
+        self,
+        timeout: Duration,
+        expected_state: &str,
+    ) -> std::result::Result<Vec<(String, String)>, ConnError> {
+        self.wait_with(timeout, |target| {
+            classify_loopback_query(target, expected_state)
+        })
+    }
+
     /// The listener loop behind [`Self::wait_for_callback`], with the request classifier passed
     /// in (L6-WP06): `classify` maps a request target to the flow's outcome and the page shown,
     /// or `None` for anything that is not this flow's callback (answered 400; the wait goes on).
@@ -743,6 +755,55 @@ pub(crate) fn capture_public_pkce(
         return Err(ConnError::StateMismatch);
     }
     Ok((cb.code, pkce.verifier))
+}
+
+/// L6-WP16b: the query of a relay callback (`/oauth/callback?state=..&assertion=..`), returned
+/// whole, when it is this flow's: the callback path and exactly one `state` equal to
+/// `expected_state` (constant time). Anything else is `None` (a drive-by; the wait goes on). The
+/// caller checks the rest (an `error`, the signed assertion); the page says "authorized" only for
+/// a callback that carries an assertion and no error.
+fn classify_loopback_query(
+    target: &str,
+    expected_state: &str,
+) -> Option<(Vec<(String, String)>, CallbackPage)> {
+    let parsed = url::Url::parse("http://127.0.0.1/")
+        .and_then(|base| base.join(target))
+        .ok()?;
+    if parsed.path() != "/oauth/callback" {
+        return None;
+    }
+    let pairs: Vec<(String, String)> = parsed
+        .query_pairs()
+        .map(|(k, v)| (k.into_owned(), v.into_owned()))
+        .collect();
+    let mut states = pairs.iter().filter(|(k, _)| k == "state");
+    match (states.next(), states.next()) {
+        (Some((_, st)), None) if ct_eq(st.as_bytes(), expected_state.as_bytes()) => {}
+        _ => return None,
+    }
+    let page = if pairs.iter().any(|(k, _)| k == "error")
+        || !pairs.iter().any(|(k, _)| k == "assertion")
+    {
+        CallbackPage::NotAuthorized
+    } else {
+        CallbackPage::Authorized
+    };
+    Some((pairs, page))
+}
+
+/// L6-WP16b: the loopback capture for a relay link (LinkedIn's signed social assertion): bind the
+/// fixed callback port, mint `state`, open `build_url(state)` in the system browser, and return
+/// `state` with the query of the one callback that carries it ([`classify_loopback_query`]). No
+/// code or token reaches the desktop on this path; the caller verifies what came back. Blocking.
+pub(crate) fn capture_loopback_query(
+    build_url: impl FnOnce(&str) -> String,
+    open: impl Fn(&str) -> std::result::Result<(), ConnError>,
+) -> std::result::Result<(String, Vec<(String, String)>), ConnError> {
+    let listener = ConnectionListener::bind()?;
+    let state = random_state();
+    open(&build_url(&state))?;
+    let pairs = listener.wait_for_query(CALLBACK_TIMEOUT, &state)?;
+    Ok((state, pairs))
 }
 
 // ---------------------------------------------------------------------------
@@ -1874,6 +1935,62 @@ mod tests {
         assert!(statuses[0].contains("400"), "{statuses:?}");
         assert!(statuses[1].contains("400"), "{statuses:?}");
         assert!(statuses[2].contains("200"), "{statuses:?}");
+    }
+
+    /// L6-WP16b: the relay callback's query is returned whole, but only for the flow's own
+    /// `state` (once) on the callback path; anything else is a drive-by.
+    #[test]
+    fn loopback_query_needs_the_flow_state_on_the_callback_path() {
+        let ok = classify_loopback_query("/oauth/callback?state=s1&assertion=a.b.c", "s1");
+        let (pairs, _) = ok.expect("the flow's callback");
+        assert_eq!(
+            pairs,
+            vec![
+                ("state".to_string(), "s1".to_string()),
+                ("assertion".to_string(), "a.b.c".to_string())
+            ]
+        );
+        for foreign in [
+            "/oauth/callback?state=s2&assertion=a",
+            "/x?state=s1&assertion=a",
+            "/oauth/callback?state=s1&state=s1&assertion=a",
+            "/oauth/callback?assertion=a",
+            "/oauth/callback",
+        ] {
+            assert!(
+                classify_loopback_query(foreign, "s1").is_none(),
+                "{foreign}"
+            );
+        }
+    }
+
+    #[test]
+    fn loopback_query_capture_survives_a_drive_by() {
+        let listener = ConnectionListener::bind_on(0).unwrap();
+        let port = listener.port();
+        let h = std::thread::spawn(move || {
+            use std::io::Read;
+            let mut out = Vec::new();
+            for req in [
+                &b"GET /oauth/callback?state=guess&assertion=forged HTTP/1.1\r\nHost: x\r\n\r\n"[..],
+                &b"GET /oauth/callback?state=the-flow-state&assertion=a.b.c HTTP/1.1\r\nHost: x\r\n\r\n"[..],
+            ] {
+                let mut s = TcpStream::connect((Ipv4Addr::LOCALHOST, port)).unwrap();
+                s.write_all(req).unwrap();
+                let mut resp = String::new();
+                let _ = s.read_to_string(&mut resp);
+                out.push(resp.lines().next().unwrap_or("").to_string());
+            }
+            out
+        });
+        let pairs = listener
+            .wait_for_query(Duration::from_secs(10), "the-flow-state")
+            .expect("the real callback completes the capture");
+        let statuses = h.join().unwrap();
+        assert!(pairs.contains(&("assertion".to_string(), "a.b.c".to_string())));
+        assert!(!pairs.iter().any(|(_, v)| v == "forged"));
+        assert!(statuses[0].contains("400"), "{statuses:?}");
+        assert!(statuses[1].contains("200"), "{statuses:?}");
     }
 
     #[test]

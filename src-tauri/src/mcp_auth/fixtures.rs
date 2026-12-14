@@ -239,6 +239,31 @@ pub(super) fn slack_token_json(tag: &str, scope: Option<&str>) -> String {
     v.to_string()
 }
 
+/// The relay's rebuilt Slack answer with the user token under `authed_user` (Slack's
+/// `oauth.v2.access` shape; citrate-identity `src/oauth-relay/slack.ts` passes it): no top-level
+/// token, `token_type` or `scope`.
+pub(super) fn slack_authed_user_json(tag: &str, scope: Option<&str>) -> String {
+    let mut user = serde_json::json!({
+        "id": "U0FIXTURE",
+        "token_type": "user",
+        "access_token": format!("at-{MARK}-{tag}"),
+        "refresh_token": format!("rt-{MARK}-{tag}"),
+        "expires_in": 43200,
+    });
+    if let Some(s) = scope {
+        user["scope"] = s.into();
+    }
+    serde_json::json!({
+        "ok": true,
+        "app_id": "A0CM5JALP3R",
+        "authed_user": user,
+        "team": { "id": "T0FIXTURE", "name": "Fixture" },
+        "enterprise": null,
+        "is_enterprise_install": false,
+    })
+    .to_string()
+}
+
 /// A token answer whose tokens carry [`MARK`].
 pub(super) fn token_json(
     tag: &str,

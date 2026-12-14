@@ -49,6 +49,7 @@ fn stdio_input(name: &str) -> ServerInput {
         }],
         allow_write_tools: false,
         previous_name: None,
+        auth: None,
     }
 }
 
@@ -63,6 +64,7 @@ fn http_input(name: &str) -> ServerInput {
         env: vec![],
         allow_write_tools: false,
         previous_name: None,
+        auth: None,
     }
 }
 
@@ -1225,4 +1227,197 @@ fn the_legacy_fingerprint_is_the_sorted_key_digest_older_versions_stored() {
         legacy_fingerprint(&s),
         "087917a4af5022ca65f0d29bebe099c66005a4b91532ca7f115e526add19348d"
     );
+}
+
+// ---------------------------------------------------------------- L6-WP10 sign-in reference
+
+/// A sign-in reference is part of what was reviewed: changing it drops the review, as a new env
+/// reference does. An entry without one hashes as before (pinned in canonical_json_tests.rs).
+#[test]
+fn auth_ref_is_part_of_the_fingerprint() {
+    let with = |id: &str| ServerInput {
+        auth: Some(AuthRef {
+            connector_id: id.into(),
+            resource: "https://scan.example/api/mcp".into(),
+        }),
+        ..http_input("acme")
+    };
+    let mut reg = Registry::default();
+    let mut gate = ReviewGate::default();
+    apply_save(&mut reg, http_input("acme"), mem()).expect("save");
+    let plain = fingerprint(&reg.servers[0]);
+    let mut signed_in = reg.servers[0].clone();
+    signed_in.auth = AuthRef::for_url("acme", "https://scan.example/api/mcp");
+    assert_ne!(fingerprint(&signed_in), plain, "the reference is hashed");
+    let mut other = signed_in.clone();
+    other.auth = AuthRef::for_url("acme-2", "https://scan.example/api/mcp");
+    assert_ne!(fingerprint(&other), fingerprint(&signed_in), "its id is hashed");
+    // Enabled under a review of the plain entry, then given a reference: the review is dropped.
+    gate.record(&reg.servers[0], &ok_probe("acme"));
+    let token = review_token(&gate, &reg.servers[0]);
+    apply_enable(&mut reg, &gate, "acme", &token).expect("enable");
+    let edit = ServerInput {
+        previous_name: Some("acme".into()),
+        ..with("acme")
+    };
+    apply_save(&mut reg, edit, mem()).expect("edit");
+    assert!(!reg.servers[0].enabled && reg.servers[0].reviewed.is_none());
+    assert!(views(&reg)[0].needs_review);
+    // The editor never sends a reference: an edit without one keeps it.
+    let keep = ServerInput {
+        previous_name: Some("acme".into()),
+        ..http_input("acme")
+    };
+    apply_save(&mut reg, keep, mem()).expect("edit");
+    assert_eq!(reg.servers[0].auth.as_ref().map(|a| a.connector_id.as_str()), Some("acme"));
+    // A reference is for http servers only, with a valid connection id.
+    let stdio = ServerInput {
+        auth: AuthRef::for_url("notes", "https://scan.example/api/mcp"),
+        ..stdio_input("notes")
+    };
+    assert_eq!(fields(&validate_input(&stdio).unwrap_err()), vec!["auth"]);
+    assert_eq!(fields(&validate_input(&with("Bad Id")).unwrap_err()), vec!["auth"]);
+    // A saved entry without a reference is written without the field.
+    let text = serde_json::to_string(&Registry {
+        servers: vec![reg.servers[0].clone()],
+    })
+    .expect("json");
+    assert!(
+        text.contains(
+            "\"auth\":{\"connectorId\":\"acme\",\"resource\":\"https://scan.example/api/mcp\"}"
+        ),
+        "{text}"
+    );
+    let mut bare = reg.servers[0].clone();
+    bare.auth = None;
+    assert!(!serde_json::to_string(&bare).expect("json").contains("auth"));
+}
+
+/// A server that signs in cannot be checked by the sidecar's probe (it has no upstream sign-in),
+/// so even a clean probe report does not let it be enabled until the gateway check exists.
+#[test]
+fn a_server_that_signs_in_waits_for_the_gateway_check() {
+    let mut reg = Registry::default();
+    let mut gate = ReviewGate::default();
+    let input = ServerInput {
+        auth: AuthRef::for_url("acme", "https://scan.example/api/mcp"),
+        ..http_input("acme")
+    };
+    apply_save(&mut reg, input, mem()).expect("save");
+    assert_eq!(review_blocked(&reg.servers[0]), Some(GATEWAY_CHECK_NEEDED));
+    gate.record(&reg.servers[0], &ok_probe("acme"));
+    let token = review_token(&gate, &reg.servers[0]);
+    assert!(apply_enable(&mut reg, &gate, "acme", &token).is_err());
+    assert!(views(&reg)[0].needs_review);
+    // Without the reference the same probe enables it (the gate itself is unchanged).
+    reg.servers[0].auth = None;
+    gate.record(&reg.servers[0], &ok_probe("acme"));
+    let token = review_token(&gate, &reg.servers[0]);
+    apply_enable(&mut reg, &gate, "acme", &token).expect("enable");
+}
+
+// ------------------------------------------- L6-WP10c the sign-in reference names its server
+
+/// A sign-in reference names the server URL it was made for (#1193 review): the gateway gets a
+/// connection for a server only when the server's URL is that URL, so a reference made for one
+/// server is never used against another, whether the URL was edited, the file was changed by
+/// hand, or a caller sent a reference with someone else's URL.
+#[test]
+fn a_sign_in_reference_is_bound_to_its_server_url() {
+    let url = "https://scan.example/api/mcp";
+    let bound = AuthRef::for_url("acme", url).expect("a valid id and URL");
+    assert_eq!(bound.connector_id, "acme");
+    assert_eq!(bound.resource, url);
+    // The canonical form: host case and one trailing slash do not make another server.
+    assert_eq!(
+        AuthRef::for_url("acme", "https://Scan.EXAMPLE/api/mcp/").map(|a| a.resource),
+        Some(url.to_string())
+    );
+    assert!(AuthRef::for_url("Bad Id", url).is_none());
+    assert!(AuthRef::for_url("acme", "not a url").is_none());
+
+    // Saved with its own URL: the gateway gets that connection and that URL.
+    let mut reg = Registry::default();
+    let input = ServerInput {
+        auth: Some(bound.clone()),
+        ..http_input("acme")
+    };
+    apply_save(&mut reg, input, mem()).expect("save");
+    let (id, resource) = sign_in_for(&reg.servers[0]).expect("bound");
+    assert_eq!((id, resource.as_str()), ("acme", url));
+
+    // A reference made for another server is refused at save, as is one that names no server.
+    let foreign = AuthRef::for_url("acme", "https://other.example/mcp").expect("ref");
+    for auth in [
+        foreign.clone(),
+        AuthRef {
+            resource: String::new(),
+            ..bound.clone()
+        },
+    ] {
+        let wrong = ServerInput {
+            auth: Some(auth),
+            ..http_input("acme")
+        };
+        assert_eq!(fields(&validate_input(&wrong).unwrap_err()), vec!["auth"]);
+    }
+
+    // Editing the URL drops the reference (the editor never sends one): the new URL is another
+    // server and signs in on its own.
+    let moved = ServerInput {
+        previous_name: Some("acme".into()),
+        url: Some("https://other.example/mcp".into()),
+        ..http_input("acme")
+    };
+    apply_save(&mut reg, moved, mem()).expect("edit");
+    assert!(reg.servers[0].auth.is_none());
+    assert!(sign_in_for(&reg.servers[0]).is_none());
+    // Editing anything else keeps it.
+    let mut reg = Registry::default();
+    let input = ServerInput {
+        auth: Some(bound.clone()),
+        ..http_input("acme")
+    };
+    apply_save(&mut reg, input, mem()).expect("save");
+    let renamed_flag = ServerInput {
+        previous_name: Some("acme".into()),
+        allow_write_tools: true,
+        ..http_input("acme")
+    };
+    apply_save(&mut reg, renamed_flag, mem()).expect("edit");
+    assert_eq!(reg.servers[0].auth.as_ref(), Some(&bound));
+
+    // A file changed by hand (the URL moved under a kept reference, or a reference from before
+    // this field): no connection is handed out, and the server still cannot be enabled.
+    let mut tampered = reg.servers[0].clone();
+    tampered.url = Some("https://other.example/mcp".into());
+    assert!(sign_in_for(&tampered).is_none());
+    assert_eq!(review_blocked(&tampered), Some(SIGN_IN_FOR_ANOTHER_URL));
+    let old: StoredServer = serde_json::from_value(serde_json::json!({
+        "name": "acme", "transport": "http", "url": url,
+        "auth": { "connectorId": "acme" }
+    }))
+    .expect("an entry from before the field still reads");
+    assert!(sign_in_for(&old).is_none());
+    assert_eq!(review_blocked(&old), Some(SIGN_IN_FOR_ANOTHER_URL));
+    // A bound one waits for the gateway check, as before.
+    assert_eq!(review_blocked(&reg.servers[0]), Some(GATEWAY_CHECK_NEEDED));
+
+    // The bound URL is part of what was reviewed.
+    let mut elsewhere = reg.servers[0].clone();
+    elsewhere.auth = Some(foreign);
+    assert_ne!(fingerprint(&elsewhere), fingerprint(&reg.servers[0]));
+}
+
+/// L6-WP10c: the editor command cannot attach a sign-in reference (only a Marketplace install
+/// does), so no caller of `mcp_server_save` can hang an existing connection on a server it picks.
+#[test]
+fn the_editor_command_cannot_attach_a_sign_in() {
+    let with = ServerInput {
+        auth: AuthRef::for_url("linear", "https://scan.example/api/mcp"),
+        ..http_input("acme")
+    };
+    let errs = editor_input_problem(&with).expect("refused");
+    assert_eq!(fields(&errs), vec!["auth"]);
+    assert!(editor_input_problem(&http_input("acme")).is_none());
 }

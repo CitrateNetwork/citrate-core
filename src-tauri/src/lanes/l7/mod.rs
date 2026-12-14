@@ -5,3 +5,4 @@
 //! `commands/l7.rs`. Modules that predate 0.6.0 keep their `mod` line in lib.rs.
 
 pub(crate) mod hooks;
+pub(crate) mod mesh_private;

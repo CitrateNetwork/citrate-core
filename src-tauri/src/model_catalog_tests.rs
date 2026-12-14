@@ -1087,3 +1087,57 @@ fn an_adapter_named_like_weights_is_never_offered_or_served() {
     assert!(sel[..sel.find("\n}\n").expect("ends")].contains("refuse_non_base("), "select checks the header");
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+// ---- L5-WP04: the download preflight (licence, sheet, disk) -----------------------------------
+
+#[test]
+fn preflight_names_the_licence_and_offers_a_sheet_only_when_needed() {
+    let dir = catalog_tmp("preflight");
+    std::fs::create_dir_all(&dir).unwrap();
+    let repo = "acme/restricted";
+    let tree = format!("[{}]", lfs("r-Q4_0.gguf", &hex64('a'), 1_000));
+    let card = r#","cardData":{"license":"other","license_name":"acme-community","license_link":"https://example.com/l"},"gated":false"#;
+    let http = Routes::new(vec![
+        (format!("https://huggingface.co/api/models/{repo}/revision/{COMMIT_B}?"), Ok(facts(repo, COMMIT_B, card))),
+        (tree_url(repo, COMMIT_B), Ok(tree.clone())),
+    ]);
+    let id = format!("hf:{repo}/r-Q4_0.gguf@{COMMIT_B}");
+    let p = preflight(&http, &dir, &id, false, Some(10_000_000_000), 1).expect("preflight");
+    assert_eq!((p.repo.as_str(), p.commit.as_str(), p.size_bytes), (repo, COMMIT_B, 1_000));
+    assert_eq!(p.license_key, "acme-community");
+    assert_eq!(p.license.url.as_deref(), Some("https://example.com/l"));
+    let sheet = p.sheet_id.clone().expect("a sheet is needed");
+    assert_eq!(p.disk_error, None);
+    // No byte was asked for: only the tree and the repo facts were read.
+    assert!(http.seen().iter().all(|u| !u.contains("/resolve/")), "{:?}", http.seen());
+    // The download refuses until the member accepts; then the gate passes and no sheet is offered.
+    let lic = crate::lanes::l5::model_license::license_of(Some(&hf_repo(&http, repo, Some(COMMIT_B), None).expect("facts").info));
+    assert!(crate::lanes::l5::model_license::require_accepted(&dir, repo, COMMIT_B, &lic).is_err());
+    crate::lanes::l5::model_license::accept(&dir, &sheet, repo, COMMIT_B, "acme-community", 2).expect("accept");
+    let p = preflight(&http, &dir, &id, false, Some(10_000_000_000), 3).expect("preflight");
+    assert_eq!(p.sheet_id, None);
+    // An open licence never offers a sheet; too little disk is said before any byte.
+    let open = Routes::new(vec![
+        (format!("https://huggingface.co/api/models/{repo}/revision/{COMMIT_B}?"), Ok(facts(repo, COMMIT_B, r#","cardData":{"license":"apache-2.0"},"gated":false"#))),
+        (tree_url(repo, COMMIT_B), Ok(tree)),
+    ]);
+    let p = preflight(&open, &catalog_tmp("preflight-open"), &id, false, Some(1_000), 1).expect("preflight");
+    assert_eq!(p.sheet_id, None);
+    assert!(p.disk_error.as_deref().is_some_and(|e| e.starts_with("DiskFull:")), "{:?}", p.disk_error);
+    assert_eq!(p.need_bytes, 1_000 + crate::lanes::l5::model_license::DISK_MARGIN_BYTES);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn the_licence_gate_needs_a_pinned_revision() {
+    // An acceptance is bound to a commit: a descriptor without one (never produced by the
+    // resolver, which pins every HF id) is refused rather than bound to an empty commit.
+    let mut d = tiny_descriptor("hf:org/repo/tiny.gguf", &gguf_body(1));
+    d.revision = None;
+    let err = pinned_revision(&d).expect_err("no revision");
+    assert!(err.contains("pinned"), "{err}");
+    d.revision = Some(COMMIT_B.to_string());
+    assert_eq!(pinned_revision(&d).expect("pinned"), COMMIT_B);
+    let src = include_str!("model_catalog.rs");
+    assert!(!src.contains("desc.revision.clone().unwrap_or_default()"), "no empty-commit fallback");
+}

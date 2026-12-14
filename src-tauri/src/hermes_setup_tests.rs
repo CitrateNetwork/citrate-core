@@ -89,8 +89,9 @@ fn a_real_first_run_offers_the_node_mcp_read_tools_once() {
         serde_json::from_str(&std::fs::read_to_string(node.join("config.json")).unwrap()).unwrap();
     assert!(cfg.enabled);
     assert_eq!(cfg.port, None, "the default port");
-    // Read tools only, whatever the default.
-    const { assert!(!crate::hermes_mcp::HERMES_NODE_WRITE_TOOLS) };
+    // The node entry's write tools follow the signed-off flag (on); first run adds no switch of
+    // its own, and each write is HIC-gated and approved by the member (node_mcp tests).
+    const { assert!(crate::hermes_mcp::HERMES_NODE_WRITE_TOOLS) };
     assert_eq!(read_marker(&hermes), Some(InstallKind::New));
 
     // The member turns both off; later launches keep their choice and decide nothing again.
@@ -386,4 +387,23 @@ fn hermes_setup_check_is_registered_and_allowed_for_the_main_window() {
     let p = lib.find("hermes_setup::provision(").expect("provision is called in setup");
     let n = lib.find("node_mcp::build_node_mcp_state(").expect("node mcp state");
     assert!(p < n, "provision must run before build_node_mcp_state");
+}
+
+// L1-WP21b: the workspace step runs only on the launch that decides the install kind, so a
+// member who later revokes the workspace grant never gets it back on a restart.
+#[test]
+fn workspace_step_runs_only_on_the_launch_that_decides_the_install() {
+    let d = tmp("ws-step");
+    // First launch of a new install: no marker before, `New` after.
+    assert_eq!(workspace_step(&d, |dir| first_run(dir, None, false).0), Some(InstallKind::New));
+    // Every later launch: the marker already exists.
+    assert_eq!(workspace_step(&d, |dir| first_run(dir, None, false).0), None);
+    // An upgraded install decides `Upgrade` once: nothing is granted then either.
+    let u = tmp("ws-step-upgrade");
+    assert_eq!(workspace_step(&u, |dir| first_run(dir, None, true).0), Some(InstallKind::Upgrade));
+    assert_eq!(workspace_step(&u, |dir| first_run(dir, None, true).0), None);
+    // An unreadable marker counts as decided earlier.
+    let c = tmp("ws-step-corrupt");
+    std::fs::write(c.join(MARKER_FILE), "not json").unwrap();
+    assert_eq!(workspace_step(&c, |dir| first_run(dir, None, false).0), None);
 }

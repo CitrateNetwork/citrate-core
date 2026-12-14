@@ -1,6 +1,7 @@
 Gemma 4 E4B-it (Google DeepMind), GGUF quantisation by ggml-org
 Model card: https://huggingface.co/google/gemma-4-E4B-it
-GGUF: https://huggingface.co/ggml-org/gemma-4-E4B-it-GGUF (revision b8093469224f83f5c38f691eb906c380e9e63114)
+GGUF: https://huggingface.co/ggml-org/gemma-4-E4B-it-GGUF (revision 8903cb408c7df39cde2ed15fac397e6d7be92951)
+GGUF (smaller option): https://huggingface.co/ggml-org/gemma-4-E2B-it-GGUF (revision 2a8538c2e2d4687953a86c422c7c623cfd022880)
 Licence: Apache License 2.0 (https://ai.google.dev/gemma/docs/gemma_4_license), as stated on both model cards on 2026-10-04.
 
                               Apache License

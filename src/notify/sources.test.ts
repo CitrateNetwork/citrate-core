@@ -76,6 +76,7 @@ describe("registered sources", () => {
   it("importing_the_sources_registers_approvals_and_node", async () => {
     const { registeredInboxSources } = await import("./inboxSlice");
     await import("./sources");
-    expect(registeredInboxSources().map((s) => s.id)).toEqual(["approvals", "node"]);
+    // L3-WP15c adds "setup" after them (setupSource.test.ts pins the full list).
+    expect(registeredInboxSources().map((s) => s.id).slice(0, 2)).toEqual(["approvals", "node"]);
   });
 });

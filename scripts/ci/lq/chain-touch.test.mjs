@@ -12,7 +12,7 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { execFileSync, spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
-import { chainGitEnv, collectPages, contractEvidence, historyFromTimeline, lockClosure, matchPath, parseLock, runCheck, selfTest, stripTomlComment, validateMap } from "./chain-touch.mjs";
+import { chainGitEnv, collectPages, contractEvidence, eventContext, historyFromTimeline, lockClosure, matchPath, parseLock, runCheck, selfTest, stripTomlComment, validateMap } from "./chain-touch.mjs";
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 const repo = path.join(here, "..", "..", "..");
@@ -832,12 +832,35 @@ function workflowJobs(text) {
 
 describe("lq-chain-touch.yml (agentic-actions-auditor: untrusted PR metadata)", () => {
   const wf = fs.readFileSync(path.join(repo, ".github", "workflows", "lq-chain-touch.yml"), "utf8");
-  it("runs on PRs, label changes, reviews and the merge queue, never pull_request_target", () => {
-    expect(wf).not.toMatch(/pull_request_target/);
+  // LQ-WP19 part 2 (supersedes "never pull_request_target"; ADR-2026-11-29-lq-chain-touch-judged-from-main):
+  // the judging workflow runs on pull_request_target, so GitHub takes it from the default branch and a
+  // PR cannot edit its own judge. It checks out the trusted tip only and fetches the head by sha.
+  it("runs on pull_request_target (label changes, edits) and the merge queue; no pull_request or pull_request_review trigger", () => {
+    expect(wf).toMatch(/^\s{2}pull_request_target:\n\s+types: \[[^\]]*labeled[^\]]*\]/m);
     expect(wf).toMatch(/merge_group:/);
-    expect(wf).toMatch(/pull_request_review:/);
-    expect(wf).toMatch(/labeled/);
+    expect(wf).not.toMatch(/^\s{2}pull_request:/m);
+    expect(wf).not.toMatch(/pull_request_review:/);
     expect(wf).toMatch(/name: lq \/ chain-touch/);
+  });
+  it("checks out the trusted tip only and fetches the judged commit by sha (no PR code is checked out or run)", () => {
+    const body = wf.split("\n").filter((l) => !/^\s*#/.test(l)).join("\n");
+    const refs = [...body.matchAll(/\n\s+ref: (.+)\n/g)].map((m) => m[1]);
+    expect(refs).toEqual(["${{ github.event_name == 'merge_group' && github.event.merge_group.base_sha || github.event.repository.default_branch }}"]);
+    expect(body).toMatch(/git fetch --no-tags --no-recurse-submodules --quiet origin "\+\$want:refs\/lq\/judged"/);
+    expect(body).toMatch(/chain-touch\.mjs" check --from-event --base "\$BASE" --head refs\/lq\/judged/);
+    expect(body).not.toMatch(/npm |npx |cache|upload-artifact|download-artifact|--self-test/);
+  });
+  it("the head's --self-test runs in its own pull_request workflow with contents: read only", () => {
+    const st = fs.readFileSync(path.join(repo, ".github", "workflows", "lq-chain-touch-selftest.yml"), "utf8").split("\n").filter((l) => !/^\s*#/.test(l)).join("\n");
+    expect(st).toMatch(/^\s{2}pull_request:/m);
+    expect(st).not.toMatch(/pull_request_target|secrets\.|:\s*write\b/);
+    expect(st).toMatch(/name: lq \/ chain-touch self-test\n/);
+    expect(st).toMatch(/chain-touch\.mjs --self-test/);
+  });
+  it("the script reads pull_request_target events and refuses a judged commit that is not the PR head", () => {
+    const src = fs.readFileSync(SCRIPT, "utf8");
+    expect(src).toMatch(/name === "pull_request_target"/);
+    expect(src).toMatch(/is not the PR head/);
   });
   it("is read-only and keeps no credentials in the checkout", () => {
     expect(wf).toMatch(/persist-credentials: false/);
@@ -873,7 +896,7 @@ describe("lq-chain-touch.yml (agentic-actions-auditor: untrusted PR metadata)", 
   it("judges a merge group only for the default branch, against the group's parent", () => {
     expect(code).toMatch(/MQ_BASE_REF: \$\{\{ github\.event\.merge_group\.base_ref \}\}/);
     expect(code).toMatch(/\[ "\$MQ_BASE_REF" = "refs\/heads\/\$DEFAULT_BRANCH" \] \|\| \{ echo "::error[^\n]*exit 1; \}/);
-    expect(code).toMatch(/BASE=\$\(git rev-parse HEAD\^1\)/);
+    expect(code).toMatch(/BASE=\$\(git rev-parse refs\/lq\/judged\^1\)/);
   });
   it("can resolve a check run to its workflow run, read-only", () => {
     expect(wf).toMatch(/^\s+actions: read$/m);
@@ -887,7 +910,9 @@ describe("lq-chain-touch.yml (agentic-actions-auditor: untrusted PR metadata)", 
     const [enforceId, eb] = enforce[0];
     expect(eb).not.toMatch(/--self-test/);
     expect([...eb.matchAll(/\bnode\s+(\S+)/g)].map((m) => m[1])).toEqual(['"$RUNNER_TEMP/chain-touch.mjs"']);
-    const self = Object.entries(jobs).filter(([id, b]) => id !== enforceId && /node scripts\/ci\/lq\/chain-touch\.mjs --self-test/.test(b));
+    // LQ-WP19 part 2: the self-test is in its own pull_request workflow, not next to the judge.
+    const selfJobs = workflowJobs(fs.readFileSync(path.join(repo, ".github", "workflows", "lq-chain-touch-selftest.yml"), "utf8"));
+    const self = Object.entries(selfJobs).filter(([id, b]) => /node scripts\/ci\/lq\/chain-touch\.mjs --self-test/.test(b));
     expect(self.length).toBe(1);
     const [selfId, sb] = self[0];
     expect(sb).not.toMatch(/GH_TOKEN|github\.token/);
@@ -1778,7 +1803,7 @@ describe("lq / chain-touch: an agreement run counts only for this PR to the defa
   it("both workflows re-run when the PR's base changes (edited)", () => {
     for (const f of ["lq-chain-touch.yml", "lq-chain-agreement.yml"]) {
       const wf = fs.readFileSync(path.join(repo, ".github", "workflows", f), "utf8");
-      expect(wf.match(/pull_request:\n\s+types: \[([^\]]*)\]/)[1].split(/,\s*/), f).toContain("edited");
+      expect(wf.match(/pull_request(?:_target)?:\n\s+types: \[([^\]]*)\]/)[1].split(/,\s*/), f).toContain("edited");
     }
   });
 });
@@ -2089,5 +2114,33 @@ describe("lq / chain-touch: evidence is recomputed with the default branch's too
     expect(code).toMatch(/--chain "\$RUNNER_TEMP\/citrate-chain" --chain-url https:\/\/github\.com\/CitrateNetwork\/citrate-chain\.git/);
     expect(code).not.toMatch(/--fingerprint-tool scripts\//);
     expect(code).not.toMatch(/--bench-tool scripts\//);
+  });
+});
+
+// #1075 review item 2: on pull_request_target the head to compare with is the PR's LIVE head (from
+// the API), not the event payload's, which is the same field the workflow fetched by.
+describe("pull_request_target: the live PR head, not the event payload", () => {
+  const sha = (c) => c.repeat(40);
+  const run = async (event, pr) => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), "lq-ct-ev-"));
+    tmps.push(dir);
+    const evPath = path.join(dir, "event.json");
+    fs.writeFileSync(evPath, JSON.stringify(event));
+    const realFetch = globalThis.fetch;
+    const seen = [];
+    globalThis.fetch = async (u) => { seen.push(String(u)); return { ok: true, json: async () => pr, headers: { get: () => null } }; };
+    try {
+      return { ctx: await eventContext({ GITHUB_EVENT_NAME: "pull_request_target", GITHUB_EVENT_PATH: evPath, GH_TOKEN: "t", GITHUB_REPOSITORY: "CitrateNetwork/citrate-core" }), seen };
+    } finally { globalThis.fetch = realFetch; }
+  };
+  const live = (head) => ({ number: 7, created_at: "2026-11-29T00:00:00Z", head: { sha: head, ref: "feat/v60-l0-wp03-x", repo: { owner: { login: "CitrateNetwork" } } }, base: { sha: sha("b") }, labels: [{ name: "chain-touch" }] });
+  it("reads the PR from the API and returns its live head and labels", async () => {
+    const { ctx, seen } = await run({ pull_request: { number: 7, head: { sha: sha("a") }, base: { sha: sha("b") }, labels: [] }, repository: { default_branch: "main" } }, live(sha("c")));
+    expect(seen.some((u) => /\/repos\/CitrateNetwork\/citrate-core\/pulls\/7$/.test(u))).toBe(true);
+    expect(ctx.headSha).toBe(sha("c"));
+    expect(ctx.labels).toEqual(["chain-touch"]);
+  });
+  it("a merge group's fallback base is the group commit's parent, never the checkout's", async () => {
+    expect(fs.readFileSync(SCRIPT, "utf8")).toMatch(/base = "refs\/lq\/judged\^1"/);
   });
 });

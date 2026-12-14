@@ -1,0 +1,1 @@
+{"sessionId":"s1","toolCall":{"toolCallId":"t2","kind":"execute"},"options":[{"optionId":"always","kind":"allow_always"},{"optionId":"never","kind":"reject_always"}]}

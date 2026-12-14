@@ -1,6 +1,6 @@
 // BC-1.3 — the REAL on-chain grant-status read that S5 (grant + stake ceremony)
-// settles from. @rule8 · T1 money-path surface (it decides whether the 32,000-SALT
-// membership grant is genuinely on-chain).
+// settles from. @rule8 · T1 money-path surface (it decides whether the membership
+// grant is genuinely on-chain).
 //
 // Load-bearing properties, all grounded (Rule 1 — no fabricated settlement):
 //   * The pinned selectors are the REAL keccak of their signatures (Rule 11 drift
@@ -74,8 +74,17 @@ fn derive_selector(sig: &str) -> [u8; 4] {
 
 const MEMBER_ADDR: &str = "0x9858effd232b4033e47d90003d41ec34ecaeda94";
 
-// 32,000 SALT in wei — the validator stake requirement a granted member must meet.
-const REQUIREMENT_WEI: u128 = 32_000u128 * 1_000_000_000_000_000_000u128;
+/// What the mocked `VALIDATOR_STAKE_REQUIREMENT()` read returns in these fixtures, and so the
+/// stake a granted member's fixture holds. Fixture data only: the app reads the requirement from
+/// the vault on every grant-status read and never holds it (TOK1B X8, SALT SUPPLY SCALE).
+const WEI_PER_SALT: u128 = 1_000_000_000_000_000_000;
+/// Today's r1007 requirement in SALT, as a fixture (the TOK1B genesis divides it by 1,000).
+const R1007_REQUIREMENT_SALT: u128 = 32_000;
+/// The fixture requirement at `1 / scale_divisor` of today's chain, in wei.
+const fn requirement_wei(scale_divisor: u128) -> u128 {
+    R1007_REQUIREMENT_SALT * WEI_PER_SALT / scale_divisor
+}
+const REQUIREMENT_WEI: u128 = requirement_wei(1);
 
 /// The member's `MemberBond` escrow (M-2). A DISTINCT address from `MEMBER_ADDR`
 /// on purpose: these tests exist to prove the registry's staker is the CLONE, and
@@ -109,12 +118,12 @@ const BOND_WORD: &str = "0x00000000000000000000000000000000000000000000000000000
 ///
 /// Re-earned 2026-10-06 for the r1005 reroll (genesis 0x1dcfc490…, chain 2979a157): DGX core-pin, book via sync-addresses.py --rpc, live eth_getCode non-empty (vault = the ERC1967 PROXY, 109 bytes; implementation slot 0x72035977…); `0x` at the previous pin.
 /// Re-earned 2026-10-27 for r1006 (genesis 0xa3651a27…, node chain 9a32147e): the canonical r1006 book (citrate-chain contracts/addresses/r1006/40204.json at a857443e, sha256 724e3843…), every contract in block 0; book via sync-addresses.py without --rpc (no public r1006 RPC until the cutover), so not yet confirmed with a live eth_getCode.
+/// TOK1B reroll (genesis-2026-12, 2026-12-11): the TOK1B block 0 has no MembershipStakeVault
+/// (an r1007 contract), so the canonical book names none and the accessor reads empty: every grant
+/// read fails closed on it.
 #[test]
 fn membership_stake_vault_is_the_canonical_40204_value() {
-    assert_eq!(
-        membership_stake_vault(),
-        "0xd6632ea2179d047d2460f1de90abcc519839555e"
-    );
+    assert_eq!(membership_stake_vault(), "");
 }
 
 /// The SBT address MUST be the canonical 40204.json value.
@@ -130,12 +139,11 @@ fn membership_stake_vault_is_the_canonical_40204_value() {
 ///
 /// Re-earned 2026-10-06 for the r1005 reroll (genesis 0x1dcfc490…, chain 2979a157): DGX core-pin, book via sync-addresses.py --rpc, live eth_getCode non-empty (10,219 bytes); `0x` at the previous pin.
 /// Re-earned 2026-10-27 for r1006 (genesis 0xa3651a27…, node chain 9a32147e): the canonical r1006 book (citrate-chain contracts/addresses/r1006/40204.json at a857443e, sha256 724e3843…), every contract in block 0; book via sync-addresses.py without --rpc (no public r1006 RPC until the cutover), so not yet confirmed with a live eth_getCode.
+/// TOK1B reroll (genesis-2026-12): membership is MemberSBTv2 (STARK mode); the TOK1B block 0 has
+/// no CitrateMemberSBT, so the accessor reads empty.
 #[test]
 fn citrate_member_sbt_is_the_canonical_40204_value() {
-    assert_eq!(
-        citrate_member_sbt(),
-        "0x883165132776171fbcfde2d3c789ef5bdb0d060d"
-    );
+    assert_eq!(citrate_member_sbt(), "");
 }
 
 /// The pinned `attributedStake(address)` selector is the REAL keccak of the
@@ -249,7 +257,7 @@ fn read_grant_status_granted_member_reads_real_stake_and_sbt() {
     // M-2 call order: attributedStake, attributedPrincipal, balanceOf(SBT),
     // bondOf, unlockBlock, isUnlocked, isKycVerified, pubkeyOfStaker(BOND).
     let responses = vec![
-        ok(JsonValue::String(uint256_hex(REQUIREMENT_WEI))), // attributedStake == 32000e18
+        ok(JsonValue::String(uint256_hex(REQUIREMENT_WEI))), // attributedStake == the requirement
         ok(JsonValue::String(uint256_hex(REQUIREMENT_WEI))), // attributedPrincipal
         ok(JsonValue::String(uint256_hex(1))),               // SBT balanceOf == 1
         ok(JsonValue::String(BOND_WORD.to_string())),        // bondOf -> the escrow
@@ -281,7 +289,12 @@ fn read_grant_status_granted_member_reads_real_stake_and_sbt() {
     // the staker, so asking about the member reads zero forever and would report a
     // fully-activated validator as having none.
     let reqs = rpc.transport().requests();
-    assert_eq!(reqs.len(), 10, "stake, principal, sbt, bondOf, 3 bond getters, pubkeyOfStaker, activated, pubkey");
+    assert_eq!(
+        reqs.len(),
+        11,
+        "stake, principal, sbt, bondOf, 3 bond getters, pubkeyOfStaker, activated, pubkey, requirement"
+    );
+    assert_eq!(status.stake_requirement_wei, None, "no scripted requirement answer: unread");
     assert_eq!(status.bond_activated, None, "no scripted activated() answer: unread, not false");
     let staker_calldata = reqs[7]["params"][0]["data"].as_str().unwrap().to_ascii_lowercase();
     assert!(
@@ -330,8 +343,8 @@ fn read_grant_status_fresh_member_honestly_reads_zero_and_no_sbt() {
     assert!(!status.has_validator, "no bond, no validator read");
     assert_eq!(
         rpc.transport().requests().len(),
-        5,
-        "an undeployed bond short-circuits: no isUnlocked/isKyc/pubkeyOfStaker reads"
+        6,
+        "an undeployed bond short-circuits: no isUnlocked/isKyc/pubkeyOfStaker reads (the vault's requirement is still read)"
     );
 }
 
@@ -380,6 +393,7 @@ fn grant_status_serializes_camelcase_decimal_strings() {
         bond_activated: Some(true),
         bond_pubkey: None,
         bond_unlocked: Some(false),
+        stake_requirement_wei: Some(REQUIREMENT_WEI.to_string()),
     };
     let json = serde_json::to_value(&status).unwrap();
     assert!(json["bondPubkey"].is_null());
@@ -393,6 +407,11 @@ fn grant_status_serializes_camelcase_decimal_strings() {
     assert_eq!(json["bondAddress"], BOND_ADDR);
     assert_eq!(json["bondDeployed"], true);
     assert_eq!(json["unlockBlock"], 300_000, "the lock crosses the bridge as a number");
+    assert_eq!(
+        json["stakeRequirementWei"],
+        REQUIREMENT_WEI.to_string(),
+        "the read requirement crosses as a decimal string"
+    );
     assert_eq!(json["isUnlocked"], false);
     assert_eq!(json["isKycVerified"], false);
     assert_eq!(json["bondActivated"], true);
@@ -430,6 +449,7 @@ fn no_bond_skips_both_registry_reads_entirely() {
         ok(JsonValue::String(uint256_hex(0))),        // SBT balanceOf
         ok(JsonValue::String(BOND_WORD.to_string())), // bondOf (resolves, CREATE2)
         ok(JsonValue::String("0x".to_string())),      // unlockBlock: NO CODE
+        ok(JsonValue::String(uint256_hex(REQUIREMENT_WEI))), // VALIDATOR_STAKE_REQUIREMENT(), read last
     ];
     let transport = MockRpc::new(responses);
     let rpc = RpcClient::with_transport(transport);
@@ -438,13 +458,35 @@ fn no_bond_skips_both_registry_reads_entirely() {
     assert!(!status.has_validator);
     assert_eq!(status.bonded_stake_wei, "0");
     assert!(!status.bond_deployed);
+    // The requirement is read even with no bond (TOK1B X8): the settle gate needs it.
+    assert_eq!(
+        status.stake_requirement_wei.as_deref(),
+        Some(REQUIREMENT_WEI.to_string().as_str())
+    );
 
     let reqs = rpc.transport().requests();
-    let eth_calls = reqs.iter().filter(|r| r["method"] == "eth_call").count();
+    // Judged by selector, not by a call count, so the next added read does not break the point.
+    let selectors: Vec<String> = reqs
+        .iter()
+        .filter(|r| r["method"] == "eth_call")
+        .filter_map(|r| r["params"][0]["data"].as_str().map(|d| d.chars().take(10).collect()))
+        .collect();
+    let sel = |s: [u8; 4]| format!("0x{}", hex::encode(s));
+    for (name, s) in [
+        ("pubkeyOfStaker", pubkey_of_staker_selector()),
+        ("stakeOf", stake_of_selector()),
+        ("isUnlocked", is_unlocked_selector()),
+        ("isKycVerified", is_kyc_verified_selector()),
+    ] {
+        assert!(
+            !selectors.contains(&sel(s)),
+            "an undeployed bond stops after unlockBlock: no {name} call"
+        );
+    }
     assert_eq!(
-        eth_calls, 5,
-        "an undeployed bond stops after unlockBlock: no isUnlocked/isKyc, and \
-         neither pubkeyOfStaker nor stakeOf"
+        selectors.last(),
+        Some(&sel(validator_stake_requirement_selector())),
+        "the requirement is read last"
     );
     assert_eq!(
         reqs.iter().filter(|r| r["method"] == "eth_getBalance").count(),
@@ -585,6 +627,7 @@ fn grant(bond_deployed: bool, has_validator: bool, bond_activated: Option<bool>)
         bond_activated,
         bond_pubkey: None,
         bond_unlocked: Some(true),
+        stake_requirement_wei: Some(REQUIREMENT_WEI.to_string()),
     }
 }
 
@@ -687,7 +730,7 @@ fn no_bond_has_no_activated_read() {
     let s = read_grant_status(&rpc, MEMBER_ADDR).expect("read");
     assert_eq!(s.bond_activated, None);
     assert_eq!(s.bond_pubkey, None);
-    assert_eq!(rpc.transport().requests().len(), 5);
+    assert_eq!(rpc.transport().requests().len(), 6, "five reads plus the vault's requirement");
 }
 
 // chain#331: `MemberBond.activate` reverts `ActivationWindowClosed` once `isUnlocked()` is true
@@ -773,9 +816,10 @@ impl R1005Replay {
         (v["member"].as_str().unwrap_or_default().to_string(), Self(calls))
     }
 }
-/// The recording was made on r1005. Since the RC52 fill the embedded book is r1006's, so the
-/// contracts the app reads (book addresses) are mapped to the r1005 addresses the recording holds;
-/// selectors, arguments and the bond clone address are compared as recorded.
+/// The recording was made on r1005. The embedded book is TOK1B's (no r1007-era contracts), so the
+/// replay tests install an r1007-shaped thread test book with the r1005 addresses
+/// ([`with_r1005_book`]); the mapping below then maps each address to itself. Selectors, arguments
+/// and the bond clone address are compared as recorded.
 fn as_recorded_on_r1005(to: &str) -> String {
     let book = [
         (membership_stake_vault(), "0xa93f7f688a8f212e0cad59edbd1f7d3592151751"),
@@ -802,10 +846,35 @@ impl RpcTransport for R1005Replay {
 }
 
 const R1005_BOND: &str = "0x88fdccc0d0f6a3906803f339e20026b5d8d1d73b";
+
+/// Run `f` with an r1007-shaped book on this thread carrying the r1005 contracts the recording
+/// reads (the vault, the SBT and the ValidatorRegistry); the other required pins are fixtures.
+fn with_r1005_book<T>(f: impl FnOnce() -> T) -> T {
+    let book = serde_json::json!({
+        "chainId": 40204,
+        "genesisHash": "0x1dcfc4909dd9fdcb0f03c823d627e4b2032cc86bef5fc4561030d6c64b9775f1",
+        "addresses": {
+            "MembershipStakeVault": "0xa93f7f688a8f212e0cad59edbd1f7d3592151751",
+            "CitrateMemberSBT": "0xf8ad11f6d3aefa605e2ebf7c81ed08a2b38b3a3c",
+            "ValidatorRegistry": "0xde4f679632be7810d915f637cc6a72bf076a3bd9",
+            "CitrateWalletFactory": "0x3333333333333333333333333333333333333333",
+            "ContributionAccounting": "0x5555555555555555555555555555555555555555",
+        }
+    })
+    .to_string();
+    crate::addresses::set_thread_test_book(&book).expect("the r1005 test book loads");
+    let out = f();
+    crate::addresses::clear_thread_test_book();
+    out
+}
 const R1005_KEY: &str = "0xb4a646a56e3946943f0014459e88595c45737745e0421e201ac1d3f9320ff748";
 
 #[test]
 fn r1005_member_resolves_to_its_activated_bond_and_key() {
+    with_r1005_book(r1005_member_resolves_to_its_activated_bond_and_key_body)
+}
+
+fn r1005_member_resolves_to_its_activated_bond_and_key_body() {
     let (member, t) = R1005Replay::load();
     let rpc = RpcClient::with_transport(t);
     let g = read_grant_status(&rpc, &member).expect("every read is in the recording");
@@ -824,6 +893,10 @@ fn r1005_member_resolves_to_its_activated_bond_and_key() {
 
 #[test]
 fn r1005_member_rewards_are_read_for_the_bond_key_and_match_the_claim() {
+    with_r1005_book(r1005_member_rewards_are_read_for_the_bond_key_and_match_the_claim_body)
+}
+
+fn r1005_member_rewards_are_read_for_the_bond_key_and_match_the_claim_body() {
     let (member, t) = R1005Replay::load();
     let rpc = RpcClient::with_transport(t);
     let g = read_grant_status(&rpc, &member).expect("grant");
@@ -851,4 +924,77 @@ fn r1005_replay_refuses_a_read_it_did_not_record() {
     let rpc = RpcClient::with_transport(t);
     // The bond's own address is not a member: bondOf(bond) was never recorded, so it can't answer.
     assert!(read_grant_status(&rpc, R1005_BOND).is_err());
+}
+
+// ===========================================================================
+// TOK1B X8 + SALT SUPPLY SCALE (owner 2026-11-30): the requirement is READ from the vault on every
+// grant-status read and returned, never held in the app. The TOK1B genesis divides every SALT
+// amount by 1,000; a held 32,000 would leave every member on the new chain unsettled.
+// ===========================================================================
+
+/// A fully scripted granted member whose vault reports `requirement` (and who holds exactly it).
+fn granted_reads_at(requirement: u128) -> Vec<JsonValue> {
+    vec![
+        ok(JsonValue::String(uint256_hex(requirement))), // attributedStake == the requirement
+        ok(JsonValue::String(uint256_hex(requirement))), // attributedPrincipal
+        ok(JsonValue::String(uint256_hex(1))),           // SBT balanceOf == 1
+        ok(JsonValue::String(BOND_WORD.to_string())),    // bondOf
+        ok(JsonValue::String(uint256_hex(300_000))),     // unlockBlock (deployed)
+        ok(JsonValue::String(uint256_hex(0))),           // isUnlocked
+        ok(JsonValue::String(uint256_hex(0))),           // isKycVerified
+        ok(JsonValue::String(uint256_hex(0))),           // pubkeyOfStaker(bond) == 0
+        ok(JsonValue::String(uint256_hex(0))),           // MemberBond.activated()
+        ok(JsonValue::String(uint256_hex(0))),           // MemberBond.pubkey()
+        ok(JsonValue::String(uint256_hex(requirement))), // VALIDATOR_STAKE_REQUIREMENT()
+    ]
+}
+
+#[test]
+fn the_requirement_is_read_from_the_vault_and_returned() {
+    let rpc = RpcClient::with_transport(MockRpc::new(granted_reads_at(REQUIREMENT_WEI)));
+    let status = read_grant_status(&rpc, MEMBER_ADDR).expect("grant status read");
+    assert_eq!(status.stake_requirement_wei, Some(REQUIREMENT_WEI.to_string()));
+    let reqs = rpc.transport().requests();
+    assert_eq!(reqs.len(), 11);
+    let last = &reqs[10]["params"][0];
+    assert_eq!(
+        last["to"].as_str().unwrap().to_ascii_lowercase(),
+        membership_stake_vault(),
+        "the requirement comes from the vault the stake is attributed in"
+    );
+    assert_eq!(
+        last["data"].as_str().unwrap(),
+        format!("0x{}", hex::encode(validator_stake_requirement_selector())),
+        "VALIDATOR_STAKE_REQUIREMENT(), no arguments"
+    );
+}
+
+#[test]
+fn a_one_thousandth_scale_vault_reports_its_own_requirement_exactly() {
+    let small = requirement_wei(1_000);
+    assert_eq!(small * 1_000, REQUIREMENT_WEI, "exactly 1/1000, no rounding");
+    assert!(small > 0, "the smallest live amount never rounds to zero");
+    for req in [REQUIREMENT_WEI, small] {
+        let rpc = RpcClient::with_transport(MockRpc::new(granted_reads_at(req)));
+        let status = read_grant_status(&rpc, MEMBER_ADDR).expect("grant status read");
+        assert_eq!(status.stake_requirement_wei, Some(req.to_string()), "as read, at either scale");
+        assert_eq!(status.attributed_stake_wei, req.to_string());
+    }
+}
+
+#[test]
+fn a_failed_or_zero_requirement_read_is_unread_and_the_rest_stands() {
+    let mut zero = granted_reads_at(REQUIREMENT_WEI);
+    *zero.last_mut().unwrap() = ok(JsonValue::String(uint256_hex(0)));
+    let mut short = granted_reads_at(REQUIREMENT_WEI);
+    *short.last_mut().unwrap() = ok(JsonValue::String("0x".to_string()));
+    let mut missing = granted_reads_at(REQUIREMENT_WEI);
+    missing.pop();
+    for responses in [zero, short, missing] {
+        let rpc = RpcClient::with_transport(MockRpc::new(responses));
+        let status = read_grant_status(&rpc, MEMBER_ADDR).expect("the other reads still land");
+        assert_eq!(status.stake_requirement_wei, None, "unread: the store fails closed");
+        assert!(status.has_sbt && status.bond_deployed);
+        assert_eq!(status.attributed_stake_wei, REQUIREMENT_WEI.to_string());
+    }
 }

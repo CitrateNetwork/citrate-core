@@ -13,6 +13,8 @@ import { GroupChat } from "./GroupChat";
 import { type RoundsToday } from "./RoundCards";
 import { bridge } from "../../bridge";
 import { encodeReply, messageRef } from "./groupEnvelope";
+import { encodePin, encodePinsSnapshot } from "./groupPins";
+import { PINS_SNAPSHOT_PREFIX } from "../groupControlMessages";
 import { freshState } from "../../shell/state";
 import { groupsSlice, reloadMessages } from "../../shell/slices/groups";
 import type { Store } from "../../shell/store";
@@ -268,6 +270,23 @@ describe("L4-WP02: newest at the top, composer at the top", () => {
   });
 });
 
+describe("L4-WP07: names in the thread", () => {
+  it("thread_shows_name_nick_and_who_set_it", async () => {
+    // ROSTER: DANA owner, ME admin. Dana names herself; I (an admin) cannot nick the owner.
+    seed([
+      msg("1", DANA, "\u0001cname1:" + JSON.stringify({ name: "Dana" }), 1),
+      msg("2", ME, "\u0001cnick1:" + JSON.stringify({ subject: DANA, nick: "Boss" }), 2),
+      msg("3", DANA, "hello all", 3),
+    ]);
+    await render();
+    const meta = host.querySelector("[data-testid=group-message] .grp-msg-meta") as HTMLElement;
+    expect(meta.querySelector("b")?.textContent).toBe("Dana");
+    // The full address is on hover; control messages never show.
+    expect(meta.querySelector("b")?.getAttribute("title")).toBe(DANA);
+    expect(shownTexts()).toEqual(["hello all"]);
+  });
+});
+
 describe("L4-WP11: quiet reply actions, the message boundary, link honesty", () => {
   const sheet = () => readFileSync(join(__dirname, "groups.css"), "utf8");
   const parent = "Could we run a round this week?";
@@ -328,3 +347,162 @@ describe("L4-WP11: quiet reply actions, the message boundary, link honesty", () 
     expect(a.getAttribute("href")).toBe("https://evil.example/path");
   });
 });
+
+describe("L4-WP10: pins, owner or admin, at most 3, re-broadcast", () => {
+  const MAYA = "0x5555555555555555555555555555555555555555";
+  const BEN = "0x6666666666666666666666666666666666666666";
+  const withRoster = (roster: GroupMember[], messages: GroupMessage[]) => {
+    seed(messages);
+    vi.spyOn(bridge.groups, "roster").mockResolvedValue(roster);
+    groupsSlice.set({ roster, groups: [{ ...GROUP, members: roster }] });
+  };
+  const adminRoster = (myRole: GroupMember["role"]): GroupMember[] => [
+    { address: DANA, role: "owner" },
+    { address: ME, role: myRole },
+    { address: MAYA, role: "admin", name: "Maya" },
+  ];
+  const posts = ["p1", "p2", "p3", "p4"].map((t, i) => msg("p" + i, DANA, t, i + 1));
+  const ref = (t: string) => messageRef(GROUP.id, DANA, t);
+  const threePins = ["p1", "p2", "p3"].map((t, i) => msg("pin" + i, MAYA, encodePin("pin", ref(t), i + 1), 10 + i));
+  const strip = () => host.querySelector("[data-testid=group-pins]") as HTMLElement | null;
+  const row = (text: string) => [...host.querySelectorAll("[data-testid=group-message]")].find((m) => m.querySelector(".grp-msg-body")?.textContent?.includes(text)) as HTMLElement;
+  const sentBodies = (send: { mock: { calls: unknown[][] } }) => send.mock.calls.map((c) => c[1] as string);
+
+  it("pins_strip_shows_count_of_three", async () => {
+    withRoster(adminRoster("admin"), [...posts, ...threePins]);
+    const send = vi.spyOn(bridge.groups, "send").mockResolvedValue();
+    await render();
+    const s = strip();
+    expect(s).not.toBeNull();
+    expect(s?.textContent).toContain("Pinned by admins · 3 of 3");
+    expect(s?.textContent).toContain("p1");
+    expect(s?.textContent).toContain("Maya (admin)");
+    expect(host.textContent).toContain("Pinned messages are shown to everyone who joins later.");
+    // Under the thread head, above the composer; the control messages never show as chat.
+    const head = host.querySelector(".grp-thread-head") as HTMLElement;
+    expect(head.compareDocumentPosition(s as HTMLElement) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    expect((s as HTMLElement).compareDocumentPosition(composer()) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    expect(shownTexts()).toEqual(["p4", "p3", "p2", "p1"]);
+    // The fourth pin asks which pin to replace and never holds more than 3.
+    await act(async () => (row("p4").querySelector("button[title=Pin]") as HTMLButtonElement).click());
+    expect(host.textContent).toContain("Which pin should this replace?");
+    expect(send).not.toHaveBeenCalled();
+    const replace = [...host.querySelectorAll("[data-testid=pin-replace] button")].find((b) => b.textContent?.includes("p1")) as HTMLButtonElement;
+    await act(async () => replace.click());
+    expect(sentBodies(send)).toEqual([encodePin("unpin", ref("p1"), 4), encodePin("pin", ref("p4"), 5)]);
+    expect(strip()?.textContent).toContain("3 of 3");
+    expect(strip()?.textContent).toContain("p4");
+    expect(strip()?.textContent).not.toContain("p1");
+  });
+
+  it("pin_action_only_for_owner_admin", async () => {
+    withRoster(adminRoster("admin"), [...posts]);
+    const send = vi.spyOn(bridge.groups, "send").mockResolvedValue();
+    await render();
+    expect(host.querySelectorAll("button[title=Pin]")).toHaveLength(4);
+    await act(async () => (row("p2").querySelector("button[title=Pin]") as HTMLButtonElement).click());
+    expect(sentBodies(send)).toEqual([encodePin("pin", ref("p2"), 1)]);
+    expect(strip()?.textContent).toContain("1 of 3");
+    // Pinned: the same place offers Unpin.
+    await act(async () => (row("p2").querySelector("button[title=Unpin]") as HTMLButtonElement).click());
+    expect(sentBodies(send)[1]).toBe(encodePin("unpin", ref("p2"), 2));
+    expect(strip()).toBeNull();
+    for (const role of ["member", "guest"] as const) {
+      await act(async () => groupsSlice.set({ roster: adminRoster(role) }));
+      expect(host.querySelectorAll("button[title=Pin], button[title=Unpin]")).toHaveLength(0);
+    }
+    // A member's pin changes nothing on anyone's screen.
+    await act(async () => groupsSlice.set({ roster: [...adminRoster("member"), { address: BEN, role: "member" }], messages: [...posts, msg("x", BEN, encodePin("pin", ref("p1"), 9), 20)] }));
+    expect(strip()).toBeNull();
+  });
+
+  it("rebroadcast_after_roster_grows_with_jitter_once_per_version", async () => {
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "setInterval", "clearInterval"] });
+    try {
+      vi.spyOn(Math, "random").mockReturnValue(0.5);
+      const roster: GroupMember[] = [
+        { address: DANA, role: "owner" },
+        { address: ME, role: "admin" },
+      ];
+      const history = [posts[0], msg("pin0", DANA, encodePin("pin", ref("p1"), 1), 10)];
+      withRoster(roster, history);
+      const send = vi.spyOn(bridge.groups, "send").mockResolvedValue();
+      await render();
+      const snapshots = () => sentBodies(send).filter((b) => b.startsWith(PINS_SNAPSHOT_PREFIX));
+      const advance = async (ms: number) => act(async () => void vi.advanceTimersByTime(ms));
+      // The first roster seen is the baseline: nothing is sent for it.
+      await advance(31_000);
+      expect(snapshots()).toEqual([]);
+      // Ben joins: after the jitter (0.5 of 30 s), one snapshot with the pin's text and author.
+      await act(async () => groupsSlice.set({ roster: [...roster, { address: BEN, role: "member" }] }));
+      await advance(14_999);
+      expect(snapshots()).toEqual([]);
+      await advance(1);
+      expect(snapshots()).toHaveLength(1);
+      const body = JSON.parse(snapshots()[0].slice(PINS_SNAPSHOT_PREFIX.length)) as { v: number; pins: { ref: string; text: string; author: string; pinnedBy: string }[] };
+      expect(body.v).toBe(1);
+      expect(body.pins).toEqual([expect.objectContaining({ ref: ref("p1"), text: "p1", author: DANA, pinnedBy: DANA })]);
+      // Two more joiners while one wait is pending: one more snapshot covers both. A member who just
+      // joined cannot read the earlier snapshot (MLS), so the same version is sent again for them.
+      const carl = "0x8888888888888888888888888888888888888888";
+      await act(async () => groupsSlice.set({ roster: [...roster, { address: BEN, role: "member" }, { address: MAYA, role: "member" }] }));
+      await advance(5_000);
+      await act(async () => groupsSlice.set({ roster: [...roster, { address: BEN, role: "member" }, { address: MAYA, role: "member" }, { address: carl, role: "member" }] }));
+      await advance(31_000);
+      expect(snapshots()).toHaveLength(2);
+      expect(JSON.parse(snapshots()[1].slice(PINS_SNAPSHOT_PREFIX.length)).v).toBe(1);
+      // A new version, a new joiner, and another admin's snapshot of that version arrives first.
+      const v2 = [...groupsSlice.get().messages, posts[1], msg("pin1", DANA, encodePin("pin", ref("p2"), 2), 20)];
+      await act(async () => groupsSlice.set({ messages: v2, history: { [GROUP.id]: v2 } }));
+      await act(async () => groupsSlice.set({ roster: [...roster, { address: BEN, role: "member" }, { address: MAYA, role: "member" }, { address: carl, role: "member" }, { address: "0x7777777777777777777777777777777777777777", role: "member" }] }));
+      const theirs = [...v2, msg("snap", DANA, encodePinsSnapshot(2, ["p1", "p2"].map((t) => ({ ref: ref(t), text: t, author: DANA, pinnedBy: DANA, at: 1 }))), 30)];
+      await act(async () => groupsSlice.set({ messages: theirs, history: { [GROUP.id]: theirs } }));
+      await advance(31_000);
+      expect(snapshots()).toHaveLength(2);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+});
+
+describe("L4-WP20: drop a file on a group", () => {
+  const dropOn = async (el: HTMLElement, names: string[]) => {
+    const ev = new Event("drop", { bubbles: true, cancelable: true });
+    Object.defineProperty(ev, "dataTransfer", { value: { files: names.map((name) => ({ name })), types: ["Files"] } });
+    await act(async () => el.dispatchEvent(ev));
+    return ev;
+  };
+
+  it("drop_opens_share_sheet_prefilled", async () => {
+    seed([msg("1", DANA, "hello", 1)]);
+    await render();
+    const send = vi.spyOn(bridge.groups, "send").mockResolvedValue();
+    const ev = await dropOn(thread(), ["plan.pdf"]);
+    expect(ev.defaultPrevented).toBe(true);
+    const sheet = host.querySelector("[data-testid=share-preset]") as HTMLElement;
+    expect(sheet).not.toBeNull();
+    expect(sheet.textContent).toContain("plan.pdf");
+    // Nothing is sent or shared until the member confirms.
+    expect(send).not.toHaveBeenCalled();
+  });
+
+  it("on_the_desktop_the_dom_drop_is_left_to_the_webview_event", async () => {
+    seed([msg("1", DANA, "hello", 1)]);
+    const mode = vi.spyOn(bridge, "mode", "get").mockReturnValue("tauri" as never);
+    await render();
+    await dropOn(thread(), ["plan.pdf"]);
+    // The desktop path comes from the webview event (with the file path); a DOM drop adds nothing.
+    expect(host.querySelector("[data-testid=share-preset]")).toBeNull();
+    mode.mockRestore();
+  });
+
+  it("read_only_member_drop_explains_cannot_share", async () => {
+    seed([msg("1", DANA, "hello", 1)]);
+    groupsSlice.set({ roster: [{ address: DANA, role: "owner" }, { address: ME, role: "guest" }] });
+    await render();
+    await dropOn(thread(), ["plan.pdf"]);
+    expect(host.querySelector("[data-testid=share-preset]")).toBeNull();
+    expect(host.querySelector("[data-testid=group-drop-note]")?.textContent).toBe("Read-only members cannot share files in this group.");
+  });
+});
+

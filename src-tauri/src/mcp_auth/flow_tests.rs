@@ -654,6 +654,111 @@ fn a_slack_relay_user_token_connects() {
 }
 
 #[test]
+fn a_slack_relay_token_under_authed_user_connects() {
+    let (net, req) = slack_request();
+    let v = vault();
+    let relay = Relay::answering(vec![Ok(slack_authed_user_json(
+        "u",
+        Some("search:read.public,channels:read,channels:history,users:read"),
+    ))]);
+    let done = complete(
+        &NetHttp(net.clone()),
+        &v,
+        Some(&relay),
+        "slack",
+        &req,
+        cb(&req, ""),
+    )
+    .unwrap();
+    assert_eq!(done.client_kind, "relay");
+    assert!(!done.limited, "authed_user.scope is the granted scope");
+    let rec = store::read(&v, "slack").unwrap();
+    assert_eq!(rec.access_token.expose(), format!("at-{MARK}-u"));
+    assert_eq!(
+        rec.refresh_token.unwrap().expose(),
+        format!("rt-{MARK}-u"),
+        "the authed_user refresh token is kept"
+    );
+    assert!(rec.expires_at.is_some(), "authed_user.expires_in is read");
+    assert_eq!(relay.calls().len(), 1, "no revoke for a stored grant");
+    // Only the Slack relay row reads authed_user: the shape is no grant for any other client.
+    let body = slack_authed_user_json("u", Some("users:read"));
+    assert!(parse_grant(200, &body).is_err());
+    assert!(parse_grant_for(&cimd(), 200, &body).is_err());
+    assert!(parse_grant_for(&req.client, 200, &body).is_ok());
+    // authed_user without a usable token is still no grant.
+    assert!(parse_grant_for(
+        &req.client,
+        200,
+        r#"{"ok":true,"authed_user":{"id":"U1","scope":"users:read","access_token":"  "}}"#
+    )
+    .is_err());
+}
+
+#[test]
+fn a_slack_answer_with_tokens_in_two_places_is_refused_and_revoked() {
+    let (net, req) = slack_request();
+    let v = vault();
+    let mut both: serde_json::Value =
+        serde_json::from_str(&slack_token_json("top", Some("users:read"))).unwrap();
+    both["authed_user"] = serde_json::json!({
+        "id": "U1",
+        "token_type": "user",
+        "access_token": format!("at-{MARK}-nested"),
+        "scope": "users:read",
+    });
+    let relay = Relay::answering(vec![
+        Ok(both.to_string()),
+        Ok("{\"revoked\":true}".into()),
+        Ok("{\"revoked\":true}".into()),
+        Ok("{\"revoked\":true}".into()),
+    ]);
+    let err = complete(
+        &NetHttp(net.clone()),
+        &v,
+        Some(&relay),
+        "slack",
+        &req,
+        cb(&req, ""),
+    )
+    .unwrap_err();
+    assert_eq!(err, McpAuthError::TokenRejected("ambiguous_grant"));
+    assert!(store::read(&v, "slack").is_err(), "nothing stored");
+    let revoked: Vec<String> = relay.calls()[1..]
+        .iter()
+        .map(|c| {
+            assert_eq!(
+                c.1,
+                crate::connections::oauth_client::relay::RelayOp::Revoke
+            );
+            let b: serde_json::Value = serde_json::from_str(&c.2).unwrap();
+            b["token"].as_str().unwrap().to_string()
+        })
+        .collect();
+    assert_eq!(
+        revoked,
+        vec![
+            format!("rt-{MARK}-top"),
+            format!("at-{MARK}-top"),
+            format!("at-{MARK}-nested"),
+        ],
+        "every token in the answer is revoked"
+    );
+    assert_eq!(
+        parse_grant_for(&req.client, 200, &both.to_string()).unwrap_err(),
+        McpAuthError::TokenRejected("ambiguous_grant")
+    );
+    // A top-level refresh token beside an authed_user access token is not that grant's either.
+    let mut split: serde_json::Value =
+        serde_json::from_str(&slack_authed_user_json("split", Some("users:read"))).unwrap();
+    split["refresh_token"] = format!("rt-{MARK}-other").into();
+    assert_eq!(
+        parse_grant_for(&req.client, 200, &split.to_string()).unwrap_err(),
+        McpAuthError::TokenRejected("ambiguous_grant")
+    );
+}
+
+#[test]
 fn a_user_token_type_for_another_client_is_refused_and_revoked() {
     // GitHub's fixed relay row: a "user" answer is not a Bearer token for it.
     let net = Net::new();

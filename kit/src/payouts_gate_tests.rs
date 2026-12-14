@@ -104,8 +104,9 @@ fn no_read(_: &str) -> Result<Vec<u8>, String> {
 #[test]
 fn selectors_are_the_deployed_abi() {
     // WorkMarket from `forge inspect WorkMarket methodIdentifiers` (citrate-chain contracts/src/
-    // work/WorkMarket.sol); FRL, DatasetRegistry and LoRAFactory from `cast sig` and the system
-    // ABI set.
+    // work/WorkMarket.sol at main 95b1102c, the hardened market: one receipt per inclusion
+    // challenge, the receipt carrying its ordinal); FRL, DatasetRegistry and LoRAFactory from
+    // `cast sig` and the system ABI set.
     let expected = [
         ("open((uint8,address,bytes32,bytes32,bytes32,string,bytes32,bytes32,uint128,uint64,uint32,uint32,uint128,address,uint128,address))", "f5ed7aa1"),
         ("join(uint256,uint128,bytes32[])", "b46d20fa"),
@@ -121,7 +122,7 @@ fn selectors_are_the_deployed_abi() {
         ("releaseIndexChallengeBond(uint256,uint32)", "822ca8ed"),
         ("refund(uint256)", "278ecde1"),
         ("sweepReserve(uint256)", "376f7c30"),
-        ("challengeInclusion(uint256,(address,bytes32,bytes32,bytes)[])", "fdeb61fb"),
+        ("challengeInclusion(uint256,(address,bytes32,bytes32,uint64,bytes))", "7db395c2"),
         ("challengeIndex(uint256,uint32)", "53a413e1"),
         ("answerChallenge(uint256,(uint32,address,uint64,uint64,bytes32[]))", "e6a0c48a"),
         ("resolveChallenge(uint256,address)", "5e06ff19"),
@@ -372,6 +373,41 @@ fn a_distinctive_work_market_call_to_an_unpinned_address_is_refused() {
     // A clone at another address while the real one is pinned.
     let got = check_call(&policy(true), Some(OTHER), &call(sig_of(FlContract::WorkMarket, MoneyClass::Open)), &mut no_read);
     assert!(matches!(got, Err(PayoutsRefusal::NotThisNetworksContract { contract: FlContract::WorkMarket, .. })));
+}
+
+#[test]
+fn an_inclusion_challenge_to_an_unpinned_address_is_refused() {
+    // The hardened market's selector, not the pre-hardening one: a challenge carrying a receipt
+    // sent anywhere but the pinned WorkMarket is not this network's WorkMarket.
+    let data = call("challengeInclusion(uint256,(address,bytes32,bytes32,uint64,bytes))");
+    for open in [false, true] {
+        let got = check_call(&r1007_like(open), Some(OTHER), &data, &mut no_read);
+        assert_eq!(
+            got,
+            Err(PayoutsRefusal::NotThisNetworksContract {
+                network: "r1007".into(),
+                contract: FlContract::WorkMarket,
+                class: MoneyClass::Challenge,
+                to: hex_addr(&OTHER)
+            })
+        );
+    }
+    // The pre-hardening selector is no longer a WorkMarket function, so it is not listed.
+    let old = selector_of("challengeInclusion(uint256,(address,bytes32,bytes32,bytes)[])");
+    assert!(MONEY_SELECTORS.iter().all(|m| selector_of(m.signature) != old));
+}
+
+#[test]
+fn the_bond_floor_setters_are_gated_at_the_work_market() {
+    // Governance-only on chain; at the pinned WorkMarket they are writes like any other, so a
+    // member's signer refuses them while payouts are dark.
+    for signature in ["setMinCoordinatorBond(uint128)", "setMinJoinBond(uint128)"] {
+        let got = check_call(&policy(false), Some(WM), &call(signature), &mut no_read);
+        assert!(
+            matches!(got, Err(PayoutsRefusal::Dark { class: MoneyClass::OtherWorkMarketWrite, .. })),
+            "{signature}: {got:?}"
+        );
+    }
 }
 
 #[test]

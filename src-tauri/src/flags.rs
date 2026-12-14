@@ -110,6 +110,9 @@ impl Row {
 ///   [`USE_CRATES`], and a module or `extern crate` named like one of those crates;
 /// - syntax `syn` keeps only as raw tokens (`Item::Verbatim`, such as a `macro` 2.0 item).
 ///
+/// [`marked_consts`] adds [`path_mount_problems`]: no `#[path]` in the file mounts a file the scan
+/// does not read.
+///
 /// [`macro_shadows`] refuses, crate-wide, what could change a bare listed name or a
 /// `USE_CRATES` path: a `macro_rules!` with a reserved name ([`reserved`]), any macro-use attribute,
 /// `extern crate self`, and an `extern crate .. as` one of those crates.
@@ -281,10 +284,13 @@ fn is_cfg_test(attrs: &[syn::Attribute]) -> bool {
 /// Crate-wide, on every source's tokens (comments and spacing gone, `r#` read through, strings
 /// are literals): what could change a bare listed macro or a [`USE_CRATES`] path in a flag's
 /// file. A `macro_rules!` with a reserved name (textual scope reaches every module declared
-/// after it) or with a name a macro fills in (`macro_rules! $n`), any `macro_use`,
+/// after it) or with a name a macro fills in (`macro_rules! $n`), a macro called through a
+/// metavariable (`$name!`, which can be `include` or `macro_rules`), any `macro_use`,
 /// `extern crate self`, `extern crate .. as` a [`USE_CRATES`] name, an include of anything but
-/// a literal `.rs` path under `src-tauri/src/` (other text is never scanned), and `include`
-/// used other than as a call. A source that does not lex is refused.
+/// a literal `.rs` path under `src-tauri/src/` with no `..` and only `[A-Za-z0-9_./-]` (other
+/// text is never scanned; an include in a macro body resolves against the call site's file, so
+/// the scan takes no `..`), and `include` used other than as a call. A source that does not lex
+/// is refused.
 pub(crate) fn macro_shadows(sources: &[(String, String)]) -> Vec<String> {
     fn walk(file: &str, tokens: proc_macro2::TokenStream, out: &mut Vec<String>) {
         use proc_macro2::TokenTree;
@@ -299,6 +305,14 @@ pub(crate) fn macro_shadows(sources: &[(String, String)]) -> Vec<String> {
             if let TokenTree::Group(g) = tt {
                 walk(file, g.stream(), out);
                 continue;
+            }
+            // `$i!(..)`: a macro named by a metavariable can be `include` or `macro_rules` from the
+            // caller, run on text this scan never checks (the K6 scan refuses it for the same
+            // reason, commands/mod.rs).
+            if punct(k, '$') && ident(k + 1).is_some() && punct(k + 2, '!') {
+                out.push(format!(
+                    "{file}: a macro called through a metavariable (`$name!`)"
+                ));
             }
             match ident(k).as_deref() {
                 Some("macro_use") => out.push(format!(
@@ -334,6 +348,9 @@ pub(crate) fn macro_shadows(sources: &[(String, String)]) -> Vec<String> {
                     let in_tree = target
                         .as_deref()
                         .and_then(|t| t.strip_prefix('"')?.strip_suffix('"'))
+                        // rustc resolves an include! written in a macro body against the call
+                        // site's file, which the scan cannot know, so no `..` is taken.
+                        .filter(|t| !t.split('/').any(|seg| seg == ".."))
                         .and_then(|t| resolve_beside(file, t))
                         .is_some_and(|p| p.starts_with("src-tauri/src/") && p.ends_with(".rs"));
                     if !in_tree {
@@ -368,10 +385,261 @@ pub(crate) fn macro_shadows(sources: &[(String, String)]) -> Vec<String> {
     out
 }
 
+/// Why the `#[path]` attributes in `src` (repo-relative `file`) can mount something the scan does
+/// not read, one entry each. Every `path = <value>` inside an attribute counts: `#[..]` and
+/// `#![..]`, inside `cfg_attr` too, on any item and in macro bodies (a macro can emit the item it
+/// sits on). A mounted file is never one of the scanned sources unless it is a `.rs` file under
+/// src-tauri/src/, so each one must be. The compiler joins the value to the directory of the
+/// module the item ends up in, which is not always the declaring file's: an inline module, an
+/// `include!` from another directory or a macro expanded elsewhere each move it. Every such base
+/// is under src-tauri/src/ (a scanned file's directory or one below it), so a relative path with
+/// no `..` stays there whatever the base. Refused:
+/// - a value that is not a plain string literal (`concat!(..)`, a suffix, a byte string);
+/// - an absolute path, any `..` segment, or a character outside `[A-Za-z0-9_./-]` (a backslash,
+///   a drive or stream `:`);
+/// - inside a macro body or call (`name!(..)`, `macro_rules! name {..}`, `macro name(..) {..}`; not
+///   `if !x {..}`): a `mod`, a `path =`, a `${..}` expression, and an `include` or `macro_rules`; anywhere: an attribute holding a
+///   `$` (review of #1020, B1 and B2: text the scan cannot expand must not build a mount). The
+///   `mod` rule alone closes the stable forms; the other two are kept as narrower guards;
+/// - a target that is not a `.rs` file (a directory, `.inc`, `.txt`);
+/// - an inner `#![path]`, and a `#[path]` on an inline module (it moves every mount inside it).
+///
+/// Symlinks are the caller's: the test walk refuses any symlink under src-tauri/src/, so a path
+/// that stays in the tree by its text stays in it on disk.
+fn path_mount_problems(file: &str, src: &str) -> Vec<String> {
+    use proc_macro2::{Delimiter, TokenStream, TokenTree};
+
+    /// Whether the item after an attribute (`rest`: the tokens that follow it) is an inline
+    /// module, `mod name { .. }`, past any further attributes and a visibility.
+    fn on_inline_mod(rest: &[TokenTree]) -> bool {
+        let mut k = 0;
+        loop {
+            match rest.get(k) {
+                Some(TokenTree::Punct(p)) if p.as_char() == '#' => {
+                    let bang =
+                        matches!(rest.get(k + 1), Some(TokenTree::Punct(b)) if b.as_char() == '!');
+                    k += 2 + usize::from(bang);
+                }
+                Some(TokenTree::Ident(i)) if i == "pub" => {
+                    k += 1;
+                    if matches!(rest.get(k), Some(TokenTree::Group(g)) if g.delimiter() == Delimiter::Parenthesis)
+                    {
+                        k += 1;
+                    }
+                }
+                Some(TokenTree::Ident(i)) if i == "mod" => {
+                    return matches!((rest.get(k + 1), rest.get(k + 2)),
+                        (Some(TokenTree::Ident(_)), Some(TokenTree::Group(g))) if g.delimiter() == Delimiter::Brace);
+                }
+                _ => return false,
+            }
+        }
+    }
+    /// Every `path = <value>` in an attribute's tokens: `Some(text)` for a plain string literal.
+    fn values(ts: TokenStream, out: &mut Vec<Option<String>>) {
+        let tts: Vec<TokenTree> = ts.into_iter().collect();
+        for (k, tt) in tts.iter().enumerate() {
+            match tt {
+                TokenTree::Group(g) => values(g.stream(), out),
+                TokenTree::Ident(i) if unraw_text(&i.to_string()) == "path" => {
+                    let eq =
+                        matches!(tts.get(k + 1), Some(TokenTree::Punct(p)) if p.as_char() == '=');
+                    if !eq {
+                        continue;
+                    }
+                    let lit = match tts.get(k + 2) {
+                        Some(TokenTree::Literal(l)) => {
+                            syn::parse_str::<syn::LitStr>(&l.to_string())
+                                .ok()
+                                .filter(|s| s.suffix().is_empty())
+                                .map(|s| s.value())
+                        }
+                        _ => None,
+                    };
+                    out.push(lit);
+                }
+                _ => {}
+            }
+        }
+    }
+    /// `rel` joined to `file`'s directory with `.` and empty segments dropped; `None` for an
+    /// absolute path, a character outside [`plain_path_chars`], a `..` segment, or a `file`
+    /// outside src-tauri/src/.
+    fn resolve_in_tree(file: &str, rel: &str) -> Option<String> {
+        if rel.starts_with('/') || !plain_path_chars(rel) {
+            return None;
+        }
+        let mut parts: Vec<&str> = file.split('/').collect();
+        parts.pop();
+        if parts.get(..2) != Some(&["src-tauri", "src"][..]) {
+            return None;
+        }
+        for seg in rel.split('/') {
+            match seg {
+                "" | "." => {}
+                ".." => return None,
+                s => parts.push(s),
+            }
+        }
+        Some(parts.join("/"))
+    }
+    fn problem(file: &str, value: Option<&str>, inner: bool, inline: bool) -> Option<String> {
+        let Some(v) = value else {
+            return Some("a #[path] whose value is not a plain string literal".into());
+        };
+        if inner {
+            return Some(format!("an inner #![path = {v:?}]"));
+        }
+        if inline {
+            return Some(format!(
+                "a #[path = {v:?}] on an inline module (it moves every mount inside it)"
+            ));
+        }
+        let in_tree = resolve_in_tree(file, v).is_some_and(|p| is_rust_source(&p));
+        (!in_tree).then(|| {
+            format!(
+                "a #[path = {v:?}] that is not a relative .rs path under src-tauri/src/ with no `..`"
+            )
+        })
+    }
+    /// Whether `tts[k]` is a lone `=` (not `==` or `=>`).
+    fn lone_eq(tts: &[TokenTree], k: usize) -> bool {
+        let Some(TokenTree::Punct(p)) = tts.get(k) else {
+            return false;
+        };
+        p.as_char() == '='
+            && !(p.spacing() == proc_macro2::Spacing::Joint
+                && matches!(tts.get(k + 1), Some(TokenTree::Punct(q)) if matches!(q.as_char(), '=' | '>')))
+    }
+    /// Whether a token stream holds a `$` at any depth.
+    fn has_dollar(ts: TokenStream) -> bool {
+        ts.into_iter().any(|tt| match tt {
+            TokenTree::Punct(p) => p.as_char() == '$',
+            TokenTree::Group(g) => has_dollar(g.stream()),
+            _ => false,
+        })
+    }
+    /// `in_macro`: `ts` is (inside) a macro body or a macro call's tokens, where text this scan
+    /// cannot expand turns into items. Review of #1020: B1 (the attribute's `#` arrives as a token)
+    /// and B2 (the `path` name arrives in a variable) both build a `#[path]` there, and only a `mod`
+    /// item takes one, so no `mod`, no `path =` and no `${..}` is written inside a macro (a
+    /// `name!(..)` call, a `macro_rules!` body, or a `macro name(..) {..}`).
+    fn walk(file: &str, ts: TokenStream, in_macro: bool, out: &mut Vec<String>) {
+        let tts: Vec<TokenTree> = ts.into_iter().collect();
+        // The group after `name!` or `macro_rules! name`, and the groups of a `macro name(..) {..}`
+        // (decl_macro), hold macro tokens. `if !x { .. }` and the like are not macro calls.
+        const NOT_MACROS: &[&str] = &[
+            "if", "while", "match", "return", "in", "else", "let", "break", "yield", "for", "as",
+        ];
+        let mut macro_groups: Vec<usize> = Vec::new();
+        for (k, tt) in tts.iter().enumerate() {
+            if in_macro
+                && matches!(tt, TokenTree::Punct(p) if p.as_char() == '$')
+                && matches!(tts.get(k + 1), Some(TokenTree::Group(g)) if g.delimiter() == Delimiter::Brace)
+            {
+                out.push(format!(
+                    "{file}: a `${{..}}` macro expression (it can build any token, `mod` included)"
+                ));
+            }
+            if let TokenTree::Ident(i) = tt {
+                // Raw identifiers (`r#include`, `r#macro_rules`) name the same items (round 6).
+                let name = unraw_text(&i.to_string());
+                let name = name.as_str();
+                if name == "macro" && matches!(tts.get(k + 1), Some(TokenTree::Ident(_))) {
+                    for g in [k + 2, k + 3] {
+                        if matches!(tts.get(g), Some(TokenTree::Group(_))) {
+                            macro_groups.push(g);
+                        }
+                    }
+                }
+                let keyword = NOT_MACROS.iter().any(|w| i == w);
+                if !keyword
+                    && matches!(tts.get(k + 1), Some(TokenTree::Punct(b)) if b.as_char() == '!')
+                {
+                    let g = if matches!(tts.get(k + 2), Some(TokenTree::Ident(_))) {
+                        k + 3
+                    } else {
+                        k + 2
+                    };
+                    if matches!(tts.get(g), Some(TokenTree::Group(_))) {
+                        macro_groups.push(g);
+                    }
+                }
+                // Round 5: a macro can take `include` or `macro_rules` from its caller as plain
+                // tokens (with the `!` or the name as another token) and run it on its own text,
+                // so neither is written inside a macro body or call. Every include in the tree is
+                // a direct `include!` in a test module, and every macro_rules is top level.
+                if in_macro && (name == "include" || name == "macro_rules") {
+                    out.push(format!(
+                        "{file}: `{name}` inside a macro body or call (the macro can run it on text the scan never reads)"
+                    ));
+                }
+                if in_macro && name == "mod" {
+                    out.push(format!(
+                        "{file}: a `mod` inside a macro body or call (a macro can give it any #[path])"
+                    ));
+                }
+                if in_macro && name == "path" && lone_eq(&tts, k + 1) {
+                    out.push(format!(
+                        "{file}: a `path =` inside a macro body or call (it can become a #[path])"
+                    ));
+                }
+            }
+            match tt {
+                TokenTree::Group(g) => {
+                    walk(file, g.stream(), in_macro || macro_groups.contains(&k), out)
+                }
+                TokenTree::Punct(p) if p.as_char() == '#' => {
+                    let bang =
+                        matches!(tts.get(k + 1), Some(TokenTree::Punct(b)) if b.as_char() == '!');
+                    let at = k + 1 + usize::from(bang);
+                    let Some(TokenTree::Group(g)) = tts.get(at) else {
+                        continue;
+                    };
+                    if g.delimiter() != Delimiter::Bracket {
+                        continue;
+                    }
+                    // B2: `#[$m]`, `#[$k = ".."]`, `#[cfg_attr(x, $m)]`: a macro variable inside an
+                    // attribute can be any attribute, a `#[path]` included.
+                    if has_dollar(g.stream()) {
+                        out.push(format!("{file}: an attribute built from a macro variable"));
+                    }
+                    let mut found = Vec::new();
+                    values(g.stream(), &mut found);
+                    let inline = on_inline_mod(tts.get(at + 1..).unwrap_or_default());
+                    for v in found {
+                        if let Some(why) = problem(file, v.as_deref(), bang, inline) {
+                            out.push(format!("{file}: {why}"));
+                        }
+                    }
+                }
+                _ => {}
+            }
+        }
+    }
+    match src.parse::<TokenStream>() {
+        Ok(ts) => {
+            let mut out = Vec::new();
+            walk(file, ts, false, &mut out);
+            out
+        }
+        Err(e) => vec![format!("{file}: does not lex as Rust ({e})")],
+    }
+}
+
+/// Whether every character of a mount or include value is in `[A-Za-z0-9_./-]`. Anything else
+/// can mean another file to some compiler host: a backslash or `C:` on Windows, `a.rs:b` (an NTFS
+/// stream), a `~`, a space (review of #1020, B3).
+fn plain_path_chars(rel: &str) -> bool {
+    rel.bytes()
+        .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'.' | b'/' | b'-'))
+}
+
 /// `rel` resolved against the directory of the repo-relative `file`, with `.` and `..` applied;
-/// `None` for an absolute path, a backslash, or a `..` above the repo root.
+/// `None` for an absolute path, a character outside [`plain_path_chars`], or a `..` above the
+/// repo root.
 fn resolve_beside(file: &str, rel: &str) -> Option<String> {
-    if rel.starts_with('/') || rel.contains('\\') {
+    if rel.starts_with('/') || !plain_path_chars(rel) {
         return None;
     }
     let mut parts: Vec<&str> = file.split('/').collect();
@@ -762,8 +1030,9 @@ fn looks_like_marker(line: &str) -> bool {
 
 /// The flags marked in one file. A marker is exactly `// @flag <ID>`, sits right above
 /// `const <ID>: bool = <literal>;` with the same id, and the file's syntax tree binds that id only
-/// there, with no `cfg` on it ([`declaration_problem`]). A malformed marker is refused, never
-/// skipped.
+/// there, with no `cfg` on it ([`declaration_problem`]). A file with a marker carries no `#[path]`
+/// that mounts something outside the scanned tree ([`path_mount_problems`]). A malformed marker is
+/// refused, never skipped.
 pub(crate) fn marked_consts(file: &str, src: &str) -> Result<Vec<Marked>, String> {
     let lines: Vec<&str> = src.lines().collect();
     let mut out: Vec<Marked> = Vec::new();
@@ -800,17 +1069,27 @@ pub(crate) fn marked_consts(file: &str, src: &str) -> Result<Vec<Marked>, String
             value,
         });
     }
+    // A flag file mounts nothing the scan does not read (L0-WP09c).
+    if !out.is_empty() {
+        if let Some(why) = path_mount_problems(file, src).into_iter().next() {
+            return Err(why);
+        }
+    }
     Ok(out)
 }
 
 /// Every disagreement between the table and the marked consts of `sources` (file, text): a
 /// malformed marker, a marked const with no row, a Rust row with no marked const, a default
-/// that is not the code's value, and a crate-wide [`macro_shadows`] finding.
+/// that is not the code's value, a crate-wide [`macro_shadows`] finding, and, crate-wide, a
+/// `#[path]` that mounts something outside the scanned tree ([`path_mount_problems`]: the mount
+/// lines of the flag files, wherever they sit, included).
 pub(crate) fn mismatches(table: &Table, sources: &[(String, String)]) -> Vec<String> {
     let mut out: Vec<String> = macro_shadows(sources);
     let mut marked: Vec<Marked> = Vec::new();
     for (file, src) in sources {
         match marked_consts(file, src) {
+            // A flag file's own `#[path]` findings come back from `marked_consts`.
+            Ok(m) if m.is_empty() => out.extend(path_mount_problems(file, src)),
             Ok(m) => marked.extend(m),
             Err(e) => out.push(e),
         }

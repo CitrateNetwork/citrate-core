@@ -24,7 +24,7 @@
 // =====================================================================
 import type { ToolAnnotation } from "./toolAnnotations";
 import type { FlOverview, FlTrajectoryStatus, TierReport } from "../bridge/domains";
-import type { WorkerTerms } from "../fl/workerTerms";
+import { floorWords, type WorkerTerms } from "../fl/workerTerms";
 import { NOT_AVAILABLE, pinOf, type FlBook } from "../fl/networkState";
 import { writeStartSettingUnlessStarting } from "./startSettingsWrite";
 import { HELD_DURING_START, noteRunning } from "../shell/slices/hermesRunning";
@@ -74,7 +74,7 @@ function hoursWords(h: WorkerTerms["hours"]): string {
 /** The terms in the member's words, one row each. */
 export function termsRows(t: WorkerTerms): { k: string; v: string }[] {
   return [
-    { k: "Floor", v: `${t.floorSaltPerUnit} SALT per unit` },
+    { k: "Floor", v: floorWords(t) },
     { k: "Hours", v: hoursWords(t.hours) },
     { k: "Weekdays only", v: t.weekdaysOnly ? "yes" : "no" },
     { k: "Only on mains power", v: t.mainsOnly ? "yes" : "no" },

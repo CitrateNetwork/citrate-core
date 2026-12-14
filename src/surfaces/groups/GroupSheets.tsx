@@ -18,6 +18,7 @@ import { bridge } from "../../bridge";
 import { JoinCard } from "../HaveAnInvite";
 import { isInviteLink } from "../inviteLink";
 import { createGroup, groupsSlice } from "../../shell/slices/groups";
+import { SHARE_READABLE_NOTE } from "./shareCopy";
 import { addAndShareFile, clusterSlice, isJoined, joinCluster, loadMyFiles, selectClusterGroup, shareClusterFile } from "../../shell/slices/cluster";
 
 function Sheet({ title, onClose, children, focusKey }: { title: string; onClose: () => void; children: ReactNode; focusKey: string }) {
@@ -133,7 +134,14 @@ export function JoinInviteSheet({ store, memberOf, onClose }: { store: Store; me
 
 const humanBytes = (n: number) => (!n || n < 0 ? "—" : n >= 1e6 ? `${Math.round(n / 1e6)} MB` : `${Math.max(1, Math.round(n / 1e3))} KB`);
 
-export function ShareFileSheet({ store, groupId, onClose }: { store: Store; groupId: string; onClose: () => void }) {
+/** L4-WP20: a file dropped on the group thread, chosen before the sheet opened. `path` is known on
+ *  the desktop (the webview's drag and drop event); a browser drop gives only the name. */
+export interface SharePreset {
+  name: string;
+  path: string | null;
+}
+
+export function ShareFileSheet({ store, groupId, onClose, preset = [] }: { store: Store; groupId: string; onClose: () => void; preset?: SharePreset[] }) {
   const cl = clusterSlice.use();
   const joined = isJoined(cl, groupId);
   const [cid, setCid] = useState("");
@@ -187,7 +195,24 @@ export function ShareFileSheet({ store, groupId, onClose }: { store: Store; grou
   return (
     <Sheet title="Share a file with the group" onClose={onClose} focusKey="share">
       <p className="grp-note">The group's cluster co-pins it, so the file stays available while any member holding it is online.</p>
+      <p className="grp-note" data-testid="share-readable-note"><b>{SHARE_READABLE_NOTE}</b> Files you added in Node › Storage › Files are sealed to this device, so members cannot open them; to share one readably, pick it from disk here.</p>
       {cl.error && <div role="alert" className="grp-alert">{cl.error}</div>}
+      {preset.length > 0 && (
+        <div className="fl-card grp-pad" data-testid="share-preset">
+          <span className="eyebrow">Dropped on the group</span>
+          {preset.map((f) => (
+            <span key={f.name + (f.path ?? "")} className="grp-inline">
+              <span className="mono" style={{ fontSize: 12 }}>{f.name}</span>
+              {f.path ? (
+                <button className="btn btn-primary btn-sm" disabled={!joined || cl.sharing === f.path} onClick={() => void addAndShareFile(groupId, f.path as string)}>Share with the group</button>
+              ) : (
+                <span className="grp-faint">This window cannot read where a dropped file lives; pick it with Pick a file from disk.</span>
+              )}
+            </span>
+          ))}
+          <span className="grp-note">Nothing is shared until you choose Share.</span>
+        </div>
+      )}
       {!joined ? (
         <div className="fl-card grp-pad">
           <b>You're not in this group's cluster yet</b>

@@ -13,6 +13,8 @@ const RULES: readonly [name: string, re: RegExp][] = [
   ["token wording", /\b(?:salt|tokens?|airdrops?)\b/i],
   ["reward wording", /\b(?:rewards?|rewarded|earn(?:s|ed|ing|ings)?|yields?|profits?|dividends?|income|payouts?|get +paid)\b/i],
   ["future benefit wording", /\b(?:future +(?:member +)?benefits?|early +(?:adopters?|members? +get)|guaranteed)\b/i],
+  // L3-WP06 review (owner rule): nothing may say a grant follows membership or is owed to the member.
+  ["grant promise wording", /\b(?:after +(?:your +)?membership|grants? +(?:are|is) +(?:held|owed|coming)|you +will +(?:get|receive))\b/i],
   ["unproven reach", /\bmessage +anyone +on +citrate\b/i],
   ["storage payment wording", /\bpay +to +store\b/i],
 ];

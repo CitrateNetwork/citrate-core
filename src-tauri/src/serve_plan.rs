@@ -470,11 +470,37 @@ fn skip<R: Read>(r: &mut R, n: u64) -> Option<()> {
 // ---------------------------------------------------------------------------
 
 /// Compute the plan for serving `model_path` on this machine: probe the hardware, apply the
-/// member's stored tier override, read the model's size and header. Blocking (spawns `sysctl` /
-/// `nvidia-smi`, reads the file header): call it only via [`crate::blocking::off_main`].
+/// member's stored tier override, read the model's size (plus the projector set for it) and
+/// header. Blocking (spawns `sysctl` / `nvidia-smi`, reads the file header): call it only via
+/// [`crate::blocking::off_main`].
 pub fn plan_for_model<R: tauri::Runtime>(
     app: &tauri::AppHandle<R>,
     model_path: &Path,
+) -> Result<ServePlan, String> {
+    use tauri::Manager;
+    // L5-WP07: llama-server loads the projector beside the model, so its bytes count too. It is
+    // the projector set for this model (set before a start or a projector restart).
+    let projector_bytes = app
+        .try_state::<crate::serve::ServeState>()
+        .filter(|st| st.0.current_model_path() == model_path)
+        .and_then(|st| st.0.mmproj())
+        .and_then(|p| std::fs::metadata(p).ok())
+        .map(|m| m.len());
+    plan_for_model_with_projector(app, model_path, projector_bytes)
+}
+
+/// L5-WP07: the bytes llama-server loads: the model and, when one is passed, its projector. An
+/// unknown model size stays unknown.
+pub fn served_bytes(model_bytes: Option<u64>, projector_bytes: Option<u64>) -> Option<u64> {
+    model_bytes.map(|m| m.saturating_add(projector_bytes.unwrap_or(0)))
+}
+
+/// L5-WP07: [`plan_for_model`] for a select that will start `model_path` with the projector of
+/// `projector_bytes` (not set yet: the select sets it after the switch).
+pub fn plan_for_model_with_projector<R: tauri::Runtime>(
+    app: &tauri::AppHandle<R>,
+    model_path: &Path,
+    projector_bytes: Option<u64>,
 ) -> Result<ServePlan, String> {
     use tauri::Manager;
     let data_dir = app.path().app_data_dir().map_err(|e| e.to_string())?;
@@ -482,12 +508,11 @@ pub fn plan_for_model<R: tauri::Runtime>(
     let override_tier = crate::tier::load_override(app)?;
     let report = crate::tier::build_report(facts, override_tier);
     let model_bytes = std::fs::metadata(model_path).ok().map(|m| m.len());
-    let gguf = read_gguf_facts(model_path);
     Ok(plan_serve(
         report.effective,
         &report.facts,
-        model_bytes,
-        gguf.as_ref(),
+        served_bytes(model_bytes, projector_bytes),
+        read_gguf_facts(model_path).as_ref(),
     ))
 }
 

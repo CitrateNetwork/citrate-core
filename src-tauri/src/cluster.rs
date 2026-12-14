@@ -67,6 +67,15 @@ const ENV_SEED_FILE: &str = "CITRATE_CLUSTER_SEED_FILE"; // 0600 file: the mesh 
 const ENV_BOOTSTRAP: &str = "CITRATE_CLUSTER_BOOTSTRAP"; // optional comma-sep peer multiaddrs to dial
 /// HUP-S8.4: LAN discovery for every group (`1`), forwarded only when the operator sets it here.
 const ENV_MDNS: &str = "CITRATE_CLUSTER_MDNS";
+/// L7-WP10: `1` asks the daemon to listen and dial on private-link addresses only and refuse relays
+/// (citrate-cluster #28, #30). Sent for the default mesh only; an operator sets it themselves.
+const ENV_PRIVATE_ONLY: &str = "CITRATE_CLUSTER_PRIVATE_ONLY";
+/// cluster-daemon's pq-inner mode (citrate-cluster `pq_inner::PQ_INNER_ENV`, 88056aae: direct and
+/// relayed links). LEAD DECISION 2026-12-07: 0.6.0 sets it to `required` on every mesh start; the
+/// daemon then refuses a peer that cannot run the PQ inner layer instead of falling back to Noise
+/// alone. 0.6.0 is a forced update onto a rerolled network, so no 0.5.x daemon is a peer.
+const ENV_PQ_INNER: &str = "CITRATE_CLUSTER_PQ_INNER";
+const PQ_INNER_REQUIRED: &str = "required";
 
 const TOKEN_LEN: usize = 32;
 const HEALTH_INTERVAL: Duration = Duration::from_secs(5);
@@ -147,6 +156,11 @@ pub struct Libp2pOpts {
     /// `CITRATE_CLUSTER_MDNS=1` for this app; mDNS tells the local network this device's PeerId.
     /// PENDING OWNER SIGN-OFF for any default.
     pub mdns: bool,
+    /// L7-WP10: send `CITRATE_CLUSTER_PRIVATE_ONLY=1` (the default mesh, never the operator's).
+    pub private_only: bool,
+    /// L7-WP10: let the daemon inherit the operator's `CITRATE_CLUSTER_RELAYS`. False when
+    /// private-only, so a relay set for this app never reaches a private-only daemon.
+    pub forward_relays: bool,
 }
 
 impl ClusterDaemonManager {
@@ -240,6 +254,8 @@ impl ClusterDaemonManager {
         // PATH (written in `start`), never inline; bootstrap is optional. Absent → in-process default.
         if let Some(opts) = &self.libp2p {
             spec.env.push((ENV_LISTEN.to_string(), opts.listen.clone()));
+            spec.env
+                .push((ENV_PQ_INNER.to_string(), PQ_INNER_REQUIRED.to_string()));
             spec.env.push((
                 ENV_SEED_FILE.to_string(),
                 self.seed_path().to_string_lossy().to_string(),
@@ -249,6 +265,15 @@ impl ClusterDaemonManager {
             }
             if opts.mdns {
                 spec.env.push((ENV_MDNS.to_string(), "1".to_string()));
+            }
+            // L7-WP10: the default mesh asks the daemon to listen and dial on private-link
+            // addresses only (citrate-cluster #28, #30), and the daemon never inherits a relay list.
+            if opts.private_only {
+                spec.env
+                    .push((ENV_PRIVATE_ONLY.to_string(), "1".to_string()));
+            }
+            if !opts.forward_relays {
+                spec.env_remove.push(ENV_RELAYS.to_string());
             }
         }
         let sock = self.socket_path.clone();
@@ -265,6 +290,12 @@ impl ClusterDaemonManager {
     #[cfg(test)]
     pub fn spec_env_for_test(&self) -> Vec<(String, String)> {
         self.build_spec().env
+    }
+
+    /// The parent variables the daemon does not inherit (tests).
+    #[cfg(test)]
+    pub fn spec_env_remove_for_test(&self) -> Vec<String> {
+        self.build_spec().env_remove
     }
 
     /// Start the sidecar IFF the identity is present AND the binary exists. Mints a fresh session
@@ -423,6 +454,13 @@ enum Request {
         group: String,
         seed: String,
     },
+    /// L7-WP07 part d: dial these addresses for `group` (the member's linked machines matched on
+    /// the tailnet, `net::fleet_sync::autofill_addrs`); each ends in `/p2p/<peer id>`. Locations
+    /// only: admission is still the daemon's roster + DeviceLink check at identify.
+    AddPeers {
+        group: String,
+        addrs: Vec<String>,
+    },
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -437,6 +475,11 @@ struct PeerView {
     /// S0-NAT-SPIKE daemons). Absent from an older daemon.
     #[serde(default)]
     link: Option<String>,
+    /// L7-WP12d: `"hybrid"` once the pq-inner handshake completed on this peer's connection,
+    /// `"classical"` otherwise (L9 frozen daemon IPC, wire key `linkPq`). Absent from a daemon
+    /// without the PQ inner layer.
+    #[serde(default)]
+    link_pq: Option<String>,
 }
 
 /// HUP-S8.1: one device under a member (mirrors cluster-daemon `DeviceViewWire`).
@@ -572,6 +615,10 @@ pub struct ClusterPeerDto {
     /// otherwise (the Cluster screen then says only "online").
     #[serde(skip_serializing_if = "Option::is_none")]
     link: Option<&'static str>,
+    /// L7-WP12d: this peer's own link protection from the daemon's `linkPq`; absent when the peer is
+    /// offline or the daemon does not report it (`net::link_security::classify_peer`).
+    #[serde(rename = "linkSecurity", skip_serializing_if = "Option::is_none")]
+    link_security: Option<crate::fleet::net::link_security::LinkSecurity>,
 }
 
 impl From<PeerView> for ClusterPeerDto {
@@ -582,11 +629,14 @@ impl From<PeerView> for ClusterPeerDto {
             (true, Some("relayed")) => Some("relayed"),
             _ => None,
         };
+        let link_security =
+            crate::fleet::net::link_security::classify_peer(p.online, p.link_pq.as_deref());
         ClusterPeerDto {
             address: p.address,
             online: p.online,
             member: p.member,
             link,
+            link_security,
         }
     }
 }
@@ -724,8 +774,11 @@ fn libp2p_requested(app: &tauri::AppHandle) -> bool {
     crate::cluster_mesh::current(app).listen.is_some()
 }
 
-fn libp2p_opts(listen: Option<String>, seed_hex: Zeroizing<String>) -> Option<Libp2pOpts> {
-    let listen = listen.filter(|s| !s.trim().is_empty())?;
+fn libp2p_opts(
+    mesh: &crate::cluster_mesh::MeshDecision,
+    seed_hex: Zeroizing<String>,
+) -> Option<Libp2pOpts> {
+    let listen = mesh.listen.clone().filter(|s| !s.trim().is_empty())?;
     let bootstrap = std::env::var(ENV_BOOTSTRAP)
         .ok()
         .filter(|s| !s.trim().is_empty());
@@ -735,6 +788,8 @@ fn libp2p_opts(listen: Option<String>, seed_hex: Zeroizing<String>) -> Option<Li
         bootstrap,
         seed_hex,
         mdns,
+        private_only: mesh.private_only,
+        forward_relays: mesh.forward_relays,
     })
 }
 
@@ -801,7 +856,7 @@ fn build_and_start(app: &tauri::AppHandle) -> std::result::Result<ClusterDaemonM
     // the link). Otherwise nothing changes.
     let mesh = crate::cluster_mesh::current(app);
     let identity = crate::device_link::mesh_identity(app, mesh.listen.is_some())?;
-    let libp2p = libp2p_opts(mesh.listen, identity.seed_hex);
+    let libp2p = libp2p_opts(&mesh, identity.seed_hex);
     let bin = resolve_cluster_daemon_bin(app)?;
     let mut mgr = ClusterDaemonManager::new(
         bin,
@@ -936,7 +991,71 @@ pub async fn cluster_devices(
 #[tauri::command]
 pub async fn cluster_join(app: tauri::AppHandle, group: String) -> std::result::Result<(), String> {
     feed_roster(&app, &group).await?;
-    parse_ok(route(&app, Request::Join { group })?)
+    parse_ok(route(
+        &app,
+        Request::Join {
+            group: group.clone(),
+        },
+    )?)?;
+    autofill_peers(app, group).await;
+    Ok(())
+}
+
+/// The operator's relay list (`CITRATE_CLUSTER_RELAYS`, which the daemon inherits): with relays
+/// a group swarm runs under its own PeerId (citrate-cluster #17), so device-key dial addresses
+/// would be wrong and auto-fill stays off.
+const ENV_RELAYS: &str = "CITRATE_CLUSTER_RELAYS";
+
+/// L7-WP07 part d: after a join, ask the daemon to dial the member's linked machines found on the
+/// tailnet for this group. Data source (Rule 7): `fleet.json`, `device-links.json`, the Tailscale
+/// report (LocalAPI, else the CLI) and this run's mesh decision. Best effort: the join already
+/// succeeded, so a failure here is logged (no addresses or keys in the line) and the group falls
+/// back to its seeds.
+async fn autofill_peers(app: tauri::AppHandle, group: String) {
+    let res = crate::blocking::off_main(move || {
+        use tauri::Manager;
+        let mesh = crate::cluster_mesh::current(&app);
+        let listen = mesh.listen;
+        // L7-WP10: relays a private-only daemon never receives do not count.
+        let relays =
+            mesh.forward_relays && std::env::var(ENV_RELAYS).is_ok_and(|v| !v.trim().is_empty());
+        let bootstrap = std::env::var(ENV_BOOTSTRAP).ok();
+        if !crate::fleet::net::fleet_sync::autofill_applies(
+            listen.is_some(),
+            relays,
+            bootstrap.as_deref(),
+        ) {
+            return Ok(0);
+        }
+        let roster = crate::fleet::load_roster(&crate::fleet::roster_path(&app)?)?;
+        let links =
+            crate::device_link::DeviceLinkStore::load(&crate::device_link::store_path(&app)?)?;
+        let member = crate::comms::device_identity(&app)?.address;
+        let dir = app.path().app_data_dir().ok();
+        let (ts, _) = crate::fleet_tailscale::detect_tailscale_via(dir.as_deref());
+        let addrs = crate::fleet::net::fleet_sync::autofill_addrs(
+            &roster.devices,
+            &links,
+            &member,
+            &ts,
+            &group,
+            listen.as_deref(),
+            relays,
+            bootstrap.as_deref(),
+        );
+        if addrs.is_empty() {
+            return Ok(0);
+        }
+        match route(&app, Request::AddPeers { group, addrs })? {
+            Response::Seeded { dialing } => Ok(dialing),
+            Response::Error { message } => Err(message),
+            other => Err(format!("unexpected response: {other:?}")),
+        }
+    })
+    .await;
+    if let Err(e) = res {
+        eprintln!("[cluster] tailnet auto-fill skipped: {e}");
+    }
 }
 
 /// **cluster_share_file** — announce a co-pinned CID to the group over the mesh.

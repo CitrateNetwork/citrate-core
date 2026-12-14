@@ -128,3 +128,16 @@ export function presenceOf(
   const on = row.online || row.devices.some((d) => d.online);
   return { devices: n === 0 ? "no linked devices" : `${n} device${n === 1 ? "" : "s"}`, seen: on ? "online" : "not connected", why: null };
 }
+
+/**
+ * L4-WP07: whether `issuer` may set a nickname on a member holding `target`. Mirrors roleActions:
+ * an owner or admin names others; only the owner names an admin; nobody names the owner; an agent
+ * seat belongs to its sponsor path. Checked against the issuer's CURRENT role, so a nickname lapses
+ * when its issuer is demoted.
+ */
+export function canNick(issuer: GroupRole | null | undefined, target: GroupRole | null | undefined): boolean {
+  if (!issuer || !target || target === "owner" || target === "agent") return false;
+  if (issuer === "owner") return true;
+  if (issuer === "admin") return target === "member" || target === "guest";
+  return false;
+}

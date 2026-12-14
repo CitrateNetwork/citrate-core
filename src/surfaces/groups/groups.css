@@ -22,6 +22,11 @@
 .grp-thread-status { padding: 8px 22px; border-bottom: 1px solid var(--line-1); display: flex; flex-direction: column; gap: 6px; }
 .grp-new-pill { position: sticky; top: 0; z-index: 1; align-self: center; border-radius: 999px; }
 .grp-load-older { align-self: center; }
+/* L4-WP10: the pinned strip under the thread head (register tokens only). */
+.grp-pins { padding: 8px 22px 10px; border-bottom: 1px solid var(--line-1); background: var(--srf-1); display: flex; flex-direction: column; gap: 6px; flex-shrink: 0; max-height: 40%; overflow-y: auto; }
+.grp-pins-list { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 6px; }
+.grp-pin { display: flex; flex-wrap: wrap; align-items: baseline; gap: 4px 10px; font-size: 12.5px; }
+.grp-pin-text { color: var(--tx-1); overflow-wrap: anywhere; }
 
 @media (max-width: 1240px) {
   .grp-cols-3 { grid-template-columns: 240px minmax(0, 1fr); }

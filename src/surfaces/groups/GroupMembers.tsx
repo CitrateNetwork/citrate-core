@@ -18,6 +18,7 @@
 import { useEffect, useMemo, useState } from "react";
 import type { SurfaceProps } from "../shared";
 import { bridge } from "../../bridge";
+import { Unavailable } from "../../bridge/types";
 import type { ClusterMemberDevices, DirectorySearchHit, GroupRole, ResolvedIdentity } from "../../bridge/domains";
 import { InvitePanel } from "../InvitePanel";
 import { addablePeople, filterPeople } from "../peopleDirectory";
@@ -29,7 +30,10 @@ import {
   offboardMember,
   addMemberToGroup,
   groupLabel,
+  sendMessageTo,
 } from "../../shell/slices/groups";
+import { canNick } from "./memberRoles";
+import { cleanName, displayNameOf, encodeName, encodeNick, nameAssertions, NAME_MAX, NAMES_NEED_NEWER_DAEMON } from "./groupNames";
 import { canInvite, ceremonyTitle, myRoleIn, presenceOf, roleActions, roleWord, type RoleAction } from "./memberRoles";
 import "./groups.css";
 
@@ -62,6 +66,10 @@ export function GroupMembers({ store, s }: SurfaceProps) {
   const [dirQ, setDirQ] = useState("");
   const [dirHits, setDirHits] = useState<DirectorySearchHit[]>([]);
   const [addr, setAddr] = useState("");
+  // L4-WP07: your name in this group, and the nickname being edited (by member address).
+  const [myName, setMyName] = useState("");
+  const [nickFor, setNickFor] = useState<string | null>(null);
+  const [nickText, setNickText] = useState("");
 
   useEffect(() => {
     void refreshGroups();
@@ -125,10 +133,40 @@ export function GroupMembers({ store, s }: SurfaceProps) {
   const navRole = selected ? s.myGroups.find((g) => g.id === selected.id)?.myRole : null;
   const myRole = selected ? myRoleIn(navRole, st.roster, selected.owner, me) : null;
   const manage = canInvite(myRole);
-  const nameOf = (a: string): string => {
-    if (a.toLowerCase() === me) return "You";
-    const f = faces[a.toLowerCase()];
-    return f ? "@" + f.handle : shortAddr(a);
+  const assertions = useMemo(() => nameAssertions(st.messages, st.roster), [st.messages, st.roster]);
+  const displayOf = (a: string) => displayNameOf(a, { roster: st.roster, assertions, faces, me });
+  const nameOf = (a: string): string => displayOf(a).primary;
+  // Names and nicknames go through the comms daemon's signed assertions (L4-WP07b, durable in the
+  // roster) when it has them; an older daemon gets the hidden control message from the
+  // authenticated sender instead (L4-WP07a). A refusal from a newer daemon is shown, not re-sent.
+  const viaDaemon = async (durable: () => Promise<void>, fallback: string, groupId: string): Promise<void> => {
+    try {
+      await durable();
+    } catch (e) {
+      const why = e instanceof Error ? e.message : String(e);
+      // An older daemon, or a build with no daemon (the preview): the control message instead.
+      if (why !== NAMES_NEED_NEWER_DAEMON && !(e instanceof Unavailable)) {
+        store.toast(why);
+        return;
+      }
+      await sendMessageTo(groupId, fallback, { structured: true }).catch(() => {});
+    }
+  };
+  const saveMyName = async () => {
+    const v = cleanName(myName);
+    if (!selected || !v) return;
+    const gid = selected.id;
+    await viaDaemon(() => bridge.conversations.setName(gid, v), encodeName(v), gid);
+    setMyName("");
+  };
+  const saveNick = async (subject: string) => {
+    if (!selected) return;
+    const v = nickText.trim() === "" ? null : cleanName(nickText);
+    if (nickText.trim() !== "" && !v) return;
+    const gid = selected.id;
+    await viaDaemon(() => bridge.conversations.setNick(gid, subject, v), encodeNick(subject, v), gid);
+    setNickFor(null);
+    setNickText("");
   };
   const managers = st.roster.filter((r) => r.role === "owner" || r.role === "admin").map((r) => nameOf(r.address));
 
@@ -230,6 +268,15 @@ export function GroupMembers({ store, s }: SurfaceProps) {
 
         {st.error && <div role="alert" className="grp-alert">{st.error}</div>}
 
+        {selected && (
+          <div className="grp-inline">
+            <label htmlFor="grp-my-name" className="grp-muted" style={{ fontSize: 12 }}>Your name in this group</label>
+            <input id="grp-my-name" className="input" maxLength={NAME_MAX} placeholder="A name the members see" value={myName} onChange={(e) => setMyName(e.target.value)} />
+            <button className="btn btn-sm" disabled={!cleanName(myName)} onClick={() => void saveMyName()}>Save name</button>
+          </div>
+        )}
+        <p className="grp-note">Names are chosen by each member. Nicknames are set by the owner or an admin.</p>
+
         {!rosterRead ? (
           <div role="status" className="fl-card grp-pad">
             <b>Roster not read yet</b>
@@ -252,8 +299,22 @@ export function GroupMembers({ store, s }: SurfaceProps) {
                     <tr key={r.address} data-member={r.address}>
                       <td>
                         <span className="grp-stack">
-                          <span>{nameOf(r.address)}</span>
+                          <span title={r.address}>{nameOf(r.address)}</span>
+                          {displayOf(r.address).sub && <span className="grp-faint">{displayOf(r.address).sub}</span>}
                           <span className="mono grp-faint">{shortAddr(r.address)}</span>
+                          {!self && canNick(myRole, r.role) && nickFor !== r.address && (
+                            <span>
+                              <button className="btn btn-ghost btn-sm" onClick={() => { setNickFor(r.address); setNickText(""); }}>Nickname</button>
+                            </span>
+                          )}
+                          {nickFor === r.address && (
+                            <span className="grp-inline">
+                              <label className="sr-only" htmlFor={"nick-" + r.address}>Nickname for {nameOf(r.address)}</label>
+                              <input id={"nick-" + r.address} className="input" maxLength={NAME_MAX} placeholder="Empty clears it" value={nickText} onChange={(e) => setNickText(e.target.value)} />
+                              <button className="btn btn-sm" onClick={() => void saveNick(r.address)}>Save nickname</button>
+                              <button className="btn btn-ghost btn-sm" onClick={() => setNickFor(null)}>Cancel</button>
+                            </span>
+                          )}
                         </span>
                       </td>
                       <td className="grp-muted" title={p.why ?? undefined}>{p.devices}{p.why && <span className="sr-only">: {p.why}</span>}</td>

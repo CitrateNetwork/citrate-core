@@ -903,6 +903,24 @@ impl SubmittedTxLog {
         self.len() == 0
     }
 
+    /// Whether these exact bytes may have been handed to `eth_sendRawTransaction` (L2-WP06b slice
+    /// 2: the nonce allocator's recovery releases a held nonce only when this is false). Read only.
+    /// False only when the record proves they never were: the current section does not hold the
+    /// hash and can prove an absent hash was never sent (not uncertain, not upgrade-bounded, no
+    /// evicted entries; with no sender and nonce no bound can help), and no previous network's
+    /// section holds it. Anything less than proof is "may have sent".
+    // L2-WP06b slice 2 (NonceAllocator::recover) is its caller; until it lands only tests call it.
+    #[cfg_attr(not(test), allow(dead_code))]
+    pub(crate) fn may_have_sent(&self, hash: &str) -> bool {
+        let hash = hash.to_ascii_lowercase();
+        let g = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+        // The archive may only take the proof away (the tripwire's `&& !` form).
+        let proven_never_sent = !g.current.contains(&hash)
+            && g.current.absent_is_first(None, NonceSource::Fetched)
+            && !g.sent_on_a_previous_network(&hash);
+        !proven_never_sent
+    }
+
     /// True when the current network's history can't prove every absent hash was never sent:
     /// every send is then a re-submission, except, on an upgrade-bounded section, a fetched-nonce
     /// send above its sender's bound.

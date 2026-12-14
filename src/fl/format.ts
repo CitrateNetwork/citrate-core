@@ -4,15 +4,24 @@
 
 const WEI = 10n ** 18n;
 
-/** Wei as SALT with `digits` decimals, truncated (never rounded up): 10500000000000000000n → "10.50". */
+/** Wei as SALT with `digits` decimals, truncated (never rounded up): 10500000000000000000n → "10.50".
+ *  A non-zero amount never prints as zero: when `digits` would show only zeros (an amount under
+ *  0.01 SALT, which the 1B supply makes common, every amount being 1/1000 of today's), the
+ *  decimals run on to the first two significant digits, still truncated: 4_560_000_000_000n →
+ *  "0.0000045". Pure BigInt, no floats. */
 export function saltFromWei(wei: bigint, digits = 2): string {
   const neg = wei < 0n;
   const v = neg ? -wei : wei;
   const whole = v / WEI;
   const frac = v % WEI;
-  const scale = 10n ** BigInt(18 - digits);
-  const f = digits > 0 ? (frac / scale).toString().padStart(digits, "0") : "";
-  return (neg ? "-" : "") + whole.toLocaleString("en-US") + (digits > 0 ? "." + f : "");
+  let d = Math.max(0, Math.min(18, digits));
+  if (whole === 0n && frac > 0n && frac / 10n ** BigInt(18 - d) === 0n) {
+    const lead = 18 - frac.toString().length; // zeros after the point before the first digit
+    d = Math.min(18, lead + 2);
+  }
+  const scale = 10n ** BigInt(18 - d);
+  const f = d > 0 ? (frac / scale).toString().padStart(d, "0") : "";
+  return (neg ? "-" : "") + whole.toLocaleString("en-US") + (d > 0 ? "." + f : "");
 }
 
 /** Wei as SALT with every significant decimal (never truncated): 90000000000000n → "0.00009".

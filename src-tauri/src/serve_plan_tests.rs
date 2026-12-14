@@ -528,3 +528,35 @@ fn manual_proof_reads_a_real_gguf_header() {
         println!("{t:?}: {:?}", plan_serve(t, &facts, size, Some(&g)));
     }
 }
+
+/// L5-WP07: the plan counts the projector's bytes with the model's (llama-server loads both).
+#[test]
+fn plan_counts_the_projector_bytes() {
+    const PROJ: u64 = 559_874_848; // the pinned E4B projector (E5)
+    assert_eq!(served_bytes(Some(GEMMA_BYTES), Some(PROJ)), Some(GEMMA_BYTES + PROJ));
+    assert_eq!(served_bytes(Some(GEMMA_BYTES), None), Some(GEMMA_BYTES));
+    assert_eq!(served_bytes(None, Some(PROJ)), None, "an unknown model size stays unknown");
+    // Never a larger context with the projector than without it, and on some machine a smaller
+    // one (or no longer a fit): the projector's memory is not free.
+    let mut smaller_somewhere = false;
+    for gb in 6..=64 {
+        for f in [mac(gb), linux(gb, None)] {
+            for t in [Tier::T0, Tier::T1, Tier::T2] {
+                let without = plan_serve(t, &f, Some(GEMMA_BYTES), gemma().as_ref());
+                let with = plan_serve(t, &f, served_bytes(Some(GEMMA_BYTES), Some(PROJ)), gemma().as_ref());
+                assert!(with.ctx_size <= without.ctx_size, "{gb} GB {t:?}: {with:?} vs {without:?}");
+                assert!(!with.fits || without.fits, "{gb} GB {t:?}");
+                smaller_somewhere |= with.ctx_size < without.ctx_size || with.fits != without.fits;
+            }
+        }
+    }
+    assert!(smaller_somewhere, "the projector bytes change the plan on some machine");
+    // plan_for_model takes the projector the server will be started with.
+    let src = include_str!("serve_plan.rs");
+    let body = |name: &str| {
+        let f = &src[src.find(name).expect("fn")..];
+        f[..f.find("\n}\n").expect("ends")].to_string()
+    };
+    assert!(body("pub fn plan_for_model<").contains(".mmproj()"), "plan_for_model reads the projector");
+    assert!(body("pub fn plan_for_model_with_projector<").contains("served_bytes("), "and counts it");
+}

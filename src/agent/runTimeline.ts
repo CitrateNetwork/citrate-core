@@ -22,7 +22,7 @@
 // this node's own height; contract_view: the eth_call pinned to the RPC's head, with that RPC's
 // host; explain_tx: the transaction's own block). Any other chain read shows "—" with the reason.
 // =====================================================================
-import { annotationFor } from "./toolAnnotations";
+import { annotationFor, LANE_TOOLS } from "./toolAnnotations";
 
 export type RunStepKind = "think" | "read" | "tool" | "draft" | "steer";
 export type RunStepState = "running" | "done" | "refused" | "failed" | "stopped";
@@ -167,6 +167,8 @@ const TOOL_WORDS: Record<string, string> = {
 /** The row text for a tool call. */
 export function toolLabel(tool: string): string {
   if (TOOL_WORDS[tool]) return TOOL_WORDS[tool];
+  // A lane's own tool (src/agent/lanes/l<N>Tools.ts) carries its row text in its record.
+  if (Object.prototype.hasOwnProperty.call(LANE_TOOLS.labels, tool)) return LANE_TOOLS.labels[tool];
   if (tool.startsWith("mcp__")) {
     const [, server, name] = tool.split("__");
     return `Used ${name || "a tool"} on MCP server ${server || "unknown"}`;

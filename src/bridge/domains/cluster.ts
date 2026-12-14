@@ -3,6 +3,7 @@
 // working. The owning lane is the row for this path in .agentile/v60-ownership.map.
 
 import type { CeremonyView } from "../types";
+import type { LinkSecurity } from "../lanes/l7";
 
 // ── C-20 group clusters: private P2P + shared files/compute (lane s4) ──
 export interface ClusterPeer {
@@ -12,6 +13,9 @@ export interface ClusterPeer {
   member?: string;
   /** V60 MESH-4: how an online peer is reached, when the cluster daemon reports it. */
   link?: "direct" | "relayed";
+  /** L7-WP12d: this peer's own link protection, from the daemon's per-peer `linkPq` (core
+   *  `classify_peer`); absent when the peer is offline or the daemon does not report it. */
+  linkSecurity?: LinkSecurity;
 }
 /** HUP-S8.1: one linked device under a member, as the cluster daemon admits it. */
 export interface ClusterDevice {
@@ -145,6 +149,10 @@ export interface MeshStatus {
   source: "operator" | "default" | "off";
   /** The CL-S4 transport sign-off is recorded in this build. */
   signedOff: boolean;
+  /** L7-WP10: the daemon listens and dials on private-link addresses only (0.6.0 core and later). */
+  privateOnly?: boolean;
+  /** L7-WP10: the listen multiaddrs, empty when off (0.6.0 core and later). */
+  listenAddrs?: string[];
   /** Plain-language reason for the member. */
   note: string;
 }

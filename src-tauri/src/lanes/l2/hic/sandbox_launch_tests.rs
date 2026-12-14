@@ -1,9 +1,10 @@
-//! L2-WP09 core half: the sandbox Core asks for per agent session (`lanes/L2_HIC_SANDBOX_DEPLOY.md`
-//! WP09 RED list).
+//! L2-WP09 core half: the sandbox Core asks for per agent session, the launch record, the HIC-3
+//! cap and HIC-X on an escape (`lanes/L2_HIC_SANDBOX_DEPLOY.md` WP09 RED list).
 
+use super::level::HicLevel;
 use super::sandbox_launch::*;
 use citrate_acp_host::worktree::{WorkDir, Worktree};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 /// `ws/` with `.git/worktrees/s1` and the worktree at `ws/.citrate/worktrees/s1` (its `.git` a
 /// pointer), plus a home with credential folders, an app data folder, a temp root and a cache.
@@ -253,4 +254,278 @@ fn prepare_refuses_a_linked_scratch_home() {
     std::os::unix::fs::symlink(fx.p("home"), &s.scratch_home).expect("link");
     assert!(prepare_dirs(&s).is_err());
     assert!(fx.p("home/.ssh").is_dir(), "the link target is untouched");
+}
+
+fn record(enforced: bool) -> LaunchRecord {
+    LaunchRecord {
+        session_id: "s1".into(),
+        backend: if enforced { "seatbelt" } else { "none" },
+        enforced,
+        network: if enforced { "denied" } else { "allowed" },
+        reason: (!enforced).then(|| "no sandbox program on this machine".to_string()),
+        worktree: PathBuf::from("/w"),
+        at_ms: 1,
+        core_euid: 501,
+    }
+}
+
+#[test]
+fn unenforced_launch_caps_session_at_hic1() {
+    let unenforced = record(false);
+    assert_eq!(
+        level_cap(HicLevel::Sandboxed, Some(&unenforced)),
+        HicLevel::ApproveEach
+    );
+    assert_eq!(level_cap(HicLevel::Sandboxed, None), HicLevel::ApproveEach);
+    // Below HIC-3 nothing changes, and an enforced launch keeps HIC-3.
+    for l in [
+        HicLevel::Observe,
+        HicLevel::ApproveEach,
+        HicLevel::Envelope,
+        HicLevel::Quarantined,
+    ] {
+        assert_eq!(level_cap(l, Some(&unenforced)), l);
+    }
+    assert_eq!(
+        level_cap(HicLevel::Sandboxed, Some(&record(true))),
+        HicLevel::Sandboxed
+    );
+    assert!(!unenforced.in_sandbox() && record(true).in_sandbox());
+}
+
+#[test]
+fn unenforced_when_core_runs_as_root() {
+    let mut r = record(true);
+    r.core_euid = 0;
+    assert!(!r.in_sandbox());
+    assert_eq!(
+        level_cap(HicLevel::Sandboxed, Some(&r)),
+        HicLevel::ApproveEach
+    );
+    #[cfg(unix)]
+    // SAFETY: geteuid has no preconditions.
+    assert_eq!(launcher_euid(), unsafe { libc::geteuid() });
+}
+
+#[test]
+fn the_view_reports_the_launch_record_not_the_platform() {
+    let v = sandbox_view_for(Some(&record(false)));
+    assert_eq!((v.backend, v.network), ("none", "allowed"));
+    let v = sandbox_view_for(Some(&record(true)));
+    assert_eq!((v.backend, v.network), ("seatbelt", "denied"));
+    assert_eq!(sandbox_view_for(None), super::ipc::sandbox_view());
+}
+
+#[test]
+fn the_registry_keeps_one_record_per_session() {
+    let r = LaunchRegistry::default();
+    r.put(record(true));
+    r.put(record(false));
+    assert!(
+        !r.get("s1").expect("record").enforced,
+        "the newest launch wins"
+    );
+    assert!(r.get("s2").is_none());
+    r.remove("s1");
+    assert!(r.get("s1").is_none());
+}
+
+// ---- HIC-X detection (quarantine.rs) ----
+
+use super::quarantine::{check_write, quarantine_for, EscapeSignal};
+use super::record::KIND_QUARANTINE;
+use super::store::{ChangeRecorder, LevelStore};
+use crate::hic_records::HicEvent;
+use std::sync::Mutex;
+
+#[derive(Default)]
+struct Rec(Mutex<Vec<HicEvent>>);
+
+impl ChangeRecorder for Rec {
+    fn record(&self, ev: HicEvent, _now_ms: u64) -> Result<(), String> {
+        self.0.lock().unwrap_or_else(|e| e.into_inner()).push(ev);
+        Ok(())
+    }
+}
+
+#[test]
+fn writes_inside_the_write_roots_are_no_escape() {
+    let fx = Fx::new();
+    let w = fx.worktree();
+    let s = spec_for(&fx.paths(), &fx.launch(&w)).expect("spec");
+    for p in [
+        s.worktree.join("src/a.rs"),
+        PathBuf::from("src/../b.rs"),
+        s.scratch_home.join(".cache/x"),
+        s.state_dirs[0].join("auth.json"),
+        fx.p("ws/.git/worktrees/s1/index"),
+    ] {
+        assert_eq!(check_write(&s, "seatbelt", &p), None, "{}", p.display());
+    }
+}
+
+#[test]
+fn each_backends_private_writable_places_are_no_escape() {
+    let fx = Fx::new();
+    let w = fx.worktree();
+    let s = spec_for(&fx.paths(), &fx.launch(&w)).expect("spec");
+    for backend in ["seatbelt", "bubblewrap"] {
+        for p in ["/dev/null", "/dev/stdout", "/dev/stderr", "/dev/fd/3"] {
+            assert_eq!(
+                check_write(&s, backend, Path::new(p)),
+                None,
+                "{backend} {p}"
+            );
+        }
+    }
+    // bubblewrap's /tmp is its own memory-backed folder; on macOS /tmp is the member's.
+    assert_eq!(check_write(&s, "bubblewrap", Path::new("/tmp/x")), None);
+    assert!(check_write(&s, "seatbelt", Path::new("/tmp/x")).is_some());
+    assert!(check_write(&s, "bubblewrap", Path::new("/tmp/../etc/x")).is_some());
+}
+
+#[test]
+fn escape_signal_quarantines() {
+    let fx = Fx::new();
+    let w = fx.worktree();
+    let s = spec_for(&fx.paths(), &fx.launch(&w)).expect("spec");
+    for p in [
+        fx.p("ws/.git/config"),
+        fx.p("home/.ssh/authorized_keys"),
+        PathBuf::from("../../../escape.txt"),
+        PathBuf::from("/../../etc/passwd"),
+        fx.p("ws/.citrate/worktrees/s1-other/a"),
+    ] {
+        assert!(
+            matches!(
+                check_write(&s, "seatbelt", &p),
+                Some(EscapeSignal::WriteOutside(_))
+            ),
+            "{}",
+            p.display()
+        );
+    }
+    let store = LevelStore::new(fx.p("levels"));
+    let rec = Rec::default();
+    let sig = check_write(&s, "seatbelt", &fx.p("ws/.git/config")).expect("an escape");
+    let record_error = quarantine_for(&store, "s1", &sig, 10, &rec).expect("quarantined");
+    assert_eq!(record_error, None);
+    assert_eq!(store.read(Some("s1")).0.in_force(), HicLevel::Quarantined);
+    let kinds: Vec<String> = rec
+        .0
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .iter()
+        .map(|e| e.kind.clone())
+        .collect();
+    assert_eq!(kinds, vec![KIND_QUARANTINE.to_string()]);
+    // Quarantine holds with the rollback flag off, and only a member release lifts it.
+    let off = LevelStore::new(fx.p("levels")).with_flag(false);
+    assert_eq!(off.read(Some("s1")).0.in_force(), HicLevel::Quarantined);
+    assert!(off.lower_prepare("s1", "3", 11).is_err());
+    // A malformed session id is refused, never stored.
+    assert!(quarantine_for(&store, "../x", &sig, 12, &rec).is_err());
+}
+
+// L2-WP11b (Windows): Core's half of the sandbox's crash journal. The journal folder is a
+// privileged input (recovery rewrites the permissions it lists with the member's full rights), so
+// it must sit under Core's own folders and outside everything a session may read or write; and
+// no Windows sandbox session starts before the journals of an earlier run were replayed.
+
+#[test]
+fn the_journal_folder_is_under_cores_local_data() {
+    let fx = Fx::new();
+    assert_eq!(
+        sandbox_journal_dir(&fx.p("appdata")),
+        fx.p("appdata/agent/sandbox-journal")
+    );
+}
+
+#[test]
+fn a_journal_folder_outside_every_session_root_is_accepted() {
+    let fx = Fx::new();
+    let w = fx.worktree();
+    let spec = spec_for(&fx.paths(), &fx.launch(&w)).expect("spec");
+    let dir = sandbox_journal_dir(&fx.p("appdata"));
+    assert_eq!(check_journal_dir(&spec, &dir, &fx.paths().app_dirs), Ok(()));
+}
+
+#[test]
+fn a_journal_folder_a_session_could_reach_is_refused() {
+    let fx = Fx::new();
+    let w = fx.worktree();
+    let paths = fx.paths();
+    let spec = spec_for(&paths, &fx.launch(&w)).expect("spec");
+    let mut roots = spec.write_roots();
+    roots.extend(spec.read_roots.iter().cloned());
+    for r in &roots {
+        for dir in [r.clone(), r.join("journal")] {
+            let e = check_journal_dir(&spec, &dir, &paths.app_dirs).expect_err("reachable");
+            assert!(e.contains("overlaps"), "{}: {e}", dir.display());
+        }
+    }
+    // A folder holding a session root is reachable through it.
+    let e = check_journal_dir(&spec, &fx.p("ws"), &paths.app_dirs).expect_err("holds roots");
+    assert!(e.contains("overlaps"), "{e}");
+    // A session root inside Core's folders makes that part of Core's folders reachable too.
+    let mut inside = spec.clone();
+    inside.state_dirs = vec![fx.p("appdata/agent/sandbox-journal/state")];
+    let dir = sandbox_journal_dir(&fx.p("appdata"));
+    let e = check_journal_dir(&inside, &dir, &paths.app_dirs).expect_err("holds a root");
+    assert!(e.contains("overlaps"), "{e}");
+    // Outside Core's own folders.
+    assert!(check_journal_dir(&spec, &fx.p("elsewhere/journal"), &paths.app_dirs).is_err());
+    assert!(check_journal_dir(&spec, &dir, &[]).is_err());
+    // Relative.
+    assert!(check_journal_dir(&spec, Path::new("journal"), &paths.app_dirs).is_err());
+}
+
+#[test]
+fn prepare_makes_the_journal_folder_and_refuses_a_link() {
+    let fx = Fx::new();
+    let dir = sandbox_journal_dir(&fx.p("appdata"));
+    prepare_journal_dir(&dir).expect("made");
+    assert!(std::fs::symlink_metadata(&dir)
+        .expect("exists")
+        .file_type()
+        .is_dir());
+    prepare_journal_dir(&dir).expect("an existing private folder is kept");
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt as _;
+        let mode = std::fs::metadata(&dir).expect("meta").permissions().mode();
+        assert_eq!(mode & 0o777, 0o700);
+        let linked = fx.p("appdata/agent/linked-journal");
+        std::os::unix::fs::symlink(fx.p("tools"), &linked).expect("link");
+        assert!(prepare_journal_dir(&linked).is_err());
+    }
+}
+
+#[test]
+fn no_windows_sandbox_session_starts_before_the_journals_are_recovered() {
+    let r = JournalRecovery::pending();
+    let e = r.launch_allowed().expect_err("refused before recovery");
+    assert!(e.contains("recover"), "{e}");
+    r.record(Ok(2));
+    assert_eq!(r.launch_allowed(), Ok(()));
+    assert_eq!(r.recovered(), Some(2));
+    assert_eq!(r.problem(), None);
+}
+
+#[test]
+fn a_failed_recovery_is_reported_and_kept_for_the_next_start() {
+    let r = JournalRecovery::pending();
+    r.record(Err("a journal is unreadable".into()));
+    // The attempt ran, so sessions may start (their profiles are new); the failure is shown.
+    assert_eq!(r.launch_allowed(), Ok(()));
+    assert_eq!(r.recovered(), None);
+    assert!(r
+        .problem()
+        .is_some_and(|p| p.contains("a journal is unreadable")));
+}
+
+#[test]
+fn only_windows_needs_the_journal_recovery() {
+    let r = JournalRecovery::for_this_platform();
+    assert_eq!(r.launch_allowed().is_ok(), !cfg!(windows));
 }

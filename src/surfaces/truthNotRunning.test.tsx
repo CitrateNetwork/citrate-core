@@ -4,11 +4,12 @@
 // deployed. The app must not draw any of them as working (rule 3), must not show a seeded
 // or stale value as live (rule 2), and must show "—" plus a reason when it has no reading.
 //
-//   V1  finality described as running (Dashboard tile tip, coach, demo agent)
+//   V1  finality described as running (Dashboard tile tip, first-run setup cards, demo agent)
 //   V2  heartbeat "last ack 4s ago" stuck at its seed value, sold as slashing protection
 //   V3  pin projections (bonded x 0.0075 "per month") and "challenges passed" (pins x 9 + 4)
 //   V10 seeded height 131,204 and persisted node state shown before the first poll
-//   V11 Train: "Group rounds not live yet" in both ledger states (absent, or deployed and unable to run)
+//   V11 Groups › Train together: "Group rounds not live yet" in both ledger states (absent, or deployed
+//       and unable to run); the unrouted Train surface was deleted in 0.6.0 L3-WP12
 import { describe, it, expect, vi, afterEach } from "vitest";
 import { renderToStaticMarkup } from "react-dom/server";
 import { createRoot } from "react-dom/client";
@@ -33,13 +34,20 @@ vi.mock("../daemons/DaemonsPanel", () => ({ DaemonsPanel: () => null }));
 
 import { Dashboard } from "./Dashboard";
 import { renderRewards, renderStatus } from "./node/nodePage.fixture";
-import { Train, groupRoundsLive, missingRoundLedgers, ROUND_SETTLEMENT_WIRED } from "./Train";
-import { COACH_STEPS, NODE_LOG_TEMPLATES } from "../data/seed";
+import { groupRoundsLive, missingRoundLedgers, ROUND_SETTLEMENT_WIRED } from "../fl/roundLedgers";
+import { GroupRoundsCard } from "../fl/GroupRoundsCard";
+import { NODE_LOG_TEMPLATES } from "../data/seed";
+import { listSetupCards } from "../setup/registry";
+import { cardCopy } from "../setup/copy";
+import "../setup/cards";
 import { createDemoProvider, type AgentContext, type ToolCall } from "../agent/harness";
 import { freshState, loadState, PERSIST_KEYS, STORAGE_KEY, type AppState } from "../shell/state";
 import { store, type Store } from "../shell/store";
 import { bridge } from "../bridge";
 import book from "../../src-tauri/addresses/40204.json";
+// The r1007 book as 0.5.x shipped it (both round ledgers at block 0, #653); the TOK1B book (0.6.0)
+// has no PatronageLedger.
+import r1007Book from "../fl/fixtures/r1007-book.json";
 
 const stub = { walletIsLinked: () => true, refreshEarnings: () => {}, toast: () => {}, identity: () => ({ wallet: "" }) } as unknown as Store;
 
@@ -60,8 +68,10 @@ describe("V1 — finality is not drawn as running", () => {
     expect(html).toContain("not running yet");
   });
 
-  it("the first-run coach does not describe finality or earnings as live", () => {
-    const text = COACH_STEPS.map((c) => c.title + " " + c.body).join(" ").toLowerCase();
+  it("the first-run setup cards do not describe finality or earnings as live", () => {
+    // L3-WP07: the setup cards replace the retired first-run coach.
+    const text = listSetupCards().flatMap(cardCopy).join(" ").toLowerCase();
+    expect(text.length).toBeGreaterThan(0);
     expect(text).not.toContain("finality");
     expect(text).not.toContain("earns");
     expect(text).not.toContain("earnings");
@@ -160,33 +170,56 @@ describe("V10 — no seeded height or persisted node state before the first poll
 });
 
 describe("V11 — group rounds are not live on 40204", () => {
-  it("the shipped book pins both ledgers (#653), and rounds still read as not live", () => {
+  it("the r1007 book pins both ledgers (#653) and the shipped TOK1B book lacks PatronageLedger; rounds read as not live on both", () => {
     // r1007 block 0: both ledgers deployed and in the book. No account holds SETTLER_ROLE, so no
     // round can be recorded: still not live (truth contract §1, both ledger states).
-    expect(missingRoundLedgers(book.addresses)).toEqual([]);
+    expect(missingRoundLedgers(r1007Book.addresses)).toEqual([]);
     expect(ROUND_SETTLEMENT_WIRED).toBe(false);
+    expect(groupRoundsLive(r1007Book.addresses)).toBe(false);
+    // TOK1B (0.6.0): PatronageLedger is not in the block-0 book.
+    expect(missingRoundLedgers(book.addresses)).toEqual(["PatronageLedger"]);
     expect(groupRoundsLive(book.addresses)).toBe(false);
     expect(missingRoundLedgers({ PatronageLedger: "0x" + "0".repeat(40) })).toEqual(["PatronageLedger", "FederatedRoundLedger"]);
     expect(groupRoundsLive({ PatronageLedger: "0x00000000000000000000000000000000000000AB", FederatedRoundLedger: "0x00000000000000000000000000000000000000CD" })).toBe(false);
   });
 
-  it("Train shows 'Group rounds not live yet' and never reads the ledger", async () => {
-    vi.spyOn(bridge.groups, "list").mockResolvedValue([{ id: "0x" + "ab".repeat(32), name: "Study group" }] as never);
+  it("the group rounds card on the r1007 book (no WorkMarket) shows 'Group rounds not live yet', names WorkMarket, and never reads training status", async () => {
+    // L3-WP12: Groups › Train together (RoundsRoute) and the top of a group's chat show this card.
+    // The card needs FederatedRoundLedger and WorkMarket (lead 2026-12-11, the pair the FL network
+    // state calls rounds-live); the r1007 book has no WorkMarket, so nothing is read from the chain.
     const status = vi.spyOn(bridge.training, "status");
-    vi.spyOn(bridge.flRounds, "overview").mockRejectedValue(new Error("not configured"));
+    const codeSize = vi.fn(async () => 1000);
     const el = document.createElement("div");
     const root = createRoot(el);
     await act(async () => {
-      root.render(<Train store={stub} s={freshState("p1")} />);
+      root.render(<GroupRoundsCard variant="tab" book={r1007Book} codeSize={codeSize} />);
     });
     await act(async () => {
       await Promise.resolve();
     });
     expect(el.textContent).toContain("Group rounds not live yet");
-    expect(el.textContent).toContain("are deployed on 40204, but no round can be recorded on them yet");
-    expect(el.textContent).toContain("both ledgers pinned");
-    expect(el.textContent).not.toContain("no PatronageLedger entry");
+    expect(el.textContent).toContain("does not list WorkMarket");
     expect(el.textContent).not.toContain("read live from 40204 (PatronageLedger)");
+    expect(codeSize).not.toHaveBeenCalled();
+    expect(status).not.toHaveBeenCalled();
+    act(() => root.unmount());
+  });
+
+  it("with the shipped TOK1B book (both round contracts) the card reads their code, says joining is in the next update, and never reads training status", async () => {
+    const status = vi.spyOn(bridge.training, "status");
+    const codeSize = vi.fn(async () => 1000);
+    const el = document.createElement("div");
+    const root = createRoot(el);
+    await act(async () => {
+      root.render(<GroupRoundsCard variant="tab" book={book} codeSize={codeSize} />);
+    });
+    await act(async () => {
+      await Promise.resolve();
+    });
+    expect(el.textContent).toContain("FederatedRoundLedger and WorkMarket are deployed on 40204");
+    expect(el.textContent).toContain("Joining a round from the app is available in the next update");
+    expect(el.textContent).not.toContain("Group rounds not live yet");
+    expect(codeSize).toHaveBeenCalledTimes(2);
     expect(status).not.toHaveBeenCalled();
     act(() => root.unmount());
   });

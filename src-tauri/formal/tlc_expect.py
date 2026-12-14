@@ -11,21 +11,39 @@ Green configs say `pass`; mutant configs name the invariant their mutant must br
 witness configs (RT-17) name the witness invariant that must be violated on green constants.
 A mutant that passes, or that fails on a different property, is a mismatch.
 
+Directives a config may carry besides EXPECT (LQ-WP09; the specs whose mutants were text patches):
+
+    \\* BASE: <Spec>[_<Name>]         take every line of that config of the same spec except its
+                                    INVARIANT(S) and PROPERTY(IES) lines, then add this config's own
+    \\* MUTATE <Module>: {"from": "<text>", "to": "<text>"}
+                                    run on a copy of the modules where <text> (a JSON string, which
+                                    must occur exactly once in <Module>.tla) is replaced; the spec in
+                                    this directory is never modified
+    \\* WORKERS: 1                     one TLC worker (the first violation found is deterministic)
+    \\* TIER: nightly                  too slow for a pull request: runs only with --tier nightly
+                                    (the scheduled job), and without -coverage, so the green
+                                    configs of the default tier must take every action
+
 Two tripwires run with it (review round 2 on core#345):
   - the frame lint (tla_frame_lint.py): no action assigns a variable a sibling conjunct keeps
     UNCHANGED, which would make the action fire on only part of the states it was written for;
   - action coverage: every action TLC reports for the spec is taken in at least one green config,
     unless the module names it on a `\\* COVERAGE-EXEMPT: <Action> ...` line (mutant-only actions).
 
-Usage: python3 src-tauri/formal/tlc_expect.py <Spec> [<Spec> ...] [--markdown]
-       python3 src-tauri/formal/tlc_expect.py --all [--markdown]   (every spec with EXPECT configs; CI)
+Usage: python3 src-tauri/formal/tlc_expect.py <Spec> [<Spec> ...] [--markdown] [--tier nightly]
+       python3 src-tauri/formal/tlc_expect.py --all [--markdown]   (every spec with EXPECT configs)
+       python3 src-tauri/formal/tlc_expect.py --all-specs [--markdown]
+            (every module in the directory: each one has EXPECT configs of its own or is EXTENDed
+            by a module that has them, else the run fails before TLC)
        python3 src-tauri/formal/tlc_expect.py --self-test
 Env:   JAVA (default: Homebrew openjdk, then `java`), TLA_JAR (default ~/.tla/tla2tools.jar),
-       TLA_JAR_SHA256 (optional: refuse to run unless the jar has this digest; CI pins it).
+       TLA_JAR_SHA256 (optional: refuse to run unless the jar has this digest; CI pins it),
+       TLC_ALLOW_LOCAL=1 (run on macOS outside CI anyway; refused otherwise, exit 2).
+       Outside CI (CI != true) TLC gets at most 2 workers and -Xmx2g (shared machines).
 Exit status is non-zero if any config does not match its expectation or a tripwire fires, and
 before TLC runs if a named spec has no configs or one of its configs has no EXPECT line.
 """
-import glob, hashlib, os, re, shutil, subprocess, sys, tempfile
+import glob, hashlib, json, os, re, shutil, subprocess, sys, tempfile
 
 FORMAL = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, FORMAL)
@@ -81,16 +99,140 @@ def exempt(spec):
     return set(re.findall(r"\\\*\s*COVERAGE-EXEMPT:\s*(\w+)", text))
 
 
-def run(spec, cfg, meta, with_coverage):
-    cmd = [JAVA, "-XX:+UseParallelGC", "-cp", JAR, "tlc2.TLC", "-workers", "auto",
-           "-metadir", meta, f"{spec}.tla", "-config", f"{cfg}.cfg"]
+def directives(cfg_path):
+    """A config's BASE, MUTATE, WORKERS and TIER lines -> (dict of them, errors)."""
+    d, errors = {"base": None, "mutate": [], "workers": "auto", "tier": "pr"}, []
+    name = os.path.basename(cfg_path)[:-4]
+    for line in open(cfg_path):
+        line = line.strip()
+        if m := re.match(r"\\\*\s*BASE:\s*(\S+)\s*$", line):
+            d["base"] = m.group(1)
+        elif m := re.match(r"\\\*\s*WORKERS:\s*(\S+)\s*$", line):
+            d["workers"] = m.group(1)
+            if not re.fullmatch(r"[1-9]\d*", d["workers"]):
+                errors.append(f"{name}: WORKERS must be a positive integer, got {d['workers']!r}")
+        elif m := re.match(r"\\\*\s*TIER:\s*(\S+)\s*$", line):
+            d["tier"] = m.group(1)
+            if d["tier"] != "nightly":
+                errors.append(f"{name}: TIER must be nightly, got {d['tier']!r}")
+        elif m := re.match(r"\\\*\s*MUTATE\b(.*)$", line):
+            mm = re.match(r"\s+(\w+):\s*(\{.*\})\s*$", m.group(1))
+            try:
+                patch = json.loads(mm.group(2)) if mm else None
+            except ValueError:
+                patch = None
+            if (not isinstance(patch, dict) or sorted(patch) != ["from", "to"]
+                    or not all(isinstance(v, str) for v in patch.values()) or not patch["from"]):
+                errors.append(f"{name}: MUTATE line is not <Module>: {{\"from\": ..., \"to\": ...}}")
+            else:
+                d["mutate"].append((mm.group(1), patch["from"], patch["to"]))
+    return d, errors
+
+
+def strip_properties(cfg_text):
+    """A config without its INVARIANT(S) and PROPERTY(IES) lines (and an INVARIANTS block's list)."""
+    keep, in_block = [], False
+    for line in cfg_text.splitlines():
+        if in_block and line[:1] in (" ", "\t") and line.strip():
+            continue
+        in_block = False
+        word = line.split()[0] if line.split() else ""
+        if word in ("INVARIANT", "INVARIANTS", "PROPERTY", "PROPERTIES"):
+            in_block = len(line.split()) == 1
+            continue
+        keep.append(line)
+    return "\n".join(keep) + "\n"
+
+
+def prepare(spec, cfg_path, formal=FORMAL):
+    """What TLC runs for a config: (module text by name or None, cfg text, workers, errors).
+
+    No directive: the directory's own files (None, the config as written). With BASE or MUTATE:
+    the effective config text and, for MUTATE, every module with its patches applied in order."""
+    d, errors = directives(cfg_path)
+    name = os.path.basename(cfg_path)[:-4]
+    text = open(cfg_path).read()
+    if d["base"] is not None:
+        b = d["base"]
+        bpath = os.path.join(formal, f"{b}.cfg")
+        if not (b == spec or b.startswith(spec + "_")) or not os.path.exists(bpath):
+            errors.append(f"{name}: BASE {b} is not a config of {spec}")
+        elif directives(bpath)[0]["base"] is not None or directives(bpath)[0]["mutate"]:
+            errors.append(f"{name}: BASE {b} has directives of its own (one level only)")
+        else:
+            text = strip_properties(open(bpath).read()) + text
+    mods = None
+    if d["mutate"]:
+        mods = {os.path.basename(f)[:-4]: open(f).read()
+                for f in glob.glob(os.path.join(formal, "*.tla"))}
+        for mod, a, b in d["mutate"]:
+            if mod not in mods:
+                errors.append(f"{name}: MUTATE names {mod}, which is not a module here")
+            elif (n := mods[mod].count(a)) != 1:
+                errors.append(f"{name}: MUTATE anchor occurs {n} times in {mod}.tla "
+                              f"(must be once): {a[:60]!r}")
+            else:
+                mods[mod] = mods[mod].replace(a, b)
+    return mods, text, d["workers"], errors
+
+
+LOCAL_WORKERS_MAX = 2
+
+
+def in_ci(env=None):
+    return (os.environ if env is None else env).get("CI") == "true"
+
+
+def local_refusal(platform=None, env=None):
+    """None when TLC may run here; else why not. TLC never runs on the Mac outside CI (lead
+    2026-11-30T11:07Z: a local -workers auto run, with swap, drove the swarm's PAUSE); use a build
+    host or CI. TLC_ALLOW_LOCAL=1 (exactly) overrides, for a small model on an idle machine."""
+    env = os.environ if env is None else env
+    platform = sys.platform if platform is None else platform
+    if platform != "darwin" or in_ci(env) or env.get("TLC_ALLOW_LOCAL") == "1":
+        return None
+    return ("refusing to run TLC on macOS outside CI (the Mac is shared; TLC runs on a build host or "
+            "in CI). Set TLC_ALLOW_LOCAL=1 to run it here anyway, at most "
+            f"{LOCAL_WORKERS_MAX} workers and a 2 GB heap.")
+
+
+def tlc_cmd(spec, cfg_file, workers, meta, with_coverage, env=None):
+    """The TLC command line. Outside CI: at most LOCAL_WORKERS_MAX workers and -Xmx2g, so a run on a
+    shared machine (Mac or build host) cannot take every core and all memory."""
+    jvm = [JAVA, "-XX:+UseParallelGC"]
+    if not in_ci(env):
+        jvm.append("-Xmx2g")
+        if workers == "auto" or int(workers) > LOCAL_WORKERS_MAX:
+            workers = str(LOCAL_WORKERS_MAX)
+    cmd = jvm + ["-cp", JAR, "tlc2.TLC", "-workers", workers,
+                 "-metadir", os.path.join(meta, "meta"), f"{spec}.tla", "-config", cfg_file]
     if with_coverage:
         cmd += ["-coverage", "60"]
-    r = subprocess.run(cmd, cwd=FORMAL, capture_output=True, text=True)
+    return cmd
+
+
+def run(spec, cfg, meta, with_coverage):
+    path = os.path.join(FORMAL, f"{cfg}.cfg")
+    mods, cfg_text, workers, errors = prepare(spec, path)
+    if errors:
+        return ("error", "; ".join(errors)), "?", "-", {}
+    cwd, cfg_file = FORMAL, f"{cfg}.cfg"
+    if mods is not None or cfg_text != open(path).read():
+        cwd = os.path.join(meta, "model")
+        os.makedirs(cwd)
+        for mod, text in (mods or {}).items():
+            open(os.path.join(cwd, f"{mod}.tla"), "w").write(text)
+        if mods is None:
+            for f in glob.glob(os.path.join(FORMAL, "*.tla")):
+                shutil.copy(f, cwd)
+        cfg_file = "M.cfg"
+        open(os.path.join(cwd, cfg_file), "w").write(cfg_text)
+    cmd = tlc_cmd(spec, cfg_file, workers, meta, with_coverage)
+    r = subprocess.run(cmd, cwd=cwd, capture_output=True, text=True)
     out = r.stdout + r.stderr
     states = re.findall(r"([\d,]+) distinct states found", out)
     depth = re.search(r"depth of the complete state graph search is (\d+)", out)
-    got = classify(out, open(os.path.join(FORMAL, f"{cfg}.cfg")).read())
+    got = classify(out, cfg_text)
     return got, (states[-1] if states else "?"), (depth.group(1) if depth else "-"), coverage(out)
 
 
@@ -125,16 +267,55 @@ def self_test():
     good = cov == {"A": 0, "B": 7}
     ok = ok and good
     print(f"{'ok  ' if good else 'FAIL'} coverage parse: got {cov}")
+    ok = guard_self_test() and ok
     return plan_self_test() and tla_frame_lint.self_test() and ok
+
+
+def guard_self_test():
+    """TLC never runs on the Mac outside CI (lead 2026-11-30T11:07Z: a -workers auto run drove the
+    swarm's PAUSE), and outside CI it runs with at most 2 workers and a 2 GB heap."""
+    ok = True
+    def check(name, good, got):
+        nonlocal ok
+        ok = ok and good
+        print(f"{'ok  ' if good else 'FAIL'} guard: {name}: got {got}")
+    r = local_refusal("darwin", {})
+    check("macOS outside CI is refused, naming the override", bool(r) and "TLC_ALLOW_LOCAL=1" in r, r)
+    r = local_refusal("darwin", {"CI": "true"})
+    check("macOS in CI runs", r is None, r)
+    r = local_refusal("darwin", {"TLC_ALLOW_LOCAL": "1"})
+    check("macOS with TLC_ALLOW_LOCAL=1 runs", r is None, r)
+    r = local_refusal("darwin", {"TLC_ALLOW_LOCAL": "yes"})
+    check("only TLC_ALLOW_LOCAL=1 overrides", bool(r), r)
+    r = local_refusal("linux", {})
+    check("a Linux build host runs", r is None, r)
+    def opt(cmd, flag):
+        return cmd[cmd.index(flag) + 1] if flag in cmd else None
+    for workers, env, want in (("auto", {}, "2"), ("8", {}, "2"), ("1", {}, "1"), ("2", {}, "2"),
+                               ("auto", {"CI": "true"}, "auto"), ("8", {"CI": "true"}, "8")):
+        cmd = tlc_cmd("S", "S.cfg", workers, "/m", False, env)
+        check(f"workers {workers} {'in CI' if env else 'outside CI'} -> {want}", opt(cmd, "-workers") == want, cmd)
+    cmd = tlc_cmd("S", "S.cfg", "auto", "/m", False, {})
+    check("outside CI the heap is capped at 2 GB", "-Xmx2g" in cmd, cmd)
+    cmd = tlc_cmd("S", "S.cfg", "auto", "/m", True, {"CI": "true"})
+    check("in CI the command is unchanged (no heap cap, coverage kept)",
+          "-Xmx2g" not in cmd and opt(cmd, "-workers") == "auto" and opt(cmd, "-coverage") == "60"
+          and opt(cmd, "-config") == "S.cfg", cmd)
+    return ok
+
+
+def cfg_spec(cfg_path, formal=FORMAL):
+    """The module a config belongs to: <Spec>.cfg or <Spec>_<Name>.cfg next to <Spec>.tla."""
+    name = os.path.basename(cfg_path)[:-4]
+    return next((s for s in (name, name.split("_", 1)[0])
+                 if os.path.exists(os.path.join(formal, f"{s}.tla"))), None)
 
 
 def discover_specs(formal=FORMAL):
     """Every spec that has at least one config carrying an EXPECT line (`--all` checks these)."""
     specs = set()
     for path in glob.glob(os.path.join(formal, "*.cfg")):
-        name = os.path.basename(path)[:-4]
-        spec = next((s for s in (name, name.split("_", 1)[0])
-                     if os.path.exists(os.path.join(formal, f"{s}.tla"))), None)
+        spec = cfg_spec(path, formal)
         if spec and expectation(path)[0] is not None:
             specs.add(spec)
     return sorted(specs)
@@ -152,7 +333,36 @@ def plan(specs, formal=FORMAL):
         for c in plans[spec]:
             if expectation(c)[0] is None:
                 errors.append(f"{os.path.basename(c)[:-4]}: no EXPECT line")
+            errors += prepare(spec, c, formal)[3]
     return plans, errors
+
+
+def extended(spec, formal=FORMAL):
+    """The modules a module EXTENDS or INSTANCEs that are in this directory."""
+    text = re.sub(r"\(\*.*?\*\)", "", open(os.path.join(formal, f"{spec}.tla")).read(), flags=re.S)
+    text = re.sub(r"\\\*[^\n]*", "", text)
+    names = set()
+    for m in re.finditer(r"\bEXTENDS\s+(\w+(?:\s*,\s*\w+)*)", text):
+        names |= set(re.findall(r"\w+", m.group(1)))
+    names |= set(re.findall(r"\bINSTANCE\s+(\w+)", text))
+    return {n for n in names if n != spec and os.path.exists(os.path.join(formal, f"{n}.tla"))}
+
+
+def all_specs(formal=FORMAL):
+    """`--all-specs`: every module here is checked. -> (specs to run, errors).
+
+    A module with configs runs them (plan() then requires an EXPECT line on each). A module with no
+    config of its own is checked only through a module that EXTENDS or INSTANCEs it and has
+    EXPECT configs (MCDeviceLinkShare for DeviceLinkShare); anything else is an error."""
+    mods = sorted(os.path.basename(f)[:-4] for f in glob.glob(os.path.join(formal, "*.tla")))
+    owners = {cfg_spec(p, formal) for p in glob.glob(os.path.join(formal, "*.cfg"))} - {None}
+    specs, errors = sorted(owners), []
+    checked = set(discover_specs(formal))
+    for m in mods:
+        if m not in owners and not any(m in extended(w, formal) for w in checked):
+            errors.append(f"{m}: no EXPECT config, and no checked module EXTENDS it "
+                          "(--all-specs checks every module)")
+    return specs, errors
 
 
 def plan_self_test():
@@ -188,6 +398,93 @@ def plan_self_test():
         good = any("M_Mut" in e for e in errors)
         ok = ok and good
         print(f"{'ok  ' if good else 'FAIL'} plan: a config of a checked spec with no EXPECT line: got {errors}")
+    return directive_self_test() and all_specs_self_test() and ok
+
+
+def all_specs_self_test():
+    ok = True
+    with tempfile.TemporaryDirectory() as d:
+        w = lambda f, t: open(os.path.join(d, f), "w").write(t)
+        w("M.tla", "---- MODULE M ----\n====\n")
+        w("M.cfg", "\\* EXPECT: pass\n")
+        w("N.tla", "---- MODULE N ----\n(* EXTENDS M, in a comment *)\n====\n")
+        specs, errors = all_specs(d)
+        good = specs == ["M"] and len(errors) == 1 and errors[0].startswith("N: no EXPECT config")
+        ok = ok and good
+        print(f"{'ok  ' if good else 'FAIL'} all-specs: a spec with no EXPECT config is an error under "
+              f"--all-specs: got {specs} {errors}")
+        w("N_X.cfg", "INIT Init\n")
+        specs, errors = all_specs(d)
+        _, perrors = plan(specs, d)
+        good = specs == ["M", "N"] and not errors and perrors == ["N_X: no EXPECT line"]
+        ok = ok and good
+        print(f"{'ok  ' if good else 'FAIL'} all-specs: its configs without an EXPECT line are plan "
+              f"errors: got {specs} {errors + perrors}")
+        os.remove(os.path.join(d, "N_X.cfg"))
+        w("W.tla", "---- MODULE W ----\nEXTENDS Naturals,\n    N\nCONSTANT C\n====\n")
+        w("W.cfg", "INIT Init\n")
+        specs, errors = all_specs(d)
+        good = any(e.startswith("N: ") for e in errors)
+        ok = ok and good
+        print(f"{'ok  ' if good else 'FAIL'} all-specs: a wrapper without EXPECT configs checks "
+              f"nothing: got {errors}")
+        w("W.cfg", "\\* EXPECT: pass\n")
+        specs, errors = all_specs(d)
+        good = specs == ["M", "W"] and not errors
+        ok = ok and good
+        print(f"{'ok  ' if good else 'FAIL'} all-specs: a module EXTENDed by a checked wrapper is "
+              f"checked: got {specs} {errors}")
+    got = all_specs()[0]
+    good = set(discover_specs()) <= set(got)
+    ok = ok and good
+    print(f"{'ok  ' if good else 'FAIL'} all-specs: this directory, every --all spec included: got {got}")
+    return ok
+
+
+def directive_self_test():
+    ok = True
+    def check(name, good, got):
+        nonlocal ok
+        ok = ok and good
+        print(f"{'ok  ' if good else 'FAIL'} directives: {name}: got {got!r}")
+    got = strip_properties("CONSTANTS\n    N = 2\nINVARIANT A\nINVARIANTS\n    B\n    C\n"
+                           "PROPERTY P\nSPECIFICATION Spec\n")
+    check("strip INVARIANT, PROPERTY and an INVARIANTS list", got ==
+          "CONSTANTS\n    N = 2\nSPECIFICATION Spec\n", got)
+    with tempfile.TemporaryDirectory() as d:
+        w = lambda f, t: open(os.path.join(d, f), "w").write(t)
+        w("S.tla", "---- MODULE S ----\nA == x' = 1\nB == y' = 1\n====\n")
+        w("S.cfg", "\\* EXPECT: pass\nCONSTANT N = 2\nINVARIANT Inv\n")
+        w("T.tla", "---- MODULE T ----\n====\n")
+        w("T.cfg", "\\* EXPECT: pass\n")
+        mut = lambda a, b: "\\* MUTATE S: " + json.dumps({"from": a, "to": b}) + "\n"
+        w("S_Mut.cfg", "\\* EXPECT: violated Inv\n\\* BASE: S\n\\* WORKERS: 1\n"
+          + mut("x' = 1", "x' = 2") + mut("x' = 2", "x' = 3") + "INVARIANT Inv\n")
+        mods, text, workers, errors = prepare("S", os.path.join(d, "S_Mut.cfg"), d)
+        check("BASE and MUTATE, patches in order", not errors and workers == "1"
+              and "A == x' = 3" in mods["S"] and "B == y' = 1" in mods["S"] and mods["T"]
+              and text.count("INVARIANT Inv") == 1 and "CONSTANT N = 2" in text,
+              (errors, workers, text))
+        check("the spec in the directory is not modified",
+              "x' = 1" in open(os.path.join(d, "S.tla")).read(), "unchanged")
+        cases = [
+            ("an anchor that is not in the module", mut("z' = 1", ""), "occurs 0 times"),
+            ("an anchor that occurs twice", mut("' = 1", ""), "occurs 2 times"),
+            ("a module that is not here", "\\* MUTATE Q: " + json.dumps({"from": "a", "to": ""}) + "\n",
+             "Q, which is not a module here"),
+            ("a MUTATE line that is not JSON", "\\* MUTATE S: {from: x}\n", "MUTATE line is not"),
+            ("an empty anchor", mut("", "x"), "MUTATE line is not"),
+            ("a BASE of another spec", "\\* BASE: T\n", "BASE T is not a config of S"),
+            ("a BASE that has a BASE", "\\* BASE: S_Mut\n", "one level only"),
+            ("WORKERS that is not a count", "\\* WORKERS: all\n", "WORKERS must be"),
+            ("a TIER that is not nightly", "\\* TIER: weekly\n", "TIER must be nightly"),
+        ]
+        for name, line, want in cases:
+            w("S_Bad.cfg", "\\* EXPECT: violated Inv\n" + line)
+            errors = prepare("S", os.path.join(d, "S_Bad.cfg"), d)[3]
+            check(name, any(want in e for e in errors), errors)
+        _, errors = plan(["S"], d)
+        check("plan reports a broken directive before TLC runs", any("S_Bad" in e for e in errors), errors)
     return ok
 
 
@@ -201,17 +498,33 @@ def main(argv):
     if argv == ["--self-test"]:
         return 0 if self_test() else 1
     markdown = "--markdown" in argv
+    nightly = "--tier" in argv
+    if nightly:
+        i = argv.index("--tier")
+        if argv[i + 1:i + 2] != ["nightly"]:
+            print("--tier takes one value: nightly")
+            return 2
+        argv = argv[:i] + argv[i + 2:]
     specs = [a for a in argv if not a.startswith("--")]
-    if "--all" in argv:
+    errors = []
+    if "--all-specs" in argv:
+        every, errors = all_specs()
+        specs = sorted(set(specs) | set(every))
+    elif "--all" in argv:
         specs = sorted(set(specs) | set(discover_specs()))
-    if not specs:
+    if not specs and not errors:
         print(__doc__)
         return 2
-    plans, errors = plan(specs)
+    plans, plan_errors = plan(specs)
+    errors += plan_errors
     for e in errors:
         print(f"PLAN {e}")
     if errors:
         return 1
+    refusal = local_refusal()
+    if refusal:
+        print(refusal)
+        return 2
     pin = os.environ.get("TLA_JAR_SHA256")
     digest = hashlib.sha256(open(JAR, "rb").read()).hexdigest()
     if pin and digest != pin.lower():
@@ -225,6 +538,7 @@ def main(argv):
             print(f"FRAME LINT {spec}.tla: {f}")
         ok = ok and not lint
     work = tempfile.mkdtemp(prefix="tlc-expect.")
+    show = lambda e: "no error" if e[0] == "pass" else f"{e[0]} {e[1]}"
     try:
         if markdown:
             print("| Config | Expected | TLC result | Distinct states | Depth | Match |")
@@ -234,13 +548,17 @@ def main(argv):
             for path in plans[spec]:
                 cfg = os.path.basename(path)[:-4]
                 want = expectation(path)
+                heavy = directives(path)[0]["tier"] == "nightly"
+                if heavy and not nightly:
+                    print(f"| `{cfg}` | {show(want)} | not run (TIER: nightly) | | | |" if markdown
+                          else f"SKIP     {cfg}: TIER nightly (runs with --tier nightly)")
+                    continue
                 got, states, depth, cov = run(spec, cfg, os.path.join(work, cfg),
-                                              with_coverage=want[0] == "pass")
+                                              with_coverage=want[0] == "pass" and not heavy)
                 for a, n in cov.items():
                     taken[a] = max(taken.get(a, 0), n)
                 match = got == want
                 ok = ok and match
-                show = lambda e: "no error" if e[0] == "pass" else f"{e[0]} {e[1]}"
                 if markdown:
                     print(f"| `{cfg}` | {show(want)} | {show(got)} | {states} | {depth} | "
                           f"{'yes' if match else '**NO**'} |")

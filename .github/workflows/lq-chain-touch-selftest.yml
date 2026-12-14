@@ -1,0 +1,36 @@
+# created: 2026-11-29 | branch: feat/v60-lq-wp19c-chain-touch-judge
+# author: Larry Klosowski (LQ lane, LQ-WP19 part 2; Claude Opus 5.5)
+# status: active
+#
+# lq / chain-touch self-test: the PR head's scripts/ci/lq/chain-touch.mjs --self-test. It runs PR
+# code, so it stays on pull_request (the PR's own copy, contents: read, no secrets) and apart from the
+# judging job in lq-chain-touch.yml (pull_request_target, default branch). It judges nothing.
+name: lq-chain-touch-selftest
+
+on:
+  pull_request:
+    types: [opened, synchronize, reopened, ready_for_review]
+
+permissions: {}
+
+concurrency:
+  group: lq-chain-touch-selftest-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  self-test:
+    name: lq / chain-touch self-test
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          persist-credentials: false
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+        with:
+          node-version: 22
+      - name: Self-test (matcher, lock closure, map)
+        run: node scripts/ci/lq/chain-touch.mjs --self-test

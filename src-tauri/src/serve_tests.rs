@@ -205,7 +205,7 @@ fn spawn_args_are_the_grounded_llama_server_cli() {
 #[test]
 fn health_check_carries_the_cold_start_grace() {
     let (mgr, _dir) = stub_manager("grace");
-    let spec = mgr.build_spec();
+    let spec = mgr.build_spec(None);
     let hc = spec
         .health_check
         .expect("the llama-server sidecar must have a health check");
@@ -419,7 +419,7 @@ fn select_model_repoints_the_m_flag_and_respawns() {
 #[test]
 fn pba_l7b_001_spawn_spec_carries_a_per_session_api_key_in_env_not_argv() {
     let (mgr, _dir) = stub_manager("apikey");
-    let spec = mgr.build_spec();
+    let spec = mgr.build_spec(None);
     let key = spec
         .env
         .iter()
@@ -580,3 +580,163 @@ fn llama_server_file_name_carries_the_platform_exe_suffix() {
 
 // L5-WP01 L5-ARGV characterization (registry ci/characterization.d/l5.json).
 include!("lanes/l5/characterization/serve_argv_tests.rs");
+
+// ---- L5-WP07: the vision projector (`--mmproj`) ------------------------------------------------
+
+#[test]
+fn mmproj_is_passed_only_when_verified_and_matching_base() {
+    let dir = std::env::temp_dir().join(format!("citrate-serve-mmproj-{}", std::process::id()));
+    let _ = std::fs::create_dir_all(&dir);
+    let mgr = LlamaServerManager::new(sleep_bin(), dir.join("base-a.gguf"), dir.join("crash.jsonl"), 18097);
+    // No projector: the argv is exactly today's (no --mmproj anywhere).
+    assert!(!mgr.spawn_args_for_test().iter().any(|a| a == "--mmproj"));
+    let proj = dir.join("mmproj-a.gguf");
+    // A projector for another base is refused and nothing is set.
+    assert!(mgr.set_mmproj_for_model(proj.clone(), "base-b.gguf").is_err());
+    assert_eq!(mgr.mmproj(), None);
+    mgr.set_mmproj_for_model(proj.clone(), "base-a.gguf").expect("same base");
+    assert_eq!(mgr.mmproj(), Some(proj.clone()));
+    let args = mgr.spawn_args_for_test();
+    let i = args.iter().position(|a| a == "--mmproj").expect("--mmproj");
+    assert_eq!(args[i + 1], proj.to_string_lossy());
+    assert!(args.iter().position(|a| a == "--no-slots").expect("no-slots") < i, "after --no-slots");
+    mgr.set_mmproj(None);
+    assert!(!mgr.spawn_args_for_test().iter().any(|a| a == "--mmproj"));
+}
+
+#[test]
+fn base_switch_drops_a_mismatched_mmproj() {
+    let dir = std::env::temp_dir().join(format!("citrate-serve-mmproj-switch-{}", std::process::id()));
+    let _ = std::fs::create_dir_all(&dir);
+    let mgr = LlamaServerManager::new(sleep_bin(), dir.join("base-a.gguf"), dir.join("crash.jsonl"), 18098);
+    mgr.set_mmproj_for_model(dir.join("mmproj-a.gguf"), "base-a.gguf").expect("set");
+    // The selected model is deleted and the fallback selected: the projector goes with it.
+    assert!(mgr.forget_model_if(&dir.join("base-a.gguf"), dir.join("base-b.gguf")));
+    assert_eq!(mgr.mmproj(), None);
+    // A switch through select drops it too (select fails here on readiness, before any switch,
+    // so the drop is checked on the selection path that does switch).
+    mgr.set_mmproj_for_model(dir.join("mmproj-b.gguf"), "base-b.gguf").expect("set");
+    assert!(mgr.select_model(dir.join("base-c.gguf"), false).is_err(), "not ready: nothing switches");
+    assert_eq!(mgr.mmproj(), Some(dir.join("mmproj-b.gguf")), "a refused select keeps it");
+    let src = include_str!("serve.rs");
+    let sel = &src[src.find("fn select_inner(").expect("fn")..];
+    let sel = &sel[..sel.find("\n    }\n").expect("ends")];
+    assert!(sel.contains("self.set_mmproj(None)"), "a base switch drops the projector");
+}
+
+fn wait_running(mgr: &LlamaServerManager) -> bool {
+    for _ in 0..100 {
+        if mgr.is_running() {
+            return true;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(50));
+    }
+    false
+}
+
+/// L5-WP07 review (#1151): "in use" is what the RUNNING server was started with, never only the
+/// configured projector.
+#[test]
+fn served_mmproj_is_the_running_servers_projector_only() {
+    let (mgr, dir) = stub_manager("mmproj-served");
+    let mgr = mgr
+        .with_spawn_args(long_lived_args())
+        .with_health_interval(std::time::Duration::from_secs(3600));
+    let proj = dir.join("projectors").join("mmproj-a.gguf");
+    mgr.set_mmproj_for_model(proj.clone(), "model.gguf").expect("same base");
+    // Configured but stopped: not served.
+    assert_eq!(mgr.served_mmproj(), None);
+    mgr.start_if_ready(true).expect("starts");
+    assert!(wait_running(&mgr), "stub reaches Running");
+    assert_eq!(mgr.served_mmproj(), Some(proj.clone()));
+    // Configured after the start: the running process still has none of it until a restart.
+    mgr.set_mmproj(None);
+    assert_eq!(mgr.served_mmproj(), Some(proj), "the launched argv, not the setting");
+    mgr.stop();
+    assert_eq!(mgr.served_mmproj(), None, "stopped: nothing served");
+}
+
+/// L5-WP07 review (#1151): the projector restart never undoes a model switch made after the
+/// projector was set, and does nothing when no server is supervised.
+#[test]
+fn projector_restart_leaves_a_newer_selection_alone() {
+    let (mgr, dir) = stub_manager("mmproj-restart");
+    let mgr = mgr
+        .with_spawn_args(long_lived_args())
+        .with_health_interval(std::time::Duration::from_secs(3600));
+    let proj = dir.join("projectors").join("mmproj-a.gguf");
+    // Nothing supervised: no restart, no readiness check, nothing started.
+    let gen = mgr.set_mmproj_for_model(proj.clone(), "model.gguf").expect("set");
+    let restarted = mgr
+        .restart_if_selection(gen, |_| panic!("not asked"), sized(8_192, None))
+        .expect("ok");
+    assert!(!restarted && !mgr.is_running());
+    // Supervised, same selection: restarts with the projector.
+    mgr.start_if_ready(true).expect("starts");
+    assert!(wait_running(&mgr));
+    let restarted = mgr
+        .restart_if_selection(gen, |p| p == dir.join("model.gguf"), sized(8_192, None))
+        .expect("restart");
+    assert!(restarted);
+    assert!(wait_running(&mgr));
+    assert_eq!(mgr.served_mmproj(), Some(proj.clone()));
+    // A not-ready selected model is refused before anything stops.
+    assert!(matches!(
+        mgr.restart_if_selection(gen, |_| false, sized(8_192, None)),
+        Err(ServeError::ModelNotReady)
+    ));
+    assert!(mgr.is_running(), "a refused restart leaves the server running");
+    // The selection moves on (here: the model is deleted and the fallback selected): a restart
+    // for the old generation is a no-op and the server is left as it is.
+    let gen2 = mgr.set_mmproj_for_model(proj, "model.gguf").expect("set again");
+    assert_eq!(gen2, gen, "no switch in between: same generation");
+    assert!(mgr.forget_model_if(&dir.join("model.gguf"), dir.join("other.gguf")));
+    let restarted = mgr
+        .restart_if_selection(gen, |_| panic!("not asked"), sized(8_192, None))
+        .expect("ok");
+    assert!(!restarted);
+    assert!(mgr.is_running(), "the server is not stopped by a stale restart");
+    mgr.stop();
+}
+
+#[test]
+fn select_stop_and_projector_restart_share_one_switch_lock() {
+    let src = include_str!("serve.rs");
+    let body = |name: &str| {
+        let f = &src[src.find(name).expect("fn")..];
+        f[..f.find("\n    }\n").expect("ends")].to_string()
+    };
+    for f in ["fn select_inner(", "pub fn stop(&self)", "pub fn restart_if_selection("] {
+        assert!(body(f).contains("self.switch.lock()"), "{f} takes the switch lock");
+    }
+    assert!(body("fn select_inner(").contains("self.stop_inner()"), "no re-entrant lock");
+}
+
+/// L5-WP07 part b: a select may name the new base's projector; it is set after the switch drops
+/// the old one, so the first start of the new base already has it. A refused select sets nothing.
+#[test]
+fn a_select_can_carry_the_new_bases_projector() {
+    let (mgr, dir) = stub_manager("mmproj-select");
+    let mgr = mgr
+        .with_spawn_args(long_lived_args())
+        .with_health_interval(std::time::Duration::from_secs(3600));
+    mgr.set_mmproj_for_model(dir.join("projectors").join("mmproj-a.gguf"), "model.gguf").expect("set");
+    let new_model = dir.join("model2.gguf");
+    std::fs::write(&new_model, b"GGUF-2").unwrap();
+    let proj_b = dir.join("projectors").join("mmproj-b.gguf");
+    assert!(mgr
+        .select_model_with_projector(new_model.clone(), false, sized(8_192, None), Some(proj_b.clone()))
+        .is_err());
+    assert_eq!(mgr.mmproj(), Some(dir.join("projectors").join("mmproj-a.gguf")), "refused: unchanged");
+    mgr.select_model_with_projector(new_model.clone(), true, sized(8_192, None), Some(proj_b.clone()))
+        .expect("select");
+    assert!(wait_running(&mgr));
+    assert_eq!(mgr.mmproj(), Some(proj_b.clone()));
+    assert_eq!(mgr.served_mmproj(), Some(proj_b));
+    // Without one, a switch to another base drops it (today's behaviour).
+    let third = dir.join("model3.gguf");
+    std::fs::write(&third, b"GGUF-3").unwrap();
+    mgr.select_model_with_projector(third, true, sized(8_192, None), None).expect("select");
+    assert_eq!(mgr.mmproj(), None);
+    mgr.stop();
+}

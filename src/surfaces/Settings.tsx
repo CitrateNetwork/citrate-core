@@ -65,6 +65,8 @@ import { ControlsPanel } from "./hermes/ControlsPanel";
 import { ModelsSettings } from "./providers/ModelsSettings";
 import { neverHeldMembership } from "../shell/actions/l3/membership";
 import { HighControlToggle } from "../shell/highControlToggle";
+import { NotificationsSection } from "../notify/PermissionCard";
+import { KeepRunningSetting } from "../notify/KeepRunningSetting";
 
 // Q-A.1 — an honestly DISABLED + annotated control. It is visibly
 // non-interactive (the native `disabled` attribute + muted styling) and carries
@@ -147,10 +149,12 @@ interface AiPreset {
   defaultModel: string;
   keyPlaceholder: string;
   note: string;
+  /** L3-WP18: where the key comes from, shown while no key is sealed. */
+  hint?: string;
 }
 const AI_PRESETS: AiPreset[] = [
   { id: "openai", name: "OpenAI", fixedBaseUrl: "https://api.openai.com/v1", defaultModel: "gpt-4o-mini", keyPlaceholder: "sk-…", note: "api.openai.com · sk- key" },
-  { id: "gateway", name: "Citrate gateway", fixedBaseUrl: "https://infer.citrate.ai/v1", defaultModel: "citrate-default", keyPlaceholder: "cgk_…", note: "infer.citrate.ai · cgk_ key" },
+  { id: "gateway", name: "Citrate gateway", fixedBaseUrl: "https://infer.citrate.ai/v1", defaultModel: "citrate-default", keyPlaceholder: "cgk_…", note: "infer.citrate.ai · cgk_ key", hint: "Get a cgk_ key on the gateway page of your membership site, then add it here." },
   { id: "custom", name: "OpenAI-compatible endpoint", fixedBaseUrl: null, defaultModel: "", keyPlaceholder: "bearer key", note: "any https /v1 endpoint · bearer key" },
 ];
 
@@ -250,10 +254,11 @@ export function Settings({ store, s, sections, heading = "Settings" }: { store: 
   // vaulted token). The rest of CONN stay honest "later" placeholders.
   // HUP-S10.2: Google Sheets + Calendar ride the same flow, disabled until a Google client id is set.
   const WIRED_CONN = new Set(["github", "gdrive", "notion", "gcal", "gsheets"]);
+  // L6-WP01: no " · MCP tool" suffix; a connection is not an agent tool until a gateway serves it.
   const connRows = CONN.map(([id, name, scope]) => ({
     id,
     name,
-    scope: scope + " · MCP tool",
+    scope,
     wired: WIRED_CONN.has(id),
   }));
 
@@ -352,6 +357,7 @@ export function Settings({ store, s, sections, heading = "Settings" }: { store: 
       id: p.id,
       name: p.name,
       note: p.note,
+      hint: configured ? null : (p.hint ?? null),
       fixedBaseUrl: p.fixedBaseUrl,
       defaultModel: p.defaultModel,
       configured,
@@ -449,10 +455,9 @@ export function Settings({ store, s, sections, heading = "Settings" }: { store: 
         ? rpcHost + " · reachable · block " + rpcProbe.block
         : rpcHost + " · unreachable";
 
-  // Q-A.1 (Rule 1) — gateway-key issuance/rotation/revocation has NO backend in
-  // this build (the real key is minted server-side by core-membership against a
-  // live entitlement). The whole cluster is now an honest DISABLED state, not a
-  // set of buttons that toast an excuse or hand out a fabricated `cgk_` string.
+  // L3-WP18: the app has no path to mint, rotate or revoke a gateway key. A member gets one on the
+  // membership site (core-membership POST /api/gateway-key, its gateway page) and pastes it into
+  // the "Citrate gateway" AI provider below; the disabled Issue / Rotate / Revoke card is removed.
 
   // ---------- keys & security ----------
   const lockOpts = [15, 30, 60].map((m) => ({
@@ -621,7 +626,7 @@ export function Settings({ store, s, sections, heading = "Settings" }: { store: 
           <div style={{ display: "flex", flexDirection: "column", gap: 12 }}>
             <div className="surface" style={{ display: "flex", flexDirection: "column" }}>
               <div style={{ padding: "14px 18px", borderBottom: "1px solid var(--line-1)", display: "flex", flexDirection: "column", gap: 3 }}>
-                <span className="eyebrow">Connections · mount as MCP tools for your agent</span>
+                <span className="eyebrow">Connections · saved securely on this device</span>
                 <span style={{ fontSize: 12, color: "var(--tx-3)" }}>
                   {BRIDGE_MODE === "tauri"
                     ? "Connect a service and its OAuth sign-in opens in your system browser; on success the token is sealed in the OS keyring — never in the app bundle or the browser."
@@ -743,6 +748,7 @@ export function Settings({ store, s, sections, heading = "Settings" }: { store: 
                     <span className="mono" style={{ display: "block", fontSize: 10.5, color: ai.keyColor, marginTop: 1 }}>
                       {ai.keyLine}
                     </span>
+                    {ai.hint && <span style={{ display: "block", fontSize: 11, color: "var(--tx-3)", marginTop: 2 }}>{ai.hint}</span>}
                   </span>
                   {ai.editing && (
                     <AiProviderEditor
@@ -810,6 +816,8 @@ export function Settings({ store, s, sections, heading = "Settings" }: { store: 
                 <DisabledControl label="Move…" note="not available in this build" />
               </span>
             </div>
+            {/* L3-WP16: close-to-tray (on by default, owner 2026-11-30). */}
+            <KeepRunningSetting />
             {/* K6-3: the network this build targets, every value from the network profile. */}
             <NetworkProfilePanel profile={ACTIVE_PROFILE} status={networkState.status} live={networkState.live} />
             <div style={{ display: "flex", flexDirection: "column", gap: 6 }}>
@@ -861,26 +869,6 @@ export function Settings({ store, s, sections, heading = "Settings" }: { store: 
                 <span className="mono" style={{ fontSize: 11, color: "var(--tx-2)" }}>
                   {rpcHealthText}
                 </span>
-              </span>
-            </div>
-            <div className="surface" style={{ padding: 18, display: "flex", flexDirection: "column", gap: 12 }}>
-              <span className="eyebrow">Gateway key · inference</span>
-              {/* Q-A.1 (Rule 1) — no backend mints, rotates, or revokes a gateway
-                  key in this build. Honest DISABLED state, not a fabricated `cgk_`
-                  string or an apology-on-click. */}
-              <p style={{ fontSize: 12.5, color: "var(--tx-2)", margin: 0 }}>
-                Gateway keys are minted server-side by the membership service against a live entitlement. That path is not available in this build.
-              </p>
-              <span style={{ display: "flex", gap: 10 }}>
-                <button className="btn btn-secondary btn-sm" disabled style={{ opacity: 0.5, cursor: "not-allowed" }} aria-disabled="true">
-                  Issue key
-                </button>
-                <button className="btn btn-ghost btn-sm" disabled style={{ opacity: 0.5, cursor: "not-allowed" }} aria-disabled="true">
-                  Rotate
-                </button>
-                <button className="btn btn-ghost btn-sm" disabled style={{ opacity: 0.5, cursor: "not-allowed" }} aria-disabled="true">
-                  Revoke
-                </button>
               </span>
             </div>
             <div className="surface" style={{ padding: 18, display: "flex", flexDirection: "column", gap: 8 }}>
@@ -973,13 +961,11 @@ export function Settings({ store, s, sections, heading = "Settings" }: { store: 
               </div>
               <div style={{ display: "flex", alignItems: "center", gap: 12, borderBottom: "1px solid var(--line-1)", paddingBottom: 10 }}>
                 <span style={{ flex: 1 }}>
-                  <span style={{ display: "block", fontSize: 13, fontWeight: 500 }}>Machine attestation</span>
+                  <span style={{ display: "block", fontSize: 13, fontWeight: 500 }}>Device label</span>
+                  {/* L3-WP18: s.deviceId comes from state/core.ts (derived from the profile name). */}
                   <span className="mono" style={{ display: "block", fontSize: 10.5, color: "var(--tx-3)", marginTop: 2 }}>
-                    {s.deviceId} · hardware-backed device attestation is not available in this build
+                    {s.deviceId} · a label this app makes from your profile, not a hardware attestation
                   </span>
-                </span>
-                <span className="mono" style={{ fontSize: 10, color: "var(--warn)" }}>
-                  NOT AVAILABLE
                 </span>
               </div>
               <div style={{ display: "flex", alignItems: "center", gap: 12 }}>
@@ -1214,6 +1200,12 @@ export function Settings({ store, s, sections, heading = "Settings" }: { store: 
             <div className="surface" style={{ padding: 18, display: "flex", flexDirection: "column", gap: 8 }}>
               <span className="eyebrow">Navigation · high-control mode</span>
               <HighControlToggle />
+            </div>
+            {/* L3-WP13 part c: the OS notification permission (src/notify/PermissionCard.tsx). A
+                Settings › Notifications section with the prefs comes with its design review. */}
+            <div className="surface" style={{ padding: 18, display: "flex", flexDirection: "column", gap: 8 }}>
+              <span className="eyebrow">Notifications</span>
+              <NotificationsSection />
             </div>
             {/* HUP-S1.1c — the sidecar-owned agent loop (ADR loop-in-sidecar), on by default since the owner decision of 2026-10-01. */}
             <div className="surface" style={{ padding: 18, display: "flex", flexDirection: "column", gap: 8 }}>

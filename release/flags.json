@@ -5,7 +5,7 @@
       "id": "HERMES_NODE_WRITE_TOOLS",
       "lane": "L1",
       "where": "src-tauri/src/hermes_mcp.rs",
-      "default": false,
+      "default": true,
       "signoff": "required",
       "record": "release/signoffs/HERMES_NODE_WRITE_TOOLS.json"
     },
@@ -28,7 +28,7 @@
       "id": "CONNECTIONS_V2",
       "lane": "L6",
       "where": "src-tauri/src/oauth_client/mod.rs",
-      "default": false,
+      "default": true,
       "signoff": "none"
     },
     {
@@ -44,6 +44,35 @@
       "where": "release/flags.json",
       "default": false,
       "signoff": "required"
+    },
+    {
+      "id": "MODELS_LOCAL_VISION",
+      "lane": "L5",
+      "where": "release/flags.json",
+      "default": false,
+      "signoff": "none"
+    },
+    {
+      "id": "NET_CONNECT_CHOICE",
+      "lane": "L7",
+      "where": "release/flags.json",
+      "default": true,
+      "signoff": "none"
+    },
+    {
+      "id": "SENSITIVE_GC",
+      "lane": "L3",
+      "where": "src-tauri/src/lanes/l3/data_hygiene.rs",
+      "default": true,
+      "signoff": "none"
+    },
+    {
+      "id": "ACP_CHAT",
+      "lane": "L1",
+      "where": "src-tauri/src/lanes/l1/acp_chat.rs",
+      "default": true,
+      "signoff": "required",
+      "record": "release/signoffs/ACP_CHAT.json"
     }
   ]
 }

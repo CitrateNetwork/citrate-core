@@ -21,6 +21,7 @@ const PARAMS: PinParams = {
   rewardWei: "4000000000000000000",
   rounds: 4,
   bondsLive: false,
+  available: true,
   source: "IPFSIncentivesV3 BOND() / REWARD() / ROUNDS() via eth_call on https://rpc.citrate.ai",
   errors: [],
 };
@@ -47,6 +48,17 @@ describe("K4 Pins — parameters only, bonds not live", () => {
     expect(html).toContain("4 SALT over 4 rounds");
     expect(html).toContain("via eth_call on https://rpc.citrate.ai");
     expect(html).toContain(PARAMS.contract);
+  });
+
+  it("a network without the pin-bond contract says so and shows no parameters (L0-WP10t, TOK1B block 0)", () => {
+    storageSlice.set({
+      pinParams: { ...PARAMS, available: false, contract: "", bondWei: null, rewardWei: null, rounds: null, source: "IPFSIncentivesV3 is not available on this network (not in its address book)" },
+    });
+    const html = render();
+    expect(html).toContain("Not available on this network");
+    expect(html).not.toContain("deployed but not funded");
+    expect(html).not.toContain("Bond per pin (parameter)");
+    expect(html).not.toContain("via eth_call");
   });
 
   it("an unknown parameter is a dash with its reason, never 0", () => {

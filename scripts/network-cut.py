@@ -23,13 +23,18 @@ check [--release] [--root <dir>] [--cut-only]
     values. Unless --cut-only, it then runs scripts/check-network-profile.sh --release
     --require-active <profile> as well (the embedded address book and the rest of the K6 gate).
 
-fill --values <file.json> [--apply] [--root <dir>]
+fill --values <file.json> [--chain-params-log <node.log>] [--apply] [--root <dir>]
 
     The one-command cut (0.5.3): write the genesis outputs, a JSON object of cut values (and
     `node.<target>` pins), into the cut file and clear them from `pending`. Refuses, writing
     nothing, on an unknown key, a null, a malformed value or a value already in the cut (the
     cut is written once). With --apply it then applies the cut, all or nothing: if the filled
     cut is incomplete or would not apply cleanly, neither the cut nor any pin is written.
+    --chain-params-log takes chainParams from the node build of chainRev itself: the
+    "Genesis chain parameters: name=value,..." line it logs at start-up (citrate-chain
+    GenesisChainParams::render), parsed as exact integers (the TOK1B genesis compiles u64::MAX).
+    Every such line in the log must be the same; a values file may repeat them exactly, never
+    differ.
 
 apply [--root <dir>]
 
@@ -119,6 +124,10 @@ CHAIN_PARAMS = [
     "accept_gas_limit",
     "validator_activation_height",
 ]
+# Every chain parameter is a u64 on the node (usize ones on a 64-bit build): at most this.
+U64_MAX = (1 << 64) - 1
+# The node's start-up line (citrate-chain node/src/main.rs, GenesisChainParams::render).
+CHAIN_PARAMS_LINE = "Genesis chain parameters: "
 # profiles.json nodeCheckpoint key -> chain parameter.
 NODE_CHECKPOINT = {"interval": "checkpoint_interval", "committeeSize": "committee_size",
                    "voteDepth": "checkpoint_vote_depth"}
@@ -204,6 +213,8 @@ def value_problems(cut: dict, profiles: dict) -> list:
                 v = cp.get(k)
                 if k in cp and not (isinstance(v, int) and not isinstance(v, bool) and v > 0):
                     out.append(f"chainParams.{k} {v!r} is not a positive integer")
+                elif k in cp and v > U64_MAX:
+                    out.append(f"chainParams.{k} {v} is above u64::MAX ({U64_MAX}); the node holds it in a u64")
             keep = profiles.get("profiles", {}).get(pid, {}).get("memberPruneRetain")
             uw = cp.get("undo_window")
             if isinstance(uw, int) and isinstance(keep, int) and uw > keep:
@@ -540,6 +551,40 @@ def filled_cut(cut: dict, values: dict, profiles: dict) -> dict:
     return out
 
 
+def chain_params_from_log(text: str) -> dict:
+    """chainParams from the node's "Genesis chain parameters: name=value,..." start-up line(s).
+    Exact integers (Python ints); refuses a log without the line, lines that differ, a missing,
+    unknown or repeated name, or a value that is not a decimal u64."""
+    ansi = re.compile(r"\x1b\[[0-9;]*m")
+    seen = []
+    for line in text.splitlines():
+        line = ansi.sub("", line)
+        i = line.find(CHAIN_PARAMS_LINE)
+        if i >= 0:
+            seen.append(line[i + len(CHAIN_PARAMS_LINE):].strip())
+    if not seen:
+        raise Refused(f"the node log has no '{CHAIN_PARAMS_LINE.strip()}' line; start the node build of "
+                      "chainRev on the cut's genesis and pass its log")
+    if len(set(seen)) != 1:
+        raise Refused(f"the node log's '{CHAIN_PARAMS_LINE.strip()}' lines differ ({len(set(seen))} "
+                      "different); pass the log of one node build")
+    out = {}
+    for pair in seen[0].split(","):
+        name, eq, val = pair.partition("=")
+        if not eq or not name:
+            raise Refused(f"'{pair}' in the node's chain parameters is not name=value")
+        if name in out:
+            raise Refused(f"the node's chain parameters name {name} twice")
+        if not re.fullmatch(r"[0-9]+", val) or int(val) > U64_MAX:
+            raise Refused(f"the node's chain parameter {name}={val} is not a decimal u64")
+        out[name] = int(val)
+    missing = [k for k in CHAIN_PARAMS if k not in out]
+    unknown = sorted(set(out) - set(CHAIN_PARAMS))
+    if missing or unknown:
+        raise Refused(f"the node's chain parameters are not this cut's set: missing {missing}, unknown {unknown}")
+    return {k: out[k] for k in CHAIN_PARAMS}
+
+
 def cmd_fill(a) -> None:
     root = Path(a.root)
     cut, profiles = load(root)
@@ -547,6 +592,17 @@ def cmd_fill(a) -> None:
         values = json.loads(Path(a.values).read_text())
     except (OSError, ValueError) as e:
         raise Refused(f"the values file cannot be read as JSON: {e}")
+    if a.chain_params_log:
+        try:
+            log = Path(a.chain_params_log).read_text(errors="replace")
+        except OSError as e:
+            raise Refused(f"the node log cannot be read: {e}")
+        logged = chain_params_from_log(log)
+        if isinstance(values, dict) and "chainParams" in values and values["chainParams"] != logged:
+            raise Refused("the values file's chainParams differ from the node log's line; the node's own "
+                          "line is the source, so drop chainParams from the values file or fix it")
+        if isinstance(values, dict):
+            values["chainParams"] = logged
     new = filled_cut(cut, values, profiles)
     if a.apply:
         errors = complete_problems(new, profiles)
@@ -754,6 +810,8 @@ def main() -> None:
     p.add_argument("--root", default=str(REPO))
     f = sub.add_parser("fill", help="write the genesis outputs (a JSON values file) into the cut")
     f.add_argument("--values", required=True, help="JSON object: cut values (and node.<target> pins)")
+    f.add_argument("--chain-params-log", help="a log of the node build of chainRev starting on the cut's "
+                   "genesis: chainParams are read from its 'Genesis chain parameters:' line")
     f.add_argument("--apply", action="store_true", help="then apply the cut, all or nothing")
     f.add_argument("--root", default=str(REPO))
     a = ap.parse_args()

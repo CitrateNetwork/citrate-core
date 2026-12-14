@@ -1,0 +1,225 @@
+{
+ "version": 1,
+ "release": "0.6.0",
+ "rc": "ddf530107d3fcc3434eff8fbeeb6142abf97b071",
+ "measured": "2026-12-13",
+ "about": "0.6.0 readiness record, final: published 2026-12-13T05:39Z from the release commit ddf53010 (release/v0.6.0 = RC2 c74843c9 + #1723, release tooling only). The gate reads NOT READY; the release shipped on the owner acceptances in \"final\". Every link keeps the commit it was measured at (never relabelled); links at c74843c9 read as stale revs against this RC. A line that is not green keeps its state; its note says why and which acceptance covers it.",
+ "lines": [
+  {
+   "id": "ratchets",
+   "title": "lq / ratchet green at the RC; BASELINE updated; no axis below lane start",
+   "state": "green",
+   "note": "lq / ratchet green on the #1716 merge group and on the main push of RC2; lq / record (workflow_run) recorded the main-push measurement. The ratchet refuses any axis below its floor. Links at c74843c9 are stale against the RC by rule: ddf53010 = c74843c9 + #1723 only (.github/workflows/release.yml, scripts/release-local.sh, scripts/release-local.test.mjs; git diff --name-only verified), so no app code changed. Owner accepted 2026-12-13T05:06Z: readiness links at c74843c9 (https://github.com/CitrateNetwork/citrate-core/pull/1702#issuecomment-7688004162).",
+   "evidence": [
+    {
+     "url": "https://github.com/CitrateNetwork/citrate-core/actions/runs/49041540567",
+     "rev": "c74843c9badb113360c96937d171ca53232afab1"
+    },
+    {
+     "url": "https://github.com/CitrateNetwork/citrate-core/actions/runs/49044161014",
+     "rev": "c74843c9badb113360c96937d171ca53232afab1"
+    },
+    {
+     "url": "https://github.com/CitrateNetwork/citrate-core/actions/runs/49046812487",
+     "rev": "c74843c9badb113360c96937d171ca53232afab1"
+    }
+   ]
+  },
+  {
+   "id": "tripwires",
+   "title": "no tripwire removed without a stricter replaced_by",
+   "state": "green",
+   "note": "lq / tripwires green on the #1716 merge group and on the main push of RC2. Links at c74843c9 are stale against the RC by rule: ddf53010 = c74843c9 + #1723 only (.github/workflows/release.yml, scripts/release-local.sh, scripts/release-local.test.mjs; git diff --name-only verified), so no app code changed. Owner accepted 2026-12-13T05:06Z: readiness links at c74843c9 (https://github.com/CitrateNetwork/citrate-core/pull/1702#issuecomment-7688004162).",
+   "evidence": [
+    {
+     "url": "https://github.com/CitrateNetwork/citrate-core/actions/runs/49041540503",
+     "rev": "c74843c9badb113360c96937d171ca53232afab1"
+    },
+    {
+     "url": "https://github.com/CitrateNetwork/citrate-core/actions/runs/49044160934",
+     "rev": "c74843c9badb113360c96937d171ca53232afab1"
+    }
+   ]
+  },
+  {
+   "id": "regression-suite",
+   "title": "regression suite green on the RC merge group",
+   "state": "green",
+   "note": "lq / regression green on RC2's merge group (#1716). Links at c74843c9 are stale against the RC by rule: ddf53010 = c74843c9 + #1723 only (.github/workflows/release.yml, scripts/release-local.sh, scripts/release-local.test.mjs; git diff --name-only verified), so no app code changed. Owner accepted 2026-12-13T05:06Z: readiness links at c74843c9 (https://github.com/CitrateNetwork/citrate-core/pull/1702#issuecomment-7688004162).",
+   "evidence": [
+    {
+     "url": "https://github.com/CitrateNetwork/citrate-core/actions/runs/49041540477",
+     "rev": "c74843c9badb113360c96937d171ca53232afab1"
+    }
+   ]
+  },
+  {
+   "id": "chain",
+   "title": "one chain rev on every OS; rules fingerprint equals the cut; agreement x86_64, aarch64, macOS; Rule 6 passed; manifest pins and drift-check green",
+   "state": "red",
+   "note": "Measured at RC2: one chain rev on every OS (node db6981ac668b, the same pins as RC1; the RC1..RC2 diff touches no chain pin); lq-chain-agreement green on the #1716 merge group; the macOS smoke and both Windows smokes of RC2 read chain 40204 and the soak genesis 0xe369690404ecbcaeeeca7e9706ee0398e25c8d35e49c9752ff3fa94fdcdff82e. Open: source-fingerprint.json, agreement-x86_64/aarch64.json and the Rule 6 bench for db6981ac668b (release/evidence/chain/db6981ac668b/EXCEPTION.md, #1695, bench at go-day J6), federation pins + drift-check (J6). Owner-accepted exception for the soak release: https://github.com/CitrateNetwork/citrate-core/issues/1703 (unchanged from RC1; the RC1..RC2 diff, #1704, #1706, #1716, touches none of it). Links at c74843c9 are stale against the RC by rule: ddf53010 = c74843c9 + #1723 only (.github/workflows/release.yml, scripts/release-local.sh, scripts/release-local.test.mjs; git diff --name-only verified), so no app code changed. Owner accepted 2026-12-12T16:42Z (#1703) and 2026-12-13T05:06Z (links at c74843c9) (https://github.com/CitrateNetwork/citrate-core/pull/1702#issuecomment-7688004162).",
+   "evidence": [
+    {
+     "url": "https://github.com/CitrateNetwork/citrate-core/actions/runs/49041540523",
+     "rev": "c74843c9badb113360c96937d171ca53232afab1"
+    },
+    {
+     "url": "https://github.com/CitrateNetwork/citrate-core/actions/runs/49044346203",
+     "rev": "c74843c9badb113360c96937d171ca53232afab1"
+    },
+    {
+     "url": "https://github.com/CitrateNetwork/citrate-core/actions/runs/49044343724/job/150873659199",
+     "rev": "c74843c9badb113360c96937d171ca53232afab1"
+    }
+   ]
+  },
+  {
+   "id": "tlc",
+   "title": "every core spec in CI green; sibling specs green",
+   "state": "pending",
+   "note": "Core: tla-models at RC2 green (dispatched on a temporary ref at c74843c9): all 16 core specs, 15 with EXPECT configs incl. SpendBudget, plus WebSigningBudget through its wrapper; src-tauri/formal is unchanged from RC1. Open: sibling specs at their own pinned revs. Owner-accepted exception for the soak release: https://github.com/CitrateNetwork/citrate-core/issues/1703 (unchanged from RC1; the RC1..RC2 diff, #1704, #1706, #1716, touches none of it). Links at c74843c9 are stale against the RC by rule: ddf53010 = c74843c9 + #1723 only (.github/workflows/release.yml, scripts/release-local.sh, scripts/release-local.test.mjs; git diff --name-only verified), so no app code changed. Owner accepted 2026-12-12T16:42Z (#1703) and 2026-12-13T05:06Z (links at c74843c9) (https://github.com/CitrateNetwork/citrate-core/pull/1702#issuecomment-7688004162).",
+   "evidence": [
+    {
+     "url": "https://github.com/CitrateNetwork/citrate-core/actions/runs/49052310835",
+     "rev": "c74843c9badb113360c96937d171ca53232afab1"
+    }
+   ]
+  },
+  {
+   "id": "packaged-acceptance",
+   "title": "acceptance on the RC's own packages, both Linux arches and macOS; 0.5.9 to 0.6.0 update e2e; #772, #765, #769 closed with root causes",
+   "state": "red",
+   "note": "All acceptance runs are green: macOS signed DMG c45fcd1a (built at ddf53010) passed every check in macos-acceptance 49065754910 (harness from acc/v0.6.0-rc2-signed-dmg @3314f6f8: entitlements, Developer ID, notarization, quit, reap, data locations, uninstall); Windows both smokes in one run at ddf53010 (49055439872); Linux x86_64 + aarch64 packaged acceptance and the 0.5.9 update at c74843c9 (49052312989, 49044343724). Still red on the line's own criterion: #772 and #765 are open (not closed with root causes). Closes when both are closed, or by owner acceptance. Links at c74843c9 are stale against the RC by rule: ddf53010 = c74843c9 + #1723 only (.github/workflows/release.yml, scripts/release-local.sh, scripts/release-local.test.mjs; git diff --name-only verified), so no app code changed. Owner accepted 2026-12-13T05:06Z: #772/#765 open (CI flakes) and links at c74843c9; 0.6.0 published (https://github.com/CitrateNetwork/citrate-core/pull/1702#issuecomment-7688004162).",
+   "evidence": [
+    {
+     "url": "https://github.com/CitrateNetwork/citrate-core/actions/runs/49065754910",
+     "rev": "ddf530107d3fcc3434eff8fbeeb6142abf97b071"
+    },
+    {
+     "url": "https://github.com/CitrateNetwork/citrate-core/actions/runs/49055439872",
+     "rev": "ddf530107d3fcc3434eff8fbeeb6142abf97b071"
+    },
+    {
+     "url": "https://github.com/CitrateNetwork/citrate-core/actions/runs/49052312989",
+     "rev": "c74843c9badb113360c96937d171ca53232afab1"
+    },
+    {
+     "url": "https://github.com/CitrateNetwork/citrate-core/actions/runs/49044343724",
+     "rev": "c74843c9badb113360c96937d171ca53232afab1"
+    }
+   ]
+  },
+  {
+   "id": "budgets",
+   "title": "size budgets within (or an owner-approved raise merged); perf budgets within",
+   "state": "red",
+   "note": "Measured at RC2: macOS size gate PASS, 0 over (dmg 627.5/700 MB, citrate-core 42.4/61.0, comms-member-daemon 9.8/13.0, node-agent 4.9/7.0). Open: Linux size rows and perf budgets (launch time, idle memory) not measured at the RC. Owner-accepted exception for the soak release: https://github.com/CitrateNetwork/citrate-core/issues/1703 (unchanged from RC1; the RC1..RC2 diff, #1704, #1706, #1716, touches none of it). Links at c74843c9 are stale against the RC by rule: ddf53010 = c74843c9 + #1723 only (.github/workflows/release.yml, scripts/release-local.sh, scripts/release-local.test.mjs; git diff --name-only verified), so no app code changed. Owner accepted 2026-12-12T16:42Z (#1703) and 2026-12-13T05:06Z (links at c74843c9) (https://github.com/CitrateNetwork/citrate-core/pull/1702#issuecomment-7688004162).",
+   "evidence": [
+    {
+     "url": "https://github.com/CitrateNetwork/citrate-core/actions/runs/49044343724",
+     "rev": "c74843c9badb113360c96937d171ca53232afab1"
+    }
+   ]
+  },
+  {
+   "id": "static-ratchets",
+   "title": "Rules 1, 5, 7, 8 green; locked builds",
+   "state": "pending",
+   "note": "Measured at RC2: the Rule 5 frontmatter axis in lq / ratchet (green); release builds pass --locked (release.yml, release-windows.yml, linux-x86_64-build.sh; RC2 x86_64 BUILD-OK on citrate-core-linux-build). Open: locked-builds rule #1059 and CI enforcement for Rules 1, 7 and 8. Owner-accepted exception for the soak release: https://github.com/CitrateNetwork/citrate-core/issues/1703 (unchanged from RC1; the RC1..RC2 diff, #1704, #1706, #1716, touches none of it). Links at c74843c9 are stale against the RC by rule: ddf53010 = c74843c9 + #1723 only (.github/workflows/release.yml, scripts/release-local.sh, scripts/release-local.test.mjs; git diff --name-only verified), so no app code changed. Owner accepted 2026-12-12T16:42Z (#1703) and 2026-12-13T05:06Z (links at c74843c9) (https://github.com/CitrateNetwork/citrate-core/pull/1702#issuecomment-7688004162).",
+   "evidence": [
+    {
+     "url": "https://github.com/CitrateNetwork/citrate-core/actions/runs/49044161014",
+     "rev": "c74843c9badb113360c96937d171ca53232afab1"
+    },
+    {
+     "url": "https://github.com/CitrateNetwork/citrate-core/actions/runs/49044343724",
+     "rev": "c74843c9badb113360c96937d171ca53232afab1"
+    },
+    {
+     "url": "https://github.com/CitrateNetwork/citrate-core/actions/runs/49044346203",
+     "rev": "c74843c9badb113360c96937d171ca53232afab1"
+    }
+   ]
+  },
+  {
+   "id": "review-records",
+   "title": "review records complete; every (P) WP owner-signed",
+   "state": "green",
+   "note": "Owner sign-off of the work packages, given at RC1 884082c3 (#1703), carried to this RC ddf53010 by owner decision 2026-12-13T04:27Z (swarm LOG; recorded on #1702). Recorded: https://github.com/CitrateNetwork/citrate-core/pull/1702#issuecomment-7688004162.",
+   "evidence": [
+    {
+     "url": "https://github.com/CitrateNetwork/citrate-core/pull/1702#issuecomment-7666281310",
+     "rev": "ddf530107d3fcc3434eff8fbeeb6142abf97b071"
+    }
+   ]
+  },
+  {
+   "id": "security-gates",
+   "title": "G-SEC items that apply to what ships; payouts stay off until gsec-owner",
+   "state": "green",
+   "note": "Owner sign-off of the payout flags as decided, given at RC1 884082c3 (#1703), carried to this RC ddf53010 by owner decision 2026-12-13T04:27Z (swarm LOG; recorded on #1702). Recorded: https://github.com/CitrateNetwork/citrate-core/pull/1702#issuecomment-7688004162.",
+   "evidence": [
+    {
+     "url": "https://github.com/CitrateNetwork/citrate-core/pull/1702#issuecomment-7666281310",
+     "rev": "ddf530107d3fcc3434eff8fbeeb6142abf97b071"
+    }
+   ]
+  },
+  {
+   "id": "data-migrations",
+   "title": "each one-way migration has a tested downgrade story (0.5.9 refuses cleanly, never deletes)",
+   "state": "red",
+   "note": "No downgrade test at RC2 for E15.4, E15.7 or E4.2 (downgrade is blocked in practice by the [critical] policy-min 0.6.0). Owner-accepted exception for the soak release: https://github.com/CitrateNetwork/citrate-core/issues/1703 (unchanged from RC1; the RC1..RC2 diff, #1704, #1706, #1716, touches none of it). Links at c74843c9 are stale against the RC by rule: ddf53010 = c74843c9 + #1723 only (.github/workflows/release.yml, scripts/release-local.sh, scripts/release-local.test.mjs; git diff --name-only verified), so no app code changed. Owner accepted 2026-12-12T16:42Z (#1703) (https://github.com/CitrateNetwork/citrate-core/pull/1702#issuecomment-7688004162).",
+   "evidence": []
+  },
+  {
+   "id": "canary",
+   "title": "canary passed on the owner's machines (soak window, agreement, no crash loop, HIC, deploy, group chat, model download, update check)",
+   "state": "pending",
+   "note": "Owner method 2026-12-12T17:57Z (CI macOS acceptance of the signed app + a Linux canary) passed: G3 Linux canary GO on the shipped bytes (built at c74843c9): sync 0-22563 with hash and stateRoot equal to rpc.citrate.ai at 8 heights, fingerprint 0x0f70712e and genesis 0xe369..f82e, update gate 21/0, sign-in verifier 66/0, Store and components not available (CDN 403, catalog PQ keys pinned #1671 so unsigned manifests are refused, MARKETPLACE_INSTALL off); macOS signed acceptance 49065754910. Not covered: the line's owner-machine items HIC, deploy, group chat, model download. Closes by owner acceptance of the substitute method, or those items on an owner machine. Links at c74843c9 are stale against the RC by rule: ddf53010 = c74843c9 + #1723 only (.github/workflows/release.yml, scripts/release-local.sh, scripts/release-local.test.mjs; git diff --name-only verified), so no app code changed. Owner accepted the substitute method 2026-12-12T17:57Z; it passed (G3 Linux canary GO, macOS signed acceptance 49065754910) and 0.6.0 published 2026-12-13T05:39Z (https://github.com/CitrateNetwork/citrate-core/pull/1702#issuecomment-7688004162).",
+   "evidence": [
+    {
+     "url": "https://github.com/CitrateNetwork/citrate-core/pull/1702#issuecomment-7666281310",
+     "rev": "c74843c9badb113360c96937d171ca53232afab1"
+    },
+    {
+     "url": "https://github.com/CitrateNetwork/citrate-core/actions/runs/49065754910",
+     "rev": "ddf530107d3fcc3434eff8fbeeb6142abf97b071"
+    }
+   ]
+  }
+ ],
+ "final": {
+  "status": "published",
+  "release": "0.6.0",
+  "releaseCommit": "ddf530107d3fcc3434eff8fbeeb6142abf97b071",
+  "appCodeCommit": "c74843c9badb113360c96937d171ca53232afab1",
+  "published": "2026-12-13T05:39Z",
+  "feedLatestJsonSha256": "704c750835fde8b49c50d603263171e36faf48fd017bceec81b545b48bd28b1f",
+  "gate": "readiness.mjs check --rc ddf53010: NOT READY (10 lines). 0.6.0 shipped on the owner acceptances below; no line was marked green by acceptance, and every link stays at the commit it was measured at.",
+  "acceptances": [
+   {
+    "at": "2026-12-12T16:42Z",
+    "what": "the F6 exceptions: chain, tlc, budgets, static-ratchets, data-migrations",
+    "source": "https://github.com/CitrateNetwork/citrate-core/issues/1703",
+    "record": "https://github.com/CitrateNetwork/citrate-core/pull/1702#issuecomment-7688004162"
+   },
+   {
+    "at": "2026-12-12T17:57Z",
+    "what": "canary: CI macOS acceptance of the signed app plus a Linux canary, in place of the separate-user Mac canary",
+    "source": "https://github.com/CitrateNetwork/citrate-core/pull/1702#issuecomment-7688004162",
+    "evidence": "https://github.com/CitrateNetwork/citrate-core/pull/1702#issuecomment-7666281310"
+   },
+   {
+    "at": "2026-12-13T04:27Z",
+    "what": "review-records and security-gates: the RC1 sign-offs carry to the release commit ddf53010",
+    "source": "https://github.com/CitrateNetwork/citrate-core/pull/1702#issuecomment-7688004162"
+   },
+   {
+    "at": "2026-12-13T05:06Z",
+    "what": "publish from ddf53010, accepting the readiness links at c74843c9 (the same app code; ddf53010 adds #1723's release tooling only) and #772/#765 open (CI flakes)",
+    "source": "https://github.com/CitrateNetwork/citrate-core/pull/1702#issuecomment-7688004162"
+   }
+  ]
+ }
+}
