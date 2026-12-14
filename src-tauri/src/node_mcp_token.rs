@@ -87,6 +87,33 @@ struct Inner {
     ephemeral: Vec<TokenRecord>,
     /// id → last use (Unix ms), this session only.
     last_used: std::collections::BTreeMap<String, u64>,
+    /// In-memory token id → SHA-256 of the holder value its first presenter sent
+    /// ([`TokenStore::holder_scope`]). Memory only; gone with the token.
+    holders: std::collections::BTreeMap<String, [u8; 32]>,
+}
+
+/// The label a caller gets when it presents an in-memory token without being its holder. It is
+/// never a label a token can be issued with ([`normalize_label`] is not involved: no token
+/// carries it), and it is not the built-in agent's, so nothing such a caller does is shown under
+/// the built-in agent's name.
+pub const OTHER_HOLDER_LABEL: &str = "Built-in agent token, presented by another process";
+
+/// How a presented holder value relates to a token ([`TokenStore::holder_scope`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum HolderScope {
+    /// A member-issued token: it is not bound to a holder.
+    NotBound,
+    /// The in-memory token's holder: its first presenter, which keeps the token's own scope.
+    Holder,
+    /// Anyone else presenting an in-memory token (another value, none, or a malformed one).
+    Other,
+}
+
+/// SHA-256 of a well-formed holder value (64 hex characters, either case), else `None`.
+fn holder_digest(presented: Option<&str>) -> Option<[u8; 32]> {
+    let mut raw = [0u8; 32];
+    hex::decode_to_slice(presented?.trim(), &mut raw).ok()?;
+    Some(Sha256::digest(raw).into())
 }
 
 /// The token store: the hashed records, optionally backed by a file.
@@ -163,6 +190,7 @@ impl TokenStore {
                 records: Vec::new(),
                 ephemeral: Vec::new(),
                 last_used: Default::default(),
+                holders: Default::default(),
             }),
         }
     }
@@ -181,6 +209,7 @@ impl TokenStore {
                 records,
                 ephemeral: Vec::new(),
                 last_used: Default::default(),
+                holders: Default::default(),
             }),
         }
     }
@@ -325,6 +354,54 @@ impl TokenStore {
         hit
     }
 
+    /// How `presented_holder` relates to token `id`. A member-issued token is never bound. An
+    /// in-memory token (the built-in agent's) is bound to the first well-formed holder value
+    /// presented with it: that presenter is its holder for the token's life, and every other
+    /// presenter (another value, none, or a malformed one) is [`HolderScope::Other`]. The holder
+    /// value is a per-process random the stdio shim draws and keeps in memory only
+    /// (`node_mcp_http::run_stdio_shim`); it is never in a file or the environment, where the
+    /// token itself has to be for the agent's MCP host to start the shim. Only its SHA-256 is
+    /// kept, compared in constant time.
+    pub fn holder_scope(&self, id: &str, presented_holder: Option<&str>) -> HolderScope {
+        let mut inner = self.lock();
+        if !inner.ephemeral.iter().any(|r| r.id == id) {
+            return HolderScope::NotBound;
+        }
+        let Some(digest) = holder_digest(presented_holder) else {
+            return HolderScope::Other;
+        };
+        match inner.holders.get(id) {
+            Some(bound) if ct_eq(bound, &digest) => HolderScope::Holder,
+            Some(_) => HolderScope::Other,
+            None => {
+                inner.holders.insert(id.to_string(), digest);
+                HolderScope::Holder
+            }
+        }
+    }
+
+    /// [`Self::verify`], then the holder rule: an in-memory token presented by anyone but its
+    /// holder is accepted as a read-only caller labelled [`OTHER_HOLDER_LABEL`]. So a copy of the
+    /// built-in agent's token has the read tools only, queues nothing for the member, and never
+    /// appears under the built-in agent's name. The holder, and every member-issued token, get
+    /// exactly what [`Self::verify`] answers.
+    pub fn verify_held(
+        &self,
+        presented: &str,
+        presented_holder: Option<&str>,
+        now_ms: u64,
+    ) -> Option<Authorized> {
+        let auth = self.verify(presented, now_ms)?;
+        Some(match self.holder_scope(&auth.id, presented_holder) {
+            HolderScope::NotBound | HolderScope::Holder => auth,
+            HolderScope::Other => Authorized {
+                id: auth.id,
+                label: OTHER_HOLDER_LABEL.to_string(),
+                read_only: true,
+            },
+        })
+    }
+
     /// One identity proof per live token for `nonce`: the server shows it holds the token a client
     /// is about to send, before the client sends it (see `node_mcp_http::run_stdio_shim`).
     /// In-memory tokens (Hermes's) are included: their holder checks the server the same way.
@@ -344,6 +421,7 @@ impl TokenStore {
         if let Some(i) = inner.ephemeral.iter().position(|r| r.id == id) {
             inner.ephemeral.remove(i);
             inner.last_used.remove(id);
+            inner.holders.remove(id);
             return Ok(true);
         }
         let before = inner.records.len();

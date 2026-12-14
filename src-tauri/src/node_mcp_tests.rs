@@ -2700,13 +2700,13 @@ fn hermes_token_over_http_without_the_hic_gate_queues_no_write() {
         .tokens
         .iter()
         .any(|t| t.label == label && !t.read_only));
-    let (st, hdrs, _) = http(sv.port, "POST", &[auth(&h), json_ct()], &init_body());
+    let (st, hdrs, _) = http(sv.port, "POST", &[auth(&h), json_ct(), holder(1)], &init_body());
     assert_eq!(st, 200);
     let sid = hdrs.get("mcp-session-id").cloned().unwrap_or_default();
     let (st, _, body) = http(
         sv.port,
         "POST",
-        &[auth(&h), json_ct(), ("Mcp-Session-Id", sid.clone())],
+        &[auth(&h), json_ct(), holder(1), ("Mcp-Session-Id", sid.clone())],
         &json!({"jsonrpc": "2.0", "id": 2, "method": "tools/call", "params": {"name": "pin_add", "arguments": {"cid": "bafyabc"}}}).to_string(),
     );
     assert_eq!(st, 200);
@@ -2718,7 +2718,7 @@ fn hermes_token_over_http_without_the_hic_gate_queues_no_write() {
     let (_, _, list) = http(
         sv.port,
         "POST",
-        &[auth(&h), json_ct(), ("Mcp-Session-Id", sid)],
+        &[auth(&h), json_ct(), holder(1), ("Mcp-Session-Id", sid)],
         &json!({"jsonrpc": "2.0", "id": 3, "method": "tools/list"}).to_string(),
     );
     assert!(list.contains("\"tx_propose\"") && list.contains("\"chain_head\""), "{list}");
