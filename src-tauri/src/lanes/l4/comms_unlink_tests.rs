@@ -3,11 +3,22 @@
 use super::tests::{key, sign, tmp_dir as tmp, vault};
 use super::*;
 
-const NOW: u64 = 1_796_000_000_000;
+/// The tests' clock: this machine's time, read once per test process, so every test in the file
+/// sees one "now" and no fixed value is written into a nonce. Every check below is relative to it.
+fn now() -> u64 {
+    static T: std::sync::OnceLock<u64> = std::sync::OnceLock::new();
+    *T.get_or_init(|| {
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_millis() as u64)
+            .expect("the clock is after 1970")
+    })
+}
 
 fn payload(wallet_seed: u8, comms: &str, at: u64, unlink: bool) -> CommsLinkPayload {
     let (sk, wallet) = key(wallet_seed);
-    let nonce = format!("{at}.{}", "cd".repeat(16));
+    // The production constructor: the issue time and fresh random bytes.
+    let nonce = fresh_nonce(at);
     let stmt = if unlink {
         unlink_statement(&wallet, comms, CHAIN_ID, &nonce)
     } else {
@@ -26,11 +37,12 @@ fn payload(wallet_seed: u8, comms: &str, at: u64, unlink: bool) -> CommsLinkPayl
 fn the_unlink_statement_is_the_owner_approved_text() {
     let (_, w) = key(1);
     let (_, c) = key(2);
-    let s = unlink_statement(&w, &c, CHAIN_ID, "1.ab");
+    let nonce = fresh_nonce(now());
+    let s = unlink_statement(&w, &c, CHAIN_ID, &nonce);
     assert_eq!(
         s,
         format!(
-            "Citrate group identity unlink\nWallet: 0x{w}\nGroup identity: 0x{c}\nChain: 40204\nNonce: 1.ab\n\nSigning ends the link between this wallet and this group identity. Your groups remove it and stop showing your verified handles for it. It moves nothing and is shared only with your groups."
+            "Citrate group identity unlink\nWallet: 0x{w}\nGroup identity: 0x{c}\nChain: 40204\nNonce: {nonce}\n\nSigning ends the link between this wallet and this group identity. Your groups remove it and stop showing your verified handles for it. It moves nothing and is shared only with your groups."
         )
     );
 }
@@ -39,8 +51,9 @@ fn the_unlink_statement_is_the_owner_approved_text() {
 fn link_and_unlink_differ_in_their_first_line_and_never_cross_verify() {
     let (_, w) = key(1);
     let (_, c) = key(2);
-    let link = link_statement(&w, &c, CHAIN_ID, "1.ab");
-    let unlink = unlink_statement(&w, &c, CHAIN_ID, "1.ab");
+    let nonce = fresh_nonce(now());
+    let link = link_statement(&w, &c, CHAIN_ID, &nonce);
+    let unlink = unlink_statement(&w, &c, CHAIN_ID, &nonce);
     assert_eq!(link.lines().next(), Some("Citrate group identity link"));
     assert_eq!(unlink.lines().next(), Some("Citrate group identity unlink"));
     assert_eq!(
@@ -50,11 +63,11 @@ fn link_and_unlink_differ_in_their_first_line_and_never_cross_verify() {
 
     let (_, comms) = key(2);
     let store = LinkStore::new(tmp("cross"));
-    let as_link = payload(1, &comms, NOW, false);
-    let as_unlink = payload(1, &comms, NOW + 1, true);
+    let as_link = payload(1, &comms, now(), false);
+    let as_unlink = payload(1, &comms, now() + 1, true);
     // A link signature is refused as an unlink, and an unlink signature as a link.
-    assert_eq!(store.ingest_unlink(&comms, &as_link, NOW), Ok(false));
-    assert_eq!(store.ingest(&comms, &as_unlink, NOW + 1), Ok(false));
+    assert_eq!(store.ingest_unlink(&comms, &as_link, now()), Ok(false));
+    assert_eq!(store.ingest(&comms, &as_unlink, now() + 1), Ok(false));
     assert_eq!(store.wallet_for(&comms), None);
 }
 
@@ -62,23 +75,23 @@ fn link_and_unlink_differ_in_their_first_line_and_never_cross_verify() {
 fn a_verified_unlink_removes_the_link_and_refuses_older_links() {
     let (_, comms) = key(2);
     let store = LinkStore::new(tmp("remove"));
-    let link = payload(1, &comms, NOW, false);
-    assert_eq!(store.ingest(&comms, &link, NOW), Ok(true));
+    let link = payload(1, &comms, now(), false);
+    assert_eq!(store.ingest(&comms, &link, now()), Ok(true));
     let (_, wallet) = key(1);
     assert_eq!(store.wallet_for(&comms).as_deref(), Some(wallet.as_str()));
 
-    let unlink = payload(1, &comms, NOW + 10, true);
-    assert_eq!(store.ingest_unlink(&comms, &unlink, NOW + 10), Ok(true));
+    let unlink = payload(1, &comms, now() + 10, true);
+    assert_eq!(store.ingest_unlink(&comms, &unlink, now() + 10), Ok(true));
     assert_eq!(store.wallet_for(&comms), None, "the link is removed");
     // The same link again, or any link issued at or before the unlink, is refused.
-    assert_eq!(store.ingest(&comms, &link, NOW + 11), Ok(false));
+    assert_eq!(store.ingest(&comms, &link, now() + 11), Ok(false));
     assert_eq!(
-        store.ingest(&comms, &payload(1, &comms, NOW + 10, false), NOW + 11),
+        store.ingest(&comms, &payload(1, &comms, now() + 10, false), now() + 11),
         Ok(false)
     );
     // A newer link (a deliberate re-link) is accepted again.
     assert_eq!(
-        store.ingest(&comms, &payload(1, &comms, NOW + 20, false), NOW + 20),
+        store.ingest(&comms, &payload(1, &comms, now() + 20, false), now() + 20),
         Ok(true)
     );
     assert!(store.wallet_for(&comms).is_some());
@@ -89,11 +102,11 @@ fn an_unlink_older_than_the_held_link_changes_nothing() {
     let (_, comms) = key(2);
     let store = LinkStore::new(tmp("older"));
     assert_eq!(
-        store.ingest(&comms, &payload(1, &comms, NOW + 50, false), NOW + 50),
+        store.ingest(&comms, &payload(1, &comms, now() + 50, false), now() + 50),
         Ok(true)
     );
     assert_eq!(
-        store.ingest_unlink(&comms, &payload(1, &comms, NOW, true), NOW + 51),
+        store.ingest_unlink(&comms, &payload(1, &comms, now(), true), now() + 51),
         Ok(true)
     );
     assert!(store.wallet_for(&comms).is_some(), "the newer link stands");
@@ -105,26 +118,26 @@ fn an_unlink_must_come_from_its_group_identity_and_recover_its_wallet() {
     let (_, other) = key(3);
     let store = LinkStore::new(tmp("checks"));
     assert_eq!(
-        store.ingest(&comms, &payload(1, &comms, NOW, false), NOW),
+        store.ingest(&comms, &payload(1, &comms, now(), false), now()),
         Ok(true)
     );
-    let unlink = payload(1, &comms, NOW + 10, true);
+    let unlink = payload(1, &comms, now() + 10, true);
     assert_eq!(
-        store.ingest_unlink(&other, &unlink, NOW + 10),
+        store.ingest_unlink(&other, &unlink, now() + 10),
         Ok(false),
         "sender must be the group identity"
     );
     let mut forged = unlink.clone();
     forged.wallet = format!("0x{}", key(4).1);
     assert_eq!(
-        store.ingest_unlink(&comms, &forged, NOW + 10),
+        store.ingest_unlink(&comms, &forged, now() + 10),
         Ok(false),
         "signature must recover the wallet"
     );
-    let mut far = payload(1, &comms, NOW + FUTURE_BOUND_MS + 60_000, true);
+    let mut far = payload(1, &comms, now() + FUTURE_BOUND_MS + 60_000, true);
     far.chain_id = CHAIN_ID;
     assert_eq!(
-        store.ingest_unlink(&comms, &far, NOW),
+        store.ingest_unlink(&comms, &far, now()),
         Ok(false),
         "future bound"
     );
@@ -139,10 +152,10 @@ fn the_member_signs_an_unlink_through_the_ceremony_and_stops_sharing_the_link() 
     let store = LinkStore::new(tmp("own"));
     let (_, comms) = key(2);
     let wallet = crate::wallet::address(&v).unwrap().address;
-    let view = request_link(&ceremony, &pending, &wallet, &comms, NOW).unwrap();
+    let view = request_link(&ceremony, &pending, &wallet, &comms, now()).unwrap();
     approve_link(&ceremony, &v, &pending, &store, &view.id, false).unwrap();
 
-    let uv = request_unlink(&ceremony, &pending, &wallet, &comms, NOW + 5).unwrap();
+    let uv = request_unlink(&ceremony, &pending, &wallet, &comms, now() + 5).unwrap();
     let shown = pending.statement(&uv.id).unwrap();
     assert!(
         shown.starts_with("Citrate group identity unlink\n"),
@@ -163,7 +176,7 @@ fn the_member_signs_an_unlink_through_the_ceremony_and_stops_sharing_the_link() 
     // A peer that held the link drops it on the unlink.
     let peer = LinkStore::new(tmp("peer"));
     assert_eq!(store.own_unlink().unwrap(), Some(u.clone()));
-    assert_eq!(peer.ingest_unlink(&comms, &u, NOW + 6), Ok(true));
+    assert_eq!(peer.ingest_unlink(&comms, &u, now() + 6), Ok(true));
     // A link approval id is not an unlink approval id, and the reverse.
     assert!(approve_unlink(&ceremony, &v, &pending, &store, &view.id, false).is_err());
 }
@@ -174,7 +187,7 @@ fn erase_removes_the_unlink_files_too() {
     let store = LinkStore::new(&dir);
     let (_, comms) = key(2);
     assert_eq!(
-        store.ingest_unlink(&comms, &payload(1, &comms, NOW, true), NOW),
+        store.ingest_unlink(&comms, &payload(1, &comms, now(), true), now()),
         Ok(true)
     );
     store.erase().unwrap();
@@ -191,8 +204,8 @@ fn sign_out_closes_open_requests_under_the_files_lock() {
     let store = LinkStore::new(tmp("signout"));
     let (_, comms) = key(2);
     let (_, wallet) = key(1);
-    let a = request_link(&ceremony, &pending, &wallet, &comms, NOW).unwrap();
-    let b = request_unlink(&ceremony, &pending, &wallet, &comms, NOW).unwrap();
+    let a = request_link(&ceremony, &pending, &wallet, &comms, now()).unwrap();
+    let b = request_unlink(&ceremony, &pending, &wallet, &comms, now()).unwrap();
     assert!(pending.take(&a.id), "an open request is taken once");
     assert!(!pending.take(&a.id));
     store.erase_signed_out(&pending).unwrap();
@@ -211,7 +224,7 @@ fn an_approval_whose_request_was_closed_keeps_nothing() {
     let store = LinkStore::new(tmp("late"));
     let (_, comms) = key(2);
     let wallet = crate::wallet::address(&v).unwrap().address;
-    let view = request_link(&ceremony, &pending, &wallet, &comms, NOW).unwrap();
+    let view = request_link(&ceremony, &pending, &wallet, &comms, now()).unwrap();
     store.erase_signed_out(&pending).unwrap();
     assert!(approve_link(&ceremony, &v, &pending, &store, &view.id, false).is_err());
     assert_eq!(store.own(), Ok(None));
