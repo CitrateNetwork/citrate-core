@@ -1708,3 +1708,98 @@ fn passphrase_kdf_rejects_a_too_short_salt() {
     // argon2 requires >= 8 salt bytes; the error is a clean Err, never a panic.
     assert!(derive_passphrase_key(b"pass", &[0u8; 4]).is_err());
 }
+
+// ----- auto_unlock_scoped (L0-WP29): open for one piece of work, then lock again ---------
+
+#[test]
+fn scoped_unlock_locks_a_vault_it_found_locked() {
+    let (v, _fake, _p) = vault(30);
+    v.ensure_auto_unlocked().unwrap();
+    v.put("note", &mut b"x".to_vec()).unwrap();
+    v.lock();
+    {
+        let _open = v.auto_unlock_scoped().expect("device-bound unlock");
+        assert!(v.is_unlocked());
+        assert_eq!(v.custody_get("note").unwrap().as_slice(), b"x");
+    }
+    assert!(!v.is_unlocked(), "locked again when the scope ends");
+    assert!(v.custody_get("note").is_err());
+}
+
+#[test]
+fn scoped_unlock_leaves_an_open_vault_open() {
+    let (v, _fake, _p) = vault(30);
+    v.ensure_auto_unlocked().unwrap();
+    drop(v.auto_unlock_scoped().unwrap());
+    assert!(v.is_unlocked(), "the caller who opened it still has it");
+}
+
+#[test]
+fn scoped_unlock_stays_open_for_a_caller_who_asked_meanwhile() {
+    let (v, _fake, _p) = vault(30);
+    v.ensure_auto_unlocked().unwrap();
+    v.lock();
+    let scope = v.auto_unlock_scoped().unwrap();
+    // Settings "Unlock", or any command that needs the wallet, arrives during the scope.
+    v.ensure_auto_unlocked().unwrap();
+    drop(scope);
+    assert!(v.is_unlocked(), "the other caller's vault is not locked under them");
+}
+
+#[test]
+fn scoped_unlock_overlapping_scopes_lock_when_the_last_one_ends() {
+    let (v, _fake, _p) = vault(30);
+    v.ensure_auto_unlocked().unwrap();
+    v.lock();
+    let first = v.auto_unlock_scoped().unwrap();
+    let second = v.auto_unlock_scoped().unwrap();
+    drop(first);
+    assert!(v.is_unlocked(), "the second scope is still working");
+    drop(second);
+    assert!(!v.is_unlocked());
+}
+
+#[test]
+fn scoped_unlock_a_stale_guard_does_not_lock_a_later_session() {
+    let (v, _fake, _p) = vault(30);
+    v.ensure_auto_unlocked().unwrap();
+    v.lock();
+    let old = v.auto_unlock_scoped().unwrap();
+    v.lock(); // the member locked the vault by hand
+    let new = v.auto_unlock_scoped().unwrap();
+    drop(old);
+    assert!(v.is_unlocked(), "the old guard has no claim on the new session");
+    drop(new);
+    assert!(!v.is_unlocked());
+}
+
+#[test]
+fn scoped_unlock_fails_closed_like_the_device_unlock() {
+    let (v, fake, _p) = vault(30);
+    v.ensure_auto_unlocked().unwrap();
+    v.lock();
+    // The device passphrase is gone (keychain reset): no scope, no session.
+    fake.delete(KEYRING_AUTO_PASSPHRASE_ACCOUNT).unwrap();
+    assert!(v.auto_unlock_scoped().is_err());
+    assert!(!v.is_unlocked());
+}
+
+#[test]
+fn scoped_unlock_concurrent_request_during_the_open_keeps_the_vault() {
+    // Many rounds of a scope racing a plain request: whichever order they land in, the caller
+    // that asked for the vault must find it open after the scope is gone.
+    let (v, _fake, _p) = vault(30);
+    v.ensure_auto_unlocked().unwrap();
+    let v = std::sync::Arc::new(v);
+    for _ in 0..4 {
+        v.lock();
+        let (a, b) = (v.clone(), v.clone());
+        let scope = std::thread::spawn(move || drop(a.auto_unlock_scoped().unwrap()));
+        let asker = std::thread::spawn(move || b.ensure_auto_unlocked().unwrap());
+        asker.join().unwrap();
+        scope.join().unwrap();
+        // Either the asker's request was seen and the vault is open, or the scope finished and
+        // locked before the asker began, in which case the asker opened it again itself.
+        assert!(v.is_unlocked());
+    }
+}
