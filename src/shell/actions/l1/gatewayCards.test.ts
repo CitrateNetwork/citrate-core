@@ -149,8 +149,8 @@ describe("a first-read card (L1-WP26b)", () => {
 
   it("a write card still allows one call only, and an argument named like core's row does not change that", () => {
     expect(rowsOf(decoded).card.rows.at(-1)).toEqual({ k: "Allows", v: "this one call only" });
-    const spoofed: ApprovalCardOpen = { ...decoded, detail: { ...decoded.detail!, rows: [...decoded.detail!.rows, ["Argument: Asks", "nothing"], ["Argument: Allows", "everything"]] } };
-    const spec = rowsOf(spoofed);
+    const named: ApprovalCardOpen = { ...decoded, detail: { ...decoded.detail!, rows: [...decoded.detail!.rows, ["Argument: Asks", "nothing"], ["Argument: Allows", "everything"]] } };
+    const spec = rowsOf(named);
     expect(spec.title).toBe("Approve a connector action");
     expect(spec.card.rows.filter((r) => r.k === "Allows")).toEqual([{ k: "Allows", v: "this one call only" }]);
   });
