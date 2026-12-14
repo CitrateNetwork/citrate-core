@@ -902,8 +902,8 @@ fn a_removal_that_was_called_off_leaves_the_history_open() {
     let kr = MemKeyring::default();
     let s = GroupsHistoryStore::new(&dir, &kr);
     s.append(G1, vec![msg("m1", SECRET, 10)]).unwrap();
-    s.mark_removal_owed().unwrap();
-    s.clear_removal_owed().unwrap();
+    let already = s.mark_removal_owed().unwrap();
+    s.cancel_removal(already).unwrap();
     assert_eq!(all(&s, G1).len(), 1);
     assert_eq!(s.settle_removal(), Ok(false));
     assert_eq!(
@@ -923,9 +923,10 @@ fn the_same_member_signing_in_again_keeps_the_history() {
     let again = GroupsHistoryStore::new(&dir, &kr);
     assert_eq!(again.claim(MEMBER_A), Ok(Claim::Kept));
     assert_eq!(all(&again, G1).len(), 1);
-    // The member's id is not written to disk as it is.
-    let record = std::fs::read(dir.join("member")).unwrap();
+    // The member's id is not kept as it is, and not in the folder at all.
+    let record = kr.get(MEMBER_ACCOUNT).unwrap().unwrap();
     assert!(!contains(&record, MEMBER_A.as_bytes()));
+    assert!(!dir.join("member").exists());
 }
 
 #[test]
@@ -987,7 +988,7 @@ fn a_member_record_that_cannot_be_read_as_one_is_another_member() {
     let s = GroupsHistoryStore::new(&dir, &kr);
     assert_eq!(s.claim(MEMBER_A), Ok(Claim::Kept));
     s.append(G1, vec![msg("m1", SECRET, 10)]).unwrap();
-    std::fs::write(dir.join("member"), b"not a member record").unwrap();
+    kr.set(MEMBER_ACCOUNT, b"not a member record").unwrap();
     assert_eq!(s.claim(MEMBER_A), Ok(Claim::RemovedOtherMember));
     assert!(all(&s, G1).is_empty());
 }
@@ -1012,6 +1013,7 @@ fn a_claim_needs_a_member() {
     assert!(s.claim("").is_err());
     assert!(s.claim(&"x".repeat(MAX_ID_BYTES + 1)).is_err());
     assert!(!dir.join("member").exists());
+    assert!(kr.get(MEMBER_ACCOUNT).unwrap().is_none());
 }
 
 #[test]
@@ -1023,6 +1025,7 @@ fn erase_all_forgets_whose_history_it_was() {
     s.append(G1, vec![msg("m1", SECRET, 10)]).unwrap();
     s.erase(None).unwrap();
     assert!(!dir.join("member").exists());
+    assert!(kr.get(MEMBER_ACCOUNT).unwrap().is_none());
     assert_eq!(
         s.claim(MEMBER_B),
         Ok(Claim::Kept),
@@ -1051,4 +1054,222 @@ fn the_session_gate_is_closed_until_a_member_claims_and_while_a_removal_runs() {
     gate.begin_removal();
     gate.cancel_removal();
     assert!(!gate.is_open());
+}
+
+// ---- L4-WP08g, second review round: the two facts that decide who may read (a removal is owed;
+// whose history it is) are held with the key in the OS keyring, the owed record on disk as well,
+// and a record on disk that was removed or changed never opens the history. Red first. ----
+
+/// Member A signed in, kept one message, and signed out; the removal failed (the keychain refused
+/// the delete). It is owed, and the key and the file are still there.
+fn a_sign_out_whose_removal_failed(dir: &Path, kr: &FlakyKeyring) {
+    let s = GroupsHistoryStore::new(dir, kr);
+    assert_eq!(s.claim(MEMBER_A), Ok(Claim::Kept));
+    s.append(G1, vec![msg("m1", SECRET, 10)]).unwrap();
+    s.mark_removal_owed().unwrap();
+    *kr.fail_delete.lock().unwrap() = true;
+    assert!(s.erase(None).is_err());
+    assert!(kr.inner.raw().is_some() && file(dir, G1).exists());
+    assert!(s.load(G1, None, 10).is_err());
+}
+
+/// What a member can read of G1 after a claim; empty when the store refuses.
+fn readable(s: &GroupsHistoryStore<'_>) -> Vec<String> {
+    s.load(G1, None, MAX_PAGE)
+        .map(|p| p.messages.into_iter().map(|m| m.body).collect())
+        .unwrap_or_default()
+}
+
+#[test]
+fn an_owed_removal_whose_disk_record_was_removed_is_still_owed() {
+    let dir = tmp("so4-h1");
+    let kr = FlakyKeyring::default();
+    a_sign_out_whose_removal_failed(&dir, &kr);
+    std::fs::remove_file(owed(&dir)).unwrap();
+    let again = GroupsHistoryStore::new(&dir, &kr);
+    assert!(again.load(G1, None, 10).is_err(), "still closed");
+    assert_eq!(again.settle_removal(), Ok(true));
+    assert_eq!(again.claim(MEMBER_A), Ok(Claim::Kept));
+    assert!(readable(&again).is_empty());
+    assert!(kr.inner.raw().is_none() && !file(&dir, G1).exists());
+}
+
+#[test]
+fn an_owed_removal_is_finished_for_the_next_member_whatever_is_left_on_disk() {
+    let dir = tmp("so4-h2");
+    let kr = FlakyKeyring::default();
+    a_sign_out_whose_removal_failed(&dir, &kr);
+    std::fs::remove_file(owed(&dir)).unwrap();
+    let _ = std::fs::remove_file(dir.join("member"));
+    let again = GroupsHistoryStore::new(&dir, &kr);
+    assert_eq!(again.claim(MEMBER_B), Ok(Claim::RemovedOwed));
+    assert!(readable(&again).is_empty());
+    assert!(!file(&dir, G1).exists());
+}
+
+#[test]
+fn whose_history_it_is_does_not_depend_on_a_file_on_disk() {
+    // A session that ended by itself: nothing removed, nothing owed.
+    let dir = tmp("so4-h3");
+    let kr = MemKeyring::default();
+    let s = GroupsHistoryStore::new(&dir, &kr);
+    assert_eq!(s.claim(MEMBER_A), Ok(Claim::Kept));
+    s.append(G1, vec![msg("m1", SECRET, 10)]).unwrap();
+    assert!(
+        !dir.join("member").exists(),
+        "the member is not recorded in the folder"
+    );
+    let _ = std::fs::remove_file(dir.join("member"));
+    let again = GroupsHistoryStore::new(&dir, &kr);
+    assert_eq!(again.claim(MEMBER_B), Ok(Claim::RemovedOtherMember));
+    assert!(readable(&again).is_empty());
+}
+
+#[test]
+fn a_member_file_written_into_the_folder_changes_nothing() {
+    let dir = tmp("so4-h4");
+    let kr = MemKeyring::default();
+    let s = GroupsHistoryStore::new(&dir, &kr);
+    assert_eq!(s.claim(MEMBER_A), Ok(Claim::Kept));
+    s.append(G1, vec![msg("m1", SECRET, 10)]).unwrap();
+    // Whatever is put there, by anyone who can write the folder, is not read.
+    std::fs::write(dir.join("member"), member_tag(MEMBER_B)).unwrap();
+    let again = GroupsHistoryStore::new(&dir, &kr);
+    assert_eq!(again.claim(MEMBER_B), Ok(Claim::RemovedOtherMember));
+    assert!(readable(&again).is_empty());
+    assert!(!dir.join("member").exists(), "and the stray file is gone");
+}
+
+#[cfg(unix)]
+#[test]
+fn a_link_in_place_of_the_owed_record_counts_as_owed() {
+    let dir = tmp("so4-h5");
+    let kr = MemKeyring::default();
+    let s = GroupsHistoryStore::new(&dir, &kr);
+    assert_eq!(s.claim(MEMBER_A), Ok(Claim::Kept));
+    s.append(G1, vec![msg("m1", SECRET, 10)]).unwrap();
+    // No removal was begun; a link to nothing sits where the record goes.
+    std::os::unix::fs::symlink(dir.join("no-such-file"), owed(&dir)).unwrap();
+    assert!(s.load(G1, None, 10).is_err(), "closed, never read as not owed");
+    assert_eq!(s.settle_removal(), Ok(true));
+    assert!(std::fs::symlink_metadata(owed(&dir)).is_err());
+    assert!(kr.raw().is_none() && !file(&dir, G1).exists());
+}
+
+#[test]
+fn a_removal_owed_on_disk_only_is_owed() {
+    // The keychain could not be reached when the removal began: the disk record alone holds it.
+    let dir = tmp("so4-disk-only");
+    let kr = MemKeyring::default();
+    let s = GroupsHistoryStore::new(&dir, &kr);
+    assert_eq!(s.claim(MEMBER_A), Ok(Claim::Kept));
+    s.append(G1, vec![msg("m1", SECRET, 10)]).unwrap();
+    assert_eq!(s.mark_removal_owed(), Ok(false));
+    kr.delete(OWED_ACCOUNT).unwrap();
+    assert!(s.load(G1, None, 10).is_err());
+    assert_eq!(s.settle_removal(), Ok(true));
+    assert!(readable(&s).is_empty() && !owed(&dir).exists());
+}
+
+#[test]
+fn beginning_a_removal_says_whether_one_was_already_owed() {
+    let dir = tmp("so4-already");
+    let kr = MemKeyring::default();
+    let s = GroupsHistoryStore::new(&dir, &kr);
+    assert_eq!(s.mark_removal_owed(), Ok(false));
+    assert_eq!(s.mark_removal_owed(), Ok(true));
+    // Also when only one of the two records is left.
+    std::fs::remove_file(owed(&dir)).unwrap();
+    assert_eq!(s.mark_removal_owed(), Ok(true));
+    assert!(owed(&dir).exists(), "and both records are written again");
+}
+
+#[test]
+fn a_removal_begins_when_only_the_disk_record_can_be_written() {
+    let dir = tmp("so4-dead-keyring");
+    let s = GroupsHistoryStore::new(&dir, &DeadKeyring);
+    assert!(s.mark_removal_owed().is_ok());
+    assert!(owed(&dir).exists());
+    assert!(s.load(G1, None, 10).is_err());
+}
+
+#[test]
+fn everything_is_gone_only_when_the_keyring_holds_no_key_member_or_owed_record() {
+    let dir = tmp("so4-all-gone");
+    let kr = MemKeyring::default();
+    let s = GroupsHistoryStore::new(&dir, &kr);
+    assert_eq!(s.claim(MEMBER_A), Ok(Claim::Kept));
+    s.append(G1, vec![msg("m1", SECRET, 10)]).unwrap();
+    assert!(kr.get(MEMBER_ACCOUNT).unwrap().is_some());
+    s.mark_removal_owed().unwrap();
+    assert!(kr.get(OWED_ACCOUNT).unwrap().is_some());
+    assert_eq!(s.settle_removal(), Ok(true));
+    for account in [KEY_ACCOUNT, MEMBER_ACCOUNT, OWED_ACCOUNT] {
+        assert!(kr.get(account).unwrap().is_none(), "{account} is gone");
+    }
+    assert!(!owed(&dir).exists());
+}
+
+#[test]
+fn a_removal_called_off_never_clears_one_owed_from_an_earlier_sign_out() {
+    let dir = tmp("so5-h8");
+    let kr = FlakyKeyring::default();
+    a_sign_out_whose_removal_failed(&dir, &kr);
+    // The next start: A signs in, the claim tries the owed removal and it fails again.
+    let again = GroupsHistoryStore::new(&dir, &kr);
+    *kr.fail_delete.lock().unwrap() = true;
+    assert!(again.claim(MEMBER_A).is_err());
+    // A signs out again; the session end is reported as failed, so this removal is called off.
+    let already = again.mark_removal_owed().unwrap();
+    assert!(already, "one was owed before this sign-out began");
+    again.cancel_removal(already).unwrap();
+    assert!(owed(&dir).exists(), "what was owed before is still owed");
+    assert!(again.load(G1, None, 10).is_err());
+    assert_eq!(again.claim(MEMBER_A), Ok(Claim::RemovedOwed));
+    assert!(readable(&again).is_empty());
+}
+
+#[test]
+fn a_removal_called_off_clears_the_records_it_wrote() {
+    let dir = tmp("so5-cancel-own");
+    let kr = MemKeyring::default();
+    let s = GroupsHistoryStore::new(&dir, &kr);
+    assert_eq!(s.claim(MEMBER_A), Ok(Claim::Kept));
+    s.append(G1, vec![msg("m1", SECRET, 10)]).unwrap();
+    let already = s.mark_removal_owed().unwrap();
+    assert!(!already);
+    s.cancel_removal(already).unwrap();
+    assert!(!owed(&dir).exists() && kr.get(OWED_ACCOUNT).unwrap().is_none());
+    assert_eq!(s.claim(MEMBER_A), Ok(Claim::Kept));
+    assert_eq!(readable(&s), vec![SECRET.to_string()]);
+}
+
+#[test]
+fn the_gate_remembers_a_removal_owed_before_this_one_began() {
+    let gate = SessionGate::new();
+    gate.open();
+    gate.begin_removal();
+    gate.note_already_owed(true);
+    assert!(gate.already_owed());
+    gate.cancel_removal();
+    assert!(!gate.is_open(), "an earlier owed removal keeps it closed");
+    // A removal that was not owed before: calling it off opens it as it was.
+    gate.open();
+    gate.begin_removal();
+    gate.note_already_owed(false);
+    assert!(!gate.already_owed());
+    gate.cancel_removal();
+    assert!(gate.is_open());
+}
+
+#[test]
+fn reads_and_writes_are_refused_by_flag_and_by_gate_and_removals_never_are() {
+    // gated, flag on, gate open
+    assert!(command_refusal(true, true, true).is_none());
+    assert!(command_refusal(true, false, true).is_some_and(|m| m.contains(FLAG)));
+    assert_eq!(command_refusal(true, true, false).as_deref(), Some(NOT_CLAIMED));
+    assert!(command_refusal(true, false, false).is_some());
+    for (flag, gate) in [(true, true), (true, false), (false, true), (false, false)] {
+        assert!(command_refusal(false, flag, gate).is_none());
+    }
 }
