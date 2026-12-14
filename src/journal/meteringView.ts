@@ -70,9 +70,14 @@ export interface AnchorCard {
   decoded: { action: string; cost: string; destination: string };
 }
 
+/** The anchor cannot be turned on: the network admits none, or no registry is pinned. */
+export function anchorUnavailable(gate: ChainStatus["anchor"]["gate"]): boolean {
+  return gate === "not_on_network" || gate === "not_deployed";
+}
+
 export interface ChainStatus {
   anchor: {
-    gate: "not_deployed" | "off" | "ready";
+    gate: "not_on_network" | "not_deployed" | "off" | "ready";
     statusLine: string;
     registry: string | null;
     enabled: boolean;
