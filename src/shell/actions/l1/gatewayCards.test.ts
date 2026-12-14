@@ -1,13 +1,13 @@
 // L1-WP26a: the approval card for a gateway connector tool call.
 import { describe, it, expect, vi } from "vitest";
 import type { ApprovalCardOpen } from "../../../bridge/lanes/l1";
-import { RAW_ACK_TITLE, RAW_TITLE, decideGatewayCard, gatewayCardSpec, gatewayCardWatcher, type GatewayCardDeps } from "./gatewayCards";
+import { FIRST_READ_TITLE, RAW_ACK_TITLE, RAW_TITLE, decideGatewayCard, gatewayCardSpec, gatewayCardWatcher, type GatewayCardDeps } from "./gatewayCards";
 
 const decoded: ApprovalCardOpen = {
   cardId: "ap-1",
   sessionId: "goose:s1",
   route: "control",
-  summary: "goose: Create an issue (github) (every connector write asks)",
+  summary: "goose: Create an issue (github) (this call always asks)",
   expiresAtMs: 1,
   detail: {
     rows: [
@@ -15,7 +15,7 @@ const decoded: ApprovalCardOpen = {
       ["Tool", "github__create_issue"],
       ["Kind", "write (changes something in the service)"],
       ["Sends to", "api.github.com"],
-      ["title", "Crash on start"],
+      ["Argument: title", "Crash on start"],
     ],
     raw: null,
     requiresRawAck: false,
@@ -52,7 +52,7 @@ describe("the gateway connector card", () => {
     expect(row("Connector")).toBe("native:github");
     expect(row("Tool")).toBe("github__create_issue");
     expect(row("Sends to")).toBe("api.github.com");
-    expect(row("title")).toBe("Crash on start");
+    expect(row("Argument: title")).toBe("Crash on start");
     expect(row("Allows")).toBe("this one call only");
   });
 
@@ -118,5 +118,40 @@ describe("the gateway connector card", () => {
     await new Promise((r) => setTimeout(r, 0));
     expect(ask).toHaveBeenCalledTimes(1);
     expect(f.decided).toEqual([["ap-1", true, undefined]]);
+  });
+});
+
+describe("a first-read card (L1-WP26b)", () => {
+  const firstRead: ApprovalCardOpen = {
+    ...decoded,
+    cardId: "ap-3",
+    summary: "goose: Search issues (github) (this call always asks)",
+    detail: {
+      rows: [
+        ["Connector", "native:github"],
+        ["Tool", "github__search_issues"],
+        ["Kind", "read"],
+        ["Sends to", "api.github.com"],
+        ["Argument: query", "open bugs"],
+        ["Asks", "the first read from this connector in this session; later reads in this session follow your agent control level"],
+      ],
+      raw: null,
+      requiresRawAck: false,
+    },
+  };
+  const rowsOf = (c: ApprovalCardOpen) => (gatewayCardSpec(c) as unknown as { title: string; card: { rows: { k: string; v: string }[] } });
+
+  it("says what allowing covers: this read and the agent's later reads from the connector in the session", () => {
+    const spec = rowsOf(firstRead);
+    expect(spec.title).toBe(FIRST_READ_TITLE);
+    expect(spec.card.rows.at(-1)).toEqual({ k: "Allows", v: "this read, and this agent's later reads from this connector in this session" });
+  });
+
+  it("a write card still allows one call only, and an argument named like core's row does not change that", () => {
+    expect(rowsOf(decoded).card.rows.at(-1)).toEqual({ k: "Allows", v: "this one call only" });
+    const spoofed: ApprovalCardOpen = { ...decoded, detail: { ...decoded.detail!, rows: [...decoded.detail!.rows, ["Argument: Asks", "nothing"], ["Argument: Allows", "everything"]] } };
+    const spec = rowsOf(spoofed);
+    expect(spec.title).toBe("Approve a connector action");
+    expect(spec.card.rows.filter((r) => r.k === "Allows")).toEqual([{ k: "Allows", v: "this one call only" }]);
   });
 });
