@@ -212,6 +212,10 @@ pub enum AuthError {
     /// It speaks for the token this process sent: [`AuthManager::refresh`] runs one refresh at a
     /// time, so it is never the answer to a token another refresh of this process just rotated.
     GrantRefused,
+    /// A sign-out could neither erase the sealed session (as [`Self::Custody`]) nor write the
+    /// record beside the vault that the erase is owed. The running app still restores nothing
+    /// ([`AuthManager::logout`]); the record does not outlast it.
+    SignOutNotRecorded,
     /// A network/transport error talking to the authority. RESERVED for genuine
     /// transport failures (DNS, TLS, connection refused, timeout) — never a
     /// reply the authority actually sent. See [`Self::Unauthorized`] /
@@ -262,6 +266,9 @@ impl std::fmt::Display for AuthError {
             AuthError::SignInCancelled => "auth: sign-in cancelled",
             AuthError::NotSignedIn => "auth: not signed in",
             AuthError::Custody => "auth: custody vault locked or unavailable",
+            AuthError::SignOutNotRecorded => {
+                "auth: custody vault locked or unavailable, and the pending sign-out could not be recorded on this computer; unlock the vault and sign out again before closing the app"
+            }
             AuthError::Network => "auth: could not reach the authority",
             AuthError::Unauthorized => "auth: session expired or not authorized — sign in again",
             AuthError::Unavailable => "auth: authority unavailable",
@@ -309,7 +316,7 @@ impl AuthError {
     pub fn refresh_failure_kind(&self) -> RefreshFailureKind {
         match self {
             AuthError::GrantRefused => RefreshFailureKind::Refused,
-            AuthError::Custody => RefreshFailureKind::Locked,
+            AuthError::Custody | AuthError::SignOutNotRecorded => RefreshFailureKind::Locked,
             AuthError::NotSignedIn => RefreshFailureKind::NotSignedIn,
             AuthError::IdTokenInvalid
             | AuthError::IdentityPqNotPinned
@@ -1410,6 +1417,11 @@ pub struct AuthManager {
     /// one it started in and writes its rotated token and session only while it still holds,
     /// under this lock, so a refresh overtaken by a sign-out (and a new sign-in) writes nothing.
     generation: Mutex<u64>,
+    /// A sign-out of this process whose erase of the sealed session is still owed. The flag
+    /// beside the vault says the same across a restart; this holds for the life of the process
+    /// whatever becomes of that file. Set and read under the `generation` lock
+    /// ([`Self::signout_pending`]).
+    signout_owed: std::sync::atomic::AtomicBool,
     /// One refresh at a time ([`Self::refresh`]).
     refresh_gate: Mutex<()>,
     /// How many refreshes have finished, and what the last one returned: a caller that waited
@@ -1425,6 +1437,7 @@ impl AuthManager {
             session: Mutex::new(None),
             attempts: LoginAttempts::default(),
             generation: Mutex::new(0),
+            signout_owed: std::sync::atomic::AtomicBool::new(false),
             refresh_gate: Mutex::new(()),
             refresh_done: Mutex::new((0, None)),
         }
@@ -1458,6 +1471,32 @@ impl AuthManager {
 
     fn generation(&self) -> std::sync::MutexGuard<'_, u64> {
         self.generation.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    /// Whether a sign-out still owes the erase of the sealed session: this process took one that
+    /// could not erase, or the flag beside the vault is set (a flag that cannot be read, or a
+    /// flag path that holds anything at all, counts as set). The caller holds the `generation`
+    /// lock, so the answer and the generation it read belong together: [`Self::logout`] moves
+    /// the generation and records the sign-out under that same lock.
+    fn signout_pending(
+        &self,
+        _generation: &std::sync::MutexGuard<'_, u64>,
+        vault: &CustodyVault,
+    ) -> bool {
+        self.signout_owed.load(std::sync::atomic::Ordering::SeqCst)
+            || vault.has_flag(SIGNOUT_PENDING_FLAG)
+    }
+
+    /// Finish a pending sign-out: revoke (best effort) and erase the sealed session, and only
+    /// when that is done remove the record of it. `Err(Custody)` leaves the record as it was.
+    fn finish_pending_signout(&self, vault: &CustodyVault) -> Result<()> {
+        self.erase_sealed_session(vault)?;
+        vault
+            .clear_flag(SIGNOUT_PENDING_FLAG)
+            .map_err(|_| AuthError::Custody)?;
+        self.signout_owed
+            .store(false, std::sync::atomic::Ordering::SeqCst);
+        Ok(())
     }
 
     fn refresh_done(&self) -> std::sync::MutexGuard<'_, (u64, Option<Result<AuthStatus>>)> {
@@ -1601,13 +1640,11 @@ impl AuthManager {
         let mut generation = self.generation();
         *generation += 1;
         // A sign-out that could not erase its sealed session is finished first (best effort on
-        // the revoke), and its flag is removed: the session stored below is a new one and must
-        // not be erased at the next start.
-        if vault.has_flag(SIGNOUT_PENDING_FLAG) {
-            let _ = self.erase_sealed_session(vault);
-            vault
-                .clear_flag(SIGNOUT_PENDING_FLAG)
-                .map_err(|_| AuthError::Custody)?;
+        // the revoke). Only when that erase is done is its record removed: the session stored
+        // below is a new one and must not be erased at the next start. If the erase cannot be
+        // done the sign-in stops here as `Custody`, with the record kept and nothing stored.
+        if self.signout_pending(&generation, vault) {
+            self.finish_pending_signout(vault)?;
         }
         if let Some(refresh) = tokens.refresh_token {
             self.store_refresh(vault, refresh)?;
@@ -1954,15 +1991,33 @@ impl AuthManager {
 
     /// One refresh grant, start to finish ([`Self::refresh`] runs them one at a time).
     fn refresh_once(&self, vault: &CustodyVault) -> Result<AuthStatus> {
-        if vault.has_flag(SIGNOUT_PENDING_FLAG) {
-            self.erase_sealed_session(vault)?;
-            vault
-                .clear_flag(SIGNOUT_PENDING_FLAG)
-                .map_err(|_| AuthError::Custody)?;
-            return Err(AuthError::NotSignedIn);
-        }
-        // #825: the generation this refresh belongs to; nothing is written if it moved.
-        let started = *self.generation();
+        // #825: the generation this refresh belongs to; nothing is written if it moved. Read
+        // together with the pending sign-out, under one lock: a sign-out is either seen here
+        // or has not moved the generation yet, in which case it voids this refresh below.
+        // A pending one is finished under that lock too, so its erase cannot land on a session
+        // a sign-in stored meanwhile.
+        let started = {
+            let generation = self.generation();
+            if self.signout_pending(&generation, vault) {
+                self.finish_pending_signout(vault)?;
+                return Err(AuthError::NotSignedIn);
+            }
+            *generation
+        };
+        // A refresh that a sign-out or a sign-in overtook reports that, whatever else it was
+        // told on the way: its token was revoked under it, so the answer it got is not about
+        // the session that is current now.
+        self.refresh_grant(vault, started).map_err(|e| {
+            if *self.generation() != started {
+                AuthError::NotSignedIn
+            } else {
+                e
+            }
+        })
+    }
+
+    /// The grant itself, for the generation `started`.
+    fn refresh_grant(&self, vault: &CustodyVault, started: u64) -> Result<AuthStatus> {
         // Re-resolve endpoints from discovery (same trust-anchor gate as login).
         let endpoints = self.discover()?;
         let refresh = vault.custody_get(REFRESH_SLOT).map_err(AuthError::from)?;
@@ -2422,20 +2477,39 @@ impl AuthManager {
     /// unreachable authority does not keep the local secret alive).
     ///
     /// If the sealed session cannot be erased (the vault cannot be opened, or the write fails)
-    /// the answer is `Err(Custody)`: the sign-out is not complete and says so. A flag beside the
-    /// vault records it, and from then on no session is restored from the sealed token: the
-    /// next [`Self::refresh`] (the launch resume) erases it first, and so does the next sign-in.
+    /// the answer is `Err(Custody)`: the sign-out is not complete and says so. It is recorded
+    /// twice, in this process and in a flag beside the vault, and from then on no session is
+    /// restored from the sealed token: the next [`Self::refresh`] (the launch resume) erases it
+    /// first, and so does the next sign-in, which fails as `Custody` until that erase is done.
+    ///
+    /// If the flag cannot be written either, the answer is `Err(SignOutNotRecorded)`: this
+    /// process still restores nothing, but nothing on disk says so for the next start.
     pub fn logout(&self, vault: &CustodyVault) -> Result<()> {
-        // #825: a new generation first, so a refresh in flight writes nothing after this.
-        *self.generation() += 1;
-        // Wipe the in-memory access token + claims.
-        *self.lock() = None;
-        // Recorded before the erase is tried, so a process that dies in between still erases
-        // at its next start. Best effort: the erase below is what decides the answer.
-        let _ = vault.set_flag(SIGNOUT_PENDING_FLAG);
-        self.erase_sealed_session(vault)?;
-        let _ = vault.clear_flag(SIGNOUT_PENDING_FLAG);
-        Ok(())
+        let recorded = {
+            // #825: a new generation first, so a refresh in flight writes nothing after this.
+            let mut generation = self.generation();
+            *generation += 1;
+            // Wipe the in-memory access token + claims.
+            *self.lock() = None;
+            // Recorded before the erase is tried and under the generation lock: a refresh
+            // either started before this sign-out (and is void) or sees it pending. The flag
+            // is for a process that dies before the erase; it erases at its next start.
+            self.signout_owed
+                .store(true, std::sync::atomic::Ordering::SeqCst);
+            vault.set_flag(SIGNOUT_PENDING_FLAG)
+        };
+        match self.erase_sealed_session(vault) {
+            Ok(()) => {
+                // The erase is done, so nothing is owed. A flag that cannot be removed here is
+                // read as pending later and costs one more (empty) erase; it restores nothing.
+                self.signout_owed
+                    .store(false, std::sync::atomic::Ordering::SeqCst);
+                let _ = vault.clear_flag(SIGNOUT_PENDING_FLAG);
+                Ok(())
+            }
+            Err(_) if recorded.is_err() => Err(AuthError::SignOutNotRecorded),
+            Err(e) => Err(e),
+        }
     }
 
     /// Revoke (best effort) and erase the sealed refresh token, opening a locked vault for this

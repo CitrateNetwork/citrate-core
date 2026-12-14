@@ -1605,13 +1605,20 @@ impl CustodyVault {
     /// Set the flag `name` beside the envelope (see [`Self::flag_path`]). Works on a locked vault.
     pub fn set_flag(&self, name: &str) -> Result<()> {
         let path = self.flag_path(name)?;
+        // Whatever is already at the path counts as set ([`Self::has_flag`]) and is left alone:
+        // nothing is written through a link.
+        if std::fs::symlink_metadata(&path).is_ok() {
+            return Ok(());
+        }
         std::fs::write(&path, b"1").map_err(|e| CustodyError::Io(e.to_string()))
     }
 
-    /// Whether the flag `name` is set. Fails closed: a flag that cannot be read counts as set.
+    /// Whether the flag `name` is set. Fails closed: a flag that cannot be read counts as set,
+    /// and so does anything at all at its path (a link, wherever it points, or a folder): the
+    /// path itself is looked at, never what a link there leads to.
     pub fn has_flag(&self, name: &str) -> bool {
         match self.flag_path(name) {
-            Ok(path) => match std::fs::metadata(&path) {
+            Ok(path) => match std::fs::symlink_metadata(&path) {
                 Ok(_) => true,
                 Err(e) => e.kind() != std::io::ErrorKind::NotFound,
             },
