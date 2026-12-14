@@ -84,10 +84,11 @@ function selected(markup: string): string[] {
 describe("Agent", () => {
   it("shows Chat, Work, Setup with Chat selected on the old dashboard route; Journal and Learn in high-control mode", () => {
     const h = html("dashboard");
-    expect(tabs(h, "place-tabs")).toEqual(["Chat", "Work", "Setup"]);
+    // 0.6.2 (A-02): L1's agent/identity carries the "Agents" tab after Setup.
+    expect(tabs(h, "place-tabs")).toEqual(["Chat", "Work", "Setup", "Agents"]);
     expect(selected(h)).toEqual(["Chat"]);
     expect(h).toContain('data-surface="agent/chat"');
-    expect(tabs(withHighControl(() => html("dashboard")), "place-tabs")).toEqual(["Chat", "Work", "Setup", "Journal", "Learn"]);
+    expect(tabs(withHighControl(() => html("dashboard")), "place-tabs")).toEqual(["Chat", "Work", "Setup", "Agents", "Journal", "Learn"]);
   });
 
   it("Work hosts the Agent surface and Journal the Journal surface", () => {
