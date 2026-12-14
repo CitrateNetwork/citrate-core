@@ -8,7 +8,7 @@
 // approved or rejected by its own id; the anchor key signs only inside the anchor ceremony.
 // =====================================================================
 import { useCallback, useEffect, useState } from "react";
-import { meteringRows, utcDay, type AnchorApprove, type ChainStatus, type DailyResponse } from "./meteringView";
+import { anchorUnavailable, meteringRows, utcDay, type AnchorApprove, type ChainStatus, type DailyResponse } from "./meteringView";
 import { DecisionProofs } from "./DecisionProofs";
 import { BenchmarkShare } from "./BenchmarkShare";
 import { CHAIN_ID_TEXT } from "../network/profile";
@@ -145,13 +145,13 @@ export function HermesDailyReport({ mode, invoke, now }: HermesDailyReportProps)
         {anchor && (
           <>
             <span data-testid="hm-anchor-line">{anchor.statusLine}</span>
-            {anchor.sidecar && anchor.gate !== "not_deployed" && <span style={{ color: "var(--tx-3)" }}>Closed days waiting to be batched: {waiting}</span>}
+            {anchor.sidecar && !anchorUnavailable(anchor.gate) && <span style={{ color: "var(--tx-3)" }}>Closed days waiting to be batched: {waiting}</span>}
             <label style={{ display: "flex", gap: 8, alignItems: "center" }}>
               <input
                 data-testid="hm-anchor-toggle"
                 type="checkbox"
                 checked={anchor.enabled}
-                disabled={anchor.gate === "not_deployed" || busy}
+                disabled={anchorUnavailable(anchor.gate) || busy}
                 onChange={(e) => void setSettings(e.currentTarget.checked, bench?.sharing ?? false)}
               />
               Anchor each day's decision records on {CHAIN_ID_TEXT} (each day waits for your approval)

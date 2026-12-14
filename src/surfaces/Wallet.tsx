@@ -22,6 +22,7 @@ import { OnChainSbtEmblem } from "../identity/SbtEmblem";
 import { BRIDGE_MODE } from "../bridge/mode";
 import { RegisteredAgents } from "../onboarding/AgentIdentityStep";
 import { StarkMembershipCard } from "../identity/StarkMembershipCard";
+import { StarterSaltCard } from "../wallet/StarterSaltCard";
 import { readStakeSalt, readsValidatorRewards, saltFromWei, STAKE_NOT_READ, validatorDash } from "../shell/chainTruth";
 import { memberKeyRuleKey } from "../shell/store";
 import { rpcHost, CHAIN_ID_TEXT } from "../network/profile";
@@ -304,6 +305,8 @@ export function Wallet({ store, s }: SurfaceProps) {
               </span>
             </div>
           )}
+
+          {BRIDGE_MODE === "tauri" && s.signedIn && <StarterSaltCard account={s.pqAddr || null} onPaid={() => void store.refreshWallet()} onOpen={(url) => void store.openExternal(url)} />}
 
           <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 12 }}>
             <div className="surface" style={{ padding: 18, display: "flex", flexDirection: "column", gap: 12 }}>
