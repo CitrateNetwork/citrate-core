@@ -426,6 +426,20 @@ describe("acceptance-linux-aarch64: packaged acceptance on this run's own Linux 
     expect(harness).toMatch(/rpc_probe "\$kind" update\n/);
     expect(harness).toMatch(/"\$\{CONFINE\[@\]\}" python3 -I "\$HERE\/node-rpc-probe\.py"/);
   });
+
+  // PG-1 (0.6.0 pre-go): the probe checks the genesis of release/network-cut.json, whichever
+  // network that is. The pass line named a retired network by hand ("the r1007 genesis") while the
+  // cut was already the 2026-12 genesis.
+  it("the rpc probe's pass line names the network cut's genesis, not a network by name", () => {
+    const harness = fs.readFileSync(path.join(repo, "scripts", "ci", "linux-native-acceptance.sh"), "utf8");
+    const at = harness.indexOf('pass "$kind rpc [$label]: ');
+    expect(at).toBeGreaterThan(0);
+    const line = harness.slice(at, harness.indexOf("\n", at));
+    expect(line).toContain("with chain 40204 and the genesis of release/network-cut.json (");
+    expect(line).not.toContain("r1007");
+    // The value it checked is the cut's: the probe gets --genesis "$K1L_WANT_GENESIS".
+    expect(harness).toContain('--genesis "$K1L_WANT_GENESIS"');
+  });
 });
 
 // LQ-WP15 (2026-11-30): a signed release run's own DMG goes through macos-acceptance (full mode) in
