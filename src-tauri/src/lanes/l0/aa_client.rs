@@ -386,6 +386,17 @@ const GATE_REASONS: &[(&str, &str)] = &[
         "upstream unreachable",
         "the bundler service behind Citrate's gate could not be reached",
     ),
+    // A receipt read for an operation whose bundle the network refused (citrate-bundler,
+    // `eth_getUserOperationReceipt` error -32004). The reason after the word is put into the
+    // sentence by `bundle_refusal`; these rows are the sentence when the code is another one.
+    (
+        "op_dropped",
+        "the network refused the operation and the bundler dropped it",
+    ),
+    (
+        "bundle_refused",
+        "the network refused the bundle that carried the operation, and the bundler will try again",
+    ),
 ];
 
 fn gate_reason(message: &str) -> Option<&'static str> {
@@ -401,11 +412,96 @@ const GATE_ALREADY_SENT: &[&str] = &["duplicate_op", "approval_resend_limit"];
 /// the operation).
 const GATE_UPSTREAM_UNREACHABLE: i64 = -32003;
 
+/// The bundler's answer to a receipt read when the bundle that carried the operation was
+/// refused by the network or the EntryPoint and the operation is in no block (citrate-bundler,
+/// SEAM "a reason for an operation that was sent and not included").
+pub const BUNDLE_REFUSED: i64 = -32004;
+/// The message of [`BUNDLE_REFUSED`] starts with one of these words, then `: <text>`.
+const OP_DROPPED: &str = "op_dropped";
+const BUNDLE_RETRIED: &str = "bundle_refused";
+
+/// What the bundler said about an operation it sent and the network refused.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SendRefusal {
+    /// The operation left the bundler's pool: it will not be sent again. False: the bundler
+    /// still holds it and tries again with its next bundle.
+    pub dropped: bool,
+    /// The reason in the member's words (no code): what the network or the EntryPoint objected
+    /// to, or that the reason is in the details when Core has no words for it.
+    pub why: String,
+}
+
+/// The EntryPoint's and the node's refusal texts Core has words for (ERC-4337 EntryPoint v0.7
+/// `AAxx` codes and the node's block gas refusal). Found by index search; first match wins.
+const REFUSAL_REASONS: &[(&str, &str)] = &[
+    (
+        "AA25",
+        "the account's next operation number was already used",
+    ),
+    ("AA22", "an approval in the operation had expired"),
+    ("AA32", "the sponsor's approval had expired"),
+    ("AA31", "the paymaster's deposit is too low to pay for it"),
+    ("AA33", "the network's paymaster refused the operation"),
+    (
+        "AA34",
+        "the sponsor's approval did not verify on the network",
+    ),
+    ("AA23", "the member account refused the operation"),
+    ("AA24", "the member account's signature did not verify"),
+    ("AA21", "the account could not cover the operation"),
+    ("AA20", "the member account is not on the network"),
+    (
+        "AA10",
+        "the member account already exists, so it cannot be created again",
+    ),
+    ("AA13", "the member account could not be created"),
+    ("AA14", "the member account could not be created"),
+    ("AA15", "the member account could not be created"),
+    ("AA26", "the operation needed more gas than it declared"),
+    ("AA36", "the operation needed more gas than it declared"),
+    ("AA40", "the operation needed more gas than it declared"),
+    ("AA41", "the operation needed more gas than it declared"),
+    ("AA95", "the bundle ran out of gas"),
+    ("AA50", "the paymaster's closing step failed"),
+    ("AA51", "the operation cost more than was set aside for it"),
+    (
+        "gas limit",
+        "the bundle needed more gas than one block allows",
+    ),
+];
+
+/// The member's words for the text after the reason word of a [`BUNDLE_REFUSED`] answer.
+fn refusal_reason(text: &str) -> &'static str {
+    REFUSAL_REASONS
+        .iter()
+        .find(|(word, _)| text.contains(word))
+        .map(|(_, copy)| *copy)
+        .unwrap_or("the reason it gave is in the details")
+}
+
+/// A [`BUNDLE_REFUSED`] answer read into [`SendRefusal`], or `None` for a message that starts
+/// with neither word.
+fn bundle_refusal(message: &str) -> Option<SendRefusal> {
+    let m = message.trim_start();
+    let dropped = if m.starts_with(OP_DROPPED) {
+        true
+    } else if m.starts_with(BUNDLE_RETRIED) {
+        false
+    } else {
+        return None;
+    };
+    Some(SendRefusal {
+        dropped,
+        why: refusal_reason(m).to_string(),
+    })
+}
+
 fn bundler_code(code: i64) -> &'static str {
     match code {
         -32001 => "the bundler requires an API key, which Core does not hold",
         -32002 => "the bundler's paymaster check refused the operation",
         -32003 => "the bundler service behind Citrate's gate could not be reached",
+        -32004 => "the network refused the bundle that carried the operation",
         -32005 => "the bundler is limiting requests from this address",
         -32600 => "the bundler refused the request's size",
         -32601 => "the bundler does not offer this call",
@@ -434,6 +530,19 @@ impl AaError {
                 -32603 => "the sponsor could not finish the request on its side",
                 _ => sponsor_reason(msg),
             },
+            Service::Bundler if code == BUNDLE_REFUSED => {
+                return match bundle_refusal(msg) {
+                    Some(r) if r.dropped => format!(
+                        "the network refused the operation and the bundler dropped it: {}",
+                        r.why
+                    ),
+                    Some(r) => format!(
+                        "the network refused the bundle that carried the operation ({}); the bundler still holds it and will try again",
+                        r.why
+                    ),
+                    None => bundler_code(code).to_string(),
+                };
+            }
             Service::Bundler => gate_reason(msg).unwrap_or_else(|| bundler_code(code)),
         };
         let retry = retry_after_sec
@@ -499,6 +608,22 @@ impl AaError {
             }
             AaError::Rpc { .. } => false,
             _ => true,
+        }
+    }
+
+    /// After `eth_getUserOperationReceipt`: the bundler says the network refused the bundle that
+    /// carried this operation ([`BUNDLE_REFUSED`]), with whether it dropped the operation and
+    /// the reason in plain words. `None` for every other failure, and for a -32004 answer whose
+    /// message starts with neither reason word (Core does not guess which it is).
+    pub fn refused_after_send(&self) -> Option<SendRefusal> {
+        match self {
+            AaError::Rpc {
+                service: Service::Bundler,
+                code,
+                message,
+                ..
+            } if *code == BUNDLE_REFUSED => bundle_refusal(&clean(message)),
+            _ => None,
         }
     }
 

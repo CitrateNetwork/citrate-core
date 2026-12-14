@@ -22,6 +22,7 @@
 // a real outcome and a new call waits until then, so it cannot go out twice (LASTWORK F-11).
 // =====================================================================
 import type { CeremonyView } from "../bridge/types";
+import { timeoutSentence, type PqSettled } from "./pqHold";
 
 /** Mirrors Rust `PqCallAccount`. */
 export interface PqCallAccount {
@@ -33,6 +34,8 @@ export interface PqCallAccount {
   wallet: string | null;
   /** A call from this account that was sent with no known outcome (core's record), if any. */
   unresolved?: PqUnresolved | null;
+  /** Earlier calls whose final outcome core has read (SEND-FIX2): each is shown once. */
+  settled?: PqSettled[] | null;
 }
 
 /** Mirrors Rust `PqUnresolvedView`. */
@@ -42,6 +45,12 @@ export interface PqUnresolved {
   valueWei: string;
   transfer: boolean;
   sentAtSecs: number;
+  /** The bundler accepted it and it is waiting for a block (SEND-FIX2). */
+  accepted?: boolean;
+  /** Seconds until it can no longer be included, at the latest: the hold ends by then. */
+  endsInSecs?: number;
+  /** False when core could not reach the bundler or the network on this read. */
+  checked?: boolean;
 }
 
 /** Mirrors Rust `PqCallSent`. */
@@ -68,6 +77,11 @@ export class PqCallError extends Error {
 /** Core rejects with `{ message, detail }` (Rust `CallRefusal`), an Error, or a string. */
 export function toPqCallError(err: unknown): PqCallError {
   if (err instanceof PqCallError) return err;
+  // SEND-FIX2 S4: a webview deadline that ran out is said in plain words; the raw text (the
+  // command's name and the milliseconds) is the detail, never the sentence.
+  if (err instanceof Error && err.name === "InvokeTimeout") {
+    return new PqCallError(timeoutSentence((err as { command?: string }).command), err.message);
+  }
   if (err && typeof err === "object") {
     const o = err as { message?: unknown; detail?: unknown };
     if (typeof o.message === "string") return new PqCallError(o.message, typeof o.detail === "string" && o.detail ? o.detail : null);
@@ -186,7 +200,10 @@ export interface PqCallReady {
 /** Mirrors Rust `PqCallStatus` (the mint's shape). */
 export type PqCallStatus =
   | { state: "pending" }
-  | { state: "included"; success: boolean; transactionHash: string; blockNumber: string };
+  | { state: "included"; success: boolean; transactionHash: string; blockNumber: string }
+  // The network refused the bundle that carried the operation (the bundler's -32004 answer).
+  // `dropped`: the bundler will not send it again. `message` is core's plain reason.
+  | { state: "refused"; dropped: boolean; message: string; detail: string | null };
 
 export interface PqCallIo {
   mode: "sim" | "tauri";
@@ -303,6 +320,11 @@ export function unconfirmedLine(label: string, hash: string): string {
 /** One line for the status after sending. */
 export function callStatusLine(label: string, s: PqCallStatus | null, hash: string): string {
   if (!s || s.state === "pending") return `${label} sent (operation ${hash}). Waiting for it to be included in a block.`;
+  if (s.state === "refused") {
+    return s.dropped
+      ? `${label} was refused by the network and the bundler dropped it: ${s.message}. Operation ${hash} will not be sent again and nothing moved. You can start again.`
+      : `${label} was refused by the network on its last try (${s.message}). The bundler still holds operation ${hash} and will try again. Do not send it again.`;
+  }
   if (s.success) return `${label} included in block ${s.blockNumber} (transaction ${s.transactionHash}).`;
   return `${label} was included in block ${s.blockNumber} (transaction ${s.transactionHash}), but the call reverted: nothing it would have done happened.`;
 }

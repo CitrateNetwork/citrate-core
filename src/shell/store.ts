@@ -42,6 +42,7 @@ import { NET_STAMP_FIELD, type NetRead } from "./netScope";
 import type { CeremonyView } from "../bridge/types";
 import { SignedTxExpired } from "../bridge/types";
 import { NO_MEMBER_ACCOUNT, approvePqCall, callStatusLine, callSummary, cancelPqCall, defaultPqCallIo, loadPqCallAccount, pqCallStatus, pqRouteOf, preparePqCall, saltFromWei, saltText, toPqCallError, unconfirmedLine, type PqCallAccount, type PqCallIo, type PqCallReady } from "../wallet/pqCall";
+import { PQ_HOLD_LONGEST_MS, holdHere, holdInScope } from "../wallet/pqHold";
 import { recordUiError } from "./errorRing";
 import { agentEffectKey, broadcastFailure } from "./broadcastOutcome";
 import { neverHeldMembership, newClaimSession, walletLinked } from "./actions/l3/membership";
@@ -625,7 +626,7 @@ type SendRoute = { kind: "eoa" } | { kind: "pq"; io: PqCallIo; account: PqCallAc
 
 /** How long this session alone holds a new call back for one it could not confirm: the sponsor's
  *  longest approval (60 min) plus clock slack. Core's own record ends sooner when it can tell. */
-const PQ_LOCAL_HOLD_MS = 62 * 60_000;
+const PQ_LOCAL_HOLD_MS = PQ_HOLD_LONGEST_MS;
 
 export class Store {
   state: AppState;
@@ -2317,6 +2318,8 @@ export class Store {
   pqUnconfirmedPollTries = 40;
   /** The operation hashes being followed, so one hash never has two followers. */
   pqFollowing = new Set<string>();
+  /** SEND-FIX2: earlier calls whose final outcome this session has already shown (each once). */
+  pqToldSettled = new Set<string>();
 
   /** The member account read, or null when it could not be read (the caller keeps its figure). */
   private async pqAccountOrNull(): Promise<PqCallAccount | null> {
@@ -2355,8 +2358,18 @@ export class Store {
    * still-pending one is left for core's own check in pq_call_prepare.
    */
   private async pqEarlierBlocks(io: PqCallIo): Promise<string | null> {
-    const u = this.state.pqUnresolved;
-    if (!u) return null;
+    const kept = this.state.pqUnresolved;
+    if (!kept) return null;
+    const where = { net: this.state.netKey, account: this.state.pqAddr };
+    // SEND-FIX2 S1: a hold is for one network and one account, and it has an end. Another
+    // network's hold is left for that network; one past its end is over (core checks the new
+    // call itself in pq_call_prepare).
+    if (!holdInScope(kept, where)) return null;
+    const u = holdHere(kept, where, Date.now());
+    if (!u) {
+      if (!kept.fromCore) this.setState({ pqUnresolved: null });
+      return null;
+    }
     const waiting = `Your earlier ${u.label} (operation ${u.hash}) was sent, but its outcome is not known yet. A new call waits until it is, so nothing goes out twice. Nothing new was signed or sent.`;
     let st;
     try {
@@ -2366,17 +2379,21 @@ export class Store {
     }
     if (st.state === "included") {
       this.setState({ pqUnresolved: null });
+      this.pqToldSettled.add(u.hash);
       void this.refreshWallet();
       void this.refreshActivity();
       return st.success
         ? `Your earlier ${u.label} did go through: it is in block ${st.blockNumber} (transaction ${st.transactionHash}). Nothing new was signed or sent. Check your balance, and send again only if you mean to send a second time.`
         : `Your earlier ${u.label} reached block ${st.blockNumber} (transaction ${st.transactionHash}) but the call reverted, so nothing it would have done happened. Nothing new was signed or sent just now. You can start again.`;
     }
-    if (u.fromCore) return null;
-    if (Date.now() - u.sentAtMs > PQ_LOCAL_HOLD_MS) {
+    // The network refused it and the bundler dropped it: nothing moved, so the hold is over.
+    // Core binds the new call to the dropped one's nonce (pq_call_prepare).
+    if (st.state === "refused" && st.dropped) {
       this.setState({ pqUnresolved: null });
+      this.pqToldSettled.add(u.hash);
       return null;
     }
+    if (u.fromCore) return null;
     return waiting;
   }
 
@@ -2397,6 +2414,7 @@ export class Store {
     this.pqFollowing.add(hash);
     try {
       const tries = unconfirmed ? this.pqUnconfirmedPollTries : this.pqPollTries;
+      let toldRefused = false;
       for (let i = 0; i < tries; i++) {
         await new Promise((res) => setTimeout(res, this.pqPollMs));
         let st;
@@ -2408,16 +2426,35 @@ export class Store {
         if (st.state === "included") {
           const line = callStatusLine(label, st, hash);
           if (this.state.pqUnresolved?.hash === hash) this.setState({ pqUnresolved: null });
+          this.pqToldSettled.add(hash);
           if (unconfirmed) this.noticeSend(line, null);
           else this.toast(line);
           await this.refreshWallet();
           await this.refreshActivity();
           return;
         }
+        // SEND-FIX2: the bundler says the network refused the bundle that carried it. That is
+        // shown as refused with its reason, never left as "waiting". Dropped ends the wait;
+        // otherwise the bundler tries again and the call is followed on.
+        if (st.state === "refused") {
+          const line = callStatusLine(label, st, hash);
+          if (st.dropped) {
+            if (this.state.pqUnresolved?.hash === hash) this.setState({ pqUnresolved: null });
+            this.pqToldSettled.add(hash);
+            this.noticeSend(line, st.detail);
+            await this.refreshWallet();
+            await this.refreshActivity();
+            return;
+          }
+          if (!toldRefused) {
+            toldRefused = true;
+            this.noticeSend(line, st.detail);
+          }
+        }
       }
       if (unconfirmed) {
         this.noticeSend(
-          `${label}: still no outcome for operation ${hash}. Core checks it again when you open the Wallet, and a new call waits until it is known or can no longer be included. Nothing more was sent.`,
+          `${label}: still no outcome for operation ${hash}. Core keeps checking while the Wallet is open, and the Send card says when the wait ends at the latest. Nothing more was sent.`,
           null,
         );
       } else {
@@ -2458,20 +2495,47 @@ export class Store {
       }
       // LASTWORK F-11: core's record of a call with no confirmed outcome survives a restart.
       // Show it, hold new calls, and follow it to its outcome. When core no longer lists a
-      // record it held, core has settled it; a hold only this session knows of is kept.
+      // record it held, core has settled it.
+      // SEND-FIX2 S1: this read is also where core settles earlier calls (on load, on the
+      // Wallet's timer and on "Check again"), so the hold ends with no new call being prepared.
+      // A hold belongs to this network and account, and carries the time it ends at the latest.
       const held = this.state.pqUnresolved;
       if (pq) {
+        const net = this.state.netKey;
+        const account = pq.address ?? "";
         const u = pq.unresolved ?? null;
+        const now = Date.now();
         if (u) {
           const label = held?.hash === u.userOpHash ? held.label : u.transfer ? "send of " + saltText(u.valueWei) + " SALT" : "contract call";
-          patch.pqUnresolved = { hash: u.userOpHash, to: u.to, valueWei: u.valueWei, label, sentAtMs: u.sentAtSecs * 1000, fromCore: true };
+          const sentAtMs = u.sentAtSecs * 1000;
+          const endsAtMs = typeof u.endsInSecs === "number" ? now + u.endsInSecs * 1000 : sentAtMs + PQ_LOCAL_HOLD_MS;
+          patch.pqUnresolved = { hash: u.userOpHash, to: u.to, valueWei: u.valueWei, label, sentAtMs, fromCore: true, endsAtMs, accepted: u.accepted === true, checked: u.checked !== false, net, account };
           if (!this.pqFollowing.has(u.userOpHash)) {
             void this.pqIo()
               .then((io) => this.followPqCall(io, label, u.userOpHash, true))
               .catch(() => undefined);
           }
-        } else if (held?.fromCore) {
-          patch.pqUnresolved = null;
+        } else if (held && holdInScope(held, { net, account })) {
+          // Core lists nothing for this account here: a hold it held is settled. One only this
+          // session knows of (core never answered for it) ends at its own stated time.
+          if (held.fromCore || !holdHere(held, { net, account }, now)) patch.pqUnresolved = null;
+        }
+        // An earlier call core has an outcome for (included, used nonce, lapsed, dropped) is
+        // said once in the Send card, so the member knows why the wait ended.
+        const fresh = (pq.settled ?? []).filter((d) => !this.pqToldSettled.has(d.userOpHash));
+        if (fresh.length > 0) {
+          for (const d of fresh) this.pqToldSettled.add(d.userOpHash);
+          this.noticeSend(fresh.map((d) => d.message).join(" "), fresh.find((d) => d.detail)?.detail ?? null);
+          // A call that is in a block has now been shown: reading its receipt lets core forget
+          // the record (pq_call_status), so the member's next, deliberate send is not stopped.
+          const landed = fresh.filter((d) => d.outcome === "included" || d.outcome === "reverted");
+          if (landed.length > 0) {
+            void this.pqIo()
+              .then(async (io) => {
+                for (const d of landed) await pqCallStatus(io, d.userOpHash).catch(() => undefined);
+              })
+              .catch(() => undefined);
+          }
         }
       }
       // The address that actually signs. Folded so the UI can tell whether this
@@ -4986,10 +5050,15 @@ export class Store {
         // success: keep the hash, show it as unconfirmed, follow it to its real outcome, and
         // hold new calls until then so the same call cannot go out twice.
         const what = r.kind === "send" ? "send of " + saltText(ready.valueWei) + " SALT" : r.label;
-        this.setState({ walletReview: null, pqUnresolved: { hash, to: ready.to, valueWei: ready.valueWei, label: what, sentAtMs: Date.now(), fromCore: false } });
+        // SEND-FIX2 S1: the hold is this network's and this account's, and it has an end. Core
+        // wrote its own record before the send; the next wallet read replaces this with core's
+        // figure for when the call can no longer be included.
+        const sentAtMs = Date.now();
+        this.setState({ walletReview: null, pqUnresolved: { hash, to: ready.to, valueWei: ready.valueWei, label: what, sentAtMs, fromCore: false, endsAtMs: sentAtMs + PQ_LOCAL_HOLD_MS, net: this.state.netKey, account: ready.account } });
         this.addActivity(r.label + " · unconfirmed", amount, hash);
         this.noticeSend(sent.note ?? unconfirmedLine(r.label, hash), sent.detail);
         void this.followPqCall(io, r.label, hash, true);
+        void this.refreshWallet();
         await r.onResolved?.(false, undefined, { kind: "outcome-unknown", txHash: null, reason: sent.note ?? unconfirmedLine(r.label, hash) });
         return;
       }

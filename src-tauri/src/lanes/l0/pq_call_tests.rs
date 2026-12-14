@@ -1730,6 +1730,58 @@ fn a_record_from_before_the_phase_field_still_reads_and_holds() {
         .is_some());
 }
 
+/// A record whose nonce Core cannot read can never be checked against the chain. It still ends:
+/// by time, as every hold does.
+#[test]
+fn a_record_core_cannot_check_against_the_chain_still_ends_by_time() {
+    let dir = scratch("s1-unreadable-nonce");
+    std::fs::create_dir_all(dir.join("pq_call")).expect("dir");
+    let m = member();
+    let odd = json!([{
+        "chainId": 40204,
+        "account": a(&m.account.address),
+        "userOpHash": HASH42,
+        "nonce": "not a nonce",
+        "to": a(&FRIEND),
+        "valueWei": "1",
+        "transfer": true,
+        "sentAtSecs": NOW,
+        "validUntilSecs": NOW + 600,
+    }]);
+    std::fs::write(
+        dir.join("pq_call").join("unresolved.json"),
+        serde_json::to_vec(&odd).expect("json"),
+    )
+    .expect("write");
+    let store = UnresolvedStore::in_dir(&dir);
+    let svc = Services::new();
+    // While its approval runs it holds, with its end stated.
+    let chain = funded(&m);
+    chain.block_time.set(Some(NOW + 60));
+    let hold = hold_of(&store, &m, chain, &svc, NOW + 60);
+    let v = hold.unresolved.expect("held while it may be included");
+    assert_eq!(v.ends_in_secs, 540 + VALIDITY_SLACK_SECS);
+    // Past the end by the network's time it holds nothing, and a new call may be prepared.
+    let chain = funded(&m);
+    chain.block_time.set(Some(NOW + 600 + VALIDITY_SLACK_SECS));
+    let hold = hold_of(&store, &m, chain, &svc, NOW + 800);
+    assert_eq!(hold.unresolved, None, "an unreadable record holds for ever");
+    assert_eq!(hold.settled[0].outcome, "lapsed");
+    let chain = funded(&m);
+    chain.block_time.set(Some(NOW + 600 + VALIDITY_SLACK_SECS));
+    let replaced = settle_earlier_bound(
+        &RpcClient::with_transport(chain),
+        &bundler_of(&svc),
+        &stack(),
+        &m.account.address,
+        &store,
+        NOW + 800,
+    )
+    .expect("a new call is allowed");
+    assert_eq!(replaced.len(), 1);
+    assert!(store.list().expect("readable").is_empty());
+}
+
 // ---- S3: the network's time, and a nonce that binds the replacement
 
 #[test]
