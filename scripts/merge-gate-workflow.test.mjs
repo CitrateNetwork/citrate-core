@@ -275,7 +275,7 @@ describe("merge-gate ci: release.yml runs started by a tag push are not a pull r
     const lines = wf.slice(wf.indexOf("\n  ci:\n")).split("\n");
     const at = lines.indexOf("    permissions:");
     const perms = [];
-    for (let i = at + 1; at >= 0 && i < lines.length && lines[i].startsWith("      "); i++) perms.push(lines[i].trim());
+    for (let i = at + 1; at >= 0 && i < lines.length && lines[i].startsWith("      "); i++) if (!lines[i].trim().startsWith("#")) perms.push(lines[i].trim());
     expect(perms.sort()).toEqual(["actions: read", "checks: read", "contents: read"]);
   });
 });
