@@ -97,13 +97,21 @@ describe("WP26 · focus indicator", () => {
   });
 
   it("one zero-specificity rule rings every focusable element on keyboard focus", () => {
-    const m = bare.match(/:where\(([^)]*(?:\([^)]*\)[^)]*)*)\):focus-visible\s*\{([^}]*)\}/);
-    expect(m, "a :where(...):focus-visible rule").toBeTruthy();
+    // Plain index searches, not one pattern: the selector list nests parentheses
+    // ([tabindex]:not(...)), and a pattern that matches nested groups can backtrack badly.
+    const start = bare.indexOf(":where(");
+    const end = bare.indexOf("):focus-visible", start);
+    expect(start, "a :where( selector list").toBeGreaterThanOrEqual(0);
+    expect(end, "the list ends in ):focus-visible").toBeGreaterThan(start);
+    const selectors = bare.slice(start + ":where(".length, end).split(",").map((s) => s.trim());
+    const open = bare.indexOf("{", end);
+    const body = bare.slice(open + 1, bare.indexOf("}", open));
+    expect(bare.slice(end + "):focus-visible".length, open).trim(), "nothing between the selector and its block").toBe("");
     for (const sel of ["a", "button", "summary", "select", '[role="button"]', '[role="tab"]', '[tabindex]:not([tabindex="-1"])']) {
-      expect(m![1], sel).toContain(sel);
+      expect(selectors, sel).toContain(sel);
     }
-    expect(m![2]).toMatch(/outline:\s*2px solid var\(--focus-color\)/);
-    expect(m![2]).toMatch(/outline-offset:\s*2px/);
+    expect(body).toMatch(/outline: 2px solid var\(--focus-color\);/);
+    expect(body).toMatch(/outline-offset: 2px;/);
   });
 
   it("buttons and inputs keep the token ring", () => {
