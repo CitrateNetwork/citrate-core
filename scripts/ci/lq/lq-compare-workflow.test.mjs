@@ -18,7 +18,7 @@ import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 
-const repo = path.join(path.dirname(fileURLToPath(import.meta.url)), "..");
+const repo = path.join(path.dirname(fileURLToPath(import.meta.url)), "..", "..", "..");
 const wf = fs.readFileSync(path.join(repo, ".github", "workflows", "lq-compare.yml"), "utf8");
 const LQ = "scripts/ci/lq";
 
@@ -144,7 +144,9 @@ describe("lq-compare.yml stages the merge base's judging scripts with what they 
       for (const line of text.split("\n")) {
         const t = line.trim();
         if (t.startsWith("//") || t.startsWith("*") || t.startsWith("/*")) continue;
-        if (relativeImport.test(t)) {
+        // An import statement's own line, or the closing line of one written over several lines.
+        const statement = t.startsWith("import ") || t.startsWith("import{") || t.startsWith("export ") || t.startsWith("}");
+        if (statement && relativeImport.test(t)) {
           const m = followed.exec(t);
           expect(m, `${LQ}/${f}: ${t}`).not.toBeNull();
           todo.push(m[1]);

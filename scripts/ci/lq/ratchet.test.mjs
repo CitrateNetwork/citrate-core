@@ -967,7 +967,10 @@ describe("workflow wiring (tripwires)", () => {
     expect(job).toMatch(/fails closed/);
     // The merge base's script judges once it exists there, so a PR's edit to the rules applies from
     // the next PR on. PR code still runs in the measuring steps; review is the control there.
-    expect(job).toMatch(/git show "\$base:scripts\/ci\/lq\/ratchet\.mjs" > "\$RUNNER_TEMP\/ratchet\.mjs"/);
+    // The base's copy is staged with what it imports (lq-compare-workflow.test.mjs runs the lines).
+    expect(job).toContain('git show "$base:scripts/ci/lq/$f" > "$stage/$f"');
+    expect(job).toContain("stage_base ratchet.mjs");
+    expect(job).toContain('echo "LQ_SCRIPT=$stage/ratchet.mjs" >> "$GITHUB_ENV"');
     expect(job).toMatch(/node "\$LQ_SCRIPT" compare/);
   });
   it("the merge base's script judges only once it has compare (LQ-WP01's measure-only script cannot refuse every PR)", () => {
