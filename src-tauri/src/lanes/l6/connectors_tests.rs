@@ -260,6 +260,7 @@ fn the_view_matches_the_bridge_type() {
             "name",
             "notConfiguredReason",
             "scope",
+            "server",
             "state",
             "stateReason",
             "trust",
@@ -680,9 +681,105 @@ fn a_signed_in_server_that_is_turned_off_says_why_it_is_not_carried() {
     assert!(linear.connected && !linear.agent_tools.live);
     assert_eq!(
         linear.agent_tools.reason.as_deref(),
-        crate::mcp_servers::review_blocked(&reg.servers[0])
+        Some(super::connectors::SERVER_OFF)
     );
-    assert!(linear.agent_tools.reason.is_some());
+    // The row names its saved server, so it can offer that server's review.
+    let saved = linear.server.as_ref().expect("the saved server");
+    assert_eq!(saved.name, "linear");
+    assert!(!saved.enabled && !saved.allow_write_tools);
+}
+
+/// Lane CONN-REMOTE: the row of a remote-only vendor ends at "connected and an agent tool" once
+/// its server is reviewed and turned on and the gateway reports its tools; and it never says so
+/// on the sign-in alone.
+#[test]
+fn a_signed_in_server_that_is_turned_on_and_carried_is_an_agent_tool() {
+    use crate::mcp_servers::{apply_enable, review_token, signed_in_report, ReviewGate};
+    const SLACK: &str = "https://mcp.slack.com/mcp";
+    let mut reg = Registry::default();
+    server(&mut reg, "slack", SLACK, AuthRef::for_url("slack", SLACK));
+    let sealed = |_: &str, _: &str| {
+        Some(RecordMeta {
+            serves: true,
+            scope: Some("search:read".into()),
+            connected_at: 42,
+            client_kind: "relay".into(),
+            auth_required: false,
+        })
+    };
+    let rows = |reg: &Registry, gw: &GatewayReport| {
+        build_with(
+            &[],
+            true,
+            reg,
+            true,
+            &sealed,
+            gw,
+            &[],
+            &no_phase,
+            &ready_all,
+        )
+    };
+    // Signed in, saved turned off: not an agent tool, and the gateway lists no server for it.
+    let before = rows(&reg, &carried(&[]));
+    let row = before.iter().find(|r| r.id == "mcp:slack").expect("row");
+    assert!(row.connected && !row.agent_tools.live);
+    assert_eq!(row.name, "Slack");
+    assert!(!row.server.as_ref().expect("server").enabled);
+
+    // The member checks it (the gateway's check with the sign-in) and turns it on.
+    let mut gate = ReviewGate::default();
+    let report = signed_in_report(
+        &reg.servers[0],
+        Ok(crate::lanes::l1::connector_tools::ReviewListing {
+            protocol_version: None,
+            server_name: None,
+            server_version: None,
+            tools: Vec::new(),
+            truncated: false,
+        }),
+    );
+    gate.record_signed_in(&reg.servers[0], &report);
+    let token = review_token(&gate, &reg.servers[0]);
+    apply_enable(&mut reg, &gate, "slack", &token).expect("turn on");
+
+    // Turned on and reported live by the gateway: connected, and an agent tool.
+    let after = rows(&reg, &carried(&[("slack", true, 4, None)]));
+    let row = after.iter().find(|r| r.id == "mcp:slack").expect("row");
+    assert!(row.connected && row.agent_tools.live);
+    assert_eq!(row.agent_tools.count, 4);
+    assert!(row.server.as_ref().expect("server").enabled);
+
+    // Turned on, and the gateway offers the agent none of its tools: the row says why, in the
+    // gateway's words, and is not an agent tool.
+    let none = rows(
+        &reg,
+        &carried(&[("slack", false, 0, Some("Every tool is off."))]),
+    );
+    let row = none.iter().find(|r| r.id == "mcp:slack").expect("row");
+    assert!(!row.agent_tools.live);
+    assert_eq!(
+        row.agent_tools.reason.as_deref(),
+        Some("Every tool is off.")
+    );
+
+    // A native row and an offered row name no saved server.
+    let offered = build_with(
+        &native(&[], &[Service::GitHub]),
+        true,
+        &Registry::default(),
+        true,
+        &none_sealed,
+        &carried(&[]),
+        &crate::lanes::l6::sign_in::unsaved_offers(&Registry::default()),
+        &no_phase,
+        &ready_all,
+    );
+    assert!(!offered.is_empty() && offered.iter().all(|r| r.server.is_none()));
+}
+
+fn none_sealed(_: &str, _: &str) -> Option<RecordMeta> {
+    None
 }
 
 /// `connectors_list` asks L1's gateway for its report (`connector_app::connector_report`); it no

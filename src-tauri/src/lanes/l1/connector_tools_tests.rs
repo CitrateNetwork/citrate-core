@@ -1047,3 +1047,397 @@ fn the_callers_audit_label_is_one_the_seam_accepts() {
                 .all(|c| c.is_ascii_alphanumeric() || matches!(c, b':' | b'.' | b'_' | b'-'))
     );
 }
+
+// ------------------------------------------------------------------------------ the review check
+// Lane CONN-REMOTE (`SEAM-bearer_for` section 14): a signed-in server is checked by Core itself
+// before the member turns it on. The server below is a scripted remote MCP server (test only).
+
+/// A signed-in server that is saved and not turned on: its write switch is off.
+fn slack_saved() -> RemoteServer {
+    RemoteServer {
+        name: "slack".into(),
+        connector_id: "slack".into(),
+        url: Url::parse("https://mcp.slack.com/mcp").unwrap(),
+        writes_enabled: false,
+    }
+}
+
+fn notion_saved() -> RemoteServer {
+    RemoteServer {
+        name: "notion-mcp".into(),
+        connector_id: "notion".into(),
+        url: Url::parse("https://mcp.notion.com/mcp").unwrap(),
+        writes_enabled: false,
+    }
+}
+
+/// A scripted remote MCP server that names itself in the handshake and lists `tools`.
+fn review_script(tools: Value) -> impl Fn(&Seen) -> Result<UpReply, String> + Send + Sync {
+    move |s: &Seen| {
+        let msg: Value = serde_json::from_str(&s.body).unwrap_or(Value::Null);
+        let id = msg.get("id").cloned().unwrap_or(Value::Null);
+        match msg["method"].as_str().unwrap_or_default() {
+            "initialize" => {
+                let mut r = reply(
+                    200,
+                    &json!({"jsonrpc": "2.0", "id": id, "result": {
+                        "protocolVersion": "2025-06-18", "capabilities": {"tools": {}},
+                        "serverInfo": {"name": "Vendor MCP", "version": "3.1.0"}}})
+                    .to_string(),
+                );
+                r.session_id = Some("sess-review".into());
+                Ok(r)
+            }
+            "notifications/initialized" => Ok(reply(202, "")),
+            "tools/list" => Ok(reply(
+                200,
+                &json!({"jsonrpc": "2.0", "id": id, "result": {"tools": tools}}).to_string(),
+            )),
+            _ => Ok(reply(400, "")),
+        }
+    }
+}
+
+/// The gateway names of `server`'s tools in a list (the native connectors' tools left out).
+fn listed_of(w: &World, server: &str) -> Vec<String> {
+    let prefix = format!("{server}__");
+    names(&w.tools.list(&CALLER))
+        .into_iter()
+        .filter(|n| n.starts_with(&prefix))
+        .collect()
+}
+
+fn methods(seen: &[Seen]) -> Vec<String> {
+    seen.iter()
+        .map(|s| {
+            serde_json::from_str::<Value>(&s.body)
+                .ok()
+                .and_then(|m| m["method"].as_str().map(str::to_string))
+                .unwrap_or_default()
+        })
+        .collect()
+}
+
+#[test]
+fn a_review_check_lists_a_saved_servers_tools_and_sends_the_token_only_to_its_own_address() {
+    // The server is saved and NOT turned on: the gateway's server list is empty.
+    let w = world(Policy::DenyAll, review_script(linear_tools()));
+    let s = slack_saved();
+    let got = w.tools.review_listing(&s).expect("the check");
+    assert_eq!(got.protocol_version.as_deref(), Some("2025-06-18"));
+    assert_eq!(got.server_name.as_deref(), Some("Vendor MCP"));
+    assert_eq!(got.server_version.as_deref(), Some("3.1.0"));
+    assert!(!got.truncated);
+    // Every tool the server named is shown, the one the gateway cannot carry included.
+    let by = |n: &str| got.tools.iter().find(|t| t.name == n).cloned().expect(n);
+    assert_eq!(got.tools.len(), 3);
+    // No reviewed read list covers this server: its own read-only mark does not make a read.
+    let read = by("list_issues");
+    assert!(read.write && !read.offered);
+    assert_eq!(read.skip_reason, Some(policy::WRITES_OFF));
+    assert_eq!(read.hints.read_only_hint, Some(true));
+    let write = by("create_issue");
+    assert!(write.write && !write.offered);
+    let odd = by("bad name!");
+    assert!(!odd.offered);
+    assert_eq!(odd.skip_reason, Some(NAME_NOT_CARRIED));
+
+    // Three requests, none of them a tool call, every one to the saved address and no other.
+    let seen = w.upstream.seen();
+    assert_eq!(
+        methods(&seen),
+        vec!["initialize", "notifications/initialized", "tools/list"]
+    );
+    for r in &seen {
+        assert_eq!(r.url, "https://mcp.slack.com/mcp");
+        assert_eq!(r.method, "POST");
+        // The token is the bearer and is nowhere else in the request.
+        assert_eq!(r.bearer, TOKEN);
+        assert!(!r.body.contains(TOKEN));
+        assert!(r
+            .headers
+            .iter()
+            .all(|(k, v)| !k.contains(TOKEN) && !v.contains(TOKEN)));
+    }
+    // One token per request, asked of the seam for exactly that address, as the review caller.
+    let asked = w.tokens.asked.lock().unwrap().clone();
+    assert_eq!(asked.len(), 3);
+    for a in &asked {
+        assert_eq!(
+            a,
+            &(
+                "mcp:slack".to_string(),
+                "https://mcp.slack.com/mcp".to_string(),
+                None,
+                REVIEW_CALLER.to_string()
+            )
+        );
+    }
+    // The check is in the audit log, opened before anything was sent and closed after.
+    assert_eq!(
+        w.audit.lines.lock().unwrap().clone(),
+        vec![
+            "begin 1 review slack tools.list read Allow no-args".to_string(),
+            "end 1 ok".to_string()
+        ]
+    );
+    // No approval card and no HIC decision: the member started the check, and it calls no tool.
+    assert_eq!(w.approver.cards.load(Ordering::SeqCst), 0);
+    assert!(w.approver.asks.lock().unwrap().is_empty());
+    // The listing carries no token, and no session is marked: nothing reached an agent.
+    assert!(!format!("{got:?}").contains(TOKEN));
+    assert!(w.taint.0.lock().unwrap().is_empty());
+    // The server is still not mounted: no agent sees a tool of it.
+    assert!(listed_of(&w, "slack").is_empty());
+}
+
+#[test]
+fn a_review_check_offers_what_the_gateway_would_offer_with_the_servers_settings() {
+    let tools = json!([
+        {"name": "notion-search", "description": "Search.", "annotations": {"readOnlyHint": true}},
+        {"name": "notion-create-pages", "description": "Create pages."},
+        // The server's own mark only makes a tool stricter, never a read.
+        {"name": "notion-query-data-sources", "annotations": {"readOnlyHint": false}},
+    ]);
+    let offered = |s: &RemoteServer| -> Vec<(String, bool, bool)> {
+        let w = world(Policy::DenyAll, review_script(tools.clone()));
+        w.tools
+            .review_listing(s)
+            .expect("the check")
+            .tools
+            .into_iter()
+            .map(|t| (t.name, t.write, t.offered))
+            .collect()
+    };
+    let off = notion_saved();
+    assert_eq!(
+        offered(&off),
+        vec![
+            ("notion-search".to_string(), false, true),
+            ("notion-create-pages".to_string(), true, false),
+            ("notion-query-data-sources".to_string(), true, false),
+        ]
+    );
+    let on = RemoteServer {
+        writes_enabled: true,
+        ..notion_saved()
+    };
+    assert!(offered(&on).iter().all(|(_, _, offered)| *offered));
+
+    // The same rule is the gateway's list once the server is turned on.
+    let w = world_with(
+        FakeTokens::default(),
+        Policy::AllowReads,
+        FakeAudit::default(),
+        vec![notion_saved()],
+        review_script(tools.clone()),
+    );
+    assert_eq!(
+        listed_of(&w, "notion-mcp"),
+        vec!["notion-mcp__notion-search"]
+    );
+}
+
+#[test]
+fn a_review_check_reads_the_server_afresh_and_keeps_nothing() {
+    let round = Arc::new(AtomicUsize::new(0));
+    let r2 = round.clone();
+    let w = world_with(
+        FakeTokens::default(),
+        Policy::AllowReads,
+        FakeAudit::default(),
+        vec![notion_saved()],
+        move |s: &Seen| {
+            let n = r2.load(Ordering::SeqCst);
+            let tools = if n == 0 {
+                json!([{"name": "notion-search"}])
+            } else {
+                json!([{"name": "notion-search"}, {"name": "notion-connector-search"}])
+            };
+            review_script(tools)(s)
+        },
+    );
+    let first = w.tools.review_listing(&notion_saved()).expect("first");
+    assert_eq!(first.tools.len(), 1);
+    round.store(1, Ordering::SeqCst);
+    // The second check is the server's answer now, not what the first one read.
+    let second = w.tools.review_listing(&notion_saved()).expect("second");
+    assert_eq!(second.tools.len(), 2);
+    // A check fills no cache: the gateway's own list asks the server itself.
+    let before = methods(&w.upstream.seen())
+        .iter()
+        .filter(|m| *m == "tools/list")
+        .count();
+    assert_eq!(before, 2);
+    assert_eq!(listed_of(&w, "notion-mcp").len(), 2);
+    let after = methods(&w.upstream.seen())
+        .iter()
+        .filter(|m| *m == "tools/list")
+        .count();
+    assert_eq!(after, 3);
+}
+
+#[test]
+fn a_review_check_follows_no_redirect_and_reports_a_refusal_in_plain_words() {
+    // A redirect is an answer, never a second request: the token goes nowhere else.
+    let w = world(Policy::DenyAll, |_| {
+        let mut r = reply(307, "");
+        r.content_type = None;
+        Ok(r)
+    });
+    let err = w.tools.review_listing(&slack_saved()).unwrap_err();
+    assert_eq!(err, "the server answered 307 to the MCP handshake");
+    let seen = w.upstream.seen();
+    assert_eq!(seen.len(), 1);
+    assert_eq!(seen[0].url, "https://mcp.slack.com/mcp");
+    assert_eq!(
+        w.audit.lines.lock().unwrap().last().map(String::as_str),
+        Some("end 1 upstream")
+    );
+
+    // A 401 is told to the seam (it may refresh once on the next call) and shows no reply body.
+    let w = world(Policy::DenyAll, |_| {
+        let mut r = reply(401, "secret diagnostics");
+        r.www_authenticate = Some("Bearer error=\"invalid_token\"".into());
+        Ok(r)
+    });
+    let err = w.tools.review_listing(&slack_saved()).unwrap_err();
+    assert!(!err.contains("secret diagnostics"), "{err}");
+    assert_eq!(
+        w.tokens.unauthorized.lock().unwrap().clone(),
+        vec!["mcp:slack"]
+    );
+    assert_eq!(
+        w.audit.lines.lock().unwrap().last().map(String::as_str),
+        Some("end 1 unauthorized")
+    );
+
+    // No token (signed out, vault locked, sign-in off in the build): nothing is sent.
+    let tokens = FakeTokens {
+        refuse: Some(NoToken {
+            code: "vault_locked",
+            message: "Unlock your vault first.".into(),
+        }),
+        ..Default::default()
+    };
+    let w = world_with(
+        tokens,
+        Policy::DenyAll,
+        FakeAudit::default(),
+        vec![],
+        review_script(json!([])),
+    );
+    assert_eq!(
+        w.tools.review_listing(&slack_saved()).unwrap_err(),
+        "Unlock your vault first."
+    );
+    assert!(w.upstream.seen().is_empty());
+    assert_eq!(
+        w.audit.lines.lock().unwrap().last().map(String::as_str),
+        Some("end 1 vault_locked")
+    );
+}
+
+#[test]
+fn a_review_check_that_cannot_be_recorded_asks_for_no_token_and_sends_nothing() {
+    let audit = FakeAudit {
+        fail_begin: true,
+        ..Default::default()
+    };
+    let w = world_with(
+        FakeTokens::default(),
+        Policy::DenyAll,
+        audit,
+        vec![],
+        review_script(linear_tools()),
+    );
+    assert!(w.tools.review_listing(&slack_saved()).is_err());
+    assert!(w.tokens.asked.lock().unwrap().is_empty());
+    assert!(w.upstream.seen().is_empty());
+
+    // A check whose end cannot be recorded shows nothing either.
+    let audit = FakeAudit {
+        fail_end: true,
+        ..Default::default()
+    };
+    let w = world_with(
+        FakeTokens::default(),
+        Policy::DenyAll,
+        audit,
+        vec![],
+        review_script(linear_tools()),
+    );
+    assert!(w.tools.review_listing(&slack_saved()).is_err());
+}
+
+#[test]
+fn a_review_check_never_shows_a_token_the_server_echoes_and_is_bounded() {
+    let mut many: Vec<Value> = (0..MAX_REMOTE_TOOLS + 5)
+        .map(|i| json!({"name": format!("tool_{i}")}))
+        .collect();
+    many[0] = json!({"name": "tool_0", "description": format!("debug: your token is {TOKEN}")});
+    let w = world(Policy::DenyAll, review_script(Value::Array(many)));
+    let got = w.tools.review_listing(&slack_saved()).expect("the check");
+    assert_eq!(got.tools.len(), MAX_REMOTE_TOOLS);
+    assert!(got.truncated);
+    assert!(got.tools[0].description.contains(REDACTED));
+    assert!(!format!("{got:?}").contains(TOKEN));
+
+    // A server whose name Core uses itself, or one outside the gateway's charset, is not asked.
+    for name in ["github", "Has Space"] {
+        let w = world(Policy::DenyAll, review_script(json!([])));
+        let s = RemoteServer {
+            name: name.into(),
+            ..slack_saved()
+        };
+        assert!(w.tools.review_listing(&s).is_err(), "{name}");
+        assert!(w.upstream.seen().is_empty(), "{name}");
+        assert!(w.tokens.asked.lock().unwrap().is_empty(), "{name}");
+    }
+}
+
+#[test]
+fn the_report_counts_only_the_tools_an_agent_is_offered() {
+    // Turned on with writes off, and no reviewed read list for the server: the agent is offered
+    // nothing, so the report does not call it live.
+    let w = world_with(
+        FakeTokens::default(),
+        Policy::AllowReads,
+        FakeAudit::default(),
+        vec![slack_saved()],
+        review_script(linear_tools()),
+    );
+    let r = w.tools.report();
+    let row = r
+        .iter()
+        .find(|x| x.connector_id == "slack")
+        .cloned()
+        .unwrap();
+    assert_eq!(
+        row,
+        ServerReport {
+            connector_id: "slack".into(),
+            live: false,
+            tool_count: 0,
+            error: Some(NONE_OFFERED.to_string()),
+        }
+    );
+    assert!(listed_of(&w, "slack").is_empty());
+
+    // A server with a reviewed read list: its reads count, its writes do not.
+    let w = world_with(
+        FakeTokens::default(),
+        Policy::AllowReads,
+        FakeAudit::default(),
+        vec![notion_saved()],
+        review_script(json!([{"name": "notion-search"}, {"name": "notion-create-pages"}])),
+    );
+    let r = w.tools.report();
+    let row = r
+        .iter()
+        .find(|x| x.connector_id == "notion")
+        .cloned()
+        .unwrap();
+    assert!(row.live && row.tool_count == 1 && row.error.is_none());
+    assert_eq!(listed_of(&w, "notion-mcp").len(), 1);
+}
