@@ -3496,7 +3496,105 @@ fn the_token_store_binds_only_in_memory_tokens_and_only_a_well_formed_holder() {
     assert!(store.verify_held("cnmcp_nope", Some(&a), 2).is_none());
     // Revoking the token forgets its holder.
     assert!(store.revoke(&built_in.id).expect("revoke"));
-    assert_eq!(store.holder_scope(&built_in.id, Some(&a)), HolderScope::NotBound);
+    assert_ne!(store.holder_scope(&built_in.id, Some(&a)), HolderScope::Holder);
+}
+
+#[test]
+fn a_token_id_with_no_live_record_is_never_treated_as_a_member_token() {
+    use crate::node_mcp_token::HolderScope;
+    let store = TokenStore::in_memory();
+    let a = hex::encode([1u8; 32]);
+    let b = hex::encode([2u8; 32]);
+    // An id nobody issued.
+    for holder in [None, Some(a.as_str())] {
+        assert_ne!(store.holder_scope("no-such-id", holder), HolderScope::NotBound, "{holder:?}");
+        assert_ne!(store.holder_scope("no-such-id", holder), HolderScope::Holder, "{holder:?}");
+    }
+    // A member token and an in-memory token, each after its revoke.
+    let member = store.issue("Claude Code", 1).expect("issue");
+    let built_in = store
+        .issue_ephemeral(crate::hermes_mcp::HERMES_NODE_TOKEN_LABEL, false, 1)
+        .expect("issue");
+    assert_eq!(store.holder_scope(&built_in.id, Some(&a)), HolderScope::Holder);
+    assert!(store.revoke(&member.id).expect("revoke"));
+    assert!(store.revoke(&built_in.id).expect("revoke"));
+    for id in [&member.id, &built_in.id] {
+        for holder in [None, Some(a.as_str()), Some(b.as_str())] {
+            let scope = store.holder_scope(id, holder);
+            assert_ne!(scope, HolderScope::NotBound, "{holder:?}");
+            assert_ne!(scope, HolderScope::Holder, "{holder:?}");
+        }
+    }
+    // Asking about an id with no live record binds nothing: a later token is not affected.
+    let next = store
+        .issue_ephemeral(crate::hermes_mcp::HERMES_NODE_TOKEN_LABEL, false, 2)
+        .expect("issue");
+    assert_eq!(store.holder_scope(&next.id, Some(&b)), HolderScope::Holder);
+}
+
+#[test]
+fn a_token_revoked_after_it_matched_gives_no_scope_to_any_presenter() {
+    use crate::node_mcp_token::HolderScope;
+    let store = TokenStore::in_memory();
+    let a = hex::encode([1u8; 32]);
+    let b = hex::encode([2u8; 32]);
+    let built_in = store
+        .issue_ephemeral(crate::hermes_mcp::HERMES_NODE_TOKEN_LABEL, false, 1)
+        .expect("issue");
+    assert_eq!(store.holder_scope(&built_in.id, Some(&a)), HolderScope::Holder);
+    // Each half of the decision answers for a token that is no longer live.
+    let matched = store.verify(&built_in.connect_token, 2).expect("live");
+    assert!(store.revoke(&built_in.id).expect("revoke"));
+    for holder in [None, Some(b.as_str()), Some(a.as_str())] {
+        let scope = store.holder_scope(&matched.id, holder);
+        assert_ne!(scope, HolderScope::NotBound, "{holder:?}");
+        assert_ne!(scope, HolderScope::Holder, "{holder:?}");
+    }
+    // And the one call the server makes answers nothing for it.
+    for holder in [None, Some(b.as_str()), Some(a.as_str())] {
+        assert!(store.verify_held(&built_in.connect_token, holder, 3).is_none(), "{holder:?}");
+    }
+}
+
+#[test]
+fn many_presenters_racing_a_revoke_never_get_the_built_in_agents_scope() {
+    // The holder rule holds while tokens are issued and revoked on another thread: a presenter
+    // that is not the holder is only ever answered as a read-only caller under the other label.
+    let label = crate::hermes_mcp::HERMES_NODE_TOKEN_LABEL;
+    let store = Arc::new(TokenStore::in_memory());
+    let holder = hex::encode([1u8; 32]);
+    let other = hex::encode([2u8; 32]);
+    let stop = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let current = Arc::new(std::sync::Mutex::new(String::new()));
+    let mut hands = Vec::new();
+    for n in 0..4 {
+        let (store, stop, current, other) = (store.clone(), stop.clone(), current.clone(), other.clone());
+        hands.push(std::thread::spawn(move || {
+            let mut bad = 0usize;
+            while !stop.load(std::sync::atomic::Ordering::Relaxed) {
+                let token = current.lock().expect("lock").clone();
+                let presented = if n % 2 == 0 { Some(other.as_str()) } else { None };
+                if let Some(a) = store.verify_held(&token, presented, 5) {
+                    if !a.read_only || a.label == label {
+                        bad += 1;
+                    }
+                }
+            }
+            bad
+        }));
+    }
+    for round in 0..400u64 {
+        let t = store.issue_ephemeral(label, false, round).expect("issue");
+        // The real holder binds first, as the shim the app starts does.
+        let mine = store.verify_held(&t.connect_token, Some(&holder), round).expect("live");
+        assert!(!mine.read_only);
+        *current.lock().expect("lock") = t.connect_token.clone();
+        std::thread::yield_now();
+        assert!(store.revoke(&t.id).expect("revoke"));
+    }
+    stop.store(true, std::sync::atomic::Ordering::Relaxed);
+    let bad: usize = hands.into_iter().map(|h| h.join().expect("join")).sum();
+    assert_eq!(bad, 0);
 }
 
 /// Records every request's headers and answers like a server that proves its identity.
