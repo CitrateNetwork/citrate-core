@@ -12,7 +12,7 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { execFileSync, spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
-import { chainGitEnv, collectPages, contractEvidence, eventContext, historyFromTimeline, lockClosure, matchPath, parseLock, runCheck, selfTest, stripTomlComment, validateMap } from "./chain-touch.mjs";
+import { chainGitEnv, collectPages, contractEvidence, eventContext, historyFromTimeline, lockClosure, losslessJson, matchPath, parseLock, runCheck, selfTest, stripTomlComment, validateMap } from "./chain-touch.mjs";
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 const repo = path.join(here, "..", "..", "..");
@@ -1249,6 +1249,55 @@ describe("lq / chain-touch: contract change evidence (LQ-WP11)", () => {
     expect(r.touched).toContain("release/network-cut.json rootBookSha256");
     expect(r.errors.join("\n")).toContain(`book hash mismatch: ${CE.book_path} at chain ${FREEZE.slice(0, 12)} is sha256 ${digest}, release/network-cut.json rootBookSha256 is ${"ab".repeat(32)}`);
     expect(r.errors.join("\n")).not.toMatch(/addressBookSha256 is/);
+  });
+
+  // #1684: the TOK1B cut carries validator_activation_height = u64::MAX (18446744073709551615),
+  // written as an exact integer by scripts/network-cut.py. A plain JSON.parse rounds it, and
+  // u64::MAX - 1, to the same double, so a key compare on parsed values could not see that move.
+  it("RED: a network-cut key that moves between two integers above 2^53 is a touch (#1684)", async () => {
+    const map = JSON.parse(JSON.stringify(MAP.contract_evidence));
+    map.network_cut.keys = ["addressBookSha256", "chainParams"];
+    const digest = sha(BOOK);
+    // The cut as network-cut.py writes it: the integer's digits, never a rounded double.
+    const cutText = (height) => cut(digest, { chainParams: { ghostdag_k: 18, validator_activation_height: "@H@" } }).replace('"@H@"', height);
+    const U64_MAX = "18446744073709551615";
+    const files = (height) => ({ ...contractBase(), "release/network-cut.json": cutText(height) });
+    const reads = (base, head) => ({ base: (f) => base[f] ?? null, head: (f) => head[f] ?? null, headBytes: (f) => (head[f] === undefined ? null : Buffer.from(head[f])) });
+    expect(cutText(U64_MAX)).toContain(`"validator_activation_height": ${U64_MAX}`);
+
+    const moved = await contractEvidence({ contract_evidence: map }, ["release/network-cut.json"], reads(files(U64_MAX), files("18446744073709551614")), chain());
+    expect(moved.touched).toContain("release/network-cut.json chainParams");
+    // The same value on both sides is not a move, whatever its size.
+    const same = await contractEvidence({ contract_evidence: map }, ["release/network-cut.json"], reads(files(U64_MAX), files(U64_MAX)), chain());
+    expect(same.touched).toEqual([]);
+    // 2^53 and 2^53 + 1 are the smallest pair a double cannot tell apart.
+    const edge = await contractEvidence({ contract_evidence: map }, ["release/network-cut.json"], reads(files("9007199254740992"), files("9007199254740993")), chain());
+    expect(edge.touched).toContain("release/network-cut.json chainParams");
+    // Small integers and a moved small integer behave as before.
+    const small = await contractEvidence({ contract_evidence: map }, ["release/network-cut.json"], reads(files("100"), files("101")), chain());
+    expect(small.touched).toContain("release/network-cut.json chainParams");
+    const smallSame = await contractEvidence({ contract_evidence: map }, ["release/network-cut.json"], reads(files("100"), files("100")), chain());
+    expect(smallSame.touched).toEqual([]);
+  });
+
+  it("losslessJson keeps every integer's digits, and refuses rather than rounds (#1684)", () => {
+    const v = losslessJson('{"a": 18446744073709551615, "b": [1, -9007199254740993, 2.5, 1e3], "c": "18446744073709551615", "d": 9007199254740991}');
+    expect(v.a).toBe(18446744073709551615n);
+    expect(v.b).toEqual([1, -9007199254740993n, 2.5, 1000]);
+    expect(v.c).toBe("18446744073709551615");
+    expect(v.d).toBe(9007199254740991);
+    expect(losslessJson("null")).toBe(null);
+    expect(() => losslessJson("{")).toThrow();
+    // A number a double cannot hold exactly that is not written as plain digits is refused, not rounded.
+    expect(() => losslessJson('{"a": 1e400}')).toThrow(/cannot be read exactly/);
+    expect(() => losslessJson('{"a": 18446744073709551615.0}')).toThrow(/cannot be read exactly/);
+    expect(() => losslessJson('{"a": 1.8446744073709551615e19}')).toThrow(/cannot be read exactly/);
+  });
+
+  it("the shipped network cut reads back exactly (#1684)", () => {
+    const text = fs.readFileSync(path.join(repo, "release", "network-cut.json"), "utf8");
+    const h = /"validator_activation_height": (\d+)/.exec(text)[1];
+    expect(String(losslessJson(text).chainParams.validator_activation_height)).toBe(h);
   });
 
   it("RED: the freeze-tag ls-remote runs with no inherited token or git config", () => {
