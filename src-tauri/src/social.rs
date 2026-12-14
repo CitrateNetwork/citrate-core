@@ -307,6 +307,8 @@ fn do_link_relay(app: &tauri::AppHandle, network: &str) -> Result<LinkedIdentity
         network,
         crate::connections::oauth_client::connections_v2_enabled(),
     )?;
+    // CONSUMER-VERIFIERS: no pinned identity ML-DSA-65 key, no link (checked before the browser).
+    let pins = social_assertion::build_pins()?;
     let http = crate::oidc::UreqClient;
     let (state, pairs) =
         capture_loopback_query(social_assertion::relay_start_url, browser_opener(app))
@@ -314,7 +316,7 @@ fn do_link_relay(app: &tauri::AppHandle, network: &str) -> Result<LinkedIdentity
     let jwks = http
         .get(social_assertion::JWKS_URL, None)
         .map_err(|_| "could not read the Citrate identity key set".to_string())?;
-    let handle = social_assertion::handle_from_callback(&pairs, &jwks, &state, now_unix())?;
+    let handle = social_assertion::handle_from_callback(&pairs, &jwks, &pins, &state, now_unix())?;
     record_link(app, network, handle)
 }
 

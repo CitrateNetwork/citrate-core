@@ -16,20 +16,24 @@
 //!   account's `workers.dev` name).
 //!
 //! The zones a record may land in are the member's connected zones, read by L7-WP13's client
-//! (`GET /zones` for the connected account; `net/cloudflare/api.rs`, not on main yet). Part b
+//! (`GET /zones` for the connected account; [`api`]). Part b
 //! sends these plans through that client with the token from the device keychain, and registers
 //! `cf_dns_record_propose`, `cf_pages_deploy` and `cf_worker_deploy` through L1 (section 3.4).
 //!
 //! - [`dns`]: records only in connected zones, tagged with [`dns::MANAGED_MARKER`]; a record
 //!   without the marker is never deleted.
 //! - [`deploy`]: preview or production, the real URL from the API, and the approval floor.
+//! - [`api`] (L7-WP13): the client every call goes through, with the member's API token.
 
 // Not wired until part b (WP13 client, L1 tool registration); the tests use every item.
 #![cfg_attr(not(test), allow(dead_code))]
 
+pub(crate) mod api;
 pub(crate) mod deploy;
 pub(crate) mod dns;
 
+#[cfg(test)]
+mod api_tests;
 #[cfg(test)]
 mod deploy_tests;
 #[cfg(test)]

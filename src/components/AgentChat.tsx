@@ -23,7 +23,7 @@ import { modelsSlice, selectModel as sliceSelectModel, refreshRegistryModels, re
 import { routerChoicesFor } from "../agent/modelRouterSources";
 import { appendFinal, createDictation, type Dictation } from "../agent/dictation";
 import type { Store } from "../shell/store";
-import type { AppState } from "../shell/state";
+import type { AppState, ChatMsg } from "../shell/state";
 import { LocalModelAsk } from "./LocalModelAsk";
 import { ChatHistoryPanel } from "./ChatHistoryPanel";
 import { loadChatHistory } from "../shell/slices/chatHistory";
@@ -131,6 +131,17 @@ export function escTargetsChat(pane: HTMLElement | null): boolean {
 export interface AgentChatSlots {
   identitySlot?: ReactNode;
   hicSlot?: ReactNode;
+}
+
+/** L4-WP19: the model the turn of the member's message at `i` ran on: the `model` its reply
+ *  carries (the L1 send records it when the turn begins). The turn ends at the member's next
+ *  message, so a later turn's model is never borrowed; `undefined` while no reply names one. */
+export function turnModelOf(msgs: readonly ChatMsg[], i: number): string | undefined {
+  for (let j = i + 1; j < msgs.length; j++) {
+    if (msgs[j].who === "You") return undefined;
+    if (msgs[j].model) return msgs[j].model;
+  }
+  return undefined;
 }
 
 export function AgentChat({ store, s, identitySlot, hicSlot }: { store: Store; s: AppState } & AgentChatSlots) {
@@ -703,7 +714,7 @@ export function AgentChat({ store, s, identitySlot, hicSlot }: { store: Store; s
           </div>
         )}
         {/* L4-WP19: each message renders inside its own boundary (the body keeps its indentation). */}
-        {s.chatMsgs.map((m) => (
+        {s.chatMsgs.map((m, i) => (
           <MessageBoundary key={m.id} raw={m.text}><Deferred render={() => (
           <div
             key={m.id}
@@ -733,10 +744,11 @@ export function AgentChat({ store, s, identitySlot, hicSlot }: { store: Store; s
               {m.who !== "You" ? <Markdown text={m.text} /> : <span style={{ whiteSpace: "pre-wrap" }}>{m.text}</span>}
               {m.media && m.media.length > 0 && (
                 // L4-WP18/19: the model was told one line per item (L5 sends files later), so a
-                // sent chip reads "described"; it cannot be removed.
+                // sent chip reads "described"; it cannot be removed. It names the model its turn
+                // ran on (turnModelOf), not the one picked since.
                 <span data-testid="msg-media" style={{ display: "flex", gap: 6, flexWrap: "wrap", marginTop: 4 }}>
                   {m.media.map((a) => (
-                    <MediaChip key={a.id} a={a} model={activeModel.label} caps={null} sentAs="described" load={loadBlob} />
+                    <MediaChip key={a.id} a={a} model={turnModelOf(s.chatMsgs, i) ?? activeModel.label} caps={null} sentAs="described" load={loadBlob} />
                   ))}
                 </span>
               )}

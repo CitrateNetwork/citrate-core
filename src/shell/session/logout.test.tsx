@@ -16,6 +16,7 @@ import { createRoot, type Root } from "react-dom/client";
 import { renderToStaticMarkup } from "react-dom/server";
 
 const logoutMock = vi.fn(async () => {});
+const linkEraseMock = vi.fn(async () => {});
 vi.mock("wagmi", async (orig) => ({
   ...(await orig<typeof import("wagmi")>()),
   useBlock: () => ({ data: undefined }),
@@ -32,6 +33,7 @@ vi.mock("../../bridge", () => ({
       logout: () => logoutMock(),
     },
     custody: { status: async () => ({ unlocked: false, autolockMins: 30 }) },
+    conversations: { commsLinkErase: () => linkEraseMock() },
   },
 }));
 
@@ -57,6 +59,7 @@ beforeEach(() => {
   document.body.appendChild(el);
   root = createRoot(el);
   logoutMock.mockClear();
+  linkEraseMock.mockClear();
 });
 afterEach(() => {
   act(() => root.unmount());
@@ -127,5 +130,17 @@ describe("L3-WP02 logout everywhere", () => {
     expect(logoutMock).toHaveBeenCalledTimes(1);
     expect(realStore.state.signedIn).toBe(false);
     expect(authResume.get()).toEqual({ authResume: "signedOut", ended: null });
+  });
+
+  // L4-WP08c (review S4): the group identity links held on this device go with the session, and a
+  // failed erase never blocks sign-out.
+  it("sign_out_erases_the_group_identity_links_and_survives_a_failed_erase", async () => {
+    realStore.setState({ signedIn: true, authEmail: EMAIL });
+    await realStore.authLogout();
+    expect(linkEraseMock).toHaveBeenCalledTimes(1);
+    linkEraseMock.mockRejectedValueOnce(new Error("disk"));
+    realStore.setState({ signedIn: true, authEmail: EMAIL });
+    await realStore.authLogout();
+    expect(realStore.state.signedIn).toBe(false);
   });
 });

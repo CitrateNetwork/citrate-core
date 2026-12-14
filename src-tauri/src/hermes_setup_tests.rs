@@ -89,8 +89,9 @@ fn a_real_first_run_offers_the_node_mcp_read_tools_once() {
         serde_json::from_str(&std::fs::read_to_string(node.join("config.json")).unwrap()).unwrap();
     assert!(cfg.enabled);
     assert_eq!(cfg.port, None, "the default port");
-    // Read tools only, whatever the default.
-    const { assert!(!crate::hermes_mcp::HERMES_NODE_WRITE_TOOLS) };
+    // The node entry's write tools follow the signed-off flag (on); first run adds no switch of
+    // its own, and each write is HIC-gated and approved by the member (node_mcp tests).
+    const { assert!(crate::hermes_mcp::HERMES_NODE_WRITE_TOOLS) };
     assert_eq!(read_marker(&hermes), Some(InstallKind::New));
 
     // The member turns both off; later launches keep their choice and decide nothing again.

@@ -11,7 +11,8 @@
 //! - `on_exit` after the existing sidecar teardown, on `ExitRequested` and again on `Exit`, so
 //!   it must be safe to run twice.
 //!
-//! Each is a registration point; L1's work in them is named on each.
+//! Each is a registration point; L1's work in them is named on each. `setup` also installs the
+//! ACP permission policy (L1-WP06).
 
 use tauri::{App, AppHandle, Builder, Runtime};
 
@@ -25,6 +26,11 @@ pub(crate) fn plugins<R: Runtime>(builder: Builder<R>) -> Builder<R> {
 /// ACP session).
 pub(crate) fn setup<R: Runtime>(app: &App<R>) -> Result<(), Box<dyn std::error::Error>> {
     super::gateway_sessions::install_from_app(app.handle());
+    // L1-WP06: the ACP host's permission policy. A failure leaves the host denying every request
+    // (never aborts start-up: no agent can run without the policy, which is the safe side).
+    if let Err(e) = super::acp_permission::install(app.handle()) {
+        eprintln!("[l1] ACP permission policy not installed: {e}");
+    }
     Ok(())
 }
 

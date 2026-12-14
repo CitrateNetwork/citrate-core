@@ -80,6 +80,17 @@ macro_rules! v60_commands_l1 {
             hermes::agent_auth::agent_runtime_remove,
             // L1-WP21c: the default workspace's status (terminal default, upgrade card), read only.
             lanes::l1::workspace_status::workspace_default_status,
+            // L1-WP06 (v060) — approval cards for ACP agents' permission requests.
+            lanes::l1::acp_permission::acp_permission_cards,
+            lanes::l1::acp_permission::acp_permission_decide,
+            // L1-WP09 (v060) — chat over ACP: the harness list and one session's lifecycle.
+            lanes::l1::acp_chat::agent_runtimes_list,
+            lanes::l1::acp_chat::agent_session_new,
+            lanes::l1::acp_chat::agent_session_prompt,
+            lanes::l1::acp_chat::agent_session_cancel,
+            lanes::l1::acp_chat::agent_session_events,
+            lanes::l1::acp_chat::agent_session_close,
+            lanes::l1::acp_chat::agent_session_tool_result,
             // L1-WP17b: the local server's serving window, for the compact Hermes prompt.
             lanes::l1::serving_window::hermes_serving_window,
             // L1-WP20c: the member's agent avatar files (`<app data>/agent/avatar/<sha256>`).

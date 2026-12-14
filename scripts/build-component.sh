@@ -64,6 +64,41 @@ done
 field() { "${PINS[@]}" field "$ID" "$1"; }
 field_or_empty() { "${PINS[@]}" field "$ID" "$1" 2>/dev/null || true; }
 
+# L0-WP24j: extract one pinned member of a .zip download (Kubo on Windows), only ever called after
+# the archive's sha256 matched its pin. unzip when the host has it; else Python's zipfile (python3,
+# or python as on a Windows runner; a candidate counts only if it really imports zipfile, so the
+# Windows Store python3 stub is skipped); else bsdtar. With none of them it fails closed. The
+# GitHub windows-2022 image 20261207.648 has no unzip in Git Bash. The member's bytes are checked
+# against their own pin afterwards whichever tool extracted them.
+extract_zip() { # archive member dest
+  local archive="$1" member="$2" dest="$3" py=""
+  if command -v unzip >/dev/null 2>&1; then
+    echo "zip: unzip"
+    unzip -q "$archive" "$member" -d "$dest"
+    return
+  fi
+  for cand in python3 python; do
+    if command -v "$cand" >/dev/null 2>&1 && "$cand" -c "import zipfile" >/dev/null 2>&1; then py="$cand"; break; fi
+  done
+  if [ -n "$py" ]; then
+    echo "zip: python ($py zipfile)"
+    local a="$archive" d="$dest"
+    if command -v cygpath >/dev/null 2>&1; then a="$(cygpath -m "$archive")"; d="$(cygpath -m "$dest")"; fi
+    "$py" -c 'import sys, zipfile
+a, m, d = sys.argv[1:4]
+with zipfile.ZipFile(a) as z:
+    z.extract(z.getinfo(m), d)
+' "$a" "$member" "$d" || die "archive has no $member (or it could not be extracted)"
+    return
+  fi
+  if command -v bsdtar >/dev/null 2>&1; then
+    echo "zip: bsdtar"
+    bsdtar -xf "$archive" -C "$dest" "$member"
+    return
+  fi
+  die "no zip extractor (unzip, python3/python with zipfile, or bsdtar) on PATH for $archive; nothing installed"
+}
+
 command -v node >/dev/null || die "node not found (needed to read release/components.json)"
 KIND="$(field build.kind)"
 BIN_NAME="$(basename "$(field external_bin)")"
@@ -218,7 +253,7 @@ case "$KIND" in
     got="$(sha256_of "$W/archive")"
     [ "$got" = "$ARCHIVE_SHA" ] || die "archive digest mismatch for $URL: got $got, pinned $ARCHIVE_SHA. Nothing installed."
     case "$URL" in
-      *.zip) unzip -q "$W/archive" "$MEMBER" -d "$W/x" ;;
+      *.zip) extract_zip "$W/archive" "$MEMBER" "$W/x" ;;
       *) tar -xzf "$W/archive" -C "$W/x" "$MEMBER" ;;
     esac
     STAGE="$W/x/$MEMBER"

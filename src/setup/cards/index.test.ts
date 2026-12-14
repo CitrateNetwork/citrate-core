@@ -23,7 +23,7 @@ import "./index";
 describe("L3 card set A", () => {
   it("registers_the_cards_with_live_sources", () => {
     const ids = listSetupCards().map((c) => c.id);
-    expect(ids).toEqual(expect.arrayContaining(["control-level", "node-synced", "local-model", "agent-voice", "agent-setup-check", "join-group", "verify-identity", "membership", "bond-grant", "activate-validator"]));
+    expect(ids).toEqual(expect.arrayContaining(["control-level", "node-synced", "local-model", "agent-voice", "agent-setup-check", "join-group", "verify-identity", "membership", "bond-grant", "activate-validator", "link-machine"]));
   });
 
   // L8 IR 2026-11-30 (core #1395, L8-WP18a): L3 registers the Train together card.
@@ -82,6 +82,20 @@ describe("App registers the cards", () => {
     expect(rounds).toHaveBeenCalledTimes(1);
     expect(overview).toHaveBeenCalledTimes(1);
     expect(TRAIN_TOGETHER_CARD_SLICE_ID).toBe("l8.trainTogetherCard");
+    vi.restoreAllMocks();
+  });
+});
+
+describe("link-machine source refresh", () => {
+  it("refresh_reads_the_linked_machines_from_core", async () => {
+    const { bridge } = await import("../../bridge");
+    const { linkMachineSlice } = await import("./linkMachine");
+    const { refreshCardSources } = await import("./index");
+    vi.spyOn(bridge.hic, "defaultGet").mockResolvedValue({ level: "1", answered: true, answeredAtMs: 1, preselect: "1", loadError: null });
+    const get = vi.spyOn(bridge.cluster, "myDevices").mockResolvedValue({ thisDevice: null, links: [], revoked: [] });
+    refreshCardSources();
+    await vi.waitFor(() => expect(linkMachineSlice.get().readAt).not.toBeNull());
+    expect(get).toHaveBeenCalledTimes(1);
     vi.restoreAllMocks();
   });
 });

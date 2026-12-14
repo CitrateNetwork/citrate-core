@@ -84,10 +84,10 @@ sign-off on signing the policy with the updater key. `scripts/release-local.sh -
 the whole policy step inside the release, on the release Mac:
 
 - **When it's written:** just before the signing step, outside it, so the node script that writes it never has the key in its environment (`env -u` removes the key variables even if the caller's shell had them). Its `issuedAt` is the release time, the same instant as the feed's `pub_date`.
-- **How it's signed:** with `tauri signer sign`, in the same subshell and with the same key handling as the update files:
+- **How it's signed:** with `tauri signer sign`, using the same per-invocation key handling as each update file:
   - The key comes from `UPDATER_KEY_FILE` (default `~/.citrate-updater/citrate-core-v2.key`).
   - The passphrase comes from the macOS Keychain item `citrate-core-updater-v2`.
-  - Both are set only in that subshell's environment, never on argv.
+  - Both are set only in that signer invocation's short-lived environment, never on argv.
 - **How it's checked:** with `minisign -V` against the pinned key, then embedded in `latest.json` as `citrate.updatePolicy`. The script then checks that the feed's policy is byte for byte the signed file, with minimum and `issuedAt` as given.
 - **What it refuses:** a minimum above `--version`, and notes without `[critical]`.
 
@@ -99,12 +99,15 @@ export RELEASE_NOTES="[critical] Citrate Core 0.5.4: Hermes starts and reports i
 
 # 1. Check the arguments (no signing, nothing published).
 scripts/release-local.sh --check-args --version 0.5.4 --linux-arches x86_64 --publish-target spaces \
-  --policy-min 0.5.4 --linux-dir <linux update files> --out <out dir>
+  --policy-min 0.5.4 --target <full release commit SHA> --linux-dir <linux update files> \
+  --windows-dir <Windows handoff dir> --windows-artifact-id <numeric artifact id> --out <out dir>
 #    expect: "update policy: minimum 0.5.4, signed with the updater key at release time, embedded in latest.json"
 
 # 2. The release, as 0.5.3 was released (053-UPDATER.md), plus --policy-min.
 scripts/release-local.sh --version 0.5.4 --linux-arches x86_64 --publish-target spaces \
-  --policy-min 0.5.4 --linux-dir <linux update files> --out <out dir> --publish
+  --policy-min 0.5.4 --target <full release commit SHA> --linux-dir <linux update files> \
+  --windows-dir <Windows handoff dir> --windows-artifact-id <numeric artifact id> --out <out dir> \
+  --publish --ack-public-windows-installer
 #    expect: "latest.json carries the signed update policy: minimum 0.5.4 issuedAt <release time>"
 
 # 3. After publishing, check the live feed carries the policy.

@@ -1,0 +1,28 @@
+{
+  "label": "Citrate network (genesis 2026-12-01)",
+  "chainId": null,
+  "genesisHash": null,
+  "genesisProfile": null,
+  "nodeNetwork": null,
+  "rpcUrl": null,
+  "explorerUrl": null,
+  "faucetUrl": null,
+  "bootnodes": null,
+  "addressBook": null,
+  "addressBookSha256": null,
+  "minChainRev": null,
+  "memberPruneRetain": 10000,
+  "pending": {
+    "chainId": "owner decision D1 in the C2 genesis spec (recommended: keep 40204)",
+    "genesisHash": "recorded at the genesis cut",
+    "genesisProfile": "the citrate-chain genesis profile the genesis node build compiles (chain work item G1), added to nodeGenesisProfiles with its block 0",
+    "nodeNetwork": "the explicit genesis profile name from chain work item G1 (C2 decision D10)",
+    "rpcUrl": "chain team, with the fleet for the new genesis",
+    "explorerUrl": "chain team, with the explorer reindex for the new genesis",
+    "faucetUrl": "chain team, faucet policy D6",
+    "bootnodes": "chain team, from the bootnodes of the new genesis fleet (Join 7)",
+    "addressBook": "the address book generated after the genesis contract deploy (frozen at rehearsal 1)",
+    "addressBookSha256": "the sha256 of the canonical address book frozen at the genesis contract deploy",
+    "minChainRev": "the citrate-chain rev of the node built for the genesis"
+  }
+}

@@ -3,6 +3,11 @@ import { DEVICE_LINKS_MSG_PREFIX, SOCIAL_BINDING_MSG_PREFIX } from "../bridge/do
 import { isControlMessage, visibleConversation } from "./groupControlMessages";
 
 describe("group control messages", () => {
+  it("hides both signed link and pin controls after the L4 merge", () => {
+    for (const prefix of ["\u0001clink1:", "\u0001cpin1:", "\u0001cpins1:"]) {
+      expect(isControlMessage(`${prefix}{}`)).toBe(true);
+    }
+  });
   it("hides social bindings and device link shares, and only those", () => {
     expect(isControlMessage(`${SOCIAL_BINDING_MSG_PREFIX}{"network":"x"}`)).toBe(true);
     expect(isControlMessage(`${DEVICE_LINKS_MSG_PREFIX}{"v":1}`)).toBe(true);

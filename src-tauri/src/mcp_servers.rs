@@ -58,7 +58,7 @@ pub const PROBE_FILE: &str = "mcp-probe.json";
 /// [`McpStore::load`] and [`McpStore::save`] remove it.
 pub const LEGACY_ALLOWLIST_FILE: &str = "mcp-allowlist.json";
 /// The OS keychain service the env values live under (the app's keyring namespace).
-pub const KEYRING_SERVICE: &str = "ai.citrate.core";
+pub const KEYRING_SERVICE: &str = citrate_core_kit::flavor::KEYRING_SERVICE;
 /// Keychain account prefix for env values; see [`env_account`].
 pub const ENV_ACCOUNT_PREFIX: &str = "mcp-server-env:";
 /// What the webview sees in place of an env value.

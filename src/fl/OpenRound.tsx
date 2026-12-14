@@ -16,6 +16,7 @@ import { NOT_AVAILABLE, ROUNDS_NOT_LIVE, type FlNetworkState } from "./networkSt
 import { Chip, HicBadge, KV, Note, Unknown } from "./primitives";
 import { asSavedByMember, draftProblems, leasesCovered, saveRoundDraft, weiOf, type RoundDraft, type RoundTemplate, type WhoMayJoin } from "./roundDraft";
 import { saltExact } from "./format";
+import { flOpenAvailable, OPEN_NEXT_UPDATE } from "./joinAvailability";
 
 export const STEPS = ["Template", "Budget and rate", "Who and coordinator", "Preview and sign"] as const;
 
@@ -42,6 +43,8 @@ export interface OpenRoundViewProps {
   onOpen: (d: RoundDraft) => Promise<TxOutcome>;
   save?: (d: RoundDraft) => number;
   go: (route: string) => void;
+  /** Whether this build can send the open on the active network (default: joinAvailability). */
+  openAvailable?: boolean;
 }
 
 const field: React.CSSProperties = { display: "flex", flexDirection: "column", gap: 4, fontSize: 12.5 };
@@ -88,7 +91,9 @@ export function OpenRoundView(p: OpenRoundViewProps) {
   const tpl = TEMPLATES.find((t) => t[0] === d.template)!;
   // G-SEC (PAY-10): opening escrows SALT, so it signs only once the profile opens payouts.
   const moneyOpen = p.state.payouts === "open";
-  const canSign = live && admin && moneyOpen && problems.length === 0;
+  // An FL write: on a PQ-account network this build cannot send it (the next update).
+  const openAvailable = p.openAvailable ?? flOpenAvailable();
+  const canSign = live && admin && moneyOpen && openAvailable && problems.length === 0;
 
   return (
     <div className="fl-cols" data-testid="open-round" data-live={live}>
@@ -305,7 +310,12 @@ export function OpenRoundView(p: OpenRoundViewProps) {
               Opening escrows SALT, so it opens with payouts after the security review. You can save this draft.
             </span>
           )}
-          {step === 3 && live && admin && moneyOpen && (
+          {step === 3 && live && admin && moneyOpen && !openAvailable && (
+            <span className="fl-faint" style={{ fontSize: 12 }} data-testid="open-next-update">
+              {OPEN_NEXT_UPDATE}. You can save this draft.
+            </span>
+          )}
+          {step === 3 && live && admin && moneyOpen && openAvailable && (
             <button type="button" className="btn btn-primary" disabled={!canSign} onClick={() => setSheet({ step: "review" })}>
               <HicBadge level="HIC-1" style={{ background: "var(--on-accent)", color: "var(--accent)" }} />
               Sign escrow and open

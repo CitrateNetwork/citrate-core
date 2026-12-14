@@ -13,7 +13,7 @@ install learns about 0.5.2. Two automated layers now cover it, and one release s
 
 | Layer | What it proves | Where it runs |
 |---|---|---|
-| Unit: `upgrade_updater_feed_tests` | The plugin's own `check()` and `download()` (download verifies the signature before it returns a byte) against goldens signed with a throwaway key, served from loopback in a mock app: a newer signed update is offered and verifies; an altered signature, another key's signature and an altered artifact are refused with the verifier's error; a feed that is not newer offers nothing and downloads nothing. Plus the existing 0.5.1 contract tests (pinned v2 key and endpoints, the published 0.5.1 feed) and a tripwire (below). | `cargo test -p citrate-core --lib upgrade_updater_feed` on macOS and Linux only (CI `ci`, `src-tauri lifecycle (macOS-15)`). On Windows the mock-runtime plugin tests are compiled out (tauri's `test` runtime does not load there; Windows ships no updater artifacts); the golden, guard and tripwire tests still run. |
+| Unit: `upgrade_updater_feed_tests` | The plugin's own `check()` and `download()` (download verifies the signature before it returns a byte) against goldens signed with a throwaway key, served from loopback in a mock app: a newer signed update is offered and verifies; an altered signature, another key's signature and an altered artifact are refused with the verifier's error; a feed that is not newer offers nothing and downloads nothing. Plus the existing 0.5.1 contract tests (pinned v2 key and endpoints, the published 0.5.1 feed) and a tripwire (below). | `cargo test -p citrate-core --lib upgrade_updater_feed` on macOS and Linux only (CI `ci`, `src-tauri lifecycle (macOS-15)`). On Windows the mock-runtime plugin tests are compiled out because Tauri's `test` runtime does not load there; the golden, guard and tripwire tests still run. |
 | Packaged: K1-L `update-e2e` | The packaged AppImage, in the K1-L sealed namespace: a test build N finds N+1 on a loopback feed, verifies it, installs it over its own AppImage and restarts into it. The same five refusals leave N running, the AppImage unchanged and no restart. | CI `linux-native-acceptance` → `updater e2e (x86_64)` and `(aarch64)`; or by hand on the DGX |
 | Manual: release checklist §3 rehearsal and §8 human checks | A real 0.5.1 install updates to the real RC through a staging feed signed with the real v2 key, on macOS and Linux. | A test machine, never the release Mac |
 
@@ -121,11 +121,14 @@ The 0.5.2 checklist is `citrate-federation` `.agentile/planset/2026-10-19-betane
 | §4 "Verify every `.sig` with `minisign -V`" | `the_golden_signature_verifies_over_the_artifact_as_minisign_v_checks_it` checks the same thing with the plugin's verifier crate, on the goldens. | The real `.sig` files against the v2 pubkey. |
 | §8 "a 0.5.1 install shows 'Update available' and restarts into 0.5.2" | The restart into the newer version (Linux AppImage). | The banner itself on a real 0.5.1 install, macOS and Linux, against the published feed. |
 | §8 CDN `latest.json` = GitHub fallback; every URL byte-identical | Not covered. | Manual parity check. |
+| #777 Windows N→N+1 update/restart | Source and release contracts cover the canonical NSIS handoff, authenticated Actions artifact, release-Mac signing, feed entry and publication guards. | A real installed Windows N must update through the owner-published signed feed and restart into N+1. Publication needs owner authorization; #777 stays open until that evidence exists. |
 
 ## Limits
 
-- **Linux AppImage only.** macOS (`.app.tar.gz` replace + relaunch) and the `.deb` path (`pkexec
-  dpkg -i`) are not exercised; both stay in the manual rehearsal.
+- **Packaged automation is Linux AppImage only.** macOS (`.app.tar.gz` replace + relaunch), the
+  `.deb` path (`pkexec dpkg -i`), and Windows NSIS replacement/restart stay real release acceptance
+  work. In particular, do not fabricate a local Windows E2E: its N→N+1 proof requires the
+  owner-gated signed publication.
 - **Test builds, not the release pair.** N and N+1 are built from the same tree with a throwaway
   key. A difference between the shipped 0.5.1 binary and this tree's updater code (the plugin is
   pinned at 2.10.1 in both) would not show here; the manual rehearsal covers that.

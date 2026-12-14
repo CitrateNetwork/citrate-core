@@ -4,9 +4,10 @@
 // stageMigration.ts.
 // Data source (Rule 7): the persisted app state (localStorage, loadState); the launch re-check
 // reads the chain grant (settleS3IfAlreadyGranted, unchanged). The loadState / store.start hooks
-// that call these are L0 lines and land through an L0 seam (with an end-to-end loadState test).
+// that call these are L0 lines (this seam), tested end to end below.
 import { describe, expect, it } from "vitest";
 import { launchS3Recheck, migrateLegacyStage } from "./stageMigration";
+import { STORAGE_KEY, loadState } from "../../shell/state";
 
 describe("L3-WP01b: the persisted wizard stage", () => {
   it("legacy_s2_to_s7_map_to_done", () => {
@@ -41,4 +42,16 @@ describe("L3-WP01b: the persisted wizard stage", () => {
     expect(launchS3Recheck({ stage: "done", s3: "settled" })).toBe(false);
   });
 
+  it("a_0_5_9_member_saved_on_s3_paying_loads_into_the_app_with_the_checkout_kept", () => {
+    localStorage.setItem(STORAGE_KEY, JSON.stringify({ stage: "s3", s3: "paying", s2: "verified" }));
+    try {
+      const s = loadState();
+      expect(s.stage).toBe("done");
+      expect(s.s3).toBe("paying");
+      expect(s.s2).toBe("verified");
+      expect(launchS3Recheck(s)).toBe(true);
+    } finally {
+      localStorage.removeItem(STORAGE_KEY);
+    }
+  });
 });
