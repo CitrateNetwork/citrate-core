@@ -24,6 +24,8 @@ const logoutMock = vi.fn(async () => {
 const historyEraseMock = vi.fn(async (_group: string | null) => {
   calls.push("historyErase");
 });
+/** Whether the authority side says the session is live (read after a rejected session end). */
+const sessionLive = { value: false };
 vi.mock("wagmi", async (orig) => ({
   ...(await orig<typeof import("wagmi")>()),
   useBlock: () => ({ data: undefined }),
@@ -33,7 +35,7 @@ vi.mock("../../bridge", () => ({
   bridge: {
     mode: "tauri",
     auth: {
-      status: async () => ({ signedIn: false }),
+      status: async () => ({ signedIn: sessionLive.value }),
       userinfo: async () => {
         throw new Error("auth: not signed in");
       },
@@ -98,7 +100,10 @@ describe("L3-WP08c sign-out removes sealed group history", () => {
     logoutMock.mockImplementationOnce(async () => {
       throw new Error("auth: could not reach the authority");
     });
+    // The revoke failed and the session is still live (second review round: that is now read).
+    sessionLive.value = true;
     await expect(realStore.authLogout()).rejects.toThrow();
+    sessionLive.value = false;
     expect(historyEraseMock).not.toHaveBeenCalled();
     expect(realStore.state.signedIn).toBe(true);
   });

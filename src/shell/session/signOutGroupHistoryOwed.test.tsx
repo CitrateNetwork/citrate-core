@@ -151,11 +151,93 @@ describe("L3-WP08c a removal that is owed is remembered", () => {
     logoutMock.mockImplementationOnce(async () => {
       throw new Error("auth: could not reach the authority");
     });
+    // Second review round: the session is seen to be live before the removal is called off, and
+    // the member's claim (not the cancel) opens the history again.
+    statusMock.mockResolvedValueOnce(member("sub-a"));
     await expect(realStore.authLogout()).rejects.toThrow("could not reach the authority");
-    expect(calls).toEqual(["begin", "cancel"]);
+    await flush();
+    expect(calls).toEqual(["begin", "cancel", "claim"]);
+    expect(claimMock).toHaveBeenCalledWith("sub-a");
     expect(historyEraseMock).not.toHaveBeenCalled();
     expect(realStore.state.signedIn).toBe(true);
     expect(groupHistoryOpen()).toBe(true);
+  });
+
+  it("a_rejected_session_end_with_the_session_over_does_not_call_the_removal_off", async () => {
+    // The session end reports a failure after the session was already ended on this device (a
+    // timeout in the webview while Rust finishes, or a sealed session that could not be erased).
+    logoutMock.mockImplementationOnce(async () => {
+      calls.push("logout");
+      throw new Error("auth: custody vault locked or unavailable");
+    });
+    statusMock.mockResolvedValueOnce({ signedIn: false });
+    await expect(realStore.authLogout()).rejects.toThrow("custody vault locked");
+    expect(cancelMock).not.toHaveBeenCalled();
+    expect(claimMock).not.toHaveBeenCalled();
+    expect(calls).toEqual(["begin", "logout", "historyErase"]);
+    expect(historyEraseMock).toHaveBeenCalledWith(null);
+    expect(groupHistoryOpen()).toBe(false);
+    expect(signOutErase.get().groupHistory).toBeNull();
+  });
+
+  it("a_rejected_session_end_with_the_session_over_says_when_the_removal_failed_too", async () => {
+    logoutMock.mockImplementationOnce(async () => {
+      throw new Error("auth: custody vault locked or unavailable");
+    });
+    statusMock.mockResolvedValueOnce({ signedIn: false });
+    historyEraseMock.mockImplementation(() => Promise.reject(new Error("the keychain is locked")));
+    await expect(realStore.authLogout()).rejects.toThrow("custody vault locked");
+    expect(cancelMock).not.toHaveBeenCalled();
+    expect(signOutErase.get().groupHistory).toBe("the keychain is locked");
+    expect(groupHistoryOpen()).toBe(false);
+  });
+
+  it("a_rejected_session_end_whose_outcome_is_not_known_leaves_the_removal_owed", async () => {
+    logoutMock.mockImplementationOnce(async () => {
+      throw new Error("invoke timed out");
+    });
+    statusMock.mockRejectedValueOnce(new Error("invoke timed out"));
+    await expect(realStore.authLogout()).rejects.toThrow("invoke timed out");
+    expect(cancelMock).not.toHaveBeenCalled();
+    expect(claimMock).not.toHaveBeenCalled();
+    expect(historyEraseMock).not.toHaveBeenCalled();
+    expect(calls).toEqual(["begin"]);
+    expect(groupHistoryOpen()).toBe(false);
+  });
+
+  it("after_a_sign_out_that_was_called_off_the_store_decides_whether_the_history_opens", async () => {
+    logoutMock.mockImplementationOnce(async () => {
+      throw new Error("auth: could not reach the authority");
+    });
+    statusMock.mockResolvedValueOnce(member("sub-a"));
+    // A removal owed since an earlier sign-out still cannot be finished: the claim is refused.
+    claimMock.mockRejectedValueOnce(new Error("the keychain is locked"));
+    await expect(realStore.authLogout()).rejects.toThrow("could not reach the authority");
+    await flush();
+    expect(calls).toEqual(["begin", "cancel"]);
+    expect(claimMock).toHaveBeenCalledWith("sub-a");
+    expect(groupHistoryOpen()).toBe(false);
+    expect(toastText()).toContain(groupHistoryStaysClosed("the keychain is locked"));
+    // And the next claim read tries again.
+    await signInAs("sub-a");
+    expect(claimMock).toHaveBeenCalledTimes(2);
+    expect(groupHistoryOpen()).toBe(true);
+  });
+
+  it("a_removal_that_could_not_be_called_off_stays_owed_and_closed", async () => {
+    logoutMock.mockImplementationOnce(async () => {
+      throw new Error("auth: could not reach the authority");
+    });
+    statusMock.mockResolvedValueOnce(member("sub-a"));
+    cancelMock.mockImplementationOnce(async () => {
+      calls.push("cancel");
+      throw new Error("the record could not be removed");
+    });
+    await expect(realStore.authLogout()).rejects.toThrow("could not reach the authority");
+    await flush();
+    expect(calls).toEqual(["begin", "cancel"]);
+    expect(claimMock).not.toHaveBeenCalled();
+    expect(groupHistoryOpen()).toBe(false);
   });
 
   it("a_record_that_could_not_be_written_does_not_stop_sign_out_or_the_removal", async () => {
