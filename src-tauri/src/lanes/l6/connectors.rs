@@ -237,7 +237,8 @@ fn agent_column(
             reason: Some(reason),
         };
     }
-    let chat = native.map_or(&[][..], chat_tools);
+    const NONE: &[&str] = &[];
+    let chat = native.map_or(NONE, chat_tools);
     if via_gateway.live || chat.is_empty() {
         return via_gateway;
     }
