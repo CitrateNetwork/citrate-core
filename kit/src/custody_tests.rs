@@ -1990,29 +1990,48 @@ fn revui2_rp7_auto_lock_expiry_and_zero_window() {
     assert!(!v.is_unlocked());
 }
 
-/// rp8 (deterministic replay of one interleaving of two scopes): scope A has opened the
-/// session but not yet registered it when scope B looks. The steps of A are the body of
-/// `auto_unlock_scoped`, run by hand so B can be placed between them.
+/// rp8, as the reviewer wrote it, replayed the private steps of the first version of
+/// `auto_unlock_scoped` by hand (a session opened and not yet recorded). Those steps no longer
+/// exist: a session and who it is for are recorded in one critical section. What it guarded is
+/// asserted through the public surface here and in
+/// `wp29_a_scope_that_finishes_first_never_locks_under_a_scope_that_holds_a_guard`.
 #[test]
-fn revui2_rp8_a_second_scope_arriving_before_the_first_registers_keeps_the_vault() {
+fn revui2_rp8_a_second_scope_arriving_before_the_first_ends_keeps_the_vault() {
     let (v, _gate) = rev_gated_vault();
-    // Scope A, first half: looked (locked), then opened without a claim.
-    let asked_before = v.lock_inner().open_requests;
-    v.auto_unlock(false).unwrap();
-    // Scope B arrives now, whole.
+    let a = v.auto_unlock_scoped().unwrap();
     let b = v.auto_unlock_scoped().unwrap();
-    // Scope A, second half.
-    let a = {
-        let mut inner = v.lock_inner();
-        let at = inner.session.as_ref().map(|s| s.unlocked_at).unwrap();
-        let unasked = inner.open_requests == asked_before;
-        v.borrow_scoped(&mut inner, at, unasked)
-    };
     drop(a);
-    let b_can_work = v.custody_get("note").is_ok();
+    assert!(
+        v.custody_get("note").is_ok(),
+        "scope B held a guard and the vault was locked under it"
+    );
+    {
+        let inner = v.lock_inner();
+        assert_eq!(inner.scoped.as_ref().map(|s| s.borrowers), Some(1));
+    }
     drop(b);
     assert!(!v.is_unlocked(), "locked once both are gone");
-    assert!(b_can_work, "scope B held a guard and the vault was locked under it");
+}
+
+/// A session is never open without its owner decided: after a scope opens the vault the
+/// record is there, and a caller's request removes it in the same step that keeps it open.
+#[test]
+fn wp29_an_open_session_always_has_its_owner_recorded() {
+    let (v, _gate) = rev_gated_vault();
+    let scope = v.auto_unlock_scoped().unwrap();
+    {
+        let inner = v.lock_inner();
+        let at = inner.session.as_ref().map(|s| s.unlocked_at);
+        assert!(at.is_some());
+        assert_eq!(inner.scoped.as_ref().map(|s| s.opened_at), at);
+    }
+    v.ensure_auto_unlocked().unwrap();
+    assert!(v.lock_inner().scoped.is_none());
+    drop(scope);
+    assert!(v.is_unlocked(), "a caller asked for it: it stays open");
+    // A scope on a vault a caller opened borrows nothing.
+    drop(v.auto_unlock_scoped().unwrap());
+    assert!(v.is_unlocked());
 }
 
 /// rp9 (stress): overlapping scopes on a locked vault. A scope that holds a guard must be able

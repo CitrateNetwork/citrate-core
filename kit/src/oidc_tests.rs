@@ -2985,3 +2985,41 @@ fn wp29_a_token_or_revocation_endpoint_off_the_issuer_origin_is_refused_at_disco
     auth.behavior().revocation_endpoint = None;
     assert!(mgr.refresh(&vault).is_ok());
 }
+
+#[test]
+fn wp29_an_endpoint_is_on_the_issuer_origin_only_as_written() {
+    let issuer = "https://auth.citrate.ai";
+    for ok in [
+        "https://auth.citrate.ai/token",
+        "https://auth.citrate.ai/token/revocation",
+        "https://auth.citrate.ai/",
+    ] {
+        assert!(on_issuer_origin(ok, issuer), "{ok}");
+    }
+    for other in [
+        "https://auth.citrate.ai",
+        "https://auth.citrate.ai.example/token",
+        "https://auth.citrate.ai:444/token",
+        "https://auth.citrate.ai@example.org/token",
+        "https://example.org/https://auth.citrate.ai/token",
+        "https://example.org\\@auth.citrate.ai/token",
+        "https://auth.citrate.ai\\.example.org/token",
+        "http://auth.citrate.ai/token",
+        "HTTPS://auth.citrate.ai/token",
+        "https://AUTH.citrate.ai/token",
+        "//auth.citrate.ai/token",
+        "/token",
+        "ftp://auth.citrate.ai/token",
+        "https://auth.citrate.ai?x=/token",
+        "https:// auth.citrate.ai/token",
+        "",
+    ] {
+        assert!(!on_issuer_origin(other, issuer), "{other}");
+    }
+    // An issuer written with a trailing slash or a path still names its origin.
+    assert!(on_issuer_origin(
+        "https://auth.citrate.ai/token",
+        "https://auth.citrate.ai/"
+    ));
+    assert!(!on_issuer_origin("https://auth.citrate.ai/token", "auth.citrate.ai"));
+}

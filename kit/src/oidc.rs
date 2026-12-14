@@ -181,7 +181,7 @@ struct DiscoveryDoc {
 /// An auth error. Display strings are safe to surface/log: they never contain a
 /// token, code, verifier, or any secret (ADV-9). The refresh token in particular
 /// is never formatted into any variant.
-#[derive(Debug, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub enum AuthError {
     /// The callback `state` did not match the one we minted (CSRF — ADV-1/6).
     StateMismatch,
@@ -209,6 +209,8 @@ pub enum AuthError {
     /// section 5.2): the authority's own decision that this refresh token is over (revoked, expired
     /// or already rotated). The ONLY refresh failure that ends a session. A failure to reach the
     /// token endpoint, a timeout, or any other answer is [`Self::Network`] or [`Self::Rejected`].
+    /// It speaks for the token this process sent: [`AuthManager::refresh`] runs one refresh at a
+    /// time, so it is never the answer to a token another refresh of this process just rotated.
     GrantRefused,
     /// A network/transport error talking to the authority. RESERVED for genuine
     /// transport failures (DNS, TLS, connection refused, timeout) — never a
@@ -332,26 +334,54 @@ impl From<AuthError> for RefreshFailure {
     }
 }
 
-/// The body of an OAuth error response (RFC 6749 section 5.2). Only the code is read.
-#[derive(Deserialize)]
-struct OAuthErrorBody {
-    error: String,
-}
-
 /// What a non-2xx answer of the token endpoint to a refresh grant means. Only a 400 or 401 whose
-/// body is an OAuth error with the code `invalid_grant` is the authority declining the token.
-/// Every other status (a 5xx, a 429, a proxy's error page, another OAuth code) carries the
-/// status only and is not a decision about the session. The body is never kept (ADV-9).
+/// body is a JSON OBJECT with the member `error` equal to the string `invalid_grant` (an OAuth
+/// error response, RFC 6749 section 5.2) is the authority declining the token. Every other
+/// status (a 3xx, a 5xx, a 429, a proxy's error page), every other OAuth code and every body
+/// of another shape (an array, a string, a nested object) carries the status only and is not a
+/// decision about the session. The body is never kept (ADV-9).
 fn refresh_refusal(status: u16, body: &str) -> AuthError {
     if matches!(status, 400 | 401) {
-        if let Ok(answer) = serde_json::from_str::<OAuthErrorBody>(body) {
-            if answer.error == "invalid_grant" {
+        if let Ok(serde_json::Value::Object(answer)) = serde_json::from_str(body) {
+            if answer.get("error").and_then(|e| e.as_str()) == Some("invalid_grant") {
                 return AuthError::GrantRefused;
             }
         }
     }
     AuthError::Rejected(status)
 }
+
+/// The origin (`scheme://host[:port]`) of an absolute http(s) URL, as written. `None` for
+/// anything else, and for an authority part that carries userinfo, a backslash or whitespace.
+fn url_origin(url: &str) -> Option<&str> {
+    let scheme_end = url.find("://")?;
+    if !matches!(&url[..scheme_end], "https" | "http") {
+        return None;
+    }
+    let rest = &url[scheme_end + 3..];
+    let end = rest.find(['/', '?', '#']).unwrap_or(rest.len());
+    let authority = &rest[..end];
+    let plain = !authority.is_empty()
+        && !authority
+            .bytes()
+            .any(|b| matches!(b, b'@' | b'\\') || b.is_ascii_whitespace() || b.is_ascii_control());
+    plain.then(|| &url[..scheme_end + 3 + end])
+}
+
+/// Whether `url` is a path on the origin of `issuer`, compared as written (no case folding, no
+/// default ports): the endpoints that receive the refresh token must be the pinned authority's.
+fn on_issuer_origin(url: &str, issuer: &str) -> bool {
+    match (url_origin(url), url_origin(issuer)) {
+        (Some(a), Some(b)) => {
+            a == b && url.as_bytes().get(a.len()) == Some(&b'/') && !url.contains('\\')
+        }
+        _ => false,
+    }
+}
+
+/// The flag beside the vault that says a sign-out could not erase the sealed session yet
+/// ([`AuthManager::logout`]). While it is set no session is restored from the sealed token.
+const SIGNOUT_PENDING_FLAG: &str = "signout-pending";
 
 impl From<CustodyError> for AuthError {
     fn from(_: CustodyError) -> Self {
@@ -1063,6 +1093,9 @@ impl HttpClient for UreqClient {
             .config()
             .timeout_global(Some(OIDC_HTTP_TIMEOUT))
             .http_status_as_error(false)
+            // No redirect is followed: only the token endpoint's own answer is read. A 3xx
+            // comes back as it is and is `Rejected(status)` to the caller.
+            .max_redirects(0)
             .build()
             .header("Content-Type", "application/x-www-form-urlencoded")
             .header("Accept", "application/json")
@@ -1260,6 +1293,11 @@ pub struct AuthManager {
     /// one it started in and writes its rotated token and session only while it still holds,
     /// under this lock, so a refresh overtaken by a sign-out (and a new sign-in) writes nothing.
     generation: Mutex<u64>,
+    /// One refresh at a time ([`Self::refresh`]).
+    refresh_gate: Mutex<()>,
+    /// How many refreshes have finished, and what the last one returned: a caller that waited
+    /// for one takes its result. Claim-derived flags or an [`AuthError`], never a token.
+    refresh_done: Mutex<(u64, Option<Result<AuthStatus>>)>,
 }
 
 impl AuthManager {
@@ -1270,6 +1308,8 @@ impl AuthManager {
             session: Mutex::new(None),
             attempts: LoginAttempts::default(),
             generation: Mutex::new(0),
+            refresh_gate: Mutex::new(()),
+            refresh_done: Mutex::new((0, None)),
         }
     }
 
@@ -1303,6 +1343,10 @@ impl AuthManager {
         self.generation.lock().unwrap_or_else(|e| e.into_inner())
     }
 
+    fn refresh_done(&self) -> std::sync::MutexGuard<'_, (u64, Option<Result<AuthStatus>>)> {
+        self.refresh_done.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
     fn now() -> u64 {
         SystemTime::now()
             .duration_since(UNIX_EPOCH)
@@ -1325,6 +1369,13 @@ impl AuthManager {
         // TRUST ANCHOR: the discovery issuer must equal the pinned prod issuer.
         // This is the gate that makes every derived endpoint trustworthy.
         if doc.issuer != self.cfg.issuer {
+            return Err(AuthError::IdTokenInvalid);
+        }
+        // The two endpoints that are sent the refresh token must be on the issuer's own origin.
+        let on_origin = |url: &str| on_issuer_origin(url, &self.cfg.issuer);
+        if !on_origin(&doc.token_endpoint)
+            || !doc.revocation_endpoint.as_deref().is_none_or(on_origin)
+        {
             return Err(AuthError::IdTokenInvalid);
         }
         Ok(Endpoints {
@@ -1432,6 +1483,15 @@ impl AuthManager {
         //    generation (#825): a refresh still running from before is void.
         let mut generation = self.generation();
         *generation += 1;
+        // A sign-out that could not erase its sealed session is finished first (best effort on
+        // the revoke), and its flag is removed: the session stored below is a new one and must
+        // not be erased at the next start.
+        if vault.has_flag(SIGNOUT_PENDING_FLAG) {
+            let _ = self.erase_sealed_session(vault);
+            vault
+                .clear_flag(SIGNOUT_PENDING_FLAG)
+                .map_err(|_| AuthError::Custody)?;
+        }
         if let Some(refresh) = tokens.refresh_token {
             self.store_refresh(vault, refresh)?;
         }
@@ -1748,7 +1808,42 @@ impl AuthManager {
     /// What a failure means is in its variant: only [`AuthError::GrantRefused`] says the session
     /// is over ([`AuthError::refresh_failure_kind`]). On every other failure the sealed token is
     /// left as it was.
+    ///
+    /// One refresh runs at a time. A refresh token is single use: two grants sent side by side
+    /// would leave one of them answered `invalid_grant` for a session that is alive. A caller
+    /// that arrives while a refresh is running waits for it and takes its result; one that
+    /// arrives after it reads the token that refresh sealed.
+    ///
+    /// A sign-out that could not erase the sealed session ([`Self::logout`]) is finished here
+    /// first: the sealed session is erased and the answer is `NotSignedIn`, or the erase fails
+    /// and the answer is `Custody`. Either way nothing is restored from it.
     pub fn refresh(&self, vault: &CustodyVault) -> Result<AuthStatus> {
+        let seen = self.refresh_done().0;
+        let _one_at_a_time = self.refresh_gate.lock().unwrap_or_else(|e| e.into_inner());
+        {
+            let done = self.refresh_done();
+            if done.0 != seen {
+                if let Some(result) = done.1.clone() {
+                    return result;
+                }
+            }
+        }
+        let result = self.refresh_once(vault);
+        let mut done = self.refresh_done();
+        done.0 = done.0.wrapping_add(1);
+        done.1 = Some(result.clone());
+        result
+    }
+
+    /// One refresh grant, start to finish ([`Self::refresh`] runs them one at a time).
+    fn refresh_once(&self, vault: &CustodyVault) -> Result<AuthStatus> {
+        if vault.has_flag(SIGNOUT_PENDING_FLAG) {
+            self.erase_sealed_session(vault)?;
+            vault
+                .clear_flag(SIGNOUT_PENDING_FLAG)
+                .map_err(|_| AuthError::Custody)?;
+            return Err(AuthError::NotSignedIn);
+        }
         // #825: the generation this refresh belongs to; nothing is written if it moved.
         let started = *self.generation();
         // Re-resolve endpoints from discovery (same trust-anchor gate as login).
@@ -2181,19 +2276,40 @@ impl AuthManager {
 
     // --- A3.2: logout ---------------------------------------------------
 
-    /// Revoke the refresh token at the authority, clear the vault slot, and wipe
-    /// the in-memory session (A3.2). Best-effort on the network revoke — the
-    /// local secret is always cleared even if the authority is unreachable, so a
-    /// signed-out client never keeps a live token locally.
+    /// Sign out (A3.2): wipe the in-memory session, revoke the refresh token at the authority
+    /// and erase it from the vault.
+    ///
+    /// The in-memory session is wiped first and always, so this process holds no live token
+    /// whatever follows. The sealed session is erased whatever the lock state of the vault: a
+    /// locked vault is opened for the erase alone and locked again
+    /// ([`CustodyVault::auto_unlock_scoped`]). The revoke at the authority is best effort (an
+    /// unreachable authority does not keep the local secret alive).
+    ///
+    /// If the sealed session cannot be erased (the vault cannot be opened, or the write fails)
+    /// the answer is `Err(Custody)`: the sign-out is not complete and says so. A flag beside the
+    /// vault records it, and from then on no session is restored from the sealed token: the
+    /// next [`Self::refresh`] (the launch resume) erases it first, and so does the next sign-in.
     pub fn logout(&self, vault: &CustodyVault) -> Result<()> {
         // #825: a new generation first, so a refresh in flight writes nothing after this.
         *self.generation() += 1;
-        // Read + revoke the refresh token if the vault is unlocked and holds one.
-        // The revocation endpoint comes from discovery (`revocation_endpoint`,
-        // served at `/token/revocation`). Discovery is best-effort here: if the
-        // authority is unreachable or advertises no revocation endpoint, we skip
-        // the network revoke — the LOCAL secret is still cleared below, so a
-        // signed-out client never keeps a live token locally.
+        // Wipe the in-memory access token + claims.
+        *self.lock() = None;
+        // Recorded before the erase is tried, so a process that dies in between still erases
+        // at its next start. Best effort: the erase below is what decides the answer.
+        let _ = vault.set_flag(SIGNOUT_PENDING_FLAG);
+        self.erase_sealed_session(vault)?;
+        let _ = vault.clear_flag(SIGNOUT_PENDING_FLAG);
+        Ok(())
+    }
+
+    /// Revoke (best effort) and erase the sealed refresh token, opening a locked vault for this
+    /// alone. `Err(Custody)` when the vault cannot be opened or the slot cannot be cleared; an
+    /// empty slot is a success.
+    fn erase_sealed_session(&self, vault: &CustodyVault) -> Result<()> {
+        let _open = vault.auto_unlock_scoped().map_err(|_| AuthError::Custody)?;
+        // The revocation endpoint comes from discovery (`revocation_endpoint`, served at
+        // `/token/revocation`). If the authority is unreachable or advertises none, the network
+        // revoke is skipped; the local secret is still erased below.
         if let Ok(refresh) = vault.custody_get(REFRESH_SLOT) {
             if let Ok(refresh_str) = std::str::from_utf8(&refresh) {
                 if let Ok(endpoints) = self.discover() {
@@ -2210,13 +2326,10 @@ impl AuthManager {
                 }
             }
         }
-        // Clear the vault slot (revocable secret — the A2 F-1 case). Best-effort:
-        // a locked vault cannot clear the slot, but the in-memory session is still
-        // wiped, so this process holds no live token.
-        let _ = vault.clear_slot(REFRESH_SLOT);
-        // Wipe the in-memory access token + claims.
-        *self.lock() = None;
-        Ok(())
+        // Clear the vault slot (revocable secret, the A2 F-1 case). An absent slot is a success.
+        vault
+            .clear_slot(REFRESH_SLOT)
+            .map_err(|_| AuthError::Custody)
     }
 
     // --- status (the ONLY claim-derived boundary — ADV-8) ---------------
