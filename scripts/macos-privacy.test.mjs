@@ -92,6 +92,15 @@ describe("L0-REQ-1 part 2: the sidecars do not inherit the app's entitlements", 
     expect(plistDict(read("src-tauri/entitlements-sidecar.plist"))).toEqual({});
   });
 
+  // ACP-061: the one exception, agent-node (the pinned Node that runs codex-acp), gets allow-jit and
+  // nothing else; the re-sign script names it alone.
+  it("agent-node alone holds allow-jit, from its own file", () => {
+    expect(plistDict(read("src-tauri/entitlements-node.plist"))).toEqual({ "com.apple.security.cs.allow-jit": true });
+    const sh = read("scripts/macos-sidecar-entitlements.sh");
+    expect(sh).toMatch(/^JIT_SIDECARS="agent-node"$/m);
+    expect(sh).toMatch(/^JIT_ENT="\$ROOT\/src-tauri\/entitlements-node.plist"$/m);
+  });
+
   it("the release build signs without notarizing, re-signs the sidecars, checks, then notarizes and rebuilds the update files and the DMG", () => {
     const s = step("Build · sign · notarize (macOS arm64)");
     inOrder(s, [

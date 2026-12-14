@@ -1,0 +1,24 @@
+{
+  "wp": "ACP_CHAT",
+  "packet": {
+    "repo": "CitrateNetwork/citrate-core",
+    "path": "release/signoffs/ACP_CHAT_SIGNOFF_PACKET.md",
+    "rev": "0d067df55416560d89764b9e8e06e1b94a3ba149",
+    "sha256": "f3458e514c958819a81ef278457111fe70ceab085675c0a97438c6378fa05828"
+  },
+  "signers": [
+    {
+      "role": "owner",
+      "github": "SaulBuilds",
+      "date": "2026-12-13",
+      "sig": "0x39f48882aeee5e71372d6a47bb0e5829066468b9d0d7bb9ab5e3e1d367b233a967074852bbb1156ac5c2f9354822a1a1b5992566a860a503fb026a2eac99358b1b"
+    },
+    {
+      "role": "security-lead",
+      "github": "SaulBuilds",
+      "date": "2026-12-13",
+      "sig": "0x82f71594127e59df9bc1d39afb37b2abc0fe239143c5e62678bbe8528d11ed9e41491b8c66f14195bc4d6c42334bcc1ad73a5e0555236489a647569db2eeafe31c"
+    }
+  ],
+  "beta_single_signer": true
+}

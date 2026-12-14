@@ -359,6 +359,28 @@ macro_rules! v60_commands_l0 {
             // SignatureCeremony; signs nothing here).
             agent_sbt::agent_sbt_status,
             agent_sbt::agent_sbt_mint,
+            // TOK1B B21: the in-app STARK membership identity (no command takes or returns the
+            // member seed; membership_stark module notes). There is no wallet-EOA mint command:
+            // the member mint is the PQAccount's sponsored UserOp (PQ-mandatory, owner R3.1).
+            lanes::l0::membership_stark::membership_stark_identity,
+            lanes::l0::membership_stark::membership_stark_identity_create,
+            // L0-WP09q: the mint from the member's post-quantum account (UserOp, sponsored). No
+            // command takes or returns a key; submit signs only over an approved co-signature.
+            lanes::l0::membership_pq_mint::membership_pq_account,
+            lanes::l0::membership_pq_mint::membership_pq_bind_prepare,
+            lanes::l0::membership_pq_mint::membership_pq_bind_submit,
+            lanes::l0::membership_pq_mint::membership_pq_mint_prepare,
+            lanes::l0::membership_pq_mint::membership_pq_mint_submit,
+            lanes::l0::membership_pq_mint::membership_pq_mint_cancel,
+            lanes::l0::membership_pq_mint::membership_pq_mint_status,
+            // PQ-SEND PS-1 (0.6.1): value sends and contract calls from the member PQAccount
+            // (TOK1B refuses EOA value). Prepare signs nothing; submit signs only over an
+            // approved co-signature.
+            lanes::l0::pq_call::pq_call_account,
+            lanes::l0::pq_call::pq_call_prepare,
+            lanes::l0::pq_call::pq_call_submit,
+            lanes::l0::pq_call::pq_call_cancel,
+            lanes::l0::pq_call::pq_call_status,
             // IPFS — the bundled kubo daemon (artifact/model pin/add on 127.0.0.1:5001). Started
             // here; it stops with the app.
             ipfs::ipfs_start,

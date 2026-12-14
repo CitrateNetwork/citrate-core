@@ -439,12 +439,22 @@ fn only_a_full_match_is_verified_even_if_the_flag_says_otherwise() {
 
 // ---- G-SEC PAY-10: the FL payouts gate on the reader's write path ----
 
-/// The shipped r1007 policy (payouts dark; FederatedRoundLedger, PatronageLedger and LoRAFactory
-/// pinned, WorkMarket not on the network).
-fn r1007_policy() -> crate::payouts_gate::PayoutsPolicy {
-    crate::network_profile::profile("r1007")
-        .expect("r1007")
+/// The shipped genesis-2026-12 policy (TOK1B soak): payouts open; FederatedRoundLedger,
+/// WorkMarket, FLRoundVerifier and DatasetRegistry pinned; PatronageLedger and LoRAFactory not on
+/// the network.
+fn shipped_policy() -> crate::payouts_gate::PayoutsPolicy {
+    crate::network_profile::profile("genesis-2026-12")
+        .expect("genesis-2026-12")
         .payouts_policy()
+}
+
+/// The same pins with `payoutsOpen` off: the dark state this gate must hold (the profile's flag
+/// is the one switch between the two).
+fn dark_policy() -> crate::payouts_gate::PayoutsPolicy {
+    let mut p = shipped_policy();
+    assert!(p.payouts_open, "the shipped TOK1B soak profile opens payouts");
+    p.payouts_open = false;
+    p
 }
 
 fn calldata(signature: &str) -> Vec<u8> {
@@ -453,31 +463,36 @@ fn calldata(signature: &str) -> Vec<u8> {
     d
 }
 
-const FRL_R1007: &str = "0x25fc02fbfad9589d0dde84f858d0962bfa0253c5";
+const FRL_TOK1B: &str = "0x3c3c3f978cf13888d57caa63fe14b24b1470f55e";
+/// r1007's LoRAFactory: no LoRAFactory is deployed on the TOK1B network.
 const LORA_R1007: &str = "0x62e9aabec26288e60db2503f518eacf9cdcc8890";
 
 #[test]
 fn a_webview_forged_fl_write_is_not_proposed_while_payouts_are_dark() {
     let rpc = crate::rpc::RpcClient::with_transport(ScriptedRpc::new(vec![]));
-    let policy = r1007_policy();
+    let policy = dark_policy();
     // A ledger challenge to the pinned FederatedRoundLedger.
     let e = payouts_gate_for_write(
         &policy,
         &rpc,
-        FRL_R1007,
+        FRL_TOK1B,
         &calldata("challengeRules(bytes32,uint32,bytes,bytes32[])"),
     )
     .expect_err("dark");
     assert_eq!(
         e,
-        "the write was not proposed: FL payouts are not open on network \"r1007\", so this \
+        "the write was not proposed: FL payouts are not open on network \"genesis-2026-12\", so this \
          FederatedRoundLedger challenge call is not signed"
     );
-    // LoRAFactory.withdrawFees() to the pinned LoRAFactory.
-    assert!(payouts_gate_for_write(&policy, &rpc, LORA_R1007, &calldata("withdrawFees()")).is_err());
-    // A WorkMarket join to any address: r1007 has no WorkMarket.
+    // LoRAFactory.withdrawFees() is not a distinctive selector and the TOK1B network pins no
+    // LoRAFactory, so a call to r1007's address is an ordinary call there.
+    assert_eq!(
+        payouts_gate_for_write(&policy, &rpc, LORA_R1007, &calldata("withdrawFees()")),
+        Ok(())
+    );
+    // A WorkMarket join to an address that is not the pinned WorkMarket.
     let e = payouts_gate_for_write(&policy, &rpc, ADDR, &calldata("join(uint256,uint128,bytes32[])"))
-        .expect_err("no WorkMarket on r1007");
+        .expect_err("not this network's WorkMarket");
     assert!(e.contains("is not the WorkMarket this build pins"), "{e}");
     assert!(rpc.transport().seen.borrow().is_empty(), "dark reads nothing");
 }
@@ -488,13 +503,13 @@ fn reads_of_fl_contracts_pass_and_other_writes_are_proposed() {
         "eth_call",
         serde_json::json!({"jsonrpc": "2.0", "id": 1, "result": "0x0000000000000000000000000000000000000000000000000000000000000000"}),
     )]));
-    // A read of PatronageLedger (a view selector): no gate, and the node answers.
-    let out = view_call(&rpc, "0x41f68b9e710585b064459a0ec706148fbf503659", &[0x3a, 0x7f, 0x3c, 0x6b]);
+    // A read of the pinned FederatedRoundLedger (a view selector): no gate, and the node answers.
+    let out = view_call(&rpc, FRL_TOK1B, &[0x3a, 0x7f, 0x3c, 0x6b]);
     assert!(out.is_ok(), "{out:?}");
     // A non-money write to a pinned FL contract and an ordinary call elsewhere are proposed.
-    let policy = r1007_policy();
+    let policy = dark_policy();
     assert_eq!(
-        payouts_gate_for_write(&policy, &rpc, FRL_R1007, &calldata("finalize(bytes32)")),
+        payouts_gate_for_write(&policy, &rpc, FRL_TOK1B, &calldata("finalize(bytes32)")),
         Ok(())
     );
     assert_eq!(

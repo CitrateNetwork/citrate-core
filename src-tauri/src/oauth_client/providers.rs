@@ -12,8 +12,14 @@ pub const GITHUB_CLIENT_ID: &str = "Ov23liUgI4U92ZzDXwnt";
 /// Citrate Core's Notion public integration (lead, 2026-11-28; relay `notion` row configured
 /// 2026-11-28T06:55Z). Public; its secret lives only in the relay deployment.
 pub const NOTION_CLIENT_ID: &str = "425d872b-594c-8185-b5e8-0037d5c70dc3";
-const GOOGLE_NOT_REGISTERED: &str = "no Google OAuth client is registered for release builds, \
-     and the Citrate relay has no Google row yet (docs/CONNECTIONS_RUNBOOK.md section 2)";
+
+/// Citrate Core's Google Desktop client ("Citrate Core Desktop", docs/CONNECTIONS_RUNBOOK.md
+/// section 2.2; `identity.oauth-relay/GOOGLE_CLIENT_ID`). Public; its secret lives only in the
+/// relay deployment (relay row `google`, citrate-identity #99, deployed 2026-12-12). Not the
+/// identity authority's own `CITRATE_AA_GOOGLE_*` sign-in client.
+pub const GOOGLE_CLIENT_ID: &str =
+    "939827228833-3rjlmtm2ug6vhmh506llcb2khnmichim.apps.googleusercontent.com";
+
 const HF_NOT_REGISTERED: &str = "no Hugging Face OAuth app is registered for release builds, \
      and the Citrate relay has no Hugging Face row yet (docs/CONNECTIONS_RUNBOOK.md section 2)";
 
@@ -37,9 +43,9 @@ pub(crate) fn setup_for(service: Service) -> ProviderSetup {
         Service::GoogleDrive | Service::GoogleSheets | Service::GoogleCalendar => ProviderSetup {
             provider: "google",
             mode: ClientMode::Relay,
-            client_id: None,
-            configured: false,
-            reason: Some(GOOGLE_NOT_REGISTERED),
+            client_id: Some(GOOGLE_CLIENT_ID),
+            configured: true,
+            reason: None,
         },
         Service::HuggingFace => ProviderSetup {
             provider: "huggingface",

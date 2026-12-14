@@ -11,6 +11,7 @@ import { ChatPlan } from "./chatPlan";
 import { TurnStopped, untilStopped, usageEventOf, type SteerResult, type ChatProvider, type ReattachResult, type SendOpts, type ToolCall, type ToolCallMeta, type TurnActivityEvent, type WorkflowRunOpts } from "./harness";
 import type { McpPendingView, SessionPersonaChoice, ShellPendingView } from "../bridge/domains";
 import type { WorkflowRunView } from "./learn";
+import type { HicShellAutoDecideView } from "./hic";
 import type { SessionSeedTurn } from "../bridge/lanes/l1";
 
 /** The session calls this provider needs (bridge.agentHarness in the app; a fake in tests). */
@@ -39,6 +40,10 @@ export interface SidecarSessionApi {
   shellPending?(id: string): Promise<ShellPendingView[]>;
   /** HUP-S2.2 — the member's decision, bound to the exact argv and folder shown. */
   shellDecide?(id: string, approvalId: string, allow: boolean, argv: string[], cwd: string): Promise<void>;
+  /** L2-WP07 part 2: core decides the held command `approvalId` through the HIC engine before any
+   *  card (`hic_shell_auto_decide`). Core reads the hold and answers the sidecar itself; only
+   *  `allowed` and `declined` skip the card (absent = every command is a card). */
+  shellAutoDecide?(id: string, approvalId: string): Promise<HicShellAutoDecideView>;
   /** HUP-S4.1: the MCP requests the sidecar holds for the member (absent = not supported). */
   mcpPending?(id: string): Promise<McpPendingView[]>;
   /** HUP-S4.1: the member's decision, bound to the subject (arguments or URL) shown. */
@@ -409,6 +414,21 @@ export function createSidecarProvider(
         if (peek?.events.some((e) => e.event.type === "tool_result" && e.event.call_id === callId)) return;
         if (Date.now() >= deadline) return;
         await sleep(shellPollMs);
+      }
+      // L2-WP07 part 2: core's HIC engine decides first for the session the command is held in.
+      // Core reads the hold and answers the sidecar itself; only its own `allowed` or `declined`
+      // skips the card. A failure or any other answer leaves the decision to the member.
+      if (api.shellAutoDecide && !stopping) {
+        const auto = await api.shellAutoDecide(id, pending.id).catch(() => null);
+        if (auto?.outcome === "allowed") {
+          callbacks.onActivity?.({ kind: "approval", callId, tool: pending.tool, state: "approved" });
+          return;
+        }
+        if (auto?.outcome === "declined") {
+          callbacks.onActivity?.({ kind: "approval", callId, tool: pending.tool, state: "declined" });
+          callbacks.onActivity?.({ kind: "notice", text: `The command ${pending.argv[0]} was not run: ${auto.reason}` });
+          return;
+        }
       }
       let allow = false;
       // HUP-S7.6: the held command is an approval the member is asked for.

@@ -15,8 +15,11 @@ the job's environment (RUSTFLAGS and friends are inherited, not set), then fails
    x86_64, or the control fails (the default build must show the AVX2 backend's symbols, so an
    empty scan means "absent", not "unread").
 
-It builds the release profile, as the shipped build does (no LTO in this workspace's release
-profile, so the rlib holds machine code that objdump and nm can read).
+It builds the release profile, as the shipped build does, with LTO turned off for the probe build
+only (CARGO_PROFILE_RELEASE_LTO=false). Since L0-WP24h the workspace release profile uses thin LTO,
+and with LTO on cargo writes the dependency rlibs as LLVM bitcode, which objdump and nm cannot read
+(the probe then fails closed as blind). The backend and cfg(nightly) are fixed when curve25519-dalek
+itself is compiled, before any LTO, so the non-LTO rlib carries the same backend code.
 
 Measured 2026-11-29 on citrate-core-linux-build (stable 1.98.1, x86_64): the default release
 build of 4.1.3 has 0 IFMA symbols; with RUSTC_BOOTSTRAP=1 and RUSTFLAGS=--cfg=nightly it has
@@ -67,7 +70,9 @@ def probe(version: str, target_dir: Path, env: dict, triple: str | None = None) 
     cmd = ["cargo", "build", "--locked", *PROFILE, "-p", f"curve25519-dalek@{version}", "--message-format=json"]
     if triple:
         cmd += ["--target", triple]
-    r = subprocess.run(cmd, env={**env, "CARGO_TARGET_DIR": str(target_dir)}, capture_output=True, text=True)
+    # LTO off for the probe build only: an LTO rlib is bitcode, unreadable by objdump/nm (module doc).
+    r = subprocess.run(cmd, env={**env, "CARGO_TARGET_DIR": str(target_dir), "CARGO_PROFILE_RELEASE_LTO": "false"},
+                       capture_output=True, text=True)
     if r.returncode != 0:
         return [f"curve25519-dalek {version}: the probe build failed:\n{r.stderr[-2000:]}"]
     rlib = None

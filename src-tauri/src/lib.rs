@@ -23,7 +23,7 @@
 /// there. Two apps on one service share the custody anchor while keeping
 /// separate envelopes, which locks the second app out permanently with
 /// `Corrupt`. Pinned by `custody_keyring_service_is_not_the_legacy_shared_one`.
-pub(crate) const CUSTODY_KEYRING_SERVICE: &str = "ai.citrate.core.custody";
+pub(crate) const CUSTODY_KEYRING_SERVICE: &str = citrate_core_kit::flavor::CUSTODY_KEYRING_SERVICE;
 
 pub use citrate_core_kit::{
     abi_book, ceremony, config, custody, oidc, payouts_gate, rpc, secret, supervisor, txdecode,
@@ -317,6 +317,11 @@ use tauri::Manager;
 /// CORE-D1: `llama-server` is the one bundled binary both llama sidecars run (local chat in
 /// `serve.rs`, embeddings in `embed_serve.rs`). It resolves to the bundled `llama/llama-server` only,
 /// never a developer override, so a member's own llama-server elsewhere is never a candidate.
+///
+/// ACP-061: `goose-acp`, `codex` (the Codex CLI that codex-acp spawns) and `agent-node` (the Node
+/// that runs codex-acp) are the bundled external agents' externalBins (macOS and Linux). A crashed
+/// run can leave one running with the member's rights, so the sweep stops this installation's
+/// copies too; each resolves to the bundled path next to Core's executable, never one on PATH.
 const OWNED_SIDECARS: &[&str] = &[
     "citrate",
     "node-agent",
@@ -326,6 +331,9 @@ const OWNED_SIDECARS: &[&str] = &[
     "cluster-daemon",
     "hermes",
     "llama-server",
+    "goose-acp",
+    "codex",
+    "agent-node",
 ];
 
 /// Resolve one owned sidecar's executable path with the resolver its manager launches it with.
@@ -342,6 +350,9 @@ fn resolve_owned_sidecar<R: tauri::Runtime>(
         "cluster-daemon" => cluster::resolve_cluster_daemon_bin(app),
         "hermes" => hermes::resolve_hermes_bin(app),
         "llama-server" => serve::bundled_llama_bin(app),
+        // ACP-061: the bundled external agents, resolved as their launch resolves them
+        // (`lanes::l1::acp_chat`, externalBins next to Core's executable).
+        "goose-acp" | "codex" | "agent-node" => supervisor::resolve_external_bin(app, name),
         other => Err(format!("not an owned sidecar: {other}")),
     }
 }
@@ -1008,6 +1019,11 @@ mod tests {
             );
         }
     }
+}
+
+#[cfg(test)]
+mod flavor_wiring_tests {
+    include!("flavor_wiring_tests.rs");
 }
 
 #[cfg(test)]

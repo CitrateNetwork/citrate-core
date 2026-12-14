@@ -56,6 +56,7 @@ commands.allow = [
   "hic_default_set_prepare",
   "hic_default_set_confirm",
   "hic_stop_all",
+  "hic_shell_auto_decide",
   "hic_envelope_list",
   "hic_envelope_grant_prepare",
   "hic_envelope_grant_confirm",

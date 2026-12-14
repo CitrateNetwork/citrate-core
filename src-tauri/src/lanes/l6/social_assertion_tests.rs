@@ -50,12 +50,55 @@ fn claims() -> Value {
     })
 }
 
+/// kit's RSA-3072 test signer (CONSUMER-VERIFIERS moved it to a fixture file; read as text).
+fn kit_signer_pem() -> String {
+    let p = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../kit/src/fixtures/oidc-test-signer-rsa3072.pem");
+    std::fs::read_to_string(&p).unwrap_or_else(|e| panic!("read {}: {e}", p.display()))
+}
+
 fn sign_with(c: &Value, kid: Option<&str>, typ: Option<&str>, pem_const: &str) -> String {
     let mut h = Header::new(Algorithm::RS256);
     h.kid = kid.map(String::from);
     h.typ = typ.map(String::from);
-    let key = EncodingKey::from_rsa_pem(kit_const(pem_const).as_bytes()).expect("test key");
+    let pem = if pem_const == "TEST_RSA1_PEM" {
+        kit_signer_pem()
+    } else {
+        kit_const(pem_const)
+    };
+    let key = EncodingKey::from_rsa_pem(pem.as_bytes()).expect("test key");
     encode(&h, c, &key).expect("sign")
+}
+
+// ---- CONSUMER-VERIFIERS: the ML-DSA-65 half (`assertion_pq`) under a pinned test key ----
+
+const PQ_KID: &str = "citrate-pq-test-1";
+
+fn pq_key(seed: u8) -> (citrate_pqc::sig::PqSigningKey, Vec<u8>) {
+    citrate_pqc::sig::PqSigningKey::from_seed(citrate_pqc::sig::PqSigAlg::MlDsa65, &[seed; 32])
+        .expect("test pq key")
+}
+
+fn pins() -> PqPinSet {
+    let b64 = base64::engine::general_purpose::URL_SAFE_NO_PAD;
+    PqPinSet::parse(&format!("{PQ_KID}:{}", b64.encode(pq_key(0x5a).1))).expect("test pin")
+}
+
+fn pq_with(jws: &str, seed: u8) -> String {
+    citrate_pqc::jws::cosign_compact(jws, PQ_KID, &pq_key(seed).0, &mut rand::rngs::OsRng)
+        .expect("cosign")
+}
+
+/// The ML-DSA-65 half the relay sends next to `jws` (signed by the pinned test key). A probe
+/// that is not an RS256 compact JWS (alg none, garbage) gets a well-formed but foreign half.
+fn pq(jws: &str) -> String {
+    citrate_pqc::jws::cosign_compact(jws, PQ_KID, &pq_key(0x5a).0, &mut rand::rngs::OsRng)
+        .unwrap_or_else(|_| pq_with(&sign(&claims()), 0x5a))
+}
+
+/// Both halves, as the verifier sees them from a well-formed relay.
+fn check(jws: &str, jwks: &str, state: &str) -> Result<VerifiedAssertion, String> {
+    verify(jws, &pq(jws), jwks, &pins(), state, NOW)
 }
 
 fn sign(c: &Value) -> String {
@@ -69,12 +112,12 @@ fn with(k: &str, v: Value) -> Value {
 }
 
 fn refused(jws: &str) -> String {
-    verify(jws, &jwks(), STATE, NOW).expect_err("refused")
+    check(jws, &jwks(), STATE).expect_err("refused")
 }
 
 #[test]
 fn linkedin_assertion_verified_against_jwks() {
-    let got = verify(&sign(&claims()), &jwks(), STATE, NOW).expect("verifies");
+    let got = check(&sign(&claims()), &jwks(), STATE).expect("verifies");
     assert_eq!(
         got,
         VerifiedAssertion {
@@ -106,7 +149,7 @@ fn expired_refused() {
     let mut ok = claims();
     ok["iat"] = json!(NOW - 300);
     ok["exp"] = json!(NOW - 10);
-    assert!(verify(&sign(&ok), &jwks(), STATE, NOW).is_ok());
+    assert!(check(&sign(&ok), &jwks(), STATE).is_ok());
 }
 
 #[test]
@@ -126,7 +169,7 @@ fn state_hash_mismatch_refused() {
         json!(state_hash("another-state"))
     )))
     .contains("another link"));
-    assert!(verify(&sign(&claims()), &jwks(), "another-state", NOW).is_err());
+    assert!(check(&sign(&claims()), &jwks(), "another-state").is_err());
 }
 
 #[test]
@@ -179,7 +222,7 @@ fn a_kid_published_twice_is_refused() {
         {"kty": "RSA", "kid": "citrate-1", "n": kit_const("TEST_RSA1_N"), "e": "AQAB"}
     ]})
     .to_string();
-    assert!(verify(&sign(&claims()), &dup, STATE, NOW).is_err());
+    assert!(check(&sign(&claims()), &dup, STATE).is_err());
 }
 
 #[test]
@@ -207,9 +250,23 @@ fn unsigned_handle_query_refused() {
     .is_err());
     assert!(assertion_from_query(&q(&[("state", STATE), ("assertion", "")])).is_err());
     assert_eq!(
-        assertion_from_query(&q(&[("state", STATE), ("assertion", "a.b.c")])).as_deref(),
-        Ok("a.b.c")
+        assertion_from_query(&q(&[
+            ("state", STATE),
+            ("assertion", "a.b.c"),
+            ("assertion_pq", "p.s")
+        ])),
+        Ok(("a.b.c".to_string(), "p.s".to_string()))
     );
+    // CONSUMER-VERIFIERS: no `assertion_pq`, or two of them, is refused.
+    let e = assertion_from_query(&q(&[("state", STATE), ("assertion", "a.b.c")])).unwrap_err();
+    assert!(e.contains("assertion_pq"), "{e}");
+    assert!(assertion_from_query(&q(&[
+        ("state", STATE),
+        ("assertion", "a.b.c"),
+        ("assertion_pq", "p.s"),
+        ("assertion_pq", "p.t")
+    ]))
+    .is_err());
 }
 
 // ---- Part 2: the relay flow around the verifier (start URL, callback query to handle) ----
@@ -242,9 +299,14 @@ fn relay_start_names_the_fixed_loopback_and_the_state() {
 #[test]
 fn callback_with_a_verified_assertion_gives_the_handle() {
     let jws = sign(&claims());
-    let q = pairs(&[("state", STATE), ("assertion", &jws)]);
+    let jws_pq = pq(&jws);
+    let q = pairs(&[
+        ("state", STATE),
+        ("assertion", &jws),
+        ("assertion_pq", &jws_pq),
+    ]);
     assert_eq!(
-        handle_from_callback(&q, &jwks(), STATE, NOW).as_deref(),
+        handle_from_callback(&q, &jwks(), &pins(), STATE, NOW).as_deref(),
         Ok("Ada Lovelace")
     );
 }
@@ -254,6 +316,7 @@ fn callback_error_links_nothing_and_is_not_echoed() {
     let e = handle_from_callback(
         &pairs(&[("state", STATE), ("error", "access_denied")]),
         &jwks(),
+        &pins(),
         STATE,
         NOW,
     )
@@ -262,6 +325,7 @@ fn callback_error_links_nothing_and_is_not_echoed() {
     let e = handle_from_callback(
         &pairs(&[("state", STATE), ("error", "<b>server_error</b>")]),
         &jwks(),
+        &pins(),
         STATE,
         NOW,
     )
@@ -274,14 +338,14 @@ fn callback_error_links_nothing_and_is_not_echoed() {
         ("error", "server_error"),
         ("assertion", &jws),
     ]);
-    assert!(handle_from_callback(&q, &jwks(), STATE, NOW).is_err());
+    assert!(handle_from_callback(&q, &jwks(), &pins(), STATE, NOW).is_err());
 }
 
 #[test]
 fn callback_unsigned_handle_refused_beside_a_good_assertion() {
     let jws = sign(&claims());
     let q = pairs(&[("state", STATE), ("assertion", &jws), ("handle", "mallory")]);
-    let e = handle_from_callback(&q, &jwks(), STATE, NOW).unwrap_err();
+    let e = handle_from_callback(&q, &jwks(), &pins(), STATE, NOW).unwrap_err();
     assert!(e.contains("unsigned"), "{e}");
 }
 
@@ -294,9 +358,75 @@ fn callback_state_must_be_this_links_once() {
         pairs(&[("state", other), ("assertion", &jws)]),
         pairs(&[("state", STATE), ("state", STATE), ("assertion", &jws)]),
     ] {
-        assert!(handle_from_callback(&q, &jwks(), STATE, NOW).is_err());
+        assert!(handle_from_callback(&q, &jwks(), &pins(), STATE, NOW).is_err());
     }
     // A good assertion for this state, checked against another link's state, is refused too.
     let q = pairs(&[("state", other), ("assertion", &jws)]);
-    assert!(handle_from_callback(&q, &jwks(), other, NOW).is_err());
+    assert!(handle_from_callback(&q, &jwks(), &pins(), other, NOW).is_err());
+}
+
+// ---- CONSUMER-VERIFIERS (owner R3.5/R6.1/R7.7): the ML-DSA-65 half is required ----
+
+#[test]
+fn cv_a_callback_without_the_ml_dsa_half_links_nothing() {
+    let jws = sign(&claims());
+    let q = pairs(&[("state", STATE), ("assertion", &jws)]);
+    let e = handle_from_callback(&q, &jwks(), &pins(), STATE, NOW).unwrap_err();
+    assert!(e.contains("assertion_pq"), "{e}");
+}
+
+#[test]
+fn cv_an_ml_dsa_half_from_an_unpinned_key_is_refused() {
+    let jws = sign(&claims());
+    let e = verify(&jws, &pq_with(&jws, 0x77), &jwks(), &pins(), STATE, NOW).unwrap_err();
+    assert!(e.contains("ML-DSA-65"), "{e}");
+}
+
+#[test]
+fn cv_an_ml_dsa_half_over_another_assertion_is_refused() {
+    let jws = sign(&claims());
+    let other = sign(&with("handle", json!("Someone Else")));
+    assert!(verify(&jws, &pq(&other), &jwks(), &pins(), STATE, NOW).is_err());
+    assert!(verify(&other, &pq(&jws), &jwks(), &pins(), STATE, NOW).is_err());
+}
+
+#[test]
+fn cv_the_rs256_half_is_still_required() {
+    // A valid ML-DSA half does not rescue an assertion signed by an unpublished RSA key.
+    let forged = sign_with(
+        &claims(),
+        Some("citrate-1"),
+        Some(ASSERTION_TYP),
+        "TEST_RSA2_PEM",
+    );
+    assert!(verify(&forged, &pq(&forged), &jwks(), &pins(), STATE, NOW).is_err());
+}
+
+#[test]
+fn cv_an_rsa_key_under_3072_bits_is_refused() {
+    // The 2048-bit key published under the signing kid, with a token it really signed.
+    let small = json!({"keys": [
+        {"kty": "RSA", "alg": "RS256", "use": "sig", "kid": "citrate-1", "n": kit_const("TEST_RSA2_N"), "e": "AQAB"}
+    ]})
+    .to_string();
+    let jws = sign_with(
+        &claims(),
+        Some("citrate-1"),
+        Some(ASSERTION_TYP),
+        "TEST_RSA2_PEM",
+    );
+    let e = verify(&jws, &pq(&jws), &small, &pins(), STATE, NOW).unwrap_err();
+    assert!(e.contains("RSA-3072"), "{e}");
+}
+
+#[test]
+fn cv_the_build_pin_is_empty_or_valid_and_empty_refuses() {
+    match build_pins() {
+        Ok(_) => {}
+        Err(e) => assert!(e.contains("pins no Citrate identity ML-DSA-65 key"), "{e}"),
+    }
+    assert_eq!(
+        PqPinSet::parse("").unwrap_err(),
+        citrate_pqc::jws::JwsError::NotPinned
+    );
 }

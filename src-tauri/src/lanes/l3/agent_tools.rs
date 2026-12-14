@@ -173,7 +173,7 @@ pub(crate) fn call_l3_tool<R: tauri::Runtime>(
         let mut lim = limiter().lock().unwrap_or_else(|e| e.into_inner());
         handle_notify_member(
             &prefs,
-            super::notify::os_permission(),
+            super::notify::os_permission(app),
             super::notify::main_window_focused(app),
             &mut lim,
             now_ms(),

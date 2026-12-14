@@ -555,10 +555,20 @@ fn no_release_config_or_release_path_relaxes_the_updater_or_enables_the_e2e_driv
                     up.get("pubkey").is_none(),
                     "{name} overrides the updater pubkey"
                 );
-                assert!(
-                    up.get("endpoints").is_none(),
-                    "{name} overrides the updater endpoints"
-                );
+                if crate::flavor_wiring_tests::IDENTITY_OVERLAYS.contains(&name.as_str()) {
+                    // The devnet identity overlay (never a release config, see (3)) may only
+                    // remove the feed with an empty list; it can never point at another one.
+                    assert_eq!(
+                        up.get("endpoints"),
+                        Some(&serde_json::json!([])),
+                        "{name} may only empty the updater endpoints"
+                    );
+                } else {
+                    assert!(
+                        up.get("endpoints").is_none(),
+                        "{name} overrides the updater endpoints"
+                    );
+                }
             }
         }
         assert!(
@@ -573,6 +583,29 @@ fn no_release_config_or_release_path_relaxes_the_updater_or_enables_the_e2e_driv
     assert!(
         enabling.is_empty(),
         "features enabling updater-e2e: {enabling:?}"
+    );
+    // (3) The devnet flavour: no other feature enables `devnet-flavor` (in the app or the kit),
+    // the app's kit dependency does not switch it on, and no release workflow or release script
+    // names the feature or an identity overlay (release_path_findings).
+    for (cargo, toml) in [
+        ("src-tauri/Cargo.toml", include_str!("../Cargo.toml")),
+        ("kit/Cargo.toml", include_str!("../../kit/Cargo.toml")),
+    ] {
+        let enabling = features_enabling(toml, DEVNET_FEATURE);
+        assert!(
+            enabling.is_empty(),
+            "{cargo}: features enabling {DEVNET_FEATURE}: {enabling:?}"
+        );
+    }
+    let app_cargo = include_str!("../Cargo.toml");
+    let named: Vec<&str> = app_cargo
+        .lines()
+        .filter(|l| l.contains(DEVNET_FEATURE))
+        .collect();
+    assert_eq!(
+        named,
+        vec![r#"devnet-flavor = ["citrate-core-kit/devnet-flavor"]"#],
+        "src-tauri/Cargo.toml names {DEVNET_FEATURE} outside its own feature line"
     );
     let root = dir.parent().unwrap_or_else(|| panic!("no repo root"));
     let (scanned, findings) = release_path_findings(root);
@@ -636,6 +669,9 @@ const UPDATER_E2E_USERS: [&str; 3] = [
 /// workflow and every file under scripts/ (recursively) that names the feature, other than the
 /// K1-L harness; and release.yml or any script that builds with `--all-features`. Returns the
 /// number of files scanned and one finding per offending file.
+/// The Cargo feature that builds the devnet QA flavour (kit/src/flavor.rs).
+const DEVNET_FEATURE: &str = "devnet-flavor";
+
 fn release_path_findings(root: &std::path::Path) -> (usize, Vec<String>) {
     fn walk(dir: &std::path::Path, out: &mut Vec<std::path::PathBuf>) {
         let Ok(rd) = std::fs::read_dir(dir) else {
@@ -668,6 +704,23 @@ fn release_path_findings(root: &std::path::Path) -> (usize, Vec<String>) {
         let release_path = rel == ".github/workflows/release.yml" || rel.starts_with("scripts/");
         if release_path && text.contains("--all-features") {
             findings.push(format!("{} builds with --all-features", p.display()));
+        }
+        // Every release workflow (release.yml, release-windows.yml, ...) and every script that is
+        // not a test: none builds the devnet flavour or lays an identity overlay over a release.
+        let name = rel.rsplit('/').next().unwrap_or_default();
+        let devnet_scan = (rel.starts_with(".github/workflows/release")
+            || rel.starts_with("scripts/"))
+            && !name.contains(".test.");
+        if devnet_scan {
+            for needle in std::iter::once(DEVNET_FEATURE).chain(
+                crate::flavor_wiring_tests::IDENTITY_OVERLAYS
+                    .iter()
+                    .copied(),
+            ) {
+                if text.contains(needle) {
+                    findings.push(format!("{} names {needle}", p.display()));
+                }
+            }
         }
     }
     (paths.len(), findings)
@@ -770,6 +823,53 @@ fn the_tripwire_scans_nested_release_scripts_and_every_feature_builds() {
             ".github/workflows/release.yml builds with --all-features",
             "scripts/release/all.sh builds with --all-features",
             "scripts/release/linux/package.sh names the updater-e2e feature",
+        ]
+    );
+}
+
+#[test]
+fn the_tripwire_refuses_a_release_path_that_builds_the_devnet_flavour() {
+    let root = tripwire_scratch("devnet");
+    tripwire_write(
+        &root,
+        ".github/workflows/release.yml",
+        "run: npx tauri build --features devnet-flavor\n",
+    );
+    tripwire_write(
+        &root,
+        ".github/workflows/release-windows.yml",
+        "run: npx tauri build --config src-tauri/tauri.devnet.conf.json\n",
+    );
+    tripwire_write(
+        &root,
+        "scripts/release/mac.sh",
+        "npx tauri build --features devnet-flavor --config src-tauri/tauri.devnet.conf.json\n",
+    );
+    // Not release paths: a test file under scripts/, and a non-release workflow.
+    tripwire_write(
+        &root,
+        "scripts/ci/flavor.test.mjs",
+        "expect(x).toBe('devnet-flavor')\n",
+    );
+    tripwire_write(
+        &root,
+        ".github/workflows/ci.yml",
+        "run: cargo test --features devnet-flavor\n",
+    );
+    let (_, findings) = release_path_findings(&root);
+    let _ = std::fs::remove_dir_all(&root);
+    let mut got: Vec<String> = findings
+        .iter()
+        .map(|f| f.replace(&format!("{}/", root.display()), ""))
+        .collect();
+    got.sort();
+    assert_eq!(
+        got,
+        [
+            ".github/workflows/release-windows.yml names tauri.devnet.conf.json",
+            ".github/workflows/release.yml names devnet-flavor",
+            "scripts/release/mac.sh names devnet-flavor",
+            "scripts/release/mac.sh names tauri.devnet.conf.json",
         ]
     );
 }

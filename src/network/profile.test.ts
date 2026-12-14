@@ -21,31 +21,46 @@ describe("network profile (K6)", () => {
     expect(missingValues(ACTIVE_PROFILE!)).toEqual([]);
   });
 
-  it("the next genesis is explicitly not set, with a reason for each value", () => {
-    const next = PROFILES.find((p) => p.id === "genesis-2026-12");
-    expect(next).toBeDefined();
-    expect(isReady(next!)).toBe(false);
-    expect(expectedGenesis(next!)).toBeNull();
-    const missing = missingValues(next!);
-    expect(missing.map((m) => m.field)).toContain("genesisHash");
+  it("a genesis not set yet is explicitly not set, with a reason for each value", () => {
+    // TOK1B reroll (0.6.0): genesis-2026-12 is now cut and set, so the unset case is the active
+    // profile with its reroll values taken back out, each with the reason its `pending` names.
+    const next: NetworkProfile = {
+      ...ACTIVE_PROFILE!,
+      genesisHash: null,
+      addressBookSha256: null,
+      pending: { genesisHash: "recorded at the genesis cut", addressBookSha256: "the sha256 of the canonical address book frozen at the genesis contract deploy" },
+    };
+    expect(isReady(next)).toBe(false);
+    expect(expectedGenesis(next)).toBeNull();
+    const missing = missingValues(next);
+    expect(missing.map((m) => m.field)).toEqual(expect.arrayContaining(["genesisHash", "addressBookSha256"]));
     expect(missing.every((m) => m.reason !== "not recorded" && m.reason.length > 0)).toBe(true);
+    // The shipped genesis-2026-12 has nothing pending any more.
+    const shipped = PROFILES.find((p) => p.id === "genesis-2026-12");
+    expect(shipped?.pending).toEqual({});
+    expect(missingValues(shipped!)).toEqual([]);
   });
 
-  it("r1007 (0.5.3) is the active, ready profile after the genesis cut; r1006 is retired; a retired profile is refused", () => {
+  it("genesis-2026-12 (TOK1B, 0.6.0) is the active, ready profile after the reroll; r1007 and r1006 are retired; a retired profile is refused", () => {
+    const tok1b = PROFILES.find((p) => p.id === "genesis-2026-12");
+    expect(tok1b).toBeDefined();
+    expect(ACTIVE_PROFILE_ID).toBe("genesis-2026-12");
+    expect(isReady(tok1b!)).toBe(true);
+    expect(gateGenesis(tok1b!)).toBe("0xe369690404ecbcaeeeca7e9706ee0398e25c8d35e49c9752ff3fa94fdcdff82e");
+    expect(tok1b!.genesisProfile).toBe("tok1b");
+    expect(missingValues(tok1b!)).toEqual([]);
+    expect(tok1b!.memberPruneRetain).toBe(10_000);
     const r1007 = PROFILES.find((p) => p.id === "r1007");
-    expect(r1007).toBeDefined();
-    expect(ACTIVE_PROFILE_ID).toBe("r1007");
-    expect(isReady(r1007!)).toBe(true);
-    expect(gateGenesis(r1007!)).toBe("0xcf68634502b4fca1e977ac8dd35aa006bb40c04208d5cd55f1c2b508bba96631");
-    expect(missingValues(r1007!)).toEqual([]);
-    expect(r1007!.memberPruneRetain).toBe(10_000);
+    expect(r1007?.retired).toMatch(/TOK1B/);
+    expect(isReady(r1007!)).toBe(false);
+    expect(gateGenesis(r1007!)).toBeNull();
     const r1006 = PROFILES.find((p) => p.id === "r1006");
     expect(r1006?.retired).toMatch(/r1007/);
     expect(isReady(r1006!)).toBe(false);
     // The Rust rule: retired is refused even with every value set; an empty reason is malformed.
-    const retired: NetworkProfile = { ...ACTIVE_PROFILE!, retired: "replaced by r1007" };
+    const retired: NetworkProfile = { ...ACTIVE_PROFILE!, retired: "replaced by the TOK1B genesis" };
     expect(isReady(retired)).toBe(false);
-    expect(profileProblems(retired)).toEqual([expect.stringMatching(/retired.*replaced by r1007/)]);
+    expect(profileProblems(retired)).toEqual([expect.stringMatching(/retired.*replaced by the TOK1B genesis/)]);
     expect(gateGenesis(retired)).toBeNull();
     expect(profileProblems({ ...ACTIVE_PROFILE!, retired: " " })).toContain("retired is not a reason");
     expect(profileProblems({ ...ACTIVE_PROFILE!, memberPruneRetain: 9_999 })).toContain("memberPruneRetain is below the 10,000-block undo window");
@@ -116,9 +131,22 @@ describe("network profile (K6)", () => {
 
 describe("G-SEC payouts flag and FL code pins (PAY-14, PAY-11)", () => {
   const r1007 = PROFILES.find((p) => p.id === "r1007");
-  it("r1007 ships payoutsOpen false, typed, and no profile opens payouts", () => {
+  it("genesis-2026-12 ships payoutsOpen true (owner R8.4, CUT-266), r1007 false, and no other profile opens payouts", () => {
     expect(r1007?.payoutsOpen).toBe(false);
-    for (const p of PROFILES) expect(p.payoutsOpen === true).toBe(false);
+    expect(PROFILES.find((p) => p.id === "genesis-2026-12")?.payoutsOpen).toBe(true);
+    expect(PROFILES.filter((p) => p.payoutsOpen === true).map((p) => p.id)).toEqual(["genesis-2026-12"]);
+  });
+  it("genesis-2026-12 pins exactly the six FL contracts: the four in the TOK1B book with a code hash, the rest pending", () => {
+    const pins = PROFILES.find((p) => p.id === "genesis-2026-12")?.flCodePins;
+    expect(Object.keys(pins ?? {}).sort()).toEqual([...FL_PIN_CONTRACTS].sort());
+    for (const name of ["WorkMarket", "FLRoundVerifier", "FederatedRoundLedger", "DatasetRegistry"] as const) {
+      expect(pins?.[name].address).toMatch(/^0x[0-9a-f]{40}$/);
+      expect(pins?.[name].codeHash).toMatch(/^0x[0-9a-f]{64}$/);
+    }
+    for (const name of ["PatronageLedger", "LoRAFactory"] as const) {
+      expect(pins?.[name]).toMatchObject({ address: null, codeHash: null });
+      expect(pins?.[name].pending).toContain("not in the genesis-2026-12 root book");
+    }
   });
   it("r1007 pins exactly the six FL contracts: the three deployed ledgers with a code hash, the rest pending", () => {
     const pins = r1007?.flCodePins;
@@ -135,14 +163,15 @@ describe("G-SEC payouts flag and FL code pins (PAY-14, PAY-11)", () => {
 });
 
 describe("a malformed FL pin makes the profile not ready, as in Rust", () => {
-  const r1007 = PROFILES.find((p) => p.id === "r1007") as NetworkProfile;
+  // The shipped, active TOK1B profile (r1007 is retired, so it is no longer a clean base).
+  const tok1b = PROFILES.find((p) => p.id === "genesis-2026-12") as NetworkProfile;
   it("an address without its code hash is refused", () => {
-    const bad = { ...r1007, flCodePins: { ...r1007.flCodePins!, LoRAFactory: { address: "0x62e9aabec26288e60db2503f518eacf9cdcc8890", codeHash: null } } } as NetworkProfile;
+    const bad = { ...tok1b, flCodePins: { ...tok1b.flCodePins!, LoRAFactory: { address: "0x62e9aabec26288e60db2503f518eacf9cdcc8890", codeHash: null } } } as NetworkProfile;
     expect(profileProblems(bad)).toContain("flCodePins.LoRAFactory.codeHash is not a code hash");
-    expect(profileProblems(r1007)).toEqual([]);
+    expect(profileProblems(tok1b)).toEqual([]);
   });
   it("an unpinned contract needs a pending reason, and payoutsOpen must be a bool", () => {
-    const bad = { ...r1007, payoutsOpen: "true", flCodePins: { ...r1007.flCodePins!, WorkMarket: { address: null, codeHash: null } } } as unknown as NetworkProfile;
+    const bad = { ...tok1b, payoutsOpen: "true", flCodePins: { ...tok1b.flCodePins!, WorkMarket: { address: null, codeHash: null } } } as unknown as NetworkProfile;
     expect(profileProblems(bad)).toEqual(expect.arrayContaining(["payoutsOpen is not true or false", "flCodePins.WorkMarket is not pinned and names no pending reason"]));
   });
 });

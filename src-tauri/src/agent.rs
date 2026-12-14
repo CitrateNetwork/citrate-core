@@ -199,6 +199,9 @@ pub enum AgentError {
     /// The ceremony refused/failed the bridged request. Carries the ceremony's
     /// (key-free) error rendering.
     Ceremony(String),
+    /// The user claim has no target on this network (the book pins no claim contract): no request
+    /// is built and nothing reaches the ceremony.
+    NoClaimTarget(String),
 }
 
 impl std::fmt::Display for AgentError {
@@ -213,6 +216,7 @@ impl std::fmt::Display for AgentError {
             AgentError::Token(m) => write!(f, "agent bearer-token error: {m}"),
             AgentError::AlreadyRunning => write!(f, "node-agent already running"),
             AgentError::Ceremony(m) => write!(f, "agent ceremony bridge error: {m}"),
+            AgentError::NoClaimTarget(m) => write!(f, "{m}"),
         }
     }
 }
@@ -733,7 +737,10 @@ impl AgentManager {
         if claimable_wei == 0 {
             return Err(AgentError::NoPending);
         }
-        let req = crate::earnings::user_claim_request_to(claimable_wei, to);
+        // No destination, no request: an empty or malformed target is refused before any
+        // gas estimate or ceremony (a network whose book has no claim contract).
+        let req = crate::earnings::user_claim_request_to(claimable_wei, to)
+            .map_err(|e| AgentError::NoClaimTarget(e.to_string()))?;
         let id = self.bridge_request(ceremony, vault, rpc, &req)?;
         Ok((id, req))
     }
@@ -979,6 +986,14 @@ pub async fn user_claim(
     ceremony: State<'_, crate::ceremony::CeremonyState>,
     custody: State<'_, crate::custody::CustodyState>,
 ) -> std::result::Result<crate::ceremony::CeremonyView, String> {
+    // A network whose book pins neither claim path (no ContributionAccounting and no
+    // MembershipStakeVault for the bond path; the TOK1B book in 0.6.0) has nothing to claim
+    // against: say so before any read, and never build a request without a destination.
+    if crate::earnings::contribution_accounting().is_empty()
+        && crate::addresses::membership_stake_vault().is_empty()
+    {
+        return Err(crate::earnings::CLAIM_NOT_ON_NETWORK.to_string());
+    }
     // Read the wallet's public address (never the key).
     let wallet = crate::wallet::address_auto_unlocked(&custody.0).map_err(|e| e.to_string())?;
     let rpc = crate::rpc::RpcClient::citrate();

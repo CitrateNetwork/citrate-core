@@ -22,8 +22,13 @@ pub(crate) const TIMEOUT: Duration = Duration::from_secs(10);
 /// The MCP protocol version sent on the discovery probe.
 pub(crate) const PROBE_PROTOCOL_VERSION: &str = "2025-11-25";
 
-/// The unauthenticated `initialize` the discovery probe sends (it carries no member data).
-pub(crate) const PROBE_BODY: &str = r#"{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-11-25","capabilities":{},"clientInfo":{"name":"Citrate Core","version":"0.6.0"}}}"#;
+/// The unauthenticated `initialize` the discovery probe sends (it carries no member data). The
+/// client version is this build's own (`CARGO_PKG_VERSION`), so it never drifts from the release.
+pub(crate) const PROBE_BODY: &str = concat!(
+    r#"{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-11-25","capabilities":{},"clientInfo":{"name":"Citrate Core","version":""#,
+    env!("CARGO_PKG_VERSION"),
+    r#""}}}"#
+);
 
 /// One request.
 pub(crate) enum Request<'a> {

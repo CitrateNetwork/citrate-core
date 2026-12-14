@@ -11,7 +11,8 @@
 #
 #   macos-sidecar-entitlements.sh resign <App.app> <identity | -> <overlay.conf.json>
 #       re-sign each externalBin of the overlay in Contents/MacOS with src-tauri/entitlements-sidecar.plist
-#       (hardened runtime), then re-seal the app (never --deep) with the overlay's entitlements file
+#       (hardened runtime; agent-node with entitlements-node.plist, allow-jit only, ACP-061), then
+#       re-seal the app (never --deep) with the overlay's entitlements file
 #   macos-sidecar-entitlements.sh check <App.app> <overlay.conf.json>
 #       deep strict verify; Contents/MacOS holds the main executable and exactly the overlay's
 #       externalBins; the app's entitlement keys equal the overlay's file, each sidecar's equal
@@ -24,6 +25,13 @@
 set -euo pipefail
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 SIDECAR_ENT="$ROOT/src-tauri/entitlements-sidecar.plist"
+# ACP-061: the one sidecar that needs an entitlement. agent-node is the pinned Node that runs the
+# bundled codex-acp; V8 compiles at run time, and under the hardened runtime that needs allow-jit
+# (MAP_JIT). --jitless is not an option: it also removes WebAssembly, which Node's fetch needs.
+# Nothing else: no unsigned executable memory, no library-validation or dyld exceptions.
+JIT_SIDECARS="agent-node"
+JIT_ENT="$ROOT/src-tauri/entitlements-node.plist"
+sidecar_ent() { if printf '%s\n' $JIT_SIDECARS | grep -xF "$1" >/dev/null; then echo "$JIT_ENT"; else echo "$SIDECAR_ENT"; fi; }
 MIC="com.apple.security.device.audio-input"
 die() { echo "macos-sidecar-entitlements: $*" >&2; exit 2; }
 conf_field() { node -e '
@@ -51,13 +59,13 @@ case "$cmd" in
     n=0
     for b in $(conf_field "$conf" bins); do
       [ -f "$app/Contents/MacOS/$b" ] || die "externalBin $b of $conf is not in $app/Contents/MacOS"
-      sign "$id" "$SIDECAR_ENT" "$app/Contents/MacOS/$b"
+      sign "$id" "$(sidecar_ent "$b")" "$app/Contents/MacOS/$b"
       n=$((n + 1))
     done
     [ "$n" -gt 0 ] || die "$conf lists no externalBin"
     sign "$id" "$(app_ent "$conf")" "$app"
     codesign --verify --strict --deep "$app"
-    echo "re-signed $n sidecars with entitlements-sidecar.plist; sealed $(main_exe "$app") with $(basename "$(app_ent "$conf")" 2>/dev/null || echo none)"
+    echo "re-signed $n sidecars with entitlements-sidecar.plist (${JIT_SIDECARS} with entitlements-node.plist); sealed $(main_exe "$app") with $(basename "$(app_ent "$conf")" 2>/dev/null || echo none)"
     ;;
   check)
     [ $# = 3 ] || die "usage: check <App.app> <overlay.conf.json>"
@@ -74,7 +82,7 @@ case "$cmd" in
     for f in "$app"/Contents/MacOS/*; do
       b="$(basename "$f")"
       if [ "$b" = "$exe" ]; then want="$want_app"
-      elif printf '%s\n' "$bins" | grep -xF "$b" >/dev/null; then want="$want_side"
+      elif printf '%s\n' "$bins" | grep -xF "$b" >/dev/null; then want="$(plist_keys "$(sidecar_ent "$b")")"
       else no "$b: not the main executable and not an externalBin of $conf"; continue
       fi
       got="$(signed_keys "$f")"
