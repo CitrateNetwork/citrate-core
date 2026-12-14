@@ -1318,22 +1318,41 @@ fn the_card_names_the_account_when_core_knows_it_and_says_so_when_it_does_not() 
         accounts: vec![("native:github", "octo-member")],
         ..Default::default()
     };
-    let w = world_with(tokens, Policy::AllowReads, FakeAudit::default(), vec![], |_| {
-        Ok(reply(201, "{}"))
-    });
+    let w = world_with(
+        tokens,
+        Policy::AllowReads,
+        FakeAudit::default(),
+        vec![],
+        |_| Ok(reply(201, "{}")),
+    );
     w.tools
-        .call(&CALLER, "github__create_issue", &json!({"owner": "o", "repo": "r", "title": "t"}))
+        .call(
+            &CALLER,
+            "github__create_issue",
+            &json!({"owner": "o", "repo": "r", "title": "t"}),
+        )
         .unwrap();
     w.tools
-        .call(&CALLER, "notion__append_text", &json!({"block_id": "b1", "text": "hello"}))
+        .call(
+            &CALLER,
+            "notion__append_text",
+            &json!({"block_id": "b1", "text": "hello"}),
+        )
         .unwrap();
     let asks = w.approver.asks.lock().unwrap().clone();
     let account = |i: usize| {
         let rows = &asks[i].0.detail.rows;
         // One Account row, among Core's own rows, before any argument.
-        assert_eq!(rows.iter().filter(|(k, _)| k == "Account").count(), 1, "{rows:?}");
+        assert_eq!(
+            rows.iter().filter(|(k, _)| k == "Account").count(),
+            1,
+            "{rows:?}"
+        );
         let at = rows.iter().position(|(k, _)| k == "Account").unwrap();
-        let first_arg = rows.iter().position(|(k, _)| k.starts_with(ARGUMENT_LABEL)).unwrap();
+        let first_arg = rows
+            .iter()
+            .position(|(k, _)| k.starts_with(ARGUMENT_LABEL))
+            .unwrap();
         assert!(at < first_arg, "{rows:?}");
         rows[at].1.clone()
     };
@@ -1345,16 +1364,35 @@ fn the_card_names_the_account_when_core_knows_it_and_says_so_when_it_does_not() 
 #[test]
 fn an_account_label_is_shown_bounded_and_on_one_line() {
     let d = with_account(
-        card_detail("native:github", "github", "search_issues", false, "api.github.com", &json!({"query": "q"})),
+        card_detail(
+            "native:github",
+            "github",
+            "search_issues",
+            false,
+            "api.github.com",
+            &json!({"query": "q"}),
+        ),
         Some(format!("octo\nConnector: native:other {}", "x".repeat(400))),
     );
     let (_, shown) = d.rows.iter().find(|(k, _)| k == "Account").unwrap();
-    assert!(!shown.contains('\n') && shown.len() <= MAX_ACCOUNT_BYTES, "{shown}");
+    assert!(
+        !shown.contains('\n') && shown.len() <= MAX_ACCOUNT_BYTES,
+        "{shown}"
+    );
     assert_eq!(d.rows.iter().filter(|(k, _)| k == "Connector").count(), 1);
     // An empty label is not an account.
     let d = with_account(
-        card_detail("native:github", "github", "search_issues", false, "api.github.com", &json!({})),
+        card_detail(
+            "native:github",
+            "github",
+            "search_issues",
+            false,
+            "api.github.com",
+            &json!({}),
+        ),
         Some("  ".into()),
     );
-    assert!(d.rows.contains(&("Account".to_string(), ACCOUNT_NOT_SHOWN.to_string())));
+    assert!(d
+        .rows
+        .contains(&("Account".to_string(), ACCOUNT_NOT_SHOWN.to_string())));
 }

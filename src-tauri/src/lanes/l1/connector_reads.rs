@@ -362,11 +362,14 @@ mod tests {
         use std::os::unix::fs::PermissionsExt;
         let d = dir("mode");
         let s = ReadSwitches::new(&d);
-        s.record_first_run(&["native:github".into()]).expect("record");
-        let mode = |p: &std::path::Path| std::fs::metadata(p).expect("meta").permissions().mode() & 0o777;
+        s.record_first_run(&["native:github".into()])
+            .expect("record");
+        let mode =
+            |p: &std::path::Path| std::fs::metadata(p).expect("meta").permissions().mode() & 0o777;
         assert_eq!(mode(&d.join(FILE)), 0o600);
         // A set keeps it so, also when the file was widened meanwhile by its owner.
-        std::fs::set_permissions(d.join(FILE), std::fs::Permissions::from_mode(0o644)).expect("chmod");
+        std::fs::set_permissions(d.join(FILE), std::fs::Permissions::from_mode(0o644))
+            .expect("chmod");
         s.set("native:github", true).expect("set");
         assert_eq!(mode(&d.join(FILE)), 0o600);
         assert!(s.reads_on("native:github"));
@@ -382,7 +385,8 @@ mod tests {
             let s = ReadSwitches::new(&d);
             s.record_first_run(&[]).expect("record");
             assert!(s.reads_on("native:github"));
-            std::fs::set_permissions(d.join(FILE), std::fs::Permissions::from_mode(open_mode)).expect("chmod");
+            std::fs::set_permissions(d.join(FILE), std::fs::Permissions::from_mode(open_mode))
+                .expect("chmod");
             // Every switch reads as off until the member sets one, which writes it owner-only.
             assert!(!s.reads_on("native:github"), "{open_mode:o}");
             s.set("native:notion", true).expect("set");
