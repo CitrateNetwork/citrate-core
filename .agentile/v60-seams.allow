@@ -669,3 +669,4 @@ l0-wp09p src/surfaces/marketplace/connectorReview.test.tsx
 l0-wp09p src/surfaces/mcpServers.ts
 l0-wp09p src-tauri/src/lanes/l6/sign_in.rs
 l0-wp09p src-tauri/src/lanes/l6/sign_in_tests.rs
+l0-wp09p docs/MCP_USER_SERVERS.md
