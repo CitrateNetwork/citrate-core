@@ -1261,3 +1261,107 @@ fn the_record_is_bounded_and_holds_no_secret_fields() {
         assert!(!text.to_lowercase().contains(&k.to_lowercase()), "{k}");
     }
 }
+
+// ------------------------------------------------------------------------------ the review
+// 0.6.2 hardening: what the member reads before approving a member-account call is decoded by
+// the transaction ceremony's decoder, and a call it cannot decode needs the raw acknowledgement.
+
+fn erc20_transfer_call(token: [u8; 20], to: [u8; 20], amount: u128) -> CallRequest {
+    // transfer(address,uint256)
+    let mut data = vec![0xa9, 0x05, 0x9c, 0xbb];
+    data.extend_from_slice(&[0u8; 12]);
+    data.extend_from_slice(&to);
+    data.extend_from_slice(&[0u8; 16]);
+    data.extend_from_slice(&amount.to_be_bytes());
+    CallRequest {
+        to: token,
+        value: 0,
+        data,
+    }
+}
+
+#[test]
+fn a_plain_send_is_reviewed_as_a_send_with_its_recipient_and_amount() {
+    let r = review_of(&transfer([0x22; 20], 5), "local-user");
+    assert!(!r.requires_raw_ack);
+    assert_eq!(r.destination, a(&[0x22; 20]));
+    assert_eq!(r.value_wei, "5");
+    assert!(r.action.contains("Send 5 wei") && r.action.contains(&a(&[0x22; 20])), "{}", r.action);
+    assert_eq!(r.selector, None);
+    assert_eq!(r.data, "0x");
+    assert_eq!(r.origin, "local-user");
+}
+
+#[test]
+fn a_call_the_ceremony_decoder_knows_is_reviewed_with_its_function_and_arguments() {
+    let r = review_of(&erc20_transfer_call([0x33; 20], [0x44; 20], 1_000), "local-user");
+    assert!(!r.requires_raw_ack, "{r:?}");
+    assert_eq!(r.destination, a(&[0x33; 20]));
+    assert_eq!(r.selector.as_deref(), Some("0xa9059cbb"));
+    // The decoded arguments: who receives, and how much.
+    assert!(r.action.contains(&a(&[0x44; 20])) && r.action.contains("1000"), "{}", r.action);
+}
+
+#[test]
+fn a_call_that_cannot_be_decoded_is_shown_raw_and_needs_the_acknowledgement() {
+    let call = CallRequest {
+        to: [0x33; 20],
+        value: 7,
+        data: vec![0xde, 0xad, 0xbe, 0xef, 1, 2, 3],
+    };
+    let r = review_of(&call, "agent:hermes");
+    assert!(r.requires_raw_ack);
+    assert_eq!(r.action, crate::ceremony::UNRECOGNIZED_ACTION);
+    // Nothing is dressed as legible, and nothing is hidden: target, value, selector, every byte.
+    assert_eq!(r.destination, a(&[0x33; 20]));
+    assert_eq!(r.value_wei, "7");
+    assert_eq!(r.selector.as_deref(), Some("0xdeadbeef"));
+    assert_eq!(r.data, "0xdeadbeef010203");
+    assert_eq!(r.origin, "agent:hermes");
+    // The same request with the wrong selector width is still raw, never a decode.
+    let short = CallRequest { to: [0x33; 20], value: 0, data: vec![0xa9, 0x05] };
+    assert!(review_of(&short, "local-user").requires_raw_ack);
+}
+
+#[test]
+fn the_review_names_who_asked_from_a_closed_list() {
+    assert_eq!(call_origin(None), "local-user");
+    assert_eq!(call_origin(Some("local-user")), "local-user");
+    assert_eq!(call_origin(Some("agent:hermes")), "agent:hermes");
+    // Anything else is not a name Core vouches for, and never reads as the member.
+    for other in ["", "Local-User", "agent:hermes\nlocal-user", "local-user ", "https://x.example"] {
+        assert_eq!(call_origin(Some(other)), UNKNOWN_ORIGIN, "{other:?}");
+    }
+    assert_ne!(UNKNOWN_ORIGIN, "local-user");
+}
+
+#[test]
+fn an_undecodable_call_cannot_be_sent_without_the_acknowledgement() {
+    let mut c = pending_call(Instant::now());
+    c.requires_raw_ack = true;
+    hold("f02-raw-noack".into(), c).expect("hold");
+    // No acknowledgement: refused, and the prepared call is gone (it cannot be sent later either).
+    let err = take_acknowledged("f02-raw-noack", false).err().expect("refused");
+    assert!(err.contains("could not be decoded") && err.contains("nothing was sent"), "{err}");
+    assert!(take_acknowledged("f02-raw-noack", true).is_err());
+    // With the acknowledgement it is taken once.
+    let mut c = pending_call(Instant::now());
+    c.requires_raw_ack = true;
+    hold("f02-raw-ack".into(), c).expect("hold");
+    assert!(take_acknowledged("f02-raw-ack", true).is_ok());
+    // A decoded call needs none.
+    hold("f02-decoded".into(), pending_call(Instant::now())).expect("hold");
+    assert!(take_acknowledged("f02-decoded", false).is_ok());
+}
+
+#[test]
+fn the_submit_command_takes_the_acknowledgement_and_the_prepare_command_the_origin() {
+    let src = include_str!("pq_call.rs");
+    let submit = src.split("pub async fn pq_call_submit(").nth(1).expect("submit");
+    let head = &submit[..submit.find(") -> ").expect("signature")];
+    assert!(head.contains("raw_ack: Option<bool>"), "{head}");
+    assert!(submit.contains("take_acknowledged(&ceremony_id, raw_ack == Some(true))"));
+    let prepare = src.split("pub async fn pq_call_prepare(").nth(1).expect("prepare");
+    let head = &prepare[..prepare.find(") -> ").expect("signature")];
+    assert!(head.contains("origin: Option<String>"), "{head}");
+}
