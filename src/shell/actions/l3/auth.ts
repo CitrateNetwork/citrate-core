@@ -10,8 +10,15 @@
 // login, userinfo, cancelLogin, logout: the Rust OIDC session and the refresh token sealed in the
 // custody vault), the live /userinfo re-check (readLiveClaim, actions/l3/membership.ts), and the
 // on-chain grant (bridge.membership.grantStatus, chain 40204). Unchanged.
+//
+// L3-WP19c (core#1754): every read of the live claim goes through liveClaim, so a session the
+// authority no longer accepts is renewed once, then waited on, then ended (endSession): signed out
+// here, wiped in core, and the sign-in prompt says why. Data sources: the same bridge.auth calls,
+// plus bridge.custody.ensureUnlocked (the device-bound vault unlock launch already uses) before a
+// refresh or a sign-in, because the refresh token is a custody slot and the vault locks itself.
 
 import type { GrantStatus } from "../../../bridge/domains";
+import type { AuthStatus } from "../../../bridge/types";
 import { BRIDGE_MODE } from "../../../bridge/mode";
 import { bridge } from "../../../bridge";
 import { clearInbox, inboxSlice, scopeInboxToIdentity } from "../../../notify/inboxSlice";
@@ -21,8 +28,8 @@ import { isGrantOnChain } from "../../grantReads";
 import type { AppState } from "../../state";
 import type { Store } from "../../store";
 import { storeInternals } from "../../storeInternals";
-import { readLiveClaim } from "./membership";
-import { classifyRefreshFailure, settleResume } from "../../session/resume";
+import { readLiveClaim, resetSessionRecovery } from "./membership";
+import { classifyRefreshFailure, settleResume, type ResumeEnd } from "../../session/resume";
 import { clearSignOutKeys, resetMemberSlices } from "../../session/sensitiveData";
 
 /**
@@ -175,6 +182,8 @@ export async function resumeSession(store: Store): Promise<void> {
   let refreshed = false;
   try {
     const st = await bridge.auth.refresh();
+    // L3-WP19c: a session renewed at launch starts with no failed rounds behind it.
+    resetSessionRecovery(internals.claimSession);
     internals.applyAuthStatus(st);
     refreshed = true;
     // L3-WP02: the gate leaves "Unlocking your session" as soon as the refresh settles.
@@ -291,9 +300,19 @@ export function applyAuthStatus(
 /** Run the real loopback-PKCE sign-in (Tauri), then fold in the claim. */
 export async function authLogin(store: Store): Promise<void> {
   const internals = storeInternals(store);
+  // L3-WP19c: an ended session is still being wiped in core (endSession). Wait, so that wipe
+  // cannot land on the session this sign-in is about to create.
+  if (internals.claimSession.recovery.wiping) await internals.claimSession.recovery.wiping;
+  // L3-WP19c: the sign-in seals its refresh token in the custody vault, which locks itself after
+  // the auto-lock window. Unlock it first (device-bound, as at launch), or a member who signs in
+  // on an app left open finishes in the browser and is then refused here. Never throws: a vault
+  // that cannot unlock leaves the sign-in to fail closed in core, as before.
+  await store.custodyEnsureUnlocked();
   const st = await bridge.auth.login();
   // #825: a refresh from before the last sign-out must not log this new session out.
   internals.claimSession.signIns++;
+  // L3-WP19c: a new session has no failed rounds; the live claim may be read again.
+  resetSessionRecovery(internals.claimSession);
   internals.applyAuthStatus(st);
   settleResume(store.state.signedIn);
   // The login result may carry only id_token claims (no email/wallet). Fold
@@ -305,6 +324,9 @@ export async function authLogin(store: Store): Promise<void> {
   } catch {
     /* honest no-op — the login-folded claim stands */
   }
+  // L3-WP19c: the S2 identity poll stops with the session. A member who signs back in while their
+  // identity check is still pending gets it back (one poll, bounded; a no-op outside Tauri).
+  if (store.state.s2 === "pending") internals.pollKyc();
   store.save();
 }
 
@@ -321,10 +343,98 @@ export async function cancelSignIn(_store: Store): Promise<void> {
   }
 }
 
-/** Live /userinfo entitlement re-check, folded into the entitlement engine. */
+/** The state a member without a session is in: free, no membership, no identity (Rule 1). */
+function signedOutState(): Partial<AppState> {
+  return {
+    tier: "free",
+    // Coherent free/no-membership state. It matches the expired-claim path
+    // (tier:free + entitlement:lapsed); leaving a prior "active" would render a
+    // false membership badge on a signed-out/free account (Rule 1).
+    entitlement: "lapsed",
+    citrateRole: "member",
+    membershipActivating: false,
+    membershipCheckoutAt: null,
+    alfMember: false, // clear the ALF flag on sign-out: a signed-out account is not an ALF member (Rule 1)
+    org: null,
+    signedIn: false,
+    authSub: null,
+    authEmail: null,
+    authName: null,
+    authInitials: null,
+    walletFromClaim: false,
+  };
+}
+
+/**
+ * L3-WP19c (core#1754): the session was given up (readLiveClaim marked it ended). Put the member
+ * in the signed-out state and on the sign-in prompt, which says why: "ended" (the authority
+ * declined the session) or "notUnlocked" (it could not be renewed from this computer). Runs once
+ * per ended session; a sign-in clears it.
+ *
+ * Unlike a deliberate sign-out (authLogout) this erases none of the member's local data (inbox,
+ * group links, lane slices): the member did not ask to leave, and the same member is expected
+ * back. A different member signing in is handled where it always was (applyAuthStatus).
+ *
+ * The stale session is wiped in core as well (bridge.auth.logout: it clears the in-memory access
+ * token and the sealed refresh token, and revokes it when it can), best effort and at most once.
+ * Nothing is logged, and no token reaches this side of the bridge.
+ */
+export function endSession(store: Store, reason: Exclude<ResumeEnd, null>): void {
+  const internals = storeInternals(store);
+  const session = internals.claimSession;
+  if (session.recovery.wiping) return;
+  session.recovery.wiping = bridge.auth.logout().catch(() => {
+    /* best effort: the signed-out state below stands without it */
+  });
+  store.stopEntitlementPoll();
+  // A claim read still in flight must fold nothing (as on sign-out).
+  session.epoch++;
+  // core#584: a Billing checkout attempt still checking for a held grant opens nothing now.
+  internals.billingAttempt++;
+  store.setState({ ...signedOutState(), billingChecking: false });
+  settleResume(false, reason);
+  store.save();
+}
+
+/**
+ * L3-WP19c (core#1754): the one way this module reads the live claim. readLiveClaim renews an
+ * expired session once and refuses locally while a failed round is waited out or after the
+ * session is given up; when it is given up, the member is signed out and prompted (endSession).
+ * The refresh unlocks the custody vault first: the refresh token is a custody slot and the vault
+ * locks itself after the auto-lock window (30 minutes by default) while the access token lasts an
+ * hour, so on an app left open the refresh could never run. The unlock is the device-bound one
+ * launch uses (store.custodyEnsureUnlocked); it never throws, and a vault that stays locked is a
+ * failed round like any other.
+ */
+async function liveClaim(store: Store): Promise<AuthStatus> {
+  const session = storeInternals(store).claimSession;
+  try {
+    return await readLiveClaim(
+      {
+        userinfo: () => bridge.auth.userinfo(),
+        refresh: async () => {
+          await store.custodyEnsureUnlocked();
+          return bridge.auth.refresh();
+        },
+        logout: () => bridge.auth.logout(),
+      },
+      session,
+    );
+  } catch (err) {
+    const ended = session.recovery.ended;
+    if (ended) endSession(store, ended);
+    throw err;
+  }
+}
+
+/**
+ * Live /userinfo entitlement re-check, folded into the entitlement engine. L3-WP19c: through
+ * liveClaim, so the onboarding polls and the payout check renew an expired session once and can
+ * never read a dead one without end.
+ */
 export async function authUserinfo(store: Store): Promise<void> {
   const internals = storeInternals(store);
-  const st = await bridge.auth.userinfo();
+  const st = await liveClaim(store);
   internals.applyAuthStatus(st);
 }
 
@@ -342,7 +452,8 @@ export async function refreshEntitlement(store: Store): Promise<void> {
   const internals = storeInternals(store);
   // L3-WP19: a 401 (the hour-long access token expired on a node left open) renews the session
   // from the vaulted refresh token and reads again, instead of failing every poll until restart.
-  const st = await readLiveClaim(bridge.auth, internals.claimSession);
+  // L3-WP19c: and a session that cannot be renewed is ended, not read again every tick.
+  const st = await liveClaim(store);
   let grant: GrantStatus | null = null;
   const member = st.walletAddr || store.state.walletAddr;
   const claimActive = !!st.tier && !isExpiredClaim(st.expiresAt);
@@ -471,24 +582,7 @@ export async function authLogout(store: Store): Promise<void> {
   invalidateGroupActivitySession();
   clearGroupSessionView();
   clearInbox();
-  store.setState({
-    tier: "free",
-    // Coherent free/no-membership state — matches the expired-claim path
-    // (tier:free + entitlement:lapsed); leaving a prior "active" would render a
-    // false membership badge on a signed-out/free account (Rule 1).
-    entitlement: "lapsed",
-    citrateRole: "member",
-    membershipActivating: false,
-    membershipCheckoutAt: null,
-    alfMember: false, // clear the ALF flag on sign-out — a signed-out account is not an ALF member (Rule 1)
-    org: null,
-    signedIn: false,
-    authSub: null,
-    authEmail: null,
-    authName: null,
-    authInitials: null,
-    walletFromClaim: false,
-  });
+  store.setState(signedOutState());
   // L3-WP02: a deliberate logout lands on the plain sign-in prompt, with no "session ended" notice.
   settleResume(false);
   store.save();

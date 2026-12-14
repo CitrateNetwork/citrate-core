@@ -125,20 +125,57 @@ export function onS2Start(store: Store): void {
   }, 2600);
 }
 
+/** L3-WP19c: the S2 identity poll reads every 5 s while the member is likely in the browser flow. */
+export const KYC_POLL_FAST_MS = 5_000;
+/** L3-WP19c: 10 minutes at the fast cadence. */
+export const KYC_POLL_FAST_ATTEMPTS = 120;
+/** L3-WP19c: then every 30 s. */
+export const KYC_POLL_SLOW_MS = 30_000;
+/** L3-WP19c: the poll's bound, about an hour in all (10 minutes fast, 50 minutes slow). */
+export const KYC_POLL_MAX_ATTEMPTS = KYC_POLL_FAST_ATTEMPTS + 100;
+
+/** L3-WP19c: the running S2 poll of each Store. A newer start replaces the older one. */
+const kycPollGen = new WeakMap<Store, number>();
+
 /**
  * Poll the live /userinfo entitlement for a KYC status change while S2 is
  * pending (Tauri only). Stops once the claim resolves to a terminal state.
+ *
+ * L3-WP19c (core#1754). This poll had no bound: it read every 5 s for as long as S2 stayed
+ * "pending", whether or not the read worked, and every start added one more chain of ticks. On an
+ * app left open past the access token's hour each read was a 401, S2 could never leave "pending",
+ * and the authority was asked without end. Now:
+ *  - one poll per Store: a newer start replaces the running one;
+ *  - it stops when the member is no longer signed in (a sign-out, or a session that ended);
+ *  - it is bounded: KYC_POLL_MAX_ATTEMPTS reads, fast for the browser flow and slow after. Past
+ *    the bound the claim is still read when the window regains focus (recheckEntitlementOnFocus)
+ *    and at the next launch, and both fold kyc_status;
+ *  - the read is store.authUserinfo, which renews an expired session once and refuses locally
+ *    while a failed round is waited out (actions/l3/auth.ts liveClaim), so a tick during that wait
+ *    costs the authority nothing.
  */
 export function pollKyc(store: Store): void {
   if (BRIDGE_MODE !== "tauri") return;
-  const tick = () => {
-    if (store.state.s2 !== "pending") return; // resolved or navigated away
-    void store.authUserinfo().finally(() => {
-      if (store.state.s2 === "pending") setTimeout(tick, 5000);
-      else store.save();
-    });
+  const gen = (kycPollGen.get(store) ?? 0) + 1;
+  kycPollGen.set(store, gen);
+  const live = () => kycPollGen.get(store) === gen && store.state.s2 === "pending" && store.state.signedIn;
+  const tick = (attempt: number) => {
+    if (!live()) return; // resolved, navigated away, signed out, or replaced by a newer poll
+    void store
+      .authUserinfo()
+      .catch(() => {
+        /* honest no-op: the last folded status stands; the next tick reads again, within the bound */
+      })
+      .finally(() => {
+        if (store.state.s2 !== "pending") {
+          store.save();
+          return;
+        }
+        if (!live() || attempt + 1 >= KYC_POLL_MAX_ATTEMPTS) return;
+        setTimeout(() => tick(attempt + 1), attempt + 1 < KYC_POLL_FAST_ATTEMPTS ? KYC_POLL_FAST_MS : KYC_POLL_SLOW_MS);
+      });
   };
-  setTimeout(tick, 5000);
+  setTimeout(() => tick(0), KYC_POLL_FAST_MS);
 }
 
 export function onS3Pay(store: Store): void {

@@ -425,7 +425,7 @@ function S2({ store, s }: { store: Store; s: AppState }) {
           <div style={{ display: "flex", flexDirection: "column", gap: 4 }}>
             <div style={{ fontSize: 14, fontWeight: 500 }}>Verification in progress</div>
             <div className="mono" style={{ fontSize: 11, color: "var(--tx-3)" }}>
-              polling /kyc/status · every 5s
+              auth.citrate.ai · this page updates when your account shows the result
             </div>
           </div>
         </div>
