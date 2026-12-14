@@ -87,7 +87,7 @@ fn a_member_added_later_gets_a_wrap_from_a_member_who_can_open() {
     let (a_sk, a) = member(1);
     let (late_sk, late) = member(5);
     let (outsider, _) = member(9);
-    let s = seal_for_members(GROUP, FILE, &[a.clone()]).unwrap();
+    let s = seal_for_members(GROUP, FILE, std::slice::from_ref(&a)).unwrap();
     assert!(open_share(&late_sk, GROUP, &s.object, Some(&s.manifest[..])).is_err());
     let m2 = add_recipient(&a_sk, GROUP, &s.object, &s.manifest, &late).unwrap();
     // The object does not change; only the manifest grows.
@@ -179,12 +179,12 @@ fn a_reseal_without_a_member_leaves_them_out_of_the_new_version() {
 #[test]
 fn a_sealed_object_without_its_manifest_or_with_another_groups_is_refused() {
     let (a_sk, a) = member(1);
-    let s = seal_for_members(GROUP, FILE, &[a.clone()]).unwrap();
+    let s = seal_for_members(GROUP, FILE, std::slice::from_ref(&a)).unwrap();
     assert_eq!(
         open_share(&a_sk, GROUP, &s.object, None).err(),
         Some(ShareRefusal::NoManifest)
     );
-    let other = seal_for_members(GROUP, b"another file", &[a.clone()]).unwrap();
+    let other = seal_for_members(GROUP, b"another file", std::slice::from_ref(&a)).unwrap();
     assert_eq!(
         open_share(&a_sk, GROUP, &s.object, Some(&other.manifest[..])).err(),
         Some(ShareRefusal::WrongObject)
@@ -223,7 +223,7 @@ fn bad_inputs_are_refused_before_anything_is_sealed() {
         Some(ShareRefusal::NoRecipients)
     );
     assert_eq!(
-        seal_for_members("", FILE, &[a.clone()]).err(),
+        seal_for_members("", FILE, std::slice::from_ref(&a)).err(),
         Some(ShareRefusal::BadGroup)
     );
     assert_eq!(
