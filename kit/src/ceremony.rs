@@ -445,8 +445,8 @@ pub enum CeremonyError {
     /// read and the signature: payouts are not open on this network, the contract is not pinned
     /// here, or its live code is not the pinned build. Carries the reason. Nothing was signed.
     PayoutsRefused(String),
-    /// The network's account rule ([`crate::pq_network`]) refused the transaction before the key
-    /// was used and before any RPC round trip: the target network moves account actions through
+    /// The network's account rule ([`crate::pq_network`]) refused the transaction before the vault
+    /// was read and before any RPC round trip: the target network moves account actions through
     /// post-quantum accounts and admits no such single-key transaction (or the network could not
     /// be read). Carries the sentence for the member. Nothing was signed.
     NotOnNetwork(String),
@@ -1205,6 +1205,17 @@ impl SignatureCeremony {
         let (parsed, _display) = crate::txdecode::decode_transaction(&pending.intent.raw)
             .ok_or(CeremonyError::UndecodableTransaction)?;
 
+        // The network's account rule (crate::pq_network): on a network with post-quantum accounts
+        // a single-key transaction is signed only when its target and value are ones the network
+        // admits. Judged first: before the sender check below (which reads the vault to derive
+        // the wallet address) and before the first RPC read.
+        crate::pq_network::check_transaction(
+            crate::pq_network::account_rule().as_ref(),
+            parsed.to.as_ref(),
+            parsed.value,
+        )
+        .map_err(|m| CeremonyError::NotOnNetwork(m.to_string()))?;
+
         // F-2 (B1.5): assert the tx `from` is THIS vault's wallet address BEFORE
         // any nonce-fetch/sign. A dApp (or a spoofing origin) can name any `from`;
         // if it is not the address the vault key derives to, the signed tx would
@@ -1225,15 +1236,6 @@ impl SignatureCeremony {
                 });
             }
         }
-
-        // The network's account rule: on a network with post-quantum accounts a single-key
-        // transaction is signed only where the network admits one. Before the first RPC read.
-        crate::pq_network::check_transaction(
-            crate::pq_network::account_rule().as_ref(),
-            parsed.to.as_ref(),
-            parsed.value,
-        )
-        .map_err(|m| CeremonyError::NotOnNetwork(m.to_string()))?;
 
         // K6: the endpoint must be the network this build targets before anything is read for
         // or signed into the transaction. A same-chain-id network with another genesis would

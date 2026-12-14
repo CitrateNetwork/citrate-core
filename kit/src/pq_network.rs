@@ -4,10 +4,15 @@
 //! The account rule of the network this build targets, checked at the one signing door.
 //!
 //! The ceremony signs a transaction with one key (secp256k1). A network that publishes a
-//! post-quantum account stack moves every account action through those accounts: there the only
-//! single-key transaction the network admits is a zero-value call to the account factory or the
-//! EntryPoint. So on such a network the ceremony signs only that, and refuses everything else
-//! before the key is touched and before any RPC round trip, with a sentence the member can read.
+//! post-quantum account stack moves every account action through those accounts: there a
+//! single-key transaction is admitted only as a zero-value call to the account factory or the
+//! EntryPoint. So on such a network the ceremony refuses a transaction whose target or value is
+//! outside that, before the vault is read and before any RPC round trip, with a sentence the
+//! member can read.
+//!
+//! What is checked is the target address and the value, nothing else. The fee, the call data and
+//! what the call does are not judged here: the network's own rules decide those, and a
+//! transaction that passes this check can still be refused by the network.
 //!
 //! The app installs the rule once at startup from its network profile
 //! ([`install_account_rule`]). A profile that cannot be read installs [`AccountRule::Unknown`],
@@ -21,8 +26,8 @@
 pub enum AccountRule {
     /// Single-key accounts are the network's account model: nothing is refused here.
     SingleKey,
-    /// The network publishes a post-quantum account stack. A single-key transaction is signed only
-    /// when it is a zero-value call to one of these two addresses.
+    /// The network publishes a post-quantum account stack. A single-key transaction passes this
+    /// rule only when its value is zero and its target is one of these two addresses.
     PqAccounts {
         entry_point: [u8; 20],
         factory: [u8; 20],

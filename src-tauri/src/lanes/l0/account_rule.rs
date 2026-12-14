@@ -8,8 +8,8 @@ use crate::network_profile::NetworkProfile;
 use citrate_core_kit::pq_network::{self, AccountRule};
 
 /// The rule on `profile`'s network. A profile that publishes a post-quantum account stack
-/// (`pqAccounts`) admits a single-key transaction only as a zero-value call to that stack's
-/// factory or EntryPoint; a malformed address there counts as unknown (no transaction is signed).
+/// (`pqAccounts`) passes a single-key transaction only when its value is zero and its target is
+/// that stack's factory or EntryPoint (target and value are all that is checked); a malformed address there counts as unknown (no transaction is signed).
 pub(crate) fn account_rule_of(profile: &NetworkProfile) -> AccountRule {
     match &profile.pq_accounts {
         None => AccountRule::SingleKey,
