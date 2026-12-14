@@ -443,3 +443,62 @@ fn a_sent_mint_carries_the_sponsor_approvals_end() {
     .expect("json");
     assert_eq!(sent["validUntilSecs"], serde_json::json!(0x6b49_d200u64));
 }
+
+// ------------------------------------------------------------------ a sent mint with no receipt (0.6.2)
+
+use serde_json::json;
+
+fn status_json(s: OpStanding) -> serde_json::Value {
+    serde_json::to_value(mint_status(s, &[7; 32]).expect("a status")).expect("json")
+}
+
+/// What the card is told for each thing the bundler can say about a mint with no receipt. None of
+/// them is an error (the card would read that as a failed read), none is `included`, and a
+/// service's own words travel as `detail`, apart from the reason the member reads.
+#[test]
+fn a_mint_with_no_receipt_is_told_to_the_card_as_what_the_bundler_knows() {
+    assert_eq!(status_json(OpStanding::Waiting), json!({ "state": "pending" }));
+    assert_eq!(
+        status_json(OpStanding::NoRecord {
+            detail: "bundler: -32004 op_unknown: x".into()
+        }),
+        json!({ "state": "noRecord", "detail": "bundler: -32004 op_unknown: x" })
+    );
+    assert_eq!(
+        status_json(OpStanding::SendRefused {
+            cause: "the network's entry point refused it",
+            detail: "bundler: -32004 bundle_refused: AA25".into()
+        }),
+        json!({
+            "state": "retrying",
+            "reason": "the network's entry point refused it",
+            "detail": "bundler: -32004 bundle_refused: AA25"
+        })
+    );
+    assert_eq!(
+        status_json(OpStanding::Dropped {
+            cause: "the network did not accept it",
+            detail: "bundler: -32004 op_dropped: y".into()
+        }),
+        json!({
+            "state": "dropped",
+            "reason": "the network did not accept it",
+            "detail": "bundler: -32004 op_dropped: y"
+        })
+    );
+    assert_eq!(
+        status_json(OpStanding::Unexplained {
+            detail: "bundler: -32004 op_parked: z".into()
+        }),
+        json!({ "state": "unexplained", "detail": "bundler: -32004 op_parked: z" })
+    );
+}
+
+/// The mint's status is read through the reading that knows the bundler's words, never through
+/// the bare receipt (which would report them as a failed read).
+#[test]
+fn the_mint_status_command_reads_the_operations_standing() {
+    let src = include_str!("membership_pq_mint.rs");
+    assert!(src.contains(&["bundler", ".standing(&h)"].concat()));
+    assert!(!src.contains(&["bundler", ".receipt(&h)"].concat()));
+}
