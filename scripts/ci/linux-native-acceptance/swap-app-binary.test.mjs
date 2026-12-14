@@ -58,6 +58,7 @@ function unpack(deb) {
   return to;
 }
 
+// skipped where dpkg-deb is absent (a macOS developer machine); runs on every Linux runner: https://github.com/CitrateNetwork/citrate-core/issues/1818
 describe.skipIf(!HAS_DPKG)("swap-app-binary.sh", () => {
   it("replaces only the app executable and names its bytes in the checksum list", () => {
     const { deb, side } = release();
