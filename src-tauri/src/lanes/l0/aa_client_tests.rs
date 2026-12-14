@@ -867,3 +867,51 @@ fn a_refused_bundle_reads_as_a_plain_sentence_with_its_reason() {
     // After a send it is a refusal the bundler answered, never an unknown outcome.
     assert!(!dropped.outcome_unknown_on_send());
 }
+
+/// R2-3: the reason word of a -32004 answer is matched whole, with its colon. `op_unknown` (the
+/// bundler has no record of the operation) is not a refusal, and its sentence does not say one.
+#[test]
+fn only_the_two_reason_words_are_a_refusal_and_op_unknown_is_named() {
+    let unknown = gate_refusal(
+        -32004,
+        "op_unknown: this bundler has no record of the operation",
+    );
+    assert_eq!(unknown.refused_after_send(), None);
+    let plain = unknown.plain();
+    assert!(
+        plain.contains("has no record of the operation"),
+        "{plain}"
+    );
+    assert!(!plain.contains("refused"), "{plain}");
+    assert!(!plain.contains("op_unknown"), "{plain}");
+    assert!(unknown.detail().contains("op_unknown"));
+
+    for near in [
+        "op_unknown",
+        "op_droppedx: y",
+        "op_dropped",
+        "op_dropped y",
+        "OP_DROPPED: y",
+        "x op_dropped: y",
+        "bundle_refusedx: y",
+        "bundle_refused",
+        "op_: y",
+        "",
+    ] {
+        assert_eq!(
+            gate_refusal(-32004, near).refused_after_send(),
+            None,
+            "{near:?} was read as a refusal"
+        );
+    }
+    assert!(gate_refusal(-32004, "op_dropped: y")
+        .refused_after_send()
+        .is_some_and(|r| r.dropped));
+    assert!(gate_refusal(-32004, "bundle_refused: y")
+        .refused_after_send()
+        .is_some_and(|r| !r.dropped));
+    // An empty reason after the colon is still the word.
+    assert!(gate_refusal(-32004, "op_dropped:")
+        .refused_after_send()
+        .is_some_and(|r| r.dropped));
+}

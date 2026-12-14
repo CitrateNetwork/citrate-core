@@ -824,7 +824,7 @@ fn an_accepted_call_is_confirmed_and_its_record_is_kept_until_its_outcome() {
     // Its receipt ends the record.
     svc.receipt = included(true);
     assert!(matches!(
-        status_and_settle(&bundler_of(&svc), &store, HASH42),
+        status_with(&svc, &store, funded(&member())),
         Ok(PqCallStatus::Included { success: true, .. })
     ));
     assert_eq!(store.list(), Ok(vec![]));
@@ -1263,13 +1263,13 @@ fn a_receipt_the_wallet_reads_settles_the_record() {
     .expect("unconfirmed");
     let mut svc = Services::new();
     assert_eq!(
-        status_and_settle(&bundler_of(&svc), &store, HASH42),
+        status_with(&svc, &store, funded(&member())),
         Ok(PqCallStatus::Pending)
     );
     assert_eq!(store.list().expect("readable").len(), 1, "pending keeps it");
     svc.receipt = included(true);
     assert!(matches!(
-        status_and_settle(&bundler_of(&svc), &store, HASH42),
+        status_with(&svc, &store, funded(&member())),
         Ok(PqCallStatus::Included { success: true, .. })
     ));
     assert_eq!(store.list(), Ok(vec![]));
@@ -1428,7 +1428,7 @@ fn the_account_read_ends_the_hold_of_a_call_that_can_no_longer_be_included() {
     assert_eq!(hold.settled[0].outcome, "lapsed");
     assert_eq!(svc.methods().len(), asked_before);
 
-    // The record is kept for the next call's nonce check, then forgotten by that call.
+    // The record is kept for the next call's nonce check.
     assert_eq!(
         again.list().expect("readable")[0].settled,
         Some(EarlierOutcome::Lapsed)
@@ -1444,8 +1444,9 @@ fn the_account_read_ends_the_hold_of_a_call_that_can_no_longer_be_included() {
     )
     .expect("a new call may be prepared");
     assert_eq!(replaced.len(), 1);
-    assert_eq!(replaced[0].nonce, u.nonce);
-    assert_eq!(again.list(), Ok(vec![]));
+    assert_eq!(replaced[0].record.nonce, u.nonce);
+    // R2-1: and it stays until the call that replaces it has its own record.
+    assert_eq!(again.list().expect("readable").len(), 1);
 }
 
 #[test]
@@ -1546,14 +1547,28 @@ fn a_settled_record_is_forgotten_a_day_after_its_end() {
     let store = UnresolvedStore::in_dir(&scratch("s1-prune"));
     let m = member();
     lost_call(&store, &m, 600);
+    // A call that is known to have used its nonce binds nothing any more: a day is enough.
     store
-        .settle(HASH42, &EarlierOutcome::Lapsed)
+        .settle(HASH42, &EarlierOutcome::NonceUsed)
         .expect("settled");
     let end = NOW + MAX_SPONSOR_VALIDITY_SECS + VALIDITY_SLACK_SECS + SETTLED_KEEP_SECS;
     store.prune(end - 1).expect("prune");
     assert_eq!(store.list().expect("readable").len(), 1);
     store.prune(end).expect("prune");
     assert_eq!(store.list(), Ok(vec![]));
+    // R2-1: an ended call (lapsed or dropped) still binds the call that replaces it. This
+    // device's clock alone never forgets it, however far it has moved.
+    lost_call(&store, &m, 600);
+    store
+        .settle(HASH42, &EarlierOutcome::Lapsed)
+        .expect("settled");
+    store.prune(end + 1_000_000).expect("prune");
+    assert_eq!(
+        store.list().expect("readable").len(),
+        1,
+        "an ended call was forgotten by the device clock alone"
+    );
+    store.remove(HASH42).expect("removed");
     // A call with no outcome is never pruned by age.
     lost_call(&store, &m, 600);
     store.prune(end + 1_000_000).expect("prune");
@@ -1943,7 +1958,7 @@ fn a_refused_bundle_is_shown_as_refused_not_as_pending() {
         -32004,
         "bundle_refused: the EntryPoint refused the operation: AA95 out of gas",
     );
-    let st = status_and_settle(&bundler_of(&retry), &store, HASH42).expect("a status");
+    let st = status_with(&retry, &store, funded(&m)).expect("a status");
     let PqCallStatus::Refused {
         dropped,
         message,
@@ -1962,13 +1977,14 @@ fn a_refused_bundle_is_shown_as_refused_not_as_pending() {
         .unresolved
         .is_some());
 
-    // Dropped: it will not be sent again. The status says so, and the hold ends.
+    // Dropped: it will not be sent again. The status says so (after reading the account's
+    // nonce, R2-2), and the hold ends.
     let gone = Services::new().refusing(
         "eth_getUserOperationReceipt",
         -32004,
         "op_dropped: the EntryPoint refused the operation: AA32 paymaster expired or not due",
     );
-    let st = status_and_settle(&bundler_of(&gone), &store, HASH42).expect("a status");
+    let st = status_with(&gone, &store, funded(&m)).expect("a status");
     assert!(
         matches!(&st, PqCallStatus::Refused { dropped: true, message, .. } if message == "the sponsor's approval had expired"),
         "{st:?}"
@@ -2007,7 +2023,7 @@ fn a_refused_bundle_is_shown_as_refused_not_as_pending() {
         NOW + 30,
     )
     .expect("a new call may be prepared");
-    assert_eq!(replaced[0].nonce, u.nonce);
+    assert_eq!(replaced[0].record.nonce, u.nonce);
 }
 
 #[test]
@@ -2074,4 +2090,387 @@ fn a_failed_chain_read_is_a_plain_sentence_with_the_clients_text_kept_apart() {
     let s = check_funds(&rpc, &stack(), &m.account.address, 1).expect_err("refused");
     assert!(s.contains("could not read your member account"), "{s}");
     assert!(!s.contains("203.0.113.7"), "{s}");
+}
+
+// ------------------------------------------------------------------ SEND-FIX2 round 2 (R2-1..3)
+
+fn prepare_after(
+    replaced: &[Replaced],
+    rpc: &RpcClient<Chain>,
+    svc: &Services,
+    m: &Member,
+    to: [u8; 20],
+) -> Result<PreparedOp, CallRefusal> {
+    let sponsor = AaClient::new(svc, stack().sponsor_url.clone(), Service::Sponsor);
+    prepare_replacing(
+        replaced,
+        rpc,
+        &sponsor,
+        &bundler_of(svc),
+        &stack(),
+        &m.account,
+        m.key.public_key(),
+        &transfer(to, 1000),
+    )
+}
+
+fn settle_at(
+    store: &UnresolvedStore,
+    m: &Member,
+    rpc: &RpcClient<Chain>,
+    svc: &Services,
+    now: u64,
+) -> Result<Vec<Replaced>, CallRefusal> {
+    settle_earlier_bound(rpc, &bundler_of(svc), &stack(), &m.account.address, store, now)
+}
+
+/// The new call a member approves in place of the ended ones: same account, same nonce, its
+/// own id.
+fn replacing_call(m: &Member, replaced: &[Replaced]) -> PendingCall {
+    let mut c = sent_call();
+    c.hash = [0x43; 32];
+    c.account = m.account.clone();
+    c.op.sender = m.account.address;
+    c.replaced = replaced.iter().map(|r| r.record.clone()).collect();
+    c
+}
+
+fn status_with(
+    svc: &Services,
+    store: &UnresolvedStore,
+    chain: Chain,
+) -> Result<PqCallStatus, String> {
+    let rpc = RpcClient::with_transport(chain);
+    status_and_settle(&rpc, &bundler_of(svc), &stack(), store, HASH42)
+}
+
+/// R2-1 (clock): the nonce binding outlives a prepare that is not sent. This device's clock
+/// stepped forward, so the hold ended by the device bound while the approval still runs by the
+/// network's time. The first prepared call is abandoned and the earlier call lands after all.
+/// The next prepare must be told, not let go.
+#[test]
+fn an_ended_call_still_binds_after_a_prepare_that_was_abandoned() {
+    let store = UnresolvedStore::in_dir(&scratch("r2-abandoned"));
+    let m = member();
+    let u = lost_call(&store, &m, 600);
+    let svc = Services::new();
+    let chain = funded(&m);
+    // The network: 100 s after the send, the approval runs 500 s more. This device: 4000 s on.
+    chain.block_time.set(Some(NOW + 100));
+    let rpc = RpcClient::with_transport(chain);
+    let late = NOW + 4000;
+
+    // The wallet's own read ends the hold and says what a new send does.
+    let hold = account_hold(
+        &rpc,
+        &bundler_of(&svc),
+        &stack(),
+        &m.account.address,
+        &store,
+        late,
+    );
+    assert_eq!(hold.unresolved, None);
+    assert_eq!(hold.settled[0].outcome, "lapsed");
+    assert!(
+        hold.settled[0].message.contains("takes the place of"),
+        "the lapsed line does not say a new send replaces the earlier one"
+    );
+
+    let replaced = settle_at(&store, &m, &rpc, &svc, late).expect("a new call is allowed");
+    assert_eq!(replaced.len(), 1);
+    assert_eq!(replaced[0].record.nonce, u.nonce);
+    let first = prepare_after(&replaced, &rpc, &svc, &m, FRIEND).expect("prepared");
+    assert_eq!(hex0x(&first.op.nonce), u.nonce);
+    // The record is still there: nothing has replaced it yet.
+    let kept = store.list().expect("readable");
+    assert_eq!(kept.len(), 1, "the ended record went at prepare, not at send");
+    assert_eq!(kept[0].user_op_hash, HASH42);
+
+    // The member cancels that review. The earlier call is included after all.
+    rpc.transport().nonce.set(6);
+    let e = settle_at(&store, &m, &rpc, &svc, late + 60)
+        .expect_err("the next prepare is told the earlier call landed");
+    assert!(
+        e.message.contains("was included"),
+        "the refusal does not say an operation was included"
+    );
+    assert!(e.message.contains("Nothing new was signed or sent"));
+    assert_eq!(svc.count("eth_sendUserOperation"), 0);
+    // Told once: a deliberate second send then goes on, unbound, on the next nonce.
+    let replaced = settle_at(&store, &m, &rpc, &svc, late + 120).expect("told once");
+    assert!(replaced.is_empty());
+    assert!(store.list().expect("readable").is_empty());
+}
+
+/// R2-1: the same when the first prepare after the settle is refused (here: its recipient).
+#[test]
+fn an_ended_call_still_binds_after_a_prepare_that_was_refused() {
+    let store = UnresolvedStore::in_dir(&scratch("r2-refused-prepare"));
+    let m = member();
+    lost_call(&store, &m, 600);
+    let svc = Services::new();
+    let chain = funded(&m);
+    chain.block_time.set(None);
+    let rpc = RpcClient::with_transport(chain);
+    let replaced = settle_at(&store, &m, &rpc, &svc, NOW + 4000).expect("allowed");
+    assert!(prepare_after(&replaced, &rpc, &svc, &m, [0x99; 20]).is_err());
+    assert_eq!(store.list().expect("readable").len(), 1);
+    // Still bound on the next try: the same nonce is handed out again.
+    let again = settle_at(&store, &m, &rpc, &svc, NOW + 4030).expect("allowed");
+    assert_eq!(again, replaced);
+    rpc.transport().nonce.set(6);
+    assert!(settle_at(&store, &m, &rpc, &svc, NOW + 4060).is_err());
+}
+
+/// R2-1 (bundler): the bundler says an operation was dropped, the first prepare after it is
+/// abandoned, and the operation lands after all.
+#[test]
+fn a_dropped_call_still_binds_after_a_prepare_that_was_abandoned() {
+    let store = UnresolvedStore::in_dir(&scratch("r2-dropped-abandoned"));
+    let m = member();
+    let u = lost_call(&store, &m, 600);
+    let gone = Services::new().refusing(
+        "eth_getUserOperationReceipt",
+        -32004,
+        "op_dropped: no longer in the mempool",
+    );
+    let rpc = RpcClient::with_transport(funded(&m));
+    let replaced = settle_at(&store, &m, &rpc, &gone, NOW + 30).expect("allowed");
+    assert_eq!(replaced.len(), 1);
+    let first = prepare_after(&replaced, &rpc, &Services::new(), &m, FRIEND).expect("prepared");
+    assert_eq!(hex0x(&first.op.nonce), u.nonce);
+    assert_eq!(
+        store.list().expect("readable").len(),
+        1,
+        "the dropped record went at prepare, not at send"
+    );
+    // Abandoned. The "dropped" operation is included.
+    rpc.transport().nonce.set(6);
+    let e = settle_at(&store, &m, &rpc, &Services::new(), NOW + 90)
+        .expect_err("the next prepare is told");
+    assert!(e.message.contains("was included"));
+    // And the wallet's own read says the same, never "nothing moved".
+    let store = UnresolvedStore::in_dir(&scratch("r2-dropped-then-used"));
+    lost_call(&store, &m, 600);
+    let chain = funded(&m);
+    let hold = hold_of(&store, &m, chain, &gone, NOW + 30);
+    assert_eq!(hold.settled[0].outcome, "dropped");
+    let chain = funded(&m);
+    chain.nonce.set(6);
+    let hold = hold_of(&store, &m, chain, &gone, NOW + 60);
+    assert_eq!(hold.settled[0].outcome, "nonce-used");
+    assert!(!hold.settled[0].message.contains("Nothing moved"));
+}
+
+/// R2-1: the ended record goes when the replacing call's own record is written and stays, not
+/// before. A send the bundler refuses leaves the binding in place.
+#[test]
+fn the_ended_record_goes_when_the_replacing_calls_record_is_written() {
+    let store = UnresolvedStore::in_dir(&scratch("r2-replaced-at-send"));
+    let m = member();
+    lost_call(&store, &m, 600);
+    let svc = Services::new();
+    let chain = funded(&m);
+    chain.block_time.set(Some(NOW + 600 + VALIDITY_SLACK_SECS));
+    let rpc = RpcClient::with_transport(chain);
+    let replaced = settle_at(&store, &m, &rpc, &svc, NOW + 800).expect("allowed");
+    assert_eq!(replaced.len(), 1);
+    let c = replacing_call(&m, &replaced);
+
+    // The bundler answers a refusal: nothing went out, so the earlier record still binds.
+    let no = Services::new().refusing("eth_sendUserOperation", -32602, "AA25 invalid account nonce");
+    assert!(send_prepared(&bundler_of(&no), &c, &c.op, &store, NOW + 810).is_err());
+    let kept = store.list().expect("readable");
+    assert_eq!(kept.len(), 1);
+    assert_eq!(kept[0].user_op_hash, HASH42);
+
+    // The send goes out (here its answer is lost): the new record carries the nonce from now on.
+    let lost = Services::new().losing("eth_sendUserOperation");
+    let sent = send_prepared(&bundler_of(&lost), &c, &c.op, &store, NOW + 820).expect("sent");
+    assert!(!sent.confirmed);
+    let kept = store.list().expect("readable");
+    assert_eq!(kept.len(), 1, "the ended record stays beside its replacement");
+    assert_eq!(kept[0].user_op_hash, hex0x(&c.hash));
+    assert_eq!(kept[0].nonce, replaced[0].record.nonce);
+    assert_eq!(kept[0].settled, None);
+}
+
+/// R2-2: on the status path "dropped" is the bundler's word, and Core reads the account's nonce
+/// before it repeats it. A dropped operation whose nonce was used is never called dropped, and
+/// without the nonce the status read answers nothing and settles nothing.
+#[test]
+fn a_dropped_status_is_only_shown_as_dropped_after_a_nonce_read() {
+    let store = UnresolvedStore::in_dir(&scratch("r2-status-dropped"));
+    let m = member();
+    lost_call(&store, &m, 600);
+    let gone = Services::new().refusing(
+        "eth_getUserOperationReceipt",
+        -32004,
+        "op_dropped: replaced",
+    );
+
+    // The nonce cannot be read: not a status, and no verdict is written.
+    let chain = funded(&m);
+    chain.nonce_down.set(true);
+    assert!(
+        status_with(&gone, &store, chain).is_err(),
+        "dropped was answered without a nonce read"
+    );
+    assert_eq!(store.list().expect("readable")[0].settled, None);
+
+    // The nonce was used: the operation landed, whatever the bundler says.
+    let chain = funded(&m);
+    chain.nonce.set(6);
+    let st = status_with(&gone, &store, chain).expect("a status");
+    assert_eq!(st, PqCallStatus::NonceUsed);
+    assert_eq!(
+        serde_json::to_value(&st).expect("json")["state"],
+        "nonceUsed"
+    );
+    assert_eq!(
+        store.list().expect("readable")[0].settled,
+        Some(EarlierOutcome::NonceUsed)
+    );
+    let chain = funded(&m);
+    chain.nonce.set(6);
+    let hold = hold_of(&store, &m, chain, &gone, NOW + 20);
+    assert_eq!(hold.unresolved, None);
+    assert_eq!(hold.settled[0].outcome, "nonce-used");
+    assert!(!hold.settled[0].message.contains("Nothing moved"));
+    assert!(!hold.settled[0].message.contains("dropped"));
+
+    // The nonce is still free: dropped, with the read counted.
+    let store = UnresolvedStore::in_dir(&scratch("r2-status-dropped-free"));
+    lost_call(&store, &m, 600);
+    let rpc = RpcClient::with_transport(funded(&m));
+    let st = status_and_settle(&rpc, &bundler_of(&gone), &stack(), &store, HASH42)
+        .expect("a status");
+    assert!(matches!(st, PqCallStatus::Refused { dropped: true, .. }));
+    assert!(rpc.transport().nonce_reads.get() >= 1);
+    assert!(matches!(
+        store.list().expect("readable")[0].settled,
+        Some(EarlierOutcome::Dropped { .. })
+    ));
+
+    // An operation Core holds no record of has no nonce to read: not a status.
+    let empty = UnresolvedStore::in_dir(&scratch("r2-status-dropped-norecord"));
+    assert!(status_with(&gone, &empty, funded(&m)).is_err());
+}
+
+/// R2-3: `op_unknown` (the bundler has no record of the operation) is not a refusal. It ends
+/// nothing: no verdict, the hold stays, a new call waits; a used nonce still wins.
+#[test]
+fn an_operation_the_bundler_does_not_know_is_neither_dropped_nor_done() {
+    let store = UnresolvedStore::in_dir(&scratch("r2-op-unknown"));
+    let m = member();
+    let u = lost_call(&store, &m, 600);
+    let unk = Services::new().refusing(
+        "eth_getUserOperationReceipt",
+        -32004,
+        "op_unknown: this bundler has no record of the operation",
+    );
+    let st = status_with(&unk, &store, funded(&m));
+    assert!(st.is_err(), "op_unknown was read as a status");
+    assert_eq!(store.list().expect("readable")[0].settled, None);
+    let rpc = RpcClient::with_transport(funded(&m));
+    assert!(matches!(
+        earlier_outcome(&rpc, &bundler_of(&unk), &stack(), &u, NOW + 5),
+        EarlierOutcome::Waiting { .. }
+    ));
+    let hold = account_hold(
+        &rpc,
+        &bundler_of(&unk),
+        &stack(),
+        &m.account.address,
+        &store,
+        NOW + 5,
+    );
+    assert!(hold.unresolved.is_some(), "op_unknown ended the hold");
+    assert!(hold.settled.is_empty());
+    assert!(settle_at(&store, &m, &rpc, &unk, NOW + 5).is_err());
+    rpc.transport().nonce.set(6);
+    assert_eq!(
+        earlier_outcome(&rpc, &bundler_of(&unk), &stack(), &u, NOW + 5),
+        EarlierOutcome::NonceUsed
+    );
+    // The reason word is matched whole, with its colon: nothing near it reads as dropped.
+    for msg in [
+        "op_unknown",
+        "OP_DROPPED: x",
+        "op_droppedx: y",
+        "op_dropped",
+        "op_dropped x",
+        "bundle_refusedx: y",
+        "x op_dropped: y",
+    ] {
+        let s = Services::new().refusing("eth_getUserOperationReceipt", -32004, msg);
+        assert!(
+            op_status(&bundler_of(&s), HASH42).is_err(),
+            "{msg:?} was read as a status"
+        );
+    }
+}
+
+/// N-b: a replacement must carry exactly the nonce of the call it replaces. A lower one (an
+/// older state of the chain) is refused too.
+#[test]
+fn a_replacement_on_a_lower_nonce_is_refused_too() {
+    let store = UnresolvedStore::in_dir(&scratch("r2-lower-nonce"));
+    let r = vec![Replaced {
+        record: lost_call(&store, &member(), 600),
+    }];
+    let n = |x: u8| {
+        let mut w = [0u8; 32];
+        w[31] = x;
+        w
+    };
+    assert!(nonce_still_free(&n(5), &r).is_ok());
+    assert!(nonce_still_free(&n(6), &r).is_err());
+    let low = nonce_still_free(&n(4), &r).expect_err("a lower nonce is refused");
+    assert!(low.message.contains("Nothing new was signed or sent"));
+    assert!(!low.message.contains("was included"));
+}
+
+/// N-c: over the cap, only a record with a known outcome makes room. A record that still holds
+/// is never dropped; when all hold, the new record is refused (and with it the send).
+#[test]
+fn the_cap_never_drops_a_record_that_is_still_unsettled() {
+    let store = UnresolvedStore::in_dir(&scratch("r2-cap"));
+    let rec = |i: u64, settled: Option<EarlierOutcome>| Unresolved {
+        chain_id: 40204,
+        account: a(&[0x11; 20]),
+        user_op_hash: format!("0x{i:064x}"),
+        nonce: format!("0x{i:064x}"),
+        to: a(&FRIEND),
+        value_wei: "1".into(),
+        transfer: true,
+        sent_at_secs: NOW + i,
+        valid_until_secs: NOW + 600,
+        phase: SendPhase::NoAnswer,
+        settled,
+    };
+    // The oldest record still holds; a newer one is known to have used its nonce.
+    store.put(rec(0, None)).expect("put");
+    store
+        .put(rec(1, Some(EarlierOutcome::NonceUsed)))
+        .expect("put");
+    for i in 2..8 {
+        store.put(rec(i, None)).expect("put");
+    }
+    store.put(rec(8, None)).expect("room is made");
+    let kept = store.list().expect("readable");
+    assert_eq!(kept.len(), 8);
+    assert!(
+        kept.iter().any(|u| u.user_op_hash == rec(0, None).user_op_hash),
+        "the oldest unsettled record was dropped"
+    );
+    assert!(!kept.iter().any(|u| u.settled.is_some()));
+    // All eight hold: the ninth is refused, and nothing is dropped.
+    assert!(store.put(rec(9, None)).is_err());
+    assert_eq!(store.list().expect("readable"), kept);
+    // And a send that cannot be recorded is not sent.
+    let svc = Services::new();
+    let c = sent_call();
+    assert!(send_prepared(&bundler_of(&svc), &c, &c.op, &store, NOW).is_err());
+    assert_eq!(svc.count("eth_sendUserOperation"), 0);
 }
