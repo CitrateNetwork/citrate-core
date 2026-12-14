@@ -583,7 +583,10 @@ fn connect_with_a_bad_connector_id_stops_before_any_network_call() {
         );
         assert!(out.is_err(), "{bad}");
     }
-    assert!(net.sent().is_empty(), "no network call for a bad connector id");
+    assert!(
+        net.sent().is_empty(),
+        "no network call for a bad connector id"
+    );
 }
 
 #[test]
