@@ -45,7 +45,10 @@ impl std::fmt::Display for NodeGrantError {
         match self {
             NodeGrantError::BadAddress(a) => write!(f, "node grant: not an account address: {a}"),
             NodeGrantError::Rpc(m) => write!(f, "node grant: the network read failed: {m}"),
-            NodeGrantError::Decode(m) => write!(f, "node grant: the contract's answer was not understood: {m}"),
+            NodeGrantError::Decode(m) => write!(
+                f,
+                "node grant: the contract's answer was not understood: {m}"
+            ),
         }
     }
 }
@@ -178,7 +181,10 @@ pub(crate) fn read_node_grant<T: crate::rpc::RpcTransport>(
     let (Some(sbt), Some(pool)) = book else {
         return Ok(NodeGrantStatus::not_on_network());
     };
-    let eth_call = |c: serde_json::Value| rpc.eth_call(c).map_err(|e| NodeGrantError::Rpc(e.to_string()));
+    let eth_call = |c: serde_json::Value| {
+        rpc.eth_call(c)
+            .map_err(|e| NodeGrantError::Rpc(e.to_string()))
+    };
 
     let mut account_word = [0u8; 32];
     let raw = hex::decode(&account).map_err(|e| NodeGrantError::BadAddress(e.to_string()))?;
@@ -190,7 +196,10 @@ pub(crate) fn read_node_grant<T: crate::rpc::RpcTransport>(
         .map_err(|_| NodeGrantError::Decode("member status out of range".into()))?;
 
     let ret = eth_call(call(pool, BOND_REQUIREMENT_SELECTOR, None))?;
-    let requirement = u128_word(words(&ret, 1, "NodeGrantPool.bondRequirement")?[0], "bond requirement")?;
+    let requirement = u128_word(
+        words(&ret, 1, "NodeGrantPool.bondRequirement")?[0],
+        "bond requirement",
+    )?;
 
     let mut status = NodeGrantStatus {
         available: true,
@@ -232,7 +241,10 @@ pub(crate) fn read_node_grant<T: crate::rpc::RpcTransport>(
 pub async fn membership_node_grant_status(account: String) -> Result<NodeGrantStatus, String> {
     crate::blocking::off_main(move || {
         let rpc = crate::rpc::RpcClient::citrate();
-        let book = (crate::addresses::member_sbt_v2(), crate::addresses::node_grant_pool());
+        let book = (
+            crate::addresses::member_sbt_v2(),
+            crate::addresses::node_grant_pool(),
+        );
         read_node_grant(&rpc, book, &account).map_err(|e| e.to_string())
     })
     .await

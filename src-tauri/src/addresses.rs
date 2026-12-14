@@ -655,8 +655,14 @@ mod tests {
         })
         .to_string();
         set_thread_test_book(&tok1b).expect("a TOK1B book loads");
-        assert_eq!(member_sbt_v2(), Some(a(0xC1).to_ascii_lowercase()).as_deref());
-        assert_eq!(node_grant_pool(), Some(a(0xB5).to_ascii_lowercase()).as_deref());
+        assert_eq!(
+            member_sbt_v2(),
+            Some(a(0xC1).to_ascii_lowercase()).as_deref()
+        );
+        assert_eq!(
+            node_grant_pool(),
+            Some(a(0xB5).to_ascii_lowercase()).as_deref()
+        );
         clear_thread_test_book();
     }
 

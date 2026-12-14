@@ -997,7 +997,8 @@ impl NodeManager {
         const TTL: Duration = Duration::from_secs(30);
         // L0-WP27a: no producer path for this network in this build. Checked before the cache and
         // before any read, so no arm path can pass it.
-        if let Some(hold) = crate::mining_gate::network_hold(crate::addresses::validator_registry()) {
+        if let Some(hold) = crate::mining_gate::network_hold(crate::addresses::validator_registry())
+        {
             return Err(hold);
         }
         let mut guard = self.gate_cache.lock().unwrap_or_else(|e| e.into_inner());

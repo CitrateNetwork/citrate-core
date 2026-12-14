@@ -75,11 +75,22 @@ pub enum MiningHold {
     NoCoinbase,
     NodeRpcDown,
     NetworkUnreachable,
-    NetworkStalled { age_secs: u64 },
-    Behind { local: u64, tip: u64 },
-    OnAnotherBranch { height: u64 },
-    TooFewPeers { peers: u64 },
-    TooFewProducers { others: usize },
+    NetworkStalled {
+        age_secs: u64,
+    },
+    Behind {
+        local: u64,
+        tip: u64,
+    },
+    OnAnotherBranch {
+        height: u64,
+    },
+    TooFewPeers {
+        peers: u64,
+    },
+    TooFewProducers {
+        others: usize,
+    },
 }
 
 impl std::fmt::Display for MiningHold {
