@@ -220,6 +220,9 @@ function GroupChatBoard({ store, s, view = "groups", rounds }: GroupChatProps & 
     if (whoSeen.current === who) return;
     whoSeen.current = who;
     session.current += 1;
+    // A send still on its way belongs to the session before; it does not hold this one's composer.
+    sendingNow.current = false;
+    replySending.current = false;
     setDrafts({});
     setSendError(null);
     setReplyTo(null);
