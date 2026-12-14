@@ -3312,3 +3312,300 @@ fn mint_062_ureq_coded_calls_read_the_refusal_code_over_a_socket() {
     assert_eq!(got, Err(CodedError::bare(AuthError::Rejected(307))));
     assert!(elsewhere.accept().is_err(), "the redirect target is never contacted");
 }
+
+// ===========================================================================
+// AR-L0-WP29 round 3: a pending sign-out holds until its erase is done.
+// ===========================================================================
+
+/// The flag file beside `envelope` that records a sign-out whose erase is still owed.
+fn signout_flag_path(envelope: &std::path::Path) -> PathBuf {
+    let mut os = envelope.to_path_buf().into_os_string();
+    os.push(".signout-pending.flag");
+    PathBuf::from(os)
+}
+
+/// A device vault in a folder of its own, so a test can take the whole folder away and give it
+/// back (a data folder that cannot be written for a while). Returns the vault, its keyring, the
+/// envelope path and the folder.
+fn device_vault_in_own_folder() -> (CustodyVault, Arc<FakeKeyring>, PathBuf, PathBuf) {
+    let fake = Arc::new(FakeKeyring::default());
+    let mut dir = std::env::temp_dir();
+    dir.push(format!("citrate-core-oidc-wp29c-{}-{}", std::process::id(), {
+        use std::sync::atomic::{AtomicU64, Ordering};
+        static N: AtomicU64 = AtomicU64::new(0);
+        N.fetch_add(1, Ordering::Relaxed)
+    }));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let path = dir.join("vault.enc");
+    let vault = CustodyVault::new(Box::new(Shared(fake.clone())), path.clone(), 30);
+    vault.ensure_auto_unlocked().unwrap();
+    (vault, fake, path, dir)
+}
+
+/// Delegates to the real client; can hold a refresh grant back before it is sent.
+struct ParkedGrantHttp {
+    park: Arc<std::sync::atomic::AtomicBool>,
+    parked: StdMutex<std::sync::mpsc::Sender<()>>,
+    release: StdMutex<std::sync::mpsc::Receiver<()>>,
+}
+
+impl HttpClient for ParkedGrantHttp {
+    fn get(&self, url: &str, bearer: Option<&str>) -> Result<String> {
+        UreqClient.get(url, bearer)
+    }
+    fn post_form(&self, url: &str, form: &[(&str, &str)]) -> Result<String> {
+        UreqClient.post_form(url, form)
+    }
+    fn post_form_answer(&self, url: &str, form: &[(&str, &str)]) -> Result<(u16, String)> {
+        use std::sync::atomic::Ordering;
+        if self.park.swap(false, Ordering::SeqCst) {
+            let _ = self.parked.lock().unwrap().send(());
+            let _ = self.release.lock().unwrap().recv();
+        }
+        UreqClient.post_form_answer(url, form)
+    }
+}
+
+struct ParkedGrant {
+    park: Arc<std::sync::atomic::AtomicBool>,
+    parked: std::sync::mpsc::Receiver<()>,
+    release: std::sync::mpsc::Sender<()>,
+}
+
+fn manager_with_parked_grant(auth: &MockAuthority) -> (Arc<AuthManager>, ParkedGrant) {
+    let park = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let (ptx, prx) = std::sync::mpsc::channel();
+    let (rtx, rrx) = std::sync::mpsc::channel();
+    let http = ParkedGrantHttp {
+        park: park.clone(),
+        parked: StdMutex::new(ptx),
+        release: StdMutex::new(rrx),
+    };
+    (
+        Arc::new(AuthManager::new(auth.config(), Box::new(http))),
+        ParkedGrant {
+            park,
+            parked: prx,
+            release: rtx,
+        },
+    )
+}
+
+/// From the round 3 review (probe o1): a sign-out that could not erase, then a sign-in tried
+/// while the vault still cannot be opened. The pending sign-out stays recorded until the erase
+/// is done, and the session the member signed out of does not come back.
+#[test]
+fn rv3_o1_a_sign_in_that_cannot_erase_must_not_drop_the_pending_sign_out() {
+    let auth = MockAuthority::start();
+    let mgr = manager_for(&auth);
+    let (vault, fake, path) = device_vault_with_keyring();
+    mgr.login_with(&vault, |u| auth.drive_browser(u)).unwrap();
+    vault.lock();
+    let pass = fake.get(DEVICE_PASSPHRASE_ACCOUNT).unwrap().unwrap();
+    fake.delete(DEVICE_PASSPHRASE_ACCOUNT).unwrap();
+    assert_eq!(mgr.logout(&vault), Err(AuthError::Custody));
+    assert!(
+        vault.has_flag("signout-pending"),
+        "the failed sign-out is recorded"
+    );
+    // A sign-in is tried; the keychain is still unreadable, so the vault cannot be opened.
+    let signin = mgr.login_with(&vault, |u| auth.drive_browser(u));
+    assert_eq!(signin, Err(AuthError::Custody));
+    assert_eq!(
+        mgr.status(),
+        AuthStatus::signed_out(),
+        "a failed sign-in is no session"
+    );
+    let flag_after = vault.has_flag("signout-pending");
+    // Later the keychain is back and the app starts.
+    fake.set(DEVICE_PASSPHRASE_ACCOUNT, &pass).unwrap();
+    let vault = reopen_vault(fake, path);
+    let mgr = manager_for(&auth);
+    let resumed = mgr.refresh_scoped(&vault);
+    assert!(
+        resumed.is_err() && !mgr.status().signed_in,
+        "the session the member signed out of was restored"
+    );
+    assert_eq!(resumed, Err(AuthError::NotSignedIn));
+    assert!(flag_after, "the flag was removed before the erase was done");
+    vault.ensure_auto_unlocked().unwrap();
+    assert!(vault.custody_get(REFRESH_SLOT).is_err(), "erased");
+}
+
+/// The same within one run: the sign-in that cannot erase holds no session, and the manager
+/// that took the sign-out erases and revokes before anything else once the vault opens.
+#[test]
+fn wp29_a_sign_in_that_cannot_erase_stores_nothing_and_holds_no_session() {
+    let auth = MockAuthority::start();
+    let mgr = manager_for(&auth);
+    let (vault, fake, _path) = device_vault_with_keyring();
+    mgr.login_with(&vault, |u| auth.drive_browser(u)).unwrap();
+    let sealed = sealed_refresh_token(&vault);
+    vault.lock();
+    let pass = fake.get(DEVICE_PASSPHRASE_ACCOUNT).unwrap().unwrap();
+    fake.delete(DEVICE_PASSPHRASE_ACCOUNT).unwrap();
+    assert_eq!(mgr.logout(&vault), Err(AuthError::Custody));
+    assert_eq!(
+        mgr.login_with(&vault, |u| auth.drive_browser(u)),
+        Err(AuthError::Custody)
+    );
+    assert!(vault.has_flag("signout-pending"));
+    assert!(!mgr.status().signed_in);
+    // The keychain is back in the same run: the same manager erases before anything else.
+    fake.set(DEVICE_PASSPHRASE_ACCOUNT, &pass).unwrap();
+    assert_eq!(mgr.refresh_scoped(&vault), Err(AuthError::NotSignedIn));
+    assert!(!vault.has_flag("signout-pending"), "the erase is done");
+    vault.ensure_auto_unlocked().unwrap();
+    assert!(vault.custody_get(REFRESH_SLOT).is_err(), "erased");
+    // Revoked as well: a copy of the old token renews nothing.
+    let mut old = sealed.into_bytes();
+    vault.put(REFRESH_SLOT, &mut old).unwrap();
+    assert_eq!(mgr.refresh(&vault), Err(AuthError::GrantRefused));
+    // A sign-in on a vault that opens finishes the erase and starts clean.
+    mgr.login_with(&vault, |u| auth.drive_browser(u)).unwrap();
+    assert!(mgr.refresh(&vault).is_ok());
+}
+
+/// A sign-out that can neither erase the sealed session nor record that the erase is owed says
+/// exactly that, and this process still restores nothing afterwards.
+#[test]
+fn wp29_a_sign_out_that_can_neither_erase_nor_record_says_so_and_holds_for_this_run() {
+    let auth = MockAuthority::start();
+    let mgr = manager_for(&auth);
+    let (vault, fake, path, dir) = device_vault_in_own_folder();
+    mgr.login_with(&vault, |u| auth.drive_browser(u)).unwrap();
+    vault.lock();
+    let pass = fake.get(DEVICE_PASSPHRASE_ACCOUNT).unwrap().unwrap();
+    fake.delete(DEVICE_PASSPHRASE_ACCOUNT).unwrap();
+    // The data folder is away: nothing can be written beside the vault.
+    let mut away = dir.clone().into_os_string();
+    away.push("-away");
+    let away = PathBuf::from(away);
+    let _ = std::fs::remove_dir_all(&away);
+    std::fs::rename(&dir, &away).unwrap();
+    let err = mgr.logout(&vault).unwrap_err();
+    assert_eq!(err.refresh_failure_kind(), RefreshFailureKind::Locked);
+    assert!(
+        err.to_string().contains("could not be recorded"),
+        "the error names both failures: {err}"
+    );
+    assert_eq!(mgr.status(), AuthStatus::signed_out());
+    // Folder and keychain are back. The flag was never written.
+    std::fs::rename(&away, &dir).unwrap();
+    fake.set(DEVICE_PASSPHRASE_ACCOUNT, &pass).unwrap();
+    assert!(!signout_flag_path(&path).exists());
+    // The same run restores nothing: the erase is done first.
+    assert_eq!(mgr.refresh_scoped(&vault), Err(AuthError::NotSignedIn));
+    assert!(!mgr.status().signed_in);
+    vault.ensure_auto_unlocked().unwrap();
+    assert!(vault.custody_get(REFRESH_SLOT).is_err(), "erased");
+    // With the erase done, a sign-in works and its session renews.
+    mgr.login_with(&vault, |u| auth.drive_browser(u)).unwrap();
+    assert!(mgr.refresh(&vault).is_ok());
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// A pending sign-out is held by the running app itself, not only by the file beside the vault.
+#[test]
+fn wp29_a_pending_sign_out_holds_for_this_run_when_its_flag_file_is_gone() {
+    let auth = MockAuthority::start();
+    let mgr = manager_for(&auth);
+    let (vault, fake, path) = device_vault_with_keyring();
+    mgr.login_with(&vault, |u| auth.drive_browser(u)).unwrap();
+    vault.lock();
+    let pass = fake.get(DEVICE_PASSPHRASE_ACCOUNT).unwrap().unwrap();
+    fake.delete(DEVICE_PASSPHRASE_ACCOUNT).unwrap();
+    assert_eq!(mgr.logout(&vault), Err(AuthError::Custody));
+    std::fs::remove_file(signout_flag_path(&path)).unwrap();
+    fake.set(DEVICE_PASSPHRASE_ACCOUNT, &pass).unwrap();
+    assert_eq!(mgr.refresh_scoped(&vault), Err(AuthError::NotSignedIn));
+    assert!(!mgr.status().signed_in);
+    vault.ensure_auto_unlocked().unwrap();
+    assert!(vault.custody_get(REFRESH_SLOT).is_err(), "erased");
+}
+
+/// A flag path that holds something other than a plain file reads as a pending sign-out.
+#[cfg(unix)]
+#[test]
+fn wp29_a_flag_path_that_is_a_link_reads_as_a_pending_sign_out() {
+    let auth = MockAuthority::start();
+    let mgr = manager_for(&auth);
+    let (vault, fake, path) = device_vault_with_keyring();
+    mgr.login_with(&vault, |u| auth.drive_browser(u)).unwrap();
+    vault.lock();
+    let pass = fake.get(DEVICE_PASSPHRASE_ACCOUNT).unwrap().unwrap();
+    fake.delete(DEVICE_PASSPHRASE_ACCOUNT).unwrap();
+    assert_eq!(mgr.logout(&vault), Err(AuthError::Custody));
+    let flag = signout_flag_path(&path);
+    std::fs::remove_file(&flag).unwrap();
+    std::os::unix::fs::symlink("/nonexistent/citrate-wp29", &flag).unwrap();
+    // The next start, keychain back.
+    fake.set(DEVICE_PASSPHRASE_ACCOUNT, &pass).unwrap();
+    let vault = reopen_vault(fake, path);
+    let mgr = manager_for(&auth);
+    assert_eq!(mgr.refresh_scoped(&vault), Err(AuthError::NotSignedIn));
+    assert!(!mgr.status().signed_in);
+    assert!(
+        std::fs::symlink_metadata(&flag).is_err(),
+        "the link is removed once the erase is done"
+    );
+    vault.ensure_auto_unlocked().unwrap();
+    assert!(vault.custody_get(REFRESH_SLOT).is_err(), "erased");
+}
+
+/// A refresh whose grant goes out after a sign-out reports `notSignedIn`, whatever the token
+/// endpoint answered.
+#[test]
+fn wp29_a_refresh_overtaken_by_a_sign_out_reports_not_signed_in() {
+    use std::sync::atomic::Ordering;
+    let auth = MockAuthority::start();
+    let (mgr, grant) = manager_with_parked_grant(&auth);
+    let vault = Arc::new(device_vault());
+    mgr.login_with(&vault, |u| auth.drive_browser(u)).unwrap();
+    vault.lock();
+    grant.park.store(true, Ordering::SeqCst);
+    let (m, v) = (mgr.clone(), vault.clone());
+    let refresh = std::thread::spawn(move || m.refresh_scoped(&v));
+    grant.parked.recv().unwrap();
+    mgr.logout(&vault).unwrap();
+    grant.release.send(()).unwrap();
+    let r = refresh.join().unwrap();
+    assert_eq!(r, Err(AuthError::NotSignedIn));
+    assert_eq!(
+        r.unwrap_err().refresh_failure_kind(),
+        RefreshFailureKind::NotSignedIn
+    );
+    assert!(!vault.is_unlocked(), "both scopes gone: locked");
+    assert!(!mgr.status().signed_in);
+    assert!(!vault.has_flag("signout-pending"));
+    vault.ensure_auto_unlocked().unwrap();
+    assert!(vault.custody_get(REFRESH_SLOT).is_err(), "nothing sealed");
+}
+
+/// The same with a new sign-in behind the sign-out: the stale refresh reports `notSignedIn`
+/// and the new session stands.
+#[test]
+fn wp29_a_refresh_overtaken_by_a_sign_out_and_a_sign_in_reports_not_signed_in() {
+    use std::sync::atomic::Ordering;
+    let auth = MockAuthority::start();
+    let (mgr, grant) = manager_with_parked_grant(&auth);
+    let vault = Arc::new(device_vault());
+    mgr.login_with(&vault, |u| auth.drive_browser(u)).unwrap();
+    grant.park.store(true, Ordering::SeqCst);
+    let (m, v) = (mgr.clone(), vault.clone());
+    let stale = std::thread::spawn(move || m.refresh_scoped(&v));
+    grant.parked.recv().unwrap();
+    mgr.logout(&vault).unwrap();
+    mgr.login_with(&vault, |u| auth.drive_browser(u)).unwrap();
+    let new_token = sealed_refresh_token(&vault);
+    grant.release.send(()).unwrap();
+    assert_eq!(stale.join().unwrap(), Err(AuthError::NotSignedIn));
+    assert!(mgr.status().signed_in, "the new session stands in memory");
+    assert_eq!(
+        sealed_refresh_token(&vault),
+        new_token,
+        "the new session's token stands"
+    );
+    assert!(mgr.refresh_scoped(&vault).is_ok(), "the new session renews");
+}

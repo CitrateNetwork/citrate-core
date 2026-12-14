@@ -2133,3 +2133,29 @@ fn wp29_a_scope_that_finishes_first_never_locks_under_a_scope_that_holds_a_guard
     drop(held);
     assert!(!v.is_unlocked(), "locked once both are gone");
 }
+
+/// A flag path that holds a link (to nothing, or to a file) counts as set, and clearing the
+/// flag removes the link itself and nothing behind it.
+#[cfg(unix)]
+#[test]
+fn wp29_a_flag_path_that_is_a_link_counts_as_set() {
+    let (v, _fake, p) = vault(0);
+    let mut os = p.clone().into_os_string();
+    os.push(".signout-pending.flag");
+    let flag = std::path::PathBuf::from(os);
+    assert!(!v.has_flag("signout-pending"));
+    std::os::unix::fs::symlink("/nonexistent/citrate-wp29", &flag).unwrap();
+    assert!(v.has_flag("signout-pending"), "a link to nothing");
+    v.clear_flag("signout-pending").unwrap();
+    assert!(!v.has_flag("signout-pending"));
+    let mut os = p.into_os_string();
+    os.push(".elsewhere");
+    let target = std::path::PathBuf::from(os);
+    std::fs::write(&target, b"kept").unwrap();
+    std::os::unix::fs::symlink(&target, &flag).unwrap();
+    assert!(v.has_flag("signout-pending"), "a link to a file");
+    v.clear_flag("signout-pending").unwrap();
+    assert!(!v.has_flag("signout-pending"));
+    assert_eq!(std::fs::read(&target).unwrap(), b"kept");
+    let _ = std::fs::remove_file(&target);
+}
