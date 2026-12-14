@@ -429,7 +429,7 @@ pub fn run() {
     // The network's account rule, from the same profile, before anything can sign: on a network
     // with post-quantum accounts the ceremony signs a single-key transaction only where the
     // network admits one.
-    network_profile::install_account_rule();
+    lanes::l0::account_rule::install();
     // G-SEC PAY-10/11/14: the FL payouts gate, from the same profile, before anything can
     // sign. Payouts are dark unless the profile opens them and the pinned code matches.
     network_profile::install_payouts_gate();

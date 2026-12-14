@@ -4,6 +4,8 @@
 //! in lib.rs. It is reached as `crate::lanes::l0::<name>`, for example from a command path in
 //! `commands/l0.rs`. Modules that predate 0.6.0 keep their `mod` line in lib.rs.
 
+// L0-WP10k: the account rule the signing door applies, from the network profile.
+pub(crate) mod account_rule;
 // L0-WP09p (CORE-MINT, owner round 8 item 5): the ERC-4337 v0.7 UserOperation wire form and the
 // sponsor (ERC-7677) and bundler (ERC-7769) clients a member PQAccount's operations go through.
 pub(crate) mod aa_client;

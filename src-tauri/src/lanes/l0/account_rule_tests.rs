@@ -2,14 +2,19 @@
 // author: Larry Klosowski (L0 lane; Claude Fable 5.2)
 // status: active
 // The account rule the signing door applies, from the network profile (C1801-2).
-use citrate_core_kit::pq_network::{check_transaction, parse_address, AccountRule, NOT_ON_NETWORK};
+use super::*;
+use crate::network_profile::{active, profile};
+use citrate_core_kit::pq_network::{check_transaction, parse_address, NOT_ON_NETWORK};
 
 /// The shipped network publishes a post-quantum account stack: the rule admits a single-key
 /// transaction only as a zero-value call to that stack's factory or EntryPoint.
 #[test]
 fn the_shipped_network_admits_a_single_key_transaction_only_to_its_account_stack() {
     let active = active().expect("the active profile");
-    let pq = active.pq_accounts.as_ref().expect("the shipped network has a PQ account stack");
+    let pq = active
+        .pq_accounts
+        .as_ref()
+        .expect("the shipped network has a PQ account stack");
     let rule = account_rule_of(active);
     let (entry_point, factory) = (
         parse_address(&pq.entry_point).expect("entry point"),
@@ -23,13 +28,22 @@ fn the_shipped_network_admits_a_single_key_transaction_only_to_its_account_stack
         }
     );
     assert_eq!(check_transaction(Some(&rule), Some(&factory), 0), Ok(()));
-    assert_eq!(check_transaction(Some(&rule), Some(&entry_point), 0), Ok(()));
+    assert_eq!(
+        check_transaction(Some(&rule), Some(&entry_point), 0),
+        Ok(())
+    );
     // The paymaster and the account implementation are not places a single key may call.
     for other in [&pq.paymaster, &pq.implementation] {
         let to = parse_address(other).expect("address");
-        assert_eq!(check_transaction(Some(&rule), Some(&to), 0), Err(NOT_ON_NETWORK));
+        assert_eq!(
+            check_transaction(Some(&rule), Some(&to), 0),
+            Err(NOT_ON_NETWORK)
+        );
     }
-    assert_eq!(check_transaction(Some(&rule), Some(&[0x35; 20]), 1), Err(NOT_ON_NETWORK));
+    assert_eq!(
+        check_transaction(Some(&rule), Some(&[0x35; 20]), 1),
+        Err(NOT_ON_NETWORK)
+    );
     assert_eq!(check_transaction(Some(&rule), None, 0), Err(NOT_ON_NETWORK));
 }
 
@@ -53,9 +67,16 @@ fn a_malformed_stack_address_signs_nothing() {
 /// The app installs the rule at startup, beside the network gate and before the builder.
 #[test]
 fn the_app_installs_the_account_rule_beside_the_network_gate() {
-    let lib = include_str!("lib.rs");
-    let gate = lib.find("network_profile::install_network_gate();").expect("network gate");
-    let rule = lib.find("network_profile::install_account_rule();").expect("account rule");
+    let lib = include_str!("../../lib.rs");
+    let gate = lib
+        .find("network_profile::install_network_gate();")
+        .expect("network gate");
+    let rule = lib
+        .find("lanes::l0::account_rule::install();")
+        .expect("account rule");
     let builder = lib.find("tauri::Builder::default()").expect("builder");
-    assert!(gate < rule && rule < builder, "installed before anything can sign");
+    assert!(
+        gate < rule && rule < builder,
+        "installed before anything can sign"
+    );
 }
