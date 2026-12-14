@@ -132,7 +132,7 @@ function GroupChatBoard({ store, s, view = "groups", rounds }: GroupChatProps & 
   const threadRef = useRef<HTMLElement>(null);
   // L4-WP22a: a draft belongs to its group (switching groups never carries half a message into
   // another one) and stays until the relay took the message.
-  const [drafts, setDrafts] = useState<Record<string, string>>({});
+  const [boxText, setBoxText] = useState<Record<string, string>>({});
   const [sendError, setSendError] = useState<{ gid: string; reason: string } | null>(null);
   const sendingNow = useRef(false);
   const [open, setOpen] = useState<Record<string, boolean>>({});
@@ -167,9 +167,9 @@ function GroupChatBoard({ store, s, view = "groups", rounds }: GroupChatProps & 
   const rebroadcast = useRef<{ gid: string; timer: ReturnType<typeof setTimeout> } | null>(null);
 
   const selected = st.groups.find((g) => g.id === st.selectedId) ?? null;
-  const draft = selected ? drafts[selected.id] ?? "" : "";
+  const draft = selected ? boxText[selected.id] ?? "" : "";
   const setDraftFor = (groupId: string, next: string | ((d: string) => string)) =>
-    setDrafts((all) => ({ ...all, [groupId]: typeof next === "function" ? next(all[groupId] ?? "") : next }));
+    setBoxText((all) => ({ ...all, [groupId]: typeof next === "function" ? next(all[groupId] ?? "") : next }));
   const setDraft = (next: string | ((d: string) => string)) => {
     if (selected) setDraftFor(selected.id, next);
   };
@@ -212,7 +212,7 @@ function GroupChatBoard({ store, s, view = "groups", rounds }: GroupChatProps & 
     // A send still on its way belongs to the session before; it does not hold this one's composer.
     sendingNow.current = false;
     replySending.current = false;
-    setDrafts({});
+    setBoxText({});
     setSendError(null);
     setReplyTo(null);
     setReplyText("");
