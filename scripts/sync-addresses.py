@@ -115,6 +115,10 @@ TOK1B_REQUIRED = [
     "PQAccount",
     "EntryPoint",
     "ModelRegistry",
+    # L0-WP26b: the node grant and validator bond, keyed by MemberSBTv2 token id. The Wallet and
+    # Node pages read it (src-tauri/src/lanes/l0/node_grant.rs). A block-0 contract of every TOK1B
+    # book; without it the app could only say "cannot read a node grant".
+    "NodeGrantPool",
 ]
 # Never in the TOK1B block 0: a TOK1B book that names one is a garbled mix of two networks.
 R1007_ONLY = [n for n in REQUIRED if n not in TOK1B_REQUIRED and n != "IPFSIncentivesV3"]

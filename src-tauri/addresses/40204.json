@@ -11,6 +11,7 @@
     "PQAccount": "0x9a3086fe346a8da51e17a2d89e36d5e74fdee4d8",
     "EntryPoint": "0x6d4179b8d1e8a0e66eefd1726782aaf7f519019c",
     "ModelRegistry": "0xffaaff22a2383839ae7d7ba5e8d08c192453e5ca",
+    "NodeGrantPool": "0xb5033704675414a784e0b82a4d8dba7e18b635cb",
     "Paymaster": "0x3a515eed7191df0f8b453ecd974b6551c9a7d258",
     "FederatedRoundLedger": "0x3c3c3f978cf13888d57caa63fe14b24b1470f55e",
     "AgentSBT": "0x0efb71e3a05b97b5a4c33b9e79cd53d9006714de",
