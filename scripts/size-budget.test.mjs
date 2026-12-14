@@ -337,8 +337,8 @@ describe("committed release/budgets.json", () => {
     "artifacts/linux-x86_64/deb": 910_000_000,
     "artifacts/linux-aarch64/appimage": 960_000_000,
     "artifacts/linux-aarch64/deb": 890_000_000,
-    "components/macos-aarch64/app": 1_365_000_000,
-    // 0.6.1 RC1 (release.yml run 49184589312): the macOS package rows the agents grew.
+    // 0.6.1 RC1 (release.yml run 49184589312): the macOS rows the agents grew, raised from that measurement.
+    "components/macos-aarch64/app": 1_620_000_000,
     "artifacts/macos-aarch64/dmg": 870_000_000,
     "components/macos-aarch64/resources/licenses": 1_300_000,
   };
@@ -490,7 +490,6 @@ describe("committed release/budgets.json", () => {
     "artifacts/linux-x86_64/deb": 823_797_447,
     "artifacts/linux-aarch64/appimage": 870_569_406,
     "artifacts/linux-aarch64/deb": 807_024_786,
-    "components/macos-aarch64/app": 1_237_344_498,
   };
 
   it("records the shipped 0.5.9 measurement on every macOS row it has, and the 0.5.9 app passes --strict", () => {
@@ -605,16 +604,21 @@ describe("committed release/budgets.json", () => {
     expect(checkRaises(before, b)).toEqual([]);
   });
 
-  it("0.6.1 RC1: the macOS DMG and the licence texts are raised from the dry run's measurement + 10%", () => {
+  it("0.6.1 RC1: the macOS DMG, the app and the licence texts are raised from the dry run's measurement + 10%", () => {
     const b = loadBudgets(file);
     const dmg = b.artifacts["macos-aarch64/dmg"];
     const lic = b.components["macos-aarch64/resources/licenses"];
+    const app = b.components["macos-aarch64/app"];
     // release.yml run 49184589312 (core 0caa45ac): dmg 789.3 MB (size-budget prints 0.1 MB), the licence texts 1,108,086 B.
     expect(dmg.measuredBytes).toBe(789_300_000);
     expect(dmg.maxBytes).toBe(Math.ceil((dmg.measuredBytes * 1.1) / 5_000_000) * 5_000_000);
     expect(lic.measuredBytes).toBe(1_108_086);
     expect(lic.maxBytes).toBe(Math.ceil((lic.measuredBytes * 1.1) / 100_000) * 100_000);
-    for (const r of [dmg, lic]) {
+    // app: 1.47 GB, 107.7% of 1365000000 (size-budget prints 0.01 GB, 0.1%); + 10%, next 5 MB at both ends of that range.
+    expect(app.measuredBytes).toBe(1_470_105_000);
+    for (const bytes of [1_470_036_750, 1_470_173_250]) expect(app.maxBytes).toBe(Math.ceil((bytes * 1.1) / 5_000_000) * 5_000_000);
+    expect(app.measured).not.toMatch(/^ESTIMATE/);
+    for (const r of [dmg, lic, app]) {
       expect(r.measured).toContain("actions/runs/49184589312");
       expect(r.raisedBecause).toMatch(/Owner decision 2026-12-13/);
     }
@@ -623,6 +627,7 @@ describe("committed release/budgets.json", () => {
     for (const [r, was, prevBytes, prev] of [
       [before.artifacts["macos-aarch64/dmg"], 700_000_000, dmg.measuredPrepBytes, dmg.measuredPrep],
       [before.components["macos-aarch64/resources/licenses"], 1_000_000, lic.measuredPrepBytes, lic.measuredPrep],
+      [before.components["macos-aarch64/app"], 1_365_000_000, 1_237_344_498, "ESTIMATE, not a package measurement (ACP-061)"],
     ]) {
       r.maxBytes = was; r.measuredBytes = prevBytes; r.measured = prev; delete r.raisedBecause;
     }
