@@ -525,6 +525,12 @@ pub fn prove_with_app<T: RpcTransport>(
     with_store(app, |s| prove_for(rpc, net, s, attestor, to, on_stage))
 }
 
+/// The device's identity view (the public commitment only) for the registration with identity
+/// (`membership_stark_register`, MINT-062). Never the seed or the secret.
+pub(crate) fn identity_with_app(app: &tauri::AppHandle) -> Result<IdentityView, String> {
+    with_store(app, |s| s.view())
+}
+
 fn with_store<T: Send + 'static>(
     app: &tauri::AppHandle,
     f: impl FnOnce(&SeedStore<'_>) -> Result<T, String>,

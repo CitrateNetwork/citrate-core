@@ -1,8 +1,10 @@
 // =====================================================================
 // citrate-core — TOK1B membership identity + mint card (B21)
 //
-// Shows the device's membership identity commitment (public; the member gives it to their
-// attestor), creates one on request, and runs the mint. The mint is the member PQAccount's
+// Shows the device's membership identity commitment (public), creates one on request, registers
+// it with Citrate's identity service (the attestor that adds verified members to the member tree
+// on the network; MINT-062, starkRegister.ts), waits until identity reports it on the network,
+// and runs the mint. The mint is the member PQAccount's
 // sponsored UserOp (pqMint.ts); there is no wallet-EOA mint (PQ-mandatory, owner R3.1). Core
 // proves membership on this device (stages shown as a progress bar), registers the account with
 // the member's identity first (its own approval: the sponsor pays only for a registered account),
@@ -19,6 +21,7 @@ import {
   shortHex,
   starkProgress,
   type StarkIdentity,
+  type StarkIo,
   type StarkStage,
 } from "./starkMembership";
 import {
@@ -39,6 +42,16 @@ import {
   type PqMintReady,
   type PqMintStatus,
 } from "./pqMint";
+import {
+  POLL_GAVE_UP,
+  REGISTRATION_UNREAD,
+  canRegister,
+  isWaiting,
+  pollRegistration,
+  registerStark,
+  starkRegistration,
+  type RegistrationView,
+} from "./starkRegister";
 
 /** How often the card asks for the sent mint's receipt, and for how long. */
 const POLL_MS = 4000;
@@ -69,9 +82,17 @@ export interface StarkMembershipViewProps {
   binding: PqBindReady | null;
   /** The sent mint's operation hash and its last known state. */
   sent: { hash: string; status: PqMintStatus | null } | null;
+  /** Where the commitment stands with Citrate (null while it is read). */
+  registration: RegistrationView | null;
+  /** The poll stopped while the commitment was still waiting for the network. */
+  pollGaveUp: boolean;
+  /** The last read of the standing failed (the reason is in `error`). */
+  registrationFailed: boolean;
   attestor: string;
   onAttestor: (s: string) => void;
   onCreate: () => void;
+  onRegister: () => void;
+  onCheckAgain: () => void;
   onMint: () => void;
   onApprove: () => void;
   onCancel: () => void;
@@ -85,7 +106,7 @@ export function StarkMembershipView(p: StarkMembershipViewProps) {
       <div style={{ fontSize: 15, fontWeight: 500 }}>Membership identity</div>
       {p.identity?.commitment ? (
         <div style={note} data-testid="stark-commitment">
-          Your identity commitment (give it to your attestor):{" "}
+          Your membership commitment (public; it is the only part of your identity shared with Citrate):{" "}
           <span className="mono" title={p.identity.commitment}>
             {shortHex(p.identity.commitment)}
           </span>
@@ -99,6 +120,45 @@ export function StarkMembershipView(p: StarkMembershipViewProps) {
         <button className="btn" disabled={p.busy || p.identity === null} onClick={p.onCreate} data-testid="stark-create">
           Create membership identity
         </button>
+      )}
+      {p.identity?.commitment && (
+        <div style={{ display: "flex", flexDirection: "column", gap: 8 }} data-testid="stark-registration">
+          <div style={{ fontSize: 13.5, fontWeight: 500 }}>Register with Citrate</div>
+          <div style={note} data-testid="stark-registration-status">
+            {p.registration ? p.registration.message : p.registrationFailed ? REGISTRATION_UNREAD : "Checking your registration with Citrate."}
+          </div>
+          {!p.registration && p.registrationFailed && (
+            <button className="btn" disabled={p.busy} onClick={p.onCheckAgain} data-testid="stark-check-again">
+              Check again
+            </button>
+          )}
+          {canRegister(p.registration) && (
+            <>
+              <div style={note}>
+                Citrate's identity service checks that your verification is current, then adds this commitment to the member tree on the
+                network. Only the commitment above is sent; the secret it comes from stays on this device.
+              </div>
+              <button className="btn primary" disabled={p.busy} onClick={p.onRegister} data-testid="stark-register">
+                Register with Citrate
+              </button>
+            </>
+          )}
+          {isWaiting(p.registration) && !p.pollGaveUp && (
+            <div style={note} data-testid="stark-registration-waiting">
+              Core checks again every 30 seconds. You can leave this page; the registration continues on Citrate's side.
+            </div>
+          )}
+          {isWaiting(p.registration) && p.pollGaveUp && (
+            <>
+              <div style={{ ...note, color: "var(--warn)" }} data-testid="stark-registration-gave-up">
+                {POLL_GAVE_UP}
+              </div>
+              <button className="btn" disabled={p.busy} onClick={p.onCheckAgain} data-testid="stark-check-again">
+                Check again
+              </button>
+            </>
+          )}
+        </div>
       )}
       {p.identity?.commitment && (
         <>
@@ -128,9 +188,19 @@ export function StarkMembershipView(p: StarkMembershipViewProps) {
           <div style={{ ...note, color: "var(--warn)" }} data-testid="pq-no-guardians">
             {NO_GUARDIANS_WARNING}
           </div>
-          <button className="btn primary" disabled={p.busy || p.ready !== null || p.binding !== null} onClick={p.onMint} data-testid="stark-mint">
+          <button
+            className="btn primary"
+            disabled={p.busy || p.ready !== null || p.binding !== null || !p.registration?.mintReady}
+            onClick={p.onMint}
+            data-testid="stark-mint"
+          >
             Prove membership and prepare the mint
           </button>
+          {!p.registration?.mintReady && (
+            <div style={note} data-testid="stark-mint-waits">
+              The mint opens once Citrate reports your commitment on the network and your verification is current.
+            </div>
+          )}
         </>
       )}
       {p.stage && (
@@ -207,6 +277,11 @@ export function StarkMembershipCard() {
   const [binding, setBinding] = useState<PqBindReady | null>(null);
   const [sent, setSent] = useState<{ hash: string; status: PqMintStatus | null } | null>(null);
   const [attestor, setAttestor] = useState("");
+  const [registration, setRegistration] = useState<RegistrationView | null>(null);
+  const [pollGaveUp, setPollGaveUp] = useState(false);
+  const [registrationFailed, setRegistrationFailed] = useState(false);
+  /** Bumped to start (or restart) the registration poll. */
+  const [pollRun, setPollRun] = useState(0);
 
   useEffect(() => {
     let live = true;
@@ -214,6 +289,20 @@ export function StarkMembershipCard() {
       .then(async (io) => {
         const id = await loadStarkIdentity(io);
         if (live) setIdentity(id);
+        if (id.commitment) {
+          // A failed read (signed out, offline) is said on the card and must not stop the
+          // account below from loading.
+          try {
+            const reg = await starkRegistration(io);
+            if (!live) return;
+            setRegistration(reg);
+            if (isWaiting(reg)) setPollRun((n) => n + 1);
+          } catch (e) {
+            if (!live) return;
+            setRegistrationFailed(true);
+            setError(message(e));
+          }
+        }
         const acct = await loadPqAccount(io);
         if (live) setAccount(acct);
       })
@@ -222,6 +311,36 @@ export function StarkMembershipCard() {
       live = false;
     };
   }, []);
+
+  // The attestor the member names in the mint is the one identity registered the commitment with.
+  useEffect(() => {
+    const a = registration?.attestor;
+    if (a) setAttestor((cur) => cur || a);
+  }, [registration]);
+
+  // After registering: ask identity until the commitment is on the network (bounded; the member
+  // can check again after the poll stops).
+  useEffect(() => {
+    if (pollRun === 0) return;
+    let live = true;
+    setPollGaveUp(false);
+    (async () => {
+      const io = await defaultStarkIo();
+      const { gaveUp } = await pollRegistration(
+        () => starkRegistration(io),
+        (r) => {
+          setRegistration(r);
+          setRegistrationFailed(false);
+          setError(null);
+        },
+        { live: () => live, onError: (e) => live && setError(message(e)) },
+      );
+      if (live && gaveUp) setPollGaveUp(true);
+    })().catch((e) => live && setError(message(e)));
+    return () => {
+      live = false;
+    };
+  }, [pollRun]);
 
   // After sending: ask for the receipt until the mint is in a block (or the card gives up and says so).
   useEffect(() => {
@@ -263,6 +382,21 @@ export function StarkMembershipCard() {
     }
   };
 
+  /** Read the standing now; start the bounded poll when it is still waiting for the network. */
+  const readRegistration = async (io: StarkIo) => {
+    let r: RegistrationView;
+    try {
+      r = await starkRegistration(io);
+    } catch (e) {
+      setRegistrationFailed(true);
+      throw e;
+    }
+    setRegistrationFailed(false);
+    setRegistration(r);
+    setPollGaveUp(false);
+    if (isWaiting(r)) setPollRun((n) => n + 1);
+  };
+
   return (
     <StarkMembershipView
       identity={identity}
@@ -273,9 +407,27 @@ export function StarkMembershipCard() {
       ready={ready}
       binding={binding}
       sent={sent}
+      registration={registration}
+      pollGaveUp={pollGaveUp}
+      registrationFailed={registrationFailed}
       attestor={attestor}
       onAttestor={setAttestor}
-      onCreate={() => run(async () => setIdentity(await createStarkIdentity(await defaultStarkIo())))}
+      onCreate={() =>
+        run(async () => {
+          const io = await defaultStarkIo();
+          setIdentity(await createStarkIdentity(io));
+          await readRegistration(io);
+        })
+      }
+      onRegister={() =>
+        run(async () => {
+          const r = await registerStark(await defaultStarkIo());
+          setRegistrationFailed(false);
+          setRegistration(r);
+          if (isWaiting(r)) setPollRun((n) => n + 1);
+        })
+      }
+      onCheckAgain={() => run(async () => readRegistration(await defaultStarkIo()))}
       onMint={() =>
         run(async () => {
           setReady(null);
