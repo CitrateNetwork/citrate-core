@@ -1613,7 +1613,7 @@ fn turning_on_a_signed_in_server_saves_the_tools_of_the_check_it_was_reviewed_un
     // A failed check drops the pins with the check.
     let failed = signed_in_report(&reg.servers[0], Err("no answer".into()));
     gate.record_signed_in(&reg.servers[0], &failed, vec![pin("search", 'a')]);
-    assert!(gate.pins.get("acme").is_none());
+    assert!(!gate.pins.contains_key("acme"));
 
     // On disk: the pins are names and digests, and an entry without them has no such key.
     let text = serde_json::to_string(&reg).expect("json");
