@@ -362,6 +362,8 @@ fn every_bundle_config_ships_the_templates() {
         }
         let text = std::fs::read_to_string(entry.path()).expect("read");
         let json: serde_json::Value = serde_json::from_str(&text).expect("json");
+        // An identity overlay (the devnet flavour) is judged merged over the base config.
+        let json = crate::flavor_wiring_tests::as_built(&file, json);
         let listed: Vec<&str> = json
             .pointer("/bundle/resources")
             .and_then(|r| r.as_array())

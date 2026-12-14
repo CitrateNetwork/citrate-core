@@ -213,6 +213,57 @@ fn l3_agent_tools_mount_as_member_lane_tools() {
     assert_eq!(tools[0].description, spec.description);
     // They mount on a gateway (no clash with `node`, valid names).
     let gw = McpGateway::new(core(), Arc::new(|| true));
-    let handler: LaneHandler = Arc::new(|_: &str, _: &str, _: &Value| None);
+    let handler: LaneHandler = Arc::new(|_: &LaneCall<'_>, _: &str, _: &Value| None);
     assert!(gw.with_lane_tools(tools, handler).is_ok());
+}
+
+// L1-WP16b: publishing a session (`keep`) binds its key for lane tools; release ends it.
+#[test]
+fn keep_binds_the_published_session_for_lane_tools() {
+    let seen: Arc<std::sync::Mutex<Vec<Option<String>>>> = Arc::default();
+    let rec = seen.clone();
+    let handler: LaneHandler = Arc::new(move |call: &LaneCall<'_>, _: &str, _: &Value| {
+        rec.lock().unwrap().push(call.session.map(str::to_string));
+        Some(Ok(json!({"outcome": "shown"})))
+    });
+    let gw = McpGateway::new(core(), Arc::new(|| true))
+        .with_lane_tools(l3_lane_tools(), handler)
+        .unwrap();
+    let s = GatewaySessions::from_gateway(gw);
+    let (lease, entry) = s.lease("codex").unwrap();
+    let bearer = bearer_of(&entry);
+    let port = s.port().expect("listening");
+    let notify = |s: &GatewaySessions| {
+        let mut headers = HashMap::new();
+        headers.insert("host".to_string(), format!("127.0.0.1:{port}"));
+        headers.insert("content-type".to_string(), "application/json".to_string());
+        headers.insert("authorization".to_string(), format!("Bearer {bearer}"));
+        let body = json!({"jsonrpc": "2.0", "id": 1, "method": "tools/call",
+            "params": {"name": "member__notify_member", "arguments": {"title": "t", "body": "b"}}});
+        s.gateway()
+            .handle(
+                port,
+                &HttpRequest {
+                    method: "POST".into(),
+                    path: "/mcp".into(),
+                    headers,
+                    body: body.to_string().into_bytes(),
+                },
+            )
+            .status
+    };
+    assert_eq!(notify(&s), 200);
+    s.keep("codex-rt:acp-1", lease);
+    assert_eq!(notify(&s), 200);
+    assert_eq!(
+        *seen.lock().unwrap(),
+        vec![None, Some("codex-rt:acp-1".to_string())]
+    );
+    assert!(s.release("codex-rt:acp-1"));
+    assert_eq!(
+        notify(&s),
+        401,
+        "released: the bearer and its binding are gone"
+    );
+    s.shutdown();
 }

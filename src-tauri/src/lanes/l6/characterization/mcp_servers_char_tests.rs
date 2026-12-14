@@ -43,12 +43,14 @@ mod l6_char {
         super::duplicate_names_and_too_many_servers_are_refused();
     }
 
-    /// Hermes is offered the node server's read tools only, pending owner sign-off (09 section
-    /// 10 item 2). Read through `hermes_mcp`'s public surface; that module belongs to L1.
+    /// Hermes's node entry allows write tools exactly as `HERMES_NODE_WRITE_TOOLS` says (signed
+    /// off, on: release/signoffs/HERMES_NODE_WRITE_TOOLS.json; each write is HIC-gated and approved
+    /// by the member in L1). Read through
+    /// `hermes_mcp`'s public surface; that module belongs to L1.
     #[test]
-    fn char_hermes_node_write_tools_off() {
+    fn char_hermes_node_write_tools_follow_the_signed_flag() {
         let write_tools = std::hint::black_box(crate::hermes_mcp::HERMES_NODE_WRITE_TOOLS);
-        assert!(!write_tools, "Hermes node write tools are on");
+        assert!(write_tools, "the signed-off flag is on in this build");
 
         let settings = crate::hermes_mcp::McpSettings {
             mem: false,
@@ -71,6 +73,7 @@ mod l6_char {
             .iter()
             .find(|s| s["name"] == crate::hermes_mcp::NODE_SERVER_NAME)
             .unwrap_or_else(|| panic!("no node entry in {cfg}"));
-        assert_eq!(entry["allow_write_tools"], false, "{entry}");
+        assert_eq!(entry["allow_write_tools"], write_tools, "{entry}");
+        assert_eq!(entry["allow_write_tools"], true, "{entry}");
     }
 }

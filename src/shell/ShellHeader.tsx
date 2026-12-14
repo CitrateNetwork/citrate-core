@@ -11,13 +11,16 @@
 // The sync chip (./ShellHeaderSyncChip.tsx) shows the sidebar's node line. The inbox bell
 // (src/notify/InboxBell.tsx, L3-WP15b) counts unread and waiting items from the registered inbox
 // sources and opens the inbox panel; mounting it starts those sources once. Later parts of L3-WP11
-// add their slots here as their sources merge: the places and the gear (L3-WP09) and the HIC pill.
+// add their slots here as their sources merge: the places and the gear (L3-WP09). The HIC pill
+// (./ShellHeaderHicPill.tsx, part c) shows on the Agent place the level a new session runs at.
 // =====================================================================
 import { useCallback } from "react";
+import { bridge } from "../bridge";
 import type { AppState } from "./state";
 import { useHighControl } from "./highControl";
 import { AccountMenu, type AccountMenuStore } from "./AccountMenu";
 import { SyncChip } from "./ShellHeaderSyncChip";
+import { HicPill } from "./ShellHeaderHicPill";
 import { InboxBell } from "../notify/InboxBell";
 import { SetupPill } from "../setup/SetupPill";
 import { useSetupView } from "../setup/view";
@@ -31,11 +34,13 @@ export function ShellHeader({ store, s }: ShellHeaderProps) {
   const highControl = useHighControl();
   const view = useSetupView(s, highControl);
   const go = useCallback((route: string) => store.go(route), [store]);
+  const readHic = useCallback(() => bridge.hic.levelGet(null), []);
   return (
     <header
       data-testid="shell-header"
       style={{ display: "flex", alignItems: "center", justifyContent: "flex-end", gap: 8, padding: "6px 26px", borderBottom: "1px solid var(--line-1)", flexShrink: 0 }}
     >
+      <HicPill route={s.route} read={readHic} go={go} />
       <SyncChip s={s} go={go} />
       <InboxBell go={go} />
       {view.count.total > 0 && <SetupPill s={s} highControl={highControl} go={go} />}

@@ -173,3 +173,66 @@ fn only_hermes_at_hic1_is_verified_until_the_spike() {
         vec![(Harness::Hermes, HicLevel::ApproveEach)]
     );
 }
+
+// ACP-061 (live check 2026-12-12, evidence sha256 f8c794bf...): Codex 0.177.3 refuses
+// approval_policy "untrusted", and codex-acp's own default mode ("agent") overrides the config, so
+// every Codex cell is on-request with Core's ACP session mode for its level.
+#[test]
+fn codex_cells_are_on_request_with_the_levels_sandbox_and_session_mode() {
+    use HicLevel::*;
+    for (l, mode) in [
+        (Observe, "read-only"),
+        (ApproveEach, "read-only"),
+        (Envelope, "workspace-write"),
+        (Sandboxed, "workspace-write"),
+    ] {
+        let p = cell(&Harness::Codex, l).expect("cell").policy;
+        let t = text(&p);
+        assert!(t.contains("approval_policy=on-request"), "{l:?}: {t}");
+        assert!(
+            !t.contains("untrusted") && !t.contains("approval_policy=never"),
+            "{l:?}: {t}"
+        );
+        assert!(t.contains(&format!("sandbox_mode={mode}")), "{l:?}: {t}");
+        assert_eq!(p.acp_mode.as_deref(), Some(mode), "{l:?}");
+    }
+    // Outside Core's sandbox every level launches at HIC-1 at most: read-only.
+    for l in LEVELS {
+        let p = launch_policy(&Harness::Codex, l, false).expect("launchable");
+        assert_eq!(p.acp_mode.as_deref(), Some("read-only"), "{l:?}");
+    }
+}
+
+#[test]
+fn no_cell_names_an_acp_mode_outside_the_allowlist() {
+    for h in RELEASE {
+        for l in LEVELS {
+            let p = cell(&h, l).expect("cell").policy;
+            assert!(
+                check_acp_mode(&h, p.acp_mode.as_deref()).is_ok(),
+                "{h:?} {l:?}: {:?}",
+                p.acp_mode
+            );
+        }
+    }
+    assert_eq!(
+        acp_modes_allowed(&Harness::Codex),
+        &["read-only", "workspace-write"]
+    );
+}
+
+#[test]
+fn a_non_allowlisted_acp_mode_is_refused() {
+    for m in ["agent", "agent-full-access", "", "Read-Only", "full-access"] {
+        let e = check_acp_mode(&Harness::Codex, Some(m)).unwrap_err();
+        assert!(
+            e.contains("may not run in the ACP session mode"),
+            "{m:?}: {e}"
+        );
+    }
+    assert!(
+        check_acp_mode(&Harness::Goose, Some("read-only")).is_err(),
+        "no mode is allowed for goose"
+    );
+    assert!(check_acp_mode(&Harness::Codex, None).is_ok());
+}

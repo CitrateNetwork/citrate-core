@@ -6,6 +6,9 @@ import { describe, expect, it, vi } from "vitest";
 import { act } from "react";
 import { createRoot } from "react-dom/client";
 import realBook from "../../src-tauri/addresses/40204.json";
+// The StateMatrix states below are the r1007 book's (no DatasetRegistry, 0.5.4 Today); the shipped
+// TOK1B book pins DatasetRegistry (the last describe).
+import r1007Book from "./fixtures/r1007-book.json";
 import type { FlRoundsDomain, FlTrainingSet, FlTrajectoryStatus } from "../bridge/domains";
 import { readFlNetworkState } from "./networkState";
 import { DatasetsView } from "./Datasets";
@@ -18,8 +21,8 @@ function domain(over: Partial<FlRoundsDomain> = {}): FlRoundsDomain {
   return { trajectoryStatus: vi.fn(async () => status(false)), setTrajectoryConsent: vi.fn(async () => status(true)), buildTrainingSet: vi.fn(async () => SET), ...over } as unknown as FlRoundsDomain;
 }
 
-async function mount(fl: FlRoundsDomain) {
-  const state = await readFlNetworkState(realBook, reads);
+async function mount(fl: FlRoundsDomain, book: { addresses: Record<string, string | undefined> } = r1007Book) {
+  const state = await readFlNetworkState(book, reads);
   const el = document.createElement("div");
   document.body.appendChild(el);
   const root = createRoot(el);
@@ -50,6 +53,15 @@ describe("Datasets states (StateMatrix)", () => {
     expect(t).toContain("scans exactly those rows for private information");
     expect(t).not.toContain("not in this build");
     expect([...m.el.querySelectorAll("button")].map((b) => b.textContent)).not.toContain("Sign and publish");
+    m.done();
+  });
+  it("Clean with Hermes in the preview: the store needs the desktop app, never 'not in this build'", async () => {
+    // L8-WP09a replaced "Cleaning with Hermes is not in this build": cleaning is live in the desktop
+    // app (datasetsVersions.test.tsx); the web preview's store refuses every read and the pane says so.
+    const m = await mount(domain());
+    await m.click("Clean with Hermes");
+    expect(m.el.textContent).not.toContain("Cleaning with Hermes is not in this build");
+    expect(m.el.textContent).toContain("The dataset store could not be read, so there is nothing to clean: datasets need the desktop app");
     m.done();
   });
   it("Clean with Hermes: each change is a diff card you accept or reject", async () => {
@@ -117,6 +129,19 @@ describe("Datasets states (StateMatrix)", () => {
     const m = await mount(domain({ trajectoryStatus: vi.fn(async () => Promise.reject(new Error("store locked"))) }));
     expect(m.el.textContent).toContain("store locked");
     expect(m.el.querySelector('[data-testid="datasets-empty"]')).toBeNull();
+    m.done();
+  });
+});
+
+describe("Datasets on the shipped TOK1B book", () => {
+  it("the Publish pane names DatasetRegistry deployed, still through Hermes, with no button here", async () => {
+    const m = await mount(domain(), realBook);
+    await m.click("Publish");
+    const t = m.el.querySelector('[data-testid="publish-hermes"]')!.textContent!;
+    expect(t).toContain("DatasetRegistry: deployed");
+    expect(t).not.toContain("Not available yet on this network");
+    expect(t).toContain("Ask Hermes to publish a version");
+    expect([...m.el.querySelectorAll("button")].map((b) => b.textContent)).not.toContain("Sign and publish");
     m.done();
   });
 });

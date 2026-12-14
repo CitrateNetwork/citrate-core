@@ -6,20 +6,37 @@ import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 
 vi.mock("../bridge/mode", () => ({ BRIDGE_MODE: "tauri", assertSimAllowed: () => {} }));
-const invoke = vi.fn(async (cmd: string): Promise<unknown> => {
+// L9-WP18 part 2b: the download and install are the Rust commands (the PQ gate), keyed by the
+// plugin handle's rid; the handle's own download()/install() must never be called.
+const { FakeChannel } = vi.hoisted(() => ({
+  FakeChannel: class {
+    onmessage: (e: unknown) => void = () => {};
+  },
+}));
+type FakeChannel = InstanceType<typeof FakeChannel>;
+vi.mock("@tauri-apps/api/core", () => ({ Channel: FakeChannel }));
+const installed: number[] = [];
+const invoke = vi.fn(async (cmd: string, args?: Record<string, unknown>): Promise<unknown> => {
   if (cmd.startsWith("update_policy")) return { currentVersion: "0.5.4", minimumVersion: null, updateRequired: false, reason: null, refused: null };
   if (cmd === "update_prepare") return { allStopped: true, services: [], tookMs: 1 };
+  if (cmd === "update_download_verified") {
+    (args!.onEvent as FakeChannel).onmessage({ event: "Finished" });
+    return { version: args!.version, pq: "notPinned" };
+  }
+  if (cmd === "update_install_staged") installed.push(args!.rid as number);
   return undefined;
 });
-vi.mock("../bridge/tauri/invoke", () => ({ invoke: (cmd: string) => invoke(cmd) }));
+vi.mock("../bridge/tauri/invoke", () => ({ invoke: (cmd: string, args?: Record<string, unknown>) => invoke(cmd, args) }));
 const relaunch = vi.fn(async () => {});
 vi.mock("@tauri-apps/plugin-process", () => ({ relaunch: () => relaunch() }));
 
-type Handle = { version: string; body: null; download: ReturnType<typeof vi.fn>; install: ReturnType<typeof vi.fn> };
+type Handle = { rid: number; version: string; body: null; download: ReturnType<typeof vi.fn>; install: ReturnType<typeof vi.fn> };
+let rids = 100;
 const handle = (version: string): Handle => ({
+  rid: rids++,
   version,
   body: null,
-  download: vi.fn(async (on: (e: { event: string }) => void) => on({ event: "Finished" })),
+  download: vi.fn(async () => {}),
   install: vi.fn(async () => {}),
 });
 let next: Handle[] = [];
@@ -44,6 +61,7 @@ beforeEach(async () => {
   pluginCheck.mockClear();
   invoke.mockClear();
   relaunch.mockClear();
+  installed.length = 0;
   host = document.createElement("div");
   document.body.appendChild(host);
   root = createRoot(host);
@@ -73,8 +91,13 @@ describe("updater: a downloaded update is kept until Restart", () => {
     expect(api!.state.status).toBe("ready");
     await act(async () => void (await api!.restart()));
     await flush();
-    expect(first.install).toHaveBeenCalledTimes(1);
-    expect(second.install).not.toHaveBeenCalled();
+    // Restart installs the staged bytes of the handle that was downloaded, through Rust.
+    expect(installed).toEqual([first.rid]);
+    expect(invoke.mock.calls.filter((c) => c[0] === "update_download_verified").map((c) => c[1]!.rid)).toEqual([first.rid]);
+    for (const h of [first, second]) {
+      expect(h.download).not.toHaveBeenCalled();
+      expect(h.install).not.toHaveBeenCalled();
+    }
     expect(relaunch).toHaveBeenCalledTimes(1);
   });
 

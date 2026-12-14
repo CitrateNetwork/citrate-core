@@ -328,4 +328,3 @@ describe("L4-WP07b: the durable names path", () => {
     expect(toast).toHaveBeenCalledWith("rbac error: only an owner or admin sets a nickname");
   });
 });
-

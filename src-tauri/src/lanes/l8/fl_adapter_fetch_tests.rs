@@ -282,6 +282,7 @@ fn coordinator() -> crate::network_profile::FlCoordinator {
         url: "https://fl.example".into(),
         operator: "Citrate".into(),
         operator_address: format!("0x{}", "11".repeat(20)),
+        operator_mldsa_pub: None,
     }
 }
 

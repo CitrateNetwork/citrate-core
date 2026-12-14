@@ -1291,3 +1291,55 @@ fn k6_gated_anchor_against_another_genesis_signs_nothing_and_keeps_the_card() {
     );
     assert_eq!(c.pending().len(), 1, "the card stays for another try");
 }
+
+#[test]
+fn the_anchor_signature_is_unchanged_by_the_libsecp256k1_signer() {
+    // citrate-wallet-core moved sign_eip155_legacy_tx from k256 to libsecp256k1 (chain#620).
+    // An anchor key stored by an earlier build must sign the same transaction to the same bytes:
+    // both signers are RFC 6979 deterministic with low-s, so (r, s, v) and the raw tx are equal.
+    let secret = [0x42u8; 32];
+    let k256_key = k256::ecdsa::SigningKey::from_slice(&secret).unwrap();
+    let fields = LegacyTxFields {
+        nonce: 7,
+        gas_price: 1_000_000_000,
+        gas_limit: 80_000,
+        to: Some([0xa1; 20]),
+        value: 0,
+        data: vec![0x01, 0x02, 0x03],
+    };
+    let signed = sign_with_anchor_key(&k256_key, &fields).unwrap();
+
+    // The same EIP-155 signing hash, signed by k256 directly.
+    let mut unsigned = rlp::RlpStream::new_list(9);
+    unsigned.append(&fields.nonce);
+    unsigned.append(&fields.gas_price);
+    unsigned.append(&fields.gas_limit);
+    unsigned.append(&fields.to.unwrap().to_vec());
+    unsigned.append(&fields.value);
+    unsigned.append(&fields.data);
+    unsigned.append(&ANCHOR_CHAIN_ID);
+    unsigned.append(&0u8);
+    unsigned.append(&0u8);
+    let prehash: [u8; 32] = Keccak256::digest(unsigned.out()).into();
+    let (sig, recid) = k256_key.sign_prehash_recoverable(&prehash).unwrap();
+    let rs = sig.to_bytes();
+    assert_eq!(&signed.r[..], &rs[..32], "r");
+    assert_eq!(&signed.s[..], &rs[32..], "s");
+    assert_eq!(
+        signed.v,
+        ANCHOR_CHAIN_ID * 2 + 35 + recid.to_byte() as u64,
+        "v"
+    );
+
+    // And the raw tx recovers to the anchor key's address.
+    let (.., v_, rr, ss) = decode_raw(&format!("0x{}", hex::encode(&signed.raw)));
+    assert_eq!(v_, signed.v);
+    assert_eq!((rr, ss), (signed.r, signed.s));
+    let vk = k256::ecdsa::VerifyingKey::recover_from_prehash(
+        &prehash,
+        &k256::ecdsa::Signature::from_slice(&rs).unwrap(),
+        recid,
+    )
+    .unwrap();
+    assert_eq!(address_of(&vk), address_of(k256_key.verifying_key()));
+}

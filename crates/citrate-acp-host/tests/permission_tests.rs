@@ -69,6 +69,7 @@ fn host(policy: Arc<dyn PermissionPolicy>) -> AcpHost {
         init_timeout: Duration::from_secs(20),
         cancel_grace: Duration::from_secs(3),
         route_env: None,
+        kill_hold: None,
     })
     .expect("host")
 }
@@ -83,6 +84,7 @@ fn start(h: &AcpHost, name: &str) -> Session {
         cwd: d,
         mcp_servers: vec![],
         authenticate: None,
+        mode: None,
         abort: None,
     })
     .unwrap_or_else(|e| panic!("start: {}", e.reason))

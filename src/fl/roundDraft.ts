@@ -9,6 +9,7 @@
 // =====================================================================
 import { encodeFunctionData, type Hex } from "viem";
 import type { FlNetworkState } from "./networkState";
+import { flOpenAvailable, OPEN_NEXT_UPDATE } from "./joinAvailability";
 
 export type RoundTemplate = "tune" | "eval" | "data";
 export type WhoMayJoin = "members" | "group" | "anyone";
@@ -302,10 +303,14 @@ export const OPEN_WAITS_FOR_GSEC = "Opening escrows SALT, so it opens with payou
 /** The exact WorkMarket.open the wallet review signs (msg.value = the budget), or an Error naming
  *  why there is none. Fails closed: dark payouts, no WorkMarket, no binding, or a bad draft. The
  *  Rust payouts gate refuses the same call at the signer regardless. */
-export function openIntent(d: RoundDraft, binding: OpenBinding | null, state: FlNetworkState): { address: string; calldata: string; valueWei: string; label: string } {
+/** `openAvailable`: whether this build can send the open on the active network (joinAvailability:
+ *  on a PQ-account network the open is a UserOp from the member's PQAccount, which arrives in the
+ *  next update). When it cannot, no open calldata is built. */
+export function openIntent(d: RoundDraft, binding: OpenBinding | null, state: FlNetworkState, openAvailable: boolean = flOpenAvailable()): { address: string; calldata: string; valueWei: string; label: string } {
   if (state.payouts !== "open") throw new Error(state.payoutsReason ? `${OPEN_WAITS_FOR_GSEC} ${state.payoutsReason}` : OPEN_WAITS_FOR_GSEC);
   const wm = state.contracts.WorkMarket;
   if (wm.kind !== "deployed") throw new Error("WorkMarket is not deployed on this network");
+  if (!openAvailable) throw new Error(OPEN_NEXT_UPDATE);
   if (!binding) throw new Error(OPEN_NEEDS_BINDING);
   const r = openParamsOf(d, binding);
   if ("problems" in r) throw new Error(r.problems.join("; "));
