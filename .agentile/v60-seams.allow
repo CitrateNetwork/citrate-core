@@ -675,3 +675,8 @@ pr-1758 docs/adr/ADR-2026-12-14-chat-newest-at-bottom-test-renames.md
 l0-wp09i src-tauri/src/lanes/l1/acp_chat.rs
 l0-wp09i src-tauri/src/lanes/l6/mcp_catalog/install.rs
 l0-wp09i src-tauri/src/lanes/l6/webhooks/events.rs
+
+# L0-WP09n (0.6.2 hardening): the built-in agent's node token keeps its full scope only for its first holder; the Hermes start path mints it fresh.
+l0-wp09n src-tauri/src/hermes.rs
+l0-wp09n src-tauri/src/hermes_mcp.rs
+l0-wp09n src-tauri/src/node_mcp.rs
