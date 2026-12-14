@@ -666,3 +666,4 @@ pr-1758 src/surfaces/groups/groupThreadView.ts
 pr-1758 src/surfaces/groups/groups.css
 pr-1758 src/surfaces/groupsHonesty.test.tsx
 pr-1758 src/surfaces/journalChatFollow.test.tsx
+pr-1758 docs/adr/ADR-2026-12-14-chat-newest-at-bottom-test-renames.md
