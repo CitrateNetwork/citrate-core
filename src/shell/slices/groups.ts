@@ -16,6 +16,10 @@
 // appended. The 0.5.x plain localStorage history is moved once and removed only after an import
 // that accounts for every entry. Where there is no sealed store (the browser preview, the flag
 // off, an unreachable keyring) history is kept for the session only and `historyNote` says why.
+//
+// 0.6.2 L4-WP22a: a member's own message is shown at once and sealed only after the relay took
+// it; a refused send is taken back out. `historyLoading` and `openError` let the thread say
+// "loading" and "could not open" instead of showing an empty room.
 // =====================================================================
 import { createSlice } from "./createSlice";
 import { bridge } from "../../bridge";
@@ -54,6 +58,11 @@ export interface GroupsState {
   historyLoaded: Record<string, boolean>;
   /** L4-WP03b: the one-time move of the 0.5.x localStorage history. */
   legacyImport: "unchecked" | "checking" | "done";
+  /** L4-WP22a: groups whose sealed history is being read right now (the thread says so instead of
+   *  showing an empty room). */
+  historyLoading: Record<string, boolean>;
+  /** L4-WP22a: why a group could not be opened (its roster or mailbox read failed), by group. */
+  openError: Record<string, string>;
 }
 
 // Retained chat history lives on the member's own device (server-blind): the daemon DRAINS its mailbox
@@ -131,11 +140,7 @@ function mergeIntoHistory(groupId: string, incoming: GroupMessage[], opts: { sea
   // Seal what is new to this device (drained or echoed); history read from the store is not
   // written back. A refusal is shown, and nothing falls back to localStorage.
   if (opts.seal !== false) {
-    const write = bridge.conversations.historyAppend(groupId, fresh.map(toHistoryMsg)).catch((e) => {
-      groupsSlice.set({ historyNote: historyNoteFor(e) });
-    });
-    appending.add(write);
-    void write.finally(() => appending.delete(write));
+    sealIntoStore(groupId, fresh);
     // L4-WP20: a live message that mentions or answers me is activity (history read back is not).
     // After the seal is on its way, and contained: activity can never cost a drained message.
     try {
@@ -144,6 +149,28 @@ function mergeIntoHistory(groupId: string, incoming: GroupMessage[], opts: { sea
       /* activity is best effort; the history above is what must not be lost */
     }
   }
+}
+
+/** Write `messages` to the sealed store. A refusal is shown, and nothing falls back to localStorage. */
+function sealIntoStore(groupId: string, messages: GroupMessage[]): void {
+  if (!messages.length) return;
+  const write = bridge.conversations.historyAppend(groupId, messages.map(toHistoryMsg)).catch((e) => {
+    groupsSlice.set({ historyNote: historyNoteFor(e) });
+  });
+  appending.add(write);
+  void write.finally(() => appending.delete(write));
+}
+
+/** Take one message out of a group's history in memory (L4-WP22a: the echo of a send the relay
+ *  refused; it was never sealed, so there is nothing to remove from the store). */
+function dropFromHistory(groupId: string, id: string): void {
+  const s = groupsSlice.get();
+  const prior = s.history[groupId];
+  if (!prior || !prior.some((m) => m.id === id)) return;
+  const kept = prior.filter((m) => m.id !== id);
+  const patch: Partial<GroupsState> = { history: { ...s.history, [groupId]: kept } };
+  if (s.selectedId === groupId) patch.messages = kept;
+  groupsSlice.set(patch);
 }
 
 /** Appends still on their way to the store (an erase waits for them, so none lands after it). */
@@ -208,24 +235,58 @@ function importLegacyOnce(): Promise<void> {
 }
 
 /** Read a group's sealed history once per session into memory (the newest 500). */
-async function loadSealedHistory(groupId: string): Promise<void> {
+function loadSealedHistory(groupId: string): Promise<void> {
+  // One read per group at a time: the list and a select both ask, and the second waits for the
+  // first instead of ending its "loading" early. Keyed by the erase epoch, so a read that began
+  // before an erase or an identity change is never handed to the session after it.
+  const key = `${historyEpoch}|${groupId}`;
+  const running = historyLoads.get(key);
+  if (running) return running;
+  const run = readSealedHistory(groupId).finally(() => {
+    if (historyLoads.get(key) === run) historyLoads.delete(key);
+  });
+  historyLoads.set(key, run);
+  return run;
+}
+const historyLoads = new Map<string, Promise<void>>();
+
+async function readSealedHistory(groupId: string): Promise<void> {
   const epoch = historyEpoch;
-  await importLegacyOnce();
-  if (epoch !== historyEpoch || groupsSlice.get().historyLoaded[groupId]) return;
-  groupsSlice.set((s) => ({ historyLoaded: { ...s.historyLoaded, [groupId]: true } }));
+  if (groupsSlice.get().historyLoaded[groupId]) return;
+  // L4-WP22a: the read is on its way (the move of the 0.5.x copy included), so the thread can say
+  // it is loading instead of showing an empty room.
+  setHistoryLoading(groupId, true);
   try {
-    const page = await bridge.conversations.historyLoad(groupId, null, HISTORY_CAP);
-    if (epoch !== historyEpoch) return;
-    mergeIntoHistory(groupId, page.messages.map((h) => fromHistoryMsg(groupId, h)), { seal: false });
-  } catch (e) {
-    if (epoch !== historyEpoch) return;
-    // Not loaded: the next select tries again (a keyring that was briefly unreachable).
-    groupsSlice.set((s) => {
-      const historyLoaded = { ...s.historyLoaded };
-      delete historyLoaded[groupId];
-      return { historyLoaded, historyNote: historyNoteFor(e) };
-    });
+    await importLegacyOnce();
+    if (epoch !== historyEpoch || groupsSlice.get().historyLoaded[groupId]) return;
+    groupsSlice.set((s) => ({ historyLoaded: { ...s.historyLoaded, [groupId]: true } }));
+    try {
+      const page = await bridge.conversations.historyLoad(groupId, null, HISTORY_CAP);
+      if (epoch !== historyEpoch) return;
+      mergeIntoHistory(groupId, page.messages.map((h) => fromHistoryMsg(groupId, h)), { seal: false });
+    } catch (e) {
+      if (epoch !== historyEpoch) return;
+      // Not loaded: the next select tries again (a keyring that was briefly unreachable).
+      groupsSlice.set((s) => {
+        const historyLoaded = { ...s.historyLoaded };
+        delete historyLoaded[groupId];
+        return { historyLoaded, historyNote: historyNoteFor(e) };
+      });
+    }
+  } finally {
+    // An erase or an identity change emptied the map already; only this session's flag is cleared.
+    if (epoch === historyEpoch) setHistoryLoading(groupId, false);
   }
+}
+
+function setHistoryLoading(groupId: string, on: boolean): void {
+  groupsSlice.set((s) => {
+    if (!!s.historyLoading[groupId] === on) return {};
+    const historyLoading = { ...s.historyLoading };
+    if (on) historyLoading[groupId] = true;
+    else delete historyLoading[groupId];
+    return { historyLoading };
+  });
 }
 
 /** Sign-out (L3 E4.3): erase every group's sealed history and the key, the 0.5.x plain copy if
@@ -237,7 +298,7 @@ export async function eraseAllGroupHistory(): Promise<void> {
   } catch {
     /* storage unavailable: nothing was kept there */
   }
-  groupsSlice.set({ history: {}, messages: [], historyLoaded: {}, historyNote: null, legacyImport: "done" });
+  groupsSlice.set({ history: {}, messages: [], historyLoaded: {}, historyLoading: {}, historyNote: null, legacyImport: "done" });
   // A legacy import or an append already on its way lands first, so no file outlives the erase.
   await Promise.allSettled([legacyRun, ...appending]);
   await bridge.conversations.historyErase(null);
@@ -273,12 +334,14 @@ const initial: GroupsState = {
   historyNote: null,
   historyLoaded: {},
   legacyImport: "unchecked",
+  historyLoading: {},
+  openError: {},
 };
 
 export const groupsSlice = createSlice<GroupsState>(initial);
 
-/** Forget account-bound group UI state on an auth identity transition. This is in-memory only:
- * sealed history remains under its existing device custody and is loaded only by a new session. */
+/** Forget account-bound group UI state on an auth identity transition. This empties memory only;
+ * removing the sealed history from this device is `eraseAllGroupHistory`'s job. */
 export function clearGroupSessionView(): void {
   historyEpoch += 1;
   selfAddrCache = null;
@@ -321,20 +384,36 @@ export async function selectGroup(groupId: string): Promise<void> {
   // Show any retained history for this group at once — never flash an empty room while the drain runs.
   const retained = groupsSlice.get().history[groupId] ?? [];
   groupsSlice.set({ selectedId: groupId, roster: [], messages: retained, error: null });
-  try {
-    const [roster, drained] = await Promise.all([
-      bridge.groups.roster(groupId),
-      bridge.groups.messages(groupId),
-      loadSealedHistory(groupId),
-    ]);
-    // Ignore a stale load if the user moved on before it resolved.
-    if (activityEpoch === groupActivitySessionEpoch() && groupsSlice.get().selectedId === groupId) {
-      groupsSlice.set({ roster });
-      mergeIntoHistory(groupId, drained);
-    }
-  } catch (e) {
-    if (activityEpoch === groupActivitySessionEpoch() && groupsSlice.get().selectedId === groupId) groupsSlice.set({ error: message(e) });
+  // L4-WP22a: the three reads settle on their own. Reading the mailbox takes the messages out of
+  // it, so what it returned is kept whatever became of the roster read, and whichever group the
+  // member is looking at by then.
+  const [rosterRead, drainRead] = await Promise.allSettled([
+    bridge.groups.roster(groupId),
+    bridge.groups.messages(groupId),
+    loadSealedHistory(groupId),
+  ]);
+  // A session that ended while the reads ran gets none of it.
+  if (activityEpoch !== groupActivitySessionEpoch()) return;
+  if (drainRead.status === "fulfilled") mergeIntoHistory(groupId, drainRead.value);
+  const failed = rosterRead.status === "rejected" ? rosterRead.reason : drainRead.status === "rejected" ? drainRead.reason : null;
+  if (failed !== null) {
+    // The thread says which group did not open and offers the read again.
+    setOpenError(groupId, message(failed));
+    if (groupsSlice.get().selectedId === groupId) groupsSlice.set({ error: message(failed) });
+    return;
   }
+  setOpenError(groupId, null);
+  if (rosterRead.status === "fulfilled" && groupsSlice.get().selectedId === groupId) groupsSlice.set({ roster: rosterRead.value });
+}
+
+function setOpenError(groupId: string, reason: string | null): void {
+  groupsSlice.set((s) => {
+    if ((s.openError[groupId] ?? null) === reason) return {};
+    const openError = { ...s.openError };
+    if (reason === null) delete openError[groupId];
+    else openError[groupId] = reason;
+    return { openError };
+  });
 }
 
 /** Send a message to the selected group. Echoes it locally at once, then relays + drains. */
@@ -367,7 +446,7 @@ let echoSeq = 0;
  * marker. `structured` is only for bodies this app built itself (groups/groupEnvelope.ts encodes a
  * reply or a Hermes answer with its own marker line, after stripping the member's text).
  */
-export async function sendMessageTo(groupId: string, body: string, opts: { structured?: boolean } = {}): Promise<void> {
+export async function sendMessageTo(groupId: string, body: string, opts: { structured?: boolean; report?: boolean } = {}): Promise<void> {
   const activityEpoch = groupActivitySessionEpoch();
   const text = (opts.structured ? body : plainText(body)).trim();
   if (!groupId || !text) return;
@@ -386,16 +465,22 @@ export async function sendMessageTo(groupId: string, body: string, opts: { struc
     body: text,
     ts,
   };
-  mergeIntoHistory(groupId, [optimistic]);
+  // L4-WP22a: the echo is shown at once but kept (sealed) only after the relay took the message.
+  // A send the relay refused leaves nothing behind: no echo in the thread, nothing in the sealed
+  // store, and no pin or reply that only this device believes was sent.
+  mergeIntoHistory(groupId, [optimistic], { seal: false });
   try {
     await bridge.groups.send(groupId, text);
-    if (activityEpoch !== groupActivitySessionEpoch()) return;
-    groupsSlice.set({ sending: false });
   } catch (e) {
     if (activityEpoch !== groupActivitySessionEpoch()) return;
-    groupsSlice.set({ sending: false, error: message(e) });
+    dropFromHistory(groupId, optimistic.id);
+    // `report: false`: the caller shows the reason next to its own composer instead.
+    groupsSlice.set(opts.report === false ? { sending: false } : { sending: false, error: message(e) });
     throw e;
   }
+  if (activityEpoch !== groupActivitySessionEpoch()) return;
+  groupsSlice.set({ sending: false });
+  if ((groupsSlice.get().history[groupId] ?? []).some((m) => m.id === optimistic.id)) sealIntoStore(groupId, [optimistic]);
   await reloadMessages(groupId);
 }
 
