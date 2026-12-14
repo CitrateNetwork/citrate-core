@@ -667,3 +667,11 @@ pr-1758 src/surfaces/groups/groups.css
 pr-1758 src/surfaces/groupsHonesty.test.tsx
 pr-1758 src/surfaces/journalChatFollow.test.tsx
 pr-1758 docs/adr/ADR-2026-12-14-chat-newest-at-bottom-test-renames.md
+
+# L0-WP09i (LASTWORK-REVIEW F-22, SCOPE-INVENTORY F-17; replaces #1408): the release/flags.json rows
+# HERMES_ACP_PARITY (L1, sign-off required), MARKETPLACE_INSTALL (L6-WP10) and WEBHOOKS (L6-WP17d)
+# and their `// @flag` markers (one comment line above each const, which the lanes left to L0).
+# No value changes: HERMES_ACP_PARITY and MARKETPLACE_INSTALL stay false, WEBHOOKS stays true.
+l0-wp09i src-tauri/src/lanes/l1/acp_chat.rs
+l0-wp09i src-tauri/src/lanes/l6/mcp_catalog/install.rs
+l0-wp09i src-tauri/src/lanes/l6/webhooks/events.rs
