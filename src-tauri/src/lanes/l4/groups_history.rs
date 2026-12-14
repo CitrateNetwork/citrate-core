@@ -44,6 +44,20 @@
 //! marker and the key itself. An OS backup taken earlier can hold both an old file and the old
 //! keychain item (see `hermes_history.rs`); that is out of reach.
 //!
+//! **A removal that is owed (L4-WP08g).** Sign-out writes `removal.owed` (a plain record, no secret)
+//! BEFORE the session is ended. While it exists nothing is read, sealed or imported; it is removed
+//! only after the key, every group file and the member record are seen to be gone. A removal that
+//! failed, or an app that stopped part way, is therefore still owed at the next start, and is
+//! finished before any history opens ([`GroupsHistoryStore::settle_removal`], or the next claim).
+//!
+//! **Whose history it is (L4-WP08g).** `member` holds a SHA-256 tag of the signed-in member's
+//! authority subject. At sign-in the member claims the history ([`GroupsHistoryStore::claim`]): the
+//! same member keeps it (a session that ended by itself, then the same member signing back in); a
+//! different member's claim removes everything first. History sealed before this record existed
+//! names no member and goes to the first member who signs in. The commands also refuse every read
+//! and write until a member has claimed in this run of the app ([`SessionGate`]), so nothing is
+//! read or sealed while nobody is signed in.
+//!
 //! **Fail closed.** A file that does not open is never shown and never overwritten; files with no key
 //! in the keyring are refused, and a new key is never minted over them; an unreachable keyring
 //! refuses every read and write. No key ever reaches the webview.
@@ -88,6 +102,78 @@ const EXT: &str = "sealed";
 const PENDING_FILE: &str = "rotate.pending";
 /// The AAD name the erase marker is sealed under (not a group stem, so it can't pose as one).
 const PENDING_STEM: &str = "rotate.pending";
+/// The record that a removal of every group's history is owed (plain, no secret).
+const OWED_FILE: &str = "removal.owed";
+/// The record of the member the history belongs to: a tag of the authority subject.
+const MEMBER_FILE: &str = "member";
+const MEMBER_TAG_DOMAIN: &[u8] = b"citrate.core.groups-history.member.v1\0";
+const OWED: &str =
+    "group history on this device is waiting to be removed; it stays closed until that is done";
+const NOT_CLAIMED: &str = "group history on this device is closed until a member is signed in";
+
+/// What a member's claim at sign-in did.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Claim {
+    /// The history (if any) is this member's, or names no member yet: kept.
+    Kept,
+    /// A removal owed from an earlier sign-out was finished first.
+    RemovedOwed,
+    /// The history belonged to another member and was removed.
+    RemovedOtherMember,
+}
+
+/// Open only while a member who claimed the history is signed in, in this run of the app.
+pub struct SessionGate {
+    open: std::sync::atomic::AtomicBool,
+    /// What `open` was when the removal began, for a sign-out that did not end the session.
+    before: std::sync::atomic::AtomicBool,
+}
+
+impl SessionGate {
+    pub const fn new() -> Self {
+        Self {
+            open: std::sync::atomic::AtomicBool::new(false),
+            before: std::sync::atomic::AtomicBool::new(false),
+        }
+    }
+    pub fn is_open(&self) -> bool {
+        self.open.load(std::sync::atomic::Ordering::SeqCst)
+    }
+    pub fn open(&self) {
+        self.open.store(true, std::sync::atomic::Ordering::SeqCst);
+    }
+    pub fn close(&self) {
+        self.open.store(false, std::sync::atomic::Ordering::SeqCst);
+    }
+    /// Sign-out begins: closed at once.
+    pub fn begin_removal(&self) {
+        let was = self.open.swap(false, std::sync::atomic::Ordering::SeqCst);
+        self.before.store(was, std::sync::atomic::Ordering::SeqCst);
+    }
+    /// The session did not end: as it was before the removal began.
+    pub fn cancel_removal(&self) {
+        let was = self.before.swap(false, std::sync::atomic::Ordering::SeqCst);
+        self.open.store(was, std::sync::atomic::Ordering::SeqCst);
+    }
+}
+
+impl Default for SessionGate {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+/// The gate of this process.
+static GATE: SessionGate = SessionGate::new();
+
+fn member_tag(member: &str) -> String {
+    use sha2::{Digest, Sha256};
+    let mut h = Sha256::new();
+    h.update(MEMBER_TAG_DOMAIN);
+    h.update(member.as_bytes());
+    hex::encode(h.finalize())
+}
 
 #[cfg(test)]
 thread_local! {
@@ -335,6 +421,134 @@ impl<'a> GroupsHistoryStore<'a> {
         self.dir.join(PENDING_FILE)
     }
 
+    fn owed_path(&self) -> PathBuf {
+        self.dir.join(OWED_FILE)
+    }
+
+    fn member_path(&self) -> PathBuf {
+        self.dir.join(MEMBER_FILE)
+    }
+
+    /// Whether a removal of everything is owed. A record that cannot be looked at counts as owed.
+    fn removal_owed(&self) -> bool {
+        !matches!(self.owed_path().try_exists(), Ok(false))
+    }
+
+    fn refuse_if_owed(&self) -> Result<(), String> {
+        if self.removal_owed() {
+            return Err(OWED.into());
+        }
+        Ok(())
+    }
+
+    fn write_owed(&self) -> Result<(), String> {
+        create_private_dir(&self.dir)?;
+        crate::atomic_file::replace(&self.owed_path(), b"1\n").map_err(|e| {
+            format!(
+                "the group history removal could not be recorded: {}",
+                e.kind()
+            )
+        })
+    }
+
+    /// Sign-out is about to end the session: record, on disk, that every group's history is to be
+    /// removed. From here the store is closed until the removal is done or called off.
+    pub fn mark_removal_owed(&self) -> Result<(), String> {
+        let _g = STORE_LOCK
+            .lock()
+            .map_err(|_| "the store lock is poisoned")?;
+        self.write_owed()
+    }
+
+    /// The session did not end, so nothing is owed.
+    pub fn clear_removal_owed(&self) -> Result<(), String> {
+        let _g = STORE_LOCK
+            .lock()
+            .map_err(|_| "the store lock is poisoned")?;
+        remove_if_present(&self.owed_path())
+    }
+
+    /// Finish a removal that is owed. `Ok(true)` when one was owed and is now done, `Ok(false)`
+    /// when nothing was owed; an error leaves it owed and the store closed.
+    pub fn settle_removal(&self) -> Result<bool, String> {
+        let _g = STORE_LOCK
+            .lock()
+            .map_err(|_| "the store lock is poisoned")?;
+        if !self.removal_owed() {
+            return Ok(false);
+        }
+        self.erase_all_locked().map(|()| true)
+    }
+
+    /// Remove the key, every group file, the erase marker and the member record, look that they
+    /// are gone, and only then remove the record that the removal is owed.
+    fn erase_all_locked(&self) -> Result<(), String> {
+        // The key goes first: if this stops part way, the files left behind have no key and
+        // are refused (never served, never sealed over), and the next erase-all removes them.
+        self.keyring
+            .delete(KEY_ACCOUNT)
+            .map_err(|_| Self::unreachable())?;
+        for s in self.stems()? {
+            remove_if_present(&self.path(&s))?;
+        }
+        remove_if_present(&self.pending_path())?;
+        remove_if_present(&self.member_path())?;
+        let key_left = self
+            .keyring
+            .get(KEY_ACCOUNT)
+            .map_err(|_| Self::unreachable())?
+            .is_some();
+        if key_left || !self.stems()?.is_empty() {
+            return Err("group history on this device was not fully removed".into());
+        }
+        remove_if_present(&self.owed_path())
+    }
+
+    /// A member signed in. Finishes a removal that is owed, removes the history when it belongs
+    /// to another member, and records this member. An error leaves the store closed.
+    pub fn claim(&self, member: &str) -> Result<Claim, String> {
+        if member.is_empty() || member.len() > MAX_ID_BYTES {
+            return Err("a member is needed to open group history".into());
+        }
+        let _g = STORE_LOCK
+            .lock()
+            .map_err(|_| "the store lock is poisoned")?;
+        let mut done = Claim::Kept;
+        if self.removal_owed() {
+            self.erase_all_locked()?;
+            done = Claim::RemovedOwed;
+        }
+        let want = member_tag(member);
+        let have = match std::fs::read(self.member_path()) {
+            Ok(b) => Some(b),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => None,
+            Err(e) => {
+                return Err(format!(
+                    "the group history member record cannot be read: {}",
+                    e.kind()
+                ))
+            }
+        };
+        match have {
+            Some(h) if h == want.as_bytes() => return Ok(done),
+            Some(_) => {
+                // Another member's: the intent is on disk before anything goes.
+                self.write_owed()?;
+                self.erase_all_locked()?;
+                done = Claim::RemovedOtherMember;
+            }
+            None => {}
+        }
+        create_private_dir(&self.dir)?;
+        crate::atomic_file::replace(&self.member_path(), want.as_bytes()).map_err(|e| {
+            format!(
+                "the group history member record could not be written: {}",
+                e.kind()
+            )
+        })?;
+        Ok(done)
+    }
+
     /// Erase step 1: record, sealed under the current key and written atomically, which group
     /// files this erase removes.
     fn write_erase_marker(&self, keys: &KeySet, stems: &[String]) -> Result<(), String> {
@@ -505,6 +719,7 @@ impl<'a> GroupsHistoryStore<'a> {
         let _g = STORE_LOCK
             .lock()
             .map_err(|_| "the store lock is poisoned")?;
+        self.refuse_if_owed()?;
         let Some(keys) = self.keys(false)? else {
             return Ok(HistoryPage {
                 messages: Vec::new(),
@@ -539,6 +754,7 @@ impl<'a> GroupsHistoryStore<'a> {
         let _g = STORE_LOCK
             .lock()
             .map_err(|_| "the store lock is poisoned")?;
+        self.refuse_if_owed()?;
         self.append_locked(&stem, messages).map(|_| ())
     }
 
@@ -559,17 +775,10 @@ impl<'a> GroupsHistoryStore<'a> {
             .lock()
             .map_err(|_| "the store lock is poisoned")?;
         let Some(group) = group else {
-            // The key goes first: if this stops part way, the files left behind have no key and
-            // are refused (never served, never sealed over), and the next erase-all removes them.
-            self.keyring
-                .delete(KEY_ACCOUNT)
-                .map_err(|_| Self::unreachable())?;
-            for s in self.stems()? {
-                remove_if_present(&self.path(&s))?;
-            }
-            return remove_if_present(&self.pending_path());
+            return self.erase_all_locked();
         };
         let stem = stem(group)?;
+        self.refuse_if_owed()?;
         let Some(keys) = self.keys(false)? else {
             return Ok(());
         };
@@ -618,6 +827,7 @@ impl<'a> GroupsHistoryStore<'a> {
         let _g = STORE_LOCK
             .lock()
             .map_err(|_| "the store lock is poisoned")?;
+        self.refuse_if_owed()?;
         for (group, entries) in parsed {
             let rows = entries.as_array().map(Vec::as_slice).unwrap_or_default();
             let Ok(stem) = stem(&group) else {
@@ -727,8 +937,9 @@ fn create_private_dir(dir: &Path) -> Result<(), String> {
 
 // ------------------------------------------------------------------------------ commands
 
-/// Run `f` on the store off the main thread. `gated` commands refuse while [`FLAG`] is off; an
-/// erase is never gated, so sign-out always wipes.
+/// Run `f` on the store off the main thread. `gated` commands refuse while [`FLAG`] is off and
+/// until a member has claimed the history in this run of the app ([`SessionGate`]); an erase, a
+/// removal record and a claim are never gated, so sign-out always wipes.
 fn with_store<T: Send + 'static>(
     app: tauri::AppHandle,
     gated: bool,
@@ -739,6 +950,9 @@ fn with_store<T: Send + 'static>(
             return Err(format!(
                 "sealed group history is off on this device ({FLAG}); history is kept for this session only"
             ));
+        }
+        if gated && !GATE.is_open() {
+            return Err(NOT_CLAIMED.into());
         }
         use tauri::Manager;
         let dir = app
@@ -791,6 +1005,57 @@ pub async fn groups_history_import_legacy(
     json: String,
 ) -> Result<ImportReport, String> {
     with_store(app, true, move |s| s.import_legacy(&json)).await
+}
+
+/// **groups_history_removal_begin**: sign-out is about to end the session. Closes the history for
+/// this run of the app and records on disk that every group's history is to be removed.
+///
+/// Data source: `<app data>/groups-history/removal.owed`, a plain record this command writes.
+#[tauri::command]
+pub async fn groups_history_removal_begin(app: tauri::AppHandle) -> Result<(), String> {
+    // Closed first: even if the record cannot be written, nothing more is read or sealed.
+    GATE.begin_removal();
+    with_store(app, false, |s| s.mark_removal_owed()).await
+}
+
+/// **groups_history_removal_cancel**: the session did not end, so nothing is owed and the history
+/// is as open as it was.
+///
+/// Data source: `<app data>/groups-history/removal.owed`, removed by this command.
+#[tauri::command]
+pub async fn groups_history_removal_cancel(app: tauri::AppHandle) -> Result<(), String> {
+    with_store(app, false, |s| s.clear_removal_owed()).await?;
+    GATE.cancel_removal();
+    Ok(())
+}
+
+/// **groups_history_removal_settle**: finish a removal that is owed (the app start, before any
+/// history opens). `true` when one was owed and is now done.
+///
+/// Data source: `<app data>/groups-history/` (the owed record, the group files) and the history
+/// key in the OS keyring.
+#[tauri::command]
+pub async fn groups_history_removal_settle(app: tauri::AppHandle) -> Result<bool, String> {
+    with_store(app, false, |s| s.settle_removal()).await
+}
+
+/// **groups_history_claim**: a member signed in. Finishes a removal that is owed, removes history
+/// that belongs to another member, records this member, and opens the history for this run.
+///
+/// Data source: `<app data>/groups-history/member` (a SHA-256 tag of the authority subject the
+/// webview passes from the signed-in claim), the owed record and the history key in the OS keyring.
+#[tauri::command]
+pub async fn groups_history_claim(app: tauri::AppHandle, member: String) -> Result<Claim, String> {
+    match with_store(app, false, move |s| s.claim(&member)).await {
+        Ok(c) => {
+            GATE.open();
+            Ok(c)
+        }
+        Err(e) => {
+            GATE.close();
+            Err(e)
+        }
+    }
 }
 
 #[cfg(test)]
