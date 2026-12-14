@@ -132,7 +132,9 @@ async function open() {
 }
 const jump = () => host.querySelector("[data-testid=group-jump-latest]") as HTMLButtonElement | null;
 
-describe("0.6.2: newest at the bottom, composer at the bottom", () => {
+// Each of these draws a page of 50 messages more than once; on a loaded runner that passes the
+// default 5 s.
+describe("0.6.2: newest at the bottom, composer at the bottom", { timeout: 30_000 }, () => {
   it("composer_follows_thread_in_dom", async () => {
     seed([msg("1", DANA, "hello", 1)]);
     await render();

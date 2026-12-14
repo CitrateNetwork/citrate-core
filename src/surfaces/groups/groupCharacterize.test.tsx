@@ -193,7 +193,7 @@ describe("L4 characterization: the group thread", () => {
     await render();
     // A verified face shows its handle; any other address its short form; this device is "You".
     // (Shown oldest first, newest at the bottom, since 0.6.2; the names are unchanged.)
-    expect(shownNames()).toEqual(["You", "0x3333…3333", "@dana"]);
+    expect(shownNames()).toEqual(["@dana", "0x3333…3333", "You"]);
     // Faces are looked up by the addresses as the comms daemon reports them (roster then senders).
     expect(resolve.mock.calls.at(-1)?.[0]).toEqual([DANA, ME, CARL]);
   });
@@ -203,7 +203,7 @@ describe("L4 characterization: the group thread", () => {
     await render();
     // More than 12 characters: the first 6, an ellipsis, the last 4. Up to 12: as it is.
     // (Shown oldest first, newest at the bottom, since 0.6.2; the formats are unchanged.)
-    expect(shownNames()).toEqual(["0x0123456789", "0xabcdef", "0x2222…2222"]);
+    expect(shownNames()).toEqual(["0x2222…2222", "0xabcdef", "0x0123456789"]);
   });
 
   it("char_poll_every_4s", async () => {

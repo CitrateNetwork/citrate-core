@@ -543,6 +543,19 @@ describe("useStickToBottom: the first message in view keeps its place", () => {
     expect(l.top()).toBe(470);
   });
 
+  it("the_members_own_scroll_since_the_last_event_is_never_undone", () => {
+    const l = open();
+    boxes(l);
+    l.readAt(350);
+    // They scroll on, and a streamed chunk re-renders before that scroll's event is handled.
+    l.el.scrollTop = 250;
+    render({ conversation: "c1", ids: letters(10) });
+    expect(l.top()).toBe(250);
+    // The anchor was read again at the new place: later growth above is still corrected from it.
+    render({ conversation: "c1", ids: ["x1", ...letters(10)] });
+    expect(l.top()).toBe(350);
+  });
+
   it("a_control_marked_to_skip_is_never_the_anchor", () => {
     const l = open();
     boxes(l);
@@ -550,8 +563,8 @@ describe("useStickToBottom: the first message in view keeps its place", () => {
     // At the very top the first child is in view, but it is a control: the anchor is the next item.
     l.readAt(0);
     render({ conversation: "c1", ids: ["x1", "x2", ...letters(10)] });
-    // Two items were added above; the first child (the control) kept its own place in the list,
-    // so only an anchor below it shows the reader moved by 200 px.
+    // Two items were added above. Anchored on the control itself the view would not have been
+    // corrected; anchored on the item under it, the reader is moved down by their 200 px.
     expect(l.top()).toBe(200);
   });
 });

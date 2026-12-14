@@ -33,8 +33,10 @@ function mount() {
   host = document.createElement("div");
   document.body.appendChild(host);
   root = createRoot(host);
+  // One state for the whole test: a fresh one carries a new thread id, which is a new conversation.
+  const base = freshState("p1");
   const show = (chatMsgs: ChatMsg[]) => {
-    const s: AppState = { ...freshState("p1"), route: "journal", chatMsgs };
+    const s: AppState = { ...base, route: "journal", chatMsgs };
     act(() => root!.render(<Journal store={store} s={s} />));
   };
   show(first);
