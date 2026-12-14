@@ -78,7 +78,7 @@ describe("L1-WP20 agent identity surface", () => {
     expect(status("codex")).toBe("Not installed");
     // Each radio is described by its row's own sentence.
     const described = radio("goose").getAttribute("aria-describedby")!;
-    expect(host.querySelector(`#${described}`)?.textContent).toContain("Not on Windows yet");
+    expect(host.querySelector(`#${described}`)?.textContent).toContain("not on Windows yet");
   });
 
   it("says once that goose and Codex ask before they act", async () => {

@@ -46,13 +46,15 @@ export const HERMES_ID = "hermes";
 export const EXTERNAL_AGENT_SAFETY =
   "goose and Codex are in beta. Each one asks before it acts: changing a file, running a command or reaching the network waits for your approval on a card, one action at a time. Nothing is approved for you.";
 
-/** Core's reason without the leading "<Label>: " it writes for its own logs. */
+/** Core's reason, word for word, without the leading "<Label>: " it writes for its own logs. */
 export function plainReason(row: HarnessAvailabilityRow): string {
   const raw = (row.reason ?? "").trim();
   const lead = row.label + ": ";
-  const text = raw.startsWith(lead) ? raw.slice(lead.length) : raw;
-  return text ? text.charAt(0).toUpperCase() + text.slice(1) : "";
+  return raw.startsWith(lead) ? raw.slice(lead.length) : raw;
 }
+
+/** The sentence that carries core's reason. */
+const reported = (why: string) => `This build reports: ${why}.`;
 
 export function harnessAvailability(row: HarnessAvailabilityRow): HarnessAvailability {
   if (row.runnable === true) {
@@ -63,10 +65,10 @@ export function harnessAvailability(row: HarnessAvailabilityRow): HarnessAvailab
   }
   const why = plainReason(row);
   if ((row.reason ?? "").includes(CORE_WINDOWS_PHRASE)) {
-    return { state: "not_on_windows", status: "Not available on Windows yet", detail: why || "This agent does not run on Windows in this build." };
+    return { state: "not_on_windows", status: "Not available on Windows yet", detail: why ? reported(why) : "This agent does not run on Windows in this build." };
   }
   if (row.delivery !== "bundled") {
-    return { state: "not_installed", status: "Not installed", detail: why || "This agent is not part of this build and cannot be installed from it yet." };
+    return { state: "not_installed", status: "Not installed", detail: why ? reported(why) : "This agent is not part of this build and cannot be installed from it yet." };
   }
-  return { state: "unavailable", status: "Not available in this build", detail: why || "Core did not say why." };
+  return { state: "unavailable", status: "Not available in this build", detail: why ? reported(why) : "This build did not say why." };
 }

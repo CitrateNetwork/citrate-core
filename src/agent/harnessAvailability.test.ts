@@ -29,7 +29,7 @@ describe("harness availability (A-02)", () => {
     );
     expect(a.state).toBe("not_on_windows");
     expect(a.status).toBe("Not available on Windows yet");
-    expect(a.detail.startsWith("Not on Windows yet")).toBe(true);
+    expect(a.detail.startsWith("This build reports: not on Windows yet (")).toBe(true);
   });
 
   it("an agent that is not bundled is not installed", () => {
@@ -38,14 +38,14 @@ describe("harness availability (A-02)", () => {
     );
     expect(a.state).toBe("not_installed");
     expect(a.status).toBe("Not installed");
-    expect(a.detail).toContain("Not installable in this build");
+    expect(a.detail).toContain("not installable in this build");
   });
 
   it("a bundled agent core cannot start is not available, never ready", () => {
     const a = harnessAvailability(row({ runnable: false, reason: "goose: the bundled binary is missing (no goose-acp beside the app)" }));
     expect(a.state).toBe("unavailable");
     expect(a.status).toBe("Not available in this build");
-    expect(a.detail).toContain("The bundled binary is missing");
+    expect(a.detail).toContain("the bundled binary is missing");
   });
 
   it("a row with no reason still never reads as ready", () => {
@@ -57,8 +57,8 @@ describe("harness availability (A-02)", () => {
   });
 
   it("plainReason drops only core's own label prefix", () => {
-    expect(plainReason(row({ reason: "goose: the bundled binary is missing" }))).toBe("The bundled binary is missing");
-    expect(plainReason(row({ reason: "something else: detail" }))).toBe("Something else: detail");
+    expect(plainReason(row({ reason: "goose: the bundled binary is missing" }))).toBe("the bundled binary is missing");
+    expect(plainReason(row({ reason: "something else: detail" }))).toBe("something else: detail");
     expect(plainReason(row({ reason: null }))).toBe("");
   });
 
