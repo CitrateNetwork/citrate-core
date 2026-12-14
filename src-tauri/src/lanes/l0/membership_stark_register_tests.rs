@@ -609,19 +609,29 @@ fn a_refusal_says_whether_asking_again_can_change_it() {
         assert_eq!(stop_of(&e), None, "{e:?}");
     }
     // Through the status path, as the card's poll sees it: the sentence and the field together.
-    let r = status_coded(Some(OURS), |_| Err(CodedError::bare(AuthError::Unauthorized)))
-        .expect_err("refused");
+    let r = status_coded(Some(OURS), |_| {
+        Err(CodedError::bare(AuthError::Unauthorized))
+    })
+    .expect_err("refused");
     assert_eq!(r.stop, Some(Stop::SignIn));
     assert!(r.message.contains("Sign in again"), "{}", r.message);
-    let r = status_coded(Some(OURS), |_| Err(refused(429, "too_many_requests")))
-        .expect_err("refused");
+    let r =
+        status_coded(Some(OURS), |_| Err(refused(429, "too_many_requests"))).expect_err("refused");
     assert_eq!(r.stop, Some(Stop::RateLimit));
-    assert!(r.message.contains("Check again in an hour"), "{}", r.message);
+    assert!(
+        r.message.contains("Check again in an hour"),
+        "{}",
+        r.message
+    );
     // And through the register path.
     let r = register_coded(Some(OURS), |_, _| Err(refused(429, "too_many_requests")))
         .expect_err("refused");
     assert_eq!(r.stop, Some(Stop::RateLimit));
-    assert!(r.message.contains("Nothing was registered"), "{}", r.message);
+    assert!(
+        r.message.contains("Nothing was registered"),
+        "{}",
+        r.message
+    );
     // A malformed answer is not a reason to stop.
     let r = status_coded(Some(OURS), |_| Ok("{}".into())).expect_err("malformed");
     assert_eq!(r.stop, None);
@@ -639,7 +649,10 @@ fn a_refusal_reaches_the_card_as_a_sentence_and_a_stop_word() {
         })
     );
     let r = register_refusal(refused(429, "too_many_requests"), false);
-    assert_eq!(serde_json::to_value(&r).expect("json")["stop"], "rate-limit");
+    assert_eq!(
+        serde_json::to_value(&r).expect("json")["stop"],
+        "rate-limit"
+    );
     let r = register_refusal(refused(403, "client_not_permitted"), true);
     assert_eq!(
         serde_json::to_value(&r).expect("json")["stop"],

@@ -45,6 +45,7 @@ import {
 import {
   POLL_GAVE_UP,
   REGISTRATION_UNREAD,
+  canCheckAgain,
   canRegister,
   isWaiting,
   pollRegistration,
@@ -88,6 +89,10 @@ export interface StarkMembershipViewProps {
   pollGaveUp: boolean;
   /** The last read of the standing failed (the reason is in `error`). */
   registrationFailed: boolean;
+  /** The registration's own failure line (a refused or failed read or register), apart from `error`. */
+  registrationError?: string | null;
+  /** The poll stopped because asking again cannot help (sign-in ended, hourly limit). */
+  pollStopped?: boolean;
   attestor: string;
   onAttestor: (s: string) => void;
   onCreate: () => void;
@@ -127,10 +132,10 @@ export function StarkMembershipView(p: StarkMembershipViewProps) {
           <div style={note} data-testid="stark-registration-status">
             {p.registration ? p.registration.message : p.registrationFailed ? REGISTRATION_UNREAD : "Checking your registration with Citrate."}
           </div>
-          {!p.registration && p.registrationFailed && (
-            <button className="btn" disabled={p.busy} onClick={p.onCheckAgain} data-testid="stark-check-again">
-              Check again
-            </button>
+          {p.registrationError && (
+            <div style={{ ...note, color: "var(--warn)" }} data-testid="stark-registration-error">
+              {p.registrationError}
+            </div>
           )}
           {canRegister(p.registration) && (
             <>
@@ -143,20 +148,25 @@ export function StarkMembershipView(p: StarkMembershipViewProps) {
               </button>
             </>
           )}
-          {isWaiting(p.registration) && !p.pollGaveUp && (
+          {isWaiting(p.registration) && !p.pollGaveUp && !p.pollStopped && (
             <div style={note} data-testid="stark-registration-waiting">
               Core checks again every 30 seconds. You can leave this page; the registration continues on Citrate's side.
             </div>
           )}
-          {isWaiting(p.registration) && p.pollGaveUp && (
-            <>
-              <div style={{ ...note, color: "var(--warn)" }} data-testid="stark-registration-gave-up">
-                {POLL_GAVE_UP}
-              </div>
-              <button className="btn" disabled={p.busy} onClick={p.onCheckAgain} data-testid="stark-check-again">
-                Check again
-              </button>
-            </>
+          {isWaiting(p.registration) && p.pollGaveUp && !p.pollStopped && (
+            <div style={{ ...note, color: "var(--warn)" }} data-testid="stark-registration-gave-up">
+              {POLL_GAVE_UP}
+            </div>
+          )}
+          {isWaiting(p.registration) && p.pollStopped && (
+            <div style={note} data-testid="stark-registration-stopped">
+              Core has stopped checking by itself. Your registration continues on Citrate's side.
+            </div>
+          )}
+          {canCheckAgain(p.registration, p.registrationFailed, p.pollGaveUp || !!p.pollStopped) && (
+            <button className="btn" disabled={p.busy} onClick={p.onCheckAgain} data-testid="stark-check-again">
+              Check again
+            </button>
           )}
         </div>
       )}
@@ -280,6 +290,9 @@ export function StarkMembershipCard() {
   const [registration, setRegistration] = useState<RegistrationView | null>(null);
   const [pollGaveUp, setPollGaveUp] = useState(false);
   const [registrationFailed, setRegistrationFailed] = useState(false);
+  /** The registration's own failure line: a poll read clears this one, never the shared `error`. */
+  const [registrationError, setRegistrationError] = useState<string | null>(null);
+  const [pollStopped, setPollStopped] = useState(false);
   /** Bumped to start (or restart) the registration poll. */
   const [pollRun, setPollRun] = useState(0);
 
@@ -300,7 +313,7 @@ export function StarkMembershipCard() {
           } catch (e) {
             if (!live) return;
             setRegistrationFailed(true);
-            setError(message(e));
+            setRegistrationError(message(e));
           }
         }
         const acct = await loadPqAccount(io);
@@ -324,19 +337,25 @@ export function StarkMembershipCard() {
     if (pollRun === 0) return;
     let live = true;
     setPollGaveUp(false);
+    setPollStopped(false);
     (async () => {
       const io = await defaultStarkIo();
-      const { gaveUp } = await pollRegistration(
+      const { gaveUp, stopped } = await pollRegistration(
         () => starkRegistration(io),
         (r) => {
           setRegistration(r);
           setRegistrationFailed(false);
-          setError(null);
+          // Only the registration's own line: an unrelated error stays on the card.
+          setRegistrationError(null);
         },
-        { live: () => live, onError: (e) => live && setError(message(e)) },
+        { live: () => live, onError: (e) => live && setRegistrationError(message(e)) },
       );
-      if (live && gaveUp) setPollGaveUp(true);
-    })().catch((e) => live && setError(message(e)));
+      if (!live) return;
+      if (gaveUp) setPollGaveUp(true);
+      // Asking again cannot change the answer (sign-in ended, hourly limit): the reason is on
+      // the card and the member decides when to check again.
+      if (stopped) setPollStopped(true);
+    })().catch((e) => live && setRegistrationError(message(e)));
     return () => {
       live = false;
     };
@@ -389,11 +408,14 @@ export function StarkMembershipCard() {
       r = await starkRegistration(io);
     } catch (e) {
       setRegistrationFailed(true);
-      throw e;
+      setRegistrationError(message(e));
+      return;
     }
     setRegistrationFailed(false);
+    setRegistrationError(null);
     setRegistration(r);
     setPollGaveUp(false);
+    setPollStopped(false);
     if (isWaiting(r)) setPollRun((n) => n + 1);
   };
 
@@ -410,6 +432,8 @@ export function StarkMembershipCard() {
       registration={registration}
       pollGaveUp={pollGaveUp}
       registrationFailed={registrationFailed}
+      registrationError={registrationError}
+      pollStopped={pollStopped}
       attestor={attestor}
       onAttestor={setAttestor}
       onCreate={() =>
@@ -421,8 +445,17 @@ export function StarkMembershipCard() {
       }
       onRegister={() =>
         run(async () => {
-          const r = await registerStark(await defaultStarkIo());
+          let r: RegistrationView;
+          try {
+            r = await registerStark(await defaultStarkIo());
+          } catch (e) {
+            // The refusal (or "may or may not have been recorded") is the registration's own
+            // line; Check again stays on offer beside Register.
+            setRegistrationError(message(e));
+            return;
+          }
           setRegistrationFailed(false);
+          setRegistrationError(null);
           setRegistration(r);
           if (isWaiting(r)) setPollRun((n) => n + 1);
         })
