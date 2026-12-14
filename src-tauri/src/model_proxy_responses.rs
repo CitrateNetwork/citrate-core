@@ -15,6 +15,10 @@
 //! vendor's own Responses endpoint on its pinned host (`provider_openai.rs`); every other vendor
 //! gets its own wire from its adapter.
 //!
+//! A local model route (`RouteScope::LocalAgent`) is answered by the same translation
+//! ([`serve_with`]): `lanes::l1::local_forward` makes the call on the chat-completions wire every
+//! local server speaks, with no spend guard and no usage record (nothing leaves the device).
+//!
 //! A streamed answer is server-sent events typed as the Responses API types them; the final
 //! `response.completed` is written only after the call's usage end record is.
 
@@ -465,15 +469,38 @@ pub fn serve(
         Ok(r) => r,
         Err(m) => return write_json(out, 400, &error_body(&ProxyError::BadRequest(m))),
     };
+    serve_with(
+        model,
+        body,
+        req,
+        out,
+        &mut |req: ChatRequest, gone: Arc<AtomicBool>, on_text: &mut dyn FnMut(&str)| {
+            proxy.call_routed_until(token, req, conversation.clone(), gone, on_text)
+        },
+    )
+}
+
+/// One model call for [`serve_with`]: the translated request, the flag the server sets when the
+/// agent's socket breaks, and where text goes as it arrives.
+pub(crate) type ModelCall<'a> = &'a mut dyn FnMut(
+    ChatRequest,
+    Arc<AtomicBool>,
+    &mut dyn FnMut(&str),
+) -> Result<ChatResponse, ProxyError>;
+
+/// Answer one translated `/v1/responses` request (`req`, from [`from_responses_body`] of `body`)
+/// in the Responses shape, whoever makes the model call: the proxy's routed vendor call
+/// ([`serve`]) or a local model server (`lanes::l1::local_forward`).
+pub(crate) fn serve_with(
+    model: &str,
+    body: &Value,
+    req: ChatRequest,
+    out: &mut dyn Write,
+    call: ModelCall<'_>,
+) {
     let id = format!("resp_{:016x}", rand::random::<u64>());
     if !req.stream {
-        match proxy.call_routed_until(
-            token,
-            req,
-            conversation,
-            Arc::new(AtomicBool::new(false)),
-            &mut |_| {},
-        ) {
+        match call(req, Arc::new(AtomicBool::new(false)), &mut |_| {}) {
             Ok(mut r) => {
                 enforce_tool_policy(body, &mut r);
                 write_json(out, 200, &response_json(&id, model, &r))
@@ -485,7 +512,7 @@ pub fn serve(
     let mut st = StreamState::default();
     let (mut started, mut broken) = (false, false);
     let gone = Arc::new(AtomicBool::new(false));
-    let result = proxy.call_routed_until(token, req, conversation, gone.clone(), &mut |t| {
+    let result = call(req, gone.clone(), &mut |t| {
         if broken {
             return;
         }

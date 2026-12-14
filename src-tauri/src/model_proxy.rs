@@ -276,9 +276,22 @@ pub struct ProxyGrant {
 pub(crate) enum RouteScope {
     /// A vendor, the gateway or a confirmed custom endpoint, with the member's key.
     Cloud,
-    /// A local model server, with no key: only for an agent the ACP host spawned.
+    /// A local model server, for an agent the ACP host spawned. No stored key is read for it: a
+    /// member's endpoint is called with none, and Core's own server with the key Core gave it
+    /// when it started it ([`CoreLlamaLive`]).
     LocalAgent(LocalSource),
 }
+
+/// Core's own llama-server while it runs: its loopback port and the per-session key Core started
+/// it with (`serve::LlamaServerManager::live_key`). The key is Core's own state: it is in no file
+/// and no keychain, the agent never holds it, and the proxy sends it only to that port.
+pub(crate) struct CoreLlamaLive {
+    pub port: u16,
+    pub key: zeroize::Zeroizing<String>,
+}
+
+/// Answers [`CoreLlamaLive`] at each call, or `None` while the server is not running.
+pub(crate) type CoreLlamaSource = Arc<dyn Fn() -> Option<CoreLlamaLive> + Send + Sync>;
 
 /// The local server a `LocalAgent` route targets. Resolved again at every call, so an endpoint the
 /// member removes or edits, or a port Core takes over, stops the route.
@@ -366,6 +379,8 @@ pub struct ModelProxy {
     inner: Mutex<Inner>,
     routes: Mutex<HashMap<[u8; 32], RouteEntry>>,
     port: std::sync::atomic::AtomicU16,
+    /// Where Core's own llama-server is, asked at every call on a `LocalSource::CoreLlama` route.
+    core_llama: Mutex<Option<CoreLlamaSource>>,
 }
 
 /// A call that passed the guard and has its begin record written.
@@ -434,6 +449,7 @@ impl ModelProxy {
             inner: Mutex::new(Inner { guard, log }),
             routes: Mutex::new(HashMap::new()),
             port: std::sync::atomic::AtomicU16::new(0),
+            core_llama: Mutex::new(None),
         }
     }
 
@@ -1380,6 +1396,24 @@ impl ModelProxy {
 
     pub fn port(&self) -> u16 {
         self.port.load(std::sync::atomic::Ordering::SeqCst)
+    }
+
+    /// Tells the proxy how to ask for Core's own llama-server (set by whoever mints a
+    /// `LocalSource::CoreLlama` route, from the app's serve state).
+    pub(crate) fn set_core_llama(&self, source: CoreLlamaSource) {
+        *self.core_llama.lock().unwrap_or_else(|e| e.into_inner()) = Some(source);
+    }
+
+    /// Core's own llama-server right now: `None` when it is not running, or nothing has said
+    /// where it is. Asked at every call, so a server stopped since the route was minted is not
+    /// called and its key is not sent to whatever holds its port.
+    pub(crate) fn core_llama(&self) -> Option<CoreLlamaLive> {
+        let source = self
+            .core_llama
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .clone();
+        source.and_then(|f| f())
     }
 
     /// Mint a bearer bound to one provider, model and session. In-process only: no command

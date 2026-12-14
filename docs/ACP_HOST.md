@@ -96,17 +96,43 @@ HTTP sidecar loop and the existing fallbacks.
 | `agent_session_events` | The event log after a sequence number (wait at most 25 s). |
 | `agent_session_close` | Stops the agent, revokes the route, closes the worktree (kept, with its branch named, when it holds work). |
 
-What runs in this build: the bundled Hermes only (`hermes --acp`, the externalBin built from the
-`hermes-sidecar` commit in `release/components.json`; lock `delivery: "bundled"`). Its trust root
-is the app bundle's signature, the same as the HTTP sidecar Core runs from that file. The launch
-hashes the file when it is prepared and the host checks the hash again before the spawn. Every
-other agent waits on its signed component (L1-WP13) and is listed with that reason.
+What runs in a build is Core's launch table (`BUNDLED` in `src-tauri/src/lanes/l1/acp_chat.rs`):
+the agents whose lock row says `delivery: "bundled"` and whose files Core finds in its own bundle.
+Since 0.6.1 that is goose (`goose-acp`) and Codex (codex-acp on Core's bundled Node, driving the
+bundled `codex` CLI) on macOS and Linux. Hermes (`hermes --acp`) is in the table and is refused
+while the `HERMES_ACP_PARITY` flag is off, so chat with Hermes keeps its HTTP sidecar. On Windows
+goose and Codex do not run yet. A bundled agent's trust root is the app bundle's signature. The
+launch hashes its files when it is prepared and the host checks the hashes again before the spawn.
+Every other agent (Claude Agent among them) waits on its signed component (L1-WP13) and is listed
+with that reason.
 
-Hermes takes its route only from the launch environment: `CITRATE_ROUTE_BASE_URL` and
-`CITRATE_ROUTE_TOKEN` (from `launch_env`), `CITRATE_ROUTE_MODEL`, and the system prompt file named
-by `CITRATE_HERMES_ACP_PROMPT_FILE`, written in its own home. Each session gets its own route (the
-member's cloud model, or Core's llama-server with no key). The route is revoked when the session
-closes and when the agent exits.
+### The model route of a session
+
+Each session gets one route of its own, minted by Core's model proxy and revoked when the session
+closes and when the agent exits. The agent holds only the route token (`CITRATE_ROUTE_TOKEN` in
+its launch environment) and the proxy's loopback base URL. It never holds a vendor key or the
+local model server's key.
+
+| Agent | Wire | How it is told its route |
+|---|---|---|
+| Hermes | Chat Completions | launch environment only: `CITRATE_ROUTE_BASE_URL`, `CITRATE_ROUTE_TOKEN`, `CITRATE_ROUTE_MODEL`, and the system prompt file named by `CITRATE_HERMES_ACP_PROMPT_FILE`, written in its own home |
+| goose | Chat Completions | a provider file in its own home (`.goose/config/custom_providers/citrate.json`) that names the variable holding the token, never the token |
+| Codex | Responses | `CODEX_HOME/config.toml` in its own home: the `citrate` model provider with `env_key` naming the variable, never the token |
+| Claude Agent | Messages | not launchable in this build (not bundled) |
+
+Where a route's calls go (`src-tauri/src/model_proxy_http.rs`):
+
+- **A cloud route** (the member's chosen vendor model): the proxy's guarded call with the member's
+  key from the keychain. `/v1/chat/completions`, `/v1/responses` and `/v1/messages` are served.
+- **A local route** (`src-tauri/src/lanes/l1/local_forward.rs`): Core's own llama-server, or a
+  loopback endpoint the member confirmed. `/v1/chat/completions` is relayed. `/v1/responses` is
+  answered from the local server's chat wire (the request is translated, the answer goes back in
+  the Responses shape; adjacent system turns and adjacent user turns are joined, since a local
+  model's chat template may accept only one system turn and alternating turns). `/v1/messages` is
+  not served on a local route, and `agent_session_new` refuses such a session before it starts.
+  Core's llama-server takes a per-session key: the proxy presents it, only while the server Core
+  started is running, and only to that server's port. A member's endpoint is called with no key.
+  A stopped server answers 503 and is not called.
 
 Permission requests are decided by the HIC engine (L1-WP06). A request the engine asks the member
 about is shown in the chat on the Signature Ceremony's chainless card with the HIC banner. Only an
