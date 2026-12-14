@@ -38,6 +38,8 @@ case "${1:-}" in
     cache="$cache_base/tauri"
     umask 077
     mkdir -p "$cache"
+    tmp=""
+    trap '[ -z "$tmp" ] || rm -f "$tmp"' EXIT
     seen='|'
     while read -r target kind name expected url; do
       case "$target" in ''|\#*) continue ;; esac
@@ -52,17 +54,24 @@ case "${1:-}" in
       [[ "$url" == https://* ]] || fail "non-HTTPS helper URL: $name"
       path="$cache/$name"
       [ ! -L "$path" ] || fail "symlinked helper cache entry: $name"
+      # `verify` ends the shell it runs in when it refuses a file, so each check runs in its own
+      # subshell: a refusal here is an answer, and the cleanup below still happens.
       if [ -f "$path" ]; then
-        if verify "$kind" "$expected" "$path" 2>/dev/null; then continue; fi
+        if (verify "$kind" "$expected" "$path") 2>/dev/null; then continue; fi
+        printf 'appimage-tools: cached %s does not match its pin; fetching the pinned file again\n' "$name" >&2
       fi
       tmp="$(mktemp "$cache/.download.XXXXXX")"
       if ! curl --fail --location --silent --show-error --retry 2 --max-time 180 --output "$tmp" "$url"; then
-        rm -f "$tmp"
+        rm -f "$tmp"; tmp=""
         fail "download failed: $name"
       fi
-      verify "$kind" "$expected" "$tmp" || { rm -f "$tmp"; exit 1; }
+      if ! reason="$( (verify "$kind" "$expected" "$tmp") 2>&1 )"; then
+        rm -f "$tmp"; tmp=""
+        fail "download of $name refused (${reason#appimage-tools: }); the cache was not changed"
+      fi
       chmod 0755 "$tmp"
       mv -f "$tmp" "$path"
+      tmp=""
     done < "$PINS"
     for required in "AppRun-$arch" "linuxdeploy-$arch.AppImage" linuxdeploy-plugin-gtk.sh linuxdeploy-plugin-gstreamer.sh linuxdeploy-plugin-appimage.AppImage; do
       [[ "$seen" == *"|$required|"* ]] || fail "missing required helper pin: $required"
