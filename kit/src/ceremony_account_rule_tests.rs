@@ -136,3 +136,60 @@ fn account_rule_refusal_reads_as_not_submitted() {
         format!("not submitted: ceremony: {}", crate::pq_network::NOT_ON_NETWORK)
     );
 }
+
+// C1810-1: the rule is judged before the sender check, which reads the vault to derive the
+// wallet address. So on a locked vault, with a `from` named, the answer is still the network's,
+// and nothing in the vault is read for a transaction the network would not take.
+#[test]
+fn account_rule_refuses_before_the_vault_is_read_on_a_locked_vault() {
+    let _rule = crate::pq_network::rule_for_this_thread(ar_pq());
+    let (v, _p) = vault_with_wallet();
+    let c = SignatureCeremony::new();
+    let from = canonical_addr_lower();
+    v.lock();
+    for approve in [true, false] {
+        let view = c.request(tx_intent(&from, AR_OTHER, "0x1"));
+        let client = RpcClient::with_transport(MockRpc::new(vec![]));
+        let err = if approve {
+            c.approve_and_broadcast(&v, &client, &view.id, false, bcfg(1))
+                .expect_err("refused")
+        } else {
+            c.approve_and_sign(&v, &client, &view.id, false, 40204)
+                .map(|_| ())
+                .expect_err("refused")
+        };
+        assert_eq!(
+            err,
+            CeremonyError::NotOnNetwork(crate::pq_network::NOT_ON_NETWORK.to_string()),
+            "the network's answer comes first, not the vault's"
+        );
+        assert!(client.transport().requests.borrow().is_empty());
+    }
+    // Control: where the rule lets a transaction through, the locked vault is what answers.
+    let view = c.request(tx_intent(&from, AR_EP, "0x0"));
+    let client = RpcClient::with_transport(MockRpc::new(vec![]));
+    let err = c
+        .approve_and_sign(&v, &client, &view.id, false, 40204)
+        .map(|_| ())
+        .expect_err("the locked vault refuses");
+    assert!(
+        matches!(err, CeremonyError::NoWallet | CeremonyError::VaultLocked),
+        "{err:?}"
+    );
+}
+
+/// The source order holds it: the rule is checked before `wallet::address` in `sign_consumed`.
+#[test]
+fn account_rule_check_sits_above_the_sender_check_in_the_source() {
+    let src = include_str!("ceremony.rs");
+    let body = src
+        .split("fn sign_consumed<T: crate::rpc::RpcTransport>(")
+        .nth(1)
+        .expect("sign_consumed");
+    let rule = body
+        .find("crate::pq_network::check_transaction(")
+        .expect("the rule check");
+    let sender = body.find("wallet::address(vault)").expect("the sender check");
+    let network = body.find("rpc.verify_network(expected)").expect("K6");
+    assert!(rule < sender && sender < network);
+}
