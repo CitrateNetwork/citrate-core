@@ -26,6 +26,7 @@ import { bridge } from "../../bridge";
 import { Unavailable } from "../../bridge/types";
 import type { HistoryMsg } from "../../bridge/lanes/l4";
 import { emitGroupActivity, groupActivitySessionEpoch } from "../../surfaces/groups/groupActivity";
+import { inThread } from "../../surfaces/groups/groupEnvelope";
 import type { Group, GroupMember, GroupMessage, GroupRole } from "../../bridge/domains";
 
 export interface GroupsState {
@@ -63,6 +64,9 @@ export interface GroupsState {
   historyLoading: Record<string, boolean>;
   /** L4-WP22a: why a group could not be opened (its roster or mailbox read failed), by group. */
   openError: Record<string, string>;
+  /** L4-WP22b: ids of messages from other members that arrived in this session and were not read
+   *  yet, by group. Memory only: a restart or a sign-out starts with nothing marked unread. */
+  unread: Record<string, string[]>;
 }
 
 // Retained chat history lives on the member's own device (server-blind): the daemon DRAINS its mailbox
@@ -141,6 +145,7 @@ function mergeIntoHistory(groupId: string, incoming: GroupMessage[], opts: { sea
   // written back. A refusal is shown, and nothing falls back to localStorage.
   if (opts.seal !== false) {
     sealIntoStore(groupId, fresh);
+    noteUnread(groupId, fresh);
     // L4-WP20: a live message that mentions or answers me is activity (history read back is not).
     // After the seal is on its way, and contained: activity can never cost a drained message.
     try {
@@ -148,6 +153,56 @@ function mergeIntoHistory(groupId: string, incoming: GroupMessage[], opts: { sea
     } catch {
       /* activity is best effort; the history above is what must not be lost */
     }
+  }
+}
+
+/** How many unread ids one group keeps (the memory window of its history). */
+const UNREAD_CAP = HISTORY_CAP;
+
+/** L4-WP22b: messages that just arrived from other members are unread until the member reads the
+ *  group (`markGroupRead`). Control messages are never shown, so they are never counted. */
+function noteUnread(groupId: string, fresh: GroupMessage[]): void {
+  const me = (selfAddrCache ?? "").toLowerCase();
+  const ids = fresh.filter((m) => inThread(m) && m.sender.toLowerCase() !== me).map((m) => m.id);
+  if (!ids.length) return;
+  groupsSlice.set((s) => {
+    const had = s.unread[groupId] ?? [];
+    const known = new Set(had);
+    const next = [...had, ...ids.filter((id) => !known.has(id))];
+    return { unread: { ...s.unread, [groupId]: next.slice(Math.max(0, next.length - UNREAD_CAP)) } };
+  });
+}
+
+/** The member read this group: nothing in it is unread. */
+export function markGroupRead(groupId: string): void {
+  groupsSlice.set((s) => {
+    if (!s.unread[groupId]) return {};
+    const unread = { ...s.unread };
+    delete unread[groupId];
+    return { unread };
+  });
+}
+
+/** How many messages in `groupId` are unread. */
+export const unreadCount = (s: Pick<GroupsState, "unread">, groupId: string): number => s.unread[groupId]?.length ?? 0;
+
+/**
+ * L4-WP22b: read the mailbox of a group that is not open, so its new messages and mentions show
+ * without the member opening it. Only where what is read can be kept: reading a mailbox takes the
+ * messages out of it, so a group whose sealed history is not readable on this device is left for
+ * the member to open. A failed read says nothing (the group says so itself when it is opened).
+ */
+export async function drainInBackground(groupId: string): Promise<"read" | "skipped" | "failed"> {
+  const s = groupsSlice.get();
+  if (s.historyNote !== null || !s.historyLoaded[groupId] || s.historyLoading[groupId]) return "skipped";
+  const activityEpoch = groupActivitySessionEpoch();
+  try {
+    const drained = await bridge.groups.messages(groupId);
+    if (activityEpoch !== groupActivitySessionEpoch()) return "skipped";
+    mergeIntoHistory(groupId, drained);
+    return "read";
+  } catch {
+    return "failed";
   }
 }
 
@@ -298,7 +353,7 @@ export async function eraseAllGroupHistory(): Promise<void> {
   } catch {
     /* storage unavailable: nothing was kept there */
   }
-  groupsSlice.set({ history: {}, messages: [], historyLoaded: {}, historyLoading: {}, historyNote: null, legacyImport: "done" });
+  groupsSlice.set({ history: {}, messages: [], historyLoaded: {}, historyLoading: {}, unread: {}, historyNote: null, legacyImport: "done" });
   // A legacy import or an append already on its way lands first, so no file outlives the erase.
   await Promise.allSettled([legacyRun, ...appending]);
   await bridge.conversations.historyErase(null);
@@ -336,6 +391,7 @@ const initial: GroupsState = {
   legacyImport: "unchecked",
   historyLoading: {},
   openError: {},
+  unread: {},
 };
 
 export const groupsSlice = createSlice<GroupsState>(initial);

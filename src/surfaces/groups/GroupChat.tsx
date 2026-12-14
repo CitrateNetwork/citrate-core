@@ -22,6 +22,9 @@
 //                              roster role is owner or admin (groupPins.ts)
 //   rounds                     address book + eth_getCode through fl/groupRoundsLedger.ts
 //   invites                    invites.rs (HaveAnInvite, InvitePanel)
+//   unread (0.6.2)             the slice's `unread`: messages from other members that arrived in
+//                              this session (the open group's 4 s read, the other groups' 20 s
+//                              read) and were not read yet; memory only
 //   composer states (0.6.2)    the send's own result (a draft stays until the relay took the
 //                              message, and comes with the reason when it did not), the relay link
 //                              from the comms daemon (relayState.ts), and the slice's historyLoading
@@ -39,7 +42,7 @@ import { ingestControlMessages } from "./commsLinkMessages";
 import { ingestDeviceLinkMessages, isDeviceLinkMessage } from "../../fleet/deviceLinkShare";
 import { HaveAnInvite } from "../HaveAnInvite";
 import { RelayStatusChip } from "../RelayStatusChip";
-import { groupsSlice, refreshGroups, selectGroup, reloadMessages, sendMessageTo, groupLabel, mySendAddress, plainText } from "../../shell/slices/groups";
+import { groupsSlice, refreshGroups, selectGroup, reloadMessages, sendMessageTo, groupLabel, mySendAddress, plainText, drainInBackground, markGroupRead, unreadCount } from "../../shell/slices/groups";
 import { encodeReply, lastLine, messageRef, roleOf, threadModel, type ThreadItem } from "./groupEnvelope";
 import { itemKey, olderFloor, oldestFirst, pageFrom } from "./groupThreadView";
 import { JumpToLatest, newMessagesLabel, useStickToBottom } from "../../components/chatLayoutFollow";
@@ -95,6 +98,14 @@ export const HISTORY_LOADING = "Reading this group's history on this device.";
 /** A send the relay did not take: the reason, and where the member's words are. */
 export const notSent = (reason: string): string => `Not sent: ${reason}. Your message is still in the box.`;
 export const replyNotSent = (reason: string): string => `Reply not sent: ${reason}. Your reply is still in the box.`;
+/** L4-WP22b: the other groups' mailboxes are read this often while the Groups board is open. */
+export const BACKGROUND_DRAIN_MS = 20_000;
+/** The most a group's unread count shows. */
+export const UNREAD_SHOWN_CAP = 99;
+export const unreadShown = (n: number): string => (n > UNREAD_SHOWN_CAP ? `${UNREAD_SHOWN_CAP}+` : String(n));
+export const unreadLabel = (n: number): string => `${unreadShown(n)} unread ${n === 1 ? "message" : "messages"}`;
+/** The line in the thread above the first message that arrived since the member last read it. */
+export const NEW_SINCE_LINE = "New since you last read this group";
 export const notOpened = (reason: string): string => `This group could not be opened: ${reason}.`;
 
 /** A failure as a clause: its message without the full stop or space it ended on. */
@@ -216,6 +227,7 @@ function GroupChatBoard({ store, s, view = "groups", rounds }: GroupChatProps & 
     setReplyError(null);
     setOpen({});
     setFloor(null);
+    setNewSince(null);
     setBusyNote(null);
     setDropNote(null);
     setReplacing(null);
@@ -278,6 +290,34 @@ function GroupChatBoard({ store, s, view = "groups", rounds }: GroupChatProps & 
     const t = setInterval(() => void reloadMessages(id), 4000);
     return () => clearInterval(t);
   }, [selected?.id]);
+
+  // L4-WP22b: the other groups' mailboxes, one at a time and far less often than the open one, so
+  // an unread count and a mention show without opening each group. The slice skips a group whose
+  // sealed history cannot be read here (what a mailbox hands over must have somewhere to be kept).
+  const otherIds = st.groups.filter((g) => g.id !== st.selectedId).map((g) => g.id).join("\u0000");
+  useEffect(() => {
+    if (!otherIds) return;
+    const ids = otherIds.split("\u0000");
+    let on = true;
+    let sweeping = false;
+    const sweep = async () => {
+      if (sweeping) return;
+      sweeping = true;
+      try {
+        for (const id of ids) {
+          if (!on) return;
+          await drainInBackground(id);
+        }
+      } finally {
+        sweeping = false;
+      }
+    };
+    const t = setInterval(() => void sweep(), BACKGROUND_DRAIN_MS);
+    return () => {
+      on = false;
+      clearInterval(t);
+    };
+  }, [otherIds]);
 
   // Presence and the peer count come from the group's cluster. A failed read is "—" with its reason.
   useEffect(() => {
@@ -447,6 +487,31 @@ function GroupChatBoard({ store, s, view = "groups", rounds }: GroupChatProps & 
     focusAfterJump: () => (readOnly ? null : composer.current),
   });
   const scrollEl = useRef<HTMLDivElement | null>(null);
+  // L4-WP22b: what was unread when this group was opened stays marked by a line in the thread
+  // until the member opens another group; the count in the list clears once they are at the
+  // newest message with the window in view.
+  const [newSince, setNewSince] = useState<{ gid: string; ids: ReadonlySet<string> } | null>(null);
+  useEffect(() => {
+    const ids = gid ? groupsSlice.get().unread[gid] ?? [] : [];
+    setNewSince(gid && ids.length > 0 ? { gid, ids: new Set(ids) } : null);
+  }, [gid]);
+  const unreadHere = gid ? unreadCount(st, gid) : 0;
+  const [inView, setInView] = useState(() => typeof document === "undefined" || document.visibilityState !== "hidden");
+  useEffect(() => {
+    const see = () => setInView(document.visibilityState !== "hidden");
+    document.addEventListener("visibilitychange", see);
+    return () => document.removeEventListener("visibilitychange", see);
+  }, []);
+  useEffect(() => {
+    if (gid && view === "groups" && unreadHere > 0 && stick.pinned && inView) markGroupRead(gid);
+  }, [gid, view, unreadHere, stick.pinned, inView]);
+  // The first shown message that was unread at open: the line goes above it.
+  const newSinceKey = useMemo(() => {
+    if (!newSince || newSince.gid !== gid) return null;
+    const refs = new Set(st.messages.filter((m) => newSince.ids.has(m.id)).map((m) => messageRef(m.groupId, m.sender, m.body)));
+    const first = page.items.find((t) => refs.has(t.ref));
+    return first ? itemKey(first) : null;
+  }, [newSince, gid, st.messages, page]);
   const stickRef = stick.ref;
   const threadScrollRef = useCallback(
     (el: HTMLDivElement | null) => {
@@ -818,6 +883,7 @@ function GroupChatBoard({ store, s, view = "groups", rounds }: GroupChatProps & 
             const name = groupLabel(st, g);
             const cur = g.id === st.selectedId && view === "groups";
             const last = lastLine(st.history[g.id] ?? []);
+            const unreadN = unreadCount(st, g.id);
             return (
               <button
                 key={g.id}
@@ -833,6 +899,14 @@ function GroupChatBoard({ store, s, view = "groups", rounds }: GroupChatProps & 
                   <span style={{ fontSize: 13, fontWeight: 500, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>{name}</span>
                   {last && <span className="grp-faint" style={{ overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>{last}</span>}
                 </span>
+                {unreadN > 0 && !(cur && stick.pinned && inView) && (
+                  // The count for the eye, the sentence for a screen reader (it is part of the
+                  // button's name).
+                  <span className="grp-unread" data-testid="group-unread" data-group={g.id}>
+                    <span aria-hidden="true">{unreadShown(unreadN)}</span>
+                    <span className="sr-only">{unreadLabel(unreadN)}</span>
+                  </span>
+                )}
               </button>
             );
           })}
@@ -934,11 +1008,20 @@ function GroupChatBoard({ store, s, view = "groups", rounds }: GroupChatProps & 
                   </p>
                 )
               ) : (
-                page.items.map((item) => (
-                  <MessageBoundary key={item.ref} raw={item.text}>
-                    <Deferred render={() => renderItem(item)} />
-                  </MessageBoundary>
-                ))
+                page.items.flatMap((item) => {
+                  const row = (
+                    <MessageBoundary key={item.ref} raw={item.text}>
+                      <Deferred render={() => renderItem(item)} />
+                    </MessageBoundary>
+                  );
+                  if (itemKey(item) !== newSinceKey) return [row];
+                  return [
+                    <div key="new-since" className="grp-new-since" role="separator" aria-label={NEW_SINCE_LINE} data-testid="group-new-since">
+                      <span aria-hidden="true">{NEW_SINCE_LINE}</span>
+                    </div>,
+                    row,
+                  ];
+                })
               )}
             </div>
             <JumpToLatest show={!stick.pinned} unseen={stick.unseen} onJump={stick.jump} testId="group-jump-latest" />
