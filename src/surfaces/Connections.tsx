@@ -49,6 +49,25 @@ const SAAS: { id: string; name: string; scope: string }[] = [
   { id: "gmail", name: "Gmail", scope: "read + draft (never send without approval)" },
 ];
 
+// A section of the screen. Declared at module scope on purpose: a component declared inside
+// `Connections` would be a new component on every render, and React would then unmount and
+// remount everything under it (the connections list would re-read and drop an open confirmation).
+function Section({ title, flag, children }: { title: string; flag?: string; children: React.ReactNode }) {
+  return (
+    <div style={{ display: "flex", flexDirection: "column", gap: 12 }}>
+      <div style={{ display: "flex", alignItems: "center", gap: 10 }}>
+        <span className="eyebrow">{title}</span>
+        {flag && (
+          <span className="mono" style={{ fontSize: 9, letterSpacing: ".1em", textTransform: "uppercase", padding: "2px 8px", borderRadius: 999, border: "1px solid var(--warn)", color: "var(--warn)", background: "var(--warn-bg)" }}>
+            {flag}
+          </span>
+        )}
+      </div>
+      {children}
+    </div>
+  );
+}
+
 export function Connections({ store }: SurfaceProps) {
   const [links, setLinks] = useState<LinkedIdentity[]>([]);
   const [linkBusy, setLinkBusy] = useState<string | null>(null);
@@ -100,20 +119,6 @@ export function Connections({ store }: SurfaceProps) {
       store.toast(e instanceof Error ? e.message : String(e));
     }
   };
-
-  const Section = ({ title, flag, children }: { title: string; flag?: string; children: React.ReactNode }) => (
-    <div style={{ display: "flex", flexDirection: "column", gap: 12 }}>
-      <div style={{ display: "flex", alignItems: "center", gap: 10 }}>
-        <span className="eyebrow">{title}</span>
-        {flag && (
-          <span className="mono" style={{ fontSize: 9, letterSpacing: ".1em", textTransform: "uppercase", padding: "2px 8px", borderRadius: 999, border: "1px solid var(--warn)", color: "var(--warn)", background: "var(--warn-bg)" }}>
-            {flag}
-          </span>
-        )}
-      </div>
-      {children}
-    </div>
-  );
 
   return (
     <div style={{ padding: "20px 26px 24px", display: "flex", flexDirection: "column", gap: 16, maxWidth: 880 }}>
