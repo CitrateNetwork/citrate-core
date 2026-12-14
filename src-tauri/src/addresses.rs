@@ -598,11 +598,11 @@ mod tests {
             .map(|v| v.as_str().expect("address string"))
             .collect();
         // 12 + FLRoundVerifier and DatasetRegistry: the app book carries every FL contract the
-        // profile's flCodePins pin (lead 2026-12-11).
+        // profile's flCodePins pin (lead 2026-12-11). + NodeGrantPool (L0-WP26b): the node grant.
         assert_eq!(
             all.len(),
-            14,
-            "the TOK1B book pins 14 contracts for this app"
+            15,
+            "the TOK1B book pins 15 contracts for this app"
         );
         for i in 0..all.len() {
             for j in (i + 1)..all.len() {

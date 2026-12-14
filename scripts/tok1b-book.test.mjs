@@ -39,6 +39,7 @@ const TOK1B_REQUIRED = {
   EntryPoint: addr("e1"),
   Paymaster: addr("b1"),
   ModelRegistry: addr("08"),
+  NodeGrantPool: addr("b5"),
 };
 const TOK1B_OPTIONAL = { WorkMarket: addr("71"), FederatedRoundLedger: addr("72"), InferenceRouter: addr("a6"), AgentSBT: addr("a7") };
 const tok1bBook = (over = {}, contracts = { ...TOK1B_REQUIRED, ...TOK1B_OPTIONAL, Treasury: addr("5a"), SbtGovernor: addr("5b") }) => ({
