@@ -622,7 +622,8 @@ fn the_per_op_gas_cap_is_the_sponsors() {
 #[test]
 fn realistic_estimates_under_the_cap_keep_their_full_margins() {
     // C3's realistic estimate: pre-verification 10.2M, call 7M, verification 2M.
-    let (v, c, p) = clamp_to_op_cap(2_000_000, 7_000_000, 10_200_000, PM_GAS).expect("fits");
+    let (v, c, p) =
+        clamp_to_op_cap(OpKind::Mint, 2_000_000, 7_000_000, 10_200_000, PM_GAS).expect("fits");
     assert_eq!((v, c, p), (2_600_000, 8_400_000, 11_220_000));
     assert!(v + c + p + PM_GAS <= MAX_OP_GAS);
 }
@@ -633,7 +634,7 @@ fn rehearsal_sized_estimates_are_clamped_to_the_cap_never_below_the_estimate() {
     // Full margins would declare 24.55M; the headroom goes to pre-verification, then call, then
     // verification.
     let (ev, ec, ep) = (2_500_000u128, 7_500_000u128, 11_000_000u128);
-    let (v, c, p) = clamp_to_op_cap(ev, ec, ep, PM_GAS).expect("clamped");
+    let (v, c, p) = clamp_to_op_cap(OpKind::Mint, ev, ec, ep, PM_GAS).expect("clamped");
     assert_eq!(v + c + p + PM_GAS, MAX_OP_GAS, "the whole cap, no more");
     assert!(
         v >= ev && c >= ec && p >= ep,
@@ -646,12 +647,14 @@ fn rehearsal_sized_estimates_are_clamped_to_the_cap_never_below_the_estimate() {
 
 #[test]
 fn a_bare_estimate_over_the_cap_is_refused_up_front() {
-    let e = clamp_to_op_cap(3_000_000, 9_000_000, 11_500_000, 600_000).expect_err("over");
+    let e =
+        clamp_to_op_cap(OpKind::Mint, 3_000_000, 9_000_000, 11_500_000, 600_000).expect_err("over");
     assert!(e.contains("24,000,000"), "{e}");
     assert!(e.contains("24,100,000"), "{e}");
     assert!(e.contains("nothing was signed or sent"), "{e}");
     // Exactly at the cap with no margin left is still sendable.
-    let (v, c, p) = clamp_to_op_cap(2_000_000, 9_000_000, 12_800_000, PM_GAS).expect("at the cap");
+    let (v, c, p) = clamp_to_op_cap(OpKind::Mint, 2_000_000, 9_000_000, 12_800_000, PM_GAS)
+        .expect("at the cap");
     assert_eq!((v, c, p), (2_000_000, 9_000_000, 12_800_000));
 }
 
@@ -827,4 +830,20 @@ fn the_bundler_client_puts_the_creation_proof_on_the_request() {
     // The fake answers eth_estimateUserOperationGas only; the header is what is checked here.
     let _ = bundler.estimate_gas_for(&op, &stack, Some(&[0xab, 0xcd]));
     assert_eq!(svc.seen.borrow()[0].1["_creation"], json!("0xabcd"));
+}
+
+#[test]
+fn the_gas_cap_refusal_names_the_operation_it_refuses() {
+    // SEND-FIX B7: a send or a contract call over the cap was told "this mint needs ...".
+    for (kind, word) in [
+        (OpKind::Mint, "this mint needs"),
+        (OpKind::Send, "this send needs"),
+        (OpKind::Call, "this call needs"),
+    ] {
+        let e = clamp_to_op_cap(kind, 3_000_000, 9_000_000, 11_500_000, 600_000).expect_err("over");
+        assert!(e.contains(word), "{e}");
+        if kind != OpKind::Mint {
+            assert!(!e.contains("mint"), "{e}");
+        }
+    }
 }

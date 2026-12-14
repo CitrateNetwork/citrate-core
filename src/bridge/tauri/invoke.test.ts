@@ -57,3 +57,20 @@ describe("HUP-S0.1b deadlines for the newly-async signing and stop commands", ()
     }
   });
 });
+
+describe("SEND-FIX (LASTWORK F-11) deadlines for member-account operations", () => {
+  it("a submit outlives the bundler's 60 s send bound (a webview timeout mid-send would report a sent call as failed)", () => {
+    expect(deadlineFor("pq_call_submit")).toBeGreaterThan(60_000);
+    expect(deadlineFor("membership_pq_mint_submit")).toBeGreaterThan(60_000);
+    expect(deadlineFor("membership_pq_bind_submit")).toBeGreaterThan(60_000);
+  });
+  it("a prepare outlives the sponsor and bundler bounds it runs inside", () => {
+    // entry points 60 s + stub 30 s + estimate 60 s + sponsor signature 30 s
+    expect(deadlineFor("pq_call_prepare")).toBeGreaterThan(180_000);
+    expect(deadlineFor("membership_pq_mint_prepare")).toBeGreaterThan(180_000);
+  });
+  it("reads keep a bound above their Rust-side timeout", () => {
+    expect(deadlineFor("pq_call_status")).toBeGreaterThan(10_000);
+    expect(deadlineFor("pq_call_account")).toBeGreaterThan(INVOKE_TIMEOUT_MS);
+  });
+});

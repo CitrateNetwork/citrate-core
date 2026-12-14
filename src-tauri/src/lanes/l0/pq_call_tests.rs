@@ -3,7 +3,7 @@
 //! The chain, the sponsor and the bundler are test doubles that record what they were asked, so
 //! every refusal is shown to happen before any service is asked (nothing signed or sent).
 
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
 use std::time::Duration;
 
@@ -35,6 +35,10 @@ struct Chain {
     code: HashMap<String, Vec<u8>>,
     balance: HashMap<String, u128>,
     seen: RefCell<Vec<String>>,
+    /// `EntryPoint.getNonce` of every account.
+    nonce: Cell<u64>,
+    /// The nonce read fails (the chain does not answer).
+    nonce_down: Cell<bool>,
 }
 
 impl Chain {
@@ -43,6 +47,8 @@ impl Chain {
             code: HashMap::new(),
             balance: HashMap::new(),
             seen: RefCell::new(vec![]),
+            nonce: Cell::new(5),
+            nonce_down: Cell::new(false),
         }
     }
     fn with_code(mut self, at: &[u8; 20], code: Vec<u8>) -> Self {
@@ -76,7 +82,10 @@ impl RpcTransport for Chain {
             "eth_call" => {
                 let data = body["params"][0]["data"].as_str().unwrap_or_default();
                 assert!(data.starts_with("0x35567e1a"), "getNonce only");
-                json!(format!("0x{:064x}", 5))
+                if self.nonce_down.get() {
+                    return Err(crate::rpc::RpcError::Transport("down".into()));
+                }
+                json!(format!("0x{:064x}", self.nonce.get()))
             }
             other => panic!("unexpected {other}"),
         };
@@ -88,6 +97,16 @@ impl RpcTransport for Chain {
 struct Services {
     seen: RefCell<Vec<(String, Value)>>,
     receipt: Value,
+    /// A JSON-RPC error a method answers with: method -> (code, message).
+    refuse: HashMap<String, (i64, String)>,
+    /// A method whose answer never arrives (the transport fails).
+    lost: Vec<String>,
+    /// The bundler's gas estimate.
+    estimate: Value,
+    /// What `pm_getPaymasterData` signs (`0x` hex).
+    paymaster_data: String,
+    /// The hash `eth_sendUserOperation` answers with.
+    accepts_as: String,
 }
 
 impl Services {
@@ -95,7 +114,27 @@ impl Services {
         Self {
             seen: RefCell::new(vec![]),
             receipt: Value::Null,
+            refuse: HashMap::new(),
+            lost: vec![],
+            estimate: json!({
+                "preVerificationGas": "0x64",
+                "verificationGasLimit": "0x3e8",
+                "callGasLimit": "0x2710",
+            }),
+            paymaster_data: "0x5150".into(),
+            accepts_as: format!("0x{}", "42".repeat(32)),
         }
+    }
+    fn refusing(mut self, method: &str, code: i64, message: &str) -> Self {
+        self.refuse.insert(method.into(), (code, message.into()));
+        self
+    }
+    fn losing(mut self, method: &str) -> Self {
+        self.lost.push(method.into());
+        self
+    }
+    fn count(&self, method: &str) -> usize {
+        self.methods().iter().filter(|m| *m == method).count()
     }
     fn methods(&self) -> Vec<String> {
         self.seen
@@ -124,16 +163,21 @@ impl JsonRpcPost for &Services {
                 "paymasterPostOpGasLimit": "0x0",
             })
         };
-        let result = match req["method"].as_str().unwrap_or_default() {
+        let method = req["method"].as_str().unwrap_or_default();
+        if self.lost.iter().any(|m| m == method) {
+            return Err("connection reset".into());
+        }
+        if let Some((code, message)) = self.refuse.get(method) {
+            let out = json!({ "jsonrpc": "2.0", "id": req["id"], "error": { "code": code, "message": message } });
+            return Ok((200, serde_json::to_vec(&out).expect("json")));
+        }
+        let result = match method {
             "eth_supportedEntryPoints" => json!([format!("0x{}", "e0".repeat(20))]),
             "pm_getPaymasterStubData" => pm("0x00"),
-            "pm_getPaymasterData" => pm("0x5150"),
-            "eth_estimateUserOperationGas" => json!({
-                "preVerificationGas": "0x64",
-                "verificationGasLimit": "0x3e8",
-                "callGasLimit": "0x2710",
-            }),
+            "pm_getPaymasterData" => pm(&self.paymaster_data),
+            "eth_estimateUserOperationGas" => self.estimate.clone(),
             "eth_getUserOperationReceipt" => self.receipt.clone(),
+            "eth_sendUserOperation" => json!(self.accepts_as),
             other => panic!("unexpected {other}"),
         };
         let out = json!({ "jsonrpc": "2.0", "id": req["id"], "result": result });
@@ -160,7 +204,17 @@ const FRIEND: [u8; 20] = [0xf1; 20];
 const CONTRACT: [u8; 20] = [0xc0; 20];
 
 fn run(m: &Member, chain: Chain, req: &CallRequest) -> (Result<PreparedOp, String>, Vec<String>) {
-    let svc = Services::new();
+    let (out, asked) = run_with(m, chain, Services::new(), req);
+    (out.map_err(|e| e.message), asked)
+}
+
+/// [`run`] against chosen services, with the whole refusal (sentence and detail).
+fn run_with(
+    m: &Member,
+    chain: Chain,
+    svc: Services,
+    req: &CallRequest,
+) -> (Result<PreparedOp, CallRefusal>, Vec<String>) {
     let s = stack();
     let sponsor = AaClient::new(&svc, s.sponsor_url.clone(), Service::Sponsor);
     let bundler = AaClient::new(&svc, s.bundler_url.clone(), Service::Bundler);
@@ -232,7 +286,10 @@ fn a_recipient_with_no_code_is_refused_before_any_service_is_asked() {
         .with_balance(&m.account.address, 10_000);
     let (out, asked) = run(&m, chain, &transfer(FRIEND, 1000));
     let e = out.unwrap_err();
-    assert!(e.contains("has no code"), "{e}");
+    assert!(
+        e.contains("has not set up a member account on this network yet"),
+        "{e}"
+    );
     assert!(e.contains("Nothing was signed or sent"), "{e}");
     assert!(asked.is_empty(), "no sponsor or bundler call: {asked:?}");
 }
@@ -247,7 +304,9 @@ fn a_contract_call_to_an_address_with_no_code_is_refused_too() {
         data: vec![0x3c, 0xcf, 0xd6, 0x0b],
     };
     let (out, asked) = run(&m, chain, &req);
-    assert!(out.unwrap_err().contains("has no code"));
+    assert!(out
+        .unwrap_err()
+        .contains("is not a contract on this network"));
     assert!(asked.is_empty());
 }
 
@@ -393,7 +452,10 @@ fn a_bundler_without_the_networks_entry_point_is_refused_before_the_sponsor() {
         m.key.public_key(),
         &transfer(FRIEND, 5),
     );
-    assert!(out.unwrap_err().contains("Nothing was signed or sent"));
+    assert!(out
+        .unwrap_err()
+        .message
+        .contains("Nothing was signed or sent"));
     assert_eq!(*svc.0.borrow(), ["eth_supportedEntryPoints"]);
 }
 
@@ -420,6 +482,9 @@ fn pending_call(created: Instant) -> PendingCall {
         account: m.account,
         stack: stack(),
         created,
+        to: a(&FRIEND),
+        value_wei: "1500000000000000000".into(),
+        transfer: true,
     }
 }
 
@@ -496,25 +561,6 @@ fn the_status_reads_the_bundlers_receipt() {
 }
 
 #[test]
-fn a_lost_bundler_answer_says_the_call_may_have_gone_out() {
-    let h = [0x42; 32];
-    let refused = send_error(
-        AaError::Rpc {
-            service: Service::Bundler,
-            code: -32602,
-            message: "bad".into(),
-            retry_after_sec: None,
-        },
-        &h,
-    );
-    assert!(refused.contains("Nothing is on chain"));
-    let lost = send_error(AaError::Unreachable(Service::Bundler, "reset".into()), &h);
-    assert!(
-        lost.contains("may have been accepted") && lost.contains(&format!("0x{}", "42".repeat(32)))
-    );
-}
-
-#[test]
 fn the_sponsors_member_refusals_read_as_one_plain_sentence() {
     let rpc = |reason: &str| AaError::Rpc {
         service: Service::Sponsor,
@@ -549,5 +595,669 @@ fn the_commands_are_registered_and_permitted() {
             "{c} registered"
         );
         assert!(toml.contains(&format!("\"{c}\"")), "{c} permitted");
+    }
+}
+
+// ------------------------------------------------------------------------------ SEND-FIX B4, B7, B8
+
+fn funded(m: &Member) -> Chain {
+    Chain::new()
+        .with_code(&FRIEND, clone_code())
+        .with_code(&m.account.address, clone_code())
+        .with_balance(&m.account.address, 10_000)
+}
+
+#[test]
+fn a_send_to_an_address_with_no_member_account_says_what_is_true() {
+    let m = member();
+    let chain = Chain::new()
+        .with_code(&m.account.address, clone_code())
+        .with_balance(&m.account.address, 10_000);
+    let (out, asked) = run_with(&m, chain, Services::new(), &transfer(FRIEND, 1000));
+    let e = out.unwrap_err();
+    assert!(
+        e.message
+            .contains("has not set up a member account on this network yet"),
+        "{e}"
+    );
+    assert!(e.message.contains("finish their membership"), "{e}");
+    // The old text sent the sender to ask for an address they already had.
+    assert!(!e.message.contains("has no code"), "{e}");
+    assert!(
+        !e.message
+            .contains("Ask the recipient for their member account address"),
+        "{e}"
+    );
+    assert!(!e.message.contains("E-6"), "{e}");
+    assert_eq!(e.detail, None);
+    assert!(asked.is_empty());
+}
+
+#[test]
+fn a_send_over_the_gas_cap_is_called_a_send_and_a_call_a_call() {
+    let m = member();
+    let over = || {
+        let mut svc = Services::new();
+        svc.estimate = json!({
+            "preVerificationGas": "0x64",
+            "verificationGasLimit": "0x3e8",
+            // 30,000,000: over the 24,000,000 per-operation cap on its own.
+            "callGasLimit": "0x1c9c380",
+        });
+        svc
+    };
+    let (out, _) = run_with(&m, funded(&m), over(), &transfer(FRIEND, 1000));
+    let e = out.unwrap_err();
+    assert!(e.message.contains("this send needs"), "{e}");
+    assert!(!e.message.contains("mint"), "{e}");
+    assert_eq!(
+        e.message
+            .to_lowercase()
+            .matches("nothing was signed or sent")
+            .count(),
+        1,
+        "{e}"
+    );
+
+    let chain = funded(&m).with_code(&CONTRACT, vec![0x60, 0x80]);
+    let call = CallRequest {
+        to: CONTRACT,
+        value: 0,
+        data: vec![0x3c, 0xcf, 0xd6, 0x0b],
+    };
+    let (out, _) = run_with(&m, chain, over(), &call);
+    let e = out.unwrap_err();
+    assert!(e.message.contains("this call needs"), "{e}");
+    assert!(!e.message.contains("mint"), "{e}");
+}
+
+#[test]
+fn a_sponsor_refusal_is_plain_copy_with_the_code_kept_apart() {
+    let m = member();
+    let svc = Services::new().refusing("pm_getPaymasterStubData", -32001, "kyc_refused");
+    let (out, _) = run_with(&m, funded(&m), svc, &transfer(FRIEND, 1000));
+    let e = out.unwrap_err();
+    assert!(e.message.contains("identity check (KYC) is current"), "{e}");
+    assert!(e.message.ends_with("Nothing was signed or sent."), "{e}");
+    for raw in ["-32001", "kyc_refused", "sponsor:"] {
+        assert!(!e.message.contains(raw), "{raw} in the member's copy: {e}");
+    }
+    assert_eq!(e.detail.as_deref(), Some("sponsor: -32001 kyc_refused"));
+}
+
+#[test]
+fn a_gate_refusal_is_plain_copy_with_the_code_kept_apart() {
+    let m = member();
+    let svc = Services::new().refusing(
+        "eth_estimateUserOperationGas",
+        -32001,
+        "API key required: anonymous access covers only sponsored ops from block-0 PQAccounts (creation_proof_malformed)",
+    );
+    let (out, _) = run_with(&m, funded(&m), svc, &transfer(FRIEND, 1000));
+    let e = out.unwrap_err();
+    assert!(
+        e.message
+            .contains("could not check how your member account was created"),
+        "{e}"
+    );
+    for raw in ["-32001", "creation_proof_malformed", "API key"] {
+        assert!(!e.message.contains(raw), "{raw} in the member's copy: {e}");
+    }
+    assert!(e.detail.as_deref().is_some_and(
+        |d| d.starts_with("bundler: -32001 ") && d.contains("creation_proof_malformed")
+    ));
+}
+
+#[test]
+fn a_refusal_serializes_as_message_and_detail() {
+    let v = serde_json::to_value(CallRefusal {
+        message: "plain".into(),
+        detail: Some("sponsor: -32001 kyc_refused".into()),
+    })
+    .expect("json");
+    assert_eq!(
+        v,
+        json!({ "message": "plain", "detail": "sponsor: -32001 kyc_refused" })
+    );
+    assert!(NO_MEMBER_ACCOUNT.contains("no member account yet"));
+    assert!(NO_MEMBER_ACCOUNT.contains("Mint your membership first"));
+}
+
+// ------------------------------------------------------------------------------ LASTWORK F-11
+
+fn scratch(tag: &str) -> std::path::PathBuf {
+    let nanos = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_nanos())
+        .unwrap_or(0);
+    let d = std::env::temp_dir().join(format!("pq-call-{tag}-{}-{nanos}", std::process::id()));
+    std::fs::create_dir_all(&d).expect("scratch dir");
+    d
+}
+
+const NOW: u64 = 1_800_000_000;
+const HASH42: &str = "0x4242424242424242424242424242424242424242424242424242424242424242";
+
+/// The prepared call of [`pending_call`], with the EntryPoint nonce the test chain answers (5).
+fn sent_call() -> PendingCall {
+    let mut c = pending_call(Instant::now());
+    c.op.nonce[31] = 5;
+    c
+}
+
+fn bundler_of(svc: &Services) -> AaClient<&Services> {
+    AaClient::new(svc, stack().bundler_url.clone(), Service::Bundler)
+}
+
+fn included(success: bool) -> Value {
+    json!({
+        "userOpHash": HASH42,
+        "success": success,
+        "actualGasCost": "0x10",
+        "receipt": { "transactionHash": format!("0x{}", "cd".repeat(32)), "blockNumber": "0x2a" },
+    })
+}
+
+#[test]
+fn an_accepted_call_is_confirmed_and_leaves_no_record() {
+    let store = UnresolvedStore::in_dir(&scratch("accepted"));
+    let svc = Services::new();
+    let c = sent_call();
+    let sent = send_prepared(&bundler_of(&svc), &c, &c.op, &store, NOW).expect("sent");
+    assert_eq!(sent.user_op_hash, HASH42);
+    assert!(sent.confirmed);
+    assert_eq!(sent.note, None);
+    assert_eq!(store.list(), Ok(vec![]));
+}
+
+#[test]
+fn a_lost_bundler_answer_is_kept_as_unresolved_not_closed_as_failed() {
+    let store = UnresolvedStore::in_dir(&scratch("lost"));
+    let svc = Services::new().losing("eth_sendUserOperation");
+    let c = sent_call();
+    let sent = send_prepared(&bundler_of(&svc), &c, &c.op, &store, NOW)
+        .expect("a lost answer is not a failed send");
+    assert_eq!(sent.user_op_hash, HASH42);
+    assert!(!sent.confirmed);
+    let note = sent.note.expect("a sentence for the member");
+    assert!(note.contains("may have been accepted"), "{note}");
+    assert!(note.contains(HASH42), "{note}");
+    assert!(note.contains("Do not send it again"), "{note}");
+    assert!(
+        !note.contains("connection reset"),
+        "transport text is detail: {note}"
+    );
+    assert!(sent
+        .detail
+        .is_some_and(|d| d.contains("bundler: unreachable") && d.contains("connection reset")));
+
+    let kept = store.of(40204, &c.account.address).expect("readable");
+    assert_eq!(kept.len(), 1);
+    assert_eq!(kept[0].user_op_hash, HASH42);
+    assert_eq!(kept[0].nonce, format!("0x{:064x}", 5));
+    assert_eq!(kept[0].to, a(&FRIEND));
+    assert_eq!(kept[0].value_wei, "1500000000000000000");
+    assert!(kept[0].transfer);
+    assert_eq!(kept[0].sent_at_secs, NOW);
+}
+
+#[test]
+fn a_refusal_the_bundler_answered_is_an_error_and_leaves_no_record() {
+    let store = UnresolvedStore::in_dir(&scratch("refused"));
+    let svc = Services::new().refusing("eth_sendUserOperation", -32500, "AA23 reverted");
+    let c = sent_call();
+    let e = send_prepared(&bundler_of(&svc), &c, &c.op, &store, NOW).expect_err("refused");
+    assert!(e.message.contains("signed but not accepted"), "{e}");
+    assert!(e.message.contains("Nothing is on chain"), "{e}");
+    for raw in ["-32500", "AA23"] {
+        assert!(!e.message.contains(raw), "{raw} in the member's copy: {e}");
+    }
+    assert_eq!(e.detail.as_deref(), Some("bundler: -32500 AA23 reverted"));
+    assert_eq!(store.list(), Ok(vec![]));
+}
+
+/// The 0.6.1 test of this name, kept (the test ratchet counts names) and now driven through
+/// `send_prepared`: an answered refusal says nothing is on chain; a lost answer says the call may
+/// have gone out and names its hash.
+#[test]
+fn a_lost_bundler_answer_says_the_call_may_have_gone_out() {
+    let c = sent_call();
+    let refused_store = UnresolvedStore::in_dir(&scratch("says-refused"));
+    let refused = Services::new().refusing("eth_sendUserOperation", -32602, "bad");
+    let e = send_prepared(&bundler_of(&refused), &c, &c.op, &refused_store, NOW)
+        .expect_err("an answered refusal");
+    assert!(e.message.contains("Nothing is on chain"), "{e}");
+
+    let lost_store = UnresolvedStore::in_dir(&scratch("says-lost"));
+    let lost = Services::new().losing("eth_sendUserOperation");
+    let sent = send_prepared(&bundler_of(&lost), &c, &c.op, &lost_store, NOW)
+        .expect("a lost answer is not a refusal");
+    let note = sent.note.expect("a sentence for the member");
+    assert!(
+        note.contains("may have been accepted") && note.contains(&format!("0x{}", "42".repeat(32))),
+        "{note}"
+    );
+}
+
+#[test]
+fn the_gate_losing_the_bundler_or_seeing_a_duplicate_is_unresolved_too() {
+    for (code, message) in [
+        (-32003, "bundler upstream unreachable"),
+        (
+            -32602,
+            "anonymous op refused: duplicate_op (this sponsored op was already submitted)",
+        ),
+        (
+            -32602,
+            "anonymous op refused: approval_resend_limit (this sponsored op was already submitted)",
+        ),
+    ] {
+        let store = UnresolvedStore::in_dir(&scratch("gate"));
+        let svc = Services::new().refusing("eth_sendUserOperation", code, message);
+        let c = sent_call();
+        let sent = send_prepared(&bundler_of(&svc), &c, &c.op, &store, NOW).expect("unconfirmed");
+        assert!(!sent.confirmed, "{message}");
+        assert_eq!(store.list().expect("readable").len(), 1, "{message}");
+    }
+}
+
+#[test]
+fn an_acceptance_under_another_hash_is_unresolved() {
+    let store = UnresolvedStore::in_dir(&scratch("otherhash"));
+    let mut svc = Services::new();
+    svc.accepts_as = format!("0x{}", "99".repeat(32));
+    let c = sent_call();
+    let sent = send_prepared(&bundler_of(&svc), &c, &c.op, &store, NOW).expect("unconfirmed");
+    assert!(!sent.confirmed);
+    assert_eq!(sent.user_op_hash, HASH42);
+    assert_eq!(store.list().expect("readable").len(), 1);
+}
+
+#[test]
+fn a_new_call_waits_while_the_earlier_one_may_still_be_included() {
+    let dir = scratch("waits");
+    let store = UnresolvedStore::in_dir(&dir);
+    let lost = Services::new().losing("eth_sendUserOperation");
+    let c = sent_call();
+    send_prepared(&bundler_of(&lost), &c, &c.op, &store, NOW).expect("unconfirmed");
+
+    // No receipt yet, the nonce has not moved, the sponsor's approval has not ended.
+    let svc = Services::new();
+    let rpc = RpcClient::with_transport(Chain::new());
+    for attempt in 0..3 {
+        let e = settle_earlier(
+            &rpc,
+            &bundler_of(&svc),
+            &stack(),
+            &c.account.address,
+            &store,
+            NOW + 30,
+        )
+        .expect_err("a second call must wait");
+        assert!(e.message.contains(HASH42), "{attempt}: {e}");
+        assert!(e.message.contains("going out twice"), "{attempt}: {e}");
+        assert!(e.message.contains("send of 1.5 SALT"), "{attempt}: {e}");
+        assert!(
+            e.message.ends_with("Nothing new was signed or sent."),
+            "{e}"
+        );
+    }
+    // Only the receipt was asked for: no sponsorship, no estimate, no send.
+    assert_eq!(
+        svc.methods(),
+        ["eth_getUserOperationReceipt"; 3],
+        "nothing was built or sent"
+    );
+    assert_eq!(
+        store.list().expect("readable").len(),
+        1,
+        "the record is kept"
+    );
+
+    // A restart (a new store over the same folder) still knows.
+    let again = UnresolvedStore::in_dir(&dir);
+    assert!(settle_earlier(
+        &rpc,
+        &bundler_of(&svc),
+        &stack(),
+        &c.account.address,
+        &again,
+        NOW + 60
+    )
+    .is_err());
+    // Another account, or the same account on another network, is not held up.
+    assert_eq!(
+        settle_earlier(
+            &rpc,
+            &bundler_of(&svc),
+            &stack(),
+            &[0x33; 20],
+            &again,
+            NOW + 60
+        ),
+        Ok(())
+    );
+    let mut other_net = stack();
+    other_net.chain_id = 1;
+    assert_eq!(
+        settle_earlier(
+            &rpc,
+            &bundler_of(&svc),
+            &other_net,
+            &c.account.address,
+            &again,
+            NOW + 60
+        ),
+        Ok(())
+    );
+}
+
+#[test]
+fn a_retry_after_a_lost_answer_never_sends_twice() {
+    // The whole F-11 story against one bundler: the answer to the send is lost, the operation
+    // is included anyway, and the member tries the same send again.
+    let store = UnresolvedStore::in_dir(&scratch("idempotent"));
+    let mut svc = Services::new().losing("eth_sendUserOperation");
+    let m = member();
+    let mut c = sent_call();
+    c.account = m.account.clone();
+    c.op.sender = m.account.address;
+    let first = send_prepared(&bundler_of(&svc), &c, &c.op, &store, NOW).expect("unconfirmed");
+    assert!(!first.confirmed);
+    assert_eq!(svc.count("eth_sendUserOperation"), 1);
+
+    // It did reach a block: the bundler now has the receipt and the nonce moved on.
+    svc.lost.clear();
+    svc.receipt = included(true);
+    let chain = funded(&m);
+    chain.nonce.set(6);
+    let rpc = RpcClient::with_transport(chain);
+
+    // The retry is stopped once, with the truth, before anything is built.
+    let e = settle_earlier(
+        &rpc,
+        &bundler_of(&svc),
+        &stack(),
+        &m.account.address,
+        &store,
+        NOW + 20,
+    )
+    .expect_err("the retry is stopped");
+    assert!(e.message.contains("did go through"), "{e}");
+    assert!(e.message.contains("block 42"), "{e}");
+    assert!(e.message.contains("Nothing new was signed or sent"), "{e}");
+    assert!(
+        e.message.contains("only if you mean to send a second time"),
+        "{e}"
+    );
+    assert_eq!(
+        svc.count("eth_sendUserOperation"),
+        1,
+        "the transfer went out exactly once"
+    );
+    assert_eq!(svc.count("pm_getPaymasterData"), 0, "nothing was sponsored");
+
+    // The member has been told; a deliberate second send is theirs to make.
+    assert_eq!(store.list(), Ok(vec![]));
+    assert_eq!(
+        settle_earlier(
+            &rpc,
+            &bundler_of(&svc),
+            &stack(),
+            &m.account.address,
+            &store,
+            NOW + 40
+        ),
+        Ok(())
+    );
+}
+
+#[test]
+fn an_included_call_that_reverted_says_nothing_moved() {
+    let store = UnresolvedStore::in_dir(&scratch("reverted"));
+    let c = sent_call();
+    send_prepared(
+        &bundler_of(&Services::new().losing("eth_sendUserOperation")),
+        &c,
+        &c.op,
+        &store,
+        NOW,
+    )
+    .expect("unconfirmed");
+    let mut svc = Services::new();
+    svc.receipt = included(false);
+    let rpc = RpcClient::with_transport(Chain::new());
+    let e = settle_earlier(
+        &rpc,
+        &bundler_of(&svc),
+        &stack(),
+        &c.account.address,
+        &store,
+        NOW + 5,
+    )
+    .expect_err("told once");
+    assert!(e.message.contains("the call reverted"), "{e}");
+    assert!(e.message.contains("You can start again"), "{e}");
+    assert_eq!(store.list(), Ok(vec![]));
+}
+
+#[test]
+fn a_used_nonce_without_a_receipt_counts_as_included() {
+    let store = UnresolvedStore::in_dir(&scratch("nonce"));
+    let c = sent_call();
+    send_prepared(
+        &bundler_of(&Services::new().losing("eth_sendUserOperation")),
+        &c,
+        &c.op,
+        &store,
+        NOW,
+    )
+    .expect("unconfirmed");
+    // The bundler has no receipt (it lost the operation's record), but nonce 5 is used.
+    let svc = Services::new();
+    let chain = Chain::new();
+    chain.nonce.set(6);
+    let rpc = RpcClient::with_transport(chain);
+    let u = &store.list().expect("readable")[0];
+    assert_eq!(
+        earlier_outcome(&rpc, &bundler_of(&svc), &stack(), u, NOW + 5),
+        EarlierOutcome::NonceUsed
+    );
+    let e = settle_earlier(
+        &rpc,
+        &bundler_of(&svc),
+        &stack(),
+        &c.account.address,
+        &store,
+        NOW + 5,
+    )
+    .expect_err("told once");
+    assert!(e.message.contains("most likely that one"), "{e}");
+    assert_eq!(store.list(), Ok(vec![]));
+}
+
+#[test]
+fn a_lapsed_call_is_forgotten_and_the_next_one_carries_the_same_nonce() {
+    let store = UnresolvedStore::in_dir(&scratch("lapsed"));
+    let m = member();
+    let mut c = sent_call();
+    c.account = m.account.clone();
+    c.op.sender = m.account.address;
+    // The sponsor's approval ends 600 s after the send (validUntil, 6 bytes, big endian).
+    let until = NOW + 600;
+    let mut data = until.to_be_bytes()[2..].to_vec();
+    data.extend_from_slice(&[0u8; 6]);
+    c.op.paymaster = Some(crate::lanes::l0::aa_userop::PaymasterFields {
+        address: [0x9a; 20],
+        verification_gas_limit: 1,
+        post_op_gas_limit: 0,
+        data,
+    });
+    assert_eq!(sponsor_valid_until(&c.op), until);
+    send_prepared(
+        &bundler_of(&Services::new().losing("eth_sendUserOperation")),
+        &c,
+        &c.op,
+        &store,
+        NOW,
+    )
+    .expect("unconfirmed");
+    let u = store.list().expect("readable")[0].clone();
+    assert_eq!(u.valid_until_secs, until);
+    assert_eq!(u.lapses_at_secs(), until + VALIDITY_SLACK_SECS);
+
+    let svc = Services::new();
+    let rpc = RpcClient::with_transport(funded(&m));
+    // One second before the end (plus slack) it still waits.
+    assert_eq!(
+        earlier_outcome(
+            &rpc,
+            &bundler_of(&svc),
+            &stack(),
+            &u,
+            u.lapses_at_secs() - 1
+        ),
+        EarlierOutcome::Waiting { secs_left: 1 }
+    );
+    // At the end it can no longer be included: forgotten, and a new call may be prepared.
+    assert_eq!(
+        settle_earlier(
+            &rpc,
+            &bundler_of(&svc),
+            &stack(),
+            &m.account.address,
+            &store,
+            u.lapses_at_secs()
+        ),
+        Ok(())
+    );
+    assert_eq!(store.list(), Ok(vec![]));
+    // The new call reads the nonce the lapsed one carried, so the two can never both land.
+    let (out, _) = run_with(&m, funded(&m), Services::new(), &transfer(FRIEND, 1000));
+    assert_eq!(hex0x(&out.expect("prepared").op.nonce), u.nonce);
+}
+
+#[test]
+fn an_approval_end_core_cannot_read_is_capped_at_the_sponsors_longest_validity() {
+    let mut u = Unresolved {
+        chain_id: 40204,
+        account: a(&[0x11; 20]),
+        user_op_hash: HASH42.into(),
+        nonce: format!("0x{:064x}", 5),
+        to: a(&FRIEND),
+        value_wei: "1".into(),
+        transfer: true,
+        sent_at_secs: NOW,
+        valid_until_secs: 0,
+    };
+    let cap = NOW + MAX_SPONSOR_VALIDITY_SECS + VALIDITY_SLACK_SECS;
+    assert_eq!(u.lapses_at_secs(), cap);
+    // A far-future or never-ending value does not hold the member for longer either.
+    u.valid_until_secs = u64::MAX;
+    assert_eq!(u.lapses_at_secs(), cap);
+    assert_eq!(sponsor_valid_until(&pending_call(Instant::now()).op), 0);
+}
+
+#[test]
+fn when_neither_the_bundler_nor_the_chain_answers_a_new_call_waits() {
+    let store = UnresolvedStore::in_dir(&scratch("unknown"));
+    let c = sent_call();
+    send_prepared(
+        &bundler_of(&Services::new().losing("eth_sendUserOperation")),
+        &c,
+        &c.op,
+        &store,
+        NOW,
+    )
+    .expect("unconfirmed");
+    let svc = Services::new().losing("eth_getUserOperationReceipt");
+    let chain = Chain::new();
+    chain.nonce_down.set(true);
+    let rpc = RpcClient::with_transport(chain);
+    // Even long after the approval would have ended: without a nonce read Core does not guess.
+    let e = settle_earlier(
+        &rpc,
+        &bundler_of(&svc),
+        &stack(),
+        &c.account.address,
+        &store,
+        NOW + 100_000,
+    )
+    .expect_err("waits");
+    assert!(e.message.contains("cannot check"), "{e}");
+    assert_eq!(store.list().expect("readable").len(), 1);
+}
+
+#[test]
+fn a_receipt_the_wallet_reads_settles_the_record() {
+    let store = UnresolvedStore::in_dir(&scratch("status"));
+    let c = sent_call();
+    send_prepared(
+        &bundler_of(&Services::new().losing("eth_sendUserOperation")),
+        &c,
+        &c.op,
+        &store,
+        NOW,
+    )
+    .expect("unconfirmed");
+    let mut svc = Services::new();
+    assert_eq!(
+        status_and_settle(&bundler_of(&svc), &store, HASH42),
+        Ok(PqCallStatus::Pending)
+    );
+    assert_eq!(store.list().expect("readable").len(), 1, "pending keeps it");
+    svc.receipt = included(true);
+    assert!(matches!(
+        status_and_settle(&bundler_of(&svc), &store, HASH42),
+        Ok(PqCallStatus::Included { success: true, .. })
+    ));
+    assert_eq!(store.list(), Ok(vec![]));
+}
+
+#[test]
+fn a_damaged_record_is_set_aside_and_stops_one_attempt() {
+    let dir = scratch("damaged");
+    std::fs::create_dir_all(dir.join("pq_call")).expect("dir");
+    std::fs::write(dir.join("pq_call").join("unresolved.json"), b"{ not json").expect("write");
+    let store = UnresolvedStore::in_dir(&dir);
+    assert!(store.list().is_err());
+    let svc = Services::new();
+    let rpc = RpcClient::with_transport(Chain::new());
+    let e = settle_earlier(&rpc, &bundler_of(&svc), &stack(), &[0x11; 20], &store, NOW)
+        .expect_err("refused once");
+    assert!(e.message.contains("damaged"), "{e}");
+    assert!(e.message.contains("check your balance and activity"), "{e}");
+    assert!(e.message.ends_with("Nothing was signed or sent."), "{e}");
+    assert!(dir.join("pq_call").join("unresolved.damaged.json").exists());
+    assert_eq!(
+        settle_earlier(&rpc, &bundler_of(&svc), &stack(), &[0x11; 20], &store, NOW),
+        Ok(())
+    );
+}
+
+#[test]
+fn the_record_is_bounded_and_holds_no_secret_fields() {
+    let store = UnresolvedStore::in_dir(&scratch("bounded"));
+    for i in 0..(MAX_UNRESOLVED as u64 + 3) {
+        store
+            .put(Unresolved {
+                chain_id: 40204,
+                account: a(&[0x11; 20]),
+                user_op_hash: format!("0x{i:064x}"),
+                nonce: format!("0x{i:064x}"),
+                to: a(&FRIEND),
+                value_wei: "1".into(),
+                transfer: true,
+                sent_at_secs: NOW + i,
+                valid_until_secs: 0,
+            })
+            .expect("put");
+    }
+    let all = store.list().expect("readable");
+    assert_eq!(all.len(), MAX_UNRESOLVED);
+    assert_eq!(all[0].sent_at_secs, NOW + 3, "the oldest went first");
+    let text = serde_json::to_string(&all[0]).expect("json");
+    for k in ["signature", "key", "seed", "paymasterData"] {
+        assert!(!text.to_lowercase().contains(&k.to_lowercase()), "{k}");
     }
 }

@@ -26,6 +26,7 @@ import { readStakeSalt, readsValidatorRewards, saltFromWei, STAKE_NOT_READ, vali
 import { memberKeyRuleKey } from "../shell/store";
 import { rpcHost, CHAIN_ID_TEXT } from "../network/profile";
 import { grantExplanation } from "../data/grantCopy";
+import { payerBalance, receiveView, routeShown, sendBlocker, sendHint } from "../wallet/pqCall";
 
 const fmtI = (n: number) => Math.round(n).toLocaleString("en-US");
 const fmt2 = (n: number) => n.toLocaleString("en-US", { minimumFractionDigits: 2, maximumFractionDigits: 2 });
@@ -102,11 +103,14 @@ export function Wallet({ store, s }: SurfaceProps) {
   // whole Paymaster card is HIDDEN and the Send hint drops the invented "X of 5
   // units" (an honest neutral line stands in). The web-dev sim keeps it as a
   // labelled preview only (never shown to a packaged member).
+  // SEND-FIX: how this network sends for this device (pq_call_account, folded as pqRoute), used
+  // only once the wallet has been read on this network.
+  const route = routeShown(s.pqRoute, !!s.custodyAddr && !s.netUnread.includes("balances"));
+  // SEND-FIX B2: in the desktop app the line follows the route. It says an EOA pays gas only
+  // where that is true.
   const sponsTxt =
     BRIDGE_MODE === "tauri"
-      ? s.pqAddr
-        ? "sent from your member account · Citrate's sponsor pays the network fee"
-        : "gas is paid from this wallet"
+      ? sendHint(route)
       : s.sponsorUnits > 0
         ? "gas sponsored — " + s.sponsorUnits + " of 5 daily units left"
         : "you pay gas — daily sponsorship budget exhausted";
@@ -123,7 +127,10 @@ export function Wallet({ store, s }: SurfaceProps) {
   // The one staked figure (stakeOf, folded as `bondedStake`) comes from the grant read, and is
   // shown only once that read has returned this session (readStakeSalt).
   const stakeUnread = grantUnread;
-  const saltStr = balancesUnread ? "—" : fmt2(s.liquid);
+  // SEND-FIX B1: with no member account on a member-account network there is no spendable
+  // balance to show; the wallet key's own figure is not it. Unknown is not zero.
+  const noMemberAccount = BRIDGE_MODE === "tauri" && route === "no-account";
+  const saltStr = balancesUnread || noMemberAccount ? UNKNOWN_GLYPH : fmt2(s.liquid);
   const stakedStr = stakeRead == null ? "—" : fmtI(stakeRead);
   // UI truth contract rules 1 and 2: the number catalog has no wSALT entry and nothing reads a
   // wSALT balance, so the tile shows the unavailable state. Unknown is not zero.
@@ -141,9 +148,17 @@ export function Wallet({ store, s }: SurfaceProps) {
   const deviceKeyLinked = store.walletIsLinked();
   // PQ-SEND (0.6.1): where the network keeps value at member accounts (TOK1B), SALT is received
   // at, and sent from, the member's post-quantum account (pqAddr), not the wallet key itself, so
-  // the address Receive shows (deviceKey below) is that account; elsewhere it is the wallet key.
-  const deviceKey = s.pqAddr || walletKey;
-  const onCopyAddr = () => store.copy(deviceKey, "Address copied");
+  // the address Receive shows is that account; elsewhere it is the wallet key.
+  // SEND-FIX B3: an address is shown only when value sent to it can arrive. The wallet key on a
+  // member-account network, and a member account that is not on the network yet, are named as
+  // not ready, with the reason, and no address to copy. The sim (web-dev) has no such network.
+  const receive = BRIDGE_MODE === "tauri" ? receiveView(route, s.pqAddr, walletKey) : receiveView("none", "", walletKey);
+  const onCopyAddr = () => {
+    if (receive.kind === "address") store.copy(receive.address, "Address copied");
+  };
+  // SEND-FIX B1 and F-11: why Send cannot be used right now (no member account yet, or an
+  // earlier send with no confirmed outcome), said in the card itself.
+  const sendBlocked = BRIDGE_MODE === "tauri" ? sendBlocker(route, s.pqUnresolved) : null;
   const eoaStr = s.eoaLiquid == null ? UNKNOWN_GLYPH : fmt2(s.eoaLiquid);
 
   // Send is a REAL native SALT transfer: build the pending ceremony + broadcast
@@ -160,7 +175,13 @@ export function Wallet({ store, s }: SurfaceProps) {
     if (!/^(\d+\.?\d*|\.\d+)$/.test(amtRaw)) return store.toast("Enter a valid amount (e.g. 1.5)");
     const amt = parseFloat(amtRaw);
     if (!(amt > 0)) return store.toast("Enter an amount greater than zero");
-    if (amt > s.liquid) return store.toast("Exceeds your liquid balance");
+    // SEND-FIX B1: the real reason first. A member with no member account is not "over a
+    // balance"; and the amount is compared with the balance of the account that will pay.
+    if (sendBlocked) return store.toast(sendBlocked);
+    const payer = BRIDGE_MODE === "tauri" ? payerBalance(route, s.liquid) : s.liquid;
+    if (payer !== null && amt > payer) {
+      return store.toast(route === "ready" ? "More than your member account holds" : "Exceeds your liquid balance");
+    }
     // Decimal SALT → wei (18 dp) via BigInt (no float error). Excess precision is
     // TRUNCATED (never rounded up) so we can never send more than typed.
     let wei: string;
@@ -263,7 +284,13 @@ export function Wallet({ store, s }: SurfaceProps) {
                 {saltStr}
               </span>
               <span className="mono" style={{ fontSize: 10.5, color: "var(--tx-3)" }}>
-                {balancesUnread ? NOT_READ : s.pqAddr ? "member account " + short(s.pqAddr) + " · eth_getBalance · latest" : "eth_getBalance · latest"}
+                {balancesUnread
+                  ? NOT_READ
+                  : noMemberAccount
+                    ? "no member account yet · the wallet key holds no SALT on this network"
+                    : s.pqAddr
+                      ? "member account " + short(s.pqAddr) + " · eth_getBalance · latest"
+                      : "eth_getBalance · latest"}
               </span>
               {s.pqAddr && !balancesUnread && (
                 <span className="mono" style={{ fontSize: 10.5, color: "var(--tx-3)" }}>
@@ -316,27 +343,63 @@ export function Wallet({ store, s }: SurfaceProps) {
                 <span className="lbl">Amount · SALT</span>
                 <input ref={sendAmtEl} className="input mono" placeholder="0.00" type="number" />
               </span>
+              {sendBlocked && (
+                <p role="status" data-testid="send-blocked" style={{ fontSize: 12, lineHeight: 1.5, color: "var(--tx-2)", margin: 0 }}>
+                  {sendBlocked}
+                </p>
+              )}
               <span style={{ display: "flex", alignItems: "center", gap: 10 }}>
-                <button className="btn btn-secondary" onClick={onSendTx}>
+                <button className="btn btn-secondary" onClick={onSendTx} disabled={!!sendBlocked}>
                   Review &amp; sign
                 </button>
                 <span className="mono" style={{ fontSize: 10, color: "var(--tx-3)" }}>
                   {sponsTxt}
                 </span>
               </span>
+              {s.sendNotice && (
+                <div role="status" data-testid="send-notice" style={{ fontSize: 12, lineHeight: 1.5, color: "var(--tx-2)", display: "flex", flexDirection: "column", gap: 4 }}>
+                  <span style={{ wordBreak: "break-word" }}>{s.sendNotice.text}</span>
+                  {s.sendNotice.detail && (
+                    <details>
+                      <summary style={{ fontSize: 11, color: "var(--tx-3)", cursor: "pointer" }}>Details for support</summary>
+                      <code className="mono" style={{ fontSize: 10.5, color: "var(--tx-3)", wordBreak: "break-all" }}>
+                        {s.sendNotice.detail}
+                      </code>
+                    </details>
+                  )}
+                </div>
+              )}
             </div>
             <div className="surface" style={{ padding: 18, display: "flex", flexDirection: "column", gap: 12 }}>
               <span style={{ fontSize: 14, fontWeight: 500 }}>Receive</span>
-              <span className="lbl">{s.pqAddr ? "Your member account" : "Wallet key on this device"} · chain {CHAIN_ID_TEXT}</span>
-              <span className="mono" style={{ fontSize: 12.5, wordBreak: "break-all", background: "var(--srf-inset)", border: "1px solid var(--line-1)", borderRadius: "var(--r-1)", padding: "10px 12px" }}>
-                {deviceKey || "— · device key not read yet"}
-              </span>
-              {deviceKey && (
-                <span style={{ display: "flex", gap: 8 }}>
-                  <button className="btn btn-ghost btn-sm" onClick={onCopyAddr}>
-                    Copy address
-                  </button>
-                </span>
+              {receive.kind === "address" ? (
+                <>
+                  <span className="lbl">
+                    {receive.label} · chain {CHAIN_ID_TEXT}
+                  </span>
+                  <span data-testid="receive-address" className="mono" style={{ fontSize: 12.5, wordBreak: "break-all", background: "var(--srf-inset)", border: "1px solid var(--line-1)", borderRadius: "var(--r-1)", padding: "10px 12px" }}>
+                    {receive.address}
+                  </span>
+                  <span style={{ display: "flex", gap: 8 }}>
+                    <button className="btn btn-ghost btn-sm" onClick={onCopyAddr}>
+                      Copy address
+                    </button>
+                  </span>
+                </>
+              ) : receive.kind === "not-ready" ? (
+                <>
+                  <span className="lbl">Not ready to receive yet · chain {CHAIN_ID_TEXT}</span>
+                  <p role="status" data-testid="receive-not-ready" style={{ fontSize: 12, lineHeight: 1.5, color: "var(--tx-2)", margin: 0, background: "var(--srf-inset)", border: "1px solid var(--line-1)", borderRadius: "var(--r-1)", padding: "10px 12px" }}>
+                    {receive.reason}
+                  </p>
+                </>
+              ) : (
+                <>
+                  <span className="lbl">Receive address · chain {CHAIN_ID_TEXT}</span>
+                  <span className="mono" style={{ fontSize: 12.5, wordBreak: "break-all", background: "var(--srf-inset)", border: "1px solid var(--line-1)", borderRadius: "var(--r-1)", padding: "10px 12px" }}>
+                    {UNKNOWN_GLYPH + (walletKey ? " · not read yet on this network" : " · device key not read yet")}
+                  </span>
+                </>
               )}
               <p style={{ fontSize: 11.5, lineHeight: 1.5, color: "var(--tx-3)", margin: 0 }}>
                 {walletKey && !deviceKeyLinked ? "Not linked to your identity yet. " : ""}This key is only on this device and has no recovery in this version: if the device or its keychain is
