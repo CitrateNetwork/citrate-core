@@ -1791,7 +1791,7 @@ fn scoped_unlock_concurrent_request_during_the_open_keeps_the_vault() {
     let (v, _fake, _p) = vault(30);
     v.ensure_auto_unlocked().unwrap();
     let v = std::sync::Arc::new(v);
-    for _ in 0..4 {
+    for _ in 0..12 {
         v.lock();
         let (a, b) = (v.clone(), v.clone());
         let scope = std::thread::spawn(move || drop(a.auto_unlock_scoped().unwrap()));

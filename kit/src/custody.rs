@@ -573,7 +573,7 @@ struct VaultInner {
     /// ([`CustodyVault::auto_unlock_scoped`]); `None` once any caller asked for the vault itself.
     scoped: Option<ScopedSession>,
     /// How many times a caller asked for the vault to be open and got it
-    /// ([`CustodyVault::keep_open`]). A scope reads it to learn that someone asked while it was
+    /// ([`CustodyVault::claim`]). A scope reads it to learn that someone asked while it was
     /// opening the vault.
     open_requests: u64,
 }
@@ -1179,25 +1179,34 @@ impl CustodyVault {
     /// derived key. Wrong passphrase / no vault → `Denied` (no oracle). Enforces
     /// the N-attempt lockout with a cooloff.
     pub fn unlock(&self, passphrase: &mut [u8]) -> Result<()> {
-        let result = self.unlock_unclaimed(passphrase);
-        if result.is_ok() {
-            self.keep_open();
-        }
-        result
+        self.unlock_as(passphrase, true)
     }
 
-    /// [`Self::unlock`] without recording that a caller asked for the vault
-    /// ([`Self::keep_open`]): the part a scoped open shares with it.
-    fn unlock_unclaimed(&self, passphrase: &mut [u8]) -> Result<()> {
-        let result = self.unlock_inner(passphrase);
+    /// [`Self::unlock`], with or without recording that a caller asked for the vault to be open
+    /// (`claim`). A scoped open does not claim; every other caller does. The claim is made in
+    /// the same critical section that opens the session (`unlock_inner`), so no
+    /// [`ScopedUnlock`] can lock the vault between a caller's unlock and its claim.
+    fn unlock_as(&self, passphrase: &mut [u8], claim: bool) -> Result<()> {
+        let result = self.unlock_inner(passphrase, claim);
         passphrase.zeroize(); // scrub the caller's inbound passphrase (spec)
         result
     }
 
-    /// A caller asked for the vault to be open and it is: the session is no longer one that
-    /// only scoped borrowers hold, so no [`ScopedUnlock`] will lock it.
-    fn keep_open(&self) {
+    /// A caller asked for the vault to be open. If it is open now, the session is from here on
+    /// not one that only scoped borrowers hold, so no [`ScopedUnlock`] will lock it; returns
+    /// whether it was open. One critical section: the answer and the claim cannot be split.
+    fn claim_if_open(&self) -> bool {
         let mut inner = self.lock_inner();
+        self.expire_if_stale(&mut inner);
+        if inner.session.is_none() {
+            return false;
+        }
+        Self::claim(&mut inner);
+        true
+    }
+
+    /// Record, under the held mutex, that a caller asked for the open session.
+    fn claim(inner: &mut VaultInner) {
         inner.open_requests = inner.open_requests.wrapping_add(1);
         inner.scoped = None;
     }
@@ -1223,11 +1232,7 @@ impl CustodyVault {
     /// still hold funds. The real recovery for a lost keychain is the BIP39 seed
     /// (D-B1-1). `init`/`unlock` each zeroize the passphrase copy they are handed.
     pub fn ensure_auto_unlocked(&self) -> Result<()> {
-        let result = self.auto_unlock();
-        if result.is_ok() {
-            self.keep_open();
-        }
-        result
+        self.auto_unlock(true)
     }
 
     /// Open the vault for one piece of work and lock it again afterwards, when it was locked.
@@ -1254,7 +1259,7 @@ impl CustodyVault {
         };
         // `auto_unlock` takes the mutex itself (the unlock critical section), so it is not held
         // here. A caller that asks for the vault in this gap is seen through `open_requests`.
-        self.auto_unlock()?;
+        self.auto_unlock(false)?;
         let mut inner = self.lock_inner();
         let Some(at) = inner.session.as_ref().map(|s| s.unlocked_at) else {
             // Locked again already (a `lock`, or a zero-length window): nothing is borrowed.
@@ -1295,11 +1300,17 @@ impl CustodyVault {
         }
     }
 
-    /// The body of [`Self::ensure_auto_unlocked`], without recording that a caller asked for
-    /// the vault ([`Self::keep_open`]).
-    fn auto_unlock(&self) -> Result<()> {
-        // Idempotent fast path: an already-unlocked session needs nothing.
-        if self.is_unlocked() {
+    /// The body of [`Self::ensure_auto_unlocked`]. With `claim` the caller asked for the vault
+    /// to be open (see [`Self::unlock_as`]); a scoped open passes `false`.
+    fn auto_unlock(&self, claim: bool) -> Result<()> {
+        // Idempotent fast path: an already-unlocked session needs nothing. A claiming caller
+        // claims it in the same critical section that found it open.
+        let open = if claim {
+            self.claim_if_open()
+        } else {
+            self.is_unlocked()
+        };
+        if open {
             return Ok(());
         }
         let pass = self.get_or_create_auto_passphrase()?;
@@ -1310,9 +1321,9 @@ impl CustodyVault {
             let mut init_pass = *pass; // stack copy; `init` zeroizes it
             self.init(&mut init_pass)?;
         }
-        // Unlock the session under the same passphrase (`unlock_unclaimed` zeroizes its arg).
-        let mut unlock_pass = *pass; // stack copy; `unlock_unclaimed` zeroizes it
-        self.unlock_unclaimed(&mut unlock_pass)
+        // Unlock the session under the same passphrase (`unlock_as` zeroizes its arg).
+        let mut unlock_pass = *pass; // stack copy; `unlock_as` zeroizes it
+        self.unlock_as(&mut unlock_pass, claim)
         // `pass` (Zeroizing) wipes on drop here.
     }
 
@@ -1354,7 +1365,7 @@ impl CustodyVault {
     /// wrong-passphrase path, so vault existence is not a timing oracle.
     const DUMMY_SALT: [u8; SALT_LEN] = [0x5A; SALT_LEN];
 
-    fn unlock_inner(&self, passphrase: &[u8]) -> Result<()> {
+    fn unlock_inner(&self, passphrase: &[u8], claim: bool) -> Result<()> {
         // BND-1: hold the mutex across the ENTIRE check→derive→verify→record
         // sequence. Unlock attempts are serialized, so at most one Argon2id
         // trial is ever in flight and the persisted lockout is read+written
@@ -1471,6 +1482,9 @@ impl CustodyVault {
                     write_lockout(&LockoutState::default())?;
                 }
                 inner.session = Some(session);
+                if claim {
+                    Self::claim(&mut inner);
+                }
                 Ok(())
             }
             Err(e) => {
