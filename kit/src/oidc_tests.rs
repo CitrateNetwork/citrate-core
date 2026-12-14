@@ -210,6 +210,12 @@ struct Behavior {
     refresh_answer: Option<(u16, String)>,
     /// L0-WP29: read a refresh grant and close the connection without answering.
     refresh_hangup: bool,
+    /// L0-WP29: answer every refresh grant with a 302 to this location.
+    refresh_redirect: Option<String>,
+    /// L0-WP29: the discovery document names this as the token endpoint.
+    token_endpoint: Option<String>,
+    /// L0-WP29: the discovery document names this as the revocation endpoint.
+    revocation_endpoint: Option<String>,
     /// CONSUMER-VERIFIERS: the /token response carries NO `citrate_pq_sig` (an RSA-only token).
     omit_pq_sig: bool,
     /// CONSUMER-VERIFIERS: the ML-DSA-65 half is signed by a key this build does not pin.
@@ -395,6 +401,13 @@ impl ServerCtx {
             ("GET", "/jwks") => self.handle_jwks(stream),
             ("GET", "/me") => self.handle_userinfo(stream),
             ("POST", "/token/revocation") => self.handle_revoke(stream, &body),
+            // L0-WP29: where `refresh_redirect` points. Not the token endpoint, whatever it says.
+            (_, "/elsewhere") => write_resp(
+                stream,
+                400,
+                "application/json",
+                "{\"error\":\"invalid_grant\"}",
+            ),
             _ => write_resp(stream, 404, "text/plain", "not found"),
         }
         false
@@ -415,10 +428,10 @@ impl ServerCtx {
         let doc = json!({
             "issuer": issuer,
             "authorization_endpoint": format!("{}/auth", self.base),
-            "token_endpoint": format!("{}/token", self.base),
+            "token_endpoint": b.token_endpoint.clone().unwrap_or_else(|| format!("{}/token", self.base)),
             "userinfo_endpoint": format!("{}/me", self.base),
             "jwks_uri": format!("{}/jwks", self.base),
-            "revocation_endpoint": format!("{}/token/revocation", self.base),
+            "revocation_endpoint": b.revocation_endpoint.clone().unwrap_or_else(|| format!("{}/token/revocation", self.base)),
             "response_types_supported": ["code"],
             "grant_types_supported": ["authorization_code", "refresh_token"],
             "code_challenge_methods_supported": ["S256"],
@@ -458,12 +471,25 @@ impl ServerCtx {
         let form = parse_query(&format!("?{body}"));
         let grant = form.get("grant_type").map(String::as_str).unwrap_or("");
         if grant == "refresh_token" {
-            let (answer, hangup) = {
+            let (answer, hangup, redirect) = {
                 let b = self.behavior.lock().unwrap();
-                (b.refresh_answer.clone(), b.refresh_hangup)
+                (
+                    b.refresh_answer.clone(),
+                    b.refresh_hangup,
+                    b.refresh_redirect.clone(),
+                )
             };
             if hangup {
                 let _ = stream.shutdown(std::net::Shutdown::Both);
+                return;
+            }
+            if let Some(location) = redirect {
+                let resp = format!(
+                    "HTTP/1.1 302 Found\r\nLocation: {location}\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+                );
+                let _ = stream.write_all(resp.as_bytes());
+                let _ = stream.flush();
+                let _ = stream.shutdown(std::net::Shutdown::Write);
                 return;
             }
             if let Some((status, body)) = answer {
@@ -2708,4 +2734,254 @@ fn wp29_a_failed_scoped_refresh_still_locks_the_vault_and_keeps_the_token() {
 
     vault.ensure_auto_unlocked().unwrap();
     assert_eq!(sealed_refresh_token(&vault), sealed);
+}
+
+// ===========================================================================
+// L0-WP29, review round 2. The tests named revui2_* are the independent reviewer's, adopted.
+// A sign-out erases the sealed session whatever the lock state; refreshes run one at a time; a
+// refusal is a JSON object from the token endpoint itself, on the issuer's origin.
+// ===========================================================================
+
+/// op1: the token endpoint refuses the refresh while the vault is locked (the background case).
+/// The app then asks core to erase the session (`logout`). Is the sealed token gone?
+#[test]
+fn revui2_op1_a_refused_session_on_a_locked_vault_is_erased_by_the_logout_that_follows() {
+    let auth = MockAuthority::start();
+    let mgr = manager_for(&auth);
+    let vault = device_vault();
+    mgr.login_with(&vault, |u| auth.drive_browser(u)).unwrap();
+    auth.behavior().refresh_answer = Some((400, "{\"error\":\"invalid_grant\"}".to_string()));
+    vault.lock();
+    let err = mgr.refresh_scoped(&vault).unwrap_err();
+    assert_eq!(err.refresh_failure_kind(), RefreshFailureKind::Refused);
+    assert!(!vault.is_unlocked(), "the scope locked the vault again");
+    mgr.logout(&vault).unwrap();
+    assert!(!vault.is_unlocked(), "the sign-out left the vault as it found it");
+    vault.ensure_auto_unlocked().unwrap();
+    let still = vault.custody_get(REFRESH_SLOT).is_ok();
+    assert!(!still, "the refused token is still sealed after the erase");
+}
+
+/// op3 (behaviour on main as well): a sign-out on a vault that has auto-locked.
+#[test]
+fn revui2_op3_a_sign_out_on_a_locked_vault_leaves_nothing_resumable() {
+    let auth = MockAuthority::start();
+    let mgr = manager_for(&auth);
+    let vault = device_vault();
+    mgr.login_with(&vault, |u| auth.drive_browser(u)).unwrap();
+    vault.lock();
+    mgr.logout(&vault).unwrap();
+    vault.ensure_auto_unlocked().unwrap();
+    let still = vault.custody_get(REFRESH_SLOT).is_ok();
+    let resumable = mgr.refresh(&vault).is_ok();
+    assert!(!still && !resumable);
+}
+
+/// op4: answers that look like a refusal but are not one, and one hostile echo.
+#[test]
+fn revui2_op4_near_refusals_are_not_refusals_and_no_answer_text_is_kept() {
+    let auth = MockAuthority::start();
+    let mgr = manager_for(&auth);
+    let (vault, _f, _p) = fresh_vault();
+    mgr.login_with(&vault, |u| auth.drive_browser(u)).unwrap();
+    let rt = sealed_refresh_token(&vault);
+    let echo = format!("{{\"error\":\"{rt}\",\"error_description\":\"{rt}\"}}");
+    let near: Vec<(u16, String)> = vec![
+        (403, "{\"error\":\"invalid_grant\"}".into()),
+        (404, "{\"error\":\"invalid_grant\"}".into()),
+        (400, "{\"error\":\"INVALID_GRANT\"}".into()),
+        (400, "{\"error\":\"invalid_grant \"}".into()),
+        (400, "{\"error_description\":\"invalid_grant\"}".into()),
+        (400, "invalid_grant".into()),
+        (400, "<html>invalid_grant</html>".into()),
+        (400, "{\"error\":[\"invalid_grant\"]}".into()),
+        (200, "{\"error\":\"invalid_grant\"}".into()),
+        (400, echo.clone()),
+        (500, echo),
+    ];
+    for (status, body) in near {
+        auth.behavior().refresh_answer = Some((status, body.clone()));
+        let err = mgr.refresh(&vault).unwrap_err();
+        let dbg = format!("{err:?}");
+        let f = RefreshFailure::from(err);
+        assert_ne!(f.kind, RefreshFailureKind::Refused, "HTTP {status} {body}");
+        assert!(!f.message.contains(&rt), "the message echoes the answer");
+        assert!(!dbg.contains(&rt), "the debug text echoes the answer");
+        assert_eq!(sealed_refresh_token(&vault), rt, "HTTP {status}: token untouched");
+    }
+    // A body that is not a JSON object is never a refusal.
+    for body in [
+        "[\"invalid_grant\"]",
+        "\"invalid_grant\"",
+        "[{\"error\":\"invalid_grant\"}]",
+        "null",
+        "{\"error\":{\"error\":\"invalid_grant\"}}",
+    ] {
+        auth.behavior().refresh_answer = Some((400, body.to_string()));
+        let k = mgr.refresh(&vault).unwrap_err().refresh_failure_kind();
+        assert_ne!(k, RefreshFailureKind::Refused, "HTTP 400 {body}");
+        assert_eq!(sealed_refresh_token(&vault), rt, "{body}: token untouched");
+    }
+    // The two real ones, with extra members and whitespace.
+    for (status, body) in [
+        (400u16, " {\"error\" : \"invalid_grant\", \"x\": 1}\n"),
+        (401u16, "{\"error_description\":\"d\",\"error\":\"invalid_grant\"}"),
+    ] {
+        auth.behavior().refresh_answer = Some((status, body.to_string()));
+        let err = mgr.refresh(&vault).unwrap_err();
+        assert_eq!(err.refresh_failure_kind(), RefreshFailureKind::Refused);
+        assert_eq!(sealed_refresh_token(&vault), rt, "core itself erases nothing");
+    }
+}
+
+/// A device vault plus its keyring, so a test can take the device passphrase away and give it
+/// back (a keychain that cannot be read for a while).
+fn device_vault_with_keyring() -> (CustodyVault, Arc<FakeKeyring>, PathBuf) {
+    let fake = Arc::new(FakeKeyring::default());
+    let mut p = std::env::temp_dir();
+    let uniq = format!("citrate-core-oidc-wp29b-{}-{}.enc", std::process::id(), {
+        use std::sync::atomic::{AtomicU64, Ordering};
+        static N: AtomicU64 = AtomicU64::new(0);
+        N.fetch_add(1, Ordering::Relaxed)
+    });
+    p.push(uniq);
+    let _ = std::fs::remove_file(&p);
+    let vault = CustodyVault::new(Box::new(Shared(fake.clone())), p.clone(), 30);
+    vault.ensure_auto_unlocked().unwrap();
+    (vault, fake, p)
+}
+
+const DEVICE_PASSPHRASE_ACCOUNT: &str = "custody-auto-passphrase";
+
+#[test]
+fn wp29_a_sign_out_that_cannot_erase_says_so_and_the_next_start_erases_before_any_session() {
+    let auth = MockAuthority::start();
+    let mgr = manager_for(&auth);
+    let (vault, fake, path) = device_vault_with_keyring();
+    mgr.login_with(&vault, |u| auth.drive_browser(u)).unwrap();
+    let sealed = sealed_refresh_token(&vault);
+    // The vault has locked itself and the keychain cannot be read: the vault cannot be opened.
+    vault.lock();
+    let pass = fake.get(DEVICE_PASSPHRASE_ACCOUNT).unwrap().unwrap();
+    fake.delete(DEVICE_PASSPHRASE_ACCOUNT).unwrap();
+    // The sign-out cannot erase the sealed session, and says so. This process holds no session.
+    assert_eq!(mgr.logout(&vault), Err(AuthError::Custody));
+    assert_eq!(mgr.status(), AuthStatus::signed_out());
+    // The next start: the keychain is back and the launch opens the vault, as it always does.
+    fake.set(DEVICE_PASSPHRASE_ACCOUNT, &pass).unwrap();
+    let vault = reopen_vault(fake, path);
+    let mgr = manager_for(&auth);
+    vault.ensure_auto_unlocked().unwrap();
+    // The resume restores nothing: the member signed out. The sealed session is erased first.
+    let err = mgr.refresh(&vault).unwrap_err();
+    assert_eq!(err, AuthError::NotSignedIn);
+    assert_eq!(mgr.status(), AuthStatus::signed_out());
+    assert!(vault.custody_get(REFRESH_SLOT).is_err(), "erased");
+    // And it was revoked at the authority: a copy of the old token renews nothing.
+    let mut old = sealed.into_bytes();
+    vault.put(REFRESH_SLOT, &mut old).unwrap();
+    assert_eq!(mgr.refresh(&vault), Err(AuthError::GrantRefused));
+    // A new sign-in starts clean and its session renews.
+    mgr.login_with(&vault, |u| auth.drive_browser(u)).unwrap();
+    assert!(mgr.refresh(&vault).is_ok());
+    assert!(mgr.refresh(&vault).is_ok());
+}
+
+#[test]
+fn wp29_a_sign_out_on_a_locked_vault_revokes_and_leaves_the_vault_locked() {
+    let auth = MockAuthority::start();
+    let mgr = manager_for(&auth);
+    let vault = device_vault();
+    mgr.login_with(&vault, |u| auth.drive_browser(u)).unwrap();
+    let sealed = sealed_refresh_token(&vault);
+    vault.lock();
+    mgr.logout(&vault).unwrap();
+    assert!(!vault.is_unlocked(), "left as it was found");
+    vault.ensure_auto_unlocked().unwrap();
+    assert!(vault.custody_get(REFRESH_SLOT).is_err(), "erased");
+    let mut old = sealed.into_bytes();
+    vault.put(REFRESH_SLOT, &mut old).unwrap();
+    assert_eq!(mgr.refresh(&vault), Err(AuthError::GrantRefused), "revoked");
+}
+
+#[test]
+fn wp29_a_sign_out_on_an_open_vault_leaves_it_open() {
+    let auth = MockAuthority::start();
+    let mgr = manager_for(&auth);
+    let vault = device_vault();
+    mgr.login_with(&vault, |u| auth.drive_browser(u)).unwrap();
+    mgr.logout(&vault).unwrap();
+    assert!(vault.is_unlocked());
+    assert!(vault.custody_get(REFRESH_SLOT).is_err());
+}
+
+#[test]
+fn wp29_two_refreshes_at_once_both_succeed_and_the_session_lives() {
+    let auth = MockAuthority::start();
+    let mgr = Arc::new(manager_for(&auth));
+    let vault = Arc::new(device_vault());
+    mgr.login_with(&vault, |u| auth.drive_browser(u)).unwrap();
+    for round in 0..12 {
+        vault.lock();
+        let hs: Vec<_> = (0..2)
+            .map(|_| {
+                let (m, v) = (mgr.clone(), vault.clone());
+                std::thread::spawn(move || m.refresh_scoped(&v).map(|_| ()))
+            })
+            .collect();
+        for h in hs {
+            assert_eq!(h.join().unwrap(), Ok(()), "round {round}");
+        }
+        assert!(!vault.is_unlocked(), "round {round}: locked once both are done");
+        // The session is alive: the sealed token is the one the authority holds now.
+        assert!(mgr.refresh_scoped(&vault).is_ok(), "round {round}");
+    }
+}
+
+#[test]
+fn wp29_a_refresh_follows_no_redirect_and_its_target_is_never_the_answer() {
+    let auth = MockAuthority::start();
+    let mgr = manager_for(&auth);
+    let (vault, _f, _p) = fresh_vault();
+    mgr.login_with(&vault, |u| auth.drive_browser(u)).unwrap();
+    let rt = sealed_refresh_token(&vault);
+    for location in ["/elsewhere".to_string(), format!("{}/elsewhere", auth.base)] {
+        auth.behavior().refresh_redirect = Some(location.clone());
+        let err = mgr.refresh(&vault).unwrap_err();
+        assert_eq!(err, AuthError::Rejected(302), "{location}");
+        assert_eq!(err.refresh_failure_kind(), RefreshFailureKind::Transient);
+        assert_eq!(sealed_refresh_token(&vault), rt);
+    }
+    auth.behavior().refresh_redirect = None;
+    assert!(mgr.refresh(&vault).is_ok());
+}
+
+#[test]
+fn wp29_a_token_or_revocation_endpoint_off_the_issuer_origin_is_refused_at_discovery() {
+    let auth = MockAuthority::start();
+    let mgr = manager_for(&auth);
+    let (vault, _f, _p) = fresh_vault();
+    mgr.login_with(&vault, |u| auth.drive_browser(u)).unwrap();
+    let rt = sealed_refresh_token(&vault);
+    let host = auth.base.trim_start_matches("http://").to_string();
+    // The same server under another host name, another port, and the issuer's host as userinfo.
+    let elsewhere = [
+        auth.base.replace("127.0.0.1", "localhost"),
+        "http://127.0.0.1:1".to_string(),
+        format!("http://{host}@{host}"),
+    ];
+    for origin in &elsewhere {
+        auth.behavior().token_endpoint = Some(format!("{origin}/token"));
+        let err = mgr.refresh(&vault).unwrap_err();
+        assert_eq!(err, AuthError::IdTokenInvalid, "token endpoint {origin}");
+        assert_eq!(err.refresh_failure_kind(), RefreshFailureKind::Invalid);
+        assert_eq!(sealed_refresh_token(&vault), rt, "nothing was sent or rotated");
+    }
+    auth.behavior().token_endpoint = None;
+    for origin in &elsewhere {
+        auth.behavior().revocation_endpoint = Some(format!("{origin}/token/revocation"));
+        assert_eq!(mgr.refresh(&vault).unwrap_err(), AuthError::IdTokenInvalid);
+    }
+    auth.behavior().revocation_endpoint = None;
+    assert!(mgr.refresh(&vault).is_ok());
 }
