@@ -1,0 +1,72 @@
+// =====================================================================
+// citrate-core: what the member is told about each agent harness (0.6.2, inventory row A-02).
+//
+// One row of the harness picker says, in plain words, whether that agent can answer a chat on this
+// computer: ready, not installed, not on Windows yet, or not available in this build. The verdict
+// is core's (agent_runtimes_list: `runnable` and `reason`, from release/agents.lock.json, the
+// bundled launch table and the files core found); this module only names it. Nothing here decides
+// that an agent runs: a row core reports as not runnable is never "ready".
+//
+// There is no "installing" state: every agent that runs in this build is bundled, and a signed
+// agent download does not exist yet (the component key is not set), so no install can be in
+// progress. When agent downloads land, their progress gets a state here with its own data source.
+//
+// Data source (Rule 7): core's agent_runtimes_list row, passed in.
+// =====================================================================
+
+/** The fields of core's row this module reads (bridge `AgentRuntimeInfo`). */
+export interface HarnessAvailabilityRow {
+  id: string;
+  label: string;
+  delivery: string;
+  acp: string;
+  runnable: boolean;
+  acpDefault?: boolean;
+  reason: string | null;
+}
+
+export type HarnessState = "ready" | "not_installed" | "not_on_windows" | "unavailable";
+
+export interface HarnessAvailability {
+  state: HarnessState;
+  /** The short status shown beside the agent's name. */
+  status: string;
+  /** One sentence under the row: what this means for the member. */
+  detail: string;
+}
+
+/** The phrase core's Windows refusal carries (Rust `acp_chat::runnable`). A source test pins that
+ *  acp_chat.rs still writes it, so this cannot drift from core without a red test. */
+export const CORE_WINDOWS_PHRASE = "not on Windows yet";
+
+/** The default agent, which answers through its own service on this computer in this build. */
+export const HERMES_ID = "hermes";
+
+/** What the picker says once, above the agents that act on the member's files. */
+export const EXTERNAL_AGENT_SAFETY =
+  "goose and Codex are in beta. Each one asks before it acts: changing a file, running a command or reaching the network waits for your approval on a card, one action at a time. Nothing is approved for you.";
+
+/** Core's reason without the leading "<Label>: " it writes for its own logs. */
+export function plainReason(row: HarnessAvailabilityRow): string {
+  const raw = (row.reason ?? "").trim();
+  const lead = row.label + ": ";
+  const text = raw.startsWith(lead) ? raw.slice(lead.length) : raw;
+  return text ? text.charAt(0).toUpperCase() + text.slice(1) : "";
+}
+
+export function harnessAvailability(row: HarnessAvailabilityRow): HarnessAvailability {
+  if (row.runnable === true) {
+    if (row.id === HERMES_ID && row.acpDefault !== true) {
+      return { state: "ready", status: "Ready", detail: "Runs on this computer with every chat tool. One Hermes conversation is open at a time; earlier ones stay in History." };
+    }
+    return { state: "ready", status: "Ready", detail: "Runs on this computer in its own session and its own copy of your workspace." };
+  }
+  const why = plainReason(row);
+  if ((row.reason ?? "").includes(CORE_WINDOWS_PHRASE)) {
+    return { state: "not_on_windows", status: "Not available on Windows yet", detail: why || "This agent does not run on Windows in this build." };
+  }
+  if (row.delivery !== "bundled") {
+    return { state: "not_installed", status: "Not installed", detail: why || "This agent is not part of this build and cannot be installed from it yet." };
+  }
+  return { state: "unavailable", status: "Not available in this build", detail: why || "Core did not say why." };
+}
