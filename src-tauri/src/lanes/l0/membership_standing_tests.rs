@@ -224,7 +224,7 @@ fn each_kyc_standing_has_its_own_sentence_and_next_step_in_both_scopes() {
         for scope in [Scope::Sponsor, Scope::Membership] {
             let c = copy_for(&Facts { kyc, ..verified() }, scope).expect("a sentence");
             assert_eq!(c.code, want_code);
-            assert!(c.text.contains(phrase), "{}: {}", want_code, c.text);
+            assert!(c.text.contains(phrase), "{want_code} says {phrase}");
             assert!(
                 c.next.is_some_and(|n| !n.is_empty()),
                 "{want_code} has a next step"
@@ -239,11 +239,7 @@ fn each_kyc_standing_has_its_own_sentence_and_next_step_in_both_scopes() {
 fn the_next_step_for_a_fixable_verification_is_to_verify_again() {
     for kyc in [Kyc::Rejected, Kyc::Expired, Kyc::NotAdult, Kyc::NoPerson] {
         let c = copy_for(&Facts { kyc, ..verified() }, Scope::Sponsor).expect("a sentence");
-        assert!(
-            c.next.is_some_and(|n| n.starts_with("Verify again")),
-            "{}",
-            c.code
-        );
+        assert!(c.next.is_some_and(|n| n.starts_with("Verify again")));
     }
     let c = copy_for(
         &Facts {
@@ -564,15 +560,11 @@ fn a_kyc_refused_send_reads_as_the_members_own_reason_with_the_code_in_details_o
     ];
     for (kyc, phrase) in cases {
         let r = explain_call_refusal(generic.clone(), || Facts { kyc, ..verified() });
-        assert!(r.message.contains(phrase), "{}", r.message);
-        assert!(
-            r.message.ends_with("Nothing was signed or sent."),
-            "{}",
-            r.message
-        );
+        assert!(r.message.contains(phrase), "the sentence says {phrase}");
+        assert!(r.message.ends_with("Nothing was signed or sent."));
         assert_eq!(r.message.matches("Nothing was signed or sent").count(), 1);
         for raw in ["kyc_refused", "-32001", "sponsor:"] {
-            assert!(!r.message.contains(raw), "{raw} in {}", r.message);
+            assert!(!r.message.contains(raw), "{raw} is in the sentence");
         }
         assert_eq!(r.detail.as_deref(), Some("sponsor: -32001 kyc_refused"));
     }
@@ -622,10 +614,10 @@ fn a_kyc_refused_mint_reads_as_the_members_own_reason_and_the_code_is_kept_aside
         kyc: Kyc::NoPerson,
         ..verified()
     });
-    assert!(line.contains("one person check"), "{line}");
+    assert!(line.contains("one person check"));
     assert!(line.ends_with("Nothing was signed or sent."));
     for raw in ["kyc_refused", "-32001", "sponsor:", "("] {
-        assert!(!line.contains(raw), "{raw} in {line}");
+        assert!(!line.contains(raw), "{raw} is in the sentence");
     }
     assert_eq!(detail.as_deref(), Some("sponsor: -32001 kyc_refused"));
 }
