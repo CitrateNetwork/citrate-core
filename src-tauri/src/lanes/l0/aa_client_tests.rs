@@ -859,7 +859,6 @@ fn a_bundler_with_no_record_of_the_operation_is_neither_a_refusal_nor_an_outcome
         detail.contains("-32004") && detail.contains("op_unknown"),
         "{detail}"
     );
-    assert!(!s.is_final());
 }
 
 #[test]
@@ -874,7 +873,6 @@ fn a_refused_send_that_the_bundler_tries_again_is_not_final() {
     let OpStanding::SendRefused { cause, detail } = &s else {
         panic!("{s:?}");
     };
-    assert!(!s.is_final());
     assert!(detail.contains("AA25"), "{detail}");
     assert!(
         !cause.contains("AA25") && !cause.contains("32004"),
@@ -907,7 +905,6 @@ fn a_dropped_operation_is_final_and_its_cause_is_a_plain_sentence() {
         let OpStanding::Dropped { cause, detail } = &s else {
             panic!("{s:?}");
         };
-        assert!(s.is_final());
         assert!(cause.contains(expect), "{text}: {cause}");
         assert!(
             detail.contains(text.split(':').next().unwrap_or(text)),
@@ -931,7 +928,6 @@ fn an_unknown_no_receipt_word_claims_nothing() {
         panic!("{s:?}");
     };
     assert!(detail.contains("op_parked"), "{detail}");
-    assert!(!s.is_final());
 }
 
 /// Only the bundler's -32004 is read this way: any other failure of the read stays a failure.

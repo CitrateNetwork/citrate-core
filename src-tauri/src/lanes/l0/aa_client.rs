@@ -607,13 +607,6 @@ pub enum OpStanding {
     Unexplained { detail: String },
 }
 
-impl OpStanding {
-    /// Nothing more will come of waiting: the operation is in a block, or was dropped.
-    pub fn is_final(&self) -> bool {
-        matches!(self, OpStanding::Included(_) | OpStanding::Dropped { .. })
-    }
-}
-
 /// The member's words for why an operation was not included. `text` is the node's or the
 /// EntryPoint's own (free text after the bundler's word); it is matched, never shown.
 fn not_included_cause(text: &str) -> &'static str {
