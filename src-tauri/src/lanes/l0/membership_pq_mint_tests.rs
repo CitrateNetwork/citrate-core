@@ -457,7 +457,10 @@ fn status_json(s: OpStanding) -> serde_json::Value {
 /// service's own words travel as `detail`, apart from the reason the member reads.
 #[test]
 fn a_mint_with_no_receipt_is_told_to_the_card_as_what_the_bundler_knows() {
-    assert_eq!(status_json(OpStanding::Waiting), json!({ "state": "pending" }));
+    assert_eq!(
+        status_json(OpStanding::Waiting),
+        json!({ "state": "pending" })
+    );
     assert_eq!(
         status_json(OpStanding::NoRecord {
             detail: "bundler: -32004 op_unknown: x".into()

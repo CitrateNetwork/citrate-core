@@ -855,7 +855,10 @@ fn a_bundler_with_no_record_of_the_operation_is_neither_a_refusal_nor_an_outcome
     let OpStanding::NoRecord { detail } = &s else {
         panic!("{s:?}");
     };
-    assert!(detail.contains("-32004") && detail.contains("op_unknown"), "{detail}");
+    assert!(
+        detail.contains("-32004") && detail.contains("op_unknown"),
+        "{detail}"
+    );
     assert!(!s.is_final());
 }
 
@@ -873,7 +876,10 @@ fn a_refused_send_that_the_bundler_tries_again_is_not_final() {
     };
     assert!(!s.is_final());
     assert!(detail.contains("AA25"), "{detail}");
-    assert!(!cause.contains("AA25") && !cause.contains("32004"), "{cause}");
+    assert!(
+        !cause.contains("AA25") && !cause.contains("32004"),
+        "{cause}"
+    );
 }
 
 /// A dropped operation is final, and its cause is a sentence: the service's own words (and any
@@ -903,7 +909,10 @@ fn a_dropped_operation_is_final_and_its_cause_is_a_plain_sentence() {
         };
         assert!(s.is_final());
         assert!(cause.contains(expect), "{text}: {cause}");
-        assert!(detail.contains(text.split(':').next().unwrap_or(text)), "{detail}");
+        assert!(
+            detail.contains(text.split(':').next().unwrap_or(text)),
+            "{detail}"
+        );
         for raw in ["AA", "0x", "-32", "op_dropped", "mempool"] {
             assert!(!cause.contains(raw), "{raw} in the member's words: {cause}");
         }
@@ -916,8 +925,8 @@ fn a_dropped_operation_is_final_and_its_cause_is_a_plain_sentence() {
 /// A word this version does not know under the same code: not final, no cause claimed.
 #[test]
 fn an_unknown_no_receipt_word_claims_nothing() {
-    let s = standing_of(no_receipt("op_parked", "held for later", false, true))
-        .expect("not an error");
+    let s =
+        standing_of(no_receipt("op_parked", "held for later", false, true)).expect("not an error");
     let OpStanding::Unexplained { detail } = &s else {
         panic!("{s:?}");
     };
@@ -929,7 +938,12 @@ fn an_unknown_no_receipt_word_claims_nothing() {
 #[test]
 fn other_receipt_failures_stay_failures() {
     for answer in [
-        rpc_err(200, -32603, "internal error: op_dropped: not this code", None),
+        rpc_err(
+            200,
+            -32603,
+            "internal error: op_dropped: not this code",
+            None,
+        ),
         rpc_err(200, -32005, "rate limit exceeded", None),
         Err("connection reset".to_string()),
     ] {
