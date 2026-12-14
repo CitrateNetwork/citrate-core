@@ -115,7 +115,11 @@ fn sent_names_the_amount_and_the_transaction() {
     .expect("view");
     assert_eq!(v.state, StarterState::Sent);
     assert_eq!(v.tx_hash.as_deref(), Some(TX));
-    assert!(v.message.contains("You received 25 SALT"));
+    // Core says who paid and where it went; whether that is the account on this screen is the
+    // Wallet's own comparison (StarterSaltCard).
+    assert!(v.message.contains("Citrate sent 25 SALT"));
+    assert!(v.message.contains("member account it has on record for you"));
+    assert!(!v.message.contains("You received"));
     // "sent" without a transaction is not believed.
     assert!(read_view(&body("sent", "")).is_err());
 }
@@ -247,7 +251,9 @@ fn failures_are_plain_sentences_and_never_a_state() {
     assert!(s(AuthError::Rejected(429), false).contains("nothing needs to be redone"));
     assert!(s(AuthError::Rejected(502), true).contains("asking again is safe"));
     assert!(!s(AuthError::Rejected(502), false).contains("asking again"));
-    assert!(s(AuthError::Rejected(500), false).contains("answered 500"));
+    // Any other answer is a plain sentence; the status stays in the log.
+    assert!(s(AuthError::Rejected(500), false).contains("could not answer"));
+    assert!(!s(AuthError::Rejected(500), false).contains("500"));
 }
 
 #[test]
@@ -284,5 +290,106 @@ fn the_copy_makes_no_promise_about_worth_or_earnings() {
         "\u{2014}",
     ] {
         assert!(!lower.contains(word), "copy must not say {word:?}");
+    }
+}
+
+#[test]
+fn no_failure_sentence_carries_a_code() {
+    let all: [fn() -> AuthError; 11] = [
+        || AuthError::Rejected(400),
+        || AuthError::Rejected(409),
+        || AuthError::Rejected(418),
+        || AuthError::Rejected(500),
+        || AuthError::Rejected(504),
+        || AuthError::Custody,
+        || AuthError::Timeout,
+        || AuthError::TokenExchange,
+        || AuthError::IdTokenInvalid,
+        || AuthError::StateMismatch,
+        || AuthError::Unavailable,
+    ];
+    for posted in [false, true] {
+        for make in all {
+            let e = make();
+            let label = format!("{e:?}");
+            let m = starter_error(e, posted);
+            assert!(!m.bytes().any(|b| b.is_ascii_digit()), "{label}: {m}");
+            for raw in ["auth:", "HTTP", "internal", "authority", "id_token"] {
+                assert!(!m.contains(raw), "{label} says {raw:?}: {m}");
+            }
+            assert!(m.ends_with('.'), "{label}: {m}");
+            assert_eq!(
+                m.contains("never paid twice"),
+                posted,
+                "{label}: a claim that failed says a repeat is safe"
+            );
+        }
+    }
+}
+
+#[test]
+fn a_refusal_for_a_member_side_reason_gets_the_member_side_sentence() {
+    let refused = |r: &str| read_view(&body("refused", &format!(r#","reason":"{r}""#))).expect(r);
+    for (reason, state) in [
+        ("no_account", "no_account"),
+        ("account_not_active", "account_not_active"),
+        ("not_member", "not_member"),
+    ] {
+        let v = refused(reason);
+        assert_eq!(v.state, StarterState::Refused);
+        assert_eq!(v.reason.as_deref(), Some(reason));
+        assert_eq!(v.message, read_view(&body(state, "")).expect(state).message);
+        assert!(v.message.contains("Mint your membership first"), "{reason}");
+        assert!(!v.message.contains("manual check"), "{reason}");
+    }
+    for reason in [
+        "kyc_not_verified",
+        "kyc_expired",
+        "not_adult",
+        "no_person",
+        "person_revoked",
+    ] {
+        let v = refused(reason);
+        assert_eq!(v.reason.as_deref(), Some(reason));
+        let same = read_view(&body("not_verified", &format!(r#","reason":"{reason}""#)))
+            .expect(reason)
+            .message;
+        assert_eq!(v.message, same);
+        assert!(!v.message.contains("manual check"), "{reason}");
+        assert!(!v.can_claim);
+    }
+    // A refusal Citrate has to look at keeps the support sentence.
+    assert!(refused("reverted").message.contains("manual check"));
+    assert!(read_view(&body("refused", "")).expect("v").message.contains("manual check"));
+}
+
+#[test]
+fn a_busy_sender_is_queued_and_an_unknown_reason_is_never_shown() {
+    let q = |r: &str| read_view(&body("pending", &format!(r#","reason":"{r}""#))).expect("view");
+    let busy = q("sponsor_busy");
+    assert_eq!(busy.reason.as_deref(), Some("sponsor_busy"));
+    assert!(busy.message.contains("Your request is recorded"));
+    assert!(busy.message.contains("sent later"));
+    assert!(!busy.message.contains("sponsor"));
+    for state in ["pending", "refused", "not_verified", "paused"] {
+        let v = read_view(&body(state, r#","reason":"zz_new_code_17""#)).expect(state);
+        assert_eq!(v.reason, None);
+        assert!(!v.message.contains("zz_new_code_17"), "{state}");
+        assert!(!v.message.is_empty());
+    }
+}
+
+#[test]
+fn the_sentences_name_the_account_on_record_not_this_screen() {
+    let acct = format!(r#","account":"{ACCOUNT}""#);
+    for s in ["eligible", "pending"] {
+        let v = read_view(&body(s, &acct)).expect(s);
+        assert!(
+            v.message.contains("the member account Citrate has on record for you"),
+            "{s}: {}",
+            v.message
+        );
+        assert!(!v.message.contains("to your member account"), "{s}");
+        assert_eq!(v.account.as_deref(), Some(ACCOUNT));
     }
 }
