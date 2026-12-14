@@ -79,6 +79,12 @@ impl Tokens for AppTokens {
         matches!(bearer::with_app(&self.0, |b| b.ready(connector)), Ok(Ok(_)))
     }
 
+    fn account(&self, _connector: &str) -> Option<String> {
+        // Neither the bearer seam nor the connection record keeps an account label today, so the
+        // card says the account is not shown. When L6 records one, it is read here.
+        None
+    }
+
     fn unauthorized(&self, connector: &str, www_authenticate: Option<&str>) {
         let _ = bearer::with_app(&self.0, |b| b.on_unauthorized(connector, www_authenticate));
     }
@@ -316,6 +322,9 @@ impl ReadGate for AppReads {
     }
     fn remember(&self, session: &str, connector: &str) {
         self.switches.remember(session, connector);
+    }
+    fn forget_session(&self, session: &str) {
+        self.switches.forget_session(session);
     }
 }
 

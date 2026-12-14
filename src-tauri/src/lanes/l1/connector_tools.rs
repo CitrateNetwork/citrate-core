@@ -89,6 +89,9 @@ pub(crate) trait Tokens: Send + Sync {
     ) -> Result<Zeroizing<String>, NoToken>;
     /// Whether `connector` could hand out a token now (no token is read).
     fn ready(&self, connector: &str) -> bool;
+    /// The account `connector` is signed in to, as the member would recognise it (a login or an
+    /// address), when Core has recorded one. Never a token or an id that grants anything.
+    fn account(&self, connector: &str) -> Option<String>;
     /// The upstream answered 401 to a token this seam handed out.
     fn unauthorized(&self, connector: &str, www_authenticate: Option<&str>);
 }
@@ -124,7 +127,7 @@ pub(crate) trait Upstream: Send + Sync {
 #[derive(Clone, Debug, PartialEq, Eq, serde::Serialize)]
 #[serde(rename_all = "camelCase")]
 pub(crate) struct CardDetail {
-    /// Core's own rows (`Connector`, `Tool`, `Kind`, `Sends to`), then one row per decoded
+    /// Core's own rows (`Connector`, `Account`, `Tool`, `Kind`, `Sends to`), then one row per decoded
     /// argument, each labelled `Argument: <name>` so no argument can pass for one of Core's rows.
     pub rows: Vec<(String, String)>,
     /// The arguments as they are, when they could not be decoded into rows.
@@ -226,6 +229,8 @@ pub(crate) trait ReadGate: Send + Sync {
     fn allowed_before(&self, session: &str, connector: &str) -> bool;
     /// The member allowed `session` its first read of `connector`.
     fn remember(&self, session: &str, connector: &str);
+    /// `session` ended: what it was allowed is dropped, so the same session id asks again.
+    fn forget_session(&self, session: &str);
 }
 
 /// Everything [`ConnectorTools`] reaches outside itself.
@@ -978,6 +983,30 @@ pub(crate) fn decode_args(args: &Value) -> Option<Vec<(String, String)>> {
     Some(rows)
 }
 
+/// What the Account row says when Core has no account label for the connection.
+pub(crate) const ACCOUNT_NOT_SHOWN: &str =
+    "account not shown (Core does not record which account this connection is signed in to)";
+/// The longest account label a card shows.
+pub(crate) const MAX_ACCOUNT_BYTES: usize = 80;
+
+/// Put the Account row on a card, right after the Connector row: the label Core has for the
+/// connection (one line, bounded), or [`ACCOUNT_NOT_SHOWN`].
+pub(crate) fn with_account(mut detail: CardDetail, account: Option<String>) -> CardDetail {
+    let label = account
+        .map(|a| {
+            let one_line: String = a
+                .chars()
+                .map(|c| if c.is_control() { ' ' } else { c })
+                .collect();
+            bounded(one_line.trim(), MAX_ACCOUNT_BYTES)
+        })
+        .filter(|a| !a.is_empty())
+        .unwrap_or_else(|| ACCOUNT_NOT_SHOWN.to_string());
+    let at = detail.rows.len().min(1);
+    detail.rows.insert(at, ("Account".to_string(), label));
+    detail
+}
+
 /// The label prefix of every argument row on a card. None of Core's own rows starts with it.
 pub(crate) const ARGUMENT_LABEL: &str = "Argument: ";
 
@@ -1040,6 +1069,11 @@ impl ConnectorTools {
     /// Drop the cached tool lists (a connector changed: `l6:connectors-changed`).
     pub(crate) fn forget(&self) {
         self.cache().clear();
+    }
+
+    /// `session` ended (its gateway bearer was revoked): what the member allowed it is dropped.
+    pub(crate) fn end_session(&self, session: &str) {
+        self.deps.reads.forget_session(session);
     }
 
     /// One JSON-RPC exchange with a remote server: one token, one request.
@@ -1318,7 +1352,10 @@ impl ConnectorTools {
                 server: server.to_string(),
                 tool: tool.to_string(),
                 summary: format!("{}: {} ({})", caller.agent, t.title, t.server),
-                detail: card_detail(t.connector, server, tool, t.write, &host, args),
+                detail: with_account(
+                    card_detail(t.connector, server, tool, t.write, &host, args),
+                    self.deps.tokens.account(t.connector),
+                ),
                 host,
             };
             return Some(self.gated(caller, &ask, args_bytes.as_bytes(), || {
@@ -1403,7 +1440,10 @@ impl ConnectorTools {
                 caller.agent,
                 bounded(&t.title, 80)
             ),
-            detail: card_detail(&connector, server, tool, write, &host, args),
+            detail: with_account(
+                card_detail(&connector, server, tool, write, &host, args),
+                self.deps.tokens.account(&connector),
+            ),
             host,
         };
         Some(self.gated(
