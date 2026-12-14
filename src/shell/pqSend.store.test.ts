@@ -536,6 +536,8 @@ describe("Feature: a member-account contract call is reviewed decoded, or raw wi
       pq_call_prepare: (a) => rawReady(a),
       sign_approve: () => ({ sigHex: "0x" + "11".repeat(65) }),
       pq_call_submit: () => ({ userOpHash: HASH }),
+      // The store follows the sent call to its outcome.
+      pq_call_status: () => ({ state: "included", success: true, transactionHash: "0x" + "cd".repeat(32), blockNumber: "42" }),
     });
     store.pqIo = async () => f.io;
     vi.spyOn(store, "refreshWallet").mockResolvedValue();
