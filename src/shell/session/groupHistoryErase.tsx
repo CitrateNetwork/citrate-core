@@ -19,6 +19,11 @@
 //   member signing in on this device starts with none of it (it is removed before the board
 //   opens); the same member signing back in after a session that ended by itself keeps it.
 //
+// - Second review round: a session end that is reported as failed calls the removal off only when
+//   the session is then seen to be live. When the session is over the removal runs; when that
+//   cannot be told the removal stays owed. A removal owed since an earlier sign-out is never
+//   called off.
+//
 // What this does not do: it removes nothing from other members' devices or from the relay. A
 // session that ends by itself removes nothing at that moment. History sealed by a build before
 // this one names no member and goes to the first member who signs in. If both the record and the
@@ -94,14 +99,18 @@ export async function beginSignOutGroupHistoryRemoval(): Promise<void> {
   }
 }
 
-/** Ending the session failed: the member is still signed in, so nothing is owed. Never throws. */
-export async function cancelSignOutGroupHistoryRemoval(member: string | null): Promise<void> {
+/** Ending the session failed and the session is SEEN to be live (the caller read the status): the
+ *  records this sign-out wrote are cleared, and the history is claimed again for the member. The
+ *  store's answer to that claim opens it, or keeps it closed when a removal owed since an earlier
+ *  sign-out is still not done. Never throws. */
+export async function cancelSignOutGroupHistoryRemoval(member: string | null, notice: (text: string) => void): Promise<void> {
   try {
     await cancelGroupHistoryRemoval();
-    claimedFor = member;
   } catch {
-    /* the record stays, the history stays closed, and the next start finishes the removal */
+    // The record stays, the history stays closed, and the next start or claim finishes the removal.
+    return;
   }
+  claimGroupHistoryAtSignIn(member, notice);
 }
 
 /** The app start, before the sealed session is read: finish a removal that is owed and say so on

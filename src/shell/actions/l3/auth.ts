@@ -483,8 +483,25 @@ export async function authLogout(store: Store): Promise<void> {
   try {
     await bridge.auth.logout();
   } catch (e) {
-    // The member is still signed in: nothing is owed.
-    await cancelSignOutGroupHistoryRemoval(member);
+    // A session end that is reported as failed is not proof that the session is still live (the
+    // call can time out here while it finishes in Rust, and it can fail after the session was
+    // ended on this device). So the status is read before anything is called off.
+    let live: boolean | null;
+    try {
+      live = (await bridge.auth.status()).signedIn === true;
+    } catch {
+      live = null;
+    }
+    if (live === true) {
+      // Still signed in: this sign-out owes nothing, and the member's claim opens the history
+      // again (a removal owed since an earlier sign-out stays owed).
+      await cancelSignOutGroupHistoryRemoval(member, (text) => store.toast(text));
+    } else if (live === false) {
+      // The session is over: the removal runs now, and stays owed on disk if it fails.
+      const left = await eraseGroupHistoryAtSignOut();
+      if (left !== null) store.toast(groupHistoryNotRemoved(left));
+    }
+    // Not known: the removal stays owed; the next start or the next claim finishes it.
     throw e;
   }
   // L4-WP08c (review S4): the group identity links this device holds say which wallets were seen in
