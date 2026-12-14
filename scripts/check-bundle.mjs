@@ -407,8 +407,8 @@ export function checkLayout(o, binDir, resDir, { exact = false } = {}) {
 
 /** A static (or static-pie) ELF executable: it has program headers, a PT_LOAD and no PT_INTERP.
  *  The AppImage's RPATH patching never applies to one (it loads no shared library) and breaks it:
- *  patchelf moves a static-pie's PT_DYNAMIC, and the binary then crashes at start (0.6.1 RC1:
- *  the bundled Codex CLI). So a static sidecar must ship as staged, byte for byte. */
+ *  patchelf moves a static-pie's PT_DYNAMIC, and the binary then crashes at start (the bundled
+ *  Codex CLI in a release candidate). So a static sidecar must ship as staged, byte for byte. */
 export function isStaticElf(b) {
   if (b.length < 64 || b.subarray(0, 4).toString("latin1") !== "\x7fELF") return false;
   const is64 = b[4] === 2;
