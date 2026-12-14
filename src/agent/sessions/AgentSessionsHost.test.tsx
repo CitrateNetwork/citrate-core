@@ -1,0 +1,158 @@
+// 0.6.2 (A-04): the chat surface with sessions. Switching hides, never unmounts: the main chat and
+// every session keep their unsent text, and a reading position is put back when a view returns.
+import { describe, it, expect, beforeEach, afterEach } from "vitest";
+import { act } from "react";
+import { createRoot, type Root } from "react-dom/client";
+import { store } from "../../shell/store";
+import { AgentSessionsHost, MAIN_PANEL_ID, mainStatusOf } from "./AgentSessionsHost";
+import { AcpReplay } from "./fixtures/acpSessionReplay";
+import { MAIN_SESSION_ID } from "./sessionsModel";
+import { agentSessions, configureAgentSessions, draftOf, openAgentSession, resetAgentSessions, showSession } from "./sessionsRuntime";
+import type { SwitcherRuntimeRow } from "./AgentSessionSwitcher";
+
+(globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
+
+const ROWS: SwitcherRuntimeRow[] = [
+  { id: "hermes", label: "Hermes", version: "4e0f6f9165c7", license: "Apache-2.0", delivery: "bundled", acp: "supported", runnable: true, acpDefault: false, reason: null },
+  { id: "goose", label: "goose", version: "1.63.0", license: "Apache-2.0", delivery: "bundled", acp: "supported", runnable: true, acpDefault: false, reason: null },
+];
+const goose = { id: "goose", label: "goose", runnable: true, reason: null };
+
+let host: HTMLDivElement;
+let root: Root;
+let api: AcpReplay;
+
+function wire() {
+  api = new AcpReplay();
+  configureAgentSessions({ api, systemPrompt: () => "system", cloud: () => false, approve: async () => false, notify: () => undefined });
+}
+
+beforeEach(() => {
+  resetAgentSessions();
+  host = document.createElement("div");
+  document.body.appendChild(host);
+  root = createRoot(host);
+});
+
+afterEach(() => {
+  act(() => root.unmount());
+  host.remove();
+  resetAgentSessions();
+});
+
+async function mount(enabled = true) {
+  await act(async () => {
+    root.render(
+      <AgentSessionsHost store={store} s={store.state} enabled={enabled} list={async () => ROWS}>
+        <textarea data-testid="main-input" defaultValue="" />
+      </AgentSessionsHost>,
+    );
+  });
+  // The host wires the app's own bridge on mount; the tests then drive the replay instead.
+  wire();
+}
+
+const q = <T extends HTMLElement>(testId: string) => host.querySelector<T>(`[data-testid="${testId}"]`);
+
+/** Give a transcript a size and a settable position (jsdom lays nothing out). */
+function sized(el: HTMLElement, height: number, pane: number) {
+  let top = 0;
+  Object.defineProperty(el, "scrollHeight", { configurable: true, get: () => height });
+  Object.defineProperty(el, "clientHeight", { configurable: true, get: () => pane });
+  Object.defineProperty(el, "scrollTop", { configurable: true, get: () => top, set: (v: number) => { top = v; } });
+}
+
+describe("agent sessions host (A-04)", () => {
+  it("without an ACP host it renders the main chat alone", async () => {
+    await mount(false);
+    expect(q("agent-session-switcher")).toBeNull();
+    expect(q("main-input")).not.toBeNull();
+  });
+
+  it("opening a session hides the main chat without unmounting it, so its unsent text stays", async () => {
+    await mount();
+    const main = q<HTMLTextAreaElement>("main-input")!;
+    main.value = "half a thought";
+    let id = "";
+    await act(async () => {
+      const r = openAgentSession(goose);
+      if (r.ok) id = r.id;
+    });
+    const panel = host.querySelector<HTMLElement>(`#${MAIN_PANEL_ID}`)!;
+    expect(panel.hidden).toBe(true);
+    expect(panel.style.display).toBe("none");
+    expect(q<HTMLTextAreaElement>("main-input")).toBe(main);
+    expect(main.value).toBe("half a thought");
+    const pane = q(`agent-session-pane-${id}`)!;
+    expect(pane.hidden).toBe(false);
+    expect(pane.getAttribute("role")).toBe("tabpanel");
+    expect(pane.getAttribute("aria-labelledby")).toBe(`agent-session-tab-${id}`);
+    // Back to the main chat: the session's pane is hidden, still mounted, with its own text.
+    const input = q<HTMLTextAreaElement>(`agent-session-input-${id}`)!;
+    await act(async () => {
+      input.value = "for goose";
+      input.dispatchEvent(new Event("input", { bubbles: true }));
+    });
+    await act(async () => showSession(MAIN_SESSION_ID));
+    expect(panel.hidden).toBe(false);
+    expect(q(`agent-session-pane-${id}`)!.hidden).toBe(true);
+    expect(q<HTMLTextAreaElement>(`agent-session-input-${id}`)).toBe(input);
+    expect(input.value).toBe("for goose");
+    expect(api.closed).toEqual([]);
+  });
+
+  it("a session's unsent text survives leaving the Chat tab (the pane unmounts) and returns with it", async () => {
+    await mount();
+    let id = "";
+    await act(async () => {
+      const r = openAgentSession(goose);
+      if (r.ok) id = r.id;
+    });
+    const input = q<HTMLTextAreaElement>(`agent-session-input-${id}`)!;
+    // React reads a textarea's change from its native value setter.
+    const set = Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, "value")!.set!;
+    await act(async () => {
+      set.call(input, "kept across tabs");
+      input.dispatchEvent(new Event("input", { bubbles: true }));
+    });
+    expect(draftOf(id)).toBe("kept across tabs");
+    act(() => root.unmount());
+    root = createRoot(host);
+    await mount();
+    expect(agentSessions.get().sessions.map((s) => s.id)).toEqual([id]);
+    expect(q<HTMLTextAreaElement>(`agent-session-input-${id}`)!.value).toBe("kept across tabs");
+  });
+
+  it("a session returns to the place the member was reading, even if the webview dropped the offset while hidden", async () => {
+    await mount();
+    let id = "";
+    await act(async () => {
+      const r = openAgentSession(goose);
+      if (r.ok) id = r.id;
+    });
+    const log = q(`agent-session-log-${id}`)!;
+    sized(log, 1000, 300);
+    await act(async () => {
+      log.scrollTop = 120;
+      log.dispatchEvent(new Event("scroll", { bubbles: true }));
+    });
+    await act(async () => showSession(MAIN_SESSION_ID));
+    // A hidden element loses its offset in some webviews; a scroll event while hidden is ignored.
+    await act(async () => {
+      log.scrollTop = 0;
+      log.dispatchEvent(new Event("scroll", { bubbles: true }));
+    });
+    await act(async () => showSession(id));
+    expect(log.scrollTop).toBe(120);
+  });
+
+  it("the main chat's status comes from the store: idle, working, or waiting on its own card", () => {
+    const card = (origin: string) => ({ origin }) as never;
+    expect(mainStatusOf({ chatStatus: "ready", queue: [] } as never, 0)).toBe("idle");
+    expect(mainStatusOf({ chatStatus: "streaming", queue: [] } as never, 0)).toBe("working");
+    expect(mainStatusOf({ chatStatus: "streaming", queue: [card("chat agent")] } as never, 0)).toBe("approval");
+    // A card that belongs to a side session does not make the main chat "waiting".
+    expect(mainStatusOf({ chatStatus: "streaming", queue: [card("chat agent")] } as never, 1)).toBe("working");
+    expect(mainStatusOf({ chatStatus: "streaming", queue: [card("wallet")] } as never, 0)).toBe("working");
+  });
+});
