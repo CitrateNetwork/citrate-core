@@ -8,10 +8,10 @@
 // speech-dispatcher) when core reports a service, else on the webview's speechSynthesis, else on
 // an unsupported engine that keeps the reason (`chooseSpeech`).
 //
-// Until it settles it lists the webview's voices and is `supported` if the webview is; a reply
-// asked for in that time is held and spoken once by the engine it settles on, so nothing is read
-// by the webview on a machine that has system voices, and nothing is read twice. Stopping drops
-// a held reply.
+// Until it settles it lists the webview's voices and takes a reply without speaking it: the
+// reply is held and spoken once by the engine it settles on, so nothing is read by the webview on
+// a machine that has system voices, nothing is read twice, and a webview with no engine does not
+// lose the first reply. Stopping drops a held reply; so does settling on no engine at all.
 //
 // Data source (Rule 7): `bridge.media.ttsStatus()` (core's `voice_tts_status`: the OS speech
 // service found on this machine and its own voice list), read once per app run; speaking and
@@ -45,7 +45,9 @@ export function voiceOut(media: Pick<MediaDomain, "ttsStatus" | "speak" | "stopS
   return {
     settled,
     get supported() {
-      return chosen ? chosen.supported : webview.supported;
+      // Unsettled: a reply is taken and held, since the system voices may be there even when
+      // the webview has no engine (WebKitGTK). It is dropped if neither turns out to work.
+      return chosen ? chosen.supported : true;
     },
     voices: () => (chosen ? chosen.voices() : webview.voices()),
     speak(text, voice) {

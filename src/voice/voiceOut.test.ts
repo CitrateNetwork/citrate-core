@@ -109,6 +109,29 @@ describe("L5-WP12b voiceOut", () => {
     expect(w.said).toEqual([["hi", null]]);
   });
 
+  it("a webview with no speech engine still holds an early reply for the system voices (Linux)", async () => {
+    const m = media(ready);
+    const out = voiceOut(m, webview(false).engine);
+    // Not settled yet: the reply is taken, since the system voices may be there.
+    expect(out.supported).toBe(true);
+    expect(speakReply(out, "hello", null).spoken).toBe(true);
+    m.release();
+    await out.settled;
+    expect(m.speak).toHaveBeenCalledWith("hello", null);
+  });
+
+  it("an early reply is dropped, not spoken, when it settles on no engine at all", async () => {
+    const m = media(new Error("no service"));
+    const w = webview(false);
+    const out = voiceOut(m, w.engine);
+    speakReply(out, "hello", null);
+    m.release();
+    await out.settled;
+    expect(out.supported).toBe(false);
+    expect(m.speak).not.toHaveBeenCalled();
+    expect(w.said).toEqual([]);
+  });
+
   it("with neither engine nothing is spoken and the reason is kept", async () => {
     const m = media(new Error("no service"));
     const out = voiceOut(m, webview(false).engine);
