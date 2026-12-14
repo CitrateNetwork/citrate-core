@@ -15,7 +15,7 @@ const base: NodeGrantStatus = {
   memberStatus: 1,
   bondStatus: "none",
   grantedWei: "0",
-  selfStakeWei: "0",
+  ownStakeWei: "0",
   unbondAt: 0,
   bondOwner: null,
   bondRequirementWei: (200n * SALT).toString(),
@@ -88,7 +88,7 @@ describe("nodeGrantLine", () => {
     expect(l.bonded).toBe(true);
   });
   it("shows the member's own stake when there is one", () => {
-    const l = nodeGrantLine(read({ bondStatus: "active", grantedWei: (200n * SALT).toString(), selfStakeWei: (5n * SALT).toString() }));
+    const l = nodeGrantLine(read({ bondStatus: "active", grantedWei: (200n * SALT).toString(), ownStakeWei: (5n * SALT).toString() }));
     expect(l.note).toContain("Your own stake in the bond: 5 SALT.");
   });
   it("unbonding, suspended and exited are named", () => {

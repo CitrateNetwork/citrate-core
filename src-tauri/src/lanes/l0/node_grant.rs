@@ -9,7 +9,7 @@
 //! Data source (Rule 7), all `eth_call` on the app's chain RPC (`RpcClient::citrate`), addresses from the embedded
 //! address book only (`crate::addresses`):
 //!   1. `MemberSBTv2.memberOf(account)` gives `(tokenId, status, until)`;
-//!   2. `NodeGrantPool.bondOf(tokenId)` gives `(status, owner, granted, selfStake, unbondAt)`;
+//!   2. `NodeGrantPool.bondOf(tokenId)` gives `(status, owner, granted, the owner's own stake, unbondAt)`;
 //!   3. `NodeGrantPool.bondRequirement()` gives the grant size in wei.
 //!
 //! `account` is the member's post-quantum account (`pq_call_account`), which holds the
@@ -97,7 +97,7 @@ pub(crate) struct NodeGrantStatus {
     /// SALT granted into the bond, in wei. Held by the pool, never spendable.
     pub granted_wei: String,
     /// The member's own stake in the bond, in wei.
-    pub self_stake_wei: String,
+    pub own_stake_wei: String,
     /// Unix seconds when an unbonding bond may be withdrawn; 0 when not unbonding.
     pub unbond_at: u64,
     /// The bond's owner account, when a bond exists.
@@ -116,7 +116,7 @@ impl NodeGrantStatus {
             member_status: 0,
             bond_status: BondStatus::None,
             granted_wei: "0".into(),
-            self_stake_wei: "0".into(),
+            own_stake_wei: "0".into(),
             unbond_at: 0,
             bond_owner: None,
             bond_requirement_wei: "0".into(),
@@ -200,7 +200,7 @@ pub(crate) fn read_node_grant<T: crate::rpc::RpcTransport>(
         member_status,
         bond_status: BondStatus::None,
         granted_wei: "0".into(),
-        self_stake_wei: "0".into(),
+        own_stake_wei: "0".into(),
         unbond_at: 0,
         bond_owner: None,
         bond_requirement_wei: requirement.to_string(),
@@ -218,7 +218,7 @@ pub(crate) fn read_node_grant<T: crate::rpc::RpcTransport>(
     status.bond_status = BondStatus::from_word(u128_word(b[0], "bond status")?)?;
     status.bond_owner = address_word(b[1]);
     status.granted_wei = u128_word(b[2], "granted")?.to_string();
-    status.self_stake_wei = u128_word(b[3], "self stake")?.to_string();
+    status.own_stake_wei = u128_word(b[3], "own stake")?.to_string();
     status.unbond_at = u64::try_from(u128_word(b[4], "unbond time")?)
         .map_err(|_| NodeGrantError::Decode("unbond time out of range".into()))?;
     Ok(status)

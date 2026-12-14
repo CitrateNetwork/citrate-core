@@ -138,7 +138,7 @@ fn a_granted_member_reads_the_bond() {
     let got = read_node_grant(&rpc, (Some(SBT), Some(POOL)), ACCOUNT).expect("reads");
     assert_eq!(got.bond_status, BondStatus::Active);
     assert_eq!(got.granted_wei, (200 * SALT).to_string());
-    assert_eq!(got.self_stake_wei, (5 * SALT).to_string());
+    assert_eq!(got.own_stake_wei, (5 * SALT).to_string());
     assert_eq!(got.bond_owner.as_deref(), Some(ACCOUNT.to_ascii_lowercase().as_str()));
     assert_eq!(got.unbond_at, 0);
     let json = serde_json::to_value(&got).expect("serializes");

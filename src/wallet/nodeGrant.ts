@@ -25,7 +25,7 @@ export interface NodeGrantStatus {
   memberStatus: number;
   bondStatus: "none" | "active" | "unbonding" | "exited" | "suspended";
   grantedWei: string;
-  selfStakeWei: string;
+  ownStakeWei: string;
   unbondAt: number;
   bondOwner: string | null;
   bondRequirementWei: string;
@@ -111,7 +111,7 @@ export function nodeGrantLine(read: NodeGrantRead): NodeGrantLine {
     };
   }
   const granted = saltText(g.grantedWei);
-  const own = /^\d+$/.test(g.selfStakeWei) && BigInt(g.selfStakeWei) > 0n ? ` Your own stake in the bond: ${saltText(g.selfStakeWei)} SALT.` : "";
+  const own = /^\d+$/.test(g.ownStakeWei) && BigInt(g.ownStakeWei) > 0n ? ` Your own stake in the bond: ${saltText(g.ownStakeWei)} SALT.` : "";
   const held = `Held in ${POOL} as your node bond. It is not part of your spendable balance and cannot be sent.`;
   switch (g.bondStatus) {
     case "none":
