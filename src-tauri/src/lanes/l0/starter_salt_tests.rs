@@ -118,7 +118,9 @@ fn sent_names_the_amount_and_the_transaction() {
     // Core says who paid and where it went; whether that is the account on this screen is the
     // Wallet's own comparison (StarterSaltCard).
     assert!(v.message.contains("Citrate sent 25 SALT"));
-    assert!(v.message.contains("member account it has on record for you"));
+    assert!(v
+        .message
+        .contains("member account it has on record for you"));
     assert!(!v.message.contains("You received"));
     // "sent" without a transaction is not believed.
     assert!(read_view(&body("sent", "")).is_err());
@@ -360,7 +362,10 @@ fn a_refusal_for_a_member_side_reason_gets_the_member_side_sentence() {
     }
     // A refusal Citrate has to look at keeps the support sentence.
     assert!(refused("reverted").message.contains("manual check"));
-    assert!(read_view(&body("refused", "")).expect("v").message.contains("manual check"));
+    assert!(read_view(&body("refused", ""))
+        .expect("v")
+        .message
+        .contains("manual check"));
 }
 
 #[test]
@@ -385,7 +390,8 @@ fn the_sentences_name_the_account_on_record_not_this_screen() {
     for s in ["eligible", "pending"] {
         let v = read_view(&body(s, &acct)).expect(s);
         assert!(
-            v.message.contains("the member account Citrate has on record for you"),
+            v.message
+                .contains("the member account Citrate has on record for you"),
             "{s}: {}",
             v.message
         );

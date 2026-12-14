@@ -71,15 +71,66 @@ export function shouldPoll(v: StarterView | null): boolean {
   return v !== null && v.state === "pending";
 }
 
-/** The short heading for a state. */
-export function starterHeading(v: StarterView): string {
+/** What the card holds: the last answer, an error to show beside it, and whether identity has
+ *  said starter SALT is offered (the latest answer was a state a member can read). */
+export interface StarterCardState {
+  view: StarterView | null;
+  error: string | null;
+  offered: boolean;
+}
+
+export const STARTER_CARD_START: StarterCardState = { view: null, error: null, offered: false };
+
+/** An answer replaces the state and clears any error. */
+export function afterStarterAnswer(_c: StarterCardState, v: StarterView | null): StarterCardState {
+  return { view: v, error: null, offered: showsStarterCard(v) };
+}
+
+/** A failed call is shown only beside a state the card already has. Until identity has said
+ *  starter SALT is offered (first read failed, signed out, session expired, route absent) there is
+ *  nothing to warn about, so the card stays absent. */
+export function afterStarterFailure(c: StarterCardState, e: unknown): StarterCardState {
+  return c.offered ? { ...c, error: starterErrorText(e) } : { ...c, error: null };
+}
+
+/** `0x1234…abcd`. */
+export function shortAccount(a: string): string {
+  return a.length > 12 ? a.slice(0, 6) + "…" + a.slice(-4) : a;
+}
+
+/** Where the paid account is, as this screen can tell: the member account the Wallet shows
+ *  (`here`), another one (`elsewhere`), or the Wallet has none to compare (`unknown`). */
+export type StarterWhere = "here" | "elsewhere" | "unknown";
+
+/** Which account identity pays, and whether it is the one this Wallet shows. Null when identity
+ *  named no account. */
+export function starterAccountNote(v: StarterView, walletAccount: string | null): { where: StarterWhere; text: string } | null {
+  if (!showsStarterCard(v) || !v.account) return null;
+  const onRecord = shortAccount(v.account);
+  if (!walletAccount) return { where: "unknown", text: `Member account on record: ${onRecord}.` };
+  if (walletAccount.toLowerCase() === v.account.toLowerCase()) {
+    return { where: "here", text: `Member account on record: ${onRecord}, the one this Wallet shows.` };
+  }
+  const shown = shortAccount(walletAccount);
+  return {
+    where: "elsewhere",
+    text:
+      v.state === "sent"
+        ? `It was sent to ${onRecord}. This Wallet shows a different member account (${shown}), so the balance on this screen does not change.`
+        : `Citrate has ${onRecord} on record as your member account. This Wallet shows a different member account (${shown}), so the balance on this screen will not change.`,
+  };
+}
+
+/** The short heading for a state. A payment reads as received only when it went to the member
+ *  account this Wallet shows. */
+export function starterHeading(v: StarterView, where: StarterWhere = "here"): string {
   switch (v.state) {
     case "eligible":
       return "Get starter SALT";
     case "pending":
       return "Starter SALT requested";
     case "sent":
-      return "Starter SALT received";
+      return where === "here" ? "Starter SALT received" : "Starter SALT sent";
     case "paused":
       return "Starter SALT is paused";
     case "empty":

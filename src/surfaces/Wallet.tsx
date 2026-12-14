@@ -306,7 +306,7 @@ export function Wallet({ store, s }: SurfaceProps) {
             </div>
           )}
 
-          <StarterSaltCard onPaid={() => void store.refreshWallet()} onOpen={(url) => void store.openExternal(url)} />
+          {BRIDGE_MODE === "tauri" && s.signedIn && <StarterSaltCard account={s.pqAddr || null} onPaid={() => void store.refreshWallet()} onOpen={(url) => void store.openExternal(url)} />}
 
           <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 12 }}>
             <div className="surface" style={{ padding: 18, display: "flex", flexDirection: "column", gap: 12 }}>

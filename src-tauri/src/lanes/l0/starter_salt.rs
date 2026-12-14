@@ -13,6 +13,13 @@
 //! the state is read from the body, never guessed from a status code. 503 (not open on identity)
 //! and 404 (an identity without the route) are reported as "not available", not as an error.
 //!
+//! **Which account.** The sentences name "the member account Citrate has on record for you",
+//! which is true whatever this device shows. Whether that is the account on the Wallet screen is
+//! the card's own comparison (`src/wallet/starterSalt.ts` `starterAccountNote`).
+//!
+//! **Failures.** A failed call is one plain sentence; a status or an internal reason goes to
+//! the log line only.
+//!
 //! The balance the Wallet shows stays the Wallet's own chain read of the member account; a
 //! `sent` here is identity's record of the payment, with the transaction hash to look up.
 //!
@@ -76,7 +83,11 @@ pub struct StarterView {
 }
 
 /// Reason codes identity sends that Core has a sentence for.
-const REASONS: [&str; 13] = [
+const REASONS: [&str; 17] = [
+    "no_account",
+    "account_not_active",
+    "not_member",
+    "sponsor_busy",
     "kyc_not_verified",
     "kyc_expired",
     "not_adult",
@@ -136,13 +147,28 @@ fn kyc_sentence(code: &str) -> &'static str {
     }
 }
 
+/// The member-side state a reason code stands for, when the member can act on it. identity may
+/// close a recorded claim with one of these (`refused`); the member then reads what to do, not
+/// "contact support".
+fn member_side(reason: &str) -> Option<StarterState> {
+    match reason {
+        "no_account" => Some(StarterState::NoAccount),
+        "account_not_active" => Some(StarterState::AccountNotActive),
+        "not_member" => Some(StarterState::NotMember),
+        "kyc_not_verified" | "kyc_expired" | "not_adult" | "no_person" | "person_revoked" => {
+            Some(StarterState::NotVerified)
+        }
+        _ => None,
+    }
+}
+
 fn sentence(state: StarterState, reason: Option<&str>, amount: Option<&str>) -> String {
     let amt = amount
         .map(|a| format!("{} SALT", salt_text(a)))
         .unwrap_or_else(|| "starter SALT".to_string());
     match state {
         StarterState::Eligible => format!(
-            "You can get {amt} of starter SALT for testing the network. It is sent once per verified member, to your member account."
+            "You can get {amt} of starter SALT for testing the network. It is sent once per verified member, to the member account Citrate has on record for you."
         ),
         StarterState::NotVerified => kyc_sentence(reason.unwrap_or("")).to_string(),
         StarterState::NoAccount => format!(
@@ -156,12 +182,17 @@ fn sentence(state: StarterState, reason: Option<&str>, amount: Option<&str>) -> 
             Some("daily_limit") => "Your request is recorded. Today's starter SALT has all been sent; yours is in the queue and is sent when the next window opens. There is nothing more to do.".to_string(),
             Some("faucet_empty") => "Your request is recorded, but the faucet is empty right now. Yours is sent after it is refilled. There is nothing more to do.".to_string(),
             Some("paused") => "Your request is recorded. Starter SALT is paused right now; yours is sent when it resumes.".to_string(),
-            _ => format!("Your starter SALT ({amt}) is on its way to your member account. This can take a few minutes."),
+            Some("sponsor_busy") => "Your request is recorded. Citrate's sending service is busy right now; yours is sent later. There is nothing more to do.".to_string(),
+            _ => format!("Your starter SALT ({amt}) is on its way to the member account Citrate has on record for you. This can take a few minutes."),
         },
         StarterState::Sent => format!(
-            "You received {amt} of starter SALT for testing the network. It is sent once per verified member."
+            "Citrate sent {amt} of starter SALT for testing the network to the member account it has on record for you. It is sent once per verified member."
         ),
         StarterState::Refused => match reason {
+            // Closed for something the member can put right: say what, as the open state does.
+            Some(r) if member_side(r).is_some() => member_side(r)
+                .map(|side| sentence(side, reason, amount))
+                .unwrap_or_default(),
             Some("person_has_other_account") => "Starter SALT was already requested for your verified identity from another Citrate sign-in or member account. It is sent once per verified member.".to_string(),
             _ => "Your starter SALT request was stopped for a manual check and will not be sent automatically. Contact support.".to_string(),
         },
@@ -264,8 +295,24 @@ pub fn starter_error(e: AuthError, posted: bool) -> String {
             };
             format!("Citrate's identity service could not reach the network or its records. Try again in a few minutes.{tail}")
         }
-        AuthError::Rejected(s) => format!("Citrate's identity service answered {s}."),
-        other => format!("Citrate identity: {other}."),
+        other => {
+            // The status or the internal reason is for the log; the member gets plain words.
+            // `AuthError` carries no token and no response body (kit/src/oidc.rs, ADV-9).
+            eprintln!("[starter-salt] identity call failed: {other}");
+            let tail = if posted {
+                " If your request was recorded, asking again is safe: it is never paid twice."
+            } else {
+                ""
+            };
+            match other {
+                AuthError::Rejected(_) => format!(
+                    "Citrate's identity service could not answer about starter SALT right now. Try again in a few minutes.{tail}"
+                ),
+                _ => format!(
+                    "Core could not ask Citrate's identity service about starter SALT with your sign-in on this device. Sign in again, then try again.{tail}"
+                ),
+            }
+        }
     }
 }
 
@@ -301,8 +348,10 @@ pub fn claim_with(
 fn auth_manager(
     app: &tauri::AppHandle,
 ) -> Result<tauri::State<'_, crate::oidc::AuthState>, String> {
-    tauri::Manager::try_state::<crate::oidc::AuthState>(app)
-        .ok_or_else(|| "internal: managed state unavailable".to_string())
+    tauri::Manager::try_state::<crate::oidc::AuthState>(app).ok_or_else(|| {
+        eprintln!("[starter-salt] the sign-in state is not available to this command");
+        "Core is still starting. Try again in a moment.".to_string()
+    })
 }
 
 /// **starter_salt_status**: where the signed-in member's starter SALT stands (available, not a

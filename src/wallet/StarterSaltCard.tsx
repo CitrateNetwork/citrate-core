@@ -3,19 +3,27 @@
 //
 // One card in the Wallet: where the member's starter SALT for testing the network stands, and one
 // button when it can be claimed. Every sentence is core's reading of identity's answer
-// (starterSalt.ts); a failed call shows its error and no state. Nothing here signs: the payment is
-// Citrate's, to the member account identity has on record.
+// (starterSalt.ts). The card is absent until identity has said starter SALT is offered: a first
+// read that fails (signed out, session expired, no such route) shows nothing, and a later failure
+// is shown beside the state the card already has. The card names the account that is paid and
+// says so when it is not the member account this Wallet shows. Nothing here signs: the payment
+// is Citrate's, to the member account identity has on record.
 // =====================================================================
 import { useCallback, useEffect, useRef, useState } from "react";
 import { scanTxUrl } from "../data/links";
 import {
+  STARTER_CARD_START,
+  afterStarterAnswer,
+  afterStarterFailure,
   claimStarterSalt,
   defaultStarterIo,
   loadStarterSalt,
   shouldPoll,
   showsStarterCard,
+  starterAccountNote,
   starterErrorText,
   starterHeading,
+  type StarterCardState,
   type StarterIo,
   type StarterView,
 } from "./starterSalt";
@@ -27,6 +35,8 @@ export const STARTER_POLL_TRIES = 20;
 export interface StarterSaltViewProps {
   view: StarterView | null;
   error: string | null;
+  /** The member account the Wallet shows, when it has one. */
+  memberAccount: string | null;
   busy: boolean;
   /** The card stopped asking on its own; the member can ask again. */
   stalled: boolean;
@@ -37,17 +47,25 @@ export interface StarterSaltViewProps {
 }
 
 export function StarterSaltView(p: StarterSaltViewProps) {
-  if (!showsStarterCard(p.view) && p.error === null) return null;
+  // No state from identity, no card: an error alone is never shown.
   const v = p.view !== null && showsStarterCard(p.view) ? p.view : null;
+  if (v === null) return null;
+  const note = starterAccountNote(v, p.memberAccount);
   return (
     <div className="surface" style={{ padding: 18, display: "flex", flexDirection: "column", gap: 10 }} data-testid="starter-salt">
-      <span style={{ fontSize: 14, fontWeight: 500 }}>{v ? starterHeading(v) : "Starter SALT"}</span>
-      {v && (
-        <p style={{ fontSize: 12.5, lineHeight: 1.5, color: "var(--tx-2)", margin: 0 }} data-testid="starter-salt-message">
-          {v.message}
+      <span style={{ fontSize: 14, fontWeight: 500 }}>{starterHeading(v, note?.where ?? "unknown")}</span>
+      <p style={{ fontSize: 12.5, lineHeight: 1.5, color: "var(--tx-2)", margin: 0 }} data-testid="starter-salt-message">
+        {v.message}
+      </p>
+      {note && (
+        <p
+          style={{ fontSize: 12, lineHeight: 1.5, color: note.where === "elsewhere" ? "var(--warn)" : "var(--tx-3)", margin: 0 }}
+          data-testid="starter-salt-account"
+        >
+          {note.text}
         </p>
       )}
-      {v?.state === "sent" && v.txHash && (
+      {v.state === "sent" && v.txHash && (
         <span className="mono" style={{ fontSize: 10.5, color: "var(--tx-3)", wordBreak: "break-all" }} data-testid="starter-salt-tx">
           transaction{" "}
           {p.txUrl ? (
@@ -71,17 +89,17 @@ export function StarterSaltView(p: StarterSaltViewProps) {
         </p>
       )}
       <span style={{ display: "flex", alignItems: "center", gap: 10 }}>
-        {v?.canClaim && (
+        {v.canClaim && (
           <button className="btn btn-secondary" disabled={p.busy} onClick={p.onClaim} data-testid="starter-salt-claim">
             Get starter SALT
           </button>
         )}
-        {(p.error !== null || p.stalled || (v !== null && !v.canClaim && v.state !== "sent")) && (
+        {(p.error !== null || p.stalled || (!v.canClaim && v.state !== "sent")) && (
           <button className="btn btn-ghost btn-sm" disabled={p.busy} onClick={p.onCheck} data-testid="starter-salt-check">
             Check again
           </button>
         )}
-        {v?.canClaim && (
+        {v.canClaim && (
           <span className="mono" style={{ fontSize: 10, color: "var(--tx-3)" }}>
             no approval needed · Citrate sends it
           </span>
@@ -92,6 +110,8 @@ export function StarterSaltView(p: StarterSaltViewProps) {
 }
 
 export interface StarterSaltCardProps {
+  /** The member account the Wallet shows, so the card can say whether the paid account is this one. */
+  account?: string | null;
   /** Called once when the payment is seen, so the Wallet reads the balance again. */
   onPaid?: () => void;
   /** Opens the payment's explorer page in the system browser (the Wallet's own opener). */
@@ -100,20 +120,21 @@ export interface StarterSaltCardProps {
   io?: StarterIo;
 }
 
-export function StarterSaltCard({ onPaid, onOpen, io }: StarterSaltCardProps) {
-  const [view, setView] = useState<StarterView | null>(null);
-  const [error, setError] = useState<string | null>(null);
+export function StarterSaltCard({ account, onPaid, onOpen, io }: StarterSaltCardProps) {
+  const [card, setCard] = useState<StarterCardState>(STARTER_CARD_START);
+  const { view, error } = card;
   const [busy, setBusy] = useState(false);
   const [tries, setTries] = useState(0);
   const alive = useRef(true);
   const paid = useRef(false);
+  const offered = useRef(false);
   const paidCb = useRef(onPaid);
   paidCb.current = onPaid;
 
   const take = useCallback((v: StarterView | null) => {
     if (!alive.current) return;
-    setView(v);
-    setError(null);
+    offered.current = showsStarterCard(v);
+    setCard((c) => afterStarterAnswer(c, v));
     if (v?.state === "sent" && !paid.current) {
       paid.current = true;
       paidCb.current?.();
@@ -127,7 +148,11 @@ export function StarterSaltCard({ onPaid, onOpen, io }: StarterSaltCardProps) {
         const x = io ?? (await defaultStarterIo());
         take(claim ? await claimStarterSalt(x) : await loadStarterSalt(x));
       } catch (e) {
-        if (alive.current) setError(starterErrorText(e));
+        if (!alive.current) return;
+        // Before identity has offered starter SALT a failure is not the member's to act on: it
+        // is kept for support in the log and the card stays absent.
+        if (!offered.current) console.warn("[starter-salt] no state yet:", starterErrorText(e));
+        setCard((c) => afterStarterFailure(c, e));
       } finally {
         if (alive.current) setBusy(false);
       }
@@ -158,6 +183,7 @@ export function StarterSaltCard({ onPaid, onOpen, io }: StarterSaltCardProps) {
     <StarterSaltView
       view={view}
       error={error}
+      memberAccount={account ?? null}
       busy={busy}
       stalled={shouldPoll(view) && tries >= STARTER_POLL_TRIES}
       txUrl={txUrl}
