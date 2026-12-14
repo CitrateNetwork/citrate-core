@@ -92,9 +92,6 @@ pub(crate) fn connections_v2_enabled() -> bool {
 pub(crate) fn relay_revokes(service: Service) -> bool {
     matches!(
         service,
-        Service::GitHub
-            | Service::GoogleDrive
-            | Service::GoogleSheets
-            | Service::GoogleCalendar
+        Service::GitHub | Service::GoogleDrive | Service::GoogleSheets | Service::GoogleCalendar
     )
 }

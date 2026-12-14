@@ -1384,7 +1384,10 @@ fn a_google_disconnect_revokes_through_the_relay() {
             body_keys(&calls[0].2),
             BTreeSet::from(["token".to_string()])
         );
-        assert!(calls[0].2.contains("FIXTURE-WP20-G-RT"), "the refresh token");
+        assert!(
+            calls[0].2.contains("FIXTURE-WP20-G-RT"),
+            "the refresh token"
+        );
         assert!(!calls[0].2.contains("FIXTURE-WP20-G-AT"));
         assert!(vault.custody_get(&slot(service)).is_err(), "slot cleared");
         let logs = logs.lock().unwrap().clone();

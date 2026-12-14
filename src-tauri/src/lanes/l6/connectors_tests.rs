@@ -198,7 +198,10 @@ fn the_agent_column_mirrors_the_gateway_report() {
     // the row says why.
     for r in build(&both, true, &reg, true, &none, &off()) {
         assert!(!r.agent_tools.live && r.agent_tools.count == 0);
-        assert_eq!(r.agent_tools.reason.as_deref(), Some(GATEWAY_NO_CONNECTIONS));
+        assert_eq!(
+            r.agent_tools.reason.as_deref(),
+            Some(GATEWAY_NO_CONNECTIONS)
+        );
     }
     let report = |live: bool, tools: u32| GatewayReport {
         running: true,
@@ -420,7 +423,15 @@ fn a_row_the_bearer_seam_refuses_is_not_an_agent_tool() {
         Err("The connection expired. Connect it again.".to_string())
     };
     let rows = build_with(
-        &natives, true, &reg, true, &sealed, &live, &[], &no_phase, &refused,
+        &natives,
+        true,
+        &reg,
+        true,
+        &sealed,
+        &live,
+        &[],
+        &no_phase,
+        &refused,
     );
     for id in ["mcp:linear", "native:gsheets", "native:github"] {
         let r = rows.iter().find(|r| r.id == id).expect("row");
@@ -434,7 +445,15 @@ fn a_row_the_bearer_seam_refuses_is_not_an_agent_tool() {
     }
     // The same rows when the seam would answer: the gateway's server and the chat tools carry them.
     let rows = build_with(
-        &natives, true, &reg, true, &sealed, &live, &[], &no_phase, &ready_all,
+        &natives,
+        true,
+        &reg,
+        true,
+        &sealed,
+        &live,
+        &[],
+        &no_phase,
+        &ready_all,
     );
     let linear = rows.iter().find(|r| r.id == "mcp:linear").expect("row");
     assert!(linear.agent_tools.live && linear.agent_tools.count == 3);
@@ -510,7 +529,10 @@ fn the_chat_tool_table_matches_the_webviews_everyday_tools() {
     let list = &ts[at..end];
     for service in ALL_SERVICES.iter() {
         for tool in chat_tools(*service) {
-            assert!(list.contains(&format!("\"{tool}\"")), "{tool} not in {list}");
+            assert!(
+                list.contains(&format!("\"{tool}\"")),
+                "{tool} not in {list}"
+            );
         }
     }
     for tool in ["gsheets_read", "gsheets_append", "calendar_list"] {
