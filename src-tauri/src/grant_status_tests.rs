@@ -970,7 +970,7 @@ fn r1005_member_rewards_are_read_for_the_bond_key_and_match_the_claim_body() {
 
 #[test]
 fn r1005_replay_refuses_a_read_it_did_not_record() {
-    with_r1005(|| {
+    with_r1005_book(|| {
         let (_, t) = R1005Replay::load();
         let rpc = RpcClient::with_transport(t);
         // The bond's own address is not a member: bondOf(bond) was never recorded, so it can't
