@@ -1066,6 +1066,32 @@ pub fn install_network_gate() {
     }
 }
 
+/// The account rule the signing door applies on `profile`'s network
+/// ([`citrate_core_kit::pq_network`]). A profile that publishes a post-quantum account stack
+/// (`pqAccounts`) admits a single-key transaction only as a zero-value call to that stack's
+/// factory or EntryPoint; a malformed address there counts as unknown (no transaction is signed).
+pub fn account_rule_of(profile: &NetworkProfile) -> citrate_core_kit::pq_network::AccountRule {
+    match &profile.pq_accounts {
+        None => citrate_core_kit::pq_network::AccountRule::SingleKey,
+        Some(pq) => citrate_core_kit::pq_network::pq_accounts_rule(&pq.entry_point, &pq.factory),
+    }
+}
+
+/// Install the process-wide account rule for the active profile (app startup, beside the network
+/// gate). A profile that cannot be read installs the unknown rule, so no transaction is signed.
+pub fn install_account_rule() {
+    let rule = match active() {
+        Ok(p) => account_rule_of(p),
+        Err(e) => {
+            eprintln!("[network] {e}; no transaction will be signed");
+            citrate_core_kit::pq_network::AccountRule::Unknown
+        }
+    };
+    if !citrate_core_kit::pq_network::install_account_rule(rule) {
+        eprintln!("[network] the account rule was already installed");
+    }
+}
+
 /// Install the process-wide FL payouts policy for the active profile (app startup, beside the
 /// network gate). A profile that cannot be read or is not ready installs the closed policy, so
 /// payouts stay dark and every distinctive FL call is refused.

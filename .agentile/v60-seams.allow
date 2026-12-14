@@ -651,3 +651,15 @@ l0-wp09v docs/MCP_MARKETPLACE.md
 l0-wp09i src-tauri/src/lanes/l1/acp_chat.rs
 l0-wp09i src-tauri/src/lanes/l6/mcp_catalog/install.rs
 l0-wp09i src-tauri/src/lanes/l6/webhooks/events.rs
+
+# L0-WP10k the network's account rule at the signing door (0.6.2, follow-up to #1801; review items
+# C1801-1 and C1801-2). On a network that publishes a post-quantum account stack the ceremony signs
+# a single-key transaction only where the network admits one, and the group identity link anchor
+# asks the network before it reads the link or opens a card. The rule itself is L0's
+# (kit/src/pq_network.rs, network_profile.rs, lib.rs). In L2's ceremony.rs: one error variant, one
+# check before the first RPC read, the early answer in propose_checked, one test include
+# (kit/src/ceremony.rs is L2 only with owner sign-off: this row asks for that sign-off, it does not
+# replace it). In L4's link anchor: one gate ahead of the request, with its tests.
+l0-wp10k kit/src/ceremony.rs
+l0-wp10k src-tauri/src/lanes/l4/comms_link_anchor.rs
+l0-wp10k src-tauri/src/lanes/l4/comms_link_anchor_tests.rs
