@@ -185,7 +185,9 @@ impl Attempts {
     /// What is known about `id` at `now`; a stale "connecting" is nothing.
     pub(crate) fn get(&self, id: &str, now: u64) -> Option<Phase> {
         match self.map().get(id) {
-            Some(Phase::Connecting { since }) if now.saturating_sub(*since) >= ATTEMPT_STALE_SECS => {
+            Some(Phase::Connecting { since })
+                if now.saturating_sub(*since) >= ATTEMPT_STALE_SECS =>
+            {
                 None
             }
             other => other.cloned(),
