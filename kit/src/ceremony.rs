@@ -2201,4 +2201,5 @@ mod tests {
     include!("ceremony_budget_tests.rs");
     include!("ceremony_expiry_tests.rs");
     include!("ceremony_payouts_tests.rs");
+    include!("ceremony_account_rule_tests.rs");
 }

@@ -1205,4 +1205,5 @@ mod tests {
     include!("network_profile_tests.rs");
     include!("network_profile_payouts_tests.rs");
     include!("network_profile_coordinator_tests.rs");
+    include!("network_profile_account_rule_tests.rs");
 }
