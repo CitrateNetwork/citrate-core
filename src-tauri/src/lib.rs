@@ -426,6 +426,10 @@ pub fn run() {
     // (a lane plugin from `lanes::plugins_all` included) runs while the app is built, before the
     // setup closure. The profile is compiled in, so nothing in setup is needed first.
     network_profile::install_network_gate();
+    // The network's account rule, from the same profile, before anything can sign: on a network
+    // with post-quantum accounts the ceremony signs a single-key transaction only where the
+    // network admits one.
+    lanes::l0::account_rule::install();
     // G-SEC PAY-10/11/14: the FL payouts gate, from the same profile, before anything can
     // sign. Payouts are dark unless the profile opens them and the pinned code matches.
     network_profile::install_payouts_gate();

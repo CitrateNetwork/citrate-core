@@ -445,6 +445,11 @@ pub enum CeremonyError {
     /// read and the signature: payouts are not open on this network, the contract is not pinned
     /// here, or its live code is not the pinned build. Carries the reason. Nothing was signed.
     PayoutsRefused(String),
+    /// The network's account rule ([`crate::pq_network`]) refused the transaction before the vault
+    /// was read and before any RPC round trip: the target network moves account actions through
+    /// post-quantum accounts and admits no such single-key transaction (or the network could not
+    /// be read). Carries the sentence for the member. Nothing was signed.
+    NotOnNetwork(String),
 }
 
 impl std::fmt::Display for CeremonyError {
@@ -489,6 +494,7 @@ impl std::fmt::Display for CeremonyError {
                 "ceremony: the approval showed chain {shown} but the request is for chain {signed}, so nothing was signed"
             ),
             CeremonyError::PayoutsRefused(m) => write!(f, "ceremony: {m}"),
+            CeremonyError::NotOnNetwork(m) => write!(f, "ceremony: {m}"),
         }
     }
 }
@@ -1198,6 +1204,17 @@ impl SignatureCeremony {
         // cannot re-approve this id.
         let (parsed, _display) = crate::txdecode::decode_transaction(&pending.intent.raw)
             .ok_or(CeremonyError::UndecodableTransaction)?;
+
+        // The network's account rule (crate::pq_network): on a network with post-quantum accounts
+        // a single-key transaction is signed only when its target and value are ones the network
+        // admits. Judged first: before the sender check below (which reads the vault to derive
+        // the wallet address) and before the first RPC read.
+        crate::pq_network::check_transaction(
+            crate::pq_network::account_rule().as_ref(),
+            parsed.to.as_ref(),
+            parsed.value,
+        )
+        .map_err(|m| CeremonyError::NotOnNetwork(m.to_string()))?;
 
         // F-2 (B1.5): assert the tx `from` is THIS vault's wallet address BEFORE
         // any nonce-fetch/sign. A dApp (or a spoofing origin) can name any `from`;
@@ -1946,6 +1963,8 @@ pub fn propose_checked<T: crate::rpc::RpcTransport>(
     intent: SignatureIntent,
     rpc: &crate::rpc::RpcClient<T>,
 ) -> std::result::Result<CeremonyView, String> {
+    crate::pq_network::check_intent(crate::pq_network::account_rule().as_ref(), &intent)
+        .map_err(|m| err_str(CeremonyError::NotOnNetwork(m.to_string())))?;
     crate::payouts_gate::check_intent(ceremony.payouts_policy(), &intent, &mut |address: &str| {
         rpc.get_code(address).map_err(|e| e.to_string())
     })
@@ -2201,4 +2220,5 @@ mod tests {
     include!("ceremony_budget_tests.rs");
     include!("ceremony_expiry_tests.rs");
     include!("ceremony_payouts_tests.rs");
+    include!("ceremony_account_rule_tests.rs");
 }

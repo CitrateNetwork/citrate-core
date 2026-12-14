@@ -13,6 +13,7 @@
 //!   loopback bind, 0600 token files).
 //! - [`wallet`] — BIP39/BIP44 keystore + the `pub(crate)` gated signer.
 //! - [`rpc`] — the JSON-RPC client over an injectable transport.
+//! - [`pq_network`]: the target network's account rule, checked at the signing door.
 //! - [`txdecode`] — human-readable decoding of calldata for the ceremony.
 //! - [`config`] — persisted app config + keyring status.
 //!
@@ -45,6 +46,7 @@ pub mod identity_pq_pin;
 pub mod nonce_alloc;
 pub mod oidc;
 pub mod payouts_gate;
+pub mod pq_network;
 pub mod rpc;
 pub mod secret;
 pub mod sidecar_log;

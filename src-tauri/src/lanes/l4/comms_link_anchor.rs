@@ -62,6 +62,22 @@ pub(crate) fn anchor_flag_on(v: Option<&str>) -> bool {
     )
 }
 
+/// What the member reads where the anchor cannot be sent: the anchor is one transaction signed by
+/// the wallet key alone, and a network with post-quantum accounts admits none.
+pub(crate) const ANCHOR_NOT_ON_NETWORK: &str = "Anchoring the group identity link is not available on this network: account actions here go through post-quantum accounts, and an anchor is a single-key transaction. Your signed link still works without it.";
+
+/// The two switches in front of an anchor request, in order: the flag, then the network
+/// ([`crate::chain_agent::anchor_available`]). Nothing is read, opened or signed when either is off.
+pub(crate) fn anchor_request_allowed(flag_on: bool, network_allows: bool) -> Result<(), String> {
+    if !flag_on {
+        return Err(format!("anchoring the group identity link is off ({FLAG})"));
+    }
+    if !network_allows {
+        return Err(ANCHOR_NOT_ON_NETWORK.into());
+    }
+    Ok(())
+}
+
 /// The value anchored for a signed link: keccak256(domain || statement || 0x00 || signature hex,
 /// lower case). The statement is rebuilt from canonical addresses, so address case does not matter.
 pub(crate) fn anchor_value(p: &CommsLinkPayload) -> [u8; 32] {
@@ -288,7 +304,8 @@ pub async fn comms_link_anchor_status(
 
 /// **comms_link_anchor_request**: open "Anchor on Citrate" for this member's signed link as a
 /// pending transaction in the Signature Ceremony (part b). Returns the [`CeremonyView`] the
-/// approval card renders; the member approves or rejects it there. Refused while [`FLAG`] is off.
+/// approval card renders; the member approves or rejects it there. Refused while [`FLAG`] is off,
+/// and on a network where the anchor transaction cannot be sent ([`ANCHOR_NOT_ON_NETWORK`]).
 /// Data source: `<app data>/comms-link/own.json`, the custody wallet address, this device's comms
 /// identity, and AnchorRegistry's 40204 book address.
 #[tauri::command]
@@ -296,9 +313,7 @@ pub async fn comms_link_anchor_request(app: tauri::AppHandle) -> Result<Ceremony
     crate::blocking::off_main(move || {
         use tauri::Manager;
         let flag_on = anchor_flag_on(std::env::var(FLAG).ok().as_deref());
-        if !flag_on {
-            return Err(format!("anchoring the group identity link is off ({FLAG})"));
-        }
+        anchor_request_allowed(flag_on, crate::chain_agent::anchor_available())?;
         let store = super::comms_link::link_store_for(&app)
             .ok_or("the group identity link is off on this device")?;
         let registry = crate::chain_agent::anchor_registry()

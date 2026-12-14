@@ -429,3 +429,43 @@ fn the_anchor_request_needs_this_members_own_signed_link() {
     assert!(anchor_request(true, &ceremony, &bad, &wallet, &comms, REGISTRY, 40204).is_err());
     assert_eq!(ceremony.opened(), 0);
 }
+
+// C1801-1 (0.6.2): the anchor is one transaction signed by the wallet key alone, so on a network
+// with post-quantum accounts the request is refused before anything is read or opened.
+#[test]
+fn the_anchor_request_is_refused_on_a_network_where_it_cannot_be_sent() {
+    assert_eq!(anchor_request_allowed(true, true), Ok(()));
+    assert_eq!(
+        anchor_request_allowed(true, false),
+        Err(ANCHOR_NOT_ON_NETWORK.to_string())
+    );
+    // The flag is judged first: off stays the flag's own message on any network.
+    for network in [true, false] {
+        let e = anchor_request_allowed(false, network).unwrap_err();
+        assert!(e.contains(FLAG), "{e}");
+    }
+    assert!(ANCHOR_NOT_ON_NETWORK.contains("not available on this network"));
+    assert!(!ANCHOR_NOT_ON_NETWORK.contains('\u{2014}'));
+}
+
+#[test]
+fn the_command_asks_the_network_before_it_reads_the_link_or_opens_a_card() {
+    let src = include_str!("comms_link_anchor.rs");
+    let body = src
+        .split("pub async fn comms_link_anchor_request")
+        .nth(1)
+        .expect("the command is in this file");
+    let gate = body
+        .find("anchor_request_allowed(flag_on, crate::chain_agent::anchor_available())?;")
+        .expect("the command asks the flag and the network");
+    for later in [
+        "link_store_for(&app)",
+        "anchor_registry()",
+        "anchor_request(",
+    ] {
+        let at = body
+            .find(later)
+            .unwrap_or_else(|| panic!("{later} is in the command"));
+        assert!(gate < at, "the gate comes before {later}");
+    }
+}
