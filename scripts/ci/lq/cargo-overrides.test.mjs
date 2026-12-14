@@ -355,3 +355,38 @@ describe("review round 6", () => {
     expect(at(wf("X=car; Y=go; $X$Y build --release"))).toEqual([]);
   });
 });
+
+// Reviewer-H round 7: text that reaches a shell must not be dismissed as a message.
+describe("review round 7: generated shell input fails closed", () => {
+  it.each([
+    ["script written then executed", "echo 'cargo build --release' > b.sh && bash b.sh"],
+    ["tee writes a script then executes it", "echo 'cargo build --release' | tee b.sh; sh b.sh"],
+    ["printf percent-s assembly", "printf 'ca%sgo build --release' r | bash"],
+    ["base64 decode into bash", "echo Y2FyZ28gYnVpbGQgLS1yZWxlYXNl | base64 -d | bash"],
+    ["base64 decode into sh", "echo Y2FyZ28gYnVpbGQgLS1yZWxlYXNl | base64 --decode | sh -s"],
+    ["xargs invokes a shell", "echo cargo build --release | xargs -I{} sh -c '{}'"],
+    ["rev feeds a shell", "rev <<< 'esaeler-- dliub ograc' | bash"],
+  ])("%s is refused", (_, command) => {
+    expect(at(wf(command)).length, command).toBeGreaterThan(0);
+  });
+  it("refuses a script file written and executed later in the same run block", () => {
+    const text = "name: x\njobs:\n  a:\n    steps:\n      - run: |\n          printf '%s' 'true' > b.sh\n          bash b.sh\n";
+    expect(at(text).length).toBeGreaterThan(0);
+  });
+  it("refuses a script file written in one step and executed in a later step", () => {
+    const text = "name: x\njobs:\n  a:\n    steps:\n      - run: |\n          printf '%s' 'true' > b.sh\n      - run: |\n          bash b.sh\n";
+    expect(at(text).some((f) => f.msg.includes("script written"))).toBe(true);
+  });
+  it("does not carry a generated file into another job", () => {
+    const text = "name: x\njobs:\n  a:\n    steps:\n      - run: |\n          printf '%s' 'true' > b.sh\n  b:\n    steps:\n      - run: |\n          bash b.sh\n";
+    expect(at(text)).toEqual([]);
+  });
+  it("allows a checked-in shell script when no step writes it", () => {
+    const text = "name: x\njobs:\n  a:\n    steps:\n      - run: |\n          echo ready\n      - run: |\n          bash scripts/ci/checked-in.sh\n";
+    expect(at(text)).toEqual([]);
+  });
+  it("refuses an encoded script written to a variable path then executed", () => {
+    const text = "name: x\njobs:\n  a:\n    steps:\n      - run: |\n          echo dHJ1ZQ== | base64 -d > \"$RUNNER_TEMP/b.sh\"\n          bash \"$RUNNER_TEMP/b.sh\"\n";
+    expect(at(text).length).toBeGreaterThan(0);
+  });
+});
