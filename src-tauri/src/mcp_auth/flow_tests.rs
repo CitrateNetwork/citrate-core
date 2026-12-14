@@ -537,16 +537,22 @@ fn nothing_secret_appears_in_debug_output_or_errors() {
     assert!(!format!("{reply:?}").contains(MARK));
 }
 
+/// L0-WP09j: remote MCP sign-in is on in this build. Turning it back off fails at compile time,
+/// and the run-time switch is true whatever the environment.
 #[test]
-#[allow(clippy::assertions_on_constants)] // pins the compiled default
-fn connect_is_refused_while_the_flag_is_off() {
-    assert!(!super::MCP_REMOTE_AUTH, "default off");
-    if super::mcp_remote_auth_enabled() {
-        return; // a developer turned it on for this run
-    }
+fn remote_mcp_sign_in_is_on_in_this_build() {
+    const { assert!(super::MCP_REMOTE_AUTH) };
+    assert!(super::mcp_remote_auth_enabled());
+}
+
+/// With sign-in on, a connect still stops before any network call or browser when the vault is
+/// locked: nothing could be sealed.
+#[test]
+fn connect_with_a_locked_vault_stops_before_any_network_call() {
     let net = Net::new();
     serve_linear(&net);
     let v = vault();
+    v.lock();
     let err = connect(
         &NetHttp(net.clone()),
         &v,
@@ -556,11 +562,28 @@ fn connect_is_refused_while_the_flag_is_off() {
         |_| panic!("no browser"),
     )
     .unwrap_err();
-    assert_eq!(err, McpAuthError::Disabled);
-    assert!(
-        net.sent().is_empty(),
-        "no network call before the flag check"
-    );
+    assert_eq!(err, McpAuthError::Vault);
+    assert!(net.sent().is_empty(), "no network call with a locked vault");
+}
+
+/// With sign-in on, a connector id that is not a valid slot name is refused the same way.
+#[test]
+fn connect_with_a_bad_connector_id_stops_before_any_network_call() {
+    let net = Net::new();
+    serve_linear(&net);
+    let v = vault();
+    for bad in ["", "Linear", "../x", "-x"] {
+        let out = connect(
+            &NetHttp(net.clone()),
+            &v,
+            None,
+            bad,
+            &url(LINEAR_MCP),
+            |_| panic!("no browser"),
+        );
+        assert!(out.is_err(), "{bad}");
+    }
+    assert!(net.sent().is_empty(), "no network call for a bad connector id");
 }
 
 #[test]
