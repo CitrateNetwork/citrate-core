@@ -607,3 +607,25 @@ fn the_parity_gates_are_wired_into_the_session_start_and_the_gateway_registratio
         "checked before registering"
     );
 }
+
+#[test]
+fn the_switcher_rows_name_each_live_session_and_its_agent() {
+    let rows = live_session_rows(vec!["codex:acp-2".into(), "goose:acp-1:x".into()]);
+    assert_eq!(
+        rows,
+        vec![
+            LiveSession {
+                session_id: "codex:acp-2".into(),
+                runtime_id: "codex".into()
+            },
+            LiveSession {
+                session_id: "goose:acp-1:x".into(),
+                runtime_id: "goose".into()
+            },
+        ]
+    );
+    // No host yet (a test process): no live session, and no panic.
+    assert!(crate::hermes::agent_runtime::live_session_keys()
+        .iter()
+        .all(|k| k.contains(':')));
+}
