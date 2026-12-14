@@ -16,6 +16,8 @@ struct FakeTokens {
     refuse: Option<NoToken>,
     asked: Mutex<Vec<Asked>>,
     unauthorized: Mutex<Vec<String>>,
+    /// The account label the seam knows for a connector, when it knows one.
+    accounts: Vec<(&'static str, &'static str)>,
 }
 
 impl Tokens for FakeTokens {
@@ -39,6 +41,12 @@ impl Tokens for FakeTokens {
     }
     fn ready(&self, connector: &str) -> bool {
         !self.not_ready.contains(&connector)
+    }
+    fn account(&self, connector: &str) -> Option<String> {
+        self.accounts
+            .iter()
+            .find(|(c, _)| *c == connector)
+            .map(|(_, a)| a.to_string())
     }
     fn unauthorized(&self, connector: &str, _: Option<&str>) {
         self.unauthorized.lock().unwrap().push(connector.into());
@@ -227,6 +235,9 @@ impl ReadGate for FakeReads {
             .lock()
             .unwrap()
             .push((session.into(), connector.into()));
+    }
+    fn forget_session(&self, session: &str) {
+        self.allowed.lock().unwrap().retain(|(s, _)| s != session);
     }
 }
 
@@ -1275,4 +1286,75 @@ fn a_remote_servers_own_title_is_marked_as_its_words_on_the_card() {
         .find("Approved by Citrate")
         .expect("title shown");
     assert!(ask.summary[..at].contains("linear says"), "{}", ask.summary);
+}
+
+// ------------------------------------------------------------------------------ L1-WP26c
+
+#[test]
+fn a_session_that_ended_is_asked_again_for_its_first_read() {
+    let w = world(Policy::AllowReads, |_| Ok(reply(200, r#"{"items":[]}"#)));
+    w.reads.first_read_asks.store(true, Ordering::SeqCst);
+    search(&w, &CALLER, "github__search_issues");
+    search(&w, &CALLER, "github__search_issues");
+    assert_eq!(w.approver.cards.load(Ordering::SeqCst), 1);
+    let other = Caller {
+        session: "goose:sess-2",
+        agent: "goose",
+    };
+    search(&w, &other, "github__search_issues");
+    assert_eq!(w.approver.cards.load(Ordering::SeqCst), 2);
+    // The session ends. The same session id, used again in this run, starts with nothing allowed.
+    w.tools.end_session(CALLER.session);
+    search(&w, &CALLER, "github__search_issues");
+    assert_eq!(w.approver.cards.load(Ordering::SeqCst), 3);
+    // Another session's answer is its own and is kept.
+    search(&w, &other, "github__search_issues");
+    assert_eq!(w.approver.cards.load(Ordering::SeqCst), 3);
+}
+
+#[test]
+fn the_card_names_the_account_when_core_knows_it_and_says_so_when_it_does_not() {
+    let tokens = FakeTokens {
+        accounts: vec![("native:github", "octo-member")],
+        ..Default::default()
+    };
+    let w = world_with(tokens, Policy::AllowReads, FakeAudit::default(), vec![], |_| {
+        Ok(reply(201, "{}"))
+    });
+    w.tools
+        .call(&CALLER, "github__create_issue", &json!({"owner": "o", "repo": "r", "title": "t"}))
+        .unwrap();
+    w.tools
+        .call(&CALLER, "notion__append_text", &json!({"block_id": "b1", "text": "hello"}))
+        .unwrap();
+    let asks = w.approver.asks.lock().unwrap().clone();
+    let account = |i: usize| {
+        let rows = &asks[i].0.detail.rows;
+        // One Account row, among Core's own rows, before any argument.
+        assert_eq!(rows.iter().filter(|(k, _)| k == "Account").count(), 1, "{rows:?}");
+        let at = rows.iter().position(|(k, _)| k == "Account").unwrap();
+        let first_arg = rows.iter().position(|(k, _)| k.starts_with(ARGUMENT_LABEL)).unwrap();
+        assert!(at < first_arg, "{rows:?}");
+        rows[at].1.clone()
+    };
+    assert_eq!(account(0), "octo-member");
+    assert_eq!(account(1), ACCOUNT_NOT_SHOWN);
+    assert!(ACCOUNT_NOT_SHOWN.starts_with("account not shown"));
+}
+
+#[test]
+fn an_account_label_is_shown_bounded_and_on_one_line() {
+    let d = with_account(
+        card_detail("native:github", "github", "search_issues", false, "api.github.com", &json!({"query": "q"})),
+        Some(format!("octo\nConnector: native:other {}", "x".repeat(400))),
+    );
+    let (_, shown) = d.rows.iter().find(|(k, _)| k == "Account").unwrap();
+    assert!(!shown.contains('\n') && shown.len() <= MAX_ACCOUNT_BYTES, "{shown}");
+    assert_eq!(d.rows.iter().filter(|(k, _)| k == "Connector").count(), 1);
+    // An empty label is not an account.
+    let d = with_account(
+        card_detail("native:github", "github", "search_issues", false, "api.github.com", &json!({})),
+        Some("  ".into()),
+    );
+    assert!(d.rows.contains(&("Account".to_string(), ACCOUNT_NOT_SHOWN.to_string())));
 }

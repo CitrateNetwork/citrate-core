@@ -299,6 +299,56 @@ mod tests {
     }
 
     #[test]
+    fn a_sessions_end_drops_what_it_was_allowed_and_nothing_else() {
+        let d = dir("end");
+        let s = ReadSwitches::new(&d);
+        s.remember("goose:1", "native:github");
+        s.remember("goose:1", "native:notion");
+        s.remember("goose:11", "native:github");
+        s.forget_session("goose:1");
+        assert!(!s.allowed_before("goose:1", "native:github"));
+        assert!(!s.allowed_before("goose:1", "native:notion"));
+        assert!(s.allowed_before("goose:11", "native:github"));
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn the_switches_file_is_readable_and_writable_by_its_owner_only() {
+        use std::os::unix::fs::PermissionsExt;
+        let d = dir("mode");
+        let s = ReadSwitches::new(&d);
+        s.record_first_run(&["native:github".into()]).expect("record");
+        let mode = |p: &std::path::Path| std::fs::metadata(p).expect("meta").permissions().mode() & 0o777;
+        assert_eq!(mode(&d.join(FILE)), 0o600);
+        // A set keeps it so, also when the file was widened meanwhile by its owner.
+        std::fs::set_permissions(d.join(FILE), std::fs::Permissions::from_mode(0o644)).expect("chmod");
+        s.set("native:github", true).expect("set");
+        assert_eq!(mode(&d.join(FILE)), 0o600);
+        assert!(s.reads_on("native:github"));
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_switches_file_others_can_write_is_not_believed() {
+        use std::os::unix::fs::PermissionsExt;
+        for open_mode in [0o620, 0o602, 0o666] {
+            let d = dir("writable");
+            let s = ReadSwitches::new(&d);
+            s.record_first_run(&[]).expect("record");
+            assert!(s.reads_on("native:github"));
+            std::fs::set_permissions(d.join(FILE), std::fs::Permissions::from_mode(open_mode)).expect("chmod");
+            // Every switch reads as off until the member sets one, which writes it owner-only.
+            assert!(!s.reads_on("native:github"), "{open_mode:o}");
+            s.set("native:notion", true).expect("set");
+            assert!(s.reads_on("native:notion"));
+            assert!(!s.reads_on("native:github"));
+            let _ = std::fs::remove_dir_all(&d);
+        }
+    }
+
+    #[test]
     fn a_first_read_is_remembered_per_session_and_connector_in_memory_only() {
         let d = dir("remember");
         let s = ReadSwitches::new(&d);
