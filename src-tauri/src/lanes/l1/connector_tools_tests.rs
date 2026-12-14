@@ -7,11 +7,14 @@ use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 
 const TOKEN: &str = "tok-SECRET-0123456789abcdef";
 
+/// One token request: connector, audience, scope, caller label.
+type Asked = (String, String, Option<String>, String);
+
 #[derive(Default)]
 struct FakeTokens {
     not_ready: Vec<&'static str>,
     refuse: Option<NoToken>,
-    asked: Mutex<Vec<(String, String, Option<String>, String)>>,
+    asked: Mutex<Vec<Asked>>,
     unauthorized: Mutex<Vec<String>>,
 }
 

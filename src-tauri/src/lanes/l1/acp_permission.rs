@@ -258,6 +258,7 @@ impl Cards {
     }
 
     /// The member's answer. Refused for a card that is unknown, already decided or expired.
+    #[cfg(test)]
     pub fn decide(&self, card_id: &str, allow: bool, now_ms: u64) -> Result<(), String> {
         self.decide_acked(card_id, allow, false, now_ms)
     }

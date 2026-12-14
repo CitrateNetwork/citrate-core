@@ -852,8 +852,7 @@ pub(crate) fn rpc_answer(reply: &UpReply, id: u64) -> Result<Value, String> {
         body.lines()
             .filter_map(|l| l.strip_prefix("data:"))
             .filter_map(|d| serde_json::from_str::<Value>(d.trim()).ok())
-            .filter(|v| v.get("id").and_then(Value::as_u64) == Some(id))
-            .next_back()
+            .rfind(|v| v.get("id").and_then(Value::as_u64) == Some(id))
     } else {
         serde_json::from_str::<Value>(&body)
             .ok()
