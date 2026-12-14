@@ -168,7 +168,10 @@ fn a_saved_server_replaces_its_offer() {
     let rows = rows_with(&reg, true, &none, &no_phase);
     let linear: Vec<_> = rows.iter().filter(|r| r.id == "mcp:linear").collect();
     assert_eq!(linear.len(), 1);
-    assert_eq!(rows[0].id, "mcp:linear", "the saved server's row comes first");
+    assert_eq!(
+        rows[0].id, "mcp:linear",
+        "the saved server's row comes first"
+    );
     // Saved by hand at the same URL with no sign-in reference: the offer is withdrawn (the
     // member's own entry is not rewritten), so nothing signs in under that id.
     let mut reg = Registry::default();
@@ -313,7 +316,12 @@ fn a_rows_state_is_decided_in_one_place() {
         (State::Connecting, None)
     );
     // "Connected" is never said without a sealed record, whatever this run saw.
-    for phase in [None, Some(&connecting), Some(&failed), Some(&Phase::Revoked)] {
+    for phase in [
+        None,
+        Some(&connecting),
+        Some(&failed),
+        Some(&Phase::Revoked),
+    ] {
         for auth_required in [false, true] {
             assert_ne!(state_of(false, auth_required, phase).0, State::Connected);
         }
@@ -348,11 +356,7 @@ fn rows_carry_their_state_and_reason() {
     let rows = rows_with(&reg, true, &expired, &no_phase);
     assert_eq!(
         state(&rows, "mcp:linear"),
-        (
-            "needs_reconsent",
-            Some(RECONSENT_REASON.to_string()),
-            true
-        )
+        ("needs_reconsent", Some(RECONSENT_REASON.to_string()), true)
     );
     let phase = |id: &str| match id {
         "mcp:linear" => Some(Phase::Revoked),
@@ -414,7 +418,8 @@ fn one_sign_in_at_a_time_per_row() {
     // The listener gave up long ago: the row no longer reads connecting, and a click starts again.
     let later = 100 + ATTEMPT_STALE_SECS;
     assert_eq!(a.get("mcp:slack", later), None);
-    a.begin("mcp:slack", later).expect("after the first went stale");
+    a.begin("mcp:slack", later)
+        .expect("after the first went stale");
     assert!(ATTEMPT_STALE_SECS > 300, "longer than the callback timeout");
 }
 
@@ -435,7 +440,8 @@ fn an_attempt_ends_as_connected_failed_or_revoked() {
     assert_eq!(a.get("mcp:slack", 4), None);
     a.revoked("mcp:slack");
     assert_eq!(a.get("mcp:slack", 5), Some(Phase::Revoked));
-    a.begin("mcp:slack", 6).expect("sign in again after a disconnect");
+    a.begin("mcp:slack", 6)
+        .expect("sign in again after a disconnect");
     // The app has one shared record.
     assert!(std::ptr::eq(attempts(), attempts()));
 }
@@ -496,7 +502,9 @@ fn the_command_takes_a_row_id_and_returns_a_row() {
         .filter(|l| l.trim_start().starts_with("#[tauri::command"))
         .count();
     assert_eq!(commands, 1);
-    let at = src.find("pub(crate) async fn connector_sign_in(").expect("command");
+    let at = src
+        .find("pub(crate) async fn connector_sign_in(")
+        .expect("command");
     let sig_end = src[at..].find(") -> ").expect("signature") + at;
     let sig = &src[at..sig_end];
     assert!(sig.contains("connector_id: String"), "{sig}");
