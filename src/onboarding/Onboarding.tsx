@@ -21,6 +21,8 @@ import { CHAIN_ID_TEXT } from "../network/profile";
 import { SUPPORT_EMAIL } from "../shell/UpdateBanner";
 import { LocalModelControls } from "./LocalModelControls";
 import { LogoutButton } from "../shell/session/LogoutButton";
+import { SignOutEraseNotice } from "../shell/session/SignOutEraseNotice";
+import { signOutToSwitchAccount } from "../shell/session/signOut";
 import { BRIDGE_MODE } from "../bridge/mode";
 import { FIRST_RUN_STAGES } from "../setup/firstRun/firstRun";
 import { LOCAL_MODELS, diskTooSmall, gb } from "../shell/localModels";
@@ -202,6 +204,8 @@ export function Onboarding({ store, s }: { store: Store; s: AppState }) {
           <div style={{ width: "100%", maxWidth: 620, display: "flex", flexDirection: "column", gap: 22 }}>
             <ClaimBanner store={store} s={s} />
             <OnboardingInvite store={store} s={s} />
+            {/* L3-WP19d: a sign-out whose erase is still owed says so on the sign-in step. */}
+            {s.stage === "s1" && !s.signedIn && <SignOutEraseNotice />}
             {s.stage === "s1" && <S1 store={store} s={s} />}
             {s.stage === "s2" && <S2 store={store} s={s} />}
             {s.stage === "s3" && <S3 store={store} s={s} />}
@@ -368,11 +372,7 @@ function ClaimBanner({ store, s }: { store: Store; s: AppState }) {
         <div>
           <button
             className="btn btn-primary btn-sm"
-            onClick={() => {
-              store.setState({ stage: "s1", s1: "idle" });
-              store.save();
-              void store.authLogout();
-            }}
+            onClick={() => void signOutToSwitchAccount(store, { stage: s.stage, s1: s.s1 })}
           >
             Sign out &amp; switch account
           </button>

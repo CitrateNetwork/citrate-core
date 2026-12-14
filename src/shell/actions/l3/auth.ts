@@ -32,6 +32,7 @@ import type { Store } from "../../store";
 import { storeInternals } from "../../storeInternals";
 import { readLiveClaim, resetSessionRecovery } from "./membership";
 import { classifyRefreshFailure, settleResume, type ResumeEnd } from "../../session/resume";
+import { signOutOwed, type SignOutOwed } from "../../session/signOut";
 import { clearSignOutKeys, resetMemberSlices } from "../../session/sensitiveData";
 
 /**
@@ -580,7 +581,13 @@ export async function recheckEntitlementOnFocus(store: Store): Promise<void> {
   }
 }
 
-/** Sign out: revoke + clear the vault slot + wipe the session, then reset. */
+/**
+ * Sign out: revoke + clear the vault slot + wipe the session, then reset.
+ *
+ * L3-WP19d: core wipes its in-memory session first and can then fail to erase the sealed one. The
+ * app holds no session then, so the reset below runs all the same; what is still owed is said on
+ * the sign-in step (session/signOut.ts) and this resolves. Any other failure rejects as before.
+ */
 export async function authLogout(store: Store): Promise<void> {
   const internals = storeInternals(store);
   store.stopEntitlementPoll();
@@ -589,7 +596,14 @@ export async function authLogout(store: Store): Promise<void> {
   // core#584: a Billing checkout attempt still checking for a held grant opens nothing after sign-out.
   internals.billingAttempt++;
   if (store.state.billingChecking) store.setState({ billingChecking: false });
-  await bridge.auth.logout();
+  let owed: SignOutOwed | null = null;
+  try {
+    await bridge.auth.logout();
+  } catch (err) {
+    owed = signOutOwed(err);
+    // Not core's "could not erase": the sign-out did not run, the member is still signed in.
+    if (!owed) throw err;
+  }
   // L4-WP08c (review S4): the group identity links this device holds say which wallets were seen in
   // the member's groups; they go with the session. Best effort: a failure leaves sign-out intact.
   try {
@@ -602,10 +616,11 @@ export async function authLogout(store: Store): Promise<void> {
   clearInbox();
   store.setState(signedOutState());
   // L3-WP02: a deliberate logout lands on the plain sign-in prompt, with no "session ended" notice.
-  settleResume(false);
+  // L3-WP19d: unless the erase of the saved sign-in is still owed, which the prompt then says.
+  settleResume(false, owed);
   store.save();
-  // L3-WP08: the webview keys tied to the member go with the session (sensitiveData.ts). Only after
-  // the revoke above succeeded: a failed sign-out leaves the member signed in with their state.
+  // L3-WP08: the webview keys tied to the member go with the session (sensitiveData.ts). Only once
+  // core holds no session: a sign-out that did not run threw above and left the member's state.
   resetMemberSlices();
   clearSignOutKeys();
 }

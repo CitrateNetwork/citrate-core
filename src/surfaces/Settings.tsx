@@ -65,6 +65,7 @@ import { ControlsPanel } from "./hermes/ControlsPanel";
 import { ModelsSettings } from "./providers/ModelsSettings";
 import { neverHeldMembership } from "../shell/actions/l3/membership";
 import { HighControlToggle } from "../shell/highControlToggle";
+import { signOutFromSettings } from "../shell/session/signOut";
 import { NotificationsSection } from "../notify/PermissionCard";
 import { KeepRunningSetting } from "../notify/KeepRunningSetting";
 
@@ -609,10 +610,7 @@ export function Settings({ store, s, sections, heading = "Settings" }: { store: 
                 </button>
                 <button
                   className="btn btn-ghost btn-sm"
-                  onClick={() => {
-                    void store.authLogout();
-                    store.toast("Signed out — refresh token revoked at the authority and cleared from the vault");
-                  }}
+                  onClick={() => void signOutFromSettings(store)}
                 >
                   Sign out
                 </button>
