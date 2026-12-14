@@ -258,12 +258,11 @@ fn rollback_switch_reads_only_an_exact_one() {
 fn domains_are_unique() {
     // citrate-pqc FORMATS.md: two domains must differ in both the magic and the label. Also no
     // collision with the other at-rest formats Core writes under a CITR magic.
-    let other_formats: [&[u8; 8]; 6] = [
+    let other_formats: [&[u8; 8]; 5] = [
         b"CITRDPL\0",
         b"CITRBAK\0",
         b"CITRKEY\0",
         b"CITRGAT\0",
-        b"CITRFLW\0",
         b"CITRGRH\0",
     ];
     for (i, a) in DOMAINS.iter().enumerate() {

@@ -12,7 +12,7 @@
 // chatRouteHold), the tool handlers' own sources (bridge.*, chain 40204 reads, the memory daemon,
 // the journal) and the member's approvals (the Signature Ceremony, HIC cards). Unchanged.
 
-import { ChatProvider, ToolCall, ToolCallMeta, TurnStopped, createAgentProvider } from "../../../agent/harness";
+import { type AgentPermissionAsk, ChatProvider, ToolCall, ToolCallMeta, TurnStopped, createAgentProvider } from "../../../agent/harness";
 import { chooseSidecarPrompt } from "../../../agent/compactPrompt";
 import { agentRuntime, refreshServingWindow } from "../../slices/agentRuntime";
 import type { AppState, CerSpec, ChatMsg } from "../../state";
@@ -637,6 +637,8 @@ export async function sendChat(store: Store, text: string, opts: { attachments?:
         // HUP-S2.2: every held shell_run is decided by the member on its card.
         onCommandApproval: (p) => (stopped() ? Promise.resolve(false) : store.approveShellRun(p)),
         onMcpApproval: (p) => (stopped() ? Promise.resolve(false) : store.approveMcpRequest(p)),
+        // L1-WP09: an ACP agent's permission request that core's HIC engine put on a card.
+        onAgentPermission: (a) => (stopped() ? Promise.resolve(false) : approveAgentPermission(store, a)),
         onActivity: (ev) => {
           // Board 01: the run timeline, from the provider's own reports.
           if (ev.kind === "page") {
@@ -1109,6 +1111,55 @@ export async function approveMcpRequest(store: Store, p: McpPendingView): Promis
     sponsorColor: "var(--tx-3)",
     card: mcpRequestCard(p),
     hic: { reason: page ? MCP_OPEN_URL_HIC_REASON : p.reason || MCP_CALL_HIC_REASON },
+  });
+  return r === "approved";
+}
+
+/** L1-WP09: what an ACP tool kind asks to do, in plain words (anything unknown reads as "act"). */
+const ACP_KIND_VERB: Record<string, string> = {
+  read: "read a file",
+  edit: "change a file",
+  delete: "delete a file",
+  move: "move a file",
+  search: "search",
+  execute: "run a command",
+  fetch: "fetch from the network",
+  think: "think",
+};
+
+/** The longest agent-written title shown on a card (the agent's own text, untrusted). */
+const ACP_TITLE_MAX = 300;
+
+/**
+ * L1-WP09 (L1-WP06 card): put an ACP agent's permission request in front of the member on the
+ * Signature Ceremony's chainless card with the HIC banner. The title is the agent's own words, so
+ * it is shown as such and clipped. True only when the member pressed Approve; core then answers the
+ * agent `allow_once` (never a standing grant).
+ */
+export async function approveAgentPermission(store: Store, a: AgentPermissionAsk): Promise<boolean> {
+  const title = a.title.length > ACP_TITLE_MAX ? a.title.slice(0, ACP_TITLE_MAX) + " …" : a.title;
+  const verb = ACP_KIND_VERB[a.toolKind] ?? "act";
+  const r = await store.requestSig({
+    origin: "chat agent",
+    requester: `${a.agent} · ${a.harness} over ACP`,
+    title: "Approve an agent action",
+    chainless: true,
+    rows: [],
+    cost: "none, no chain transaction",
+    sponsor: "explicit decision required",
+    sponsorColor: "var(--tx-3)",
+    card: {
+      kind: "fields",
+      tool: a.harness,
+      summary: `${a.agent} wants to ${verb}`,
+      rows: [
+        { k: "Agent", v: `${a.agent} (${a.harness})` },
+        { k: "Kind", v: a.toolKind },
+        { k: "The agent describes it as", v: title },
+        { k: "Allows", v: "this one call only" },
+      ],
+    },
+    hic: { reason: "Core's HIC policy asks you before this agent acts" },
   });
   return r === "approved";
 }

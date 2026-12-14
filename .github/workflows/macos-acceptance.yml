@@ -40,6 +40,7 @@ on:
       - scripts/macos-sidecar-entitlements.sh
       - src-tauri/entitlements.plist
       - src-tauri/entitlements-sidecar.plist
+      - src-tauri/entitlements-node.plist
       - .github/workflows/macos-acceptance.yml
   workflow_dispatch:
     inputs:

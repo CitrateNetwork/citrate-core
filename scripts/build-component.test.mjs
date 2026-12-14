@@ -391,6 +391,93 @@ describe.skipIf(!CAN_RUN)("build-component.sh: build at the pin, install only a 
     expect(fs.existsSync(installed(f, "ipfs"))).toBe(false);
   });
 
+  // L0-WP24j: a .zip download (Kubo on Windows) is extracted by unzip when the host has it, else by
+  // Python's zipfile, else by bsdtar; with none of them the script fails closed and installs nothing.
+  // The GitHub windows-2022 image 20261207.648 dropped unzip from Git Bash (release-windows run
+  // 48520867925: "build-component.sh: line 221: unzip: command not found"). Each case runs the script
+  // on a PATH that mirrors the host's minus the named tools.
+  // Skipped only on a host without python3, which builds the zip fixture (CI runners have it), #1667.
+  describe.skipIf(!has("python3"))("a .zip download without unzip", () => {
+    /** The fixture's Kubo archive as a .zip (kubo/ipfs), pinned in place of the tarball. */
+    const zipFixture = () => {
+      const f = fixture();
+      const zip = path.join(f.root, "kubo.zip");
+      const r = spawnSync("python3", ["-c", "import sys,zipfile\nwith zipfile.ZipFile(sys.argv[1], 'w') as z: z.write(sys.argv[2], 'kubo/ipfs')", zip, path.join(f.root, "kubo-src", "kubo", "ipfs")]);
+      expect(r.status).toBe(0);
+      f.kubo.artifacts[HOST].url = `file://${zip}`;
+      f.kubo.artifacts[HOST].archive_sha256 = sha256(fs.readFileSync(zip));
+      f.save();
+      return { ...f, zip };
+    };
+    /** A PATH dir holding a link to every command on PATH except `without` (first one found wins). */
+    const pathWithout = (f, without) => {
+      const farm = path.join(f.root, `path-without-${without.join("-")}`);
+      fs.mkdirSync(farm);
+      for (const dir of [f.bin, ...process.env.PATH.split(path.delimiter)]) {
+        let names = [];
+        try {
+          names = fs.readdirSync(dir);
+        } catch {
+          continue;
+        }
+        for (const n of names) {
+          if (without.includes(n) || fs.existsSync(path.join(farm, n))) continue;
+          try {
+            fs.symlinkSync(path.join(dir, n), path.join(farm, n));
+          } catch {
+            // a name another dir already provided, or an unreadable entry
+          }
+        }
+      }
+      return farm;
+    };
+    const kuboOn = (f, PATH) => runScript(f, "build-component.sh", ["kubo", "--target", HOST, "--out-dir", f.out], { PATH });
+
+    it("extracts with Python's zipfile when unzip is missing", () => {
+      const f = zipFixture();
+      const r = kuboOn(f, pathWithout(f, ["unzip"]));
+      expect(r.status, r.stderr).toBe(0);
+      expect(r.stdout).toMatch(/zip: python/);
+      expect(fs.readFileSync(installed(f, "ipfs"), "utf8")).toBe("#!/bin/sh\necho kubo\n");
+    });
+
+    // Skipped on a host without bsdtar (Linux runners lack it; macOS has it), #1667.
+    it.skipIf(!has("bsdtar"))("extracts with bsdtar when unzip and Python are missing", () => {
+      const f = zipFixture();
+      const r = kuboOn(f, pathWithout(f, ["unzip", "python3", "python"]));
+      expect(r.status, r.stderr).toBe(0);
+      expect(r.stdout).toMatch(/zip: bsdtar/);
+      expect(fs.readFileSync(installed(f, "ipfs"), "utf8")).toBe("#!/bin/sh\necho kubo\n");
+    });
+
+    it("fails closed, installing nothing, when no zip tool exists", () => {
+      const f = zipFixture();
+      const r = kuboOn(f, pathWithout(f, ["unzip", "python3", "python", "bsdtar"]));
+      expect(r.status).not.toBe(0);
+      expect(r.stderr).toMatch(/no zip extractor/);
+      expect(fs.existsSync(installed(f, "ipfs"))).toBe(false);
+    });
+
+    it("still refuses a zip whose archive differs from the pin, before extracting", () => {
+      const f = zipFixture();
+      fs.appendFileSync(f.zip, "x");
+      const r = kuboOn(f, pathWithout(f, ["unzip"]));
+      expect(r.status).not.toBe(0);
+      expect(r.stderr).toMatch(/archive digest mismatch/);
+      expect(r.stdout).not.toMatch(/zip: /);
+      expect(fs.existsSync(installed(f, "ipfs"))).toBe(false);
+    });
+
+    it("refuses a zip that lacks the pinned member", () => {
+      const f = zipFixture();
+      f.kubo.artifacts[HOST].member = "kubo/not-there";
+      f.save();
+      const r = kuboOn(f, pathWithout(f, ["unzip"]));
+      expect(r.status).not.toBe(0);
+      expect(fs.existsSync(installed(f, "ipfs"))).toBe(false);
+    });
+  });
+
   // Nested so it shares the block's CAN_RUN guard (git, bash, tar, shasum, curl on the host).
   describe("check-reproducible.sh: two clean builds in two build roots", () => {
   it("fails when the bytes depend on the build root, and names both digests", () => {

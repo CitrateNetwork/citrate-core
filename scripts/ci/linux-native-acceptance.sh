@@ -78,6 +78,8 @@ set -uo pipefail
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
 SELF="$ROOT/scripts/ci/linux-native-acceptance.sh"
 HERE="$ROOT/scripts/ci/linux-native-acceptance"
+# shellcheck source=scripts/ci/linux-native-acceptance/ref-binary.sh
+. "$HERE/ref-binary.sh" || { echo "linux-native-acceptance: cannot load $HERE/ref-binary.sh" >&2; exit 2; }
 # shellcheck source=scripts/ci/lib/pidns.sh
 . "$ROOT/scripts/ci/lib/pidns.sh"
 
@@ -309,7 +311,8 @@ stage_and_enter() { # run deb deb_from ai ai_from quit [update-e2e dir]
   # under /tmp or /home, which the namespace hides.
   mkdir -p "$RUN/harness/scripts/ci/lib" "$RUN/harness/scripts/ci/linux-native-acceptance"
   cp "$SELF" "$RUN/harness/scripts/ci/" && cp "$ROOT/scripts/ci/lib/pidns.sh" "$RUN/harness/scripts/ci/lib/" &&
-    cp "$HERE/x11_windows.py" "$HERE/unseal-attempt.sh" "$HERE/node-rpc-probe.py" "$RUN/harness/scripts/ci/linux-native-acceptance/" || return 2
+    cp "$HERE/x11_windows.py" "$HERE/unseal-attempt.sh" "$HERE/node-rpc-probe.py" "$HERE/ref-binary.sh" \
+      "$RUN/harness/scripts/ci/linux-native-acceptance/" || return 2
   # K1L_RPC_PROBE=1: what the node must answer, from the network cut this checkout ships.
   local want_gen="" want_fp="" want_rev=""
   if [ "${K1L_RPC_PROBE:-0}" = 1 ]; then
@@ -1145,12 +1148,13 @@ install_pkg() { # kind role
 
 # After an update, the sidecars must be the new package's binaries (not the old ones).
 check_sidecars_are_new() { # kind
-  local kind="$1" name pid exe want got bad=0
+  local kind="$1" name pid exe ref want got bad=0
   while read -r name pid exe; do
     got="$(sha256sum <"/proc/$pid/exe" 2>/dev/null | cut -d' ' -f1)"
-    if [ "$kind" = deb ]; then want="$(sha256sum <"$W/root-deb/usr/bin/$name" | cut -d' ' -f1)"
-    else want="$(sha256sum <"$W/ref-appimage-to/squashfs-root/usr/bin/$name" 2>/dev/null | cut -d' ' -f1)"; fi
-    [ -n "$got" ] && [ -n "$want" ] && [ "$got" = "$want" ] || { bad=1; say "    $name pid $pid runs ${got:0:12}, new package has ${want:0:12}"; }
+    if [ "$kind" = deb ]; then ref="$(ref_binary deb "$exe" "$W/root-deb")"
+    else ref="$(ref_binary appimage "$exe" "$W/ref-appimage-to/squashfs-root")"; fi
+    want=""; [ -z "$ref" ] || want="$(sha256sum <"$ref" 2>/dev/null | cut -d' ' -f1)"
+    [ -n "$got" ] && [ -n "$want" ] && [ "$got" = "$want" ] || { bad=1; say "    $name pid $pid ($exe) runs ${got:0:12}, new package has ${want:0:12} (${ref:-no reference path})"; }
   done < <(sidecars_of "$APP_PID")
   [ "$bad" -eq 0 ]
 }

@@ -1,0 +1,897 @@
+//! L1-WP09 (planset v060, lanes/L1_AGENT_RUNTIME.md WP09): chat over ACP. The `agent_session_*`
+//! commands a conversation runs through when its provider kind is `"acp"` (src/agent/acpProvider.ts),
+//! and `agent_runtimes_list` for the harness picker (L1-WP20 part b).
+//!
+//! What runs in this build: the agents in [`BUNDLED`], Core's launch table (ACP-061, A61-2), whose
+//! lock row says `delivery: "bundled"` and `acp: "supported"` and whose files Core finds in its own
+//! bundle: Hermes (`hermes --acp`), goose (`goose-acp`) and Codex (codex-acp on Core's bundled Node,
+//! driving the bundled `codex` CLI). Every other lock row is listed honestly with the reason it
+//! does not run here (its signed component waits on the signing ceremony, L1-WP13), and
+//! `agent_session_new` refuses it with that reason. On Windows only Hermes runs: the external
+//! agents wait on the L2-WP09 sandbox.
+//!
+//! One session:
+//! - a model route minted for it alone (label `ag:<id>:<16 hex>`): the member's chosen cloud
+//!   model through the proxy when the chat asks for the cloud (only while remote sends are allowed,
+//!   checked again before every turn), else Core's own llama-server with no key; revoked when the
+//!   session closes and when the agent exits for any reason;
+//! - for Hermes, the system prompt the chat gives, written into the agent's own home (goose and
+//!   Codex keep their own);
+//! - with a granted default workspace (L1-WP21) and `worktree`, its own git worktree there
+//!   (L1-WP04, `agent_runtime::open_session`); otherwise it runs in the agent's home;
+//! - the Core MCP gateway as its one MCP server (L1-WP16a, in `agent_runtime::start_session`);
+//! - every `session/request_permission` decided by the HIC engine, with an approval card the member
+//!   answers in the chat (L1-WP06, `lanes::l1::acp_permission`).
+//!
+//! Only sessions this module opened are reachable from the webview (by their key).
+//!
+//! Data sources (Rule 7): `release/agents.lock.json`; Core's bundled `hermes` binary; the model
+//! proxy (route tokens) with the member's stored cloud choice (`provider_preferred`) or the local
+//! llama-server (`serve`); the grant store and `~/Citrate Workspace`; the agent process's ACP stdio
+//! (`citrate_acp_host`).
+
+use std::collections::HashMap;
+use std::path::PathBuf;
+use std::sync::{Arc, LazyLock, Mutex};
+use std::time::Duration;
+
+use serde::Serialize;
+use serde_json::{json, Value};
+
+use crate::hermes::agent_auth::{self, AgentHomes, AgentId};
+use crate::hermes::agent_runtime::{self as rt, Route, WorktreeClose, WorktreeOutcome};
+use crate::model_proxy::{LocalSource, ModelProxy, ProxyGrant, ProxyRoute};
+use citrate_acp_host::worktree::WorkDir;
+
+/// The default agent, and the one whose system prompt Core writes.
+pub const HERMES: &str = "hermes";
+
+/// How a bundled agent's process starts (ACP-061, A61-2).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum BundledKind {
+    /// The externalBin `bin` (next to Core's executable) speaks ACP itself.
+    Native { bin: &'static str },
+    /// The lock row's entry script, shipped as a bundle resource under `dir`, runs on Core's
+    /// bundled Node (externalBin `runtime_bin`) with Core's preload (resource `preload`); the
+    /// script drives the externalBin `tool_bin`, named to it by `tool_env`.
+    NodeEntry {
+        runtime_bin: &'static str,
+        preload: &'static str,
+        dir: &'static str,
+        tool_bin: &'static str,
+        tool_env: &'static str,
+    },
+}
+
+/// One row of Core's bundled launch table. The ACP arguments and the wire are checked against the
+/// agent's lock row, so the table and the reviewed lock can never disagree at launch.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct BundledLaunch {
+    pub id: &'static str,
+    pub kind: BundledKind,
+    /// The arguments that put the agent in ACP mode (the lock row's `launch.args`).
+    pub args: &'static [&'static str],
+    /// The model wire it speaks through Core's proxy (the lock row's `wire`).
+    pub wire: &'static str,
+    /// Whether it runs on Windows in this build.
+    pub windows: bool,
+}
+
+/// Why the external agents do not run on Windows yet.
+pub const WINDOWS_REASON: &str =
+    "external agents run on Windows once the Windows agent sandbox (L2-WP09) lands";
+
+/// Core's bundled launch table: every agent that can run over ACP from Core's own bundle.
+pub const BUNDLED: &[BundledLaunch] = &[
+    BundledLaunch {
+        id: HERMES,
+        kind: BundledKind::Native { bin: "hermes" },
+        args: &["--acp"],
+        wire: "chat",
+        windows: true,
+    },
+    BundledLaunch {
+        id: "goose",
+        kind: BundledKind::Native { bin: "goose-acp" },
+        args: &[],
+        wire: "chat",
+        windows: false,
+    },
+    BundledLaunch {
+        id: "codex",
+        kind: BundledKind::NodeEntry {
+            runtime_bin: "agent-node",
+            preload: "agents/node/citrate/preload.cjs",
+            dir: "agents/codex-acp",
+            tool_bin: "codex",
+            tool_env: "CODEX_PATH",
+        },
+        args: &[],
+        wire: "responses",
+        windows: false,
+    },
+];
+
+/// Whether this build runs on Windows (a runtime constant: the flag table refuses the cfg macro in a file
+/// that carries a `// @flag` const).
+fn on_windows() -> bool {
+    std::env::consts::OS == "windows"
+}
+
+/// The launch table row of `id`.
+pub fn bundled_launch(id: &str) -> Option<&'static BundledLaunch> {
+    BUNDLED.iter().find(|b| b.id == id)
+}
+/// The largest member message sent as one ACP prompt.
+pub const MAX_PROMPT_TEXT_BYTES: usize = 256 * 1024;
+/// The longest an events read waits for a new event.
+pub const MAX_EVENTS_WAIT_MS: u64 = 25_000;
+
+/// L0 flag table (release/flags.json): chat over ACP. Off, every command in this module refuses,
+/// so the webview cannot start (or reach) an ACP session. ACP-061 (A61-6): on in Core 0.6.1 (owner
+/// sequencing 2026-12-12, the F-2/L1-Q2 fallback), with Hermes still on the HTTP sidecar until its
+/// ACP tool parity is proven (`HERMES_ACP_PARITY`), so ACP serves the harness the member picks
+/// (goose, Codex). The row needs the owner's sign-off record (release/signoffs/ACP_CHAT.json): the
+/// flag-table test refuses an on value without it.
+// @flag ACP_CHAT
+pub(crate) const ACP_CHAT: bool = true;
+
+/// ACP-061 (A61-3a): whether chat runs Hermes, the default harness, over ACP without the member
+/// picking it. Off until Hermes over ACP has the HTTP chat's tools (A61-3b) and the parity eval over
+/// ACP (L1-WP22, `scripts/eval-sidecar.mjs`) scores within the HTTP run; until then Hermes stays on
+/// the HTTP sidecar and only a harness the member picks (goose, Codex) runs over ACP. Not a
+/// release flag: it flips in the PR that carries the parity evidence.
+pub const HERMES_ACP_PARITY: bool = false;
+
+/// Whether chat uses agent `id` over ACP by default: Hermes only once [`HERMES_ACP_PARITY`]
+/// (`parity`) holds; every other agent only when the member picks it.
+pub fn acp_by_default(id: &str, parity: bool) -> bool {
+    id == HERMES && parity
+}
+
+/// ACP-061 hardening (REVIEWER-E on #1720): while Hermes's tool parity is not proven
+/// ([`HERMES_ACP_PARITY`] off), Core itself refuses a Hermes ACP session, so a direct webview invoke
+/// of `agent_session_new` cannot start one whatever the webview's own choice says.
+pub fn hermes_acp_gate(id: &str, parity: bool) -> Result<(), String> {
+    if id == HERMES && !parity {
+        return Err(
+            "hermes: Hermes runs over ACP only once its tool parity is proven (HERMES_ACP_PARITY \
+             is off in this build); chat uses the Hermes sidecar"
+                .into(),
+        );
+    }
+    Ok(())
+}
+
+/// ACP-061 hardening (REVIEWER-E on #1720): no `chat__*` tool is registered for any session while
+/// [`HERMES_ACP_PARITY`] is off. Checked when the list is read ([`chat_tools_for`]) and again where
+/// the gateway registers it (`gateway_sessions::register_chat_tools`).
+pub fn chat_tools_gate(parity: bool) -> Result<(), String> {
+    if parity {
+        Ok(())
+    } else {
+        Err(
+            "the chat's tools are offered over ACP only once Hermes's tool parity is proven \
+             (HERMES_ACP_PARITY is off in this build)"
+                .into(),
+        )
+    }
+}
+
+/// Refuses unless chat over ACP is on (`on` is [`ACP_CHAT`] outside tests).
+pub fn chat_gate(on: bool) -> Result<(), String> {
+    if on {
+        Ok(())
+    } else {
+        Err("chat over ACP is off in this build (flag ACP_CHAT)".into())
+    }
+}
+
+/// The first statement of every command here.
+fn acp_chat_on() -> Result<(), String> {
+    chat_gate(ACP_CHAT)
+}
+
+/// One row of the harness picker.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RuntimeInfo {
+    pub id: String,
+    pub label: String,
+    pub version: String,
+    pub license: String,
+    pub wire: String,
+    pub vetted: String,
+    pub delivery: String,
+    pub acp: String,
+    /// Whether a session can start with this agent in this build.
+    pub runnable: bool,
+    /// Whether chat uses it over ACP without the member picking it ([`acp_by_default`]).
+    pub acp_default: bool,
+    /// Why not, when it cannot.
+    pub reason: Option<String>,
+}
+
+fn s(v: &Value, k: &str) -> String {
+    v[k].as_str().unwrap_or_default().to_string()
+}
+
+/// Whether `row` runs in this build: a bundled agent with plain ACP support, in Core's launch
+/// table, allowed on this OS (`windows`), whose lock row agrees with the table and whose files
+/// Core found (`found` is that lookup).
+fn runnable(
+    row: &Value,
+    windows: bool,
+    found: &dyn Fn(&BundledLaunch) -> Result<(), String>,
+) -> Result<(), String> {
+    let id = s(row, "id");
+    if s(row, "delivery") != "bundled" {
+        let why = row["installable_reason"]
+            .as_str()
+            .filter(|r| !r.is_empty())
+            .unwrap_or("its signed download is not available in this build");
+        return Err(format!(
+            "{}: not installable in this build ({why})",
+            s(row, "label")
+        ));
+    }
+    if s(row, "acp") != "supported" {
+        return Err(format!(
+            "{}: this build's {id} does not speak ACP",
+            s(row, "label")
+        ));
+    }
+    let Some(b) = bundled_launch(&id) else {
+        return Err(format!(
+            "{}: no bundled launch for {id} in this build",
+            s(row, "label")
+        ));
+    };
+    if windows && !b.windows {
+        return Err(format!(
+            "{}: not on Windows yet ({WINDOWS_REASON})",
+            s(row, "label")
+        ));
+    }
+    agrees_with_lock(b, row)?;
+    found(b).map_err(|e| format!("{}: the bundled binary is missing ({e})", s(row, "label")))
+}
+
+/// Refuses unless the lock row's ACP arguments, wire and runtime are the launch table's.
+pub fn agrees_with_lock(b: &BundledLaunch, row: &Value) -> Result<(), String> {
+    let args: Vec<&str> = row["launch"]["args"]
+        .as_array()
+        .map(|a| a.iter().filter_map(Value::as_str).collect())
+        .unwrap_or_default();
+    let runtime = s(row, "runtime");
+    let node = matches!(b.kind, BundledKind::NodeEntry { .. });
+    if args != b.args || s(row, "wire") != b.wire || (runtime == "node") != node {
+        return Err(format!(
+            "{}: the lock row and Core's launch table disagree (args {args:?} vs {:?}, wire {} vs {}, runtime {runtime}); not started",
+            b.id,
+            b.args,
+            s(row, "wire"),
+            b.wire
+        ));
+    }
+    Ok(())
+}
+
+/// The harness picker's rows, from the lock (never from constants in the webview), on this OS.
+pub fn runtimes_from_lock(
+    lock_json: &str,
+    found: &dyn Fn(&BundledLaunch) -> Result<(), String>,
+) -> Result<Vec<RuntimeInfo>, String> {
+    runtimes_from_lock_on(lock_json, on_windows(), found)
+}
+
+/// [`runtimes_from_lock`] for a given OS (`windows`).
+pub fn runtimes_from_lock_on(
+    lock_json: &str,
+    windows: bool,
+    found: &dyn Fn(&BundledLaunch) -> Result<(), String>,
+) -> Result<Vec<RuntimeInfo>, String> {
+    let lock: Value =
+        serde_json::from_str(lock_json).map_err(|e| format!("agents.lock.json: {e}"))?;
+    let rows = lock["agents"]
+        .as_array()
+        .ok_or("agents.lock.json: no agents list")?;
+    Ok(rows
+        .iter()
+        .map(|r| {
+            let ok = runnable(r, windows, found);
+            RuntimeInfo {
+                id: s(r, "id"),
+                label: s(r, "label"),
+                version: s(r, "version"),
+                license: s(r, "license"),
+                wire: s(r, "wire"),
+                vetted: s(r, "vetted"),
+                delivery: s(r, "delivery"),
+                acp: s(r, "acp"),
+                runnable: ok.is_ok(),
+                acp_default: acp_by_default(&s(r, "id"), HERMES_ACP_PARITY),
+                reason: ok.err(),
+            }
+        })
+        .collect())
+}
+
+/// Refuses unless `id` runs in this build on this OS (the reason says why not).
+pub fn check_runnable(
+    lock_json: &str,
+    id: &str,
+    found: &dyn Fn(&BundledLaunch) -> Result<(), String>,
+) -> Result<(), String> {
+    check_runnable_on(lock_json, id, on_windows(), found)
+}
+
+/// [`check_runnable`] for a given OS (`windows`).
+pub fn check_runnable_on(
+    lock_json: &str,
+    id: &str,
+    windows: bool,
+    found: &dyn Fn(&BundledLaunch) -> Result<(), String>,
+) -> Result<(), String> {
+    let lock: Value =
+        serde_json::from_str(lock_json).map_err(|e| format!("agents.lock.json: {e}"))?;
+    let row = lock["agents"]
+        .as_array()
+        .and_then(|rows| rows.iter().find(|r| r["id"].as_str() == Some(id)))
+        .ok_or_else(|| format!("\"{id}\" is not an agent this build knows"))?;
+    runnable(row, windows, found)
+}
+
+/// The ACP prompt for one member message: a single text block, non-empty and bounded.
+pub fn prompt_blocks(text: &str) -> Result<Vec<Value>, String> {
+    if text.trim().is_empty() {
+        return Err("the message is empty".into());
+    }
+    if text.len() > MAX_PROMPT_TEXT_BYTES {
+        return Err(format!(
+            "the message is larger than {MAX_PROMPT_TEXT_BYTES} bytes"
+        ));
+    }
+    Ok(vec![json!({"type": "text", "text": text})])
+}
+
+/// An events read's wait, bounded.
+pub fn clamp_wait(ms: u64) -> Duration {
+    Duration::from_millis(ms.min(MAX_EVENTS_WAIT_MS))
+}
+
+/// A session this module opened: its route label and whether the route is a cloud one.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Opened {
+    pub route_label: String,
+    pub cloud: bool,
+}
+
+static OPENED: LazyLock<Mutex<HashMap<String, Opened>>> = LazyLock::new(Default::default);
+
+fn opened() -> std::sync::MutexGuard<'static, HashMap<String, Opened>> {
+    OPENED.lock().unwrap_or_else(|p| p.into_inner())
+}
+
+/// The session `key` this module opened, or why it cannot be used.
+pub fn opened_session(key: &str) -> Result<Opened, String> {
+    opened()
+        .get(key)
+        .cloned()
+        .ok_or_else(|| "no such agent session (it was closed or never opened)".into())
+}
+
+/// Forgets `key` and revokes its route (idempotent).
+pub fn forget(key: &str, proxy: Option<&ModelProxy>) -> Option<Opened> {
+    let o = opened().remove(key);
+    if let (Some(o), Some(p)) = (&o, proxy) {
+        p.revoke_session(&o.route_label);
+    }
+    o
+}
+
+#[cfg(test)]
+pub(crate) fn remember_for_test(key: &str, o: Opened) {
+    opened().insert(key.to_string(), o);
+}
+
+/// A route label for one ACP session of agent `agent` (revoked with the agent's routes on
+/// sign-out too).
+pub fn new_route_label(agent: &str) -> Result<String, String> {
+    let id = AgentId::parse(agent).map_err(|e| e.to_string())?;
+    Ok(format!(
+        "{}{:016x}",
+        agent_auth::agent_route_prefix(&id),
+        rand::random::<u64>()
+    ))
+}
+
+/// What `agent_session_new` answers.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SessionOpened {
+    pub session_id: String,
+    pub runtime_id: String,
+    pub model: String,
+    pub cloud: bool,
+    /// The folder the agent works in.
+    pub work_path: String,
+    /// The session's own branch when it has a worktree.
+    pub branch: Option<String>,
+    /// Why the session has no worktree, when it has none.
+    pub work_reason: Option<String>,
+}
+
+/// The work description of a session from where it was placed (`None`: the agent's home).
+pub fn work_of(
+    work: Option<&WorkDir>,
+    home: &std::path::Path,
+) -> (String, Option<String>, Option<String>) {
+    match work {
+        Some(WorkDir::Worktree(w)) => (w.path.display().to_string(), Some(w.branch.clone()), None),
+        Some(WorkDir::Folder { path, reason }) => {
+            (path.display().to_string(), None, Some(reason.clone()))
+        }
+        None => (
+            home.display().to_string(),
+            None,
+            Some("no granted workspace; the agent works in its own folder".into()),
+        ),
+    }
+}
+
+/// The member-facing reason of a failed start: the host's reason, whether the agent wants a
+/// sign-in, and the agent's newest stderr (already redacted by the host), bounded.
+pub fn describe_failure(f: &citrate_acp_host::StartFailure) -> String {
+    let mut out = f.reason.clone();
+    if f.auth_required {
+        out.push_str(" (the agent asks for a sign-in)");
+    }
+    let tail = f.stderr_tail.trim();
+    if !tail.is_empty() {
+        let cut: String = tail
+            .chars()
+            .rev()
+            .take(600)
+            .collect::<Vec<_>>()
+            .into_iter()
+            .rev()
+            .collect();
+        out.push_str(&format!("; the agent said: {cut}"));
+    }
+    out
+}
+
+/// Ties `end` (the route's revocation) to the agent's life through `register` (the session's
+/// `on_exit`, which runs it at once when the agent has exited already). With no session to
+/// register on (it was signed out or removed between the start and here), `end` runs now and the
+/// start is refused, so no route outlives its agent until a close that never comes.
+pub fn end_with_agent<F>(register: Option<F>, end: Box<dyn FnOnce() + Send>) -> Result<(), String>
+where
+    F: FnOnce(Box<dyn FnOnce() + Send>),
+{
+    match register {
+        Some(r) => {
+            r(end);
+            Ok(())
+        }
+        None => {
+            end();
+            Err("the agent was stopped while starting (signed out or removed)".into())
+        }
+    }
+}
+
+fn homes_for_app<R: tauri::Runtime>(app: &tauri::AppHandle<R>) -> Result<AgentHomes, String> {
+    use tauri::Manager;
+    let data = app.path().app_data_dir().map_err(|e| e.to_string())?;
+    Ok(AgentHomes::new(&data))
+}
+
+#[cfg(unix)]
+fn granted_workspace<R: tauri::Runtime>(app: &tauri::AppHandle<R>) -> Option<PathBuf> {
+    use tauri::Manager;
+    let home = app.path().home_dir().ok()?;
+    let store = crate::agent_grants::GrantStore::for_app(app).ok()?;
+    super::workspace_default::granted_workspace(&home, &store)
+}
+
+#[cfg(not(unix))]
+fn granted_workspace<R: tauri::Runtime>(_app: &tauri::AppHandle<R>) -> Option<PathBuf> {
+    None
+}
+
+/// Mints the session's route: the member's cloud choice (only while remote sends are allowed), or
+/// Core's running llama-server. Answers the grant and the model it is bound to.
+fn mint_route<R: tauri::Runtime>(
+    app: &tauri::AppHandle<R>,
+    proxy: &ModelProxy,
+    label: &str,
+    cloud: bool,
+) -> Result<(ProxyGrant, String), String> {
+    if cloud {
+        let route_dir = crate::chat_route::route_dir(app)?;
+        crate::chat_route::remote_chat_allowed(&route_dir)?;
+        let pref = crate::provider_preferred::route(proxy.dir(), label)?;
+        let model = pref.model.clone();
+        let grant = proxy
+            .mint_route(
+                ProxyRoute {
+                    provider: pref.provider,
+                    model: pref.model,
+                    session_id: label.to_string(),
+                },
+                route_dir,
+            )
+            .map_err(|e| e.to_string())?;
+        return Ok((grant, model));
+    }
+    let serve = tauri::Manager::try_state::<crate::serve::ServeState>(app)
+        .ok_or("internal: serve state unavailable")?;
+    if !serve.0.is_running() {
+        return Err(
+            "the local model isn't running yet: start it from Models, then try again".into(),
+        );
+    }
+    let model = serve.0.current_model_file();
+    let grant = proxy
+        .mint_local_route(label, &model, LocalSource::CoreLlama)
+        .map_err(|e| e.to_string())?;
+    Ok((grant, model))
+}
+
+/// The files of bundled agent `b` in this app: its externalBins next to Core's executable and
+/// its resources in Core's resource folder.
+fn bundled_files<R: tauri::Runtime>(
+    app: &tauri::AppHandle<R>,
+    b: &BundledLaunch,
+) -> Result<rt::Installed, String> {
+    use tauri::Manager;
+    match b.kind {
+        BundledKind::Native { bin } => {
+            let binary = if b.id == HERMES {
+                crate::hermes::resolve_hermes_bin(app)?
+            } else {
+                crate::supervisor::resolve_external_bin(app, bin)?
+            };
+            Ok(rt::Installed::Bundled { binary })
+        }
+        BundledKind::NodeEntry {
+            runtime_bin,
+            preload,
+            dir,
+            tool_bin,
+            tool_env,
+        } => {
+            let row = citrate_acp_host::registry::locked_launch(rt::AGENTS_LOCK_JSON, b.id)?;
+            let entry = row
+                .entry
+                .ok_or_else(|| format!("{}: the lock pins no entry script", b.id))?;
+            let res = app.path().resource_dir().map_err(|e| e.to_string())?;
+            let existing = |p: PathBuf| -> Result<PathBuf, String> {
+                if p.is_file() {
+                    Ok(p)
+                } else {
+                    Err(format!("{} not found in the app bundle", p.display()))
+                }
+            };
+            Ok(rt::Installed::BundledNode {
+                runtime: crate::supervisor::resolve_external_bin(app, runtime_bin)?,
+                preload: existing(res.join(preload))?,
+                entry: existing(res.join(dir).join(&entry.path))?,
+                tool: Some((
+                    tool_env.to_string(),
+                    crate::supervisor::resolve_external_bin(app, tool_bin)?,
+                )),
+            })
+        }
+    }
+}
+
+/// Whether bundled agent `b`'s files are in this app.
+fn found_in_app<R: tauri::Runtime>(
+    app: &tauri::AppHandle<R>,
+    b: &BundledLaunch,
+) -> Result<(), String> {
+    bundled_files(app, b).map(|_| ())
+}
+
+/// ACP-061 (A61-3b): the chat tools a session of `id` offers: the list the webview sent, checked
+/// (`chat_tools::parse_tools`). Only Hermes takes them: the other agents' access to the member's
+/// app tools is an owner decision that has not been made. `None`, null or an empty list: none.
+/// A list is refused while Hermes's tool parity (`parity`, [`HERMES_ACP_PARITY`]) is not proven.
+pub fn chat_tools_for(
+    id: &str,
+    tools: Option<&Value>,
+    parity: bool,
+) -> Result<Option<Vec<super::chat_tools::ChatTool>>, String> {
+    let Some(v) = tools.filter(|v| !v.is_null() && v.as_array().is_none_or(|a| !a.is_empty()))
+    else {
+        return Ok(None);
+    };
+    if id != HERMES {
+        return Err(format!(
+            "{id}: the chat's tools are offered to Hermes only in this build"
+        ));
+    }
+    chat_tools_gate(parity)?;
+    super::chat_tools::parse_tools(v).map(Some)
+}
+
+/// ACP-061: the HIC level a new session of an external agent launches at: the member's level for
+/// a new session (`LevelStore::read(None)`, their setup default). With the level store off, no
+/// answer or an unreadable store, HIC-1 (fail closed: never a wider launch). A quarantined level is
+/// refused by the launch policy.
+fn launch_level<R: tauri::Runtime>(
+    app: &tauri::AppHandle<R>,
+) -> crate::lanes::l2::hic::level::HicLevel {
+    use crate::lanes::l2::hic::level::{HicLevel, LevelRead};
+    use crate::lanes::l2::hic::store::LevelStore;
+    match LevelStore::for_app(app).map(|s| s.read(None).0) {
+        Ok(LevelRead::Set(l)) => l,
+        _ => HicLevel::ApproveEach,
+    }
+}
+
+fn open_agent<R: tauri::Runtime>(
+    app: &tauri::AppHandle<R>,
+    id: &str,
+    system_prompt: &str,
+    cloud: bool,
+    worktree: bool,
+    tools: Option<&Value>,
+) -> Result<SessionOpened, String> {
+    hermes_acp_gate(id, HERMES_ACP_PARITY)?;
+    let b = bundled_launch(id).ok_or_else(|| {
+        match check_runnable(rt::AGENTS_LOCK_JSON, id, &|_| Err("not bundled".into())) {
+            Err(why) => why,
+            Ok(()) => format!("{id}: no ACP launch for it in this build"),
+        }
+    })?;
+    check_runnable(rt::AGENTS_LOCK_JSON, id, &|b| found_in_app(app, b))?;
+    let chat_tools = chat_tools_for(id, tools, HERMES_ACP_PARITY)?;
+    let installed = bundled_files(app, b)?;
+    if id == HERMES {
+        rt::check_system_prompt(system_prompt)?;
+    }
+    let homes = homes_for_app(app)?;
+    let proxy = crate::ai::proxy_for_app(app)?;
+    let label = new_route_label(id)?;
+    let (grant, model) = mint_route(app, &proxy, &label, cloud)?;
+    let revoke = |e: String| {
+        proxy.revoke_session(&label);
+        e
+    };
+    let route = Route {
+        grant: &grant,
+        model: &model,
+    };
+    let launch = match &installed {
+        rt::Installed::Bundled { binary } if id == HERMES => rt::prepare_hermes_launch(
+            &homes,
+            binary,
+            rt::AGENTS_LOCK_JSON,
+            std::env::vars(),
+            route,
+            system_prompt,
+        ),
+        _ => rt::prepare_launch_at(
+            &homes,
+            id,
+            &installed,
+            rt::AGENTS_LOCK_JSON,
+            std::env::vars(),
+            Some(route),
+            launch_level(app),
+        ),
+    }
+    .map_err(revoke)?;
+    let launch = match chat_tools {
+        Some(t) => launch.with_chat_tools(t),
+        None => launch,
+    };
+    drop(grant);
+    let home = homes.home(&AgentId::parse(id).map_err(|e| e.to_string())?);
+    let workspace = if worktree {
+        granted_workspace(app)
+    } else {
+        None
+    };
+    let (key, work) = match workspace {
+        Some(ws) => rt::open_session(&homes, launch, &ws, true)
+            .map(|(k, w)| (k, Some(w)))
+            .map_err(|f| revoke(describe_failure(&f)))?,
+        None => rt::start_session(launch)
+            .map(|k| (k, None))
+            .map_err(|f| revoke(describe_failure(&f)))?,
+    };
+    // The route ends with the agent, whatever ends it.
+    let p: Arc<ModelProxy> = proxy.clone();
+    let l = label.clone();
+    end_with_agent(
+        rt::session(&key).map(|s| move |f| s.on_exit(f)),
+        Box::new(move || p.revoke_session(&l)),
+    )?;
+    opened().insert(
+        key.clone(),
+        Opened {
+            route_label: label.clone(),
+            cloud,
+        },
+    );
+    let (work_path, branch, work_reason) = work_of(work.as_ref(), &home);
+    Ok(SessionOpened {
+        session_id: key,
+        runtime_id: id.into(),
+        model,
+        cloud,
+        work_path,
+        branch,
+        work_reason,
+    })
+}
+
+/// `agent_runtimes_list`: the harness picker's rows. Data source: `release/agents.lock.json` and
+/// whether Core's bundled agent files are present.
+/// Data source: `release/agents.lock.json` (compiled in), Core's launch table (`BUNDLED`) and the
+/// bundled agents' files in the app (externalBins and resources).
+#[tauri::command]
+pub async fn agent_runtimes_list(app: tauri::AppHandle) -> Result<Vec<RuntimeInfo>, String> {
+    acp_chat_on()?;
+    crate::blocking::off_main(move || {
+        runtimes_from_lock(rt::AGENTS_LOCK_JSON, &|b| found_in_app(&app, b))
+    })
+    .await
+}
+
+/// `agent_session_new { runtimeId, systemPrompt, cloud, worktree, tools }`: start an ACP session
+/// with a bundled runtime from Core's launch table (`BUNDLED`). Blocks until the agent answered
+/// `initialize` and `session/new`. `systemPrompt` is Hermes's; goose and Codex keep their own.
+/// `tools` (Hermes only, ACP-061 A61-3b): the chat's tool list, offered as `chat__*` gateway tools.
+/// Data source: the agent process's ACP stdio through Core's host, the model proxy, the grant store,
+/// and the chat's tool list from the webview (`annotatedAgentTools()`).
+#[tauri::command]
+pub async fn agent_session_new(
+    app: tauri::AppHandle,
+    runtime_id: String,
+    system_prompt: String,
+    cloud: bool,
+    worktree: bool,
+    tools: Option<Value>,
+) -> Result<SessionOpened, String> {
+    acp_chat_on()?;
+    crate::blocking::off_main(move || {
+        open_agent(
+            &app,
+            &runtime_id,
+            &system_prompt,
+            cloud,
+            worktree,
+            tools.as_ref(),
+        )
+    })
+    .await
+}
+
+/// `agent_session_tool_result { sessionId, callId, status, content }` (ACP-061 A61-3b): the
+/// webview's answer to a `core_tool_call` event of a session this module opened; `status` is ok,
+/// denied or error. Refused for a call that is not waiting.
+/// Data source: the webview's run of the chat tool; the gateway's waiting call (`chat_tools.rs`).
+#[tauri::command]
+pub async fn agent_session_tool_result(
+    session_id: String,
+    call_id: String,
+    status: String,
+    content: String,
+) -> Result<(), String> {
+    acp_chat_on()?;
+    crate::blocking::off_main(move || {
+        opened_session(&session_id)?;
+        super::gateway_sessions::answer_chat_tool(&session_id, &call_id, &status, &content)
+    })
+    .await
+}
+
+/// `agent_session_prompt { sessionId, text }`: one member turn; resolves with its stop reason
+/// (`end_turn`, `cancelled`, ...). A cloud session's turn starts only while remote sends are allowed.
+/// Data source: the agent process's ACP stdio (`session/prompt`) through Core's host.
+#[tauri::command]
+pub async fn agent_session_prompt(
+    app: tauri::AppHandle,
+    session_id: String,
+    text: String,
+) -> Result<Value, String> {
+    acp_chat_on()?;
+    crate::blocking::off_main(move || {
+        let o = opened_session(&session_id)?;
+        if o.cloud {
+            let route_dir = crate::chat_route::route_dir(&app)?;
+            crate::chat_route::remote_chat_allowed(&route_dir)?;
+        }
+        let blocks = prompt_blocks(&text)?;
+        let s = rt::session(&session_id).ok_or("the agent session has ended")?;
+        let stop = s.prompt(blocks)?;
+        Ok(json!({ "stopReason": stop }))
+    })
+    .await
+}
+
+/// `agent_session_cancel { sessionId }`: Stop. `session/cancel`, then the agent's process group is
+/// killed if the turn has not ended within the grace.
+/// Data source: the agent process's ACP stdio (`session/cancel`) and its process group.
+#[tauri::command]
+pub async fn agent_session_cancel(session_id: String) -> Result<(), String> {
+    acp_chat_on()?;
+    crate::blocking::off_main(move || {
+        opened_session(&session_id)?;
+        match rt::session(&session_id) {
+            Some(s) => s.cancel(),
+            None => Ok(()),
+        }
+    })
+    .await
+}
+
+/// `agent_session_events { sessionId, after, waitMs }`: the events after `after` (long-poll, the
+/// same contract as `hermes_session_events`), and the newest sequence number.
+/// Data source: the session's event log in Core's ACP host (the agent's `session/update`).
+#[tauri::command]
+pub async fn agent_session_events(
+    session_id: String,
+    after: u64,
+    wait_ms: u64,
+) -> Result<Value, String> {
+    acp_chat_on()?;
+    crate::blocking::off_main(move || {
+        opened_session(&session_id)?;
+        let s = rt::session(&session_id).ok_or("the agent session has ended")?;
+        let (events, last) = s.events(after, clamp_wait(wait_ms));
+        Ok(json!({ "events": events, "lastSeq": last }))
+    })
+    .await
+}
+
+/// What closing a session did.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SessionClosed {
+    pub closed: bool,
+    pub worktree: Option<WorktreeClose>,
+}
+
+/// `agent_session_close { sessionId }`: stop the agent, revoke the route, and close the worktree
+/// (kept, with its branch named, when it holds work).
+/// Data source: Core's ACP host, the model proxy and the session's git worktree.
+#[tauri::command]
+pub async fn agent_session_close(
+    app: tauri::AppHandle,
+    session_id: String,
+) -> Result<SessionClosed, String> {
+    acp_chat_on()?;
+    crate::blocking::off_main(move || {
+        opened_session(&session_id)?;
+        let proxy = crate::ai::proxy_for_app(&app).ok();
+        let ended = rt::end_session(&session_id);
+        forget(&session_id, proxy.as_deref());
+        let worktree = match &ended {
+            Some(Ok(Some(c))) => Some(WorktreeClose {
+                session: session_id.clone(),
+                outcome: WorktreeOutcome::of(Ok(c.clone())),
+            }),
+            Some(Err(e)) => Some(WorktreeClose {
+                session: session_id.clone(),
+                outcome: WorktreeOutcome::of(Err(e.clone())),
+            }),
+            _ => None,
+        };
+        Ok(SessionClosed {
+            closed: ended.is_some(),
+            worktree,
+        })
+    })
+    .await
+}
+
+#[cfg(test)]
+#[path = "acp_chat_tests.rs"]
+mod tests;

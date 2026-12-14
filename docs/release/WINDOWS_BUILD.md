@@ -90,9 +90,10 @@ differ in who signs, who hosts the file, and who updates the app.
   missing (`webviewInstallMode: downloadBootstrapper`). **Verify** whether Store policy for Win32
   installers allows an installer that downloads components. If it does not, switch to
   `offlineInstaller` or `embedBootstrapper` in a Store-only overlay; do not change the shared config.
-- **Updates.** Updates come from us, not the Store, so the in-app updater stays in charge. In 0.5.3
-  the feed lists no Windows platform, so a Windows install is offered no update. That is safe, but
-  the Windows build then has no update path until we add a `windows-x86_64` entry (see section 3.3).
+- **Updates.** Updates come from us, not the Store, so the in-app updater stays in charge. The
+  implemented release ceremony adds `windows-x86_64` from an authenticated hosted-CI NSIS handoff,
+  signs it on the release Mac, and requires an explicit owner acknowledgment before publication.
+  A real Windows N→N+1 update/restart remains owner-gated acceptance evidence, not a local test.
 
 ### 2.2 MSIX submitted to Partner Center (Microsoft signs it)
 
@@ -172,13 +173,13 @@ See "The one rule that matters most" in RELEASE_WINDOWS.md.
 
 ### 3.3 The updater feed
 
-The 0.5.3 feed (`https://citrate-cdn.nyc3.cdn.digitaloceanspaces.com/downloads/updater/latest.json`)
-lists `darwin-aarch64`, `linux-x86_64` and `linux-x86_64-deb` only. A Windows install finds no entry
-and is offered no update (tauri-plugin-updater 2.10.1, `TargetsNotFound`).
-
-Do not add a Windows entry yourself. Adding one means signing a Windows update file with the release
-updater key, which never leaves the release Mac. Which route updates Windows (the feed for 2.1, the
-Store for 2.2) is decided with the owner first.
+Historical feeds before the Windows lane listed no Windows platform. The current ceremony requires
+`windows-x86_64`: hosted CI emits an unsigned canonical NSIS EXE and five-field manifest; the release
+Mac authenticates the numeric Actions artifact, successful `release-windows.yml` run, source SHA and
+archive digest before signing the exact bytes with the updater key. Do not add or sign a Windows
+entry by hand. Publication requires `--ack-public-windows-installer`, because the public updater URL
+exposes the complete installer. #777 remains open until an owner-authorized feed proves a real
+installed Windows N updates and restarts into N+1.
 
 ### 3.4 Checks to run before packaging (Git Bash, in the citrate-core checkout)
 

@@ -150,6 +150,17 @@ jobs:
             echo "release $TAG = app version $V"
           fi
 
+      # Owner decision 2026-12-07 (genesis gate): a signed 0.6.0+ release enforces Ed25519 +
+      # ML-DSA-65 on the updater feed and the catalogs, so it is refused while the post-quantum
+      # release keys are unpinned (src-tauri/src/lanes/l9/pq_release_keys.json). Not in a dry run.
+      - name: Post-quantum release keys are pinned (0.6.0 and later)
+        if: env.DRY_RUN != 'true'
+        run: node scripts/ci/pq-release-keys.mjs "$(node -p 'require("./src-tauri/tauri.conf.json").version')"
+      # Same decision, capsules: the pinned agent-runtime revision must carry the capsule ML-DSA-65 key.
+      - name: The pinned agent-runtime carries the capsule PQ key (0.6.0 and later)
+        if: env.DRY_RUN != 'true'
+        run: node scripts/ci/capsule-pq-key.mjs "$(node -p 'require("./src-tauri/tauri.conf.json").version')"
+
       # macos-15 images carry several Xcodes (16.0 to 16.4 and 26.x on macos-15-arm64 20261104) and
       # move the default between image versions. The SDK the app links against and the codesign,
       # notarytool and stapler the bundler calls all come from the selected Xcode, so pin it: an
@@ -296,12 +307,12 @@ jobs:
           SIDECARS=(citrate node-agent mem-mcp comms-member-daemon cluster-daemon hermes)
           if [ "$STAGE_PINNED" = true ]; then
             ASSETS+=(
-              citrate-aarch64-apple-darwin-68434069de70
-              node-agent-aarch64-apple-darwin-1d8cb8e4e24a
-              mem-mcp-aarch64-apple-darwin-5aeda3172369
-              comms-member-daemon-aarch64-apple-darwin-f6652a56b92f
-              cluster-daemon-aarch64-apple-darwin-2fb60c906302
-              hermes-aarch64-apple-darwin-7b8d06ffa7c9
+              citrate-aarch64-apple-darwin-db6981ac668b
+              node-agent-aarch64-apple-darwin-0148b013616d-sha256-c0b45bc0c22b0109bf32f637fa82505e94fb5d927f6eb191df1a8070af688b72
+              mem-mcp-aarch64-apple-darwin-b1e3cf10f353-sha256-9a18b4a1da7019077b82ef9a5689d48a05566b57e443eb96fed9424f2c031688
+              comms-member-daemon-aarch64-apple-darwin-6386e5710fae-sha256-abfddb80c25ce1d8339a672a6bb7111c5cb7ad345d006643930dc968edff54c9
+              cluster-daemon-aarch64-apple-darwin-88056aae3ff5
+              hermes-aarch64-apple-darwin-e8008c363916
             )
           fi
           for a in "${ASSETS[@]}"; do
@@ -312,7 +323,8 @@ jobs:
           mkdir -p src-tauri/binaries src-tauri/llama src-tauri/models
           if [ "$STAGE_PINNED" = true ]; then
             for b in "${SIDECARS[@]}"; do
-              f="$(cd "$DL" && ls "$b"-aarch64-apple-darwin-????????????)"
+              # The exact verified asset name (plain rev or #1541 digest-qualified), not a glob.
+              f="$(scripts/ci/pinned-sidecar-asset.sh "$b" aarch64-apple-darwin "${ASSETS[@]}")"
               cp "$DL/$f" "src-tauri/binaries/$b-aarch64-apple-darwin"
             done
           fi
@@ -322,6 +334,13 @@ jobs:
           # Kubo (ipfs), from its upstream release: the archive and the binary must both match
           # release/components.json, or nothing is installed.
           scripts/build-component.sh kubo --target aarch64-apple-darwin
+          # ACP-061 (Core 0.6.1): the bundled ACP agents, from their upstream releases; the archive
+          # and the binary must both match release/components.json (and agents.lock.json), or
+          # nothing is installed. codex-acp's entry is a resource, staged from its pinned npm tarball.
+          scripts/build-component.sh goose-acp --target aarch64-apple-darwin
+          scripts/build-component.sh codex-cli --target aarch64-apple-darwin
+          scripts/build-component.sh agent-node --target aarch64-apple-darwin
+          node scripts/stage-agent-resources.mjs
           # llama runtime dylibs (packed as a tarball asset).
           tar -xzf "$DL/llama-runtime-arm64-b10909-nowebui.tar.gz" -C src-tauri/llama
           # HUP-S11.0 (g5-size): keep only llama-server's dependency closure. The tarball holds
@@ -549,6 +568,12 @@ jobs:
           [ "${#app[@]}" = 1 ] && [ -d "${app[0]}" ] || { echo "::error::expected one .app under $B/macos"; exit 1; }
           scripts/macos-sidecar-entitlements.sh resign "${app[0]}" - src-tauri/tauri.bundle-lite.conf.json
           scripts/macos-sidecar-entitlements.sh check "${app[0]}" src-tauri/tauri.bundle-lite.conf.json
+          # The smoke's DMG holds the re-signed app, not Tauri's (0.6.0 RC smoke, run 48949007623:
+          # sign.entitlements failed on the app Tauri packed before the re-sign). Ad hoc: unsigned DMG.
+          V="$(node -p 'require("./src-tauri/tauri.conf.json").version')"
+          dmg=( "$B"/dmg/*_"$V"_aarch64.dmg )
+          [ "${#dmg[@]}" = 1 ] && [ -f "${dmg[0]}" ] || { echo "::error::expected one $V DMG under $B/dmg"; ls -R "$B" | head -40; exit 1; }
+          scripts/macos-sidecar-entitlements.sh dmg-replace "${dmg[0]}" "${app[0]}" -
           {
             echo "### Bundle (dry run, unsigned, not published)"
             echo
@@ -644,6 +669,17 @@ jobs:
             [ "$TAG" = "v$V" ] || { echo "::error::tag $TAG does not name the app version $V (src-tauri/tauri.conf.json)"; exit 1; }
             echo "release $TAG = app version $V"
           fi
+
+      # Owner decision 2026-12-07 (genesis gate): a signed 0.6.0+ release enforces Ed25519 +
+      # ML-DSA-65 on the updater feed and the catalogs, so it is refused while the post-quantum
+      # release keys are unpinned (src-tauri/src/lanes/l9/pq_release_keys.json). Not in a dry run.
+      - name: Post-quantum release keys are pinned (0.6.0 and later)
+        if: env.DRY_RUN != 'true'
+        run: node scripts/ci/pq-release-keys.mjs "$(node -p 'require("./src-tauri/tauri.conf.json").version')"
+      # Same decision, capsules: the pinned agent-runtime revision must carry the capsule ML-DSA-65 key.
+      - name: The pinned agent-runtime carries the capsule PQ key (0.6.0 and later)
+        if: env.DRY_RUN != 'true'
+        run: node scripts/ci/capsule-pq-key.mjs "$(node -p 'require("./src-tauri/tauri.conf.json").version')"
 
       - uses: dtolnay/rust-toolchain@6bed0761d98439e5a578e2877258200ad565ba87 # stable
         with:
@@ -782,12 +818,12 @@ jobs:
           SIDECARS=(citrate node-agent mem-mcp comms-member-daemon cluster-daemon hermes)
           if [ "$STAGE_PINNED" = true ]; then
             ASSETS+=(
-              citrate-aarch64-unknown-linux-gnu-68434069de70
-              node-agent-aarch64-unknown-linux-gnu-1d8cb8e4e24a
-              mem-mcp-aarch64-unknown-linux-gnu-5aeda3172369
-              comms-member-daemon-aarch64-unknown-linux-gnu-f6652a56b92f
-              cluster-daemon-aarch64-unknown-linux-gnu-2fb60c906302
-              hermes-aarch64-unknown-linux-gnu-7b8d06ffa7c9
+              citrate-aarch64-unknown-linux-gnu-db6981ac668b
+              node-agent-aarch64-unknown-linux-gnu-0148b013616d-sha256-83f223de077cda66b70c14eee1a8921f32ec7d462c67dd720f2b5fa614b32552
+              mem-mcp-aarch64-unknown-linux-gnu-b1e3cf10f353-sha256-f872c4b83a19c2ac7dde473451e1b961cc1a7fd79e8dac96453ce38aff9a5b79
+              comms-member-daemon-aarch64-unknown-linux-gnu-6386e5710fae-sha256-102a30691327382d36416faf14b8caace5638e085c992dbc03b4d8c8af4e11d7
+              cluster-daemon-aarch64-unknown-linux-gnu-88056aae3ff5
+              hermes-aarch64-unknown-linux-gnu-e8008c363916
               llama-server-aarch64-unknown-linux-gnu-b9438
             )
           fi
@@ -799,7 +835,8 @@ jobs:
           mkdir -p src-tauri/binaries src-tauri/llama src-tauri/models
           if [ "$STAGE_PINNED" = true ]; then
             for b in "${SIDECARS[@]}"; do
-              f="$(cd "$DL" && ls "$b-$TRIPLE"-????????????)"
+              # The exact verified asset name (plain rev or #1541 digest-qualified), not a glob.
+              f="$(scripts/ci/pinned-sidecar-asset.sh "$b" "$TRIPLE" "${ASSETS[@]}")"
               install -m 755 "$DL/$f" "src-tauri/binaries/$b-$TRIPLE"
             done
             # The app runs llama-server from resources llama/ (serve.rs bundled_llama_path); the
@@ -810,6 +847,13 @@ jobs:
           # llama/LICENSE as 0.5.2 shipped it (the llama.cpp LICENSE at the tag, 95c78144...).
           install -m 644 src-tauri/licenses/llama.cpp-vendored.LICENSE src-tauri/llama/LICENSE
           scripts/build-component.sh kubo --target aarch64-unknown-linux-gnu
+          # ACP-061 (Core 0.6.1): the bundled ACP agents, from their upstream releases; the archive
+          # and the binary must both match release/components.json (and agents.lock.json), or
+          # nothing is installed. codex-acp's entry is a resource, staged from its pinned npm tarball.
+          scripts/build-component.sh goose-acp --target aarch64-unknown-linux-gnu
+          scripts/build-component.sh codex-cli --target aarch64-unknown-linux-gnu
+          scripts/build-component.sh agent-node --target aarch64-unknown-linux-gnu
+          node scripts/stage-agent-resources.mjs
           rm -rf "$RUNNER_TEMP/bge-extract" && mkdir -p "$RUNNER_TEMP/bge-extract" src-tauri/models/bge-base-en-v1.5
           tar -xzf "$DL/bge-base-en-v1.5.tar.gz" -C "$RUNNER_TEMP/bge-extract"
           BGE_CFG="$(find "$RUNNER_TEMP/bge-extract" -name config.json | head -1)"
@@ -858,6 +902,11 @@ jobs:
           ai=( "$B"/appimage/*_"$V"_*.AppImage ); deb=( "$B"/deb/*_"$V"_*.deb )
           [ "${#ai[@]}" = 1 ] && [ -f "${ai[0]}" ] && [ "${#deb[@]}" = 1 ] && [ -f "${deb[0]}" ] \
             || { echo "::error::expected one $V AppImage and one .deb under $B"; ls -R "$B" | head -40; exit 1; }
+          # The AppImage step sets RUNPATH on every ELF in usr/bin, which breaks a static-pie sidecar
+          # (the Codex CLI). Put each static sidecar back as staged, then run its --version from
+          # the image on this arm64 runner (scripts/release/appimage-restore-static.mjs).
+          node scripts/release/appimage-restore-static.mjs --appimage "${ai[0]}" \
+            --overlay src-tauri/tauri.bundle-linux.conf.json --target "$TRIPLE" --smoke
           mkdir -p out
           cp "${ai[0]}" out/Citrate-Core-linux-aarch64.AppImage
           cp "${deb[0]}" out/Citrate-Core-linux-aarch64.deb

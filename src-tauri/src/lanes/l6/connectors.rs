@@ -88,6 +88,9 @@ pub(crate) struct ConnectorView {
     pub(crate) client_mode: Option<&'static str>,
     pub(crate) configured: bool,
     pub(crate) not_configured_reason: Option<String>,
+    /// L6-WP11e: a remote MCP row whose sign-in expired or was refused and cannot be renewed;
+    /// core asked the member to reconnect (`l6:connector-auth-required`) for this very record.
+    pub(crate) auth_required: bool,
 }
 
 /// A native service's status and whether its flow can start in this run.
@@ -107,6 +110,8 @@ pub(crate) struct RecordMeta {
     pub(crate) connected_at: u64,
     /// `cimd`, `dcr` or `relay` (`ClientRef::kind`).
     pub(crate) client_kind: String,
+    /// The token source asked the member to reconnect for this record (its generation).
+    pub(crate) auth_required: bool,
 }
 
 fn service_name(s: Service) -> &'static str {
@@ -203,6 +208,7 @@ pub(crate) fn build(
                 client_mode: Some(mode_str(&setup.mode)),
                 configured: n.configured,
                 not_configured_reason: reason,
+                auth_required: false,
             }
         })
         .collect();
@@ -217,6 +223,7 @@ pub(crate) fn build(
         let brand_mode = brand.and_then(|b| match b.client {
             Client::Cimd | Client::CimdThenDcr => Some("cimd"),
             Client::Dcr => Some("dcr"),
+            Client::Relay => Some("relay"),
             Client::NotNeeded => None,
         });
         rows.push(ConnectorView {
@@ -238,6 +245,7 @@ pub(crate) fn build(
                 .or(brand_mode),
             configured: mcp_sign_in_on,
             not_configured_reason: (!mcp_sign_in_on).then(|| MCP_SIGN_IN_OFF.to_string()),
+            auth_required: meta.as_ref().is_some_and(|m| m.auth_required),
         });
     }
     rows
@@ -245,8 +253,9 @@ pub(crate) fn build(
 
 /// **connectors_list**: every connection the member can make, with its state.
 /// Data source: the custody vault (`connection-<service>`, `connection-mcp-<connectorId>`; scope
-/// and time only), `mcp-servers.json`, the compiled provider registry and brand rows, and L1's
-/// gateway report (absent in this build). Never returns a token; never unlocks the vault.
+/// and time only), `mcp-servers.json`, the compiled provider registry and brand rows, the MCP token
+/// source's reconnect notices (in memory, per record; L6-WP11e), and L1's gateway report (absent
+/// in this build). Never returns a token; never unlocks the vault.
 #[tauri::command]
 pub(crate) async fn connectors_list(app: tauri::AppHandle) -> Result<Vec<ConnectorView>, String> {
     crate::blocking::off_main(move || {
@@ -277,6 +286,8 @@ pub(crate) async fn connectors_list(app: tauri::AppHandle) -> Result<Vec<Connect
                 scope: rec.scope.clone(),
                 connected_at: rec.connected_at,
                 client_kind: rec.client.kind.clone(),
+                auth_required: crate::connections::mcp_auth::token_source::app_tokens(&app)
+                    .auth_required(vault, id, rec.connected_at),
             })
         };
         Ok(build(
@@ -379,4 +390,78 @@ pub(crate) async fn connector_revoke(
         .find(|r| r.id == connector_id)
         .ok_or_else(|| "That connection is not in your list".to_string())?;
     outcome.map(|()| row)
+}
+
+/// `ConnectorHealth` (lanes/L6 section 3.4).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct ConnectorHealth {
+    pub(crate) id: String,
+    pub(crate) ok: bool,
+    pub(crate) checked_at: u64,
+    pub(crate) latency_ms: Option<u64>,
+    pub(crate) error: Option<String>,
+    pub(crate) token_expires_at: Option<u64>,
+}
+
+/// **connector_health { connectorId }**: is this connection answering. A remote MCP row is probed
+/// without a credential (`mcp_auth::health::probe`: the server's answer to the unauthenticated MCP
+/// probe) and carries its access token's stated expiry from the sealed record (metadata only). A
+/// native row is refused: it is not checked with its provider from here.
+/// Data source: the remote MCP server's answer to the unauthenticated probe, the sealed sign-in
+/// record's stated expiry (`connections::mcp_auth::store`), and `connectors_list`'s sources for
+/// the row.
+#[tauri::command]
+pub(crate) async fn connector_health(
+    app: tauri::AppHandle,
+    connector_id: String,
+) -> Result<ConnectorHealth, String> {
+    let rows = connectors_list(app.clone()).await?;
+    let row = rows
+        .into_iter()
+        .find(|r| r.id == connector_id)
+        .ok_or_else(|| "That connection is not in your list".to_string())?;
+    crate::blocking::off_main(move || {
+        let checked_at = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_or(0, |d| d.as_secs());
+        match target(&row.id) {
+            // A native row is not checked with its provider from here; saying "answering"
+            // without asking anyone would overclaim (#1320 review).
+            Some(Target::Native(_)) => {
+                Err("Only an MCP connection can be checked from here".to_string())
+            }
+            Some(Target::Mcp(c)) => {
+                let reg = crate::mcp_servers::with_store(&app, |st| st.load())?;
+                let url = reg
+                    .servers
+                    .iter()
+                    .filter_map(sign_in_for)
+                    .find(|(id, _)| *id == c)
+                    .map(|(_, u)| u)
+                    .ok_or_else(|| "That connection is not in your list".to_string())?;
+                let expires = tauri::Manager::try_state::<crate::custody::CustodyState>(&app)
+                    .and_then(|custody| {
+                        crate::connections::mcp_auth::store::read(&custody.0, c)
+                            .ok()
+                            .filter(|r| r.serves(&url))
+                            .and_then(|r| r.expires_at)
+                    });
+                let h = crate::connections::mcp_auth::health::probe(
+                    &crate::connections::mcp_auth::http::LiveHttp,
+                    &url,
+                );
+                Ok(ConnectorHealth {
+                    id: row.id,
+                    ok: h.ok,
+                    checked_at,
+                    latency_ms: h.latency_ms,
+                    error: h.error,
+                    token_expires_at: expires,
+                })
+            }
+            None => Err("That connection is not in your list".to_string()),
+        }
+    })
+    .await
 }

@@ -12,13 +12,16 @@
 //!   it must be safe to run twice.
 //!
 //! L3-WP16: `plugins` adds the tray plugin (the close-to-tray rule on the main window, the macOS
-//! dock click); `setup` manages the tray state and makes the menu-bar icon.
+//! dock click); `setup` manages the tray state and makes the menu-bar icon. L3-WP13 part b:
+//! `plugins` adds the notification plugin.
 
 use tauri::{App, AppHandle, Builder, Runtime};
 
 /// L3's Tauri plugins, registered after the existing ones.
 pub(crate) fn plugins<R: Runtime>(builder: Builder<R>) -> Builder<R> {
-    builder.plugin(super::tray::plugin())
+    let builder = builder.plugin(super::tray::plugin());
+    // L3-WP13 part b: OS notifications (permission asked only from the member's Allow).
+    builder.plugin(super::notify::plugin())
 }
 
 /// L3's start-up step. An error aborts start-up; `lanes::setup_all` names this lane in it.
@@ -29,6 +32,8 @@ pub(crate) fn plugins<R: Runtime>(builder: Builder<R>) -> Builder<R> {
 pub(crate) fn setup<R: Runtime>(app: &App<R>) -> Result<(), Box<dyn std::error::Error>> {
     use tauri::Manager;
     app.manage(super::tray::TrayState::<R>::new());
+    // L3-WP14c: the waiting set's coalescer (one OS notification per growth).
+    app.manage(super::notify::WaitingState::default());
     let handle = app.handle();
     let built =
         std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| super::tray::build(handle)));
@@ -38,6 +43,11 @@ pub(crate) fn setup<R: Runtime>(app: &App<R>) -> Result<(), Box<dyn std::error::
         Err(_) => eprintln!(
             "[tray] no menu-bar icon this run (the desktop's tray library is missing), so closing the window quits"
         ),
+    }
+    // L3-WP08 part b: the data-hygiene sweep (flag SENSITIVE_GC), off the main thread, under the
+    // app's own runtime only (a mock runtime has no app folders to sweep).
+    if let Some(wry) = (handle as &dyn std::any::Any).downcast_ref::<tauri::AppHandle>() {
+        super::data_hygiene::start(wry.clone());
     }
     Ok(())
 }

@@ -63,6 +63,19 @@ const checkBig = (w: number) => (
   </svg>
 );
 
+/**
+ * The membership grant needs the network's MembershipStakeVault and CitrateMemberSBT (the r1007
+ * treasury grant). A network whose book has neither (the TOK1B block 0) gives no treasury grant:
+ * membership is the STARK mint from the Wallet's membership card, so the grant step is skipped.
+ * Read from the active network's book, never from a network name.
+ */
+export function grantStepAvailable(b: { addresses: Record<string, string | undefined> } = book as never): boolean {
+  return Boolean(b.addresses.MembershipStakeVault && b.addresses.CitrateMemberSBT);
+}
+
+const grantAddr = (name: "MembershipStakeVault" | "CitrateMemberSBT"): string =>
+  (book.addresses as Record<string, string | undefined>)[name] ?? "";
+
 export function Onboarding({ store, s }: { store: Store; s: AppState }) {
   // L3-WP01a: a new member's first run is Sign in, then the control level (in the shell, HicStep).
   // A member persisted mid-wizard on 0.5.9 (s2..s7) keeps the legacy spine until the migration
@@ -145,7 +158,8 @@ export function Onboarding({ store, s }: { store: Store; s: AppState }) {
           {stages.map(([id, label], i) => {
             // The free path (no membership checkout, no grant) passes S5 without a grant: it is
             // marked skipped, never done.
-            const skipped = id === "s5" && i < cur && s.s3 !== "settled" && !s.hasGrant;
+            // A network with no treasury grant (grantStepAvailable) passes S5 skipped as well.
+            const skipped = id === "s5" && i < cur && ((s.s3 !== "settled" && !s.hasGrant) || !grantStepAvailable());
             const done = i < cur && !skipped;
             const active = i === cur;
             return (
@@ -901,9 +915,11 @@ export function S4({ store, s }: { store: Store; s: AppState }) {
         </div>
       </div>
       <div>
-        {/* The free path (no membership checkout, no grant) has no grant step: straight to the node. */}
-        <button className="btn btn-primary btn-lg" onClick={() => { store.setState({ stage: member ? "s5" : "s6" }); store.save(); }}>
-          {member ? "Continue to the grant ceremony" : "Continue to your node"}
+        {/* The free path (no membership checkout, no grant) has no grant step: straight to the node.
+            So does a network with no treasury grant (grantStepAvailable): membership is minted from
+            the Wallet's membership card there. */}
+        <button className="btn btn-primary btn-lg" onClick={() => { store.setState({ stage: member && grantStepAvailable() ? "s5" : "s6" }); store.save(); }}>
+          {member && grantStepAvailable() ? "Continue to the grant ceremony" : "Continue to your node"}
         </button>
       </div>
       <div className="mono" style={dataSrc}>
@@ -914,6 +930,28 @@ export function S4({ store, s }: { store: Store; s: AppState }) {
 }
 
 export function S5({ store, s }: { store: Store; s: AppState }) {
+  if (!grantStepAvailable()) {
+    // No treasury grant on this network (its book has no MembershipStakeVault or CitrateMemberSBT):
+    // nothing here can start a grant. Membership is the mint on the Wallet's membership card.
+    return (
+      <div className="cc-fade-up" style={{ display: "flex", flexDirection: "column", gap: 20 }} data-testid="s5-no-grant">
+        <div style={eyebrow}>S5 · Membership</div>
+        <div style={h1}>No membership grant on this network</div>
+        <p style={body}>
+          This network has no treasury grant. Your membership is minted from the membership card in Wallet, after you
+          sign in; you approve it there yourself.
+        </p>
+        <div>
+          <button className="btn btn-primary btn-lg" onClick={() => { store.setState({ stage: "s6" }); store.save(); }}>
+            Continue to your node
+          </button>
+        </div>
+        <div className="mono" style={dataSrc}>
+          Data source: the bundled address book (no MembershipStakeVault or CitrateMemberSBT) · MemberSBTv2 {short((book.addresses as Record<string, string | undefined>).MemberSBTv2 ?? "")}
+        </div>
+      </div>
+    );
+  }
   // Grant gate (ADR-2026-07-25): sub + settled payment. KYC is not a required
   // proof here — it picks the entitlement tier (commercial vs commercial.kyc).
   const ckLabels = ["authenticated sub — token live", "payment settled — webhook proof", "entitlement raised — tier set by KYC state"];
@@ -1019,7 +1057,7 @@ export function S5({ store, s }: { store: Store; s: AppState }) {
       )}
       <div className="mono" style={dataSrc}>
         {/* C1-V V9: addresses come from the bundled address book (a reroll moves them). */}
-        Data sources — MembershipStakeVault.attributedStake {short(book.addresses.MembershipStakeVault)} · CitrateMemberSBT.balanceOf {short(book.addresses.CitrateMemberSBT)} · /userinfo entitlement
+        Data sources: MembershipStakeVault.attributedStake {short(grantAddr("MembershipStakeVault"))} · CitrateMemberSBT.balanceOf {short(grantAddr("CitrateMemberSBT"))} · /userinfo entitlement
       </div>
     </div>
   );

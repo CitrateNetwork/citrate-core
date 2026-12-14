@@ -67,14 +67,11 @@ fn native_rows_mirror_the_vault_and_the_provider_registry() {
     assert_eq!(gh.connected_at, Some(7));
     assert_eq!(gh.client_mode, Some("relay"));
     assert_eq!(gh.trust, TrustBadge::VerifiedBrand);
-    let gdrive = rows
-        .iter()
-        .find(|r| r.id == "native:gdrive")
-        .expect("gdrive");
-    assert!(!gdrive.connected && !gdrive.configured);
+    let hf = rows.iter().find(|r| r.id == "native:hf").expect("hf");
+    assert!(!hf.connected && !hf.configured);
     // The reason names the missing registration (the compiled registry's own text).
-    let why = gdrive.not_configured_reason.as_deref().expect("reason");
-    assert!(why.contains("Google"), "{why}");
+    let why = hf.not_configured_reason.as_deref().expect("reason");
+    assert!(why.contains("Hugging Face"), "{why}");
     // With connections v2 off, the reason says so instead.
     let rows = build(
         &native(&[], &[]),
@@ -130,6 +127,7 @@ fn a_remote_row_is_connected_only_when_its_record_serves_the_server_url() {
         scope: Some("read".into()),
         connected_at: 42,
         client_kind: "cimd".into(),
+        auth_required: false,
     };
     let record = |id: &str, url: &str| {
         assert_eq!(
@@ -248,6 +246,7 @@ fn the_view_matches_the_bridge_type() {
         keys,
         vec![
             "agentTools",
+            "authRequired",
             "clientMode",
             "configured",
             "connected",
@@ -319,4 +318,44 @@ fn a_remote_revoke_says_what_happened() {
     for m in [none, failed] {
         assert!(!m.contains('\u{2014}'), "no em dash: {m}");
     }
+}
+
+/// L6-WP11e: a remote row says the member must sign in again only for its own live record's
+/// notice; a native row and a row with no serving record never do.
+#[test]
+fn auth_required_follows_the_records_notice() {
+    let mut reg = Registry::default();
+    server(
+        &mut reg,
+        "linear",
+        LINEAR,
+        AuthRef::for_url("linear", LINEAR),
+    );
+    let expired = |_: &str, _: &str| {
+        Some(RecordMeta {
+            serves: true,
+            scope: None,
+            connected_at: 42,
+            client_kind: "cimd".into(),
+            auth_required: true,
+        })
+    };
+    let row = &build(&[], true, &reg, true, &expired, &off())[0];
+    assert!(row.connected && row.auth_required);
+    let json = serde_json::to_value(row).expect("json");
+    assert_eq!(json["authRequired"], serde_json::json!(true));
+    // A notice on a record bound elsewhere is not this server's.
+    let elsewhere = |_: &str, _: &str| {
+        Some(RecordMeta {
+            serves: false,
+            scope: None,
+            connected_at: 42,
+            client_kind: "cimd".into(),
+            auth_required: true,
+        })
+    };
+    let row = &build(&[], true, &reg, true, &elsewhere, &off())[0];
+    assert!(!row.connected && !row.auth_required);
+    let row = &build(&[], true, &reg, true, &none, &off())[0];
+    assert!(!row.auth_required);
 }

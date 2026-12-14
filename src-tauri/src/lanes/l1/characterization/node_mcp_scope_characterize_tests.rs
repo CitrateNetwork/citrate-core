@@ -1,11 +1,12 @@
 // L1-WP01 CH-8 (characterization, citrate-core a826e441). Included into `node_mcp::tests`.
 //
-// Pins today's node MCP scope for Hermes: the built-in Hermes entry gets a read-only connect
-// token (`HERMES_NODE_WRITE_TOOLS` is off), and a read-only token is offered exactly the Read
-// tools and is refused every Signature, Action and Budgeted tool before anything is proposed,
-// queued or run, whatever the arguments. It is a property over the whole catalog
-// (`node_mcp_tools::all_tools`), so a tool added later is covered too. WP18 (node write tools for
-// agents behind HIC) supersedes it and names CH-8.
+// Pins the node MCP scope: the built-in Hermes entry's connect token is read-only exactly when
+// `HERMES_NODE_WRITE_TOOLS` is off (L1-WP18, signed off: on, so Hermes's token is a full token
+// and every write it makes passes the HIC gate and the member's card; `node_mcp_tests`
+// `l1_wp18_*`), and a read-only token (the ACP gateway's) is offered exactly the Read tools and
+// is refused every Signature, Action and Budgeted tool before anything is proposed, queued or
+// run, whatever the arguments. It is a property over the whole catalog
+// (`node_mcp_tools::all_tools`), so a tool added later is covered too.
 
 mod lq_ch8_node_mcp_scope {
     use super::*;
@@ -18,8 +19,8 @@ mod lq_ch8_node_mcp_scope {
     }
 
     #[test]
-    fn lq_ch8_hermes_gets_a_read_only_token() {
-        const { assert!(!crate::hermes_mcp::HERMES_NODE_WRITE_TOOLS) };
+    fn lq_ch8_hermes_token_scope_follows_the_signed_flag() {
+        const { assert!(crate::hermes_mcp::HERMES_NODE_WRITE_TOOLS) };
         let sv = serve();
         let _ = sv.state.hermes_token(None).expect("issue");
         let label = crate::hermes_mcp::HERMES_NODE_TOKEN_LABEL;
@@ -31,7 +32,11 @@ mod lq_ch8_node_mcp_scope {
             .filter(|t| t.label == label)
             .collect();
         assert_eq!(hermes.len(), 1);
-        assert!(hermes[0].read_only);
+        assert_eq!(
+            hermes[0].read_only,
+            !crate::hermes_mcp::HERMES_NODE_WRITE_TOOLS
+        );
+        assert!(!hermes[0].read_only, "signed off: Hermes's token may call write tools");
         sv.state.stop();
     }
 
