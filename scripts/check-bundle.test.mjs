@@ -10,7 +10,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
-import { checkStaged, checkLayout, codeIdentity, expandGlob, expectedFromStaged, effectiveBundle, elfEnd, debDependsProblems } from "./check-bundle.mjs";
+import { checkStaged, checkLayout, codeIdentity, expandGlob, expectedFromStaged, effectiveBundle, elfEnd, debDependsProblems, isStaticElf } from "./check-bundle.mjs";
 
 const SCRIPT = path.join(path.dirname(fileURLToPath(import.meta.url)), "check-bundle.mjs");
 const REPO = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
@@ -564,5 +564,58 @@ describe("the pins file is required (#707 review P2)", () => {
     const r = spawnSync("node", [SCRIPT, "staged", "--src-tauri", path.join(root, "src-tauri"), "--overlay", opts().overlay, "--target", TRIPLE, "--skills-lock", opts().skillsLock], { encoding: "utf8" });
     expect(r.status).toBe(1);
     expect(r.stderr).toMatch(/runtime-deps\.sha256 is missing/);
+  });
+});
+
+// 0.6.1 RC1: the AppImage's RPATH patching broke the bundled Codex CLI (a musl static-pie) while
+// its code identity (build-id, .text) was unchanged, so the identity check passed. A static
+// executable now ships byte for byte in every bundle.
+/** elf() with a program header table of the given p_types appended (64-bit little-endian). */
+function withPh(types) {
+  const base = elf();
+  const ph = Buffer.alloc(56 * types.length);
+  types.forEach((ty, i) => ph.writeUInt32LE(ty, i * 56));
+  const out = Buffer.concat([base, ph]);
+  out.writeBigUInt64LE(BigInt(base.length), 0x20); // e_phoff
+  out.writeUInt16LE(56, 0x36); // e_phentsize
+  out.writeUInt16LE(types.length, 0x38); // e_phnum
+  return out;
+}
+const PT_LOAD = 1;
+const PT_DYNAMIC = 2;
+const PT_INTERP = 3;
+
+describe("static executables ship as staged (0.6.1 RC1, the AppImage's Codex)", () => {
+  it("isStaticElf: PT_LOAD and no PT_INTERP is static (a static-pie keeps PT_DYNAMIC); PT_INTERP is not", () => {
+    expect(isStaticElf(withPh([PT_LOAD, PT_LOAD, PT_DYNAMIC]))).toBe(true);
+    expect(isStaticElf(withPh([PT_INTERP, PT_LOAD, PT_DYNAMIC]))).toBe(false);
+    expect(isStaticElf(elf())).toBe(false); // no program headers: not judged static
+    expect(isStaticElf(MACHO)).toBe(false);
+    expect(isStaticElf(Buffer.from("not an executable"))).toBe(false);
+  });
+
+  it("a static sidecar the bundle rewrote is refused even with the same code identity", () => {
+    stageComplete();
+    const STATIC = withPh([PT_LOAD, PT_DYNAMIC]);
+    w(`src-tauri/binaries/hermes-${TRIPLE}`, STATIC, 0o755);
+    const root2 = path.join(root, "appdir");
+    bundleLike(path.join(root2, "usr/bin"), path.join(root2, "usr/lib/Citrate Core"));
+    const bin = path.join(root2, "usr/bin/hermes");
+    expect(checkLayout(opts(), path.join(root2, "usr/bin"), path.join(root2, "usr/lib/Citrate Core")).problems).toEqual([]);
+    fs.writeFileSync(bin, Buffer.concat([STATIC, Buffer.from("runpath")]));
+    expect(codeIdentity(fs.readFileSync(bin))).toEqual(codeIdentity(STATIC));
+    expect(checkLayout(opts(), path.join(root2, "usr/bin"), path.join(root2, "usr/lib/Citrate Core")).problems.join("\n")).toMatch(
+      /hermes \(static executable\) differs from the staged file/,
+    );
+  });
+
+  it("a dynamically linked sidecar may still be RPATH-patched (its code identity is compared)", () => {
+    stageComplete();
+    const DYN = withPh([PT_INTERP, PT_LOAD, PT_DYNAMIC]);
+    w(`src-tauri/binaries/hermes-${TRIPLE}`, DYN, 0o755);
+    const root2 = path.join(root, "appdir");
+    bundleLike(path.join(root2, "usr/bin"), path.join(root2, "usr/lib/Citrate Core"));
+    fs.writeFileSync(path.join(root2, "usr/bin/hermes"), Buffer.concat([DYN, Buffer.from("runpath")]));
+    expect(checkLayout(opts(), path.join(root2, "usr/bin"), path.join(root2, "usr/lib/Citrate Core")).problems).toEqual([]);
   });
 });

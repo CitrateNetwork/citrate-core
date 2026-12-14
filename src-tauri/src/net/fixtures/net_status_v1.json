@@ -21,6 +21,8 @@
       "on": false,
       "source": "off",
       "signedOff": false,
+      "privateOnly": false,
+      "listenAddrs": [],
       "note": "The cross-machine mesh is off."
     },
     "meshLinkSecurity": "none",

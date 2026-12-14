@@ -3,8 +3,9 @@
 // the signing secret in the OS keychain and returns it once. The secret is held in this component's
 // state only until the member presses Done, and no list or later render carries it.
 // L6-WP17c: each endpoint has a Test button (`webhook_test`: one signed ping, sent now) and the
-// section lists the delivery log (`webhook_deliveries`). Automatic events stay off (the WEBHOOKS
-// flag), and the note says so (Rule 1).
+// section lists the delivery log (`webhook_deliveries`). L6-WP17d: node state and cluster health
+// are sent automatically (the WEBHOOKS flag, on); ceremony outcomes have no source yet, and the
+// note says exactly that (Rule 1).
 import { useEffect, useState } from "react";
 import { bridge } from "../../bridge";
 import { isUnavailable } from "../../bridge/types";
@@ -105,12 +106,12 @@ export function WebhooksSection({ store }: { store: Store }) {
       <div style={{ display: "flex", alignItems: "center", gap: 10 }}>
         <span className="eyebrow">Webhooks</span>
         <span className="mono" style={{ fontSize: 9, letterSpacing: ".1em", textTransform: "uppercase", padding: "2px 8px", borderRadius: 999, border: "1px solid var(--warn)", color: "var(--warn)", background: "var(--warn-bg)" }}>
-          saved, events not sent yet
+          node and cluster events sent
         </span>
       </div>
       <div className="surface" style={{ display: "flex", flexDirection: "column" }}>
         <p data-testid="webhooks-delivery-note" style={{ fontSize: 12.5, lineHeight: 1.6, color: "var(--tx-3)", margin: 0, padding: 16, borderBottom: "1px solid var(--line-1)" }}>
-          Endpoints are saved on this computer with a signing secret in your system keychain. Node, ceremony and cluster events are not sent yet in this build; Test sends one signed ping to an endpoint now.
+          Endpoints are saved on this computer with a signing secret in your system keychain. When the node or the cluster service fails after its automatic restarts, and when it is running again, each endpoint that picked node state or cluster health gets one signed event. Ceremony outcomes are not sent yet in this build. Test sends one signed ping to an endpoint now.
         </p>
         {loadError && (
           <p style={{ fontSize: 12, color: "var(--tx-3)", margin: 0, padding: "10px 16px", borderBottom: "1px solid var(--line-1)" }}>{loadError}</p>

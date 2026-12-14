@@ -5,6 +5,7 @@
 import { describe, expect, it, vi } from "vitest";
 import { decodeFunctionData, encodeFunctionResult, keccak256, toBytes, toFunctionSelector, type Hex } from "viem";
 import realBook from "../../src-tauri/addresses/40204.json";
+import r1007Book from "./fixtures/r1007-book.json";
 import { runPublishTool, proposeRegistryRecord, type PublishToolDeps } from "./datasetPublishTool";
 import { DATASET_REGISTRY_ABI, PUBLISH_SIGNATURE, datasetIdFor, publishCalldata, registryState } from "./datasetRegistry";
 import { NOT_AVAILABLE } from "./networkState";
@@ -34,15 +35,36 @@ function deps(over: Partial<PublishToolDeps> = {}, dsOver: Partial<PublishToolDe
     reads: { codeSize: vi.fn(async () => 0), viewCall: vi.fn(async () => "0x") },
     publisher: () => PUBLISHER,
     propose: vi.fn(async () => ({ proposed: true })),
+    // These cases run where this build can send the record (an EOA network); the shipped profile
+    // is a PQ-account network, covered in "the shipped TOK1B book pins DatasetRegistry".
+    sendAvailable: true,
     ...over,
   };
   return { d, ds, asked };
 }
 
 describe("the shipped network has no DatasetRegistry", () => {
+  // Was the shipped book (Today, 0.5.4); the shipped TOK1B book pins DatasetRegistry since the
+  // reroll, so the no-pin case is the r1007 book fixture.
   it("the generated book does not pin it, so the record waits (Today, 0.5.4)", async () => {
-    expect((realBook.addresses as Record<string, string>).DatasetRegistry).toBeUndefined();
-    expect(await registryState(realBook, { codeSize: async () => 1, viewCall: async () => "0x" })).toEqual({ kind: "not-deployed", reason: NOT_AVAILABLE });
+    expect((r1007Book.addresses as Record<string, string>).DatasetRegistry).toBeUndefined();
+    expect(await registryState(r1007Book, { codeSize: async () => 1, viewCall: async () => "0x" })).toEqual({ kind: "not-deployed", reason: NOT_AVAILABLE });
+  });
+});
+
+describe("the shipped TOK1B book pins DatasetRegistry", () => {
+  const TOK1B_DATASET_REGISTRY = "0xc327a049a5921802c11f3489b9ab2694e2747925";
+  it("the generated book pins it at the TOK1B address, and with code it is deployed", async () => {
+    expect((realBook.addresses as Record<string, string>).DatasetRegistry).toBe(TOK1B_DATASET_REGISTRY);
+    expect(await registryState(realBook, { codeSize: async () => 1, viewCall: async () => "0x" })).toEqual({ kind: "deployed", address: TOK1B_DATASET_REGISTRY });
+  });
+  it("on the shipped PQ-account profile the record waits for the next update: nothing is read, proposed or signed", async () => {
+    const viewCall = vi.fn(async () => "0x");
+    const { d } = deps({ book: realBook, reads: { codeSize: vi.fn(async () => 100), viewCall }, sendAvailable: undefined });
+    const msg = await proposeRegistryRecord("Orchard notes", publication(), d);
+    expect(msg).toBe("The DatasetRegistry record waits: recording it from the app is available in the next update. Core keeps the publication, and nothing was proposed or signed.");
+    expect(d.propose).not.toHaveBeenCalled();
+    expect(viewCall).not.toHaveBeenCalled();
   });
 });
 

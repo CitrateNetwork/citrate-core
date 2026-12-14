@@ -72,6 +72,15 @@ impl FixedClient {
 /// The Slack Core app's public OAuth client id (lead, 2026-11-28).
 pub(crate) const SLACK_CLIENT_ID: &str = "12717982880023.12719622703127";
 
+/// The Citrate Core Asana MCP app's public OAuth client id (owner registration 2026-11-29,
+/// `identity.oauth-relay/ASANA_CLIENT_ID`). Public: it is in every authorize URL. Its secret is in
+/// the relay's `asana` row (citrate-identity #59).
+pub(crate) const ASANA_CLIENT_ID: &str = "1220971699890585";
+
+/// The Citrate Core HubSpot MCP auth app's public OAuth client id
+/// (`identity.oauth-relay/HUBSPOT_CLIENT_ID`). Its secret is in the relay's `hubspot` row.
+pub(crate) const HUBSPOT_CLIENT_ID: &str = "8a266d10-08aa-4257-a5af-812dd94ec6be";
+
 /// The fixed rows (provider matrix 2026-11-28; lanes/L6 WP13 for GitHub).
 pub(crate) const FIXED_CLIENTS: &[FixedClient] = &[
     FixedClient {
@@ -134,6 +143,41 @@ pub(crate) const FIXED_CLIENTS: &[FixedClient] = &[
         authorize_host: None,
         // The Notion MCP server's PRM `resource` (provider matrix 2026-11-28).
         resources: &["https://mcp.notion.com/mcp"],
+    },
+    FixedClient {
+        provider: "asana",
+        // Asana's v2 MCP server names app.asana.com as its authorization server, which offers
+        // no CIMD and no DCR ("self-service pre-registration" of an MCP app). Metadata is
+        // published (authorize /-/oauth_authorize on the issuer's host, token /-/oauth_token,
+        // client_secret_post or _basic, PKCE S256, revocation /-/oauth_revoke; probed
+        // 2026-12-12), so no static endpoints.
+        issuer: "https://app.asana.com",
+        client_id: Some(ASANA_CLIENT_ID),
+        redirect_uri: crate::connections::HOSTED_REDIRECT_URI,
+        reason: None,
+        static_endpoints: None,
+        // The PRM lists the one scope `default`, which discovery sends as it is.
+        scopes: None,
+        authorize_host: None,
+        // The Asana v2 MCP server's PRM `resource` (v1 /sse answers 410).
+        resources: &["https://mcp.asana.com/v2/mcp"],
+    },
+    FixedClient {
+        provider: "hubspot",
+        // HubSpot's MCP server is its own authorization server (user-level MCP auth app; no
+        // CIMD, no DCR). Authorize /oauth/authorize/user on the issuer's host, token
+        // /oauth/v3/token, client_secret_post only, PKCE S256, no revocation endpoint (probed
+        // 2026-12-12). Refresh tokens are single use; the relay passes the replacement through.
+        issuer: "https://mcp.hubspot.com",
+        client_id: Some(HUBSPOT_CLIENT_ID),
+        redirect_uri: crate::connections::HOSTED_REDIRECT_URI,
+        reason: None,
+        static_endpoints: None,
+        // The PRM lists no scopes; the app's scopes are set on the HubSpot app itself.
+        scopes: None,
+        authorize_host: None,
+        // The HubSpot MCP server's PRM `resource` (endpoint `/`, resource without the slash).
+        resources: &["https://mcp.hubspot.com"],
     },
 ];
 

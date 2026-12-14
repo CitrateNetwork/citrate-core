@@ -5,6 +5,7 @@
 // Each member L4 adds names its data source (Rule 7) and lands with both impls: the tauri one
 // invokes a registered L4 command, the sim one answers honestly or throws `Unavailable`
 // (src/bridge/types.ts), never an invented value (Rule 1). Types only in this file.
+import type { CeremonyView } from "../types";
 
 /** One retained group message (L4-WP03, frozen `HistoryMsg`): `GroupMessage` without its group. */
 export interface HistoryMsg {
@@ -38,6 +39,23 @@ export interface ImportReport {
   rejected: number;
 }
 
+/** L4-WP08: a member's signed group identity link (frozen `CommsLinkPayload`, L4 section 3.1). */
+export interface CommsLinkPayload {
+  wallet: string;
+  comms: string;
+  chainId: number;
+  nonce: string;
+  issuedAtMs: number;
+  signature: string;
+}
+
+/** L4-WP08: what `comms_link_approve` answers (frozen `CommsLinkView`). `anchored` is false until WP09. */
+export interface CommsLinkView {
+  wallet: string;
+  comms: string;
+  anchored: boolean;
+}
+
 /** L4-WP18: what `media_intake_put` answers (Rust `MediaRef`, frozen `{ blobId, sha256, bytes }`).
  *  `byReference` is present only when a picked file was over the copy limit and is kept by its path
  *  and sha256, not copied. */
@@ -60,6 +78,22 @@ export interface ConversationsDomain {
   /** L4-WP03. `groups_history_import_legacy`: move the plain localStorage history into the sealed
    *  store; resolves only after every written group reopened as written. */
   historyImportLegacy(json: string): Promise<ImportReport>;
+  /** L4-WP08. `comms_link_request`: open the ceremony for "Link my group identity" (signs nothing).
+   *  Data source: the custody wallet address and this device's comms identity. */
+  commsLinkRequest(): Promise<CeremonyView>;
+  /** L4-WP08c. `comms_link_statement`: the WHOLE statement open request `id` asks the wallet to sign,
+   *  shown next to the approval card (its preview stops at 120 characters); null when unknown or done. */
+  commsLinkStatement(id: string): Promise<string | null>;
+  /** L4-WP08. `comms_link_approve`: the member approved; the vault key signs at the ceremony. */
+  commsLinkApprove(id: string, rawAck: boolean): Promise<CommsLinkView>;
+  /** L4-WP08. `comms_link_export`: this member's payload for their groups, or null. */
+  commsLinkExport(): Promise<CommsLinkPayload | null>;
+  /** L4-WP08. `comms_link_ingest`: a peer's payload; `sender` is the daemon-authenticated comms address. */
+  commsLinkIngest(sender: string, payload: CommsLinkPayload): Promise<boolean>;
+  /** L4-WP08. `comms_link_forget`: stop sharing this member's link (peers keep what they verified). */
+  commsLinkForget(): Promise<void>;
+  /** L4-WP08c. `comms_link_erase`: sign-out removes this member's link and every peer link held here. */
+  commsLinkErase(): Promise<void>;
   /** L4-WP18. Data source: `media_intake_put`, which reads the picked file at `path` (Rust reads it;
    *  nothing large crosses the bridge) or seals the dropped or pasted `bytes` into
    *  `<app data>/media/`, and computes the sha256. Exactly one of `path` or `bytes`. */

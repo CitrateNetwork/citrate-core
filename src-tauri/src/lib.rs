@@ -23,7 +23,7 @@
 /// there. Two apps on one service share the custody anchor while keeping
 /// separate envelopes, which locks the second app out permanently with
 /// `Corrupt`. Pinned by `custody_keyring_service_is_not_the_legacy_shared_one`.
-pub(crate) const CUSTODY_KEYRING_SERVICE: &str = "ai.citrate.core.custody";
+pub(crate) const CUSTODY_KEYRING_SERVICE: &str = citrate_core_kit::flavor::CUSTODY_KEYRING_SERVICE;
 
 pub use citrate_core_kit::{
     abi_book, ceremony, config, custody, oidc, payouts_gate, rpc, secret, supervisor, txdecode,
@@ -317,6 +317,11 @@ use tauri::Manager;
 /// CORE-D1: `llama-server` is the one bundled binary both llama sidecars run (local chat in
 /// `serve.rs`, embeddings in `embed_serve.rs`). It resolves to the bundled `llama/llama-server` only,
 /// never a developer override, so a member's own llama-server elsewhere is never a candidate.
+///
+/// ACP-061: `goose-acp`, `codex` (the Codex CLI that codex-acp spawns) and `agent-node` (the Node
+/// that runs codex-acp) are the bundled external agents' externalBins (macOS and Linux). A crashed
+/// run can leave one running with the member's rights, so the sweep stops this installation's
+/// copies too; each resolves to the bundled path next to Core's executable, never one on PATH.
 const OWNED_SIDECARS: &[&str] = &[
     "citrate",
     "node-agent",
@@ -326,6 +331,9 @@ const OWNED_SIDECARS: &[&str] = &[
     "cluster-daemon",
     "hermes",
     "llama-server",
+    "goose-acp",
+    "codex",
+    "agent-node",
 ];
 
 /// Resolve one owned sidecar's executable path with the resolver its manager launches it with.
@@ -342,6 +350,9 @@ fn resolve_owned_sidecar<R: tauri::Runtime>(
         "cluster-daemon" => cluster::resolve_cluster_daemon_bin(app),
         "hermes" => hermes::resolve_hermes_bin(app),
         "llama-server" => serve::bundled_llama_bin(app),
+        // ACP-061: the bundled external agents, resolved as their launch resolves them
+        // (`lanes::l1::acp_chat`, externalBins next to Core's executable).
+        "goose-acp" | "codex" | "agent-node" => supervisor::resolve_external_bin(app, name),
         other => Err(format!("not an owned sidecar: {other}")),
     }
 }
@@ -391,6 +402,8 @@ pub const SVC_FLAG: &str = lanes::l0::svc::SVC_FLAG;
 /// V60 SVC-1: `citrate-core --svc`, the background service. Runs without starting the app.
 #[cfg(unix)]
 pub fn svc_main() -> i32 {
+    // L9-WP07 (P-TLS): the service's HTTPS clients use the hybrid post-quantum TLS provider.
+    lanes::l9::tls_provider::install();
     lanes::l0::svc_run::svc_main()
 }
 
@@ -416,6 +429,10 @@ pub fn run() {
     // G-SEC PAY-10/11/14: the FL payouts gate, from the same profile, before anything can
     // sign. Payouts are dark unless the profile opens them and the pinned code matches.
     network_profile::install_payouts_gate();
+    // L9-WP07 (P-TLS): install the TLS provider before the builder, so every HTTPS client (ureq,
+    // and the updater plugin's reqwest) offers hybrid X25519MLKEM768 first over TLS 1.3 only.
+    // With no process default, ureq would fall back to `ring` and the updater would install it.
+    lanes::l9::tls_provider::install();
 
     let builder = tauri::Builder::default()
         // Single-instance FIRST (tauri requires it): a second launch focuses the running window
@@ -1002,6 +1019,11 @@ mod tests {
             );
         }
     }
+}
+
+#[cfg(test)]
+mod flavor_wiring_tests {
+    include!("flavor_wiring_tests.rs");
 }
 
 #[cfg(test)]

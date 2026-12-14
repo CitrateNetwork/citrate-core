@@ -12,6 +12,7 @@ import type {
   HicEnvelopeView,
   HicLevelConfirmation,
   HicLevelView,
+  HicShellAutoDecideView,
   HicStopAllView,
   SettableHicLevel,
 } from "../../agent/hic";
@@ -49,4 +50,8 @@ export interface HicDomain {
   /** L2-WP05 part 3. `hic_envelope_revoke`: immediate; the faucet budget it turned on goes with it.
    *  Returns the envelopes left. */
   envelopeRevoke(envelopeId: string): Promise<HicEnvelopeView[]>;
+  /** L2-WP07 part 2. Data source: `hic_shell_auto_decide`, which reads the hold from the sidecar's
+   *  `GET /sessions/:id/shell/pending` itself and answers it through the HIC engine. The webview
+   *  sends no argv and no allow; anything but `allowed` / `declined` means the member decides. */
+  shellAutoDecide(sessionId: string, id: string): Promise<HicShellAutoDecideView>;
 }

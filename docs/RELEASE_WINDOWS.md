@@ -237,8 +237,13 @@ Run `check-staged-corpus.mjs` again immediately before `npx tauri build` if anyt
 ```powershell
 cd citrate-core
 node scripts\check-staged-corpus.mjs --pins src-tauri\runtime-deps.sha256   # fails closed (step 2b)
-npx tauri build --config src-tauri\tauri.bundle-windows.conf.json
+npx tauri build --no-sign --config src-tauri\tauri.bundle-windows.conf.json `
+  --config '{"bundle":{"createUpdaterArtifacts":false}}' -- --locked
 ```
+
+Use the second command for the unsigned hosted-style handoff. The committed overlay declares
+`createUpdaterArtifacts: true`, while this inline override deliberately prevents build-time updater
+signing: the updater key exists only on the release Mac.
 
 Output:
 
@@ -267,14 +272,20 @@ signtool verify /pa "src-tauri\target\release\bundle\nsis\Citrate Core_0.1.0_x64
 config field — wire that once the cert lands so signing is part of the build, not
 a manual afterthought.)
 
-## 5. Rename to the release contract + verify
+## 5. Canonical hosted-CI handoff
 
 ```powershell
-Copy-Item "src-tauri\target\release\bundle\nsis\Citrate Core_0.1.0_x64-setup.exe" `
-          "Citrate-Core-windows-x86_64-setup.exe"
-Get-FileHash Citrate-Core-windows-x86_64-setup.exe -Algorithm SHA256 |
-  Out-File Citrate-Core-windows-x86_64-setup.exe.sha256
+# release-windows.yml performs these checks and emits these adjacent files:
+#   Citrate-Core-windows-x86_64-setup.exe
+#   Citrate-Core-windows-x86_64-setup.exe.provenance.json
 ```
+
+The workflow fails unless the NSIS directory contains exactly one generated EXE. It copies that EXE
+to the canonical name, hashes the copied bytes, and writes deterministic compact JSON with exactly
+`version`, `commit`, `runId`, `runAttempt`, `target`, `filename`, and `sha256`. `commit` is the full
+40-character source SHA, `runId` and `runAttempt` identify the producing Actions rerun, `target` is
+`x86_64-pc-windows-msvc`, and `filename` is the canonical name. The smoke jobs use that exact path,
+not a wildcard. Tauri v2 updates with the complete NSIS EXE; do not create or hand off a `.nsis.zip`.
 
 Install on a **second, clean** Windows machine (not the build host). Expect:
 
@@ -286,17 +297,64 @@ Install on a **second, clean** Windows machine (not the build host). Expect:
 - **Groups → Join**: paste a `https://citrate.ai/join/...` link and confirm the
   invite parses (this is the cluster-growth path the whole release exists for).
 
-## 6. Hand off
+## 6. Release-Mac validation, updater signing, and staging
 
-Do **not** publish to the website yourself. Attach the signed (or, for the alpha,
-unsigned) `.exe` + `.sha256` to the GitHub release the Mac/Linux team names, and
-post in `docs/GROW_COORDINATION.md`:
+Download the complete Windows workflow artifact into one directory, preserving the canonical EXE
+and adjacent provenance JSON. On the release Mac, pass that directory and the same full source SHA
+to the cross-platform release ceremony:
+
+```bash
+scripts/release-local.sh \
+  --version 0.5.9 \
+  --target <full-40-character-release-commit-sha> \
+  --linux-dir <verified-linux-handoff-dir> \
+  --windows-dir <verified-windows-workflow-artifact-dir> \
+  --windows-artifact-id <numeric-GitHub-Actions-artifact-id> \
+  --out <empty-dist-dir>
+```
+
+`--check-args` validates the supplied handoff offline. An actual ceremony additionally requires the
+checkout's exact HEAD to equal `--target` with no tracked changes, reads authenticated artifact and
+run metadata through `gh api`, requires the `CitrateNetwork/citrate-core`
+`.github/workflows/release-windows.yml` run to have completed successfully at that SHA, checks the
+artifact is unexpired and correctly named, and requires exactly one successful installed-product
+smoke job on each of Windows 2022 and Windows 2025 from that run's current attempt. It downloads the
+artifact through the API, verifies the API-reported `sha256:` archive digest, and extracts exactly
+the canonical EXE and manifest into private staging. Those files must be byte-identical to
+`--windows-dir`. The script checks version, full commit SHA, producing run and attempt, target triple,
+filename, and SHA-256; copies only from the authenticated snapshot; signs each output in a separate
+minimal key environment; verifies the `.sig`; and includes `windows-x86_64` unconditionally in the
+feed. The same reverified bytes enter `SHA256SUMS`, GitHub assets, Spaces updater objects, and
+installer staging.
+
+For a rehearsal, `--version` names the throwaway tag, not the packaged apps. Offline argument mode
+therefore validates the Windows manifest structure, SHA and commit but defers its version check. The
+actual ceremony reads the supplied macOS app's `CFBundleShortVersionString` and requires the Windows
+manifest to carry that packaged app version before any updater-key access.
+
+Publication is a separate owner action and must add:
+
+```bash
+--publish --ack-public-windows-installer
+```
+
+The acknowledgment is mandatory because the Tauri NSIS updater payload is the complete installer:
+public updater URLs expose the installer bytes. Keeping a second installer object private does not
+preserve private Windows distribution. The script also refuses duplicate version prefixes/releases,
+requires the live feed version to be older, publishes the feed last, and reads published bytes back.
+
+## 7. Hand off
+
+Do **not** publish to the website yourself. Give the canonical unsigned EXE and provenance JSON to
+the release-Mac owner. Minisign updater signing is performed there and is distinct from
+Authenticode. Record:
 
 - the artefact names + sha256,
 - signed vs unsigned,
 - any crate that failed to build on MSVC (per the risks above),
 - the WebView2 / clean-machine smoke-test result.
 
-The Mac/DGX team wires `citrate.ai/download/windows` → the release asset once your
-artefact is verified. Windows auto-update stays off until the shared
-`TAURI_SIGNING_PRIVATE_KEY` is provisioned (same gate as Mac/Linux).
+The owner-controlled release ceremony creates the signed updater entry. This runbook prepares that
+path but does not authorize publication, complete #777, or clear Project #8 V60-REL-5 / AR-L0-WP23.
+#777 closes only after an owner-authorized signed feed proves a real installed Windows N updates and
+restarts into N+1; a local or throwaway Windows updater test is not a substitute.

@@ -13,6 +13,7 @@ import { workflowSteps } from "./component-pins.mjs";
 
 const repo = path.join(path.dirname(fileURLToPath(import.meta.url)), "..");
 const wf = fs.readFileSync(path.join(repo, ".github", "workflows", "release.yml"), "utf8");
+const windowsWf = fs.readFileSync(path.join(repo, ".github", "workflows", "release-windows.yml"), "utf8");
 const ci = fs.readFileSync(path.join(repo, ".github", "workflows", "ci.yml"), "utf8");
 
 /** { name: text } for each job under `jobs:` (a job starts at a two-space `name:` key). */
@@ -33,6 +34,131 @@ const ACCEPTANCE = ["acceptance-linux-aarch64", "acceptance-macos", "acceptance-
 const stepName = (s) => (/name: (.*)/.exec(s) || [])[1] || s.split("\n")[0].trim();
 const SIGNING = /secrets\.(TAURI_SIGNING|APPLE_|KEYCHAIN|OP_SERVICE_ACCOUNT_TOKEN)|steps\.op\.outputs\./;
 const CHECKOUT_REF = "ref: ${{ github.event_name == 'workflow_dispatch' && inputs.dry_run != true && format('refs/tags/{0}', inputs.tag) || github.ref }}";
+const expandPowerShellString = (text, variables) =>
+  text.replace(/\$\{([A-Za-z_][A-Za-z0-9_]*)\}|\$([A-Za-z_][A-Za-z0-9_]*)/g, (_, braced, bare) => variables[braced ?? bare] ?? "");
+
+describe("release-windows.yml unsigned updater handoff", () => {
+  const overlay = JSON.parse(fs.readFileSync(path.join(repo, "src-tauri", "tauri.bundle-windows.conf.json"), "utf8"));
+
+  it("commits updater artifact intent but keeps hosted CI unsigned and non-publishing", () => {
+    expect(overlay.bundle.createUpdaterArtifacts).toBe(true);
+    expect(windowsWf).toMatch(/^permissions:\n  contents: read$/m);
+    expect(windowsWf).toContain("npx tauri build --no-sign");
+    expect(windowsWf).toContain(`--config '{"bundle":{"createUpdaterArtifacts":false}}'`);
+    expect(windowsWf).not.toMatch(/gh release (create|upload|edit)|s3api put-object|TAURI_SIGNING_PRIVATE_KEY/);
+  });
+
+  it("collects exactly one NSIS exe into the canonical name and writes its bound JSON provenance", () => {
+    expect(windowsWf).toContain("$setup = @(Get-ChildItem $nsis -Filter \"*.exe\" -File)");
+    expect(windowsWf).toContain('if ($setup.Count -ne 1)');
+    const expectedSetup = /\$expectedSetup = "([^"]+)"/.exec(windowsWf);
+    expect(expectedSetup).not.toBeNull();
+    expect(expandPowerShellString(expectedSetup[1], { V: "0.5.9" })).toBe("Citrate Core_0.5.9_x64-setup.exe");
+    expect(windowsWf).toContain('if ($setup[0].Name -ne $expectedSetup)');
+    expect(windowsWf).toContain('$inst = "Citrate-Core-windows-x86_64-setup.exe"');
+    expect(windowsWf).toContain('$manifest = "$inst.provenance.json"');
+    for (const field of ["version", "commit", "runId", "runAttempt", "target", "filename", "sha256", "stage", "sidecarsRun", "unpinned"]) {
+      expect(windowsWf).toContain(`${field} =`);
+    }
+    // REVIEWER-4 on #1605: the record says how the sidecars were staged, so release-local can
+    // refuse a probe (dry_run_stage build), reused sidecars, or sidecars with no Windows pin.
+    expect(windowsWf).toContain("stage = $env:STAGE");
+    expect(windowsWf).toContain("sidecarsRun = [string]$env:REUSE_SIDECARS_RUN");
+    expect(windowsWf).toContain("unpinned = @(");
+    expect(windowsWf).toContain('echo "UNPINNED_SIDECARS=');
+    expect(windowsWf).toContain("runId = [long]$env:GITHUB_RUN_ID");
+    expect(windowsWf).toContain("runAttempt = [int]$env:GITHUB_RUN_ATTEMPT");
+    expect(windowsWf).toContain("[ordered]@{");
+    expect(windowsWf).toContain("ConvertTo-Json -Compress");
+    expect(windowsWf).not.toContain(".nsis.zip");
+    expect(windowsWf).toMatch(/path: \|\n\s+out\/Citrate-Core-windows-x86_64-setup\.exe\n\s+out\/Citrate-Core-windows-x86_64-setup\.exe\.provenance\.json/);
+  });
+
+  it("smoke-tests the exact canonical handoff rather than a wildcard-selected installer", () => {
+    expect(windowsWf).toContain('$setup = Join-Path "$env:RUNNER_TEMP\\pkg" "Citrate-Core-windows-x86_64-setup.exe"');
+    expect(windowsWf).toContain("-Installer $setup");
+    expect(windowsWf).not.toMatch(/Get-ChildItem[^\n]*Citrate-Core_\*/);
+  });
+
+  it("verifies installer provenance before install and labels reused bundles as bring-up", () => {
+    const smoke = jobs(windowsWf).smoke;
+    const verify = smoke.indexOf("- name: Verify installer provenance before install");
+    const install = smoke.indexOf("- name: Install, launch, check the node, quit, uninstall");
+    expect(verify).toBeGreaterThan(0);
+    expect(verify).toBeLessThan(install);
+    const step = smoke.slice(verify, install);
+    expect(step).toContain("Get-FileHash -LiteralPath $setup -Algorithm SHA256");
+    for (const field of ["filename", "sha256", "target", "version", "commit", "runId", "runAttempt", "stage", "sidecarsRun", "unpinned"]) {
+      expect(step).toContain(`$manifest.${field}`);
+    }
+    expect(step).toContain("$manifest.stage -cne $env:STAGE");
+    expect(step).toContain("$manifest.sidecarsRun -cne [string]$env:REUSE_SIDECARS_RUN");
+    expect(step).toContain("probe; not a release candidate");
+    expect(step).toContain("$env:GITHUB_SHA");
+    expect(step).toContain("$env:GITHUB_RUN_ID");
+    expect(step).toContain("$env:GITHUB_RUN_ATTEMPT");
+    expect(step).toContain("src-tauri/tauri.conf.json");
+    expect(step).toContain("bring-up reuse; not exact RC acceptance");
+    expect(smoke).toContain("src-tauri/tauri.conf.json");
+    expect(step).toContain("if ($env:REUSE_BUNDLE) {");
+    expect(step).toContain("$manifest.runId -cne $env:REUSE_BUNDLE");
+    expect(step).toContain("$manifest.sha256 -cne $actual");
+    expect(step).toContain("$manifest.version -cne $expectedVersion");
+    expect(step).toContain("$manifest.commit -cne $env:GITHUB_SHA");
+    expect(step).toContain("$manifest.runAttempt -cne $env:GITHUB_RUN_ATTEMPT");
+    // A singleton JSON array can make PowerShell's -cne yield an empty (false) collection.
+    expect(step).toContain("$manifest -isnot [pscustomobject]");
+    expect(step).toContain("ConvertFrom-Json -NoEnumerate");
+    expect(step).toContain("$manifest.$field -isnot [string]");
+    expect(step).toContain("$manifest.$field -isnot [long]");
+    expect(step).toContain("$manifest.$field -isnot [int]");
+    expect(step).toContain("$expectedKeys");
+  });
+
+  it("runs the Windows provenance negative fixtures before downloading an installer", () => {
+    const smoke = jobs(windowsWf).smoke;
+    const fixture = smoke.indexOf("- name: Test installer provenance with dummy bytes");
+    const download = smoke.indexOf("- uses: actions/download-artifact@");
+    expect(fixture).toBeGreaterThan(0);
+    expect(fixture).toBeLessThan(download);
+    expect(smoke).toContain("scripts/ci/test-windows-installer-provenance.ps1");
+    const pushPaths = windowsWf.slice(windowsWf.indexOf("  push:\n"), windowsWf.indexOf("\npermissions:"));
+    expect(pushPaths).toContain('"scripts/ci/test-windows-installer-provenance.ps1"');
+  });
+
+  it("rechecks Windows packaging when either Tauri bundle input changes", () => {
+    const pushPaths = windowsWf.slice(windowsWf.indexOf("  push:\n"), windowsWf.indexOf("\npermissions:"));
+    expect(pushPaths).toContain('"src-tauri/tauri.conf.json"');
+    expect(pushPaths).toContain('"src-tauri/tauri.bundle-windows.conf.json"');
+  });
+
+  it("rechecks pinned Windows staging when the runtime digest manifest changes", () => {
+    const pushPaths = windowsWf.slice(windowsWf.indexOf("  push:\n"), windowsWf.indexOf("\npermissions:"));
+    expect(windowsWf).toContain("verify-runtime-deps.sh src-tauri/runtime-deps.sha256");
+    expect(pushPaths).toContain('"src-tauri/runtime-deps.sha256"');
+  });
+
+  it("rechecks every directly invoked Windows staging and smoke input", () => {
+    const pushPaths = windowsWf.slice(windowsWf.indexOf("  push:\n"), windowsWf.indexOf("\npermissions:"));
+    const directInputs = [
+      "scripts/windows-pinned-names.mjs", "scripts/network-cut.py", "release/network-cut.json",
+      "scripts/check-network-profile.sh", "scripts/ci/verify-runtime-deps.sh",
+      "scripts/stage-skills-bundle.mjs", "scripts/stage-knowledge-corpus.mjs",
+      "scripts/check-staged-corpus.mjs", "scripts/third-party-notices.mjs",
+      "scripts/licence-inventory.mjs", "package.json", "package-lock.json",
+    ];
+    for (const input of directInputs) expect(pushPaths, input).toContain(`"${input}"`);
+    expect(windowsWf).toContain("- run: npm ci");
+  });
+
+  it("grants Actions read only to jobs that can download artifacts from another run", () => {
+    const winJobs = jobs(windowsWf);
+    for (const name of ["bundle", "smoke"]) {
+      expect(winJobs[name], name).toMatch(/^ {4}permissions:\n {6}contents: read\n {6}actions: read$/m);
+    }
+    expect(windowsWf).not.toMatch(/actions: write/);
+  });
+});
 
 describe("release.yml jobs", () => {
   it("has exactly the macOS and Linux aarch64 jobs", () => {

@@ -11,7 +11,8 @@
 //!                     hours per round), when the member approved it, and this week's use
 //!   worker-key.sealed this computer's FL device worker key (L8-WP05, `lanes::l8::fl_worker_key`;
 //!                     written once, never shown, never replaced)
-//! file = MAGIC "CITRFLW\0" | version (1) | key generation (u32-be) | envelope
+//! file = MAGIC "CITRFLW\0" | version | key generation (u32-be) | envelope (lanes::l9::pqc_seal:
+//!        version 1 ML-KEM-768 read only, version 2 CPE-1 X-Wing written from 0.6.0)
 //! AAD  = MAGIC | version | generation | "|" | file name stem
 //! ```
 //!
@@ -39,16 +40,11 @@
 use std::path::PathBuf;
 use std::sync::Mutex;
 
-use aes_gcm::aead::{Aead, KeyInit, Payload};
-use aes_gcm::{Aes256Gcm, Key, Nonce};
-use hkdf::Hkdf;
-use ml_kem::kem::{Decapsulate, Encapsulate};
-use ml_kem::{KemCore, MlKem768, B32};
-use rand::rngs::OsRng;
-use rand::RngCore;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
-use zeroize::{Zeroize, Zeroizing};
+use zeroize::Zeroizing;
+
+use crate::lanes::l9::pqc_seal::{open_in, seal_in, KeyGen, KeySet, SealDomain, SEED_LEN};
 
 use crate::custody::Keyring;
 
@@ -68,13 +64,11 @@ const ENVELOPE_STEM: &str = "envelope";
 /// The device worker key (L8-WP05, `lanes::l8::fl_worker_key`): sealed here like the terms.
 pub(crate) const WORKER_KEY_STEM: &str = "worker-key";
 const MAX_FILE_BYTES: usize = 64 * 1024;
-const MAGIC: &[u8; 8] = b"CITRFLW\0";
-const FORMAT_VERSION: u8 = 1;
-const HEADER_LEN: usize = 8 + 1 + 4;
-const NONCE_LEN: usize = 12;
-const DEK_LEN: usize = 32;
-const SEED_LEN: usize = 64;
-const HKDF_INFO: &[u8] = b"citrate.core.fl-work.kek.v1";
+/// Magic `CITRFLW\0`, label `citrate.core.fl-work.kek.v1` (kept with every other domain in
+/// `lanes::l9::pqc_seal`).
+const DOMAIN: SealDomain = crate::lanes::l9::pqc_seal::FL_WORK;
+#[cfg(test)]
+const MAGIC: &[u8; 8] = DOMAIN.magic;
 const KEY_MAGIC: &[u8; 4] = b"FLW1";
 const KEY_LEN: usize = 4 + 4 + SEED_LEN;
 const MS_PER_WEEK: u64 = 7 * 86_400_000;
@@ -245,36 +239,23 @@ impl EnvelopeInput {
     }
 }
 
-// ----------------------------------------------------------------------------- the envelope
+// ------------------------------------------------ the envelope (lanes::l9::pqc_seal, L9-WP14)
 
-struct WorkKey {
-    gen: u32,
-    seed: Zeroizing<[u8; SEED_LEN]>,
-}
+/// The work key: one generation of a 64-byte seed, kept in the keyring as
+/// `FLW1 | generation (u32-be) | seed` (unchanged). Files are sealed through `pqc_seal`: new writes
+/// are version 2 (CPE-1, X-Wing), version 1 files (ML-KEM-768, written by 0.5.4 .. 0.5.9) still open.
+struct WorkKey(KeyGen);
 
 impl WorkKey {
     fn mint(gen: u32) -> Self {
-        let mut seed = Zeroizing::new([0u8; SEED_LEN]);
-        OsRng.fill_bytes(&mut seed[..]);
-        WorkKey { gen, seed }
-    }
-
-    fn pair(
-        &self,
-    ) -> (
-        ml_kem::kem::DecapsulationKey<ml_kem::MlKem768Params>,
-        ml_kem::kem::EncapsulationKey<ml_kem::MlKem768Params>,
-    ) {
-        let d = B32::try_from(&self.seed[..32]).expect("32-byte half");
-        let z = B32::try_from(&self.seed[32..]).expect("32-byte half");
-        MlKem768::generate_deterministic(&d, &z)
+        WorkKey(KeyGen::mint(gen))
     }
 
     fn encode(&self) -> Zeroizing<Vec<u8>> {
         let mut out = Zeroizing::new(Vec::with_capacity(KEY_LEN));
         out.extend_from_slice(KEY_MAGIC);
-        out.extend_from_slice(&self.gen.to_be_bytes());
-        out.extend_from_slice(&self.seed[..]);
+        out.extend_from_slice(&self.0.gen.to_be_bytes());
+        out.extend_from_slice(&self.0.seed[..]);
         out
     }
 
@@ -284,128 +265,31 @@ impl WorkKey {
         }
         let mut seed = Zeroizing::new([0u8; SEED_LEN]);
         seed.copy_from_slice(&b[8..]);
-        Ok(WorkKey {
+        Ok(WorkKey(KeyGen {
             gen: u32::from_be_bytes([b[4], b[5], b[6], b[7]]),
             seed,
-        })
+        }))
     }
-}
 
-fn aead_seal(key: &[u8; 32], aad: &[u8], plaintext: &[u8]) -> Result<Vec<u8>, String> {
-    let cipher = Aes256Gcm::new(Key::<Aes256Gcm>::from_slice(key));
-    let mut nonce = [0u8; NONCE_LEN];
-    OsRng.fill_bytes(&mut nonce);
-    let ct = cipher
-        .encrypt(
-            Nonce::from_slice(&nonce),
-            Payload {
-                msg: plaintext,
-                aad,
+    /// The key as the one generation `pqc_seal` opens files with.
+    fn keys(&self) -> KeySet {
+        KeySet {
+            cur: KeyGen {
+                gen: self.0.gen,
+                seed: self.0.seed.clone(),
             },
-        )
-        .map_err(|_| "the work settings could not be sealed".to_string())?;
-    let mut out = Vec::with_capacity(NONCE_LEN + ct.len());
-    out.extend_from_slice(&nonce);
-    out.extend_from_slice(&ct);
-    Ok(out)
-}
-
-fn aead_open(key: &[u8; 32], aad: &[u8], blob: &[u8]) -> Option<Zeroizing<Vec<u8>>> {
-    if blob.len() < NONCE_LEN {
-        return None;
+            prev: None,
+        }
     }
-    let (nonce, ct) = blob.split_at(NONCE_LEN);
-    let cipher = Aes256Gcm::new(Key::<Aes256Gcm>::from_slice(key));
-    cipher
-        .decrypt(Nonce::from_slice(nonce), Payload { msg: ct, aad })
-        .ok()
-        .map(Zeroizing::new)
-}
-
-fn kek_from_shared(ss: &[u8]) -> Zeroizing<[u8; 32]> {
-    let hk = Hkdf::<Sha256>::new(None, ss);
-    let mut kek = Zeroizing::new([0u8; 32]);
-    hk.expand(HKDF_INFO, &mut kek[..])
-        .expect("32 bytes is a valid HKDF-SHA256 output length");
-    kek
-}
-
-fn put_part(out: &mut Vec<u8>, part: &[u8]) {
-    out.extend_from_slice(&(part.len() as u32).to_be_bytes());
-    out.extend_from_slice(part);
-}
-
-fn take_part<'b>(b: &'b [u8], i: &mut usize) -> Option<&'b [u8]> {
-    let len = b.get(*i..*i + 4)?;
-    let n = u32::from_be_bytes([len[0], len[1], len[2], len[3]]) as usize;
-    *i += 4;
-    let part = b.get(*i..i.checked_add(n)?)?;
-    *i += n;
-    Some(part)
-}
-
-fn header(gen: u32) -> Vec<u8> {
-    let mut h = Vec::with_capacity(HEADER_LEN);
-    h.extend_from_slice(MAGIC);
-    h.push(FORMAT_VERSION);
-    h.extend_from_slice(&gen.to_be_bytes());
-    h
-}
-
-fn aad(head: &[u8], stem: &str) -> Vec<u8> {
-    let mut a = head.to_vec();
-    a.push(b'|');
-    a.extend_from_slice(stem.as_bytes());
-    a
 }
 
 fn seal_file(key: &WorkKey, stem: &str, plaintext: &[u8]) -> Result<Vec<u8>, String> {
-    let (_, ek) = key.pair();
-    let (kem_ct, shared) = ek
-        .encapsulate(&mut OsRng)
-        .map_err(|_| "the work settings could not be sealed".to_string())?;
-    let kek = kek_from_shared(shared.as_slice());
-    let mut dek = Zeroizing::new([0u8; DEK_LEN]);
-    OsRng.fill_bytes(&mut dek[..]);
-    let head = header(key.gen);
-    let aad = aad(&head, stem);
-    let payload = aead_seal(&dek, &aad, plaintext)?;
-    let wrapped = aead_seal(&kek, &aad, &dek[..])?;
-    let mut out = head;
-    put_part(&mut out, kem_ct.as_slice());
-    put_part(&mut out, &wrapped);
-    put_part(&mut out, &payload);
-    Ok(out)
+    seal_in(&DOMAIN, &key.0, stem, plaintext)
+        .map_err(|_| "the work settings could not be sealed".to_string())
 }
 
 fn open_sealed(key: &WorkKey, stem: &str, bytes: &[u8]) -> Option<Zeroizing<Vec<u8>>> {
-    if bytes.len() < HEADER_LEN || &bytes[..8] != MAGIC || bytes[8] != FORMAT_VERSION {
-        return None;
-    }
-    if u32::from_be_bytes([bytes[9], bytes[10], bytes[11], bytes[12]]) != key.gen {
-        return None;
-    }
-    let head = &bytes[..HEADER_LEN];
-    let mut i = HEADER_LEN;
-    let kem_ct = take_part(bytes, &mut i)?;
-    let wrapped = take_part(bytes, &mut i)?;
-    let payload = take_part(bytes, &mut i)?;
-    if i != bytes.len() {
-        return None;
-    }
-    let ct = ml_kem::Ciphertext::<MlKem768>::try_from(kem_ct).ok()?;
-    let (dk, _) = key.pair();
-    let shared = dk.decapsulate(&ct).ok()?;
-    let kek = kek_from_shared(shared.as_slice());
-    let aad = aad(head, stem);
-    let mut dek_vec = aead_open(&kek, &aad, wrapped)?;
-    if dek_vec.len() != DEK_LEN {
-        dek_vec.zeroize();
-        return None;
-    }
-    let mut dek = Zeroizing::new([0u8; DEK_LEN]);
-    dek.copy_from_slice(&dek_vec);
-    aead_open(&dek, &aad, payload)
+    open_in(&DOMAIN, &key.keys(), stem, bytes)
 }
 
 // ------------------------------------------------------------------------------ the store

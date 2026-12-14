@@ -13,8 +13,10 @@ export type ClaimResult =
 
 export interface WalletDomain {
   /** Native liquid SALT (eth_getBalance) and claimable (ContributionAccounting). No self-stake:
-   * staking is through the validator bond (D-9 retired the liquid staking pool). */
-  balances(): Promise<{ liquid: number; claimable: number; address: string }>;
+   * staking is through the validator bond (D-9 retired the liquid staking pool). `claimable` is
+   * null when the active book has no ContributionAccounting (not available on this network); the
+   * liquid balance is still read. */
+  balances(): Promise<{ liquid: number; claimable: number | null; address: string }>;
   /** Q-E.2 (C-5) — the indexed tx history. `status` (1 ok / 0 reverted / null
    * pending) + `direction` are passed through from the indexer so a failed tx can
    * be marked (they used to be stripped, making a revert look like a success). */

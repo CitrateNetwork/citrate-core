@@ -18,6 +18,7 @@ import { hiddenWords, matchOffer, offersCsv, rankMatches, splitOffers, type Mach
 import { PAYOUTS_DARK, NOT_AVAILABLE, ROUNDS_NOT_LIVE, type FlNetworkState } from "./networkState";
 import { Card, Chip, Eyebrow, HicBadge, Hex, KV, Note, Unknown } from "./primitives";
 import { RoundsNotLive } from "./RoundsNotLive";
+import { flJoinAvailable, JOIN_NEXT_UPDATE } from "./joinAvailability";
 import type { WorkerTerms } from "./workerTerms";
 
 export type MarketRead = { kind: "idle" } | { kind: "reading" } | { kind: "read"; view: MarketView } | { kind: "failed"; reason: string };
@@ -72,6 +73,8 @@ const posterLabel = (o: OfferView) => (ZERO32.test(o.opened.groupHash) ? "Open r
 
 /** G-SEC: joining posts a SALT join bond, so it opens only with payouts (the profile flag). */
 export const JOIN_WAITS_FOR_GSEC = "Joining posts a SALT join bond, so it opens with payouts after the security review.";
+/** The blocker on a network where this build cannot send the join (joinAvailability.ts). */
+export const JOIN_IN_NEXT_UPDATE = `${JOIN_NEXT_UPDATE}.`;
 
 export interface MatchesViewProps {
   state: FlNetworkState;
@@ -86,9 +89,12 @@ export interface MatchesViewProps {
   /** The coordinator rounds panel for Advanced (fl_rounds.rs). */
   coordinator: ReactNode;
   save: (name: string, text: string) => Promise<string>;
+  /** Whether this build can join a round on the active network; defaults to flJoinAvailable(). */
+  joinAvailable?: boolean;
 }
 
 export function MatchesView(p: MatchesViewProps) {
+  const joinAvailable = p.joinAvailable ?? flJoinAvailable();
   const [drawer, setDrawer] = useState<"" | "adv" | { offer: Match }>("");
   const [join, setJoin] = useState<{ m: Match; step: "review" | "signing"; error?: string } | null>(null);
   const live = p.state.phase === "rounds-live";
@@ -167,7 +173,7 @@ export function MatchesView(p: MatchesViewProps) {
               </Card>
             )}
             {matches.map((m) => (
-              <MatchCard key={m.offer.opened.id} m={m} moneyOpen={p.state.payouts === "open"} onJoin={() => setJoin({ m, step: "review" })} onDetails={() => setDrawer({ offer: m })} />
+              <MatchCard key={m.offer.opened.id} m={m} moneyOpen={p.state.payouts === "open"} joinAvailable={joinAvailable} onJoin={() => setJoin({ m, step: "review" })} onDetails={() => setDrawer({ offer: m })} />
             ))}
           </section>
           <aside className="fl-rail" aria-label="Your work">
@@ -230,7 +236,7 @@ export function MatchesView(p: MatchesViewProps) {
             {drawer === "adv" ? (
               <AdvancedPanel market={p.market} live={live} coordinator={p.coordinator} save={p.save} />
             ) : (
-              <OfferDetails m={drawer.offer} moneyOpen={p.state.payouts === "open"} onJoin={() => {
+              <OfferDetails m={drawer.offer} moneyOpen={p.state.payouts === "open"} joinAvailable={joinAvailable} onJoin={() => {
                 const m = drawer.offer;
                 setDrawer("");
                 setJoin({ m, step: "review" });
@@ -257,10 +263,11 @@ export function MatchesView(p: MatchesViewProps) {
   );
 }
 
-function MatchCard({ m, onJoin, onDetails, moneyOpen }: { m: Match; onJoin: () => void; onDetails: () => void; moneyOpen: boolean }) {
+function MatchCard({ m, onJoin, onDetails, moneyOpen, joinAvailable }: { m: Match; onJoin: () => void; onDetails: () => void; moneyOpen: boolean; joinAvailable: boolean }) {
   const o = m.offer;
   const req = o.requirements.status === "verified" ? o.requirements.requirements : null;
-  const blocker = joinBlocker(o) ?? (moneyOpen ? null : JOIN_WAITS_FOR_GSEC.replace(/\.$/, "").replace(/^J/, "j"));
+  const nextUpdate = !joinAvailable;
+  const blocker = joinBlocker(o) ?? (nextUpdate ? JOIN_IN_NEXT_UPDATE.replace(/\.$/, "").replace(/^J/, "j") : null) ?? (moneyOpen ? null : JOIN_WAITS_FOR_GSEC.replace(/\.$/, "").replace(/^J/, "j"));
   return (
     <article className="fl-card" data-testid="match-card" data-offer={o.opened.id} data-joinable={m.joinable && !blocker} aria-label={`Offer ${o.opened.id}, ${m.chip}`} style={{ padding: "12px 14px", display: "grid", gridTemplateColumns: "minmax(0,1.3fr) minmax(0,1fr) auto", gap: "6px 18px", alignItems: "start" }}>
       <div style={{ display: "flex", flexDirection: "column", gap: 4, minWidth: 0 }}>
@@ -291,7 +298,7 @@ function MatchCard({ m, onJoin, onDetails, moneyOpen }: { m: Match; onJoin: () =
           </button>
         ) : (
           <button type="button" className="btn" disabled>
-            Can't join
+            {nextUpdate && !joinBlocker(o) ? "Available in the next update" : "Can't join"}
           </button>
         )}
         <button type="button" className="btn btn-ghost btn-sm" onClick={onDetails}>
@@ -302,10 +309,10 @@ function MatchCard({ m, onJoin, onDetails, moneyOpen }: { m: Match; onJoin: () =
   );
 }
 
-function OfferDetails({ m, onJoin, moneyOpen }: { m: Match; onJoin: () => void; moneyOpen: boolean }) {
+function OfferDetails({ m, onJoin, moneyOpen, joinAvailable }: { m: Match; onJoin: () => void; moneyOpen: boolean; joinAvailable: boolean }) {
   const o = m.offer;
   const req = o.requirements.status === "verified" ? o.requirements.requirements : null;
-  const blocker = joinBlocker(o) ?? (moneyOpen ? null : JOIN_WAITS_FOR_GSEC);
+  const blocker = joinBlocker(o) ?? (joinAvailable ? null : JOIN_IN_NEXT_UPDATE) ?? (moneyOpen ? null : JOIN_WAITS_FOR_GSEC);
   return (
     <>
       <Eyebrow>{posterLabel(o)}</Eyebrow>

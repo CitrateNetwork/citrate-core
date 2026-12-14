@@ -49,7 +49,8 @@ fn warp_absent_is_reported_not_guessed() {
         warp_view(&[ip("192.168.1.20"), ip("100.100.12.7")], &ts),
         WarpView {
             present: true,
-            ips: vec!["100.100.12.7".to_string()]
+            ips: vec!["100.100.12.7".to_string()],
+            client: None,
         }
     );
 }
