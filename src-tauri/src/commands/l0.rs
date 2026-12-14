@@ -381,6 +381,10 @@ macro_rules! v60_commands_l0 {
             lanes::l0::pq_call::pq_call_submit,
             lanes::l0::pq_call::pq_call_cancel,
             lanes::l0::pq_call::pq_call_status,
+            // FAUCET (owner decision D1, 2026-12-14): starter SALT for testing the network. Core
+            // asks identity with the member's session; no command names a recipient or an amount.
+            lanes::l0::starter_salt::starter_salt_status,
+            lanes::l0::starter_salt::starter_salt_claim,
             // IPFS — the bundled kubo daemon (artifact/model pin/add on 127.0.0.1:5001). Started
             // here; it stops with the app.
             ipfs::ipfs_start,
