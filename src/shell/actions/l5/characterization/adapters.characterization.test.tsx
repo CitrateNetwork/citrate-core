@@ -53,7 +53,7 @@ async function mount(fl: FlRoundsDomain) {
 }
 
 const EVAL_SCRIPTS =
-  "The packaged app cannot run the eval tools yet. Run scripts/eval-tools.mjs (and optionally scripts/eval-qa.mjs) for the base model and for the base model with this adapter (--adapter-sha256), then add both scorecards.";
+  "Run the eval here, or add scorecards made with scripts/eval-tools.mjs (and optionally scripts/eval-qa.mjs) for the base model and for the base model with this adapter (--adapter-sha256).";
 
 describe("L5-WP01 characterization: adapter gate notes", () => {
   it("notes_lorafactory_download_is_not_built", async () => {
@@ -73,6 +73,9 @@ describe("L5-WP01 characterization: adapter gate notes", () => {
     expect(cardEl).not.toBeNull();
     expect(cardEl?.textContent).toContain("Scorecards needed");
     expect(cardEl?.textContent).toContain(EVAL_SCRIPTS);
+    // L5-WP16c: the app runs the tool-call eval itself now; the stale "cannot run" line is gone.
+    expect(cardEl?.textContent).not.toContain("cannot run the eval tools");
+    expect(cardEl?.querySelector('[data-testid="eval-run"]')).not.toBeNull();
     // The gate cannot run until the member adds an adapter file and both tool-call scorecards.
     expect(m.el.querySelector<HTMLButtonElement>('[data-testid="gate-run"]')?.disabled).toBe(true);
     expect(m.el.textContent).toContain("thresholds pending owner sign-off");
