@@ -156,7 +156,13 @@ fn an_erase_that_fails_twice_is_logged_and_noticed_at_the_next_sign_in() {
         }
         real_remove(p)
     };
-    let r = erase_at_sign_out(&root, Some(&log), &PendingLinks::default(), now(), &mut stuck);
+    let r = erase_at_sign_out(
+        &root,
+        Some(&log),
+        &PendingLinks::default(),
+        now(),
+        &mut stuck,
+    );
     assert!(r.is_err(), "the caller still hears it failed");
     assert_eq!(calls.load(Ordering::SeqCst), 2, "tried, then retried once");
 
