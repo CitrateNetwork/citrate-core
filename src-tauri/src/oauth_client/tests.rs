@@ -1347,6 +1347,125 @@ fn providers_without_a_revoke_endpoint_disconnect_locally_without_a_call() {
     assert!(relay.calls().is_empty());
 }
 
+/// L6-WP20c (inventory C-07): the relay's `google` row has a revocation endpoint, so a Google
+/// connection made through the relay is revoked there on disconnect, with the refresh token
+/// (which ends the grant) when one is sealed.
+#[test]
+fn a_google_disconnect_revokes_through_the_relay() {
+    for (service, id) in [
+        (Service::GoogleDrive, "gdrive"),
+        (Service::GoogleSheets, "gsheets"),
+        (Service::GoogleCalendar, "gcal"),
+    ] {
+        assert!(super::relay_revokes(service), "{id}");
+        let (mgr, logs) = relay_mgr();
+        let vault = fresh_vault();
+        record_json(
+            service,
+            &vault,
+            serde_json::json!({
+                "access_token": "FIXTURE-WP20-G-AT",
+                "refresh_token": "FIXTURE-WP20-G-RT",
+                "connected_at": 1u64
+            }),
+        );
+        let relay = FakeRelay::answering(vec![Ok(
+            r#"{"revoked":true,"upstream_status":200}"#.to_string()
+        )]);
+        connection_disconnect_with(&mgr, &vault, Some(&relay), id.to_string())
+            .expect("a confirmed revoke disconnects cleanly");
+        let calls = relay.calls();
+        assert_eq!(calls.len(), 1, "{id}");
+        assert_eq!(
+            (calls[0].0.as_str(), calls[0].1),
+            ("google", RelayOp::Revoke)
+        );
+        assert_eq!(
+            body_keys(&calls[0].2),
+            BTreeSet::from(["token".to_string()])
+        );
+        assert!(calls[0].2.contains("FIXTURE-WP20-G-RT"), "the refresh token");
+        assert!(!calls[0].2.contains("FIXTURE-WP20-G-AT"));
+        assert!(vault.custody_get(&slot(service)).is_err(), "slot cleared");
+        let logs = logs.lock().unwrap().clone();
+        assert!(
+            logs.iter()
+                .any(|l| l.contains(&format!("{id} disconnect: revoked at the provider"))),
+            "{logs:?}"
+        );
+        assert!(logs.iter().all(|l| !l.contains("FIXTURE-WP20")), "{logs:?}");
+    }
+    // Without a refresh token the access token is sent.
+    let (mgr, _logs) = relay_mgr();
+    let vault = fresh_vault();
+    record_json(
+        Service::GoogleCalendar,
+        &vault,
+        serde_json::json!({"access_token": "FIXTURE-WP20-G-AT", "connected_at": 1u64}),
+    );
+    let relay = FakeRelay::answering(vec![Ok(
+        r#"{"revoked":true,"upstream_status":200}"#.to_string()
+    )]);
+    connection_disconnect_with(&mgr, &vault, Some(&relay), "gcal".to_string()).expect("revoked");
+    assert!(relay.calls()[0].2.contains("FIXTURE-WP20-G-AT"));
+    // Notion still has no relay revoke row.
+    assert!(!super::relay_revokes(Service::Notion));
+    assert!(!super::relay_revokes(Service::HuggingFace));
+}
+
+/// L6-WP20c: Drive, Sheets and Calendar share one Google client. While another of them is still
+/// sealed, disconnecting one removes its token here and revokes nothing (a revoke would end the
+/// others' access); the member is told. The last one disconnected is revoked.
+#[test]
+fn a_google_disconnect_keeps_the_grant_while_another_google_connection_is_sealed() {
+    let (mgr, logs) = relay_mgr();
+    let vault = fresh_vault();
+    for service in [Service::GoogleSheets, Service::GoogleCalendar] {
+        record_json(
+            service,
+            &vault,
+            serde_json::json!({
+                "access_token": "FIXTURE-WP20-G-AT",
+                "refresh_token": "FIXTURE-WP20-G-RT",
+                "connected_at": 1u64
+            }),
+        );
+    }
+    // A GitHub connection beside them changes nothing: it is another provider.
+    connect_github(&mgr, &vault);
+    let relay = FakeRelay::answering(vec![Ok(
+        r#"{"revoked":true,"upstream_status":200}"#.to_string()
+    )]);
+    let msg = connection_disconnect_with(&mgr, &vault, Some(&relay), "gsheets".to_string())
+        .expect_err("the member is told the grant was kept");
+    assert!(msg.starts_with("Disconnected on this device"), "{msg}");
+    assert!(msg.contains("was not revoked while another"), "{msg}");
+    assert!(!msg.contains('\u{2014}'), "no em dash: {msg}");
+    assert!(!msg.contains("FIXTURE"), "{msg}");
+    assert!(relay.calls().is_empty(), "nothing was revoked");
+    assert!(vault.custody_get(&slot(Service::GoogleSheets)).is_err());
+    assert!(
+        vault.custody_get(&slot(Service::GoogleCalendar)).is_ok(),
+        "the other connection keeps its token"
+    );
+    assert!(logs
+        .lock()
+        .unwrap()
+        .iter()
+        .any(|l| l.contains("gsheets disconnect: not revoked; another Google connection")));
+    // The last Google connection is revoked at Google.
+    connection_disconnect_with(&mgr, &vault, Some(&relay), "gcal".to_string())
+        .expect("the last one is revoked");
+    let calls = relay.calls();
+    assert_eq!(calls.len(), 1);
+    assert_eq!(calls[0].0.as_str(), "google");
+    assert!(vault.custody_get(&slot(Service::GoogleCalendar)).is_err());
+    assert!(
+        vault.custody_get(&slot(Service::GitHub)).is_ok(),
+        "GitHub untouched"
+    );
+}
+
 #[test]
 fn a_locked_vault_refuses_disconnect_without_calling_anyone() {
     let (mgr, _logs) = relay_mgr();

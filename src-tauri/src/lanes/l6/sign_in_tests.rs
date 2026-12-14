@@ -56,6 +56,7 @@ fn rows_with(
         &GatewayReport::not_in_build(),
         &unsaved_offers(reg),
         phase,
+        &|_| Ok(()),
     )
 }
 
@@ -387,9 +388,29 @@ fn rows_carry_their_state_and_reason() {
         configured: true,
     };
     let gw = GatewayReport::not_in_build();
-    let rows = build_with(&[native(false)], true, &reg, true, &none, &gw, &[], &phase);
+    let rows = build_with(
+        &[native(false)],
+        true,
+        &reg,
+        true,
+        &none,
+        &gw,
+        &[],
+        &phase,
+        &|_| Ok(()),
+    );
     assert_eq!(state(&rows, "native:github"), ("revoked", None, false));
-    let rows = build_with(&[native(true)], true, &reg, true, &none, &gw, &[], &phase);
+    let rows = build_with(
+        &[native(true)],
+        true,
+        &reg,
+        true,
+        &none,
+        &gw,
+        &[],
+        &phase,
+        &|_| Ok(()),
+    );
     assert_eq!(state(&rows, "native:github"), ("connected", None, true));
     // The plain list (no attempts known) agrees with what is sealed.
     let rows = build(&[native(true)], true, &reg, true, &none, &gw);

@@ -15,6 +15,7 @@ import { bridge } from "../bridge";
 import { store } from "../shell/store";
 import { freshState } from "../shell/state";
 import type { Store } from "../shell/store";
+import type { ConnectorView } from "../bridge/lanes/l6";
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 
@@ -28,11 +29,30 @@ afterEach(() => {
   vi.restoreAllMocks();
 });
 
+// L6-WP20c: the rows are core's `connectors_list` rows (the one list); each carries its own agent
+// column, so the surface has nothing of its own to claim.
+const NO_GATEWAY = "The agent gateway does not carry connections in this version, so this is not an agent tool yet.";
+function sealed(id: string, name: string): ConnectorView {
+  return {
+    id,
+    name,
+    kind: id.startsWith("mcp:") ? "remote_mcp" : "native",
+    trust: "verified_brand",
+    connected: true,
+    scope: "repo read:org",
+    connectedAt: 1_700_000_000,
+    agentTools: { live: false, count: 0, reason: NO_GATEWAY },
+    clientMode: "relay",
+    configured: true,
+    notConfiguredReason: null,
+    authRequired: false,
+    state: "connected",
+    stateReason: null,
+  };
+}
+
 async function mountConnected() {
-  vi.spyOn(bridge.connections, "status").mockResolvedValue([
-    { service: "github", connected: true, scope: "repo read:org", connectedAt: 1_700_000_000 },
-    { service: "acme", connected: true, scope: "acme files", connectedAt: 1_700_000_000 },
-  ]);
+  vi.spyOn(bridge.mcpCatalog, "connectorsList").mockResolvedValue([sealed("native:github", "GitHub"), sealed("mcp:acme-1a2b3c4d", "acme")]);
   host = document.createElement("div");
   document.body.appendChild(host);
   root = createRoot(host);
@@ -53,10 +73,16 @@ describe("L6-WP01 Connections never claims an agent tool it does not have", () =
     const disconnect = [...host!.querySelectorAll("button")].filter((b) => b.textContent === "Disconnect");
     expect(disconnect.length).toBe(2);
     expect(text).not.toMatch(/mounted as agent tool/i);
-    // The honest note, once per connected row (GitHub and the extra service).
-    const notes = text.match(/Connected\. Not yet available to your agent/g) ?? [];
+    // The honest note, once per signed-in row (GitHub and the member's own server).
+    const notes = text.match(/Not yet available to your agent\./g) ?? [];
     expect(notes.length).toBe(2);
-    expect(text).not.toMatch(/Connected\. Available to your agent/);
+    expect(text).not.toMatch(/Available to your agent ·/);
+    // L6-WP20c: neither row leads with "Connected": the agent cannot use them.
+    const leads = [...host!.querySelectorAll("[data-connected]")].map((e) => [e.textContent?.split(" · ")[0], e.getAttribute("data-usable")]);
+    expect(leads).toEqual([
+      ["Signed in", "false"],
+      ["Signed in", "false"],
+    ]);
   });
 
   it("mcp_footer_does_not_claim_tools_mount", () => {
