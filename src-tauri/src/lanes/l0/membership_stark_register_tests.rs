@@ -60,6 +60,7 @@ fn all_messages() -> Vec<String> {
         (503, "other"),
         (502, "chain_or_store_unavailable"),
         (500, "x"),
+        (404, "route_not_found"),
     ] {
         out.push(register_error(refused(status, code), true));
         out.push(register_error(refused(status, code), false));
@@ -89,6 +90,9 @@ fn all_messages() -> Vec<String> {
             .expect("view")
             .message,
     );
+    if let Err(r) = status_coded(Some(OURS), |_| Err(refused(404, "route_not_found"))) {
+        out.push(r.message);
+    }
     out
 }
 
@@ -203,7 +207,11 @@ fn the_commands_take_no_argument_and_read_only_the_public_view() {
             flat.contains("(app:tauri::AppHandle)") || flat.contains("(app:tauri::AppHandle,)"),
             "a command takes more than the app handle: {sig}"
         );
-        assert!(sig.contains("Result<RegistrationView, String>"), "{sig}");
+        // The refusal carries the member's sentence and whether the card should stop asking.
+        assert!(
+            sig.contains("Result<RegistrationView, RegistrationRefusal>"),
+            "{sig}"
+        );
         let body = &chunk[chunk.find('{').expect("body")..];
         let body = &body[..body.find("\n}\n").expect("end")];
         assert!(
@@ -440,7 +448,8 @@ fn a_status_read_maps_404_to_not_registered_and_another_commitment_to_elsewhere(
     let mut asked = vec![];
     let v = status_with(Some(OURS), |p| {
         asked.push(p.to_string());
-        Err(CodedError::bare(AuthError::Rejected(404)))
+        // identity's own answer for "no commitment for this member".
+        Err(refused(404, "not_found"))
     })
     .expect("none");
     assert_eq!(asked, vec![COMMITMENT_PATH.to_string()]);
@@ -527,4 +536,122 @@ fn a_rate_limited_status_read_does_not_talk_about_registering() {
     // Through the status path, as the card's poll sees it.
     let got = status_with(Some(OURS), |_| Err(refused(429, "too_many_requests")));
     assert_eq!(got, Err(read));
+}
+
+// ------------------------------------------------------------------------------ 0.6.2 follow-up
+
+/// M4: "not registered" is only identity's own 404. A 404 from anything else (a proxy, a build
+/// without the route) says nothing about the member, so the card must not offer Register on it.
+#[test]
+fn only_identitys_own_404_means_not_registered() {
+    let none = status_with(Some(OURS), |_| Err(refused(404, NOT_FOUND_CODE))).expect("none");
+    assert_eq!(none.state, RegistrationState::None);
+    assert_eq!(none.message, "Not registered with Citrate yet.");
+
+    for other in [
+        CodedError::bare(AuthError::Rejected(404)),
+        refused(404, "route_not_found"),
+        refused(404, "no_such_app"),
+    ] {
+        let got = status_coded(Some(OURS), |_| Err(other));
+        let r = got.expect_err("a 404 that is not identity's own is not a standing");
+        assert!(
+            r.message.contains("could not read your registration"),
+            "{}",
+            r.message
+        );
+        assert!(
+            r.message.contains("Nothing on this device changed"),
+            "{}",
+            r.message
+        );
+        assert!(!r.message.contains("Not registered"), "{}", r.message);
+        // It may pass (a deploy in progress): the poll goes on.
+        assert_eq!(r.stop, None);
+    }
+    // With no identity on this device nothing is asked and nothing is registered.
+    let mut asked = 0;
+    let v = status_coded(None, |_| {
+        asked += 1;
+        Err(CodedError::bare(AuthError::Network))
+    })
+    .expect("none");
+    assert_eq!((asked, v.state), (0, RegistrationState::None));
+    // A registration posted to a route that is not there has its own sentence.
+    let posted = register_error(CodedError::bare(AuthError::Rejected(404)), true);
+    assert!(posted.contains("could not find"), "{posted}");
+    assert!(posted.contains("Nothing was registered"), "{posted}");
+}
+
+/// M2: a refusal that asking again cannot change says so in a machine field, so the card's poll
+/// stops on it; one that may pass by itself does not.
+#[test]
+fn a_refusal_says_whether_asking_again_can_change_it() {
+    let stops: [(CodedError, Stop); 6] = [
+        (CodedError::bare(AuthError::Unauthorized), Stop::SignIn),
+        (CodedError::bare(AuthError::NotSignedIn), Stop::SignIn),
+        (refused(401, "invalid_token"), Stop::SignIn),
+        (refused(429, "too_many_requests"), Stop::RateLimit),
+        (refused(429, "rotate_too_soon"), Stop::RateLimit),
+        (refused(403, "client_not_permitted"), Stop::NotPermitted),
+    ];
+    for (e, want) in stops {
+        assert_eq!(stop_of(&e), Some(want), "{e:?}");
+    }
+    for e in [
+        CodedError::bare(AuthError::Network),
+        refused(502, "chain_or_store_unavailable"),
+        refused(503, "stark_attestor_starting"),
+        refused(500, "x"),
+        refused(403, "kyc_expired"),
+        refused(404, "not_found"),
+    ] {
+        assert_eq!(stop_of(&e), None, "{e:?}");
+    }
+    // Through the status path, as the card's poll sees it: the sentence and the field together.
+    let r = status_coded(Some(OURS), |_| Err(CodedError::bare(AuthError::Unauthorized)))
+        .expect_err("refused");
+    assert_eq!(r.stop, Some(Stop::SignIn));
+    assert!(r.message.contains("Sign in again"), "{}", r.message);
+    let r = status_coded(Some(OURS), |_| Err(refused(429, "too_many_requests")))
+        .expect_err("refused");
+    assert_eq!(r.stop, Some(Stop::RateLimit));
+    assert!(r.message.contains("Check again in an hour"), "{}", r.message);
+    // And through the register path.
+    let r = register_coded(Some(OURS), |_, _| Err(refused(429, "too_many_requests")))
+        .expect_err("refused");
+    assert_eq!(r.stop, Some(Stop::RateLimit));
+    assert!(r.message.contains("Nothing was registered"), "{}", r.message);
+    // A malformed answer is not a reason to stop.
+    let r = status_coded(Some(OURS), |_| Ok("{}".into())).expect_err("malformed");
+    assert_eq!(r.stop, None);
+}
+
+/// The wire shape the card reads (`toRegistrationError` in src/identity/starkRegister.ts).
+#[test]
+fn a_refusal_reaches_the_card_as_a_sentence_and_a_stop_word() {
+    let r = register_refusal(CodedError::bare(AuthError::Unauthorized), false);
+    assert_eq!(
+        serde_json::to_value(&r).expect("json"),
+        json!({
+            "message": "Your Citrate sign-in has expired. Sign in again, then try again.",
+            "stop": "sign-in"
+        })
+    );
+    let r = register_refusal(refused(429, "too_many_requests"), false);
+    assert_eq!(serde_json::to_value(&r).expect("json")["stop"], "rate-limit");
+    let r = register_refusal(refused(403, "client_not_permitted"), true);
+    assert_eq!(
+        serde_json::to_value(&r).expect("json")["stop"],
+        "not-permitted"
+    );
+    let r = RegistrationRefusal::from("internal: managed state unavailable".to_string());
+    assert_eq!(serde_json::to_value(&r).expect("json")["stop"], Value::Null);
+    // The old and the coded paths say the same sentence.
+    assert_eq!(
+        status_with(Some(OURS), |_| Err(refused(503, "attestor_halted"))).expect_err("old"),
+        status_coded(Some(OURS), |_| Err(refused(503, "attestor_halted")))
+            .expect_err("coded")
+            .message
+    );
 }
