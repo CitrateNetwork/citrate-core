@@ -60,7 +60,7 @@ fn assert_host_accepts(cfg: &Value) {
             .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '_' || c == '-'));
         assert!(names.insert(name.to_string()), "duplicate {name}");
         // Only the node entry may allow write tools (its writes are approval requests in the
-        // app), and only while HERMES_NODE_WRITE_TOOLS is on (pending owner sign-off; off today).
+        // app), and only while HERMES_NODE_WRITE_TOOLS is on (signed off).
         assert_eq!(
             s["allow_write_tools"],
             Value::Bool(name == NODE_SERVER_NAME && HERMES_NODE_WRITE_TOOLS),
@@ -298,9 +298,11 @@ fn the_node_entry_runs_the_stdio_shim_with_a_minted_token() {
     assert_eq!(n["args"][0], "--mcp-stdio");
     assert_eq!(n["env"][NODE_TOKEN_ENV], node_target().token.expose());
     assert_eq!(n["env"][NODE_PORT_ENV], "47204");
-    // One switch (pending owner sign-off) drives the entry and the token scope; today read only.
+    // One switch (signed off: release/signoffs/HERMES_NODE_WRITE_TOOLS.json) drives the entry
+    // and the token scope; on, so the node entry allows its write tools.
     assert_eq!(n["allow_write_tools"], HERMES_NODE_WRITE_TOOLS);
-    const { assert!(!HERMES_NODE_WRITE_TOOLS) };
+    const { assert!(HERMES_NODE_WRITE_TOOLS) };
+    assert_eq!(n["allow_write_tools"], true);
 }
 
 #[test]
@@ -451,7 +453,7 @@ fn node_is_off_by_default_and_left_out_without_a_running_server() {
 }
 
 #[test]
-fn node_renders_the_stdio_shim_with_its_own_token_read_only() {
+fn node_renders_the_stdio_shim_with_its_own_token() {
     let s = McpSettings {
         mem: false,
         scan: true,
@@ -469,7 +471,11 @@ fn node_renders_the_stdio_shim_with_its_own_token_read_only() {
     assert_eq!(n["args"], serde_json::json!(["--mcp-stdio"]));
     assert_eq!(n["env"]["CITRATE_NODE_MCP_TOKEN"], serde_json::json!(t.token.expose()));
     assert_eq!(n["env"]["CITRATE_NODE_MCP_PORT"], "47204");
-    assert_eq!(n["allow_write_tools"], serde_json::json!(false));
+    // Write tools follow the signed-off flag (on); the scan entry never allows them.
+    assert_eq!(n["allow_write_tools"], serde_json::json!(true));
+    assert!(cfg["servers"]
+        .as_array()
+        .is_some_and(|a| a.iter().filter(|x| x["name"] != "node").all(|x| x["allow_write_tools"] == serde_json::json!(false))));
     assert!(!format!("{t:?}").contains(t.token.expose()));
 }
 
@@ -486,7 +492,9 @@ fn the_node_row_is_available_only_while_the_node_server_is_on() {
     let on = build_view(&s, None, true, false, false);
     let row = on.servers.iter().find(|x| x.name == "node").expect("node row");
     assert!(row.available);
-    assert!(row.detail.contains("read-only"), "{}", row.detail);
+    // Write tools on (signed off): the row says each change waits for the member's approval.
+    assert!(row.detail.contains("waits for your approval"), "{}", row.detail);
+    assert!(!row.detail.contains("Read-only tools"), "{}", row.detail);
 }
 
 #[test]

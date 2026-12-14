@@ -5,10 +5,11 @@
     "macOS cargo builds reproduce byte for byte only on the machine and build root that recorded them (the linker derives the Mach-O UUID from the output path; see scripts/build-component.sh). Linux pins are DGX-lane builds (v0.5.1 PROVENANCE-linux.txt for the components that did not move). A component whose rev moved lists its Linux targets under `pending`, with who builds them and how, until the DGX records them with build-component.sh --print-digest; nothing builds or stages a pending target (`component-pins.mjs pending` lists them). Since 2026-11-08 the aarch64-unknown-linux-gnu bytes are runtime_deps_asset pins that release.yml's release-linux-aarch64 job (ubuntu-24.04-arm) stages; with the DGX sold, a moved aarch64 pin is first built by that job's dry run (docs/RELEASE_LINUX.md).",
     "federation: the citrate-federation manifest.toml pin of the source repo, and whether it matches. A mismatch is recorded with a note, never silent (Rule 11). Changing any pin is a reviewed PR.",
     "Windows (x86_64-pc-windows-msvc, from 0.5.9): every cargo sidecar links the C runtime statically (build.env CARGO_TARGET_X86_64_PC_WINDOWS_MSVC_RUSTFLAGS, which only a Windows target build reads), so a member's PC needs no Visual C++ Redistributable. The bytes are built on GitHub-hosted Windows runners by .github/workflows/release-windows.yml from the pinned revs; the run id that built each pin is in its evidence.",
-    "Windows pins (0.5.9): the runtime_deps_asset bytes of release-windows run 45525459608. Kubo's Windows pin is the upstream v0.42.0 binary, unchanged. llama-server for Windows is built in the same workflow from b10909 with the web UI off and is not pinned here yet (as llama.cpp's other targets, it is a manual-kind component)."
+    "Windows pins (0.5.9): the runtime_deps_asset bytes of release-windows run 45525459608. Kubo's Windows pin is the upstream v0.42.0 binary, unchanged. llama-server for Windows is built in the same workflow from b10909 with the web UI off and is not pinned here yet (as llama.cpp's other targets, it is a manual-kind component).",
+    "skip_targets (ACP-061): a component that does not ship on a target names it with the reason; the target is never pinned or pending for it, never a release target of release.yml, and no bundle overlay for that OS lists its externalBin. stagedDigestErrors skips it there. Today: goose-acp, codex-cli and agent-node on Windows (L2-WP09)."
   ],
   "version": 1,
-  "release": "0.6.0",
+  "release": "0.6.1",
   "toolchain": {
     "rust": "1.96.0"
   },
@@ -371,6 +372,132 @@
         "aarch64-unknown-linux-gnu": {
           "runtime_deps_asset": "llama-server-aarch64-unknown-linux-gnu-b9438",
           "evidence": "llama.cpp b9438 (d749821d); v0.5.1 PROVENANCE-linux.txt; the bytes were owed to runtime-deps until 2026-11-24, when they were taken from usr/bin of the published v0.5.2 Citrate-Core-linux-aarch64.deb (b1ac4043..., its SHA256SUMS-linux line), checked equal to this pin, and uploaded under this name with a PROVENANCE record (nothing overwritten; download-back sha256 matches). The release.yml dry run 45444734676 on ubuntu-24.04-arm does not reproduce them (another build root and toolchain host), so these DGX bytes stay the pin"
+        }
+      }
+    },
+    {
+      "id": "goose-acp",
+      "external_bin": "binaries/goose-acp",
+      "source": {
+        "repo": "aaif-goose/goose",
+        "version": "v1.63.0"
+      },
+      "federation": {
+        "status": "not-pinned",
+        "note": "Third-party upstream binary (goose-acp, the lean ACP server of goose v1.63.0, tag commit b36eb94b2627949b741a07834646bb6b41717061); not a federation repo. Vetting: citrate-security VET-AGT-2026-12-12-goose."
+      },
+      "build": {
+        "kind": "download",
+        "script": "scripts/build-component.sh"
+      },
+      "skip_targets": {
+        "x86_64-pc-windows-msvc": "not shipped on Windows: the external ACP agents wait on the Windows agent sandbox (L2-WP09); the Windows overlay does not list it, and the app refuses goose and Codex there (lanes/l1/acp_chat.rs WINDOWS_REASON)"
+      },
+      "artifacts": {
+        "aarch64-apple-darwin": {
+          "url": "https://github.com/aaif-goose/goose/releases/download/v1.63.0/goose-acp-aarch64-apple-darwin.tar.gz",
+          "archive_sha256": "08586c0d50e03a02f62bd18dee885fe7cb06b21ba4d94887fccc6891986d8783",
+          "member": "goose-acp",
+          "sha256": "9c890b16537416ca674af3a0e236cc6a6dc87984ac2312901ba1cc10bbc53597",
+          "evidence": "Upstream release archive, downloaded 2026-12-12 (gh on the lead Mac) and hashed on citrate-core-linux-build; archive_sha256 matches GitHub's asset digest; sha256 is the extracted member. SLSA provenance verified (gh attestation verify -R aaif-goose/goose: release.yml@refs/tags/v1.63.0, run 48590493134). Ad-hoc linker-signed upstream; Core re-signs it. Pinned for ACP-061 (citrate-federation#862, owner L1-Q2 fallback); the same pins are in release/agents.lock.json."
+        },
+        "x86_64-unknown-linux-gnu": {
+          "url": "https://github.com/aaif-goose/goose/releases/download/v1.63.0/goose-acp-x86_64-unknown-linux-gnu.tar.gz",
+          "archive_sha256": "2f0a9b3a75d7fa6d537392171fe9952bc0e3781a750b3783fbe706a081bd9ff7",
+          "member": "goose-acp",
+          "sha256": "99f21597450f5fe51f1f2f91324a78c2a05d699c51215379580ed879a673d4f0",
+          "evidence": "Upstream release archive, downloaded 2026-12-12 (gh on the lead Mac) and hashed on citrate-core-linux-build; archive_sha256 matches GitHub's asset digest; sha256 is the extracted member. SLSA provenance verified (release.yml@refs/tags/v1.63.0, run 48590493134); glibc dynamic (libgcc_s, libc, libm, libdl, libpthread). Pinned for ACP-061 (citrate-federation#862, owner L1-Q2 fallback); the same pins are in release/agents.lock.json."
+        },
+        "aarch64-unknown-linux-gnu": {
+          "url": "https://github.com/aaif-goose/goose/releases/download/v1.63.0/goose-acp-aarch64-unknown-linux-gnu.tar.gz",
+          "archive_sha256": "dfd845af2420b614db095fbe103080d4048421eedc88989f0ec4cef17cf8ad67",
+          "member": "goose-acp",
+          "sha256": "735b739a54432b2750b5a26a012fd224b92d7eb4027b3447dac794f0943a2eca",
+          "evidence": "Upstream release archive, downloaded 2026-12-12 (gh on the lead Mac) and hashed on citrate-core-linux-build; archive_sha256 matches GitHub's asset digest; sha256 is the extracted member. SLSA provenance verified (release.yml@refs/tags/v1.63.0, run 48590493134). Pinned for ACP-061 (citrate-federation#862, owner L1-Q2 fallback); the same pins are in release/agents.lock.json."
+        }
+      }
+    },
+    {
+      "id": "codex-cli",
+      "external_bin": "binaries/codex",
+      "source": {
+        "repo": "openai/codex",
+        "version": "rust-v0.177.3"
+      },
+      "federation": {
+        "status": "not-pinned",
+        "note": "Third-party upstream binary (the Codex CLI at rust-v0.177.3, commit 58a34cdec07973026e933ce8ee6d436df11d22b9), which the bundled codex-acp adapter drives as CODEX_PATH; not a federation repo. Vetting: citrate-security VET-AGT-2026-12-12-codex."
+      },
+      "build": {
+        "kind": "download",
+        "script": "scripts/build-component.sh"
+      },
+      "skip_targets": {
+        "x86_64-pc-windows-msvc": "not shipped on Windows: the external ACP agents wait on the Windows agent sandbox (L2-WP09); the Windows overlay does not list it, and the app refuses goose and Codex there (lanes/l1/acp_chat.rs WINDOWS_REASON)"
+      },
+      "artifacts": {
+        "aarch64-apple-darwin": {
+          "url": "https://github.com/openai/codex/releases/download/rust-v0.177.3/codex-aarch64-apple-darwin.tar.gz",
+          "archive_sha256": "f6b0aa9a547a3e51c160103e7bc75d5070842e8986d9b134b52d25ee4b70ba34",
+          "member": "codex-aarch64-apple-darwin",
+          "sha256": "cc8389183181e651fcab5c92413918be51dfaf8fda5b03fb610dd52546fff377",
+          "evidence": "Upstream release archive, downloaded 2026-12-12 (gh on the lead Mac) and hashed on citrate-core-linux-build; archive_sha256 matches GitHub's asset digest; sha256 is the extracted member. Developer ID Application: OpenAI OpCo, LLC (2DC432GLL2), hardened runtime (codesign -dv, read only); Core re-signs it. Pinned for ACP-061 (citrate-federation#862, owner L1-Q2 fallback); the same pins are in release/agents.lock.json."
+        },
+        "x86_64-unknown-linux-gnu": {
+          "url": "https://github.com/openai/codex/releases/download/rust-v0.177.3/codex-x86_64-unknown-linux-musl.tar.gz",
+          "archive_sha256": "bd983f2a0525cef736287e86eccc741b51867252eea891ecc2967ad6c83e191a",
+          "member": "codex-x86_64-unknown-linux-musl",
+          "sha256": "09896056e5ecc23fa753f5bc300cdde6bf0226f5d09aa2fe9f3e7271bfc72d5e",
+          "evidence": "Upstream release archive, downloaded 2026-12-12 (gh on the lead Mac) and hashed on citrate-core-linux-build; archive_sha256 matches GitHub's asset digest; sha256 is the extracted member. The musl static build (runs on any glibc); cosign verify-blob against codex-x86_64-unknown-linux-musl.sigstore (identity https://github.com/openai/codex/) Verified OK for this member. Pinned for ACP-061 (citrate-federation#862, owner L1-Q2 fallback); the same pins are in release/agents.lock.json."
+        },
+        "aarch64-unknown-linux-gnu": {
+          "url": "https://github.com/openai/codex/releases/download/rust-v0.177.3/codex-aarch64-unknown-linux-musl.tar.gz",
+          "archive_sha256": "88db59695c8cf9637ae9ac9978e037d969d11c1d862f7e26847af44803746080",
+          "member": "codex-aarch64-unknown-linux-musl",
+          "sha256": "84ca8a7c07da3efff57c517d4e7936b73c6297d6be744c2281acebcd48de82f8",
+          "evidence": "Upstream release archive, downloaded 2026-12-12 (gh on the lead Mac) and hashed on citrate-core-linux-build; archive_sha256 matches GitHub's asset digest; sha256 is the extracted member. The musl static build; cosign verify-blob against codex-aarch64-unknown-linux-musl.sigstore Verified OK for this member. Pinned for ACP-061 (citrate-federation#862, owner L1-Q2 fallback); the same pins are in release/agents.lock.json."
+        }
+      }
+    },
+    {
+      "id": "agent-node",
+      "external_bin": "binaries/agent-node",
+      "source": {
+        "repo": "nodejs/node",
+        "version": "v22.23.5"
+      },
+      "federation": {
+        "status": "not-pinned",
+        "note": "Third-party upstream runtime (Node.js v22.23.5, the runtimes.node pin of release/agents.lock.json, tag commit 60553651579ec33ca1aef9e1eedab2c3855f1f7e) that runs the bundled codex-acp entry with Core's preload and --jitless; not a federation repo."
+      },
+      "build": {
+        "kind": "download",
+        "script": "scripts/build-component.sh"
+      },
+      "skip_targets": {
+        "x86_64-pc-windows-msvc": "not shipped on Windows: the external ACP agents wait on the Windows agent sandbox (L2-WP09); the Windows overlay does not list it, and the app refuses goose and Codex there (lanes/l1/acp_chat.rs WINDOWS_REASON)"
+      },
+      "artifacts": {
+        "aarch64-apple-darwin": {
+          "url": "https://nodejs.org/dist/v22.23.5/node-v22.23.5-darwin-arm64.tar.gz",
+          "archive_sha256": "e7131995759b61a0170b646010d2ad35a5d37b4cb0d471f3e8317eac6f742f3d",
+          "member": "node-v22.23.5-darwin-arm64/bin/node",
+          "sha256": "ff9365ccf73e95b7ac69867418124973addde63043650c0db96bd6a722c53cd8",
+          "evidence": "nodejs.org release tarball; archive_sha256 is its SHASUMS256.txt line (SHASUMS256 signature checked 2026-11-28, agents.lock.json runtimes.node); sha256 is bin/node, recomputed 2026-12-12 on citrate-core-linux-build and equal to the lock's binary_sha256. ACP-061."
+        },
+        "x86_64-unknown-linux-gnu": {
+          "url": "https://nodejs.org/dist/v22.23.5/node-v22.23.5-linux-x64.tar.gz",
+          "archive_sha256": "c54118104acc524633b5abe106bbf44a53126ec8b4e5fa105cb92b5d7de8a1a1",
+          "member": "node-v22.23.5-linux-x64/bin/node",
+          "sha256": "2f822d544601dfff107f57d945b649d15c5bf6302595735a6bd9cdc7ee9669bd",
+          "evidence": "nodejs.org release tarball; SHASUMS256 line (signature checked 2026-11-28); bin/node recomputed 2026-12-12 on citrate-core-linux-build, equal to the lock. ACP-061."
+        },
+        "aarch64-unknown-linux-gnu": {
+          "url": "https://nodejs.org/dist/v22.23.5/node-v22.23.5-linux-arm64.tar.gz",
+          "archive_sha256": "8bd3dc69eee8f3f226315a80d7d1d4faccf217a4c8fae500168ac2e38f3bdba3",
+          "member": "node-v22.23.5-linux-arm64/bin/node",
+          "sha256": "bb71f797d1b3d156d012c59b152c413cf7d4940156cafcde28f1731201ceaf1c",
+          "evidence": "nodejs.org release tarball; SHASUMS256 line (signature checked 2026-11-28); bin/node recomputed 2026-12-12 on citrate-core-linux-build, equal to the lock. ACP-061."
         }
       }
     }

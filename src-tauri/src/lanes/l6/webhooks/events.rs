@@ -1,5 +1,5 @@
 //! L6-WP17b part 2: app events delivered to the member's webhook endpoints (docs/WEBHOOKS.md),
-//! behind the `WEBHOOKS` flag (off).
+//! behind the `WEBHOOKS` flag (on since L6-WP17d, RC2).
 //!
 //! Data source (Rule 7): the sidecar alert watch's `sidecars://alert` event
 //! (`services::spawn_alert_watch`, one event when a supervised service fails and one when it is
@@ -22,10 +22,12 @@ use zeroize::Zeroizing;
 use super::deliver::{deliver, payload, DeliveryRecord, Transport};
 use super::store::{random_hex, WebhookEvent, WebhookView};
 
-/// Automatic webhook delivery (lanes/L6 WP17). Off until a release build has a recorded delivery
-/// to a test endpoint with its signature verified. The `release/flags.json` row and its marker are
-/// an L0 seam (requested).
-pub(crate) const WEBHOOKS: bool = false;
+/// Automatic webhook delivery (lanes/L6 WP17). On (L6-WP17d, owner 2026-12-12 for RC2): only the
+/// member's own endpoints that picked `node_state` or `cluster_health` receive anything, each post
+/// signed and checked against the save-time URL rules again. The runtime proof the lane set (a
+/// release build's recorded delivery to a test endpoint with its signature verified) is an RC2
+/// QA step (docs/WEBHOOKS.md). The `release/flags.json` row and its marker are an L0 seam (#1408).
+pub(crate) const WEBHOOKS: bool = true;
 
 /// Whether automatic delivery is on for this run. A debug build can turn it on with
 /// `CITRATE_WEBHOOKS=1`; a release build reads only the compiled flag.

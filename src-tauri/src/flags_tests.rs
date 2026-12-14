@@ -292,7 +292,8 @@ fn the_initial_rows_are_the_spec_rows() {
                 "HERMES_NODE_WRITE_TOOLS",
                 "L1",
                 "src-tauri/src/hermes_mcp.rs",
-                false,
+                // On with its verified record (owner and security lead, L0-WP09v).
+                true,
                 Signoff::Required,
                 rec("HERMES_NODE_WRITE_TOOLS")
             ),
@@ -316,7 +317,7 @@ fn the_initial_rows_are_the_spec_rows() {
                 "CONNECTIONS_V2",
                 "L6",
                 "src-tauri/src/oauth_client/mod.rs",
-                false,
+                true,
                 Signoff::NotNeeded,
                 None
             ),
@@ -369,9 +370,9 @@ fn the_initial_rows_are_the_spec_rows() {
                 "ACP_CHAT",
                 "L1",
                 "src-tauri/src/lanes/l1/acp_chat.rs",
-                false,
-                Signoff::NotNeeded,
-                None
+                true,
+                Signoff::Required,
+                rec("ACP_CHAT")
             ),
         ]
     );
@@ -1529,6 +1530,186 @@ fn a_flipped_flag_without_a_verified_record_fails() {
         signoff::validate(&cl, &record).is_err(),
         "a record for another sign-off"
     );
+}
+
+/// L0-WP09w (owner decision 2026-12-12, ADR-2026-12-13-l0-wp09w): for the beta, until the audit,
+/// one person may sign both roles, but only in a record that says `"beta_single_signer": true`.
+/// Without it, the same key or the same handle for both roles is refused as before. Either way
+/// both signatures are required, each over its own role's message.
+#[test]
+fn one_person_may_sign_both_roles_only_in_a_beta_single_signer_record() {
+    use sha2::{Digest, Sha256};
+    let spec = Spec {
+        id: "ACP_CHAT".into(),
+        packet_repo: "CitrateNetwork/citrate-core".into(),
+    };
+    let (owner_key, sec_key) = ("11".repeat(32), "22".repeat(32));
+    let addr = |k: &str| crate::comms::address_from_secret_hex(k).expect("address");
+    let packet = b"# packet\n".to_vec();
+    let pk = serde_json::json!({
+        "repo": "CitrateNetwork/citrate-core", "path": "release/signoffs/ACP_CHAT_SIGNOFF_PACKET.md",
+        "rev": "0d067df5".repeat(5), "sha256": hex::encode(Sha256::digest(&packet)),
+    });
+    let signer = |role: &str, gh: &str, key: &str| {
+        let msg = signoff::signing_message(&spec.id, role, gh, "2026-12-13", &pk);
+        let sig = crate::device_link::sign_eip191(key, &msg).expect("sign");
+        serde_json::json!({ "role": role, "github": gh, "date": "2026-12-13", "sig": sig })
+    };
+    let record = |beta: Option<bool>, signers: serde_json::Value| {
+        let mut r = serde_json::json!({ "wp": spec.id, "packet": pk, "signers": signers });
+        if let Some(b) = beta {
+            r["beta_single_signer"] = serde_json::json!(b);
+        }
+        r.to_string()
+    };
+    let registry = |o: &str, s: &str| {
+        serde_json::json!({ "owner": addr(o), "security-lead": addr(s) }).to_string()
+    };
+    let gate = |record: &str, registry: &str| {
+        let files = [
+            (signoff::record_path(&spec.id), record.as_bytes().to_vec()),
+            (signoff::packet_path(&spec.id), packet.clone()),
+            (signoff::SIGNERS.to_string(), registry.as_bytes().to_vec()),
+        ];
+        signoff::gate(&spec, true, &move |rel: &str| {
+            files.iter().find(|(p, _)| p == rel).map(|(_, b)| b.clone())
+        })
+    };
+    let one = serde_json::json!([
+        signer("owner", "the-owner", &owner_key),
+        signer("security-lead", "the-owner", &owner_key)
+    ]);
+    let same = registry(&owner_key, &owner_key);
+
+    // Without the field, or with it false: one person for both roles is refused.
+    for beta in [None, Some(false)] {
+        let e = gate(&record(beta, one.clone()), &same).expect_err("one person, no exception");
+        assert!(e.contains("different people"), "{e}");
+    }
+    // Same key, different handles: still refused without the exception.
+    let same_key = serde_json::json!([
+        signer("owner", "the-owner", &owner_key),
+        signer("security-lead", "another-handle", &owner_key)
+    ]);
+    let e = gate(&record(None, same_key.clone()), &same).expect_err("one key, no exception");
+    assert!(e.contains("different keys"), "{e}");
+
+    // With the exception: one person signing both roles verifies, by key and by handle.
+    assert_eq!(gate(&record(Some(true), one.clone()), &same), Ok(()));
+    assert_eq!(gate(&record(Some(true), same_key), &same), Ok(()));
+    // Two people still verify with the field set.
+    let two = serde_json::json!([
+        signer("owner", "the-owner", &owner_key),
+        signer("security-lead", "the-sec-lead", &sec_key)
+    ]);
+    assert_eq!(
+        gate(
+            &record(Some(true), two.clone()),
+            &registry(&owner_key, &sec_key)
+        ),
+        Ok(())
+    );
+    assert_eq!(
+        gate(&record(None, two), &registry(&owner_key, &sec_key)),
+        Ok(())
+    );
+
+    // The exception never drops a signature: both roles must sign their own message.
+    let owner_sig = signer("owner", "the-owner", &owner_key);
+    let mut reused = owner_sig.clone();
+    reused["role"] = serde_json::json!("security-lead");
+    let e = gate(
+        &record(Some(true), serde_json::json!([owner_sig.clone(), reused])),
+        &same,
+    )
+    .expect_err("the owner's signature reused for the security lead");
+    assert!(
+        e.contains("security-lead signature is not by the registered"),
+        "{e}"
+    );
+    let e = gate(&record(Some(true), serde_json::json!([owner_sig])), &same)
+        .expect_err("one signature only");
+    assert!(e.contains("exactly one signature per role"), "{e}");
+    // A key that is not registered still fails.
+    let e = gate(
+        &record(Some(true), one.clone()),
+        &registry(&sec_key, &sec_key),
+    )
+    .expect_err("unregistered key");
+    assert!(e.contains("not by the registered owner key"), "{e}");
+
+    // What the verifier logs, and when.
+    let parsed = signoff::validate(&spec, &record(Some(true), one)).expect("valid");
+    assert!(parsed.beta_single_signer);
+    assert!(
+        signoff::single_signer(&parsed, &["a".into(), "b".into()]),
+        "same handle"
+    );
+    let notice = signoff::beta_single_signer_notice("ACP_CHAT", "the-owner");
+    assert!(notice.contains("ACP_CHAT") && notice.contains("the-owner"));
+    assert!(notice.contains("beta single-signer") && notice.contains("audit reverts"));
+}
+
+/// Owner decision 2026-12-13 (on #1735): the beta single-signer exception applies only to the
+/// allowlisted sign-offs (ACP_CHAT, HERMES_NODE_WRITE_TOOLS). Any other sign-off keeps the
+/// two-person rule even when its record carries `"beta_single_signer": true`.
+#[test]
+fn the_beta_single_signer_exception_applies_only_to_the_allowlisted_sign_offs() {
+    use sha2::{Digest, Sha256};
+    assert_eq!(
+        signoff::BETA_SINGLE_SIGNER_IDS,
+        ["ACP_CHAT", "HERMES_NODE_WRITE_TOOLS"]
+    );
+    let key = "11".repeat(32);
+    let addr = crate::comms::address_from_secret_hex(&key).expect("address");
+    let packet = b"# packet\n".to_vec();
+    let registry = serde_json::json!({ "owner": addr, "security-lead": addr }).to_string();
+    let one_person = |spec: &Spec| {
+        let pk = serde_json::json!({
+            "repo": spec.packet_repo, "path": format!("release/signoffs/{}_SIGNOFF_PACKET.md", spec.id),
+            "rev": "0d067df5".repeat(5), "sha256": hex::encode(Sha256::digest(&packet)),
+        });
+        let sign = |role: &str| {
+            let msg = signoff::signing_message(&spec.id, role, "the-owner", "2026-12-13", &pk);
+            let sig = crate::device_link::sign_eip191(&key, &msg).expect("sign");
+            serde_json::json!({ "role": role, "github": "the-owner", "date": "2026-12-13", "sig": sig })
+        };
+        serde_json::json!({
+            "wp": spec.id, "packet": pk, "beta_single_signer": true,
+            "signers": [sign("owner"), sign("security-lead")],
+        })
+        .to_string()
+    };
+    let gate = |spec: &Spec, record: String| {
+        let files = [
+            (signoff::record_path(&spec.id), record.into_bytes()),
+            (signoff::packet_path(&spec.id), packet.clone()),
+            (signoff::SIGNERS.to_string(), registry.clone().into_bytes()),
+        ];
+        signoff::gate(spec, true, &move |rel: &str| {
+            files.iter().find(|(p, _)| p == rel).map(|(_, b)| b.clone())
+        })
+    };
+    let spec = |id: &str, repo: &str| Spec {
+        id: id.into(),
+        packet_repo: repo.into(),
+    };
+    // Allowed: one person signs both roles of an allowlisted sign-off.
+    for id in signoff::BETA_SINGLE_SIGNER_IDS {
+        let s = spec(id, "CitrateNetwork/citrate-core");
+        assert_eq!(gate(&s, one_person(&s)), Ok(()), "{id}");
+    }
+    // Refused: the same record shape for any other sign-off keeps the two-person rule.
+    for (id, repo) in [
+        ("TRANSPORT_SIGNED_OFF", "CitrateNetwork/citrate-core"),
+        ("PQC_CLAIMS_ALLOWED", "CitrateNetwork/citrate-core"),
+        ("CL-S4", "CitrateNetwork/citrate-cluster"),
+        ("A_FUTURE_SIGN_OFF", "CitrateNetwork/citrate-core"),
+    ] {
+        let s = spec(id, repo);
+        let e = gate(&s, one_person(&s)).expect_err(id);
+        assert!(e.contains("different people"), "{id}: {e}");
+    }
 }
 
 /// Review round 3 (#838): the named tripwire gates on the code's value, not only the table's. A

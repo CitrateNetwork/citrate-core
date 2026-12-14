@@ -433,11 +433,18 @@ export function releaseBundleSpec({ manifest, pinsText, overlay }) {
   return { release: manifest.release || "", bins, sidecars, errors, overlayEntitlements };
 }
 
+/** ACP-061: the sidecars the release re-sign gives their own entitlements file (the same list as
+ *  scripts/macos-sidecar-entitlements.sh JIT_SIDECARS): the pinned Node that runs codex-acp needs
+ *  allow-jit under the hardened runtime. */
+export const SIDECAR_OWN_ENTITLEMENTS = { "agent-node": "entitlements-node.plist" };
+
 /** What sign.entitlements expects: the app holds the overlay's entitlements file, every sidecar
- *  src-tauri/entitlements-sidecar.plist (the release re-sign, L0-REQ-1 part 2). */
+ *  src-tauri/entitlements-sidecar.plist (the release re-sign, L0-REQ-1 part 2), except a sidecar in
+ *  SIDECAR_OWN_ENTITLEMENTS, which holds its own file (bySidecar). */
 export function releaseEntitlements(root = REPO_ROOT, overlayEntitlements = "entitlements.plist") {
   const keys = (f) => parseEntitlementKeys(fs.readFileSync(path.join(root, "src-tauri", f), "utf8"));
-  return { app: overlayEntitlements ? keys(overlayEntitlements) : [], sidecar: keys("entitlements-sidecar.plist") };
+  const bySidecar = Object.fromEntries(Object.entries(SIDECAR_OWN_ENTITLEMENTS).map(([b, f]) => [b, keys(f)]));
+  return { app: overlayEntitlements ? keys(overlayEntitlements) : [], sidecar: keys("entitlements-sidecar.plist"), bySidecar };
 }
 
 /** Contents/MacOS must hold exactly the main executable and the release's sidecars. */
@@ -468,7 +475,7 @@ export function evaluateEntitlements({ exe, want, got }) {
   const show = (k) => `[${k.join(", ")}]`;
   for (const [bin, keys] of Object.entries(got).sort(([a], [b]) => (a === exe ? -1 : b === exe ? 1 : a < b ? -1 : 1))) {
     if (keys instanceof Error) { why.push(`${bin}: unreadable (${keys.message})`); continue; }
-    const w = [...(bin === exe ? want.app : want.sidecar)].sort();
+    const w = [...(bin === exe ? want.app : (want.bySidecar && want.bySidecar[bin]) || want.sidecar)].sort();
     if (JSON.stringify([...keys].sort()) !== JSON.stringify(w)) why.push(`${bin}: ${show(keys)}, want ${show(w)}`);
   }
   return { ok: why.length === 0, why };

@@ -1181,6 +1181,21 @@ describe("sign.entitlements", () => {
     expect(r.why).toEqual([`citrate: [${MIC}], want []`, `hermes: [${MIC}], want []`]);
   });
 
+  // ACP-061: agent-node (the pinned Node that runs codex-acp) holds allow-jit and nothing else;
+  // every other sidecar still holds nothing.
+  it("expects agent-node's own entitlements (allow-jit only) and nothing on every other sidecar", () => {
+    const JIT = "com.apple.security.cs.allow-jit";
+    const want = H.releaseEntitlements();
+    expect(want.bySidecar).toEqual({ "agent-node": [JIT] });
+    expect(want.sidecar).toEqual([]);
+    const ok = H.evaluateEntitlements({ exe: "Citrate Core", want: { app: [MIC], sidecar: [], bySidecar: want.bySidecar },
+      got: { "Citrate Core": [MIC], "agent-node": [JIT], codex: [], "goose-acp": [] } });
+    expect(ok).toEqual({ ok: true, why: [] });
+    const bad = H.evaluateEntitlements({ exe: "Citrate Core", want: { app: [MIC], sidecar: [], bySidecar: want.bySidecar },
+      got: { "Citrate Core": [MIC], "agent-node": [], codex: [JIT] } });
+    expect(bad.why).toEqual([`agent-node: [], want [${JIT}]`, `codex: [${JIT}], want []`]);
+  });
+
   it("fails an app without its entitlements, and an unreadable binary (fail closed)", () => {
     const r = H.evaluateEntitlements({ exe: "Citrate Core", want: { app: [MIC], sidecar: [] },
       got: { "Citrate Core": [], citrate: new Error("code object is not signed at all") } });

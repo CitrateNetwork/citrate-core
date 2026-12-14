@@ -56,6 +56,9 @@ export interface AgentRuntimeInfo {
   acp: string;
   /** Whether a session can start with this agent in this build. */
   runnable: boolean;
+  /** ACP-061: whether chat uses it over ACP without the member picking it (Rust
+   *  `acp_chat::acp_by_default`: Hermes only once its ACP tool parity is proven; never another agent). */
+  acpDefault: boolean;
   /** Why not, when it cannot. */
   reason: string | null;
 }
@@ -124,8 +127,9 @@ export interface AcpDomain {
   /** L1-WP09 `agent_session_new`: start an ACP session with `runtimeId` (only "hermes" runs in this
    *  build) on the member's cloud model (`cloud`, only while remote sends are allowed) or core's
    *  local model, in its own worktree of the granted workspace when `worktree`. Data source: the
-   *  agent process's ACP stdio through core's host. */
-  sessionNew(runtimeId: string, systemPrompt: string, cloud: boolean, worktree: boolean): Promise<AcpSessionOpened>;
+   *  agent process's ACP stdio through core's host. `tools` (ACP-061, Hermes only): the chat's tool
+   *  list (`annotatedAgentTools()`), offered to the agent as `chat__*` tools of core's MCP gateway. */
+  sessionNew(runtimeId: string, systemPrompt: string, cloud: boolean, worktree: boolean, tools?: unknown[] | null): Promise<AcpSessionOpened>;
   /** L1-WP09 `agent_session_prompt`: one member turn; resolves with its stop reason. */
   sessionPrompt(sessionId: string, text: string): Promise<{ stopReason: string }>;
   /** L1-WP09 `agent_session_cancel`: Stop the running turn. */
@@ -137,4 +141,8 @@ export interface AcpDomain {
   /** L1-WP06 `acp_permission_decide`: the member's answer to an approval card. Data source: core's
    *  open card list (an unknown, decided or expired card is refused). */
   permissionDecide(cardId: string, allow: boolean): Promise<void>;
+  /** ACP-061 `agent_session_tool_result`: the chat's answer to a `core_tool_call` event (status
+   *  ok, denied or error). Data source: the chat tool run in this app; core refuses a call that is
+   *  not waiting (answered, timed out or never made). */
+  sessionToolResult(sessionId: string, callId: string, status: "ok" | "denied" | "error", content: string): Promise<void>;
 }

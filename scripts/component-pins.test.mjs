@@ -863,6 +863,46 @@ describe("the release candidate stages the pinned bytes (dry_run_stage pinned)",
     expect(r.unpinned).toEqual(["hermes-sidecar"]);
   });
 
+  // ACP-061: goose-acp, codex-cli and agent-node do not ship on Windows (skip_targets).
+  it("skips a component that does not ship on the target (skip_targets), and only that one", () => {
+    const { dir, m, pins } = staged(WIN);
+    m.components.push({ id: "goose-acp", external_bin: "binaries/goose-acp", artifacts: {}, skip_targets: { [WIN]: "L2-WP09" } });
+    const r = stagedDigestErrors(m, pins, dir, WIN);
+    expect(r.errors).toEqual([]);
+    expect(r.ok.sort()).toEqual(["cluster-daemon", "node-agent"]);
+    m.components.push({ id: "codex-cli", external_bin: "binaries/codex", artifacts: {}, skip_targets: { [MAC]: "elsewhere" } });
+    expect(stagedDigestErrors(m, pins, dir, WIN).errors.join("\n")).toMatch(/'codex-cli' x86_64-pc-windows-msvc: no pinned bytes/);
+  });
+
+  it("the bundled agents ship on macOS and Linux and skip Windows with a reason", () => {
+    const m = JSON.parse(read(repo, "release/components.json"));
+    for (const id of ["goose-acp", "codex-cli", "agent-node"]) {
+      const c = comp(m, id);
+      expect(c.build.kind).toBe("download");
+      for (const t of [MAC, "x86_64-unknown-linux-gnu", "aarch64-unknown-linux-gnu"]) expect(c.artifacts[t].sha256).toMatch(/^[0-9a-f]{64}$/);
+      expect(c.artifacts[WIN]).toBeUndefined();
+      expect(c.skip_targets[WIN]).toMatch(/L2-WP09/);
+    }
+  });
+
+  it("refuses skip_targets with no reason, on a release target, also pinned, or listed by that OS's overlay", () => {
+    const r = fixture();
+    let m = manifest(r);
+    comp(m, "goose-acp").skip_targets[WIN] = " ";
+    setManifest(r, m);
+    expect(errorsOf(r)).toMatch(/'goose-acp' x86_64-pc-windows-msvc: skip_targets needs a reason/);
+    m = manifest(r);
+    comp(m, "goose-acp").skip_targets = { [MAC]: "no" };
+    setManifest(r, m);
+    expect(errorsOf(r)).toMatch(/'goose-acp' aarch64-apple-darwin: pinned and skipped at once/);
+    expect(errorsOf(r)).toMatch(/'goose-acp' aarch64-apple-darwin: a release target ships every component/);
+    m = manifest(r);
+    comp(m, "goose-acp").skip_targets = { [WIN]: "L2-WP09" };
+    setManifest(r, m);
+    edit(r, "src-tauri/tauri.bundle-windows.conf.json", '"binaries/hermes"', '"binaries/hermes",\n      "binaries/goose-acp"');
+    expect(errorsOf(r)).toMatch(/'goose-acp' x86_64-pc-windows-msvc: skipped, but tauri.bundle-windows.conf.json lists binaries\/goose-acp/);
+  });
+
   it("refuses release.yml whose job does not verify the staged digests", () => {
     const r = fixture();
     edit(r, ".github/workflows/release.yml", `component-pins.mjs verify-staged-digests src-tauri/binaries ${MAC}`, "true");

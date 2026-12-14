@@ -8,11 +8,20 @@
 // core as runnable in this build (agent_runtimes_list: the lock row, its ACP support and the
 // bundled binary), and the list could be read. Anything else falls back; nothing is guessed.
 //
+// ACP-061 (A61-3a): Hermes, the default harness, also needs core's `acpDefault` on its row, which
+// core sets only once Hermes over ACP has the HTTP chat's tools (parity proven). Until then Hermes
+// stays on the HTTP sidecar with its full tool set, and ACP is used when the member picks an ACP
+// harness (goose, Codex), which exists only over ACP.
+//
 // Data source (Rule 7): core's agent_runtimes_list (release/agents.lock.json and the bundled
 // binary); the session itself is core's (src/agent/acpProvider.ts).
 import type { ChatProvider } from "../../../agent/harness";
 import { createAcpProvider, type AcpOpened, type AcpSessionApi } from "../../../agent/acpProvider";
 import type { AgentRuntimeInfo } from "../../../bridge/lanes/l1";
+import { annotatedAgentTools } from "../../../agent/toolAnnotations";
+
+/** The default harness, which runs over ACP only once core reports its tool parity. */
+export const HERMES_HARNESS = "hermes";
 
 export interface AcpChoiceDeps {
   /** The ACP_CHAT build flag (src/shell/flags.ts), read by the caller. */
@@ -32,6 +41,9 @@ export interface AcpChoiceDeps {
   api: AcpSessionApi;
   /** Told once per new session where the agent works. */
   notice?: (text: string) => void;
+  /** ACP-061: the chat's tools for a Hermes session (default: `annotatedAgentTools()`, the core
+   *  and lane tools the HTTP chat offers). Other agents get none (core refuses them). */
+  tools?: () => unknown[];
 }
 
 export interface AcpChoice {
@@ -56,6 +68,7 @@ export async function chooseAcpProvider(d: AcpChoiceDeps): Promise<AcpChoice | n
   }
   const row = rows.find((r) => r.id === d.harness && r.runnable === true);
   if (!row) return null;
+  if (row.id === HERMES_HARNESS && row.acpDefault !== true) return null;
   const label = `${d.agentName()} · ${row.label} over ACP · ${d.cloud ? "cloud model" : "local model"}`;
   const provider = createAcpProvider(d.api, {
     runtimeId: row.id,
@@ -65,6 +78,7 @@ export async function chooseAcpProvider(d: AcpChoiceDeps): Promise<AcpChoice | n
     worktree: true,
     label,
     onOpened: (o) => d.notice?.(openedNotice(d.agentName(), o)),
+    ...(row.id === HERMES_HARNESS ? { tools: d.tools ?? (() => annotatedAgentTools()) } : {}),
   });
   return { provider, key: JSON.stringify({ acp: row.id, cloud: d.cloud }) };
 }
