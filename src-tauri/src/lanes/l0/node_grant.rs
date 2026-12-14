@@ -53,7 +53,7 @@ impl std::fmt::Display for NodeGrantError {
 /// `NodeGrantPool.Status`, in the contract's order.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 #[serde(rename_all = "lowercase")]
-pub(crate) enum BondStatus {
+pub enum BondStatus {
     None,
     Active,
     Unbonding,
@@ -81,7 +81,7 @@ impl BondStatus {
 /// What the Wallet and Node pages show. Wei as decimal strings (beyond JS number range).
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 #[serde(rename_all = "camelCase")]
-pub(crate) struct NodeGrantStatus {
+pub struct NodeGrantStatus {
     /// False when this build's address book has no node grant pool: nothing was read.
     pub available: bool,
     /// Why not, in words, when `available` is false.

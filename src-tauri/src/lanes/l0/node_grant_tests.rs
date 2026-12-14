@@ -34,7 +34,7 @@ const ACCOUNT: &str = "0x9858EfFD232B4033E47d90003D41EC34EcaEda94";
 const SALT: u128 = 1_000_000_000_000_000_000;
 
 fn word(n: u128) -> String {
-    format!("{:064x}", n)
+    format!("{n:064x}")
 }
 fn addr_word(a: &str) -> String {
     format!("{:0>64}", a.trim_start_matches("0x").to_ascii_lowercase())
