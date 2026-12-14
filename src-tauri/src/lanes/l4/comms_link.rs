@@ -25,6 +25,13 @@
 //! **Unlink** (L4-WP08d, owner-approved text, wording B): [`unlink_statement`], signed the same
 //! way; a peer's verified unlink removes the link it ends and is kept as a tombstone
 //! (`unlinked.json`), so a link issued at or before it is refused; a newer link is a re-link.
+//! An unlink is issued no earlier than one millisecond after the link this device holds
+//! ([`unlink_issue_time`], L4-WP08h), whatever the clock says when the member unlinks, so it is
+//! never older than the link it ends. A peer whose own clock stepped back by more than
+//! [`FUTURE_BOUND_MS`] since it took the link refuses the unlink until its clock catches up.
+//! An unlink is accepted only from the group identity it names, and ends whatever link the peer
+//! holds for that identity, also one that names another wallet (the peer may have missed a newer
+//! link): the holder of the group identity may end any link for it.
 //!
 //! **Files** (owner-only `0600` in a `0700` folder, written atomically; not secret, but they say
 //! which wallets this device has seen in its groups):
@@ -569,6 +576,16 @@ pub(crate) fn request_link(
     request_with(ceremony, pending, wallet, comms, now_ms, false)
 }
 
+/// The issue time of an unlink that ends this device's own link (L4-WP08h): the clock, but never
+/// earlier than one millisecond after that link's own issue time. The time is inside the signed
+/// nonce, so peers order the unlink after the link whatever this device's clock did in between.
+pub(crate) fn unlink_issue_time(store: &LinkStore, now_ms: u64) -> Result<u64, String> {
+    Ok(match store.own()? {
+        Some(link) => now_ms.max(link.issued_at_ms.saturating_add(1)),
+        None => now_ms,
+    })
+}
+
 /// Open the ceremony for the unlink statement (L4-WP08d). Signs nothing, stores nothing.
 pub(crate) fn request_unlink(
     ceremony: &SignatureCeremony,
@@ -858,14 +875,16 @@ pub async fn comms_link_forget(app: tauri::AppHandle) -> Result<(), String> {
 /// Data source: the custody wallet address and this device's comms identity.
 #[tauri::command]
 pub async fn comms_unlink_request(app: tauri::AppHandle) -> Result<CeremonyView, String> {
-    with_store(app, |app, _| {
+    with_store(app, |app, store| {
         use tauri::Manager;
         let wallet = wallet_address(app)?;
         let comms = crate::comms::device_identity(app)?.address;
         let ceremony = app
             .try_state::<crate::ceremony::CeremonyState>()
             .ok_or("internal: managed state unavailable")?;
-        request_unlink(&ceremony.0, pending_links(), &wallet, &comms, now_ms())
+        // L4-WP08h: never issued earlier than the link it ends.
+        let at = unlink_issue_time(store, now_ms())?;
+        request_unlink(&ceremony.0, pending_links(), &wallet, &comms, at)
     })
     .await
 }
