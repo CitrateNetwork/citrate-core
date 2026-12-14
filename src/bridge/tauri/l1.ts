@@ -34,8 +34,8 @@ export const tauriAcp: AcpDomain = {
   runtimesList() {
     return invoke<AgentRuntimeInfo[]>("agent_runtimes_list");
   },
-  sessionNew(runtimeId, systemPrompt, cloud, worktree) {
-    return invoke<AcpSessionOpened>("agent_session_new", { runtimeId, systemPrompt, cloud, worktree });
+  sessionNew(runtimeId, systemPrompt, cloud, worktree, tools) {
+    return invoke<AcpSessionOpened>("agent_session_new", { runtimeId, systemPrompt, cloud, worktree, tools: tools ?? null });
   },
   sessionPrompt(sessionId, text) {
     return invoke<{ stopReason: string }>("agent_session_prompt", { sessionId, text });
@@ -48,6 +48,9 @@ export const tauriAcp: AcpDomain = {
   },
   sessionClose(sessionId) {
     return invoke<AcpSessionClosed>("agent_session_close", { sessionId });
+  },
+  sessionToolResult(sessionId, callId, status, content) {
+    return invoke<void>("agent_session_tool_result", { sessionId, callId, status, content });
   },
   permissionDecide(cardId, allow) {
     return invoke<void>("acp_permission_decide", { cardId, allow });

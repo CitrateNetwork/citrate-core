@@ -599,6 +599,11 @@ impl McpCore {
                 ToolKind::Action => self
                     .action_tool(ctx, name, &args)
                     .map(|r| Reply::Request(Box::new(r))),
+                // D-5: Hermes's own token gets a card for the faucet too; other clients keep the
+                // member's faucet grant as their consent.
+                ToolKind::Budgeted if Self::is_hermes(ctx) => self
+                    .budgeted_card(ctx, name, &args)
+                    .map(|r| Reply::Request(Box::new(r))),
                 ToolKind::Budgeted => self.budgeted_tool(ctx, name, &args).map(Reply::Value),
             });
         self.log_call(ctx, "tools/call", Some(name), outcome.is_ok());
@@ -837,21 +842,58 @@ impl McpCore {
 
     /// HUP-S6.5: tools that run inside a member-granted budget. Core decides the recipient, the
     /// need and the timing; the caller only names the deploy.
+    /// A call made with Hermes's own connect token.
+    fn is_hermes(ctx: &CallerCtx) -> bool {
+        ctx.token_label == crate::hermes_mcp::HERMES_NODE_TOKEN_LABEL
+    }
+
+    /// `faucet_request`'s init code hash, lower-cased, or why it is refused.
+    fn initcode_hash_arg(args: &Value) -> Result<String, String> {
+        let h = tools::arg_str(args, "initcode_hash")?;
+        let hex_ok = h
+            .strip_prefix("0x")
+            .is_some_and(|x| x.len() == 64 && x.chars().all(|c| c.is_ascii_hexdigit()));
+        if !hex_ok {
+            return Err("initcode_hash must be a 0x-prefixed 32-byte hash".to_string());
+        }
+        Ok(h.to_ascii_lowercase())
+    }
+
     fn budgeted_tool(&self, ctx: &CallerCtx, name: &str, args: &Value) -> Result<Value, String> {
         match name {
             "faucet_request" => {
-                let h = tools::arg_str(args, "initcode_hash")?;
-                let hex_ok = h
-                    .strip_prefix("0x")
-                    .is_some_and(|x| x.len() == 64 && x.chars().all(|c| c.is_ascii_hexdigit()));
-                if !hex_ok {
-                    return Err("initcode_hash must be a 0x-prefixed 32-byte hash".to_string());
-                }
-                self.backend
-                    .faucet_request(&ctx.origin(), &h.to_ascii_lowercase())
+                let h = Self::initcode_hash_arg(args)?;
+                self.backend.faucet_request(&ctx.origin(), &h)
             }
             other => Err(format!("unknown budgeted tool {other}")),
         }
+    }
+
+    /// L0-WP09v (D-5): a budgeted tool called by Hermes becomes an approval card; the app runs
+    /// it only after the member approves (`node_mcp::run_action`).
+    fn budgeted_card(
+        &self,
+        ctx: &CallerCtx,
+        name: &str,
+        args: &Value,
+    ) -> Result<McpRequest, String> {
+        let action = match name {
+            "faucet_request" => McpAction::FaucetRequest {
+                initcode_hash: Self::initcode_hash_arg(args)?,
+                origin: ctx.origin(),
+            },
+            other => return Err(format!("unknown budgeted tool {other}")),
+        };
+        let summary = action.summary();
+        let (req, close) = self.inbox.submit(
+            &ctx.token_id,
+            &ctx.origin(),
+            RequestKind::Action { action },
+            summary,
+            self.now(),
+        )?;
+        self.close(close);
+        Ok(req)
     }
 
     /// Deploy-and-confirm (and tx-and-confirm): for an APPROVED signature request whose result

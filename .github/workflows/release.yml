@@ -334,6 +334,13 @@ jobs:
           # Kubo (ipfs), from its upstream release: the archive and the binary must both match
           # release/components.json, or nothing is installed.
           scripts/build-component.sh kubo --target aarch64-apple-darwin
+          # ACP-061 (Core 0.6.1): the bundled ACP agents, from their upstream releases; the archive
+          # and the binary must both match release/components.json (and agents.lock.json), or
+          # nothing is installed. codex-acp's entry is a resource, staged from its pinned npm tarball.
+          scripts/build-component.sh goose-acp --target aarch64-apple-darwin
+          scripts/build-component.sh codex-cli --target aarch64-apple-darwin
+          scripts/build-component.sh agent-node --target aarch64-apple-darwin
+          node scripts/stage-agent-resources.mjs
           # llama runtime dylibs (packed as a tarball asset).
           tar -xzf "$DL/llama-runtime-arm64-b10909-nowebui.tar.gz" -C src-tauri/llama
           # HUP-S11.0 (g5-size): keep only llama-server's dependency closure. The tarball holds
@@ -561,6 +568,12 @@ jobs:
           [ "${#app[@]}" = 1 ] && [ -d "${app[0]}" ] || { echo "::error::expected one .app under $B/macos"; exit 1; }
           scripts/macos-sidecar-entitlements.sh resign "${app[0]}" - src-tauri/tauri.bundle-lite.conf.json
           scripts/macos-sidecar-entitlements.sh check "${app[0]}" src-tauri/tauri.bundle-lite.conf.json
+          # The smoke's DMG holds the re-signed app, not Tauri's (0.6.0 RC smoke, run 48949007623:
+          # sign.entitlements failed on the app Tauri packed before the re-sign). Ad hoc: unsigned DMG.
+          V="$(node -p 'require("./src-tauri/tauri.conf.json").version')"
+          dmg=( "$B"/dmg/*_"$V"_aarch64.dmg )
+          [ "${#dmg[@]}" = 1 ] && [ -f "${dmg[0]}" ] || { echo "::error::expected one $V DMG under $B/dmg"; ls -R "$B" | head -40; exit 1; }
+          scripts/macos-sidecar-entitlements.sh dmg-replace "${dmg[0]}" "${app[0]}" -
           {
             echo "### Bundle (dry run, unsigned, not published)"
             echo
@@ -834,6 +847,13 @@ jobs:
           # llama/LICENSE as 0.5.2 shipped it (the llama.cpp LICENSE at the tag, 95c78144...).
           install -m 644 src-tauri/licenses/llama.cpp-vendored.LICENSE src-tauri/llama/LICENSE
           scripts/build-component.sh kubo --target aarch64-unknown-linux-gnu
+          # ACP-061 (Core 0.6.1): the bundled ACP agents, from their upstream releases; the archive
+          # and the binary must both match release/components.json (and agents.lock.json), or
+          # nothing is installed. codex-acp's entry is a resource, staged from its pinned npm tarball.
+          scripts/build-component.sh goose-acp --target aarch64-unknown-linux-gnu
+          scripts/build-component.sh codex-cli --target aarch64-unknown-linux-gnu
+          scripts/build-component.sh agent-node --target aarch64-unknown-linux-gnu
+          node scripts/stage-agent-resources.mjs
           rm -rf "$RUNNER_TEMP/bge-extract" && mkdir -p "$RUNNER_TEMP/bge-extract" src-tauri/models/bge-base-en-v1.5
           tar -xzf "$DL/bge-base-en-v1.5.tar.gz" -C "$RUNNER_TEMP/bge-extract"
           BGE_CFG="$(find "$RUNNER_TEMP/bge-extract" -name config.json | head -1)"

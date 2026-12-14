@@ -96,6 +96,8 @@ while read -r kind id bin ref; do
   esac
 done < <("${PLAN[@]}" staging)
 install -m 755 "src-tauri/binaries/llama-server-$TRIPLE" src-tauri/llama/llama-server
+# ACP-061: codex-acp's entry (a bundle resource), from its pinned npm tarball; the preload is checked.
+node scripts/stage-agent-resources.mjs
 install -m 644 src-tauri/licenses/llama.cpp-vendored.LICENSE src-tauri/llama/LICENSE
 
 # Absolute paths only: tauri resolves CARGO_TARGET_DIR from src-tauri/, this script from the repo root.

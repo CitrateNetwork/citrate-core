@@ -16,7 +16,7 @@ export interface FlagRow {
 }
 
 export const FLAG_ROWS: readonly FlagRow[] = [
-  { id: "HERMES_NODE_WRITE_TOOLS", lane: "L1", default: false, signoff: "required" },
+  { id: "HERMES_NODE_WRITE_TOOLS", lane: "L1", default: true, signoff: "required" },
   { id: "TRANSPORT_SIGNED_OFF", lane: "L7", default: false, signoff: "required" },
   { id: "MULTI_GROUP_DAEMON", lane: "L7", default: true, signoff: "none" },
   { id: "CONNECTIONS_V2", lane: "L6", default: true, signoff: "none" },
@@ -25,12 +25,12 @@ export const FLAG_ROWS: readonly FlagRow[] = [
   { id: "MODELS_LOCAL_VISION", lane: "L5", default: false, signoff: "none" },
   { id: "NET_CONNECT_CHOICE", lane: "L7", default: true, signoff: "none" },
   { id: "SENSITIVE_GC", lane: "L3", default: true, signoff: "none" },
-  { id: "ACP_CHAT", lane: "L1", default: false, signoff: "none" },
+  { id: "ACP_CHAT", lane: "L1", default: true, signoff: "required" },
 ];
 
 /** Each flag's value in this build. */
 export const FLAGS = {
-  HERMES_NODE_WRITE_TOOLS: false,
+  HERMES_NODE_WRITE_TOOLS: true,
   TRANSPORT_SIGNED_OFF: false,
   MULTI_GROUP_DAEMON: true,
   CONNECTIONS_V2: true,
@@ -39,7 +39,7 @@ export const FLAGS = {
   MODELS_LOCAL_VISION: false,
   NET_CONNECT_CHOICE: true,
   SENSITIVE_GC: true,
-  ACP_CHAT: false,
+  ACP_CHAT: true,
 } as const;
 
 export type FlagId = keyof typeof FLAGS;

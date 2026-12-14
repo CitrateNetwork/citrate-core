@@ -3,8 +3,8 @@
 // the newest seq; the stop record written before the prompt answers), so the provider is driven
 // by the same event shapes core's ACP host writes (crates/citrate-acp-host/src/events.rs).
 import { describe, it, expect, vi } from "vitest";
-import { createAcpProvider, stepOf, textOf, type AcpEvent, type AcpSessionApi } from "./acpProvider";
-import { TurnStopped, type AgentPermissionAsk, type SendOpts, type TurnActivityEvent } from "./harness";
+import { createAcpProvider, stepOf, textOf, TOOL_STOPPED, toolStatusOf, type AcpEvent, type AcpSessionApi } from "./acpProvider";
+import { TurnStopped, type AgentPermissionAsk, type SendOpts, type ToolCall, type ToolCallMeta, type TurnActivityEvent } from "./harness";
 
 const { invokeMock } = vi.hoisted(() => ({ invokeMock: vi.fn() }));
 vi.mock("@tauri-apps/api/core", () => ({ invoke: invokeMock }));
@@ -22,15 +22,17 @@ class Log {
 function rig(script: Script) {
   const log = new Log();
   const calls: string[] = [];
-  const opened: { runtimeId: string; cloud: boolean; worktree: boolean; prompt: string }[] = [];
+  const opened: { runtimeId: string; cloud: boolean; worktree: boolean; prompt: string; tools?: unknown[] | null }[] = [];
   const decided: { cardId: string; allow: boolean }[] = [];
+  const answers: { callId: string; status: string; content: string }[] = [];
+  let toolResultFails = false;
   let cancelled = false;
   const api: AcpSessionApi = {
-    async sessionNew(runtimeId, systemPrompt, cloud, worktree) {
+    async sessionNew(runtimeId, systemPrompt, cloud, worktree, tools) {
       calls.push("new");
       // Core keeps one event log per session: a new session starts with an empty one.
       log.events = [];
-      opened.push({ runtimeId, cloud, worktree, prompt: systemPrompt });
+      opened.push({ runtimeId, cloud, worktree, prompt: systemPrompt, tools });
       return { sessionId: `${runtimeId}:s${opened.length}`, runtimeId, model: "m", cloud, workPath: "/w", branch: "agent/x/1", workReason: null };
     },
     async sessionPrompt(_id, text) {
@@ -58,8 +60,12 @@ function rig(script: Script) {
     async permissionDecide(cardId, allow) {
       decided.push({ cardId, allow });
     },
+    async sessionToolResult(_id, callId, status, content) {
+      if (toolResultFails) throw new Error("no such chat tool call is waiting");
+      answers.push({ callId, status, content });
+    },
   };
-  return { api, log, calls, opened, decided };
+  return { api, log, calls, opened, decided, answers, failToolResults: () => (toolResultFails = true) };
 }
 
 function provider(api: AcpSessionApi, runtimeId = "hermes") {
@@ -265,14 +271,150 @@ describe("L1-WP09 bridge contract: bridge.acp session members invoke the registe
     await tauriAcp.sessionEvents("hermes:s1", 3, 1000);
     await tauriAcp.sessionClose("hermes:s1");
     await tauriAcp.permissionDecide("card-1", false);
+    await tauriAcp.sessionNew("hermes", "sys", false, true, [{ type: "function" }]);
+    await tauriAcp.sessionToolResult("hermes:s1", "cw-1", "ok", "done");
     expect(invokeMock.mock.calls).toEqual([
       ["agent_runtimes_list"],
-      ["agent_session_new", { runtimeId: "hermes", systemPrompt: "sys", cloud: true, worktree: false }],
+      ["agent_session_new", { runtimeId: "hermes", systemPrompt: "sys", cloud: true, worktree: false, tools: null }],
       ["agent_session_prompt", { sessionId: "hermes:s1", text: "hi" }],
       ["agent_session_cancel", { sessionId: "hermes:s1" }],
       ["agent_session_events", { sessionId: "hermes:s1", after: 3, waitMs: 1000 }],
       ["agent_session_close", { sessionId: "hermes:s1" }],
       ["acp_permission_decide", { cardId: "card-1", allow: false }],
+      ["agent_session_new", { runtimeId: "hermes", systemPrompt: "sys", cloud: false, worktree: true, tools: [{ type: "function" }] }],
+      ["agent_session_tool_result", { sessionId: "hermes:s1", callId: "cw-1", status: "ok", content: "done" }],
     ]);
+  });
+});
+
+// ACP-061 (A61-3b): the chat's tools over ACP. Core turns an agent's `chat__*` call into a
+// `core_tool_call` event; the provider runs it through the chat's own handler and answers.
+describe("ACP-061 chat tools over ACP", () => {
+  /** The agent's turn: one chat tool call, then it waits for core's answer before it ends. */
+  function toolTurn(r: ReturnType<typeof rig>, body: Record<string, unknown>) {
+    return async (log: Log) => {
+      log.push("core_tool_call", body);
+      const end = Date.now() + 2000;
+      while (r.answers.length === 0 && Date.now() < end) await tick();
+      return "end_turn";
+    };
+  }
+
+  function rigWithTool(body: Record<string, unknown>) {
+    let r!: ReturnType<typeof rig>;
+    r = rig(async (log, p) => toolTurn(r, body)(log, p));
+    return r;
+  }
+
+  it("a new Hermes session carries the chat's tool list", async () => {
+    const r = rig(async () => "end_turn");
+    const tools = [{ type: "function", function: { name: "journal_read" }, annotations: { effect: "none", trust: "trusted" } }];
+    const p = createAcpProvider(r.api, { runtimeId: "hermes", agentName: () => "J", systemPrompt: () => "s", cloud: false, worktree: true, label: "x", tools: () => tools });
+    await p.send({ messages: user("hi"), callbacks: callbacks().cb });
+    expect(r.opened[0].tools).toEqual(tools);
+    await provider(rig(async () => "end_turn").api, "goose").send({ messages: user("hi"), callbacks: callbacks().cb });
+  });
+
+  it("runs the call through onToolCall and answers core with its result", async () => {
+    const r = rigWithTool({ callId: "cw-1", name: "journal_read", arguments: "{\"q\":\"x\"}", hic: "none" });
+    const seen: { call: ToolCall; meta?: ToolCallMeta }[] = [];
+    const c = callbacks({ onToolCall: async (call, meta) => (seen.push({ call, meta }), "3 entries") });
+    await provider(r.api).send({ messages: user("journal?"), callbacks: c.cb });
+    expect(seen).toEqual([{ call: { id: "cw-1", name: "journal_read", arguments: "{\"q\":\"x\"}" }, meta: undefined }]);
+    expect(r.answers).toEqual([{ callId: "cw-1", status: "ok", content: "3 entries" }]);
+    expect(c.status).toContain("tool");
+  });
+
+  it("a call core marked hic required reaches the handler with that mark; a declined one is denied", async () => {
+    const r = rigWithTool({ callId: "cw-2", name: "journal_append", arguments: "{}", hic: "required", hicReason: "tainted" });
+    let meta: ToolCallMeta | undefined;
+    const c = callbacks({ onToolCall: async (_call, m) => ((meta = m), "The member declined this action.") });
+    await provider(r.api).send({ messages: user("note it"), callbacks: c.cb });
+    expect(meta).toEqual({ hic: "required", hicReason: "tainted" });
+    expect(r.answers[0].status).toBe("denied");
+  });
+
+  it("a handler that throws answers error with its message", async () => {
+    const r = rigWithTool({ callId: "cw-3", name: "groups_list", arguments: "{}", hic: "none" });
+    const c = callbacks({ onToolCall: async () => { throw new Error("comms is down"); } });
+    await provider(r.api).send({ messages: user("groups?"), callbacks: c.cb });
+    expect(r.answers).toEqual([{ callId: "cw-3", status: "error", content: "comms is down" }]);
+  });
+
+  it("a stopped turn answers denied without running the tool", async () => {
+    const r = rigWithTool({ callId: "cw-4", name: "journal_append", arguments: "{}", hic: "none" });
+    const ctl = new AbortController();
+    let ran = false;
+    const c = callbacks({ onToolCall: async () => { throw new TurnStopped(); } });
+    const c2 = callbacks({ onToolCall: async () => ((ran = true), "x") });
+    await expect(provider(r.api).send({ messages: user("x"), callbacks: c.cb, signal: ctl.signal })).resolves.toBeDefined();
+    expect(r.answers[0]).toEqual({ callId: "cw-4", status: "denied", content: TOOL_STOPPED });
+    const r2 = rigWithTool({ callId: "cw-5", name: "journal_append", arguments: "{}", hic: "none" });
+    const ctl2 = new AbortController();
+    ctl2.abort();
+    await expect(provider(r2.api).send({ messages: user("x"), callbacks: c2.cb, signal: ctl2.signal })).rejects.toBeInstanceOf(TurnStopped);
+    expect(ran).toBe(false);
+  });
+
+  it("a late answer core no longer waits for is reported, not thrown", async () => {
+    const r = rig(async (log) => {
+      log.push("core_tool_call", { callId: "cw-6", name: "journal_read", arguments: "{}", hic: "none" });
+      for (let i = 0; i < 20; i++) await tick();
+      return "end_turn";
+    });
+    r.failToolResults();
+    const c = callbacks({ onToolCall: async () => "ok" });
+    await provider(r.api).send({ messages: user("x"), callbacks: c.cb });
+    expect(c.activity.some((e) => e.kind === "notice" && /stopped waiting for journal_read/.test(e.text))).toBe(true);
+  });
+
+  it("stepOf maps core_tool_call, and ignores one without an id or a name", () => {
+    const t = new Map<string, string>();
+    expect(stepOf({ seq: 1, kind: "core_tool_call", body: { callId: "cw-1", name: "a", arguments: "{}", hic: "required", hicReason: "r" } }, t)).toEqual({
+      kind: "core_tool", call: { id: "cw-1", name: "a", arguments: "{}" }, hic: true, hicReason: "r",
+    });
+    expect(stepOf({ seq: 1, kind: "core_tool_call", body: { name: "a" } }, t)).toEqual({ kind: "none" });
+    expect(toolStatusOf("The member declined it")).toBe("denied");
+    expect(toolStatusOf("done")).toBe("ok");
+  });
+});
+
+// ACP-061: core ends a session whose agent switched itself out of the mode core set; the member is
+// told why, and the next send opens a new session.
+describe("ACP-061 mode lock", () => {
+  it("a mode violation fails the turn with core's reason, not the later exit", async () => {
+    const r = rig(async (log) => {
+      log.push("mode", { sessionUpdate: "current_mode_update", currentModeId: "agent" });
+      log.push("mode_violation", { expected: "read-only", got: "agent", message: "the agent switched itself to the mode \"agent\", not the mode \"read-only\" Core set; the session was ended" });
+      log.push("exited", {});
+      throw new Error("the agent exited during the turn");
+    });
+    const p = provider(r.api, "codex");
+    await expect(p.send({ messages: user("x"), callbacks: callbacks().cb })).rejects.toThrow(/switched itself to the mode "agent".*session was ended/);
+    await p.send({ messages: user("again"), callbacks: callbacks().cb }).catch(() => undefined);
+    expect(r.calls.filter((c) => c === "new")).toHaveLength(2);
+  });
+
+  it("stepOf maps mode_violation to a failure with the host's message", () => {
+    expect(stepOf({ seq: 1, kind: "mode_violation", body: { message: "m" } }, new Map())).toEqual({ kind: "failed", reason: "m" });
+  });
+});
+
+describe("ACP-061 mode lock: nothing after a violation reaches the member (REVIEWER-E)", () => {
+  it("a chunk and a permission ask in the same page after mode_violation are not applied", async () => {
+    const r = rig(async (log) => {
+      log.push("mode_violation", { expected: "read-only", got: "agent", message: "the agent switched itself to the mode \"agent\"; the session was ended" });
+      log.push("message_chunk", { role: "agent", content: { type: "text", text: "leaked" } });
+      log.push("permission", { verdict: "pending", hicCardId: "card-9", toolCallId: "t9", title: "edit", toolKind: "edit" });
+      log.push("tool_call", { toolCallId: "t9", title: "edit", kind: "edit" });
+      throw new Error("the agent exited during the turn");
+    });
+    const asked: AgentPermissionAsk[] = [];
+    const c = callbacks({ onAgentPermission: async (a) => (asked.push(a), true) });
+    await expect(provider(r.api, "codex").send({ messages: user("x"), callbacks: c.cb })).rejects.toThrow(/switched itself to the mode "agent"/);
+    expect(c.tokens).toEqual([]);
+    expect(asked).toEqual([]);
+    expect(r.decided).toEqual([]);
+    expect(c.activity.some((e) => e.kind === "tool_start" || e.kind === "approval")).toBe(false);
   });
 });

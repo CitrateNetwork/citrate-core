@@ -597,6 +597,9 @@ fn test_agent_launch(id: &str, root: &Path, env: Vec<(String, String)>) -> Launc
         env,
         cwd,
         confine: Confine { layout, agent_dir, runtime_dir: None, home, bundled: false, extra: vec![] },
+        chat_tools: None,
+
+        acp_mode: None,
     }
 }
 
@@ -1048,7 +1051,7 @@ fn node_agent_launch_uses_cores_pinned_node_runtime() {
     let lg = prepare_launch(&fx.homes(), "goose", &g, AGENTS_LOCK_JSON, inherited().into_iter(), None).unwrap();
     assert_eq!(lg.spec.command, native_path(&g));
     assert!(lg.spec.runtime.is_none());
-    assert_eq!(lg.spec.args, vec!["acp".to_string()]);
+    assert!(lg.spec.args.is_empty(), "goose-acp takes no ACP argument: {:?}", lg.spec.args);
     // Without Core's Node runtime installed, a Node agent does not launch.
     let rt_root = layout(&fx).root().join("runtimes");
     unseal_tree(&rt_root);
@@ -1355,7 +1358,7 @@ fn a_bundled_binary_that_is_a_link_relative_or_inside_the_home_is_refused() {
 fn only_a_bundled_lock_row_may_launch_from_the_bundle() {
     let fx = Fx::new();
     let bin = bundled_hermes(&fx);
-    for id in ["codex", "goose", "gemini"] {
+    for id in ["claude", "grok", "gemini"] {
         let e = prepare_launch(&fx.homes(), id, &Installed::Bundled { binary: bin.clone() }, AGENTS_LOCK_JSON, inherited().into_iter(), None).unwrap_err();
         assert!(e.contains("does not deliver this agent in Core's bundle") || e.contains("only a native agent"), "{id}: {e}");
     }
@@ -1602,8 +1605,8 @@ fn bundled_node_files_must_be_real_files_outside_the_home() {
 fn only_a_bundled_node_row_runs_on_the_bundled_node() {
     let fx = Fx::new();
     let (inst, _a) = bundled_codex(&fx);
-    // Codex is not bundled in this lock: refused.
-    let e = prepare_launch(&fx.homes(), "codex", &inst, AGENTS_LOCK_JSON, inherited().into_iter(), None).unwrap_err();
+    // Claude is not bundled in this lock: refused.
+    let e = prepare_launch(&fx.homes(), "claude", &inst, AGENTS_LOCK_JSON, inherited().into_iter(), None).unwrap_err();
     assert!(e.contains("does not deliver this agent in Core's bundle"), "{e}");
     // A native row never runs on Node.
     let lock = lock_bundling_externals(sha_of(CODEX_ENTRY));
@@ -1684,13 +1687,13 @@ fn codex_config_at(level: HicLevel, route: bool) -> Result<String, String> {
 fn codex_config_carries_the_hic_policy_and_analytics_off_at_every_level() {
     for (level, sandbox) in [
         (HicLevel::Observe, "read-only"),
-        (HicLevel::ApproveEach, "workspace-write"),
-        (HicLevel::Envelope, "workspace-write"),
-        (HicLevel::Sandboxed, "workspace-write"),
+        (HicLevel::ApproveEach, "read-only"),
+        (HicLevel::Envelope, "read-only"),
+        (HicLevel::Sandboxed, "read-only"),
     ] {
         let cfg = codex_config_at(level, true).unwrap();
         let t: toml::Value = toml::from_str(&cfg).unwrap_or_else(|e| panic!("{level:?}: {e}\n{cfg}"));
-        assert_eq!(t["approval_policy"].as_str(), Some("untrusted"), "{level:?}: every edit and command asks\n{cfg}");
+        assert_eq!(t["approval_policy"].as_str(), Some("on-request"), "{level:?}: Codex 0.177.3 refuses untrusted\n{cfg}");
         assert_eq!(t["sandbox_mode"].as_str(), Some(sandbox), "{level:?}\n{cfg}");
         assert_eq!(t["analytics"]["enabled"].as_bool(), Some(false), "{level:?}");
         assert_eq!(t["model_provider"].as_str(), Some("citrate"));
@@ -1700,7 +1703,7 @@ fn codex_config_carries_the_hic_policy_and_analytics_off_at_every_level() {
     // Without a route the policy is still written.
     let cfg = codex_config_at(HicLevel::ApproveEach, false).unwrap();
     let t: toml::Value = toml::from_str(&cfg).unwrap();
-    assert_eq!(t["approval_policy"].as_str(), Some("untrusted"));
+    assert_eq!(t["approval_policy"].as_str(), Some("on-request"));
     assert!(t.get("model_providers").is_none());
     assert!(codex_config_at(HicLevel::Quarantined, true).unwrap_err().contains("quarantined"));
 }
@@ -1727,4 +1730,20 @@ fn only_codex_and_goose_take_a_harness_policy_in_this_build() {
     assert_eq!(c.level, HicLevel::ApproveEach);
     let g = harness_policy("goose", HicLevel::Sandboxed).unwrap().unwrap();
     assert_eq!(g.level, HicLevel::ApproveEach, "no enforced sandbox: HIC-1 at most");
+}
+
+// ACP-061 (live check 2026-12-12): codex-acp's own default session mode ("agent") overrides the
+// config's approval_policy, so Core's launch carries the HIC cell's mode for the host to set.
+#[test]
+fn codex_launches_carry_the_levels_acp_mode_and_other_agents_none() {
+    for level in [HicLevel::Observe, HicLevel::ApproveEach, HicLevel::Envelope, HicLevel::Sandboxed] {
+        let fx = Fx::new();
+        let (inst, _a) = bundled_codex(&fx);
+        let lock = lock_bundling_externals(sha_of(CODEX_ENTRY));
+        let l = prepare_launch_at(&fx.homes(), "codex", &inst, &lock, inherited().into_iter(), None, level).unwrap();
+        assert_eq!(l.acp_mode(), Some("read-only"), "{level:?}: no Core sandbox, so HIC-1 at most");
+    }
+    let fx = Fx::new();
+    let g = goose_launch(&fx, &lock_with_goose_env(json!({})), inherited(), HicLevel::ApproveEach).unwrap();
+    assert_eq!(g.acp_mode(), None, "goose has no session mode from Core");
 }

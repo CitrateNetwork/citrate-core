@@ -223,6 +223,7 @@ pub(crate) fn build(
         let brand_mode = brand.and_then(|b| match b.client {
             Client::Cimd | Client::CimdThenDcr => Some("cimd"),
             Client::Dcr => Some("dcr"),
+            Client::Relay => Some("relay"),
             Client::NotNeeded => None,
         });
         rows.push(ConnectorView {

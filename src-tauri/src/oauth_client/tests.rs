@@ -536,44 +536,53 @@ fn public_pkce_mode_sends_verifier_only() {
 
 #[test]
 fn not_configured_reason_names_the_missing_registration() {
-    for (id, provider, name) in [
-        ("gdrive", "google", "Google"),
-        ("gsheets", "google", "Google"),
-        ("gcal", "google", "Google"),
-        ("hf", "huggingface", "Hugging Face"),
-    ] {
-        let s = provider_setup(id).expect(id);
-        assert_eq!(s.provider, provider);
-        assert!(!s.configured, "{id}");
-        assert_eq!(s.client_id, None, "{id}");
-        let reason = s.reason.expect("a reason");
-        assert!(reason.contains(name), "{id}: {reason}");
-        assert!(reason.contains("CONNECTIONS_RUNBOOK"), "{id}: {reason}");
-        assert!(!reason.contains('\u{2014}'), "no em-dash: {reason}");
-    }
+    // Hugging Face is the one native service still without a registered client.
+    let hf = provider_setup("hf").expect("hf");
+    assert_eq!(hf.provider, "huggingface");
+    assert!(!hf.configured);
+    assert_eq!(hf.client_id, None);
+    let reason = hf.reason.expect("a reason");
+    assert!(reason.contains("Hugging Face"), "{reason}");
+    assert!(reason.contains("CONNECTIONS_RUNBOOK"), "{reason}");
+    assert!(!reason.contains('\u{2014}'), "no em-dash: {reason}");
     assert!(provider_setup("github").and_then(|s| s.reason).is_none());
     // L6-WP06 (lead, 2026-11-28): Notion's public integration id is compiled in.
     let notion = provider_setup("notion").expect("notion");
     assert!(notion.configured && notion.reason.is_none());
     assert_eq!(notion.client_id, Some(super::providers::NOTION_CLIENT_ID));
     assert!(provider_setup("slack").is_none());
+    // The Citrate Core Google Desktop client's public id is compiled in (relay row `google`,
+    // citrate-identity #99): Drive, Sheets and Calendar share it, through the relay.
+    for id in ["gdrive", "gsheets", "gcal"] {
+        let s = provider_setup(id).expect(id);
+        assert_eq!(s.provider, "google", "{id}");
+        assert!(s.configured && s.reason.is_none(), "{id}");
+        assert_eq!(s.mode, ClientMode::Relay, "{id}");
+        assert_eq!(
+            s.client_id,
+            Some(super::providers::GOOGLE_CLIENT_ID),
+            "{id}"
+        );
+    }
+    assert!(super::providers::GOOGLE_CLIENT_ID.ends_with(".apps.googleusercontent.com"));
 
-    // With v2 on and no dev file, only GitHub and Notion are configured; with v2 off, none is.
+    // With v2 on and no dev file, every service but Hugging Face is configured; with v2 off,
+    // none is.
     let (mgr, logs) = relay_mgr();
     for svc in ALL_SERVICES {
-        let want = matches!(svc, Service::GitHub | Service::Notion);
+        let want = !matches!(svc, Service::HuggingFace);
         assert_eq!(mgr.is_configured(svc), want, "{svc:?}");
     }
     let vault = fresh_vault();
     let err = mgr
-        .connect_with(Service::GoogleDrive, &vault, None, |_| panic!("no browser"))
+        .connect_with(Service::HuggingFace, &vault, None, |_| panic!("no browser"))
         .unwrap_err();
     assert_eq!(err, ConnError::NotConfigured);
     assert!(logs
         .lock()
         .unwrap()
         .iter()
-        .any(|l| l.starts_with("connections: gdrive not configured:") && l.contains("Google")));
+        .any(|l| l.starts_with("connections: hf not configured:") && l.contains("Hugging Face")));
     let off = ConnectionManager::for_tests(Box::new(NoNetwork), tmp("nodev").join("none"));
     assert!(ALL_SERVICES.iter().all(|s| !off.is_configured(*s)));
 }

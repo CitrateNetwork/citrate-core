@@ -88,6 +88,7 @@ macro_rules! v60_commands_l1 {
             lanes::l1::acp_chat::agent_session_cancel,
             lanes::l1::acp_chat::agent_session_events,
             lanes::l1::acp_chat::agent_session_close,
+            lanes::l1::acp_chat::agent_session_tool_result,
             // L1-WP17b: the local server's serving window, for the compact Hermes prompt.
             lanes::l1::serving_window::hermes_serving_window,
             // L1-WP20c: the member's agent avatar files (`<app data>/agent/avatar/<sha256>`).

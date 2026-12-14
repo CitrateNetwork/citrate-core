@@ -67,6 +67,7 @@ commands.allow = [
   "agent_session_cancel",
   "agent_session_events",
   "agent_session_close",
+  "agent_session_tool_result",
   "hermes_serving_window",
   "agent_avatar_save",
   "agent_avatar_read",

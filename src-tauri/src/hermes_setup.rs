@@ -10,9 +10,10 @@
 //! - the pinned starter capsules (`capsule_pins::seed_verified`): copied, kept, or repaired to the
 //!   pinned bytes; the member's own capsules are never touched;
 //! - **owner 2026-11-14: on for new installs only.** On a real first run (no app data at all when
-//!   setup began, and no marker yet) Hermes is offered the node's MCP read tools
-//!   (`hermes/mcp-settings.json` `node: true`; [`crate::hermes_mcp::HERMES_NODE_WRITE_TOOLS`]
-//!   stays false) and the node's loopback MCP server at 127.0.0.1:47204 is on
+//!   setup began, and no marker yet) Hermes is offered the node's MCP tools
+//!   (`hermes/mcp-settings.json` `node: true`; its write tools follow
+//!   [`crate::hermes_mcp::HERMES_NODE_WRITE_TOOLS`], each one HIC-gated and approved by the
+//!   member) and the node's loopback MCP server at 127.0.0.1:47204 is on
 //!   (`node-mcp/config.json`). An upgraded install (data already there) keeps both off; its Setup
 //!   card offers "Turn on node tools" (`hermes_setup_enable_node_tools`). Which case applied is
 //!   written once, in [`MARKER_FILE`], so it is decided exactly once per install. Every default

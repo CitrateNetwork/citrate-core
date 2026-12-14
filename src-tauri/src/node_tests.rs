@@ -2331,3 +2331,68 @@ fn a_handed_off_manager_refuses_every_start_until_reclaimed() {
     );
     m.release_owner();
 }
+
+/// 0.6.1 (owner decision 2026-12-13): the node is launched with a RUST_LOG that keeps only ERROR
+/// from the TOK1B settlement module, so the per-block "has no payee" WARN is not written.
+#[test]
+fn the_node_launch_env_drops_the_per_block_tok1b_payee_warn() {
+    let (mgr, _fake, _data) = stub_manager("log-filter");
+    let spec = mgr.build_spec();
+    let logs: Vec<&String> = spec
+        .env
+        .iter()
+        .filter(|(k, _)| k == "RUST_LOG")
+        .map(|(_, v)| v)
+        .collect();
+    assert_eq!(logs.len(), 1, "exactly one RUST_LOG: {:?}", spec.env);
+    let member = std::env::var("RUST_LOG").ok();
+    if !member
+        .as_deref()
+        .is_some_and(|m| names_log_target(m, NODE_LOG_QUIET_TARGET))
+    {
+        assert!(
+            logs[0]
+                .split(',')
+                .any(|d| d == "citrate_execution::executor::mergeset=error"),
+            "{}",
+            logs[0]
+        );
+    }
+}
+
+#[test]
+fn node_log_env_keeps_every_other_level_and_adds_only_the_settlement_directive() {
+    let d = "citrate_execution::executor::mergeset=error";
+    let v = |m: Option<&str>| {
+        let (k, v) = node_log_env(m);
+        assert_eq!(k, "RUST_LOG");
+        v
+    };
+    // Unset or blank: the node's own default (info) plus the one directive.
+    assert_eq!(v(None), format!("info,{d}"));
+    assert_eq!(v(Some("")), format!("info,{d}"));
+    assert_eq!(v(Some("  ")), format!("info,{d}"));
+    // The member's filter is kept and the directive is appended (the more specific target wins).
+    assert_eq!(v(Some("warn")), format!("warn,{d}"));
+    assert_eq!(
+        v(Some("debug,citrate_execution=trace")),
+        format!("debug,citrate_execution=trace,{d}")
+    );
+    // A member who names that exact target gets their own value, unchanged.
+    for m in [
+        "info,citrate_execution::executor::mergeset=warn",
+        "citrate_execution::executor::mergeset",
+        "info, citrate_execution::executor::mergeset = debug",
+    ] {
+        assert_eq!(v(Some(m)), m);
+    }
+    // Only that module: no other target and no global level is lowered.
+    let ours = v(None);
+    let directives: Vec<&str> = ours.split(',').collect();
+    assert_eq!(directives, vec!["info", d]);
+    assert!(!names_log_target("citrate_execution=debug", NODE_LOG_QUIET_TARGET));
+    assert!(!names_log_target(
+        "citrate_execution::executor::mergeset_x=debug",
+        NODE_LOG_QUIET_TARGET
+    ));
+}
