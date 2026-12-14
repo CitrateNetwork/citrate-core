@@ -78,11 +78,25 @@ mod contract_recipient {
     const WRAPPED_SALT: &str = "0xaa918302b94a4b0e75e01e019cc6b819b4f7c906";
     const ENTRY_POINT: &str = "0x97d5391a647429233e202f99231743c53a648f3c";
     const PLAIN: &str = "0x1111111111111111111111111111111111111111";
+    /// A member's smart wallet: CitrateWalletFactory's ERC1967 proxy whose implementation slot
+    /// holds the factory's `implementation()` (receive() is empty, so a plain transfer credits it).
+    const SMART_WALLET: &str = "0x2222222222222222222222222222222222222222";
+    /// The same proxy code pointing at another implementation.
+    const OTHER_PROXY: &str = "0x3333333333333333333333333333333333333333";
+    /// The live factory's `implementation()` on r1007 (eth_call, read-only, 2026-11-30), equal to
+    /// the SDK book's CitrateWallet.
+    const WALLET_IMPL: &str = "0x2d742b98d867fc7363f530dd6d756622e4eb768d";
+    const OTHER_IMPL: &str = "0x4444444444444444444444444444444444444444";
+
+    fn word(addr: &str) -> String {
+        format!("0x{}{}", "00".repeat(12), &addr[2..])
+    }
 
     /// Answers eth_getCode (code at the two contracts, none elsewhere) and eth_estimateGas, and
     /// records every method in order.
     struct BookNode {
         code_fails: bool,
+        slot_fails: bool,
         methods: RefCell<Vec<String>>,
     }
 
@@ -98,9 +112,26 @@ mod contract_recipient {
                     let a = body["params"][0].as_str().unwrap_or("").to_ascii_lowercase();
                     if a == WRAPPED_SALT || a == ENTRY_POINT {
                         json!("0x6080604052348015600f57600080fd5b50")
+                    } else if a == SMART_WALLET || a == OTHER_PROXY {
+                        json!(CITRATE_WALLET_PROXY_RUNTIME)
                     } else {
                         json!("0x")
                     }
+                }
+                "eth_getStorageAt" if self.slot_fails => {
+                    return Ok(json!({"jsonrpc": "2.0", "id": body["id"], "error": {"code": -32000, "message": "unavailable"}}))
+                }
+                "eth_getStorageAt" => {
+                    assert_eq!(body["params"][1], json!(ERC1967_IMPLEMENTATION_SLOT));
+                    let a = body["params"][0].as_str().unwrap_or("").to_ascii_lowercase();
+                    json!(word(if a == SMART_WALLET { WALLET_IMPL } else { OTHER_IMPL }))
+                }
+                "eth_call" => {
+                    assert_eq!(
+                        body["params"][0]["to"].as_str().map(str::to_ascii_lowercase).as_deref(),
+                        Some(crate::addresses::citrate_wallet_factory())
+                    );
+                    json!(word(WALLET_IMPL))
                 }
                 "eth_estimateGas" => json!("0x5208"),
                 other => return Err(RpcError::Node(format!("unexpected {other}"))),
@@ -110,7 +141,7 @@ mod contract_recipient {
     }
 
     fn node(code_fails: bool) -> RpcClient<BookNode> {
-        RpcClient::with_transport(BookNode { code_fails, methods: RefCell::default() })
+        RpcClient::with_transport(BookNode { code_fails, slot_fails: false, methods: RefCell::default() })
     }
 
     #[test]
@@ -122,7 +153,12 @@ mod contract_recipient {
             assert_eq!(err, CONTRACT_RECIPIENT);
             assert_eq!(*rpc.transport().methods.borrow(), ["eth_getCode"], "refused before any estimate");
         }
-        assert_eq!(CONTRACT_RECIPIENT, "This address is a contract. Use its deposit function instead.");
+        assert_eq!(
+            CONTRACT_RECIPIENT,
+            "This address is a contract, so a plain transfer to it may never be credited to anyone. \
+             Use the contract's own deposit function instead."
+        );
+        assert!(!CONTRACT_RECIPIENT.contains('\u{2014}'));
     }
 
     #[test]
@@ -141,5 +177,59 @@ mod contract_recipient {
         let err = transfer_intent(&rpc, FROM, PLAIN, 5).expect_err("fail closed");
         assert!(err.contains("could not check the recipient"), "{err}");
         assert_eq!(*rpc.transport().methods.borrow(), ["eth_getCode"]);
+    }
+
+    // R5 B1 (2026-11-30): a member's smart wallet is a contract that accepts a plain transfer.
+
+    #[test]
+    fn value_to_a_citrate_wallet_is_built() {
+        let rpc = node(false);
+        let intent = transfer_intent(&rpc, FROM, SMART_WALLET, 5).expect("smart wallet");
+        assert_eq!(
+            *rpc.transport().methods.borrow(),
+            ["eth_getCode", "eth_getStorageAt", "eth_call", "eth_estimateGas"]
+        );
+        let (tx, _) = crate::txdecode::decode_transaction(&intent.raw).expect("decodes");
+        assert_eq!(tx.value, 5);
+    }
+
+    #[test]
+    fn the_same_proxy_code_for_another_implementation_is_refused() {
+        let rpc = node(false);
+        let err = transfer_intent(&rpc, FROM, OTHER_PROXY, 5).expect_err("other implementation");
+        assert_eq!(err, CONTRACT_RECIPIENT);
+        assert!(!rpc.transport().methods.borrow().contains(&"eth_estimateGas".to_string()));
+    }
+
+    #[test]
+    fn an_unreadable_implementation_slot_is_refused() {
+        let rpc = RpcClient::with_transport(BookNode {
+            code_fails: false,
+            slot_fails: true,
+            methods: RefCell::default(),
+        });
+        let err = transfer_intent(&rpc, FROM, SMART_WALLET, 5).expect_err("fail closed");
+        assert!(err.contains("could not check the recipient"), "{err}");
+    }
+
+    #[test]
+    fn the_wallet_proxy_definition_is_the_factory_one() {
+        // One definition with citrate-sdk-python (identity.wallet): Solady LibClone's ERC1967
+        // proxy runtime, its codehash (LibClone.ERC1967_CODE_HASH) and the ERC1967 slot.
+        assert_eq!(
+            CITRATE_WALLET_PROXY_RUNTIME,
+            "0x363d3d373d3d363d7f360894a13ba1a3210667c828492db98dca3e2076\
+             cc3735a920a3ca505d382bbc545af43d6000803e6038573d6000fd5b3d6000f3"
+        );
+        use sha3::{Digest, Keccak256};
+        let code = hex::decode(&CITRATE_WALLET_PROXY_RUNTIME[2..]).expect("hex");
+        assert_eq!(
+            format!("0x{}", hex::encode(Keccak256::digest(&code))),
+            "0xaaa52c8cc8a0e3fd27ce756cc6b4e70c51423e9b597b11f32d3e49f8b1fc890d"
+        );
+        assert_eq!(
+            ERC1967_IMPLEMENTATION_SLOT,
+            "0x360894a13ba1a3210667c828492db98dca3e2076cc3735a920a3ca505d382bbc"
+        );
     }
 }
