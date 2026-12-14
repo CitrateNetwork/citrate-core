@@ -177,3 +177,33 @@ describe("feed-pq CLI on a node without ML-DSA-65", () => {
     expect(r.stderr).toMatch(/cannot verify ML-DSA-65/);
   });
 });
+
+// #1675: CI's vitest job runs on node 22, where the ML-DSA-65 cases above are skipped. ci.yml's
+// `feed-pq (node 24)` job runs this file on node 24 with FEED_PQ_REQUIRE_MLDSA=1, and there a node
+// without ML-DSA-65 is a failure, never a skip.
+describe("feed-pq signature cases run in CI (#1675)", () => {
+  it("where the job says ML-DSA-65 is required, this node has it", () => {
+    if (process.env.FEED_PQ_REQUIRE_MLDSA === "1") expect(CAN_MLDSA).toBe(true);
+    else expect(["0", undefined]).toContain(process.env.FEED_PQ_REQUIRE_MLDSA);
+  });
+
+  it("ci.yml runs this file on node 24 or newer with ML-DSA-65 required", () => {
+    const ci = fs.readFileSync(path.join(repo, ".github/workflows/ci.yml"), "utf8");
+    const at = ci.indexOf("\n  feed-pq:\n");
+    expect(at).toBeGreaterThan(0);
+    const rest = ci.slice(at + 1);
+    const lines = rest.split("\n");
+    // The job's own lines: up to the next top-level job key.
+    const end = lines.findIndex((l, i) => i > 0 && l.startsWith("  ") && !l.startsWith("   ") && l.trim().endsWith(":"));
+    const job = (end < 0 ? lines : lines.slice(0, end)).join("\n");
+    const version = job.split("node-version: ")[1]?.split("\n")[0].trim();
+    expect(Number(version)).toBeGreaterThanOrEqual(24);
+    expect(job).toContain('FEED_PQ_REQUIRE_MLDSA: "1"');
+    expect(job).toContain("npx vitest run scripts/release/feed-pq.test.mjs");
+    expect(job).toContain("npm ci");
+    // Every action is pinned to a commit, as in the rest of the file.
+    for (const l of job.split("\n").filter((x) => x.includes("uses: "))) expect(l.split("@")[1].split(" ")[0]).toHaveLength(40);
+    // It runs wherever the node job runs (the merge queue included): the job carries no `if:`.
+    expect(job.includes("\n    if:")).toBe(false);
+  });
+});
