@@ -173,7 +173,10 @@ describe("WP26 · hover states", () => {
   it("a bare .btn answers a hover without outranking the variants' own hover rules", () => {
     const m = bare.match(/\n\.btn:hover:where\(:not\(\[disabled\]\)\)\s*\{([^}]*)\}/);
     expect(m, "a .btn:hover rule that skips disabled buttons at zero extra specificity").toBeTruthy();
-    expect(m![1]).toMatch(/background:\s*var\(--hover-fill\)/);
+    // A background image, not the shorthand: the wash lies over the button's own fill, so a
+    // floating pill that sets an opaque fill by class (.chat-jump-latest) stays opaque on hover.
+    expect(m![1]).toMatch(/background-image:\s*linear-gradient\(var\(--hover-fill\), var\(--hover-fill\)\)/);
+    expect(m![1]).not.toMatch(/background:/);
     // It must come before the variants, which share its specificity and so win by order.
     expect(bare.indexOf(m![0])).toBeLessThan(bare.indexOf("\n.btn-primary {"));
     // The secondary variant's hover names its own fill, so the bare rule cannot repaint it.
