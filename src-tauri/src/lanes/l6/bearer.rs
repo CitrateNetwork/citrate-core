@@ -227,6 +227,9 @@ impl BearerAudit<'_> {
 pub(crate) type AuditSink<'a> = &'a (dyn Fn(&BearerAudit<'_>) + Sync);
 
 /// The production sink: one stderr line, through the secret-shape redactor.
+// The production binding has no caller in a test build until the gateway and the Connections
+// list call it (the module-level allow covers the other builds).
+#[cfg_attr(test, allow(dead_code))]
 pub(crate) fn stderr_audit(rec: &BearerAudit<'_>) {
     eprintln!("{}", crate::secret_shapes::redact(&rec.line()));
 }
@@ -314,6 +317,7 @@ pub(crate) struct ConnectorBearers<'a> {
 /// Run `f` with the production binding: the app's connection manager, vault and Citrate session,
 /// the process-wide MCP token state and the stderr audit sink. `Unavailable` when the app's
 /// managed state is not there (start or shutdown). Blocking: call it off the main thread.
+#[cfg_attr(test, allow(dead_code))]
 pub(crate) fn with_app<T>(
     app: &tauri::AppHandle,
     f: impl FnOnce(&ConnectorBearers<'_>) -> T,
