@@ -325,7 +325,7 @@ fn the_initial_rows_are_the_spec_rows() {
                 "MCP_REMOTE_AUTH",
                 "L6",
                 "src-tauri/src/mcp_auth/mod.rs",
-                false,
+                true,
                 Signoff::NotNeeded,
                 None
             ),

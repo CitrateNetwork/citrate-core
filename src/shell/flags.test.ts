@@ -53,7 +53,8 @@ describe("flags.gen.ts", () => {
     expect(flag("MULTI_GROUP_DAEMON")).toBe(true);
     // 0.6.0 RC2 (owner 2026-12-12, go day): connections v2 ships on.
     expect(flag("CONNECTIONS_V2")).toBe(true);
-    expect(flag("MCP_REMOTE_AUTH")).toBe(false);
+    // L0-WP09j: remote MCP sign-in is on (prepared flip; see its ADR for the record it waits on).
+    expect(flag("MCP_REMOTE_AUTH")).toBe(true);
     expect(flag("PQC_CLAIMS_ALLOWED")).toBe(false);
     expect(flag("MODELS_LOCAL_VISION")).toBe(false);
     expect(flag("NET_CONNECT_CHOICE")).toBe(true);
