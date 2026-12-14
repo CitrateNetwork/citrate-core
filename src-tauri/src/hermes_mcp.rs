@@ -269,7 +269,8 @@ pub fn effective_allowlist(
     };
     let members_on = match user.map(|u| u.load()) {
         None => false,
-        Some(Ok(reg)) => crate::mcp_servers::enabled_servers(&reg).next().is_some(),
+        // Only the servers the sidecar itself starts: one that signs in is the gateway's.
+        Some(Ok(reg)) => crate::mcp_servers::sidecar_servers(&reg).next().is_some(),
         Some(Err(e)) => {
             eprintln!("hermes: {e}; Hermes starts without MCP servers");
             drop_joined();

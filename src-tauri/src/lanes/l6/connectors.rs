@@ -13,6 +13,9 @@
 //!   not saved yet (`sign_in::unsaved_offers`), each a row to sign in from;
 //! - the state of a row (`sign_in::state_of`): what is sealed, the token source's reconnect
 //!   notice, and the sign-in attempts of this run of the app (in memory);
+//! - the saved server behind a remote row (`ServerRef`): its name, whether it is turned on and
+//!   its write switch, from `mcp-servers.json`, so the row can offer the review of a signed-in
+//!   server that is still off;
 //! - the agent column (`agent_column`, L6-WP20c): whether the bearer seam would answer for the
 //!   sealed sign-in (`bearer::ConnectorBearers::ready`), then what carries it to the agent:
 //!   Hermes's chat tools for Google Sheets and Calendar (`chat_tools`), L1's MCP gateway report
@@ -53,8 +56,8 @@ pub(crate) const MCP_SIGN_IN_OFF: &str =
 const NO_SERVER: &str = "The MCP gateway reports no server for this connection.";
 const NO_TOOLS: &str = "The MCP gateway reports no tools for this connection.";
 /// A signed-in server the member has not turned on: the gateway does not carry it.
-const SERVER_OFF: &str =
-    "This server is turned off. Turn it on under Marketplace, Your servers, to give it to your agent.";
+pub(crate) const SERVER_OFF: &str =
+    "This server is turned off. Review its tools and turn it on to give it to your agent.";
 
 /// One server in L1's gateway report (frozen shape, lanes/L6 section 3.6).
 #[derive(Debug, Clone)]
@@ -94,6 +97,18 @@ pub(crate) struct AgentTools {
     pub(crate) reason: Option<String>,
 }
 
+/// The saved MCP server behind a remote row: what the row needs to offer its review and to say
+/// whether it is turned on. Names a server of `mcp-servers.json`; never a URL or a token.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct ServerRef {
+    pub(crate) name: String,
+    /// Turned on under a review that still matches the entry (`mcp_servers::enabled_servers`).
+    pub(crate) enabled: bool,
+    /// The member's per-server switch for tools that change things.
+    pub(crate) allow_write_tools: bool,
+}
+
 /// `ConnectorView` (lanes/L6 section 3.4).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -119,6 +134,9 @@ pub(crate) struct ConnectorView {
     pub(crate) state: &'static str,
     /// Why the row is in `error` or `needs_reconsent`; `None` otherwise. The flow's own words.
     pub(crate) state_reason: Option<String>,
+    /// The saved server behind a remote row; `None` for a native row and for an offered server
+    /// that is not saved yet. A signed-in row whose server is not enabled offers its review.
+    pub(crate) server: Option<ServerRef>,
 }
 
 /// L6-WP20c: whether a native service has a row. Hugging Face has no client registered and no
@@ -336,6 +354,7 @@ pub(crate) fn build_with(
                 auth_required: false,
                 state: state.as_str(),
                 state_reason,
+                server: None,
             }
         })
         .collect();
@@ -383,6 +402,11 @@ pub(crate) fn build_with(
             auth_required,
             state: state.as_str(),
             state_reason,
+            server: Some(ServerRef {
+                name: s.name.clone(),
+                enabled: crate::mcp_servers::enabled_servers(servers).any(|e| e.name == s.name),
+                allow_write_tools: s.allow_write_tools,
+            }),
         });
     }
     // L6-WP20b: the working-set servers that are not saved yet, so each has a row to sign in
@@ -406,6 +430,7 @@ pub(crate) fn build_with(
             auth_required: false,
             state: state.as_str(),
             state_reason,
+            server: None,
         });
     }
     rows

@@ -815,6 +815,50 @@ pub(crate) struct ServerReport {
     pub error: Option<String>,
 }
 
+/// The label a review check asks the bearer seam under (`Need.caller`), and its audit session.
+pub(crate) const REVIEW_CALLER: &str = "review";
+/// The audit line's tool word for a review check: it lists, it calls no tool.
+pub(crate) const REVIEW_TOOL: &str = "tools.list";
+/// The report's reason for a turned-on server none of whose tools is offered.
+pub(crate) const NONE_OFFERED: &str =
+    "Every tool this server lists may change things, and those are off for it. Turn them on for this server to give them to your agent; each call then asks you first.";
+/// Why a listed tool whose name the gateway cannot carry is not offered.
+pub(crate) const NAME_NOT_CARRIED: &str =
+    "its name is outside what the agent gateway carries (letters, digits, '_', '.', '-')";
+
+/// One tool a server listed at a review check, with Core's own reading of it.
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) struct ReviewTool {
+    pub name: String,
+    pub description: String,
+    pub hints: ProbeHints,
+    /// Core's class for it (`mcp_auth::policy::classify`): a write unless the reviewed matrix
+    /// lists it as a read. The server's own marks only ever make it stricter.
+    pub write: bool,
+    /// Whether an agent would be offered it with the server's settings as they stand.
+    pub offered: bool,
+    /// Why not, when it would not be.
+    pub skip_reason: Option<&'static str>,
+}
+
+/// What a review check read from one signed-in server: the server's own words, nothing kept.
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) struct ReviewListing {
+    pub protocol_version: Option<String>,
+    pub server_name: Option<String>,
+    pub server_version: Option<String>,
+    pub tools: Vec<ReviewTool>,
+    /// The server listed more tools than Core reads.
+    pub truncated: bool,
+}
+
+/// Whether the gateway could carry a server saved under `name`: inside its charset and not a
+/// name Core uses itself (its own servers and the native connectors'). L6 picks a saved server's
+/// name with this, so a server it saves at sign-in is one the gateway can mount.
+pub(crate) fn carries_server_name(name: &str) -> bool {
+    valid_server_name(name) && !RESERVED_SERVERS.contains(&name)
+}
+
 /// The gateway server name of `s`, or why it cannot be mounted.
 fn remote_name(s: &RemoteServer) -> Result<&str, String> {
     if !valid_server_name(&s.name) {
@@ -1069,14 +1113,8 @@ impl ConnectorTools {
         Ok(scrub(reply, bearer.as_str()))
     }
 
-    /// Open an MCP session with `s` and run one request in it.
-    fn remote_request(
-        &self,
-        caller: &str,
-        s: &RemoteServer,
-        method: &str,
-        params: Value,
-    ) -> Result<Value, Sent> {
+    /// Open an MCP session with `s`: the handshake's own result and the session id it gave.
+    fn open(&self, caller: &str, s: &RemoteServer) -> Result<(Value, Option<String>), Sent> {
         let init = self.rpc(
             caller,
             s,
@@ -1092,12 +1130,35 @@ impl ConnectorTools {
                 format!("the server answered {} to the MCP handshake", init.status),
             ));
         }
-        rpc_answer(&init, 1).map_err(|e| Sent::Refused("upstream", e))?;
-        let sid = init.session_id.as_deref().filter(|v| {
-            !v.is_empty() && v.len() <= 256 && v.bytes().all(|b| (0x21..=0x7e).contains(&b))
-        });
+        let hello = rpc_answer(&init, 1).map_err(|e| Sent::Refused("upstream", e))?;
+        let sid = init
+            .session_id
+            .as_deref()
+            .filter(|v| {
+                !v.is_empty() && v.len() <= 256 && v.bytes().all(|b| (0x21..=0x7e).contains(&b))
+            })
+            .map(str::to_string);
         // The server may answer 202 with no body; its status is not this call's result.
-        let _ = self.rpc(caller, s, sid, None, "notifications/initialized", json!({}))?;
+        let _ = self.rpc(
+            caller,
+            s,
+            sid.as_deref(),
+            None,
+            "notifications/initialized",
+            json!({}),
+        )?;
+        Ok((hello, sid))
+    }
+
+    /// One request in the session [`Self::open`] gave.
+    fn ask(
+        &self,
+        caller: &str,
+        s: &RemoteServer,
+        sid: Option<&str>,
+        method: &str,
+        params: Value,
+    ) -> Result<Value, Sent> {
         let reply = self.rpc(caller, s, sid, Some(2), method, params)?;
         if !(200..300).contains(&reply.status) {
             return Err(Sent::Refused(
@@ -1117,6 +1178,116 @@ impl ConnectorTools {
             }
         })?;
         Ok(v)
+    }
+
+    /// Open an MCP session with `s` and run one request in it.
+    fn remote_request(
+        &self,
+        caller: &str,
+        s: &RemoteServer,
+        method: &str,
+        params: Value,
+    ) -> Result<Value, Sent> {
+        let (_, sid) = self.open(caller, s)?;
+        self.ask(caller, s, sid.as_deref(), method, params)
+    }
+
+    /// The review check of a signed-in server that is saved and may not be turned on yet
+    /// (lane CONN-REMOTE, `SEAM-bearer_for` section 14): one handshake and one `tools/list`,
+    /// each with a bearer the seam hands out for exactly `s.url` under the caller label
+    /// [`REVIEW_CALLER`], through the same [`Upstream`] every connector call uses (production:
+    /// pinned to the resolved public address, no redirect followed). Nothing is read from the
+    /// cache and nothing is kept: what the member reviews is what the server says now. The check
+    /// is recorded in the audit log before anything is sent; one that cannot be recorded does not
+    /// run. No tool is called.
+    pub(crate) fn review_listing(&self, s: &RemoteServer) -> Result<ReviewListing, String> {
+        let name = remote_name(s)?.to_string();
+        let who = Caller {
+            session: REVIEW_CALLER,
+            agent: "member",
+        };
+        let seq = self
+            .deps
+            .audit
+            .begin(&who, &name, REVIEW_TOOL, "read", AuditVerdict::Allow, &[])
+            .map_err(|_| "the check could not be recorded, so it was not run".to_string())?;
+        let read = self.open(REVIEW_CALLER, s).and_then(|(hello, sid)| {
+            self.ask(REVIEW_CALLER, s, sid.as_deref(), "tools/list", json!({}))
+                .map(|listed| (hello, listed))
+        });
+        let outcome = match &read {
+            Ok(_) => "ok",
+            Err(Sent::Refused(code, _)) => *code,
+            Err(Sent::Ok { .. }) => "unexpected",
+        };
+        let closed = self.deps.audit.end(seq, outcome);
+        let (hello, listed) = read.map_err(|e| match e {
+            Sent::Refused(_, m) => m,
+            Sent::Ok { .. } => "unexpected".to_string(),
+        })?;
+        closed.map_err(|_| "the check ran, but its end could not be recorded".to_string())?;
+        let word = |v: Option<&Value>, max: usize| {
+            v.and_then(Value::as_str)
+                .map(|t| bounded(t, max))
+                .filter(|t| !t.is_empty())
+        };
+        let info = hello.get("serverInfo");
+        let all = listed
+            .get("tools")
+            .and_then(Value::as_array)
+            .map(Vec::as_slice)
+            .unwrap_or_default();
+        let mut tools = Vec::new();
+        let (mut carried_seen, mut other_seen, mut truncated) = (0usize, 0usize, false);
+        for t in all {
+            let Some(n) = t.get("name").and_then(Value::as_str) else {
+                continue;
+            };
+            let hints: ProbeHints = t
+                .get("annotations")
+                .cloned()
+                .and_then(|a| serde_json::from_value(a).ok())
+                .unwrap_or_default();
+            // The same two tests the gateway's own list applies (`remote_tools`).
+            let carried = valid_tool_name(n) && namespaced(&name, n).is_some();
+            // The gateway reads the first `MAX_REMOTE_TOOLS` it can carry; the rest are cut.
+            let seen = if carried {
+                &mut carried_seen
+            } else {
+                &mut other_seen
+            };
+            if *seen >= MAX_REMOTE_TOOLS {
+                truncated = true;
+                continue;
+            }
+            *seen += 1;
+            let write = policy::classify(&s.url, n, &hints) == ToolClass::Write;
+            let skip_reason = if !carried {
+                Some(NAME_NOT_CARRIED)
+            } else if write && !s.writes_enabled {
+                Some(policy::WRITES_OFF)
+            } else {
+                None
+            };
+            tools.push(ReviewTool {
+                name: bounded(n, 128).replace('\n', " "),
+                description: bounded(
+                    t.get("description").and_then(Value::as_str).unwrap_or(""),
+                    1024,
+                ),
+                hints,
+                write,
+                offered: skip_reason.is_none(),
+                skip_reason,
+            });
+        }
+        Ok(ReviewListing {
+            protocol_version: word(hello.get("protocolVersion"), 32),
+            server_name: word(info.and_then(|i| i.get("name")), 120),
+            server_version: word(info.and_then(|i| i.get("version")), 64),
+            truncated,
+            tools,
+        })
     }
 
     /// `s`'s tools, read once and kept until [`Self::forget`].
@@ -1253,7 +1424,22 @@ impl ConnectorTools {
         }
         for s in self.remotes() {
             let (live, tool_count, error) = match self.remote_tools("gw:report", &s) {
-                Ok(t) => (true, t.len() as u32, None),
+                Ok(t) => {
+                    // Counted as [`Self::list`] offers them: a tool Core classes as a write is
+                    // not an agent tool while the server's write switch is off.
+                    let offered = t
+                        .iter()
+                        .filter(|t| {
+                            s.writes_enabled
+                                || policy::classify(&s.url, &t.name, &t.hints) == ToolClass::Read
+                        })
+                        .count() as u32;
+                    if offered == 0 && !t.is_empty() {
+                        (false, 0, Some(NONE_OFFERED.to_string()))
+                    } else {
+                        (true, offered, None)
+                    }
+                }
                 Err(e) => (false, 0, Some(e)),
             };
             out.push(ServerReport {

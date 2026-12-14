@@ -12,8 +12,8 @@
 //! `mcp_servers::apply_save`, so the name rules, the URL rules and `MAX_SERVERS` hold as for a
 //! hand-added server. Then the existing review and enable gate applies unchanged:
 //! - a server that signs in (`auth: oauth`) stays "needs review"
-//!   ([`crate::mcp_servers::GATEWAY_CHECK_NEEDED`]) until L1's agent gateway can probe with the
-//!   sign-in; no enable without a probe;
+//!   ([`crate::mcp_servers::SIGN_IN_THEN_REVIEW`]) until the member signs in and L1's agent
+//!   gateway checks it with that sign-in; no enable without that check;
 //! - every tool of every server is untrusted, a verified brand's included;
 //! - write tools are off; the member turns them on in the editor.
 //!
@@ -253,7 +253,7 @@ pub(crate) fn stage(
     let connector_id = input.auth.map(|a| a.connector_id);
     let review_note = connector_id
         .as_ref()
-        .map(|_| crate::mcp_servers::GATEWAY_CHECK_NEEDED.to_string());
+        .map(|_| crate::mcp_servers::SIGN_IN_THEN_REVIEW.to_string());
     let stage_id = stages.insert(
         Staged {
             entry: entry.clone(),

@@ -301,16 +301,21 @@ pub(crate) fn endpoint(reg: &Registry, connector_id: &str) -> Result<Endpoint, &
 }
 
 /// The form an offered server is saved with after its first sign-in: turned off (a new entry
-/// always is), write tools off, bound to its connection by a sign-in reference for its URL.
+/// always is), write tools off, bound to its connection by a sign-in reference for its URL, under
+/// a name the agent gateway can carry (`<id>`, else `<id>-mcp`, else a numbered one).
 pub(crate) fn save_input(offer: &BrandServer, reg: &Registry) -> Result<ServerInput, String> {
+    // A name the agent gateway can mount too: a server saved as `github` or `notion` (the native
+    // connectors' gateway names) could be signed in to and never reach an agent.
     let free = |n: &str| {
-        !crate::mcp_servers::is_reserved_name(n) && !reg.servers.iter().any(|s| s.name == n)
+        !crate::mcp_servers::is_reserved_name(n)
+            && crate::lanes::l1::connector_tools::carries_server_name(n)
+            && !reg.servers.iter().any(|s| s.name == n)
     };
     let name = if free(offer.id) {
         offer.id.to_string()
     } else {
-        (2..=9)
-            .map(|i| format!("{}-{i}", offer.id))
+        std::iter::once(format!("{}-mcp", offer.id))
+            .chain((2..=9).map(|i| format!("{}-{i}", offer.id)))
             .find(|n| free(n))
             .ok_or_else(|| {
                 "No free server name for this connection; rename or remove a server first"

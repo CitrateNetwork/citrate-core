@@ -172,6 +172,11 @@ export interface ConnectorView {
   state: ConnectorState;
   /** Why the row is in `error` or `needs_reconsent`, in the flow's own words; null otherwise. */
   stateReason: string | null;
+  /** L0-WP09p: the saved MCP server behind a remote row (core `connectors::ServerRef`): its name
+   *  in `mcp-servers.json`, whether it is turned on under a review that still matches, and its
+   *  switch for tools that change things. Null for a native row and for an offered server that
+   *  is not saved yet. Never a URL or a token. */
+  server?: { name: string; enabled: boolean; allowWriteTools: boolean } | null;
 }
 
 /** The states of a connection row (core `lanes::l6::sign_in::State`). */

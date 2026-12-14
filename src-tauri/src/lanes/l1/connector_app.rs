@@ -4,7 +4,8 @@
 //! [`super::connector_upstream::PinnedHttps`]; the decision is L2's HIC engine and the approval
 //! cards ([`super::acp_permission::decide_tool`]); the audit line goes to the gateway's audit log
 //! ([`super::mcp_audit`], `<app data>/agent/mcp-audit.jsonl`); the remote servers are the member's
-//! enabled, signed-in entries of `mcp_servers.json`.
+//! enabled, signed-in entries of `mcp_servers.json`. A signed-in server that is not turned on yet
+//! is reached once, by the member's review check ([`review_check`]), and by nothing else.
 //!
 //! Two doors reach the same [`ConnectorTools`]: the MCP gateway (ACP sessions: goose, Codex, and
 //! Hermes over ACP) and the `gateway_connector_*` commands (the built-in agent's chat in the
@@ -13,7 +14,7 @@
 use super::acp_permission::{decide_tool, harness_of, ToolPre};
 use super::connector_tools::{
     Approver, Ask, Audit, AuditVerdict, Caller, CardAnswer, ConnectorTools, Deps, NoToken, Pre,
-    RemoteServer, Servers, Taint, Tokens,
+    RemoteServer, ReviewListing, Servers, Taint, Tokens,
 };
 use super::connector_upstream::PinnedHttps;
 use super::mcp_audit::{AuditLog, Verdict as LogVerdict};
@@ -213,19 +214,40 @@ impl Servers for AppServers {
             .join("hermes");
         let reg = crate::mcp_servers::os_store(dir).load()?;
         Ok(crate::mcp_servers::enabled_servers(&reg)
-            .filter_map(|s| {
-                // Only a server whose sign-in was made for its current address.
-                let (connector_id, _resource) = crate::mcp_servers::sign_in_for(s)?;
-                let url = url::Url::parse(s.url.as_deref()?).ok()?;
-                Some(RemoteServer {
-                    name: s.name.clone(),
-                    connector_id: connector_id.to_string(),
-                    url,
-                    writes_enabled: s.allow_write_tools,
-                })
-            })
+            .filter_map(remote_of)
             .collect())
     }
+}
+
+/// A saved server as the gateway reaches it: only one whose sign-in was made for its current
+/// address (`mcp_servers::sign_in_for`). Whether it is turned on is the caller's question.
+pub(crate) fn remote_of(s: &crate::mcp_servers::StoredServer) -> Option<RemoteServer> {
+    let (connector_id, _resource) = crate::mcp_servers::sign_in_for(s)?;
+    let url = url::Url::parse(s.url.as_deref()?).ok()?;
+    Some(RemoteServer {
+        name: s.name.clone(),
+        connector_id: connector_id.to_string(),
+        url,
+        writes_enabled: s.allow_write_tools,
+    })
+}
+
+/// Why a review check cannot run in a build with connector tools off.
+pub(crate) const TOOLS_OFF: &str = "connector tools are off in this build";
+
+/// The review check of one signed-in server, before the member turns it on (`mcp_server_review`
+/// calls this for a server with a sign-in; `SEAM-bearer_for` section 14). Core makes the
+/// requests itself: the handshake and one `tools/list` to the server's saved address, each with a
+/// bearer from L6's seam for exactly that address (`caller = "review"`), over [`PinnedHttps`]
+/// (no redirect followed, public addresses only). The token reaches no agent, no sidecar and no
+/// webview; the listing that comes back holds the server's words and Core's reading of them.
+/// Blocking: call it off the main thread.
+/// Data source: the server's own `tools/list` answer; the sealed sign-in through `bearer_for`.
+pub(crate) fn review_check(
+    app: &tauri::AppHandle,
+    s: &RemoteServer,
+) -> Result<ReviewListing, String> {
+    install(app).ok_or(TOOLS_OFF)?.review_listing(s)
 }
 
 struct AppTaint;

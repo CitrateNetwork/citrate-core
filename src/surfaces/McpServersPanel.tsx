@@ -180,7 +180,13 @@ export function McpServersPanel({ io }: { io: () => Promise<McpIo> }) {
             <span className="mono" style={{ fontSize: 11, color: "var(--tx-2)", wordBreak: "break-all" }}>
               {where(s)}
             </span>
+            {s.enabled && s.signsIn && (
+              <span data-testid={`mcp-gateway-${s.name}`} className="mono" style={{ fontSize: 10.5, color: TONE.muted }}>
+                carried by Citrate Core's agent gateway with your sign-in (see Connections)
+              </span>
+            )}
             {s.enabled &&
+              !s.signsIn &&
               (() => {
                 const line = runtimeLine(runtime, s.name);
                 return line ? (
@@ -350,7 +356,13 @@ export function McpServersPanel({ io }: { io: () => Promise<McpIo> }) {
       {review && (
         <div data-testid="mcp-review" className="surface" style={{ padding: 18, display: "flex", flexDirection: "column", gap: 10 }}>
           <span className="eyebrow">Review · {review.server.name}</span>
-          <span style={label}>{review.server.transport === "stdio" ? "This exact command will run on this computer" : "Hermes will connect to this exact URL"}</span>
+          <span style={label}>
+            {review.server.transport === "stdio"
+              ? "This exact command will run on this computer"
+              : review.server.signsIn
+                ? "Citrate Core asked this exact URL for its tools with your sign-in. No tool was run"
+                : "Hermes will connect to this exact URL"}
+          </span>
           <code data-testid="mcp-review-command" className="mono" style={{ fontSize: 11.5, padding: "8px 10px", background: "var(--srf-1)", borderRadius: "var(--r-1)", wordBreak: "break-all" }}>
             {review.commandLine}
           </code>
@@ -381,7 +393,7 @@ export function McpServersPanel({ io }: { io: () => Promise<McpIo> }) {
                     {toolBadges(t).map((b) => (
                       <Badge key={b.label} label={b.label} tone={b.tone} />
                     ))}
-                    <span style={{ fontSize: 11, color: t.offered ? "var(--tx-2)" : "var(--tx-3)" }}>{t.offered ? "offered to Hermes" : "not offered"}</span>
+                    <span style={{ fontSize: 11, color: t.offered ? "var(--tx-2)" : "var(--tx-3)" }}>{t.offered ? (review.server.signsIn ? "offered to your agent" : "offered to Hermes") : "not offered"}</span>
                   </span>
                   {t.description && <span style={{ fontSize: 11.5, color: "var(--tx-2)" }}>{t.description}</span>}
                   {!t.offered && t.skipReason && <span style={note}>{t.skipReason}</span>}
@@ -393,7 +405,11 @@ export function McpServersPanel({ io }: { io: () => Promise<McpIo> }) {
               The check did not complete: {review.probe.error ?? "no reason given"}. Fix the entry or the server, then check again.
             </span>
           )}
-          <span style={note}>Turning it on writes it to the list Hermes reads. It takes effect the next time Hermes starts.</span>
+          <span style={note}>
+            {review.server.signsIn
+              ? "Turning it on gives its offered tools to your agent through Citrate Core. A tool that may change things asks you each time."
+              : "Turning it on writes it to the list Hermes reads. It takes effect the next time Hermes starts."}
+          </span>
           <span style={{ display: "flex", gap: 8 }}>
             <button data-testid="mcp-enable" className="btn btn-primary btn-sm" disabled={busy || !review.canEnable || !review.probe.ok} onClick={() => void enable()}>
               Turn on {review.server.name}

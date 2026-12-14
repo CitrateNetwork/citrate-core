@@ -20,11 +20,15 @@
 // would answer for, carried by the gateway or by Hermes's chat tools: core `agentTools.live`). A
 // sealed sign-in the agent cannot use yet says "Signed in", and the agent column says what is
 // missing. Settings › Connections shows this same list (src/surfaces/Connections.tsx).
+// L0-WP09p: a signed-in remote row whose saved server the agent cannot use yet offers that
+// server's review and turn-on in the row (./ConnectorReview.tsx), so the row can end at "Connected".
 import { useEffect, useState } from "react";
 import { bridge } from "../../bridge";
 import { isUnavailable } from "../../bridge/types";
 import type { ConnectorHealth, ConnectorView } from "../../bridge/lanes/l6";
 import { badgeText } from "./trustBadge";
+import { ConnectorReview, reviewable } from "./ConnectorReview";
+import type { McpIo } from "../mcpServers";
 
 const message = (e: unknown) => (e instanceof Error ? e.message : String(e));
 const muted = { fontSize: 12, color: "var(--tx-2)", lineHeight: 1.5 } as const;
@@ -82,6 +86,8 @@ export function ConnectorRow({
   error,
   onDisconnect,
   onSignIn,
+  onChanged,
+  io,
 }: {
   v: ConnectorView;
   busy: boolean;
@@ -89,6 +95,10 @@ export function ConnectorRow({
   onDisconnect: () => void;
   /** Absent: the row offers no sign-in (a surface that only lists). */
   onSignIn?: () => void;
+  /** Absent: the row offers no review of its saved server. Called after the server changed. */
+  onChanged?: () => void;
+  /** The MCP server commands (tests script it; the app uses the desktop invoke). */
+  io?: () => Promise<McpIo>;
 }) {
   const [confirming, setConfirming] = useState(false);
   const [health, setHealth] = useState<string | null>(null);
@@ -143,6 +153,7 @@ export function ConnectorRow({
           </button>
         </span>
       )}
+      {onChanged && reviewable(v) && <ConnectorReview v={v} io={io} onChanged={onChanged} />}
       {error && (
         <span role="alert" style={{ ...muted, color: "var(--warn)" }}>
           {error}
@@ -193,7 +204,7 @@ export function ConnectorRow({
   );
 }
 
-export function ConnectedTab() {
+export function ConnectedTab({ io }: { io?: () => Promise<McpIo> } = {}) {
   const [rows, setRows] = useState<ConnectorView[] | null>(null);
   const [loadError, setLoadError] = useState<string | null>(null);
   const [busy, setBusy] = useState<string | null>(null);
@@ -266,7 +277,7 @@ export function ConnectedTab() {
   return (
     <ul aria-label="Connected" style={{ margin: 0, padding: 0, display: "flex", flexDirection: "column", gap: 8 }}>
       {rows.map((v) => (
-        <ConnectorRow key={v.id} v={v} busy={busy === v.id} error={errors[v.id] || null} onDisconnect={() => void disconnect(v)} onSignIn={() => void signIn(v)} />
+        <ConnectorRow key={v.id} v={v} busy={busy === v.id} error={errors[v.id] || null} onDisconnect={() => void disconnect(v)} onSignIn={() => void signIn(v)} onChanged={() => void load()} io={io} />
       ))}
     </ul>
   );

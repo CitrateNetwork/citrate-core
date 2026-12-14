@@ -31,6 +31,9 @@ export interface McpServerView {
   allowWriteTools: boolean;
   enabled: boolean;
   needsReview: boolean;
+  /** L0-WP09p: the server signs in (core `ServerView.signs_in`): core's agent gateway checks it
+   *  and carries it to the agent, and the Hermes sidecar is never handed it. */
+  signsIn?: boolean;
 }
 
 export interface McpFieldError {

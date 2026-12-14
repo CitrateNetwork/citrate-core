@@ -375,24 +375,23 @@ pub fn sign_in_for(s: &StoredServer) -> Option<(&str, url::Url)> {
     Some((a.connector_id.as_str(), resource))
 }
 
-/// Why a server with a sign-in reference cannot be checked yet: the dry-run probe would need its
-/// upstream sign-in, which only L1's agent gateway can add. It stays "needs review" until then.
-pub const GATEWAY_CHECK_NEEDED: &str =
-    "Needs review: the check needs the agent gateway, which signs in to this server for the check and is not built yet";
+/// What a server with a sign-in reference is told to do next, where a note is shown before any
+/// check ran (a Marketplace install's stage). Its check is Core's own ([`signed_in_report`]):
+/// the agent gateway signs in to the server for it; the sidecar's probe holds no sign-in.
+pub const SIGN_IN_THEN_REVIEW: &str =
+    "Needs review: sign in to it under Connections, then check it and look over its tools before you turn it on";
 
 /// L6-WP10c: why a server whose sign-in reference names another URL (a file changed by hand, or
 /// a reference from before the URL was recorded) cannot be checked or enabled.
 pub const SIGN_IN_FOR_ANOTHER_URL: &str =
     "Needs review: its sign-in was made for another server address; remove it and add it again";
 
-/// L6-WP10: why `s` cannot be checked (so cannot be enabled) in this version, if it cannot.
+/// L6-WP10: why `s` cannot be checked (so cannot be enabled), if it cannot: its sign-in
+/// reference names another URL. A server whose reference names its own URL is checked by the
+/// agent gateway with that sign-in ([`signed_in_report`], [`ReviewGate::record_signed_in`]).
 pub fn review_blocked(s: &StoredServer) -> Option<&'static str> {
     s.auth.as_ref()?;
-    Some(if sign_in_for(s).is_some() {
-        GATEWAY_CHECK_NEEDED
-    } else {
-        SIGN_IN_FOR_ANOTHER_URL
-    })
+    sign_in_for(s).is_none().then_some(SIGN_IN_FOR_ANOTHER_URL)
 }
 
 /// Whether `name` is kept for a built-in server (the Marketplace picks another name).
@@ -490,6 +489,9 @@ pub struct ServerView {
     pub enabled: bool,
     /// Not enabled, or enabled under a review that no longer matches the entry.
     pub needs_review: bool,
+    /// The server signs in (a sign-in reference for its current URL): Core's agent gateway
+    /// checks and carries it, and the Hermes sidecar is never handed it.
+    pub signs_in: bool,
 }
 
 /// The runtime's per-tool annotation hints, as the server sent them.
@@ -906,6 +908,7 @@ fn view(s: &StoredServer) -> ServerView {
         allow_write_tools: s.allow_write_tools,
         enabled: s.enabled && review_matches(s),
         needs_review: !(s.enabled && review_matches(s)),
+        signs_in: sign_in_for(s).is_some(),
     }
 }
 
@@ -1126,10 +1129,28 @@ impl Default for ReviewGate {
 impl ReviewGate {
     /// Record a probe of `s`. Only a successful probe whose every tool is untrusted counts; any
     /// other result clears an earlier one.
+    ///
+    /// This is the sidecar's probe. A server with a sign-in reference never counts here: the
+    /// sidecar holds no sign-in, so its report says nothing about what the signed-in server
+    /// offers. Such a server is recorded by [`Self::record_signed_in`] only.
     pub fn record(&mut self, s: &StoredServer, r: &ProbeReport) {
-        // A server that signs in is checked only through the agent gateway (L6-WP10).
-        let good =
-            review_blocked(s).is_none() && r.ok && r.tools.iter().all(|t| t.trust == "untrusted");
+        let good = s.auth.is_none() && Self::clean(r);
+        self.keep(s, good);
+    }
+
+    /// Record the agent gateway's check of a server that signs in ([`signed_in_report`]). Counts
+    /// only for a server whose sign-in reference names its current URL, on a successful check
+    /// whose every tool is untrusted; any other result clears an earlier one.
+    pub fn record_signed_in(&mut self, s: &StoredServer, r: &ProbeReport) {
+        let good = sign_in_for(s).is_some() && Self::clean(r);
+        self.keep(s, good);
+    }
+
+    fn clean(r: &ProbeReport) -> bool {
+        r.ok && r.tools.iter().all(|t| t.trust == "untrusted")
+    }
+
+    fn keep(&mut self, s: &StoredServer, good: bool) {
         if good {
             self.probed.insert(s.name.clone(), fingerprint(s));
         } else {
@@ -1290,21 +1311,31 @@ pub fn runtime_entry_json(
     to_secret_json(&runtime_entry(s, &env))
 }
 
-/// The members' entries the sidecar may start: enabled, with a review that still matches.
+/// The members' entries that are turned on: enabled, with a review that still matches. The agent
+/// gateway carries the ones that sign in; the sidecar starts the rest ([`sidecar_servers`]).
 pub fn enabled_servers(reg: &Registry) -> impl Iterator<Item = &StoredServer> {
     reg.servers
         .iter()
         .filter(|s| s.enabled && review_matches(s))
 }
 
+/// The members' entries the Hermes sidecar may start: enabled, reviewed, and with no sign-in
+/// reference. A server that signs in is carried by Core's agent gateway only (it attaches the
+/// sign-in per request); the sidecar's own MCP client has no sign-in for it and is never told of
+/// it, whatever its reference says.
+pub fn sidecar_servers(reg: &Registry) -> impl Iterator<Item = &StoredServer> {
+    enabled_servers(reg).filter(|s| s.auth.is_none())
+}
+
 /// The allowlist the sidecar loads when it starts: `builtin` servers first, then every enabled
-/// entry whose review still matches, with env values from the keychain. `None` = no server at all.
+/// entry whose review still matches and that has no sign-in ([`sidecar_servers`]), with env
+/// values from the keychain. `None` = no server at all.
 pub fn runtime_allowlist_json(
     reg: &Registry,
     secrets: &dyn SecretStore,
     builtin: &[serde_json::Value],
 ) -> Result<Option<Zeroizing<String>>, String> {
-    let enabled: Vec<&StoredServer> = enabled_servers(reg).collect();
+    let enabled: Vec<&StoredServer> = sidecar_servers(reg).collect();
     if builtin.is_empty() && enabled.is_empty() {
         return Ok(None);
     }
@@ -1354,6 +1385,65 @@ pub fn command_line(command: &str, args: &[String]) -> String {
         .chain(args.iter().map(|a| quote_arg(a)))
         .collect::<Vec<_>>()
         .join(" ")
+}
+
+/// The review report of a server that signs in, from the agent gateway's check of it
+/// (`lanes::l1::connector_app::review_check`: one handshake and one `tools/list` Core makes with
+/// the sealed sign-in, to the server's saved address only). The same shape the sidecar's probe
+/// gives, so the review screen and the gate are one. Every tool is untrusted. `effective` is
+/// Core's own reading (the gateway's class for the tool), never the server's word for itself.
+/// Data source: the server's own answer, through L1.
+pub(crate) fn signed_in_report(
+    s: &StoredServer,
+    listing: Result<crate::lanes::l1::connector_tools::ReviewListing, String>,
+) -> ProbeReport {
+    let base = ProbeReport {
+        name: s.name.clone(),
+        transport: s.transport.clone(),
+        ok: false,
+        error: None,
+        protocol_version: None,
+        server_name: None,
+        server_version: None,
+        capabilities: None,
+        tools: Vec::new(),
+        tools_truncated: false,
+        allow_write_tools: s.allow_write_tools,
+    };
+    match listing {
+        Err(error) => ProbeReport {
+            error: Some(error),
+            ..base
+        },
+        Ok(l) => ProbeReport {
+            ok: true,
+            protocol_version: l.protocol_version,
+            server_name: l.server_name,
+            server_version: l.server_version,
+            tools_truncated: l.truncated,
+            tools: l
+                .tools
+                .into_iter()
+                .map(|t| ProbeTool {
+                    exposed_name: t.offered.then(|| format!("{}__{}", s.name, t.name)),
+                    name: t.name,
+                    description: t.description,
+                    annotations: t.hints,
+                    // What the gateway tells an agent about the tool (`tool_json`).
+                    effective: ProbeEffective {
+                        read_only: !t.write,
+                        destructive: t.write,
+                        idempotent: false,
+                        open_world: true,
+                    },
+                    trust: "untrusted".to_string(),
+                    offered: t.offered,
+                    skip_reason: t.skip_reason.map(str::to_string),
+                })
+                .collect(),
+            ..base
+        },
+    }
 }
 
 /// Build the review screen for `s` from its probe.
@@ -1634,6 +1724,30 @@ pub fn startup<R: tauri::Runtime>(app: &tauri::AppHandle<R>) {
     });
 }
 
+/// The Connections row (`mcp:<connectorId>`) of the server named `name`, when it signs in.
+fn row_of(reg: &Registry, name: &str) -> Option<String> {
+    let s = reg.servers.iter().find(|s| s.name == name)?;
+    sign_in_for(s).map(|(id, _)| format!("mcp:{id}"))
+}
+
+/// Say that a signed-in server was turned on or off, edited or removed: the Connections list is
+/// read again and the agent gateway drops the tool lists it kept (`l6:connectors-changed`, the
+/// event a sign-in and a disconnect emit). The payload is the row id and nothing else.
+fn rows_changed(app: &tauri::AppHandle, rows: impl IntoIterator<Item = String>) {
+    use tauri::Emitter as _;
+    let mut seen: Vec<String> = Vec::new();
+    for row in rows {
+        if seen.contains(&row) {
+            continue;
+        }
+        let _ = app.emit(
+            crate::lanes::l6::sign_in::CHANGED_EVENT,
+            serde_json::json!({ "connectorId": row }),
+        );
+        seen.push(row);
+    }
+}
+
 const NOT_RUNNING: &str =
     "Start Hermes to check a server: the check runs inside the agent sidecar, which is not running.";
 
@@ -1682,12 +1796,15 @@ fn mcp_server_save_sync(app: &tauri::AppHandle, input: ServerInput) -> Result<Sa
         });
     }
     let renamed_from = input.previous_name.clone().filter(|p| p != &input.name);
+    let saved_as = input.name.clone();
+    let before = row_of(&reg, input.previous_name.as_deref().unwrap_or(&input.name));
     match apply_save(&mut reg, input, st.secrets()) {
         Ok(effects) => {
             st.commit(&reg, &effects)?;
             if let Some(old) = renamed_from {
                 g.forget(&old);
             }
+            rows_changed(app, before.into_iter().chain(row_of(&reg, &saved_as)));
             Ok(SaveResult {
                 ok: true,
                 errors: Vec::new(),
@@ -1712,8 +1829,10 @@ pub async fn mcp_server_remove(
         let mut g = gate().lock().unwrap_or_else(|e| e.into_inner());
         let st = store(&app)?;
         let mut reg = st.load()?;
+        let row = row_of(&reg, &name);
         if let Some(effects) = apply_remove(&mut reg, &name) {
             st.commit(&reg, &effects)?;
+            rows_changed(&app, row);
         }
         g.forget(&name);
         Ok(views(&reg))
@@ -1733,13 +1852,20 @@ pub async fn mcp_server_disable(
         let mut reg = st.load()?;
         if apply_disable(&mut reg, &mut g, &name) {
             st.save(&reg)?;
+            rows_changed(&app, row_of(&reg, &name));
         }
         Ok(views(&reg))
     })
     .await
 }
 
-/// Check a server through the running sidecar's dry-run probe and build the review screen.
+/// Check a server and build the review screen. A server with no sign-in is checked through the
+/// running sidecar's dry-run probe. A server that signs in is checked by Core's agent gateway:
+/// one MCP handshake and one `tools/list` to its saved address with the sealed sign-in attached
+/// by Core (`lanes::l1::connector_app::review_check`); no token reaches the sidecar, an agent
+/// or the webview, and no tool is called.
+/// Data source: `mcp-servers.json`; the sidecar's probe report, or the server's own `tools/list`
+/// answer through L1 and L6's bearer seam.
 #[tauri::command]
 pub async fn mcp_server_review(
     app: tauri::AppHandle,
@@ -1760,6 +1886,23 @@ fn mcp_server_review_sync(app: &tauri::AppHandle, name: &str) -> Result<ReviewRe
     };
     if let Some(why) = review_blocked(&entry) {
         return Err(why.into());
+    }
+    // A server that signs in is checked by Core's agent gateway with that sign-in; the sidecar
+    // is not asked (it holds no sign-in) and need not be running.
+    if let Some(remote) = crate::lanes::l1::connector_app::remote_of(&entry) {
+        // The check can take up to a minute; the registry lock is not held meanwhile.
+        let listing = crate::lanes::l1::connector_app::review_check(app, &remote);
+        let report = signed_in_report(&entry, listing);
+        let mut g = gate().lock().unwrap_or_else(|e| e.into_inner());
+        let current = st.load()?.servers.into_iter().find(|s| s.name == name);
+        g.record_signed_in(&entry, &report);
+        return match current {
+            Some(cur) if fingerprint(&cur) == fingerprint(&entry) => Ok(ReviewResult {
+                errors: Vec::new(),
+                review: Some(review_view(&g, &cur, report)),
+            }),
+            _ => Err("the server changed while it was being checked; check it again".into()),
+        };
     }
     let mgr = crate::hermes::manager_for(app)?;
     if !mgr.is_running() {
@@ -1796,7 +1939,8 @@ fn mcp_server_review_sync(app: &tauri::AppHandle, name: &str) -> Result<ReviewRe
     }
 }
 
-/// Enable a reviewed server. Applies the next time Hermes starts.
+/// Enable a reviewed server. One with no sign-in applies the next time Hermes starts; one that
+/// signs in is carried by the agent gateway from now on (`l6:connectors-changed` is emitted).
 #[tauri::command]
 pub async fn mcp_server_enable(
     app: tauri::AppHandle,
@@ -1809,6 +1953,7 @@ pub async fn mcp_server_enable(
         let mut reg = st.load()?;
         apply_enable(&mut reg, &g, &name, &review_token)?;
         st.save(&reg)?;
+        rows_changed(&app, row_of(&reg, &name));
         Ok(views(&reg))
     })
     .await

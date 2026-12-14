@@ -643,3 +643,29 @@ l0-wp09v src-tauri/src/lanes/l1/node_write_gate_tests.rs
 l0-wp09v src-tauri/src/lanes/l6/characterization/mcp_servers_char_tests.rs
 l0-wp09v src-tauri/src/node_mcp.rs
 l0-wp09v docs/MCP_MARKETPLACE.md
+
+# L0-WP09p the review step of a signed-in remote server (lane CONN-REMOTE, 0.6.2; contract
+# SEAM-bearer_for section 14, left with no owner because it crosses L1 and L6). L1 gets the review
+# check (one MCP handshake and one tools/list Core makes through L6's bearer seam, uncached), its
+# app binding, and a gateway report that counts only the tools an agent is offered. L6's review
+# command calls that check for a server that signs in, its gate records it, the "gateway is not
+# built" sentence goes with its constant, the Connections row names its saved server and offers the
+# review and the turn-on, and the Hermes sidecar's server list leaves out every server that signs in.
+l0-wp09p src-tauri/src/hermes_mcp.rs
+l0-wp09p src-tauri/src/lanes/l1/connector_app.rs
+l0-wp09p src-tauri/src/lanes/l1/connector_tools.rs
+l0-wp09p src-tauri/src/lanes/l1/connector_tools_tests.rs
+l0-wp09p src-tauri/src/lanes/l6/connectors.rs
+l0-wp09p src-tauri/src/lanes/l6/connectors_tests.rs
+l0-wp09p src-tauri/src/lanes/l6/mcp_catalog/install.rs
+l0-wp09p src-tauri/src/lanes/l6/mcp_catalog/install_tests.rs
+l0-wp09p src-tauri/src/mcp_servers.rs
+l0-wp09p src-tauri/src/mcp_servers_tests.rs
+l0-wp09p src/bridge/lanes/l6.ts
+l0-wp09p src/surfaces/McpServersPanel.tsx
+l0-wp09p src/surfaces/marketplace/ConnectedTab.tsx
+l0-wp09p src/surfaces/marketplace/ConnectorReview.tsx
+l0-wp09p src/surfaces/marketplace/connectorReview.test.tsx
+l0-wp09p src/surfaces/mcpServers.ts
+l0-wp09p src-tauri/src/lanes/l6/sign_in.rs
+l0-wp09p src-tauri/src/lanes/l6/sign_in_tests.rs
