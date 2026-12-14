@@ -599,12 +599,21 @@ fn a_native_row_is_an_agent_tool_when_the_gateway_reports_its_tools() {
         &no_phase,
         &ready_all,
     );
-    let at = |id: &str| rows.iter().find(|r| r.id == id).expect("row").agent_tools.clone();
+    let at = |id: &str| {
+        rows.iter()
+            .find(|r| r.id == id)
+            .expect("row")
+            .agent_tools
+            .clone()
+    };
     let gh = at("native:github");
     assert!(gh.live && gh.count == 5 && gh.reason.is_none(), "{gh:?}");
     // The gateway's tools win over the chat-tools note: every harness has them.
     let sheets = at("native:gsheets");
-    assert!(sheets.live && sheets.count == 2 && sheets.reason.is_none(), "{sheets:?}");
+    assert!(
+        sheets.live && sheets.count == 2 && sheets.reason.is_none(),
+        "{sheets:?}"
+    );
     // Sealed, the seam would answer, but the gateway carries nothing for it.
     let notion = at("native:notion");
     assert!(!notion.live && notion.count == 0);
@@ -625,7 +634,11 @@ fn a_native_row_is_an_agent_tool_when_the_gateway_reports_its_tools() {
         &no_phase,
         &ready_all,
     );
-    let gh = &rows.iter().find(|r| r.id == "native:github").expect("row").agent_tools;
+    let gh = &rows
+        .iter()
+        .find(|r| r.id == "native:github")
+        .expect("row")
+        .agent_tools;
     assert!(!gh.live);
     assert_eq!(gh.reason.as_deref(), Some("GitHub answered HTTP 503"));
 }
