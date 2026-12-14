@@ -53,7 +53,10 @@ const refreshMock = vi.fn(async () => {
   authority.expired = false;
   return authority.claim;
 });
+/** How long the member spends in the browser before core seals the new session. */
+const BROWSER_MS = 1_000;
 const loginMock = vi.fn(async () => {
+  await new Promise((r) => setTimeout(r, BROWSER_MS));
   if (vault.locked) throw VAULT_LOCKED; // core cannot seal the new refresh token: fails closed
   authority.expired = false;
   authority.refreshError = null;
@@ -72,6 +75,7 @@ vi.mock("../../../bridge", () => ({
       userinfo: () => userinfoMock(),
       refresh: () => refreshMock(),
       login: () => loginMock(),
+      cancelLogin: async () => false,
       logout: () => logoutMock(),
     },
     custody: {
@@ -257,11 +261,13 @@ describe("core#1754: signing in again starts clean", () => {
     userinfoMock.mockClear();
     ensureUnlockedMock.mockClear();
     vault.locked = true; // the app sat on the prompt past the auto-lock window
-    await store.authLogin();
+    const login = store.authLogin();
+    await vi.advanceTimersByTimeAsync(0); // the ended session's wipe had settled: nothing to wait for
+    // Core is asked, and the unlock runs alongside (it is not waited for).
     expect(loginMock).toHaveBeenCalledTimes(1);
-    // The vault is unlocked before core is asked to seal the new session.
     expect(ensureUnlockedMock).toHaveBeenCalledTimes(1);
-    expect(ensureUnlockedMock.mock.invocationCallOrder[0]).toBeLessThan(loginMock.mock.invocationCallOrder[0]);
+    await vi.advanceTimersByTimeAsync(BROWSER_MS);
+    await login;
     expect(store.state.signedIn).toBe(true);
     expect(store.state.authEmail).toBe("m@example.invalid");
     expect(authResume.get()).toEqual({ authResume: "signedIn", ended: null });
@@ -286,8 +292,25 @@ describe("core#1754: signing in again starts clean", () => {
     await vi.advanceTimersByTimeAsync(0);
     expect(loginMock).not.toHaveBeenCalled(); // still wiping
     releaseWipe();
+    await vi.advanceTimersByTimeAsync(BROWSER_MS);
     await login;
     expect(loginMock).toHaveBeenCalledTimes(1);
     expect(store.state.signedIn).toBe(true);
+  });
+
+  it("Cancel during that wait ends the sign-in before core is asked", async () => {
+    const store = memberAtS2();
+    let releaseWipe: () => void = () => {};
+    logoutMock.mockImplementationOnce(() => new Promise<void>((r) => (releaseWipe = r)));
+    authority.expired = true;
+    authority.refreshError = DECLINED;
+    await store.authUserinfo().catch(() => {});
+    const login = store.authLogin();
+    const refused = expect(login).rejects.toThrow("auth: sign-in cancelled");
+    await store.cancelSignIn();
+    releaseWipe();
+    await refused;
+    expect(loginMock).not.toHaveBeenCalled();
+    expect(store.state.signedIn).toBe(false);
   });
 });
