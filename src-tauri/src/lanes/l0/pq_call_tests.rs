@@ -2445,14 +2445,17 @@ fn a_replacement_on_a_lower_nonce_is_refused_too() {
     let r = vec![Replaced {
         record: lost_call(&store, &member(), 600),
     }];
-    let n = |x: u8| {
-        let mut w = [0u8; 32];
-        w[31] = x;
+    // The record's own nonce, and its neighbours on either side.
+    let same = crate::lanes::l0::aa_userop::parse_word(&json!(r[0].record.nonce), "nonce")
+        .expect("the record's nonce");
+    let step = |by: i8| {
+        let mut w = same;
+        w[31] = w[31].wrapping_add_signed(by);
         w
     };
-    assert!(nonce_still_free(&n(5), &r).is_ok());
-    assert!(nonce_still_free(&n(6), &r).is_err());
-    let low = nonce_still_free(&n(4), &r).expect_err("a lower nonce is refused");
+    assert!(nonce_still_free(&same, &r).is_ok());
+    assert!(nonce_still_free(&step(1), &r).is_err());
+    let low = nonce_still_free(&step(-1), &r).expect_err("a lower nonce is refused");
     assert!(low.message.contains("Nothing new was signed or sent"));
     assert!(!low.message.contains("was included"));
 }
