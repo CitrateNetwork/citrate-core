@@ -211,6 +211,8 @@ function importLegacyOnce(): Promise<void> {
 
 /** Read a group's sealed history once per session into memory (the newest 500). */
 async function loadSealedHistory(groupId: string): Promise<void> {
+  // L4-WP08g: closed: the store would refuse, and its refusal is not a note for the member.
+  if (!historyOpen) return;
   const epoch = historyEpoch;
   await importLegacyOnce();
   if (epoch !== historyEpoch || groupsSlice.get().historyLoaded[groupId]) return;
@@ -233,7 +235,9 @@ async function loadSealedHistory(groupId: string): Promise<void> {
 // ------------------------------------------------------------------ L4-WP08g
 // The history is closed from the start of sign-out until a member's claim at the next sign-in
 // succeeded: no relay read (a drain takes messages off the relay, so reading them with nowhere to
-// keep them would lose them), nothing kept in memory, nothing sealed, nothing sent.
+// keep them would lose them), nothing kept in memory, nothing sealed, nothing sent through this
+// slice (the social binding broadcast in store.ts and slices/cluster.ts send on their own; they
+// keep and seal nothing).
 //
 // The module starts open: the browser preview and the unit suites have no sealed store and no
 // sign-in. In the desktop app the first signed-in state is folded by `applyAuthStatus`, which
@@ -272,15 +276,16 @@ export async function beginGroupHistoryRemoval(): Promise<void> {
   }
 }
 
-/** The session did not end: nothing is owed and the history is open again. A record that could
- *  not be removed rejects and leaves the history closed. */
+/** The session did not end: the records this sign-out wrote are cleared (one owed since an
+ *  earlier sign-out stays owed). The slice stays closed: the caller claims the history again for
+ *  the member, and the store's answer to that claim is what opens it, so the slice and the store
+ *  never disagree. A record that could not be removed rejects. */
 export async function cancelGroupHistoryRemoval(): Promise<void> {
   try {
     await bridge.conversations.historyRemovalCancel();
   } catch (e) {
     if (!noSealedStore(e)) throw e;
   }
-  historyOpen = true;
 }
 
 /** The app start: finish a removal that is owed. True when one was owed and is now done. */
@@ -325,6 +330,8 @@ export async function claimGroupHistory(member: string): Promise<HistoryClaim> {
   historyOpen = true;
   const selected = groupsSlice.get().selectedId;
   if (selected) void selectGroup(selected);
+  // The list's histories that were not read while closed.
+  void Promise.all(groupsSlice.get().groups.map((g) => loadSealedHistory(g.id)));
   return claim;
 }
 

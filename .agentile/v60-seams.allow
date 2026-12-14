@@ -643,6 +643,30 @@ l0-wp09v src-tauri/src/lanes/l1/node_write_gate_tests.rs
 l0-wp09v src-tauri/src/lanes/l6/characterization/mcp_servers_char_tests.rs
 l0-wp09v src-tauri/src/node_mcp.rs
 l0-wp09v docs/MCP_MARKETPLACE.md
+# pr-1758 (0.6.2, owner ask 2026-12-13): chat reads newest at the bottom on every chat surface; one
+# shared follow hook and Jump to latest control (Groups chat, Hermes and ACP chat, Journal rail).
+pr-1758 ci/characterization.d/l4.json
+pr-1758 src/components/AgentChat.tsx
+pr-1758 src/components/agentChatCharacterize.test.tsx
+pr-1758 src/components/agentChatLayout.test.tsx
+pr-1758 src/components/chatBubbles.css
+pr-1758 src/components/chatLayout.test.ts
+pr-1758 src/components/chatLayout.ts
+pr-1758 src/components/chatLayoutFollow.test.tsx
+pr-1758 src/components/chatLayoutFollow.tsx
+pr-1758 src/fl/__snapshots__/groupRoundCardsFlagOff.test.tsx.snap
+pr-1758 src/fl/groupRoundCardsFlagOff.test.tsx
+pr-1758 src/shell/actions/l1/turn.ts
+pr-1758 src/surfaces/Journal.tsx
+pr-1758 src/surfaces/groups/GroupChat.tsx
+pr-1758 src/surfaces/groups/groupCharacterize.test.tsx
+pr-1758 src/surfaces/groups/groupOrder.test.tsx
+pr-1758 src/surfaces/groups/groupThreadView.test.ts
+pr-1758 src/surfaces/groups/groupThreadView.ts
+pr-1758 src/surfaces/groups/groups.css
+pr-1758 src/surfaces/groupsHonesty.test.tsx
+pr-1758 src/surfaces/journalChatFollow.test.tsx
+pr-1758 docs/adr/ADR-2026-12-14-chat-newest-at-bottom-test-renames.md
 
 # L0-WP09i (LASTWORK-REVIEW F-22, SCOPE-INVENTORY F-17; replaces #1408): the release/flags.json rows
 # HERMES_ACP_PARITY (L1, sign-off required), MARKETPLACE_INSTALL (L6-WP10) and WEBHOOKS (L6-WP17d)
@@ -651,3 +675,8 @@ l0-wp09v docs/MCP_MARKETPLACE.md
 l0-wp09i src-tauri/src/lanes/l1/acp_chat.rs
 l0-wp09i src-tauri/src/lanes/l6/mcp_catalog/install.rs
 l0-wp09i src-tauri/src/lanes/l6/webhooks/events.rs
+
+# L0-WP09n (0.6.2 hardening): the built-in agent's node token keeps its full scope only for its first holder; the Hermes start path mints it fresh.
+l0-wp09n src-tauri/src/hermes.rs
+l0-wp09n src-tauri/src/hermes_mcp.rs
+l0-wp09n src-tauri/src/node_mcp.rs

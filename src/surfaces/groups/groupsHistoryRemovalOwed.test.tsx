@@ -17,6 +17,7 @@ import {
   claimGroupHistory,
   groupHistoryOpen,
   groupsSlice,
+  refreshGroups,
   reloadMessages,
   selectGroup,
   sendMessageTo,
@@ -60,6 +61,9 @@ beforeEach(async () => {
   claim = vi.spyOn(bridge.conversations, "historyClaim").mockResolvedValue("kept");
   // Every test starts with the history open for a signed-in member.
   await claimGroupHistory("sub-a");
+  // The claim reads the list's histories as it opens; let that land, then start clean.
+  await flush();
+  fresh();
   claim.mockClear();
   load.mockClear();
   drain.mockClear();
@@ -145,6 +149,10 @@ describe("L4-WP08g: the history is closed from the start of sign-out", () => {
     await beginGroupHistoryRemoval();
     await cancelGroupHistoryRemoval();
     expect(cancel).toHaveBeenCalledTimes(1);
+    // Second review round: calling the removal off does not open the slice by itself; the member's
+    // claim does, so the slice and the store agree.
+    expect(groupHistoryOpen()).toBe(false);
+    await claimGroupHistory("sub-a");
     expect(groupHistoryOpen()).toBe(true);
     drain.mockResolvedValue([msg("rx1", "back to normal", 10)]);
     await reloadMessages(G1);
@@ -236,6 +244,31 @@ describe("L4-WP08g: a member claims the history at sign-in", () => {
     claim.mockRejectedValue(noStore("historyClaim"));
     await expect(claimGroupHistory("sub-a")).resolves.toBe("kept");
     expect(groupHistoryOpen()).toBe(true);
+  });
+});
+
+describe("L4-WP08g, second review round", () => {
+  it("calling_a_removal_off_never_opens_the_slice_while_the_store_still_owes_one", async () => {
+    await beginGroupHistoryRemoval();
+    await cancelGroupHistoryRemoval();
+    // The store answers the claim: a removal owed since an earlier sign-out could not be finished.
+    claim.mockRejectedValue(new Error("group history on this device is waiting to be removed"));
+    await expect(claimGroupHistory("sub-a")).rejects.toThrow("waiting to be removed");
+    expect(groupHistoryOpen()).toBe(false);
+    drain.mockResolvedValue([msg("rx1", "must stay on the relay", 10)]);
+    await reloadMessages(G1);
+    expect(drain).not.toHaveBeenCalled();
+    expect(append).not.toHaveBeenCalled();
+  });
+
+  it("the_group_list_reads_no_sealed_history_while_closed_and_leaves_no_note", async () => {
+    vi.spyOn(bridge.groups, "list").mockResolvedValue([GROUP]);
+    load.mockRejectedValue(new Error("group history on this device is closed until a member is signed in"));
+    await beginGroupHistoryRemoval();
+    await refreshGroups();
+    await flush();
+    expect(load).not.toHaveBeenCalled();
+    expect(groupsSlice.get().historyNote).toBeNull();
   });
 });
 
