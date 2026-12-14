@@ -8,16 +8,17 @@
 //     the ceremony (Rule 3: the wallet signs). CONNECT-S3 repositions it to its REAL job — a verified
 //     handle is your FACE to people you share a group with, and the reachability for invite-by-@handle.
 //     It is NOT a friend/follower import (X/Discord OAuth doesn't expose that) and the copy says so.
-//   • MCP servers — WIRED via bridge.connections (GitHub / Google Drive / Notion over OAuth PKCE;
-//     tokens sealed in the OS keyring), the same seam Settings uses. Real connect/disconnect state.
-//     L6-WP01: a connected row is an agent tool only when the MCP gateway report says so
-//     (marketplace/agentTools.ts); this build has no gateway, so no row claims one.
+//   • Accounts and services — L6-WP20c: the one list of every connection, from core's
+//     `connectors_list` (marketplace/ConnectedTab.tsx): GitHub, Notion, Google Drive, Sheets and
+//     Calendar (native OAuth), and the working-set MCP servers (Notion, Linear, Asana, HubSpot,
+//     Slack, GitHub). Each row signs in and disconnects through core, and says "Connected" only
+//     when the agent can use it; otherwise it says what is missing. No row is built here.
 //     The member's own servers are added in the one editor, Hermes › Controls › MCP.
 //   • Foundational models — routes to the real Models + Settings surfaces (no duplicate wiring).
-//   • SaaS tools — Linear opens its Marketplace entry (its own MCP server, L6-WP14); Gmail is a
-//     disabled row that says so until L6-WP15; Slack has no verified connector, so no row.
-//   • Webhooks — L6-WP17a: endpoints saved by core with keychain signing secrets
-//     (marketplace/WebhooksSection.tsx); events are not sent until WP17b, and the section says so.
+//   • Not available yet — Gmail is a disabled row that says so until L6-WP15 (it waits on
+//     Google's review of the mail scope).
+//   • Webhooks — L6-WP17: endpoints saved by core with keychain signing secrets
+//     (marketplace/WebhooksSection.tsx).
 //
 // The companion runbook (docs/CONNECTIONS_RUNBOOK.md) is the buildable checklist for turning every
 // "pending backend" row here into a real connection.
@@ -25,8 +26,8 @@
 import { useEffect, useState } from "react";
 import { SurfaceProps } from "./shared";
 import { bridge } from "../bridge";
-import type { ConnectionInfo, LinkedIdentity, SocialNetwork, SocialVisibility } from "../bridge/domains";
-import { agentToolsFor, connectedLabel, gatewayReport } from "./marketplace/agentTools";
+import type { LinkedIdentity, SocialNetwork, SocialVisibility } from "../bridge/domains";
+import { ConnectedTab } from "./marketplace/ConnectedTab";
 import { WebhooksSection } from "./marketplace/WebhooksSection";
 import { flag } from "../shell/flags";
 
@@ -42,43 +43,16 @@ const SOCIALS: { id: SocialNetwork; name: string; glyph: string; sub: string }[]
 // lanes/l6/social_assertion.rs), which ships behind the connections v2 flag; off, its row says so.
 const relayOff = (id: SocialNetwork) => id === "linkedin" && !flag("CONNECTIONS_V2");
 
-const MCP_LABEL: Record<string, { name: string; scope: string }> = {
-  github: { name: "GitHub", scope: "repos, issues and actions" },
-  gdrive: { name: "Google Drive", scope: "files in your Drive" },
-  notion: { name: "Notion", scope: "pages and databases" },
-};
-
-// L6-WP14: Slack and Linear are not placeholders. Linear connects through its own MCP server (a
-// pinned, verified brand row), so its row opens Marketplace › MCP servers. Slack's MCP server needs
-// a publisher approval first (L6-WP07 matrix), so Slack has no row until a verified connector
-// exists. Gmail stays an honest placeholder until L6-WP15.
+// L6-WP20c: Slack and Linear are rows of the one list (core offers their MCP servers for sign-in).
+// Gmail stays an honest placeholder until L6-WP15.
 const SAAS: { id: string; name: string; scope: string }[] = [
   { id: "gmail", name: "Gmail", scope: "read + draft (never send without approval)" },
 ];
 
-// L6-WP01: the honest agent-tool state of a connected row, from the MCP gateway report.
-function AgentToolNote({ service }: { service: string }) {
-  const state = agentToolsFor(gatewayReport(), service);
-  return (
-    <span className="mono" title={state.reason ?? undefined} style={{ fontSize: 9.5, color: state.live ? "var(--ok)" : "var(--tx-3)" }}>
-      {connectedLabel(state)}
-    </span>
-  );
-}
-
 export function Connections({ store }: SurfaceProps) {
-  const [mcp, setMcp] = useState<ConnectionInfo[]>([]);
-  const [mcpBusy, setMcpBusy] = useState<string | null>(null);
   const [links, setLinks] = useState<LinkedIdentity[]>([]);
   const [linkBusy, setLinkBusy] = useState<string | null>(null);
 
-  const loadMcp = async () => {
-    try {
-      setMcp(await bridge.connections.status());
-    } catch {
-      /* honest-empty: connections seam unavailable in this build */
-    }
-  };
   const loadSocial = async () => {
     try {
       setLinks(await bridge.social.status());
@@ -87,25 +61,8 @@ export function Connections({ store }: SurfaceProps) {
     }
   };
   useEffect(() => {
-    void loadMcp();
     void loadSocial();
   }, []);
-
-  const toggleMcp = async (svc: string, connected: boolean) => {
-    setMcpBusy(svc);
-    try {
-      if (connected) await bridge.connections.disconnect(svc);
-      else await bridge.connections.start(svc);
-    } catch (e) {
-      // L6-WP05: a disconnect whose provider revoke failed still removed the token here; the
-      // message says so, and the reload below shows the row disconnected.
-      const msg = e instanceof Error ? e.message : String(e);
-      store.toast(msg.startsWith("Disconnected on this device") ? msg : "Couldn't update the connection: " + msg);
-    } finally {
-      await loadMcp();
-      setMcpBusy(null);
-    }
-  };
 
   // Social identity — wired to bridge.social (ADR-2026-08-30). start() runs the OAuth ownership
   // proof (desktop); the wallet-signed IdentityBinding that makes it "verified" is the follow-up
@@ -143,14 +100,6 @@ export function Connections({ store }: SurfaceProps) {
       store.toast(e instanceof Error ? e.message : String(e));
     }
   };
-
-  // HUP-S10.2: Google Sheets + Calendar are listed in Settings > Connections (with their setup state).
-  const known = new Set([...Object.keys(MCP_LABEL), "gsheets", "gcal"]);
-  const mcpRows = Object.keys(MCP_LABEL).map((id) => {
-    const info = mcp.find((c) => c.service === id);
-    return { id, ...MCP_LABEL[id], connected: !!info?.connected };
-  });
-  const extraMcp = mcp.filter((c) => !known.has(c.service));
 
   const Section = ({ title, flag, children }: { title: string; flag?: string; children: React.ReactNode }) => (
     <div style={{ display: "flex", flexDirection: "column", gap: 12 }}>
@@ -237,31 +186,14 @@ export function Connections({ store }: SurfaceProps) {
         </p>
       </Section>
 
-      {/* ---- MCP servers (WIRED via bridge.connections) ---- */}
-      <Section title="MCP servers">
+      {/* ---- Accounts and services (L6-WP20c: the one list, from core's connectors_list) ---- */}
+      <Section title="Accounts and services">
+        <p data-testid="connections-meaning" style={{ fontSize: 12.5, lineHeight: 1.65, color: "var(--tx-2)", margin: "-2px 0 2px" }}>
+          A row says <strong>Connected</strong> only when your agent can use it. <strong>Signed in</strong> means the sign-in is saved on this
+          computer and the row says what is still missing.
+        </p>
+        <ConnectedTab />
         <div className="surface" style={{ display: "flex", flexDirection: "column" }}>
-          {mcpRows.map((mc) => (
-            <div key={mc.id} style={{ display: "flex", alignItems: "center", gap: 12, padding: "12px 16px", borderBottom: "1px solid var(--line-1)" }}>
-              <span style={{ flex: 1, minWidth: 0 }}>
-                <span style={{ display: "block", fontSize: 13, fontWeight: 500 }}>{mc.name}</span>
-                <span className="mono" style={{ display: "block", fontSize: 10, color: "var(--tx-3)", marginTop: 2 }}>{mc.scope}</span>
-              </span>
-              {mc.connected && <AgentToolNote service={mc.id} />}
-              <button className="btn btn-ghost btn-sm" disabled={mcpBusy === mc.id} onClick={() => void toggleMcp(mc.id, mc.connected)}>
-                {mcpBusy === mc.id ? "…" : mc.connected ? "Disconnect" : "Connect"}
-              </button>
-            </div>
-          ))}
-          {extraMcp.map((c) => (
-            <div key={c.service} style={{ display: "flex", alignItems: "center", gap: 12, padding: "12px 16px", borderBottom: "1px solid var(--line-1)" }}>
-              <span style={{ flex: 1, minWidth: 0 }}>
-                <span style={{ display: "block", fontSize: 13, fontWeight: 500 }}>{c.service}</span>
-                <span className="mono" style={{ display: "block", fontSize: 10, color: "var(--tx-3)", marginTop: 2 }}>{c.scope ?? "connected service"}</span>
-              </span>
-              {c.connected && <AgentToolNote service={c.service} />}
-              <button className="btn btn-ghost btn-sm" disabled={mcpBusy === c.service} onClick={() => void toggleMcp(c.service, c.connected)}>{c.connected ? "Disconnect" : "Connect"}</button>
-            </div>
-          ))}
           {/* Your own MCP servers are saved by the one editor in Hermes › Controls › MCP
               (McpServersPanel, mcp_server_save), so this row routes there instead of a second form. */}
           <div style={{ display: "flex", gap: 10, padding: "12px 16px", alignItems: "center" }}>
@@ -275,7 +207,7 @@ export function Connections({ store }: SurfaceProps) {
           </div>
         </div>
         <p className="mono" style={{ fontSize: 10, color: "var(--tx-3)", margin: 0, lineHeight: 1.6 }}>
-          OAuth runs on a loopback PKCE flow · tokens are sealed on this computer in your OS keyring, never in the app · these connections are not agent tools yet; your agent can use Google Sheets and Google Calendar today, through its chat tools
+          sign-in runs in your browser with PKCE · tokens are sealed on this computer and never reach this window · your agent can use Google Sheets and Google Calendar today, through its chat tools · until Google verifies the app, only accounts on its test list can connect a Google service
         </p>
       </Section>
 
@@ -300,19 +232,9 @@ export function Connections({ store }: SurfaceProps) {
         </div>
       </Section>
 
-      {/* ---- SaaS tools (NOT WIRED) ---- */}
-      <Section title="SaaS tools" flag="pending backend">
+      {/* ---- Not available yet (Gmail, until L6-WP15) ---- */}
+      <Section title="Not available yet" flag="pending backend">
         <div className="surface" style={{ display: "flex", flexDirection: "column" }}>
-          <div data-testid="saas-google-note" style={{ padding: "12px 16px", borderBottom: "1px solid var(--line-1)", fontSize: 12, color: "var(--tx-2)", lineHeight: 1.5 }}>
-            Google Calendar and Google Sheets connect in Settings, Connections. Until Google verifies the app, only accounts on its test list can connect.
-          </div>
-          <div data-saas-row="linear" style={{ display: "flex", alignItems: "center", gap: 12, padding: "12px 16px", borderBottom: "1px solid var(--line-1)" }}>
-            <span style={{ flex: 1, minWidth: 0 }}>
-              <span style={{ display: "block", fontSize: 13, fontWeight: 500 }}>Linear</span>
-              <span className="mono" style={{ display: "block", fontSize: 10, color: "var(--tx-3)", marginTop: 2 }}>issues, projects and comments, read-only, through Linear's own MCP server</span>
-            </span>
-            <a href="#/marketplace/mcp" data-testid="saas-linear-marketplace" onClick={(e) => { e.preventDefault(); store.go("marketplace/mcp"); }} className="mono" style={{ fontSize: 10.5, color: "var(--accent-text)", textDecoration: "none" }}>See it in Marketplace › MCP servers →</a>
-          </div>
           {SAAS.map((sa) => (
             <div key={sa.id} style={{ display: "flex", alignItems: "center", gap: 12, padding: "12px 16px", borderBottom: "1px solid var(--line-1)" }}>
               <span style={{ flex: 1, minWidth: 0 }}>
