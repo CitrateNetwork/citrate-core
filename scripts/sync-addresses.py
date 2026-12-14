@@ -115,7 +115,7 @@ TOK1B_REQUIRED = [
     "PQAccount",
     "EntryPoint",
     "ModelRegistry",
-    # L0-WP26b: the node grant and validator bond, keyed by MemberSBTv2 token id. The Wallet and
+    # L0-WP27b: the node grant and validator bond, keyed by MemberSBTv2 token id. The Wallet and
     # Node pages read it (src-tauri/src/lanes/l0/node_grant.rs). A block-0 contract of every TOK1B
     # book; without it the app could only say "cannot read a node grant".
     "NodeGrantPool",
