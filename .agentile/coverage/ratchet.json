@@ -1,27 +1,27 @@
 {
   "version": 1,
-  "rev": "57da5f15f009dc35f534d8b278bbd6db9a6dcc09",
-  "measured": "2026-11-30T08:10:32Z",
+  "rev": "0caa45ac4a24be2fd4f97a8680bb4e764f8fa15b",
+  "measured": "2026-12-14T00:52:06Z",
   "tests": {
     "rust": {
-      "passed": 5554,
-      "ignored": 30
+      "passed": 6505,
+      "ignored": 33
     },
     "vitest": {
-      "passed": 7918,
-      "skipped": 38
+      "passed": 9074,
+      "skipped": 46
     }
   },
   "specs": {
     "tla": 17,
-    "tlc_configs_in_ci": 156
+    "tlc_configs_in_ci": 193
   },
   "tripwires": {
     "registered": 887,
-    "ci_steps": 22
+    "ci_steps": 23
   },
   "frontmatter": {
-    "docs": 277,
-    "with": 277
+    "docs": 293,
+    "with": 293
   }
 }
