@@ -16,7 +16,8 @@ fn stack() -> AaStack {
     }
 }
 
-fn mint(tag: u8, age: Duration) -> PendingMint {
+/// A prepared mint that was made `age` before `now`.
+fn mint(tag: u8, now: Instant, age: Duration) -> PendingMint {
     let config = member_config([tag; 32], [0x77; 20]).expect("config");
     PendingMint {
         op: UserOp {
@@ -40,37 +41,72 @@ fn mint(tag: u8, age: Duration) -> PendingMint {
             factory_data: vec![],
         },
         stack: stack(),
-        created: Instant::now()
-            .checked_sub(age)
-            .expect("monotonic clock far enough from boot"),
+        created: now - age,
     }
 }
 
-// One test drives the shared book in order (it is process-global, like the ceremony's).
+/// A moment far enough from the clock's start to make mints older than the approval window. The
+/// rules take the moment as an argument, so no test waits and none reads the process's book.
+fn later() -> Instant {
+    Instant::now() + PENDING_TTL + PENDING_TTL
+}
+
+// Each test drives a book of its own at a moment of its own: the process's book (`PENDING`) is
+// shared by every thread of the test run and holds at most MAX_PENDING mints, so two tests that
+// used it could drop each other's entries.
 #[test]
 fn the_pending_book_consumes_once_expires_and_caps() {
-    *PENDING.lock().expect("lock") = None;
+    let now = later();
+    let mut book = HashMap::new();
 
     // Held, then taken exactly once.
-    hold("a".into(), mint(1, Duration::ZERO)).expect("hold");
-    assert_eq!(take("a").expect("first take").hash, [1; 32]);
-    assert!(matches!(take("a"), Err(e) if e.contains("no longer pending")));
-    assert!(take("never").is_err());
+    hold_in(&mut book, "a".into(), mint(1, now, Duration::ZERO), now);
+    assert_eq!(take_in(&mut book, "a", now).expect("first take").hash, [1; 32]);
+    assert!(matches!(take_in(&mut book, "a", now), Err(e) if e.contains("no longer pending")));
+    assert!(take_in(&mut book, "never", now).is_err());
 
     // An expired one is refused (and nothing is sent).
-    hold("old".into(), mint(2, PENDING_TTL + Duration::from_secs(1))).expect("hold");
-    assert!(matches!(take("old"), Err(e) if e.contains("expired")));
+    hold_in(
+        &mut book,
+        "old".into(),
+        mint(2, now, PENDING_TTL + Duration::from_secs(1)),
+        now,
+    );
+    assert!(matches!(take_in(&mut book, "old", now), Err(e) if e.contains("expired")));
 
     // The cap drops the oldest.
-    hold("x".into(), mint(3, Duration::from_secs(30))).expect("hold");
-    hold("y".into(), mint(4, Duration::from_secs(20))).expect("hold");
-    hold("z".into(), mint(5, Duration::from_secs(10))).expect("hold");
-    assert!(take("x").is_err(), "the oldest was dropped at the cap");
-    assert_eq!(take("y").expect("y").hash, [4; 32]);
-    assert_eq!(take("z").expect("z").hash, [5; 32]);
+    hold_in(&mut book, "x".into(), mint(3, now, Duration::from_secs(30)), now);
+    hold_in(&mut book, "y".into(), mint(4, now, Duration::from_secs(20)), now);
+    hold_in(&mut book, "z".into(), mint(5, now, Duration::from_secs(10)), now);
+    assert!(
+        take_in(&mut book, "x", now).is_err(),
+        "the oldest was dropped at the cap"
+    );
+    assert_eq!(take_in(&mut book, "y", now).expect("y").hash, [4; 32]);
+    assert_eq!(take_in(&mut book, "z", now).expect("z").hash, [5; 32]);
+    assert!(book.is_empty());
+}
 
-    // Cancel is a take that ignores the outcome.
-    *PENDING.lock().expect("lock") = None;
+/// Holding drops what has already expired, so an expired mint never counts toward the cap.
+#[test]
+fn an_expired_mint_makes_room_instead_of_pushing_out_a_live_one() {
+    let now = later();
+    let mut book = HashMap::new();
+    hold_in(&mut book, "live".into(), mint(1, now, Duration::from_secs(5)), now);
+    hold_in(&mut book, "stale".into(), mint(2, now, PENDING_TTL), now);
+    hold_in(&mut book, "new".into(), mint(3, now, Duration::ZERO), now);
+    assert!(take_in(&mut book, "stale", now).is_err());
+    assert_eq!(take_in(&mut book, "live", now).expect("live").hash, [1; 32]);
+    assert_eq!(take_in(&mut book, "new", now).expect("new").hash, [3; 32]);
+}
+
+/// The commands' own book: what is held is taken once, under an id no other test uses.
+#[test]
+fn the_process_book_holds_and_takes_through_the_same_rules() {
+    let id = "the_process_book_holds_and_takes_through_the_same_rules";
+    hold(id.into(), mint(9, Instant::now(), Duration::ZERO)).expect("hold");
+    assert_eq!(take(id).expect("take").hash, [9; 32]);
+    assert!(matches!(take(id), Err(e) if e.contains("no longer pending")));
 }
 
 // ------------------------------------------------------------------ identity binding (bundler#25)
@@ -202,13 +238,30 @@ fn the_pq_mint_reads_the_chain_through_the_active_profiles_rpc() {
 /// signed) instead of by the gate or the EntryPoint.
 #[test]
 fn a_prepared_mint_expires_a_minute_before_the_sponsors_signature() {
-    *PENDING.lock().expect("lock") = None;
-    hold("fresh".into(), mint(6, Duration::from_secs(530))).expect("hold");
-    assert!(take("fresh").is_ok(), "530 s old: still approvable");
-    hold("late".into(), mint(7, Duration::from_secs(545))).expect("hold");
-    let e = take("late").err().expect("545 s old: expired");
+    let now = later();
+    let mut book = HashMap::new();
+    hold_in(
+        &mut book,
+        "fresh".into(),
+        mint(6, now, Duration::from_secs(530)),
+        now,
+    );
+    assert!(
+        take_in(&mut book, "fresh", now).is_ok(),
+        "530 s old: still approvable"
+    );
+    // Held 5 s before the window ends, approved 10 s later.
+    hold_in(
+        &mut book,
+        "late".into(),
+        mint(7, now, Duration::from_secs(535)),
+        now,
+    );
+    let e = take_in(&mut book, "late", now + Duration::from_secs(10))
+        .err()
+        .expect("545 s old: expired");
     assert!(e.contains("expired"), "{e}");
-    *PENDING.lock().expect("lock") = None;
+    assert_eq!(PENDING_TTL, Duration::from_secs(SPONSOR_VALIDITY_SECS - 60));
 }
 
 /// After the op was handed to the bundler, a transport failure does not say nothing is on chain:
@@ -224,7 +277,7 @@ fn a_lost_send_answer_never_claims_nothing_is_on_chain() {
         AaError::Http(Service::Bundler, 502),
         AaError::BadResponse(Service::Bundler, "not json".into()),
     ] {
-        let text = send_error(e, &hash);
+        let text = send_error(e, &hash).message;
         assert!(!text.contains("Nothing is on chain"), "{text}");
         assert!(text.contains("may have been accepted"), "{text}");
         assert!(text.contains(&hx), "{text}");
@@ -237,7 +290,8 @@ fn a_lost_send_answer_never_claims_nothing_is_on_chain() {
             retry_after_sec: None,
         },
         &hash,
-    );
+    )
+    .message;
     assert!(refused.contains("Nothing is on chain"), "{refused}");
 }
 
@@ -286,4 +340,66 @@ fn the_mint_commands_never_put_a_service_code_in_the_members_sentence() {
         !src.contains(&[".expl", "ain()"].concat()),
         "a mint error is built from the sentence-and-code form"
     );
+}
+
+/// The service's own code and text travel with the sentence as its detail (the card records it
+/// in the diagnostics ring), and the gate's "lost the bundler behind it" answer is not a refusal.
+#[test]
+fn a_mint_refusal_carries_the_service_code_as_its_detail() {
+    use crate::lanes::l0::aa_client::Service;
+    let hash = [0xcd; 32];
+    let refused = send_error(
+        AaError::Rpc {
+            service: Service::Bundler,
+            code: -32521,
+            message: "the op's inner call reverts in simulation".into(),
+            retry_after_sec: None,
+        },
+        &hash,
+    );
+    assert_eq!(
+        refused.detail.as_deref(),
+        Some("bundler: -32521 the op's inner call reverts in simulation")
+    );
+    let upstream = send_error(
+        AaError::Rpc {
+            service: Service::Bundler,
+            code: -32003,
+            message: "upstream unreachable".into(),
+            retry_after_sec: None,
+        },
+        &hash,
+    );
+    assert!(!upstream.message.contains("Nothing is on chain"), "{upstream}");
+    assert!(upstream.message.contains("may have been accepted"), "{upstream}");
+
+    let unread = status_error(AaError::BadResponse(Service::Bundler, "not json".into()));
+    assert!(unread.message.contains("could not read the mint's status"), "{unread}");
+    assert!(unread.message.contains("says nothing about the mint itself"), "{unread}");
+    assert!(!unread.message.contains("not json"), "{unread}");
+    assert_eq!(unread.detail.as_deref(), Some("bundler: unreadable answer: not json"));
+}
+
+/// A sent mint tells the card when the sponsor's approval ends (the first 6 bytes of the
+/// paymaster data), so the card can say when the operation can no longer be included.
+#[test]
+fn a_sent_mint_carries_the_sponsor_approvals_end() {
+    use crate::lanes::l0::aa_userop::PaymasterFields;
+    let mut m = mint(8, Instant::now(), Duration::ZERO);
+    assert_eq!(sponsor_valid_until(&m.op), 0, "no paymaster data: not read");
+    let mut data = vec![0x00, 0x00, 0x6b, 0x49, 0xd2, 0x00];
+    data.extend_from_slice(&[0u8; 6]);
+    m.op.paymaster = Some(PaymasterFields {
+        address: [0x9a; 20],
+        verification_gas_limit: 1,
+        post_op_gas_limit: 0,
+        data,
+    });
+    assert_eq!(sponsor_valid_until(&m.op), 0x6b49_d200);
+    let sent = serde_json::to_value(PqMintSent {
+        user_op_hash: "0xcd".into(),
+        valid_until_secs: sponsor_valid_until(&m.op),
+    })
+    .expect("json");
+    assert_eq!(sent["validUntilSecs"], serde_json::json!(0x6b49_d200u64));
 }

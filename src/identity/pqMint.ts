@@ -9,6 +9,8 @@
 // checked that wallet signature over the same hash.
 // =====================================================================
 import type { CeremonyView } from "../bridge/types";
+import { recordUiError } from "../shell/errorRing";
+import { toPqCallError } from "../wallet/pqCall";
 import { STARK_PROGRESS_EVENT, isAddress, type StarkIo, type StarkStage } from "./starkMembership";
 
 /** Mirrors Rust `PqAccountView`. */
@@ -38,6 +40,13 @@ export interface PqMintReady {
   proofBytes: number;
   proveMs: number;
   expiresInSecs: number;
+}
+
+/** Mirrors Rust `PqMintSent`. */
+export interface PqMintSent {
+  userOpHash: string;
+  /** Unix seconds when the sponsor's approval of the operation ends; 0 when core could not read it. */
+  validUntilSecs: number;
 }
 
 /** Mirrors Rust `PqMintStatus`. */
@@ -125,13 +134,37 @@ export async function preparePqMint(
 }
 
 /** The member approved: the ceremony signs with the wallet key, then core finishes and sends. */
-export async function approvePqMint(io: StarkIo, r: PqMintReady): Promise<string> {
+export async function approvePqMint(io: StarkIo, r: PqMintReady): Promise<PqMintSent> {
   const sig = await io.invoke<{ sigHex: string }>("sign_approve", { id: r.ceremony.id, rawAck: false });
-  const sent = await io.invoke<{ userOpHash: string }>("membership_pq_mint_submit", {
+  const sent = await io.invoke<{ userOpHash: string; validUntilSecs?: number }>("membership_pq_mint_submit", {
     ceremonyId: r.ceremony.id,
     sigHex: sig.sigHex,
   });
-  return sent.userOpHash;
+  return { userOpHash: sent.userOpHash, validUntilSecs: typeof sent.validUntilSecs === "number" ? sent.validUntilSecs : 0 };
+}
+
+/**
+ * The line the card shows for a failed step. Core refuses a mint with `{ message, detail }`: the
+ * sentence for the member, and the answering service's own code and text. The card has no details
+ * field, so the code goes to the local diagnostics ring (it leaves the device only in a report the
+ * member builds) and the sentence is shown alone.
+ */
+export function mintFailure(e: unknown): string {
+  const detail = mintFailureDetail(e);
+  if (detail) recordUiError("membership mint: " + detail);
+  return mintFailureText(e);
+}
+
+/** The sentence of [`mintFailure`] alone; records nothing. */
+export function mintFailureText(e: unknown): string {
+  if (e && typeof e === "object" && !(e instanceof Error) && typeof (e as { message?: unknown }).message !== "string") {
+    return "The membership step failed, and Core got no reason it can show.";
+  }
+  return toPqCallError(e).message;
+}
+
+function mintFailureDetail(e: unknown): string | null {
+  return e && typeof e === "object" ? toPqCallError(e).detail : null;
 }
 
 /** The member declined: reject the ceremony and drop the prepared mint. Nothing was signed. */
@@ -147,9 +180,39 @@ export async function pqMintStatus(io: StarkIo, userOpHash: string): Promise<PqM
   return io.invoke<PqMintStatus>("membership_pq_mint_status", { userOpHash });
 }
 
-/** One line for the status after sending. */
-export function statusLine(s: PqMintStatus | null, hash: string): string {
-  if (!s || s.state === "pending") return `Sent (operation ${hash}). Waiting for it to be included in a block.`;
-  if (s.success) return `Minted in block ${s.blockNumber} (transaction ${s.transactionHash}).`;
-  return `Included in block ${s.blockNumber} (transaction ${s.transactionHash}), but the mint call reverted: no membership was minted.`;
+/** After this long without a block the card stops saying only "waiting". */
+export const LATE_AFTER_SECS = 300;
+/** Past the end of the sponsor's approval, before the card says the mint can no longer be
+ * included (this device's clock and the network's may differ). */
+export const INCLUSION_SLACK_SECS = 120;
+/** The card stops asking for the receipt this long after sending. */
+export const STATUS_POLL_MAX_SECS = 900;
+
+/** Where a sent mint that has no receipt stands: within the first minutes, past them, or past the
+ * end of the sponsor's approval (the network refuses the operation after that). */
+export type MintWait = "waiting" | "late" | "lapsed";
+
+/** `validUntilSecs` 0 means the approval's end was not read: such a mint is never called lapsed. */
+export function mintWait(sentAtSecs: number, validUntilSecs: number, nowSecs: number): MintWait {
+  if (validUntilSecs > 0 && nowSecs > validUntilSecs + INCLUSION_SLACK_SECS) return "lapsed";
+  return nowSecs - sentAtSecs > LATE_AFTER_SECS ? "late" : "waiting";
+}
+
+/**
+ * One line for the status after sending. A mint with no receipt says what Core knows and no
+ * more: Citrate's bundler answers "no receipt yet" and gives no reason when the network does not
+ * take an operation, so the line never names a cause.
+ */
+export function statusLine(s: PqMintStatus | null, hash: string, wait: MintWait = "waiting", checking = true): string {
+  if (s && s.state === "included") {
+    if (s.success) return `Minted in block ${s.blockNumber} (transaction ${s.transactionHash}).`;
+    return `Included in block ${s.blockNumber} (transaction ${s.transactionHash}), but the mint call reverted: no membership was minted.`;
+  }
+  if (wait === "lapsed") {
+    return `Operation ${hash} was sent, but Core has not seen it in a block, and the sponsor's approval for it has ended, so it can no longer be included. Citrate's bundler has not reported a reason. Nothing was charged to you. If your membership does not show, prepare the mint again: a mint that did go through cannot be made twice.`;
+  }
+  if (wait === "late") {
+    return `Sent (operation ${hash}), but it is not in a block after ${Math.round(LATE_AFTER_SECS / 60)} minutes. Citrate's bundler has not reported a reason. It can still be included until the sponsor's approval for it ends. ${checking ? "Core keeps checking." : "Core has stopped checking."}`;
+  }
+  return `Sent (operation ${hash}). Waiting for it to be included in a block.`;
 }

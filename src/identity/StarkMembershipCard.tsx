@@ -13,7 +13,7 @@
 // Cancel signs nothing. The seed and the keys never reach this view (core holds them; see
 // starkMembership.ts and pqMint.ts).
 // =====================================================================
-import { useEffect, useState, type CSSProperties } from "react";
+import { useEffect, useRef, useState, type CSSProperties } from "react";
 import {
   createStarkIdentity,
   defaultStarkIo,
@@ -26,17 +26,22 @@ import {
 } from "./starkMembership";
 import {
   NO_GUARDIANS_WARNING,
+  STATUS_POLL_MAX_SECS,
   approvePqBind,
   approvePqMint,
   bindSummary,
   cancelPqBind,
   cancelPqMint,
   loadPqAccount,
+  mintFailure,
+  mintFailureText,
   mintSummary,
+  mintWait,
   pqMintStatus,
   preparePqBind,
   preparePqMint,
   statusLine,
+  type MintWait,
   type PqAccountView,
   type PqBindReady,
   type PqMintReady,
@@ -53,9 +58,23 @@ import {
   type RegistrationView,
 } from "./starkRegister";
 
-/** How often the card asks for the sent mint's receipt, and for how long. */
+/** How often the card asks for the sent mint's receipt (for at most STATUS_POLL_MAX_SECS, or
+ * until the sponsor's approval of the operation has ended). */
 const POLL_MS = 4000;
-const POLL_TRIES = 75;
+
+/** A sent mint as the card follows it. */
+interface SentMint {
+  hash: string;
+  status: PqMintStatus | null;
+  /** When it was sent and when the sponsor's approval ends (unix seconds; 0 = not read). */
+  sentAtSecs: number;
+  validUntilSecs: number;
+  wait: MintWait;
+  /** The card is still asking for the receipt. */
+  checking: boolean;
+}
+
+const nowSecs = (): number => Math.floor(Date.now() / 1000);
 
 const eyebrow: CSSProperties = {
   fontFamily: "var(--font-mono)",
@@ -67,7 +86,8 @@ const eyebrow: CSSProperties = {
 };
 const note: CSSProperties = { fontSize: 11.5, color: "var(--tx-3)", lineHeight: 1.5 };
 
-const message = (e: unknown): string => (e instanceof Error ? e.message : typeof e === "string" ? e : String(e));
+/** Core's sentence for a failed step; a service's own code goes to the diagnostics ring. */
+const message = mintFailure;
 
 export interface StarkMembershipViewProps {
   identity: StarkIdentity | null;
@@ -80,8 +100,8 @@ export interface StarkMembershipViewProps {
   ready: PqMintReady | null;
   /** The account's identity binding waiting for the member's approval (before the first mint). */
   binding: PqBindReady | null;
-  /** The sent mint's operation hash and its last known state. */
-  sent: { hash: string; status: PqMintStatus | null } | null;
+  /** The sent mint's operation hash, its last known state, and where its wait stands. */
+  sent: { hash: string; status: PqMintStatus | null; wait?: MintWait; checking?: boolean } | null;
   /** Where the commitment stands with Citrate (null while it is read). */
   registration: RegistrationView | null;
   /** The poll stopped while the commitment was still waiting for the network. */
@@ -254,7 +274,7 @@ export function StarkMembershipView(p: StarkMembershipViewProps) {
       )}
       {p.sent && (
         <div style={{ ...note, wordBreak: "break-all" }} data-testid="pq-status">
-          {statusLine(p.sent.status, p.sent.hash)}
+          {statusLine(p.sent.status, p.sent.hash, p.sent.wait ?? "waiting", p.sent.checking ?? true)}
         </div>
       )}
       {p.error && (
@@ -275,7 +295,9 @@ export function StarkMembershipCard() {
   const [account, setAccount] = useState<PqAccountView | null>(null);
   const [ready, setReady] = useState<PqMintReady | null>(null);
   const [binding, setBinding] = useState<PqBindReady | null>(null);
-  const [sent, setSent] = useState<{ hash: string; status: PqMintStatus | null } | null>(null);
+  const [sent, setSent] = useState<SentMint | null>(null);
+  /** The last status-read failure shown, so a repeating one is recorded once. */
+  const statusFailure = useRef<string | null>(null);
   const [attestor, setAttestor] = useState("");
   const [registration, setRegistration] = useState<RegistrationView | null>(null);
   const [pollGaveUp, setPollGaveUp] = useState(false);
@@ -342,28 +364,32 @@ export function StarkMembershipCard() {
     };
   }, [pollRun]);
 
-  // After sending: ask for the receipt until the mint is in a block (or the card gives up and says so).
+  // After sending: ask for the receipt until the mint is in a block, the sponsor's approval of
+  // the operation has ended, or STATUS_POLL_MAX_SECS have passed. Each answer (or failed read)
+  // sets `sent` again, which schedules the next read; the status line says where the wait stands.
   useEffect(() => {
-    if (!sent || sent.status?.state === "included") return;
+    if (!sent || !sent.checking || sent.status?.state === "included") return;
     let live = true;
-    let tries = 0;
-    const tick = async () => {
-      if (!live) return;
-      tries++;
+    const t = setTimeout(async () => {
+      let status = sent.status;
       try {
-        const status = await pqMintStatus(await defaultStarkIo(), sent.hash);
-        if (!live) return;
-        if (status.state === "included") {
-          setSent({ hash: sent.hash, status });
-          return;
-        }
+        status = await pqMintStatus(await defaultStarkIo(), sent.hash);
+        statusFailure.current = null;
       } catch (e) {
-        if (live) setError(message(e));
+        if (!live) return;
+        const text = mintFailureText(e);
+        if (statusFailure.current !== text) {
+          statusFailure.current = text;
+          mintFailure(e);
+        }
+        setError(text);
       }
-      if (tries < POLL_TRIES) setTimeout(tick, POLL_MS);
-      else if (live) setError("The mint was sent but is not in a block after 5 minutes. Check its operation hash on the explorer.");
-    };
-    const t = setTimeout(tick, POLL_MS);
+      if (!live) return;
+      const now = nowSecs();
+      const wait = mintWait(sent.sentAtSecs, sent.validUntilSecs, now);
+      const checking = status?.state !== "included" && wait !== "lapsed" && now - sent.sentAtSecs < STATUS_POLL_MAX_SECS;
+      setSent({ ...sent, status, wait, checking });
+    }, POLL_MS);
     return () => {
       live = false;
       clearTimeout(t);
@@ -459,8 +485,8 @@ export function StarkMembershipCard() {
           if (!ready) return;
           const r = ready;
           setReady(null);
-          const hash = await approvePqMint(io, r);
-          setSent({ hash, status: null });
+          const s = await approvePqMint(io, r);
+          setSent({ hash: s.userOpHash, status: null, sentAtSecs: nowSecs(), validUntilSecs: s.validUntilSecs, wait: "waiting", checking: true });
         })
       }
       onCancel={() =>

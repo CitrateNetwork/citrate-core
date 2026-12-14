@@ -887,7 +887,7 @@ fn now_secs() -> u64 {
 }
 
 /// [`crate::blocking::off_main`] for a body that refuses with a [`CallRefusal`].
-async fn off_main_refusal<T, F>(f: F) -> Result<T, CallRefusal>
+pub(super) async fn off_main_refusal<T, F>(f: F) -> Result<T, CallRefusal>
 where
     T: Send + 'static,
     F: FnOnce() -> Result<T, CallRefusal> + Send + 'static,

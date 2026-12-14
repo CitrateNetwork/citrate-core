@@ -39,9 +39,10 @@ use super::pq_account_binding::{
     bind_body, bind_error, binding_digest, binding_hash, check_bind_answer, read_binding,
     BindState, BIND_PATH, BIND_TTL_SECS,
 };
+use super::pq_call::{off_main_refusal, sponsor_valid_until, CallRefusal};
 use super::pq_member_account::{
     complete_signature, complete_signature_for, creation_proof, execute_calldata, member_account,
-    prepare_sponsored_op, MemberAccount, PqKeyStore, KEY_DIR,
+    prepare_op, MemberAccount, OpKind, OpRefusal, PqKeyStore, KEY_DIR,
 };
 
 /// The sponsor's paymaster signature validity (citrate-bundler sponsor `SPONSOR_VALIDITY_SEC`,
@@ -63,6 +64,9 @@ struct PendingMint {
     created: Instant,
 }
 
+/// The prepared mints of this process, by ceremony id. The commands hold and take through
+/// [`hold`] and [`take`]; the rules themselves ([`hold_in`], [`take_in`]) work on any book at a
+/// given moment, so nothing that checks them shares this one.
 static PENDING: Mutex<Option<HashMap<String, PendingMint>>> = Mutex::new(None);
 
 /// A binding signature is not finished within this many seconds of identity's expiry (the post
@@ -146,6 +150,9 @@ pub struct PqMintReady {
 #[serde(rename_all = "camelCase")]
 pub struct PqMintSent {
     pub user_op_hash: String,
+    /// Unix seconds when the sponsor's approval of this operation ends (from its paymaster
+    /// data): after that it can no longer be included. 0 when it could not be read.
+    pub valid_until_secs: u64,
 }
 
 /// The mint's state on chain.
@@ -223,51 +230,88 @@ fn pending() -> Result<std::sync::MutexGuard<'static, Option<HashMap<String, Pen
 
 /// Hold a prepared mint under its ceremony id, dropping expired ones and the oldest over the cap.
 fn hold(id: String, m: PendingMint) -> Result<(), String> {
-    let mut g = pending()?;
-    let map = g.get_or_insert_with(HashMap::new);
-    map.retain(|_, p| p.created.elapsed() < PENDING_TTL);
-    while map.len() >= MAX_PENDING {
-        let Some(oldest) = map
+    hold_in(
+        pending()?.get_or_insert_with(HashMap::new),
+        id,
+        m,
+        Instant::now(),
+    );
+    Ok(())
+}
+
+/// [`hold`] on `book` at `now`.
+fn hold_in(book: &mut HashMap<String, PendingMint>, id: String, m: PendingMint, now: Instant) {
+    book.retain(|_, p| now.saturating_duration_since(p.created) < PENDING_TTL);
+    while book.len() >= MAX_PENDING {
+        let Some(oldest) = book
             .iter()
             .min_by_key(|(_, p)| p.created)
             .map(|(k, _)| k.clone())
         else {
             break;
         };
-        map.remove(&oldest);
+        book.remove(&oldest);
     }
-    map.insert(id, m);
-    Ok(())
+    book.insert(id, m);
 }
 
 /// Take (consume) a prepared mint; refuses an unknown or expired one.
 fn take(id: &str) -> Result<PendingMint, String> {
-    let mut g = pending()?;
-    let m = g
-        .as_mut()
-        .and_then(|map| map.remove(id))
+    take_in(
+        pending()?.get_or_insert_with(HashMap::new),
+        id,
+        Instant::now(),
+    )
+}
+
+/// [`take`] on `book` at `now`.
+fn take_in(
+    book: &mut HashMap<String, PendingMint>,
+    id: &str,
+    now: Instant,
+) -> Result<PendingMint, String> {
+    let m = book
+        .remove(id)
         .ok_or_else(|| "this mint is no longer pending (sent, cancelled or replaced); nothing was sent. Start the mint again.".to_string())?;
-    if m.created.elapsed() >= PENDING_TTL {
+    if now.saturating_duration_since(m.created) >= PENDING_TTL {
         return Err("this mint waited too long for approval and expired; nothing was sent. Start the mint again.".into());
     }
     Ok(m)
 }
 
-/// The member's sentence for a failed `eth_sendUserOperation`. A refusal the bundler answered
-/// (JSON-RPC error) means nothing is on chain. A transport failure or an unreadable answer does
-/// not: the bundler may have accepted the op before the answer was lost, so the member checks its
+/// The member's sentence for a failed `eth_sendUserOperation`, with the service's own code and
+/// text kept apart as the detail. A refusal the bundler answered means nothing is on chain. A lost
+/// or unreadable answer does not, nor does the gate saying it lost the bundler behind it or that
+/// this exact operation was already sent: the bundler may have the op, so the member checks its
 /// status by `hash` before starting again (a second mint would only fail on the nullifier).
-fn send_error(e: AaError, hash: &[u8; 32]) -> String {
-    match e {
-        AaError::Rpc { .. } => format!(
-            "The mint was signed but not accepted: {}. Nothing is on chain; you can start the mint again.",
-            e.explain()
-        ),
-        _ => format!(
-            "The mint was signed and sent, but Core could not read the bundler's answer: {}. It may have been accepted: check the status of operation {} before starting the mint again.",
-            e.explain(),
+fn send_error(e: AaError, hash: &[u8; 32]) -> CallRefusal {
+    let message = if e.outcome_unknown_on_send() {
+        format!(
+            "The mint was signed and sent, but Core has no clear answer from the bundler: {}. It may have been accepted: check the status of operation {} before starting the mint again.",
+            e.plain(),
             hex0x(hash)
+        )
+    } else {
+        format!(
+            "The mint was signed but not accepted: {}. Nothing is on chain; you can start the mint again.",
+            e.plain()
+        )
+    };
+    CallRefusal {
+        message,
+        detail: Some(e.detail()),
+    }
+}
+
+/// The member's sentence when the sent mint's status could not be read. It says nothing about
+/// the mint itself: the read failed, the mint may be in a block.
+fn status_error(e: AaError) -> CallRefusal {
+    CallRefusal {
+        message: format!(
+            "Core could not read the mint's status: {}. This says nothing about the mint itself; Core will ask again.",
+            e.plain()
         ),
+        detail: Some(e.detail()),
     }
 }
 
@@ -499,8 +543,8 @@ pub async fn membership_pq_account(app: tauri::AppHandle) -> Result<PqAccountVie
 pub async fn membership_pq_mint_prepare(
     app: tauri::AppHandle,
     attestor: String,
-) -> Result<PqMintReady, String> {
-    crate::blocking::off_main(move || {
+) -> Result<PqMintReady, CallRefusal> {
+    off_main_refusal(move || -> Result<PqMintReady, CallRefusal> {
         let (stack, net, profile) = stack_net_profile()?;
         let attestor = membership_stark::parse_addr(&attestor)?;
         let wallet = wallet_address(&app)?;
@@ -531,8 +575,9 @@ pub async fn membership_pq_mint_prepare(
         let bundler = AaClient::bundler(UreqPost, &stack);
         bundler
             .require_entry_point(&stack.entry_point)
-            .map_err(|e| format!("{}. Nothing was signed or sent.", e.explain()))?;
-        let prepared = prepare_sponsored_op(
+            .map_err(|e| CallRefusal::from(OpRefusal::Service(e)))?;
+        let prepared = prepare_op(
+            OpKind::Mint,
             &rpc,
             &sponsor,
             &bundler,
@@ -540,8 +585,7 @@ pub async fn membership_pq_mint_prepare(
             &account,
             &public_key,
             call_data,
-        )
-        .map_err(|e| format!("{e}. Nothing was signed or sent."))?;
+        )?;
 
         let ceremony = tauri::Manager::try_state::<crate::ceremony::CeremonyState>(&app)
             .ok_or_else(|| "internal: managed state unavailable".to_string())?;
@@ -595,8 +639,8 @@ pub async fn membership_pq_mint_submit(
     app: tauri::AppHandle,
     ceremony_id: String,
     sig_hex: String,
-) -> Result<PqMintSent, String> {
-    crate::blocking::off_main(move || {
+) -> Result<PqMintSent, CallRefusal> {
+    off_main_refusal(move || -> Result<PqMintSent, CallRefusal> {
         let m = take(&ceremony_id)?;
         let wallet_sig = hex::decode(sig_hex.trim_start_matches("0x"))
             .map_err(|_| "the wallet signature is not hex; nothing was sent".to_string())?;
@@ -606,6 +650,7 @@ pub async fn membership_pq_mint_submit(
         op.signature = complete_signature(&key, &m.account, &m.hash, &wallet_sig)?;
         drop(key);
         op.check().map_err(|e| format!("{e}; nothing was sent"))?;
+        let valid_until_secs = sponsor_valid_until(&op);
         let bundler = AaClient::bundler(UreqPost, &m.stack);
         let accepted = bundler
             .send_for(&op, &m.stack, creation_proof(&op, &m.account))
@@ -615,10 +660,12 @@ pub async fn membership_pq_mint_submit(
                 "the bundler accepted the mint under another hash ({}), not the one you approved ({}); check its status before trying again",
                 hex0x(&accepted),
                 hex0x(&m.hash)
-            ));
+            )
+            .into());
         }
         Ok(PqMintSent {
             user_op_hash: hex0x(&accepted),
+            valid_until_secs,
         })
     })
     .await
@@ -642,12 +689,14 @@ pub async fn membership_pq_mint_cancel(ceremony_id: String) -> Result<(), String
 /// **membership_pq_mint_status**: the sent mint's receipt from the bundler, or `Pending`.
 /// Data source: the bundler's `eth_getUserOperationReceipt` at the active profile's `bundlerUrl`.
 #[tauri::command]
-pub async fn membership_pq_mint_status(user_op_hash: String) -> Result<PqMintStatus, String> {
-    crate::blocking::off_main(move || {
+pub async fn membership_pq_mint_status(
+    user_op_hash: String,
+) -> Result<PqMintStatus, CallRefusal> {
+    off_main_refusal(move || -> Result<PqMintStatus, CallRefusal> {
         let (stack, _) = stack_and_net()?;
         let h = super::aa_userop::parse_word(&serde_json::Value::from(user_op_hash), "userOpHash")?;
         let bundler = AaClient::bundler(UreqPost, &stack);
-        match bundler.receipt(&h).map_err(|e| e.explain())? {
+        match bundler.receipt(&h).map_err(status_error)? {
             None => Ok(PqMintStatus::Pending),
             Some(r) => {
                 if r.user_op_hash != h {
