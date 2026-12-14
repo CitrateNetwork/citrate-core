@@ -1315,7 +1315,8 @@ run_acp() { # kind (deb)
   # The app WebKitWebDriver started, to quit it as the other legs do.
   local p exe; APP_PID=""
   while read -r p exe; do
-    [ "${exe% (deleted)}" = "$APP_EXE" ] && { APP_PID="$p"; break; }
+    # No early exit: descendants would write the rest of its list into a closed pipe.
+    [ -z "$APP_PID" ] && [ "${exe% (deleted)}" = "$APP_EXE" ] && APP_PID="$p"
   done < <(descendants "$drv")
   if [ -z "$APP_PID" ]; then
     fail "$tag: the app is not running at the end of the drive (logs/$tag-webdriver.log)"

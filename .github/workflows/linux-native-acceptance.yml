@@ -16,13 +16,6 @@
 # whose node cannot start (linux-native-acceptance/break-package.sh) and requires that copy to FAIL
 # at launch, then runs launch, restart, quit and reap on the real .deb and AppImage. Given
 # packages_artifact, only branch-build runs; without it, only the pinned-release jobs run.
-# F-26 / A-03 (2026-12-14): packaged ACP acceptance, on request (`acp: true` on a manual run). The
-# `acp` job runs one real ACP turn with goose and one with Codex, and one approval card nobody
-# answers, in the pinned release's installed .deb, against a stand-in local model server
-# (linux-native-acceptance.sh --acp; docs/LINUX_NATIVE_ACCEPTANCE.md "Packaged ACP acceptance").
-# With packages_artifact as well, branch-build runs it on that build's own .deb. It is not on the
-# push and pull_request triggers yet: the live release cannot pass it (the doc says why). The
-# helpers' own self-tests run in `self-test` on every run.
 name: linux-native-acceptance
 
 on:
@@ -32,11 +25,6 @@ on:
         description: "Name of this run's workflow artifact holding Citrate-Core-linux-aarch64.{deb,AppImage} and SHA256SUMS-linux-aarch64"
         type: string
         required: true
-      acp:
-        description: "Also run the packaged ACP scenario on the build's .deb"
-        type: boolean
-        required: false
-        default: false
   workflow_dispatch:
     inputs:
       packages_artifact:
@@ -47,11 +35,6 @@ on:
         description: "The release.yml run id that uploaded packages_artifact (required with it on a manual run)"
         required: false
         default: ""
-      acp:
-        description: "Run the packaged ACP scenario (goose, Codex, one unanswered approval card) on the .deb"
-        type: boolean
-        required: false
-        default: false
   pull_request:
     paths:
       - "scripts/ci/linux-native-acceptance.sh"
@@ -191,68 +174,6 @@ jobs:
         with:
           name: linux-native-acceptance-${{ matrix.arch }}
           path: k1l-logs
-          if-no-files-found: warn
-          retention-days: 14
-
-  # F-26 / A-03: one real ACP turn per bundled agent and one unanswered approval card, in the pinned
-  # release's installed .deb. On request only (inputs.acp), see the header.
-  acp:
-    name: packaged ACP acceptance (${{ matrix.arch }})
-    if: ${{ inputs.acp && (inputs.packages_artifact == '' || inputs.packages_artifact == null) }}
-    needs: self-test
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          - arch: x86_64
-            runner: ubuntu-24.04
-          - arch: aarch64
-            runner: ubuntu-24.04-arm
-    runs-on: ${{ matrix.runner }}
-    timeout-minutes: 45
-    env:
-      K1L_ACP_ONLY: "1"
-    steps:
-      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
-        with:
-          persist-credentials: false
-      - name: Install the package's runtime deps and the harness tools (with the WebKitGTK driver)
-        run: |
-          sudo apt-get update
-          sudo apt-get install -y libwebkit2gtk-4.1-0 libgtk-3-0t64 xvfb dbus dbus-x11 \
-            gnome-keyring iproute2 python3 minisign webkit2gtk-driver
-      - name: Allow unprivileged user namespaces
-        shell: bash
-        run: |
-          if ! unshare --user --map-root-user --pid --fork --mount-proc --net true 2>/dev/null; then
-            sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
-          fi
-          unshare --user --map-root-user --pid --fork --mount-proc --net true
-      - name: Fetch the pinned packages (sha256-checked; a CDN pin also by its committed updater signature)
-        shell: bash
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: |
-          mkdir -p "$RUNNER_TEMP/k1l-cache"
-          scripts/ci/linux-native-acceptance.sh --fetch "${{ matrix.arch }}" --cache "$RUNNER_TEMP/k1l-cache" --fetch-only
-      - name: One ACP turn with goose, one with Codex, and one unanswered approval card, in the installed .deb
-        shell: bash
-        run: |
-          scripts/ci/linux-native-acceptance.sh --deb "$RUNNER_TEMP/k1l-cache/to.deb" --acp \
-            --work "$RUNNER_TEMP/k1l-work" --log-dir "$GITHUB_WORKSPACE/k1l-acp-logs"
-      - name: Summary
-        if: always()
-        shell: bash
-        run: |
-          s="$GITHUB_WORKSPACE/k1l-acp-logs/summary.txt"
-          [ -f "$s" ] || exit 0
-          { echo "### Packaged ACP acceptance (${{ matrix.arch }})"; echo '```'; grep -E '^(package:|PASS |FAIL |RESULT)' "$s"; echo '```'; } >>"$GITHUB_STEP_SUMMARY"
-      - name: Upload ACP logs
-        if: always()
-        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
-        with:
-          name: linux-native-acceptance-acp-${{ matrix.arch }}
-          path: k1l-acp-logs
           if-no-files-found: warn
           retention-days: 14
 
@@ -446,15 +367,6 @@ jobs:
             --appimage "$RUNNER_TEMP/k1l-build/Citrate-Core-linux-aarch64.AppImage" \
             --appimage-from "$RUNNER_TEMP/k1l-from/from.AppImage" \
             --work "$RUNNER_TEMP/k1l-update" --log-dir "$GITHUB_WORKSPACE/k1l-update-logs"
-      - name: Packaged ACP scenario on this build's .deb (on request)
-        if: ${{ inputs.acp }}
-        shell: bash
-        env:
-          K1L_ACP_ONLY: "1"
-        run: |
-          sudo apt-get install -y webkit2gtk-driver
-          scripts/ci/linux-native-acceptance.sh --deb "$RUNNER_TEMP/k1l-build/Citrate-Core-linux-aarch64.deb" --acp \
-            --work "$RUNNER_TEMP/k1l-acp" --log-dir "$GITHUB_WORKSPACE/k1l-acp-logs"
       - name: Upload acceptance logs
         if: always()
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
@@ -464,6 +376,5 @@ jobs:
             k1l-control-logs
             k1l-build-logs
             k1l-update-logs
-            k1l-acp-logs
           if-no-files-found: warn
           retention-days: 14

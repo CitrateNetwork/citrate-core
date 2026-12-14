@@ -220,8 +220,9 @@ So in 0.6.1 neither agent completes a turn on the local model, and a green run o
 is not yet recorded anywhere. One diagnostic run, on the host only and never committed, switched
 the stand-in's key check off: goose's turn and the whole card leg then passed (18 of 18 checks,
 quit clean). That shows the judgement of a working turn and of an unanswered card runs against
-the real package; the committed stand-in keeps the key check, as the real server does. The CI job is therefore on request only (see CI below) until the
-app serves both; then it should run on every change and on each release build.
+the real package; the committed stand-in keeps the key check, as the real server does. No
+workflow job runs `acp` yet (see CI below); once the app serves both, it should run on every
+change and on each release build.
 
 Not covered by `acp`: the AppImage and macOS (the driver is WebKitGTK's), the cloud route (it
 needs a member's vendor key and the vendor's host), a session with a worktree, Hermes over ACP
@@ -254,11 +255,12 @@ test AppImages first ([UPDATER_E2E.md](UPDATER_E2E.md)). As with K1-F, the job l
 `kernel.apparmor_restrict_unprivileged_userns` only on the throwaway runner and only if the
 `unshare` probe fails. Never change that sysctl on a desktop.
 
-The `acp` job (packaged ACP acceptance, both arches, the pinned "to" `.deb`) runs only on a manual
-run with `acp: true`: `gh workflow run linux-native-acceptance.yml --ref <branch> -f acp=true`.
-With `packages_artifact` set as well, the `branch-build` job runs the same scenario on that
-build's own `.deb` after its other steps. It is on request because the live release cannot pass
-it yet (see "Status on the live release" above).
+No workflow job runs the `acp` scenario yet: `--acp` is run by hand, on a build host or a runner.
+The helpers' self-tests do run in the `self-test` job. A job for it (both arches, the pinned "to"
+`.deb`, and the release build's own `.deb` in `branch-build`) is a workflow change, which needs an
+LQ or L0 lane branch; it was run once from this change's branch (run 49323442354, on request) and
+is left for that lane, to switch on when the live release can pass (see "Status on the live
+release" above).
 
 ### The branch's own build (LQ-WP15)
 

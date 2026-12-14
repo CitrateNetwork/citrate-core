@@ -92,19 +92,6 @@ describe("packaged ACP acceptance: names held equal to the app's", () => {
     expect(harness).toContain("for t in acp-model-stub acp-drive; do");
   });
 
-  it("the workflow runs the acp job only on request, and never for a branch build's packages", () => {
-    const wf = read(".github/workflows/linux-native-acceptance.yml");
-    const job = between(wf, "\n  acp:\n", "\n  update-e2e:\n");
-    expect(job).toBeTruthy();
-    expect(job).toContain("    if: ${{ inputs.acp && (inputs.packages_artifact == '' || inputs.packages_artifact == null) }}\n");
-    expect(job).toContain("    needs: self-test\n");
-    expect(job).toContain("webkit2gtk-driver");
-    expect(job).toContain('scripts/ci/linux-native-acceptance.sh --deb "$RUNNER_TEMP/k1l-cache/to.deb" --acp');
-    expect(job).not.toContain("secrets.");
-    const branch = wf.slice(wf.indexOf("\n  branch-build:\n"));
-    expect(branch).toContain("        if: ${{ inputs.acp }}\n");
-  });
-
   it("the stand-in model answers only on loopback and never writes a key or message text", () => {
     expect(stub).toContain('if host not in ("127.0.0.1", "localhost"):');
     expect(stub).toContain("the log holds no key and no message text");
