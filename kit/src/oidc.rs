@@ -897,6 +897,87 @@ pub trait HttpClient: Send + Sync {
     fn delete_json(&self, _url: &str, _bearer: Option<&str>, _body: &str) -> Result<String> {
         Err(AuthError::Network)
     }
+    /// [`Self::get`], keeping the authority's refusal code on a non-2xx ([`CodedError`]).
+    /// Default: [`Self::get`] with no code, so existing fakes keep compiling unchanged.
+    fn get_coded(&self, url: &str, bearer: Option<&str>) -> CodedResult<String> {
+        self.get(url, bearer).map_err(CodedError::bare)
+    }
+    /// [`Self::post_json`], keeping the authority's refusal code on a non-2xx ([`CodedError`]).
+    /// Default: [`Self::post_json`] with no code.
+    fn post_json_coded(&self, url: &str, bearer: Option<&str>, body: &str) -> CodedResult<String> {
+        self.post_json(url, bearer, body)
+            .map_err(CodedError::bare)
+    }
+}
+
+/// MINT-062: a failed authority call plus the authority's machine refusal code, when it sent one.
+///
+/// Some identity routes answer one status for several causes that need different remedies
+/// (`POST /membership/stark/commitment`: 403 is `kyc_not_verified`, `kyc_expired`, `not_adult`,
+/// `no_person` or `person_revoked`). [`AuthError::Rejected`] keeps only the status (ADV-9), so
+/// this carries the code beside it. The code is never the body: it is the `error` field of a JSON
+/// body, kept only when it is a short `snake_case` token ([`refusal_code`]), so nothing the
+/// authority echoes from input, and no token, can ride in it.
+#[derive(Debug, PartialEq, Eq)]
+pub struct CodedError {
+    pub error: AuthError,
+    pub code: Option<String>,
+}
+
+impl CodedError {
+    /// An error with no refusal code (transport faults, refusals before any request).
+    pub fn bare(error: AuthError) -> Self {
+        CodedError { error, code: None }
+    }
+}
+
+/// The result of a coded authority call.
+pub type CodedResult<T> = std::result::Result<T, CodedError>;
+
+/// The longest refusal code kept from an error body.
+pub const MAX_REFUSAL_CODE: usize = 64;
+/// The most of an error body read to find its code (identity's error bodies are tens of bytes).
+const MAX_REFUSAL_BODY: u64 = 4 * 1024;
+
+/// The `error` field of a JSON error body, when it is a plain refusal code: 1 to
+/// [`MAX_REFUSAL_CODE`] characters, a lowercase ASCII letter first, then lowercase letters,
+/// digits and `_`. Anything else (not JSON, no `error`, not a string, another shape) is `None`.
+pub fn refusal_code(body: &str) -> Option<String> {
+    let v: serde_json::Value = serde_json::from_str(body).ok()?;
+    let code = v.get("error")?.as_str()?;
+    let mut bytes = code.bytes();
+    let first_ok = bytes.next().is_some_and(|b| b.is_ascii_lowercase());
+    let rest_ok = bytes.all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'_');
+    (first_ok && rest_ok && code.len() <= MAX_REFUSAL_CODE).then(|| code.to_string())
+}
+
+/// A response read with `http_status_as_error(false)`: the body on 2xx; a 3xx is refused unread
+/// (`Rejected`, never followed); any other status is classified as [`classify_ureq`] does (401
+/// `Unauthorized`, else `Rejected(status)`) with the body's [`refusal_code`].
+fn coded_response(mut resp: ureq::http::Response<ureq::Body>) -> CodedResult<String> {
+    let status = resp.status().as_u16();
+    if resp.status().is_success() {
+        return resp
+            .body_mut()
+            .read_to_string()
+            .map_err(|_| CodedError::bare(AuthError::Network));
+    }
+    if resp.status().is_redirection() {
+        return Err(CodedError::bare(AuthError::Rejected(status)));
+    }
+    let code = resp
+        .body_mut()
+        .with_config()
+        .limit(MAX_REFUSAL_BODY)
+        .read_to_string()
+        .ok()
+        .and_then(|b| refusal_code(&b));
+    let error = if status == 401 {
+        AuthError::Unauthorized
+    } else {
+        AuthError::Rejected(status)
+    };
+    Err(CodedError { error, code })
 }
 
 /// Classify a `ureq` failure, PRESERVING what the authority actually said.
@@ -1005,6 +1086,43 @@ impl HttpClient for UreqClient {
         resp.body_mut()
             .read_to_string()
             .map_err(|_| AuthError::Network)
+    }
+
+    fn get_coded(&self, url: &str, bearer: Option<&str>) -> CodedResult<String> {
+        // Same rules as `post_json_coded`: no redirect is followed, a non-2xx is read only for
+        // its refusal code.
+        let mut req = ureq::get(url)
+            .config()
+            .timeout_global(Some(OIDC_HTTP_TIMEOUT))
+            .max_redirects(0)
+            .http_status_as_error(false)
+            .build();
+        if let Some(tok) = bearer {
+            req = req.header("Authorization", &format!("Bearer {tok}"));
+        }
+        let resp = req
+            .call()
+            .map_err(|e| CodedError::bare(classify_ureq(&e)))?;
+        coded_response(resp)
+    }
+
+    fn post_json_coded(&self, url: &str, bearer: Option<&str>, body: &str) -> CodedResult<String> {
+        // As `post_json` (never follows a redirect: the request carries the member's bearer),
+        // but a non-2xx is read for its refusal code instead of being dropped.
+        let mut req = ureq::post(url)
+            .config()
+            .timeout_global(Some(OIDC_HTTP_TIMEOUT))
+            .max_redirects(0)
+            .http_status_as_error(false)
+            .build()
+            .header("Content-Type", "application/json");
+        if let Some(tok) = bearer {
+            req = req.header("Authorization", &format!("Bearer {tok}"));
+        }
+        let resp = req
+            .send(body)
+            .map_err(|e| CodedError::bare(classify_ureq(&e)))?;
+        coded_response(resp)
     }
 }
 
@@ -1971,6 +2089,26 @@ impl AuthManager {
     pub fn get_json_from_authority(&self, path: &str) -> Result<String> {
         let (url, access) = self.authority_url_and_bearer(path)?;
         self.http.get(&url, Some(access.as_str()))
+    }
+
+    /// MINT-062: [`Self::post_json_to_authority`] that keeps the authority's refusal code on a
+    /// non-2xx ([`CodedError`]). Same pinning: a plain absolute path on the issuer only,
+    /// `NotSignedIn` with no session, `Unauthorized` without a request when the token expired.
+    /// Used for `POST /membership/stark/commitment`, whose 403 and 409 each have several causes.
+    pub fn post_json_to_authority_coded(&self, path: &str, body: &str) -> CodedResult<String> {
+        let (url, access) = self
+            .authority_url_and_bearer(path)
+            .map_err(CodedError::bare)?;
+        self.http
+            .post_json_coded(&url, Some(access.as_str()), body)
+    }
+
+    /// MINT-062: [`Self::get_json_from_authority`] that keeps the authority's refusal code.
+    pub fn get_json_from_authority_coded(&self, path: &str) -> CodedResult<String> {
+        let (url, access) = self
+            .authority_url_and_bearer(path)
+            .map_err(CodedError::bare)?;
+        self.http.get_coded(&url, Some(access.as_str()))
     }
 
     /// The issuer URL for a plain absolute `path`, plus the live, unexpired access token.

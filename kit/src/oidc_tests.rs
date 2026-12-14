@@ -2468,3 +2468,289 @@ fn core_mint_get_json_from_authority_sends_the_bearer_to_the_issuer_only() {
         "an expired token is never sent"
     );
 }
+
+// ===========================================================================
+// MINT-062: coded authority calls (POST /membership/stark/commitment)
+// ===========================================================================
+
+/// The refusal code is the `error` field of a JSON body, only as a short snake_case token.
+#[test]
+fn mint_062_refusal_code_keeps_only_a_plain_error_token() {
+    assert_eq!(
+        refusal_code("{\"error\":\"no_person\"}").as_deref(),
+        Some("no_person")
+    );
+    assert_eq!(
+        refusal_code("{\"error\":\"stark_attestor_starting\",\"x\":1}").as_deref(),
+        Some("stark_attestor_starting")
+    );
+    assert_eq!(
+        refusal_code("{\"error\":\"rate2_limit\"}").as_deref(),
+        Some("rate2_limit")
+    );
+    for body in [
+        "",
+        "not json",
+        "{}",
+        "{\"error\":1}",
+        "{\"error\":\"\"}",
+        "{\"error\":\"No_Person\"}",
+        "{\"error\":\"_lead\"}",
+        "{\"error\":\"2fa\"}",
+        "{\"error\":\"has space\"}",
+        "{\"error\":\"eyJhbGciOi.token-ish\"}",
+        "{\"error\":\"echo <script>\"}",
+        "[\"no_person\"]",
+    ] {
+        assert_eq!(refusal_code(body), None, "{body}");
+    }
+    let long = format!("{{\"error\":\"{}\"}}", "a".repeat(MAX_REFUSAL_CODE + 1));
+    assert_eq!(refusal_code(&long), None, "an overlong code is dropped");
+    let max = format!("{{\"error\":\"{}\"}}", "a".repeat(MAX_REFUSAL_CODE));
+    assert!(refusal_code(&max).is_some());
+}
+
+/// A fake that answers every coded call with a fixed outcome and records what was sent.
+struct CodedFake {
+    calls: StdMutex<Vec<(String, String, Option<String>, Option<String>)>>,
+    answer: StdMutex<Option<CodedResult<String>>>,
+}
+impl CodedFake {
+    fn new() -> Arc<Self> {
+        Arc::new(CodedFake {
+            calls: StdMutex::new(vec![]),
+            answer: StdMutex::new(None),
+        })
+    }
+    fn answer(&self, a: CodedResult<String>) {
+        *self.answer.lock().unwrap() = Some(a);
+    }
+    fn take(&self) -> CodedResult<String> {
+        self.answer
+            .lock()
+            .unwrap()
+            .take()
+            .unwrap_or(Err(CodedError::bare(AuthError::Network)))
+    }
+}
+struct CodedFakeClient(Arc<CodedFake>);
+impl HttpClient for CodedFakeClient {
+    fn get(&self, _url: &str, _bearer: Option<&str>) -> Result<String> {
+        Err(AuthError::Network)
+    }
+    fn post_form(&self, _url: &str, _form: &[(&str, &str)]) -> Result<String> {
+        Err(AuthError::Network)
+    }
+    fn get_coded(&self, url: &str, bearer: Option<&str>) -> CodedResult<String> {
+        self.0.calls.lock().unwrap().push((
+            "GET".into(),
+            url.into(),
+            bearer.map(str::to_string),
+            None,
+        ));
+        self.0.take()
+    }
+    fn post_json_coded(&self, url: &str, bearer: Option<&str>, body: &str) -> CodedResult<String> {
+        self.0.calls.lock().unwrap().push((
+            "POST".into(),
+            url.into(),
+            bearer.map(str::to_string),
+            Some(body.into()),
+        ));
+        self.0.take()
+    }
+}
+
+/// The coded calls keep the pinning of the plain ones (issuer origin, plain path, no session,
+/// expired token) and pass the authority's code through.
+#[test]
+fn mint_062_coded_authority_calls_pin_the_issuer_and_keep_the_code() {
+    let fake = CodedFake::new();
+    let mgr = AuthManager::new(
+        AuthorityConfig::production(),
+        Box::new(CodedFakeClient(fake.clone())),
+    );
+    let path = "/membership/stark/commitment";
+    assert_eq!(
+        mgr.post_json_to_authority_coded(path, "{}"),
+        Err(CodedError::bare(AuthError::NotSignedIn))
+    );
+    assert_eq!(
+        mgr.get_json_from_authority_coded(path),
+        Err(CodedError::bare(AuthError::NotSignedIn))
+    );
+    assert!(fake.calls.lock().unwrap().is_empty());
+
+    mgr.set_session(
+        "FIXTURE-MEMBER-AT",
+        3600,
+        Claims {
+            sub: "did:citrate:fixture".to_string(),
+            ..Claims::default()
+        },
+    );
+    fake.answer(Err(CodedError {
+        error: AuthError::Rejected(403),
+        code: Some("no_person".into()),
+    }));
+    assert_eq!(
+        mgr.post_json_to_authority_coded(path, "{\"commitment\":\"0x01\"}"),
+        Err(CodedError {
+            error: AuthError::Rejected(403),
+            code: Some("no_person".into())
+        })
+    );
+    fake.answer(Ok("{\"status\":\"queued\"}".into()));
+    assert_eq!(
+        mgr.get_json_from_authority_coded(path).as_deref(),
+        Ok("{\"status\":\"queued\"}")
+    );
+    {
+        let calls = fake.calls.lock().unwrap();
+        assert_eq!(calls.len(), 2);
+        assert_eq!(calls[0].0, "POST");
+        assert_eq!(calls[0].1, "https://auth.citrate.ai/membership/stark/commitment");
+        assert_eq!(calls[0].2.as_deref(), Some("FIXTURE-MEMBER-AT"));
+        assert_eq!(calls[0].3.as_deref(), Some("{\"commitment\":\"0x01\"}"));
+        assert_eq!(calls[1].0, "GET");
+        assert_eq!(calls[1].1, "https://auth.citrate.ai/membership/stark/commitment");
+    }
+    for bad in ["membership", "//evil.example/x", "/x?y", "/../x", "https://evil.example/x"] {
+        assert_eq!(
+            mgr.post_json_to_authority_coded(bad, "{}"),
+            Err(CodedError::bare(AuthError::Rejected(400))),
+            "{bad}"
+        );
+        assert_eq!(
+            mgr.get_json_from_authority_coded(bad),
+            Err(CodedError::bare(AuthError::Rejected(400))),
+            "{bad}"
+        );
+    }
+    assert_eq!(fake.calls.lock().unwrap().len(), 2, "no refused path was sent");
+    mgr.set_session(
+        "FIXTURE-MEMBER-AT-OLD",
+        0,
+        Claims {
+            sub: "did:citrate:fixture".to_string(),
+            ..Claims::default()
+        },
+    );
+    assert_eq!(
+        mgr.post_json_to_authority_coded(path, "{}"),
+        Err(CodedError::bare(AuthError::Unauthorized))
+    );
+    assert_eq!(fake.calls.lock().unwrap().len(), 2, "an expired token is never sent");
+}
+
+/// A fake with only the plain methods still answers the coded ones (no code), so every
+/// existing `HttpClient` keeps working.
+#[test]
+fn mint_062_coded_defaults_fall_back_to_the_plain_calls() {
+    let rec = Arc::new(RecordingJson::default());
+    let client = RecordingJsonClient(rec.clone());
+    assert_eq!(
+        client.post_json_coded("https://auth.citrate.ai/x", Some("AT"), "{}"),
+        Ok("{\"ok\":true}".to_string())
+    );
+    assert_eq!(
+        client.get_coded("https://auth.citrate.ai/x", Some("AT")),
+        Err(CodedError::bare(AuthError::Network))
+    );
+}
+
+/// One loopback HTTP answer: `status line`, extra headers and a body. Returns the request read.
+fn serve_once(listener: TcpListener, status: &'static str, extra: String, body: &'static str) -> std::thread::JoinHandle<String> {
+    std::thread::spawn(move || {
+        let (mut sock, _) = listener.accept().unwrap();
+        let mut buf = [0u8; 8192];
+        let n = sock.read(&mut buf).unwrap();
+        let resp = format!(
+            "HTTP/1.1 {status}\r\n{extra}Content-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+            body.len()
+        );
+        let _ = sock.write_all(resp.as_bytes());
+        String::from_utf8_lossy(&buf[..n]).to_string()
+    })
+}
+
+/// The real `UreqClient` reads the code out of a refusal, maps 401 to `Unauthorized`, returns a
+/// 2xx body, drops a body that is not a plain code, and never follows a redirect.
+#[test]
+fn mint_062_ureq_coded_calls_read_the_refusal_code_over_a_socket() {
+    let cases: [(&str, &str, CodedResult<String>); 6] = [
+        (
+            "403 Forbidden",
+            "{\"error\":\"no_person\"}",
+            Err(CodedError {
+                error: AuthError::Rejected(403),
+                code: Some("no_person".into()),
+            }),
+        ),
+        (
+            "503 Service Unavailable",
+            "{\"error\":\"stark_attestor_starting\"}",
+            Err(CodedError {
+                error: AuthError::Rejected(503),
+                code: Some("stark_attestor_starting".into()),
+            }),
+        ),
+        (
+            "401 Unauthorized",
+            "{\"error\":\"unauthorized\",\"reason\":\"access token required\"}",
+            Err(CodedError {
+                error: AuthError::Unauthorized,
+                code: Some("unauthorized".into()),
+            }),
+        ),
+        (
+            "409 Conflict",
+            "{\"error\":\"Bearer abc.def\"}",
+            Err(CodedError::bare(AuthError::Rejected(409))),
+        ),
+        (
+            "502 Bad Gateway",
+            "<html>bad gateway</html>",
+            Err(CodedError::bare(AuthError::Rejected(502))),
+        ),
+        (
+            "200 OK",
+            "{\"status\":\"queued\"}",
+            Ok("{\"status\":\"queued\"}".to_string()),
+        ),
+    ];
+    for (status, body, want) in cases {
+        let l = TcpListener::bind("127.0.0.1:0").unwrap();
+        let url = format!("http://{}/membership/stark/commitment", l.local_addr().unwrap());
+        let server = serve_once(l, status, String::new(), body);
+        let got = UreqClient.post_json_coded(&url, Some("FIXTURE-MEMBER-AT"), "{\"commitment\":\"0x01\"}");
+        let req = server.join().unwrap();
+        assert_eq!(got, want, "{status}");
+        assert!(req.starts_with("POST /membership/stark/commitment "), "{req}");
+        assert!(req.contains("Bearer FIXTURE-MEMBER-AT"), "the bearer is sent");
+
+        let l = TcpListener::bind("127.0.0.1:0").unwrap();
+        let url = format!("http://{}/membership/stark/commitment", l.local_addr().unwrap());
+        let server = serve_once(l, status, String::new(), body);
+        let got = UreqClient.get_coded(&url, Some("FIXTURE-MEMBER-AT"));
+        let req = server.join().unwrap();
+        assert_eq!(got, want, "GET {status}");
+        assert!(req.starts_with("GET /membership/stark/commitment "), "{req}");
+    }
+
+    let elsewhere = TcpListener::bind("127.0.0.1:0").unwrap();
+    let elsewhere_addr = elsewhere.local_addr().unwrap();
+    elsewhere.set_nonblocking(true).unwrap();
+    let l = TcpListener::bind("127.0.0.1:0").unwrap();
+    let url = format!("http://{}/membership/stark/commitment", l.local_addr().unwrap());
+    let server = serve_once(
+        l,
+        "307 Temporary Redirect",
+        format!("Location: http://{elsewhere_addr}/steal\r\n"),
+        "",
+    );
+    let got = UreqClient.post_json_coded(&url, Some("FIXTURE-MEMBER-AT"), "{}");
+    server.join().unwrap();
+    assert_eq!(got, Err(CodedError::bare(AuthError::Rejected(307))));
+    assert!(elsewhere.accept().is_err(), "the redirect target is never contacted");
+}

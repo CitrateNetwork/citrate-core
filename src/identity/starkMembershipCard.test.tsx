@@ -5,6 +5,7 @@ import { describe, expect, it } from "vitest";
 import { renderToStaticMarkup } from "react-dom/server";
 import { StarkMembershipView, type StarkMembershipViewProps } from "./StarkMembershipCard";
 import type { PqBindReady, PqMintReady } from "./pqMint";
+import type { RegistrationView } from "./starkRegister";
 
 const READY: PqMintReady = {
   ceremony: {
@@ -35,9 +36,21 @@ const base: StarkMembershipViewProps = {
   ready: null,
   binding: null,
   sent: null,
+  registration: {
+    state: "committed",
+    kycStatus: "verified",
+    kycExpiresAt: null,
+    attestor: "0x" + "a7".repeat(20),
+    leafIndex: 4,
+    mintReady: true,
+    message: "Your commitment is in the member tree on the network (member 4). You can now prove membership and prepare the mint.",
+  },
+  pollGaveUp: false,
   attestor: "",
   onAttestor: () => {},
   onCreate: () => {},
+  onRegister: () => {},
+  onCheckAgain: () => {},
   onMint: () => {},
   onApprove: () => {},
   onCancel: () => {},
@@ -95,5 +108,90 @@ describe("StarkMembershipView identity binding", () => {
     expect(h).toContain('data-testid="pq-cancel"');
     expect(h).not.toContain('data-testid="pq-confirm"');
     expect(h).toMatch(/data-testid="stark-mint"[^>]*disabled|disabled[^>]*data-testid="stark-mint"/);
+  });
+});
+
+// MINT-062: register the commitment with Citrate, wait for it on the network, then mint.
+const reg = (state: RegistrationView["state"], over: Partial<RegistrationView> = {}): RegistrationView => ({
+  state,
+  kycStatus: "verified",
+  kycExpiresAt: null,
+  attestor: state === "none" ? null : "0x" + "a7".repeat(20),
+  leafIndex: null,
+  mintReady: false,
+  message: `msg-${state}`,
+  ...over,
+});
+const MINT_DISABLED = /data-testid="stark-mint"[^>]*disabled|disabled[^>]*data-testid="stark-mint"/;
+
+describe("StarkMembershipView registration with Citrate", () => {
+  it("no identity yet: only Create, no registration step", () => {
+    const h = html({ identity: { commitment: null }, registration: null });
+    expect(h).toContain('data-testid="stark-create"');
+    expect(h).not.toContain('data-testid="stark-registration"');
+    expect(h).not.toContain("give it to your attestor");
+  });
+
+  it("while the standing is read: says so, offers nothing, mint closed", () => {
+    const h = html({ registration: null });
+    expect(h).toContain("Checking your registration with Citrate.");
+    expect(h).not.toContain('data-testid="stark-register"');
+    expect(h).toMatch(MINT_DISABLED);
+  });
+
+  it("not registered: Register with Citrate, says only the commitment is sent, mint closed", () => {
+    const h = html({ registration: reg("none", { message: "Not registered with Citrate yet." }) });
+    expect(h).toContain('data-testid="stark-register"');
+    expect(h).toContain("Not registered with Citrate yet.");
+    expect(h).toContain("Only the commitment above is sent");
+    expect(h).toContain("stays on this device");
+    expect(h).toMatch(MINT_DISABLED);
+    expect(h).toContain('data-testid="stark-mint-waits"');
+  });
+
+  it("queued: the waiting line, no Register, mint closed", () => {
+    const h = html({ registration: reg("queued") });
+    expect(h).toContain("msg-queued");
+    expect(h).toContain('data-testid="stark-registration-waiting"');
+    expect(h).not.toContain('data-testid="stark-register"');
+    expect(h).not.toContain('data-testid="stark-check-again"');
+    expect(h).toMatch(MINT_DISABLED);
+  });
+
+  it("queued after the poll's bound: says so and offers Check again", () => {
+    const h = html({ registration: reg("queued"), pollGaveUp: true });
+    expect(h).toContain('data-testid="stark-registration-gave-up"');
+    expect(h).toContain("not on the network after 20 minutes");
+    expect(h).toContain('data-testid="stark-check-again"');
+    expect(h).not.toContain('data-testid="stark-registration-waiting"');
+    expect(h).toMatch(MINT_DISABLED);
+  });
+
+  it("on the network with a current verification: the mint opens", () => {
+    const h = html({});
+    expect(h).toContain("You can now prove membership and prepare the mint.");
+    expect(h).not.toMatch(MINT_DISABLED);
+    expect(h).not.toContain('data-testid="stark-mint-waits"');
+  });
+
+  it("on the network but the verification is not current: core's sentence, mint closed", () => {
+    const h = html({ registration: reg("committed", { kycStatus: "kyc_expired", message: "needs a current verification" }) });
+    expect(h).toContain("needs a current verification");
+    expect(h).toMatch(MINT_DISABLED);
+  });
+
+  it.each(["revoked", "elsewhere"] as const)("%s: core's sentence, no Register, mint closed", (state) => {
+    const h = html({ registration: reg(state) });
+    expect(h).toContain(`msg-${state}`);
+    expect(h).not.toContain('data-testid="stark-register"');
+    expect(h).toMatch(MINT_DISABLED);
+  });
+
+  it("the copy has no dashes and no token or reward language", () => {
+    for (const p of [{}, { registration: reg("none") }, { registration: reg("queued"), pollGaveUp: true }, { registration: null }]) {
+      const text = html(p).replace(/<[^>]+>/g, " ");
+      expect(text).not.toMatch(/[\u2013\u2014]/);
+      expect(text.toLowerCase()).not.toMatch(/token|reward|salt|earn|airdrop/);
+    }
   });
 });

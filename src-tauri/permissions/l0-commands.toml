@@ -233,6 +233,8 @@ commands.allow = [
   "agent_sbt_mint",
   "membership_stark_identity",
   "membership_stark_identity_create",
+  "membership_stark_register",
+  "membership_stark_registration",
   "membership_pq_account",
   "membership_pq_bind_prepare",
   "membership_pq_bind_submit",
