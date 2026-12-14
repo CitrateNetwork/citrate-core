@@ -142,6 +142,97 @@ pub(crate) fn cleanup(owned: &[PathBuf], main_exe: Option<&Path>) -> Vec<u32> {
     signalled
 }
 
+/// L0-WP04b: true when `args` (a process's command line as `ps -o args=` prints it, arguments
+/// joined by single spaces) carries `--state <state_file>` as whole arguments. The state file
+/// lives in this app's data folder, so only the devnet anvil this app started names it. Paths
+/// with spaces (macOS "Application Support") are matched as one run of text, bounded by a space
+/// or the end on both sides.
+pub(crate) fn devnet_args_name_state(args: &str, state_file: &Path) -> bool {
+    let Some(state) = state_file.to_str() else {
+        return false;
+    };
+    let needle = format!("--state {state}");
+    let bytes = args.as_bytes();
+    let mut from = 0;
+    while let Some(i) = args[from..].find(&needle) {
+        let start = from + i;
+        let end = start + needle.len();
+        let before = start == 0 || bytes[start - 1] == b' ';
+        let after = end == bytes.len() || bytes[end] == b' ';
+        if before && after {
+            return true;
+        }
+        // `--state` starts with an ASCII byte, so start + 1 is a char boundary.
+        from = start + 1;
+    }
+    false
+}
+
+/// L0-WP04b (SWEEP ask 2): stop the devnet anvil a crashed run left behind. `pid_file` is the
+/// pid the devnet recorded at start (`lanes::l2::devnet_process::PID_FILE`); `state_file` is the
+/// `--state` path it passed to anvil. The pid is signalled only while `ps -p <pid> -o args=`
+/// still names that state file (checked right before each signal, so a reused pid is left
+/// alone): SIGTERM first, so anvil can write its state, then SIGKILL after `grace`. The pid file
+/// is removed in every case. Returns the pid that was stopped. macOS and Linux only; elsewhere
+/// nothing is signalled.
+pub(crate) fn sweep_devnet_anvil(
+    pid_file: &Path,
+    state_file: &Path,
+    grace: Duration,
+) -> Option<u32> {
+    let text = std::fs::read_to_string(pid_file).ok()?;
+    let ours = |pid: u32| os::args_of(pid).is_some_and(|a| devnet_args_name_state(&a, state_file));
+    let stopped = text
+        .trim()
+        .parse::<u32>()
+        .ok()
+        .filter(|pid| *pid > 1 && *pid != std::process::id())
+        .filter(|pid| ours(*pid))
+        .and_then(|pid| {
+            if !os::signal(pid, false) {
+                return None;
+            }
+            let deadline = Instant::now() + grace;
+            while ours(pid) && Instant::now() < deadline {
+                std::thread::sleep(Duration::from_millis(50));
+            }
+            if ours(pid) {
+                os::signal(pid, true);
+            }
+            Some(pid)
+        });
+    let _ = std::fs::remove_file(pid_file);
+    stopped
+}
+
+/// A process's command line from `ps -ww -p <pid> -o args=` (macOS and Linux, no native call).
+/// `None` when the process does not exist or `ps` cannot run.
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+fn ps_args(pid: u32) -> Option<String> {
+    let out = std::process::Command::new("/bin/ps")
+        .args(["-ww", "-p", &pid.to_string(), "-o", "args="])
+        .stdin(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .output()
+        .ok()?;
+    if !out.status.success() {
+        return None;
+    }
+    let s = String::from_utf8_lossy(&out.stdout).trim().to_string();
+    (!s.is_empty()).then_some(s)
+}
+
+/// SIGTERM (`kill == false`) or SIGKILL to one positive pid.
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+fn signal_pid(pid: u32, kill: bool) -> bool {
+    let Ok(p) = libc::pid_t::try_from(pid) else {
+        return false;
+    };
+    let sig = if kill { libc::SIGKILL } else { libc::SIGTERM };
+    // SAFETY: kill(2) with a positive pid signals that one process; no memory is touched.
+    unsafe { libc::kill(p, sig) == 0 }
+}
+
 /// The executable path as Linux reports it for a process whose file was replaced or removed
 /// since it started: the link text gains a ` (deleted)` suffix. The process is still running
 /// the binary that was installed at that path, so the suffix is dropped for the comparison.
@@ -211,6 +302,14 @@ mod os {
         };
         // SAFETY: kill(2) with a positive pid signals that one process; no memory is touched.
         unsafe { libc::kill(p, libc::SIGKILL) == 0 }
+    }
+
+    pub(super) fn args_of(pid: u32) -> Option<String> {
+        super::ps_args(pid)
+    }
+
+    pub(super) fn signal(pid: u32, kill: bool) -> bool {
+        super::signal_pid(pid, kill)
     }
 }
 
@@ -295,6 +394,14 @@ mod os {
         // SAFETY: kill(2) with a positive pid signals that one process; no memory is touched.
         unsafe { libc::kill(p, libc::SIGKILL) == 0 }
     }
+
+    pub(super) fn args_of(pid: u32) -> Option<String> {
+        super::ps_args(pid)
+    }
+
+    pub(super) fn signal(pid: u32, kill: bool) -> bool {
+        super::signal_pid(pid, kill)
+    }
 }
 
 #[cfg(not(any(target_os = "linux", target_os = "macos")))]
@@ -311,6 +418,14 @@ mod os {
     }
 
     pub(super) fn kill_now(_pid: u32) -> bool {
+        false
+    }
+
+    pub(super) fn args_of(_pid: u32) -> Option<String> {
+        None
+    }
+
+    pub(super) fn signal(_pid: u32, _kill: bool) -> bool {
         false
     }
 }

@@ -12,6 +12,16 @@ import { ADAPTER_SHA, flOverview, gateRecord } from "../fl/fixtures/gate";
 import { DATASET_ID, cleanPreview, datasetList, publishPreview } from "../fl/fixtures/datasets";
 import { FILLED_DRAFT, ROUND_BINDING, VRAM_24GB_REPORT, oneOfferMarket, payoutsOpenNetwork } from "../fl/fixtures/market";
 import { saveRoundDraft } from "../fl/roundDraft";
+// The open is an FL write. The annotation tests drive each tool where this build can send it (an EOA network
+// or the release with the PQ send path); the shipped TOK1B profile cannot (PQ_FL_SEND_IN_BUILD
+// false), which src/agent/flRoundOpenTool.test.ts covers. An annotation describes the tool's capability.
+const sendFlag = vi.hoisted(() => ({ available: true }));
+vi.mock("../fl/joinAvailability", async (orig) => {
+  const m = await orig<typeof import("../fl/joinAvailability")>();
+  const f = () => sendFlag.available;
+  return { ...m, flSendAvailable: f, flJoinAvailable: f, flOpenAvailable: f };
+});
+
 import { flCollect } from "../fl/collect";
 import { collectPlan } from "../fl/fixtures/collect";
 
@@ -29,7 +39,9 @@ describe("Feature: every agent tool is annotated (A8)", () => {
       expect(EFFECTS).toContain(a!.effect);
       expect(TRUSTS).toContain(a!.trust);
     }
-    for (const k of Object.keys(AGENT_TOOL_ANNOTATIONS)) expect(names).toContain(k);
+    // Lane tools (src/agent/lanes, L0 seam R1) are annotated too; a name is either core's or a lane's.
+    const all = [...names, ...LANE_TOOLS.defs.map((d) => d.function.name)];
+    for (const k of Object.keys(AGENT_TOOL_ANNOTATIONS)) expect(all).toContain(k);
     expect(annotationFor("no_such_tool")).toBeNull();
   });
 

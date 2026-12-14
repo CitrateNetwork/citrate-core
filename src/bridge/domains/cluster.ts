@@ -149,6 +149,10 @@ export interface MeshStatus {
   source: "operator" | "default" | "off";
   /** The CL-S4 transport sign-off is recorded in this build. */
   signedOff: boolean;
+  /** L7-WP10: the daemon listens and dials on private-link addresses only (0.6.0 core and later). */
+  privateOnly?: boolean;
+  /** L7-WP10: the listen multiaddrs, empty when off (0.6.0 core and later). */
+  listenAddrs?: string[];
   /** Plain-language reason for the member. */
   note: string;
 }

@@ -345,6 +345,13 @@ pub fn image_request(prompt: &str, size: &str, model: &str) -> Result<Value, Str
         return Err("name the image model".into());
     }
     let mut b = json!({ "model": model, "prompt": prompt, "n": 1, "size": size });
+    // L5-WP10b: xAI's image models (grok-*, through byok:xai) take no OpenAI `size`: their shape
+    // is aspect ratio and resolution, so the provider's default is used.
+    if model.starts_with("grok-") {
+        if let Some(o) = b.as_object_mut() {
+            o.remove("size");
+        }
+    }
     // gpt-image models always answer with base64 and reject this field; others need it.
     if !model.starts_with("gpt-image") {
         b["response_format"] = json!("b64_json");

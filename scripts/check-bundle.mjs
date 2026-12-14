@@ -56,7 +56,30 @@ export function effectiveBundle({ srcTauri, overlay }) {
   const pick = (k) => ov.bundle?.[k] ?? base.bundle?.[k] ?? [];
   const resources = pick("resources");
   if (!Array.isArray(resources)) throw new Error("resources given as a map are not supported by this gate");
-  return { externalBin: pick("externalBin"), resources, productName: ov.productName ?? base.productName };
+  const debDepends = ov.bundle?.linux?.deb?.depends ?? base.bundle?.linux?.deb?.depends ?? [];
+  return { externalBin: pick("externalBin"), resources, productName: ov.productName ?? base.productName, debDepends };
+}
+
+/** The legacy tray library: not in Debian 12+, so a package that depends on it does not install. */
+const LEGACY_DEPENDS = ["libappindicator3-1"];
+
+/**
+ * L0-WP10f: every `bundle.linux.deb.depends` entry of the overlay is a whole item of the built
+ * package's control `Depends` field (continuation lines folded), and no item or alternative member
+ * (version constraint and arch qualifier ignored) is the legacy `libappindicator3-1`. `control` is
+ * the control file's text, or null when the package has none.
+ */
+export function debDependsProblems(control, wanted) {
+  if (control === null) return wanted.length ? ["the .deb has no control file, so its Depends cannot be checked"] : [];
+  const m = control.match(/^Depends:(.*(?:\n[ \t].*)*)/m);
+  if (!m) return wanted.length ? ["the .deb's control has no Depends field"] : [];
+  const items = m[1].replace(/\n[ \t]/g, " ").split(",").map((x) => x.trim());
+  const problems = wanted.filter((w) => !items.includes(w)).map((w) => `the .deb's control Depends has no "${w}" (the overlay's linux.deb.depends names it)`);
+  const names = items.flatMap((i) => i.split("|").map((a) => a.trim().replace(/\s*\(.*$/, "").replace(/:[a-z0-9-]+$/, "")));
+  for (const legacy of LEGACY_DEPENDS) {
+    if (names.includes(legacy)) problems.push(`the .deb's control Depends names the legacy "${legacy}", which Debian 12+ does not have (build with libayatana-appindicator3-dev)`);
+  }
+  return problems;
 }
 
 function globRegex(rest) {
@@ -143,7 +166,7 @@ export function expectedFromStaged(o) {
     globs.push({ glob: g, files });
     for (const rel of files) resources.push({ rel, bundled: bundledPath(rel), staged: path.join(o.srcTauri, rel) });
   }
-  return { binaries, resources, globs, productName: b.productName };
+  return { binaries, resources, globs, productName: b.productName, debDepends: b.debDepends };
 }
 
 /** The staged inputs, before the build. */
@@ -360,7 +383,11 @@ export function checkLayout(o, binDir, resDir, { exact = false } = {}) {
     if (!st || !st.isFile()) problems.push(`${binLabel}/${bin.name} is missing`);
     else if (st.size === 0) problems.push(`${binLabel}/${bin.name} is empty`);
     else if ((st.mode & 0o111) === 0) problems.push(`${binLabel}/${bin.name} is not executable`);
-    else if (fs.existsSync(bin.staged)) compareFile(bin.staged, p, `${binLabel}/${bin.name}`, exact, problems);
+    else if (fs.existsSync(bin.staged)) {
+      // A static executable ships byte for byte in every bundle (isStaticElf).
+      const isStatic = isStaticElf(fs.readFileSync(bin.staged));
+      compareFile(bin.staged, p, `${binLabel}/${bin.name}${isStatic ? " (static executable)" : ""}`, exact || isStatic, problems);
+    }
   }
   for (const r of exp.resources) {
     const p = path.join(resDir, r.bundled);
@@ -376,6 +403,29 @@ export function checkLayout(o, binDir, resDir, { exact = false } = {}) {
     compareFile(r.staged, p, r.bundled, exact, problems);
   }
   return { problems, checked: { binaries: exp.binaries.length, resources: exp.resources.length } };
+}
+
+/** A static (or static-pie) ELF executable: it has program headers, a PT_LOAD and no PT_INTERP.
+ *  The AppImage's RPATH patching never applies to one (it loads no shared library) and breaks it:
+ *  patchelf moves a static-pie's PT_DYNAMIC, and the binary then crashes at start (the bundled
+ *  Codex CLI in a release candidate). So a static sidecar must ship as staged, byte for byte. */
+export function isStaticElf(b) {
+  if (b.length < 64 || b.subarray(0, 4).toString("latin1") !== "\x7fELF") return false;
+  const is64 = b[4] === 2;
+  const le = b[5] === 1;
+  const u16 = (o) => (le ? b.readUInt16LE(o) : b.readUInt16BE(o));
+  const u32 = (o) => (le ? b.readUInt32LE(o) : b.readUInt32BE(o));
+  const phoff = is64 ? Number(le ? b.readBigUInt64LE(0x20) : b.readBigUInt64BE(0x20)) : u32(0x1c);
+  const phentsize = u16(is64 ? 0x36 : 0x2a);
+  const phnum = u16(is64 ? 0x38 : 0x2c);
+  if (!phnum || phentsize < (is64 ? 56 : 32) || phoff + phnum * phentsize > b.length) return false;
+  let load = false;
+  for (let i = 0; i < phnum; i++) {
+    const type = u32(phoff + i * phentsize);
+    if (type === 3) return false; // PT_INTERP: dynamically linked
+    if (type === 1) load = true; // PT_LOAD
+  }
+  return load;
 }
 
 /** Where an AppImage's squashfs starts: the end of its ELF section headers. */
@@ -436,6 +486,7 @@ function main() {
 function inspect(cmd, rest, o, staged, usage, keepScratch) {
   let binDir;
   let resDir;
+  let depends = [];
   if (cmd === "app") {
     const app = arg(rest, "--app");
     if (!app) usage();
@@ -455,6 +506,16 @@ function inspect(cmd, rest, o, staged, usage, keepScratch) {
       const data = fs.readdirSync(ar).find((n) => n.startsWith("data.tar"));
       if (!data) return { what: cmd, problems: [`${file} has no data.tar member`], ok: "" };
       execFileSync("tar", ["-xf", path.join(ar, data), "-C", root]);
+      const ctlTar = fs.readdirSync(ar).find((n) => n.startsWith("control.tar"));
+      let control = null;
+      if (ctlTar) {
+        const ctl = path.join(scratch, "control");
+        fs.mkdirSync(ctl);
+        execFileSync("tar", ["-xf", path.join(ar, ctlTar), "-C", ctl]);
+        const f = path.join(ctl, "control");
+        if (fs.existsSync(f) && fs.statSync(f).isFile()) control = fs.readFileSync(f, "utf8");
+      }
+      depends = debDependsProblems(control, staged.expected.debDepends ?? []);
     } else {
       const fd = fs.openSync(path.resolve(file), "r");
       const head = Buffer.alloc(64);
@@ -468,7 +529,7 @@ function inspect(cmd, rest, o, staged, usage, keepScratch) {
   // A .deb copies every file as staged: full bytes, sidecars included. Code signing (.app) and the
   // AppImage's RPATH patching rewrite executables, so there their code identity is compared.
   const r = checkLayout(o, binDir, resDir, { exact: cmd === "deb" });
-  return { what: `${cmd} bundle`, problems: r.problems, ok: `${r.checked.binaries} sidecars and ${r.checked.resources} resource files present` };
+  return { what: `${cmd} bundle`, problems: [...r.problems, ...depends], ok: `${r.checked.binaries} sidecars and ${r.checked.resources} resource files present` };
 }
 
 if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url)) main();

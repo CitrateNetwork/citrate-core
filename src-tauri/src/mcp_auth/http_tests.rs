@@ -78,6 +78,16 @@ fn the_probe_is_an_unauthenticated_initialize_with_no_member_data() {
     assert_eq!(v["params"]["clientInfo"]["name"], "Citrate Core");
 }
 
+#[test]
+fn the_probe_names_this_builds_version() {
+    let v: serde_json::Value = serde_json::from_str(http::PROBE_BODY).unwrap();
+    assert_eq!(
+        v["params"]["clientInfo"]["version"],
+        env!("CARGO_PKG_VERSION")
+    );
+    assert_eq!(v["params"]["protocolVersion"], http::PROBE_PROTOCOL_VERSION);
+}
+
 /// Non-global special-use addresses (IANA special-purpose registries) that the shared
 /// `fl_collect::is_public_ip` lets through. Each is refused as a URL literal and as a DNS answer.
 const NON_GLOBAL: &[&str] = &[

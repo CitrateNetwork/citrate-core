@@ -2,16 +2,17 @@
 // citrate-core: the member's agent profile (L1-WP20 part a, planset v060 lanes/L1_AGENT_RUNTIME.md)
 //
 // The member names their agent and picks an avatar; the Agent place label (L3, E13) and the chat
-// header (L4) read the name from here through agentPlaceLabel(); Hermes stays the harness until
-// the harness picker lands. The profile is an L1 slice kept on this device
+// header (L4) read the name from here through agentPlaceLabel(); the harness (L1-WP20 part b) is
+// the agent runtime chat runs over ACP, Hermes by default. The profile is an L1 slice kept on this device
 // (citrate-core.v60.l1.agent-profile). Every read is checked, so a saved value that is not a valid
 // profile reads as the default, never as raw text.
 //
-// Not in this part (honest scope): the harness picker (it lists core's agent_runtimes_list, after
-// WP09) and the avatar file store (`<app data>/agent/avatar/<sha256>`, a core command).
-// checkAvatarFile is the check that store applies before it keeps a file.
+// The harness picker lists core's agent_runtimes_list (L1-WP20b, setAgentHarness keeps only a
+// runnable one). The avatar file store is core's (`<app data>/agent/avatar/<sha256>`, L1-WP20c,
+// bridge.acp.avatarSave/avatarRead); keepAgentAvatar checks a picture here first, then keeps only
+// the name core answered. checkAvatarFile is the same check core applies before it keeps a file.
 //
-// Data source (Rule 7): the member's own input, kept in the slice above.
+// Data source (Rule 7): the member's own input, kept in the slice above; avatar files in core.
 // =====================================================================
 import { createSlice } from "../shell/slices/createSlice";
 import { registerSlice } from "../shell/slices/registry";
@@ -21,7 +22,9 @@ export type AgentAvatar = { kind: "builtin"; id: string } | { kind: "file"; sha2
 export interface AgentProfile {
   name: string;
   avatar: AgentAvatar;
-  /** The agent runtime that answers chat. Only "hermes" until the harness picker (WP20 part b). */
+  /** The agent runtime that answers chat over ACP (an agents-lock id; "hermes" by default). Set
+   *  only to a harness core lists as runnable (setAgentHarness); chat falls back to the HTTP Hermes
+   *  loop when the stored one does not run in this build (src/shell/actions/l1/acpChat.ts). */
   harness: string;
 }
 
@@ -33,6 +36,9 @@ export const AGENT_PROFILE_STORAGE_KEY = "citrate-core.v60.l1.agent-profile" as 
 const DEFAULT_AVATAR: AgentAvatar = Object.freeze({ kind: "builtin", id: "default" }) as AgentAvatar;
 const BUILTIN_ID = /^[a-z0-9][a-z0-9-]{0,31}$/;
 const SHA256_HEX = /^[0-9a-f]{64}$/;
+/** An agents-lock id (Rust `agent_auth::AgentId`). */
+const HARNESS_ID = /^[a-z][a-z0-9-]{0,31}$/;
+export const DEFAULT_HARNESS = "hermes";
 
 function defaults(): AgentProfile {
   return { name: DEFAULT_AGENT_NAME, avatar: { ...DEFAULT_AVATAR }, harness: "hermes" };
@@ -70,8 +76,7 @@ export function agentProfile(): AgentProfile {
   return {
     name: name || DEFAULT_AGENT_NAME,
     avatar: validAvatar(raw.avatar) ? (raw.avatar as AgentAvatar) : { ...DEFAULT_AVATAR },
-    // Only Hermes is a harness in this part; the picker (part b) widens this from core's list.
-    harness: "hermes",
+    harness: typeof raw.harness === "string" && HARNESS_ID.test(raw.harness) ? raw.harness : DEFAULT_HARNESS,
   };
 }
 
@@ -84,6 +89,25 @@ export function agentPlaceLabel(): string {
 export function setAgentName(raw: string): string | null {
   if (typeof raw !== "string") return "the name must be text";
   profileSlice.set({ name: sanitizeAgentName(raw) || DEFAULT_AGENT_NAME });
+  return null;
+}
+
+/** L1-WP20b: one row of core's harness list (bridge `AgentRuntimeInfo`, agent_runtimes_list). */
+export interface HarnessRow {
+  id: string;
+  runnable: boolean;
+  reason: string | null;
+  label: string;
+}
+
+/** L1-WP20b: pick the harness. Only an id core's own list (`rows`, from agent_runtimes_list, never
+ *  constants here) reports as runnable in this build is kept. Returns null, or why not. */
+export function setAgentHarness(id: string, rows: readonly HarnessRow[]): string | null {
+  const row = rows.find((r) => r.id === id);
+  if (!row) return "this agent is not one this build knows";
+  if (row.runnable !== true) return row.reason || `${row.label} does not run in this build`;
+  if (!HARNESS_ID.test(id)) return "this agent id is not valid";
+  profileSlice.set({ harness: id });
   return null;
 }
 
@@ -107,6 +131,28 @@ export function checkAvatarFile(bytes: Uint8Array): AvatarCheck {
   if (startsWith(bytes, [0xff, 0xd8, 0xff])) return { ok: true, type: "image/jpeg" };
   if (startsWith(bytes, [0x52, 0x49, 0x46, 0x46]) && startsWith(bytes, [0x57, 0x45, 0x42, 0x50], 8)) return { ok: true, type: "image/webp" };
   return { ok: false, reason: "a picture must be a PNG, JPEG or WebP file" };
+}
+
+function toBase64(bytes: Uint8Array): string {
+  let bin = "";
+  for (let i = 0; i < bytes.length; i += 0x8000) bin += String.fromCharCode(...bytes.subarray(i, i + 0x8000));
+  return btoa(bin);
+}
+
+/** L1-WP20c: make `bytes` the agent's avatar. The picture is checked here first (nothing is sent
+ *  for a file that is not one), `save` keeps it in core (bridge.acp.avatarSave, which checks it
+ *  again), and the profile stores only a sha256 name core answered. Resolves null, or why not. */
+export async function keepAgentAvatar(bytes: Uint8Array, save: (dataBase64: string) => Promise<string>): Promise<string | null> {
+  const check = checkAvatarFile(bytes);
+  if (!check.ok) return check.reason;
+  let name: string;
+  try {
+    name = await save(toBase64(bytes));
+  } catch (e) {
+    return e instanceof Error ? e.message : String(e);
+  }
+  if (typeof name !== "string" || !SHA256_HEX.test(name)) return "the picture was not kept on this device";
+  return setAgentAvatar({ kind: "file", sha256: name });
 }
 
 /** Tests: put the profile back to the default, or to a raw saved value. */

@@ -5003,31 +5003,36 @@
       "id": "vitest:src/surfaces/peopleNavigatorHonesty.test.tsx::People — CONNECT-S4 role navigator honesty > badges my real role per group and summarizes managed vs total",
       "class": "ui-truth",
       "since": "a826e441",
-      "replaced_by": null
+      "replaced_by": "vitest:src/surfaces/groups/groupMembersHonesty.test.tsx::Groups › Members: the People navigator honesty rules (L3-WP12 port) > badges each member's real role from the roster and counts the people",
+      "replacement_evidence": "https://github.com/CitrateNetwork/citrate-core/commit/6bfdcca2046390eec5b2d93735e558065b0e20d0"
     },
     {
       "id": "vitest:src/surfaces/peopleNavigatorHonesty.test.tsx::People — CONNECT-S4 role navigator honesty > each group offers a one-click jump to the group and its cluster",
       "class": "ui-truth",
       "since": "a826e441",
-      "replaced_by": null
+      "replaced_by": "vitest:src/surfaces/groups/groupMembersHonesty.test.tsx::Groups › Members: the People navigator honesty rules (L3-WP12 port) > each group offers a one-click jump back to its chat",
+      "replacement_evidence": "https://github.com/CitrateNetwork/citrate-core/commit/f387c593eb1eb384b2e03c56bd1f782b8e9e8ccb"
     },
     {
       "id": "vitest:src/surfaces/peopleNavigatorHonesty.test.tsx::People — CONNECT-S4 role navigator honesty > honest empty state when you're in no groups",
       "class": "ui-truth",
       "since": "a826e441",
-      "replaced_by": null
+      "replaced_by": "vitest:src/surfaces/groups/groupMembersHonesty.test.tsx::Groups › Members: the People navigator honesty rules (L3-WP12 port) > honest empty state when you're in no groups",
+      "replacement_evidence": "https://github.com/CitrateNetwork/citrate-core/commit/e33e37a151f6df94e0eb7119c90260c70b3cd60e"
     },
     {
       "id": "vitest:src/surfaces/peopleNavigatorHonesty.test.tsx::People — CONNECT-S4 role navigator honesty > offers the 'Where I'm admin' filter only when you manage a group",
       "class": "ui-truth",
       "since": "a826e441",
-      "replaced_by": null
+      "replaced_by": "vitest:src/surfaces/groups/groupMembersHonesty.test.tsx::Groups › Members: the People navigator honesty rules (L3-WP12 port) > offers manage actions only in a group you manage",
+      "replacement_evidence": "https://github.com/CitrateNetwork/citrate-core/commit/e900b08368623f33d127e8e0442528a244a5a5fa"
     },
     {
       "id": "vitest:src/surfaces/peopleNavigatorHonesty.test.tsx::People — CONNECT-S4 role navigator honesty > shows '—' for a group whose role hasn't loaded — never a fabricated role",
       "class": "ui-truth",
       "since": "a826e441",
-      "replaced_by": null
+      "replaced_by": "vitest:src/surfaces/groups/groupMembersHonesty.test.tsx::Groups › Members: the People navigator honesty rules (L3-WP12 port) > shows no role before the roster loads, never a fabricated one",
+      "replacement_evidence": "https://github.com/CitrateNetwork/citrate-core/commit/15df660e0d4c2d96520b2b3351c012ad1b96cda2"
     },
     {
       "id": "vitest:src/surfaces/providers/modelsSettings.test.tsx::Settings › Models: the web preview > says vendors connect only in the desktop app, and lists no fabricated providers",
@@ -5321,6 +5326,36 @@
       "id": "vitest:src/wallet/lspRetired.tripwire.test.ts::D-9: the liquid staking pool is gone from core > the scanner finds each kind of reference (control)",
       "class": "ui-truth",
       "since": "a826e441",
+      "replaced_by": null
+    },
+    {
+      "id": "vitest:src/surfaces/groups/groupMembersHonesty.test.tsx::Groups › Members: the People navigator honesty rules (L3-WP12 port) > badges each member's real role from the roster and counts the people",
+      "class": "ui-truth",
+      "since": "43bc078a",
+      "replaced_by": null
+    },
+    {
+      "id": "vitest:src/surfaces/groups/groupMembersHonesty.test.tsx::Groups › Members: the People navigator honesty rules (L3-WP12 port) > offers manage actions only in a group you manage",
+      "class": "ui-truth",
+      "since": "43bc078a",
+      "replaced_by": null
+    },
+    {
+      "id": "vitest:src/surfaces/groups/groupMembersHonesty.test.tsx::Groups › Members: the People navigator honesty rules (L3-WP12 port) > shows no role before the roster loads, never a fabricated one",
+      "class": "ui-truth",
+      "since": "43bc078a",
+      "replaced_by": null
+    },
+    {
+      "id": "vitest:src/surfaces/groups/groupMembersHonesty.test.tsx::Groups › Members: the People navigator honesty rules (L3-WP12 port) > honest empty state when you're in no groups",
+      "class": "ui-truth",
+      "since": "43bc078a",
+      "replaced_by": null
+    },
+    {
+      "id": "vitest:src/surfaces/groups/groupMembersHonesty.test.tsx::Groups › Members: the People navigator honesty rules (L3-WP12 port) > each group offers a one-click jump back to its chat",
+      "class": "ui-truth",
+      "since": "43bc078a",
       "replaced_by": null
     }
   ]

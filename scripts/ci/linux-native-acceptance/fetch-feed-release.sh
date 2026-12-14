@@ -4,8 +4,9 @@
 #
 # fetch-feed-release.sh — LQ-WP15 2/2: download the Linux packages members run TODAY (the release the
 # live updater feed serves, 0.5.9 at the time of writing) as the "from" side of the branch-build
-# update scenario. Those packages are on the CDN, not on a GitHub release, so pins.txt cannot name
-# them; instead each one must carry the release updater key's signature:
+# update scenario. Those packages are on the CDN, not on a GitHub release; this follows the live
+# feed (pins.txt pins the same release as "to", with committed signatures), and each one must carry
+# the release updater key's signature:
 #
 #   1. read the feed at its plain URL (no cache-buster; the CDN caches it, which is fine for a read)
 #   2. for linux-<arch>-deb and linux-<arch>: the URL must be the feed's own

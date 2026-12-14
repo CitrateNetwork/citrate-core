@@ -19,6 +19,10 @@
 //   node scripts/component-pins.mjs pending                    list "<id> <target> <reason>" for every
 //                                                              target whose pin waits on its builder
 //   node scripts/component-pins.mjs check [--root <dir>]       consistency check (CI)
+//   node scripts/component-pins.mjs sync-release [--root <dir>]
+//                                                              write the version authority
+//                                                              (src-tauri/tauri.conf.json `version`)
+//                                                              into release/components.json `release`
 //   node scripts/component-pins.mjs requires <id> --checkout <dir>
 //                                                              the pinned rev contains every `requires`
 //                                                              rev (git ancestry); exit 1 if not or unknown
@@ -26,6 +30,11 @@
 //   node scripts/component-pins.mjs verify-staged <dir> <target>
 //                                                              verify-bytes for every component with
 //                                                              `requires`, staged as <dir>/<bin>-<target>
+//   node scripts/component-pins.mjs verify-staged-digests <dir> <target> [--allow-unpinned]
+//                                                              every component's staged <dir>/<bin>-<target>
+//                                                              is its pinned bytes (sha256); fails closed on a
+//                                                              mismatch, a missing file, or (without the flag)
+//                                                              a target with no pin (L0-WP21m)
 //
 // `requires` (on a component) lists what citrate-core depends on in that component's source:
 // [{ rev, marker, why }]. `rev` is the first source commit that has it, so the pinned source.rev
@@ -37,6 +46,7 @@
 // Zero dependencies: node built-ins only (git for the `requires` ancestry check).
 
 import { execFileSync } from "node:child_process";
+import { createHash } from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
@@ -203,6 +213,46 @@ export function stagedRequirementErrors(manifest, dir, target) {
     .flatMap((c) => requirementByteErrors(c, path.join(dir, `${path.basename(c.external_bin)}-${target}${ext}`)));
 }
 
+/**
+ * L0-WP21m: the staged sidecars are the pinned bytes. For every component, the file
+ * <dir>/<bin>-<target>[.exe] must hash to the pin for that target (pinnedDigest). A target with no
+ * pin (pending, or no artifact) is an error unless `allowUnpinned` (a QA build that publishes
+ * nothing builds those from source); it is then listed in `unpinned`. Returns { errors, unpinned, ok }.
+ */
+export function stagedDigestErrors(manifest, pins, dir, target, { allowUnpinned = false } = {}) {
+  const ext = target.includes("-windows-") ? ".exe" : "";
+  const errors = [];
+  const unpinned = [];
+  const ok = [];
+  for (const c of manifest.components || []) {
+    if (!c.external_bin) continue;
+    const file = path.join(dir, `${path.basename(c.external_bin)}-${target}${ext}`);
+    const a = (c.artifacts || {})[target];
+    // ACP-061: a component that does not ship on this target (skip_targets) is not staged here.
+    if (!a && c.skip_targets && c.skip_targets[target]) continue;
+    if (!a) {
+      if (allowUnpinned) unpinned.push(c.id);
+      else errors.push(`'${c.id}' ${target}: no pinned bytes for this target (${(c.pending && c.pending[target]) || "no artifact"}); a release stages only pinned bytes`);
+      continue;
+    }
+    let want;
+    try {
+      want = pinnedDigest(manifest, pins, c.id, target);
+    } catch (e) {
+      errors.push(e instanceof Error ? e.message : String(e));
+      continue;
+    }
+    if (!fs.existsSync(file)) {
+      errors.push(`'${c.id}' ${target}: ${file} was not staged`);
+      continue;
+    }
+    const got = createHash("sha256").update(fs.readFileSync(file)).digest("hex");
+    if (got !== want) errors.push(`'${c.id}' ${target}: staged ${file} is not the pinned bytes (sha256 ${got}, pin ${want})`);
+    else ok.push(c.id);
+  }
+  return { errors, unpinned, ok };
+}
+
 // ---------------------------------------------------------------------------------------------
 // check
 // ---------------------------------------------------------------------------------------------
@@ -277,6 +327,8 @@ export function workflowSteps(text) {
 // (docs/RELEASE_LINUX.md), so its pins stay inline and release.yml does not stage it.
 export const MAC_TARGET = "aarch64-apple-darwin";
 export const RELEASE_TARGETS = [MAC_TARGET, "aarch64-unknown-linux-gnu"];
+/** ACP-061: the bundle overlays of the OS a skippable target ships on (skip_targets). */
+export const SKIP_OVERLAY_OS = [[/-pc-windows-msvc$/, /windows/]];
 // Hosted runner images GitHub has retired: a job on one is never started, so a tag push would
 // build and publish nothing (macos-14 stopped in 2026-11: "The configuration
 // 'macos-14-arm64-us-default' is not supported").
@@ -286,6 +338,16 @@ const RETIRED_RUNNER = /^(macos-1[0-4](-.*)?|ubuntu-(18|20)\.04(-.*)?)$/;
 // step that signs, notarizes or publishes is skipped in a dry run, and the dry-run-only steps read
 // no secret but the job's own GITHUB_TOKEN.
 const DRY_RUN_ENV = "DRY_RUN: ${{ github.event_name == 'workflow_dispatch' && inputs.dry_run == true }}";
+// L0-WP21m: true for a release run, and for a dry run unless dry_run_stage is build.
+export const STAGE_PINNED_ENV = "STAGE_PINNED: ${{ github.event_name != 'workflow_dispatch' || inputs.dry_run != true || inputs.dry_run_stage == 'pinned' }}";
+
+/** The workflow_dispatch input dry_run_stage exists and defaults to pinned. */
+export function stagePinnedErrors(text, name) {
+  const i = text.indexOf("\n      dry_run_stage:\n");
+  if (i < 0) return [`${name}: no workflow_dispatch input dry_run_stage (build | pinned)`];
+  const block = text.slice(i + 1).split("\n").slice(1).filter((l, k, a) => a.slice(0, k + 1).every((x) => /^ {8}/.test(x) || !x.trim())).join("\n");
+  return /^ {8}default: pinned\s*$/m.test(block) ? [] : [`${name}: dry_run_stage must default to pinned (a release candidate stages the pinned bytes)`];
+}
 // A step that loads from the citrate-release vault (the `release` environment's 1Password service
 // account) or reads what it loaded is a signing step too.
 const PUBLISHES = /tauri-apps\/tauri-action|gh release (create|edit|upload|delete)|secrets\.(TAURI_SIGNING|APPLE_|KEYCHAIN|OP_SERVICE_ACCOUNT_TOKEN)|1password\/load-secrets-action|op:\/\/citrate-release\/|steps\.op\.outputs\./;
@@ -424,6 +486,99 @@ export function nodeTargetRevErrors(c, t, tr, root) {
   return errors;
 }
 
+// ---------------------------------------------------------------------------------------------
+// Version authority (B16; owner 2026-12-09, round 7 item 7)
+// ---------------------------------------------------------------------------------------------
+// src-tauri/tauri.conf.json `version` is the ONE place the app version is set: installer names,
+// the in-app version and the updater feed follow it. release/components.json `release` (the bundle
+// version macOS packaged acceptance expects, scripts/ci/macos-acceptance.mjs releaseBundleSpec) is
+// generated from it by `sync-release`, and the hand-kept copies the toolchains need (package.json,
+// package-lock.json root and packages[""], src-tauri/Cargo.toml, the citrate-core entry of
+// Cargo.lock) must equal it. `check` fails on any difference, so a partial bump cannot reach a
+// release. Data source: those files in the checkout; nothing else holds a version string.
+
+export const VERSION_AUTHORITY = "src-tauri/tauri.conf.json";
+const APP_VERSION = /^\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?$/;
+// The top-level `release` line of release/components.json (two-space JSON; no component has one).
+const RELEASE_LINE = /^( {2}"release": )"([^"]*)"/m;
+
+/** The authority's version, or throw. */
+export function authorityVersion(root) {
+  const conf = JSON.parse(fs.readFileSync(path.join(root, VERSION_AUTHORITY), "utf8"));
+  if (typeof conf.version !== "string") throw new Error(`${VERSION_AUTHORITY} has no version`);
+  return conf.version;
+}
+
+/** Each copy of the app version that differs from the authority (empty = converged). */
+export function versionAuthorityErrors(root) {
+  const errors = [];
+  let v;
+  try {
+    v = authorityVersion(root);
+  } catch (e) {
+    return [`cannot read the version authority: ${e.message}`];
+  }
+  if (!APP_VERSION.test(v)) errors.push(`${VERSION_AUTHORITY} version '${v}' is not x.y.z[-pre]`);
+  const differs = (label, got) => {
+    if (got !== v) errors.push(`${label} version '${got}' is not the ${VERSION_AUTHORITY} version '${v}'`);
+  };
+  const json = (rel) => JSON.parse(fs.readFileSync(path.join(root, rel), "utf8"));
+  try {
+    const m = json("release/components.json");
+    if (m.release !== v) errors.push(`release/components.json release '${m.release}' is not the ${VERSION_AUTHORITY} version '${v}' (run: node scripts/component-pins.mjs sync-release)`);
+  } catch (e) {
+    errors.push(`cannot read release/components.json: ${e.message}`);
+  }
+  try {
+    differs("package.json", json("package.json").version);
+  } catch (e) {
+    errors.push(`cannot read package.json: ${e.message}`);
+  }
+  try {
+    const lock = json("package-lock.json");
+    differs("package-lock.json", lock.version);
+    differs('package-lock.json packages[""]', ((lock.packages || {})[""] || {}).version);
+  } catch (e) {
+    errors.push(`cannot read package-lock.json: ${e.message}`);
+  }
+  const toml = readIf(path.join(root, "src-tauri", "Cargo.toml"));
+  const pkg = toml && /^\[package\]\s*$([\s\S]*?)(?=^\[|(?![\s\S]))/m.exec(toml);
+  const tv = pkg && /^version\s*=\s*"([^"]*)"/m.exec(pkg[1]);
+  if (!tv) errors.push("src-tauri/Cargo.toml has no [package] version");
+  else differs("src-tauri/Cargo.toml", tv[1]);
+  const lockText = readIf(path.join(root, "Cargo.lock"));
+  const entries = lockText ? [...lockText.matchAll(/^\[\[package\]\]\nname = "citrate-core"\nversion = "([^"]*)"/gm)] : [];
+  if (entries.length !== 1) errors.push(`Cargo.lock has ${entries.length} citrate-core entries (want exactly 1)`);
+  else differs("Cargo.lock citrate-core", entries[0][1]);
+  for (const n of fs.readdirSync(path.join(root, "src-tauri")).filter((x) => /^tauri\..+\.conf\.json$/.test(x)).sort()) {
+    const rel = `src-tauri/${n}`;
+    let o;
+    try {
+      o = json(rel);
+    } catch (e) {
+      errors.push(`cannot read ${rel}: ${e.message}`);
+      continue;
+    }
+    if (o && Object.prototype.hasOwnProperty.call(o, "version")) errors.push(`${rel} sets "version"; only ${VERSION_AUTHORITY} may`);
+  }
+  return errors;
+}
+
+/** Write the authority's version into release/components.json `release` (that one line only). */
+export function syncRelease(root) {
+  const to = authorityVersion(root);
+  if (!APP_VERSION.test(to)) throw new Error(`${VERSION_AUTHORITY} version '${to}' is not x.y.z[-pre]`);
+  const mf = path.join(root, "release", "components.json");
+  const text = fs.readFileSync(mf, "utf8");
+  const hits = text.match(new RegExp(RELEASE_LINE.source, "gm")) || [];
+  if (hits.length !== 1) throw new Error(`release/components.json has ${hits.length} top-level release lines (want exactly 1)`);
+  const from = RELEASE_LINE.exec(text)[2];
+  if (JSON.parse(text).release !== from) throw new Error("release/components.json: the release line is not the top-level release");
+  if (from === to) return { from, to, changed: false };
+  fs.writeFileSync(mf, text.replace(RELEASE_LINE, `$1"${to}"`));
+  return { from, to, changed: true };
+}
+
 export function check(root) {
   const errors = [];
   const err = (m) => errors.push(m);
@@ -435,6 +590,7 @@ export function check(root) {
     return [`cannot read ${mf}: ${e.message}`];
   }
   if (m.version !== 1) err("manifest version must be 1");
+  for (const e of versionAuthorityErrors(root)) err(e);
   const tc = m.toolchain && m.toolchain.rust;
   if (!tc || !/^\d+\.\d+\.\d+$/.test(tc)) err("toolchain.rust must be an exact x.y.z version");
   const pins = pinsFor(root);
@@ -487,16 +643,23 @@ export function check(root) {
       const has = ["sha256", "runtime_deps_asset"].filter((k) => a[k]);
       if (has.length !== 1) err(`'${c.id}' ${t}: exactly one of sha256 or runtime_deps_asset (got ${has.join(", ") || "none"})`);
       if (!a.evidence || !String(a.evidence).trim()) err(`'${c.id}' ${t}: evidence missing (where these bytes were built or shipped)`);
+      let digest;
       try {
-        pinnedDigest(m, pins, c.id, t);
+        digest = pinnedDigest(m, pins, c.id, t);
       } catch (e) {
         err(e.message);
       }
-      // A cargo build's runtime-deps asset is named after the rev it was built from, so a rev
-      // bump that keeps the old bytes fails here.
-      if (b.kind === "cargo" && a.runtime_deps_asset) {
+      // Non-node Unix sidecars can qualify the rev-based name with the exact checksum.
+      const asset = a.runtime_deps_asset;
+      if (b.kind === "cargo" && asset) {
         const want = `${path.basename(c.external_bin || "")}-${t}-${(revFor(c, t) || "").slice(0, 12)}`;
-        if (a.runtime_deps_asset !== want) err(`'${c.id}' ${t}: runtime-deps asset ${a.runtime_deps_asset} is not the build of the pinned rev (expected ${want})`);
+        const prefix = `${want}-sha256-`;
+        if (c.id !== "citrate-node" && /-(apple-darwin|unknown-linux-gnu)$/.test(t) &&
+            typeof asset === "string" && asset.startsWith(prefix) && HEX64.test(asset.slice(prefix.length))) {
+          if (asset.slice(prefix.length) !== digest) err(`'${c.id}' ${t}: runtime-deps asset ${asset} does not match its pinned SHA-256 ${digest}`);
+        } else if (asset !== want) {
+          err(`'${c.id}' ${t}: runtime-deps asset ${asset} is not the build of the pinned rev (expected ${want})`);
+        }
       }
       if (b.kind === "download") {
         if (!/^https:\/\//.test(a.url || "")) err(`'${c.id}' ${t}: download url must be https`);
@@ -559,6 +722,31 @@ export function check(root) {
   const byBin = new Map(comps.map((c) => [c.external_bin, c]));
   for (const [bin, files] of bins) if (!byBin.has(bin)) err(`externalBin ${bin} (${files.join(", ")}) has no component in release/components.json`);
   for (const c of comps) if (!bins.has(c.external_bin)) err(`'${c.id}': external_bin ${c.external_bin} is in no bundle overlay`);
+
+  // `skip_targets` (ACP-061): a target a component does not ship on, with the reason. Never also
+  // pinned or pending there, never a release target of release.yml (those stage every component),
+  // and no bundle overlay for that OS lists the component's externalBin.
+  for (const c of comps) {
+    if (c.skip_targets === undefined) continue;
+    if (!c.skip_targets || typeof c.skip_targets !== "object" || Array.isArray(c.skip_targets)) {
+      err(`'${c.id}': skip_targets must map a target to a reason`);
+      continue;
+    }
+    for (const [t, reason] of Object.entries(c.skip_targets)) {
+      if (typeof reason !== "string" || !reason.trim()) err(`'${c.id}' ${t}: skip_targets needs a reason`);
+      if ((c.artifacts || {})[t]) err(`'${c.id}' ${t}: pinned and skipped at once`);
+      if (c.pending && c.pending[t]) err(`'${c.id}' ${t}: pending and skipped at once`);
+      if (RELEASE_TARGETS.includes(t)) err(`'${c.id}' ${t}: a release target ships every component; it cannot be skipped`);
+      const os = SKIP_OVERLAY_OS.find(([re]) => re.test(t));
+      if (!os) {
+        err(`'${c.id}' ${t}: skip_targets names a target with no known bundle overlay`);
+        continue;
+      }
+      for (const [bin, files] of bins) {
+        if (bin === c.external_bin && files.some((f) => os[1].test(f))) err(`'${c.id}' ${t}: skipped, but ${files.filter((f) => os[1].test(f)).join(", ")} lists ${bin}`);
+      }
+    }
+  }
 
   // Build scripts: each scripts/build-*.sh that builds a component delegates to the pinned engine
   // and never runs cargo or a download itself (the class of bug: building whatever HEAD a local
@@ -623,6 +811,26 @@ export function check(root) {
       if (!wf.includes(`component-pins.mjs verify-staged src-tauri/binaries ${T}`)) {
         err(`release.yml does not run \`component-pins.mjs verify-staged src-tauri/binaries ${T}\` on the staged sidecars`);
       }
+    }
+  }
+  // L0-WP21m: a release candidate stages the pinned bytes on every platform (fresh source builds do
+  // not reproduce the pins) and proves each staged file is its pin before bundling.
+  if (wf) {
+    for (const T of RELEASE_TARGETS) {
+      if (!wf.includes(`component-pins.mjs verify-staged-digests src-tauri/binaries ${T}`)) {
+        err(`release.yml does not run \`component-pins.mjs verify-staged-digests src-tauri/binaries ${T}\` on the staged sidecars`);
+      }
+    }
+    for (const e of stagePinnedErrors(wf, "release.yml")) err(e);
+    const jobsWithDryRun = wf.split(DRY_RUN_ENV).length - 1;
+    const jobsWithStagePinned = wf.split(STAGE_PINNED_ENV).length - 1;
+    if (jobsWithStagePinned !== jobsWithDryRun) err(`release.yml: every job that sets DRY_RUN must set STAGE_PINNED (${STAGE_PINNED_ENV}); ${jobsWithDryRun} set DRY_RUN, ${jobsWithStagePinned} STAGE_PINNED`);
+  }
+  const wfWin = readIf(path.join(root, ".github", "workflows", "release-windows.yml"));
+  if (wfWin) {
+    for (const e of stagePinnedErrors(wfWin, "release-windows.yml")) err(e);
+    if (!/component-pins\.mjs verify-staged-digests src-tauri\/binaries ("\$TRIPLE"|x86_64-pc-windows-msvc)/.test(wfWin)) {
+      err("release-windows.yml does not run `component-pins.mjs verify-staged-digests src-tauri/binaries \"$TRIPLE\"` on the staged sidecars");
     }
   }
   if (wf) for (const e of dryRunGuardErrors(wf)) err(e);
@@ -692,6 +900,13 @@ function main(argv) {
       process.stdout.write("component pins: OK\n");
       return;
     }
+    if (cmd === "sync-release") {
+      const i = rest.indexOf("--root");
+      const root = i >= 0 ? path.resolve(rest[i + 1]) : path.join(here, "..");
+      const r = syncRelease(root);
+      process.stdout.write(r.changed ? `release/components.json release ${r.from} -> ${r.to} (from ${VERSION_AUTHORITY})\n` : `release/components.json release ${r.to}: already the ${VERSION_AUTHORITY} version\n`);
+      return;
+    }
     const mfPath = defaultManifestPath();
     const m = loadManifest(mfPath);
     const root = path.dirname(path.dirname(path.resolve(mfPath)));
@@ -748,6 +963,17 @@ function main(argv) {
       if (errors.length) die(errors.join("\n"));
       return;
     }
+    if (cmd === "verify-staged-digests") {
+      const allowUnpinned = rest.includes("--allow-unpinned");
+      const [dir, target] = rest.filter((x) => x !== "--allow-unpinned");
+      if (!dir || !target) die("usage: verify-staged-digests <dir> <target> [--allow-unpinned]");
+      const r = stagedDigestErrors(m, pinsFor(root), dir, target, { allowUnpinned });
+      for (const id of r.ok) process.stdout.write(`pinned bytes: ${id} ${target}\n`);
+      for (const id of r.unpinned) process.stdout.write(`UNPINNED (built from source, not a pin): ${id} ${target}\n`);
+      if (r.errors.length) die(r.errors.join("\n"));
+      process.stdout.write(`component digests: ${r.ok.length} staged sidecar(s) are their pinned bytes\n`);
+      return;
+    }
     if (cmd === "verify-staged") {
       const [dir, target] = rest;
       if (!dir || !target) die("usage: verify-staged <dir> <target>");
@@ -756,7 +982,7 @@ function main(argv) {
       process.stdout.write("component requires: staged sidecars OK\n");
       return;
     }
-    die("usage: component-pins.mjs field|artifact|rev|node-consensus-paths|digest|pending|check|requires|verify-bytes|verify-staged ...");
+    die("usage: component-pins.mjs field|artifact|rev|node-consensus-paths|digest|pending|check|sync-release|requires|verify-bytes|verify-staged|verify-staged-digests ...");
   } catch (e) {
     die(e.message);
   }

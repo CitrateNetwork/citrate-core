@@ -26,7 +26,9 @@
 //! acp-host redacts any `cgw_` bearer in what it shows or keeps.
 #![cfg_attr(not(test), allow(dead_code))]
 
-use super::mcp_gateway::{self, McpGateway, NodeToggle, RunningGateway, SERVER_NAME};
+use super::mcp_gateway::{
+    self, LaneCall, LaneHandler, LaneTool, McpGateway, NodeToggle, RunningGateway, SERVER_NAME,
+};
 use crate::node_mcp::NodeMcpState;
 use crate::node_mcp_approvals::ApprovalInbox;
 use crate::node_mcp_http::MCP_PATH;
@@ -87,8 +89,13 @@ fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
 
 impl GatewaySessions {
     pub(crate) fn new(core: Arc<McpCore>, node_on: NodeToggle) -> Self {
+        Self::from_gateway(McpGateway::new(core, node_on))
+    }
+
+    /// L1-WP16c: sessions over a gateway built by the caller (with its lane tools mounted).
+    pub(crate) fn from_gateway(gw: McpGateway) -> Self {
         GatewaySessions {
-            gw: Arc::new(McpGateway::new(core, node_on)),
+            gw: Arc::new(gw),
             listener: Mutex::new(Listener::Idle),
             leases: Mutex::new(HashMap::new()),
             next: AtomicU64::new(0),
@@ -144,6 +151,8 @@ impl GatewaySessions {
         if matches!(*l, Listener::Stopped) {
             return;
         }
+        // L1-WP16b: lane tools of this lease now see the published key (and only this one).
+        self.gw.bind_session(&lease.key, session);
         let old = lock(&self.leases).insert(session.to_string(), lease);
         drop(l);
         // A lease it replaces is revoked after the locks are released.
@@ -195,6 +204,35 @@ pub(crate) fn install(core: Arc<McpCore>, node_on: NodeToggle) -> bool {
     fresh
 }
 
+/// [`install`] with a gateway built by the caller (its lane tools mounted).
+fn install_gateway(gw: McpGateway) -> bool {
+    let mut fresh = false;
+    GATEWAY.get_or_init(|| {
+        fresh = true;
+        GatewaySessions::from_gateway(gw)
+    });
+    fresh
+}
+
+/// The gateway server of the L3 agent tools (`member__notify_member`).
+pub(crate) const MEMBER_SERVER: &str = "member";
+
+/// L1-WP16c: L3's agent tools as gateway lane tools (L1/L3 agreement 2026-11-30 05:09Z: L3 holds
+/// the specs and the handler, L1 registers them). Each needs no approval card: L3's router is
+/// the limit (the member's choices, quiet hours, the agent's hourly limit).
+pub(crate) fn l3_lane_tools() -> Vec<LaneTool> {
+    crate::lanes::l3::agent_tools::L3_AGENT_TOOLS
+        .iter()
+        .map(|t| LaneTool {
+            server: MEMBER_SERVER,
+            name: t.name,
+            title: t.title,
+            description: t.description,
+            input_schema: t.input_schema,
+        })
+        .collect()
+}
+
 /// The member's node MCP switch: `config.json` `enabled`. An unreadable or malformed file, or
 /// no app data folder, reads as the default, off (fail closed).
 pub(crate) fn node_toggle_of(state: &NodeMcpState) -> bool {
@@ -217,7 +255,30 @@ pub(crate) fn install_from_app<R: Runtime>(app: &AppHandle<R>) {
         h.try_state::<NodeMcpState>()
             .is_some_and(|s| node_toggle_of(s.inner()))
     });
-    install(core, node_on);
+    // L1-WP16c: L3's notify_member, run by L3's handler with the calling agent's id.
+    let app3 = wry.clone();
+    let handler: LaneHandler = Arc::new(move |call: &LaneCall<'_>, tool: &str, args: &Value| {
+        crate::lanes::l3::agent_tools::call_l3_tool(&app3, call.agent, tool, args)
+    });
+    let gw = McpGateway::new(core.clone(), node_on.clone());
+    // ACP-061 (A61-3b): a chat tool call reaches the webview as a `core_tool_call` event in the
+    // published session's own ACP event log (read with the agent's events).
+    gw.chat_tools()
+        .set_notify(Arc::new(|published: &str, body: Value| {
+            crate::hermes::agent_runtime::session(published)
+                .ok_or_else(|| "the agent session has ended".to_string())?
+                .push_core_event(super::chat_tools::CALL_EVENT, body)
+                .map(|_| ())
+        }));
+    match gw.with_lane_tools(l3_lane_tools(), handler) {
+        Ok(gw) => {
+            install_gateway(gw);
+        }
+        // A malformed lane spec must not cost the agents their node tools.
+        Err(_) => {
+            install(core, node_on);
+        }
+    }
 }
 
 /// [`GatewaySessions::lease`] on the app's gateway.
@@ -226,6 +287,35 @@ pub(crate) fn lease(agent: &str) -> Result<(Lease, Value), String> {
         .get()
         .ok_or("the Core MCP gateway is not set up; the session was not started")?
         .lease(agent)
+}
+
+/// ACP-061 (A61-3b): `lease`'s session offers the chat tools `tools` (before its agent starts).
+pub(crate) fn register_chat_tools(
+    lease: &Lease,
+    tools: Vec<super::chat_tools::ChatTool>,
+) -> Result<(), String> {
+    super::acp_chat::chat_tools_gate(super::acp_chat::HERMES_ACP_PARITY)?;
+    let g = GATEWAY
+        .get()
+        .ok_or("the Core MCP gateway is not set up; the session was not started")?;
+    g.gw.chat_tools().register(lease.key(), tools);
+    Ok(())
+}
+
+/// ACP-061 (A61-3b): the webview's answer to chat tool call `call_id` of the published session
+/// `session`. Only a session whose lease is kept (published) can be answered.
+pub(crate) fn answer_chat_tool(
+    session: &str,
+    call_id: &str,
+    status: &str,
+    content: &str,
+) -> Result<(), String> {
+    let g = GATEWAY.get().ok_or("the Core MCP gateway is not set up")?;
+    let key = lock(&g.leases)
+        .get(session)
+        .map(|l| l.key.clone())
+        .ok_or("this agent session has no gateway (it was closed)")?;
+    g.gw.chat_tools().answer(&key, call_id, status, content)
 }
 
 /// [`GatewaySessions::keep`] on the app's gateway.

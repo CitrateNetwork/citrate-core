@@ -6,9 +6,11 @@
 //  - the training reads (training.rs:1-7, commands :182 and :211) go to PatronageLedger only, with
 //    the pinned selectors, and no training write command exists (crediting waits on @rule8 and
 //    gateSec);
-//  - the kit payouts gate, under the shipped r1007 profile, refuses every WorkMarket write while
-//    payouts are dark and lets FederatedRoundLedger commitRound and finalize through without a
-//    code read (this calls kit's check_intent; it edits nothing in kit);
+//  - the kit payouts gate, under the shipped TOK1B profile (genesis-2026-12, payouts open) with
+//    its flag turned off on a test-only clone, refuses every WorkMarket write while payouts are
+//    dark and lets FederatedRoundLedger commitRound and finalize through without a code read,
+//    dark or open (this calls kit's check_intent; it edits nothing in kit). Converted at the TOK1B
+//    reroll (go-day F2, lead decision): the r1007 profile is retired;
 //  - the two command bodies (training_status_sync :191, training_reward_sync :222) build their
 //    own RpcClient::citrate(), so no test transport reaches them; their source is pinned instead:
 //    the ledger only from patronage_ledger()?, and no chain read beyond the helpers tested here;
@@ -32,14 +34,15 @@ mod lq_l8_fl {
     use sha3::{Digest, Keccak256};
     use std::cell::{Cell, RefCell};
 
-    /// The book's PatronageLedger and FederatedRoundLedger on r1007 (block 0).
+    /// r1007's PatronageLedger (block 0): the TOK1B book carries none, so the read helpers are
+    /// driven at this fixture address.
     const PATRONAGE: &str = "0x41f68b9e710585b064459a0ec706148fbf503659";
-    const FRL: &str = "0x25fc02fbfad9589d0dde84f858d0962bfa0253c5";
-    /// An address r1007 pins for no FL contract.
+    /// The TOK1B profile's FederatedRoundLedger and WorkMarket pins (genesis-2026-12).
+    const FRL: &str = "0x3c3c3f978cf13888d57caa63fe14b24b1470f55e";
+    const WM_HEX: &str = "0x8e7669f170bd20df8af7f6d73a36873d85ad6bb3";
+    const WM_CODE_HASH: &str = "0xa314592c0565a60ca564ec029fc0a57b3b5c34162ec5363a14b39e0336343b1e";
+    /// An address the TOK1B profile pins for no FL contract.
     const ELSEWHERE: &str = "0x5555555555555555555555555555555555555555";
-    /// A WorkMarket address, for the test-only policy that pins one.
-    const WM_ADDR: [u8; 20] = [0x11; 20];
-    const WM_HEX: &str = "0x1111111111111111111111111111111111111111";
     const MEMBER: &str = "0x00000000000000000000000000000000000000ff";
 
     const COMMIT_ROUND: &str = concat!(
@@ -70,8 +73,21 @@ mod lq_l8_fl {
         "every_fetch_is_pinned_to_the_one_vetted_answer_and_a_rebinding_answer_is_never_used",
     ];
 
-    fn r1007() -> &'static crate::network_profile::NetworkProfile {
-        crate::network_profile::profile("r1007").expect("r1007")
+    fn tok1b() -> &'static crate::network_profile::NetworkProfile {
+        crate::network_profile::profile("genesis-2026-12").expect("genesis-2026-12")
+    }
+
+    /// The shipped TOK1B policy with its flag off (test-only clone): the same pins, dark.
+    fn dark_policy() -> PayoutsPolicy {
+        let mut dark = tok1b().clone();
+        dark.payouts_open = false;
+        dark.payouts_policy()
+    }
+
+    fn wm_addr() -> [u8; 20] {
+        let mut a = [0u8; 20];
+        hex::decode_to_slice(&WM_HEX[2..], &mut a).expect("WorkMarket address");
+        a
     }
 
     fn pin_of(policy: &PayoutsPolicy, contract: FlContract) -> &FlPin {
@@ -82,22 +98,9 @@ mod lq_l8_fl {
             .expect("the profile names every FL contract")
     }
 
-    /// The shipped policy with a WorkMarket pin added (test-only: r1007 has none), still dark.
-    fn with_workmarket_pinned(shipped: &PayoutsPolicy) -> PayoutsPolicy {
-        let mut policy = shipped.clone();
-        for pin in &mut policy.pins {
-            if pin.contract == FlContract::WorkMarket {
-                pin.address = Some(WM_ADDR);
-                pin.code_hash = Some([0x22; 32]);
-                pin.pending = None;
-            }
-        }
-        policy
-    }
-
     fn dark(class: MoneyClass) -> PayoutsRefusal {
         PayoutsRefusal::Dark {
-            network: "r1007".to_string(),
+            network: "genesis-2026-12".to_string(),
             contract: FlContract::WorkMarket,
             class,
         }
@@ -209,8 +212,9 @@ mod lq_l8_fl {
 
     #[test]
     fn today_training_status_reads_patronage_only() {
-        // The ledger the training commands read is the book's PatronageLedger.
-        assert_eq!(crate::addresses::patronage_ledger(), PATRONAGE);
+        // The ledger the training commands read is the book's PatronageLedger: the TOK1B book
+        // carries none, so the commands refuse with NO_LEDGER (pinned below) and read nothing.
+        assert_eq!(crate::addresses::patronage_ledger(), "");
 
         // The pinned selectors are the PatronageLedger functions they name.
         let pinned: [(&str, [u8; 4]); 3] = [
@@ -260,7 +264,7 @@ mod lq_l8_fl {
         // (training_start, training_contribute, training_claim) are gone.
         // GATED is the module doc's statement (training.rs:5): no code returns it, since no write
         // command exists to refuse. NO_LEDGER is patronage_ledger()'s refusal, pinned below where it
-        // is returned; the shipped book never reaches it. A WP that adds a write path asserts its
+        // is returned; the shipped TOK1B book (no PatronageLedger) reaches it. A WP that adds a write path asserts its
         // refusal on the value the code returns.
         let src = include_str!("training.rs");
         let mut module_doc = src.lines().take_while(|l| l.starts_with("//!"));
@@ -356,12 +360,18 @@ mod lq_l8_fl {
 
     #[test]
     fn payouts_gate_refuses_workmarket_writes_while_dark() {
-        // The shipped r1007 profile: payouts dark, and WorkMarket not pinned.
-        let shipped = r1007().payouts_policy();
-        assert_eq!(shipped.network, "r1007");
-        assert!(!shipped.payouts_open);
+        // The shipped TOK1B profile: payouts open, WorkMarket pinned with its block-0 code hash.
+        let shipped = tok1b().payouts_policy();
+        assert_eq!(shipped.network, "genesis-2026-12");
+        assert!(shipped.payouts_open);
         let wm = pin_of(&shipped, FlContract::WorkMarket);
-        assert_eq!((wm.address, wm.code_hash), (None, None));
+        let mut hash = [0u8; 32];
+        hex::decode_to_slice(&WM_CODE_HASH[2..], &mut hash).expect("hash");
+        assert_eq!((wm.address, wm.code_hash), (Some(wm_addr()), Some(hash)));
+        // Its dark clone: the same pins, flag off.
+        let dark_pol = dark_policy();
+        assert!(!dark_pol.payouts_open);
+        assert_eq!(dark_pol.pins, shipped.pins);
 
         let wm_calls: Vec<_> = MONEY_SELECTORS
             .iter()
@@ -382,15 +392,15 @@ mod lq_l8_fl {
             Err::<Vec<u8>, String>("no code read is expected while dark".to_string())
         };
 
-        // r1007 as shipped: a distinctive WorkMarket call to any address is not this network's
-        // WorkMarket and is refused; a generic selector at an unpinned address is no WorkMarket
-        // call at all (r1007 pins no WorkMarket), so the gate leaves it.
+        // A distinctive WorkMarket call to any other address is not this network's WorkMarket and
+        // is refused, dark or open; a generic selector at an unpinned address is no WorkMarket
+        // call at all, so the gate leaves it.
         for m in &wm_calls {
             let intent = tx(ELSEWHERE, &call(m.signature));
-            let got = check_intent(&shipped, &intent, &mut read_code);
+            let got = check_intent(&dark_pol, &intent, &mut read_code);
             if m.distinctive {
                 let want = PayoutsRefusal::NotThisNetworksContract {
-                    network: "r1007".to_string(),
+                    network: "genesis-2026-12".to_string(),
                     contract: FlContract::WorkMarket,
                     class: m.class,
                     to: ELSEWHERE.to_string(),
@@ -401,9 +411,9 @@ mod lq_l8_fl {
             }
         }
 
-        // With a WorkMarket pinned and payouts still dark, every write to it is refused: each
-        // money selector, an unknown selector and a plain transfer.
-        let pinned = with_workmarket_pinned(&shipped);
+        // With the WorkMarket pinned and payouts dark, every write to it is refused: each money
+        // selector, an unknown selector and a plain transfer.
+        let pinned = dark_pol;
         for m in &wm_calls {
             let intent = tx(WM_HEX, &call(m.signature));
             let got = check_intent(&pinned, &intent, &mut read_code);
@@ -412,14 +422,14 @@ mod lq_l8_fl {
         let unknown = tx(WM_HEX, &[0xde, 0xad, 0xbe, 0xef]);
         let got = check_intent(&pinned, &unknown, &mut read_code);
         assert_eq!(got, Err(dark(MoneyClass::OtherWorkMarketWrite)));
-        let got = check_call(&pinned, Some(WM_ADDR), &[], &mut read_code);
+        let got = check_call(&pinned, Some(wm_addr()), &[], &mut read_code);
         assert_eq!(got, Err(dark(MoneyClass::OtherWorkMarketWrite)));
 
         // The words the member sees, and no code was read while dark.
         let join = tx(WM_HEX, &call("join(uint256,uint128,bytes32[])"));
         let got = check_intent(&pinned, &join, &mut read_code);
         let words = got.expect_err("join refused").to_string();
-        let head = "FL payouts are not open on network \"r1007\"";
+        let head = "FL payouts are not open on network \"genesis-2026-12\"";
         let tail = "so this WorkMarket join call is not signed";
         assert!(words.starts_with(head), "{words}");
         assert!(words.ends_with(tail), "{words}");
@@ -435,15 +445,15 @@ mod lq_l8_fl {
             assert!(m.signature != COMMIT_ROUND && m.signature != FINALIZE);
         }
 
-        let shipped = r1007().payouts_policy();
-        let frl = pin_of(&shipped, FlContract::FederatedRoundLedger);
+        // The shipped TOK1B policy opens payouts; its test-only dark clone does not. Neither
+        // gates commitRound or finalize, and neither reads code for them.
+        let flagged = tok1b().payouts_policy();
+        assert!(flagged.payouts_open);
+        let frl = pin_of(&flagged, FlContract::FederatedRoundLedger);
         let frl_hex = frl.address.map(|a| format!("0x{}", hex::encode(a)));
         assert_eq!(frl_hex.as_deref(), Some(FRL));
-        // The flag set on a test-only clone: still not gated, still no code read.
-        let mut flagged = r1007().clone();
-        flagged.payouts_open = true;
-        let flagged = flagged.payouts_policy();
-        assert!(flagged.payouts_open);
+        let shipped = dark_policy();
+        assert!(!shipped.payouts_open);
 
         let reads = Cell::new(0usize);
         let mut read_code = |_: &str| {
@@ -468,7 +478,7 @@ mod lq_l8_fl {
         let intent = tx(FRL, &call(challenge.signature));
         let got = check_intent(&shipped, &intent, &mut read_code);
         let want = PayoutsRefusal::Dark {
-            network: "r1007".to_string(),
+            network: "genesis-2026-12".to_string(),
             contract: FlContract::FederatedRoundLedger,
             class: MoneyClass::Challenge,
         };

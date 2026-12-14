@@ -12,7 +12,10 @@
       "binaries/ipfs",
       "binaries/comms-member-daemon",
       "binaries/cluster-daemon",
-      "binaries/hermes"
+      "binaries/hermes",
+      "binaries/goose-acp",
+      "binaries/codex",
+      "binaries/agent-node"
     ],
     "resources": [
       "llama/*",
@@ -32,11 +35,12 @@
       "../templates/erc721/**/*",
       "../templates/erc721-solady/**/*",
       "../templates/governor/**/*",
-      "../templates/hello-mint/**/*"
+      "../templates/hello-mint/**/*",
+      "agents/**/*"
     ],
     "linux": {
       "deb": {
-        "depends": ["libwebkit2gtk-4.1-0", "libgtk-3-0"],
+        "depends": ["libwebkit2gtk-4.1-0", "libgtk-3-0", "libayatana-appindicator3-1"],
         "conflicts": ["citrate (<< 0.2.0)"],
         "replaces": ["citrate (<< 0.2.0)"]
       }

@@ -107,8 +107,8 @@
       "category": "orphan",
       "lane": "L3",
       "card": "AR-L3-WP18",
-      "status": "open",
-      "note": "Seed U9: the Train surface goes with E13.1."
+      "status": "closed",
+      "note": "Seed U9: the Train surface goes with E13.1. Closed by core #1286 (L0-WP08c deletes the orphan Train surface)."
     },
     {
       "id": "U10",
@@ -274,6 +274,18 @@
       "card": "AR-E12/U25",
       "status": "open",
       "note": "The telemetry intake service is not deployed; a send fails with an honest error until it is."
+    },
+    {
+      "id": "U26",
+      "file": "src/net/ConnectChoice.tsx",
+      "match": [
+        "Citrate-managed network (not available yet)"
+      ],
+      "category": "sign-off-gated",
+      "lane": "L7",
+      "card": "AR-L7-WP19",
+      "status": "open",
+      "note": "L7-WP08 link choice: the Citrate-managed tailnet option is shown disabled until the owner accepts what Citrate would hold (L7-WP19 acceptance record; owner no-go for 0.6.0). MANAGED_TAILNET_ACCEPTED stays false."
     }
   ]
 }

@@ -15,9 +15,7 @@
 //! Data source (Rule 7): the member's home folder from the path resolver, the folder on disk, and
 //! the grant document (`agent_grants.rs`).
 //!
-//! Part b calls [`ensure_workspace`] from first run; until then only the tests do, hence the
-//! dead-code allowance (the one `lanes/l6/social_assertion.rs` carried before its wiring).
-#![cfg_attr(not(test), allow(dead_code))]
+//! Called once, on the launch that decides the install kind (`hermes_setup::workspace_step`).
 
 use std::os::unix::fs::{DirBuilderExt, MetadataExt};
 use std::path::{Path, PathBuf};
@@ -85,6 +83,17 @@ fn granted_read_write(store: &GrantStore, root: &Path) -> bool {
             .any(|g| g.revoked_at.is_none() && g.root == root && g.access == a)
     };
     live(Access::Read) && live(Access::Write)
+}
+
+/// L1-WP09: the default workspace when it exists as a real folder and is granted read and write
+/// (never created or granted here: read only). `None` otherwise; an ACP chat session then runs in
+/// the agent's own home with no worktree.
+pub(crate) fn granted_workspace(home: &Path, store: &GrantStore) -> Option<PathBuf> {
+    let ws = workspace_path(home).ok()?;
+    if !ws.is_dir() {
+        return None;
+    }
+    granted_read_write(store, &ws).then_some(ws)
 }
 
 /// First run's workspace step. `record` writes the HIC outbox record and `push` sends the new

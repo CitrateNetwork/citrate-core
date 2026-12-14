@@ -29,7 +29,8 @@ import { bridge } from "../../bridge";
 import { Markdown } from "../../components/Markdown";
 import { MessageBoundary } from "../../components/MessageBoundary";
 import type { ClusterMemberDevices, ClusterStatus, IncomingRequest, ResolvedIdentity } from "../../bridge/domains";
-import { SOCIAL_BINDING_MSG_PREFIX } from "../../bridge/domains";
+import type { ExportedBinding } from "../../bridge/domains";
+import { ingestControlMessages } from "./commsLinkMessages";
 import { ingestDeviceLinkMessages, isDeviceLinkMessage } from "../../fleet/deviceLinkShare";
 import { HaveAnInvite } from "../HaveAnInvite";
 import { RelayStatusChip } from "../RelayStatusChip";
@@ -42,6 +43,7 @@ import { GroupSendCard } from "./GroupSendCard";
 import { scanForDisclosure } from "../../privacy/disclosureScan";
 import { myRoleIn, presenceOf, roleWord } from "./memberRoles";
 import { liveRoundsFor, roundsLine, RoundDraftCard, RoundEventCard, ROUNDS_NOT_LIVE, useRoundsToday, type RoundsToday } from "./RoundCards";
+import { flJoinAvailable, JOIN_NEXT_UPDATE } from "../../fl/joinAvailability";
 import { groupAlerts, type GroupAlert } from "./groupAlerts";
 import { timeLabel } from "./groupTimes";
 import { displayNameOf, nameAssertions } from "./groupNames";
@@ -261,16 +263,14 @@ function GroupChatBoard({ store, s, view = "groups", rounds }: GroupChatProps & 
     };
   }, [st.roster, st.messages.length]);
 
-  // Control messages: verified social bindings (D1) and DeviceLink shares (HUP-S8.1). Never shown.
+  // Control messages: group identity links (L4-WP08, ingested first so a binding from a linked
+  // group identity finds its link), verified social bindings (D1) and DeviceLink shares (HUP-S8.1).
+  // Never shown.
   useEffect(() => {
-    const ctrl = st.messages.filter((m) => m.body.startsWith(SOCIAL_BINDING_MSG_PREFIX));
-    for (const m of ctrl) {
-      try {
-        void bridge.social.ingestBinding(m.sender, JSON.parse(m.body.slice(SOCIAL_BINDING_MSG_PREFIX.length))).catch(() => {});
-      } catch {
-        /* a malformed control message is ignored */
-      }
-    }
+    void ingestControlMessages(st.messages, {
+      ingestLink: (sender, payload) => bridge.conversations.commsLinkIngest(sender, payload),
+      ingestBinding: (sender, payload) => bridge.social.ingestBinding(sender, payload as ExportedBinding),
+    });
     const shares = st.messages.filter((m) => isDeviceLinkMessage(m.body));
     if (shares.length) void ingestDeviceLinkMessages(shares, (sender, body) => bridge.cluster.deviceLinksIngest(sender, body));
   }, [st.messages]);
@@ -924,6 +924,7 @@ function GroupChatBoard({ store, s, view = "groups", rounds }: GroupChatProps & 
               {rounds.kind === "unknown" && <span className="grp-note">Rounds: — The round ledger read failed ({rounds.reason}).</span>}
               {rounds.kind === "reading" && <span className="grp-note">Reading the round ledgers.</span>}
               {rounds.kind === "live" && live.length === 0 && <span className="grp-note">No round in this group right now.</span>}
+              {rounds.kind === "live" && !flJoinAvailable() && <span className="grp-note" data-testid="rail-join-next-update">{JOIN_NEXT_UPDATE}.</span>}
             </section>
           </aside>
         </>

@@ -304,7 +304,7 @@ export function Connections({ store }: SurfaceProps) {
       <Section title="SaaS tools" flag="pending backend">
         <div className="surface" style={{ display: "flex", flexDirection: "column" }}>
           <div data-testid="saas-google-note" style={{ padding: "12px 16px", borderBottom: "1px solid var(--line-1)", fontSize: 12, color: "var(--tx-2)", lineHeight: 1.5 }}>
-            Google Calendar and Google Sheets connect in Settings, Connections. They stay off until this build has a Google OAuth client id.
+            Google Calendar and Google Sheets connect in Settings, Connections. Until Google verifies the app, only accounts on its test list can connect.
           </div>
           <div data-saas-row="linear" style={{ display: "flex", alignItems: "center", gap: 12, padding: "12px 16px", borderBottom: "1px solid var(--line-1)" }}>
             <span style={{ flex: 1, minWidth: 0 }}>

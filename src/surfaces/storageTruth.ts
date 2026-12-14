@@ -11,6 +11,10 @@ import type { BackupMismatch, BackupProgress, BackupProtection, PinRow } from ".
 /** The required wording until V3 is funded at genesis (truth contract §1). */
 export const PIN_BONDS_NOT_LIVE = "Pin bonds not live yet";
 
+/** L0-WP10t: the wording when this network's address book has no IPFSIncentivesV3 (the TOK1B block
+ *  0 leaves it out; it deploys later by governance). */
+export const PIN_BONDS_NOT_ON_NETWORK = "Not available on this network";
+
 /** The label for a pin this node keeps (no bond). */
 export const LOCAL_PIN_LABEL = "Local pin · no bond";
 

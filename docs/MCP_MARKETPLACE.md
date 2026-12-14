@@ -46,11 +46,15 @@ Verification procedure for a row (the evidence is the provider matrix, citrate-f
 Only rows with status `supported` are pinned: 13 today (Notion, Linear read-only, Vercel,
 Atlassian v2, Hugging Face, Stripe, Cloudflare API, Cloudflare Workers Bindings, Cloudflare
 Observability, Cloudflare Docs, Sentry, Supabase, Neon), all checked 2026-11-28. L7-WP16 adds five Cloudflare rows from Cloudflare's published server list, each probed unauthenticated on 2026-11-29 (Containers, Browser Run, Digital Experience Monitoring and One CASB sign in through DCR with PKCE; Agents SDK Docs needs no sign-in), for 18 pinned rows; Cloudflare servers the list marks deprecated are left out. Left out until
-their blocker clears: Slack, Gmail, Drive, Figma, Asana and HubSpot (publisher approval or owner
+their blocker clears: Slack, Gmail, Drive and Figma (publisher approval or owner
 registration), GitHub (citrate-core GitHub App, L6-WP13) and X (redirect registration), PayPal and
 Discord (unverified), LinkedIn (no server) and Microsoft Work IQ (deferred). The lane file's floor
 of 20 entries is not met: an entry that cannot be verified is left out, never guessed. Write tools
-are off by default on every row. Tests: `cargo test -p citrate-core --lib mcp_catalog`.
+are off by default on every row. Asana and HubSpot offer no CIMD or DCR; their owner
+registrations are done, so they are pinned with `Client::Relay` (registration `relay`): the
+pre-registered Citrate Core app, a fixed row in `src-tauri/src/mcp_auth/registration.rs`, its
+secret in the auth.citrate.ai relay, the app's public client id compiled in. Checked 2026-12-12. Tests: `cargo test -p citrate-core --lib
+mcp_catalog`.
 
 ## Search all (L6-WP09: implemented, IPC wired, UI in L6-WP11)
 
@@ -136,8 +140,9 @@ filter must select the module test block that includes the suite file
   private probe file during a check and into the spawn-time allowlist at Hermes start (see
   [MCP_USER_SERVERS.md](MCP_USER_SERVERS.md), Files); this test does not pin those.
 - `char_max_servers_is_16`: at most 16 servers, the runtime's limit.
-- `char_hermes_node_write_tools_off`: Hermes is offered the node server's read tools only, pending
-  the owner's sign-off.
+- `char_hermes_node_write_tools_follow_the_signed_flag`: Hermes's node entry allows write tools
+  exactly as `HERMES_NODE_WRITE_TOOLS` says (on with the owner and security-lead record; each
+  write is HIC-gated and approved by the member).
 
 ### L6-CH-3 Store (`src-tauri/src/lanes/l6/characterization/store_char_tests.rs`)
 

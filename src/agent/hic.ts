@@ -47,9 +47,23 @@ export interface HicDefaultView {
 export interface HicStopAllView {
   /** Sessions this stop marked X (with a level of their own, or running when it was pressed). */
   stoppedSessions: number;
-  /** Running sessions stopped, or null when the stopper cannot list them (core #1007). */
+  /** Running Hermes sessions stopped, or null when Hermes cannot list them (core #1007). */
   liveStopped: number | null;
+  /** ACP agent sessions stopped and confirmed ended. */
+  agentSessionsStopped: number;
+  /** ACP agent sessions (or agents) not confirmed stopped: bearers revoked, named in `error`. */
+  unconfirmed: string[];
   error?: string;
+}
+
+/** `hic_shell_auto_decide` (L2-WP07 part 2): what core did with one command Hermes holds, before
+ *  any card. `allowed`: the engine allowed it (record written) and core told Hermes to run it.
+ *  `declined`: the engine refused it (observe-only or quarantined session); never a card.
+ *  `card`: the member decides, as before (also when the rollback flag is off). */
+export interface HicShellAutoDecideView {
+  outcome: "allowed" | "declined" | "card";
+  reason: string;
+  recordId: string | null;
 }
 
 export interface HicEnvelopeTerms {
@@ -60,6 +74,33 @@ export interface HicEnvelopeTerms {
   expiresAtMs: number;
   modelSpendMicroUsd: number;
   faucet: boolean;
+}
+
+/** `hic_envelope_list` / `hic_envelope_grant_confirm` (L2-WP05 part 3): one live envelope as the
+ *  sealed store holds it. `sessionId` null: the default envelope, for every session without its own. */
+export interface HicEnvelopeView {
+  id: string;
+  sessionId: string | null;
+  actionClasses: string[];
+  scopeRoots: string[];
+  maxOps: number;
+  opsUsed: number;
+  maxWallMs: number;
+  wallUsedMs: number;
+  expiresAtMs: number;
+  modelSpendMicroUsd: number;
+  modelSpentMicroUsd: number;
+  faucet: boolean;
+  grantedAtMs: number;
+}
+
+/** `hic_envelope_grant_prepare`: what the grant changes and its one-shot id; confirm before
+ *  `expiresAtMs` (120 s). */
+export interface HicEnvelopeConfirmation {
+  id: string;
+  sessionId: string | null;
+  expiresAtMs: number;
+  consequences: string[];
 }
 
 /** `hic://approval-requested` (frozen). A notification built from it shows `summary` and opens

@@ -3,7 +3,7 @@
 // coordinator lists now (fl_together_rounds). Core's answers are faked in their shape; the consent
 // file and the signed list are core's own tests (fl_rounds.rs, fl_together.rs).
 import { describe, expect, it, vi } from "vitest";
-import type { TogetherRounds } from "../bridge/lanes/l8";
+import type { RoundDetail, TogetherRounds } from "../bridge/lanes/l8";
 import type { FlOverview } from "../bridge/domains/flRounds";
 import { createSetupRegistry } from "../setup/registry";
 import { cardProgress } from "../setup/progress";
@@ -41,6 +41,20 @@ describe("Train together setup card (L8-WP18a)", () => {
     // Listed rounds and no consent: to do.
     const none = await progressFor(async () => listed(round("r1"), round("r2")), async () => overview([]));
     expect(none).toMatchObject({ status: "todo", detail: "2 rounds are open to join." });
+  });
+
+  it("a joined round that closed (left the list) keeps the card done, from core's seen entry", async () => {
+    const roundDetail = vi.fn(async (id: string) => {
+      if (id !== "r9") throw new Error("That round is not in the coordinator's list.");
+      return { entry: round("r9", "Closed round"), coordinator: { unknown: "x" }, frl: { status: "committed", block: 1, deadlineBlock: 3601 }, mine: [], listed: false } as RoundDetail;
+    });
+    const s = await readTrainTogetherCard({ rounds: async () => listed(round("r1")), overview: async () => overview(["r9", "junk"]), roundDetail }, 5);
+    expect(cardProgress(trainTogetherCard, ctx(s))).toMatchObject({ status: "done", detail: 'You joined "Closed round".' });
+    expect(roundDetail).toHaveBeenCalledWith("r9");
+    expect(roundDetail).not.toHaveBeenCalledWith("r1");
+    // Even with no round listed now.
+    const t = await readTrainTogetherCard({ rounds: async () => ({ state: "notPublished", reason: "no coordinator" }), overview: async () => overview(["r9"]), roundDetail }, 5);
+    expect(cardProgress(trainTogetherCard, ctx(t)).status).toBe("done");
   });
 
   it("consents that cannot be matched to the list are never done", async () => {

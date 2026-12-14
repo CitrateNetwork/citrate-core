@@ -1,7 +1,8 @@
 // L4 bridge impl, TAURI: `bridge.conversations` in the desktop app (src/bridge/lanes/l4.ts). Each member
 // invokes one registered L4 command (src-tauri/src/commands/l4.rs) through `./invoke`.
 import { invoke } from "./invoke";
-import type { ConversationsDomain, HistoryPage, ImportReport } from "../lanes/l4";
+import type { CommsLinkPayload, CommsLinkView, ConversationsDomain, HistoryPage, ImportReport, MediaBlobRef } from "../lanes/l4";
+import type { CeremonyView } from "../types";
 
 export const tauriConversations: ConversationsDomain = {
   historyLoad(group, beforeTs, limit) {
@@ -15,6 +16,42 @@ export const tauriConversations: ConversationsDomain = {
   },
   historyImportLegacy(json) {
     return invoke<ImportReport>("groups_history_import_legacy", { json });
+  },
+  commsLinkRequest() {
+    return invoke<CeremonyView>("comms_link_request");
+  },
+  commsLinkStatement(id) {
+    return invoke<string | null>("comms_link_statement", { id });
+  },
+  commsLinkApprove(id, rawAck) {
+    return invoke<CommsLinkView>("comms_link_approve", { id, rawAck });
+  },
+  commsLinkExport() {
+    return invoke<CommsLinkPayload | null>("comms_link_export");
+  },
+  commsLinkIngest(sender, payload) {
+    return invoke<boolean>("comms_link_ingest", { sender, payload });
+  },
+  async commsLinkForget() {
+    await invoke<null>("comms_link_forget");
+  },
+  async commsLinkErase() {
+    await invoke<null>("comms_link_erase");
+  },
+  mediaPut(name, mime, path, bytes) {
+    // Tauri decodes `Vec<u8>` from a JSON array of numbers, so the bytes go as a plain array.
+    return invoke<MediaBlobRef>("media_intake_put", { name, mime, path, bytes: bytes ? Array.from(bytes) : null });
+  },
+  async mediaGet(blobId) {
+    // A raw IPC response: an ArrayBuffer in the webview.
+    const buf = await invoke<ArrayBuffer>("media_intake_get", { blobId });
+    return new Uint8Array(buf);
+  },
+  async mediaDelete(blobId) {
+    await invoke<null>("media_intake_delete", { blobId });
+  },
+  mediaPick() {
+    return invoke<string[]>("media_pick");
   },
   async setName(group, name) {
     await invoke<null>("groups_set_name", { group, name });

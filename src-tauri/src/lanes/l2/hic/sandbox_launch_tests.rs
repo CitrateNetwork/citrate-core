@@ -426,3 +426,106 @@ fn escape_signal_quarantines() {
     // A malformed session id is refused, never stored.
     assert!(quarantine_for(&store, "../x", &sig, 12, &rec).is_err());
 }
+
+// L2-WP11b (Windows): Core's half of the sandbox's crash journal. The journal folder is a
+// privileged input (recovery rewrites the permissions it lists with the member's full rights), so
+// it must sit under Core's own folders and outside everything a session may read or write; and
+// no Windows sandbox session starts before the journals of an earlier run were replayed.
+
+#[test]
+fn the_journal_folder_is_under_cores_local_data() {
+    let fx = Fx::new();
+    assert_eq!(
+        sandbox_journal_dir(&fx.p("appdata")),
+        fx.p("appdata/agent/sandbox-journal")
+    );
+}
+
+#[test]
+fn a_journal_folder_outside_every_session_root_is_accepted() {
+    let fx = Fx::new();
+    let w = fx.worktree();
+    let spec = spec_for(&fx.paths(), &fx.launch(&w)).expect("spec");
+    let dir = sandbox_journal_dir(&fx.p("appdata"));
+    assert_eq!(check_journal_dir(&spec, &dir, &fx.paths().app_dirs), Ok(()));
+}
+
+#[test]
+fn a_journal_folder_a_session_could_reach_is_refused() {
+    let fx = Fx::new();
+    let w = fx.worktree();
+    let paths = fx.paths();
+    let spec = spec_for(&paths, &fx.launch(&w)).expect("spec");
+    let mut roots = spec.write_roots();
+    roots.extend(spec.read_roots.iter().cloned());
+    for r in &roots {
+        for dir in [r.clone(), r.join("journal")] {
+            let e = check_journal_dir(&spec, &dir, &paths.app_dirs).expect_err("reachable");
+            assert!(e.contains("overlaps"), "{}: {e}", dir.display());
+        }
+    }
+    // A folder holding a session root is reachable through it.
+    let e = check_journal_dir(&spec, &fx.p("ws"), &paths.app_dirs).expect_err("holds roots");
+    assert!(e.contains("overlaps"), "{e}");
+    // A session root inside Core's folders makes that part of Core's folders reachable too.
+    let mut inside = spec.clone();
+    inside.state_dirs = vec![fx.p("appdata/agent/sandbox-journal/state")];
+    let dir = sandbox_journal_dir(&fx.p("appdata"));
+    let e = check_journal_dir(&inside, &dir, &paths.app_dirs).expect_err("holds a root");
+    assert!(e.contains("overlaps"), "{e}");
+    // Outside Core's own folders.
+    assert!(check_journal_dir(&spec, &fx.p("elsewhere/journal"), &paths.app_dirs).is_err());
+    assert!(check_journal_dir(&spec, &dir, &[]).is_err());
+    // Relative.
+    assert!(check_journal_dir(&spec, Path::new("journal"), &paths.app_dirs).is_err());
+}
+
+#[test]
+fn prepare_makes_the_journal_folder_and_refuses_a_link() {
+    let fx = Fx::new();
+    let dir = sandbox_journal_dir(&fx.p("appdata"));
+    prepare_journal_dir(&dir).expect("made");
+    assert!(std::fs::symlink_metadata(&dir)
+        .expect("exists")
+        .file_type()
+        .is_dir());
+    prepare_journal_dir(&dir).expect("an existing private folder is kept");
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt as _;
+        let mode = std::fs::metadata(&dir).expect("meta").permissions().mode();
+        assert_eq!(mode & 0o777, 0o700);
+        let linked = fx.p("appdata/agent/linked-journal");
+        std::os::unix::fs::symlink(fx.p("tools"), &linked).expect("link");
+        assert!(prepare_journal_dir(&linked).is_err());
+    }
+}
+
+#[test]
+fn no_windows_sandbox_session_starts_before_the_journals_are_recovered() {
+    let r = JournalRecovery::pending();
+    let e = r.launch_allowed().expect_err("refused before recovery");
+    assert!(e.contains("recover"), "{e}");
+    r.record(Ok(2));
+    assert_eq!(r.launch_allowed(), Ok(()));
+    assert_eq!(r.recovered(), Some(2));
+    assert_eq!(r.problem(), None);
+}
+
+#[test]
+fn a_failed_recovery_is_reported_and_kept_for_the_next_start() {
+    let r = JournalRecovery::pending();
+    r.record(Err("a journal is unreadable".into()));
+    // The attempt ran, so sessions may start (their profiles are new); the failure is shown.
+    assert_eq!(r.launch_allowed(), Ok(()));
+    assert_eq!(r.recovered(), None);
+    assert!(r
+        .problem()
+        .is_some_and(|p| p.contains("a journal is unreadable")));
+}
+
+#[test]
+fn only_windows_needs_the_journal_recovery() {
+    let r = JournalRecovery::for_this_platform();
+    assert_eq!(r.launch_allowed().is_ok(), !cfg!(windows));
+}

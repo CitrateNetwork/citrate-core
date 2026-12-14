@@ -70,7 +70,7 @@ describe("K4 — tauri storage: V3 parameters and verified backup", () => {
   });
 
   it("pinParams → storage_pin_params", async () => {
-    invokeMock.mockResolvedValueOnce({ contract: "0xf5", bondWei: null, rewardWei: null, rounds: null, bondsLive: false, source: "s", errors: [] });
+    invokeMock.mockResolvedValueOnce({ contract: "0xf5", bondWei: null, rewardWei: null, rounds: null, bondsLive: false, available: true, source: "s", errors: [] });
     const p = await tauriStorage.pinParams();
     expect(invokeMock).toHaveBeenCalledWith("storage_pin_params");
     expect(p.bondsLive).toBe(false);

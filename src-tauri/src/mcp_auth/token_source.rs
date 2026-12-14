@@ -200,6 +200,19 @@ impl McpTokens {
         }
     }
 
+    /// Whether the member was asked to reconnect for this vault, connector and record generation.
+    pub(crate) fn auth_required(
+        &self,
+        vault: &CustodyVault,
+        connector_id: &str,
+        generation: u64,
+    ) -> bool {
+        self.notified
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .contains(&(key(vault, connector_id), generation))
+    }
+
     /// The connector works again in this vault (a fresh token): a later failure may notify again.
     pub(crate) fn clear_notice(&self, vault: &CustodyVault, connector_id: &str) {
         let k = key(vault, connector_id);
@@ -703,6 +716,16 @@ impl ConnectorTokenSource for BoundTokenSource<'_> {
         self.tokens
             .unauthorized(self.vault, connector_id, www_authenticate);
     }
+}
+
+/// The app's one token source state (L6-WP11b): every in-app caller (the Connected tab's revoke
+/// now, L1's gateway through [`BoundTokenSource`] later) shares it, so the consumed-refresh and
+/// notice records it keeps are the same for all of them. Built on first use with the live HTTP
+/// client and the Tauri event sink.
+pub(crate) fn app_tokens(app: &tauri::AppHandle) -> &'static McpTokens {
+    static APP_TOKENS: std::sync::OnceLock<McpTokens> = std::sync::OnceLock::new();
+    APP_TOKENS
+        .get_or_init(|| McpTokens::new(Box::new(super::http::LiveHttp), tauri_sink(app.clone())))
 }
 
 /// The production sink: the `l6:connector-auth-required { connectorId, reason }` event (L3's

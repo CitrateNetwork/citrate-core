@@ -34,6 +34,31 @@ pub struct HarnessLaunchPolicy {
     pub config_overrides: Vec<(String, String)>,
     /// The cell used was verified against the pinned harness version.
     pub verified: bool,
+    /// ACP-061: the ACP session mode Core sets with `session/set_mode` right after `session/new`
+    /// (Codex only: codex-acp starts every session in its own `agent` mode, "only ask for actions
+    /// detected as potentially unsafe", which overrides `approval_policy`). Always one of
+    /// [`acp_modes_allowed`]; `None` for a harness Core does not set a mode for.
+    pub acp_mode: Option<String>,
+}
+
+/// ACP-061: the ACP session modes Core may set for `harness`. codex-acp 2.14.1 offers read-only,
+/// workspace-write, agent ("Auto review") and agent-full-access; only the first two are ever used.
+pub fn acp_modes_allowed(harness: &Harness) -> &'static [&'static str] {
+    match harness {
+        Harness::Codex => &["read-only", "workspace-write"],
+        _ => &[],
+    }
+}
+
+/// Refuses an ACP session mode outside [`acp_modes_allowed`] for `harness`.
+pub fn check_acp_mode(harness: &Harness, mode: Option<&str>) -> Result<(), String> {
+    match mode {
+        None => Ok(()),
+        Some(m) if acp_modes_allowed(harness).contains(&m) => Ok(()),
+        Some(m) => Err(format!(
+            "refused: {harness:?} may not run in the ACP session mode {m:?}"
+        )),
+    }
 }
 
 /// One harness at one level.
@@ -69,10 +94,25 @@ fn mk(
             env: kv(env),
             config_overrides: kv(overrides),
             verified,
+            acp_mode: None,
         },
         needs_sandbox: level == HicLevel::Sandboxed,
         verified,
     }
+}
+
+/// A Codex cell: `approval_policy = on-request`, the sandbox and the ACP session mode from the
+/// level (`mode` is both).
+fn codex(level: HicLevel, mode: &str) -> Cell {
+    let mut c = mk(
+        level,
+        &[],
+        &[],
+        &[("sandbox_mode", mode), ("approval_policy", "on-request")],
+        false,
+    );
+    c.policy.acp_mode = Some(mode.to_string());
+    c
 }
 
 /// The table cell for `harness` at `level`, if there is one (none for X, nor for a harness outside
@@ -83,38 +123,15 @@ pub fn cell(harness: &Harness, level: HicLevel) -> Option<Cell> {
         // Hermes reads its level from the session policy document (L2-WP07), not from flags.
         (Harness::Hermes, L1) => mk(L1, &[], &[], &[], true),
         (Harness::Hermes, l @ (L0 | L2 | L3)) => mk(l, &[], &[], &[], false),
-        (Harness::Codex, L0) => mk(
-            L0,
-            &[],
-            &[],
-            &[
-                ("sandbox_mode", "read-only"),
-                ("approval_policy", "untrusted"),
-            ],
-            false,
-        ),
-        (Harness::Codex, L1) => mk(
-            L1,
-            &[],
-            &[],
-            &[
-                ("sandbox_mode", "workspace-write"),
-                ("approval_policy", "untrusted"),
-            ],
-            false,
-        ),
-        (Harness::Codex, L2) => mk(
-            L2,
-            &[],
-            &[],
-            &[
-                ("sandbox_mode", "workspace-write"),
-                ("approval_policy", "on-request"),
-            ],
-            false,
-        ),
+        // ACP-061 (live check on the pinned Codex 0.177.3 / codex-acp 2.14.1, 2026-12-12): Codex
+        // accepts only on-request and never (untrusted is refused at start-up), and codex-acp's own
+        // session mode overrides approval_policy, so each cell also names the mode Core sets. A
+        // read-only mode blocks the write and the escalation asks (session/request_permission).
+        (Harness::Codex, L0) => codex(L0, "read-only"),
+        (Harness::Codex, L1) => codex(L1, "read-only"),
+        (Harness::Codex, L2) => codex(L2, "workspace-write"),
         // Core's OS sandbox is the boundary; the inner sandbox_mode that works nested is the spike.
-        (Harness::Codex, L3) => mk(L3, &[], &[], &[("approval_policy", "never")], false),
+        (Harness::Codex, L3) => codex(L3, "workspace-write"),
         (Harness::ClaudeAgent, L0) => mk(L0, &["--permission-mode", "plan"], &[], &[], false),
         (Harness::ClaudeAgent, L1) => mk(L1, &["--permission-mode", "default"], &[], &[], false),
         (Harness::ClaudeAgent, L2) => {
@@ -193,14 +210,19 @@ pub fn launch_policy(
         (c.verified || level == HicLevel::Observe) && (!c.needs_sandbox || in_sandbox)
     });
     if let (true, Some(c)) = (usable, wanted) {
+        check_acp_mode(harness, c.policy.acp_mode.as_deref())?;
         return Ok(c.policy);
     }
     // HIC-1: the harness's own HIC-1 cell. A harness outside the table has none: with no flags
     // it would run in its own default mode, which may act without asking (and would widen HIC-0),
     // so it is not launched at all.
-    cell(harness, HicLevel::ApproveEach)
-        .map(|c| c.policy)
-        .ok_or_else(|| {
-            format!("refused: {harness:?} is not in the 0.6.0 harness table, so Core does not launch it")
-        })
+    let fallback = cell(harness, HicLevel::ApproveEach).map(|c| c.policy);
+    if let Some(p) = &fallback {
+        check_acp_mode(harness, p.acp_mode.as_deref())?;
+    }
+    fallback.ok_or_else(|| {
+        format!(
+            "refused: {harness:?} is not in the 0.6.0 harness table, so Core does not launch it"
+        )
+    })
 }

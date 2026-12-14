@@ -15,6 +15,12 @@
 //! first, then the usual per-user and system tool folders. A tool found nowhere stays an honest
 //! "not installed", which the deploy gate counts as a fail (NOT READY), never a pass.
 //!
+//! **Windows (0.6.0 L2-WP11c part 1).** Windows looks for `forge.exe`, `slither.exe`, `medusa.exe`
+//! and `solc-<v>.exe` in the Windows per-user tool folders (no Unix system folders). Aderyn has no
+//! Windows build upstream, so on Windows it is never found, never offered for install, and the
+//! status says so ([`ADERYN_WINDOWS`]); its deploy gate item stays a fail. The OS is a parameter
+//! ([`ToolOs`]) so every host tests both answers.
+//!
 //! Rule 3: nothing here signs or holds a key.
 
 use std::path::{Path, PathBuf};
@@ -42,6 +48,40 @@ pub const PROGRAMS: [(&str, &str); 4] = [
     ("aderyn", "aderyn_scan"),
     ("medusa", "medusa_fuzz"),
 ];
+
+/// Which program names and folders the search uses.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ToolOs {
+    Unix,
+    Windows,
+}
+
+impl ToolOs {
+    /// The OS this build runs on.
+    pub fn current() -> ToolOs {
+        if cfg!(windows) {
+            ToolOs::Windows
+        } else {
+            ToolOs::Unix
+        }
+    }
+}
+
+/// What the status says about Aderyn on Windows.
+pub const ADERYN_WINDOWS: &str = "Aderyn has no Windows build, so publishing to Citrate (40204) is NOT READY on this computer. The local devnet loop does not need Aderyn.";
+
+/// The file a program is on this OS (`forge` or `forge.exe`).
+pub fn program_file(program: &str, os: ToolOs) -> String {
+    match os {
+        ToolOs::Unix => program.to_string(),
+        ToolOs::Windows => format!("{program}.exe"),
+    }
+}
+
+/// A program this OS cannot run at all (no upstream build), as opposed to one not installed.
+fn unavailable_on(program: &str, os: ToolOs) -> bool {
+    os == ToolOs::Windows && program == "aderyn"
+}
 
 /// The member's choice. Off by default.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -145,25 +185,56 @@ fn component_bin_dirs(components_root: &Path) -> Vec<PathBuf> {
     dirs
 }
 
+/// The toolchain search path on this OS (see [`search_path_for`]).
+pub fn search_path(places: &ToolchainPlaces) -> Vec<PathBuf> {
+    search_path_for(places, ToolOs::current())
+}
+
 /// The toolchain search path: installed components first, then the per-user tool folders
 /// (Foundry, pipx and slither's own environment, which also holds the `crytic-compile` medusa
-/// needs, cargo, Go), then the system folders.
-pub fn search_path(places: &ToolchainPlaces) -> Vec<PathBuf> {
+/// needs, cargo, Go), then, on Unix, the system folders. On Windows pipx keeps its environments
+/// under `%USERPROFILE%\pipx` (older pipx) or `%LOCALAPPDATA%\pipx\pipx` (newer), with programs
+/// in `Scripts`.
+pub fn search_path_for(places: &ToolchainPlaces, os: ToolOs) -> Vec<PathBuf> {
     let mut out = component_bin_dirs(&places.components_root);
     let home = &places.home;
-    let user = [
-        home.join(".foundry/bin"),
-        home.join(".local/bin"),
-        home.join(".local/pipx/venvs/slither-analyzer/bin"),
-        home.join(".cargo/bin"),
-        home.join("go/bin"),
-    ];
-    let system = [
-        PathBuf::from("/opt/homebrew/bin"),
-        PathBuf::from("/usr/local/bin"),
-        PathBuf::from("/usr/bin"),
-        PathBuf::from("/bin"),
-    ];
+    let (user, system): (Vec<PathBuf>, Vec<PathBuf>) = match os {
+        ToolOs::Unix => (
+            vec![
+                home.join(".foundry/bin"),
+                home.join(".local/bin"),
+                home.join(".local/pipx/venvs/slither-analyzer/bin"),
+                home.join(".cargo/bin"),
+                home.join("go/bin"),
+            ],
+            vec![
+                PathBuf::from("/opt/homebrew/bin"),
+                PathBuf::from("/usr/local/bin"),
+                PathBuf::from("/usr/bin"),
+                PathBuf::from("/bin"),
+            ],
+        ),
+        ToolOs::Windows => (
+            vec![
+                home.join(".foundry").join("bin"),
+                home.join(".local").join("bin"),
+                home.join("pipx")
+                    .join("venvs")
+                    .join("slither-analyzer")
+                    .join("Scripts"),
+                home.join("AppData")
+                    .join("Local")
+                    .join("pipx")
+                    .join("pipx")
+                    .join("venvs")
+                    .join("slither-analyzer")
+                    .join("Scripts"),
+                home.join(".cargo").join("bin"),
+                home.join("go").join("bin"),
+            ],
+            Vec::new(),
+        ),
+    };
     for p in user.into_iter().chain(system) {
         if !out.contains(&p) {
             out.push(p);
@@ -172,21 +243,35 @@ pub fn search_path(places: &ToolchainPlaces) -> Vec<PathBuf> {
     out
 }
 
-/// The pinned solc: the solc component when installed, else the per-user svm folder.
+/// The pinned solc on this OS (see [`find_solc_for`]).
 pub fn find_solc(places: &ToolchainPlaces) -> Option<PathBuf> {
+    find_solc_for(places, ToolOs::current())
+}
+
+/// The pinned solc: the solc component when installed, else the per-user svm folder (on Windows
+/// `%USERPROFILE%\.svm` or `%APPDATA%\svm`, with the `.exe` name).
+pub fn find_solc_for(places: &ToolchainPlaces, os: ToolOs) -> Option<PathBuf> {
     let from_component = component_bin_dirs(&places.components_root)
         .into_iter()
-        .map(|d| d.join("solc"))
+        .map(|d| d.join(program_file("solc", os)))
         .find(|p| p.is_file());
-    from_component.or_else(|| {
-        [
+    let svm_dirs: Vec<PathBuf> = match os {
+        ToolOs::Unix => vec![
             places.home.join("Library/Application Support/svm"),
             places.home.join(".svm"),
             places.home.join(".local/share/svm"),
-        ]
-        .into_iter()
-        .map(|d| d.join(PINNED_SOLC).join(format!("solc-{PINNED_SOLC}")))
-        .find(|p| p.is_file())
+        ],
+        ToolOs::Windows => vec![
+            places.home.join(".svm"),
+            places.home.join("AppData").join("Roaming").join("svm"),
+        ],
+    };
+    let file = program_file(&format!("solc-{PINNED_SOLC}"), os);
+    from_component.or_else(|| {
+        svm_dirs
+            .into_iter()
+            .map(|d| d.join(PINNED_SOLC).join(&file))
+            .find(|p| p.is_file())
     })
 }
 
@@ -214,26 +299,41 @@ pub fn sidecar_env(s: &ToolchainSettings, places: &ToolchainPlaces) -> Vec<(Stri
     env
 }
 
-/// The status the Settings card renders.
+/// The status the Settings card renders, on this OS (see [`status_for_os`]).
 pub fn status_for(
     s: ToolchainSettings,
     places: &ToolchainPlaces,
     load_error: Option<String>,
 ) -> ToolchainStatus {
-    let path = search_path(places);
+    status_for_os(s, places, load_error, ToolOs::current())
+}
+
+/// The status for `os`. A program the OS cannot run (Aderyn on Windows) has no path whatever
+/// files exist, is not listed as "not installed", and gets its own notice.
+pub fn status_for_os(
+    s: ToolchainSettings,
+    places: &ToolchainPlaces,
+    load_error: Option<String>,
+    os: ToolOs,
+) -> ToolchainStatus {
+    let path = search_path_for(places, os);
     let programs: Vec<ProgramStatus> = PROGRAMS
         .iter()
         .map(|(program, tool)| ProgramStatus {
             program: program.to_string(),
             tool: tool.to_string(),
-            path: which(program, &path).map(|p| p.display().to_string()),
+            path: if unavailable_on(program, os) {
+                None
+            } else {
+                which(&program_file(program, os), &path).map(|p| p.display().to_string())
+            },
         })
         .collect();
-    let solc = find_solc(places).map(|p| p.display().to_string());
+    let solc = find_solc_for(places, os).map(|p| p.display().to_string());
     let mut notices = Vec::new();
     let missing: Vec<&str> = programs
         .iter()
-        .filter(|p| p.path.is_none())
+        .filter(|p| p.path.is_none() && !unavailable_on(&p.program, os))
         .map(|p| p.program.as_str())
         .collect();
     if !missing.is_empty() {
@@ -241,6 +341,9 @@ pub fn status_for(
             "Not installed: {}. Their deploy gate items fail (NOT READY) until they are installed.",
             missing.join(", ")
         ));
+    }
+    if PROGRAMS.iter().any(|(p, _)| unavailable_on(p, os)) {
+        notices.push(ADERYN_WINDOWS.to_string());
     }
     if solc.is_none() {
         notices.push(format!(

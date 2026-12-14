@@ -95,7 +95,7 @@ function fixture(pin = "stripped") {
 function run(f, extra = [], env = {}) {
   return spawnSync("bash", [SCRIPT, "--agent-runtime", f.rt, "--out-dir", f.out, ...(extra.includes("--target") ? [] : ["--target", HOST]), ...extra], {
     encoding: "utf8",
-    env: { ...process.env, PATH: `${f.bin}:${process.env.PATH}`, CARGO_TARGET_DIR: "", CITRATE_COMPONENTS_MANIFEST: f.manifest, CITRATE_COMPONENT_BUILD_ROOT: f.buildRoot, ...env },
+    env: { ...process.env, PATH: `${f.bin}:${process.env.PATH}`, CARGO_TARGET_DIR: "", CITRATE_COMPONENTS_MANIFEST: f.manifest, CITRATE_COMPONENT_BUILD_ROOT: f.buildRoot, CITRATE_BUILD_HOST_TRIPLE: HOST, ...env },
   });
 }
 
@@ -120,8 +120,9 @@ describe.skipIf(!CAN_RUN)("build-hermes.sh strip step (pinned)", { timeout: 60_0
     expect(r.stdout).toMatch(/strip -x/);
     expect(spawnSync(installed, [], { encoding: "utf8" }).stdout).toMatch(/^hermes-fixture \d+/);
     expect(fs.readFileSync(path.join(f.out, `hermes-${HOST}.provenance`), "utf8")).toContain(`@${f.rev}`);
-    // The cargo output itself is left as built.
-    const built = path.join(f.buildRoot, `hermes-sidecar-${f.rev.slice(0, 12)}`, "target", HOST, "release", "citrate-agent-sidecar");
+    // The cargo output itself is left as built. hermes-sidecar is build.reproducible, so a build of
+    // the host's own triple runs without --target and cargo writes target/release (AR-L0-WP17c).
+    const built = path.join(f.buildRoot, `hermes-sidecar-${f.rev.slice(0, 12)}`, "target", "release", "citrate-agent-sidecar");
     expect(localSymbols(built)).toBeGreaterThan(0);
   });
 

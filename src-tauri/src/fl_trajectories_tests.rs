@@ -284,3 +284,82 @@ fn assembled_datasets_are_listed_newest_first_with_their_hash() {
     assert!(l[1].bytes > 0);
     let _ = std::fs::remove_dir_all(&d);
 }
+
+/// SEC-6 (FL privacy review): a turn that still holds a key, token or seed phrase after the
+/// sidecar's redaction is left out of every training set, the same rule the collector applies to
+/// web rows. A trained update can carry what it was trained on; a secret never goes in.
+#[test]
+fn a_turn_still_holding_a_key_is_left_out_of_the_training_set() {
+    let d = tmp("secret-turn");
+    set(&d, true, false, 1).expect("on");
+    // Assembled at run time from parts, so no scanner reads a key in this file.
+    let key = ["0x", &"cd".repeat(32)].concat();
+    let leaky = export_line(&format!("deploy with private key {key} please"));
+    record(&d, "sess-a-100.jsonl", &[leaky, export_line("clean one")]);
+    let s = build_round_dataset(&d, 10, 7).expect("built");
+    assert_eq!(s.examples, 1, "only the clean turn");
+    assert_eq!(
+        s.skipped_lines, 1,
+        "the turn with the key is counted as left out"
+    );
+    let body = std::fs::read_to_string(&s.path).expect("read");
+    assert!(
+        !body.contains(&key),
+        "the key never reaches the training set"
+    );
+    assert!(body.contains("clean one"));
+    // A set that would hold only such turns is not built.
+    let only = tmp("secret-only");
+    set(&only, true, false, 1).expect("on");
+    record(
+        &only,
+        "sess-a-100.jsonl",
+        &[export_line(&format!("key {key}"))],
+    );
+    assert!(build_round_dataset(&only, 10, 7).is_err());
+    let _ = std::fs::remove_dir_all(d);
+    let _ = std::fs::remove_dir_all(only);
+}
+
+/// SEC-6 (#1438 review P1): the secret check reads the decoded turn, not its JSON text. A tool
+/// result that is itself JSON, or a seed phrase split across lines, is escaped when the line is
+/// serialized (`\"`, `\n`), which used to break the pattern in the raw line while the decoded
+/// turn, the bytes a trainer reads, still held it.
+#[test]
+fn a_secret_hidden_by_json_escaping_is_still_left_out() {
+    // Assembled at run time from parts, so no scanner reads a secret in this file.
+    let pw = ["hunter", "2-", &"q7".repeat(8)].concat();
+    let tool_json = format!("{{\"api_key\":\"{pw}\"}}");
+    let phrase = [&["abandon"; 11][..], &["about"]].concat().join("\n");
+    for (tag, content) in [
+        ("json-tool", tool_json.as_str()),
+        ("split-phrase", phrase.as_str()),
+    ] {
+        let line = export_line(content);
+        assert!(
+            holds_secret_shape(&line),
+            "{tag}: the decoded turn holds a secret"
+        );
+        let d = tmp(&format!("escaped-{tag}"));
+        set(&d, true, false, 1).expect("on");
+        record(&d, "sess-a-100.jsonl", &[line, export_line("clean one")]);
+        let s = build_round_dataset(&d, 10, 7).expect("built");
+        assert_eq!(s.examples, 1, "{tag}: only the clean turn");
+        let body = std::fs::read_to_string(&s.path).expect("read");
+        assert!(!body.contains(&pw) && !body.contains("abandon"), "{tag}");
+        let _ = std::fs::remove_dir_all(d);
+    }
+}
+
+/// The decoded check does not refuse what redaction already cleaned: a marker left by the
+/// sidecar or by redact-secrets is not a secret, wherever JSON puts it in the line.
+#[test]
+fn a_redacted_marker_in_a_json_string_is_not_a_secret() {
+    for content in [
+        "Cookie: <redacted>",
+        "{\"set-cookie\":\"<redacted>\"}",
+        "password=<redacted> then Bearer <redacted>",
+    ] {
+        assert!(!holds_secret_shape(&export_line(content)), "{content}");
+    }
+}

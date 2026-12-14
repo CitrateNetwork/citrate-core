@@ -3,13 +3,13 @@
 // (delete Comms) change it. A failure here means notifications were added or the Comms copy
 // changed: update the expectation only together with that reviewed change.
 //
-// The Comms surface says "New mentions fire an OS notification", which nothing in the app does.
-// That false copy is pinned ON PURPOSE, so WP12 or WP13 has to flip this expectation deliberately.
-// Comms is not mounted anywhere today: its old route opens the Groups Alerts board, whose own copy
-// about notifications is pinned too, since that is the copy a member actually sees.
+// The Comms surface said "New mentions fire an OS notification", which nothing in the app did. That
+// false copy was pinned ON PURPOSE; L3-WP12 deleted the unmounted surface and flipped the pin. Its
+// old route opens the Groups Alerts board, whose own copy about notifications is pinned too, since
+// that is the copy a member actually sees.
 import { describe, it, expect } from "vitest";
-import { readFileSync, readdirSync, statSync } from "node:fs";
-import { join } from "node:path";
+import { existsSync, readFileSync, readdirSync, statSync } from "node:fs";
+import { join, sep } from "node:path";
 import { resolveRoute } from "../../../places";
 
 const read = (p: string) => readFileSync(p, "utf8");
@@ -33,8 +33,12 @@ describe("L3-WP00 characterization: no OS notifications", () => {
     // - tauri gains exactly the tray-icon and image-png features;
     // - only the main window's capability names the plugin, and only its three permission calls
     //   (core posts notifications itself; the webview never gets notify, show or action types);
-    // - no Rust code registers the plugin or builds a tray, and no webview code posts one.
-    // L3-WP13 (register the plugin) and L3-WP16 (the tray) flip the last two again.
+    // - no Rust code registers the plugin, and no webview code posts one;
+    // - L3-WP16 (the tray) flipped the tray half: exactly one file builds a tray icon,
+    //   src-tauri/src/lanes/l3/tray.rs, and it registers no notification plugin.
+    // L3-WP13 part b flipped the plugin half: exactly one Rust file uses the plugin,
+    // src-tauri/src/lanes/l3/notify.rs (registered from L3's hooks.rs), and it has no action API
+    // (notify_tests.rs no_action_buttons_ever); the webview still posts none itself.
     const cargo = read("src-tauri/Cargo.toml");
     expect(cargo).toContain('tauri-plugin-notification = "~2.4.0"');
     expect(cargo).toContain('tauri = { version = "2", features = ["tray-icon", "image-png"] }');
@@ -56,11 +60,19 @@ describe("L3-WP00 characterization: no OS notifications", () => {
         expect(read(join("src-tauri/capabilities", f)), f).not.toMatch(/notification/i);
       }
     }
+    const trayBuilders: string[] = [];
+    const pluginUsers: string[] = [];
     for (const p of sources("src-tauri/src", /\.rs$/)) {
       const s = read(p);
-      expect(s, p).not.toContain("tauri_plugin_notification");
-      expect(s, p).not.toContain("TrayIconBuilder");
+      if (s.includes("tauri_plugin_notification")) pluginUsers.push(p.split(sep).join("/"));
+      if (s.includes("TrayIconBuilder")) trayBuilders.push(p.split(sep).join("/"));
     }
+    expect(trayBuilders).toEqual(["src-tauri/src/lanes/l3/tray.rs"]);
+    expect(pluginUsers.filter((p) => !/_tests?\.rs$/.test(p))).toEqual(["src-tauri/src/lanes/l3/notify.rs"]);
+    // The one tray grants and signs nothing, and its Quit is the existing quit path.
+    const tray = read("src-tauri/src/lanes/l3/tray.rs");
+    for (const word of ["approve", "ceremony", "sign_", "wallet", "custody", "prevent_exit"]) expect(tray, word).not.toContain(word);
+    expect(tray).toMatch(/MenuAction::Quit => app\.exit\(0\)/);
     for (const p of sources("src", /\.(ts|tsx)$/)) {
       const s = read(p);
       expect(s, p).not.toContain("plugin-notification");
@@ -68,13 +80,16 @@ describe("L3-WP00 characterization: no OS notifications", () => {
     }
   });
 
-  it("comms_copy_claims_os_notification", () => {
-    const comms = read("src/surfaces/Comms.tsx").replace(/\s+/g, " ");
-    expect(comms).toContain("New mentions fire an OS notification.");
-    expect(comms).toContain("this center polls every 20 seconds, honestly.");
-    // Only the surfaces barrel exports it; no production file renders it.
-    const renders = sources("src", /\.(ts|tsx)$/).filter((p) => /<Comms[\s/>]/.test(read(p)));
-    expect(renders).toEqual([]);
+  it("comms_surface_and_its_os_notification_claim_are_gone", () => {
+    // L3-WP12 flipped this on purpose: the unmounted Comms surface, whose copy said "New mentions
+    // fire an OS notification", is deleted, and no source file carries that claim.
+    expect(existsSync("src/surfaces/Comms.tsx")).toBe(false);
+    for (const p of sources("src", /\.(ts|tsx)$/)) {
+      const s = read(p).replace(/\s+/g, " ");
+      expect(s, p).not.toContain("fire an OS notification");
+      expect(s, p).not.toMatch(/<Comms[\s/>]/);
+    }
+    expect(read("src/surfaces/index.ts")).not.toMatch(/\bComms\b/);
   });
 
   it("comms_route_opens_alerts_whose_copy_names_notifications", () => {

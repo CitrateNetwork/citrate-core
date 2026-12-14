@@ -442,6 +442,23 @@ impl StorageManager {
         self.add_bytes(&filename, &bytes)
     }
 
+    /// L9-WP15 part 2: add a file as private: its bytes are sealed for this device
+    /// ([`crate::lanes::l9::ipfs_seal`], CPE-1) before they reach kubo, so the datastore and the
+    /// CID's content hold ciphertext only. The plaintext is never written anywhere.
+    pub fn add_file_sealed(
+        &self,
+        path: &Path,
+        keyring: &dyn crate::custody::Keyring,
+    ) -> Result<AddOutcome> {
+        let bytes = zeroize::Zeroizing::new(
+            std::fs::read(path).map_err(|e| StorageError::Io(e.to_string()))?,
+        );
+        let sealed =
+            crate::lanes::l9::ipfs_seal::seal_object(keyring, &bytes).map_err(StorageError::Io)?;
+        // The object's name in kubo says nothing about the file.
+        self.add_bytes("private.sealed", &sealed)
+    }
+
     /// K4: add bytes already in memory (a restore re-adds the verified bytes it just hashed, so
     /// the file is not read a second time). Records size + added_at in the index like
     /// [`Self::add_file`].
@@ -499,7 +516,22 @@ impl StorageManager {
     /// is validated FIRST to a single normal component — an absolute string (which
     /// discards the base dir) or one carrying `..`/separators is rejected before it
     /// reaches the filesystem, closing the path-traversal write sink.
+    // Since L9-WP15 part 2 the command goes through `retrieve_with` (it can open private files);
+    // this keyring-less form stays for the tests that pin the plain path.
+    #[cfg(test)]
     pub fn retrieve(&self, cid: &str) -> Result<PathBuf> {
+        self.retrieve_with(cid, None)
+    }
+
+    /// Retrieve, opening a private (sealed) object with `keyring` (L9-WP15 part 2). A
+    /// sealed object is written owner-only (`0600`); a sealed object with no keyring, or one that
+    /// does not open on this device, is an error and nothing is written. Plain objects are
+    /// written as before.
+    pub fn retrieve_with(
+        &self,
+        cid: &str,
+        keyring: Option<&dyn crate::custody::Keyring>,
+    ) -> Result<PathBuf> {
         if !is_safe_cid_component(cid) {
             return Err(StorageError::Io(format!(
                 "unsafe cid path component: {cid:?}"
@@ -507,10 +539,34 @@ impl StorageManager {
         }
         check_cid(cid)?;
         let bytes = self.transport.cat(cid)?;
+        let opened = if crate::lanes::l9::ipfs_seal::is_sealed(&bytes) {
+            let kr = keyring.ok_or_else(|| {
+                StorageError::Io("this is a private file; open it from Files on this device".into())
+            })?;
+            crate::lanes::l9::ipfs_seal::open_object(kr, &bytes).map_err(StorageError::Io)?
+        } else {
+            None
+        };
         let out_dir = self.dir.join("retrieved");
         std::fs::create_dir_all(&out_dir).map_err(|e| StorageError::Io(e.to_string()))?;
         let path = out_dir.join(cid);
-        std::fs::write(&path, &bytes).map_err(|e| StorageError::Io(e.to_string()))?;
+        match opened {
+            Some(plain) => {
+                use std::io::Write as _;
+                let _ = std::fs::remove_file(&path);
+                let mut opts = std::fs::OpenOptions::new();
+                opts.write(true).create_new(true);
+                #[cfg(unix)]
+                {
+                    use std::os::unix::fs::OpenOptionsExt;
+                    opts.mode(0o600);
+                }
+                opts.open(&path)
+                    .and_then(|mut f| f.write_all(&plain))
+                    .map_err(|e| StorageError::Io(e.to_string()))?;
+            }
+            None => std::fs::write(&path, &bytes).map_err(|e| StorageError::Io(e.to_string()))?,
+        }
         Ok(path)
     }
 
@@ -571,24 +627,41 @@ pub(crate) fn build_manager<R: tauri::Runtime>(
     ))
 }
 
-/// **Command — storage_add.** Add a local file to IPFS; returns its CID + size.
+/// **Command — storage_add.** Add a local file to IPFS; returns its CID + size. `private` is the
+/// caller's choice: omitted or `true` seals the file to this device (the Files tab), `false`
+/// adds it in the clear (a group share, readable by anyone with the CID).
 #[tauri::command]
 pub async fn storage_add(
     app_h: tauri::AppHandle,
     path: String,
+    private: Option<bool>,
 ) -> std::result::Result<AddOutcome, String> {
     // HUP-S0.1: the blocking body runs on the blocking pool, never the main thread.
-    crate::blocking::off_main(move || storage_add_sync(app_h.clone(), path)).await
+    crate::blocking::off_main(move || storage_add_sync(app_h.clone(), path, private)).await
 }
 
 /// Blocking body of [`storage_add`]; reached only through [`crate::blocking::off_main`].
 pub fn storage_add_sync(
     app: tauri::AppHandle,
     path: String,
+    private: Option<bool>,
 ) -> std::result::Result<AddOutcome, String> {
-    build_manager(&app)?
-        .add_file(Path::new(&path))
-        .map_err(|e| e.to_string())
+    let mgr = build_manager(&app)?;
+    // L9-WP15 part 2 (owner round 8): sealed to this device by default; a group share passes
+    // private = false; CITRATE_IPFS_SEAL_PRIVATE=0 turns sealing off. See `lanes::l9::ipfs_seal`.
+    let seal = crate::lanes::l9::ipfs_seal::seal_for_add(
+        private,
+        std::env::var(crate::lanes::l9::ipfs_seal::SEAL_PRIVATE_ENV)
+            .ok()
+            .as_deref(),
+    );
+    if seal {
+        let keyring = crate::custody::OsKeyring::legacy();
+        mgr.add_file_sealed(Path::new(&path), &keyring)
+    } else {
+        mgr.add_file(Path::new(&path))
+    }
+    .map_err(|e| e.to_string())
 }
 
 // ---------------------------------------------------------------------------
@@ -617,7 +690,10 @@ pub struct BondCommitments {
 /// (Poseidon-BN254 Merkle / sponge + keccak). Byte-exactness is pinned by a storage_tests vector
 /// check against citrate-commd's frozen `commd_frozen_v1.rs` — a mismatch would register a
 /// slashable bond, so this is a hard gate, not a nicety.
-#[cfg_attr(not(test), allow(dead_code))] // S2.2 groundwork; no caller until bonds go live
+///
+/// Test-only since 0.6.0 (B21: no BN254 code in the app; citrate-commd is a dev-dependency). When
+/// S2.2 wires a caller, the commitment scheme is decided again under the PQ policy first.
+#[cfg(test)]
 pub fn bond_commitments(bytes: &[u8]) -> BondCommitments {
     BondCommitments {
         comm_d: citrate_commd::compute_comm_d(bytes),
@@ -712,6 +788,9 @@ pub struct PinParams {
     pub rounds: Option<u64>,
     /// Always false in this build: pin bonds go live with the genesis contract (S2.2).
     pub bonds_live: bool,
+    /// False when this network's address book has no IPFSIncentivesV3 (the TOK1B block 0 leaves it
+    /// out, L0-WP10t): nothing was read and the screens say "not available on this network".
+    pub available: bool,
     /// Where the values came from, for the on-screen source line.
     pub source: String,
     /// One line per failed read ("BOND(): …").
@@ -760,11 +839,35 @@ pub fn read_pin_params(
         reward_wei: reward.map(|v| v.to_string()),
         rounds: rounds.and_then(|v| u64::try_from(v).ok()),
         bonds_live: false,
+        available: true,
         source: format!(
             "IPFSIncentivesV3 BOND() / REWARD() / ROUNDS() via eth_call on {}",
             crate::rpc::CITRATE_RPC_URL
         ),
         errors,
+    }
+}
+
+/// The parameters for this network's book entry: read through `call` when the book pins the
+/// contract, and "not available on this network" without any read when it does not (L0-WP10t: no
+/// eth_call to a zero or guessed address, and absent is a state, not an error line).
+pub fn pin_params_for(
+    contract: Option<&str>,
+    call: impl Fn([u8; 4]) -> std::result::Result<String, String>,
+) -> PinParams {
+    match contract {
+        Some(c) => read_pin_params(c, call),
+        None => PinParams {
+            contract: String::new(),
+            bond_wei: None,
+            reward_wei: None,
+            rounds: None,
+            bonds_live: false,
+            available: false,
+            source: "IPFSIncentivesV3 is not available on this network (it is not in this network's address book)"
+                .to_string(),
+            errors: Vec::new(),
+        },
     }
 }
 
@@ -777,12 +880,14 @@ pub async fn storage_pin_params() -> std::result::Result<PinParams, String> {
 
 /// Blocking body of [`storage_pin_params`]; reached only through [`crate::blocking::off_main`].
 pub fn storage_pin_params_sync() -> std::result::Result<PinParams, String> {
-    let contract = crate::addresses::ipfs_incentives_v3().to_string();
+    let Some(contract) = crate::addresses::ipfs_incentives_v3() else {
+        return Ok(pin_params_for(None, |_| Err("not read".to_string())));
+    };
     let client = crate::rpc::RpcClient::with_transport(crate::rpc::HttpTransport::new(
         crate::rpc::CITRATE_RPC_URL.to_string(),
     ));
-    Ok(read_pin_params(&contract, |sel| {
-        crate::contract_reader::view_call(&client, &contract, &sel)
+    Ok(pin_params_for(Some(contract), |sel| {
+        crate::contract_reader::view_call(&client, contract, &sel)
     }))
 }
 
@@ -813,8 +918,10 @@ pub fn storage_retrieve_sync(
     app: tauri::AppHandle,
     cid: String,
 ) -> std::result::Result<String, String> {
+    // L9-WP15 part 2: a private object opens with this device's key; plain ones as before.
+    let keyring = crate::custody::OsKeyring::legacy();
     build_manager(&app)?
-        .retrieve(&cid)
+        .retrieve_with(&cid, Some(&keyring))
         .map(|p| p.to_string_lossy().to_string())
         .map_err(|e| e.to_string())
 }

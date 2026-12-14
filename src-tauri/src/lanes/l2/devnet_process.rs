@@ -35,13 +35,30 @@ use super::devnet::{
 
 /// The folder under app data that holds the devnet's state and log.
 pub const DEVNET_DIR: &str = "devnet";
-const STATE_FILE: &str = "state.json";
+pub const STATE_FILE: &str = "state.json";
+/// L0-WP04b: the pid of the running anvil, for the startup sweep of a crash leftover
+/// (`owned_cleanup::sweep_devnet_anvil`). Written at start, removed at stop and on a failed start.
+pub const PID_FILE: &str = "anvil.pid";
 const LOG_FILE: &str = "anvil.log";
-/// How long anvil may take to answer `eth_chainId` after it starts.
-pub const READY_WAIT: Duration = Duration::from_secs(15);
+/// How long anvil may take to answer `eth_chainId` after it starts. With a failed start's
+/// SIGTERM grace this stays inside the webview's 12 s invoke deadline for most starts (review
+/// R1 on #1423); anvil answers in well under a second.
+pub const READY_WAIT: Duration = Duration::from_secs(6);
 const READY_POLL: Duration = Duration::from_millis(150);
 /// How long anvil gets to write its state after SIGTERM.
-pub const STOP_GRACE: Duration = Duration::from_secs(5);
+pub const STOP_GRACE: Duration = Duration::from_secs(4);
+/// The only environment anvil gets (review R1 on #1423): nothing of the app's own, so no token or
+/// key variable reaches it. The OS's home and temp folder variables only, when set
+/// ([`ANVIL_ENV_UNIX`], [`ANVIL_ENV_WINDOWS`]).
+#[cfg(not(windows))]
+pub const ANVIL_ENV: &[&str] = ANVIL_ENV_UNIX;
+#[cfg(windows)]
+pub const ANVIL_ENV: &[&str] = ANVIL_ENV_WINDOWS;
+/// Unix: HOME and TMPDIR.
+pub const ANVIL_ENV_UNIX: &[&str] = &["HOME", "TMPDIR"];
+/// Windows (review J2 on #1441): a child with no `SystemRoot` cannot start Winsock, so anvil could
+/// not bind its RPC; TEMP, TMP and USERPROFILE are Windows' names for the folders anvil uses.
+pub const ANVIL_ENV_WINDOWS: &[&str] = &["SystemRoot", "TEMP", "TMP", "USERPROFILE"];
 
 /// anvil's arguments. Only loopback, only 31337, no fork.
 pub fn anvil_args(port: u16, state_file: &Path) -> Vec<OsString> {
@@ -82,6 +99,7 @@ pub struct DevnetStatus {
 struct Running {
     child: Child,
     url: DevnetUrl,
+    pid_file: PathBuf,
 }
 
 /// The one devnet this app runs (managed state).
@@ -155,13 +173,23 @@ impl Devnet {
             .map_err(|e| format!("could not open the devnet log: {e}"))?;
         let port = free_loopback_port()?;
         let url = parse_devnet_url(&format!("http://127.0.0.1:{port}"))?;
-        let mut child = Command::new(bin)
+        let mut cmd = Command::new(bin);
+        cmd.env_clear();
+        for k in ANVIL_ENV {
+            if let Some(v) = std::env::var_os(k) {
+                cmd.env(k, v);
+            }
+        }
+        let mut child = cmd
             .args(anvil_args(port, &dir.join(STATE_FILE)))
             .stdin(Stdio::null())
             .stdout(log)
             .stderr(log2)
             .spawn()
             .map_err(|e| format!("anvil did not start: {e}"))?;
+        // Best effort: without the file a crash leftover is not swept, nothing else changes.
+        let pid_file = dir.join(PID_FILE);
+        let _ = std::fs::write(&pid_file, child.id().to_string());
         let deadline = Instant::now() + ready_wait;
         let ready = loop {
             if !matches!(child.try_wait(), Ok(None)) {
@@ -182,9 +210,14 @@ impl Devnet {
         };
         if let Err(e) = ready {
             crate::supervisor::terminate_unsupervised(&mut child, STOP_GRACE);
+            let _ = std::fs::remove_file(&pid_file);
             return Err(e);
         }
-        *g = Some(Running { child, url });
+        *g = Some(Running {
+            child,
+            url,
+            pid_file,
+        });
         Ok(Self::status_of(anvil, &mut g))
     }
 
@@ -194,6 +227,7 @@ impl Devnet {
         match taken {
             Some(mut r) => {
                 crate::supervisor::terminate_unsupervised(&mut r.child, STOP_GRACE);
+                let _ = std::fs::remove_file(&r.pid_file);
                 true
             }
             None => false,
