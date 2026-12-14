@@ -22,6 +22,10 @@
 //                              roster role is owner or admin (groupPins.ts)
 //   rounds                     address book + eth_getCode through fl/groupRoundsLedger.ts
 //   invites                    invites.rs (HaveAnInvite, InvitePanel)
+//   composer states (0.6.2)    the send's own result (a draft stays until the relay took the
+//                              message, and comes with the reason when it did not), the relay link
+//                              from the comms daemon (relayState.ts), and the slice's historyLoading
+//                              and openError
 // The relay only ever sees ciphertext; roles are checked by every member.
 // =====================================================================
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from "react";
@@ -52,6 +56,7 @@ import { applyPins, canPin, encodePinsSnapshot, planPin, planUnpin } from "./gro
 import { GroupPinsStrip } from "./GroupPinsStrip";
 import { CreateGroupSheet, JoinInviteSheet, KINDS, ShareFileSheet, type SharePreset } from "./GroupSheets";
 import { setGroupActivityIdentity } from "./groupActivity";
+import { relayComposerNote, useRelayLink } from "./relayState";
 import { HicBadge } from "../../fl/primitives";
 import { handOffDraft } from "./roundDraftLink";
 import "./groups.css";
@@ -85,6 +90,20 @@ const initials = (s: string): string => (s.replace(/^[@"]|^0x/, "").slice(0, 2) 
 export const EPOCH_UNKNOWN = "The comms daemon this app runs does not report the MLS epoch yet.";
 /** The line under the composer. */
 export const HERMES_DISCLOSURE = "@Hermes runs on your device. You see its answer, checked for private information, before you post it to everyone in this group.";
+/** While a selected group's sealed history is being read (instead of the empty note). */
+export const HISTORY_LOADING = "Reading this group's history on this device.";
+/** A send the relay did not take: the reason, and where the member's words are. */
+export const notSent = (reason: string): string => `Not sent: ${reason}. Your message is still in the box.`;
+export const replyNotSent = (reason: string): string => `Reply not sent: ${reason}. Your reply is still in the box.`;
+export const notOpened = (reason: string): string => `This group could not be opened: ${reason}.`;
+
+/** A failure as a clause: its message without the full stop or space it ended on. */
+function reasonOf(e: unknown): string {
+  const raw = e instanceof Error ? e.message : typeof e === "string" ? e : String(e);
+  let end = raw.length;
+  while (end > 0 && (raw[end - 1] === "." || raw[end - 1] === " " || raw[end - 1] === "\n")) end -= 1;
+  return raw.slice(0, end);
+}
 
 type HermesRun =
   | { kind: "idle" }
@@ -111,10 +130,18 @@ function GroupChatBoard({ store, s, view = "groups", rounds }: GroupChatProps & 
   const [preset, setPreset] = useState<SharePreset[]>([]);
   const [dropNote, setDropNote] = useState<string | null>(null);
   const threadRef = useRef<HTMLElement>(null);
-  const [draft, setDraft] = useState("");
+  // L4-WP22a: a draft belongs to its group (switching groups never carries half a message into
+  // another one) and stays until the relay took the message.
+  const [drafts, setDrafts] = useState<Record<string, string>>({});
+  const [sendError, setSendError] = useState<{ gid: string; reason: string } | null>(null);
+  const sendingNow = useRef(false);
   const [open, setOpen] = useState<Record<string, boolean>>({});
   const [replyTo, setReplyTo] = useState<string | null>(null);
   const [replyText, setReplyText] = useState("");
+  const [replyError, setReplyError] = useState<{ to: string; reason: string } | null>(null);
+  const replySending = useRef(false);
+  const replyButtons = useRef(new Map<string, HTMLButtonElement>());
+  const relay = useRelayLink();
   const [hermes, setHermes] = useState<HermesRun>({ kind: "idle" });
   // One Hermes answer at a time (Codex review of #730): a second @Hermes while one is running or
   // on its card is sent as a message, but does not replace the pending card.
@@ -140,6 +167,12 @@ function GroupChatBoard({ store, s, view = "groups", rounds }: GroupChatProps & 
   const rebroadcast = useRef<{ gid: string; timer: ReturnType<typeof setTimeout> } | null>(null);
 
   const selected = st.groups.find((g) => g.id === st.selectedId) ?? null;
+  const draft = selected ? drafts[selected.id] ?? "" : "";
+  const setDraftFor = (groupId: string, next: string | ((d: string) => string)) =>
+    setDrafts((all) => ({ ...all, [groupId]: typeof next === "function" ? next(all[groupId] ?? "") : next }));
+  const setDraft = (next: string | ((d: string) => string)) => {
+    if (selected) setDraftFor(selected.id, next);
+  };
   const myWallet = typeof store.identity === "function" ? store.identity().wallet : "";
   const me = (s.commsAddr || myWallet || s.walletAddr || "").toLowerCase();
   const navRole = selected ? s.myGroups.find((g) => g.id === selected.id)?.myRole : null;
@@ -163,6 +196,35 @@ function GroupChatBoard({ store, s, view = "groups", rounds }: GroupChatProps & 
     const face = faces[me];
     setGroupActivityIdentity({ me, handles: face ? [face.handle] : [] });
   }, [me, faces]);
+
+  // L4-WP22a: what one member typed or was shown never carries over to another. When the signed-in
+  // identity changes under a board that stays on screen, every draft, open reply, pending Hermes
+  // answer and notice goes (the slice drops the thread itself, clearGroupSessionView).
+  const who = s.authSub ?? null;
+  const hermesNow = useRef(hermes);
+  hermesNow.current = hermes;
+  const whoSeen = useRef(who);
+  const session = useRef(0);
+  useEffect(() => {
+    if (whoSeen.current === who) return;
+    whoSeen.current = who;
+    session.current += 1;
+    setDrafts({});
+    setSendError(null);
+    setReplyTo(null);
+    setReplyText("");
+    setReplyError(null);
+    setOpen({});
+    setFloor(null);
+    setBusyNote(null);
+    setDropNote(null);
+    setReplacing(null);
+    hermesBusy.current = false;
+    // An answer waiting on its card is not posted for someone else.
+    const waiting = hermesNow.current;
+    if (waiting.kind === "review") waiting.decide({ post: false });
+    setHermes({ kind: "idle" });
+  }, [who]);
 
   // L4-WP20: on the desktop the webview's drag and drop event carries the file paths. While the
   // share sheet is open it takes drops itself; otherwise a drop on the window opens it prefilled.
@@ -438,9 +500,11 @@ function GroupChatBoard({ store, s, view = "groups", rounds }: GroupChatProps & 
   const drafts = thread.filter((t): t is Extract<ThreadItem, { kind: "hermes" }> => t.kind === "hermes" && !!t.draft);
 
   const send = async () => {
-    if (!selected || readOnly) return;
+    // One send at a time: a second Enter while the first is on its way would post the text twice.
+    if (!selected || readOnly || sendingNow.current) return;
     // What is sent is the typed text with control characters removed (the slice strips them too).
-    const text = plainText(draft).trim();
+    const typed = draft;
+    const text = plainText(typed).trim();
     if (!text) return;
     // Everything Hermes reads is taken now, for the group this message goes to: the member may
     // switch groups while the send and the model run, and the answer must stay in this group.
@@ -451,14 +515,23 @@ function GroupChatBoard({ store, s, view = "groups", rounds }: GroupChatProps & 
       cluster: cluster ? { online: cluster.online, total: cluster.total } : null,
       rounds: roundsLine(rounds),
     };
-    setDraft("");
+    const mine = session.current;
+    sendingNow.current = true;
+    setSendError(null);
     // Your own message always returns the thread to the newest message.
     stick.jump();
     try {
-      await sendMessageTo(groupId, text);
-    } catch {
+      await sendMessageTo(groupId, text, { report: false });
+    } catch (e) {
+      // Nothing was cleared, so the member's words are still in the box; say why next to it.
+      if (mine === session.current) setSendError({ gid: groupId, reason: reasonOf(e) });
       return;
+    } finally {
+      sendingNow.current = false;
     }
+    if (mine !== session.current) return;
+    // The relay took it: only now does the draft go. Words typed while it was on its way stay.
+    setDraftFor(groupId, (d) => (d === typed ? "" : d.startsWith(typed) ? d.slice(typed.length).trimStart() : d));
     if (!mentionsHermes(text)) return;
     if (hermesBusy.current) {
       setBusyNote("Hermes is still on your last question, so it did not answer this one. Ask again once that answer is posted or dismissed.");
@@ -469,12 +542,14 @@ function GroupChatBoard({ store, s, view = "groups", rounds }: GroupChatProps & 
     try {
       await runHermes(groupId, text, at);
     } finally {
-      hermesBusy.current = false;
+      if (mine === session.current) hermesBusy.current = false;
     }
   };
 
   const runHermes = async (groupId: string, text: string, at: Omit<GroupContext, "messages" | "asker">) => {
+    const mine = session.current;
     const asker = await mySendAddress();
+    if (mine !== session.current) return;
     const c: GroupContext = { ...at, messages: groupsSlice.get().history[groupId] ?? [], asker };
     setHermes({ kind: "running", groupId });
     const out = await answerInGroup(groupId, messageRef(groupId, asker, text), c, {
@@ -499,6 +574,8 @@ function GroupChatBoard({ store, s, view = "groups", rounds }: GroupChatProps & 
         await sendMessageTo(gid, body, { structured: true });
       },
     });
+    // The identity changed while Hermes ran: its outcome belongs to nobody on screen now.
+    if (mine !== session.current) return;
     if (out.kind === "posted") setHermes({ kind: "idle" });
     else if (out.kind === "held") setHermes(out.reason === "you chose not to post it" ? { kind: "idle" } : { kind: "failed", groupId, reason: `Hermes's answer was not posted: ${out.reason}.` });
     else if (out.kind === "no-answer") setHermes({ kind: "failed", groupId, reason: `Hermes did not answer on this device (${out.reason}). Nothing was posted to the group.` });
@@ -506,13 +583,33 @@ function GroupChatBoard({ store, s, view = "groups", rounds }: GroupChatProps & 
   };
 
   const sendReply = async (to: string) => {
-    if (!selected || readOnly) return;
+    if (!selected || readOnly || replySending.current) return;
     const text = replyText.trim();
     if (!text) return;
+    const mine = session.current;
+    replySending.current = true;
+    setReplyError(null);
+    setOpen((o) => ({ ...o, [to]: true }));
+    try {
+      await sendMessageTo(selected.id, encodeReply(to, text), { structured: true, report: false });
+    } catch (e) {
+      // The reply stays in its box with the reason under it; nothing is shown as sent.
+      if (mine === session.current) setReplyError({ to, reason: reasonOf(e) });
+      return;
+    } finally {
+      replySending.current = false;
+    }
+    if (mine !== session.current) return;
     setReplyText("");
     setReplyTo(null);
-    setOpen((o) => ({ ...o, [to]: true }));
-    await sendMessageTo(selected.id, encodeReply(to, text), { structured: true }).catch(() => {});
+    replyButtons.current.get(to)?.focus();
+  };
+  const closeReply = (to: string) => {
+    setReplyTo(null);
+    setReplyText("");
+    setReplyError(null);
+    // Focus goes back to the control that opened the box, never to the page.
+    replyButtons.current.get(to)?.focus();
   };
 
   const openAlert = (a: GroupAlert) => {
@@ -562,7 +659,20 @@ function GroupChatBoard({ store, s, view = "groups", rounds }: GroupChatProps & 
           )}
           {!readOnly && (
             <span className="grp-actions">
-              <button className="grp-act" title="Reply" onClick={() => { setReplyTo(replyTo === item.ref ? null : item.ref); setReplyText(""); }}>
+              <button
+                className="grp-act"
+                title="Reply"
+                aria-expanded={replyTo === item.ref}
+                ref={(el) => {
+                  if (el) replyButtons.current.set(item.ref, el);
+                  else replyButtons.current.delete(item.ref);
+                }}
+                onClick={() => {
+                  setReplyTo(replyTo === item.ref ? null : item.ref);
+                  setReplyText("");
+                  setReplyError(null);
+                }}
+              >
                 <ReplyIcon />
                 <span className="sr-only">Reply</span>
               </button>
@@ -587,9 +697,30 @@ function GroupChatBoard({ store, s, view = "groups", rounds }: GroupChatProps & 
         {replyTo === item.ref && (
           <span className="grp-inline" style={{ marginTop: 4 }}>
             <label className="sr-only" htmlFor={"reply-" + item.ref}>Reply in thread</label>
-            <input id={"reply-" + item.ref} className="input" style={{ flex: 1, minWidth: 180 }} placeholder="Reply in thread" value={replyText} onChange={(e) => setReplyText(e.target.value)} onKeyDown={(e) => e.key === "Enter" && !e.nativeEvent.isComposing && void sendReply(item.ref)} />
-            <button className="btn btn-sm btn-primary" disabled={!replyText.trim()} onClick={() => void sendReply(item.ref)}>Send reply</button>
+            <input
+              id={"reply-" + item.ref}
+              className="input"
+              style={{ flex: 1, minWidth: 180 }}
+              placeholder="Reply in thread"
+              // The member pressed Reply to type here.
+              autoFocus
+              value={replyText}
+              onChange={(e) => setReplyText(e.target.value)}
+              onKeyDown={(e) => {
+                // Enter that confirms an IME candidate is not a send; Escape closes the box.
+                if (e.key === "Enter" && !e.nativeEvent.isComposing) void sendReply(item.ref);
+                else if (e.key === "Escape") {
+                  e.stopPropagation();
+                  closeReply(item.ref);
+                }
+              }}
+            />
+            <button className="btn btn-sm btn-primary" disabled={!replyText.trim() || st.sending} onClick={() => void sendReply(item.ref)}>Send reply</button>
+            <button className="btn btn-sm btn-ghost" onClick={() => closeReply(item.ref)}>Cancel</button>
           </span>
+        )}
+        {replyTo === item.ref && replyError && replyError.to === item.ref && (
+          <span role="alert" className="grp-alert" data-testid="group-reply-error">{replyNotSent(replyError.reason)}</span>
         )}
       </>
     );
@@ -661,6 +792,13 @@ function GroupChatBoard({ store, s, view = "groups", rounds }: GroupChatProps & 
     );
   };
 
+  // L4-WP22a: what the thread and the composer say when there is nothing, or something went wrong.
+  const openErr = selected ? st.openError[selected.id] ?? null : null;
+  const historyLoading = selected ? !!st.historyLoading[selected.id] : false;
+  const sendErr = selected && sendError && sendError.gid === selected.id ? sendError.reason : null;
+  const relayNote = relayComposerNote(relay);
+  const hermesStatus = selected ? hermes.kind !== "idle" && (hermes.groupId === selected.id || (busyNote && hermes.kind !== "failed")) : false;
+
   const noGroups = st.groups.length === 0;
   const state = view === "alerts" ? "alerts" : noGroups ? "empty" : selected ? "thread" : "loading";
 
@@ -700,7 +838,7 @@ function GroupChatBoard({ store, s, view = "groups", rounds }: GroupChatProps & 
           })}
         </nav>
         {noGroups && <p className="grp-note">Groups you create or join show here. Reach stays in your groups.</p>}
-        {st.error && <div role="alert" className="grp-alert">{st.error}</div>}
+        {st.error && st.error !== openErr && <div role="alert" className="grp-alert">{st.error}</div>}
         {st.historyNote && <p className="grp-note" data-testid="group-history-note">{st.historyNote}</p>}
       </aside>
 
@@ -775,7 +913,7 @@ function GroupChatBoard({ store, s, view = "groups", rounds }: GroupChatProps & 
               onReplace={replacePin}
               onCancelReplace={() => setReplacing(null)}
             />
-            <div className="grp-thread-scroll" ref={threadScrollRef} tabIndex={0} role="region" aria-label={"Messages in " + gName} data-testid="group-thread">
+            <div className="grp-thread-scroll" ref={threadScrollRef} tabIndex={0} role="region" aria-label={"Messages in " + gName} aria-busy={historyLoading && thread.length === 0 ? "true" : undefined} data-testid="group-thread">
               {page.more && (
                 <button className="btn btn-sm grp-load-older" data-chat-anchor-skip="" onClick={loadOlder}>
                   Load older messages
@@ -785,9 +923,16 @@ function GroupChatBoard({ store, s, view = "groups", rounds }: GroupChatProps & 
                 <RoundEventCard key={r.round} r={r} onOpen={() => store.go("groups/rounds/live")} />
               ))}
               {thread.length === 0 ? (
-                <p className="grp-note" style={{ margin: "auto", textAlign: "center", maxWidth: 360 }}>
-                  Nothing here yet. Messages reach every member of this group, and nobody outside it.
-                </p>
+                historyLoading ? (
+                  // The sealed history is still being read: not an empty room yet.
+                  <p className="grp-note" data-testid="group-thread-loading" style={{ margin: "auto", textAlign: "center", maxWidth: 360 }}>
+                    {HISTORY_LOADING}
+                  </p>
+                ) : openErr ? null : (
+                  <p className="grp-note" data-testid="group-thread-empty" style={{ margin: "auto", textAlign: "center", maxWidth: 360 }}>
+                    Nothing here yet. Messages reach every member of this group, and nobody outside it.
+                  </p>
+                )
               ) : (
                 page.items.map((item) => (
                   <MessageBoundary key={item.ref} raw={item.text}>
@@ -799,8 +944,21 @@ function GroupChatBoard({ store, s, view = "groups", rounds }: GroupChatProps & 
             <JumpToLatest show={!stick.pinned} unseen={stick.unseen} onJump={stick.jump} testId="group-jump-latest" />
             <div className="sr-only" role="status" data-testid="group-new-message-status">{announce}</div>
             {dropNote && <p role="status" className="grp-note" data-testid="group-drop-note" style={{ padding: "0 22px" }}>{dropNote}</p>}
-            {hermes.kind !== "idle" && (hermes.groupId === selected.id || (busyNote && hermes.kind !== "failed")) ? (
+            {hermesStatus || openErr || sendErr || relayNote ? (
               <div className="grp-thread-status">
+                {openErr && (
+                  <div role="alert" className="grp-alert" data-testid="group-open-error">
+                    {notOpened(reasonOf(openErr))}{" "}
+                    <button className="btn btn-ghost btn-sm" onClick={() => void selectGroup(selected.id)}>Try again</button>
+                  </div>
+                )}
+                {relayNote && <div className="grp-faint" data-testid="group-relay-note" data-relay={relay ?? undefined}>{relayNote}</div>}
+                {sendErr && (
+                  <div role="alert" className="grp-alert" data-testid="group-send-error">
+                    {notSent(sendErr)}{" "}
+                    <button className="btn btn-ghost btn-sm" onClick={() => setSendError(null)}>Dismiss</button>
+                  </div>
+                )}
                 {hermes.kind === "running" && hermes.groupId === selected.id && <div role="status" className="grp-typing">Hermes is answering on your device.</div>}
                 {busyNote && hermes.kind !== "failed" && <div role="status" className="grp-faint">{busyNote}</div>}
                 {hermes.kind === "review" && hermes.groupId === selected.id && <GroupSendCard preview={hermes.preview} onDecide={hermes.decide} />}
@@ -844,7 +1002,7 @@ function GroupChatBoard({ store, s, view = "groups", rounds }: GroupChatProps & 
                 >
                   @Hermes
                 </button>
-                <button className="btn btn-primary btn-sm" disabled={readOnly || st.sending || !draft.trim()} onClick={() => void send()}>Send</button>
+                <button className="btn btn-primary btn-sm" disabled={readOnly || st.sending || !draft.trim()} onClick={() => void send()}>{st.sending && draft.trim() ? "Sending" : "Send"}</button>
               </div>
               <span className="grp-faint">{HERMES_DISCLOSURE}</span>
             </div>
