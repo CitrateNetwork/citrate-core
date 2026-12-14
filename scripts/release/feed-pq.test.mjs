@@ -199,6 +199,8 @@ describe("feed-pq signature cases run in CI (#1675)", () => {
     const version = job.split("node-version: ")[1]?.split("\n")[0].trim();
     expect(Number(version)).toBeGreaterThanOrEqual(24);
     expect(job).toContain('FEED_PQ_REQUIRE_MLDSA: "1"');
+    // The job only reads the repository: its token is limited to that, stated on the job.
+    expect(job).toContain("\n    permissions:\n      contents: read\n    timeout-minutes:");
     expect(job).toContain("npx vitest run scripts/release/feed-pq.test.mjs");
     expect(job).toContain("npm ci");
     // Every action is pinned to a commit, as in the rest of the file.
