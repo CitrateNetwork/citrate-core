@@ -46,6 +46,7 @@ const base: StarkMembershipViewProps = {
     message: "Your commitment is in the member tree on the network (member 4). You can now prove membership and prepare the mint.",
   },
   pollGaveUp: false,
+  registrationFailed: false,
   attestor: "",
   onAttestor: () => {},
   onCreate: () => {},
@@ -139,6 +140,23 @@ describe("StarkMembershipView registration with Citrate", () => {
     expect(h).toMatch(MINT_DISABLED);
   });
 
+  it("the standing could not be read: says so, offers Check again, never Register, mint closed", () => {
+    const h = html({ registration: null, registrationFailed: true, error: "Core could not reach Citrate's identity service." });
+    expect(h).toContain("Core could not read your registration with Citrate.");
+    expect(h).not.toContain("Checking your registration with Citrate.");
+    expect(h).toContain('data-testid="stark-check-again"');
+    expect(h).not.toContain('data-testid="stark-register"');
+    expect(h).toContain("Core could not reach Citrate&#x27;s identity service.");
+    expect(h).toMatch(MINT_DISABLED);
+  });
+
+  it("a failed re-read keeps the last known standing and does not offer a second Check again", () => {
+    const h = html({ registration: reg("queued"), registrationFailed: true });
+    expect(h).toContain("msg-queued");
+    expect(h).not.toContain("Core could not read your registration with Citrate.");
+    expect(h).not.toContain('data-testid="stark-check-again"');
+  });
+
   it("not registered: Register with Citrate, says only the commitment is sent, mint closed", () => {
     const h = html({ registration: reg("none", { message: "Not registered with Citrate yet." }) });
     expect(h).toContain('data-testid="stark-register"');
@@ -188,7 +206,7 @@ describe("StarkMembershipView registration with Citrate", () => {
   });
 
   it("the copy has no dashes and no token or reward language", () => {
-    for (const p of [{}, { registration: reg("none") }, { registration: reg("queued"), pollGaveUp: true }, { registration: null }]) {
+    for (const p of [{}, { registration: reg("none") }, { registration: reg("queued"), pollGaveUp: true }, { registration: null }, { registration: null, registrationFailed: true }]) {
       const text = html(p).replace(/<[^>]+>/g, " ");
       expect(text).not.toMatch(/[\u2013\u2014]/);
       expect(text.toLowerCase()).not.toMatch(/token|reward|salt|earn|airdrop/);

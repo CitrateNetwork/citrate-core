@@ -14,9 +14,10 @@
 //! **How the member learns it is on chain.** Identity adds commitments to the registry in batches
 //! (a root post when a batch fills or the oldest has waited `STARK_ATTESTOR_FLUSH_SEC`, default
 //! 600 s, checked every `STARK_ATTESTOR_TICK_SEC`). There is no push: the card polls the `GET`
-//! every [`POLL_SECS`] for at most [`POLL_TRIES`] tries (inside identity's 120 status reads per
-//! member per hour), and the mint is offered only once identity reports `committed` with a
-//! current verification. The mint itself still rebuilds the member tree from the chain and finds
+//! every 30 s for at most 40 tries (`POLL_MS` and `POLL_TRIES` in `src/identity/starkRegister.ts`,
+//! the one place the bound lives; one run stays inside identity's 120 status reads per member per
+//! hour), and the mint is offered only once identity reports `committed` with a current
+//! verification. The mint itself still rebuilds the member tree from the chain and finds
 //! the commitment there before it proves (`membership_stark::prove_for`), so this status is a
 //! signal to go on, never a substitute for the chain.
 //!
@@ -36,12 +37,6 @@ use crate::oidc::{AuthError, CodedError, CodedResult};
 
 /// identity's STARK membership route.
 pub const COMMITMENT_PATH: &str = "/membership/stark/commitment";
-/// How often the card asks identity whether the commitment is on chain (mirrored in
-/// `src/identity/starkRegister.ts`).
-pub const POLL_SECS: u64 = 30;
-/// How many times it asks before it stops and says so (40 x 30 s = 20 minutes: two default
-/// flush windows plus the root post's inclusion; 40 reads stay inside identity's 120 per hour).
-pub const POLL_TRIES: u32 = 40;
 
 /// Where the member's registration stands.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
@@ -251,7 +246,9 @@ pub fn register_error(e: CodedError, posted: bool) -> String {
                 (409, "person_has_other_account") => "Your verified identity is linked to another Citrate account. Sign in with that account to register your membership.".to_string(),
                 (409, _) => "This device's membership commitment is already in use, so it cannot be registered for you. Contact support.".to_string(),
                 (429, "rotate_too_soon") => "Your membership identity was changed recently; it can be changed again later.".to_string(),
-                (429, _) => "Too many registration requests. Wait an hour and try again.".to_string(),
+                (429, _) if posted => "Too many registration requests. Wait an hour and try again.".to_string(),
+                // A limited status read sent nothing and changes nothing about the registration.
+                (429, _) => return "Core has asked Citrate about your registration too many times this hour. Check again in an hour; nothing needs to be redone.".to_string(),
                 (503, "stark_attestor_starting") => "Citrate's membership service is starting up. Try again in a few minutes.".to_string(),
                 (503, "stark_attestor_unconfigured") => "Membership registration is not open on Citrate's identity service yet.".to_string(),
                 (503, "attestor_halted") => "Citrate's membership service is paused. Try again later.".to_string(),

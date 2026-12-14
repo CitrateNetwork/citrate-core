@@ -508,12 +508,23 @@ fn the_member_copy_follows_the_writing_rules() {
 }
 
 #[test]
-fn the_poll_stays_inside_identitys_status_rate_limit() {
-    // identity allows 120 status reads per member per hour (STATUS_REQUESTS_PER_USER_PER_HOUR).
-    let per_hour = 3600 / POLL_SECS;
-    assert!(per_hour <= 120 / 2, "the card leaves room for other reads");
+fn a_rate_limited_status_read_does_not_talk_about_registering() {
+    // identity limits status reads (120 per member per hour) apart from registrations (6). A
+    // limited READ sent nothing, so its sentence must not say a registration was refused.
+    let read = register_error(refused(429, "too_many_requests"), false);
     assert!(
-        u64::from(POLL_TRIES) * POLL_SECS >= 2 * 600,
-        "covers two default flush windows"
+        read.contains("asked Citrate about your registration"),
+        "{read}"
     );
+    assert!(read.contains("nothing needs to be redone"), "{read}");
+    assert!(!read.contains("Nothing was registered"), "{read}");
+    let posted = register_error(refused(429, "too_many_requests"), true);
+    assert!(
+        posted.contains("Too many registration requests"),
+        "{posted}"
+    );
+    assert!(posted.contains("Nothing was registered"), "{posted}");
+    // Through the status path, as the card's poll sees it.
+    let got = status_with(Some(OURS), |_| Err(refused(429, "too_many_requests")));
+    assert_eq!(got, Err(read));
 }

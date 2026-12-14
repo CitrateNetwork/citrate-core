@@ -91,6 +91,15 @@ describe("states", () => {
     expect((POLL_MS * POLL_TRIES) / 60_000).toBe(20);
     expect(POLL_GAVE_UP).toContain("20 minutes");
   });
+
+  it("one poll run stays inside identity's status-read limit and covers two flush windows", () => {
+    // identity allows 120 status reads per member per hour (STATUS_REQUESTS_PER_USER_PER_HOUR in
+    // citrate-identity src/attestor/stark-routes.ts). One run reads at most POLL_TRIES times, so
+    // it uses at most half of that and leaves room for the card's own reads and a second run.
+    expect(POLL_TRIES).toBeLessThanOrEqual(120 / 2);
+    // identity posts a root when a batch fills or the oldest entry has waited 600 s (default).
+    expect((POLL_MS * POLL_TRIES) / 1000).toBeGreaterThanOrEqual(2 * 600);
+  });
 });
 
 describe("pollRegistration", () => {

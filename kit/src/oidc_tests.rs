@@ -2510,9 +2510,12 @@ fn mint_062_refusal_code_keeps_only_a_plain_error_token() {
     assert!(refusal_code(&max).is_some());
 }
 
+/// One recorded coded call: method, URL, bearer, body.
+type CodedCall = (String, String, Option<String>, Option<String>);
+
 /// A fake that answers every coded call with a fixed outcome and records what was sent.
 struct CodedFake {
-    calls: StdMutex<Vec<(String, String, Option<String>, Option<String>)>>,
+    calls: StdMutex<Vec<CodedCall>>,
     answer: StdMutex<Option<CodedResult<String>>>,
 }
 impl CodedFake {

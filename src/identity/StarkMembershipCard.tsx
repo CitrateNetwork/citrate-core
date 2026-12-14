@@ -21,6 +21,7 @@ import {
   shortHex,
   starkProgress,
   type StarkIdentity,
+  type StarkIo,
   type StarkStage,
 } from "./starkMembership";
 import {
@@ -43,6 +44,7 @@ import {
 } from "./pqMint";
 import {
   POLL_GAVE_UP,
+  REGISTRATION_UNREAD,
   canRegister,
   isWaiting,
   pollRegistration,
@@ -84,6 +86,8 @@ export interface StarkMembershipViewProps {
   registration: RegistrationView | null;
   /** The poll stopped while the commitment was still waiting for the network. */
   pollGaveUp: boolean;
+  /** The last read of the standing failed (the reason is in `error`). */
+  registrationFailed: boolean;
   attestor: string;
   onAttestor: (s: string) => void;
   onCreate: () => void;
@@ -121,8 +125,13 @@ export function StarkMembershipView(p: StarkMembershipViewProps) {
         <div style={{ display: "flex", flexDirection: "column", gap: 8 }} data-testid="stark-registration">
           <div style={{ fontSize: 13.5, fontWeight: 500 }}>Register with Citrate</div>
           <div style={note} data-testid="stark-registration-status">
-            {p.registration ? p.registration.message : "Checking your registration with Citrate."}
+            {p.registration ? p.registration.message : p.registrationFailed ? REGISTRATION_UNREAD : "Checking your registration with Citrate."}
           </div>
+          {!p.registration && p.registrationFailed && (
+            <button className="btn" disabled={p.busy} onClick={p.onCheckAgain} data-testid="stark-check-again">
+              Check again
+            </button>
+          )}
           {canRegister(p.registration) && (
             <>
               <div style={note}>
@@ -270,6 +279,7 @@ export function StarkMembershipCard() {
   const [attestor, setAttestor] = useState("");
   const [registration, setRegistration] = useState<RegistrationView | null>(null);
   const [pollGaveUp, setPollGaveUp] = useState(false);
+  const [registrationFailed, setRegistrationFailed] = useState(false);
   /** Bumped to start (or restart) the registration poll. */
   const [pollRun, setPollRun] = useState(0);
 
@@ -280,10 +290,18 @@ export function StarkMembershipCard() {
         const id = await loadStarkIdentity(io);
         if (live) setIdentity(id);
         if (id.commitment) {
-          const reg = await starkRegistration(io);
-          if (!live) return;
-          setRegistration(reg);
-          if (isWaiting(reg)) setPollRun((n) => n + 1);
+          // A failed read (signed out, offline) is said on the card and must not stop the
+          // account below from loading.
+          try {
+            const reg = await starkRegistration(io);
+            if (!live) return;
+            setRegistration(reg);
+            if (isWaiting(reg)) setPollRun((n) => n + 1);
+          } catch (e) {
+            if (!live) return;
+            setRegistrationFailed(true);
+            setError(message(e));
+          }
         }
         const acct = await loadPqAccount(io);
         if (live) setAccount(acct);
@@ -312,6 +330,7 @@ export function StarkMembershipCard() {
         () => starkRegistration(io),
         (r) => {
           setRegistration(r);
+          setRegistrationFailed(false);
           setError(null);
         },
         { live: () => live, onError: (e) => live && setError(message(e)) },
@@ -363,6 +382,21 @@ export function StarkMembershipCard() {
     }
   };
 
+  /** Read the standing now; start the bounded poll when it is still waiting for the network. */
+  const readRegistration = async (io: StarkIo) => {
+    let r: RegistrationView;
+    try {
+      r = await starkRegistration(io);
+    } catch (e) {
+      setRegistrationFailed(true);
+      throw e;
+    }
+    setRegistrationFailed(false);
+    setRegistration(r);
+    setPollGaveUp(false);
+    if (isWaiting(r)) setPollRun((n) => n + 1);
+  };
+
   return (
     <StarkMembershipView
       identity={identity}
@@ -375,23 +409,25 @@ export function StarkMembershipCard() {
       sent={sent}
       registration={registration}
       pollGaveUp={pollGaveUp}
+      registrationFailed={registrationFailed}
       attestor={attestor}
       onAttestor={setAttestor}
       onCreate={() =>
         run(async () => {
           const io = await defaultStarkIo();
           setIdentity(await createStarkIdentity(io));
-          setRegistration(await starkRegistration(io));
+          await readRegistration(io);
         })
       }
       onRegister={() =>
         run(async () => {
           const r = await registerStark(await defaultStarkIo());
+          setRegistrationFailed(false);
           setRegistration(r);
           if (isWaiting(r)) setPollRun((n) => n + 1);
         })
       }
-      onCheckAgain={() => setPollRun((n) => n + 1)}
+      onCheckAgain={() => run(async () => readRegistration(await defaultStarkIo()))}
       onMint={() =>
         run(async () => {
           setReady(null);

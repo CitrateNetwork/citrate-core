@@ -25,7 +25,11 @@ export interface RegistrationView {
   message: string;
 }
 
-/** Mirrors Rust `POLL_SECS` / `POLL_TRIES`: every 30 s for at most 20 minutes. */
+/**
+ * The poll's bound: every 30 s for at most 20 minutes (two of identity's default 600 s flush
+ * windows). One run makes at most POLL_TRIES status reads, inside identity's 120 per member per
+ * hour.
+ */
 export const POLL_MS = 30_000;
 export const POLL_TRIES = 40;
 
@@ -49,6 +53,9 @@ export async function starkRegistration(io: StarkIo): Promise<RegistrationView> 
 
 /** Still waiting for the network: worth asking again. */
 export const isWaiting = (r: RegistrationView | null): boolean => r?.state === "queued";
+
+/** The line shown when the standing could not be read at all (the reason is shown beside it). */
+export const REGISTRATION_UNREAD = "Core could not read your registration with Citrate.";
 
 /** Show the Register button: no registration yet. */
 export const canRegister = (r: RegistrationView | null): boolean => r?.state === "none";
