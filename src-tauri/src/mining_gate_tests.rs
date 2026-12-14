@@ -255,3 +255,23 @@ fn gather_without_a_coinbase_reads_nothing() {
     let ev = gather(&Down, &Down, None, NOW);
     assert_eq!(evaluate(&ev), Err(MiningHold::NoCoinbase));
 }
+
+/// L0-WP26a: a network whose book has no r1007 ValidatorRegistry (TOK1B) holds production before
+/// any network read; an r1007 book does not.
+#[test]
+fn a_network_without_the_v1_registry_holds_production() {
+    assert_eq!(network_hold(""), Some(MiningHold::NoProducerPathOnNetwork));
+    assert_eq!(network_hold("0xf511327ef586908bc34990621e3624d5de4131cd"), None);
+    let text = MiningHold::NoProducerPathOnNetwork.to_string();
+    assert!(text.starts_with("Block production is off"), "{text}");
+    assert!(!text.contains('\u{2014}'), "no em-dash in member copy");
+}
+
+/// The shipped book is TOK1B: it has no v1 registry, so this build holds.
+#[test]
+fn the_shipped_book_holds_production() {
+    assert_eq!(
+        network_hold(crate::addresses::validator_registry()),
+        Some(MiningHold::NoProducerPathOnNetwork)
+    );
+}

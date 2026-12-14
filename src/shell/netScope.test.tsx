@@ -227,8 +227,11 @@ describe("what the member sees after the switch", () => {
     expect(html).not.toContain("32,000");
     const staking = renderToStaticMarkup(<Wallet store={stubStore} s={{ ...s, wTab: "staking" }} />);
     expect(staking).toContain("not read yet");
-    // The grant row reads "not read yet" (the page's other 32,000s are the validator minimum).
-    expect(staking).toMatch(/Membership grant · locked in your bond<\/span><span[^>]*>not read yet on this network</);
+    // L0-WP26a: the shipped book is a NodeGrantPool network, so the r1007 grant row is not shown at
+    // all; the node grant row is, and with no member account read yet it shows no figure.
+    expect(staking).not.toContain("Membership grant · locked in your bond");
+    expect(staking).toMatch(/Node grant · bonded in the node grant pool<\/span><span[^>]*>—</);
+    expect(staking).toContain("No member account on this device yet");
   });
 
   it("Wallet keeps the r1005 history under a previous-network label, with no explorer link", () => {
