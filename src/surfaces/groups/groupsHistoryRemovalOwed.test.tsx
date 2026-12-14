@@ -61,6 +61,9 @@ beforeEach(async () => {
   claim = vi.spyOn(bridge.conversations, "historyClaim").mockResolvedValue("kept");
   // Every test starts with the history open for a signed-in member.
   await claimGroupHistory("sub-a");
+  // The claim reads the list's histories as it opens; let that land, then start clean.
+  await flush();
+  fresh();
   claim.mockClear();
   load.mockClear();
   drain.mockClear();
