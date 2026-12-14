@@ -654,8 +654,11 @@ enum Sent {
 pub(crate) struct ConnectorTools {
     deps: Deps,
     /// Each remote server's tool list, by gateway server name, until its connector changes.
-    cache: Mutex<HashMap<String, Result<Vec<RemoteTool>, String>>>,
+    cache: Mutex<ToolCache>,
 }
+
+/// A remote server's tools, or why they could not be read, by gateway server name.
+type ToolCache = HashMap<String, Result<Vec<RemoteTool>, String>>;
 
 fn caller_label(c: &Caller<'_>) -> String {
     let clean: String = c
@@ -744,7 +747,7 @@ impl ConnectorTools {
         }
     }
 
-    fn cache(&self) -> std::sync::MutexGuard<'_, HashMap<String, Result<Vec<RemoteTool>, String>>> {
+    fn cache(&self) -> std::sync::MutexGuard<'_, ToolCache> {
         self.cache.lock().unwrap_or_else(|e| e.into_inner())
     }
 

@@ -275,14 +275,11 @@ pub(crate) fn install(app: &tauri::AppHandle) -> Option<Arc<ConnectorTools>> {
     Some(TOOLS.get_or_init(|| tools).clone())
 }
 
-/// The installed connector tools, if any.
-pub(crate) fn installed() -> Option<Arc<ConnectorTools>> {
-    TOOLS.get().cloned()
-}
-
 /// L6's gateway report (lanes/L6 section 3.6): whether the gateway serves connector tools and
 /// what it knows of each connector. Blocking: a remote server not listed yet is asked for its
 /// tools. Call it off the main thread.
+// The seam L6 asked for (lanes/L6 section 3.6): its `connectors_list` calls this in its own PR.
+#[allow(dead_code)]
 pub(crate) fn connector_report(app: &tauri::AppHandle) -> GatewayReport {
     let Some(tools) = install(app) else {
         return GatewayReport {
