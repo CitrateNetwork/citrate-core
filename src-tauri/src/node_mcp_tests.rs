@@ -3496,7 +3496,7 @@ fn the_token_store_binds_only_in_memory_tokens_and_only_a_well_formed_holder() {
     assert!(store.verify_held("cnmcp_nope", Some(&a), 2).is_none());
     // Revoking the token forgets its holder.
     assert!(store.revoke(&built_in.id).expect("revoke"));
-    assert_ne!(store.holder_scope(&built_in.id, Some(&a)), HolderScope::Holder);
+    assert_eq!(store.holder_scope(&built_in.id, Some(&a)), HolderScope::Gone);
 }
 
 #[test]
