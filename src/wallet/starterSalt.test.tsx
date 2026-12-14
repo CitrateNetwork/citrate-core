@@ -5,7 +5,7 @@ import { describe, expect, it } from "vitest";
 import { renderToStaticMarkup } from "react-dom/server";
 import { readFileSync } from "node:fs";
 import { StarterSaltView, type StarterSaltViewProps } from "./StarterSaltCard";
-import { claimStarterSalt, loadStarterSalt, shouldPoll, showsStarterCard, starterHeading, type StarterIo, type StarterState, type StarterView } from "./starterSalt";
+import { claimStarterSalt, loadStarterSalt, shouldPoll, showsStarterCard, starterErrorText, starterHeading, type StarterIo, type StarterState, type StarterView } from "./starterSalt";
 
 const TX = "0x" + "11".repeat(32);
 
@@ -20,7 +20,7 @@ const view = (state: StarterState, extra: Partial<StarterView> = {}): StarterVie
   ...extra,
 });
 
-const base: StarterSaltViewProps = { view: null, error: null, busy: false, stalled: false, txUrl: null, onClaim: () => {}, onCheck: () => {} };
+const base: StarterSaltViewProps = { view: null, error: null, busy: false, stalled: false, txUrl: null, onClaim: () => {}, onCheck: () => {}, onOpenTx: () => {} };
 const html = (p: Partial<StarterSaltViewProps>) => renderToStaticMarkup(<StarterSaltView {...base} {...p} />);
 
 function io(mode: "sim" | "tauri", answer?: StarterView) {
@@ -90,14 +90,15 @@ describe("what the card shows", () => {
     }
   });
 
-  it("received: the transaction is shown, linked when the network has an explorer, and no button remains", () => {
+  it("received: the transaction is shown, opened on the explorer when the network has one, and no claim remains", () => {
     const linked = html({ view: view("sent", { txHash: TX }), txUrl: `https://scan.example/tx/${TX}` });
     expect(linked).toContain("Starter SALT received");
-    expect(linked).toContain(`href="https://scan.example/tx/${TX}"`);
-    expect(linked).not.toContain("<button");
+    expect(linked).toContain('data-testid="starter-salt-tx-open"');
+    expect(linked).not.toContain('data-testid="starter-salt-claim"');
+    expect(linked).not.toContain('data-testid="starter-salt-check"');
     const plain = html({ view: view("sent", { txHash: TX }) });
     expect(plain).toContain(TX);
-    expect(plain).not.toContain("href=");
+    expect(plain).not.toContain("<button");
   });
 
   it("a failed call shows its error with a way to check again, and no state of its own", () => {
@@ -110,6 +111,14 @@ describe("what the card shows", () => {
     const both = html({ view: view("pending"), error: "x failed" });
     expect(both).toContain("core sentence for pending");
     expect(both).toContain("x failed");
+  });
+
+  it("core's error sentences pass through; the bridge deadline gets plain words", () => {
+    expect(starterErrorText("Your Citrate sign-in has expired. Sign in again, then try again.")).toContain("sign-in has expired");
+    expect(starterErrorText(new Error("boom"))).toBe("boom");
+    const slow = starterErrorText(new Error('command "starter_salt_claim" timed out after 12000ms'));
+    expect(slow).toContain("never paid twice");
+    expect(slow).not.toContain("starter_salt_claim");
   });
 
   it("only a claim on its way is asked about again", () => {
@@ -129,6 +138,6 @@ describe("copy and wiring", () => {
     const wallet = readFileSync("src/surfaces/Wallet.tsx", "utf8");
     expect(wallet).toContain('import { StarterSaltCard } from "../wallet/StarterSaltCard";');
     expect(wallet.match(/<StarterSaltCard /g)?.length).toBe(1);
-    expect(wallet).toContain("<StarterSaltCard onPaid={() => void store.refreshWallet()} />");
+    expect(wallet).toContain("<StarterSaltCard onPaid={() => void store.refreshWallet()} onOpen={(url) => void store.openExternal(url)} />");
   });
 });

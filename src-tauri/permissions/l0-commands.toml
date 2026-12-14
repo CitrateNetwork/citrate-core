@@ -245,6 +245,8 @@ commands.allow = [
   "pq_call_submit",
   "pq_call_cancel",
   "pq_call_status",
+  "starter_salt_status",
+  "starter_salt_claim",
   "ipfs_start",
   "open_external",
   "wallet_activity",

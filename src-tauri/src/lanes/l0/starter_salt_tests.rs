@@ -177,7 +177,8 @@ fn the_view_serialises_in_camel_case() {
     assert_eq!(j["amountWei"], AMOUNT);
     assert_eq!(j["txHash"], TX);
     assert_eq!(j["canClaim"], false);
-    let n = serde_json::to_value(read_view(&body("account_not_active", "")).expect("v")).expect("j");
+    let n =
+        serde_json::to_value(read_view(&body("account_not_active", "")).expect("v")).expect("j");
     assert_eq!(n["state"], "accountNotActive");
 }
 
@@ -272,7 +273,15 @@ fn the_copy_makes_no_promise_about_worth_or_earnings() {
     );
     let lower = all.to_lowercase();
     for word in [
-        "reward", "earn", "worth", "price", "value", "free money", "airdrop", "profit", "\u{2014}",
+        "reward",
+        "earn",
+        "worth",
+        "price",
+        "value",
+        "free money",
+        "airdrop",
+        "profit",
+        "\u{2014}",
     ] {
         assert!(!lower.contains(word), "copy must not say {word:?}");
     }
