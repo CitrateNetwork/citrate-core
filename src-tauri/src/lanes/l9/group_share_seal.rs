@@ -130,7 +130,9 @@ impl ShareRefusal {
             ShareRefusal::WrongGroup => "this key list belongs to another group",
             ShareRefusal::WrongObject => "this key list belongs to another file",
             ShareRefusal::NotARecipient => "this shared file was not sealed to this device",
-            ShareRefusal::DoesNotOpen => "this shared file does not open (it was changed or damaged)",
+            ShareRefusal::DoesNotOpen => {
+                "this shared file does not open (it was changed or damaged)"
+            }
             ShareRefusal::Keychain => "the keychain is not reachable, so shared files stay closed",
             ShareRefusal::Seal => "the file could not be sealed",
         }

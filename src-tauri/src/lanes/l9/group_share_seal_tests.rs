@@ -144,7 +144,8 @@ fn the_next_write_moves_a_clear_share_to_version_2_and_never_back() {
         FILE
     );
     // Writing again stays version 2 (a fresh key each time): no write produces a clear share.
-    let again = reseal_for_members(&a_sk, GROUP, &v2.object, Some(&v2.manifest[..]), &[a, b]).unwrap();
+    let again =
+        reseal_for_members(&a_sk, GROUP, &v2.object, Some(&v2.manifest[..]), &[a, b]).unwrap();
     assert!(is_sealed(&again.object));
     assert_ne!(again.object, v2.object);
     assert_eq!(
@@ -264,7 +265,10 @@ fn this_devices_share_key_is_minted_once_and_opens_what_is_sealed_to_it() {
     assert_eq!(pk.len(), kem::PUBLIC_KEY_LEN);
     assert_eq!(own_public_key(&kr).unwrap(), pk, "minted once");
     let stored = kr.get(KEY_ACCOUNT).unwrap().unwrap();
-    assert!(!contains(&pk, &stored[4..]), "the seed is not the public key");
+    assert!(
+        !contains(&pk, &stored[4..]),
+        "the seed is not the public key"
+    );
     let (_, other) = member(2);
     let s = seal_for_members(GROUP, FILE, &[other, pk]).unwrap();
     assert_eq!(
