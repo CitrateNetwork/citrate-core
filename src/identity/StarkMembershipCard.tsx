@@ -14,6 +14,7 @@
 // starkMembership.ts and pqMint.ts).
 // =====================================================================
 import { useEffect, useRef, useState, type CSSProperties } from "react";
+import { recordUiError } from "../shell/errorRing";
 import {
   createStarkIdentity,
   defaultStarkIo,
@@ -26,7 +27,8 @@ import {
 } from "./starkMembership";
 import {
   NO_GUARDIANS_WARNING,
-  STATUS_POLL_MAX_SECS,
+  keepChecking,
+  statusDetail,
   approvePqBind,
   approvePqMint,
   bindSummary,
@@ -298,6 +300,8 @@ export function StarkMembershipCard() {
   const [sent, setSent] = useState<SentMint | null>(null);
   /** The last status-read failure shown, so a repeating one is recorded once. */
   const statusFailure = useRef<string | null>(null);
+  /** The last bundler detail recorded for the sent mint's status, so a repeating one is recorded once. */
+  const statusNote = useRef<string | null>(null);
   const [attestor, setAttestor] = useState("");
   const [registration, setRegistration] = useState<RegistrationView | null>(null);
   const [pollGaveUp, setPollGaveUp] = useState(false);
@@ -368,7 +372,7 @@ export function StarkMembershipCard() {
   // the operation has ended, or STATUS_POLL_MAX_SECS have passed. Each answer (or failed read)
   // sets `sent` again, which schedules the next read; the status line says where the wait stands.
   useEffect(() => {
-    if (!sent || !sent.checking || sent.status?.state === "included") return;
+    if (!sent || !sent.checking || sent.status?.state === "included" || sent.status?.state === "dropped") return;
     let live = true;
     const t = setTimeout(async () => {
       let status = sent.status;
@@ -387,7 +391,12 @@ export function StarkMembershipCard() {
       if (!live) return;
       const now = nowSecs();
       const wait = mintWait(sent.sentAtSecs, sent.validUntilSecs, now);
-      const checking = status?.state !== "included" && wait !== "lapsed" && now - sent.sentAtSecs < STATUS_POLL_MAX_SECS;
+      const checking = keepChecking(status, wait, sent.sentAtSecs, now);
+      const detail = statusDetail(status);
+      if (detail && statusNote.current !== detail) {
+        statusNote.current = detail;
+        recordUiError("membership mint status: " + detail);
+      }
       setSent({ ...sent, status, wait, checking });
     }, POLL_MS);
     return () => {

@@ -32,7 +32,7 @@ use std::time::{Duration, Instant};
 
 use serde::Serialize;
 
-use super::aa_client::{AaClient, AaError, AaStack, UreqPost};
+use super::aa_client::{AaClient, AaError, AaStack, OpStanding, UreqPost};
 use super::aa_userop::UserOp;
 use super::membership_stark::{self, ProgressEvent, PROGRESS_EVENT};
 use super::pq_account_binding::{
@@ -161,6 +161,15 @@ pub struct PqMintSent {
 pub enum PqMintStatus {
     /// The bundler has the op; it is not in a block yet.
     Pending,
+    /// The bundler has no record of the op (it keeps its record in memory, so this is its answer
+    /// after a restart). Not a refusal and not an outcome: the op can still be included.
+    NoRecord { detail: String },
+    /// The last send was refused for `reason`; the bundler still holds the op and tries again.
+    Retrying { reason: String, detail: String },
+    /// The bundler dropped the op for `reason` and will not send it. No membership was minted.
+    Dropped { reason: String, detail: String },
+    /// Not in a block, for a reason this version does not know.
+    Unexplained { detail: String },
     /// In a block: `success` is the call's outcome (a reverted mint is still included).
     Included {
         success: bool,
@@ -313,6 +322,34 @@ fn status_error(e: AaError) -> CallRefusal {
         ),
         detail: Some(e.detail()),
     }
+}
+
+/// What the card is told about a sent mint. `detail` is the bundler's own code and text, for
+/// the diagnostics ring; `reason` is the member's sentence.
+fn mint_status(standing: OpStanding, h: &[u8; 32]) -> Result<PqMintStatus, CallRefusal> {
+    Ok(match standing {
+        OpStanding::Waiting => PqMintStatus::Pending,
+        OpStanding::Included(r) => {
+            if r.user_op_hash != *h {
+                return Err("the bundler answered with another operation's receipt".into());
+            }
+            PqMintStatus::Included {
+                success: r.success,
+                transaction_hash: hex0x(&r.transaction_hash),
+                block_number: r.block_number.to_string(),
+            }
+        }
+        OpStanding::NoRecord { detail } => PqMintStatus::NoRecord { detail },
+        OpStanding::SendRefused { cause, detail } => PqMintStatus::Retrying {
+            reason: cause.to_string(),
+            detail,
+        },
+        OpStanding::Dropped { cause, detail } => PqMintStatus::Dropped {
+            reason: cause.to_string(),
+            detail,
+        },
+        OpStanding::Unexplained { detail } => PqMintStatus::Unexplained { detail },
+    })
 }
 
 fn now_secs() -> u64 {
@@ -686,7 +723,9 @@ pub async fn membership_pq_mint_cancel(ceremony_id: String) -> Result<(), String
     .await
 }
 
-/// **membership_pq_mint_status**: the sent mint's receipt from the bundler, or `Pending`.
+/// **membership_pq_mint_status**: where the sent mint stands: its receipt, `Pending`, or what the
+/// bundler says about an operation with no receipt (no record of it, the last send refused and
+/// tried again, dropped). An older bundler answers only the first two.
 /// Data source: the bundler's `eth_getUserOperationReceipt` at the active profile's `bundlerUrl`.
 #[tauri::command]
 pub async fn membership_pq_mint_status(user_op_hash: String) -> Result<PqMintStatus, CallRefusal> {
@@ -694,19 +733,7 @@ pub async fn membership_pq_mint_status(user_op_hash: String) -> Result<PqMintSta
         let (stack, _) = stack_and_net()?;
         let h = super::aa_userop::parse_word(&serde_json::Value::from(user_op_hash), "userOpHash")?;
         let bundler = AaClient::bundler(UreqPost, &stack);
-        match bundler.receipt(&h).map_err(status_error)? {
-            None => Ok(PqMintStatus::Pending),
-            Some(r) => {
-                if r.user_op_hash != h {
-                    return Err("the bundler answered with another operation's receipt".into());
-                }
-                Ok(PqMintStatus::Included {
-                    success: r.success,
-                    transaction_hash: hex0x(&r.transaction_hash),
-                    block_number: r.block_number.to_string(),
-                })
-            }
-        }
+        mint_status(bundler.standing(&h).map_err(status_error)?, &h)
     })
     .await
 }

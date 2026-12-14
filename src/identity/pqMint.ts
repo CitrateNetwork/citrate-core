@@ -52,7 +52,16 @@ export interface PqMintSent {
 /** Mirrors Rust `PqMintStatus`. */
 export type PqMintStatus =
   | { state: "pending" }
-  | { state: "included"; success: boolean; transactionHash: string; blockNumber: string };
+  | { state: "included"; success: boolean; transactionHash: string; blockNumber: string }
+  /** The bundler has no record of the operation (its record does not survive a restart). Not a
+   * refusal and not an outcome. `detail` is the bundler's own code and text, for diagnostics. */
+  | { state: "noRecord"; detail: string }
+  /** The last send was refused for `reason` (core's sentence); the bundler tries again. */
+  | { state: "retrying"; reason: string; detail: string }
+  /** The bundler dropped the operation for `reason` and will not send it. */
+  | { state: "dropped"; reason: string; detail: string }
+  /** Not in a block, for a reason this version does not know. */
+  | { state: "unexplained"; detail: string };
 
 const DESKTOP_ONLY = "The membership mint runs in the desktop app.";
 
@@ -200,19 +209,47 @@ export function mintWait(sentAtSecs: number, validUntilSecs: number, nowSecs: nu
 
 /**
  * One line for the status after sending. A mint with no receipt says what Core knows and no
- * more: Citrate's bundler answers "no receipt yet" and gives no reason when the network does not
- * take an operation, so the line never names a cause.
+ * more. An older bundler answers only "no receipt yet", so those lines name no cause; a newer one
+ * says when it has no record of the operation, when a send was refused and is tried again, and
+ * when the operation was dropped, and the line says that in core's words (`reason`).
  */
 export function statusLine(s: PqMintStatus | null, hash: string, wait: MintWait = "waiting", checking = true): string {
   if (s && s.state === "included") {
     if (s.success) return `Minted in block ${s.blockNumber} (transaction ${s.transactionHash}).`;
     return `Included in block ${s.blockNumber} (transaction ${s.transactionHash}), but the mint call reverted: no membership was minted.`;
   }
+  if (s && s.state === "dropped") {
+    return `Operation ${hash} was sent, but it will not be included: ${s.reason}. No membership was minted and nothing was charged to you. You can prepare the mint again.`;
+  }
   if (wait === "lapsed") {
-    return `Operation ${hash} was sent, but Core has not seen it in a block, and the sponsor's approval for it has ended, so it can no longer be included. Citrate's bundler has not reported a reason. Nothing was charged to you. If your membership does not show, prepare the mint again: a mint that did go through cannot be made twice.`;
+    const why = s && s.state === "retrying" ? `The last attempt to include it did not go through: ${s.reason}.` : "Citrate's bundler has not reported a reason.";
+    return `Operation ${hash} was sent, but Core has not seen it in a block, and the sponsor's approval for it has ended, so it can no longer be included. ${why} Nothing was charged to you. If your membership does not show, prepare the mint again: a mint that did go through cannot be made twice.`;
+  }
+  const still = checking ? "Core keeps checking." : "Core has stopped checking.";
+  if (s && s.state === "noRecord") {
+    return `Sent (operation ${hash}). Citrate's bundler has no record of this operation right now (it may have restarted). That is not a refusal: it can still be included until the sponsor's approval for it ends. ${still}`;
+  }
+  if (s && s.state === "retrying") {
+    return `Sent (operation ${hash}), but the last attempt to include it did not go through: ${s.reason}. Citrate's bundler tries again. ${still}`;
+  }
+  if (s && s.state === "unexplained") {
+    return `Sent (operation ${hash}). It is not in a block, and Citrate's bundler gave a reason this version of Core does not know. ${still}`;
   }
   if (wait === "late") {
     return `Sent (operation ${hash}), but it is not in a block after ${Math.round(LATE_AFTER_SECS / 60)} minutes. Citrate's bundler has not reported a reason. It can still be included until the sponsor's approval for it ends. ${checking ? "Core keeps checking." : "Core has stopped checking."}`;
   }
   return `Sent (operation ${hash}). Waiting for it to be included in a block.`;
+}
+
+/** The card goes on asking for the receipt: not once the mint is in a block or was dropped, not
+ * past the end of the sponsor's approval, and for at most STATUS_POLL_MAX_SECS. "No record" and
+ * a refused send that is tried again are waits like any other. */
+export function keepChecking(s: PqMintStatus | null, wait: MintWait, sentAtSecs: number, nowSecs: number): boolean {
+  if (s && (s.state === "included" || s.state === "dropped")) return false;
+  return wait !== "lapsed" && nowSecs - sentAtSecs < STATUS_POLL_MAX_SECS;
+}
+
+/** The bundler's own code and text for a status that has one (diagnostics ring only). */
+export function statusDetail(s: PqMintStatus | null): string | null {
+  return s && "detail" in s && typeof s.detail === "string" ? s.detail : null;
 }
