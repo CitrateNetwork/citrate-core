@@ -215,8 +215,18 @@ pub(crate) fn read_node_grant<T: crate::rpc::RpcTransport>(
     };
 
     let registry = address_of(rpc, &sbt, SLASHER_SELECTOR, "MemberSBTv2.slasher")?;
-    let pool = address_of(rpc, &registry, GRANT_POOL_SELECTOR, "ValidatorRegistryV2.grantPool")?;
-    let names = address_of(rpc, &pool, ELIGIBILITY_SELECTOR, "NodeGrantPool.eligibility")?;
+    let pool = address_of(
+        rpc,
+        &registry,
+        GRANT_POOL_SELECTOR,
+        "ValidatorRegistryV2.grantPool",
+    )?;
+    let names = address_of(
+        rpc,
+        &pool,
+        ELIGIBILITY_SELECTOR,
+        "NodeGrantPool.eligibility",
+    )?;
     if names != sbt {
         return Err(NodeGrantError::Decode(format!(
             "the node grant pool {pool} names membership contract {names}, not {sbt}"
