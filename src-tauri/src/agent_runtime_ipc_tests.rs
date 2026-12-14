@@ -345,13 +345,19 @@ fn a_routed_launch_is_refused_until_the_proxy_serves_the_agents_path() {
     let codex = AgentId::parse("codex").unwrap();
     let gc = mint_agent_route(&rig.proxy, &codex, ProviderId::Vendor(Vendor::OpenAi), "gpt-known", rig.gate()).unwrap();
     assert!(prepare_launch(&fx.homes(), "codex", &installed(&fx, "codex"), AGENTS_LOCK_JSON, inherited().into_iter(), Some(Route { grant: &gc, model: "gpt-known" })).is_ok());
-    // Claude's /v1/messages (L1-WP12) is not served yet: refused, nothing written.
+    // Claude's /v1/messages is served since L1-WP12 (inventory A-05, 0.6.2): its routed launch
+    // goes through as well, and no token is written to its home. The test keeps its name; an
+    // agent whose path the proxy does not serve is still refused (check_route_served).
     let (id, path) = ("claude", "/v1/messages");
     let agent = AgentId::parse(id).unwrap();
     let g = mint_agent_route(&rig.proxy, &agent, ProviderId::Vendor(Vendor::OpenAi), "gpt-known", rig.gate()).unwrap();
-    let e = prepare_launch(&fx.homes(), id, &installed(&fx, id), AGENTS_LOCK_JSON, inherited().into_iter(), Some(Route { grant: &g, model: "gpt-known" })).unwrap_err();
-    assert!(e.contains(path) && e.contains("does not serve"), "{id}: {e}");
-    assert!(all_files(&fx.homes().home(&agent)).is_empty(), "{id}: nothing written for a refused route");
+    assert_eq!(route_path(id), Some(path));
+    let r = prepare_launch(&fx.homes(), id, &installed(&fx, id), AGENTS_LOCK_JSON, inherited().into_iter(), Some(Route { grant: &g, model: "gpt-known" }));
+    assert!(r.is_ok(), "{id}: {:?}", r.err());
+    for (f, text) in all_files(&fx.homes().home(&agent)) {
+        assert!(!text.contains(g.bearer.expose()), "{id}: the route token is never written ({})", f.display());
+    }
+    assert!(check_route_served("nobody").is_err());
     // Its own sign-in (no route) still launches.
     assert!(prepare_launch(&fx.homes(), id, &installed(&fx, id), AGENTS_LOCK_JSON, inherited().into_iter(), None).is_ok());
 }

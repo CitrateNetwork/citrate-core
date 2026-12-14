@@ -134,6 +134,13 @@ Where a route's calls go (`src-tauri/src/model_proxy_http.rs`):
   started is running, and only to that server's port. A member's endpoint is called with no key.
   A stopped server answers 503 and is not called.
 
+Tools on the Responses wire (`src-tauri/src/model_proxy_responses.rs`), on both routes: function
+tools are carried. Function tools grouped under a tool namespace, as Codex sends some of its own,
+are carried too: each reaches the model under one flat name (`<namespace>__<name>`), and a call of
+one goes back to the agent with its namespace. A hosted tool (web search and the like) is refused
+with a 400 that names its type, since a model behind Core cannot run it; Core writes
+`web_search = "disabled"` in Codex's config so Codex does not offer one.
+
 Permission requests are decided by the HIC engine (L1-WP06). A request the engine asks the member
 about is shown in the chat on the Signature Ceremony's chainless card with the HIC banner. Only an
 explicit Approve answers `allow_once`. Anything else is refused or `cancelled`, never an allow.

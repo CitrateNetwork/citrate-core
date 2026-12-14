@@ -248,8 +248,7 @@ impl LlamaServerManager {
     /// route (`lanes::l1::local_forward`); `None` unless this manager's server is Running, so the
     /// key is only ever sent to a server Core started and still supervises.
     pub(crate) fn live_key(&self) -> Option<(u16, Zeroizing<String>)> {
-        self.is_running()
-            .then(|| (self.port, self.api_key.clone()))
+        self.is_running().then(|| (self.port, self.api_key.clone()))
     }
 
     /// Test hook: override the `/health` probe cadence. Used by the spawn-wiring

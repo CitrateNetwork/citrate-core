@@ -206,23 +206,46 @@ named ways (each must produce its FAIL line).
 
 ### Status on the live release (2026-12-14, Citrate Core 0.6.1)
 
-Run on build host 1 against the published 0.6.1 x86_64 `.deb` (sha256 `f1565dc6...`): the harness
-drives the packaged app end to end, both agents start from the package and their sessions open
-and close, and the app quits clean. The run is **red**, for two reasons in the app, not in the
-harness:
+Against the published 0.6.1 x86_64 `.deb` (sha256 `f1565dc6...`) the harness drives the packaged
+app end to end, both agents start from the package and their sessions open and close, and the app
+quits clean. The run is **red** (14 PASS, 7 FAIL on build host 3), for two reasons in the app, not
+in the harness:
 
 - **goose:** the turn ends with "Authentication required". The call on the session's local route
   reaches the local model server without that server's key and is answered 401.
 - **Codex:** the turn ends with the agent reporting a 404. Codex speaks the Responses wire; the
   local route serves chat completions only.
 
-So in 0.6.1 neither agent completes a turn on the local model, and a green run of this scenario
-is not yet recorded anywhere. One diagnostic run, on the host only and never committed, switched
-the stand-in's key check off: goose's turn and the whole card leg then passed (18 of 18 checks,
-quit clean). That shows the judgement of a working turn and of an unanswered card runs against
-the real package; the committed stand-in keeps the key check, as the real server does. No
-workflow job runs `acp` yet (see CI below); once the app serves both, it should run on every
-change and on each release build.
+So in 0.6.1 neither agent completes a turn on the local model.
+
+### Status with the 0.6.2 route change (2026-12-14, not released)
+
+The change that makes Core's local route present its own server's key and answer the Responses
+wire ([ACP_HOST.md](ACP_HOST.md), "The model route of a session") was judged the same way before
+any release carries it: `linux-native-acceptance/swap-app-binary.sh` wrote a copy of the 0.6.1
+x86_64 `.deb` whose app executable is a build of that change (every sidecar and agent the
+release's own bytes), and `--acp` ran on the copy twice on build host 3. Both runs were **green**:
+28 PASS, 0 FAIL each. goose's turn and Codex's turn end `end_turn` with the stand-in's text, the
+stand-in records their calls on `/v1/chat/completions` with the key accepted, and the unanswered
+card leg holds. The committed stand-in keeps its key check, as the real server does.
+
+What that does not show: a release build (the package was assembled by hand from a release and a
+branch build, x86_64 only), and a turn against a real local model. No workflow job runs `acp` yet
+(see CI below); once a release carries the change it should run on every change and on each
+release build.
+
+To repeat it on a Linux host:
+
+```
+npm ci && node_modules/.bin/tauri build --no-bundle -- --locked
+scripts/ci/linux-native-acceptance/swap-app-binary.sh to.deb target/release/citrate-core test.deb
+K1L_ACP_ONLY=1 scripts/ci/linux-native-acceptance.sh --deb test.deb --acp
+```
+
+Run the harness as an ordinary user, from a checkout under that user's home. On build host 3
+(Ubuntu 24.04) a run as root, and a run from a checkout under `/opt`, each stopped at the
+isolation probes before the app was launched: root can write host paths the seal leaves in place,
+and a checkout outside `/home`, `/root` and the temporary directories stays reachable inside.
 
 Not covered by `acp`: the AppImage and macOS (the driver is WebKitGTK's), the cloud route (it
 needs a member's vendor key and the vendor's host), a session with a worktree, Hermes over ACP
@@ -258,9 +281,9 @@ test AppImages first ([UPDATER_E2E.md](UPDATER_E2E.md)). As with K1-F, the job l
 No workflow job runs the `acp` scenario yet: `--acp` is run by hand, on a build host or a runner.
 The helpers' self-tests do run in the `self-test` job. A job for it (both arches, the pinned "to"
 `.deb`, and the release build's own `.deb` in `branch-build`) is a workflow change, which needs an
-LQ or L0 lane branch; it was run once from this change's branch (run 49323442354, on request) and
-is left for that lane, to switch on when the live release can pass (see "Status on the live
-release" above).
+LQ or L0 lane branch; it was run once from that change's branch (run 49323442354, on request) and
+is left for that lane, to switch on when the live release can pass: the first release that
+carries the 0.6.2 route change (see the two status sections above).
 
 ### The branch's own build (LQ-WP15)
 

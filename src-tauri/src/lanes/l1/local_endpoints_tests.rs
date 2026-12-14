@@ -904,11 +904,8 @@ fn a_local_route_answers_the_responses_wire_from_a_chat_completions_server() {
                      "message": {"role": "assistant", "content": "local says hi"}}],
         "usage": {"prompt_tokens": 7, "completion_tokens": 3},
     });
-    let (port, up) = local_server_owned(http_reply(
-        "200 OK",
-        "application/json",
-        &reply.to_string(),
-    ));
+    let (port, up) =
+        local_server_owned(http_reply("200 OK", "application/json", &reply.to_string()));
     let b = core_route(&rig, Some(port), "codex");
     let resp = served(&rig, &local_post(RESPONSES_PATH, &b, responses_body(false)));
     assert!(resp.starts_with("HTTP/1.1 200"), "{resp}");
@@ -948,7 +945,11 @@ fn a_local_route_answers_the_responses_wire_from_a_chat_completions_server() {
         sent.get("max_tokens").is_none(),
         "no output ceiling was asked for, so none is invented: {sent}"
     );
-    assert_eq!(rig.vendor.calls(), 0, "a local route never reaches a vendor");
+    assert_eq!(
+        rig.vendor.calls(),
+        0,
+        "a local route never reaches a vendor"
+    );
 }
 
 #[test]
@@ -1022,9 +1023,15 @@ fn a_local_server_that_refuses_is_an_error_never_an_answer() {
             "{\"error\": {\"message\": \"Invalid API Key\"}}",
         ));
         let b = core_route(&rig, Some(port), "codex");
-        let resp = served(&rig, &local_post(RESPONSES_PATH, &b, responses_body(stream)));
+        let resp = served(
+            &rig,
+            &local_post(RESPONSES_PATH, &b, responses_body(stream)),
+        );
         assert!(resp.starts_with("HTTP/1.1 502"), "{resp}");
-        assert!(resp.contains("HTTP 401"), "the local status is named: {resp}");
+        assert!(
+            resp.contains("HTTP 401"),
+            "the local status is named: {resp}"
+        );
         assert!(!resp.contains("response.completed"), "{resp}");
         assert!(!resp.contains(&core_key()), "{resp}");
     }

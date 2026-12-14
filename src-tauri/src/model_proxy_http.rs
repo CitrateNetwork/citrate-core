@@ -458,13 +458,7 @@ pub fn serve_one(proxy: &ModelProxy, req: &HttpReq, port: u16, out: &mut dyn Wri
     }) {
         let live = || proxy.route_scope(bearer).is_some();
         return crate::lanes::l1::local_forward::serve(
-            proxy,
-            path,
-            &model,
-            &source,
-            &req.body,
-            &live,
-            out,
+            proxy, path, &model, &source, &req.body, &live, out,
         );
     }
     let Some((token, route)) = presented.and_then(|b| proxy.route_for(b).map(|r| (b, r))) else {

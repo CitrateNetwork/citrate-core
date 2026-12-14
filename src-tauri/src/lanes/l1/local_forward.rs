@@ -403,7 +403,9 @@ impl<R: Read> Read for Dechunk<R> {
             }
             self.left = size;
         }
-        let want = buf.len().min(usize::try_from(self.left).unwrap_or(usize::MAX));
+        let want = buf
+            .len()
+            .min(usize::try_from(self.left).unwrap_or(usize::MAX));
         let n = self.inner.read(&mut buf[..want])?;
         if n == 0 {
             return Err(std::io::ErrorKind::UnexpectedEof.into());
@@ -450,7 +452,9 @@ fn chat_call(
     let chunked = head
         .get("transfer-encoding")
         .is_some_and(|v| v.to_ascii_lowercase().contains("chunked"));
-    let length = head.get("content-length").and_then(|v| v.parse::<u64>().ok());
+    let length = head
+        .get("content-length")
+        .and_then(|v| v.parse::<u64>().ok());
     let mut body: Box<dyn Read + '_> = match (chunked, length) {
         (true, _) => Box::new(Dechunk {
             inner: std::io::BufReader::new(raw),

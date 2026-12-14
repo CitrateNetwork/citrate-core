@@ -395,8 +395,9 @@ pub fn harness_policy(
 }
 
 /// Codex's `CODEX_HOME/config.toml`: its HIC policy keys (`approval_policy`, `sandbox_mode`), its
-/// analytics off (VET-AGT-2026-12-12-codex), and, with a route, the Core proxy as its model
-/// provider (the route token named by `env_key`, never written).
+/// hosted web search tool off (Core's proxy carries function tools only and refuses a request
+/// that holds a hosted one), its analytics off (VET-AGT-2026-12-12-codex), and, with a route, the
+/// Core proxy as its model provider (the route token named by `env_key`, never written).
 fn codex_config(
     route: Option<&Route<'_>>,
     policy: &crate::lanes::l2::hic::harness_map::HarnessLaunchPolicy,
@@ -413,6 +414,7 @@ fn codex_config(
     for (k, v) in &policy.config_overrides {
         out.push_str(&format!("{k} = {}\n", toml_str(v)));
     }
+    out.push_str("web_search = \"disabled\"\n");
     out.push_str("\n[analytics]\nenabled = false\n");
     if let Some(r) = route {
         out.push_str(&format!(
