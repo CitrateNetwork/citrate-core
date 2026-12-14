@@ -711,17 +711,15 @@ fn a_bare_estimate_over_the_cap_is_refused_up_front() {
         .expect("at the cap");
     assert_eq!((v, c, p), (2_100_000, 12_900_000, 12_800_000));
     // One gas more is refused.
-    assert!(
-        clamp_to_op_cap(OpKind::Mint, 2_000_000, 12_900_001, 12_800_000, PM_GAS, 0).is_err()
-    );
+    assert!(clamp_to_op_cap(OpKind::Mint, 2_000_000, 12_900_001, 12_800_000, PM_GAS, 0).is_err());
 }
 
 #[test]
 fn verification_keeps_its_headroom_before_any_other_margin() {
     // Room for 150,000 over the bare estimate: verification's 100,000 comes first, and
     // pre-verification gets the rest.
-    let (v, c, p) = clamp_to_op_cap(OpKind::Mint, 2_000_000, 12_850_000, 12_800_000, PM_GAS, 0)
-        .expect("fits");
+    let (v, c, p) =
+        clamp_to_op_cap(OpKind::Mint, 2_000_000, 12_850_000, 12_800_000, PM_GAS, 0).expect("fits");
     assert_eq!((v, c, p), (2_100_000, 12_850_000, 12_850_000));
 }
 
@@ -739,7 +737,10 @@ fn the_call_declares_its_figure_less_the_call_datas_own_cost_when_the_whole_does
     assert_eq!(p, 12_650_000, "pre-verification keeps its full +10 %");
     assert_eq!(v, 3_100_000, "verification keeps its headroom");
     assert_eq!(c, 11_650_000, "the call gets the rest of the cap");
-    assert!(c >= ec - call_data_gas, "never below its figure less the call data");
+    assert!(
+        c >= ec - call_data_gas,
+        "never below its figure less the call data"
+    );
     assert_eq!(v + c + p + pm, MAX_OP_GAS);
     // When everything fits, the same call data cost changes nothing: full margins.
     let small = clamp_to_op_cap(OpKind::Send, 1_000_000, 100_000, 60_000, PM_GAS, 22_000);
@@ -998,8 +999,8 @@ fn the_gas_cap_refusal_names_the_operation_it_refuses() {
         (OpKind::Send, "this send needs"),
         (OpKind::Call, "this call needs"),
     ] {
-        let e = clamp_to_op_cap(kind, 3_000_000, 13_000_000, 11_500_000, 600_000, 0)
-            .expect_err("over");
+        let e =
+            clamp_to_op_cap(kind, 3_000_000, 13_000_000, 11_500_000, 600_000, 0).expect_err("over");
         assert!(e.contains(word), "{e}");
         if kind != OpKind::Mint {
             assert!(!e.contains("mint"), "{e}");

@@ -61,7 +61,10 @@ fn the_pending_book_consumes_once_expires_and_caps() {
 
     // Held, then taken exactly once.
     hold_in(&mut book, "a".into(), mint(1, now, Duration::ZERO), now);
-    assert_eq!(take_in(&mut book, "a", now).expect("first take").hash, [1; 32]);
+    assert_eq!(
+        take_in(&mut book, "a", now).expect("first take").hash,
+        [1; 32]
+    );
     assert!(matches!(take_in(&mut book, "a", now), Err(e) if e.contains("no longer pending")));
     assert!(take_in(&mut book, "never", now).is_err());
 
@@ -75,9 +78,24 @@ fn the_pending_book_consumes_once_expires_and_caps() {
     assert!(matches!(take_in(&mut book, "old", now), Err(e) if e.contains("expired")));
 
     // The cap drops the oldest.
-    hold_in(&mut book, "x".into(), mint(3, now, Duration::from_secs(30)), now);
-    hold_in(&mut book, "y".into(), mint(4, now, Duration::from_secs(20)), now);
-    hold_in(&mut book, "z".into(), mint(5, now, Duration::from_secs(10)), now);
+    hold_in(
+        &mut book,
+        "x".into(),
+        mint(3, now, Duration::from_secs(30)),
+        now,
+    );
+    hold_in(
+        &mut book,
+        "y".into(),
+        mint(4, now, Duration::from_secs(20)),
+        now,
+    );
+    hold_in(
+        &mut book,
+        "z".into(),
+        mint(5, now, Duration::from_secs(10)),
+        now,
+    );
     assert!(
         take_in(&mut book, "x", now).is_err(),
         "the oldest was dropped at the cap"
@@ -92,7 +110,12 @@ fn the_pending_book_consumes_once_expires_and_caps() {
 fn an_expired_mint_makes_room_instead_of_pushing_out_a_live_one() {
     let now = later();
     let mut book = HashMap::new();
-    hold_in(&mut book, "live".into(), mint(1, now, Duration::from_secs(5)), now);
+    hold_in(
+        &mut book,
+        "live".into(),
+        mint(1, now, Duration::from_secs(5)),
+        now,
+    );
     hold_in(&mut book, "stale".into(), mint(2, now, PENDING_TTL), now);
     hold_in(&mut book, "new".into(), mint(3, now, Duration::ZERO), now);
     assert!(take_in(&mut book, "stale", now).is_err());
@@ -370,14 +393,31 @@ fn a_mint_refusal_carries_the_service_code_as_its_detail() {
         },
         &hash,
     );
-    assert!(!upstream.message.contains("Nothing is on chain"), "{upstream}");
-    assert!(upstream.message.contains("may have been accepted"), "{upstream}");
+    assert!(
+        !upstream.message.contains("Nothing is on chain"),
+        "{upstream}"
+    );
+    assert!(
+        upstream.message.contains("may have been accepted"),
+        "{upstream}"
+    );
 
     let unread = status_error(AaError::BadResponse(Service::Bundler, "not json".into()));
-    assert!(unread.message.contains("could not read the mint's status"), "{unread}");
-    assert!(unread.message.contains("says nothing about the mint itself"), "{unread}");
+    assert!(
+        unread.message.contains("could not read the mint's status"),
+        "{unread}"
+    );
+    assert!(
+        unread
+            .message
+            .contains("says nothing about the mint itself"),
+        "{unread}"
+    );
     assert!(!unread.message.contains("not json"), "{unread}");
-    assert_eq!(unread.detail.as_deref(), Some("bundler: unreadable answer: not json"));
+    assert_eq!(
+        unread.detail.as_deref(),
+        Some("bundler: unreadable answer: not json")
+    );
 }
 
 /// A sent mint tells the card when the sponsor's approval ends (the first 6 bytes of the

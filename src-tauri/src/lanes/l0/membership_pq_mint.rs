@@ -689,9 +689,7 @@ pub async fn membership_pq_mint_cancel(ceremony_id: String) -> Result<(), String
 /// **membership_pq_mint_status**: the sent mint's receipt from the bundler, or `Pending`.
 /// Data source: the bundler's `eth_getUserOperationReceipt` at the active profile's `bundlerUrl`.
 #[tauri::command]
-pub async fn membership_pq_mint_status(
-    user_op_hash: String,
-) -> Result<PqMintStatus, CallRefusal> {
+pub async fn membership_pq_mint_status(user_op_hash: String) -> Result<PqMintStatus, CallRefusal> {
     off_main_refusal(move || -> Result<PqMintStatus, CallRefusal> {
         let (stack, _) = stack_and_net()?;
         let h = super::aa_userop::parse_word(&serde_json::Value::from(user_op_hash), "userOpHash")?;
