@@ -15,8 +15,8 @@
 //     when the agent can use it; otherwise it says what is missing. No row is built here.
 //     The member's own servers are added in the one editor, Hermes › Controls › MCP.
 //   • Foundational models — routes to the real Models + Settings surfaces (no duplicate wiring).
-//   • Not available yet — Gmail is a disabled row that says so until L6-WP15 (it waits on
-//     Google's review of the mail scope).
+//   • SaaS tools — Gmail is a disabled row that says so until L6-WP15 (it waits on Google's
+//     review of the mail scope). Slack and Linear are rows of the list above.
 //   • Webhooks — L6-WP17: endpoints saved by core with keychain signing secrets
 //     (marketplace/WebhooksSection.tsx).
 //
@@ -232,8 +232,8 @@ export function Connections({ store }: SurfaceProps) {
         </div>
       </Section>
 
-      {/* ---- Not available yet (Gmail, until L6-WP15) ---- */}
-      <Section title="Not available yet" flag="pending backend">
+      {/* ---- SaaS tools (NOT WIRED: Gmail, until L6-WP15) ---- */}
+      <Section title="SaaS tools" flag="pending backend">
         <div className="surface" style={{ display: "flex", flexDirection: "column" }}>
           {SAAS.map((sa) => (
             <div key={sa.id} style={{ display: "flex", alignItems: "center", gap: 12, padding: "12px 16px", borderBottom: "1px solid var(--line-1)" }}>
