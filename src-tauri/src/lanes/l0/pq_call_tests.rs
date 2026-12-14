@@ -816,6 +816,29 @@ fn a_refusal_the_bundler_answered_is_an_error_and_leaves_no_record() {
     assert_eq!(store.list(), Ok(vec![]));
 }
 
+/// The 0.6.1 test of this name, kept (the test ratchet counts names) and now driven through
+/// `send_prepared`: an answered refusal says nothing is on chain; a lost answer says the call may
+/// have gone out and names its hash.
+#[test]
+fn a_lost_bundler_answer_says_the_call_may_have_gone_out() {
+    let c = sent_call();
+    let refused_store = UnresolvedStore::in_dir(&scratch("says-refused"));
+    let refused = Services::new().refusing("eth_sendUserOperation", -32602, "bad");
+    let e = send_prepared(&bundler_of(&refused), &c, &c.op, &refused_store, NOW)
+        .expect_err("an answered refusal");
+    assert!(e.message.contains("Nothing is on chain"), "{e}");
+
+    let lost_store = UnresolvedStore::in_dir(&scratch("says-lost"));
+    let lost = Services::new().losing("eth_sendUserOperation");
+    let sent = send_prepared(&bundler_of(&lost), &c, &c.op, &lost_store, NOW)
+        .expect("a lost answer is not a refusal");
+    let note = sent.note.expect("a sentence for the member");
+    assert!(
+        note.contains("may have been accepted") && note.contains(&format!("0x{}", "42".repeat(32))),
+        "{note}"
+    );
+}
+
 #[test]
 fn the_gate_losing_the_bundler_or_seeing_a_duplicate_is_unresolved_too() {
     for (code, message) in [
