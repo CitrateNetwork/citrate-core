@@ -61,6 +61,8 @@ commands.allow = [
   "agent_runtime_remove",
   "acp_permission_cards",
   "acp_permission_decide",
+  "gateway_connector_tools",
+  "gateway_connector_call",
   "agent_runtimes_list",
   "agent_session_new",
   "agent_session_prompt",

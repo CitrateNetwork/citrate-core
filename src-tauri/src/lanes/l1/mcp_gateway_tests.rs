@@ -1562,3 +1562,57 @@ fn no_lane_may_mount_tools_under_the_chat_server() {
     let e = gw.with_lane_tools(vec![t], handler).err().expect("refused");
     assert!(e.contains("chat tools' server"), "{e}");
 }
+
+// ------------------------------------------------------------------------------ L1-WP26a
+
+#[test]
+fn connector_tools_reach_a_published_session_only_and_run_through_their_own_gate() {
+    use crate::lanes::l1::connector_tools::tests::{reply, world, Policy};
+    let w = world(Policy::AllowReads, |_| Ok(reply(200, "[]")));
+    let probe = Arc::new(Probe::default());
+    let core = Arc::new(McpCore::new(probe, Arc::new(ApprovalInbox::new())));
+    let gw = McpGateway::new(core, Arc::new(|| true)).with_connectors(w.tools.clone());
+    let b = gw.open_session("goose:1").expect("session");
+    let ask = |name: &str, args: Value| {
+        body(&gw.handle(
+            PORT,
+            &post(
+                Some(b.expose()),
+                &rpc("tools/call", json!({"name": name, "arguments": args})),
+                &[],
+            ),
+        ))
+    };
+    // Not published yet: no connector tool is listed, and a call to one is an unknown tool.
+    assert!(listed(&gw, b.expose())
+        .iter()
+        .all(|n| !n.starts_with("github__")));
+    assert!(ask("github__list_my_repos", json!({}))["error"].is_object());
+    assert!(w.audit.lines.lock().unwrap().is_empty());
+
+    assert!(gw.bind_session("goose:1", "goose-rt:acp-1"));
+    let names = listed(&gw, b.expose());
+    assert!(names.contains(&"github__list_my_repos".to_string()));
+    assert!(names.contains(&"gcal__create_event".to_string()));
+    assert!(names.iter().any(|n| n.starts_with("node__")));
+    // A read: decided, recorded under the published session, answered as untrusted content.
+    let out = ask("github__list_my_repos", json!({}));
+    assert_eq!(out["result"]["isError"], json!(false), "{out}");
+    assert_eq!(
+        w.audit.lines.lock().unwrap()[0],
+        "begin 1 goose-rt:acp-1 github list_my_repos read Allow args"
+    );
+    // A write: the member's card, through the connector gate.
+    let out = ask(
+        "github__create_issue",
+        json!({"owner": "o", "repo": "r", "title": "t"}),
+    );
+    assert_eq!(out["result"]["isError"], json!(false), "{out}");
+    assert_eq!(w.approver.cards.load(Ordering::SeqCst), 1);
+    // A node tool still answers as before, and is not recorded as a connector call.
+    let before = w.audit.lines.lock().unwrap().len();
+    let reads = offered_reads();
+    let node = ask(&namespaced(NODE_SERVER, &reads[0]).expect("name"), json!({}));
+    assert!(node.get("result").is_some() || node.get("error").is_some());
+    assert_eq!(w.audit.lines.lock().unwrap().len(), before);
+}

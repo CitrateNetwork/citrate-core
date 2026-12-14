@@ -33,7 +33,7 @@ impl Tokens for FakeTokens {
 
 /// One request as the network saw it.
 #[derive(Clone, Debug)]
-struct Seen {
+pub(crate) struct Seen {
     method: String,
     url: String,
     bearer: String,
@@ -71,23 +71,23 @@ impl Upstream for FakeUpstream {
     }
 }
 
-fn reply(status: u16, body: &str) -> UpReply {
+pub(crate) fn reply(status: u16, body: &str) -> UpReply {
     UpReply { status, content_type: Some("application/json".into()), body: body.as_bytes().to_vec(), ..Default::default() }
 }
 
 /// What the approver does when asked.
 #[derive(Clone, Copy)]
-enum Policy {
+pub(crate) enum Policy {
     AllowReads,
     AllowAll,
     DenyAll,
     Answer(CardAnswer),
 }
 
-struct FakeApprover {
+pub(crate) struct FakeApprover {
     policy: Policy,
     asks: Mutex<Vec<(Ask, bool)>>,
-    cards: AtomicUsize,
+    pub(crate) cards: AtomicUsize,
     /// Set when a card's wait began: the audit line must already be open then.
     card_seen_begin: Arc<AtomicBool>,
     audit_begins: Arc<AtomicUsize>,
@@ -115,8 +115,8 @@ impl Approver for FakeApprover {
 }
 
 #[derive(Default)]
-struct FakeAudit {
-    lines: Mutex<Vec<String>>,
+pub(crate) struct FakeAudit {
+    pub(crate) lines: Mutex<Vec<String>>,
     begins: Arc<AtomicUsize>,
     fail_begin: bool,
     fail_end: bool,
@@ -155,13 +155,13 @@ impl Taint for FakeTaint {
     }
 }
 
-struct World {
+pub(crate) struct World {
     tokens: Arc<FakeTokens>,
     upstream: Arc<FakeUpstream>,
-    approver: Arc<FakeApprover>,
-    audit: Arc<FakeAudit>,
+    pub(crate) approver: Arc<FakeApprover>,
+    pub(crate) audit: Arc<FakeAudit>,
     taint: Arc<FakeTaint>,
-    tools: ConnectorTools,
+    pub(crate) tools: Arc<ConnectorTools>,
 }
 
 fn world_with(
@@ -182,18 +182,18 @@ fn world_with(
         audit_begins: audit.begins.clone(),
     });
     let taint = Arc::new(FakeTaint::default());
-    let tools = ConnectorTools::new(Deps {
+    let tools = Arc::new(ConnectorTools::new(Deps {
         tokens: tokens.clone(),
         upstream: upstream.clone(),
         approver: approver.clone(),
         audit: audit.clone(),
         servers: Arc::new(FakeServers(servers)),
         taint: taint.clone(),
-    });
+    }));
     World { tokens, upstream, approver, audit, taint, tools }
 }
 
-fn world(policy: Policy, script: impl Fn(&Seen) -> Result<UpReply, String> + Send + Sync + 'static) -> World {
+pub(crate) fn world(policy: Policy, script: impl Fn(&Seen) -> Result<UpReply, String> + Send + Sync + 'static) -> World {
     world_with(FakeTokens::default(), policy, FakeAudit::default(), vec![], script)
 }
 
