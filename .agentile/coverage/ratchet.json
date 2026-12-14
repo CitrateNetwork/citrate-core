@@ -1,14 +1,14 @@
 {
   "version": 1,
-  "rev": "a85c9568e5a8f386e779a126f1cf988166b4030f",
-  "measured": "2026-12-14T06:06:55Z",
+  "rev": "371f3601db2f8f8c07a4f54a0184c781c97a7429",
+  "measured": "2026-12-14T22:15:16Z",
   "tests": {
     "rust": {
-      "passed": 6505,
+      "passed": 6580,
       "ignored": 33
     },
     "vitest": {
-      "passed": 9087,
+      "passed": 9238,
       "skipped": 46
     }
   },
@@ -21,7 +21,7 @@
     "ci_steps": 23
   },
   "frontmatter": {
-    "docs": 293,
-    "with": 293
+    "docs": 297,
+    "with": 297
   }
 }
