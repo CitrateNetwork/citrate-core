@@ -199,4 +199,7 @@ release_values! {
     MCP_REMOTE_AUTH = crate::connections::mcp_auth::MCP_REMOTE_AUTH;
     SENSITIVE_GC = crate::lanes::l3::data_hygiene::SENSITIVE_GC;
     ACP_CHAT = crate::lanes::l1::acp_chat::ACP_CHAT;
+    HERMES_ACP_PARITY = crate::lanes::l1::acp_chat::HERMES_ACP_PARITY;
+    MARKETPLACE_INSTALL = crate::lanes::l6::mcp_catalog::install::MARKETPLACE_INSTALL;
+    WEBHOOKS = crate::lanes::l6::webhooks::events::WEBHOOKS;
 }
