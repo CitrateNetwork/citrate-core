@@ -15,6 +15,7 @@
 // =====================================================================
 import book from "../../src-tauri/addresses/40204.json";
 import { saltText } from "./pqCall";
+import { UNKNOWN_GLYPH } from "../fl/primitives";
 
 /** Mirrors Rust `NodeGrantStatus`. */
 export interface NodeGrantStatus {
@@ -82,7 +83,7 @@ export interface NodeGrantLine {
   bonded: boolean;
 }
 
-const NOT_READ = "— · not read";
+const NOT_READ = UNKNOWN_GLYPH + " · not read";
 const POOL = "the node grant pool";
 
 function utcDate(unixSecs: number): string {
@@ -93,7 +94,7 @@ function utcDate(unixSecs: number): string {
 export function nodeGrantLine(read: NodeGrantRead): NodeGrantLine {
   if (read.kind === "no-account") {
     return {
-      value: "—",
+      value: UNKNOWN_GLYPH,
       note: "No member account on this device yet. A node grant is a bond held for a minted membership.",
       bonded: false,
     };
