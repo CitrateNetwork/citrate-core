@@ -431,3 +431,86 @@ fn class_of_maps_every_acp_kind() {
     assert!(!names_signing_call("design the signup page"));
     assert!(!names_signing_call("node__balance"));
 }
+
+// --- L1-WP26b: a card Core opens on its own rule writes no allow record. ---
+
+/// A policy source that counts envelope uses.
+struct Counting(Level, Arc<std::sync::atomic::AtomicUsize>);
+
+impl PolicySource for Counting {
+    fn policy(&self, session_id: &str, now_ms: u64) -> SessionPolicy {
+        self.0.policy(session_id, now_ms)
+    }
+    fn consume_envelope(
+        &self,
+        req: &ActionRequest,
+        id: &str,
+        caps: &SpendCaps,
+        now_ms: u64,
+    ) -> Result<u32, String> {
+        self.1.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        self.0.consume_envelope(req, id, caps, now_ms)
+    }
+}
+
+fn connector_request(class: ActionClass) -> ActionRequest {
+    ActionRequest {
+        session_id: "goose:wp26b".into(),
+        agent_id: "goose".into(),
+        harness: harness_of("goose"),
+        class,
+        scope: ActionScope {
+            path: None,
+            host: Some("api.github.com".into()),
+            chain_id: None,
+            tool: Some("github__search_issues".into()),
+        },
+        cost: ActionCost::default(),
+        tainted: true,
+        in_sandbox: false,
+        summary: "goose: Search issues (github)".into(),
+    }
+}
+
+#[test]
+fn a_forced_card_is_planned_from_the_matrix_alone_with_no_allow_record_and_no_envelope_use() {
+    let uses = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let source = Counting(Level(HicLevel::ApproveEach, None), uses.clone());
+    // The matrix allows a zero-cost read. A forced card still asks, under the id an ask of the
+    // engine's own would carry, and says why.
+    let read = connector_request(ActionClass::McpRead);
+    match forced_plan(&source, &read, T0) {
+        Forced::Card {
+            approval_id,
+            route,
+            reason,
+        } => {
+            assert_eq!(approval_id, crate::lanes::l2::hic::engine::approval_id(&read, T0));
+            assert_eq!(route, ApprovalRoute::ControlDecision);
+            assert_eq!(reason, FORCED_REASON);
+        }
+        Forced::Deny(why) => panic!("a read the matrix allows is not denied: {why}"),
+    }
+    // Where the matrix itself asks, its own route and reason are kept.
+    let write = connector_request(ActionClass::McpWrite);
+    let engine_says = crate::lanes::l2::hic::engine::evaluate(&source.policy("goose:wp26b", T0), &write, T0);
+    match (forced_plan(&source, &write, T0), engine_says) {
+        (
+            Forced::Card { route, reason, .. },
+            crate::lanes::l2::hic::engine::Verdict::Ask {
+                route: want_route,
+                reason: want_reason,
+            },
+        ) => assert_eq!((route, reason), (want_route, want_reason)),
+        (Forced::Card { reason, .. }, crate::lanes::l2::hic::engine::Verdict::Allow { .. }) => {
+            assert_eq!(reason, FORCED_REASON)
+        }
+        (got, want) => panic!("the plan follows the matrix: {want:?}, {}", matches!(got, Forced::Deny(_))),
+    }
+    // A quarantined session is refused before any card.
+    let quarantined = Counting(Level(HicLevel::Quarantined, None), uses.clone());
+    assert!(matches!(forced_plan(&quarantined, &read, T0), Forced::Deny(_)));
+    // Planning a card used no envelope. It has no recorder to write an allow record with: the
+    // member's answer is what the gateway's audit log records.
+    assert_eq!(uses.load(std::sync::atomic::Ordering::SeqCst), 0);
+}
