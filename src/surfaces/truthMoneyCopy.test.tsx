@@ -17,7 +17,7 @@ vi.mock("../bridge/mode", () => ({
   assertSimAllowed: () => {},
 }));
 
-// L0-WP27a: the grant-custody story below is the r1007 grant's. On a NodeGrantPool network (the
+// L0-WP28a: the grant-custody story below is the r1007 grant's. On a NodeGrantPool network (the
 // shipped book) the Wallet staking tab and the Node validator card show the node grant rows
 // instead (src/wallet/nodeGrant.test.tsx), so those two surfaces render here as on an r1007 book.
 vi.mock("../wallet/nodeGrant", async (orig) => ({

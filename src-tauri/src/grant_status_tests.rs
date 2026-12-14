@@ -74,7 +74,7 @@ fn derive_selector(sig: &str) -> [u8; 4] {
 
 /// The r1007 book as 0.5.x embedded it (src/fl/fixtures/r1007-book.json). The shipped TOK1B book
 /// pins no MembershipStakeVault, and `read_grant_status` refuses to read on such a book
-/// (L0-WP27a), so the r1007 reads below run on this thread under the r1007 book. Dropping the
+/// (L0-WP28a), so the r1007 reads below run on this thread under the r1007 book. Dropping the
 /// guard restores the shipped book.
 struct R1007Book;
 impl R1007Book {
@@ -90,7 +90,7 @@ impl Drop for R1007Book {
     }
 }
 
-/// L0-WP27a: on a book with no MembershipStakeVault (the shipped TOK1B book) the r1007 grant
+/// L0-WP28a: on a book with no MembershipStakeVault (the shipped TOK1B book) the r1007 grant
 /// read sends nothing and says the grant is not on this network. Before, it sent `eth_call` with
 /// `"to": ""` and surfaced the node's "Invalid 'to' address".
 #[test]

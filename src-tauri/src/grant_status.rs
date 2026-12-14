@@ -199,7 +199,7 @@ pub enum GrantStatusError {
     /// grant amounts fit in u128, so a larger value means the return is not a plain
     /// balance and we refuse to truncate).
     Decode(String),
-    /// L0-WP27a: this build's address book has no `MembershipStakeVault` (a TOK1B network).
+    /// L0-WP28a: this build's address book has no `MembershipStakeVault` (a TOK1B network).
     /// Nothing was read: an `eth_call` to an empty address is refused by the node, and "no vault"
     /// is not "no grant". The TOK1B grant is read by `lanes::l0::node_grant`.
     NotOnNetwork,
@@ -435,7 +435,7 @@ pub fn read_grant_status<T: crate::rpc::RpcTransport>(
     member_address: &str,
 ) -> Result<GrantStatus, GrantStatusError> {
     let addr = validate_address(member_address)?;
-    // L0-WP27a: every read below targets an r1007 contract. With no vault in the book there is
+    // L0-WP28a: every read below targets an r1007 contract. With no vault in the book there is
     // nothing to read, and an empty `to` must never reach the node.
     if membership_stake_vault().is_empty() {
         return Err(GrantStatusError::NotOnNetwork);

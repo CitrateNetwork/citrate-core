@@ -1,4 +1,4 @@
-//! L0-WP27a: the node grant read on a TOK1B network.
+//! L0-WP28a: the node grant read on a TOK1B network.
 //!
 //! On TOK1B the node grant is a bond inside `NodeGrantPool`, keyed by the member's `MemberSBTv2`
 //! token id. Granted SALT never leaves the pool and is never the member's spendable balance

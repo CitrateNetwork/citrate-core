@@ -419,7 +419,7 @@ fn spawn_is_follower_until_armed_then_mines() {
 
 /// The mining gate drives the armed state: a hold never arms and is reported in the status;
 /// `Ok` arms; a later hold DISARMS an armed producer, and the next spawn is a follower again.
-/// L0-WP27a: on the shipped TOK1B book the arm path holds before any network read, records why,
+/// L0-WP28a: on the shipped TOK1B book the arm path holds before any network read, records why,
 /// and does not arm. This is the path the app, `node_arm_mining` and the background service share.
 #[test]
 fn the_arm_path_holds_on_a_network_with_no_producer_path() {

@@ -1,5 +1,5 @@
 // =====================================================================
-// citrate-core: L0-WP27a, the node grant on a NodeGrantPool network (TOK1B)
+// citrate-core: L0-WP28a, the node grant on a NodeGrantPool network (TOK1B)
 //
 // On TOK1B the node grant is a bond inside NodeGrantPool, keyed by the member's MemberSBTv2 token
 // id. The granted SALT stays in the pool: it is bonded, never part of the spendable balance. The

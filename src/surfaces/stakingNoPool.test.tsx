@@ -8,7 +8,7 @@
 // a surface that still read it would show it.
 import { afterEach, describe, expect, it, vi } from "vitest";
 
-// L0-WP27a: this file checks the r1007 grant row. On a NodeGrantPool network (the shipped book) the
+// L0-WP28a: this file checks the r1007 grant row. On a NodeGrantPool network (the shipped book) the
 // Staking tab shows the node grant row instead (src/wallet/nodeGrant.test.tsx), so the Wallet
 // renders here as on an r1007 book.
 vi.mock("../wallet/nodeGrant", async (orig) => ({

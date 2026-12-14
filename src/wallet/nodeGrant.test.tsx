@@ -1,4 +1,4 @@
-// L0-WP27a: the node grant read's wire call and the row the Wallet and Node pages show.
+// L0-WP28a: the node grant read's wire call and the row the Wallet and Node pages show.
 import { describe, it, expect } from "vitest";
 import { renderToStaticMarkup } from "react-dom/server";
 import { DESKTOP_ONLY, nodeGrantLine, nodeGrantNetwork, readNodeGrant, type NodeGrantIo, type NodeGrantStatus } from "./nodeGrant";

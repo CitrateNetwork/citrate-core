@@ -1,4 +1,4 @@
-// L0-WP27a: the TOK1B node grant read. A scripted transport stands in for the chain RPC in tests
+// L0-WP28a: the TOK1B node grant read. A scripted transport stands in for the chain RPC in tests
 // only; production reads `RpcClient::citrate()`.
 use super::*;
 use crate::rpc::{RpcClient, RpcError, RpcTransport};

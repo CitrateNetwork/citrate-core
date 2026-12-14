@@ -226,7 +226,7 @@ describe("what the member sees after the switch", () => {
     expect(html).not.toContain("41.50");
     expect(html).not.toContain("32,000");
     const staking = renderToStaticMarkup(<Wallet store={stubStore} s={{ ...s, wTab: "staking" }} />);
-    // L0-WP27a: the shipped book is a NodeGrantPool network, so the r1007 grant row is not shown at
+    // L0-WP28a: the shipped book is a NodeGrantPool network, so the r1007 grant row is not shown at
     // all; the node grant row is, and with no member account read yet it shows no figure.
     expect(staking).not.toContain("Membership grant · locked in your bond");
     expect(staking).toMatch(/Node grant · bonded in the node grant pool<\/span><span[^>]*>—</);
