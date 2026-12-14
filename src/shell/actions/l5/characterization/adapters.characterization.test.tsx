@@ -1,6 +1,8 @@
 // 0.6.0 L5-WP01 characterization L5-ADAPTERS: the adapter eval gate's honest notes as they are on
-// citrate-core a826e441 (lane L5 evidence E13). The gate takes a local file only, and the packaged
-// app cannot run the eval tools, so the member is sent to scripts/eval-tools.mjs. Both are pinned
+// citrate-core a826e441 (lane L5 evidence E13). The gate takes a local file only. At a826e441 the
+// packaged app could not run the eval tools, so the member was sent to scripts/eval-tools.mjs;
+// since L5-WP16c the card runs the tool-call eval in the app and names the script as the other
+// way, and the second test pins that. Both are pinned
 // ON PURPOSE: L5-WP16 (in-app eval runner) and L5-WP17 (LoRAFactory read and download) replace
 // these tests with stricter ones, in separate commits that say why. The protected suite
 // src/fl/adapters.test.tsx stays green beside this one.
