@@ -1,6 +1,9 @@
-// L4-WP02 (AR-E5.1, F-14, D12): Groups › Chat reads newest first. The composer is at the top, the
-// newest message directly below it, older messages follow downwards 50 at a time with "Load older
-// messages" at the bottom, and a member reading older messages is never moved by a new one.
+// Groups › Chat order (L4-WP02; reversed in 0.6.2 by owner ask): the thread reads newest at the
+// bottom with the composer under it. A group opens on its newest 50 messages at the bottom, "Load
+// older messages" sits at the top, the view follows new messages while the member is near the
+// bottom, a member reading older messages is never moved by a new one (they get "Jump to latest"
+// with a count), and their own message always returns to the bottom. The follow itself is the
+// shared hook (components/chatLayoutFollow.tsx, its own suite); this suite pins it on this surface.
 //
 // Data source (Rule 7): the shipped `groupsSlice` retained history fed by `bridge.groups.messages`
 // (comms-member-daemon `groups_messages`); spied here as in groupChat.test.tsx.
@@ -43,6 +46,7 @@ const ROSTER: GroupMember[] = [
 const GROUP: Group = { id: "g-order", name: "Orchard Lab", owner: DANA, kind: "forum", members: ROSTER };
 const TODAY: RoundsToday = { kind: "not-live", detail: "Both ledgers are deployed, no rounds." };
 const ITEM_PX = 100;
+const PANE_PX = 600;
 
 let host: HTMLDivElement;
 let root: Root;
@@ -99,152 +103,288 @@ const arrive = async (m: GroupMessage) => {
   await act(async () => reloadMessages(GROUP.id));
 };
 
-/** jsdom has no layout: give the thread a height of ITEM_PX per message and a settable scrollTop. */
+/** jsdom has no layout: give the thread a height of ITEM_PX per message, a 600 px pane and a
+ *  settable scrollTop. `readAt` is the member scrolling there themselves. */
 function layout(el: HTMLElement) {
   let top = 0;
   Object.defineProperty(el, "scrollHeight", { configurable: true, get: () => el.querySelectorAll("[data-testid=group-message]").length * ITEM_PX });
-  Object.defineProperty(el, "clientHeight", { configurable: true, get: () => 600 });
+  Object.defineProperty(el, "clientHeight", { configurable: true, get: () => PANE_PX });
   Object.defineProperty(el, "scrollTop", { configurable: true, get: () => top, set: (v: number) => { top = v; } });
   const scrollTo = vi.fn((o: ScrollToOptions) => {
     top = o.top ?? top;
   });
   (el as unknown as { scrollTo: typeof scrollTo }).scrollTo = scrollTo;
   const readAt = async (px: number) => {
-    top = px;
-    await act(async () => el.dispatchEvent(new Event("scroll")));
+    await act(async () => {
+      el.dispatchEvent(new WheelEvent("wheel", { bubbles: true }));
+      top = px;
+      el.dispatchEvent(new Event("scroll"));
+    });
   };
   return { scrollTo, readAt, top: () => top };
 }
+/** Render, lay the thread out, and render again so the open thread settles at its bottom. */
+async function open() {
+  await render();
+  const l = layout(thread());
+  await render();
+  return l;
+}
+const jump = () => host.querySelector("[data-testid=group-jump-latest]") as HTMLButtonElement | null;
 
-describe("L4-WP02: newest at the top, composer at the top", () => {
-  it("composer_precedes_thread_in_dom", async () => {
+describe("0.6.2: newest at the bottom, composer at the bottom", () => {
+  it("composer_follows_thread_in_dom", async () => {
     seed([msg("1", DANA, "hello", 1)]);
     await render();
     expect(composer().contains(host.querySelector("#grp-msg"))).toBe(true);
-    expect(composer().compareDocumentPosition(thread()) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    expect(thread().compareDocumentPosition(composer()) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
     expect(thread().contains(composer())).toBe(false);
     expect(thread().parentElement).toBe(composer().parentElement);
+    // The composer is the last thing in the thread column: nothing sits under it.
+    expect(composer().nextElementSibling).toBeNull();
   });
 
-  it("newest_message_first_after_composer", async () => {
+  it("newest_message_last_above_composer", async () => {
     seed([msg("1", DANA, "first", 1), msg("2", DANA, "second", 2), msg("3", DANA, "third", 3)]);
     await render();
-    expect(shownTexts()).toEqual(["third", "second", "first"]);
-    // The first message in the thread is the newest, and nothing but the composer area is above it.
-    const firstMsg = thread().querySelector("[data-testid=group-message]") as HTMLElement;
-    expect(firstMsg.textContent).toContain("third");
-    expect(composer().compareDocumentPosition(firstMsg) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    expect(shownTexts()).toEqual(["first", "second", "third"]);
+    // The last message in the thread is the newest, and the composer comes after it.
+    const all = thread().querySelectorAll("[data-testid=group-message]");
+    const lastMsg = all[all.length - 1] as HTMLElement;
+    expect(lastMsg.textContent).toContain("third");
+    expect(lastMsg.compareDocumentPosition(composer()) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
     await arrive(msg("4", DANA, "fourth", 4));
-    expect(shownTexts()).toEqual(["fourth", "third", "second", "first"]);
+    expect(shownTexts()).toEqual(["first", "second", "third", "fourth"]);
   });
 
-  it("load_older_reveals_next_page", async () => {
+  it("opens_at_the_bottom_on_the_newest_page", async () => {
     seed(many(120));
-    await render();
+    const l = await open();
     expect(shownTexts()).toHaveLength(50);
-    expect(shownTexts()[0]).toBe("m120");
+    expect(shownTexts()[49]).toBe("m120");
+    expect(shownTexts()[0]).toBe("m71");
+    expect(l.top()).toBe(50 * ITEM_PX);
+    expect(jump()).toBeNull();
+  });
+
+  it("load_older_reveals_next_page_above_and_keeps_the_readers_place", async () => {
+    seed(many(120));
+    const l = await open();
     const more = btn("Load older messages")!;
     expect(more).toBeTruthy();
-    // The button is at the bottom of the list, after the oldest shown message.
-    const msgs = thread().querySelectorAll("[data-testid=group-message]");
-    expect(msgs[msgs.length - 1].compareDocumentPosition(more) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    // The button is at the top of the list, before the oldest shown message.
+    const first = thread().querySelector("[data-testid=group-message]") as HTMLElement;
+    expect(more.compareDocumentPosition(first) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    // The member scrolls up to it and loads a page: what they were reading stays where it was.
+    await l.readAt(0);
+    l.scrollTo.mockClear();
     await act(async () => more.click());
     expect(shownTexts()).toHaveLength(100);
-    expect(shownTexts()[99]).toBe("m21");
+    expect(shownTexts()[0]).toBe("m21");
+    expect(shownTexts()[99]).toBe("m120");
+    expect(l.top()).toBe(50 * ITEM_PX);
+    expect(l.scrollTo).not.toHaveBeenCalled();
     await act(async () => btn("Load older messages")!.click());
     expect(shownTexts()).toHaveLength(120);
-    expect(shownTexts()[119]).toBe("m1");
+    expect(shownTexts()[0]).toBe("m1");
+    expect(l.top()).toBe(70 * ITEM_PX);
     expect(btn("Load older messages")).toBeUndefined();
   });
 
-  it("new_message_while_reading_older_shows_pill_not_jump", async () => {
+  it("new_message_while_reading_older_shows_jump_with_count_not_a_yank", async () => {
     seed(many(60));
-    await render();
-    const l = layout(thread());
+    const l = await open();
     await l.readAt(1200);
+    l.scrollTo.mockClear();
     await arrive(msg("61", DANA, "m61", 61));
-    // The reader's place keeps: the new message is above, the scroll position grows by its height,
-    // and the message they were reading did not drop off the page.
-    expect(l.top()).toBe(1200 + ITEM_PX);
+    // The reader's place keeps: the new message is below, nothing left the page at the top, and
+    // the scroll position did not move.
+    expect(l.top()).toBe(1200);
     expect(l.scrollTo).not.toHaveBeenCalled();
     expect(shownTexts()).toHaveLength(51);
-    expect(shownTexts()[0]).toBe("m61");
-    expect(btn("1 new message")).toBeTruthy();
+    expect(shownTexts()[0]).toBe("m11");
+    expect(shownTexts()[50]).toBe("m61");
+    expect(jump()!.textContent).toBe("1 new message");
+    expect(jump()!.getAttribute("aria-label")).toBe("Jump to latest, 1 new message");
+    expect((host.querySelector("[data-testid=group-new-message-status]") as HTMLElement).textContent).toBe("New message from 0x2222…2222");
     await arrive(msg("62", DANA, "m62", 62));
-    expect(l.top()).toBe(1200 + 2 * ITEM_PX);
-    expect(btn("2 new messages")).toBeTruthy();
-    // Back at the top the pill goes away.
-    await l.readAt(0);
-    expect(btn(/new message/)).toBeUndefined();
+    expect(l.top()).toBe(1200);
+    expect(shownTexts()[0]).toBe("m11");
+    expect(jump()!.textContent).toBe("2 new messages");
+    // Back at the bottom the control goes away.
+    await l.readAt(52 * ITEM_PX - PANE_PX);
+    expect(jump()).toBeNull();
   });
 
-  it("at_the_top_a_new_message_shows_in_place_without_a_pill", async () => {
-    seed(many(3));
-    await render();
-    const l = layout(thread());
-    await arrive(msg("4", DANA, "m4", 4));
-    expect(shownTexts()[0]).toBe("m4");
-    expect(btn(/new message/)).toBeUndefined();
-    expect(l.top()).toBe(0);
+  it("near_the_bottom_a_new_message_is_followed_without_a_control", async () => {
+    seed(many(30));
+    const l = await open();
+    expect(l.top()).toBe(3000);
+    // Within 80 px of the bottom is still following.
+    await l.readAt(3000 - PANE_PX - 60);
+    await arrive(msg("31", DANA, "m31", 31));
+    expect(shownTexts()[30]).toBe("m31");
+    expect(l.scrollTo).toHaveBeenLastCalledWith({ top: 3100, behavior: "smooth" });
+    expect(jump()).toBeNull();
   });
 
-  it("your_own_message_while_reading_older_brings_the_view_to_the_top", async () => {
+  it("your_own_message_while_reading_older_brings_the_view_to_the_bottom", async () => {
     seed(many(60));
-    await render();
-    const l = layout(thread());
+    const l = await open();
     await l.readAt(1200);
     await arrive(msg("61", ME, "mine", 61));
-    expect(l.scrollTo).toHaveBeenLastCalledWith({ top: 0, behavior: "smooth" });
-    expect(btn(/new message/)).toBeUndefined();
-    expect(shownTexts()[0]).toBe("mine");
+    expect(l.scrollTo).toHaveBeenLastCalledWith({ top: 51 * ITEM_PX, behavior: "smooth" });
+    expect(jump()).toBeNull();
+    expect(shownTexts()[50]).toBe("mine");
+  });
+
+  it("sending_returns_to_the_bottom_at_once", async () => {
+    seed(many(60));
+    const send = vi.spyOn(bridge.groups, "send").mockResolvedValue();
+    const l = await open();
+    await l.readAt(1200);
+    expect(jump()).not.toBeNull();
+    const input = host.querySelector("#grp-msg") as HTMLTextAreaElement;
+    Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, "value")!.set!.call(input, "on my way");
+    await act(async () => input.dispatchEvent(new Event("input", { bubbles: true })));
+    await act(async () => btn("Send")!.click());
+    expect(send).toHaveBeenCalled();
+    // At send time, before the echo arrives (far from the bottom, so it does not glide).
+    expect(l.scrollTo).toHaveBeenCalledWith({ top: 50 * ITEM_PX, behavior: "auto" });
+    expect(jump()).toBeNull();
+    expect(l.top()).toBeGreaterThanOrEqual(50 * ITEM_PX);
   });
 
   it("the_same_words_posted_twice_still_keep_the_readers_place", async () => {
     seed([...many(59), msg("60", DANA, "ok", 60)]);
-    await render();
-    const l = layout(thread());
+    const l = await open();
     await l.readAt(1200);
     await arrive(msg("61", DANA, "ok", 61));
-    expect(l.top()).toBe(1200 + ITEM_PX);
-    expect(btn("1 new message")).toBeTruthy();
+    expect(l.top()).toBe(1200);
+    expect(jump()!.textContent).toBe("1 new message");
   });
 
-  it("switching_groups_opens_the_next_group_at_the_top", async () => {
+  it("switching_groups_opens_the_next_group_at_the_bottom", async () => {
     const OTHER: Group = { ...GROUP, id: "g-other", name: "Second Lab" };
     const others = Array.from({ length: 70 }, (_, i) => ({ ...msg("o" + (i + 1), DANA, "o" + (i + 1), i + 1), groupId: OTHER.id }));
     seed(many(60));
     vi.spyOn(bridge.groups, "list").mockResolvedValue([GROUP, OTHER]);
     groupsSlice.set({ groups: [GROUP, OTHER], history: { [GROUP.id]: many(60), [OTHER.id]: others } });
-    await render();
-    const l = layout(thread());
+    const l = await open();
     await l.readAt(1200);
     await arrive(msg("61", DANA, "m61", 61));
-    expect(btn("1 new message")).toBeTruthy();
+    expect(jump()!.textContent).toBe("1 new message");
     await act(async () => groupsSlice.set({ selectedId: OTHER.id, messages: others }));
-    expect(l.top()).toBe(0);
-    expect(btn(/new message/)).toBeUndefined();
+    expect(l.top()).toBe(50 * ITEM_PX);
+    expect(jump()).toBeNull();
     expect(shownTexts()).toHaveLength(50);
-    expect(shownTexts()[0]).toBe("o70");
-    // Following again: the next message in the new group shows in place, with no pill.
+    expect(shownTexts()[49]).toBe("o70");
+    // Following again: the next message in the new group shows at the bottom, with no control.
     await act(async () => groupsSlice.set({ messages: [...others, { ...msg("o71", DANA, "o71", 71), groupId: OTHER.id }] }));
-    expect(shownTexts()[0]).toBe("o71");
-    expect(btn(/new message/)).toBeUndefined();
+    expect(shownTexts()[50]).toBe("o71");
+    expect(l.top()).toBe(51 * ITEM_PX);
+    expect(jump()).toBeNull();
   });
 
-  it("pill_scrolls_to_top_smooth_or_instant_under_reduced_motion", async () => {
+  it("jump_scrolls_to_bottom_smooth_or_instant_under_reduced_motion", async () => {
     seed(many(60));
-    await render();
-    const l = layout(thread());
-    await l.readAt(900);
+    const l = await open();
+    // Two panes from the bottom: the jump glides.
+    await l.readAt(50 * ITEM_PX - 3 * PANE_PX);
     await arrive(msg("61", DANA, "m61", 61));
-    await act(async () => btn("1 new message")!.click());
-    expect(l.scrollTo).toHaveBeenLastCalledWith({ top: 0, behavior: "smooth" });
-    expect(btn(/new message/)).toBeUndefined();
-    vi.stubGlobal("matchMedia", (q: string) => ({ matches: q === "(prefers-reduced-motion: reduce)" }));
+    await act(async () => jump()!.click());
+    expect(l.scrollTo).toHaveBeenLastCalledWith({ top: 51 * ITEM_PX, behavior: "smooth" });
+    expect(jump()).toBeNull();
+    // More than three panes away it is instant: a long glide past hundreds of messages helps nobody.
     await l.readAt(900);
+    await act(async () => jump()!.click());
+    expect(l.scrollTo).toHaveBeenLastCalledWith({ top: 51 * ITEM_PX, behavior: "auto" });
+    vi.stubGlobal("matchMedia", (q: string) => ({ matches: q === "(prefers-reduced-motion: reduce)" }));
+    await l.readAt(51 * ITEM_PX - 3 * PANE_PX);
     await arrive(msg("62", DANA, "m62", 62));
-    await act(async () => btn("1 new message")!.click());
-    expect(l.scrollTo).toHaveBeenLastCalledWith({ top: 0, behavior: "auto" });
+    await act(async () => jump()!.click());
+    expect(l.scrollTo).toHaveBeenLastCalledWith({ top: 52 * ITEM_PX, behavior: "auto" });
+  });
+
+  it("jump_control_is_a_keyboard_reachable_button_outside_the_thread", async () => {
+    seed(many(60));
+    const l = await open();
+    await l.readAt(900);
+    const b = jump()!;
+    expect(b.tagName).toBe("BUTTON");
+    expect(b.getAttribute("tabindex")).toBeNull();
+    expect(b.classList.contains("btn")).toBe(true);
+    expect(thread().contains(b)).toBe(false);
+    // Between the thread and the composer, so it is the next stop after the messages.
+    expect(thread().compareDocumentPosition(b) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    expect(b.compareDocumentPosition(composer()) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    b.focus();
+    expect(document.activeElement).toBe(b);
+    // The control unmounts: focus goes to the composer, never to the page.
+    await act(async () => b.click());
+    expect(document.activeElement).toBe(host.querySelector("#grp-msg"));
+  });
+
+  it("jump_by_a_read_only_member_moves_focus_to_the_thread", async () => {
+    seed(many(60));
+    groupsSlice.set({ roster: [{ address: DANA, role: "owner" }, { address: ME, role: "guest" }] });
+    vi.spyOn(bridge.groups, "roster").mockResolvedValue([{ address: DANA, role: "owner" }, { address: ME, role: "guest" }]);
+    const l = await open();
+    await l.readAt(900);
+    const b = jump()!;
+    b.focus();
+    await act(async () => b.click());
+    expect((host.querySelector("#grp-msg") as HTMLTextAreaElement).disabled).toBe(true);
+    expect(document.activeElement).toBe(thread());
+  });
+
+  it("scroll_region_is_focusable_and_named", async () => {
+    seed(many(3));
+    await render();
+    const t = thread();
+    expect(t.getAttribute("tabindex")).toBe("0");
+    expect(t.getAttribute("role")).toBe("region");
+    expect(t.getAttribute("aria-label")).toBe("Messages in Orchard Lab");
+    // Its focus ring is drawn inside the pane, where the column does not clip it.
+    const css = readFileSync(join(__dirname, "groups.css"), "utf8");
+    expect(css).toMatch(/\.grp-thread-scroll:focus-visible \{[^}]*outline: 2px solid var\(--accent\)/);
+    // A short thread sits at the bottom, against the composer, without flex-end (which cannot be
+    // scrolled back up in WebKit).
+    expect(css).toMatch(/\.grp-thread-scroll > :first-child \{ margin-top: auto; \}/);
+    expect(css.match(/\.grp-thread-scroll \{[^}]*\}/)?.[0] ?? "").not.toMatch(/justify-content/);
+  });
+
+  it("history_load_is_not_news", async () => {
+    seed([]);
+    const l = await open();
+    const status = host.querySelector("[data-testid=group-new-message-status]") as HTMLElement;
+    const loaded = many(50);
+    await act(async () => groupsSlice.set({ messages: loaded, history: { [GROUP.id]: loaded } }));
+    expect(shownTexts()).toHaveLength(50);
+    expect(status.textContent).toBe("");
+    expect(jump()).toBeNull();
+    expect(l.scrollTo).toHaveBeenLastCalledWith({ top: 50 * ITEM_PX, behavior: "auto" });
+    // Older history that loads above a reader is not news either, and keeps their place.
+    await l.readAt(1000);
+    const older = Array.from({ length: 5 }, (_, i) => msg("old" + i, DANA, "old" + i, 0.1 * (i + 1)));
+    await act(async () => groupsSlice.set({ messages: [...older, ...loaded], history: { [GROUP.id]: [...older, ...loaded] } }));
+    expect(status.textContent).toBe("");
+    expect(jump()!.textContent).toBe("Jump to latest");
+  });
+
+  it("ime_enter_does_not_send", async () => {
+    seed(many(3));
+    const send = vi.spyOn(bridge.groups, "send").mockResolvedValue();
+    await render();
+    const input = host.querySelector("#grp-msg") as HTMLTextAreaElement;
+    Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, "value")!.set!.call(input, "こんにちは");
+    await act(async () => input.dispatchEvent(new Event("input", { bubbles: true })));
+    // Enter that confirms an IME candidate: nothing is sent and the text stays.
+    await act(async () => input.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true, cancelable: true, isComposing: true })));
+    expect(send).not.toHaveBeenCalled();
+    expect(input.value).toBe("こんにちは");
+    await act(async () => input.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true, cancelable: true })));
+    expect(send).toHaveBeenCalledTimes(1);
   });
 
   it("aria_status_announces_new_message_once", async () => {
@@ -253,7 +393,8 @@ describe("L4-WP02: newest at the top, composer at the top", () => {
     const status = host.querySelector("[data-testid=group-new-message-status]") as HTMLElement;
     expect(status.getAttribute("role")).toBe("status");
     expect(host.querySelectorAll("[data-testid=group-new-message-status]")).toHaveLength(1);
-    // Opening the group announces nothing; the list itself is not a live region (it reorders).
+    // Opening the group announces nothing; the list itself is not a live region (the polite
+    // status line speaks for it, once per arrival).
     expect(status.textContent).toBe("");
     expect(thread().hasAttribute("aria-live")).toBe(false);
     // Loading older messages is not news.
@@ -267,6 +408,15 @@ describe("L4-WP02: newest at the top, composer at the top", () => {
     // Your own message is not announced back to you.
     await arrive(msg("82", ME, "mine", 82));
     expect(status.textContent).toBe("");
+  });
+
+  it("copy_has_no_em_dash", async () => {
+    seed(many(60));
+    const l = await open();
+    await l.readAt(900);
+    await arrive(msg("61", DANA, "m61", 61));
+    const b = jump()!;
+    expect((b.textContent ?? "") + (b.getAttribute("aria-label") ?? "") + (btn("Load older messages")?.textContent ?? "")).not.toMatch(/[\u2013\u2014]/);
   });
 });
 
@@ -336,7 +486,7 @@ describe("L4-WP11: quiet reply actions, the message boundary, link honesty", () 
     await render();
     const box = host.querySelector("[data-testid=message-boundary]") as HTMLElement;
     expect(box.textContent).toContain("This message could not be shown. Its text is kept.");
-    expect(shownTexts()).toEqual(["after", "before"]);
+    expect(shownTexts()).toEqual(["before", "after"]);
   });
 
   it("group_link_shows_host", async () => {
@@ -378,11 +528,12 @@ describe("L4-WP10: pins, owner or admin, at most 3, re-broadcast", () => {
     expect(s?.textContent).toContain("p1");
     expect(s?.textContent).toContain("Maya (admin)");
     expect(host.textContent).toContain("Pinned messages are shown to everyone who joins later.");
-    // Under the thread head, above the composer; the control messages never show as chat.
+    // Under the thread head, above the thread and the composer; the control messages never show as chat.
     const head = host.querySelector(".grp-thread-head") as HTMLElement;
     expect(head.compareDocumentPosition(s as HTMLElement) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
     expect((s as HTMLElement).compareDocumentPosition(composer()) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
-    expect(shownTexts()).toEqual(["p4", "p3", "p2", "p1"]);
+    expect((s as HTMLElement).compareDocumentPosition(thread()) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    expect(shownTexts()).toEqual(["p1", "p2", "p3", "p4"]);
     // The fourth pin asks which pin to replace and never holds more than 3.
     await act(async () => (row("p4").querySelector("button[title=Pin]") as HTMLButtonElement).click());
     expect(host.textContent).toContain("Which pin should this replace?");
