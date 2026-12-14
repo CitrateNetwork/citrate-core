@@ -334,6 +334,15 @@ describe("SEND-FIX2: a refused bundle has its own status line", () => {
     expect(line).not.toMatch(/AA32|-32004|op_dropped/);
   });
 
+  it("a used operation number says an operation was included, never dropped and never that nothing moved", () => {
+    const line = callStatusLine("Send SALT", { state: "nonceUsed" }, "0xh");
+    expect(line).toContain("was included");
+    expect(line).toContain("0xh");
+    expect(line).toContain("send again only if you mean to send a second time");
+    expect(line).not.toMatch(/dropped|nothing moved|start again|Waiting/i);
+    expect(line).not.toContain("\u2014");
+  });
+
   it("not dropped says the bundler will try again and not to send it again", () => {
     const line = callStatusLine("Send SALT", { state: "refused", dropped: false, message: "the bundle ran out of gas", detail: null }, "0xh");
     expect(line).toContain("was refused by the network on its last try (the bundle ran out of gas)");

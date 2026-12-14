@@ -702,6 +702,37 @@ describe("Feature (SEND-FIX2): a refused bundle is shown as refused, not as pend
     expect(store.state.sendNotice?.text).toContain("was refused by the network");
   });
 
+  it("Given core read the account and found the dropped operation's number used, then the Send card never says dropped or that nothing moved, and shows core's own sentence", async () => {
+    const USED = "An operation from your member account was included after your earlier send was sent, most likely that one. Check your balance and activity, and send again only if you mean to send a second time.";
+    let statusRead = false;
+    const f = scripted({
+      pq_call_account: () =>
+        statusRead
+          ? account({ settled: [{ userOpHash: HASH, to: FRIEND, valueWei: "1000000000000000000", transfer: true, outcome: "nonce-used", message: USED, detail: null }] })
+          : account(),
+      pq_call_prepare: (a) => ready(String(a?.to), String(a?.valueWei), String(a?.data)),
+      sign_approve: () => ({ sigHex: "0x" + "11".repeat(65) }),
+      pq_call_submit: () => ({ userOpHash: HASH, confirmed: true, note: null, detail: null }),
+      pq_call_status: () => {
+        statusRead = true;
+        return { state: "nonceUsed" };
+      },
+    });
+    store.pqIo = async () => f.io;
+    store.pqPollMs = 1;
+    const notice = vi.spyOn(store as unknown as { noticeSend: (t: string, d: string | null) => void }, "noticeSend");
+    const toast = vi.spyOn(store, "toast");
+    await store.walletSend(FRIEND, "1000000000000000000");
+    await store.approveWalletReview();
+    await new Promise((res) => setTimeout(res, 60));
+    const said = [...notice.mock.calls, ...toast.mock.calls].map((c) => String(c[0]));
+    expect(said.some((t) => /dropped|nothing moved|start again/i.test(t))).toBe(false);
+    expect(store.state.sendNotice?.text).toBe(USED);
+    expect(store.state.pqUnresolved).toBeNull();
+    // One read was enough: the outcome is known, so the call is not polled on.
+    expect(count(f, "pq_call_status")).toBe(1);
+  });
+
   it("Given the bundler will try again, then that is said once with the reason and the call is followed on to its block", async () => {
     let reads = 0;
     const f = sendIo(() => (++reads < 3 ? REFUSED_RETRY : INCLUDED));
