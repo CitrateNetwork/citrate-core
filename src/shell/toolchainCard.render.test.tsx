@@ -57,10 +57,17 @@ describe("ToolchainCard", () => {
     expect(q("tc-install-medusa")?.textContent).toContain("go install github.com/crytic/medusa@latest");
   });
 
-  it("says Windows is not supported in 0.5.0 instead of listing commands", async () => {
+  // L2-WP11c part 1 replaces the 0.5.0 "not supported on Windows" line with per-tool truth.
+  it("on Windows lists a Windows command per installable tool and says Aderyn has no Windows build", async () => {
     await mount({ toolchainSettings: vi.fn(async () => status(false, [], false)), toolchainSetEnabled: vi.fn() }, "windows");
-    expect(q("tc-windows")?.textContent).toMatch(/not supported on Windows in 0.5.0/);
-    expect(q("tc-install")).toBeNull();
+    expect(q("tc-windows")).toBeNull();
+    expect(q("tc-install-forge")?.textContent).toContain("foundryup (Run these in Git Bash");
+    expect(q("tc-install-slither")?.textContent).toBe("slither: pipx install slither-analyzer (Needs Python 3.10 or newer.)");
+    expect(q("tc-install-medusa")?.textContent).toContain("go install github.com/crytic/medusa@latest");
+    expect(q("tc-install-solc")?.textContent).toContain("svm install 0.8.36");
+    expect(q("tc-install-aderyn")).toBeNull();
+    expect(q("cf-tc-aderyn")?.textContent).toBe("aderyn: no Windows build (its gate item fails)");
+    expect(host.textContent).not.toContain("brew install");
   });
 
   it("Re-check re-runs the status probe and shows the new result", async () => {

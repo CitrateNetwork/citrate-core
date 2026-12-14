@@ -8,8 +8,8 @@ use super::engine::{evaluate, PolicySource, Verdict};
 use super::level::{transition, HicLevel, LevelRead, Transition};
 use super::record::{KIND_LEVEL_CHANGED, KIND_QUARANTINE};
 use super::store::{
-    pending_count, ChangeRecorder, LevelSource, LevelStore, StoreError, CONFIRM_WINDOW_SECS,
-    LEVELS_FILE, SETUP_PRESELECT,
+    pending_count, sandboxed_platform_notes, ChangeRecorder, LevelSource, LevelStore, StoreError,
+    CONFIRM_WINDOW_SECS, LEVELS_FILE, SETUP_PRESELECT,
 };
 use crate::hic_records::{HicEvent, HicOutbox};
 
@@ -894,4 +894,25 @@ fn a_read_never_sees_a_change_that_is_not_recorded_yet() {
         HicLevel::ApproveEach,
         "the put-back level, never HIC-3"
     );
+}
+
+// L2-WP11b (Windows, lead decision for 0.6.0): HIC-3 on Windows says what the sandbox there does
+// not run, and that commands run for the agent there are not sandboxed.
+#[test]
+fn hic3_on_windows_says_git_does_not_run_inside_the_sandbox() {
+    let notes = sandboxed_platform_notes(true);
+    assert!(notes
+        .iter()
+        .any(|l| l.contains("git") && l.contains("Windows")));
+    assert!(notes.iter().any(|l| l.contains("not sandboxed")));
+    assert!(sandboxed_platform_notes(false).is_empty());
+    assert!(
+        notes.iter().all(|l| !l.contains('\u{2014}')),
+        "no em-dashes"
+    );
+    let s = store("hic3-windows");
+    let c = s.lower_prepare("s1", "3", NOW).expect("prepare");
+    for n in sandboxed_platform_notes(true) {
+        assert_eq!(c.consequences.iter().any(|l| l == n), cfg!(windows), "{n}");
+    }
 }

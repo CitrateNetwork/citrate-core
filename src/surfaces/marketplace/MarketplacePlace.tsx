@@ -2,21 +2,23 @@
 // author: Larry Klosowski (L6 lane, L6-WP11a)
 // status: active
 //
-// L6-WP11a: the Marketplace place body. Tabs MCP servers, Agents, Models and Apps; the Connected
-// tab is WP11b. L3 mounts this place (its routes and header); L6 owns what is inside it.
+// L6-WP11a: the Marketplace place body. Tabs MCP servers, Agents, Models and Apps; L6-WP11b adds
+// Connected (`connectors_list`). L3 mounts this place (its routes and header); L6 owns what is inside it.
 import { useState, type KeyboardEvent } from "react";
 import { McpTab } from "./McpTab";
 import { AgentsTab } from "./AgentsTab";
 import { ModelsTab } from "./ModelsTab";
 import { AppsTab } from "./AppsTab";
+import { ConnectedTab } from "./ConnectedTab";
 
-export type MarketplaceTab = "mcp" | "agents" | "models" | "apps";
+export type MarketplaceTab = "mcp" | "agents" | "models" | "apps" | "connected";
 
 const TABS: { id: MarketplaceTab; label: string }[] = [
   { id: "mcp", label: "MCP servers" },
   { id: "agents", label: "Agents" },
   { id: "models", label: "Models" },
   { id: "apps", label: "Apps" },
+  { id: "connected", label: "Connected" },
 ];
 
 const tabId = (t: MarketplaceTab) => `marketplace-tab-${t}`;
@@ -68,6 +70,7 @@ export function MarketplacePlace({ initialTab = "mcp" }: { initialTab?: Marketpl
         {tab === "agents" && <AgentsTab />}
         {tab === "models" && <ModelsTab />}
         {tab === "apps" && <AppsTab />}
+        {tab === "connected" && <ConnectedTab />}
       </div>
     </div>
   );

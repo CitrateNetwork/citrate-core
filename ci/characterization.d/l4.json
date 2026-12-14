@@ -145,10 +145,10 @@
         "src-tauri/src/social.rs"
       ],
       "tests": [
-        "char_ingest_refuses_sender_not_equal_binding_address",
-        "char_resolve_matches_wallet_addresses_only"
+        "ingest_refuses_unless_sender_is_binding_wallet_or_linked_comms",
+        "resolve_maps_comms_addresses_only_through_a_verified_link"
       ],
-      "pins": "social faces: ingest refuses a binding unless the relay sender equals the binding (wallet) address, before the signature check and before storing; resolve matches binding addresses only, with no comms or roster mapping",
+      "pins": "social faces (L4-WP08b): ingest refuses a binding unless the relay sender is the binding (wallet) address or a group identity whose verified link names it, before the signature check and before storing; resolve maps a comms address only through the verified link lookup",
       "supersededBy": [
         "L4-WP08"
       ]

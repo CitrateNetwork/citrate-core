@@ -4,12 +4,14 @@
 // grant surfaces distinctly from the validator bond, and the model's snapshot no longer reports 0.
 import { describe, it, expect } from "vitest";
 import { reconciledGrantPatch, Store } from "./store";
+import { FIXTURE_REQUIREMENT_WEI } from "./__fixtures__/grantRequirement";
 
-const WEI_32K = (32000n * 10n ** 18n).toString();
+const WEI_32K = FIXTURE_REQUIREMENT_WEI;
 
 // Mirrors the GrantStatus DTO for a member whose grant is on chain but not yet validator-activated.
 const GRANT = {
   attributedStakeWei: WEI_32K,
+  stakeRequirementWei: FIXTURE_REQUIREMENT_WEI,
   attributedPrincipalWei: WEI_32K,
   bondedStakeWei: "0", // validator bond is 0 until MemberBond.activate
   bondDeployed: true,

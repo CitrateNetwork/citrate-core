@@ -172,3 +172,139 @@ fn which_finds_the_first_match_only_for_files() {
     assert_eq!(which("forge", &path), Some(t.0.join("a/forge")));
     assert_eq!(which("medusa", &path), None, "a folder is not a program");
 }
+
+// 0.6.0 L2-WP11c part 1: Windows toolchain parity, search path and per-tool truth. The OS is a
+// parameter, so these run on every host; `ToolOs::current()` picks it in production.
+
+#[test]
+fn windows_search_finds_exe_names() {
+    let t = Tmp::new();
+    t.program("home/.foundry/bin/forge.exe");
+    t.program("home/.local/bin/slither.exe");
+    t.program("home/go/bin/medusa.exe");
+    // A Unix program name is not a Windows program.
+    t.program("home/.cargo/bin/forge");
+    let st = status_for_os(
+        ToolchainSettings::default(),
+        &t.places(),
+        None,
+        ToolOs::Windows,
+    );
+    let path = |p: &str| {
+        st.programs
+            .iter()
+            .find(|s| s.program == p)
+            .and_then(|s| s.path.clone())
+    };
+    assert_eq!(
+        path("forge"),
+        Some(
+            t.0.join("home/.foundry/bin/forge.exe")
+                .display()
+                .to_string()
+        )
+    );
+    assert_eq!(
+        path("slither"),
+        Some(
+            t.0.join("home/.local/bin/slither.exe")
+                .display()
+                .to_string()
+        )
+    );
+    assert_eq!(
+        path("medusa"),
+        Some(t.0.join("home/go/bin/medusa.exe").display().to_string())
+    );
+    assert_eq!(program_file("forge", ToolOs::Windows), "forge.exe");
+    assert_eq!(program_file("forge", ToolOs::Unix), "forge");
+}
+
+#[test]
+fn windows_search_path_has_the_windows_tool_folders_and_no_unix_system_dirs() {
+    let t = Tmp::new();
+    let home = t.0.join("home");
+    let dirs = search_path_for(&t.places(), ToolOs::Windows);
+    for want in [
+        home.join(".foundry/bin"),
+        home.join(".cargo/bin"),
+        home.join("go/bin"),
+        home.join(".local/bin"),
+        home.join("pipx/venvs/slither-analyzer/Scripts"),
+        home.join("AppData/Local/pipx/pipx/venvs/slither-analyzer/Scripts"),
+    ] {
+        assert!(dirs.contains(&want), "missing {}", want.display());
+    }
+    for unix in ["/opt/homebrew/bin", "/usr/local/bin", "/usr/bin", "/bin"] {
+        assert!(!dirs.contains(&PathBuf::from(unix)), "{unix} on Windows");
+    }
+    assert!(!dirs.contains(&home.join(".local/pipx/venvs/slither-analyzer/bin")));
+}
+
+#[test]
+fn windows_aderyn_is_not_available_never_a_pass() {
+    let t = Tmp::new();
+    // Even a file named aderyn.exe on the path is not a pass: Aderyn has no Windows build.
+    t.program("home/.cargo/bin/aderyn.exe");
+    t.program("home/.cargo/bin/aderyn");
+    let st = status_for_os(
+        ToolchainSettings { enabled: true },
+        &t.places(),
+        None,
+        ToolOs::Windows,
+    );
+    let aderyn = st
+        .programs
+        .iter()
+        .find(|p| p.program == "aderyn")
+        .expect("aderyn row stays listed");
+    assert_eq!(aderyn.path, None, "never a pass on Windows");
+    assert!(st.notices.iter().any(|n| n == ADERYN_WINDOWS));
+    // It is not offered as something to install either.
+    let missing = st
+        .notices
+        .iter()
+        .find(|n| n.starts_with("Not installed:"))
+        .expect("forge, slither and medusa are missing");
+    assert!(!missing.contains("aderyn"), "{missing}");
+    assert!(ADERYN_WINDOWS.contains("NOT READY"));
+    assert!(!ADERYN_WINDOWS.contains('\u{2014}'));
+}
+
+#[test]
+fn windows_solc_from_the_svm_folder_with_its_exe_name() {
+    let t = Tmp::new();
+    t.program(&format!("home/.svm/{PINNED_SOLC}/solc-{PINNED_SOLC}.exe"));
+    assert_eq!(
+        find_solc_for(&t.places(), ToolOs::Windows),
+        Some(t.0.join(format!("home/.svm/{PINNED_SOLC}/solc-{PINNED_SOLC}.exe")))
+    );
+    // The Unix name in a Unix-only folder does not count on Windows.
+    let u = Tmp::new();
+    u.program(&format!(
+        "home/Library/Application Support/svm/{PINNED_SOLC}/solc-{PINNED_SOLC}"
+    ));
+    assert_eq!(find_solc_for(&u.places(), ToolOs::Windows), None);
+}
+
+#[test]
+fn unix_answers_are_unchanged_by_the_windows_split() {
+    // Characterization: on a Unix host the default entry points equal the Unix answers.
+    let t = Tmp::new();
+    t.program("home/.foundry/bin/forge");
+    t.program("home/.cargo/bin/aderyn");
+    let s = ToolchainSettings { enabled: true };
+    assert_eq!(
+        search_path(&t.places()),
+        search_path_for(&t.places(), ToolOs::current())
+    );
+    if ToolOs::current() == ToolOs::Unix {
+        let st = status_for(s.clone(), &t.places(), None);
+        assert_eq!(st, status_for_os(s, &t.places(), None, ToolOs::Unix));
+        assert!(st
+            .programs
+            .iter()
+            .any(|p| p.program == "aderyn" && p.path.is_some()));
+        assert!(!st.notices.iter().any(|n| n == ADERYN_WINDOWS));
+    }
+}

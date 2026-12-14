@@ -76,7 +76,8 @@
       "installable": false,
       "installable_reason": "signed component download waits on the W0 signing ceremony (L1-Q2, L1-Q3); installed to <app data>/agent-installs/runtimes/node/22.23.5/ and sealed read-only",
       "notes": [
-        "codex-acp also drives the native @openai/codex binary, which this runtime pin does not cover; its pin is the agent row's npm_integrity per platform."
+        "codex-acp also drives the native @openai/codex binary, which this runtime pin does not cover; its pin is the agent row's npm_integrity per platform.",
+        "ACP-061 (Core 0.6.1): for Codex, Core also ships this runtime's bin/node inside the app as the externalBin agent-node (macOS arm64, Linux x86_64/arm64), launched with Core's preload (JIT on: --jitless removes WebAssembly, which codex-acp needs; macOS signs it with allow-jit); on macOS the re-signed copy differs from binary_sha256 and Core hashes it at launch. Claude and Gemini still wait on the signed download."
       ]
     }
   ],
@@ -84,9 +85,9 @@
     {
       "id": "hermes",
       "label": "Hermes",
-      "acp": "pending",
-      "acp_evidence": "Hermes does not speak ACP yet: L1-WP07 adds agent-sidecar --acp in citrate-agent-runtime.",
-      "version": "aa12b10ee9965619818268dcd6d8651b37dbf19a",
+      "acp": "supported",
+      "acp_evidence": "citrate-agent-runtime acp_main (L1-WP07b, #127/#129/#130/#131): agent-sidecar --acp serves Hermes as an ACP agent on stdio (SDK =5.6.1); route from CITRATE_ROUTE_BASE_URL, CITRATE_ROUTE_TOKEN, CITRATE_ROUTE_MODEL and the prompt file CITRATE_HERMES_ACP_PROMPT_FILE, all required. Present at the bundled hermes-sidecar commit e8008c36 (release/components.json, core #1689; acp_main is an ancestor).",
+      "version": "e8008c363916f81b88f046be107d53de1102bac6",
       "license": "Apache-2.0",
       "license_kind": "osi",
       "runtime": "native",
@@ -97,13 +98,13 @@
         ],
         "env": {}
       },
-      "source": "https://github.com/CitrateNetwork/citrate-agent-runtime/commit/aa12b10ee9965619818268dcd6d8651b37dbf19a",
+      "source": "https://github.com/CitrateNetwork/citrate-agent-runtime/commit/e8008c363916f81b88f046be107d53de1102bac6",
       "artifacts": [],
       "wire": "chat",
       "vetted": "vetting",
       "vetting_record": "VET-AGT-2026-11-28-hermes",
       "installable": false,
-      "installable_reason": "built from source as the hermes-sidecar component (release/components.json); ACP mode not built yet",
+      "installable_reason": "bundled with Core as the hermes externalBin (release/components.json hermes-sidecar e8008c36); nothing is downloaded, so it is never installable; it runs over ACP from the bundle (L1-WP09)",
       "notes": [],
       "delivery": "bundled",
       "license_condition": null
@@ -112,53 +113,79 @@
       "id": "codex",
       "label": "Codex",
       "acp": "supported",
-      "acp_evidence": "ACP registry entry codex-acp 2.12.1 (npx @agentclientprotocol/codex-acp@2.12.1); dist/index.js offers authMethods api-key, chat-gpt, chat-gpt-device-code and gateway (only when the client advertises auth._meta.gateway).",
-      "version": "2.12.1",
+      "acp_evidence": "codex-acp 2.14.1 (npm @agentclientprotocol/codex-acp; ACP registry lists 2.12.1): dist/index.js serves ACP on stdio and starts `$CODEX_PATH app-server` (spawnCodexProcess; with CODEX_PATH unset it would load @openai/codex from node_modules, which Core never ships). The Codex CLI has no ACP mode of its own (codex-rs/cli at rust-v0.177.3), and the standalone codex-app-server binary refuses the app-server argument, so the full codex CLI is bundled.",
+      "version": "2.14.1",
       "license": "Apache-2.0",
       "license_kind": "osi",
       "runtime": "node",
       "entry": {
         "path": "dist/index.js",
-        "sha256": "df41d2b8fc9d1247c035adcaf73d639c610b579ed84dbe5e6e98f51cc2940827",
-        "evidence": "The package.json bin entry of @agentclientprotocol/codex-acp 2.12.1. sha256 of package/dist/index.js inside the npm tarball named by the platform any artifact, after that tarball matched its sha256, computed on 2026-11-28 on the Linux build host. The installer puts the tarball's package/ folder at the version folder, so this path is relative to it."
+        "sha256": "fad029f0229c40d5e471bdc011045fa28db80afcd41ff919dbf052a2768ce3cc",
+        "evidence": "The package.json bin entry of @agentclientprotocol/codex-acp 2.14.1: one esbuild bundle (2,439,080 bytes) with its JS dependencies inlined. sha256 of package/dist/index.js inside the npm tarball named by the platform any artifact, after that tarball matched its sha256, computed on 2026-12-12 on build host 1. Core ships it as the bundle resource agents/codex-acp/dist/index.js."
       },
       "launch": {
         "cmd": "codex-acp",
         "args": [],
         "env": {}
       },
-      "source": "https://github.com/agentclientprotocol/codex-acp/releases/tag/v2.12.1",
+      "source": "https://github.com/agentclientprotocol/codex-acp/releases/tag/v2.14.1",
       "artifacts": [
         {
           "platform": "any",
-          "url": "https://registry.npmjs.org/@agentclientprotocol/codex-acp/-/codex-acp-2.12.1.tgz",
-          "sha256": "eb0823ed12856193624dd1aeaf293f4fe63d4d44ef82666a35a4567923986cce",
-          "npm_integrity": "sha512-4RGVK+bI2T7kkcfzj4hkmCtX1bVmoXB1nR2IXmzX9KVCXUY6cj9clHkyuGQBuIs2swr9Tf0AdWcY+5fQaYHpZQ=="
-        },
-        {
-          "platform": "linux-x86_64",
-          "url": "npm:@openai/codex@0.172.0-linux-x64",
-          "npm_integrity": "sha512-YJq6Wz3PFXV5LZ0OQc3/o+gpM3pLmQ/8n8uM2zF/m0O/8zED+uSPT8Ln1KGRrqR8Q6eon9YdWlhueAunVTZ+eg=="
-        },
-        {
-          "platform": "darwin-aarch64",
-          "url": "npm:@openai/codex@0.172.0-darwin-arm64",
-          "npm_integrity": "sha512-B239wE7pGeOmjylfqLymDIwuL4QgQR7pQZc5phHpZ3t8UVkno9AS3dNPEprm7AzZHw3kf2I6Uf+uOFfjGegELQ=="
+          "url": "https://registry.npmjs.org/@agentclientprotocol/codex-acp/-/codex-acp-2.14.1.tgz",
+          "sha256": "405dabd67d753b37ebff047ec634ba8df9e603d2549351498d0557d32a42be1e",
+          "npm_integrity": "sha512-EMERhUTjDFSj1w/yt5f/dp3uSri+cn0qmrPpGE0ez5dDjdmDUouqGYKDJBcWwAcD1NXJ0CG4wspCilLct+hxuw=="
         }
       ],
       "wire": "responses",
       "vetted": "vetting",
-      "vetting_record": "VET-AGT-2026-11-28-codex",
+      "vetting_record": "VET-AGT-2026-12-12-codex",
       "installable": false,
-      "installable_reason": "signed component download waits on the W0 signing ceremony (L1-Q2)",
+      "installable_reason": "bundled with Core 0.6.1 on macOS arm64 and Linux x86_64/arm64 (owner L1-Q2 fallback: the W0 ceremony slipped): codex-acp's dist/index.js as a bundle resource, run on Core's bundled Node (runtimes node, externalBin agent-node), driving the bundled codex CLI (externalBin codex) as CODEX_PATH; nothing is downloaded. Not on Windows until the L2-WP09 sandbox lands.",
       "notes": [
-        "The adapter is now a Node package that drives @openai/codex (range ^0.172.0, pinned here to 0.172.0); the lane file's 'native binary' row is out of date.",
+        "The adapter is a Node package (no published native build); its upstream bun --compile scripts are not released, and Core builds nothing (ACP-061 sprint, citrate-federation#862).",
         "@zed-industries/codex-acp is deprecated on npm and github.com/zed-industries/codex-acp is archived (last release v0.16.0, 2026-06-08).",
-        "GitHub reports the repo license as NOASSERTION; the LICENSE file in the npm tarball is Apache-2.0 (Copyright 2025 JetBrains s.r.o.).",
-        "Proxy mode needs /v1/responses (L1-WP10, not built); the gateway auth method carries a base URL and headers over ACP authenticate, which fits a Citrate route token."
+        "Proxy mode: Core writes CODEX_HOME/config.toml with model_provider citrate (wire_api responses, env_key CITRATE_ROUTE_TOKEN) and serves /v1/responses (L1-WP10).",
+        "Size: the codex CLI is about 290-300 MB per platform and Node about 113-125 MB; the budget change is in A61-1b.",
+        "Live smoke 2026-12-12 (build host 2, Linux x86_64): on the pinned Node with Core's preload, codex-acp 2.14.1 answered initialize and session/new, authenticated as the custom model gateway 'citrate' from Core's CODEX_HOME config. Under --jitless it exits at start-up (WebAssembly is off and Node's fetch needs it), so the bundled Node keeps its JIT (macOS: allow-jit on that one binary)."
       ],
-      "delivery": "signed_component",
-      "license_condition": null
+      "delivery": "bundled",
+      "license_condition": null,
+      "tool": {
+        "id": "codex-cli",
+        "label": "Codex CLI",
+        "version": "0.177.3",
+        "license": "Apache-2.0",
+        "source": "https://github.com/openai/codex/releases/tag/rust-v0.177.3",
+        "env": "CODEX_PATH",
+        "evidence": "sha256 is the release archive's (GitHub's asset digest agrees); binary_sha256 is the binary extracted from it, computed 2026-12-12 on build host 1. Linux: cosign verify-blob against codex-*-linux-musl.sigstore (identity https://github.com/openai/codex/) Verified OK for the extracted binaries. macOS: Developer ID Application: OpenAI OpCo, LLC (2DC432GLL2), hardened runtime (codesign -dv, read only). Core re-signs it inside the app on macOS and hashes it at launch.",
+        "artifacts": [
+          {
+            "platform": "darwin-aarch64",
+            "url": "https://github.com/openai/codex/releases/download/rust-v0.177.3/codex-aarch64-apple-darwin.tar.gz",
+            "sha256": "f6b0aa9a547a3e51c160103e7bc75d5070842e8986d9b134b52d25ee4b70ba34",
+            "binary": "codex-aarch64-apple-darwin",
+            "binary_sha256": "cc8389183181e651fcab5c92413918be51dfaf8fda5b03fb610dd52546fff377",
+            "binary_bytes": 286956688
+          },
+          {
+            "platform": "linux-x86_64",
+            "url": "https://github.com/openai/codex/releases/download/rust-v0.177.3/codex-x86_64-unknown-linux-musl.tar.gz",
+            "sha256": "bd983f2a0525cef736287e86eccc741b51867252eea891ecc2967ad6c83e191a",
+            "binary": "codex-x86_64-unknown-linux-musl",
+            "binary_sha256": "09896056e5ecc23fa753f5bc300cdde6bf0226f5d09aa2fe9f3e7271bfc72d5e",
+            "binary_bytes": 300445368
+          },
+          {
+            "platform": "linux-aarch64",
+            "url": "https://github.com/openai/codex/releases/download/rust-v0.177.3/codex-aarch64-unknown-linux-musl.tar.gz",
+            "sha256": "88db59695c8cf9637ae9ac9978e037d969d11c1d862f7e26847af44803746080",
+            "binary": "codex-aarch64-unknown-linux-musl",
+            "binary_sha256": "84ca8a7c07da3efff57c517d4e7936b73c6297d6be744c2281acebcd48de82f8",
+            "binary_bytes": 296758304
+          }
+        ]
+      }
     },
     {
       "id": "claude",
@@ -265,50 +292,59 @@
       "id": "goose",
       "label": "goose",
       "acp": "supported",
-      "acp_evidence": "ACP registry entry goose 1.61.1 (binary, args acp); the v1.61.1 release also ships goose-acp-* archives.",
-      "version": "1.61.1",
+      "acp_evidence": "goose v1.63.0 publishes goose-acp, the lean ACP binary (#14117): `goose-acp [--with-builtin <NAME,...>]` serves ACP on stdio with no argument. Checked 2026-12-12: its usage line run on build host 1 (linux-x86_64; no session opened). The ACP registry entry (85c7fc48) still names the full CLI at 1.61.1 (`goose acp`).",
+      "version": "1.63.0",
       "license": "Apache-2.0",
       "license_kind": "osi",
       "runtime": "native",
       "launch": {
-        "cmd": "goose",
-        "args": [
-          "acp"
-        ],
-        "env": {}
+        "cmd": "goose-acp",
+        "args": [],
+        "env": {
+          "GOOSE_DISABLE_KEYRING": "1",
+          "GOOSE_MODE": "approve",
+          "GOOSE_TELEMETRY_OFF": "1"
+        }
       },
-      "source": "https://github.com/aaif-goose/goose/releases/tag/v1.61.1",
+      "source": "https://github.com/aaif-goose/goose/releases/tag/v1.63.0",
       "artifacts": [
         {
+          "platform": "darwin-aarch64",
+          "url": "https://github.com/aaif-goose/goose/releases/download/v1.63.0/goose-acp-aarch64-apple-darwin.tar.gz",
+          "sha256": "08586c0d50e03a02f62bd18dee885fe7cb06b21ba4d94887fccc6891986d8783",
+          "binary": "goose-acp",
+          "binary_sha256": "9c890b16537416ca674af3a0e236cc6a6dc87984ac2312901ba1cc10bbc53597",
+          "binary_bytes": 16369376
+        },
+        {
           "platform": "linux-x86_64",
-          "url": "https://github.com/block/goose/releases/download/v1.61.1/goose-x86_64-unknown-linux-gnu.tar.bz2",
-          "sha256": "34cd9a484a15564d3f462843359d24e4964ae328be3625024003d29f318e586c"
+          "url": "https://github.com/aaif-goose/goose/releases/download/v1.63.0/goose-acp-x86_64-unknown-linux-gnu.tar.gz",
+          "sha256": "2f0a9b3a75d7fa6d537392171fe9952bc0e3781a750b3783fbe706a081bd9ff7",
+          "binary": "goose-acp",
+          "binary_sha256": "99f21597450f5fe51f1f2f91324a78c2a05d699c51215379580ed879a673d4f0",
+          "binary_bytes": 24100992
         },
         {
           "platform": "linux-aarch64",
-          "url": "https://github.com/block/goose/releases/download/v1.61.1/goose-aarch64-unknown-linux-gnu.tar.bz2",
-          "sha256": "57a5480c7d71c49fb1e1153bb24f08511c2b58cb467babd7659b7020967a4067"
-        },
-        {
-          "platform": "darwin-aarch64",
-          "url": "https://github.com/block/goose/releases/download/v1.61.1/goose-aarch64-apple-darwin.tar.bz2",
-          "sha256": "1da551c55be746369e4af58bc6eb5e9dd67fb5ce682cb8683246e0c7dda1d0dc"
-        },
-        {
-          "platform": "darwin-x86_64",
-          "url": "https://github.com/block/goose/releases/download/v1.61.1/goose-x86_64-apple-darwin.tar.bz2",
-          "sha256": "3887fe49b549d517cd3518ab55ae2a5257ba11a3d4664fa1c3adf49197b2f585"
+          "url": "https://github.com/aaif-goose/goose/releases/download/v1.63.0/goose-acp-aarch64-unknown-linux-gnu.tar.gz",
+          "sha256": "dfd845af2420b614db095fbe103080d4048421eedc88989f0ec4cef17cf8ad67",
+          "binary": "goose-acp",
+          "binary_sha256": "735b739a54432b2750b5a26a012fd224b92d7eb4027b3447dac794f0943a2eca",
+          "binary_bytes": 20414912
         }
       ],
       "wire": "chat",
       "vetted": "vetting",
-      "vetting_record": "VET-AGT-2026-11-28-goose",
+      "vetting_record": "VET-AGT-2026-12-12-goose",
       "installable": false,
-      "installable_reason": "signed component download waits on the W0 signing ceremony (L1-Q2); Codex and goose are bundled only if the ceremony slips",
+      "installable_reason": "bundled with Core 0.6.1 as the goose-acp externalBin on macOS arm64 and Linux x86_64/arm64 (owner L1-Q2 fallback: the W0 ceremony slipped); nothing is downloaded. Not on Windows until the L2-WP09 sandbox lands.",
       "notes": [
-        "github.com/block/goose now redirects to github.com/aaif-goose/goose; release URLs under block/goose still resolve."
+        "sha256 is the release archive's (GitHub's asset digest agrees); binary_sha256 is goose-acp extracted from it, computed 2026-12-12 on build host 1. On macOS Core re-signs the externalBin, so the copy inside the signed app differs; Core hashes it at launch.",
+        "SLSA provenance verified 2026-12-12 for all three archives (gh attestation verify -R aaif-goose/goose: release.yml@refs/tags/v1.63.0, source b36eb94b2627949b741a07834646bb6b41717061).",
+        "launch.env: GOOSE_MODE=approve sends every tool call to session/request_permission (Core's HIC engine); an unset mode is Auto, which asks for nothing (VET-AGT-2026-11-28-goose). GOOSE_DISABLE_KEYRING keeps it off the OS keychain; GOOSE_TELEMETRY_OFF is belt and braces (telemetry is opt-in).",
+        "github.com/block/goose redirects to github.com/aaif-goose/goose."
       ],
-      "delivery": "signed_component",
+      "delivery": "bundled",
       "license_condition": null
     },
     {

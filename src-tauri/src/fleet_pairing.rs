@@ -436,6 +436,13 @@ fn read_ledger(path: &Path) -> (HashMap<String, u64>, HashMap<String, u64>) {
     }
 }
 
+/// L7-WP05b: whether the ledger at `path` still names a link that is open at `now`, read without
+/// the pairing key (so app start never touches the keychain when no link is open). Loose on
+/// purpose: the issuer built from the keychain makes the real decision (`outstanding`).
+pub fn ledger_has_open_link(path: &Path, now: u64) -> bool {
+    read_ledger(path).0.values().any(|exp| *exp > now)
+}
+
 /// Keep at most [`MAX_USED`] used nonces, dropping the soonest to expire (ties by nonce, so the
 /// result does not depend on map order).
 fn cap_used(used: &mut HashMap<String, u64>) {

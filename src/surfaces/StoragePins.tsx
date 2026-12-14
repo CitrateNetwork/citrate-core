@@ -17,6 +17,7 @@
 import { useEffect } from "react";
 import { SurfaceProps } from "./shared";
 import { storageSlice, refreshPins, refreshPinParams, localPin, unpinCid } from "../shell/slices/storage";
+import { PIN_BONDS_NOT_ON_NETWORK } from "./storageTruth";
 import { formatSaltWei, humanBytes, pinStateLabel, PIN_BONDS_NOT_LIVE, LOCAL_PIN_LABEL } from "./storageTruth";
 
 function shortCid(cid: string): string {
@@ -38,6 +39,26 @@ function ParamRow({ label, value, hint }: { label: string; value: string; hint?:
 export function PinBondParams() {
   const st = storageSlice.use();
   const p = st.pinParams;
+  if (p && p.available === false) {
+    // L0-WP10t: this network's address book has no pin-bond contract; nothing is read from chain.
+    return (
+      <div className="surface" style={{ padding: 16, display: "flex", flexDirection: "column", gap: 10 }} data-testid="pin-bond-params">
+        <div style={{ display: "flex", alignItems: "center", gap: 10 }}>
+          <span className="eyebrow">Pin bonds</span>
+          <span
+            className="mono"
+            style={{ marginLeft: "auto", fontSize: 9.5, letterSpacing: ".06em", padding: "2px 8px", borderRadius: 999, border: "1px solid var(--line-2)", color: "var(--tx-3)" }}
+          >
+            {PIN_BONDS_NOT_ON_NETWORK}
+          </span>
+        </div>
+        <p style={{ fontSize: 12, lineHeight: 1.55, color: "var(--tx-2)", margin: 0 }}>
+          This network&apos;s address book has no pin-bond contract (IPFSIncentivesV3), so no pin carries a bond and nothing
+          is read from chain. Pins this node keeps are local pins with no bond.
+        </p>
+      </div>
+    );
+  }
   const rounds = p?.rounds == null ? "—" : String(p.rounds);
   const reward = p?.rewardWei == null ? "—" : `${formatSaltWei(p.rewardWei)} over ${rounds} rounds`;
   return (

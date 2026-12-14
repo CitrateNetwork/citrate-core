@@ -10,7 +10,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
-import { checkStaged, checkLayout, codeIdentity, expandGlob, expectedFromStaged, effectiveBundle, elfEnd } from "./check-bundle.mjs";
+import { checkStaged, checkLayout, codeIdentity, expandGlob, expectedFromStaged, effectiveBundle, elfEnd, debDependsProblems, isStaticElf } from "./check-bundle.mjs";
 
 const SCRIPT = path.join(path.dirname(fileURLToPath(import.meta.url)), "check-bundle.mjs");
 const REPO = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
@@ -361,6 +361,53 @@ describe("the built bundle (filesystem only)", () => {
     expect(ok.status, ok.stderr).toBe(0);
   }, 30_000); // five ar/tar runs and a node child; ar's one-time plugin load is paid in beforeAll above
 
+  it("a .deb's control Depends must hold every overlay linux.deb.depends entry (L0-WP10f)", () => {
+    const control = "Package: citrate-core\nVersion: 0.6.0\nDepends: libwebkit2gtk-4.1-0, libgtk-3-0,\n libayatana-appindicator3-1\nDescription: x\n";
+    expect(debDependsProblems(control, ["libwebkit2gtk-4.1-0", "libayatana-appindicator3-1"])).toEqual([]);
+    expect(debDependsProblems(control, ["libnotify4"]).join("\n")).toMatch(/Depends has no "libnotify4"/);
+    // An entry must be a whole item, not a substring of another package's name.
+    expect(debDependsProblems("Depends: libgtk-3-0-extra\n", ["libgtk-3-0"]).join("\n")).toMatch(/no "libgtk-3-0"/);
+    expect(debDependsProblems("Package: x\n", ["libgtk-3-0"]).join("\n")).toMatch(/no Depends field/);
+    // Nothing named: nothing to check, even without a control file.
+    expect(debDependsProblems(null, [])).toEqual([]);
+    expect(debDependsProblems(null, ["libgtk-3-0"]).join("\n")).toMatch(/no control file/);
+  });
+
+  it("a .deb that depends on the legacy libappindicator3-1 is refused, also inside an alternative (L0-WP10f)", () => {
+    const want = ["libgtk-3-0"];
+    expect(debDependsProblems("Depends: libgtk-3-0, libayatana-appindicator3-1, libappindicator3-1\n", want).join("\n")).toMatch(/legacy "libappindicator3-1"/);
+    expect(debDependsProblems("Depends: libgtk-3-0, libappindicator3-1 | libayatana-appindicator3-1\n", want).join("\n")).toMatch(/legacy "libappindicator3-1"/);
+    expect(debDependsProblems("Depends: libgtk-3-0,\n libappindicator3-1 (>= 0.4.92)\n", want).join("\n")).toMatch(/legacy "libappindicator3-1"/);
+    // The Ayatana library, and a package whose name only contains the legacy one, are not refused.
+    expect(debDependsProblems("Depends: libgtk-3-0, libayatana-appindicator3-1, libappindicator3-1-extra\n", want)).toEqual([]);
+  });
+
+  it("a .deb without the tray library in Depends is refused when the overlay names it", () => {
+    stageComplete();
+    const ov = JSON.parse(fs.readFileSync(opts().overlay, "utf8"));
+    ov.bundle.linux = { deb: { depends: ["libgtk-3-0", "libayatana-appindicator3-1"] } };
+    fs.writeFileSync(opts().overlay, JSON.stringify(ov));
+    const stage = path.join(root, "debroot3");
+    bundleLike(path.join(stage, "usr/bin"), path.join(stage, "usr/lib/Citrate Core"));
+    const build = (depends) => {
+      const work = fs.mkdtempSync(path.join(root, "debwork3-"));
+      const ctl = path.join(work, "ctl");
+      fs.mkdirSync(ctl);
+      fs.writeFileSync(path.join(ctl, "control"), `Package: citrate-core\nDepends: ${depends}\n`);
+      fs.writeFileSync(path.join(work, "debian-binary"), "2.0\n");
+      execFileSync("tar", ["-czf", path.join(work, "control.tar.gz"), "-C", ctl, "./control"]);
+      execFileSync("tar", ["-czf", path.join(work, "data.tar.gz"), "-C", stage, "usr"]);
+      const deb = path.join(work, "out.deb");
+      execFileSync("ar", ["rc", deb, "debian-binary", "control.tar.gz", "data.tar.gz"], { cwd: work });
+      return spawnSync("node", [SCRIPT, "deb", "--deb", deb, "--src-tauri", path.join(root, "src-tauri"), "--overlay", opts().overlay, "--target", TRIPLE, "--skills-lock", opts().skillsLock], { encoding: "utf8" });
+    };
+    const bad = build("libgtk-3-0");
+    expect(bad.status).toBe(1);
+    expect(bad.stdout + bad.stderr).toMatch(/Depends has no "libayatana-appindicator3-1"/);
+    const good = build("libgtk-3-0, libayatana-appindicator3-1");
+    expect(good.status, good.stdout + good.stderr).toBe(0);
+  }, 30_000);
+
   it("the AppImage's squashfs starts where the ELF ends (read from the header, never run)", () => {
     const h = Buffer.alloc(64);
     h.write("\x7fELF", 0, "latin1");
@@ -382,6 +429,27 @@ describe("the repo's real overlays", () => {
         expect(b.resources, `${o} ${g}`).toContain(g);
       }
       expect(b.externalBin, o).toContain("binaries/hermes");
+    }
+  });
+});
+
+describe("the Linux tray library (L0-WP10f, owner 2026-11-30: close-to-tray on by default)", () => {
+  it("tauri has the tray-icon feature, so the deb depends on libayatana-appindicator3-1", () => {
+    const cargo = fs.readFileSync(path.join(REPO, "src-tauri/Cargo.toml"), "utf8");
+    const linux = JSON.parse(fs.readFileSync(path.join(REPO, "src-tauri/tauri.bundle-linux.conf.json"), "utf8"));
+    const depends = linux.bundle.linux.deb.depends;
+    if (/tauri = \{[^}]*"tray-icon"/.test(cargo)) expect(depends).toContain("libayatana-appindicator3-1");
+    expect(depends).toEqual(expect.arrayContaining(["libwebkit2gtk-4.1-0", "libgtk-3-0", "libayatana-appindicator3-1"]));
+    expect(fs.readFileSync(path.join(REPO, "docs/RELEASE_LINUX.md"), "utf8")).toMatch(/libayatana-appindicator3-1/);
+  });
+
+  it("release.yml's Linux build installs only the Ayatana dev package, so tauri never adds the legacy library", () => {
+    const yml = fs.readFileSync(path.join(REPO, ".github/workflows/release.yml"), "utf8");
+    const installs = yml.split("\n").filter((l) => /apt-get install/.test(l) && /appindicator/.test(l));
+    expect(installs.length).toBeGreaterThan(0);
+    for (const l of installs) {
+      expect(l).toMatch(/\blibayatana-appindicator3-dev\b/);
+      expect(l).not.toMatch(/(^|[\s])libappindicator3-dev\b/);
     }
   });
 });
@@ -496,5 +564,58 @@ describe("the pins file is required (#707 review P2)", () => {
     const r = spawnSync("node", [SCRIPT, "staged", "--src-tauri", path.join(root, "src-tauri"), "--overlay", opts().overlay, "--target", TRIPLE, "--skills-lock", opts().skillsLock], { encoding: "utf8" });
     expect(r.status).toBe(1);
     expect(r.stderr).toMatch(/runtime-deps\.sha256 is missing/);
+  });
+});
+
+// 0.6.1 RC1: the AppImage's RPATH patching broke the bundled Codex CLI (a musl static-pie) while
+// its code identity (build-id, .text) was unchanged, so the identity check passed. A static
+// executable now ships byte for byte in every bundle.
+/** elf() with a program header table of the given p_types appended (64-bit little-endian). */
+function withPh(types) {
+  const base = elf();
+  const ph = Buffer.alloc(56 * types.length);
+  types.forEach((ty, i) => ph.writeUInt32LE(ty, i * 56));
+  const out = Buffer.concat([base, ph]);
+  out.writeBigUInt64LE(BigInt(base.length), 0x20); // e_phoff
+  out.writeUInt16LE(56, 0x36); // e_phentsize
+  out.writeUInt16LE(types.length, 0x38); // e_phnum
+  return out;
+}
+const PT_LOAD = 1;
+const PT_DYNAMIC = 2;
+const PT_INTERP = 3;
+
+describe("static executables ship as staged (0.6.1 RC1, the AppImage's Codex)", () => {
+  it("isStaticElf: PT_LOAD and no PT_INTERP is static (a static-pie keeps PT_DYNAMIC); PT_INTERP is not", () => {
+    expect(isStaticElf(withPh([PT_LOAD, PT_LOAD, PT_DYNAMIC]))).toBe(true);
+    expect(isStaticElf(withPh([PT_INTERP, PT_LOAD, PT_DYNAMIC]))).toBe(false);
+    expect(isStaticElf(elf())).toBe(false); // no program headers: not judged static
+    expect(isStaticElf(MACHO)).toBe(false);
+    expect(isStaticElf(Buffer.from("not an executable"))).toBe(false);
+  });
+
+  it("a static sidecar the bundle rewrote is refused even with the same code identity", () => {
+    stageComplete();
+    const STATIC = withPh([PT_LOAD, PT_DYNAMIC]);
+    w(`src-tauri/binaries/hermes-${TRIPLE}`, STATIC, 0o755);
+    const root2 = path.join(root, "appdir");
+    bundleLike(path.join(root2, "usr/bin"), path.join(root2, "usr/lib/Citrate Core"));
+    const bin = path.join(root2, "usr/bin/hermes");
+    expect(checkLayout(opts(), path.join(root2, "usr/bin"), path.join(root2, "usr/lib/Citrate Core")).problems).toEqual([]);
+    fs.writeFileSync(bin, Buffer.concat([STATIC, Buffer.from("runpath")]));
+    expect(codeIdentity(fs.readFileSync(bin))).toEqual(codeIdentity(STATIC));
+    expect(checkLayout(opts(), path.join(root2, "usr/bin"), path.join(root2, "usr/lib/Citrate Core")).problems.join("\n")).toMatch(
+      /hermes \(static executable\) differs from the staged file/,
+    );
+  });
+
+  it("a dynamically linked sidecar may still be RPATH-patched (its code identity is compared)", () => {
+    stageComplete();
+    const DYN = withPh([PT_INTERP, PT_LOAD, PT_DYNAMIC]);
+    w(`src-tauri/binaries/hermes-${TRIPLE}`, DYN, 0o755);
+    const root2 = path.join(root, "appdir");
+    bundleLike(path.join(root2, "usr/bin"), path.join(root2, "usr/lib/Citrate Core"));
+    fs.writeFileSync(path.join(root2, "usr/bin/hermes"), Buffer.concat([DYN, Buffer.from("runpath")]));
+    expect(checkLayout(opts(), path.join(root2, "usr/bin"), path.join(root2, "usr/lib/Citrate Core")).problems).toEqual([]);
   });
 });

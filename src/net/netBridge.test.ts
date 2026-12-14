@@ -22,6 +22,20 @@ beforeEach(() => {
   unlistenMock.mockReset();
 });
 
+describe("bridge.net.machines (L7-WP08e)", () => {
+  it("invokes net_machines and returns its rows", async () => {
+    const rows = [{ id: "a".repeat(32), thisMachine: true }];
+    invokeMock.mockResolvedValueOnce(rows);
+    await expect(tauriNet.machines()).resolves.toEqual(rows);
+    expect(invokeMock.mock.calls[0][0]).toBe("net_machines");
+  });
+
+  it("the preview has no machines to show and says so", async () => {
+    const e = await simNet({} as SimHost).machines().catch((x: unknown) => x);
+    expect(isUnavailable(e)).toBe(true);
+  });
+});
+
 describe("bridge.net (tauri)", () => {
   it("status invokes net_status and returns its answer", async () => {
     const reading = { link: "lan", privateAddrs: ["192.168.1.20"] };

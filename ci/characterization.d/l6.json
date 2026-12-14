@@ -52,9 +52,9 @@
         "char_probe_claiming_trusted_tool_refused",
         "char_env_values_only_in_keychain",
         "char_max_servers_is_16",
-        "char_hermes_node_write_tools_off"
+        "char_hermes_node_write_tools_follow_the_signed_flag"
       ],
-      "pins": "user-added MCP servers: a saved server is disabled and needs a successful probe of the entry as it stands before it is enabled, and an edit after a successful probe or turning the server off needs a new probe; a probe report claiming a trusted tool is refused; env values live in the keychain and never in the saved server list (mcp-servers.json; the private probe file during a check and the spawn-time allowlist at Hermes start do carry them, and this suite does not pin those); at most 16 servers; Hermes is offered the node server's read tools only (HERMES_NODE_WRITE_TOOLS false, the rendered node entry has allow_write_tools false)",
+      "pins": "user-added MCP servers: a saved server is disabled and needs a successful probe of the entry as it stands before it is enabled, and an edit after a successful probe or turning the server off needs a new probe; a probe report claiming a trusted tool is refused; env values live in the keychain and never in the saved server list (mcp-servers.json; the private probe file during a check and the spawn-time allowlist at Hermes start do carry them, and this suite does not pin those); at most 16 servers; the rendered Hermes node entry's allow_write_tools equals HERMES_NODE_WRITE_TOOLS (signed off: true)",
       "keepsGreen": [
         "src-tauri/src/mcp_servers_tests.rs",
         "src-tauri/src/hermes_mcp_tests.rs"
@@ -113,5 +113,5 @@
       "L6-CH-3"
     ]
   },
-  "notes": "char_hermes_node_write_tools_off reads hermes_mcp (L1) through its public API only; turning node write tools on is owner-gated (09 section 10 item 2) and supersedes that one test in an L1 PR. char_store_no_key_refuses_before_network supersedes on the catalog key ceremony (09 section 10 item 1)."
+  "notes": "char_hermes_node_write_tools_follow_the_signed_flag reads hermes_mcp (L1) through its public API only; node write tools were turned on with the owner and security-lead record (release/signoffs/HERMES_NODE_WRITE_TOOLS.json, L0-WP09v), which superseded char_hermes_node_write_tools_off. char_store_no_key_refuses_before_network supersedes on the catalog key ceremony (09 section 10 item 1)."
 }

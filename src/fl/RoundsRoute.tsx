@@ -33,8 +33,10 @@ import { GroupRoundsCard } from "./GroupRoundsCard";
 import { FlRoundsPanel } from "./FlRoundsPanel";
 import { FlBand } from "./FlBand";
 import { RoundsNotLive } from "./RoundsNotLive";
+import { JoinedRoundsEmpty, TogetherLive } from "./TogetherLiveRound";
 import { useFlNetworkState } from "./useFlNetworkState";
 import type { FlNetworkState } from "./networkState";
+import { TrainTogetherView } from "./together/TrainTogetherView";
 
 export const ROUNDS_ROUTES = {
   matches: "groups/rounds",
@@ -103,7 +105,7 @@ function useChainNow(when: boolean): number | null {
 
 function PayoutsRoute({ state, s, go, store }: { state: FlNetworkState; s: AppState; go: (r: string) => void; store: Store }) {
   const { ov, error } = usePayoutsRecords(bridge.flRounds);
-  const work = useMyWork(state, s.walletAddr, chainCall, myWorkRefreshKey(s.height, s.walletReview !== null));
+  const work = useMyWork(state, workerAddr(s), chainCall, myWorkRefreshKey(s.height, s.walletReview !== null));
   const read = work.kind === "read" ? work.work : null;
   const chainNow = useChainNow(work.kind === "read");
   // Every offer here is one this wallet joined (myOffers). Statuses use the chain's clock; until
@@ -117,7 +119,7 @@ function PayoutsRoute({ state, s, go, store }: { state: FlNetworkState; s: AppSt
       receiptsReason={work.kind === "failed" ? work.reason : "reading WorkMarket"}
       pullWei={read ? read.pullWei : null}
       pullReason={work.kind === "failed" ? work.reason : "reading WorkMarket"}
-      wallet={s.walletAddr}
+      wallet={workerAddr(s)}
       chainNow={chainNow}
       ov={ov}
       ovError={error}
@@ -168,8 +170,17 @@ function OpenRoundRoute({ state, s, go, store }: { state: FlNetworkState; s: App
 
 const chainCall = (address: string, calldata: string) => bridge.contracts.viewCall("citrate", address, calldata);
 
+/**
+ * PQ-SEND (0.6.1, L0 seam): the address that joins offers and holds the WorkMarket pull balance.
+ * Where the network sends through the member's post-quantum account (TOK1B), join and withdraw go
+ * from it (store.proposeContractCall -> pq_call), so it is msg.sender and its reads are the member's.
+ */
+function workerAddr(s: AppState): string {
+  return s.pqAddr || s.walletAddr;
+}
+
 function LiveFromChain({ state, s, go }: { state: FlNetworkState; s: AppState; go: (r: string) => void }) {
-  const work = useMyWork(state, s.walletAddr, chainCall, myWorkRefreshKey(s.height, s.walletReview !== null));
+  const work = useMyWork(state, workerAddr(s), chainCall, myWorkRefreshKey(s.height, s.walletReview !== null));
   if (work.kind === "failed")
     return (
       <section className="fl-main">
@@ -201,7 +212,18 @@ function NotLiveSubtab({ route, s, go, toast, store }: { route: string; s: AppSt
           {state.phase === "rounds-live" ? (
             <LiveFromChain state={state} s={s} go={go} />
           ) : (
-            <RoundsNotLive testid="rounds-live-not-live" state={state} headline="There is no live round to show on this network yet." lead="A live round appears here once you join one. Rounds are offered through the WorkMarket contract." />
+            // L8-WP12c: each Train together round this computer joined (fl_round_detail), else a
+            // local-only empty state; below it, the network's own round state (contracts), which
+            // does not depend on what this computer joined.
+            <>
+              <TogetherLive
+                key={`${s.signedIn}:${s.authSub ?? ""}:${s.walletAddr ?? ""}`}
+                io={{ overview: () => bridge.flRounds.overview() }}
+                roundDetail={(id) => bridge.trainTogether.roundDetail(id)}
+                fallback={<JoinedRoundsEmpty />}
+              />
+              <RoundsNotLive testid="rounds-live-network" state={state} headline="Rounds on this network" lead="Rounds are offered through the WorkMarket contract. A round you join appears above." />
+            </>
           )}
         </>
       );
@@ -222,7 +244,16 @@ function NotLiveSubtab({ route, s, go, toast, store }: { route: string; s: AppSt
 export function RoundsRoute({ route, store, s }: { route: string; store: Store; s: AppState }) {
   switch (route) {
     case ROUNDS_ROUTES.matches:
-      return <Matches store={store} s={s} />;
+      // L8-WP11a: the root of Groups > Train together (groups/train) shows the rounds this
+      // network's coordinator lists, public round first, above Matches. Sub-tabs are unchanged.
+      return (
+        <>
+          <div style={{ padding: "20px 26px 0", maxWidth: 900 }}>
+            <TrainTogetherView />
+          </div>
+          <Matches store={store} s={s} />
+        </>
+      );
     case ROUNDS_ROUTES.adapters:
       // Board 09: the eval gate and adapter load, unload and re-apply on restart (fl_rounds.rs).
       return <AdaptersView fl={bridge.flRounds} toast={(m) => store.toast(m)} go={(r) => store.go(r)} />;

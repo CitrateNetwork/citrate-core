@@ -83,7 +83,8 @@ pub struct HicEvent {
     /// `grant.folder_added`, `grant.revoked`, `grant.reset`, `grant.full_access_confirmed`,
     /// `escalation.spend`, `ceremony.approval`, `agent.tool_approval`, `faucet.budget_granted`,
     /// `faucet.budget_revoked`, `faucet.topup` (HUP-S6.5), `hic.decision`, `hic.level_changed`,
-    /// `hic.quarantine` (the HIC engine, L2-WP04).
+    /// `hic.quarantine` (the HIC engine, L2-WP04), `hic.envelope_granted`, `hic.envelope_revoked`,
+    /// `hic.envelope_used` (HIC-2 envelopes, L2-WP05).
     pub kind: String,
     /// `approved`, `denied`, `auto_within_budget`; for `hic.decision` also `auto_read_only` and
     /// `auto_in_sandbox`.
@@ -187,6 +188,10 @@ pub fn validate(ev: &HicEvent) -> Result<(), String> {
             "denied",
         ],
         "hic.level_changed" | "hic.quarantine" => &["approved"],
+        // L0-WP01t (L0 seam for L2-WP05): the member grants or revokes an HIC-2 envelope; each use
+        // inside one is recorded before its effect runs, as within the envelope's budget.
+        "hic.envelope_granted" | "hic.envelope_revoked" => &["approved"],
+        "hic.envelope_used" => &["auto_within_budget"],
         other => return Err(format!("unknown decision kind {other:?}")),
     };
     if !allowed.contains(&ev.decision.as_str()) {

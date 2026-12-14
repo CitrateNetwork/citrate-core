@@ -20,6 +20,10 @@ import { canNick } from "./memberRoles";
 
 export const NAME_MAX = 40;
 
+/** L4-WP07b: an older comms daemon's answer to `groups_set_name` / `groups_set_nick` (comms.rs
+ *  NAMES_NEED_NEWER_DAEMON). On it, the name goes as the hidden control message instead. */
+export const NAMES_NEED_NEWER_DAEMON = "Names need the 0.6.0 comms daemon; the one this app runs is older.";
+
 // C0/C1 controls, the soft hyphen, the Arabic letter mark, Hangul fillers, the Mongolian vowel
 // separator, zero-width, line and paragraph separators, bidi embeddings, overrides and isolates,
 // invisible operators and the BOM: characters that hide, reorder or blank a name.

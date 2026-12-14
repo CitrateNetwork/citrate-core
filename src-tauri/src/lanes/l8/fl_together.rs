@@ -133,7 +133,14 @@ pub fn read_rounds(
             }
         }
     };
-    let cat = match verify_catalogue(&body, &c.operator_address, chain_id, now, *floor) {
+    let cat = match verify_catalogue(
+        &body,
+        &c.operator_address,
+        c.operator_mldsa_pub.as_deref(),
+        chain_id,
+        now,
+        *floor,
+    ) {
         Ok(cat) => cat,
         Err(e) => {
             return TogetherRounds::NotTrusted {
@@ -228,6 +235,14 @@ fn now_secs() -> u64 {
 /// <app data>/fl-together/catalogue-floor.json.
 #[tauri::command]
 pub async fn fl_together_rounds(app: tauri::AppHandle) -> Result<TogetherRounds, String> {
+    tauri::async_runtime::spawn_blocking(move || read_active(&app))
+        .await
+        .map_err(|_| "the round read stopped unexpectedly".to_string())?
+}
+
+/// The active network's verified round list, read now (blocking). Train together's plan and
+/// apply (WP10b) read it the same way as the list the member sees.
+pub(crate) fn read_active(app: &tauri::AppHandle) -> Result<TogetherRounds, String> {
     use tauri::Manager;
     let floor_path = app
         .path()
@@ -235,7 +250,7 @@ pub async fn fl_together_rounds(app: tauri::AppHandle) -> Result<TogetherRounds,
         .map_err(|e| e.to_string())?
         .join(FLOOR_DIR)
         .join(FLOOR_FILE);
-    tauri::async_runtime::spawn_blocking(move || {
+    {
         let profile = crate::network_profile::active_id()
             .map_err(|e| e.to_string())?
             .to_string();
@@ -256,9 +271,7 @@ pub async fn fl_together_rounds(app: tauri::AppHandle) -> Result<TogetherRounds,
             floor_file.raise(&profile, floor)?;
         }
         Ok(r)
-    })
-    .await
-    .map_err(|_| "the round read stopped unexpectedly".to_string())?
+    }
 }
 
 #[cfg(test)]

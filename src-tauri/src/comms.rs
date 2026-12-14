@@ -594,6 +594,19 @@ enum Request {
         member: String,
         role: String,
     },
+    /// L4-WP07b (citrate-comms L4-WP05): set this member's own name in a group. The daemon signs a
+    /// NameAssertion with this device's comms key and sends it; every member applies it.
+    SetName {
+        group: String,
+        name: String,
+    },
+    /// L4-WP07b (citrate-comms L4-WP05): set, or with `nick: null` clear, a member's nickname.
+    /// Owner or admin only, checked by the daemon and again by every member.
+    SetNick {
+        group: String,
+        member: String,
+        nick: Option<String>,
+    },
     /// Flag-A — ask the daemon whether its networked relay link is currently up. Cheap in-memory
     /// read on the daemon side; used by [`CommsMemberManager::relay_status`] so the app can report a
     /// relay DROP instead of showing "healthy" (the UDS socket stays up while every relayed op fails).
@@ -1066,16 +1079,24 @@ fn provision_comms_seed<R: tauri::Runtime>(app: &tauri::AppHandle<R>) -> Result<
     use tauri::Manager;
     let keyring = crate::custody::OsKeyring::legacy();
     let custody = app.state::<crate::custody::CustodyState>();
-    load_or_derive_comms_seed(&keyring, || {
-        // Device-bound auto-unlock (no user passphrase in the beta model), then derive. A locked or
-        // absent wallet surfaces as an honest error string → WalletNotReady.
-        custody
-            .0
-            .ensure_auto_unlocked()
-            .map_err(|e| format!("custody vault unavailable: {e}"))?;
-        crate::wallet::derive_scoped_secret(&custody.0, COMMS_IDENTITY_INFO)
-            .map_err(|e| e.to_string())
-    })
+    load_or_derive_comms_seed(&keyring, || derive_comms_seed(&custody.0))
+}
+
+/// Derive the comms identity from THIS device's custody wallet, provisioning the wallet first.
+///
+/// 0.6.0 (fresh-install bug): the device wallet used to be minted only inside the wallet-link step
+/// of the membership checkout. A member who skipped membership (optional on TOK1B) had no wallet,
+/// so the derive below failed `wallet: no wallet stored` and comms refused to start. Provisioning
+/// here goes through the same idempotent, process-serialized `provisioning::ensure_ready_inner` the
+/// app calls at launch: device-bound auto-unlock, then mint the wallet only if none exists. No new
+/// key-material path: the wallet key never leaves the vault, only the one-way scoped key does.
+/// A reset keychain or a corrupt vault still fails closed → `WalletNotReady`.
+fn derive_comms_seed(
+    vault: &crate::custody::CustodyVault,
+) -> std::result::Result<Zeroizing<[u8; COMMS_SEED_LEN]>, String> {
+    crate::provisioning::ensure_ready_inner(vault)
+        .map_err(|e| format!("device wallet unavailable: {e}"))?;
+    crate::wallet::derive_scoped_secret(vault, COMMS_IDENTITY_INFO).map_err(|e| e.to_string())
 }
 
 /// Derive the EVM address (lowercase hex, **no** `0x`) of a secp256k1 secret hex — the member's
@@ -1508,6 +1529,56 @@ pub async fn groups_assign_role(
 ) -> std::result::Result<(), String> {
     let req = grant_role_request(group, member, &role)?;
     parse_ok(route(&app, req)?).map_err(role_grant_error)
+}
+
+/// L4-WP07b: what an older comms-member-daemon's refusal of `setName` / `setNick` means. The webview
+/// matches these words to fall back to the hidden control message (groupNames.ts).
+pub(crate) const NAMES_NEED_NEWER_DAEMON: &str =
+    "Names need the 0.6.0 comms daemon; the one this app runs is older.";
+
+/// A daemon refusal of a name request for the member: an older daemon's serde words become
+/// [`NAMES_NEED_NEWER_DAEMON`]; anything else (a role refusal) passes through word for word.
+fn names_error(message: String) -> String {
+    if message.contains("unknown variant")
+        && (message.contains("setName") || message.contains("setNick"))
+    {
+        NAMES_NEED_NEWER_DAEMON.to_string()
+    } else {
+        message
+    }
+}
+
+/// **groups_set_name** — set this member's own name in a group (L4-WP07b).
+/// Data source: the comms-member-daemon `setName` request (citrate-comms L4-WP05), signed with this
+/// device's comms key and applied by every member to its roster.
+#[tauri::command]
+pub async fn groups_set_name(
+    app: tauri::AppHandle,
+    group: String,
+    name: String,
+) -> std::result::Result<(), String> {
+    parse_ok(route(&app, Request::SetName { group, name })?).map_err(names_error)
+}
+
+/// **groups_set_nick** — set or clear (`nick: None`) a member's nickname (L4-WP07b).
+/// Data source: the comms-member-daemon `setNick` request (citrate-comms L4-WP05); the daemon and
+/// every member refuse it unless this device's seat is owner or admin over that member.
+#[tauri::command]
+pub async fn groups_set_nick(
+    app: tauri::AppHandle,
+    group: String,
+    member: String,
+    nick: Option<String>,
+) -> std::result::Result<(), String> {
+    parse_ok(route(
+        &app,
+        Request::SetNick {
+            group,
+            member,
+            nick,
+        },
+    )?)
+    .map_err(names_error)
 }
 
 /// **groups_offboard** — atomic offboard (MLS remove + relay roster/tree drop).

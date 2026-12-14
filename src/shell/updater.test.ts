@@ -175,13 +175,20 @@ describe("CORE-D6: the downloaded update is installed only after the sidecars ar
     expect(src).toMatch(/cancel: \(installFailed\?: boolean\) => invoke<void>\("update_prepare_cancel", \{ installFailed: installFailed \?\? null \}\)/);
   });
 
+  // Kept name (lq ratchet): since L9-WP18 2b "the plugin's download()" runs inside Rust
+  // (update_download_verified), and the install is only the staged bytes, only from restart.
   it("the hook downloads with the plugin's download() and installs only from restart (source check)", async () => {
     const fs = await import("node:fs");
     const path = await import("node:path");
     const src = fs.readFileSync(path.resolve(__dirname, "updater.ts"), "utf8");
     expect(src).not.toMatch(/downloadAndInstall\(/);
-    expect(src).toMatch(/await update\.download\(/);
-    expect(src).toMatch(/install: \(\) => update\.install\(\)/);
+    // The plugin handle's own download/install would bypass the gate.
+    expect(src).not.toMatch(/update\.download\(/);
+    expect(src).not.toMatch(/update\.install\(/);
+    expect(src).toMatch(/await downloadVerified\(update, /);
+    expect(src).toMatch(/install: \(\) => installStaged\(update\)/);
+    expect(src).toMatch(/invoke<StagedView>\("update_download_verified", \{ rid: update\.rid, version: update\.version, onEvent: channel \}/);
+    expect(src).toMatch(/invoke<void>\("update_install_staged", \{ rid: update\.rid \}/);
     expect(src).toMatch(/invoke<DrainReport>\("update_prepare"/);
   });
 });

@@ -9,9 +9,9 @@
 //     not verified) it never left.
 import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
 
-type GrantShape = { attributedStakeWei: string; hasSbt: boolean };
-const NONE: GrantShape = { attributedStakeWei: "0", hasSbt: false };
-const FULL: GrantShape = { attributedStakeWei: (32000n * 10n ** 18n).toString(), hasSbt: true };
+type GrantShape = { attributedStakeWei: string; stakeRequirementWei: string; hasSbt: boolean };
+const NONE: GrantShape = { attributedStakeWei: "0", stakeRequirementWei: FIXTURE_REQUIREMENT_WEI, hasSbt: false };
+const FULL: GrantShape = { attributedStakeWei: FIXTURE_REQUIREMENT_WEI, stakeRequirementWei: FIXTURE_REQUIREMENT_WEI, hasSbt: true };
 const grantState = { current: NONE as GrantShape };
 
 const NO_TIER = {
@@ -68,6 +68,7 @@ vi.mock("../../../bridge/mode", () => ({
 
 import { Store, ENTITLEMENT_POLL_MS, ENTITLEMENT_POLL_MAX_MS } from "../../store";
 import { entitlementBanner } from "../../entitlementBanner";
+import { FIXTURE_REQUIREMENT_WEI } from "../../__fixtures__/grantRequirement";
 
 /** A signed-in free member (no tier claim: free + lapsed), wallet linked, identity verified. */
 function freeMember(): Store {

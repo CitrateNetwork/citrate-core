@@ -172,7 +172,9 @@ fn sign_message_ecrecovers_to_wallet_address() {
     let unified = citrate_wallet_core::secp256k1_from_mnemonic(CANONICAL_MNEMONIC, 0)
         .expect("derive");
     let sk: SigningKey = match unified {
-        citrate_wallet_core::UnifiedKey::Secp256k1(k) => k,
+        citrate_wallet_core::UnifiedKey::Secp256k1(k) => {
+            SigningKey::from_slice(&k.secret_bytes()[..]).expect("k256 key from the same secret")
+        }
         _ => panic!("expected a secp256k1 key"),
     };
     // wallet-core signs the RAW message via k256's digest signer (SHA-256 prehash
@@ -1341,6 +1343,21 @@ fn wallet_key_material_is_reachable_only_through_the_key_module() {
         // per-link 32-byte pairing secret, derived from a signature over its domain and nonce.
         ("src-tauri/src/fleet_pairing.rs", "SigningKey::from", 1),
         ("src-tauri/src/fleet_pairing.rs", ".sign(", 4),
+        // lanes/l8/fl_worker_key.rs (L8-WP05): this computer's FL device worker key, minted with
+        // OsRng and sealed in the fl-work store, never the wallet key. One `SigningKey::from`
+        // (decoding the sealed record), one `sign_prehash_recoverable(` (the signature
+        // inside the `sign_digest` helper) and two `sign_digest` (the helper's definition and its
+        // one call, signing the EIP-191 hash of the join file digest).
+        ("src-tauri/src/lanes/l8/fl_worker_key.rs", "SigningKey::from", 1),
+        ("src-tauri/src/lanes/l8/fl_worker_key.rs", "sign_prehash_recoverable(", 1),
+        ("src-tauri/src/lanes/l8/fl_worker_key.rs", "sign_digest", 2),
+        // lanes/l0/pq_member_account.rs (L0-WP09q, CORE-MINT; reviewed by REVIEWER-C3 on #1645):
+        // the member's ML-DSA-65 member key (wallet-core `PqKey`, sealed in its own pqc_seal
+        // domain MEMBER_PQ_KEY), never the custody wallet key. One `sign_digest`, in
+        // `complete_signature_for`: it signs only a hash Core itself prepared and holds (a UserOp
+        // hash or the identity binding's ERC-1271 digest), and only after the wallet's approved
+        // ceremony signature over the same 32 bytes recovers to the account's co-signer.
+        ("src-tauri/src/lanes/l0/pq_member_account.rs", "sign_digest", 1),
         // recovery_kit.rs: renders the node storage keys as words; not the wallet entropy.
         ("src-tauri/src/recovery_kit.rs", "from_entropy(", 1),
         // supervisor.rs: the two reviewed libc `kill` calls (SAFETY notes inline).

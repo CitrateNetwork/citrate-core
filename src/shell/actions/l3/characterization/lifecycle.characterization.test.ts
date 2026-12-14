@@ -14,7 +14,8 @@
 // here, in an L3-owned path, rather than in src-tauri (whose test files and lib.rs are L0's).
 // Each source check is also shown failing on the regressions it exists to catch.
 import { describe, it, expect } from "vitest";
-import { readFileSync } from "node:fs";
+import { readFileSync, readdirSync, statSync } from "node:fs";
+import { join, sep } from "node:path";
 
 const LIB = readFileSync("src-tauri/src/lib.rs", "utf8");
 const POPOUT = readFileSync("src-tauri/src/popout.rs", "utf8");
@@ -96,5 +97,26 @@ describe("L3-WP00 characterization: app quit (src-tauri lib.rs)", () => {
     // The only main-window hook closes the pop-outs when the main window is destroyed.
     expect(LIB.split("on_window_event").length - 1).toBe(0);
     expect(POPOUT).toContain("if matches!(event, WindowEvent::Destroyed) {");
+  });
+
+  // L3-WP16 (supersedes the "nothing intercepts a close" half): exactly one Rust file may hold a
+  // close (the close-to-tray rule in lanes/l3/tray.rs, which hides the main window), and no Rust
+  // file ever holds a quit, so Quit and ExitRequested always reach shutdown_all_sidecars.
+  it("only_the_tray_holds_a_close_and_nothing_holds_a_quit", () => {
+    const rs: string[] = [];
+    const walk = (d: string) => {
+      for (const n of readdirSync(d)) {
+        const p = join(d, n);
+        if (statSync(p).isDirectory()) walk(p);
+        else if (n.endsWith(".rs") && !/_tests?\.rs$/.test(n)) rs.push(p);
+      }
+    };
+    walk("src-tauri/src");
+    const holdsClose = rs.filter((p) => readFileSync(p, "utf8").includes("prevent_close")).map((p) => p.split(sep).join("/"));
+    expect(holdsClose).toEqual(["src-tauri/src/lanes/l3/tray.rs"]);
+    for (const p of rs) expect(readFileSync(p, "utf8"), p).not.toContain("prevent_exit");
+    const tray = readFileSync("src-tauri/src/lanes/l3/tray.rs", "utf8");
+    // The hold is only on the Hide answer of the close rule.
+    expect(tray).toMatch(/== CloseAction::Hide \{\s*api\.prevent_close\(\);\s*let _ = w\.hide\(\);/);
   });
 });

@@ -7,12 +7,18 @@
 // Local files (L8-WP08a): a folder the member picks is read in place by core's fl_dataset_create
 // (source folder), only inside an active read grant; the grant card opens first when none covers
 // it (folderSource.ts). Version 1 is sealed on this device; nothing is uploaded.
-// The board says so for the others:
-//  - Collect from a site: not in this build. When it is, a site whose robots.txt disallows
-//    collection, or that states no license, is refused.
-//  - Clean with Hermes (accept or reject each change as a diff): not in this build.
-//  - Publish: DatasetRegistry is not available yet on this network, and the local PII scan that
-//    must pass first is not in this build, so there is no publish button.
+// Collect from a site (L8-WP08b, SiteSource.tsx): core plans and checks the pages (robots.txt,
+// allow and deny lists, license), the plan card lists every refused page with its reason, and only
+// the member's tap here runs it; the pages are added to a dataset as a new version.
+// Clean and publish run through Hermes (L8-WP16b: these panes say how):
+//  - Clean with Hermes: fl_dataset_clean_propose shows each change as a HIC-1 diff card the member
+//    accepts or rejects; accepting writes a new version and keeps the old one.
+//  - Publish: fl_dataset_publish_propose, after core's gate (every source's license and the PII
+//    scan of exactly those rows); the DatasetRegistry record opens in the wallet only where the
+//    address book pins DatasetRegistry. There is no publish button on this pane.
+// Versions (L8-WP09a, DatasetLibrary.tsx): every dataset in the sealed store (fl_dataset_list)
+// with its version chain; a clean can also be previewed here as a diff, and accepting writes
+// version N+1 and keeps N.
 // =====================================================================
 import { useEffect, useState } from "react";
 import type { FlRoundsDomain, FlTrainingSet, FlTrajectoryStatus } from "../bridge/domains";
@@ -30,6 +36,11 @@ import {
   FOLDER_NEEDS_DESKTOP,
   type FolderSourceIo,
 } from "./folderSource";
+import { runForAgent, type FlRunReport } from "./collect";
+import { desktopSiteSourceIo, SiteSource, type SiteSourceIo } from "./SiteSource";
+import { bridge } from "../bridge";
+import type { FlDatasetList, FlDatasetsDomain } from "./datasetTypes";
+import { CleanPane, DatasetRows, VersionChain } from "./DatasetLibrary";
 
 export type BuildSource = "files" | "traj" | "scrape";
 
@@ -40,13 +51,18 @@ export interface DatasetsViewProps {
   go: (route: string) => void;
   /** The Local files source (L8-WP08a); the desktop IO is used when not given. */
   folder?: FolderSourceIo;
+  /** The Collect from a site source (L8-WP08b); the desktop IO is used when not given. */
+  site?: SiteSourceIo;
+  /** The sealed dataset store (L8-WP09a); the bridge's is used when not given. */
+  ds?: FlDatasetsDomain;
 }
 
 function errText(e: unknown): string {
   return e instanceof Error ? e.message : String(e);
 }
 
-export function DatasetsView({ state, fl, toast, go, folder }: DatasetsViewProps) {
+export function DatasetsView({ state, fl, toast, go, folder, site, ds: dsGiven }: DatasetsViewProps) {
+  const ds = dsGiven ?? bridge.flDatasets;
   const [st, setSt] = useState<FlTrajectoryStatus | null>(null);
   const [err, setErr] = useState<string | null>(null);
   const [built, setBuilt] = useState<FlTrainingSet | null>(null);
@@ -60,6 +76,27 @@ export function DatasetsView({ state, fl, toast, go, folder }: DatasetsViewProps
   const [grantAsk, setGrantAsk] = useState(false);
   const [buildErr, setBuildErr] = useState<string | null>(null);
   const [created, setCreated] = useState<FlDatasetCreateOutcome | null>(null);
+  const [sio, setSio] = useState<SiteSourceIo | null>(site ?? null);
+  const [collected, setCollected] = useState<FlRunReport | null>(null);
+  const [lib, setLib] = useState<FlDatasetList | null>(null);
+  const [libErr, setLibErr] = useState<string | null>(null);
+  const [sel, setSel] = useState<string | null>(null);
+
+  const loadLib = (want?: string) =>
+    ds.list().then(
+      (l) => {
+        setLib(l);
+        setLibErr(null);
+        setSel((cur) => {
+          const pick = want ?? cur;
+          return pick && l.datasets.some((d) => d.id === pick) ? pick : (l.datasets[0]?.id ?? null);
+        });
+      },
+      (e) => setLibErr(errText(e)),
+    );
+  useEffect(() => {
+    void loadLib();
+  }, [ds]);
 
   const refresh = () =>
     fl.trajectoryStatus().then(
@@ -83,6 +120,26 @@ export function DatasetsView({ state, fl, toast, go, folder }: DatasetsViewProps
       live = false;
     };
   }, [folder]);
+  useEffect(() => {
+    if (site) return;
+    let live = true;
+    desktopSiteSourceIo().then(
+      (x) => live && setSio(x),
+      () => live && setSio(null),
+    );
+    return () => {
+      live = false;
+    };
+  }, [site]);
+
+  const onCollected = (r: FlRunReport) => {
+    setCollected(r);
+    void loadLib(r.version?.dataset);
+    setCreated(null);
+    setBuilt(null);
+    setBuild(null);
+    setPane("overview");
+  };
 
   const pickFolder = async () => {
     if (!fio) return;
@@ -102,6 +159,8 @@ export function DatasetsView({ state, fl, toast, go, folder }: DatasetsViewProps
     const name = dsName.trim();
     const out = await x.create({ name, dataClass, source: { kind: "folder", path }, consentStatement: folderConsentStatement(name, path) });
     setCreated(out);
+    setCollected(null);
+    void loadLib(out.version.dataset);
     setBuilt(null);
     setBuild(null);
     setFolderPath(null);
@@ -150,6 +209,7 @@ export function DatasetsView({ state, fl, toast, go, folder }: DatasetsViewProps
   const registry = contractWords(state.contracts.DatasetRegistry).text;
   const consentOn = st?.settings.enabled === true;
   const folderReady = fio?.mode === "tauri" && folderPath !== null && dsName.trim() !== "" && dsName.trim().length <= 120 && DATA_CLASS_RE.test(dataClass);
+  const selD = lib?.datasets.find((d) => d.id === sel) ?? null;
   const buildOff = busy || (build === "traj" ? !consentOn : build === "files" ? !folderReady || grantAsk : true);
 
   return (
@@ -175,7 +235,7 @@ export function DatasetsView({ state, fl, toast, go, folder }: DatasetsViewProps
           <span style={{ fontSize: 12.5 }}>
             Datasets: <Unknown reason="the training data store was not read" />
           </span>
-        ) : count === 0 && !built ? (
+        ) : count === 0 && !built && !(lib && lib.datasets.length > 0) ? (
           <Card testid="datasets-empty">
             <b style={{ fontWeight: 500, fontSize: 13 }}>No datasets yet</b>
             <span className="fl-muted" style={{ fontSize: 12 }}>
@@ -194,13 +254,19 @@ export function DatasetsView({ state, fl, toast, go, folder }: DatasetsViewProps
             </span>
           </button>
         )}
+        {lib && lib.datasets.length > 0 && <DatasetRows list={lib} selected={sel} onSelect={(id) => setSel(id)} />}
+        {libErr && (
+          <p role="alert" style={{ margin: 0, fontSize: 12, color: "var(--warn)" }}>
+            The dataset store could not be read: {libErr}
+          </p>
+        )}
         <Note>Local first. Nothing is shared unless you publish a version.</Note>
       </aside>
 
       <section className="fl-main" aria-labelledby="ds-h">
         <div style={{ display: "flex", alignItems: "baseline", gap: 10, flexWrap: "wrap" }}>
           <h1 id="ds-h" className="fl-disp" style={{ fontSize: 22 }}>
-            {created ? "Dataset from a folder" : built || (count ?? 0) > 0 ? "Verified Hermes conversations" : "Datasets"}
+            {created ? "Dataset from a folder" : selD && !built && !collected ? selD.name : built || (count ?? 0) > 0 ? "Verified Hermes conversations" : "Datasets"}
           </h1>
           {built && <span className="mono fl-faint" style={{ fontSize: 11.5 }}>sha256 {shortHex(built.sha256, 10, 6)}</span>}
         </div>
@@ -218,7 +284,20 @@ export function DatasetsView({ state, fl, toast, go, folder }: DatasetsViewProps
           ))}
         </div>
         {pane === "overview" &&
-          (created ? (
+          (collected ? (
+            <>
+              <KV
+                rows={[
+                  { k: "Dataset", v: collected.version ? <span className="mono">{`${collected.version.dataset} v${collected.version.version}`}</span> : "unchanged" },
+                  { k: "Pages fetched", v: collected.pagesFetched.toLocaleString("en-US"), mono: true },
+                  ...(collected.version ? [{ k: "Rows in this version", v: collected.version.rows.toLocaleString("en-US"), mono: true }] : []),
+                ]}
+              />
+              <span className="fl-muted" style={{ fontSize: 12.5 }} data-testid="ds-collect-summary">
+                {runForAgent(collected)}
+              </span>
+            </>
+          ) : created ? (
             <>
               <KV
                 rows={[
@@ -252,7 +331,7 @@ export function DatasetsView({ state, fl, toast, go, folder }: DatasetsViewProps
                   { k: "SHA-256", v: <span className="mono">{built.sha256}</span> },
                 ]}
               />
-              <Note>This build keeps one version per build. A version chain arrives with dataset versions.</Note>
+              <Note>A training set from Hermes conversations is kept one per build. Datasets built from a folder or a site keep a version chain.</Note>
               <div style={{ display: "flex", gap: 8 }}>
                 <button type="button" className="btn btn-ghost" onClick={() => go("groups/rounds")}>
                   Offer to rounds
@@ -263,24 +342,42 @@ export function DatasetsView({ state, fl, toast, go, folder }: DatasetsViewProps
             <p className="fl-muted" style={{ margin: 0, fontSize: 13 }}>
               {count} training set{count === 1 ? " is" : "s are"} assembled on this device. Build again to see a set's rows and hash here.
             </p>
-          ) : (
+          ) : selD ? null : (
             <p className="fl-muted" style={{ margin: 0, fontSize: 13 }}>
               No datasets yet. Build a dataset to start.
             </p>
           ))}
         {pane === "clean" && (
-          <Card testid="clean-unavailable">
-            <b style={{ fontWeight: 500, fontSize: 13 }}>Cleaning with Hermes is not in this build</b>
+          <Card testid="clean-hermes">
+            <b style={{ fontWeight: 500, fontSize: 13 }}>Clean with Hermes</b>
             <span className="fl-muted" style={{ fontSize: 12.5 }}>
-              When it is, Hermes proposes each change as a diff you accept or reject, and accepting saves a new version while keeping the old one.
+              Ask Hermes to clean a version. Hermes shows each change as a diff you accept or reject, and accepting saves a new version while keeping the old one.
             </span>
           </Card>
         )}
+        {pane === "overview" && selD && <VersionChain d={selD} />}
+        {pane === "clean" &&
+          (selD ? (
+            <CleanPane
+              ds={ds}
+              d={selD}
+              toast={toast}
+              onApplied={(v) => {
+                void loadLib(v.dataset);
+              }}
+            />
+          ) : libErr ? (
+            <Note>The dataset store could not be read, so there is nothing to clean: {libErr}</Note>
+          ) : lib === null ? (
+            <span className="fl-muted" style={{ fontSize: 13 }}>Reading the datasets on this device.</span>
+          ) : (
+            <Note>Build a dataset first: cleaning works on a dataset's newest version, from a folder or a site.</Note>
+          ))}
         {pane === "publish" && (
-          <Card testid="publish-unavailable">
+          <Card testid="publish-hermes">
             <b style={{ fontWeight: 500, fontSize: 13 }}>DatasetRegistry: {registry}</b>
             <span className="fl-muted" style={{ fontSize: 12.5 }}>
-              Publishing uploads a version with its license and privacy label and records it on DatasetRegistry. The local PII scan that must pass first is not in this build, so there is no publish button. You can't unpublish a CID once others pin it.
+              Ask Hermes to publish a version. First this app checks every source's license and scans exactly those rows for private information; any problem stops it, with the reason. Publishing uploads the version with its license and privacy label and pins it, and the DatasetRegistry record opens in your wallet to sign where this network has DatasetRegistry. You can't unpublish a CID once others pin it.
             </span>
           </Card>
         )}
@@ -368,11 +465,7 @@ export function DatasetsView({ state, fl, toast, go, folder }: DatasetsViewProps
                 {buildErr}
               </p>
             )}
-            {build === "scrape" && (
-              <div role="alert" className="fl-card" style={{ padding: "10px 12px", borderColor: "var(--danger)", background: "var(--danger-bg)", fontSize: 12.5 }}>
-                <b style={{ fontWeight: 600 }}>Collecting from a site is not in this build.</b> When it is, a site whose robots.txt disallows collection, or that states no license, is refused, and Hermes will not collect it.
-              </div>
-            )}
+            {build === "scrape" && <SiteSource io={sio} toast={toast} onDone={onCollected} />}
             {build === "traj" && (
               <>
                 <span style={{ fontSize: 13 }}>Use verified Hermes conversations from this device. Training on them needs your consent, which is off by default.</span>
@@ -384,9 +477,9 @@ export function DatasetsView({ state, fl, toast, go, folder }: DatasetsViewProps
             <button type="button" className="btn btn-ghost" onClick={() => setBuild(null)}>
               Cancel
             </button>
-            <button type="button" className="btn btn-primary" data-testid="ds-build" disabled={buildOff} onClick={() => void (build === "files" ? buildFromFolder(false) : doBuild())}>
+            {build !== "scrape" && <button type="button" className="btn btn-primary" data-testid="ds-build" disabled={buildOff} onClick={() => void (build === "files" ? buildFromFolder(false) : doBuild())}>
               Build locally
-            </button>
+            </button>}
           </div>
         </ModalDialog>
       )}

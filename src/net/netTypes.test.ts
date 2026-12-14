@@ -59,11 +59,12 @@ describe("L7-WP01 link vocabulary", () => {
     expect(Object.keys(LINK_SECURITY)).toContain(ns.meshLinkSecurity);
     expect(["localapi", "cli", "none"]).toContain(ns.tailscaleVia);
     expect(sorted(Object.keys(ns.tailscale))).toEqual(["peers", "selfHost", "selfIps", "state", "version"]);
-    expect(sorted(Object.keys(ns.mesh))).toEqual(["note", "on", "signedOff", "source"]);
+    expect(sorted(Object.keys(ns.mesh))).toEqual(["listenAddrs", "note", "on", "privateOnly", "signedOff", "source"]);
     expect(sorted(Object.keys(ns.warp))).toEqual(["ips", "present"]);
   });
 
   it("the suite id matches the one core pins", () => {
-    expect(fixture.pqSuite).toBe("X25519MLKEM768-HKDF-SHA384-AES256GCM");
+    // L9 INTERFACE link_pq (frozen 2026-11-30): the suite is pq-inner/1 (/citrate/pq-inner/1.0.0).
+    expect(fixture.pqSuite).toBe("pq-inner/1");
   });
 });

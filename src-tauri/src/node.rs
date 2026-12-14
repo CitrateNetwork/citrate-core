@@ -193,6 +193,59 @@ fn node_validator_registry_value() -> &'static str {
 ///     would need a 99,000 window.
 const NODE_DAG_PRUNE_RETAIN_ENV: &str = "CITRATE_DAG_PRUNE_RETAIN";
 
+/// The node's log filter. The node (citrate-chain `node/src/logging.rs`) builds its tracing
+/// `EnvFilter` from `RUST_LOG` when it is set, and from `info` when it is not.
+const NODE_LOG_ENV: &str = "RUST_LOG";
+
+/// The node's own filter when `RUST_LOG` is unset (citrate-chain `LogConfig::default`, `info`,
+/// no module levels; Core sets no `LOG_FORMAT`).
+const NODE_LOG_DEFAULT: &str = "info";
+
+/// The tracing target of the TOK1B settlement notices: the module path of citrate-chain
+/// `core/execution/src/executor/mergeset.rs` (crate `citrate-execution`, `executor::mergeset`),
+/// checked at the shipped node rev db6981ac.
+const NODE_LOG_QUIET_TARGET: &str = "citrate_execution::executor::mergeset";
+
+/// Owner decision 2026-12-13 (0.6.1, no node rebuild): while TOK1B producers are unbound
+/// (runbook J2) the 0.6.0 node logs `TOK1B settlement @ <h>: proposer <key> has no payee (...)`
+/// as a WARN on every block (a canary sync: 301k lines, 165 MB over 22.5k blocks). This
+/// directive keeps only ERROR from that one module. It also hides that module's other events,
+/// none of them an ERROR at db6981ac: the INFO "recorded the genesis hash" and the WARNs for a
+/// genesis-hash recorder without code or a panicked recordGenesisHash call, a coinbase that is
+/// not the operator owner, no payee resolved, a non-staker coinbase or a codeless coinbase
+/// (legacy settlement), REVM value semantics inactive, and a payout call that reverted or
+/// panicked. In every one of those cases the share stays in the pool, which is consensus and
+/// unchanged; only the log line is dropped. Every other target keeps its WARN and ERROR. The
+/// node fix (citrate-chain#660, WARN once per proposer) ships with the next node update, and
+/// this directive can go with it.
+const NODE_LOG_QUIET_DIRECTIVE: &str = "citrate_execution::executor::mergeset=error";
+
+/// The `RUST_LOG` the node is spawned with, given the member's own `RUST_LOG` (Core's
+/// environment, which the child would otherwise inherit).
+///
+/// - Unset or blank: the node's default (`info`) plus [`NODE_LOG_QUIET_DIRECTIVE`].
+/// - Set: the member's value with [`NODE_LOG_QUIET_DIRECTIVE`] appended. EnvFilter applies the
+///   most specific target, so the directive wins over a broader one the member sets (`debug`,
+///   `citrate_execution=debug`).
+/// - Set and naming [`NODE_LOG_QUIET_TARGET`] itself (`...::mergeset=warn`, or the bare target):
+///   the member's value as it is. A member who names that exact target asked for its lines.
+fn node_log_env(member: Option<&str>) -> (String, String) {
+    let value = match member.map(str::trim).filter(|v| !v.is_empty()) {
+        None => format!("{NODE_LOG_DEFAULT},{NODE_LOG_QUIET_DIRECTIVE}"),
+        Some(v) if names_log_target(v, NODE_LOG_QUIET_TARGET) => v.to_string(),
+        Some(v) => format!("{v},{NODE_LOG_QUIET_DIRECTIVE}"),
+    };
+    (NODE_LOG_ENV.to_string(), value)
+}
+
+/// Whether an EnvFilter string has a directive for exactly `target` (`target`, or `target=level`).
+fn names_log_target(filter: &str, target: &str) -> bool {
+    filter
+        .split(',')
+        .map(|d| d.trim().split('=').next().unwrap_or_default().trim())
+        .any(|t| t == target)
+}
+
 /// CONSENSUS-CRITICAL: the consensus env the node is spawned with on `network`.
 ///
 /// `CITRATE_BLOCK_V2` always (v2 execute-on-receive, as the fleet runs). The validator overrides
@@ -1115,6 +1168,8 @@ impl NodeManager {
             // the real fix.
             ("NO_COLOR".to_string(), "1".to_string()),
             ("CLICOLOR".to_string(), "0".to_string()),
+            // 0.6.1: drop the per-block TOK1B "has no payee" WARN (see NODE_LOG_QUIET_DIRECTIVE).
+            node_log_env(std::env::var(NODE_LOG_ENV).ok().as_deref()),
         ];
         spec.env
             .extend(node_consensus_env(self.network.as_ref().ok()));

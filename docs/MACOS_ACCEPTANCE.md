@@ -31,6 +31,15 @@ first launch, quit leaves nothing."
 Only a `full` run with `overall: pass` is G1 evidence: the verdict says so in `g1_evidence`.
 `inspect` and `verify` passing is useful (it proves the bytes and the signatures) but is not the gate.
 
+**Unsigned smoke (`--unsigned-smoke`, full mode only; LQ-WP15, lead decision 2026-11-30).** For the
+unsigned DMG of a `release.yml` dry run on pre-release CI. It runs every `full` check except the
+signing ones: `sign.*`, `gatekeeper.spctl`, `gatekeeper.quarantined` and `notarization.staple` are
+reported as `skip`, and so is `sidecar.digests` when every bad row is a code digest that differs
+from its pin (a dry run rebuilds the sidecars on the runner; a missing or unreadable sidecar still
+fails). The best result is `pass-unsigned-smoke`, never `pass`, and `g1_evidence` is always false.
+It takes no `--team-id`. **It is not the release check**: the signed `full` run of a release run's
+DMG (release.yml job `acceptance-macos`) stays the gate.
+
 **Sidecar digests.** Tauri re-signs each sidecar with the Developer ID, so a sidecar in the app
 never has the sha256 of its pin. The harness compares a signature-independent code digest
 instead: sha256 of the Mach-O bytes before the signature, with the three size fields that depend
@@ -190,6 +199,13 @@ dispatch. A dispatch with `dmg_url` and `dmg_sha256` also runs the harness again
 chosen mode (default `full`) on a fresh GitHub-hosted runner, with the pinned bytes fetched as in
 step 4. Whether a GitHub-hosted run counts for `g1-macos` instead of a physical test machine is the
 owner's call; step 6 is manual either way.
+
+`release.yml` calls it twice (LQ-WP15). In a release run, job `acceptance-macos` runs `full` on the
+signed DMG the macOS job uploaded (`citrate-core-macos-arm64-<tag>`). In a dry run, job
+`acceptance-macos-smoke` runs `--unsigned-smoke` on the dry run's unsigned DMG
+(`citrate-core-macos-arm64-unsigned-<tag>`, kept one day): no environment, no secret, labelled
+"UNSIGNED SMOKE (not the release check)". The workflow refuses the smoke on any other artifact and
+full mode on the unsigned one; dispatch has no smoke input.
 
 Timeouts: `MACOS_ACC_LAUNCH_TIMEOUT` (s, default 240), `MACOS_ACC_RESTART_TIMEOUT` (120),
 `MACOS_ACC_QUIT_TIMEOUT` (60), `MACOS_ACC_SETTLE_SECS` (15).

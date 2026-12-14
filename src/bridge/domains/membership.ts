@@ -12,6 +12,13 @@
 export interface GrantStatus {
   attributedStakeWei: string;
   /**
+   * `VALIDATOR_STAKE_REQUIREMENT()` on the vault, read in the same grant-status read: the
+   * threshold `attributedStakeWei` must meet (wei, decimal string). Read, never held in the app
+   * (TOK1B X8, SALT SUPPLY SCALE). null = the read failed; absent = an older backend. Both fail
+   * closed: the grant is not shown as settled.
+   */
+  stakeRequirementWei?: string | null;
+  /**
    * `MembershipStakeVault.attributedPrincipal(member)`. M-2 replaced
    * `attributedShares` (a pool share count) with raw bonded principal —
    * there are no shares under bonding.

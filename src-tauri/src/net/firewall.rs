@@ -133,7 +133,8 @@ pub(crate) const PORTS: [PortEntry; 4] = [
     PortEntry {
         program: Program::Node,
         port: PortSpec::One(30303),
-        protos: &[Proto::Tcp, Proto::Udp],
+        // TCP only: the node's UDP use is an outbound STUN probe from an ephemeral port.
+        protos: &[Proto::Tcp],
         why: "Chain sync with other nodes.",
     },
     PortEntry {
@@ -555,13 +556,16 @@ fn steps(os: Os, program: &str, port: PortSpec, proto: Proto) -> Vec<String> {
             "Leave Public networks unticked: your machines reach each other over your home or office network or your tailnet.".to_string(),
         ],
         Os::Linux => vec![
+            // Scoped to one interface (Codex review of #1074): a whole private range on every
+            // interface would also admit other routed networks and CGNAT traffic that is not the
+            // member's tailnet, and the node and IPFS listen on every interface.
             format!(
-                "If you use ufw, allow it from your own local network only, for example: sudo ufw allow from 192.168.0.0/16 to any port {} proto {}",
+                "If you use ufw, allow it on your local network only, for example: sudo ufw allow in on <your network interface, e.g. eth0> from <your local network, e.g. 192.168.1.0/24> to any port {} proto {}",
                 port.ufw(),
                 proto_name(proto)
             ),
             format!(
-                "And from your tailnet if you use Tailscale: sudo ufw allow from 100.64.0.0/10 to any port {} proto {}",
+                "And from your tailnet if you use Tailscale: sudo ufw allow in on tailscale0 to any port {} proto {}",
                 port.ufw(),
                 proto_name(proto)
             ),

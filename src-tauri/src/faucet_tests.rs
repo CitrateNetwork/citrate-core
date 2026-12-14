@@ -198,6 +198,7 @@ fn gate_order_disabled_wallet_deploy_need_window() {
         granted_at_ms: 0,
         window_ms: MEMBER_WINDOW_MS,
         max_per_window: 1,
+        until_ms: None,
     });
     assert_eq!(
         gate(&book, WALLET, true, 0, 10, 0),
@@ -210,6 +211,7 @@ fn gate_order_disabled_wallet_deploy_need_window() {
         granted_at_ms: 0,
         window_ms: MEMBER_WINDOW_MS,
         max_per_window: 1,
+        until_ms: None,
     });
     assert_eq!(gate(&book, WALLET, false, 0, 10, 0), Gate::NoPendingDeploy);
     assert_eq!(
@@ -804,6 +806,7 @@ fn faucet_record_kinds_follow_the_sidecar_rules() {
         granted_at_ms: 1,
         window_ms: MEMBER_WINDOW_MS,
         max_per_window: 1,
+        until_ms: None,
     };
     let mut ev = budget_granted_event(&b);
     crate::hic_records::validate(&ev).expect("grant");
@@ -1152,4 +1155,378 @@ fn e2e_faucet_binary_drips_once_then_both_sides_report_the_next_time() {
         .map(|r| r.event.outcome.unwrap_or_default())
         .collect();
     assert_eq!(topups, vec!["completed".to_string(), "failed".to_string()]);
+}
+
+// ------------------------------------------------------------------ L2-WP17: inside the envelope
+//
+// An HIC-2 envelope with `faucet: true` turns the faucet budget on as part of the same member
+// confirmation (one decision, two records), and revoking it turns the budget off. Every faucet
+// rule stays: the request path below is the same `request` the Settings budget uses.
+
+mod envelope {
+    use super::*;
+    use crate::lanes::l2::envelope_faucet::{grant_envelope, revoke_envelope, FaucetLink};
+    use crate::lanes::l2::hic::envelope::{EnvelopeTerms, GrantedRoot};
+    use crate::lanes::l2::hic::envelope_store::EnvelopeStore;
+    use crate::lanes::l2::hic::store::ChangeRecorder;
+    use crate::provider_fixtures_tests::MemKeyring;
+
+    const NOW: u64 = 1_800_000_000_000;
+    const WORK: &str = "/home/m/work";
+
+    /// Accepts every envelope record (the outbox kinds are L0's seam; the store tests cover them).
+    struct Accept;
+    impl ChangeRecorder for Accept {
+        fn record(&self, _: crate::hic_records::HicEvent, _: u64) -> Result<(), String> {
+            Ok(())
+        }
+    }
+
+    fn grants() -> Vec<GrantedRoot> {
+        vec![GrantedRoot {
+            root: std::path::PathBuf::from(WORK),
+            write: true,
+        }]
+    }
+
+    fn terms(faucet: bool) -> EnvelopeTerms {
+        let mut classes = vec!["DevnetDeploy".to_string()];
+        if faucet {
+            classes.push("FaucetRequest".into());
+        }
+        EnvelopeTerms {
+            action_classes: classes,
+            scope_roots: vec![format!("{WORK}/lemon")],
+            max_ops: 5,
+            max_wall_ms: 60_000,
+            expires_at_ms: NOW + HOUR_MS,
+            model_spend_micro_usd: 0,
+            faucet,
+        }
+    }
+
+    fn envelopes(dir: &TempDir) -> EnvelopeStore {
+        EnvelopeStore::open(dir.path().join("agent"), Arc::new(MemKeyring::default()))
+    }
+
+    fn link(store: &FaucetStore) -> FaucetLink<'_> {
+        FaucetLink {
+            store,
+            decisions: rec(),
+            wallet: WALLET,
+        }
+    }
+
+    #[test]
+    fn envelope_with_faucet_grants_faucet_budget_once() {
+        let (d, store) = temp_store();
+        let env = envelopes(&d);
+        let e = grant_envelope(
+            &env,
+            &terms(true),
+            None,
+            &grants(),
+            0,
+            NOW,
+            &Accept,
+            Some(link(&store)),
+        )
+        .expect("granted");
+        assert!(e.faucet);
+        let b = store.load().expect("load").budget.expect("faucet on");
+        assert_eq!((b.wallet.as_str(), b.granted_at_ms), (WALLET, NOW));
+        // A new envelope (it replaces the default) does not grant the budget a second time.
+        grant_envelope(
+            &env,
+            &terms(true),
+            None,
+            &grants(),
+            0,
+            NOW + 5,
+            &Accept,
+            Some(link(&store)),
+        )
+        .expect("again");
+        assert_eq!(
+            store
+                .load()
+                .expect("load")
+                .budget
+                .expect("on")
+                .granted_at_ms,
+            NOW
+        );
+        // Without the faucet switch the faucet is not touched.
+        let (d2, store2) = temp_store();
+        grant_envelope(
+            &envelopes(&d2),
+            &terms(false),
+            None,
+            &grants(),
+            0,
+            NOW,
+            &Accept,
+            Some(link(&store2)),
+        )
+        .expect("granted");
+        assert!(store2.load().expect("load").budget.is_none());
+    }
+
+    #[test]
+    fn envelope_revoke_revokes_faucet_budget() {
+        let (d, store) = temp_store();
+        let env = envelopes(&d);
+        let e = grant_envelope(
+            &env,
+            &terms(true),
+            None,
+            &grants(),
+            0,
+            NOW,
+            &Accept,
+            Some(link(&store)),
+        )
+        .expect("granted");
+        revoke_envelope(&env, &e.id, NOW + 1, &Accept, Some(link(&store))).expect("revoked");
+        assert!(
+            store.load().expect("load").budget.is_none(),
+            "the faucet is off with it"
+        );
+        assert!(env.list(NOW + 2).expect("list").is_empty());
+    }
+
+    #[test]
+    fn an_envelope_that_is_not_granted_leaves_the_faucet_as_it_was() {
+        let (d, store) = temp_store();
+        let mut bad = terms(true);
+        bad.scope_roots = vec!["/etc".into()];
+        assert!(grant_envelope(
+            &envelopes(&d),
+            &bad,
+            None,
+            &grants(),
+            0,
+            NOW,
+            &Accept,
+            Some(link(&store))
+        )
+        .is_err());
+        assert!(
+            store.load().expect("load").budget.is_none(),
+            "put back: off"
+        );
+        // A faucet the member already turned on in Settings stays on.
+        granted(&store);
+        assert!(grant_envelope(
+            &envelopes(&d),
+            &bad,
+            None,
+            &grants(),
+            0,
+            NOW,
+            &Accept,
+            Some(link(&store))
+        )
+        .is_err());
+        assert!(store.load().expect("load").budget.is_some(), "put back: on");
+        // An envelope with the faucet switch needs the member's wallet.
+        let (d3, _s) = temp_store();
+        let err = grant_envelope(
+            &envelopes(&d3),
+            &terms(true),
+            None,
+            &grants(),
+            0,
+            NOW,
+            &Accept,
+            None,
+        )
+        .expect_err("no wallet");
+        assert!(err.contains("wallet"), "{err}");
+    }
+
+    #[test]
+    fn faucet_rules_unchanged_inside_envelope() {
+        let (d, store) = temp_store();
+        grant_envelope(
+            &envelopes(&d),
+            &terms(true),
+            None,
+            &grants(),
+            0,
+            NOW,
+            &Accept,
+            Some(link(&store)),
+        )
+        .expect("granted");
+        // No READY deploy: refused, nothing sent.
+        let http = Script::posting(Ok((200, sent_body())));
+        let h = hash(0x31);
+        let mut c = ctx(&h, NOW + 5_000);
+        c.deploy_ready = false;
+        let r = request(&store, rec(), &http, &POOR, &c).expect("answer");
+        assert_eq!(r.gate, Gate::NoPendingDeploy);
+        assert_eq!(http.post_count(), 0);
+        // Balance already enough: not needed, nothing sent.
+        let rich = Chain {
+            balance: u128::MAX,
+            gas_price: 1_000_000_000,
+        };
+        let r =
+            request(&store, rec(), &http, &rich, &ctx(&hash(0x31), NOW + 5_000)).expect("answer");
+        assert!(matches!(r.gate, Gate::NotNeeded { .. }), "{:?}", r.gate);
+        assert_eq!(http.post_count(), 0);
+        // One drip, then the 24 h window holds: the second ask in the window sends nothing.
+        let r = request(&store, rec(), &http, &POOR, &ctx(&hash(0x31), NOW + 5_000)).expect("sent");
+        assert_eq!(r.outcome, Some(Outcome::Sent));
+        let r =
+            request(&store, rec(), &http, &POOR, &ctx(&hash(0x31), NOW + 6_000)).expect("answer");
+        assert_ne!(r.outcome, Some(Outcome::Sent));
+        assert_eq!(
+            http.post_count(),
+            1,
+            "no retry loop: one POST in the window"
+        );
+        // A different wallet than the one the envelope's confirmation named is refused.
+        let mut other = ctx(&h, NOW + 7_000);
+        other.wallet = OTHER;
+        let r = request(&store, rec(), &http, &POOR, &other).expect("answer");
+        assert!(matches!(r.gate, Gate::WalletChanged { .. }), "{:?}", r.gate);
+        assert_eq!(http.post_count(), 1);
+    }
+    /// Reviewer-J (#1303): a budget an envelope turned on ends when the envelope does. Past the
+    /// envelope's expiry the gate is off, nothing is sent, Settings shows it off, and revoking
+    /// the (expired) envelope removes the budget.
+    #[test]
+    fn an_expired_faucet_envelope_leaves_no_faucet_budget() {
+        let (d, store) = temp_store();
+        let env = envelopes(&d);
+        let e = grant_envelope(
+            &env,
+            &terms(true),
+            None,
+            &grants(),
+            0,
+            NOW,
+            &Accept,
+            Some(link(&store)),
+        )
+        .expect("granted");
+        let book = store.load().expect("load");
+        assert_eq!(
+            book.budget.as_ref().and_then(|b| b.until_ms),
+            Some(NOW + HOUR_MS),
+            "the budget carries the envelope's end"
+        );
+        // Inside the envelope the budget is live.
+        assert_eq!(gate(&book, WALLET, true, 0, 10, NOW + HOUR_MS - 1), Gate::Go);
+        let after = NOW + HOUR_MS + 1;
+        assert_eq!(gate(&book, WALLET, true, 0, 10, after), Gate::Disabled);
+        assert_eq!(gate(&book, WALLET, true, 0, 10, NOW + HOUR_MS), Gate::Disabled);
+        let http = Script::posting(Ok((200, sent_body())));
+        let r = request(&store, rec(), &http, &POOR, &ctx(&hash(0x31), after)).expect("answer");
+        assert_eq!(r.gate, Gate::Disabled);
+        assert_eq!(http.post_count(), 0, "no drip after the envelope ended");
+        let st = status(&store, &http, BASE, Ok(WALLET.to_string()), after);
+        assert!(!st.enabled, "Settings shows the faucet off once the envelope ended");
+        // Revoking the expired envelope still finds it and turns the budget off.
+        revoke_envelope(&env, &e.id, after, &Accept, Some(link(&store))).expect("revoked");
+        assert!(store.load().expect("load").budget.is_none());
+        // A later envelope with the faucet turns it on again, bound to its own end.
+        let mut t2 = terms(true);
+        t2.expires_at_ms = after + HOUR_MS;
+        grant_envelope(&env, &t2, None, &grants(), 0, after, &Accept, Some(link(&store)))
+            .expect("granted again");
+        assert_eq!(
+            store.load().expect("load").budget.and_then(|b| b.until_ms),
+            Some(after + HOUR_MS)
+        );
+    }
+
+    /// An expired envelope the store has already dropped leaves no record of it, so the revoke
+    /// cannot name it; the lapsed budget it turned on is removed anyway.
+    #[test]
+    fn a_dropped_expired_envelope_still_leaves_no_faucet_budget() {
+        let (d, store) = temp_store();
+        let env = envelopes(&d);
+        let e = grant_envelope(
+            &env,
+            &terms(true),
+            None,
+            &grants(),
+            0,
+            NOW,
+            &Accept,
+            Some(link(&store)),
+        )
+        .expect("granted");
+        let after = NOW + HOUR_MS + 1;
+        // Another write (a session envelope without the faucet) drops the expired default.
+        let mut other = terms(false);
+        other.expires_at_ms = after + HOUR_MS;
+        grant_envelope(&env, &other, Some("s1"), &grants(), 0, after, &Accept, Some(link(&store)))
+            .expect("session envelope");
+        assert!(revoke_envelope(&env, &e.id, after, &Accept, Some(link(&store))).is_err());
+        assert!(
+            store.load().expect("load").budget.is_none(),
+            "a lapsed envelope budget is removed even when its envelope is gone"
+        );
+    }
+
+    /// Reviewer-J (#1303): revoking only adds control, so when the envelope store cannot be read
+    /// the faucet budget is turned off anyway (fail closed), and the error still comes back.
+    #[test]
+    fn revoke_turns_the_faucet_off_when_the_envelope_store_cannot_be_read() {
+        let (d, store) = temp_store();
+        let env = envelopes(&d);
+        let e = grant_envelope(
+            &env,
+            &terms(true),
+            None,
+            &grants(),
+            0,
+            NOW,
+            &Accept,
+            Some(link(&store)),
+        )
+        .expect("granted");
+        std::fs::write(env.file(), b"{\"v\":1,\"doc\":\"{}\",\"mac\":\"00\"}").expect("damage");
+        assert!(env.list(NOW + 1).is_err(), "the store does not verify");
+        let err = revoke_envelope(&env, &e.id, NOW + 1, &Accept, Some(link(&store)))
+            .expect_err("the store error comes back");
+        assert!(err.contains("faucet"), "the member is told the faucet is off: {err}");
+        assert!(
+            store.load().expect("load").budget.is_none(),
+            "fail closed: the faucet is off"
+        );
+        // Even a budget the member turned on in Settings: the store cannot say it is not this
+        // envelope's.
+        granted(&store);
+        assert!(revoke_envelope(&env, &e.id, NOW + 2, &Accept, Some(link(&store))).is_err());
+        assert!(store.load().expect("load").budget.is_none());
+    }
+
+    /// The member's own Settings grant is theirs: an envelope neither grants it twice nor ends
+    /// it, so revoking the envelope leaves it on (the module doc's rule, now on both sides).
+    #[test]
+    fn a_settings_faucet_budget_outlives_an_envelope_revoke() {
+        let (d, store) = temp_store();
+        granted(&store);
+        let env = envelopes(&d);
+        let e = grant_envelope(
+            &env,
+            &terms(true),
+            None,
+            &grants(),
+            0,
+            NOW,
+            &Accept,
+            Some(link(&store)),
+        )
+        .expect("granted");
+        let before = store.load().expect("load").budget.expect("on");
+        assert_eq!(before.until_ms, None, "the Settings grant has no end");
+        revoke_envelope(&env, &e.id, NOW + 1, &Accept, Some(link(&store))).expect("revoked");
+        assert_eq!(store.load().expect("load").budget, Some(before));
+    }
 }

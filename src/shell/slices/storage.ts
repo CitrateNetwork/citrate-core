@@ -96,11 +96,11 @@ export async function refreshPins(): Promise<void> {
   }
 }
 
-/** Add a local file (by path) to IPFS, then refresh the list so it appears. */
+/** Add a local file (by path) to IPFS, sealed to this device, then refresh the list. */
 export async function addFile(path: string): Promise<void> {
   storageSlice.set({ adding: true, error: null });
   try {
-    await bridge.storage.add(path);
+    await bridge.storage.add(path, { private: true });
     storageSlice.set({ adding: false });
     await refreshPins();
   } catch (e) {

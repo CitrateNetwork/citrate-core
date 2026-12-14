@@ -39,6 +39,33 @@ pub const MAX_CONVERSATIONS: u32 = 10_000;
 
 /// The privacy sentence, identical to `src/fl/Matches.tsx` `PRIVACY_SENTENCE`.
 pub const PRIVACY_SENTENCE: &str = "Model updates can reveal some information about the data they were trained on. Only the signed update leaves this machine.";
+/// SEC6-03: who receives the update: the operator the verified round list names (the profile's
+/// `flCoordinator.operator`). True whether or not the coordinator is behind Cloudflare.
+pub fn recipients_sentence(operator: &str) -> String {
+    format!("Your signed update goes to {operator}, which runs this round's coordinator. While {operator} serves it through Cloudflare, Cloudflare carries that connection.")
+}
+/// SEC6-03: who can download the result. Today the coordinator serves every accepted round's
+/// merged result to anyone; when group results are limited to the group's roster (SEC6-02), the
+/// group wording changes with it.
+pub const PUBLISHED_SENTENCE: &str =
+    "When the round is accepted, its merged result is published and anyone can download it.";
+/// SEC6-03 / SEC6-05: Citrate's code seals updates and sweeps hourly while running once
+/// 30 days have passed since round close (`delta_vault.rs`, `RETENTION_SECS`, compute-pool #69).
+/// Other operators control their own retention; do not attribute Citrate's policy to them.
+pub fn retention_sentence(operator: &str) -> String {
+    if operator == "Citrate" {
+        "Citrate's coordinator is configured to keep your update sealed and, while running, check hourly for deletion once 30 days have passed since the round closed.".into()
+    } else {
+        format!("{operator} is responsible for its coordinator's storage and deletion of your update. Citrate has not verified this operator's retention period; ask {operator} before joining.")
+    }
+}
+/// SEC6-03 (last item): the join file binds the member's wallet to this computer's training key
+/// (L8-WP05/WP11d), and the operator who builds the roster sees both.
+pub fn link_sentence(operator: &str) -> String {
+    format!(
+        "Taking part links your wallet to this computer's training key, and {operator} sees both."
+    )
+}
 /// The required dark payouts words (`src/fl/networkState.ts` `PAYOUTS_DARK`).
 pub const PAYOUTS_DARK: &str = "Payouts open after the security review";
 
@@ -66,6 +93,8 @@ pub struct TogetherChoice {
 #[serde(rename_all = "camelCase")]
 pub struct ReviewedRound {
     pub round_id: String,
+    /// Who runs the coordinator, from the verified round list (`flCoordinator.operator`).
+    pub operator: String,
     pub title: String,
     pub data_class: String,
     pub base_model_sha256: String,
@@ -76,9 +105,10 @@ pub struct ReviewedRound {
 }
 
 impl ReviewedRound {
-    fn of(e: &RoundCatalogEntry) -> Self {
+    fn of(e: &RoundCatalogEntry, operator: &str) -> Self {
         Self {
             round_id: e.round_id.to_ascii_lowercase(),
+            operator: operator.to_string(),
             title: e.title.clone(),
             data_class: e.data_class.clone(),
             base_model_sha256: e.base_model_sha256.to_ascii_lowercase(),
@@ -173,8 +203,12 @@ pub fn plan_words(r: &ReviewedRound, d: &DataChoice, s: ShareLevel) -> Vec<Strin
         data_words(d),
         "It stays on this computer.".into(),
         PRIVACY_SENTENCE.into(),
+        recipients_sentence(&r.operator),
+        PUBLISHED_SENTENCE.into(),
+        retention_sentence(&r.operator),
+        link_sentence(&r.operator),
         share_words(s).into(),
-        "Stop at any time from Train together. Stopping removes your consent for this round at once, stops the training and deletes this round's copy of the data.".into(),
+        "Stop at any time from Train together. Stopping removes your consent for this round at once, stops the training and deletes this round's copy of the data. An update already sent cannot be recalled.".into(),
         format!("{PAYOUTS_DARK}."),
     ]
 }
@@ -185,6 +219,14 @@ pub fn consent_hash(r: &ReviewedRound, d: &DataChoice, s: ShareLevel, words: &[S
     // serde_json's map is ordered by key (no preserve_order feature), so this is canonical.
     let bytes = serde_json::to_vec(&v).unwrap_or_default();
     format!("0x{}", hex::encode(Sha256::digest(bytes)))
+}
+
+/// The operator a listed round list names ("" when the list is not listed; `find` refuses then).
+fn operator_of(rounds: &TogetherRounds) -> &str {
+    match rounds {
+        TogetherRounds::Listed { operator, .. } => operator,
+        _ => "",
+    }
 }
 
 fn find<'a>(rounds: &'a TogetherRounds, round_id: &str) -> Result<&'a RoundCatalogEntry, String> {
@@ -228,7 +270,7 @@ pub fn build_plan(
         return Err("that round has closed".into());
     }
     check_data(&choice.data)?;
-    let round = ReviewedRound::of(e);
+    let round = ReviewedRound::of(e, operator_of(rounds));
     let words = plan_words(&round, &choice.data, choice.share);
     let consent_hash = consent_hash(&round, &choice.data, choice.share, &words);
     Ok(TogetherPlan {
@@ -266,7 +308,7 @@ pub fn apply(
         return Err(format!("this plan is more than 15 minutes old; {again}"));
     }
     let e = find(fresh, &plan.round.round_id).map_err(|why| format!("{why} now; {again}"))?;
-    let now_round = ReviewedRound::of(e);
+    let now_round = ReviewedRound::of(e, operator_of(fresh));
     if e.closes_at <= now {
         return Err("that round has closed".into());
     }

@@ -14,6 +14,7 @@ One directory per citrate-chain rev Core ships or considers, named by its first 
 |---|---|---|
 | `source-fingerprint.json` | LQ-WP06, `scripts/ci/lq/consensus-source-fingerprint.py` | which consensus source (class A) and node source (class A plus B) the rev is, independent of git_sha |
 | `agreement-<arch>.json` | LQ-WP07, `lq / chain-agreement` | a node built from the rev agrees with r1007 block hashes to a stated height |
+| `windows-smoke.json` | the Windows smoke of `release-windows.yml` for this rev (LQ-WP21 addition to the layout) | `{rev, genesisHash, run}`: the Windows node built from this rev saw the r1007 genesis; `run` is the Actions run. `agreement-macos-aarch64.json` is the macOS hosted leg of `agreement-<arch>.json` (LQ-WP07 part 2) |
 | `bench.md`, `bench.json`, `runs/` | LQ-WP08, the Rule 6 benchmark ratchet | throughput and latency against the base rev, within the thresholds; `runs/` is the raw citrate-bench output plus the host's `progress.txt`, `sha256.txt`, `toolchain.txt`, `host_spec.txt` and `DONE`, which `bench-ratchet.py check` re-hashes and re-parses into the record (session, arm, signers and round from each key-file path; fresh signer addresses and sample transactions unique across records) |
 
 Every file is a record of a run. A value is never typed in by hand; each JSON names the command
@@ -129,3 +130,21 @@ only the rev (and the generated comment that repeats it) changes, the check acce
 commit. The embedded `src-tauri/addresses/40204.json` is bound to the canonical copy by the `ci`
 job's `network profile` step (`scripts/check-network-profile.sh --release` regenerates it from
 `40204.canonical.json` and fails on any difference); both scripts are class C.
+
+## One node rev on every OS (LQ-WP21)
+
+```
+node scripts/ci/lq/reconverge.mjs pins --components release/components.json --package package.json
+node scripts/ci/lq/reconverge.mjs evidence --dir release/evidence/chain --head <node rev> --base <cut rev>
+```
+
+- `pins`: every `source.target_revs` entry is TRACKED before 0.6.0 and fails from 0.6.0 (pre-releases
+  included). `scripts/ci/lq/reconverge.test.mjs` runs it on the committed files, so the version bump
+  turns CI red while a per-target rev is left.
+- `evidence`: the head rev's dir must hold `source-fingerprint.json` (rules fingerprint equal to the
+  cut's, taken against that cut), `agreement-x86_64.json`, `agreement-aarch64.json`,
+  `agreement-macos-aarch64.json`, `windows-smoke.json` and a passing `bench.json` (cut vs head). Each
+  missing or wrong record is named.
+- State on 2026-11-30 for 72c8e029 (tree-identical to the Windows 98c513ec) vs the cut 68434069:
+  source fingerprint and bench present and passing; the three agreement legs and the Windows smoke
+  are missing.

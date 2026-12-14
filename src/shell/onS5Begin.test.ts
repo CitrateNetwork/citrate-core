@@ -15,13 +15,14 @@
 // drive the poll cadence with fake timers (mirrors onS3Pay.test.ts).
 import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
 
-const REQUIREMENT_WEI = (32000n * 10n ** 18n).toString();
+const REQUIREMENT_WEI = FIXTURE_REQUIREMENT_WEI;
 
 // The evolving on-chain grant the mocked bridge returns. Tests flip `current` to
 // model the grant landing on-chain.
 const grantState = {
-  current: { attributedStakeWei: "0", attributedSharesWei: "0", hasSbt: false } as {
+  current: { attributedStakeWei: "0", stakeRequirementWei: FIXTURE_REQUIREMENT_WEI, attributedSharesWei: "0", hasSbt: false } as {
     attributedStakeWei: string;
+    stakeRequirementWei: string;
     attributedSharesWei: string;
     hasSbt: boolean;
   },
@@ -77,6 +78,7 @@ vi.mock("../bridge/mode", () => ({
 }));
 
 import { Store } from "./store";
+import { FIXTURE_REQUIREMENT_WEI } from "./__fixtures__/grantRequirement";
 
 async function flush(): Promise<void> {
   await Promise.resolve();
@@ -98,7 +100,7 @@ describe("onS5Begin (tauri) — settles S5 ONLY on the REAL on-chain grant", () 
     vi.useFakeTimers();
     grantStatusMock.mockClear();
     userinfoMock.mockClear();
-    grantState.current = { attributedStakeWei: "0", attributedSharesWei: "0", hasSbt: false };
+    grantState.current = { attributedStakeWei: "0", stakeRequirementWei: FIXTURE_REQUIREMENT_WEI, attributedSharesWei: "0", hasSbt: false };
     userinfoState.current = { ...userinfoState.current, tier: "pilot", expiresAt: "2999-01-01" };
   });
   afterEach(() => {
@@ -110,7 +112,7 @@ describe("onS5Begin (tauri) — settles S5 ONLY on the REAL on-chain grant", () 
     await signInPaid(store);
     // Grant is NOT on-chain (0 stake, no SBT) — even though the entitlement is
     // paid+active. S5 must not settle.
-    grantState.current = { attributedStakeWei: "0", attributedSharesWei: "0", hasSbt: false };
+    grantState.current = { attributedStakeWei: "0", stakeRequirementWei: FIXTURE_REQUIREMENT_WEI, attributedSharesWei: "0", hasSbt: false };
 
     store.onS5Begin();
     // Run through the verify animation into settling.
@@ -133,7 +135,7 @@ describe("onS5Begin (tauri) — settles S5 ONLY on the REAL on-chain grant", () 
   it("POSITIVE: grantStatus granted + sbt + paid entitlement → S5 settles with hasGrant/hasSbt true", async () => {
     const store = new Store();
     await signInPaid(store);
-    grantState.current = { attributedStakeWei: "0", attributedSharesWei: "0", hasSbt: false };
+    grantState.current = { attributedStakeWei: "0", stakeRequirementWei: FIXTURE_REQUIREMENT_WEI, attributedSharesWei: "0", hasSbt: false };
 
     store.onS5Begin();
     await vi.advanceTimersByTimeAsync(3400);
@@ -146,7 +148,7 @@ describe("onS5Begin (tauri) — settles S5 ONLY on the REAL on-chain grant", () 
     expect(store.state.hasGrant).toBe(false);
 
     // The grant lands on-chain: attributedStake >= requirement + SBT minted.
-    grantState.current = { attributedStakeWei: REQUIREMENT_WEI, attributedSharesWei: REQUIREMENT_WEI, hasSbt: true };
+    grantState.current = { attributedStakeWei: REQUIREMENT_WEI, stakeRequirementWei: FIXTURE_REQUIREMENT_WEI, attributedSharesWei: REQUIREMENT_WEI, hasSbt: true };
     await vi.advanceTimersByTimeAsync(5000);
     await flush();
 
@@ -166,7 +168,7 @@ describe("onS5Begin (tauri) — settles S5 ONLY on the REAL on-chain grant", () 
     userinfoState.current = { ...userinfoState.current, tier: "public" } as never;
     await signInPaid(store);
     // The grant IS definitively on-chain: attributed stake >= requirement + SBT.
-    grantState.current = { attributedStakeWei: REQUIREMENT_WEI, attributedSharesWei: REQUIREMENT_WEI, hasSbt: true };
+    grantState.current = { attributedStakeWei: REQUIREMENT_WEI, stakeRequirementWei: FIXTURE_REQUIREMENT_WEI, attributedSharesWei: REQUIREMENT_WEI, hasSbt: true };
 
     store.onS5Begin();
     await vi.advanceTimersByTimeAsync(3400);

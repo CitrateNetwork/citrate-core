@@ -136,15 +136,18 @@ describe("inbox model", () => {
   });
 
   it("read_state_is_kept_on_this_device_ids_only", async () => {
+    // L3-WP15b: still ids only, now kept for the same signed-in identity (opaque subject).
     const m = await load();
+    m.scopeInboxToIdentity("sub:member-a");
     m.pushItems("mentions", [item("mentions", "m", { kind: "mention", title: "Ada: see the round", route: "groups/chat" })]);
     m.markRead("mentions:m");
     const saved = localStorage.getItem("citrate-core.v60.l3.inbox") ?? "";
-    expect(JSON.parse(saved)).toEqual({ readIds: ["mentions:m"] });
+    expect(JSON.parse(saved)).toEqual({ readIds: ["mentions:m"], identityScope: "sub:member-a" });
     // No title, detail or other content is written to storage (privacy).
     expect(saved).not.toContain("Ada");
     vi.resetModules();
     const again = await load();
+    again.scopeInboxToIdentity("sub:member-a");
     again.pushItems("mentions", [item("mentions", "m", { kind: "mention", route: "groups/chat" })]);
     expect(again.inboxItems()[0].read).toBe(true);
   });

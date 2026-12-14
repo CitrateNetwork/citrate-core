@@ -1064,6 +1064,21 @@ describe("workflow wiring (tripwires)", () => {
     expect(rec).toMatch(/^permissions: \{\}$/m);
     expect(rec).not.toMatch(/\$\{\{[^}]*(body|title|head_ref|display_title|head_commit)[^}]*\}\}/);
   });
+  it("the record commit is made through the GitHub API, so main's required signatures accept it", () => {
+    // #1552 (2026-12-03): the record PR's `git commit` by github-actions[bot] is unsigned, and
+    // main requires signed commits, so no record PR could ever enter the merge queue. A commit
+    // created through the REST git data API with the workflow token is signed by GitHub.
+    const rec = fs.readFileSync(path.join(repo, ".github/workflows/lq-ratchet-record.yml"), "utf8");
+    expect(rec).not.toMatch(/^\s*git commit\b/m);
+    expect(rec).not.toMatch(/^\s*(if ! )?git push\b/m);
+    expect(rec).toMatch(/repos\/\$GITHUB_REPOSITORY\/git\/blobs/);
+    expect(rec).toMatch(/repos\/\$GITHUB_REPOSITORY\/git\/trees/);
+    expect(rec).toMatch(/repos\/\$GITHUB_REPOSITORY\/git\/commits/);
+    expect(rec).toMatch(/repos\/\$GITHUB_REPOSITORY\/git\/refs/);
+    // The parent is the measured commit, and the message keeps its DCO sign-off.
+    expect(rec).toMatch(/parents\[\]=\$MEASURED_SHA/);
+    expect(rec).toMatch(/Signed-off-by: github-actions\[bot\]/);
+  });
 });
 
 // Review of #790 (round 5), reproduced: (1) a committed floor of false, 0 or "" passed the

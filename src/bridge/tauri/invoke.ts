@@ -45,6 +45,7 @@ const UNBOUNDED = new Set<string>([
   "node_mcp_decide", // HUP-S4.2: an approved MCP transaction signs, broadcasts and polls its receipt (up to ~60s)
   "media_intake_put", // L4-WP18: hashes a picked file of any size, seals a copy up to 512 MB
   "media_intake_get", // L4-WP18: opens a sealed blob of up to 512 MB
+  "media_pick", // L4-WP18e: the OS file picker opened from Rust waits on the member
 ]);
 
 /** HUP-S0.2 — commands that are long but BOUNDED Rust-side get a deadline just above that bound, so

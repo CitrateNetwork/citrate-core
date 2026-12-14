@@ -34,6 +34,7 @@ function deps(over: Partial<AutostartDeps> = {}): AutostartDeps & { log: string[
       return null;
     }),
     running: () => false,
+    starting: () => false,
     wait: vi.fn(async (ms: number) => {
       log.push(`wait ${ms}`);
     }),
@@ -113,6 +114,15 @@ describe("L1-WP08 Hermes auto-start", () => {
     });
     expect(await autostartHermes(d)).toBe("started");
     expect(d.start).toHaveBeenCalledTimes(1);
+    expect(d.notify).not.toHaveBeenCalled();
+  });
+
+  it("a start still in flight from a tap after the last try is left to it, with no notice (reviewer-H on #1339)", async () => {
+    const d = deps({
+      start: vi.fn(async () => "the app already has Hermes starting or running"),
+      starting: () => true,
+    });
+    expect(await autostartHermes(d)).toBe("left_to_member_start");
     expect(d.notify).not.toHaveBeenCalled();
   });
 

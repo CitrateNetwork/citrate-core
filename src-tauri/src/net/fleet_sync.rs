@@ -20,6 +20,7 @@
 
 // L7-WP07 part d: `cluster::autofill_peers` asks the daemon to dial `autofill_addrs` after a
 // group join. The bundled daemon serves AddPeers from cluster e2d2449 (L7-WP22 pins it).
+// `match_tailnet` is read by `net_machines` (L7-WP08c).
 
 use std::net::IpAddr;
 
@@ -41,6 +42,8 @@ pub(crate) struct LinkedPeer {
     pub ip: IpAddr,
     /// The PeerId its mesh runs under (from its DeviceLink).
     pub peer: PeerId,
+    /// Whether Tailscale reports the peer online.
+    pub online: bool,
 }
 
 /// The tailnet, sorted into the member's linked machines and everything else.
@@ -81,6 +84,7 @@ pub(crate) fn match_tailnet(
                 host: p.host_name.clone(),
                 ip: at,
                 peer,
+                online: p.online,
             })
         });
         match found {

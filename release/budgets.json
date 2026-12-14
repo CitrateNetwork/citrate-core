@@ -9,16 +9,22 @@
     "Raising a budget is a reviewed change: say why in the PR and update baselineBytes when a new release ships.",
     "2026-10-06 (owner decision): the macOS bundle ships the BGE embedding GGUF (~219 MB, Hermes keyed embedding retrieval on every OS) and the embedded knowledge corpus. Raised: dmg 700 MB, app.tar.gz 710 MB, app 1.2 GB, resources/models 725 MB, resources/knowledge-corpus 250 MB. Re-measure at the v0.5.0 build (D2), record measuredBytes, then tighten.",
     "2026-11-30 (LQ-WP16, pending owner sign-off): the shipped 0.5.9 app was already over two rows (bin/citrate 100.4%, bin/citrate-core 122.2%), so every release.yml dry run failed its size gate. Measured from the shipped 0.5.9 updater asset (release059Bytes on every macOS row); the two over rows and the unbudgeted resources/_up_ row are re-set to that measurement + 10%, rounded up to the next MB (the component rule). baselineBytes is unchanged on every row. measured060 records the 0.6.0 dry run 46339567053. See release/README.md.",
-    "2026-11-30 (LQ-WP16, pending owner sign-off): Linux is gated from 0.6.0. linux-x86_64 and linux-aarch64 appimage and deb = the shipped 0.5.9 package (feed latest.json, downloads/updater/v0.5.9/) + 5%, rounded up to the next 5 MB (the artifact rule); release059Bytes and release059Sha256 record what was measured."
+    "2026-11-30 (LQ-WP16, pending owner sign-off): Linux is gated from 0.6.0. linux-x86_64 and linux-aarch64 appimage and deb = the shipped 0.5.9 package (feed latest.json, downloads/updater/v0.5.9/) + 5%, rounded up to the next 5 MB (the artifact rule); release059Bytes and release059Sha256 record what was measured.",
+    "2026-12-12 (ACP-061, pending owner sign-off): Core 0.6.1 bundles goose (goose-acp 16-24 MB), Codex (the codex CLI 287-300 MB plus Node 113-125 MB to run the codex-acp adapter) and codex-acp's 2.4 MB entry. The four new macOS component rows are the upstream files' measured size + 10%, rounded up to the next MB (the component rule). Package rows are NOT raised here: a raise needs a new measurement (checkRaises), and no 0.6.1 package exists yet. Estimate (0.5.9/0.6.0 measurements + the added files; gzip -9 for the compressed packages): macOS app 1,237,344,498 (over 1,200,000,000), dmg about 582 MB and app.tar.gz about 586 MB (inside), Linux x86_64 AppImage about 891 MB and deb about 824 MB, Linux aarch64 AppImage about 871 MB and deb about 807 MB (all over). The first 0.6.1 dry run measures them and the raises land with that measurement (acp061Estimate on each row).",
+    "2026-12-14 (0.6.1 RC1): the macOS rows the ACP-061 agents grew are raised from the 0.6.1 RC1 release.yml dry run's measurement (run 49184589312 at core 0caa45ac, the size gate that failed on exactly these three): macos-aarch64/dmg 789.3 MB -> 870 MB (+10%, next 5 MB, the artifact rule), components macos-aarch64/app 1.47 GB -> 1.62 GB (+10%, next 5 MB, as #1713 set it) and macos-aarch64/resources/licenses 1,108,086 B -> 1.3 MB (+10%, next 0.1 MB). macos-aarch64/app.tar.gz was not built in that run, so it is not raised here; it is measured at the next RC. Owner decision 2026-12-13, as #1713 for Linux."
   ],
   "version": 1,
   "artifacts": {
     "macos-aarch64/dmg": {
-      "maxBytes": 700000000,
+      "maxBytes": 870000000,
       "baselineBytes": 431684435,
       "source": "local 0.5.0-line bundle-lite build 2026-10-04 (core hup/m2-core + this branch); budget pending owner sign-off; v0.4.2 shipped asset was 394,782,331",
-      "measuredBytes": 420878903,
-      "measured": "local bundle-lite build 2026-10-04 after the L14 prep (core hup/n7-size-licence-release-prep @ b81a39d: llama runtime pruned to llama-server's dependency closure, Hermes sidecar (runtime hup/n6-everyday-monitor @ 45fceda) strip -x, third-party notices bundled); maxBytes unchanged, budget pending owner sign-off"
+      "measuredBytes": 789300000,
+      "measured": "0.6.1 RC1 release.yml dry run, https://github.com/CitrateNetwork/citrate-core/actions/runs/49184589312 (core 0caa45ac4a24be2fd4f97a8680bb4e764f8fa15b), size gate: 789.3 MB, 112.8% of 700000000 (size-budget prints 0.1 MB, so the exact bytes are 789,250,000 to 789,349,999; measuredBytes is the printed value). The ACP-061 agents (codex 287.0 MB, agent-node 113.0 MB, goose-acp 16.4 MB uncompressed) are the growth.",
+      "measuredPrepBytes": 420878903,
+      "measuredPrep": "local bundle-lite build 2026-10-04 after the L14 prep (core hup/n7-size-licence-release-prep @ b81a39d: llama runtime pruned to llama-server's dependency closure, Hermes sidecar (runtime hup/n6-everyday-monitor @ 45fceda) strip -x, third-party notices bundled); maxBytes unchanged, budget pending owner sign-off",
+      "acp061Estimate": "2026-12-12 (ACP-061): measuredBytes 420878903 + the compressed upstream archives = about 582457122, inside maxBytes 700000000.",
+      "raisedBecause": "Owner decision 2026-12-13 (ACP-061, 0.6.1 beta): raise to the real 0.6.1 sizes + about 10% (the decision #1713 applied to Linux); measured by the 0.6.1 RC1 release.yml dry run at 0caa45ac. 789.3 MB + 10% = 868.2 MB, next 5 MB = 870 MB. Was 700000000."
     },
     "macos-aarch64/app.tar.gz": {
       "maxBytes": 710000000,
@@ -26,35 +32,52 @@
       "source": "local 0.5.0-line bundle-lite build 2026-10-04 (core hup/m2-core + this branch); budget pending owner sign-off; estimate: tar -czf of the .app (built without the updater key); v0.4.2 shipped asset was 366,205,330",
       "measuredBytes": 424350415,
       "measured": "local bundle-lite build 2026-10-04 after the L14 prep (core hup/n7-size-licence-release-prep @ b81a39d: llama runtime pruned to llama-server's dependency closure, Hermes sidecar (runtime hup/n6-everyday-monitor @ 45fceda) strip -x, third-party notices bundled); maxBytes unchanged, budget pending owner sign-off; estimate: tar -czf of the signed .app (no updater key)",
-      "release059Bytes": 626028993
+      "release059Bytes": 626028993,
+      "acp061Estimate": "2026-12-12 (ACP-061): measuredBytes 424350415 + the compressed upstream archives = about 585928634, inside maxBytes 710000000."
     },
     "linux-x86_64/appimage": {
-      "maxBytes": 755000000,
+      "maxBytes": 985000000,
       "baselineBytes": 716204536,
       "source": "shipped 0.5.9 package Citrate-Core-linux-x86_64.AppImage (https://citrate-cdn.nyc3.cdn.digitaloceanspaces.com/downloads/updater/v0.5.9/Citrate-Core-linux-x86_64.AppImage, from the feed's latest.json), measured 2026-11-30; budget = +5%, next 5 MB (LQ-WP16, pending owner sign-off)",
       "release059Bytes": 716204536,
-      "release059Sha256": "c90a228dfcb7368500a6b0a5db92835082750c9a4b7fcb5d1511bddf8b029f54"
+      "release059Sha256": "c90a228dfcb7368500a6b0a5db92835082750c9a4b7fcb5d1511bddf8b029f54",
+      "acp061Estimate": "2026-12-12 (ACP-061): release059Bytes 716204536 + 175058107 (gzip -9 of codex, bin/node and goose-acp, plus the codex-acp tarball) = about 891262643, over maxBytes 755000000. Raised to this + 10%, next 5 MB (owner decision 2026-12-13), until the 0.6.1 dry run measures the package.",
+      "measuredBytes": 891262643,
+      "measured": "ESTIMATE, not a package measurement: the acp061Estimate above (ACP-061, 2026-12-12). To be replaced by the 0.6.1 release.yml dry run's measured bytes.",
+      "raisedBecause": "Owner decision 2026-12-13 (ACP-061, 0.6.1 beta): raise the Linux package and combined-app limits to the real 0.6.1 sizes + about 10%; until the 0.6.1 dry run measures them, the acp061Estimate + 10%, next 5 MB, so the size gate does not block the dry run. Replace measuredBytes/measured with the dry run's numbers and re-set maxBytes then."
     },
     "linux-x86_64/deb": {
-      "maxBytes": 685000000,
+      "maxBytes": 910000000,
       "baselineBytes": 648739340,
       "source": "shipped 0.5.9 package Citrate-Core-linux-x86_64.deb (https://citrate-cdn.nyc3.cdn.digitaloceanspaces.com/downloads/updater/v0.5.9/Citrate-Core-linux-x86_64.deb, from the feed's latest.json), measured 2026-11-30; budget = +5%, next 5 MB (LQ-WP16, pending owner sign-off)",
       "release059Bytes": 648739340,
-      "release059Sha256": "9b0fc89f196fa3dad4fb390f1ccd4683e7622338a1e692486c2c57f5b0031aad"
+      "release059Sha256": "9b0fc89f196fa3dad4fb390f1ccd4683e7622338a1e692486c2c57f5b0031aad",
+      "acp061Estimate": "2026-12-12 (ACP-061): release059Bytes 648739340 + 175058107 (gzip -9 of codex, bin/node and goose-acp, plus the codex-acp tarball) = about 823797447, over maxBytes 685000000. Raised to this + 10%, next 5 MB (owner decision 2026-12-13), until the 0.6.1 dry run measures the package.",
+      "measuredBytes": 823797447,
+      "measured": "ESTIMATE, not a package measurement: the acp061Estimate above (ACP-061, 2026-12-12). To be replaced by the 0.6.1 release.yml dry run's measured bytes.",
+      "raisedBecause": "Owner decision 2026-12-13 (ACP-061, 0.6.1 beta): raise the Linux package and combined-app limits to the real 0.6.1 sizes + about 10%; until the 0.6.1 dry run measures them, the acp061Estimate + 10%, next 5 MB, so the size gate does not block the dry run. Replace measuredBytes/measured with the dry run's numbers and re-set maxBytes then."
     },
     "linux-aarch64/appimage": {
-      "maxBytes": 730000000,
+      "maxBytes": 960000000,
       "baselineBytes": 694397448,
       "source": "shipped 0.5.9 package Citrate-Core-linux-aarch64.AppImage (https://citrate-cdn.nyc3.cdn.digitaloceanspaces.com/downloads/updater/v0.5.9/Citrate-Core-linux-aarch64.AppImage, from the feed's latest.json), measured 2026-11-30; budget = +5%, next 5 MB (LQ-WP16, pending owner sign-off)",
       "release059Bytes": 694397448,
-      "release059Sha256": "8d7e5bb3d04b6a52cf6db0e33ab5acac627606beff49872ff7f51af3d06e5eb3"
+      "release059Sha256": "8d7e5bb3d04b6a52cf6db0e33ab5acac627606beff49872ff7f51af3d06e5eb3",
+      "acp061Estimate": "2026-12-12 (ACP-061): release059Bytes 694397448 + 176171958 (gzip -9 of codex, bin/node and goose-acp, plus the codex-acp tarball) = about 870569406, over maxBytes 730000000. Raised to this + 10%, next 5 MB (owner decision 2026-12-13), until the 0.6.1 dry run measures the package.",
+      "measuredBytes": 870569406,
+      "measured": "ESTIMATE, not a package measurement: the acp061Estimate above (ACP-061, 2026-12-12). To be replaced by the 0.6.1 release.yml dry run's measured bytes.",
+      "raisedBecause": "Owner decision 2026-12-13 (ACP-061, 0.6.1 beta): raise the Linux package and combined-app limits to the real 0.6.1 sizes + about 10%; until the 0.6.1 dry run measures them, the acp061Estimate + 10%, next 5 MB, so the size gate does not block the dry run. Replace measuredBytes/measured with the dry run's numbers and re-set maxBytes then."
     },
     "linux-aarch64/deb": {
-      "maxBytes": 665000000,
+      "maxBytes": 890000000,
       "baselineBytes": 630852828,
       "source": "shipped 0.5.9 package Citrate-Core-linux-aarch64.deb (https://citrate-cdn.nyc3.cdn.digitaloceanspaces.com/downloads/updater/v0.5.9/Citrate-Core-linux-aarch64.deb, from the feed's latest.json), measured 2026-11-30; budget = +5%, next 5 MB (LQ-WP16, pending owner sign-off)",
       "release059Bytes": 630852828,
-      "release059Sha256": "b09279560b175c33c67e7742ffb424836cbe5ef2a8d77e4e696cf817305dd59c"
+      "release059Sha256": "b09279560b175c33c67e7742ffb424836cbe5ef2a8d77e4e696cf817305dd59c",
+      "acp061Estimate": "2026-12-12 (ACP-061): release059Bytes 630852828 + 176171958 (gzip -9 of codex, bin/node and goose-acp, plus the codex-acp tarball) = about 807024786, over maxBytes 665000000. Raised to this + 10%, next 5 MB (owner decision 2026-12-13), until the 0.6.1 dry run measures the package.",
+      "measuredBytes": 807024786,
+      "measured": "ESTIMATE, not a package measurement: the acp061Estimate above (ACP-061, 2026-12-12). To be replaced by the 0.6.1 release.yml dry run's measured bytes.",
+      "raisedBecause": "Owner decision 2026-12-13 (ACP-061, 0.6.1 beta): raise the Linux package and combined-app limits to the real 0.6.1 sizes + about 10%; until the 0.6.1 dry run measures them, the acp061Estimate + 10%, next 5 MB, so the size gate does not block the dry run. Replace measuredBytes/measured with the dry run's numbers and re-set maxBytes then."
     },
     "windows-x86_64/msi": {
       "maxBytes": null,
@@ -75,20 +98,24 @@
       "measured060": "59.0 MB (0.6.0 line: release.yml dry run 46339567053 (job 141587758748, b0bd9cf6, bundle-lite, unsigned) size table; the dry run rebuilds the node on the runner)"
     },
     "macos-aarch64/bin/citrate-core": {
-      "maxBytes": 54000000,
+      "maxBytes": 61000000,
       "baselineBytes": 35851840,
       "source": "local 0.5.0-line bundle-lite build 2026-10-04 (core hup/m2-core + this branch); budget pending owner sign-off",
-      "measuredBytes": 38834896,
-      "measured": "local bundle-lite build 2026-10-04 after the L14 prep (core hup/n7-size-licence-release-prep @ b81a39d: llama runtime pruned to llama-server's dependency closure, Hermes sidecar (runtime hup/n6-everyday-monitor @ 45fceda) strip -x, third-party notices bundled); maxBytes unchanged, budget pending owner sign-off; the app binary grew with the forward merge (97.1% of its budget)",
+      "measuredBytes": 54550000,
+      "measured": "2026-11-30 (0.6.0-qa.1): release.yml dry run 46400432957 at d312370e (bundle-lite, unsigned) size table, bin/citrate-core 54.5 MB (101.0% of 54,000,000); measuredBytes is the upper end of that one-decimal value (the dry run prints no exact byte count). Before: 38,834,896 bytes, local bundle-lite build 2026-10-04 after the L14 prep",
       "release059Bytes": 48888816,
       "raised": "2026-11-30 LQ-WP16 (pending owner sign-off): 40,000,000 -> 54,000,000 = release059Bytes 48,888,816 + 10%, next MB. The app binary grew from 38.8 MB (2026-10-04) to 48.9 MB in shipped 0.5.9 (0.5.x features) and 51.9 MB on the 0.6.0 line (96% of the new budget).",
-      "measured060": "51.9 MB (0.6.0 line: release.yml dry run 46339567053 (job 141587758748, b0bd9cf6, bundle-lite, unsigned) size table)"
+      "measured060": "51.9 MB (0.6.0 line: release.yml dry run 46339567053 (job 141587758748, b0bd9cf6, bundle-lite, unsigned) size table)",
+      "raisedBecause": "L0-WP21p (lead decision pending; owner sign-off pending): the app binary grew on the 0.6.0 line from 51.9 MB (46339567053, b0bd9cf6) to 53.8 MB (46375606934, 57da5f15) to 54.5 MB (46400432957, d312370e), over the LQ-WP16 budget of 54,000,000, so the macOS dry run fails its size gate and uploads no DMG. 54,000,000 -> 61,000,000 = measuredBytes 54,550,000 + 10%, next MB (the component rule); baselineBytes unchanged"
     },
     "macos-aarch64/bin/cluster-daemon": {
-      "maxBytes": 6000000,
+      "maxBytes": 7000000,
       "baselineBytes": 4658544,
       "source": "local v0.4.2 build 2026-09-30",
-      "release059Bytes": 4980656
+      "release059Bytes": 4980656,
+      "measuredBytes": 6077120,
+      "measured": "2026-11-30: the pinned macOS asset cluster-daemon-aarch64-apple-darwin-6d91ee6ebb1b on runtime-deps (6,077,120 bytes, sidecar-pins run 46334644390); the release.yml dry run 46375606934 @57da5f15 rebuilt it on the runner at 6.1 MB (101.3% of the old budget)",
+      "raisedBecause": "L0-WP21i (pending owner sign-off): cluster-daemon moved from the 0.5.9 rev to 6d91ee6e (L7-WP22), which is over the 6,000,000 budget, so every macOS dry run failed its size gate. 6,000,000 -> 7,000,000 = measuredBytes 6,077,120 + 10%, next MB (the component rule); baselineBytes unchanged"
     },
     "macos-aarch64/bin/comms-member-daemon": {
       "maxBytes": 13000000,
@@ -154,12 +181,15 @@
       "release059Bytes": 99828131
     },
     "macos-aarch64/resources/licenses": {
-      "maxBytes": 1000000,
+      "maxBytes": 1300000,
       "baselineBytes": 142493,
       "source": "g3-licence third-party licence texts (src-tauri/licenses), measured 2026-10-04",
-      "measuredBytes": 798515,
-      "measured": "local bundle-lite build 2026-10-04 after the L14 prep (core hup/n7-size-licence-release-prep @ b81a39d: llama runtime pruned to llama-server's dependency closure, Hermes sidecar (runtime hup/n6-everyday-monitor @ 45fceda) strip -x, third-party notices bundled); maxBytes unchanged, budget pending owner sign-off; now includes THIRD-PARTY-NOTICES.txt (656,022 bytes)",
-      "release059Bytes": 889021
+      "measuredBytes": 1108086,
+      "measured": "0.6.1 RC1 release.yml dry run, https://github.com/CitrateNetwork/citrate-core/actions/runs/49184589312: 1.1 MB, 110.8% of 1000000; exact bytes = the sum of src-tauri/licenses (24 files) at core 0caa45ac4a24be2fd4f97a8680bb4e764f8fa15b, 1,108,086 B. Growth: the goose, Codex, Node and codex-acp licence texts (#1713).",
+      "measuredPrepBytes": 798515,
+      "measuredPrep": "local bundle-lite build 2026-10-04 after the L14 prep (core hup/n7-size-licence-release-prep @ b81a39d: llama runtime pruned to llama-server's dependency closure, Hermes sidecar (runtime hup/n6-everyday-monitor @ 45fceda) strip -x, third-party notices bundled); maxBytes unchanged, budget pending owner sign-off; now includes THIRD-PARTY-NOTICES.txt (656,022 bytes)",
+      "release059Bytes": 889021,
+      "raisedBecause": "Owner decision 2026-12-13 (ACP-061, 0.6.1 beta): raise to the real 0.6.1 sizes + about 10% (the decision #1713 applied to Linux); measured by the 0.6.1 RC1 release.yml dry run at 0caa45ac. 1,108,086 B + 10% = 1,218,895 B, next 0.1 MB = 1.3 MB. Was 1000000."
     },
     "macos-aarch64/resources/icon.icns": {
       "maxBytes": 1000000,
@@ -194,12 +224,44 @@
       "release059Bytes": 8121595
     },
     "macos-aarch64/app": {
-      "maxBytes": 1200000000,
+      "maxBytes": 1620000000,
       "baselineBytes": 852410676,
       "source": "local 0.5.0-line bundle-lite build 2026-10-04 (core hup/m2-core + this branch); budget pending owner sign-off",
-      "measuredBytes": 818552274,
-      "measured": "local bundle-lite build 2026-10-04 after the L14 prep (core hup/n7-size-licence-release-prep @ b81a39d: llama runtime pruned to llama-server's dependency closure, Hermes sidecar (runtime hup/n6-everyday-monitor @ 45fceda) strip -x, third-party notices bundled); maxBytes unchanged, budget pending owner sign-off",
-      "release059Bytes": 1052160194
+      "release059Bytes": 1052160194,
+      "acp061Estimate": "2026-12-12 (ACP-061): measuredBytes 818,552,274 + the four new rows (418,792,224 bytes) = 1,237,344,498, over maxBytes 1,200,000,000. Raised to this + 10%, next 5 MB (owner decision 2026-12-13), until the 0.6.1 dry run measures the app.",
+      "measuredPrepBytes": 818552274,
+      "measuredPrep": "local bundle-lite build 2026-10-04 after the L14 prep (core hup/n7-size-licence-release-prep @ b81a39d: llama runtime pruned to llama-server's dependency closure, Hermes sidecar (runtime hup/n6-everyday-monitor @ 45fceda) strip -x, third-party notices bundled); maxBytes unchanged, budget pending owner sign-off",
+      "measuredBytes": 1470105000,
+      "measured": "0.6.1 RC1 release.yml dry run, https://github.com/CitrateNetwork/citrate-core/actions/runs/49184589312 (core 0caa45ac4a24be2fd4f97a8680bb4e764f8fa15b), size gate: 1.47 GB, 107.7% of 1365000000 (size-budget prints 0.01 GB and 0.1%, so the exact bytes are 1,470,036,750 to 1,470,173,250; measuredBytes is the 107.7% point). Replaces the ACP-061 estimate (acp061Estimate).",
+      "raisedBecause": "Owner decision 2026-12-13 (ACP-061, 0.6.1 beta): raise to the real 0.6.1 sizes + about 10% (the decision #1713 applied); measured by the 0.6.1 RC1 release.yml dry run at 0caa45ac. 1,470,105,000 B + 10% = 1,617,115,500 B (1,617,190,575 at the top of the range), next 5 MB = 1,620,000,000. Was 1365000000 (the estimate + 10%)."
+    },
+    "macos-aarch64/bin/goose-acp": {
+      "maxBytes": 19000000,
+      "baselineBytes": 16369376,
+      "source": "goose-acp v1.63.0 aarch64-apple-darwin upstream binary (release/components.json goose-acp), measured 2026-12-12 on citrate-core-linux-build before Core's re-sign (the Developer ID signature adds a few kB); pending owner sign-off; ACP-061 (Core 0.6.1, owner L1-Q2 fallback): bundled goose-acp, codex CLI and Node for codex-acp.",
+      "measuredBytes": 16369376,
+      "measured": "goose-acp v1.63.0 aarch64-apple-darwin upstream binary (release/components.json goose-acp), measured 2026-12-12 on citrate-core-linux-build before Core's re-sign (the Developer ID signature adds a few kB); pending owner sign-off; ACP-061 (Core 0.6.1, owner L1-Q2 fallback): bundled goose-acp, codex CLI and Node for codex-acp."
+    },
+    "macos-aarch64/bin/codex": {
+      "maxBytes": 316000000,
+      "baselineBytes": 286956688,
+      "source": "codex rust-v0.177.3 aarch64-apple-darwin upstream binary (release/components.json codex-cli), measured 2026-12-12 before Core's re-sign; pending owner sign-off; ACP-061 (Core 0.6.1, owner L1-Q2 fallback): bundled goose-acp, codex CLI and Node for codex-acp.",
+      "measuredBytes": 286956688,
+      "measured": "codex rust-v0.177.3 aarch64-apple-darwin upstream binary (release/components.json codex-cli), measured 2026-12-12 before Core's re-sign; pending owner sign-off; ACP-061 (Core 0.6.1, owner L1-Q2 fallback): bundled goose-acp, codex CLI and Node for codex-acp."
+    },
+    "macos-aarch64/bin/agent-node": {
+      "maxBytes": 125000000,
+      "baselineBytes": 113024160,
+      "source": "Node.js v22.23.5 darwin-arm64 bin/node (release/components.json agent-node), measured 2026-12-12 before Core's re-sign; pending owner sign-off; ACP-061 (Core 0.6.1, owner L1-Q2 fallback): bundled goose-acp, codex CLI and Node for codex-acp.",
+      "measuredBytes": 113024160,
+      "measured": "Node.js v22.23.5 darwin-arm64 bin/node (release/components.json agent-node), measured 2026-12-12 before Core's re-sign; pending owner sign-off; ACP-061 (Core 0.6.1, owner L1-Q2 fallback): bundled goose-acp, codex CLI and Node for codex-acp."
+    },
+    "macos-aarch64/resources/agents": {
+      "maxBytes": 3000000,
+      "baselineBytes": 2443000,
+      "source": "codex-acp 2.14.1 dist/index.js (2,439,080 bytes) + its LICENSE + Core's preload, about 2.44 MB, 2026-12-12; pending owner sign-off; ACP-061 (Core 0.6.1, owner L1-Q2 fallback): bundled goose-acp, codex CLI and Node for codex-acp.",
+      "measuredBytes": 2443000,
+      "measured": "codex-acp 2.14.1 dist/index.js (2,439,080 bytes) + its LICENSE + Core's preload, about 2.44 MB, 2026-12-12; pending owner sign-off; ACP-061 (Core 0.6.1, owner L1-Q2 fallback): bundled goose-acp, codex CLI and Node for codex-acp."
     }
   }
 }

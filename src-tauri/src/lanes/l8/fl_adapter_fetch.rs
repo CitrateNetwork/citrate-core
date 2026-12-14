@@ -30,12 +30,12 @@
 //! deleted, so no unverified byte is ever at a path the loader reads. Nothing here loads an
 //! adapter: the eval gate (`fl_adapter_gate`, L5's intake) still decides that.
 //!
-//! The HTTP read, the `fl_adapter_fetch` command and the `fl://adapter-ready` offer to L5
-//! (`lora_adapter_offer`, not on main yet) come next (WP14b); this slice is the verifier and the
-//! store they call. Until then nothing outside the tests calls it, hence the `dead_code`
-//! allowance below, which WP14b removes.
-
-#![cfg_attr(not(test), allow(dead_code))]
+//! **The command** (`fl_adapter_fetch`, L8-WP14b): the round's entry from the signed list read
+//! now, or the entry this computer saw while it was listed (`fl_round_detail::SeenRounds`; an
+//! accepted round has usually closed); `getRound` on the profile's pinned ledger; [`plan_fetch`]
+//! before any request to the coordinator; then `GET /v1/rounds/{id}/adapter`, its two headers
+//! checked by [`check_served`] before the body is read, and [`store_adapter`]. The
+//! `fl://adapter-ready` offer to L5 (`lora_adapter_offer`, not on main yet) is the next slice.
 
 use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
@@ -291,6 +291,139 @@ fn write_checked<R: Read>(
     }
     f.sync_all().map_err(io)?;
     Ok(())
+}
+
+/// What the coordinator serves at `GET /v1/rounds/{id}/adapter`: its two headers and the body.
+pub struct ServedAdapter {
+    /// `x-citrate-sha256`.
+    pub sha256: String,
+    /// `x-citrate-record-digest`.
+    pub record_digest: String,
+    pub body: Box<dyn Read + Send>,
+}
+
+/// The adapter download. A trait so the decision is testable offline.
+pub trait AdapterHttp {
+    fn get_adapter(&self, base: &str, round_id: &str) -> Result<ServedAdapter, String>;
+}
+
+/// What [`fetch_adapter`] decides from.
+pub struct FetchInputs<'a> {
+    pub rounds: super::fl_together::TogetherRounds,
+    pub seen: Option<RoundCatalogEntry>,
+    pub coordinator: &'a crate::network_profile::FlCoordinator,
+    pub chain_id: u64,
+    pub ledger: Result<String, String>,
+    pub round_id: &'a str,
+    pub store: &'a Path,
+    pub http: &'a dyn AdapterHttp,
+    pub ledger_read: &'a dyn super::fl_round_detail::LedgerRead,
+}
+
+/// Fetch one round's merged adapter: refused, with the reason, unless the chain accepted the
+/// round and the coordinator's headers and bytes match the accepted record.
+pub fn fetch_adapter(i: FetchInputs<'_>) -> Result<VerifiedAdapter, String> {
+    let (entry, _listed) = super::fl_round_detail::resolve_entry(i.rounds, i.round_id, i.seen)?;
+    let ledger = i.ledger?;
+    let data = super::fl_frl::get_round_calldata(&entry.round_id)?;
+    let (ret, _block) = i
+        .ledger_read
+        .get_round(&ledger, &data)
+        .map_err(|e| format!("The round's chain record could not be read: {e}"))?;
+    let plan = plan_fetch(&entry, i.chain_id, &ledger, &ret).map_err(|e| e.reason())?;
+    let served = i.http.get_adapter(&i.coordinator.url, &entry.round_id)?;
+    check_served(&plan, &served.sha256, &served.record_digest).map_err(|e| e.reason())?;
+    store_adapter(&plan, i.store, served.body).map_err(|e| e.reason())
+}
+
+/// The longest the adapter body may take: 1 GiB at about 0.6 MB/s. A coordinator that sends its
+/// headers and then stalls or trickles is cut off here; [`store_adapter`] caps the bytes.
+const BODY_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(30 * 60);
+
+/// Production adapter client: no redirects; connect, header and body timeouts.
+struct UreqAdapterHttp;
+
+impl AdapterHttp for UreqAdapterHttp {
+    fn get_adapter(&self, base: &str, round_id: &str) -> Result<ServedAdapter, String> {
+        let url = format!(
+            "{}/v1/rounds/{round_id}/adapter",
+            base.trim_end_matches('/')
+        );
+        let resp = ureq::get(&url)
+            .config()
+            .max_redirects(0)
+            .http_status_as_error(false)
+            .timeout_connect(Some(std::time::Duration::from_secs(10)))
+            .timeout_recv_response(Some(std::time::Duration::from_secs(30)))
+            .timeout_recv_body(Some(BODY_TIMEOUT))
+            .build()
+            .call()
+            .map_err(|e| format!("could not reach the coordinator ({e})"))?;
+        if !resp.status().is_success() {
+            return Err(format!(
+                "the coordinator answered HTTP {}",
+                resp.status().as_u16()
+            ));
+        }
+        let header = |name: &str| {
+            resp.headers()
+                .get(name)
+                .and_then(|v| v.to_str().ok())
+                .unwrap_or("")
+                .to_string()
+        };
+        let sha256 = header("x-citrate-sha256");
+        let record_digest = header("x-citrate-record-digest");
+        Ok(ServedAdapter {
+            sha256,
+            record_digest,
+            body: Box::new(resp.into_body().into_reader()),
+        })
+    }
+}
+
+/// **fl_adapter_fetch**: download and verify an accepted round's merged adapter into the store.
+/// Data source: the signed round list read now (or the entry seen while it was listed),
+/// FederatedRoundLedger.getRound on the active profile's pinned ledger, and the coordinator's
+/// GET /v1/rounds/{id}/adapter with x-citrate-sha256 and x-citrate-record-digest.
+#[tauri::command]
+pub async fn fl_adapter_fetch(
+    app: tauri::AppHandle,
+    round_id: String,
+) -> Result<VerifiedAdapter, String> {
+    use tauri::Manager;
+    let data = app.path().app_data_dir().map_err(|e| e.to_string())?;
+    let store = data.join("adapters");
+    let seen_file = super::fl_round_detail::SeenRounds::new(
+        data.join(super::fl_round_detail::SEEN_DIR)
+            .join(super::fl_round_detail::SEEN_FILE),
+    );
+    tauri::async_runtime::spawn_blocking(move || {
+        let rounds = super::fl_together::read_active(&app)?;
+        let profile = crate::network_profile::active_id()
+            .map_err(|e| e.to_string())?
+            .to_string();
+        let coordinator = crate::network_profile::active_fl_coordinator()?;
+        let chain_id = crate::network_profile::active_ready()
+            .map_err(|e| e.to_string())?
+            .chain_id;
+        let ledger = crate::network_profile::active()
+            .map_err(|e| e.to_string())
+            .and_then(|p| super::fl_round_detail::ledger_from_pins(&p.fl_code_pins));
+        fetch_adapter(FetchInputs {
+            rounds,
+            seen: seen_file.get(&profile, &round_id),
+            coordinator: &coordinator,
+            chain_id,
+            ledger,
+            round_id: &round_id,
+            store: &store,
+            http: &UreqAdapterHttp,
+            ledger_read: &super::fl_round_detail::RpcLedgerRead,
+        })
+    })
+    .await
+    .map_err(|_| "the adapter fetch stopped unexpectedly".to_string())?
 }
 
 #[cfg(test)]

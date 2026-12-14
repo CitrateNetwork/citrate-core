@@ -79,9 +79,18 @@ describe("release.yml size gate (manual only)", () => {
     const s = steps();
     if (!s) return console.warn("PyYAML not available: upload order not checked");
     const gate = s.findIndex((x) => (x.run ?? "").includes("scripts/size-budget.mjs"));
-    const upload = s.findIndex((x) => (x.uses ?? "").startsWith("actions/upload-artifact@"));
-    expect(upload).toBeGreaterThan(gate);
-    expect(s[upload].if).toBe("${{ env.DRY_RUN != 'true' }}");
+    // Every upload comes after the gate (LQ-WP15 2026-11-30: a dry run also uploads its unsigned
+    // DMG for the unsigned smoke, after the gate too). Exactly two: the release files (never in a
+    // dry run) and the dry run's unsigned DMG (only in a dry run, under its -unsigned- name).
+    const uploads = s.map((x, i) => [x, i]).filter(([x]) => (x.uses ?? "").startsWith("actions/upload-artifact@"));
+    expect(uploads.length).toBe(2);
+    for (const [, i] of uploads) expect(i).toBeGreaterThan(gate);
+    const release = uploads.find(([x]) => x.if === "${{ env.DRY_RUN != 'true' }}");
+    expect(release, "the release upload").toBeDefined();
+    expect(release[0].with.name).toBe("citrate-core-macos-arm64-${{ env.TAG }}");
+    const dry = uploads.find(([x]) => x !== release[0]);
+    expect(dry[0].if).toBe("${{ env.DRY_RUN == 'true' }}");
+    expect(dry[0].with.name).toBe("citrate-core-macos-arm64-unsigned-${{ env.TAG }}");
     expect(s.some((x) => (x.uses ?? "").startsWith("tauri-apps/tauri-action@"))).toBe(false);
     expect(s.some((x) => /gh release (create|edit|upload)/.test(x.run ?? ""))).toBe(false);
     expect(s[gate].run).not.toMatch(/\$\{\{/);

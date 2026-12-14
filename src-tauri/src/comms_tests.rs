@@ -282,6 +282,53 @@ fn comms_seed_fails_closed_when_wallet_not_ready() {
     assert!(kr.0.lock().unwrap().is_empty(), "no identity sealed on a fail-closed derive");
 }
 
+// ---- 0.6.0 fresh install: the comms identity provisions the device wallet itself ----
+
+/// A real custody vault over an in-memory keyring at a fresh envelope path: a fresh install, with no
+/// vault and no wallet yet.
+fn fresh_vault(tag: &str) -> crate::custody::CustodyVault {
+    let path = tmp_dir(tag).join("custody.enc");
+    crate::custody::CustodyVault::new(Box::new(FakeKeyring::new()), path, 0)
+}
+
+#[test]
+fn comms_identity_on_a_fresh_install_provisions_the_wallet_and_derives() {
+    // The 0.6.0 RC bug: a member who skipped membership never reached the wallet-link step, so no
+    // wallet was minted and the comms identity failed "wallet: no wallet stored". Through
+    // derive_comms_seed the first comms start provisions the device wallet and derives from it.
+    let vault = fresh_vault("fresh-comms");
+    assert!(
+        crate::wallet::address(&vault).is_err(),
+        "precondition: a fresh install has no wallet"
+    );
+    let comms_kr = FakeKeyring::new();
+    let seed = load_or_derive_comms_seed(&comms_kr, || derive_comms_seed(&vault))
+        .expect("comms identity derives on a fresh install");
+    let bytes = hex::decode(&*seed).expect("hex");
+    assert_eq!(bytes.len(), COMMS_SEED_LEN);
+    assert!(k256::ecdsa::SigningKey::from_slice(&bytes).is_ok(), "a valid secp256k1 scalar");
+    // The wallet now exists, and it is the one the comms key was derived from (deterministic).
+    assert!(crate::wallet::address(&vault).is_ok(), "the device wallet was provisioned");
+    let again = derive_comms_seed(&vault).expect("derive again");
+    assert_eq!(&again[..], &bytes[..], "same wallet, same comms identity");
+    // Provisioning read the wallet back; it did not mint a second one.
+    let ready = crate::provisioning::ensure_ready_inner(&vault).expect("ensure_ready");
+    assert!(!ready.created, "the comms start already minted the only wallet");
+}
+
+#[test]
+fn comms_identity_does_not_replace_an_existing_wallet() {
+    // An installed device already has a wallet: the comms derive must use THAT wallet, never mint.
+    let vault = fresh_vault("existing-comms");
+    let first = crate::provisioning::ensure_ready_inner(&vault).expect("provision");
+    assert!(first.created);
+    let seed = derive_comms_seed(&vault).expect("derive");
+    let after = crate::wallet::address(&vault).expect("wallet still there");
+    assert_eq!(after.address, first.address, "the existing wallet is kept");
+    let direct = crate::wallet::derive_scoped_secret(&vault, COMMS_IDENTITY_INFO).expect("direct derive");
+    assert_eq!(&seed[..], &direct[..], "the comms key is the existing wallet's scoped key");
+}
+
 #[test]
 fn start_reaches_running_then_stop_is_clean() {
     let (mgr, _dir) = stub_manager("wiring");
@@ -935,4 +982,41 @@ fn groups_messages_maps_received_at_from_daemon_else_now() {
         body.contains("Vec<RosterRow>"),
         "groups_roster returns RosterRow:\n{body}"
     );
+}
+
+// L4-WP07b: durable names. `groups_set_name` / `groups_set_nick` send the comms-member-daemon's
+// `setName` / `setNick` requests (citrate-comms L4-WP05), which sign a NameAssertion with this
+// device's comms key; every member applies it per role. An older daemon is named in plain words.
+#[test]
+fn set_name_and_set_nick_requests_match_the_daemon() {
+    let g = "ab".repeat(32);
+    let v = serde_json::to_value(Request::SetName { group: g.clone(), name: "Ana".into() }).expect("encodes");
+    assert_eq!(v, serde_json::json!({ "op": "setName", "group": g, "name": "Ana" }));
+    let m = "0x2222222222222222222222222222222222222222".to_string();
+    let v = serde_json::to_value(Request::SetNick { group: g.clone(), member: m.clone(), nick: Some("Gardener".into()) }).expect("encodes");
+    assert_eq!(v, serde_json::json!({ "op": "setNick", "group": g, "member": m, "nick": "Gardener" }));
+    // A null nick clears it, and is sent as null (not left out).
+    let v = serde_json::to_value(Request::SetNick { group: g.clone(), member: m.clone(), nick: None }).expect("encodes");
+    assert_eq!(v["nick"], serde_json::Value::Null);
+    assert!(v.as_object().expect("object").contains_key("nick"));
+}
+
+#[test]
+fn an_older_daemon_is_named_for_names_too() {
+    for op in ["setName", "setNick"] {
+        let raw = format!("bad request: unknown variant `{op}`, expected one of `createGroup`, ...");
+        assert_eq!(names_error(raw), NAMES_NEED_NEWER_DAEMON, "{op}");
+    }
+    let refused = "rbac error: only an owner or admin sets a nickname".to_string();
+    assert_eq!(names_error(refused.clone()), refused);
+}
+
+#[test]
+fn the_name_commands_carry_a_data_source_line() {
+    let src = include_str!("comms.rs");
+    for name in ["groups_set_name", "groups_set_nick"] {
+        let at = src.find(&format!("pub async fn {name}(")).unwrap_or_else(|| panic!("{name} is a command"));
+        let head = &src[src[..at].rfind("\n\n").unwrap_or(0)..at];
+        assert!(head.contains("/// Data source:"), "{name} names its data source (Rule 7)");
+    }
 }

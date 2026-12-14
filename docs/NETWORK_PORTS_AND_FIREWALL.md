@@ -19,7 +19,7 @@ section 3.7.
 
 | Port | Protocol | Program (Windows name) | Why | Allow on |
 |---|---|---|---|---|
-| 30303 | TCP and UDP | `citrate` (`citrate.exe`) | Chain sync with other nodes | Private networks |
+| 30303 | TCP | `citrate` (`citrate.exe`) | Chain sync with other nodes | Private networks |
 | 4001 | TCP and UDP | `ipfs` (`ipfs.exe`) | Sharing files with other machines | Private networks |
 | 4210 | TCP | Citrate Core | Pairing your other machines with this one (while a pairing link is open) | Private networks |
 | 4211 to 5234 | TCP | `cluster-daemon` (`cluster-daemon.exe`) | The cross-machine mesh between your machines, when it is on | Private networks |
@@ -54,14 +54,18 @@ it allows, and unknown otherwise (no rule yet, or the output is not in English).
 
 ## Linux
 
-Most desktops run no firewall by default. With `ufw`, allow each port from your own networks only,
-for example:
+Most desktops run no firewall by default. With `ufw`, allow each port on one interface only: your
+local network interface from your own subnet, and the Tailscale interface. For example, with the
+local network on `eth0` as `192.168.1.0/24` (`ip -br addr` shows yours):
 
 ```
-sudo ufw allow from 192.168.0.0/16 to any port 4210 proto tcp
-sudo ufw allow from 192.168.0.0/16 to any port 4211:5234 proto tcp
-sudo ufw allow from 100.64.0.0/10 to any port 4210 proto tcp
+sudo ufw allow in on eth0 from 192.168.1.0/24 to any port 4210 proto tcp
+sudo ufw allow in on eth0 from 192.168.1.0/24 to any port 4211:5234 proto tcp
+sudo ufw allow in on tailscale0 to any port 4210 proto tcp
+sudo ufw allow in on tailscale0 to any port 4211:5234 proto tcp
 ```
 
-(`100.64.0.0/10` is the Tailscale range.) What Citrate Core reads: `ufw status verbose`, which
+Do not allow a whole private range such as `192.168.0.0/16` or `100.64.0.0/10` on every interface:
+that also admits other routed networks, and shared-address (CGNAT) traffic that did not come
+through Tailscale. What Citrate Core reads: `ufw status verbose`, which
 usually needs root, so the state is often unknown; that is expected.

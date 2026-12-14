@@ -1498,6 +1498,12 @@ pub fn model_catalog_select_sync(
     if drops_adapter {
         crate::fl_rounds::forget_after_base_switch(&app);
     }
+    // L5-WP06: what is served changed, so every capability record may have changed.
+    let _ = tauri::Emitter::emit(
+        &app,
+        crate::lanes::l5::model_caps_ipc::CAPS_CHANGED_EVENT,
+        serde_json::json!({ "id": id }),
+    );
     Ok(())
 }
 

@@ -2,25 +2,25 @@
 //! @rule8 · T1 money-path surface.
 //!
 //! The S5 onboarding step (membership grant ceremony) settles ONLY when the
-//! 32,000-SALT membership grant is genuinely on-chain. This module reads that
+//! membership grant is genuinely on-chain. This module reads that
 //! truth from the live 40204 RPC via `eth_call` — it NEVER fabricates a settlement
 //! (Rule 1). A fresh/never-granted member honestly reads 0 stake / 0 shares / no
 //! SBT, and S5 stays in its honest "still settling" state.
 //!
 //! ## What "granted" means (grounded against live 40204)
-//! The settle decision (`isGrantOnChain`, store.ts) gates on exactly two reads:
-//! - `MembershipStakeVault.attributedStake(member) >= VALIDATOR_STAKE_REQUIREMENT`
-//!   (== 32000e18) — the treasury deposited the grant into the vault attributed to
+//! The settle decision (`isGrantOnChain`, grantReads.ts) gates on exactly two reads:
+//! - `MembershipStakeVault.attributedStake(member) >= VALIDATOR_STAKE_REQUIREMENT()`, the
+//!   requirement as READ from the vault in this same read (`stake_requirement_wei`), never a
+//!   number the app holds (TOK1B X8, SALT SUPPLY SCALE: the TOK1B genesis divides every SALT
+//!   amount by 1,000) — the treasury deposited the grant into the vault attributed to
 //!   the member's AA wallet and staked it.
 //! - `CitrateMemberSBT.balanceOf(member) == 1` — the member holds the SBT.
 //!
 //! Under the ADR 2026-07-27 bond-fund model the grant instead funds the member's
-//! OWN EOA with the 32k bond (replacing `vault.grant`), so the settle gate ALSO
-//! accepts `eth_getBalance(member) >= 32000e18` (native funded bond) and
-//! `ValidatorRegistry.stakeOf(pubkeyOfStaker(member)) >= 32000e18` (already
-//! self-bonded). `isGrantOnChain` settles on SBT + the MAX of those principal reads,
-//! so a member granted under EITHER model — and whether or not they have self-bonded
-//! yet — settles honestly instead of polling forever.
+//! OWN EOA with the bond (replacing `vault.grant`). That model's two extra legs (a native
+//! balance and `ValidatorRegistry.stakeOf`) were dropped again under M-2 (citrate-chain #141):
+//! the vault attributes the principal from grant time, so attribution alone settles. See
+//! `isGrantOnChain` for why keeping either leg would be wrong.
 //!
 //! `attributedShares(member)` is ALSO read and returned (a granted member reads
 //! `> 0`), but it is NOT part of the settle gate — stake + SBT is the actual gate.
@@ -102,12 +102,12 @@ const BOND_PUBKEY_SELECTOR: [u8; 4] = [0x48, 0x4d, 0x59, 0xe6];
 
 /// 4-byte selector for `VALIDATOR_STAKE_REQUIREMENT()` (no args) —
 /// `keccak256("VALIDATOR_STAKE_REQUIREMENT()")[..4]`. PINNED + drift-tested. The
-/// getter returns 32000e18 on-chain; pinned per the module scope so a signature
-/// drift trips the tripwire (the store compares attributedStake against this).
+/// getter's value is read on every grant-status read ([`read_grant_status`], last) and
+/// returned as `stake_requirement_wei`; the store compares attributedStake against THAT.
 const VALIDATOR_STAKE_REQUIREMENT_SELECTOR: [u8; 4] = [0xa3, 0xea, 0xc0, 0x15];
 
 /// The ValidatorRegistry. Under the bond-fund model (ADR 2026-07-27) the member's
-/// 32k lives HERE, not in the vault — see the note on [`read_grant_status`]. Same
+/// bond lives HERE, not in the vault — see the note on [`read_grant_status`]. Same
 /// address the node is configured with (`node::NODE_VALIDATOR_REGISTRY_VALUE`).
 /// From the generated 40204 book — see `crate::addresses`.
 pub fn citrate_validator_registry() -> &'static str {
@@ -277,6 +277,11 @@ pub struct GrantStatus {
     /// once it is true). None = no bond, or the value did not decode: unread, never "locked".
     #[serde(rename = "bondUnlocked")]
     pub bond_unlocked: Option<bool>,
+    /// `MembershipStakeVault.VALIDATOR_STAKE_REQUIREMENT()` in wei (decimal string): the threshold
+    /// `attributed_stake_wei` must meet, read from the contract, never held in the app (TOK1B X8,
+    /// SALT SUPPLY SCALE). None = the read failed or returned zero; the store then fails closed.
+    #[serde(rename = "stakeRequirementWei")]
+    pub stake_requirement_wei: Option<String>,
 }
 
 /// Whether the member's validator rewards are claimed through their bond
@@ -343,6 +348,14 @@ fn bond_nullary_call(bond: &str, selector: [u8; 4]) -> serde_json::Value {
     serde_json::json!({
         "to": bond,
         "data": format!("0x{}", hex::encode(selector)),
+    })
+}
+
+/// The `eth_call` object for `VALIDATOR_STAKE_REQUIREMENT()` on the vault (no args).
+fn stake_requirement_call() -> serde_json::Value {
+    serde_json::json!({
+        "to": membership_stake_vault(),
+        "data": format!("0x{}", hex::encode(validator_stake_requirement_selector())),
     })
 }
 
@@ -524,6 +537,15 @@ pub fn read_grant_status<T: crate::rpc::RpcTransport>(
         (None, None)
     };
 
+    // The requirement the stake is judged against, read LAST and independently: a failed or zero
+    // read is None (unread), so the store fails closed, and the reads above still stand.
+    let stake_requirement_wei = rpc
+        .eth_call(stake_requirement_call())
+        .ok()
+        .and_then(|r| decode_u128(&r).ok())
+        .filter(|v| *v > 0)
+        .map(|v| v.to_string());
+
     Ok(GrantStatus {
         attributed_stake_wei: attributed_stake.to_string(),
         attributed_principal_wei: attributed_principal.to_string(),
@@ -538,6 +560,7 @@ pub fn read_grant_status<T: crate::rpc::RpcTransport>(
         bond_activated,
         bond_pubkey,
         bond_unlocked,
+        stake_requirement_wei,
     })
 }
 
@@ -548,9 +571,9 @@ pub fn read_grant_status<T: crate::rpc::RpcTransport>(
 /// custody EOA. A malformed address fails closed before any node call.
 /// ASYNC + `spawn_blocking` — this MUST NOT run on the main thread.
 ///
-/// `read_grant_status` makes up to ELEVEN sequential blocking `eth_call`s to the public
+/// `read_grant_status` makes up to TWELVE sequential blocking `eth_call`s to the public
 /// 40204 RPC (stake, principal, SBT, bond, unlock, unlocked, KYC, pubkeyOfStaker, bonded,
-/// MemberBond.activated, MemberBond.pubkey).
+/// MemberBond.activated, MemberBond.pubkey, VALIDATOR_STAKE_REQUIREMENT).
 /// At the measured ~240 ms per round trip that is ~2.4 s of work — and `refreshNode`
 /// polls it every 2 s while the member is not yet bonded, i.e. throughout onboarding.
 ///

@@ -6,7 +6,10 @@ import { renderToStaticMarkup } from "react-dom/server";
 
 vi.mock("../network/profile", async (orig) => {
   const real = await orig<typeof import("../network/profile")>();
-  const next = real.PROFILES.find((p) => p.id === "genesis-2026-12")!;
+  // The genesis-2026-12 profile as it shipped before the TOK1B reroll set it (the shipped one is
+  // now ready): every value unset, each with its pending reason.
+  const unset = (await import("../network/fixtures/genesis-2026-12.unset.json")).default;
+  const next = { id: "genesis-2026-12", ...unset } as unknown as import("../network/profile").NetworkProfile;
   return {
     ...real,
     ACTIVE_PROFILE_ID: next.id,
