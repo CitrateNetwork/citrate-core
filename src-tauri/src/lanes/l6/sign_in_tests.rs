@@ -441,7 +441,8 @@ fn one_sign_in_at_a_time_per_row() {
     assert_eq!(a.get("mcp:slack", later), None);
     a.begin("mcp:slack", later)
         .expect("after the first went stale");
-    assert!(ATTEMPT_STALE_SECS > 300, "longer than the callback timeout");
+    // Longer than the callback timeout (checked when the tests are compiled).
+    const { assert!(ATTEMPT_STALE_SECS > 300) };
 }
 
 #[test]

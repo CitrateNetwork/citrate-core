@@ -286,6 +286,8 @@ pub(crate) fn build(
 /// `sign_in::unsaved_offers`). `record(connectorId, url)` reads a sealed record's metadata;
 /// `phase(rowId)` is what this run of the app saw of the row's last sign-in (L6-WP20b);
 /// `ready(rowId)` is whether the bearer seam would answer for a sealed row, or why not (WP20c).
+// One argument per source the list is built from; each is a test seam.
+#[allow(clippy::too_many_arguments)]
 pub(crate) fn build_with(
     native: &[NativeRow],
     v2_on: bool,
