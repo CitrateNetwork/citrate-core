@@ -205,6 +205,36 @@ describe("L3-WP19d a sign-out whose erase is still owed", () => {
     expect(authResume.get().ended).toBe("eraseOwed");
   });
 
+  // Review of #1817: signOutOwed matches core's error text. The phrases it matches are read here
+  // from both sources, so a change of wording in the kit fails this test until signOut.ts follows.
+  it("the_matched_phrases_are_the_kits_own_words", () => {
+    const kit = readFileSync("kit/src/oidc.rs", "utf8");
+    const mine = readFileSync("src/shell/session/signOut.ts", "utf8");
+    const custody = /const CUSTODY = "([^"]+)";/.exec(mine)?.[1];
+    const unrecorded = /const UNRECORDED = "([^"]+)";/.exec(mine)?.[1];
+    expect(custody, "signOut.ts declares CUSTODY").toBeTruthy();
+    expect(unrecorded, "signOut.ts declares UNRECORDED").toBeTruthy();
+    // The text core shows for a sign-out that could not erase (AuthError::Custody).
+    const custodyText = /AuthError::Custody => "([^"]+)"/.exec(kit)?.[1];
+    expect(custodyText, "kit oidc.rs has the Custody text").toBeTruthy();
+    expect(custodyText).toContain(custody);
+    expect(signOutOwed(custodyText)).toBe("eraseOwed");
+    // The text for one that could not record the owed erase either (AuthError::SignOutNotRecorded,
+    // added by core#1794). This PR is stacked under it: where the kit has the variant its text
+    // must carry both phrases; a tree without the variant never sends that text.
+    if (kit.includes("SignOutNotRecorded")) {
+      const unrecordedText = /AuthError::SignOutNotRecorded => \{\s*"([^"]+)"/.exec(kit)?.[1];
+      expect(unrecordedText, "kit oidc.rs has the SignOutNotRecorded text").toBeTruthy();
+      expect(unrecordedText).toContain(custody);
+      expect(unrecordedText).toContain(unrecorded);
+      expect(signOutOwed(unrecordedText)).toBe("eraseUnrecorded");
+      expect(UNRECORDED).toBe(unrecordedText);
+    }
+    // The fixtures of this file are those texts, not copies that could drift.
+    expect(LOCKED).toBe(custodyText);
+    expect(UNRECORDED).toContain(unrecorded);
+  });
+
   it("no_caller_fires_a_sign_out_and_looks_away", () => {
     const settings = readFileSync("src/surfaces/Settings.tsx", "utf8");
     const onboarding = readFileSync("src/onboarding/Onboarding.tsx", "utf8");
