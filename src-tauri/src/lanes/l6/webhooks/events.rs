@@ -17,6 +17,7 @@ use std::sync::mpsc::{sync_channel, Receiver, SyncSender, TrySendError};
 use std::sync::Arc;
 use std::time::Duration;
 
+use serde_json::json;
 use zeroize::Zeroizing;
 
 use super::deliver::{deliver, payload, DeliveryRecord, Transport};
@@ -26,7 +27,9 @@ use super::store::{random_hex, WebhookEvent, WebhookView};
 /// member's own endpoints that picked `node_state` or `cluster_health` receive anything, each post
 /// signed and checked against the save-time URL rules again. The runtime proof the lane set (a
 /// release build's recorded delivery to a test endpoint with its signature verified) is an RC2
-/// QA step (docs/WEBHOOKS.md). The `release/flags.json` row and its marker are an L0 seam (#1408).
+/// QA step (docs/WEBHOOKS.md). Row in `release/flags.json` (L0-WP09i): lane L6, default true,
+/// sign-off none.
+// @flag WEBHOOKS
 pub(crate) const WEBHOOKS: bool = true;
 
 /// Whether automatic delivery is on for this run. A debug build can turn it on with
@@ -86,7 +89,7 @@ pub(crate) fn from_sidecar_alert(payload: &str) -> Option<SourcedEvent> {
     let service = v.get("id")?.as_str()?;
     Some(SourcedEvent {
         event,
-        data: serde_json::json!({ "service": service, "state": state, "atUnixMs": at }),
+        data: json!({ "service": service, "state": state, "atUnixMs": at }),
     })
 }
 
