@@ -26,6 +26,13 @@
 //! device's [`super::membership_stark::IdentityView`], which carries the commitment and nothing
 //! else, and [`register_body`] writes exactly one field. The webview passes no argument.
 //!
+//! **Answers that end the asking (0.6.2 follow-up).** A refusal carries, beside its sentence, a
+//! small machine field ([`Stop`]) when asking again cannot change it: the sign-in has ended, the
+//! hourly limit is reached, or identity does not accept this app. The card's poll stops on those
+//! and says why ([`RegistrationRefusal`]). "Not registered" is only identity's own 404
+//! (`{"error":"not_found"}`); any other 404 is an answer Core could not read, never a reason to
+//! offer Register.
+//!
 //! Data source (Rule 7): the identity API (`/membership/stark/commitment`) for the signed-in
 //! member (the pinned issuer, `AuthManager::*_coded`), and the sealed member seed's commitment in
 //! `<app data>/membership/`.
@@ -71,6 +78,73 @@ pub struct RegistrationView {
     pub mint_ready: bool,
     /// One plain sentence for the member.
     pub message: String,
+}
+
+/// Why asking again will not change a refusal until the member does something.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum Stop {
+    /// No session, or the session has ended at identity: sign in again.
+    SignIn,
+    /// identity's hourly limit for this member is reached: wait.
+    RateLimit,
+    /// identity does not accept membership registration from this app: update.
+    NotPermitted,
+}
+
+/// A refused or failed registration call as the webview sees it: the member's sentence, and
+/// whether the card should stop asking by itself ([`Stop`]).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RegistrationRefusal {
+    pub message: String,
+    pub stop: Option<Stop>,
+}
+
+impl From<String> for RegistrationRefusal {
+    fn from(message: String) -> Self {
+        RegistrationRefusal {
+            message,
+            stop: None,
+        }
+    }
+}
+
+/// identity's code on the 404 that means "this member has no commitment registered".
+pub const NOT_FOUND_CODE: &str = "not_found";
+
+/// Whether asking again can change this refusal. A transport fault, a 5xx or a malformed answer
+/// may pass by itself, so the poll goes on; these do not.
+pub fn stop_of(e: &CodedError) -> Option<Stop> {
+    match (&e.error, e.code.as_deref()) {
+        (AuthError::NotSignedIn, _) | (AuthError::Unauthorized, _) => Some(Stop::SignIn),
+        (AuthError::Rejected(401), _) => Some(Stop::SignIn),
+        (AuthError::Rejected(429), _) => Some(Stop::RateLimit),
+        (AuthError::Rejected(403), Some("client_not_permitted")) => Some(Stop::NotPermitted),
+        _ => None,
+    }
+}
+
+/// [`register_error`] with its [`Stop`].
+pub fn register_refusal(e: CodedError, posted: bool) -> RegistrationRefusal {
+    let stop = stop_of(&e);
+    RegistrationRefusal {
+        message: register_error(e, posted),
+        stop,
+    }
+}
+
+/// The view for "identity holds no commitment for this member".
+fn not_registered() -> RegistrationView {
+    RegistrationView {
+        state: RegistrationState::None,
+        kyc_status: None,
+        kyc_expires_at: None,
+        attestor: None,
+        leaf_index: None,
+        mint_ready: false,
+        message: "Not registered with Citrate yet.".into(),
+    }
 }
 
 /// The KYC standings identity reports (`KycStatus` in stark-membership.ts).
@@ -203,23 +277,27 @@ pub fn read_view(body: &str, ours: &str) -> Result<RegistrationView, String> {
     }
 }
 
-/// The member's registration from a `GET` answer: 404 is [`RegistrationState::None`].
-pub fn status_from(got: CodedResult<String>, ours: &str) -> Result<RegistrationView, String> {
+/// The member's registration from a `GET` answer, with the refusal's [`Stop`]. Only identity's
+/// own 404 (code [`NOT_FOUND_CODE`]) is [`RegistrationState::None`].
+pub fn status_from_coded(
+    got: CodedResult<String>,
+    ours: &str,
+) -> Result<RegistrationView, RegistrationRefusal> {
     match got {
-        Ok(body) => read_view(&body, ours),
+        Ok(body) => Ok(read_view(&body, ours)?),
         Err(CodedError {
             error: AuthError::Rejected(404),
-            ..
-        }) => Ok(RegistrationView {
-            state: RegistrationState::None,
-            kyc_status: None,
-            kyc_expires_at: None,
-            attestor: None,
-            leaf_index: None,
-            mint_ready: false,
-            message: "Not registered with Citrate yet.".into(),
-        }),
-        Err(e) => Err(register_error(e, false)),
+            code,
+        }) => {
+            if code.as_deref() == Some(NOT_FOUND_CODE) {
+                Ok(not_registered())
+            } else {
+                // A 404 that is not identity's own (a proxy, a build without the route) says
+                // nothing about the member's registration.
+                Err("Core could not read your registration: the answer did not come from Citrate's membership service as expected. Try again in a few minutes, and update Citrate Core if this continues. Nothing on this device changed.".to_string().into())
+            }
+        }
+        Err(e) => Err(register_refusal(e, false)),
     }
 }
 
@@ -259,6 +337,7 @@ pub fn register_error(e: CodedError, posted: bool) -> String {
                     let tail = if posted { " It may have been recorded; trying again is safe." } else { "" };
                     return format!("Citrate's membership service could not reach the network or its records. Try again in a few minutes.{tail}");
                 }
+                (404, _) => "Core could not find Citrate's membership registration service. Try again in a few minutes, and update Citrate Core if this continues.".to_string(),
                 (s, _) => format!("Citrate's identity service answered {s}."),
             };
             format!("{s}{none}")
@@ -270,32 +349,50 @@ pub fn register_error(e: CodedError, posted: bool) -> String {
 /// Register `commitment` (the device's, from the sealed store's public view) through `post`.
 /// `None` (no identity on this device) sends nothing. An answer naming another commitment is
 /// refused: a `POST` answers for the commitment it was given.
+#[cfg(test)] // the tests drive the rule through this original entry point
 pub fn register_with(
     commitment: Option<&str>,
     post: impl FnOnce(&str, &str) -> CodedResult<String>,
 ) -> Result<RegistrationView, String> {
+    register_coded(commitment, post).map_err(|r| r.message)
+}
+
+/// [`register_with`] with the refusal's [`Stop`].
+pub fn register_coded(
+    commitment: Option<&str>,
+    post: impl FnOnce(&str, &str) -> CodedResult<String>,
+) -> Result<RegistrationView, RegistrationRefusal> {
     let c = commitment.ok_or_else(|| {
         "Create your membership identity on this device first; nothing was sent.".to_string()
     })?;
     let body = register_body(c)?;
-    let answer = post(COMMITMENT_PATH, &body).map_err(|e| register_error(e, true))?;
+    let answer = post(COMMITMENT_PATH, &body).map_err(|e| register_refusal(e, true))?;
     let view = read_view(&answer, c)?;
     if view.state == RegistrationState::Elsewhere {
-        return Err("Citrate's identity service answered for a different membership identity than this device's; nothing on this device changed. Try again.".into());
+        return Err("Citrate's identity service answered for a different membership identity than this device's; nothing on this device changed. Try again.".to_string().into());
     }
     Ok(view)
 }
 
 /// Read the registration of `commitment` through `get`. `None` (no identity on this device) asks
 /// nothing and reports not registered.
+#[cfg(test)] // the tests drive the rule through this original entry point
 pub fn status_with(
     commitment: Option<&str>,
     get: impl FnOnce(&str) -> CodedResult<String>,
 ) -> Result<RegistrationView, String> {
+    status_coded(commitment, get).map_err(|r| r.message)
+}
+
+/// [`status_with`] with the refusal's [`Stop`].
+pub fn status_coded(
+    commitment: Option<&str>,
+    get: impl FnOnce(&str) -> CodedResult<String>,
+) -> Result<RegistrationView, RegistrationRefusal> {
     let Some(c) = commitment else {
-        return status_from(Err(CodedError::bare(AuthError::Rejected(404))), "");
+        return Ok(not_registered());
     };
-    status_from(get(COMMITMENT_PATH), c)
+    status_from_coded(get(COMMITMENT_PATH), c)
 }
 
 fn auth_manager(
@@ -311,15 +408,21 @@ fn auth_manager(
 /// Data source: the sealed member seed's public commitment (`<app data>/membership/`) and the
 /// identity API (`POST /membership/stark/commitment`, the signed-in member's session).
 #[tauri::command]
-pub async fn membership_stark_register(app: tauri::AppHandle) -> Result<RegistrationView, String> {
+pub async fn membership_stark_register(
+    app: tauri::AppHandle,
+) -> Result<RegistrationView, RegistrationRefusal> {
+    // The refusal travels inside the blocking call's `Ok`, so its `stop` field reaches the card.
     crate::blocking::off_main(move || {
-        let id = super::membership_stark::identity_with_app(&app)?;
-        let auth = auth_manager(&app)?;
-        register_with(id.commitment.as_deref(), |path, body| {
-            auth.0.post_json_to_authority_coded(path, body)
-        })
+        Ok((|| {
+            let id = super::membership_stark::identity_with_app(&app)?;
+            let auth = auth_manager(&app)?;
+            register_coded(id.commitment.as_deref(), |path, body| {
+                auth.0.post_json_to_authority_coded(path, body)
+            })
+        })())
     })
     .await
+    .map_err(RegistrationRefusal::from)?
 }
 
 /// **membership_stark_registration**: where this device's membership commitment stands with
@@ -329,15 +432,18 @@ pub async fn membership_stark_register(app: tauri::AppHandle) -> Result<Registra
 #[tauri::command]
 pub async fn membership_stark_registration(
     app: tauri::AppHandle,
-) -> Result<RegistrationView, String> {
+) -> Result<RegistrationView, RegistrationRefusal> {
     crate::blocking::off_main(move || {
-        let id = super::membership_stark::identity_with_app(&app)?;
-        let auth = auth_manager(&app)?;
-        status_with(id.commitment.as_deref(), |path| {
-            auth.0.get_json_from_authority_coded(path)
-        })
+        Ok((|| {
+            let id = super::membership_stark::identity_with_app(&app)?;
+            let auth = auth_manager(&app)?;
+            status_coded(id.commitment.as_deref(), |path| {
+                auth.0.get_json_from_authority_coded(path)
+            })
+        })())
     })
     .await
+    .map_err(RegistrationRefusal::from)?
 }
 
 #[cfg(test)]

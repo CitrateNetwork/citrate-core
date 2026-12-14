@@ -27,6 +27,7 @@ const tdir = () => {
   return d;
 };
 const plan = (...args) => spawnSync(process.execPath, [PLAN, ...args], { cwd: repo, encoding: "utf8" });
+const { readJson } = await import(PLAN);
 
 describe("linux-x86_64-build.sh: the recipe is a reviewed repo file", () => {
   it("exists, is strict bash, and is executable", () => {
@@ -84,6 +85,20 @@ describe("linux-x86_64-plan.mjs: what the build stages, from release/components.
     expect(r.status).toBe(0);
     expect(r.stdout.trim()).toBe(active);
     expect(JSON.parse(read("release/network-cut.json")).profile).toBe(active);
+  });
+
+  // #1684: the TOK1B cut carries validator_activation_height = u64::MAX, which a plain JSON.parse
+  // rounds. The plan reads only the cut's profile name today; its reader still never hands back a
+  // rounded integer.
+  it("the plan's JSON reader keeps an integer above 2^53 exact, and refuses rather than rounds (#1684)", () => {
+    const digits = read("release/network-cut.json").split('"validator_activation_height": ')[1].split(/[^0-9]/)[0];
+    expect(digits.length).toBeGreaterThan(0);
+    expect(String(readJson(repo, "release/network-cut.json").chainParams.validator_activation_height)).toBe(digits);
+    const d = tdir();
+    fs.writeFileSync(path.join(d, "a.json"), '{"big": 9007199254740993, "small": 60000000, "f": 2.5, "s": "18446744073709551615"}');
+    expect(readJson(d, "a.json")).toEqual({ big: 9007199254740993n, small: 60000000, f: 2.5, s: "18446744073709551615" });
+    fs.writeFileSync(path.join(d, "b.json"), '{"big": 1.8446744073709551615e19}');
+    expect(() => readJson(d, "b.json")).toThrow(/cannot be read exactly/);
   });
 
   it("refuses a requested profile that is not the active one", () => {

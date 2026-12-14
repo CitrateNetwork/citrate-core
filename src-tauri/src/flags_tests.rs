@@ -202,6 +202,17 @@ fn defaults_match_the_code() {
         ("SENSITIVE_GC", crate::lanes::l3::data_hygiene::SENSITIVE_GC),
         // L1-WP09: chat over ACP; every acp_chat command refuses while it is off.
         ("ACP_CHAT", crate::lanes::l1::acp_chat::ACP_CHAT),
+        // L0-WP09i: default Hermes over ACP; flips only with its parity evidence and record.
+        (
+            "HERMES_ACP_PARITY",
+            crate::lanes::l1::acp_chat::HERMES_ACP_PARITY,
+        ),
+        // L0-WP09i: Marketplace install (L6-WP10) and automatic webhook delivery (L6-WP17d).
+        (
+            "MARKETPLACE_INSTALL",
+            crate::lanes::l6::mcp_catalog::install::MARKETPLACE_INSTALL,
+        ),
+        ("WEBHOOKS", crate::lanes::l6::webhooks::events::WEBHOOKS),
     ];
     let t = table();
     for (id, value) in compiled {
@@ -373,6 +384,34 @@ fn the_initial_rows_are_the_spec_rows() {
                 true,
                 Signoff::Required,
                 rec("ACP_CHAT")
+            ),
+            // L0-WP09i: default Hermes over ACP with the chat tools, off; a true value needs the
+            // verified record (LASTWORK-REVIEW F-22).
+            (
+                "HERMES_ACP_PARITY",
+                "L1",
+                "src-tauri/src/lanes/l1/acp_chat.rs",
+                false,
+                Signoff::Required,
+                rec("HERMES_ACP_PARITY")
+            ),
+            // L6-WP10 (#1193): install a remote MCP server from the Marketplace, off.
+            (
+                "MARKETPLACE_INSTALL",
+                "L6",
+                "src-tauri/src/lanes/l6/mcp_catalog/install.rs",
+                false,
+                Signoff::NotNeeded,
+                None
+            ),
+            // L6-WP17d (#1716): automatic webhook delivery of node and cluster alerts, on.
+            (
+                "WEBHOOKS",
+                "L6",
+                "src-tauri/src/lanes/l6/webhooks/events.rs",
+                true,
+                Signoff::NotNeeded,
+                None
             ),
         ]
     );
@@ -1124,6 +1163,18 @@ fn each_flag_file_is_mounted_by_one_plain_mod_line() {
             "src-tauri/src/lanes/l1/acp_chat.rs",
             "src-tauri/src/lanes/l1/mod.rs",
             "acp_chat",
+            None,
+        ),
+        (
+            "src-tauri/src/lanes/l6/mcp_catalog/install.rs",
+            "src-tauri/src/lanes/l6/mcp_catalog/mod.rs",
+            "install",
+            None,
+        ),
+        (
+            "src-tauri/src/lanes/l6/webhooks/events.rs",
+            "src-tauri/src/lanes/l6/webhooks/mod.rs",
+            "events",
             None,
         ),
     ];
