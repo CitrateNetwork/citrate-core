@@ -14,14 +14,19 @@
 .grp-rail { background: var(--srf-1); }
 .grp-list-col { background: var(--srf-1); padding: 14px; gap: 8px; }
 .grp-thread { display: flex; flex-direction: column; min-width: 0; min-height: 0; overflow: hidden; }
-/* L4-WP02: the thread reads newest first under the composer. The app keeps a reader's place itself
-   (GroupChat.tsx), so the engine's own scroll anchoring is off to avoid a double correction. */
+/* 0.6.2: the thread reads newest at the bottom, above the composer. The shared chat follow
+   (components/chatLayoutFollow.tsx) keeps a reader's place itself, so the engine's own scroll
+   anchoring is off to avoid a double correction. */
 .grp-thread-scroll { flex: 1; min-height: 0; overflow-y: auto; overflow-x: hidden; overflow-anchor: none; padding: 14px 22px; display: flex; flex-direction: column; gap: 14px; }
 .grp-thread-head { padding: 14px 22px 10px; border-bottom: 1px solid var(--line-1); display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
-.grp-composer { padding: 10px 22px 14px; border-bottom: 1px solid var(--line-1); display: flex; flex-direction: column; gap: 6px; }
-.grp-thread-status { padding: 8px 22px; border-bottom: 1px solid var(--line-1); display: flex; flex-direction: column; gap: 6px; }
-.grp-new-pill { position: sticky; top: 0; z-index: 1; align-self: center; border-radius: 999px; }
-.grp-load-older { align-self: center; }
+.grp-composer { padding: 10px 22px 14px; border-top: 1px solid var(--line-1); display: flex; flex-direction: column; gap: 6px; flex-shrink: 0; }
+.grp-thread-status { padding: 8px 22px; border-top: 1px solid var(--line-1); display: flex; flex-direction: column; gap: 6px; flex-shrink: 0; }
+.grp-load-older { align-self: center; flex-shrink: 0; }
+/* The thread is a focusable region (arrows, Page Up and Down, Home, End scroll it): its focus
+   ring sits inside the pane, where the column does not clip it. */
+.grp-thread-scroll:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; }
+/* A short thread sits at the bottom of the pane, next to the composer. */
+.grp-thread-scroll > :first-child { margin-top: auto; }
 /* L4-WP10: the pinned strip under the thread head (register tokens only). */
 .grp-pins { padding: 8px 22px 10px; border-bottom: 1px solid var(--line-1); background: var(--srf-1); display: flex; flex-direction: column; gap: 6px; flex-shrink: 0; max-height: 40%; overflow-y: auto; }
 .grp-pins-list { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 6px; }
