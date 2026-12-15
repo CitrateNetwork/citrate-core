@@ -14,6 +14,7 @@
 // `groups_history_removal_*`, `groups_history_claim`, `groups_history_erase`). All spied here.
 import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
+import { readFileSync } from "node:fs";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 const calls: string[] = [];
@@ -393,5 +394,83 @@ describe("L3-WP08c sealed group history belongs to the member who was signed in"
       expect(s).not.toMatch(/[–—]/);
       expect(s).not.toMatch(/everywhere|all devices|other members' devices are/i);
     }
+  });
+});
+
+// Lead rule (0.6.2): core's own answer that it ended the session and only the erase of the saved
+// sign-in is still owed (kit oidc.rs AuthError::Custody; with core#1794 also the variant whose
+// owed erase could not be noted) is a COMPLETED sign-out for group history. The removal runs and
+// stays owed if it fails; it is never called off, whatever the status read says. Only a rejection
+// that is not that answer may call it off (the tests above). These tests hold with core#1817 too,
+// where authLogout resolves on that answer instead of rejecting.
+const OWED_TEXT = "auth: custody vault locked or unavailable";
+const OWED_UNRECORDED_TEXT =
+  "auth: custody vault locked or unavailable, and the pending sign-out could not be recorded on this computer; unlock the vault and sign out again before closing the app";
+
+describe("L3-WP08c a sign-out whose erase core still owes is a completed sign-out", () => {
+  it("the_removal_runs_and_is_not_called_off_even_when_the_status_reads_signed_in", async () => {
+    logoutMock.mockImplementationOnce(async () => {
+      calls.push("logout");
+      throw new Error(OWED_TEXT);
+    });
+    statusMock.mockImplementation(async () => member("sub-a"));
+    await realStore.authLogout().catch(() => {});
+    await flush();
+    expect(cancelMock).not.toHaveBeenCalled();
+    expect(claimMock).not.toHaveBeenCalled();
+    expect(historyEraseMock).toHaveBeenCalledWith(null);
+    expect(calls.indexOf("begin")).toBeLessThan(calls.indexOf("logout"));
+    expect(calls.indexOf("logout")).toBeLessThan(calls.indexOf("historyErase"));
+    expect(groupHistoryOpen()).toBe(false);
+  });
+
+  it("the_removal_runs_when_core_could_not_note_its_owed_erase_and_the_status_cannot_be_read", async () => {
+    logoutMock.mockImplementationOnce(async () => {
+      throw new Error(OWED_UNRECORDED_TEXT);
+    });
+    statusMock.mockImplementation(async () => {
+      throw new Error("invoke timed out");
+    });
+    await realStore.authLogout().catch(() => {});
+    await flush();
+    expect(cancelMock).not.toHaveBeenCalled();
+    expect(claimMock).not.toHaveBeenCalled();
+    expect(historyEraseMock).toHaveBeenCalledWith(null);
+    expect(groupHistoryOpen()).toBe(false);
+  });
+
+  it("a_removal_that_fails_after_such_a_sign_out_stays_owed_and_is_said", async () => {
+    logoutMock.mockImplementationOnce(async () => {
+      throw new Error(OWED_TEXT);
+    });
+    statusMock.mockImplementation(async () => member("sub-a"));
+    historyEraseMock.mockImplementation(() => Promise.reject(new Error("the keychain is locked")));
+    await realStore.authLogout().catch(() => {});
+    await flush();
+    expect(cancelMock).not.toHaveBeenCalled();
+    expect(claimMock).not.toHaveBeenCalled();
+    expect(signOutErase.get().groupHistory).toBe("the keychain is locked");
+    expect(groupHistoryOpen()).toBe(false);
+  });
+
+  it("the_words_matched_are_the_kits_own", () => {
+    const kit = readFileSync("kit/src/oidc.rs", "utf8");
+    const mine = readFileSync("src/shell/session/groupHistoryErase.tsx", "utf8");
+    const quoted = (src: string, lead: string): string | null => {
+      const at = src.indexOf(lead);
+      if (at < 0) return null;
+      const from = at + lead.length;
+      const end = src.indexOf('"', from);
+      return end < 0 ? null : src.slice(from, end);
+    };
+    const phrase = quoted(mine, 'const OWED_ERASE = "');
+    expect(phrase, "groupHistoryErase.tsx declares OWED_ERASE").toBeTruthy();
+    const custodyText = quoted(kit, 'AuthError::Custody => "');
+    expect(custodyText, "kit oidc.rs has the Custody text").toBeTruthy();
+    expect(custodyText).toBe(OWED_TEXT);
+    expect(OWED_TEXT).toContain(phrase ?? "\u0000");
+    expect(OWED_UNRECORDED_TEXT).toContain(phrase ?? "\u0000");
+    // core#1794 adds the second text; where the kit has it, the fixture above is that text.
+    if (kit.includes("SignOutNotRecorded")) expect(kit).toContain(OWED_UNRECORDED_TEXT);
   });
 });
