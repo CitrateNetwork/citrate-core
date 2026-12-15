@@ -18,14 +18,35 @@ export function fitChatHeight(m: { viewportBottom: number; chatTop: number; scro
   return Number.isFinite(avail) ? Math.max(min, avail) : min;
 }
 
-/** Follow new messages only while the member is at (or within ~40 px of) the bottom. */
-export function shouldFollow(el: { scrollHeight: number; scrollTop: number; clientHeight: number }): boolean {
-  return el.scrollHeight - el.scrollTop - el.clientHeight < 40;
+/** Follow new messages only while the member is at (or within `within` px of) the bottom. */
+export function shouldFollow(el: { scrollHeight: number; scrollTop: number; clientHeight: number }, within: number = 40): boolean {
+  return el.scrollHeight - el.scrollTop - el.clientHeight < within;
 }
 
-/** L4-WP02: a newest-at-the-top list follows only while the member is within ~40 px of the top. */
-export function shouldFollowTop(el: { scrollTop: number }): boolean {
-  return el.scrollTop < 40;
+/** 0.6.2: every chat surface stays pinned to the newest message while the member is within this
+ *  many px of the bottom (useStickToBottom, chatLayoutFollow.tsx). */
+export const STICK_THRESHOLD_PX = 80;
+
+// 0.6.2: the store's `scrollChat` (shell/actions/l1/turn.ts) used to set scrollTop on every
+// streamed token, which pulled a member who had scrolled up back to the bottom. A chat surface
+// that follows through useStickToBottom registers its scroll element here, and scrollChat asks it
+// to follow instead: it moves only while the member is pinned to the bottom.
+const followers = new WeakMap<object, () => void>();
+
+/** Register `follow` (scroll to the bottom only while pinned) for `el`. Returns the unregister. */
+export function registerFollower(el: object, follow: () => void): () => void {
+  followers.set(el, follow);
+  return () => {
+    if (followers.get(el) === follow) followers.delete(el);
+  };
+}
+
+/** Ask `el`'s surface to follow. False when no surface registered it (the caller decides). */
+export function followIfPinned(el: object | null | undefined): boolean {
+  const follow = el ? followers.get(el) : undefined;
+  if (!follow) return false;
+  follow();
+  return true;
 }
 
 /** The member asked the system for less motion. False where media queries are unavailable. */
