@@ -3116,7 +3116,10 @@ fn stored_end(dir: &std::path::Path) -> u64 {
 /// second's, the second while the call can still be included, the third after it landed. At most one of the two calls lands, and no line says the approval ended while it runs.
 fn three_visits(dir: &std::path::Path, m: &Member, behind: u64, keeps_end: Option<u64>) {
     let (hold, out) = attempt(dir, m, 5, Some(NOW + 100 - behind), NOW + 100);
-    assert!(out.is_err(), "a second call was prepared while the first can land");
+    assert!(
+        out.is_err(),
+        "a second call was prepared while the first can land"
+    );
     assert!(
         hold.settled.iter().all(|s| !s.message.contains(ENDED_LINE)),
         "the first visit says the approval ended while it runs"
@@ -3133,7 +3136,10 @@ fn three_visits(dir: &std::path::Path, m: &Member, behind: u64, keeps_end: Optio
         hold.settled.iter().all(|s| !s.message.contains(ENDED_LINE)),
         "the second visit says the approval ended while it runs"
     );
-    assert!(out.is_err(), "a second call was prepared while the first can land");
+    assert!(
+        out.is_err(),
+        "a second call was prepared while the first can land"
+    );
     if let Some(end) = keeps_end {
         assert_eq!(stored_end(dir), end, "a checked approval end was changed");
     }
@@ -3271,7 +3277,8 @@ fn the_end_check_says_which_side_is_out_of_range() {
         "the refusal does not say nothing was signed"
     );
     assert!(
-        !e.message.contains("The sponsor's approval of this call does not end"),
+        !e.message
+            .contains("The sponsor's approval of this call does not end"),
         "the refusal blames the sponsor for Core's network time"
     );
     assert!(
@@ -3284,7 +3291,8 @@ fn the_end_check_says_which_side_is_out_of_range() {
         .map(|_| ())
         .expect_err("an end beyond the hour was used");
     assert!(
-        e.message.contains("The sponsor's approval of this call does not end"),
+        e.message
+            .contains("The sponsor's approval of this call does not end"),
         "the refusal does not name the sponsor's side"
     );
     let (_, checked) = prepare_on(&m, &svc, Some(NOW - 600), NOW).expect("prepared");
