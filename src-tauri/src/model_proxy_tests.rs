@@ -1085,3 +1085,24 @@ fn an_image_post_is_refused_when_the_clock_reads_before_the_last_record() {
     );
     assert_eq!(rig.vendor.seen.lock().unwrap().len(), before, "nothing was sent");
 }
+
+#[test]
+fn a_logged_op_step_is_not_counted_against_the_spend_caps() {
+    // `logged_op` is the path of a Cognition delegation step: it keeps the unmetered check (its cost
+    // cannot be known beforehand), so a provider near its spend cap still admits it and the step
+    // adds nothing to the day or the month. Only image posts are counted.
+    let rig = Rig::new("proxy-op-uncounted");
+    let pid = ProviderId::Vendor(Vendor::OpenAi);
+    rig.proxy.with_state(|g, _| g.set_caps("openai", spend_caps(Some(1_000_000), Some(1_000_000))).unwrap());
+    spent_today(&rig, "openai", 900_000);
+    let ran = rig.proxy.logged_op(&pid, "gpt-known", "dg-1", false, |_ctx| Ok(7u8));
+    assert_eq!(ran, Ok(7));
+    assert_eq!(image_spend_today(&rig, "openai"), (900_000, 900_000));
+    let log = rig.log_text();
+    let begin = log
+        .lines()
+        .map(|l| serde_json::from_str::<serde_json::Value>(l).unwrap())
+        .find(|v| v["r"]["kind"] == "begin" && v["r"]["session"] == "dg-1")
+        .expect("a begin record for the step");
+    assert!(begin["r"]["reserveMicros"].is_null(), "{begin}");
+}
