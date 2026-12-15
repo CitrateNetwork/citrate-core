@@ -1134,6 +1134,35 @@ fn servers_are_checked_side_by_side_each_within_a_short_bound() {
     assert_eq!(w.upstream.seen().len(), 2);
 }
 
+/// Two reads of the list at about the same time (the Settings link and the Connections list)
+/// start two checks; a server the first one is asking is not asked by the second.
+#[test]
+fn a_server_being_checked_is_not_asked_by_a_second_check() {
+    let gate = Arc::new((Mutex::new(false), std::sync::Condvar::new()));
+    let w = world_with(
+        FakeTokens::default(),
+        Policy::AllowReads,
+        FakeAudit::default(),
+        vec![linear()],
+        silent(gate),
+    );
+    let tools = w.tools.clone();
+    let first = std::thread::spawn(move || tools.check_due(Duration::from_millis(600)));
+    let until = std::time::Instant::now() + Duration::from_secs(2);
+    while w.upstream.seen().is_empty() && std::time::Instant::now() < until {
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    assert_eq!(w.upstream.seen().len(), 1, "the first check asked");
+    let tools = w.tools.clone();
+    let second = within(Duration::from_secs(2), move || {
+        tools.check_due(Duration::from_millis(100))
+    })
+    .expect("the second check waited past its bound");
+    assert!(second.is_empty(), "{second:?}");
+    assert_eq!(w.upstream.seen().len(), 1, "asked once");
+    assert_eq!(first.join().unwrap(), vec!["linear-1".to_string()]);
+}
+
 #[test]
 fn a_failed_server_is_not_asked_again_until_its_retry_time() {
     let w = world_with(
