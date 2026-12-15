@@ -166,6 +166,81 @@ describe("agent sessions runtime (A-04)", () => {
     expect(agentSessions.get().activeId).toBe(MAIN_SESSION_ID);
   });
 
+  it("a card still waiting when its turn ends is withdrawn and the count returns to zero", async () => {
+    const a = open(goose);
+    open(codex); // the member is looking at Codex: the count is what tells them goose waits
+    const pa = sendInSession(a, "edit");
+    await vi.waitFor(() => expect(api.opened.length).toBe(1));
+    api.ask(api.id(1), "card-3");
+    await vi.waitFor(() => expect(get(a).pendingApprovals).toBe(1));
+    // The turn ends with the card unanswered (the agent finished, or core's card expired).
+    api.finish(api.id(1));
+    await pa;
+    expect(get(a).pendingApprovals).toBe(0);
+    expect(statusOf(get(a))).toBe("idle");
+    expect(agentSessions.get().sessions.every((x) => x.pendingApprovals === 0)).toBe(true);
+    // The card was withdrawn (a refusal), not left for the member to answer.
+    await vi.waitFor(() => expect(api.decided).toEqual([["card-3", false]]));
+    cards[0].answer(true);
+    await new Promise((r) => setTimeout(r, 10));
+    expect(api.decided).toEqual([["card-3", false]]);
+  });
+
+  it("a card waiting when the turn fails or is stopped is withdrawn too", async () => {
+    const a = open(goose);
+    const pa = sendInSession(a, "go");
+    await vi.waitFor(() => expect(api.opened.length).toBe(1));
+    api.ask(api.id(1), "card-4");
+    await vi.waitFor(() => expect(get(a).pendingApprovals).toBe(1));
+    api.emit(api.id(1), "error", { message: "the agent exited" });
+    api.core(api.id(1)).answer?.({ stopReason: "end_turn" });
+    await pa;
+    expect(get(a).pendingApprovals).toBe(0);
+    expect(statusOf(get(a))).toBe("error");
+
+    const again = sendInSession(a, "again");
+    await vi.waitFor(() => expect(api.opened.length).toBe(2));
+    await vi.waitFor(() => expect(api.core(api.id(2)).prompts).toEqual(["again"]));
+    api.ask(api.id(2), "card-5");
+    await vi.waitFor(() => expect(get(a).pendingApprovals).toBe(1));
+    stopSession(a);
+    await again;
+    expect(get(a).pendingApprovals).toBe(0);
+    expect(get(a).working).toBe(false);
+  });
+
+  it("a withdrawn card from an ended turn does not change the next turn's count", async () => {
+    const slow: Pending[] = [];
+    // A card that answers only when the test says so, even after it is withdrawn.
+    configureAgentSessions({
+      api,
+      systemPrompt: () => "system",
+      cloud: () => false,
+      approve: (ask) => new Promise<boolean>((res) => slow.push({ ask, answer: res })),
+      notify: () => undefined,
+    });
+    const a = open(goose);
+    const p1 = sendInSession(a, "one");
+    await vi.waitFor(() => expect(api.opened.length).toBe(1));
+    api.ask(api.id(1), "card-6");
+    await vi.waitFor(() => expect(get(a).pendingApprovals).toBe(1));
+    api.finish(api.id(1));
+    await p1;
+    expect(get(a).pendingApprovals).toBe(0);
+    const p2 = sendInSession(a, "two");
+    await vi.waitFor(() => expect(api.core(api.id(1)).prompts).toEqual(["one", "two"]));
+    api.ask(api.id(1), "card-7");
+    await vi.waitFor(() => expect(get(a).pendingApprovals).toBe(1));
+    // The first turn's card settles late: the second turn's card is still waiting.
+    slow[0].answer(false);
+    await new Promise((r) => setTimeout(r, 10));
+    expect(get(a).pendingApprovals).toBe(1);
+    slow[1].answer(false);
+    await vi.waitFor(() => expect(get(a).pendingApprovals).toBe(0));
+    api.finish(api.id(1));
+    await p2;
+  });
+
   it("Stop ends the turn and keeps the session open for the next message", async () => {
     const a = open();
     const pa = sendInSession(a, "long task");

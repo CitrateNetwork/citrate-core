@@ -1,13 +1,13 @@
 // 0.6.2 (A-04): the chat surface with sessions. Switching hides, never unmounts: the main chat and
 // every session keep their unsent text, and a reading position is put back when a view returns.
-import { describe, it, expect, beforeEach, afterEach } from "vitest";
+import { describe, it, expect, beforeEach, afterEach, vi } from "vitest";
 import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { store } from "../../shell/store";
 import { AgentSessionsHost, MAIN_PANEL_ID, mainStatusOf } from "./AgentSessionsHost";
 import { AcpReplay } from "./fixtures/acpSessionReplay";
 import { MAIN_SESSION_ID } from "./sessionsModel";
-import { agentSessions, configureAgentSessions, draftOf, openAgentSession, resetAgentSessions, showSession } from "./sessionsRuntime";
+import { agentSessions, configureAgentSessions, draftOf, openAgentSession, resetAgentSessions, sendInSession, showSession } from "./sessionsRuntime";
 import type { SwitcherRuntimeRow } from "./AgentSessionSwitcher";
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
@@ -144,6 +144,33 @@ describe("agent sessions host (A-04)", () => {
     });
     await act(async () => showSession(id));
     expect(log.scrollTop).toBe(120);
+  });
+
+  it("signing out closes every agent session through the host's wiring", async () => {
+    act(() => store.setState({ signedIn: true }));
+    await mount();
+    const a = openAgentSession(goose);
+    const b = openAgentSession({ ...goose, id: "codex", label: "Codex" });
+    if (!a.ok || !b.ok) throw new Error("not opened");
+    const turn = sendInSession(a.id, "hi");
+    await vi.waitFor(() => expect(api.core(api.id(1)).prompts).toEqual(["hi"]));
+    expect(agentSessions.get().sessions.length).toBe(2);
+    // The member signs out: nothing calls closeAllAgentSessions but the host's subscription.
+    act(() => store.setState({ signedIn: false }));
+    await turn;
+    expect(agentSessions.get().sessions).toEqual([]);
+    expect(agentSessions.get().activeId).toBe(MAIN_SESSION_ID);
+    expect(api.cancelled).toEqual([api.id(1)]);
+    expect(api.closed).toEqual([api.id(1)]);
+  });
+
+  it("a state change while signed out (a preview that never signed in) closes no session", async () => {
+    act(() => store.setState({ signedIn: false }));
+    await mount();
+    const a = openAgentSession(goose);
+    if (!a.ok) throw new Error("not opened");
+    act(() => store.setState({ signedIn: false }));
+    expect(agentSessions.get().sessions.map((x) => x.id)).toEqual([a.id]);
   });
 
   it("the main chat's status comes from the store: idle, working, or waiting on its own card", () => {
