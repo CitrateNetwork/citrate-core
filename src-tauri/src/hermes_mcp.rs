@@ -15,7 +15,11 @@
 //!   Hermes at each start under the reserved label [`HERMES_NODE_TOKEN_LABEL`]. The token is held
 //!   only as a hash, in memory ([`crate::node_mcp::NodeMcpState::hermes_token`]); its plaintext
 //!   reaches the sidecar only through this 0600 file, which is rewritten at every start. Offered
-//!   only while the node's MCP server is on.
+//!   only while the node's MCP server is on. The server binds the token to the first shim process
+//!   that presents it (a per-process value the shim keeps in memory only): any other presenter of
+//!   the same token has the read tools only and is not shown as Hermes
+//!   (`node_mcp_token::TokenStore::verify_held`). Every Hermes start issues a new token
+//!   ([`sync_for_start`]).
 //!
 //! `mem` and `scan` set `allow_write_tools = false`. `node` follows [`HERMES_NODE_WRITE_TOOLS`]
 //! (on, by the owner's decisions D-5, L1-Q1 and F-27 and the signed record
@@ -559,6 +563,7 @@ fn node_target<R: tauri::Runtime>(
     app: &tauri::AppHandle<R>,
     dir: &Path,
     settings: &McpSettings,
+    for_start: bool,
 ) -> Option<NodeTarget> {
     use tauri::Manager;
     let node = app.try_state::<crate::node_mcp::NodeMcpState>()?;
@@ -567,7 +572,14 @@ fn node_target<R: tauri::Runtime>(
         return None;
     }
     let exe = std::env::current_exe().ok()?;
-    let current = current_node_token(dir);
+    // A start gets a new token: the server binds a token to the first shim process that presents
+    // it (`node_mcp_token::TokenStore::holder_scope`), and a start runs a new shim. A settings
+    // change while Hermes runs keeps the live token, and with it the running shim's binding.
+    let current = if for_start {
+        None
+    } else {
+        current_node_token(dir)
+    };
     match node.hermes_token(current.as_ref().map(SecretString::expose)) {
         Ok(token) => Some(NodeTarget {
             exe,
@@ -587,13 +599,30 @@ fn node_available<R: tauri::Runtime>(app: &tauri::AppHandle<R>) -> bool {
         .is_some_and(|n| n.enabled())
 }
 
-/// Bring the allowlist file in line with the saved settings. Called before every Hermes start.
+/// Bring the allowlist file in line with the saved settings while Hermes may be running (a
+/// settings change): a live node token is kept, so the running Hermes is not cut off.
 pub fn sync_for_app<R: tauri::Runtime>(
     app: &tauri::AppHandle<R>,
 ) -> Result<Option<PathBuf>, String> {
+    sync(app, false)
+}
+
+/// [`sync_for_app`] right before a Hermes start (Hermes is stopped): the node entry gets a newly
+/// issued token, and every earlier one is revoked, so the shim this start runs is the token's
+/// first holder.
+pub fn sync_for_start<R: tauri::Runtime>(
+    app: &tauri::AppHandle<R>,
+) -> Result<Option<PathBuf>, String> {
+    sync(app, true)
+}
+
+fn sync<R: tauri::Runtime>(
+    app: &tauri::AppHandle<R>,
+    for_start: bool,
+) -> Result<Option<PathBuf>, String> {
     let dir = hermes_dir(app)?;
     let settings = load_settings(&dir);
-    let node = node_target(app, &dir, &settings);
+    let node = node_target(app, &dir, &settings, for_start);
     sync_config_file(&dir, &settings, mem_target(app).as_ref(), node.as_ref())
         .map_err(|e| e.to_string())
 }

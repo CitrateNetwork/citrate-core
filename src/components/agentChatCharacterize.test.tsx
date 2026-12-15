@@ -16,7 +16,7 @@ import { createRoot, type Root } from "react-dom/client";
 import { renderToStaticMarkup } from "react-dom/server";
 import { AgentChat } from "./AgentChat";
 import { Markdown } from "./Markdown";
-import { shouldFollow } from "./chatLayout";
+import { shouldFollow, STICK_THRESHOLD_PX } from "./chatLayout";
 import { store } from "../shell/store";
 import { freshState, type ChatMsg } from "../shell/state";
 import { newRun, runDraft, runEnd, runThink, runToolEnd, runToolStart } from "../agent/runTimeline";
@@ -56,13 +56,40 @@ describe("L4 characterization: the Hermes chat pane", () => {
   const qa = (id: string) => Array.from(host.querySelectorAll(`[data-testid="${id}"]`)) as HTMLElement[];
 
   it("char_follow_within_40px", () => {
-    // Follow while the bottom is less than 40 px away; at 40 px or more the member is reading.
+    // 0.6.2 replaced this pin (owner ask, one follow for every chat): the pane follows while the
+    // bottom is less than STICK_THRESHOLD_PX (80 px) away, and the pane itself is held to it below.
+    // The helper's own default (40 px) is kept and still asserted. The name is kept as the test id
+    // (ci/characterization.d/l4.json "replaced").
     expect(shouldFollow({ scrollHeight: 1000, scrollTop: 600, clientHeight: 400 })).toBe(true);
     expect(shouldFollow({ scrollHeight: 1000, scrollTop: 561, clientHeight: 400 })).toBe(true);
     expect(shouldFollow({ scrollHeight: 1000, scrollTop: 560, clientHeight: 400 })).toBe(false);
     expect(shouldFollow({ scrollHeight: 1000, scrollTop: 0, clientHeight: 400 })).toBe(false);
     // Content shorter than the pane always follows.
     expect(shouldFollow({ scrollHeight: 200, scrollTop: 0, clientHeight: 400 })).toBe(true);
+    expect(STICK_THRESHOLD_PX).toBe(80);
+    expect(shouldFollow({ scrollHeight: 1000, scrollTop: 521, clientHeight: 400 }, STICK_THRESHOLD_PX)).toBe(true);
+    expect(shouldFollow({ scrollHeight: 1000, scrollTop: 520, clientHeight: 400 }, STICK_THRESHOLD_PX)).toBe(false);
+    // The pane: 79 px from the bottom follows a new message, 80 px does not.
+    store.setState({ chatMsgs: [you("first")] });
+    render();
+    const el = q("chat-messages")!;
+    let top = 0;
+    Object.defineProperty(el, "scrollHeight", { configurable: true, get: () => 1000 });
+    Object.defineProperty(el, "clientHeight", { configurable: true, get: () => 400 });
+    Object.defineProperty(el, "scrollTop", { configurable: true, get: () => top, set: (v: number) => { top = v; } });
+    const readAt = (px: number) =>
+      act(() => {
+        top = px;
+        el.dispatchEvent(new Event("scroll"));
+      });
+    readAt(521);
+    store.setState({ chatMsgs: [you("first"), agent({ text: "second" })] });
+    render();
+    expect(top).toBe(1000);
+    readAt(520);
+    store.setState({ chatMsgs: [you("first"), agent({ text: "second" }), agent({ id: "a2", text: "third" })] });
+    render();
+    expect(top).toBe(520);
   });
 
   it("char_follow_effect_sets_scrolltop_bottom", () => {
@@ -87,7 +114,7 @@ describe("L4 characterization: the Hermes chat pane", () => {
     store.setState({ chatMsgs: [you("first"), agent({ text: "second" }), agent({ id: "a2", text: "third" })] });
     render();
     expect(top).toBe(100);
-    // Back within 40 px of the bottom: the next message follows again.
+    // Back near the bottom (30 px from it): the next message follows again.
     top = 570;
     act(() => {
       el.dispatchEvent(new Event("scroll"));

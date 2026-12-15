@@ -39,7 +39,7 @@ use std::path::PathBuf;
 use std::sync::Mutex;
 use zeroize::{Zeroize, Zeroizing};
 
-use super::aa_client::{AaClient, AaStack, JsonRpcPost, SponsorContext};
+use super::aa_client::{AaClient, AaError, AaStack, JsonRpcPost, SponsorContext};
 use super::aa_userop::{PaymasterFields, UserOp};
 use crate::custody::Keyring;
 use crate::hermes_history::{open_in, seal_in, KeyGen, KeySet, SealDomain};
@@ -71,12 +71,26 @@ const VERIFICATION_MARGIN_PCT: u128 = 30;
 const CALL_MARGIN_PCT: u128 = 20;
 const PRE_VERIFICATION_MARGIN_PCT: u128 = 10;
 
-/// The most gas one sponsored op may declare: verification + call + pre-verification + paymaster
-/// verification + postOp. The sponsor (`SPONSOR_MAX_OP_GAS`) and the gate
-/// (`GATE_MAX_SPONSORED_OP_GAS`) refuse anything above it (lead decision 2026-12-10, citrate-bundler;
-/// under the bundle limit 25M and the 30M block). A STARK mint uses about 20M (STARK-SOAK
-/// rehearsal: 19,973,680, about 11M of it pre-verification for 632 KB of calldata).
-pub const MAX_OP_GAS: u128 = 24_000_000;
+/// The least headroom verification keeps over the bundler's estimate, taken before any other
+/// margin. The estimate runs with a stub signature, and the bundler refuses a signed operation whose
+/// verification limit is not above what its own simulation used; the bare estimate was a few
+/// thousand gas short of that on a proof-sized mint.
+const VERIFICATION_HEADROOM: u128 = 100_000;
+
+/// The most gas one sponsored operation may declare: verification + call + pre-verification +
+/// paymaster verification + postOp. The sponsor (`SPONSOR_MAX_OP_GAS`) and the gate
+/// (`GATE_MAX_SPONSORED_OP_GAS`) of citrate-bundler refuse anything above the same figure, so all
+/// three change together. A membership mint declares 24.9M to 25.2M at its bare estimate (about
+/// 630 KB of proof: roughly 10M of pre-verification gas, 10M of call gas, 2M of verification, 1.3M
+/// for the paymaster), which the earlier 24,000,000 could not hold.
+pub const MAX_OP_GAS: u128 = 28_000_000;
+/// The most gas the bundler puts in one bundle (citrate-bundler `maxBundleGas`). One operation
+/// at the cap leaves it the EntryPoint's own overhead.
+pub const BUNDLE_GAS_LIMIT: u128 = 29_000_000;
+/// The most gas a block's producer accepts in one transaction (the network's block gas ceiling).
+pub const BLOCK_GAS_CEILING: u128 = 30_000_000;
+// One operation fits one bundle, and one bundle fits one block.
+const _: () = assert!(MAX_OP_GAS < BUNDLE_GAS_LIMIT && BUNDLE_GAS_LIMIT < BLOCK_GAS_CEILING);
 
 /// Serializes the key's creation and every read of it in this process.
 static KEY_LOCK: Mutex<()> = Mutex::new(());
@@ -422,6 +436,13 @@ pub fn layout_zero_byte_gas(op: &UserOp) -> u128 {
         .unwrap_or(0)
 }
 
+/// The intrinsic gas of `data` as a transaction's input (EIP-2028): 21,000, plus 4 per zero byte
+/// and 16 per non-zero byte.
+pub fn intrinsic_gas(data: &[u8]) -> u128 {
+    data.iter()
+        .fold(21_000u128, |g, b| g + if *b == 0 { 4 } else { 16 })
+}
+
 fn with_margin(v: u128, pct: u128) -> u128 {
     v.saturating_add(v.saturating_mul(pct) / 100)
 }
@@ -439,38 +460,119 @@ fn grouped(v: u128) -> String {
     out
 }
 
+/// What an operation does, for the sentences that name it (SEND-FIX B7: a send is not "this mint").
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum OpKind {
+    /// The membership mint.
+    Mint,
+    /// A plain SALT transfer (`execute(to, value, "")`).
+    Send,
+    /// A contract call.
+    Call,
+}
+
+impl OpKind {
+    /// The word the member reads: "this mint", "this send", "this call".
+    pub fn noun(self) -> &'static str {
+        match self {
+            OpKind::Mint => "mint",
+            OpKind::Send => "send",
+            OpKind::Call => "call",
+        }
+    }
+}
+
+/// Why an operation could not be built: a service's answer (kept whole, so the caller can show the
+/// plain sentence and keep the code for diagnostics) or Core's own sentence.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum OpRefusal {
+    Service(AaError),
+    Other(String),
+}
+
+impl OpRefusal {
+    /// The member's sentence, with no service code in it.
+    pub fn plain(&self) -> String {
+        match self {
+            OpRefusal::Service(e) => e.plain(),
+            OpRefusal::Other(s) => s.clone(),
+        }
+    }
+
+    /// The service's own code and text, when a service answered.
+    pub fn detail(&self) -> Option<String> {
+        match self {
+            OpRefusal::Service(e) => Some(e.detail()),
+            OpRefusal::Other(_) => None,
+        }
+    }
+}
+
+impl From<String> for OpRefusal {
+    fn from(s: String) -> Self {
+        OpRefusal::Other(s)
+    }
+}
+
+impl From<AaError> for OpRefusal {
+    fn from(e: AaError) -> Self {
+        OpRefusal::Service(e)
+    }
+}
+
 /// The declared (verification, call, pre-verification) limits for the bundler's estimate plus
-/// `paymaster_gas` (paymaster verification + postOp), within [`MAX_OP_GAS`]. The margins
-/// (+30 % / +20 % / +10 %) apply in full when they fit; otherwise the headroom over the bare
-/// estimate goes first to pre-verification (an under-declared one is refused by the bundler), then
-/// to call, then to verification, and no limit drops below its estimate. A bare estimate already
-/// over the cap is refused: the sponsor would not pay for it.
+/// `paymaster_gas` (paymaster verification + postOp), within [`MAX_OP_GAS`].
+///
+/// `call_data_gas` is the intrinsic gas of the operation's call data ([`intrinsic_gas`]). The
+/// bundler's call figure is a node estimate of the call as a transaction of its own, so it holds
+/// that intrinsic gas, which pre-verification gas already pays. For an account with no code yet
+/// (a member's first operation) the figure holds nothing else: it is the node's buffer over the
+/// call data's cost, with no execution in it. So the least the call may declare is its figure less
+/// `call_data_gas`, and the least total is refused up front when it is over the cap (the sponsor
+/// would not pay for it).
+///
+/// Above the least, the room under the cap goes first to pre-verification (+10 %; an
+/// under-declared one is refused by the bundler), then to the call (up to its full figure +20 %),
+/// then to verification (up to +30 %; its first [`VERIFICATION_HEADROOM`] is part of the least).
+/// When everything fits, every limit has its full margin. The sponsor and the gate each simulate
+/// the execution phase with the declared call limit before anything is paid, so a call limit that
+/// is too small is refused there with nothing signed.
 pub fn clamp_to_op_cap(
+    kind: OpKind,
     verification: u128,
     call: u128,
     pre_verification: u128,
     paymaster_gas: u128,
+    call_data_gas: u128,
 ) -> Result<(u128, u128, u128), String> {
-    let bare = verification
-        .saturating_add(call)
+    let verification_full = with_margin(verification, VERIFICATION_MARGIN_PCT);
+    let verification_least =
+        verification.saturating_add((verification_full - verification).min(VERIFICATION_HEADROOM));
+    let call_least = call.saturating_sub(call_data_gas);
+    let least = verification_least
+        .saturating_add(call_least)
         .saturating_add(pre_verification)
         .saturating_add(paymaster_gas);
-    if bare > MAX_OP_GAS {
+    if least > MAX_OP_GAS {
         return Err(format!(
-            "this mint needs {} gas, more than the {} Citrate's sponsor pays for one operation; nothing was signed or sent",
-            grouped(bare),
+            "this {} needs {} gas, more than the {} Citrate's sponsor pays for one operation; nothing was signed or sent",
+            kind.noun(),
+            grouped(least),
             grouped(MAX_OP_GAS)
         ));
     }
-    let mut room = MAX_OP_GAS - bare;
-    let mut take = |v: u128, pct: u128| {
-        let extra = (with_margin(v, pct) - v).min(room);
+    let mut room = MAX_OP_GAS - least;
+    let mut take = |floor: u128, full: u128| {
+        let extra = full.saturating_sub(floor).min(room);
         room -= extra;
-        v + extra
+        floor + extra
     };
-    let p = take(pre_verification, PRE_VERIFICATION_MARGIN_PCT);
-    let c = take(call, CALL_MARGIN_PCT);
-    let v = take(verification, VERIFICATION_MARGIN_PCT);
+    let p = take(
+        pre_verification,
+        with_margin(pre_verification, PRE_VERIFICATION_MARGIN_PCT),
+    );
+    let c = take(call_least, with_margin(call, CALL_MARGIN_PCT));
+    let v = take(verification_least, verification_full);
     Ok((v, c, p))
 }
 
@@ -528,8 +630,10 @@ pub struct PreparedOp {
 
 /// Build the op for one call from the member's account: account state and fees from the chain,
 /// the sponsor's stub, the bundler's estimate (plus margins), then the sponsor's signed fields.
-/// Nothing is signed by the member here.
-pub fn prepare_sponsored_op<T: RpcTransport, P: JsonRpcPost>(
+/// Nothing is signed by the member here. `kind` names the operation in Core's own refusals.
+#[allow(clippy::too_many_arguments)]
+pub fn prepare_op<T: RpcTransport, P: JsonRpcPost>(
+    kind: OpKind,
     rpc: &RpcClient<T>,
     sponsor: &AaClient<P>,
     bundler: &AaClient<P>,
@@ -537,7 +641,7 @@ pub fn prepare_sponsored_op<T: RpcTransport, P: JsonRpcPost>(
     account: &MemberAccount,
     public_key: &[u8; PUBLIC_KEY_LEN],
     call_data: Vec<u8>,
-) -> Result<PreparedOp, String> {
+) -> Result<PreparedOp, OpRefusal> {
     let deployed = is_deployed(rpc, stack, &account.address)?;
     let nonce = entry_point_nonce(rpc, stack, &account.address)?;
     let gas_price = u128::from(
@@ -576,35 +680,31 @@ pub fn prepare_sponsored_op<T: RpcTransport, P: JsonRpcPost>(
     op.check().map_err(|e| e.to_string())?;
 
     // 1. The sponsor's layout (nothing signed), 2. the bundler's estimate with it.
-    let layout = sponsor
-        .paymaster_estimate_fields(&op, stack, &ctx)
-        .map_err(|e| e.explain())?;
+    let layout = sponsor.paymaster_estimate_fields(&op, stack, &ctx)?;
     op.paymaster = Some(layout.paymaster);
     // A deployed account sends its creation proof to the gate (CREATION_HEADER): its memo of an
     // earlier proof lapses after 30 days unused, and a block-0 account never had one.
     let creation = deployed.then_some(account.factory_data.as_slice());
-    let est = bundler
-        .estimate_gas_for(&op, stack, creation)
-        .map_err(|e| e.explain())?;
+    let est = bundler.estimate_gas_for(&op, stack, creation)?;
     if let (Some(pm), Some(v)) = (op.paymaster.as_mut(), est.paymaster_verification_gas_limit) {
         pm.verification_gas_limit = pm.verification_gas_limit.max(v);
     }
     // Margins over the estimate, within the sponsor's per-op cap (refused up front when over).
     let (v, c, p) = clamp_to_op_cap(
+        kind,
         est.verification_gas_limit,
         est.call_gas_limit,
         est.pre_verification_gas
             .saturating_add(layout_zero_byte_gas(&op)),
         paymaster_gas(&op),
+        intrinsic_gas(&op.call_data),
     )?;
     op.verification_gas_limit = v;
     op.call_gas_limit = c;
     op.pre_verification_gas = p;
 
     // 3. The sponsor signs exactly these limits (its digest covers them).
-    let signed = sponsor
-        .paymaster_data(&op, stack, &ctx)
-        .map_err(|e| e.explain())?;
+    let signed = sponsor.paymaster_data(&op, stack, &ctx)?;
     op.paymaster = Some(signed.paymaster);
     op.signature = Vec::new();
     op.check().map_err(|e| e.to_string())?;
@@ -619,11 +719,12 @@ pub fn prepare_sponsored_op<T: RpcTransport, P: JsonRpcPost>(
         .saturating_add(pm.post_op_gas_limit)
         .saturating_add(op.pre_verification_gas);
     if gas > MAX_OP_GAS {
-        return Err(format!(
-            "the sponsor's paymaster limits take this mint to {} gas, over the {} per-operation cap; nothing was signed or sent",
+        return Err(OpRefusal::Other(format!(
+            "the sponsor's paymaster limits take this {} to {} gas, over the {} per-operation cap; nothing was signed or sent",
+            kind.noun(),
             grouped(gas),
             grouped(MAX_OP_GAS)
-        ));
+        )));
     }
     let max_cost_wei = gas.saturating_mul(op.max_fee_per_gas);
     let hash = op_hash(&op, stack);

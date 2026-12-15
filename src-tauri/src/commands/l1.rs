@@ -81,6 +81,9 @@ macro_rules! v60_commands_l1 {
             // L1-WP06 (v060) — approval cards for ACP agents' permission requests.
             lanes::l1::acp_permission::acp_permission_cards,
             lanes::l1::acp_permission::acp_permission_decide,
+            // L1-WP26a: connector tools for the built-in agent's chat, through the gateway path.
+            lanes::l1::connector_app::gateway_connector_tools,
+            lanes::l1::connector_app::gateway_connector_call,
             // L1-WP09 (v060) — chat over ACP: the harness list and one session's lifecycle.
             lanes::l1::acp_chat::agent_runtimes_list,
             lanes::l1::acp_chat::agent_session_new,
@@ -88,6 +91,8 @@ macro_rules! v60_commands_l1 {
             lanes::l1::acp_chat::agent_session_cancel,
             lanes::l1::acp_chat::agent_session_events,
             lanes::l1::acp_chat::agent_session_close,
+            // 0.6.2: the live sessions, for the session switcher.
+            lanes::l1::acp_chat::agent_session_list,
             lanes::l1::acp_chat::agent_session_tool_result,
             // L1-WP17b: the local server's serving window, for the compact Hermes prompt.
             lanes::l1::serving_window::hermes_serving_window,
