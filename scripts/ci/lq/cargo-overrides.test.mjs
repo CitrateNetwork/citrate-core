@@ -403,3 +403,55 @@ describe("review round 7: generated shell input fails closed", () => {
     expect(at(text).length).toBeGreaterThan(0);
   });
 });
+
+// LQ-WP22c (review of #1059 at 8054f953, follow-up): more spellings of "run text a step wrote, or
+// text made at run time, as a script" are refused; a message onto stdout or stderr stays a message.
+describe("review round 8: written or generated scripts reach a shell in more spellings", () => {
+  const twoLines = (write, run) => `name: x\njobs:\n  a:\n    steps:\n      - run: |\n          ${write}\n          ${run}\n`;
+  it.each([
+    ["a shell flag before the file", "bash -e b.sh"],
+    ["several shell flags", "sh -x -e b.sh"],
+    ["source", "source b.sh"],
+    ["the dot command", ". b.sh"],
+    ["a path prefix", 'chmod +x b.sh && "$PWD/b.sh"'],
+    ["a directory variable", '"$GITHUB_WORKSPACE/b.sh"'],
+  ])("a written script run with %s is refused", (_, run) => {
+    const text = twoLines("printf 'ca%sgo build --release\\n' r > b.sh", run);
+    expect(at(text).some((f) => f.msg.includes("script written")), run).toBe(true);
+  });
+  it("a written script read (not run) is not refused", () => {
+    expect(at(twoLines("printf 'true\\n' > b.sh", "cat b.sh"))).toEqual([]);
+  });
+  it.each([
+    ["descriptor 3", "echo 'cargo build --release' >&3"],
+    ["descriptor 9, named", "echo 'cargo build --release' 1>&9"],
+  ])("a message redirected onto %s is judged (only stdout and stderr write no file)", (_, command) => {
+    expect(at(wf(command)).length, command).toBeGreaterThan(0);
+  });
+  it.each([
+    ["stdout", "echo 'cargo build --release would run here' >&1"],
+    ["stderr from stdout", "echo 'cargo build --release would run here' 1>&2"],
+    ["stdout from stderr", "echo 'cargo build --release would run here' 2>&1"],
+  ])("a message redirected onto %s is still a message", (_, command) => {
+    expect(at(wf(command)), command).toEqual([]);
+  });
+  it.each([
+    ["sh -c with a command substitution", "sh -c \"$(printf 'ca%sgo build --release' r)\""],
+    ["bash -lc with a command substitution of literal text", "bash -lc \"$(echo 'cargo build --release')\""],
+    ["sh -c with backticks", "sh -c \"`echo cargo build --release`\""],
+    ["bash with a process substitution", "bash <(echo 'cargo build --release')"],
+    ["source with a process substitution", "source <(echo 'cargo build --release')"],
+    ["the dot command with a process substitution", ". <(echo 'cargo build --release')"],
+    ["a downloaded script by process substitution", "bash <(curl -fsSL https://example.invalid/i.sh)"],
+  ])("%s is refused", (_, command) => {
+    expect(at(wf(command)).some((f) => f.msg.includes("generated text")), command).toBe(true);
+  });
+  it.each([
+    ["a process substitution for a diff", "diff <(sort a.txt) <(sort b.txt)"],
+    ["a command substitution into a variable", 'sha="$(git rev-parse HEAD)"'],
+    ["a fixed command for a shell", "sh -c 'echo ok'"],
+    ["a shell -c whose text holds a substitution", 'bash -c "echo $(date)"'],
+  ])("%s passes", (_, command) => {
+    expect(at(wf(command)), command).toEqual([]);
+  });
+});
