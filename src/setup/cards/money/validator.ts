@@ -6,48 +6,71 @@
 // store refresh), worded by activationPhase / validatorState (src/onboarding/activateValidator.ts,
 // unchanged). The action opens Node Status, where the existing validator card's button opens the
 // Signature Ceremony; this card never signs and never starts the transaction.
+// On a network whose book has no MembershipStakeVault and v1 ValidatorRegistry (L3-WP06b,
+// ./network.ts) there is no activation this app can start, and the card says so.
 // =====================================================================
 import { activationPhase, validatorState } from "../../../onboarding/activateValidator";
 import { walletLinked } from "../../../shell/actions/l3/membership";
 import type { CardProgress, SetupCardDef } from "../../types";
+import { BOOK_SOURCE, BUILD_BOOK, activationOnNetwork, type AddressBook } from "./network";
 
 export const VALIDATOR_SOURCE = "MembershipStakeVault, MemberBond and ValidatorRegistry reads on chain 40204";
 
 const at = (status: CardProgress["status"], detail: string): CardProgress => ({ status, detail, source: VALIDATOR_SOURCE, pct: null });
 
-export const activateValidatorCard: SetupCardDef = {
-  id: "activate-validator",
-  setup: "network",
-  ownerLane: "L3",
-  eyebrow: "Node",
-  title: "Activate your validator",
-  why: "Activation needs a bond grant on chain. Node › Status shows what is still needed.",
-  teach: { changes: "Opens Node › Status. Activating there is one transaction you approve in the Signature Ceremony." },
-  order: 90,
-  requires: ["bond-grant"],
-  agentOfferable: false,
-  progress: ({ s }) => {
-    const st = s.activation ?? null;
-    if (!st) return at("unavailable", "Your validator status has not been read yet.");
-    const phase = activationPhase(st, walletLinked(s));
-    const word = validatorState(st).word ?? "Not read yet";
-    switch (phase) {
-      case "active":
-      case "registered":
-        return at("done", `${word}.`);
-      case "pending":
-        return at("running", "The activation transaction is waiting to be included.");
-      case "reading":
-        return at("unavailable", "Your validator status has not been read yet.");
-      case "ready":
-        return at("todo", "Ready to activate on Node › Status.");
-      case "failed":
-        return at("todo", "The activation transaction failed. Node › Status shows why.");
-      case "blocked":
-        return at("todo", `${word}. Node › Status lists what is still needed.`);
-      default:
-        return at("todo", `${word}.`);
-    }
-  },
-  action: { kind: "route", label: "Open Node status", route: "node/status" },
-};
+/** L3-WP06b: what decided the card on a network with no activation this app can start. */
+export const NO_ACTIVATION_SOURCE = `${BOOK_SOURCE} (it lists no MembershipStakeVault and v1 ValidatorRegistry pair)`;
+export const NO_ACTIVATION_DETAIL = "Validator activation is not available on this network in this version of the app.";
+
+/**
+ * The activate-validator card for a network with these contracts. Activation here is
+ * MemberBond.activate into the v1 ValidatorRegistry; on a book without those (L3-WP06b) nothing in
+ * this app can start it, so the card says that and never reads "ready" or sends the member to a
+ * button that cannot succeed.
+ */
+export function makeActivateValidatorCard(addresses: AddressBook = BUILD_BOOK): SetupCardDef {
+  const onNetwork = activationOnNetwork(addresses);
+  return {
+    id: "activate-validator",
+    setup: "network",
+    ownerLane: "L3",
+    eyebrow: "Node",
+    title: "Activate your validator",
+    why: onNetwork ? "Activation needs a bond grant on chain. Node › Status shows what is still needed." : NO_ACTIVATION_DETAIL,
+    teach: {
+      changes: onNetwork
+        ? "Opens Node › Status. Activating there is one transaction you approve in the Signature Ceremony."
+        : "Nothing. This card cannot start an activation on this network.",
+    },
+    order: 90,
+    requires: ["bond-grant"],
+    agentOfferable: false,
+    progress: ({ s }) => {
+      if (!onNetwork) return { status: "unavailable", detail: NO_ACTIVATION_DETAIL, source: NO_ACTIVATION_SOURCE, pct: null };
+      const st = s.activation ?? null;
+      if (!st) return at("unavailable", "Your validator status has not been read yet.");
+      const phase = activationPhase(st, walletLinked(s));
+      const word = validatorState(st).word ?? "Not read yet";
+      switch (phase) {
+        case "active":
+        case "registered":
+          return at("done", `${word}.`);
+        case "pending":
+          return at("running", "The activation transaction is waiting to be included.");
+        case "reading":
+          return at("unavailable", "Your validator status has not been read yet.");
+        case "ready":
+          return at("todo", "Ready to activate on Node › Status.");
+        case "failed":
+          return at("todo", "The activation transaction failed. Node › Status shows why.");
+        case "blocked":
+          return at("todo", `${word}. Node › Status lists what is still needed.`);
+        default:
+          return at("todo", `${word}.`);
+      }
+    },
+    action: { kind: "route", label: "Open Node status", route: "node/status" },
+  };
+}
+
+export const activateValidatorCard: SetupCardDef = makeActivateValidatorCard();
