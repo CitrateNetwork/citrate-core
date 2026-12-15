@@ -322,7 +322,8 @@ export function cargoFindings(files) {
         const dir = String.raw`[^\s;&|"'<>()]*/`;
         const file = `["']?(?:${dir})?${quoted}(?:["']|(?![\\w./-]))`;
         const byPath = script.includes("/") ? file : `["']?${dir}${quoted}(?:["']|(?![\\w./-]))`;
-        const start = String.raw`(?:^|[;&|(]|\b(?:then|do|else|exec|sudo|nohup|time|command|env)\s)\s*`;
+        // A prefix word, not an option that ends in one (`--env`, `--time`).
+        const start = String.raw`(?:^|[;&|(]|(?<![\w-])(?:then|do|else|exec|sudo|nohup|time|command|env)\s)\s*`;
         if (
           new RegExp(`(?:^|[;&|(\\s])(?:ba|z|da)?sh(?:\\s+-[A-Za-z-]+)*\\s+${file}|(?:^|[;&|\\s])\\./${quoted}\\b`, "i").test(cmd) ||
           new RegExp(`${start}(?:source|\\.)\\s+${file}`).test(cmd) ||

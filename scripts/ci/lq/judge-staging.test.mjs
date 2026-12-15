@@ -26,7 +26,8 @@ const LQ = "scripts/ci/lq";
 function singleFileJudges(workflows) {
   const out = [];
   const forms = [
-    /\bgit\s+show\s+"[^"]*:scripts\/ci\/lq\/([A-Za-z0-9._-]+\.mjs)"\s*>/g,
+    // git show / git cat-file -p|blob, the ref quoted, unquoted or closed before the colon.
+    /\bgit\s+(?:show|cat-file\s+(?:-p|blob))\s+["']?[^\s"':]*["']?:["']?scripts\/ci\/lq\/([A-Za-z0-9._-]+\.mjs)["']?\s*>/g,
     /\bcp\s+(?:-\w+\s+)*"?scripts\/ci\/lq\/([A-Za-z0-9._-]+\.mjs)"?\s+\S/g,
   ];
   for (const [workflow, text] of workflows) {
@@ -45,6 +46,8 @@ function relativeImports(text) {
   // a comment after code is read, so a doubt counts as an import (fail closed).
   const code = String(text)
     .split("\n")
+    // A block comment closed on its own line is dropped first, so code after it is still read.
+    .map((l) => l.replace(/^\s*\/\*[^\n]*?\*\/\s*/, ""))
     .map((l) => (/^\s*(?:\/\/|\/\*|\*)/.test(l) ? "" : l))
     .join("\n");
   const out = [];

@@ -113,7 +113,7 @@ jobs:
           elif [ "$EVENT" = pull_request ]; then
             if printf '%s' "$LABELS_JSON" | jq -e 'index("chain-touch") != null' > /dev/null; then
               why="label chain-touch"
-            elif git diff --name-only "$base...HEAD" | grep -qxE '\.github/workflows/lq-chain-agreement\.yml|scripts/ci/lq/chain-agreement(\.test)?\.mjs'; then
+            elif git diff --name-only "$base...HEAD" | grep -xE '\.github/workflows/lq-chain-agreement\.yml|scripts/ci/lq/chain-agreement(\.test)?\.mjs' >/dev/null; then
               why="this PR changes the agreement guard"
             else
               run=false why="not a chain-touch PR and the guard is unchanged"
