@@ -686,3 +686,6 @@ l0-wp09n src-tauri/src/node_mcp.rs
 # a fresh state with the key read and relied on the old default; it now names the route it is
 # about (the wallet key sends). Test-only edit, one helper line; its assertions are unchanged.
 l0-wp09z src/onboarding/walletTruth.test.tsx
+
+# L0-WP09m (0.6.2 hardening): the built-in agent's contract-call proposals name themselves as the requester, so the member-account call review shows who asked.
+l0-wp09m src/shell/actions/l1/turn.ts

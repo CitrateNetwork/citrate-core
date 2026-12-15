@@ -71,12 +71,26 @@ const VERIFICATION_MARGIN_PCT: u128 = 30;
 const CALL_MARGIN_PCT: u128 = 20;
 const PRE_VERIFICATION_MARGIN_PCT: u128 = 10;
 
-/// The most gas one sponsored op may declare: verification + call + pre-verification + paymaster
-/// verification + postOp. The sponsor (`SPONSOR_MAX_OP_GAS`) and the gate
-/// (`GATE_MAX_SPONSORED_OP_GAS`) refuse anything above it (lead decision 2026-12-10, citrate-bundler;
-/// under the bundle limit 25M and the 30M block). A STARK mint uses about 20M (STARK-SOAK
-/// rehearsal: 19,973,680, about 11M of it pre-verification for 632 KB of calldata).
-pub const MAX_OP_GAS: u128 = 24_000_000;
+/// The least headroom verification keeps over the bundler's estimate, taken before any other
+/// margin. The estimate runs with a stub signature, and the bundler refuses a signed operation whose
+/// verification limit is not above what its own simulation used; the bare estimate was a few
+/// thousand gas short of that on a proof-sized mint.
+const VERIFICATION_HEADROOM: u128 = 100_000;
+
+/// The most gas one sponsored operation may declare: verification + call + pre-verification +
+/// paymaster verification + postOp. The sponsor (`SPONSOR_MAX_OP_GAS`) and the gate
+/// (`GATE_MAX_SPONSORED_OP_GAS`) of citrate-bundler refuse anything above the same figure, so all
+/// three change together. A membership mint declares 24.9M to 25.2M at its bare estimate (about
+/// 630 KB of proof: roughly 10M of pre-verification gas, 10M of call gas, 2M of verification, 1.3M
+/// for the paymaster), which the earlier 24,000,000 could not hold.
+pub const MAX_OP_GAS: u128 = 28_000_000;
+/// The most gas the bundler puts in one bundle (citrate-bundler `maxBundleGas`). One operation
+/// at the cap leaves it the EntryPoint's own overhead.
+pub const BUNDLE_GAS_LIMIT: u128 = 29_000_000;
+/// The most gas a block's producer accepts in one transaction (the network's block gas ceiling).
+pub const BLOCK_GAS_CEILING: u128 = 30_000_000;
+// One operation fits one bundle, and one bundle fits one block.
+const _: () = assert!(MAX_OP_GAS < BUNDLE_GAS_LIMIT && BUNDLE_GAS_LIMIT < BLOCK_GAS_CEILING);
 
 /// Serializes the key's creation and every read of it in this process.
 static KEY_LOCK: Mutex<()> = Mutex::new(());
@@ -422,6 +436,13 @@ pub fn layout_zero_byte_gas(op: &UserOp) -> u128 {
         .unwrap_or(0)
 }
 
+/// The intrinsic gas of `data` as a transaction's input (EIP-2028): 21,000, plus 4 per zero byte
+/// and 16 per non-zero byte.
+pub fn intrinsic_gas(data: &[u8]) -> u128 {
+    data.iter()
+        .fold(21_000u128, |g, b| g + if *b == 0 { 4 } else { 16 })
+}
+
 fn with_margin(v: u128, pct: u128) -> u128 {
     v.saturating_add(v.saturating_mul(pct) / 100)
 }
@@ -485,14 +506,6 @@ impl OpRefusal {
             OpRefusal::Other(_) => None,
         }
     }
-
-    /// Sentence and code in one line (a surface with no details field: the mint card).
-    pub fn explain(&self) -> String {
-        match self {
-            OpRefusal::Service(e) => e.explain(),
-            OpRefusal::Other(s) => s.clone(),
-        }
-    }
 }
 
 impl From<String> for OpRefusal {
@@ -508,39 +521,58 @@ impl From<AaError> for OpRefusal {
 }
 
 /// The declared (verification, call, pre-verification) limits for the bundler's estimate plus
-/// `paymaster_gas` (paymaster verification + postOp), within [`MAX_OP_GAS`]. The margins
-/// (+30 % / +20 % / +10 %) apply in full when they fit; otherwise the headroom over the bare
-/// estimate goes first to pre-verification (an under-declared one is refused by the bundler), then
-/// to call, then to verification, and no limit drops below its estimate. A bare estimate already
-/// over the cap is refused: the sponsor would not pay for it.
+/// `paymaster_gas` (paymaster verification + postOp), within [`MAX_OP_GAS`].
+///
+/// `call_data_gas` is the intrinsic gas of the operation's call data ([`intrinsic_gas`]). The
+/// bundler's call figure is a node estimate of the call as a transaction of its own, so it holds
+/// that intrinsic gas, which pre-verification gas already pays. For an account with no code yet
+/// (a member's first operation) the figure holds nothing else: it is the node's buffer over the
+/// call data's cost, with no execution in it. So the least the call may declare is its figure less
+/// `call_data_gas`, and the least total is refused up front when it is over the cap (the sponsor
+/// would not pay for it).
+///
+/// Above the least, the room under the cap goes first to pre-verification (+10 %; an
+/// under-declared one is refused by the bundler), then to the call (up to its full figure +20 %),
+/// then to verification (up to +30 %; its first [`VERIFICATION_HEADROOM`] is part of the least).
+/// When everything fits, every limit has its full margin. The sponsor and the gate each simulate
+/// the execution phase with the declared call limit before anything is paid, so a call limit that
+/// is too small is refused there with nothing signed.
 pub fn clamp_to_op_cap(
     kind: OpKind,
     verification: u128,
     call: u128,
     pre_verification: u128,
     paymaster_gas: u128,
+    call_data_gas: u128,
 ) -> Result<(u128, u128, u128), String> {
-    let bare = verification
-        .saturating_add(call)
+    let verification_full = with_margin(verification, VERIFICATION_MARGIN_PCT);
+    let verification_least =
+        verification.saturating_add((verification_full - verification).min(VERIFICATION_HEADROOM));
+    let call_least = call.saturating_sub(call_data_gas);
+    let least = verification_least
+        .saturating_add(call_least)
         .saturating_add(pre_verification)
         .saturating_add(paymaster_gas);
-    if bare > MAX_OP_GAS {
+    if least > MAX_OP_GAS {
         return Err(format!(
             "this {} needs {} gas, more than the {} Citrate's sponsor pays for one operation; nothing was signed or sent",
             kind.noun(),
-            grouped(bare),
+            grouped(least),
             grouped(MAX_OP_GAS)
         ));
     }
-    let mut room = MAX_OP_GAS - bare;
-    let mut take = |v: u128, pct: u128| {
-        let extra = (with_margin(v, pct) - v).min(room);
+    let mut room = MAX_OP_GAS - least;
+    let mut take = |floor: u128, full: u128| {
+        let extra = full.saturating_sub(floor).min(room);
         room -= extra;
-        v + extra
+        floor + extra
     };
-    let p = take(pre_verification, PRE_VERIFICATION_MARGIN_PCT);
-    let c = take(call, CALL_MARGIN_PCT);
-    let v = take(verification, VERIFICATION_MARGIN_PCT);
+    let p = take(
+        pre_verification,
+        with_margin(pre_verification, PRE_VERIFICATION_MARGIN_PCT),
+    );
+    let c = take(call_least, with_margin(call, CALL_MARGIN_PCT));
+    let v = take(verification_least, verification_full);
     Ok((v, c, p))
 }
 
@@ -594,30 +626,6 @@ pub struct PreparedOp {
     pub deploying: bool,
     /// The most the paymaster's deposit can pay for it (gas limits x max fee), in wei.
     pub max_cost_wei: u128,
-}
-
-/// [`prepare_op`] for the membership mint, with a refusal as one line (sentence and service code:
-/// the mint card has no details field).
-pub fn prepare_sponsored_op<T: RpcTransport, P: JsonRpcPost>(
-    rpc: &RpcClient<T>,
-    sponsor: &AaClient<P>,
-    bundler: &AaClient<P>,
-    stack: &AaStack,
-    account: &MemberAccount,
-    public_key: &[u8; PUBLIC_KEY_LEN],
-    call_data: Vec<u8>,
-) -> Result<PreparedOp, String> {
-    prepare_op(
-        OpKind::Mint,
-        rpc,
-        sponsor,
-        bundler,
-        stack,
-        account,
-        public_key,
-        call_data,
-    )
-    .map_err(|e| e.explain())
 }
 
 /// Build the op for one call from the member's account: account state and fees from the chain,
@@ -689,6 +697,7 @@ pub fn prepare_op<T: RpcTransport, P: JsonRpcPost>(
         est.pre_verification_gas
             .saturating_add(layout_zero_byte_gas(&op)),
         paymaster_gas(&op),
+        intrinsic_gas(&op.call_data),
     )?;
     op.verification_gas_limit = v;
     op.call_gas_limit = c;
