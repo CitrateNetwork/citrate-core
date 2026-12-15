@@ -924,7 +924,11 @@ fn the_same_member_signing_in_again_keeps_the_history() {
     assert_eq!(again.claim(MEMBER_A), Ok(Claim::Kept));
     assert_eq!(all(&again, G1).len(), 1);
     // The member's id is not kept as it is, and not in the folder at all.
-    let record = kr.get(MEMBER_ACCOUNT).unwrap().unwrap();
+    let record = kr.raw().unwrap();
+    assert!(
+        record.starts_with(RECORD_MAGIC),
+        "the key record names its member"
+    );
     assert!(!contains(&record, MEMBER_A.as_bytes()));
     assert!(!dir.join("member").exists());
 }
@@ -939,7 +943,10 @@ fn a_different_member_signing_in_removes_the_previous_members_history() {
     let old_g1 = std::fs::read(file(&dir, G1)).unwrap();
     let old_key = kr.raw().unwrap();
     assert_eq!(s.claim(MEMBER_B), Ok(Claim::RemovedOtherMember));
-    assert!(kr.raw().is_none() && !file(&dir, G1).exists() && !owed(&dir).exists());
+    // The old key is gone; the record now names B.
+    let record = kr.raw().unwrap();
+    assert!(record != old_key && contains(&record, member_tag(MEMBER_B).as_bytes()));
+    assert!(!file(&dir, G1).exists() && !owed(&dir).exists());
     assert!(all(&s, G1).is_empty());
     // What member B then keeps is sealed under a key the earlier history never had.
     s.append(G2, vec![msg("k1", "x", 11)]).unwrap();
@@ -965,7 +972,12 @@ fn a_different_member_cannot_open_history_that_could_not_be_removed() {
     assert!(s.append(G1, vec![msg("m2", "x", 11)]).is_err());
     // The next claim, by anyone, finishes the removal first.
     assert_eq!(s.claim(MEMBER_B), Ok(Claim::RemovedOwed));
-    assert!(kr.inner.raw().is_none() && !file(&dir, G1).exists() && !owed(&dir).exists());
+    // Nothing of A's is left; the record now names B.
+    assert!(kr
+        .inner
+        .raw()
+        .is_some_and(|r| contains(&r, member_tag(MEMBER_B).as_bytes())));
+    assert!(!file(&dir, G1).exists() && !owed(&dir).exists());
     assert_eq!(s.claim(MEMBER_B), Ok(Claim::Kept));
 }
 
@@ -988,7 +1000,11 @@ fn a_member_record_that_cannot_be_read_as_one_is_another_member() {
     let s = GroupsHistoryStore::new(&dir, &kr);
     assert_eq!(s.claim(MEMBER_A), Ok(Claim::Kept));
     s.append(G1, vec![msg("m1", SECRET, 10)]).unwrap();
-    kr.set(MEMBER_ACCOUNT, b"not a member record").unwrap();
+    // The tag in the key record no longer names A.
+    let mut record = kr.raw().unwrap();
+    let at = RECORD_MAGIC.len();
+    record[at..at + 64].copy_from_slice(&[b'0'; 64]);
+    kr.set(KEY_ACCOUNT, &record).unwrap();
     assert_eq!(s.claim(MEMBER_A), Ok(Claim::RemovedOtherMember));
     assert!(all(&s, G1).is_empty());
 }
@@ -1091,7 +1107,11 @@ fn an_owed_removal_whose_disk_record_was_removed_is_still_owed() {
     assert_eq!(again.settle_removal(), Ok(true));
     assert_eq!(again.claim(MEMBER_A), Ok(Claim::Kept));
     assert!(readable(&again).is_empty());
-    assert!(kr.inner.raw().is_none() && !file(&dir, G1).exists());
+    assert!(!file(&dir, G1).exists());
+    assert!(kr
+        .inner
+        .raw()
+        .is_some_and(|r| contains(&r, member_tag(MEMBER_A).as_bytes())));
 }
 
 #[test]
@@ -1203,7 +1223,7 @@ fn everything_is_gone_only_when_the_keyring_holds_no_key_member_or_owed_record()
     let s = GroupsHistoryStore::new(&dir, &kr);
     assert_eq!(s.claim(MEMBER_A), Ok(Claim::Kept));
     s.append(G1, vec![msg("m1", SECRET, 10)]).unwrap();
-    assert!(kr.get(MEMBER_ACCOUNT).unwrap().is_some());
+    assert!(kr.raw().is_some_and(|r| r.starts_with(RECORD_MAGIC)));
     s.mark_removal_owed().unwrap();
     assert!(kr.get(OWED_ACCOUNT).unwrap().is_some());
     assert_eq!(s.settle_removal(), Ok(true));
@@ -1309,7 +1329,8 @@ fn replacing_the_member_item_does_not_hand_history_to_the_next_member() {
     let s = GroupsHistoryStore::new(&dir, &kr);
     assert_eq!(s.claim(MEMBER_A), Ok(Claim::Kept));
     s.append(G1, vec![msg("m1", SECRET, 10)]).unwrap();
-    kr.set(MEMBER_ACCOUNT, member_tag(MEMBER_B).as_bytes()).unwrap();
+    kr.set(MEMBER_ACCOUNT, member_tag(MEMBER_B).as_bytes())
+        .unwrap();
     let again = GroupsHistoryStore::new(&dir, &kr);
     assert_eq!(again.claim(MEMBER_B), Ok(Claim::RemovedOtherMember));
     assert!(!readable_by(&again));
@@ -1371,7 +1392,10 @@ fn erasing_the_last_group_keeps_whose_history_it_is() {
     kr.delete(MEMBER_ACCOUNT).unwrap();
     let again = GroupsHistoryStore::new(&dir, &kr);
     assert_eq!(again.claim(MEMBER_B), Ok(Claim::RemovedOtherMember));
-    assert!(again.load(G2, None, 10).map(|p| p.messages.is_empty()).unwrap_or(true));
+    assert!(again
+        .load(G2, None, 10)
+        .map(|p| p.messages.is_empty())
+        .unwrap_or(true));
 }
 
 #[test]
@@ -1407,4 +1431,19 @@ impl Keyring for UnreadableKeyring<'_> {
     fn delete(&self, a: &str) -> std::result::Result<(), CustodyError> {
         self.inner.delete(a)
     }
+}
+
+#[test]
+fn a_key_minted_later_in_the_run_names_the_member_who_claimed() {
+    let dir = tmp("so4b-later-mint");
+    let kr = MemKeyring::default();
+    let s = GroupsHistoryStore::new(&dir, &kr);
+    assert_eq!(s.claim(MEMBER_A), Ok(Claim::Kept));
+    // The key record goes before anything was kept; the next key is minted by an append.
+    kr.delete(KEY_ACCOUNT).unwrap();
+    let in_run = GroupsHistoryStore::new(&dir, &kr).with_member_tag(Some(member_tag(MEMBER_A)));
+    in_run.append(G1, vec![msg("m1", SECRET, 10)]).unwrap();
+    let next = GroupsHistoryStore::new(&dir, &kr);
+    assert_eq!(next.claim(MEMBER_B), Ok(Claim::RemovedOtherMember));
+    assert!(!readable_by(&next));
 }
