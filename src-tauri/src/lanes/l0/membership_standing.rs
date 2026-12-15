@@ -28,9 +28,9 @@ use serde::Serialize;
 use serde_json::Value;
 
 use super::aa_client::AaStack;
+use super::membership_stark_register::NOT_FOUND_CODE;
 use super::pq_call::CallRefusal;
 use super::pq_member_account::{is_deployed, member_account, OpRefusal};
-use super::membership_stark_register::NOT_FOUND_CODE;
 use crate::oidc::{AuthError, CodedError, CodedResult};
 use crate::rpc::{RpcClient, RpcTransport};
 

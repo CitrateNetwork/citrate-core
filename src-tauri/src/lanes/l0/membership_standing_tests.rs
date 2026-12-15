@@ -126,7 +126,9 @@ fn a_missing_or_ended_session_is_signed_out() {
 #[test]
 fn the_commitment_answer_is_read_strictly() {
     assert_eq!(
-        read_commitment(coded(ok(json!({ "status": "queued", "kycStatus": "verified" })))),
+        read_commitment(coded(ok(
+            json!({ "status": "queued", "kycStatus": "verified" })
+        ))),
         Commitment::Queued
     );
     assert_eq!(
