@@ -10,6 +10,9 @@ name: merge-gate
 #   ci           waits for every other check run on the head commit (all
 #                workflows) and fails if any failed. One stable context for the
 #                ruleset, however each repo splits its CI across files.
+#                For a pull request or merge-group commit it leaves out the
+#                check runs a push of a release tag started through release.yml
+#                on the same commit (#1733); see the step.
 
 on:
   pull_request: {}
@@ -83,6 +86,9 @@ jobs:
     permissions:
       contents: read
       checks: read
+      # The commit's workflow runs (event, workflow file, ref name), to tell a tag push's release
+      # jobs from this change's checks (#1733).
+      actions: read
     steps:
       - name: Wait for every other check on this commit
         env:
@@ -121,10 +127,49 @@ jobs:
                    pending: (map(select(.conclusion == null)) | length),
                    last: (map(select(.conclusion != null and .conclusion != "cancelled"))
                           | sort_by(.completed_at) | last | .conclusion)})'
+          # Check runs that a push of a release tag started are not this change's checks (#1733).
+          # Pushing v0.6.0 at ddf53010 started release.yml's jobs on that commit; they waited on the
+          # `release` environment and were cancelled, because approving them would have published
+          # a second time. The merge-back PR #1731 had the same head commit, and this gate read the
+          # cancelled jobs as its own checks and could not pass. For a pull request or a
+          # merge-group commit, a check run is left out only when ALL of this holds; anything else
+          # on the commit is judged as before:
+          #   - its check suite is a workflow run of .github/workflows/release.yml,
+          #   - that run's event is `push`,
+          #   - the run's ref name is a plain version tag name (v...), a tag of exactly that name
+          #     exists, and no branch of that name exists (the API gives a push run only a ref
+          #     name, so a name that is also a branch cannot be told apart and is judged).
+          # A push to main judges every run. If the runs or refs cannot be read, the step fails.
+          # Prints a JSON array of {suite, tag}.
+          tag_push_suites() {
+            if [ "$EVENT" != pull_request ] && [ "$EVENT" != merge_group ]; then echo '[]'; return 0; fi
+            local runs names name tags heads keep='[]'
+            runs=$(gh api --paginate "repos/$REPO/actions/runs?head_sha=$SHA&per_page=100" --jq '.workflow_runs[]' \
+                     | jq -s '[.[] | select(.event == "push" and .path == ".github/workflows/release.yml" and (.head_branch | type) == "string" and (.check_suite_id | type) == "number")]') || return 1
+            names=$(jq -r '[.[].head_branch] | unique | .[]' <<<"$runs") || return 1
+            while IFS= read -r name; do
+              [ -n "$name" ] || continue
+              [[ "$name" =~ ^v[0-9A-Za-z._-]+$ ]] || continue
+              tags=$(gh api --paginate "repos/$REPO/git/matching-refs/tags/$name" --jq '.[].ref') || return 1
+              heads=$(gh api --paginate "repos/$REPO/git/matching-refs/heads/$name" --jq '.[].ref') || return 1
+              if grep -qxF "refs/tags/$name" <<<"$tags" && ! grep -qxF "refs/heads/$name" <<<"$heads"; then
+                keep=$(jq -c --arg n "$name" --argjson r "$runs" '. + [$r[] | select(.head_branch == $n) | {suite: .check_suite_id, tag: $n}]' <<<"$keep") || return 1
+              fi
+            done <<<"$names"
+            echo "$keep"
+          }
           stable=0
+          said=""
           while :; do
-            json=$(gh api --paginate "repos/$REPO/commits/$SHA/check-runs?per_page=100&filter=all" \
-                     --jq '.check_runs[]' | jq -s '{check_runs: .}')
+            skip=$(tag_push_suites) || { echo "::error::could not read the workflow runs or refs of $SHA"; exit 1; }
+            all=$(gh api --paginate "repos/$REPO/commits/$SHA/check-runs?per_page=100&filter=all" \
+                     --jq '.check_runs[]' | jq -s '.')
+            json=$(jq --argjson skip "$skip" '{check_runs: map(select(.check_suite.id as $s | all($skip[]; .suite != $s)))}' <<<"$all")
+            left=$(jq -r --argjson skip "$skip" '[.[] | .check_suite.id as $s | $skip[] | select(.suite == $s) | .tag] | group_by(.) | map("\(length) check run(s) that a push of tag \(.[0]) started (release.yml)") | join("; ")' <<<"$all")
+            if [ -n "$left" ] && [ "$left" != "$said" ]; then
+              echo "not judged: $left"
+              said="$left"
+            fi
             failed=$(jq -r "$summary | map(select(.pending == 0) | select(.last as \$l | [\"failure\",\"timed_out\",\"action_required\",\"startup_failure\",\"stale\"] | index(\$l) != null)) | map(.name) | join(\", \")" <<<"$json")
             cancelled=$(jq -r "$summary | map(select(.pending == 0 and .last == null)) | map(.name) | join(\", \")" <<<"$json")
             pending=$(jq "$summary | map(select(.pending > 0)) | length" <<<"$json")
