@@ -1329,6 +1329,16 @@ fn wait_not_closing(key: &str) {
     }
 }
 
+/// The keys (`<agent id>:<ACP session id>`) of every live session, sorted. For the app's session
+/// switcher: core holds many sessions at once.
+pub fn live_session_keys() -> Vec<String> {
+    let mut keys: Vec<String> = live()
+        .map(|m| lock(m).keys().cloned().collect())
+        .unwrap_or_default();
+    keys.sort();
+    keys
+}
+
 pub fn session(key: &str) -> Option<Arc<Session>> {
     live()?
         .lock()

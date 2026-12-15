@@ -21,6 +21,7 @@ import { CHAIN_ID_TEXT } from "../network/profile";
 import { SUPPORT_EMAIL } from "../shell/UpdateBanner";
 import { LocalModelControls } from "./LocalModelControls";
 import { LogoutButton } from "../shell/session/LogoutButton";
+import { GROUP_HISTORY_REMOVED_LINE } from "../shell/session/groupHistoryErase";
 import { BRIDGE_MODE } from "../bridge/mode";
 import { FIRST_RUN_STAGES } from "../setup/firstRun/firstRun";
 import { LOCAL_MODELS, diskTooSmall, gb } from "../shell/localModels";
@@ -365,6 +366,8 @@ function ClaimBanner({ store, s }: { store: Store; s: AppState }) {
         <p style={{ fontSize: 13, lineHeight: 1.55, color: "var(--tx-1)", margin: 0 }}>
           This membership was purchased as <strong>{mismatch.paidAs}</strong>, but you&rsquo;re signed in as <strong>{mismatch.signedInAs}</strong>. Sign in with the account you paid with so your seat binds to the right identity. Nothing here grants access — the authority is the gate.
         </p>
+        {/* L3-WP08c: this control signs out at once, so the line the log-out question carries is here. */}
+        <p style={{ fontSize: 12, lineHeight: 1.5, color: "var(--tx-2)", margin: 0 }}>{GROUP_HISTORY_REMOVED_LINE}</p>
         <div>
           <button
             className="btn btn-primary btn-sm"

@@ -237,3 +237,36 @@ const _: () = assert!(BIND_TTL_SECS >= 120);
 fn the_bind_route_is_identitys() {
     assert_eq!(BIND_PATH, "/aa/pq-account");
 }
+
+// ------------------------------------------------------------------ a wallet sign-in's subject (0.6.2)
+
+/// A wallet sign-in's subject is the member's checksummed address as text. The binding hash takes
+/// the subject as the exact text identity issued: the 42 characters, not the 20 bytes they spell,
+/// and not a lower-cased copy. The vector is shared with citrate-identity
+/// (`test/pq-account/binding-subject.test.ts`), which pins the same two hashes.
+#[test]
+fn a_wallet_subject_is_hashed_as_the_text_identity_issued() {
+    let f = fixture();
+    let a = fixture_account();
+    let chain_id = f["chainId"].as_u64().expect("chainId");
+    let expires_at = f["expiresAt"].as_u64().expect("expiresAt");
+    let hash = |sub: &str| {
+        hex::encode(binding_hash(
+            sub,
+            &a.address,
+            chain_id,
+            &a.config.config_hash(),
+            expires_at,
+        ))
+    };
+    let sub = "0x52908400098527886E0F7030069857D2E4169EE7";
+    assert_eq!(
+        hash(sub),
+        "09095327f7cf3071b7ba974a2abb16e767976819d0fcaad1dba05fa1109502c4"
+    );
+    // A case change is another subject, so Core passes the `sub` claim on untouched.
+    assert_eq!(
+        hash(&sub.to_lowercase()),
+        "9c19d4e7cd290d927e6945c7896d4037007f32a8fb7442c1ef48f17bfb790e61"
+    );
+}
