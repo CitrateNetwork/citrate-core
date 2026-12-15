@@ -76,9 +76,10 @@ describe("L1-WP20 agent identity surface", () => {
     expect(radio("goose").disabled).toBe(true);
     expect(state("codex")).toBe("not_installed");
     expect(status("codex")).toBe("Not installed");
-    // Each radio is described by its row's own sentence.
-    const described = radio("goose").getAttribute("aria-describedby")!;
-    expect(host.querySelector(`#${described}`)?.textContent).toContain("not on Windows yet");
+    // Each radio is described by its row's own sentence, then core's reason.
+    const described = radio("goose").getAttribute("aria-describedby")!.split(" ");
+    expect(host.querySelector(`#${described[0]}`)?.textContent).toBe("This agent does not run on Windows in this build.");
+    expect(host.querySelector(`#${described[1]}`)?.textContent).toContain("not on Windows yet");
   });
 
   it("core's reason is a detail line under the member's sentence, and the radio is described by both (review 1771 item 5)", async () => {
