@@ -126,8 +126,8 @@ function writeJson(name, obj) {
   fs.writeFileSync(p, JSON.stringify(obj, null, 2));
   return p;
 }
-function book(genesis = GENESIS, addresses = { ValidatorRegistry: REGISTRY }) {
-  return writeJson("book.json", { chainId: 40204, genesisHash: genesis, addresses });
+function book(genesis = GENESIS, addresses = { ValidatorRegistry: REGISTRY }, chainId = 40204) {
+  return writeJson("book.json", { chainId, genesisHash: genesis, addresses });
 }
 // The node: a wrapper that points the stand-in at its behaviour file (cold-sync.py gives the node a
 // minimal env, so the wrapper is the only way in).
@@ -138,10 +138,10 @@ function node(behaviour = {}) {
   fs.writeFileSync(bin, `#!/bin/sh\nSTAND_IN_CFG='${cfg}' exec ${PY} '${standIn}' "$@"\n`, { mode: 0o755 });
   return { bin, record };
 }
-async function run({ prof = profile(), behaviour, extra = [], blocks = "1000", every = "100", timeout = "20", bookAddresses } = {}) {
+async function run({ prof = profile(), behaviour, extra = [], blocks = "1000", every = "100", timeout = "20", bookAddresses, bookGenesis = GENESIS, bookChainId } = {}) {
   const { bin, record } = node(behaviour);
   const out = path.join(dir, "out");
-  const args = [script, "--node-bin", bin, "--profile", writeJson("profile.json", prof), "--address-book", book(GENESIS, bookAddresses), "--out", out];
+  const args = [script, "--node-bin", bin, "--profile", writeJson("profile.json", prof), "--address-book", book(bookGenesis, bookAddresses, bookChainId), "--out", out];
   args.push("--every", every, "--timeout", timeout, "--poll", "0.2", "--genesis-wait", "10");
   if (blocks !== null) args.push("--blocks", blocks);
   const r = await py([...args, ...extra]);
@@ -235,6 +235,26 @@ describe("launch spec (NodeManager::build_spec)", () => {
     expect(r.v.rules[0].detail).toMatch(/no ValidatorRegistry/);
     expect(r.v.rules[0].detail).toMatch(/does not compile its activations/);
   });
+
+  // The book is checked against the profile's genesis and chain id before the compiled-activations
+  // genesis skips the registry: a book for another network is refused on every genesis, so the skip
+  // cannot let a wrong book through. The book names no ValidatorRegistry, so the only refusal left
+  // is the genesis or chain id check.
+  for (const gp of ["r1006", "tok1b"]) {
+    for (const [what, over, detail] of [
+      ["another genesis", { bookGenesis: OTHER }, /is for genesis 0xcdcd/],
+      ["another chain id", { bookChainId: 1 }, /is for chain 1,/],
+    ]) {
+      it(`a compiled-activations genesis (${gp}) refuses a book for ${what}, and starts no node`, async () => {
+        const r = await run({ prof: profile({ genesisProfile: gp }), bookAddresses: { EntryPoint: "0x" + "e1".repeat(20) }, ...over });
+        expect(r.code, r.stderr).toBe(2);
+        expect(r.rec).toBeNull();
+        expect(r.v.verdict).toBe("FAIL");
+        expect(r.v.rules[0]).toMatchObject({ rule: "profile", status: "FAIL" });
+        expect(r.v.rules[0].detail).toMatch(detail);
+      });
+    }
+  }
 
   for (const [what, gp] of [["a genesis profile the bundled node does not build", "r9999"], ["no genesis profile", null],
     ["a malformed genesis profile", "r1006\"\nx = 1"]]) {
