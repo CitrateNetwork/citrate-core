@@ -3,8 +3,9 @@
 # status: active
 #
 # lq / chain-agreement (LQ-WP07, planset 2026-11-07-v060 lanes/LQ_NON_REGRESSION_GUARD.md): the
-# pinned citrate-node bytes agree with the live r1007 network (chain 40204, genesis
-# 0xcf68634502b4...6631) on Linux x86_64 and aarch64, and the two arches agree with each other.
+# pinned citrate-node bytes agree with the live reference network, the default branch's active
+# profile (genesis-2026-12, TOK1B: chain 40204, genesis 0xe369690404ec...f82e, since LQ-WP22d; r1007
+# before the reroll), on Linux x86_64 and aarch64, and the two arches agree with each other.
 # lq / chain-touch (release/chain-touch.json agreement_workflow) accepts a green run of this exact
 # file on a chain-touch PR's head, so a change to this file lands in its own PR first.
 #
@@ -30,9 +31,9 @@
 # with the job token). The judging scripts (chain-agreement.mjs, component-pins.mjs it imports for
 # the pins, cold-sync.py) are the default branch tip's copies, unpacked by the scope job, which runs no
 # PR code; the head supplies only data (pins, profile, network cut, node.rs launch constants, which
-# the base's chain-agreement.mjs plan shape-checks before cold-sync.py uses them). The r1007 chain id and genesis are constants in the script,
-# and the reference RPC and bootnodes must equal the default branch tip's profile (plan --reference), so a
-# head that moves them is refused by rules it did not write.
+# the base's chain-agreement.mjs plan shape-checks before cold-sync.py uses them). The reference chain id,
+# genesis, RPC and bootnodes are the default branch tip's active profile (plan and summarize --reference), so
+# a head that moves them is refused by rules and data it did not write.
 name: lq-chain-agreement
 
 on:
@@ -113,7 +114,7 @@ jobs:
           elif [ "$EVENT" = pull_request ]; then
             if printf '%s' "$LABELS_JSON" | jq -e 'index("chain-touch") != null' > /dev/null; then
               why="label chain-touch"
-            elif git diff --name-only "$base...HEAD" | grep -qxE '\.github/workflows/lq-chain-agreement\.yml|scripts/ci/lq/chain-agreement(\.test)?\.mjs'; then
+            elif git diff --name-only "$base...HEAD" | grep -xE '\.github/workflows/lq-chain-agreement\.yml|scripts/ci/lq/chain-agreement(\.test)?\.mjs' >/dev/null; then
               why="this PR changes the agreement guard"
             else
               run=false why="not a chain-touch PR and the guard is unchanged"
@@ -126,7 +127,7 @@ jobs:
           git cat-file -e "$base:scripts/ci/lq/chain-agreement.mjs" 2>/dev/null || { echo "::error title=lq / chain-agreement::scripts/ci/lq/chain-agreement.mjs is not on $DEFAULT_BRANCH; the head's copy never judges (fail closed)"; exit 1; }
           git archive "$base" "${files[@]}" | tar -x -C "$T"
           echo "judging scripts from $(git rev-parse --short=12 "$base")"
-          # The r1007 reference (rpcUrl, bootnodes) is the default branch tip's, always (plan --reference).
+          # The reference network (rpcUrl, bootnodes, chain id, genesis) is the default branch tip's, always (--reference).
           mkdir -p "$T/src-tauri-base/network"
           git show "$base:src-tauri/network/profiles.json" > "$T/src-tauri-base/network/profiles.json"
           echo "run=$run" >> "$GITHUB_OUTPUT"
@@ -198,7 +199,7 @@ jobs:
           chmod 755 "$DL/$ASSET"
           echo "bin=$DL/$ASSET" >> "$GITHUB_OUTPUT"
           echo "### $ARCH: \`$ASSET\` sha256 \`$digest\` (= the citrate-node pin)" >> "$GITHUB_STEP_SUMMARY"
-      - name: Cold sync against r1007 (bounded), then the wrong-genesis case
+      - name: Cold sync against the reference network (bounded), then the wrong-genesis case
         env:
           NODE_BIN: ${{ steps.node.outputs.bin }}
           PIN: ${{ steps.plan.outputs.sha256 }}
@@ -229,7 +230,8 @@ jobs:
           set -euo pipefail
           node "$T/scripts/ci/lq/chain-agreement.mjs" summarize --verdict "$OUT/positive/verdict.json" \
             --negative "$OUT/negative/verdict.json" --arch "$ARCH" --rev "$REV" \
-            --expect-sha256 "$PIN" --expect-fingerprint "$FP" --run "$RUN_URL" --out "$OUT/agreement-$ARCH.json"
+            --expect-sha256 "$PIN" --expect-fingerprint "$FP" --run "$RUN_URL" \
+            --reference "$T/src-tauri-base/network/profiles.json" --out "$OUT/agreement-$ARCH.json"
           { echo '```json'; cat "$OUT/agreement-$ARCH.json"; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         if: ${{ always() }}
