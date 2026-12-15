@@ -34,6 +34,12 @@ export function simAcp(_host: SimHost): AcpDomain {
     sessionEvents: no("sessionEvents"),
     sessionClose: no("sessionClose"),
     permissionDecide: no("permissionDecide"),
+    // L1-WP26a: the preview has no gateway and no connector tokens, so no card opens and no
+    // connector tool runs.
+    permissionCards: async () => [],
+    onApprovalRequested: async () => () => {},
+    connectorTools: no("connectorTools"),
+    connectorCall: no("connectorCall"),
     sessionToolResult: no("sessionToolResult"),
   };
 }

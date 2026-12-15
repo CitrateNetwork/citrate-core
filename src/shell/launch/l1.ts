@@ -7,6 +7,8 @@
 // keep secrets out of thrown messages). Register only under "L1".
 import { onLaunch } from "./registry";
 import { BRIDGE_MODE } from "../../bridge/mode";
+import { bridge } from "../../bridge";
+import { gatewayCardWatcher } from "../actions/l1/gatewayCards";
 import { agentSlice, startRuntime } from "../slices/agent";
 import { autostartHermes, whenHermesStartsSettle } from "../slices/agentRuntimeIntent";
 
@@ -22,4 +24,19 @@ onLaunch("L1", (store) => {
     wait: (ms) => new Promise((r) => setTimeout(r, ms)),
     notify: (m) => store.toast(m),
   });
+});
+
+// L1-WP26a: approval cards for gateway connector tool calls. Core opens one when an agent calls a
+// connector tool that writes (always) or a read the HIC policy asks about; the member decides it
+// here, on core's decoded rows. Cards open before this hook ran are shown by the first check.
+onLaunch("L1", async (store) => {
+  if (BRIDGE_MODE !== "tauri") return;
+  const check = gatewayCardWatcher({
+    cards: () => bridge.acp.permissionCards(),
+    decide: (cardId, allow, rawAck) => bridge.acp.permissionDecide(cardId, allow, rawAck),
+    ask: (spec) => store.requestSig(spec),
+    notify: (m) => store.toast(m),
+  });
+  await bridge.acp.onApprovalRequested(() => void check());
+  void check();
 });

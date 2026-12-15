@@ -683,3 +683,21 @@ describe("static-ratchets: an outer #[cfg(test)] on a field, variant or arm mark
     expect(r.code).toBe(0);
   });
 });
+
+// LQ-WP17b: the cargo override rule (scripts/ci/lq/cargo-overrides.mjs) is one of the tree checks.
+describe("static-ratchets: locked builds (cargo-overrides)", () => {
+  const job = (body) => `name: x\non: push\njobs:\n  a:\n    runs-on: ubuntu-latest\n    steps:\n      - run: ${body}\n`;
+  it("refuses a workflow that adds RUSTFLAGS or an unlocked cargo build", () => {
+    for (const body of ["RUSTFLAGS=-Cdebuginfo=2 cargo build --locked", "cargo build --release"]) {
+      const r = check((d) => write(d, ".github/workflows/x.yml", job(body)));
+      expect(r.code, r.out).toBe(1);
+      expect(r.out).toMatch(/locked builds.*\.github\/workflows\/x\.yml:7/);
+    }
+  });
+  it("passes a locked build, and a finding the base already has is a warning", () => {
+    expect(check((d) => write(d, ".github/workflows/x.yml", job("cargo build --locked"))).code).toBe(0);
+    const r = check((d) => write(d, "docs/y.txt", "y\n"), (d) => write(d, ".github/workflows/x.yml", job("cargo build")));
+    expect(r.code, r.out).toBe(0);
+    expect(r.out).toMatch(/locked builds/);
+  });
+});
