@@ -522,6 +522,7 @@ fn pending_call(created: Instant) -> PendingCall {
         value_wei: "1500000000000000000".into(),
         transfer: true,
         replaced: vec![],
+        checked_at_secs: 0,
     }
 }
 
@@ -1215,6 +1216,8 @@ fn an_approval_end_core_cannot_read_is_capped_at_the_sponsors_longest_validity()
         valid_until_secs: 0,
         phase: SendPhase::NoAnswer,
         settled: None,
+        checked_at_secs: 0,
+        anchored_at_secs: 0,
     };
     let cap = NOW + MAX_SPONSOR_VALIDITY_SECS + VALIDITY_SLACK_SECS;
     assert_eq!(u.lapses_at_secs(), cap);
@@ -1320,6 +1323,8 @@ fn the_record_is_bounded_and_holds_no_secret_fields() {
                 // Calls with a known outcome: only those make room over the cap (the cap test
                 // of round 2 covers the ones that still hold).
                 settled: Some(EarlierOutcome::NonceUsed),
+                checked_at_secs: 0,
+                anchored_at_secs: 0,
             })
             .expect("put");
     }
@@ -2478,6 +2483,8 @@ fn the_cap_never_drops_a_record_that_is_still_unsettled() {
         valid_until_secs: NOW + 600,
         phase: SendPhase::NoAnswer,
         settled,
+        checked_at_secs: 0,
+        anchored_at_secs: 0,
     };
     // The oldest record still holds; a newer one is known to have used its nonce.
     store.put(rec(0, None)).expect("put");
@@ -2655,6 +2662,8 @@ fn a_record_without_a_usable_approval_end_is_let_go_by_the_networks_time() {
                 valid_until_secs: valid_until,
                 phase: SendPhase::NoAnswer,
                 settled: Some(EarlierOutcome::Lapsed),
+                checked_at_secs: 0,
+                anchored_at_secs: 0,
             })
             .expect("put");
         let (_, out) = attempt(&dir, &m, 2, Some(first_read), first_read);
@@ -2712,6 +2721,8 @@ fn a_send_core_cannot_record_over_the_cap_does_not_say_start_again() {
                 valid_until_secs: NOW + 600,
                 phase: SendPhase::NoAnswer,
                 settled: None,
+                checked_at_secs: 0,
+                anchored_at_secs: 0,
             })
             .expect("put");
     }
@@ -2747,6 +2758,8 @@ fn over_the_cap_a_used_record_goes_before_an_ended_one() {
         valid_until_secs: NOW + 600,
         phase: SendPhase::NoAnswer,
         settled,
+        checked_at_secs: 0,
+        anchored_at_secs: 0,
     };
     store
         .put(rec(0, Some(EarlierOutcome::Lapsed)))
@@ -3061,6 +3074,8 @@ fn a_record_without_an_end_is_never_past_its_window() {
         valid_until_secs: 0,
         phase: SendPhase::NoAnswer,
         settled: Some(EarlierOutcome::Lapsed),
+        checked_at_secs: 0,
+        anchored_at_secs: 0,
     };
     assert!(!u.released(Some(NOW + 3650 * DAY)));
     assert!(!u.released(None));

@@ -436,6 +436,15 @@ pub struct Unresolved {
     /// shows it can no longer be included, with a margin ([`Unresolved::released`]).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub settled: Option<EarlierOutcome>,
+    /// The network's time (latest block) against which Core checked this call's approval end
+    /// before it was signed ([`sponsor_end_refusal`], SEND-FIX3 round 5). 0: not checked (a
+    /// record written before that check existed). A checked end is never rewritten.
+    #[serde(default)]
+    pub checked_at_secs: u64,
+    /// The network's time at which Core gave an unchecked record its end
+    /// ([`with_network_end`]), because the record had no usable one. 0: the end is the sponsor's.
+    #[serde(default)]
+    pub anchored_at_secs: u64,
 }
 
 /// Where a recorded call stands with the bundler.
@@ -1303,10 +1312,40 @@ pub fn prepare_replacing<T: RpcTransport, P: JsonRpcPost>(
     public_key: &[u8; PUBLIC_KEY_LEN],
     req: &CallRequest,
 ) -> Result<PreparedOp, CallRefusal> {
+    prepare_replacing_checked(
+        replaced,
+        rpc,
+        sponsor,
+        bundler,
+        stack,
+        account,
+        public_key,
+        req,
+        now_secs(),
+    )
+    .map(|(prepared, _)| prepared)
+}
+
+/// [`prepare_replacing`], also answering the network's time the approval end was checked
+/// against (kept in the call's record). `device_now_secs` is this device's clock.
+#[allow(clippy::too_many_arguments)]
+pub fn prepare_replacing_checked<T: RpcTransport, P: JsonRpcPost>(
+    replaced: &[Replaced],
+    rpc: &RpcClient<T>,
+    sponsor: &AaClient<P>,
+    bundler: &AaClient<P>,
+    stack: &AaStack,
+    account: &MemberAccount,
+    public_key: &[u8; PUBLIC_KEY_LEN],
+    req: &CallRequest,
+    device_now_secs: u64,
+) -> Result<(PreparedOp, u64), CallRefusal> {
+    let _ = device_now_secs;
     let prepared = prepare_call(rpc, sponsor, bundler, stack, account, public_key, req)?;
     nonce_still_free(&prepared.op.nonce, replaced)?;
-    sponsor_end_refusal(&prepared.op, chain_now_secs(rpc))?;
-    Ok(prepared)
+    let network_now = chain_now_secs(rpc);
+    sponsor_end_refusal(&prepared.op, network_now)?;
+    Ok((prepared, network_now.unwrap_or(0)))
 }
 
 // ------------------------------------------------------------------------------ the account's hold
@@ -1420,6 +1459,9 @@ pub struct PendingCall {
     /// The ended calls this one replaces ([`settle_earlier_bound`]): their records are forgotten
     /// when this call's own record is written, and put back if the bundler refuses it.
     replaced: Vec<Unresolved>,
+    /// The network's time this call's approval end was checked against at prepare
+    /// ([`prepare_replacing_checked`]).
+    checked_at_secs: u64,
 }
 
 static PENDING: Mutex<Option<HashMap<String, PendingCall>>> = Mutex::new(None);
@@ -1480,6 +1522,8 @@ fn unresolved_of(c: &PendingCall, now_secs: u64) -> Unresolved {
         valid_until_secs: sponsor_valid_until(&c.op),
         phase: SendPhase::NoAnswer,
         settled: None,
+        checked_at_secs: c.checked_at_secs,
+        anchored_at_secs: 0,
     }
 }
 
@@ -1926,6 +1970,7 @@ pub async fn pq_call_prepare(
                 value_wei: req.value.to_string(),
                 transfer: req.is_transfer(),
                 replaced: replaced.into_iter().map(|r| r.record).collect(),
+                checked_at_secs: 0,
             },
         )?;
         Ok(ready)
