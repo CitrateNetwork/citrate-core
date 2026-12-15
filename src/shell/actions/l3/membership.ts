@@ -27,7 +27,18 @@
 // The app cannot read the order itself (core-membership's order route takes only its own client's
 // tokens, see src/onboarding/grantDelay.ts), so nothing here ever claims a payment went through.
 
+//
+// L3-WP19c (core#1754): `readLiveClaim` also decides when to stop. One install called /me about
+// every 2 s for hours, every call a 401: a session the authority no longer accepts was read again
+// by every poll tick, with nothing counting the failures. Now a 401 that one refresh does not cure
+// is a failed round; rounds back off (doubling, capped, jittered), and after SESSION_RETRY_MAX of
+// them the session is given up here ("notUnlocked": the sealed session stays in core) and no caller
+// reaches the authority again until a sign-in (resetSessionRecovery). The session is ended at once
+// ("ended") for one reason only: core reports that the token endpoint refused the refresh
+// (refreshFailureKind "refused"). The error text never decides.
+
 import type { AuthStatus } from "../../../bridge/types";
+import { refreshFailureKind, type ResumeEnd } from "../../session/resume";
 import type { AppState } from "../../state";
 import type { Store } from "../../store";
 
@@ -110,10 +121,127 @@ export interface ClaimSession {
   epoch: number;
   /** Advanced by every completed sign-in (#825): a re-logout runs only when none came since. */
   signIns: number;
+  /** L3-WP19c: what the failed rounds add up to (see SessionRecovery). */
+  recovery: SessionRecovery;
+}
+
+/**
+ * L3-WP19c (core#1754): the count behind "stop asking". A round is a 401 on the live claim that one
+ * refresh did not cure. Held in memory only; it carries no token and no claim.
+ */
+export interface SessionRecovery {
+  /** Failed rounds in a row. A read that works clears it. */
+  failures: number;
+  /** No request is made before this time (ms since the epoch); 0 when there is nothing to wait for. */
+  notBefore: number;
+  /**
+   * Set once the session is given up: "ended" (core reports the token endpoint refused the
+   * refresh: the one case in which the sealed session is erased), "notUnlocked" (SESSION_RETRY_MAX
+   * rounds in a row did not renew it: the vault stayed locked, the authority could not be reached
+   * or kept failing, or it still answered 401 after a refresh; the sealed session is kept).
+   * Cleared only by a sign-in.
+   */
+  ended: ResumeEnd;
+  /** The member was put on the sign-in prompt for this (actions/l3/auth.ts endSession), once. */
+  prompted: boolean;
+  /** The refresh the last failed round was counted for, so callers that shared it count it once. */
+  lastRound: Promise<AuthStatus> | null;
+  /**
+   * The wipe of a refused session in core (actions/l3/auth.ts endSession); a sign-in waits for
+   * it. Null for a session that was only given up: nothing is wiped then.
+   */
+  wiping: Promise<void> | null;
+}
+
+/**
+ * At most this many failed rounds in a row before the session is given up. With the waits below
+ * that is 15 waits: 5, 10, 20, 40, 80 and 160 s, then nine at the 5 minute cap, so the sixteenth
+ * failed round comes 50 minutes 15 seconds after the first at the longest (no jitter taken off)
+ * and about 25 minutes at the shortest (every wait halved). Long enough to sit out a short outage of the
+ * authority, an app update of it, or a member away from a keychain prompt; and at the cap it is
+ * 12 rounds an hour, which is not a loop. sessionRetrySchedule states it; the tests assert it.
+ */
+export const SESSION_RETRY_MAX = 16;
+/** The wait after the first failed round; it doubles with each further one. */
+export const SESSION_BACKOFF_BASE_MS = 5_000;
+/** The longest wait between two rounds. Reached from the seventh failed round on. */
+export const SESSION_BACKOFF_CAP_MS = 5 * 60_000;
+
+/** The session was given up: nothing is asked of the authority until the member signs in. */
+export const SESSION_ENDED = "auth: this session ended, sign in again";
+/** A failed round is being waited out: nothing is asked of the authority yet. */
+export const SESSION_BACKING_OFF = "auth: waiting before asking the authority again";
+
+/**
+ * The wait after the `failures`-th failed round in a row: the base doubled each round, capped,
+ * then jittered to between half and the whole of that (`random` in [0, 1)), so installs that fail
+ * together do not come back together.
+ */
+export function sessionBackoffMs(failures: number, random: number): number {
+  const doublings = Math.min(Math.max(failures - 1, 0), 30);
+  const whole = Math.min(SESSION_BACKOFF_CAP_MS, SESSION_BACKOFF_BASE_MS * 2 ** doublings);
+  const r = Number.isFinite(random) ? Math.min(Math.max(random, 0), 1) : 1;
+  return whole * (0.5 + 0.5 * r);
+}
+
+/**
+ * The waits between failed rounds until the session is given up, in order, for one jitter value
+ * (`random` in [0, 1); 1 is the longest, 0 the shortest): SESSION_RETRY_MAX - 1 of them.
+ */
+export function sessionRetrySchedule(random: number): number[] {
+  return Array.from({ length: SESSION_RETRY_MAX - 1 }, (_, i) => sessionBackoffMs(i + 1, random));
+}
+
+function newSessionRecovery(): SessionRecovery {
+  return { failures: 0, notBefore: 0, ended: null, prompted: false, lastRound: null, wiping: null };
+}
+
+/** A sign-in (or a launch resume that worked) starts the count again. */
+export function resetSessionRecovery(session: ClaimSession): void {
+  session.recovery = newSessionRecovery();
 }
 
 export function newClaimSession(): ClaimSession {
-  return { refreshing: null, refreshingEpoch: 0, epoch: 0, signIns: 0 };
+  return { refreshing: null, refreshingEpoch: 0, epoch: 0, signIns: 0, recovery: newSessionRecovery() };
+}
+
+/** The time and the jitter source `readLiveClaim` uses; a test passes its own. */
+export interface SessionClock {
+  now(): number;
+  random(): number;
+}
+
+const SYSTEM_CLOCK: SessionClock = { now: () => Date.now(), random: () => Math.random() };
+
+/**
+ * Count one failed round, once per refresh however many callers shared it.
+ *  - "refused": core reports that the token endpoint refused the refresh (refreshFailureKind
+ *    "refused"). The authority's own decision: the session is over now.
+ *  - "waited": every other failed round. The refresh could not be completed (the vault stayed
+ *    locked, the authority was not reached, timed out or answered an error, the answer failed a
+ *    check, or the failure carries no kind at all), or it worked and the claim still read 401.
+ *    None of these says the session is over, so the round is waited out and tried again; after
+ *    SESSION_RETRY_MAX in a row the session is given up as "notUnlocked", which erases nothing.
+ */
+function noteFailedRound(
+  session: ClaimSession,
+  round: Promise<AuthStatus>,
+  kind: "refused" | "waited",
+  clock: SessionClock,
+): void {
+  const r = session.recovery;
+  if (r.ended || r.lastRound === round) return;
+  r.lastRound = round;
+  if (kind === "refused") {
+    r.ended = "ended";
+    return;
+  }
+  r.failures += 1;
+  if (r.failures >= SESSION_RETRY_MAX) {
+    r.ended = "notUnlocked";
+    return;
+  }
+  r.notBefore = clock.now() + sessionBackoffMs(r.failures, clock.random());
 }
 
 /** The read was overtaken by a sign-out: nothing it returned may be folded. */
@@ -130,27 +258,48 @@ export const SIGNED_OUT_DURING_READ = "auth: signed out while the claim was bein
  *    rejects. A sign-out during the read rejects too, so no caller re-signs the member in.
  * Any other failure, or a refresh the authority declines, is thrown unchanged: nothing is
  * fabricated, and a different subject is refused inside the refresh itself (A3-04).
+ *
+ * L3-WP19c (core#1754), so that no caller can ask without end:
+ *  - a 401 the refresh did not cure is a failed round (noteFailedRound). Until its wait is over
+ *    the read is refused here with SESSION_BACKING_OFF and no request is made. Only a refresh the
+ *    token endpoint refused (core's kind "refused") ends the session at once;
+ *  - once the session is given up (`session.recovery.ended`) every read is refused here with
+ *    SESSION_ENDED and no request is made, until resetSessionRecovery (a sign-in).
+ * The caller that owns the store turns `ended` into the signed-out state and the sign-in prompt
+ * (actions/l3/auth.ts liveClaim).
  */
 export async function readLiveClaim(
   auth: { userinfo(): Promise<AuthStatus>; refresh(): Promise<AuthStatus>; logout(): Promise<void> },
   session: ClaimSession,
+  clock: SessionClock = SYSTEM_CLOCK,
 ): Promise<AuthStatus> {
+  if (session.recovery.ended) throw new Error(SESSION_ENDED);
+  if (clock.now() < session.recovery.notBefore) throw new Error(SESSION_BACKING_OFF);
   const epoch = session.epoch;
   const signIns = session.signIns;
+  // A round is counted only for the session it belongs to: not after a sign-out, nor a new sign-in.
+  const sameSession = () => session.epoch === epoch && session.signIns === signIns;
   let claim: AuthStatus;
   try {
     claim = await auth.userinfo();
   } catch (err) {
     if (!isSessionExpiredError(err)) throw err;
-    if (!session.refreshing || session.refreshingEpoch !== epoch) {
+    let round = session.refreshing;
+    if (!round || session.refreshingEpoch !== epoch) {
       const refreshing: Promise<AuthStatus> = auth.refresh().finally(() => {
         if (session.refreshing === refreshing) session.refreshing = null;
       });
       session.refreshing = refreshing;
       session.refreshingEpoch = epoch;
+      round = refreshing;
     }
     try {
-      await session.refreshing;
+      await round;
+    } catch (refreshErr) {
+      if (sameSession()) {
+        noteFailedRound(session, round, refreshFailureKind(refreshErr) === "refused" ? "refused" : "waited", clock);
+      }
+      throw refreshErr;
     } finally {
       // Whether the refresh resolved or failed, it may have stored a rotated token after the
       // sign-out wiped the vault: wipe again, and report the sign-out rather than the result.
@@ -161,9 +310,17 @@ export async function readLiveClaim(
         throw new Error(SIGNED_OUT_DURING_READ);
       }
     }
-    claim = await auth.userinfo();
+    try {
+      claim = await auth.userinfo();
+    } catch (again) {
+      if (isSessionExpiredError(again) && sameSession()) noteFailedRound(session, round, "waited", clock);
+      throw again;
+    }
   }
   if (session.epoch !== epoch) throw new Error(SIGNED_OUT_DURING_READ);
+  if (sameSession() && (session.recovery.failures !== 0 || session.recovery.notBefore !== 0)) {
+    session.recovery = newSessionRecovery();
+  }
   return claim;
 }
 

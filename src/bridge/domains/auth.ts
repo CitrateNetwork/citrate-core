@@ -25,7 +25,12 @@ export interface AuthDomain {
   cancelLogin(): Promise<boolean>;
   /** Live /userinfo entitlement re-check (the federation RP rule). */
   userinfo(): Promise<AuthStatus>;
-  /** Silent refresh from the vaulted refresh token (survives restart). */
+  /**
+   * Silent refresh from the vaulted refresh token (survives restart). A rejection carries core's
+   * `kind` for the failure (L0-WP29; read it with session/resume.ts refreshFailureKind): only
+   * "refused" is the authority declining the session. Core opens a locked vault for the refresh
+   * alone and locks it again afterwards.
+   */
   refresh(): Promise<AuthStatus>;
   /** Revoke the refresh token + clear the vault slot + wipe the session. */
   logout(): Promise<void>;
