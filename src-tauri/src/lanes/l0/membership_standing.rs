@@ -30,7 +30,8 @@ use serde_json::Value;
 use super::aa_client::AaStack;
 use super::pq_call::CallRefusal;
 use super::pq_member_account::{is_deployed, member_account, OpRefusal};
-use crate::oidc::AuthError;
+use super::membership_stark_register::NOT_FOUND_CODE;
+use crate::oidc::{AuthError, CodedError, CodedResult};
 use crate::rpc::{RpcClient, RpcTransport};
 
 /// identity's caller-scoped standing route.
@@ -158,9 +159,11 @@ pub fn read_standing(got: Result<String, AuthError>) -> (bool, Kyc, Binding) {
     }
 }
 
-/// identity's answer to the commitment read. 404 is "none registered"; anything Core cannot read
-/// (the attestor is off or starting, an outage) is `Unknown`.
-pub fn read_commitment(got: Result<String, AuthError>) -> Commitment {
+/// identity's answer to the commitment read. Only identity's own 404 (code
+/// [`NOT_FOUND_CODE`], the rule the registration card uses) is "none registered". Any other 404
+/// (a proxy, an identity build without the route) and anything else Core cannot read (the
+/// attestor is off or starting, an outage) is `Unknown`.
+pub fn read_commitment(got: CodedResult<String>) -> Commitment {
     match got {
         Ok(body) => {
             let v: Value = serde_json::from_str(&body).unwrap_or(Value::Null);
@@ -171,7 +174,10 @@ pub fn read_commitment(got: Result<String, AuthError>) -> Commitment {
                 _ => Commitment::Unknown,
             }
         }
-        Err(AuthError::Rejected(404)) => Commitment::None,
+        Err(CodedError {
+            error: AuthError::Rejected(404),
+            code,
+        }) if code.as_deref() == Some(NOT_FOUND_CODE) => Commitment::None,
         Err(_) => Commitment::Unknown,
     }
 }
@@ -482,6 +488,15 @@ fn auth_get(app: &tauri::AppHandle, path: &str) -> Result<String, AuthError> {
     }
 }
 
+/// [`auth_get`] keeping identity's refusal code (`{"error": ...}`), for a read whose 404 must be
+/// identity's own to mean anything.
+fn auth_get_coded(app: &tauri::AppHandle, path: &str) -> CodedResult<String> {
+    match tauri::Manager::try_state::<crate::oidc::AuthState>(app) {
+        Some(auth) => auth.0.get_json_from_authority_coded(path),
+        None => Err(CodedError::bare(AuthError::Unavailable)),
+    }
+}
+
 /// What the sponsor's member rule depends on, for this device's `account`: one identity read.
 pub fn sponsor_facts(app: &tauri::AppHandle, account: &[u8; 20]) -> Facts {
     let (signed_in, kyc, binding) = read_standing(auth_get(app, &standing_path(Some(account))));
@@ -554,7 +569,7 @@ pub async fn membership_standing(app: tauri::AppHandle) -> Result<StandingView, 
         };
         // The rest matters only once the member is verified.
         if signed_in && kyc == Kyc::Verified {
-            facts.commitment = read_commitment(auth_get(&app, COMMITMENT_PATH));
+            facts.commitment = read_commitment(auth_get_coded(&app, COMMITMENT_PATH));
             if let (Some(a), Ok(rpc)) = (
                 account.as_ref(),
                 super::membership_stark::chain_rpc(profile),

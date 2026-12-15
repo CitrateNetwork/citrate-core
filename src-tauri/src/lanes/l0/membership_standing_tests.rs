@@ -9,7 +9,7 @@ use serde_json::{json, Value};
 
 use super::*;
 use crate::lanes::l0::aa_client::{AaError, Service};
-use crate::oidc::AuthError;
+use crate::oidc::{AuthError, CodedError, CodedResult};
 use crate::rpc::{RpcClient, RpcError, RpcTransport};
 
 const ACCOUNT: [u8; 20] = [0xa1; 20];
@@ -17,6 +17,19 @@ const SBT: &str = "0xb35848ea81b1070849641d382b6052b486c7ad3c";
 
 fn ok(v: Value) -> Result<String, AuthError> {
     Ok(v.to_string())
+}
+
+/// An answer as the coded read gives it, with no refusal code.
+fn coded(got: Result<String, AuthError>) -> CodedResult<String> {
+    got.map_err(CodedError::bare)
+}
+
+/// identity's refusal with its `{"error": code}`.
+fn refused(status: u16, code: &str) -> CodedResult<String> {
+    Err(CodedError {
+        error: AuthError::Rejected(status),
+        code: Some(code.to_string()),
+    })
 }
 
 /// A verified member whose account is registered: every later test changes one thing.
@@ -113,28 +126,28 @@ fn a_missing_or_ended_session_is_signed_out() {
 #[test]
 fn the_commitment_answer_is_read_strictly() {
     assert_eq!(
-        read_commitment(ok(json!({ "status": "queued", "kycStatus": "verified" }))),
+        read_commitment(coded(ok(json!({ "status": "queued", "kycStatus": "verified" })))),
         Commitment::Queued
     );
     assert_eq!(
-        read_commitment(ok(json!({ "status": "committed" }))),
+        read_commitment(coded(ok(json!({ "status": "committed" })))),
         Commitment::Committed
     );
     assert_eq!(
-        read_commitment(ok(json!({ "status": "revoked" }))),
+        read_commitment(coded(ok(json!({ "status": "revoked" })))),
         Commitment::Revoked
     );
     assert_eq!(
-        read_commitment(Err(AuthError::Rejected(404))),
+        read_commitment(refused(404, NOT_FOUND_CODE)),
         Commitment::None
     );
     // The attestor off or starting (503), an outage, an unreadable answer: unknown, not "none".
     for got in [
-        Err(AuthError::Rejected(503)),
-        Err(AuthError::Rejected(502)),
-        Err(AuthError::Network),
-        Ok("nope".to_string()),
-        ok(json!({ "status": "minted" })),
+        coded(Err(AuthError::Rejected(503))),
+        coded(Err(AuthError::Rejected(502))),
+        coded(Err(AuthError::Network)),
+        coded(Ok("nope".to_string())),
+        coded(ok(json!({ "status": "minted" }))),
     ] {
         assert_eq!(read_commitment(got), Commitment::Unknown);
     }
@@ -145,9 +158,18 @@ fn the_commitment_answer_is_read_strictly() {
 /// nothing about the member's commitment, so the Wallet line must not say "register".
 #[test]
 fn a_404_that_is_not_identitys_own_is_not_no_commitment() {
+    for got in [
+        coded(Err(AuthError::Rejected(404))),
+        refused(404, "route_not_found"),
+        refused(404, "no_such_app"),
+        // identity's own code on another status is not the "none registered" answer either.
+        refused(410, NOT_FOUND_CODE),
+    ] {
+        assert_eq!(read_commitment(got), Commitment::Unknown);
+    }
     assert_eq!(
-        read_commitment(Err(AuthError::Rejected(404))),
-        Commitment::Unknown
+        read_commitment(refused(404, NOT_FOUND_CODE)),
+        Commitment::None
     );
 }
 
