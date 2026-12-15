@@ -21,8 +21,8 @@
 //!
 //! **Errors.** [`AaError::plain`] turns a refusal into one plain sentence for the member, with no
 //! service code in it; [`AaError::detail`] is the service's own code and text, verbatim, for a
-//! details or diagnostics field (SEND-FIX B8). [`AaError::explain`] is both in one line, for a
-//! surface that has no details field yet (the membership mint card). None of them claims what
+//! details or diagnostics field (SEND-FIX B8). [`AaError::explain`] is both in one line (the
+//! error's `Display`; the mint card now takes the sentence and the detail apart). None of them claims what
 //! happened to the op: the caller adds whether anything was signed or sent.
 
 use std::cell::Cell;
@@ -710,6 +710,75 @@ pub struct OpReceipt {
     pub block_number: u128,
 }
 
+/// The bundler's JSON-RPC code for "this operation has no receipt, and this is what I know"
+/// (citrate-bundler `CitrateOps.ts`). The message starts with one word: [`no_receipt_standing`].
+/// The same code as [`BUNDLE_REFUSED`], which the Wallet's send path reads with
+/// [`AaError::refused_after_send`]; this is the mint card's reading of it.
+const NO_RECEIPT_CODE: i64 = BUNDLE_REFUSED;
+
+/// Where a sent operation stands, as the bundler tells it. An older bundler answers only a
+/// receipt or `null`; a newer one also says why there is no receipt.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum OpStanding {
+    /// In a block.
+    Included(OpReceipt),
+    /// `null`: no receipt yet and nothing else to say.
+    Waiting,
+    /// `op_unknown`: this bundler has no record of the operation. Not a refusal and not an
+    /// outcome: its record is in memory, so after a restart it answers this for an operation
+    /// that can still be included.
+    NoRecord { detail: String },
+    /// `bundle_refused`: the last send was refused; the bundler still holds the operation and
+    /// tries again.
+    SendRefused { cause: &'static str, detail: String },
+    /// `op_dropped`: the bundler no longer holds the operation and will not send it.
+    Dropped { cause: &'static str, detail: String },
+    /// The same code with a word this version does not know: nothing is claimed.
+    Unexplained { detail: String },
+}
+
+/// The member's words for why an operation was not included. `text` is the node's or the
+/// EntryPoint's own (free text after the bundler's word); it is matched, never shown.
+fn not_included_cause(text: &str) -> &'static str {
+    if text.contains("no longer valid") {
+        "the sponsor's approval for it ran out before it was included"
+    } else if text.contains("no longer in the mempool") {
+        "it stopped being valid, or a newer operation from this account replaced it"
+    } else if text.contains("EntryPoint refused") {
+        "the network's entry point refused it"
+    } else {
+        "the network did not accept it"
+    }
+}
+
+/// A failed receipt read that is in fact the bundler's account of an operation with no receipt,
+/// or `None` for any other failure.
+pub fn no_receipt_standing(e: &AaError) -> Option<OpStanding> {
+    let AaError::Rpc {
+        service: Service::Bundler,
+        code: NO_RECEIPT_CODE,
+        message,
+        ..
+    } = e
+    else {
+        return None;
+    };
+    let (word, text) = message.split_once(':').unwrap_or((message.as_str(), ""));
+    let detail = e.detail();
+    Some(match word.trim() {
+        "op_unknown" => OpStanding::NoRecord { detail },
+        "bundle_refused" => OpStanding::SendRefused {
+            cause: not_included_cause(text),
+            detail,
+        },
+        "op_dropped" => OpStanding::Dropped {
+            cause: not_included_cause(text),
+            detail,
+        },
+        _ => OpStanding::Unexplained { detail },
+    })
+}
+
 /// One service's JSON-RPC client.
 pub struct AaClient<P: JsonRpcPost> {
     post: P,
@@ -976,6 +1045,16 @@ impl<P: JsonRpcPost> AaClient<P> {
             creation,
         )?;
         parse_word(&r, "userOpHash").map_err(|e| self.bad(e))
+    }
+
+    /// [`Self::receipt`], with the bundler's account of an operation that has no receipt read as
+    /// a standing instead of a failed read. Any other failure stays an error.
+    pub fn standing(&self, user_op_hash: &[u8; 32]) -> Result<OpStanding, AaError> {
+        match self.receipt(user_op_hash) {
+            Ok(Some(r)) => Ok(OpStanding::Included(r)),
+            Ok(None) => Ok(OpStanding::Waiting),
+            Err(e) => no_receipt_standing(&e).ok_or(e),
+        }
     }
 
     /// `eth_getUserOperationReceipt`: `None` while the op is not yet in a block.

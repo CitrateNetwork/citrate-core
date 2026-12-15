@@ -213,3 +213,63 @@ describe("StarkMembershipView registration with Citrate", () => {
     }
   });
 });
+
+// ------------------------------------------------------------------ 0.6.2 follow-up (M2, M3, M5)
+
+describe("StarkMembershipView: a way to re-read in every resting state", () => {
+  const CHECK = 'data-testid="stark-check-again"';
+  const count = (h: string, what: string) => h.split(what).length - 1;
+
+  it("on the network but the verification is not current: Check again, mint closed", () => {
+    const h = html({ registration: reg("committed", { kycStatus: "kyc_expired", mintReady: false }) });
+    expect(h).toContain("msg-committed");
+    expect(h).toContain(CHECK);
+    expect(h).toMatch(MINT_DISABLED);
+  });
+
+  it("revoked and registered elsewhere: Check again", () => {
+    for (const s of ["revoked", "elsewhere"] as const) {
+      const h = html({ registration: reg(s) });
+      expect(h).toContain(`msg-${s}`);
+      expect(h).toContain(CHECK);
+      expect(h).not.toContain('data-testid="stark-register"');
+    }
+  });
+
+  it("not registered: Check again beside Register (a register that timed out may have been recorded)", () => {
+    const h = html({ registration: reg("none"), registrationError: "Citrate did not answer in time, so Core cannot say whether your registration was recorded." });
+    expect(h).toContain('data-testid="stark-register"');
+    expect(h).toContain(CHECK);
+    expect(h).toContain('data-testid="stark-registration-error"');
+    expect(h).toContain("cannot say whether your registration was recorded");
+  });
+
+  it("ready to mint: no Check again; never two of them", () => {
+    expect(html({})).not.toContain(CHECK);
+    for (const p of [
+      { registration: null, registrationFailed: true },
+      { registration: reg("queued"), pollGaveUp: true },
+      { registration: reg("queued"), pollGaveUp: true, pollStopped: true },
+      { registration: reg("revoked"), registrationFailed: true },
+    ]) {
+      expect(count(html(p), CHECK)).toBe(1);
+    }
+  });
+
+  it("a poll stopped by a sign-in or limit answer: says why, that Core stopped asking, and offers Check again", () => {
+    const why = "Your Citrate sign-in has expired. Sign in again, then try again.";
+    const h = html({ registration: reg("queued"), pollStopped: true, registrationError: why });
+    expect(h).toContain("Your Citrate sign-in has expired.");
+    expect(h).toContain('data-testid="stark-registration-stopped"');
+    expect(h).toContain("Core has stopped checking by itself");
+    expect(h).not.toContain('data-testid="stark-registration-waiting"');
+    expect(h).not.toContain("Core checks again every 30 seconds");
+    expect(h).toContain(CHECK);
+  });
+
+  it("the registration's line and the card's other error are shown apart", () => {
+    const h = html({ registration: reg("queued"), error: "the account could not be read", registrationError: "Citrate's membership service is starting up." });
+    expect(h).toContain("the account could not be read");
+    expect(h).toContain("Citrate&#x27;s membership service is starting up.");
+  });
+});
