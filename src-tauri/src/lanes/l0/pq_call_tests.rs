@@ -2778,3 +2778,24 @@ fn over_the_cap_a_used_record_goes_before_an_ended_one() {
     let kept = store.list().expect("readable");
     assert!(!kept.iter().any(|u| u.settled.is_some()));
 }
+
+/// R3-1: letting a record go after its window never hides an inclusion. A call whose answer was
+/// lost and that was in fact included is still told once, even when the first read after it
+/// comes long after its window.
+#[test]
+fn an_inclusion_found_after_the_window_is_still_told_once() {
+    let dir = scratch("r3-included-late");
+    let m = member();
+    lost_call(&UnresolvedStore::in_dir(&dir), &m, 600);
+    let later = NOW + 30 * DAY;
+    let (_, out) = attempt(&dir, &m, 6, Some(later), later);
+    let e = out.expect_err("an inclusion found after the window was let go without a word");
+    assert!(
+        e.message.contains("was included"),
+        "the refusal does not say an operation was included"
+    );
+    assert!(e.message.contains("Nothing new was signed or sent"));
+    // Told once: the next attempt goes on.
+    let (_, out) = attempt(&dir, &m, 6, Some(later + 60), later + 60);
+    assert!(out.is_ok(), "the inclusion was told more than once");
+}
