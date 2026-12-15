@@ -72,3 +72,15 @@ export function harnessAvailability(row: HarnessAvailabilityRow): HarnessAvailab
   }
   return { state: "unavailable", status: "Not available in this build", detail: why ? reported(why) : "This build did not say why." };
 }
+
+/** Which agent answers a new chat. The chosen agent only when chat's provider choice would run it
+ *  (`chooseAcpProvider`, src/shell/actions/l1/acpChat.ts): the ACP_CHAT flag is on, this is the
+ *  desktop app, core's list was read, and core reports the chosen agent runnable. In every other
+ *  case chat falls back to Hermes, so Hermes answers. Hermes chosen is Hermes either way (over ACP
+ *  or its own service). `rows` null means the list could not be read. A table test in
+ *  AgentIdentityChip.test.tsx holds this to the same answer as chooseAcpProvider. */
+export function answeringHarness(d: { acpChat: boolean; desktop: boolean; chosen: string; rows: HarnessAvailabilityRow[] | null }): string {
+  if (!d.acpChat || !d.desktop || d.rows === null) return HERMES_ID;
+  const row = d.rows.find((r) => r.id === d.chosen && r.runnable === true);
+  return row ? row.id : HERMES_ID;
+}

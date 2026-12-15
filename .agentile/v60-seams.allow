@@ -668,37 +668,14 @@ pr-1758 src/surfaces/groupsHonesty.test.tsx
 pr-1758 src/surfaces/journalChatFollow.test.tsx
 pr-1758 docs/adr/ADR-2026-12-14-chat-newest-at-bottom-test-renames.md
 # pr-1771 (0.6.2, lane ACP-SHELL, inventory A-02): the agent harness picker is reachable (Agents tab,
-# header chip) and names core's availability per agent. Built on #1758, whose branch is merged in:
-# its paths are repeated here for as long as #1758 is not on main.
-pr-1771 ci/characterization.d/l4.json
-pr-1771 docs/adr/ADR-2026-12-14-chat-newest-at-bottom-test-renames.md
+# header chip) and names core's availability per agent. Only this PR's own paths (#1758 is on main).
+pr-1771 docs/adr/ADR-2026-12-14-agent-identity-slot-test-rename.md
 pr-1771 src/agent/AgentIdentityChip.test.tsx
 pr-1771 src/agent/AgentIdentityChip.tsx
 pr-1771 src/agent/harnessAvailability.test.ts
 pr-1771 src/agent/harnessAvailability.ts
-pr-1771 src/components/AgentChat.tsx
-pr-1771 src/components/agentChatCharacterize.test.tsx
-pr-1771 src/components/agentChatLayout.test.tsx
-pr-1771 src/components/chatBubbles.css
-pr-1771 src/components/chatLayout.test.ts
-pr-1771 src/components/chatLayout.ts
-pr-1771 src/components/chatLayoutFollow.test.tsx
-pr-1771 src/components/chatLayoutFollow.tsx
-pr-1771 src/fl/__snapshots__/groupRoundCardsFlagOff.test.tsx.snap
-pr-1771 src/fl/groupRoundCardsFlagOff.test.tsx
-pr-1771 src/shell/actions/l1/turn.ts
+pr-1771 src/components/agentChatHicSlot.test.tsx
 pr-1771 src/shell/places.v060.test.ts
 pr-1771 src/shell/routes/l1.test.tsx
 pr-1771 src/shell/routes/l1.tsx
 pr-1771 src/surfaces/Dashboard.tsx
-pr-1771 src/surfaces/Journal.tsx
-pr-1771 src/surfaces/groups/GroupChat.tsx
-pr-1771 src/surfaces/groups/groupCharacterize.test.tsx
-pr-1771 src/surfaces/groups/groupOrder.test.tsx
-pr-1771 src/surfaces/groups/groupThreadView.test.ts
-pr-1771 src/surfaces/groups/groupThreadView.ts
-pr-1771 src/surfaces/groups/groups.css
-pr-1771 src/surfaces/groupsHonesty.test.tsx
-pr-1771 src/surfaces/journalChatFollow.test.tsx
-pr-1771 src/components/agentChatHicSlot.test.tsx
-pr-1771 docs/adr/ADR-2026-12-14-agent-identity-slot-test-rename.md
