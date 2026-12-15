@@ -31,6 +31,7 @@ import {
   eraseGroupHistoryAtSignOut,
   groupHistoryNotRemoved,
   settleOwedGroupHistoryRemoval,
+  signOutEndedWithEraseOwed,
 } from "../../session/groupHistoryErase";
 
 /**
@@ -483,6 +484,13 @@ export async function authLogout(store: Store): Promise<void> {
   try {
     await bridge.auth.logout();
   } catch (e) {
+    if (signOutEndedWithEraseOwed(e)) {
+      // Core ended the session and owes only the erase of the saved sign-in: a completed sign-out
+      // for group history. The removal runs now and stays owed if it fails; it is never called off.
+      const left = await eraseGroupHistoryAtSignOut();
+      if (left !== null) store.toast(groupHistoryNotRemoved(left));
+      throw e;
+    }
     // A session end that is reported as failed is not proof that the session is still live (the
     // call can time out here while it finishes in Rust, and it can fail after the session was
     // ended on this device). So the status is read before anything is called off.

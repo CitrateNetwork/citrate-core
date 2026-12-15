@@ -24,6 +24,10 @@
 //   cannot be told the removal stays owed. A removal owed since an earlier sign-out is never
 //   called off.
 //
+// - Lead rule: core's own answer that it ended the session and only its erase of the saved sign-in
+//   is owed (`signOutEndedWithEraseOwed`) is a completed sign-out here. The removal runs, and stays
+//   owed if it fails; it is never called off, whatever a status read says.
+//
 // What this does not do: it removes nothing from other members' devices or from the relay. A
 // session that ends by itself removes nothing at that moment. History sealed by a build before
 // this one names no member and goes to the first member who signs in. If both the record and the
@@ -85,6 +89,19 @@ async function eraseTwice(): Promise<string | null> {
     }
   }
   return reason;
+}
+
+/** The words of core's answer that it ended the session and could not erase the saved sign-in
+ *  (kit oidc.rs AuthError::Custody; core#1794 adds a variant that carries the same words). The
+ *  same words `signOutOwed` matches in core#1817; once both are in, that one decides. */
+const OWED_ERASE = "custody vault locked or unavailable";
+
+/** Whether a rejected bridge.auth.logout() is core's own answer that the session was ended on this
+ *  device and only the erase of the saved sign-in is still owed. Such a sign-out is complete for
+ *  group history: its removal is never called off. */
+export function signOutEndedWithEraseOwed(err: unknown): boolean {
+  const msg = err instanceof Error ? err.message : typeof err === "string" ? err : "";
+  return msg.includes(OWED_ERASE);
 }
 
 /** Sign-out, before the session is ended: close the group history and record on disk that it is
