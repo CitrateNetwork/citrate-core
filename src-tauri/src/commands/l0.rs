@@ -364,6 +364,9 @@ macro_rules! v60_commands_l0 {
             // the member mint is the PQAccount's sponsored UserOp (PQ-mandatory, owner R3.1).
             lanes::l0::membership_stark::membership_stark_identity,
             lanes::l0::membership_stark::membership_stark_identity_create,
+            // MINT-062: register the commitment (public) with identity and read its standing.
+            lanes::l0::membership_stark_register::membership_stark_register,
+            lanes::l0::membership_stark_register::membership_stark_registration,
             // L0-WP09q: the mint from the member's post-quantum account (UserOp, sponsored). No
             // command takes or returns a key; submit signs only over an approved co-signature.
             lanes::l0::membership_pq_mint::membership_pq_account,
@@ -383,6 +386,10 @@ macro_rules! v60_commands_l0 {
             lanes::l0::pq_call::pq_call_status,
             // L0-WP28a: the node grant of the member account on a NodeGrantPool network. Read only.
             lanes::l0::node_grant::membership_node_grant_status,
+            // FAUCET (owner decision D1, 2026-12-14): starter SALT for testing the network. Core
+            // asks identity with the member's session; no command names a recipient or an amount.
+            lanes::l0::starter_salt::starter_salt_status,
+            lanes::l0::starter_salt::starter_salt_claim,
             // IPFS — the bundled kubo daemon (artifact/model pin/add on 127.0.0.1:5001). Started
             // here; it stops with the app.
             ipfs::ipfs_start,
