@@ -190,6 +190,62 @@ describe("SALT amount literals in core FL code (TOK1B X12, SALT SUPPLY SCALE)", 
     for (const [f, src] of allowed) expect(amountLiterals(f, src), src).toEqual([]);
   });
 
+  // More spellings of a number times the unit, one case per shape; each line must be reported.
+  const MORE_SHAPES = [
+    ["double parentheses around the unit", [
+      ["a.ts", "const b = 100n * ((10n ** 18n));"],
+      ["a.ts", "const b = ((10n ** 18n)) * 100n;"],
+      ["a.rs", "let b = 40 * ((10u128.pow(18)));"],
+    ]],
+    ["a parenthesized number", [
+      ["a.ts", "const b = (100n) * 10n ** 18n;"],
+      ["a.ts", "const b = 10n ** 18n * (100n);"],
+      ["a.ts", "const b = ((100n)) * (10n ** 18n);"],
+    ]],
+    ["a parenthesized exponent of the unit", [
+      ["a.ts", "const b = 100n * 10n ** (18n);"],
+      ["a.ts", "const b = 10n ** ( 18n ) * 7n;"],
+    ]],
+    ["a typed exponent", [
+      ["a.rs", "let b = 100 * 10u128.pow(18u32);"],
+      ["a.rs", "let b = 100 * 10u128.pow(18_u32);"],
+      ["a.rs", "let b = 10u128.pow(100u32);"],
+    ]],
+    ["the unit in another integer type", [
+      ["a.rs", "let b = 3 * 10u64.pow(18);"],
+      ["a.rs", "let b = 3 * 10_u64.pow(18);"],
+      ["a.rs", "let b = 10i128.pow(18) * 3;"],
+      ["a.rs", "let b = 10u64.pow(19);"],
+    ]],
+    ["U256::exp10", [
+      ["a.rs", "let b = U256::from(3) * U256::exp10(18);"],
+      ["a.rs", "let b = U256::exp10(18) * 3;"],
+      ["a.rs", "let b = U256::exp10(20);"],
+    ]],
+    ["a cast inside the parentheses", [
+      ["a.rs", "let b = 3 * (10u128.pow(18) as u128);"],
+      ["a.rs", "let b = (10u64.pow(18) as u128) * 3;"],
+    ]],
+  ];
+  it.each(MORE_SHAPES)("reports %s", (_name, lines) => {
+    for (const [f, src] of lines) expect(amountLiterals(f, src).length, src).toBeGreaterThan(0);
+  });
+
+  it("the unit alone in those spellings is not reported", () => {
+    const allowed = [
+      ["a.ts", "const WEI = ((10n ** 18n));"],
+      ["a.ts", "const WEI = 10n ** (18n);"],
+      ["a.rs", "const WEI: u128 = 10u128.pow(18u32);"],
+      ["a.rs", "const WEI: u64 = 10u64.pow(18);"],
+      ["a.rs", "let wei = U256::exp10(18);"],
+      ["a.rs", "let wei = (10u64.pow(18) as u128);"],
+      ["a.rs", "let salt = U256::from(n) * U256::exp10(18);"],
+      ["a.ts", "const n = f(3) * x;"],
+      ["a.ts", "if (x) { y = (3); }"],
+    ];
+    for (const [f, src] of allowed) expect(amountLiterals(f, src), src).toEqual([]);
+  });
+
   it("covers the FL sources (the globs still match the tree)", () => {
     const files = flFiles();
     expect(files.length).toBeGreaterThan(40);
