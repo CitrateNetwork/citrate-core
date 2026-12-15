@@ -1279,3 +1279,132 @@ fn reads_and_writes_are_refused_by_flag_and_by_gate_and_removals_never_are() {
         assert!(command_refusal(false, flag, gate).is_none());
     }
 }
+
+// ---- third review round (hardening): whose history it is lives in the history key's own record
+
+/// Whether A's message can be read through `s`. In these tests an item is removed or replaced
+/// directly, as another process of the same OS user can do without being able to read it.
+fn readable_by(s: &GroupsHistoryStore<'_>) -> bool {
+    readable(s).iter().any(|b| b == SECRET)
+}
+
+#[test]
+fn removing_the_member_item_does_not_hand_history_to_the_next_member() {
+    let dir = tmp("so4b-k1");
+    let kr = MemKeyring::default();
+    let s = GroupsHistoryStore::new(&dir, &kr);
+    assert_eq!(s.claim(MEMBER_A), Ok(Claim::Kept));
+    s.append(G1, vec![msg("m1", SECRET, 10)]).unwrap();
+    // A's session ends by itself (nothing removed). The member item goes.
+    kr.delete(MEMBER_ACCOUNT).unwrap();
+    let again = GroupsHistoryStore::new(&dir, &kr);
+    assert_eq!(again.claim(MEMBER_B), Ok(Claim::RemovedOtherMember));
+    assert!(!readable_by(&again));
+}
+
+#[test]
+fn replacing_the_member_item_does_not_hand_history_to_the_next_member() {
+    let dir = tmp("so4b-k2");
+    let kr = MemKeyring::default();
+    let s = GroupsHistoryStore::new(&dir, &kr);
+    assert_eq!(s.claim(MEMBER_A), Ok(Claim::Kept));
+    s.append(G1, vec![msg("m1", SECRET, 10)]).unwrap();
+    kr.set(MEMBER_ACCOUNT, member_tag(MEMBER_B).as_bytes()).unwrap();
+    let again = GroupsHistoryStore::new(&dir, &kr);
+    assert_eq!(again.claim(MEMBER_B), Ok(Claim::RemovedOtherMember));
+    assert!(!readable_by(&again));
+}
+
+#[test]
+fn removing_every_owed_record_and_the_member_item_does_not_hand_history_to_the_next_member() {
+    let dir = tmp("so4b-k3");
+    let kr = FlakyKeyring::default();
+    a_sign_out_whose_removal_failed(&dir, &kr);
+    std::fs::remove_file(owed(&dir)).unwrap();
+    kr.inner.delete(OWED_ACCOUNT).unwrap();
+    kr.inner.delete(MEMBER_ACCOUNT).unwrap();
+    let again = GroupsHistoryStore::new(&dir, &kr);
+    let _ = again.settle_removal();
+    let claim = again.claim(MEMBER_B);
+    assert!(
+        matches!(claim, Ok(Claim::RemovedOtherMember) | Err(_)),
+        "{claim:?}"
+    );
+    assert!(!readable_by(&again));
+}
+
+#[test]
+fn a_key_record_put_in_place_of_the_members_own_opens_nothing() {
+    for case in ["unclaimed", "claimed-by-b"] {
+        let dir = tmp(&format!("so4b-replace-{case}"));
+        let kr = MemKeyring::default();
+        let s = GroupsHistoryStore::new(&dir, &kr);
+        assert_eq!(s.claim(MEMBER_A), Ok(Claim::Kept));
+        s.append(G1, vec![msg("m1", SECRET, 10)]).unwrap();
+        // Anyone can write a record; nobody without the key can write one holding it.
+        let fresh = KeySet {
+            cur: KeyGen::mint(1),
+            prev: None,
+        };
+        let mut record = Vec::new();
+        if case == "claimed-by-b" {
+            record.extend_from_slice(b"CGHM1\0");
+            record.extend_from_slice(member_tag(MEMBER_B).as_bytes());
+        }
+        record.extend_from_slice(&fresh.encode());
+        kr.set(KEY_ACCOUNT, &record).unwrap();
+        let again = GroupsHistoryStore::new(&dir, &kr);
+        let _ = again.claim(MEMBER_B);
+        assert!(!readable_by(&again), "{case}");
+    }
+}
+
+#[test]
+fn erasing_the_last_group_keeps_whose_history_it_is() {
+    let dir = tmp("so4b-last-group");
+    let kr = MemKeyring::default();
+    let s = GroupsHistoryStore::new(&dir, &kr);
+    assert_eq!(s.claim(MEMBER_A), Ok(Claim::Kept));
+    s.append(G1, vec![msg("m1", "first", 10)]).unwrap();
+    s.erase(Some(G1)).unwrap();
+    s.append(G2, vec![msg("m2", SECRET, 11)]).unwrap();
+    kr.delete(MEMBER_ACCOUNT).unwrap();
+    let again = GroupsHistoryStore::new(&dir, &kr);
+    assert_eq!(again.claim(MEMBER_B), Ok(Claim::RemovedOtherMember));
+    assert!(again.load(G2, None, 10).map(|p| p.messages.is_empty()).unwrap_or(true));
+}
+
+#[test]
+fn an_unreadable_keyring_refuses_every_path_that_asks_whether_a_removal_is_owed() {
+    let dir = tmp("so4b-k7");
+    let kr = MemKeyring::default();
+    let s = GroupsHistoryStore::new(&dir, &kr);
+    assert_eq!(s.claim(MEMBER_A), Ok(Claim::Kept));
+    s.append(G1, vec![msg("m1", SECRET, 10)]).unwrap();
+    let blind = UnreadableKeyring { inner: &kr };
+    let b = GroupsHistoryStore::new(&dir, &blind);
+    assert!(b.load(G1, None, 10).is_err());
+    assert!(b.append(G1, vec![msg("x", "x", 1)]).is_err());
+    assert!(b.settle_removal().is_err(), "not \"nothing owed\"");
+    assert!(b.claim(MEMBER_A).is_err());
+    assert!(b.import_legacy("{}").is_err());
+    // Beginning a removal then answers "already owed", so calling it off clears nothing.
+    assert_eq!(b.mark_removal_owed(), Ok(true));
+}
+
+/// Reads fail; writes and deletes go through.
+struct UnreadableKeyring<'a> {
+    inner: &'a MemKeyring,
+}
+
+impl Keyring for UnreadableKeyring<'_> {
+    fn get(&self, _a: &str) -> std::result::Result<Option<Vec<u8>>, CustodyError> {
+        Err(CustodyError::KeyringUnavailable)
+    }
+    fn set(&self, a: &str, s: &[u8]) -> std::result::Result<(), CustodyError> {
+        self.inner.set(a, s)
+    }
+    fn delete(&self, a: &str) -> std::result::Result<(), CustodyError> {
+        self.inner.delete(a)
+    }
+}
