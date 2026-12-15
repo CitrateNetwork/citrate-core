@@ -27,3 +27,7 @@ mod marketplace_tools_tests;
 pub(crate) mod bearer;
 #[cfg(test)]
 mod bearer_tests;
+// L6-WP20b: sign in to a connection from the app (`connector_sign_in`) and each row's state.
+pub(crate) mod sign_in;
+#[cfg(test)]
+mod sign_in_tests;

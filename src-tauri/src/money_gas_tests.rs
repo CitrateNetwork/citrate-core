@@ -35,15 +35,19 @@ impl GasNode {
 
 impl RpcTransport for GasNode {
     fn call(&self, body: Value) -> Result<Value, RpcError> {
+        // The transfer builder first checks the recipient holds no code (a plain account here).
+        if body["method"] == "eth_getCode" {
+            return Ok(json!({"jsonrpc": "2.0", "id": body["id"], "result": "0x"}));
+        }
         if body["method"] != "eth_estimateGas" {
             return Err(RpcError::Node(format!("unexpected {}", body["method"])));
         }
         self.calls.borrow_mut().push(body["params"][0].clone());
         match &self.answer {
             Ok(g) => Ok(json!({"jsonrpc": "2.0", "id": body["id"], "result": format!("0x{g:x}")})),
-            Err(e) => Ok(
-                json!({"jsonrpc": "2.0", "id": body["id"], "error": {"code": 3, "message": e}}),
-            ),
+            Err(e) => {
+                Ok(json!({"jsonrpc": "2.0", "id": body["id"], "error": {"code": 3, "message": e}}))
+            }
         }
     }
 }
@@ -87,7 +91,11 @@ fn money_sends(rpc: &RpcClient<GasNode>) -> Vec<(&'static str, Result<String, St
 
 #[test]
 fn the_margin_is_a_quarter_over_the_estimate_and_the_cap_refuses_a_runaway() {
-    assert_eq!(with_margin(160_500), Ok(200_625), "#501: the pool's real cost");
+    assert_eq!(
+        with_margin(160_500),
+        Ok(200_625),
+        "#501: the pool's real cost"
+    );
     assert_eq!(with_margin(21_000), Ok(26_250));
     assert_eq!(
         with_margin(2_800_000),
@@ -100,7 +108,10 @@ fn the_margin_is_a_quarter_over_the_estimate_and_the_cap_refuses_a_runaway() {
         "an estimate above the cap is refused"
     );
     assert!(with_margin(u64::MAX).is_err(), "no overflow, refused");
-    assert!(with_margin(0).is_err(), "a zero estimate is not a gas limit");
+    assert!(
+        with_margin(0).is_err(),
+        "a zero estimate is not a gas limit"
+    );
 }
 
 #[test]
@@ -134,7 +145,9 @@ fn every_money_send_carries_the_nodes_estimate_plus_the_margin() {
 fn a_send_the_node_cannot_estimate_is_not_proposed() {
     let rpc = GasNode::refusing("execution reverted: Too early");
     for (name, raw) in money_sends(&rpc) {
-        let err = raw.err().unwrap_or_else(|| panic!("{name}: built a send the node refused"));
+        let err = raw
+            .err()
+            .unwrap_or_else(|| panic!("{name}: built a send the node refused"));
         assert!(
             err.contains("execution reverted: Too early"),
             "{name}: the node's reason reaches the member: {err}"
@@ -177,7 +190,10 @@ fn fixed_gas(src: &str) -> Vec<String> {
     let mut out = Vec::new();
     for line in production(src).lines() {
         let t = line.trim_start();
-        let t = t.strip_prefix("pub(crate) ").or(t.strip_prefix("pub ")).unwrap_or(t);
+        let t = t
+            .strip_prefix("pub(crate) ")
+            .or(t.strip_prefix("pub "))
+            .unwrap_or(t);
         if let Some(rest) = t.strip_prefix("const ") {
             if let Some((name, value)) = rest.split_once(": u64 =") {
                 let literal = value.trim().trim_end_matches(';').replace('_', "");
@@ -218,7 +234,10 @@ fn tripwire_the_scan_finds_a_fixed_gas_limit() {
                fn f() { json!({\"gas\": format!(\"0x{OTHER_GAS:x}\"), \"g\": format!(\"0x{gas:x}\")}) }\n\
                fn g() { json!({\"gas\": \"0x30d40\"}) }\n\
                #[cfg(test)]\nmod tests { const TEST_GAS: u64 = 1; }";
-    assert_eq!(fixed_gas(src), vec!["OTHER_GAS", "SEND_GAS", "literal 0x30d40"]);
+    assert_eq!(
+        fixed_gas(src),
+        vec!["OTHER_GAS", "SEND_GAS", "literal 0x30d40"]
+    );
 }
 
 #[test]
