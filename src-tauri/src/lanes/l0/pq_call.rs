@@ -398,6 +398,10 @@ pub const SETTLED_KEEP_SECS: u64 = 24 * 3600;
 /// the next call to its nonce (SEND-FIX3). Past it the operation has long been unable to be
 /// included, so the record binds nothing and is forgotten: no record stops new calls for good.
 pub const RELEASE_MARGIN_SECS: u64 = 24 * 3600;
+/// The most this device's clock may move the end Core gives an unchecked record past the
+/// network's time it reads then ([`with_network_end`], SEND-FIX3 round 5). It only ever makes the
+/// end later.
+pub const UNCHECKED_DEVICE_LEAD_SECS: u64 = 2 * RELEASE_MARGIN_SECS;
 /// The longest one account read or one prepare spends asking after earlier calls. A record not
 /// reached in that time is reported as not checked and keeps holding.
 pub const SETTLE_BUDGET: std::time::Duration = std::time::Duration::from_secs(20);
@@ -495,6 +499,18 @@ impl Unresolved {
                 .min(by_device),
             _ => by_device,
         }
+    }
+
+    /// Core checked this record's approval end at prepare against the network's time, and the end
+    /// passed that check (SEND-FIX3 round 5). Such an end is never changed afterwards.
+    pub fn end_checked(&self) -> bool {
+        self.checked_at_secs != 0
+            && self.valid_until_secs != 0
+            && self.valid_until_secs
+                <= self
+                    .checked_at_secs
+                    .saturating_add(MAX_SPONSOR_VALIDITY_SECS)
+                    .saturating_add(VALIDITY_SLACK_SECS)
     }
 
     /// The network's time from which this record's window is over (SEND-FIX3):
@@ -735,7 +751,12 @@ impl UnresolvedStore {
 
     /// Write `valid_until_secs` as the approval end of the record of `user_op_hash`
     /// ([`with_network_end`]).
-    pub fn set_end(&self, user_op_hash: &str, valid_until_secs: u64) -> Result<(), String> {
+    pub fn set_end(
+        &self,
+        user_op_hash: &str,
+        valid_until_secs: u64,
+        anchored_at_secs: u64,
+    ) -> Result<(), String> {
         let _g = UNRESOLVED_LOCK
             .lock()
             .map_err(|_| "account call lock poisoned".to_string())?;
@@ -745,8 +766,9 @@ impl UnresolvedStore {
             .iter_mut()
             .filter(|x| x.user_op_hash.eq_ignore_ascii_case(user_op_hash))
         {
-            if u.valid_until_secs != valid_until_secs {
+            if (u.valid_until_secs, u.anchored_at_secs) != (valid_until_secs, anchored_at_secs) {
                 u.valid_until_secs = valid_until_secs;
+                u.anchored_at_secs = anchored_at_secs;
                 changed = true;
             }
         }
@@ -1107,7 +1129,7 @@ pub fn settle_earlier_bound<T: RpcTransport, P: JsonRpcPost>(
     };
     let mut replaced = Vec::new();
     for u in earlier {
-        let u = with_network_end(store, u, chain_now);
+        let u = with_network_end(store, u, chain_now, now_secs);
         // A record this prepare has no time left to ask after holds, as one Core cannot check.
         let Some(o) = judged(rpc, bundler, stack, &u, now_secs, started, chain_now) else {
             store.remove(&u.user_op_hash).ok();
@@ -1141,23 +1163,40 @@ pub fn settle_earlier_bound<T: RpcTransport, P: JsonRpcPost>(
     Ok(replaced)
 }
 
-/// SEND-FIX3 round 4: `u` with an approval end Core can judge by the network's time. A record
-/// whose end Core never read, or whose end is later than the network's time now plus the
-/// sponsor's longest validity, is given the network's time now plus that validity (the call was
-/// sent before now, so its approval cannot outlast that), and the record is rewritten with it.
-/// Without the network's time `u` is returned as it is.
-fn with_network_end(store: &UnresolvedStore, u: Unresolved, chain_now: Option<u64>) -> Unresolved {
+/// SEND-FIX3 rounds 4 and 5: `u` with an approval end Core can judge by the network's time.
+///
+/// An end Core checked at prepare ([`Unresolved::end_checked`]) is never changed, nor one Core
+/// already gave the record. Any other record (written before the check existed) is given its end
+/// once, at the first read of the network's time: its own end when that is within the sponsor's
+/// longest validity of that time, else that time plus the longest validity. The time used is the
+/// network's, moved later toward this device's clock by at most [`UNCHECKED_DEVICE_LEAD_SECS`];
+/// never earlier. Without the network's time `u` is returned as it is.
+fn with_network_end(
+    store: &UnresolvedStore,
+    u: Unresolved,
+    chain_now: Option<u64>,
+    device_now: u64,
+) -> Unresolved {
+    if u.end_checked() || u.anchored_at_secs != 0 {
+        return u;
+    }
     let Some(t) = chain_now else {
         return u;
     };
-    let latest = t.saturating_add(MAX_SPONSOR_VALIDITY_SECS);
-    if u.valid_until_secs != 0 && u.valid_until_secs <= latest.saturating_add(VALIDITY_SLACK_SECS) {
-        return u;
-    }
-    // A record that cannot be rewritten gets the same end at its next read, or a later one.
-    store.set_end(&u.user_op_hash, latest).ok();
+    let at = t.max(device_now.min(t.saturating_add(UNCHECKED_DEVICE_LEAD_SECS)));
+    let latest = at.saturating_add(MAX_SPONSOR_VALIDITY_SECS);
+    let end = if u.valid_until_secs != 0
+        && u.valid_until_secs <= latest.saturating_add(VALIDITY_SLACK_SECS)
+    {
+        u.valid_until_secs
+    } else {
+        latest
+    };
+    // A record that cannot be rewritten is given its end again at its next read.
+    store.set_end(&u.user_op_hash, end, at).ok();
     Unresolved {
-        valid_until_secs: latest,
+        valid_until_secs: end,
+        anchored_at_secs: at,
         ..u
     }
 }
@@ -1227,11 +1266,18 @@ fn judged<T: RpcTransport, P: JsonRpcPost>(
     }
 }
 
-/// SEND-FIX3 round 4: the sponsor's approval of a new call must end by the network's time, within
-/// the sponsor's longest validity from now. One with no end Core can read, one that ends later,
-/// or one Core cannot judge because the network's time cannot be read, is refused before
-/// anything is signed. So every record's end is the network's time, never this device's clock.
-pub fn sponsor_end_refusal(op: &UserOp, network_now: Option<u64>) -> Result<(), CallRefusal> {
+/// SEND-FIX3 rounds 4 and 5: the sponsor's approval of a new call must end by the network's
+/// time, within the sponsor's longest validity from now. One with no end Core can read, one that
+/// ends later, or one Core cannot judge because the network's time cannot be read, is refused
+/// before anything is signed. So every record's end is checked against the network's time, never
+/// this device's clock. `device_now` only says which side is out of range: an end within the
+/// hour by this device's clock but not by the network's time means the network's time Core reads
+/// is behind, not that the sponsor's approval is too long.
+pub fn sponsor_end_refusal(
+    op: &UserOp,
+    network_now: Option<u64>,
+    device_now: u64,
+) -> Result<(), CallRefusal> {
     let Some(network_now) = network_now else {
         return Err(CallRefusal {
             message: "Core could not read the network's time just now, so it cannot check how long the sponsor's approval of this call lasts. Try again in a moment. Nothing was signed or sent.".into(),
@@ -1242,13 +1288,32 @@ pub fn sponsor_end_refusal(op: &UserOp, network_now: Option<u64>) -> Result<(), 
     let latest = network_now
         .saturating_add(MAX_SPONSOR_VALIDITY_SECS)
         .saturating_add(VALIDITY_SLACK_SECS);
-    if end == 0 || end > latest {
+    if end == 0 {
         return Err(CallRefusal {
-            message: "The sponsor's approval of this call does not end within the hour Core allows by the network's time, so Core does not use it. Nothing was signed or sent.".into(),
-            detail: Some(format!("sponsor: validUntil {end}, network time {network_now}")),
+            message: "The sponsor's approval of this call has no end Core can check, so Core does not use it. Nothing was signed or sent.".into(),
+            detail: Some("sponsor: validUntil 0".into()),
         });
     }
-    Ok(())
+    if end <= latest {
+        return Ok(());
+    }
+    let by_device = device_now
+        .saturating_add(MAX_SPONSOR_VALIDITY_SECS)
+        .saturating_add(VALIDITY_SLACK_SECS);
+    if end <= by_device {
+        return Err(CallRefusal {
+            message: "The network's time Core reads (its latest block) is behind this device's clock, so Core cannot check that the sponsor's approval of this call ends within the hour it allows. Try again once the network's latest block catches up. Nothing was signed or sent.".into(),
+            detail: Some(format!(
+                "network time {network_now} behind this device {device_now}; sponsor validUntil {end}"
+            )),
+        });
+    }
+    Err(CallRefusal {
+        message: "The sponsor's approval of this call does not end within the hour Core allows, by the network's time or this device's clock, so Core does not use it. Nothing was signed or sent.".into(),
+        detail: Some(format!(
+            "sponsor: validUntil {end}, network time {network_now}, this device {device_now}"
+        )),
+    })
 }
 
 /// A lapsed or dropped call a new one replaces: Core's record of it, with its outcome.
@@ -1340,11 +1405,10 @@ pub fn prepare_replacing_checked<T: RpcTransport, P: JsonRpcPost>(
     req: &CallRequest,
     device_now_secs: u64,
 ) -> Result<(PreparedOp, u64), CallRefusal> {
-    let _ = device_now_secs;
     let prepared = prepare_call(rpc, sponsor, bundler, stack, account, public_key, req)?;
     nonce_still_free(&prepared.op.nonce, replaced)?;
     let network_now = chain_now_secs(rpc);
-    sponsor_end_refusal(&prepared.op, network_now)?;
+    sponsor_end_refusal(&prepared.op, network_now, device_now_secs)?;
     Ok((prepared, network_now.unwrap_or(0)))
 }
 
@@ -1398,7 +1462,7 @@ pub fn account_hold<T: RpcTransport, P: JsonRpcPost>(
     };
     let mut out = AccountHold::default();
     for u in earlier {
-        let u = with_network_end(store, u, chain_now);
+        let u = with_network_end(store, u, chain_now, now_secs);
         let Some(o) = judged(rpc, bundler, stack, &u, now_secs, started, chain_now) else {
             store.remove(&u.user_op_hash).ok();
             continue;
@@ -1923,7 +1987,7 @@ pub async fn pq_call_prepare(
             &unresolved_store(&app)?,
             now_secs(),
         )?;
-        let prepared = prepare_replacing(
+        let (prepared, checked_at_secs) = prepare_replacing_checked(
             &replaced,
             &rpc,
             &sponsor,
@@ -1932,6 +1996,7 @@ pub async fn pq_call_prepare(
             &account,
             &public_key,
             &req,
+            now_secs(),
         )?;
 
         let view = ceremony.0.request(crate::ceremony::SignatureIntent {
@@ -1970,7 +2035,7 @@ pub async fn pq_call_prepare(
                 value_wei: req.value.to_string(),
                 transfer: req.is_transfer(),
                 replaced: replaced.into_iter().map(|r| r.record).collect(),
-                checked_at_secs: 0,
+                checked_at_secs,
             },
         )?;
         Ok(ready)
