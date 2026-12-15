@@ -119,7 +119,9 @@ jobs:
           # `... from "./name.mjs"` and `import "./name.mjs"` (comment lines left out).
           # scripts/ci/lq/lq-compare-workflow.test.mjs runs these lines and refuses any other form of
           # relative import in those scripts. A module the base does not hold stops the step.
+          # The folder starts empty (LQ-WP22c), so every file in it was written here from the base.
           stage="$RUNNER_TEMP/lq-base"
+          rm -rf "$stage"
           mkdir -p "$stage"
           stage_base() {
             local todo="$1" f dep
