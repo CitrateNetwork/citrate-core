@@ -39,9 +39,11 @@
 //!
 //! **No record binds for good (SEND-FIX3).** That nonce binding lasts while the earlier operation
 //! could still be included, and a day past that by the network's time
-//! ([`Unresolved::released_at_secs`]). Then the record is forgotten: whatever nonce the network
-//! answers, a record stops new calls for a bounded time only. This device's clock alone never
-//! ends a binding.
+//! ([`Unresolved::released_at_secs`]). Then the record is forgotten, but only once a nonce read in
+//! the same command shows its nonce unused; a used nonce is told once as an inclusion, and a nonce
+//! that cannot be read keeps the record. Whatever nonce the network answers, a record stops new
+//! calls for a bounded time only. Only the network's time enters that window: a new call's
+//! approval end is checked against it before anything is signed.
 //!
 //! **Refusals (SEND-FIX B8).** Every command answers a refusal as [`CallRefusal`]: the plain
 //! sentence in `message`, the service's own code in `detail` for a details field. The code is
@@ -486,25 +488,23 @@ impl Unresolved {
         }
     }
 
-    /// The network's time from which this record binds nothing (SEND-FIX3): [`RELEASE_MARGIN_SECS`]
-    /// past the end of the sponsor's approval (plus clock slack). An end Core never read counts
-    /// as the sponsor's longest validity after sending; an end later than a margin past that
-    /// counts as a margin past that. So every record has a moment it stops binding.
+    /// The network's time from which this record's window is over (SEND-FIX3):
+    /// [`RELEASE_MARGIN_SECS`] past the end of the sponsor's approval, plus clock slack. Only the
+    /// network's time enters it (round 4): a new call's approval end is checked against the
+    /// network's time before anything is signed ([`sponsor_end_refusal`]), and a record without a
+    /// usable end gets one from the network's time at its first read ([`with_network_end`]).
     pub fn released_at_secs(&self) -> u64 {
-        let longest = self.sent_at_secs.saturating_add(MAX_SPONSOR_VALIDITY_SECS);
-        let end = match self.valid_until_secs {
-            0 => longest,
-            v => v.min(longest.saturating_add(RELEASE_MARGIN_SECS)),
-        };
-        end.saturating_add(VALIDITY_SLACK_SECS)
+        self.valid_until_secs
+            .saturating_add(VALIDITY_SLACK_SECS)
             .saturating_add(RELEASE_MARGIN_SECS)
     }
 
-    /// The record binds nothing any longer: the network's time (`chain_now_secs`, the latest
-    /// block) is at or past [`Self::released_at_secs`]. Without the network's time a record is
-    /// never released: this device's clock alone does not end a binding.
+    /// The record's window is over: the network's time (`chain_now_secs`, the latest block) is
+    /// at or past [`Self::released_at_secs`]. Without the network's time, or without an end, it
+    /// is not. Past its window a record is still let go only after a nonce read in the same
+    /// command shows its nonce unused ([`judged`]).
     pub fn released(&self, chain_now_secs: Option<u64>) -> bool {
-        chain_now_secs.is_some_and(|t| t >= self.released_at_secs())
+        self.valid_until_secs != 0 && chain_now_secs.is_some_and(|t| t >= self.released_at_secs())
     }
 
     /// The sponsor's approval has ended by the network's time, not only by the bound on this
@@ -724,12 +724,36 @@ impl UnresolvedStore {
         }
     }
 
+    /// Write `valid_until_secs` as the approval end of the record of `user_op_hash`
+    /// ([`with_network_end`]).
+    pub fn set_end(&self, user_op_hash: &str, valid_until_secs: u64) -> Result<(), String> {
+        let _g = UNRESOLVED_LOCK
+            .lock()
+            .map_err(|_| "account call lock poisoned".to_string())?;
+        let mut all = self.list()?;
+        let mut changed = false;
+        for u in all
+            .iter_mut()
+            .filter(|x| x.user_op_hash.eq_ignore_ascii_case(user_op_hash))
+        {
+            if u.valid_until_secs != valid_until_secs {
+                u.valid_until_secs = valid_until_secs;
+                changed = true;
+            }
+        }
+        if changed {
+            self.write(&all)
+        } else {
+            Ok(())
+        }
+    }
+
     /// Forget records whose nonce is known to be used (included, nonce used) once they are more
     /// than [`SETTLED_KEEP_SECS`] past the longest a call can stay valid: the member has had a
     /// day to be told. An ended record (lapsed, dropped) is not forgotten by this device's
     /// clock: it binds the next call to its nonce until that call's own record replaces it, the
-    /// nonce is seen used, or the network's time passes [`Unresolved::released_at_secs`] (a read
-    /// of the account or a prepare forgets it then).
+    /// nonce is seen used, or the network's time passes [`Unresolved::released_at_secs`] and a
+    /// nonce read shows it unused (a read of the account or a prepare forgets it then).
     pub fn prune(&self, device_now_secs: u64) -> Result<(), String> {
         let _g = UNRESOLVED_LOCK
             .lock()
@@ -1042,8 +1066,9 @@ pub fn settle_earlier<T: RpcTransport, P: JsonRpcPost>(
 /// prepared next replaces them: it must carry the same nonce ([`nonce_still_free`]), so one of
 /// them being included in the meantime is caught instead of sending a second time. Their records
 /// are not forgotten here: every prepare gets them again until one replacing call is sent, or
-/// until the network's time is past [`Unresolved::released_at_secs`] (SEND-FIX3): then the
-/// operation can no longer be included, the record is forgotten and binds nothing.
+/// until the network's time is past [`Unresolved::released_at_secs`] and a nonce read in this
+/// prepare shows its nonce unused (SEND-FIX3, [`judged`]): then the record is forgotten and binds
+/// nothing.
 pub fn settle_earlier_bound<T: RpcTransport, P: JsonRpcPost>(
     rpc: &RpcClient<T>,
     bundler: &AaClient<P>,
@@ -1073,16 +1098,12 @@ pub fn settle_earlier_bound<T: RpcTransport, P: JsonRpcPost>(
     };
     let mut replaced = Vec::new();
     for u in earlier {
-        if releases_before_asking(&u, chain_now) {
-            store.remove(&u.user_op_hash).ok();
-            continue;
-        }
+        let u = with_network_end(store, u, chain_now);
         // A record this prepare has no time left to ask after holds, as one Core cannot check.
-        let o = outcome_in_budget(rpc, bundler, stack, &u, now_secs, started);
-        if releases_after_asking(&u, &o, chain_now) {
+        let Some(o) = judged(rpc, bundler, stack, &u, now_secs, started, chain_now) else {
             store.remove(&u.user_op_hash).ok();
             continue;
-        }
+        };
         match o {
             EarlierOutcome::Lapsed | EarlierOutcome::Dropped { .. } => {
                 // The record stays, with its outcome. One that cannot be rewritten is read again
@@ -1111,22 +1132,115 @@ pub fn settle_earlier_bound<T: RpcTransport, P: JsonRpcPost>(
     Ok(replaced)
 }
 
-/// SEND-FIX3: an ended record (lapsed or dropped) whose window has passed by the network's time
-/// is let go before anyone is asked about it: its operation can no longer be included, so it
-/// binds nothing.
-fn releases_before_asking(u: &Unresolved, chain_now: Option<u64>) -> bool {
-    u.settled.as_ref().is_some_and(|o| o.still_binds()) && u.released(chain_now)
+/// SEND-FIX3 round 4: `u` with an approval end Core can judge by the network's time. A record
+/// whose end Core never read, or whose end is later than the network's time now plus the
+/// sponsor's longest validity, is given the network's time now plus that validity (the call was
+/// sent before now, so its approval cannot outlast that), and the record is rewritten with it.
+/// Without the network's time `u` is returned as it is.
+fn with_network_end(store: &UnresolvedStore, u: Unresolved, chain_now: Option<u64>) -> Unresolved {
+    let Some(t) = chain_now else {
+        return u;
+    };
+    let latest = t.saturating_add(MAX_SPONSOR_VALIDITY_SECS);
+    if u.valid_until_secs != 0 && u.valid_until_secs <= latest.saturating_add(VALIDITY_SLACK_SECS)
+    {
+        return u;
+    }
+    // A record that cannot be rewritten gets the same end at its next read, or a later one.
+    store.set_end(&u.user_op_hash, latest).ok();
+    Unresolved {
+        valid_until_secs: latest,
+        ..u
+    }
 }
 
-/// SEND-FIX3: a record whose window has passed by the network's time is let go unless what was
-/// just read about it is an inclusion (a receipt or a used nonce), which the member is told once
-/// as before. Whatever else was read (ended, waiting by this device's clock, not checkable), the
-/// operation can no longer be included.
-fn releases_after_asking(u: &Unresolved, o: &EarlierOutcome, chain_now: Option<u64>) -> bool {
-    !matches!(
-        o,
-        EarlierOutcome::Included { .. } | EarlierOutcome::NonceUsed
-    ) && u.released(chain_now)
+/// What one fresh read of the account's nonce says about a record.
+enum NonceRead {
+    /// Read, and not past the record's nonce.
+    Unused,
+    /// Read, and past it: an operation with that nonce was included.
+    Used,
+    /// The read failed.
+    Unread,
+    /// The record's nonce or account cannot be parsed: it can never be checked (it ends by time).
+    Unverifiable,
+}
+
+fn nonce_read<T: RpcTransport>(rpc: &RpcClient<T>, stack: &AaStack, u: &Unresolved) -> NonceRead {
+    let sent = super::aa_userop::parse_word(&serde_json::Value::from(u.nonce.as_str()), "nonce");
+    let account =
+        super::aa_userop::parse_address(&serde_json::Value::from(u.account.as_str()), "account");
+    let (Ok(sent), Ok(account)) = (sent, account) else {
+        return NonceRead::Unverifiable;
+    };
+    match entry_point_nonce(rpc, stack, &account) {
+        // Big-endian words of one nonce key compare as numbers.
+        Ok(now) if now > sent => NonceRead::Used,
+        Ok(_) => NonceRead::Unused,
+        Err(_) => NonceRead::Unread,
+    }
+}
+
+/// The outcome of `u` for one account read or prepare, or `None` when the record is to be let go
+/// (SEND-FIX3 round 4).
+///
+/// A record is let go only when its window is over by the network's time
+/// ([`Unresolved::released`]) **and** a nonce read in this same command shows its nonce unused:
+/// then neither it nor a call on its nonce can still be included before a new call. A used nonce
+/// is an inclusion, told once ([`EarlierOutcome::NonceUsed`]). A nonce that cannot be read now,
+/// or no time left in this command, keeps the record: Core cannot check it
+/// ([`EarlierOutcome::Unknown`]). A record whose outcome is already a known inclusion answers that.
+fn judged<T: RpcTransport, P: JsonRpcPost>(
+    rpc: &RpcClient<T>,
+    bundler: &AaClient<P>,
+    stack: &AaStack,
+    u: &Unresolved,
+    now_secs: u64,
+    started: Instant,
+    chain_now: Option<u64>,
+) -> Option<EarlierOutcome> {
+    if let Some(done) = u
+        .settled
+        .as_ref()
+        .filter(|o| o.is_final() && !o.still_binds())
+    {
+        return Some(done.clone());
+    }
+    if !u.released(chain_now) {
+        return Some(outcome_in_budget(rpc, bundler, stack, u, now_secs, started));
+    }
+    if started.elapsed() >= SETTLE_BUDGET {
+        return Some(EarlierOutcome::Unknown);
+    }
+    match nonce_read(rpc, stack, u) {
+        NonceRead::Unused | NonceRead::Unverifiable => None,
+        NonceRead::Used => Some(EarlierOutcome::NonceUsed),
+        NonceRead::Unread => Some(EarlierOutcome::Unknown),
+    }
+}
+
+/// SEND-FIX3 round 4: the sponsor's approval of a new call must end by the network's time, within
+/// the sponsor's longest validity from now. One with no end Core can read, one that ends later,
+/// or one Core cannot judge because the network's time cannot be read, is refused before
+/// anything is signed. So every record's end is the network's time, never this device's clock.
+pub fn sponsor_end_refusal(op: &UserOp, network_now: Option<u64>) -> Result<(), CallRefusal> {
+    let Some(network_now) = network_now else {
+        return Err(CallRefusal {
+            message: "Core could not read the network's time just now, so it cannot check how long the sponsor's approval of this call lasts. Try again in a moment. Nothing was signed or sent.".into(),
+            detail: None,
+        });
+    };
+    let end = sponsor_valid_until(op);
+    let latest = network_now
+        .saturating_add(MAX_SPONSOR_VALIDITY_SECS)
+        .saturating_add(VALIDITY_SLACK_SECS);
+    if end == 0 || end > latest {
+        return Err(CallRefusal {
+            message: "The sponsor's approval of this call does not end within the hour Core allows by the network's time, so Core does not use it. Nothing was signed or sent.".into(),
+            detail: Some(format!("sponsor: validUntil {end}, network time {network_now}")),
+        });
+    }
+    Ok(())
 }
 
 /// A lapsed or dropped call a new one replaces: Core's record of it, with its outcome.
@@ -1176,7 +1290,9 @@ pub fn nonce_still_free(nonce: &[u8; 32], replaced: &[Replaced]) -> Result<(), C
 }
 
 /// [`prepare_call`] for a call that replaces the lapsed ones in `replaced`
-/// ([`settle_earlier_bound`]): the prepared op is handed out only when its nonce is still theirs.
+/// ([`settle_earlier_bound`]): the prepared op is handed out only when its nonce is still theirs
+/// and its sponsor approval ends within the sponsor's longest validity by the network's time
+/// ([`sponsor_end_refusal`]).
 #[allow(clippy::too_many_arguments)]
 pub fn prepare_replacing<T: RpcTransport, P: JsonRpcPost>(
     replaced: &[Replaced],
@@ -1190,6 +1306,7 @@ pub fn prepare_replacing<T: RpcTransport, P: JsonRpcPost>(
 ) -> Result<PreparedOp, CallRefusal> {
     let prepared = prepare_call(rpc, sponsor, bundler, stack, account, public_key, req)?;
     nonce_still_free(&prepared.op.nonce, replaced)?;
+    sponsor_end_refusal(&prepared.op, chain_now_secs(rpc))?;
     Ok(prepared)
 }
 
@@ -1213,8 +1330,10 @@ pub struct AccountHold {
 ///   prepared call is checked against its nonce, and an included one stops that attempt once.
 ///   An ended call whose nonce has since been used is listed as that, never as ended. An ended
 ///   call is listed for a day past its end; after that its record only binds the next call;
-/// - a record past its window by the network's time ([`Unresolved::released`]) is forgotten and
-///   neither listed nor held (SEND-FIX3), unless this read found it included;
+/// - a record past its window by the network's time ([`Unresolved::released`]) whose nonce this
+///   read finds unused is forgotten and neither listed nor held (SEND-FIX3); a used nonce is
+///   listed as an inclusion, and a nonce this read cannot read keeps the record as a hold Core
+///   cannot check;
 /// - the first call that may still be included, or that Core cannot check right now, is the
 ///   hold, with the seconds until it ends at the latest;
 /// - a record file Core cannot read lists nothing here (a prepare refuses on it).
@@ -1241,15 +1360,11 @@ pub fn account_hold<T: RpcTransport, P: JsonRpcPost>(
     };
     let mut out = AccountHold::default();
     for u in earlier {
-        if releases_before_asking(&u, chain_now) {
+        let u = with_network_end(store, u, chain_now);
+        let Some(o) = judged(rpc, bundler, stack, &u, now_secs, started, chain_now) else {
             store.remove(&u.user_op_hash).ok();
             continue;
-        }
-        let o = outcome_in_budget(rpc, bundler, stack, &u, now_secs, started);
-        if releases_after_asking(&u, &o, chain_now) {
-            store.remove(&u.user_op_hash).ok();
-            continue;
-        }
+        };
         if o.is_final() {
             if u.settled.as_ref() != Some(&o) {
                 // A record that cannot be rewritten is read again next time.
