@@ -26,6 +26,7 @@
 import { useEffect, useState } from "react";
 import { createPublicClient } from "viem";
 import { Store } from "../shell/store";
+import { LogoutButton } from "../shell/session/LogoutButton";
 import { HermesModelPicker } from "./HermesModelPicker";
 import { AiProviderEditor } from "./AiProviderEditor";
 import { AppState, fmtSaltFromWei } from "../shell/state";
@@ -607,15 +608,8 @@ export function Settings({ store, s, sections, heading = "Settings" }: { store: 
                 >
                   Manage account ↗
                 </button>
-                <button
-                  className="btn btn-ghost btn-sm"
-                  onClick={() => {
-                    void store.authLogout();
-                    store.toast("Signed out — refresh token revoked at the authority and cleared from the vault");
-                  }}
-                >
-                  Sign out
-                </button>
+                {/* L3-WP08c: the same question as every other log-out control (it says what is removed). */}
+                <LogoutButton store={store} s={s} placement="app" label="Sign out" />
               </div>
             </div>
           </div>
