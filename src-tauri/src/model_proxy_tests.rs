@@ -949,3 +949,179 @@ fn a_guard_file_kept_elsewhere_fails_its_seal_after_an_anchorless_reset() {
         Some(700_000)
     );
 }
+
+// ---------------------------------------------------------------------------
+// Hardening: spend caps for image requests. Every fixed-price image post (`post_fixed`, any
+// vendor or custom endpoint) is checked against the provider's daily and monthly spend caps
+// before anything is sent, and counted toward them.
+// ---------------------------------------------------------------------------
+
+/// The log already holds `micros` of spend for `provider` today.
+fn spent_today(rig: &Rig, provider: &str, micros: u64) {
+    rig.proxy.with_state(|_, log| {
+        let mut r = crate::provider_usage_log::record(
+            crate::provider_usage_log::Kind::Carry,
+            &format!("seed-{provider}"),
+            provider,
+            "",
+            "seed",
+            now_ms(),
+        );
+        r.tokens_in = Some(0);
+        r.cost_micros = Some(micros);
+        log.append(r).unwrap();
+    });
+}
+
+fn spend_caps(daily: Option<u64>, monthly: Option<u64>) -> Caps {
+    Caps { daily_tokens: None, monthly_tokens: None, daily_micros: daily, monthly_micros: monthly }
+}
+
+fn image_body(model: &str, n: u64) -> serde_json::Value {
+    serde_json::json!({"prompt": "a lemon tree", "model": model, "n": n, "size": "1024x1024"})
+}
+
+fn image_spend_today(rig: &Rig, provider: &str) -> (u64, u64) {
+    rig.proxy.with_state(|_, log| {
+        let (d, m) = log.period_use(provider, now_ms());
+        (d.micros, m.micros)
+    })
+}
+
+#[test]
+fn an_image_post_over_the_daily_spend_cap_is_refused_before_anything_is_sent() {
+    let rig = Rig::new("proxy-img-daily");
+    let pid = ProviderId::Vendor(Vendor::OpenAi);
+    rig.proxy.with_state(|g, _| g.set_caps("openai", spend_caps(Some(1_000_000), Some(50_000_000))).unwrap());
+    spent_today(&rig, "openai", 900_000);
+    let before = rig.vendor.seen.lock().unwrap().len();
+    let e = rig
+        .proxy
+        .post_fixed(&pid, "img-1", "media", "/images/generations", &image_body("img-1", 1))
+        .expect_err("over the daily spend cap");
+    assert!(matches!(e, ProxyError::Refused(_)), "{e:?}");
+    assert_eq!(e.outcome(), "cap_exceeded");
+    // The refusal names the cap, what is used, and that the image's cost is an estimate.
+    let text = e.to_string();
+    assert!(text.contains("daily spend cap"), "{text}");
+    assert!(text.contains("$0.90") && text.contains("$1.00"), "{text}");
+    assert!(text.contains("estimate"), "{text}");
+    assert_eq!(rig.vendor.seen.lock().unwrap().len(), before, "nothing was sent");
+    let log = rig.log_text();
+    assert!(log.contains("\"refused\"") && log.contains("\"cap_exceeded\""), "{log}");
+    assert!(!log.contains("lemon"), "no content in the log");
+}
+
+#[test]
+fn an_image_post_over_the_monthly_spend_cap_is_refused_before_anything_is_sent() {
+    let rig = Rig::new("proxy-img-monthly");
+    let pid = ProviderId::Vendor(Vendor::OpenAi);
+    // No daily cap: only the monthly one can refuse.
+    rig.proxy.with_state(|g, _| g.set_caps("openai", spend_caps(None, Some(1_000_000))).unwrap());
+    spent_today(&rig, "openai", 900_000);
+    let before = rig.vendor.seen.lock().unwrap().len();
+    let e = rig
+        .proxy
+        .post_fixed(&pid, "img-1", "media", "/images/generations", &image_body("img-1", 1))
+        .expect_err("over the monthly spend cap");
+    assert!(matches!(e, ProxyError::Refused(_)), "{e:?}");
+    let text = e.to_string();
+    assert!(text.contains("monthly spend cap") && text.contains("estimate"), "{text}");
+    assert_eq!(rig.vendor.seen.lock().unwrap().len(), before, "nothing was sent");
+}
+
+#[test]
+fn an_image_post_under_the_spend_caps_is_sent_and_counted() {
+    let rig = Rig::new("proxy-img-under");
+    let pid = ProviderId::Vendor(Vendor::OpenAi);
+    let posts = |rig: &Rig| {
+        rig.vendor.seen.lock().unwrap().iter().filter(|s| s.url.ends_with("/images/generations")).count()
+    };
+    // The default caps ($5 a day, $50 a month), nothing spent yet.
+    rig.proxy.post_fixed(&pid, "img-1", "media", "/images/generations", &image_body("img-1", 1)).unwrap();
+    assert_eq!(posts(&rig), 1);
+    let (one, month) = image_spend_today(&rig, "openai");
+    assert!(one > 0, "an image is counted toward the spend caps");
+    assert_eq!(month, one);
+    rig.proxy.post_fixed(&pid, "img-1", "media", "/images/generations", &image_body("img-1", 1)).unwrap();
+    assert_eq!(image_spend_today(&rig, "openai"), (2 * one, 2 * one));
+    // A request for two images is counted as two.
+    rig.proxy.post_fixed(&pid, "img-1", "media", "/images/generations", &image_body("img-1", 2)).unwrap();
+    assert_eq!(posts(&rig), 3);
+    assert_eq!(image_spend_today(&rig, "openai"), (4 * one, 4 * one));
+    // Counted images bring the next one to the cap: with a cap just under five images, the fifth
+    // is refused and not sent.
+    rig.proxy.with_state(|g, _| g.set_caps("openai", spend_caps(Some(5 * one - 1), Some(50_000_000))).unwrap());
+    let e = rig
+        .proxy
+        .post_fixed(&pid, "img-1", "media", "/images/generations", &image_body("img-1", 1))
+        .expect_err("the fifth image passes the cap");
+    assert!(e.to_string().contains("daily spend cap"), "{e}");
+    assert_eq!(posts(&rig), 3);
+}
+
+#[test]
+fn an_xai_image_post_over_the_spend_cap_is_refused_before_anything_is_sent() {
+    let rig = Rig::new("proxy-img-xai");
+    let pid = ProviderId::Vendor(Vendor::Xai);
+    rig.proxy.import_key(&pid, SecretString::new(fake_key("xai-")), true).unwrap();
+    rig.proxy.with_state(|g, _| g.set_caps("xai", spend_caps(Some(1_000_000), Some(50_000_000))).unwrap());
+    spent_today(&rig, "xai", 900_000);
+    let before = rig.vendor.seen.lock().unwrap().len();
+    let body = image_body("grok-imagine-image", 1);
+    let e = rig
+        .proxy
+        .post_fixed(&pid, "grok-imagine-image", "media", "/images/generations", &body)
+        .expect_err("over the xAI daily spend cap");
+    assert!(matches!(e, ProxyError::Refused(_)), "refused by the cap, not by egress: {e:?}");
+    assert!(e.to_string().contains("daily spend cap"), "{e}");
+    assert_eq!(rig.vendor.seen.lock().unwrap().len(), before, "nothing was sent");
+}
+
+#[test]
+fn an_image_post_is_refused_when_the_clock_reads_before_the_last_record() {
+    // The daily and monthly windows come from the clock: a clock set back is refused, as for chat.
+    let rig = Rig::new("proxy-img-clock");
+    let pid = ProviderId::Vendor(Vendor::OpenAi);
+    rig.proxy.with_state(|_, log| {
+        let mut r = crate::provider_usage_log::record(
+            crate::provider_usage_log::Kind::Carry,
+            "seed-later",
+            "openai",
+            "",
+            "seed",
+            now_ms() + 2 * crate::provider_guard::DAY_MS,
+        );
+        r.tokens_in = Some(0);
+        r.cost_micros = Some(0);
+        log.append(r).unwrap();
+    });
+    let before = rig.vendor.seen.lock().unwrap().len();
+    let r = rig.proxy.post_fixed(&pid, "img-1", "media", "/images/generations", &image_body("img-1", 1));
+    assert!(
+        matches!(r, Err(ProxyError::LogUnavailable(crate::provider_usage_log::LogError::ClockBehind))),
+        "{r:?}"
+    );
+    assert_eq!(rig.vendor.seen.lock().unwrap().len(), before, "nothing was sent");
+}
+
+#[test]
+fn a_logged_op_step_is_not_counted_against_the_spend_caps() {
+    // `logged_op` is the path of a Cognition delegation step: it keeps the unmetered check (its cost
+    // cannot be known beforehand), so a provider near its spend cap still admits it and the step
+    // adds nothing to the day or the month. Only image posts are counted.
+    let rig = Rig::new("proxy-op-uncounted");
+    let pid = ProviderId::Vendor(Vendor::OpenAi);
+    rig.proxy.with_state(|g, _| g.set_caps("openai", spend_caps(Some(1_000_000), Some(1_000_000))).unwrap());
+    spent_today(&rig, "openai", 900_000);
+    let ran = rig.proxy.logged_op(&pid, "gpt-known", "dg-1", false, |_ctx| Ok(7u8));
+    assert_eq!(ran, Ok(7));
+    assert_eq!(image_spend_today(&rig, "openai"), (900_000, 900_000));
+    let log = rig.log_text();
+    let begin = log
+        .lines()
+        .map(|l| serde_json::from_str::<serde_json::Value>(l).unwrap())
+        .find(|v| v["r"]["kind"] == "begin" && v["r"]["session"] == "dg-1")
+        .expect("a begin record for the step");
+    assert!(begin["r"]["reserveMicros"].is_null(), "{begin}");
+}
