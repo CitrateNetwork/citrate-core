@@ -1058,3 +1058,30 @@ fn an_xai_image_post_over_the_spend_cap_is_refused_before_anything_is_sent() {
     assert!(e.to_string().contains("daily spend cap"), "{e}");
     assert_eq!(rig.vendor.seen.lock().unwrap().len(), before, "nothing was sent");
 }
+
+#[test]
+fn an_image_post_is_refused_when_the_clock_reads_before_the_last_record() {
+    // The daily and monthly windows come from the clock: a clock set back is refused, as for chat.
+    let rig = Rig::new("proxy-img-clock");
+    let pid = ProviderId::Vendor(Vendor::OpenAi);
+    rig.proxy.with_state(|_, log| {
+        let mut r = crate::provider_usage_log::record(
+            crate::provider_usage_log::Kind::Carry,
+            "seed-later",
+            "openai",
+            "",
+            "seed",
+            now_ms() + 2 * crate::provider_guard::DAY_MS,
+        );
+        r.tokens_in = Some(0);
+        r.cost_micros = Some(0);
+        log.append(r).unwrap();
+    });
+    let before = rig.vendor.seen.lock().unwrap().len();
+    let r = rig.proxy.post_fixed(&pid, "img-1", "media", "/images/generations", &image_body("img-1", 1));
+    assert!(
+        matches!(r, Err(ProxyError::LogUnavailable(crate::provider_usage_log::LogError::ClockBehind))),
+        "{r:?}"
+    );
+    assert_eq!(rig.vendor.seen.lock().unwrap().len(), before, "nothing was sent");
+}
