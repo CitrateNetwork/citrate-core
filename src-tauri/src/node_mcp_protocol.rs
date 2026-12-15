@@ -575,10 +575,17 @@ impl McpCore {
         };
         if ctx.read_only && def.kind != ToolKind::Read {
             self.log_call(ctx, "tools/call", Some(name), false);
+            // A built-in agent whose shim is not the token's holder (it was started again
+            // without a new token) is told how to get its write tools back.
+            let hint = if ctx.token_label == crate::node_mcp_token::OTHER_HOLDER_LABEL {
+                " Restarting Hermes in Citrate Core restores its node write tools."
+            } else {
+                ""
+            };
             return rpc_result(
                 id,
                 tool_err(&format!(
-                    "{name} is a write tool, and this connect token is limited to the read tools."
+                    "{name} is a write tool, and this connect token is limited to the read tools.{hint}"
                 )),
             );
         }
