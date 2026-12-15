@@ -549,3 +549,366 @@ fn a_receipt_for_another_operation_is_refused() {
     assert!(matches!(e, AaError::BadResponse(Service::Bundler, _)));
     assert!(e.explain().contains("another operation"), "{}", e.explain());
 }
+
+// ------------------------------------------------------------------------------ SEND-FIX B8
+
+/// Every reason the sponsor can answer a client with (citrate-bundler `sponsor/src/sponsor.ts`,
+/// `calldata-policy.ts`, `account-origin.ts`, `limits.ts` at f913725c). The KYC verdicts behind
+/// `kyc_refused` stay in the sponsor's log and never reach a client. A reason added there needs
+/// an arm in `sponsor_reason_known` and a line here.
+const SPONSOR_REASONS: &[&str] = &[
+    "account_already_deployed",
+    "account_creation_required",
+    "account_not_a_factory_clone",
+    "account_not_deployed",
+    "batch_too_large",
+    "call_data_not_canonical",
+    "call_data_not_execute",
+    "call_data_too_large",
+    "call_not_allowed",
+    "chain_clock_drift",
+    "chain_unavailable",
+    "cost_above_cap",
+    "daily_budget_spent",
+    "deposit_below_floor",
+    "digest_mismatch",
+    "empty_call_data_without_deploy",
+    "factory_data_not_create_account",
+    "factory_not_block0",
+    "fee_above_attestor_ceiling",
+    "init_code_too_large",
+    "internal_error",
+    "kyc_refused",
+    "limiter_unavailable",
+    "locked_out",
+    "mint_call_malformed",
+    "mint_recipient_not_sender",
+    "mint_simulation_unavailable",
+    "mint_would_revert",
+    "op_gas_above_cap",
+    "op_over_chain_size_cap",
+    "paymaster_entry_point_mismatch",
+    "paymaster_paused",
+    "rate_limited",
+    "sender_not_factory_address",
+    "sign_failed",
+    "sponsor_key_mismatch",
+    "transfer_recipient_not_pq_account",
+    "value_on_contract_call",
+    "zero_cost_op",
+];
+
+/// The gate's refusal reasons (citrate-bundler `gate/src/anon-sponsored.ts` at f913725c) that
+/// reach a client inside a message, with the JSON-RPC code `gate/src/server.ts` gives each.
+const GATE_REASON_WORDS: &[(i64, &str)] = &[
+    (-32001, "entry_point_not_ours"),
+    (-32001, "malformed_op"),
+    (-32001, "not_sponsored"),
+    (-32001, "creation_proof_malformed"),
+    (-32001, "factory_implementation_mismatch"),
+    (-32001, "sponsor_key_mismatch"),
+    (-32001, "sponsor_signature_invalid"),
+    (-32001, "sponsorship_window_closed"),
+    (-32001, "sponsorship_not_yet_valid"),
+    (-32001, "paymaster_refused"),
+    (-32001, "chain_unavailable"),
+    (-32001, "limiter_unavailable"),
+    (-32001, "op_hash_not_keyless"),
+    (-32001, "simulation_unavailable"),
+    (-32602, "duplicate_op"),
+    (-32602, "approval_resend_limit"),
+    (-32602, "approval_not_charged"),
+];
+
+fn sponsor_refusal(reason: &str) -> AaError {
+    AaError::Rpc {
+        service: Service::Sponsor,
+        code: -32001,
+        message: reason.into(),
+        retry_after_sec: None,
+    }
+}
+
+fn gate_refusal(code: i64, message: &str) -> AaError {
+    AaError::Rpc {
+        service: Service::Bundler,
+        code,
+        message: message.into(),
+        retry_after_sec: None,
+    }
+}
+
+#[test]
+fn every_sponsor_reason_has_its_own_plain_sentence() {
+    for reason in SPONSOR_REASONS {
+        assert!(
+            sponsor_reason_known(reason).is_some(),
+            "{reason} has no sentence"
+        );
+        let e = sponsor_refusal(reason);
+        let plain = e.plain();
+        assert_ne!(plain, "the sponsor refused the operation", "{reason}");
+        assert!(!plain.contains(reason), "{reason} shown raw: {plain}");
+        assert!(!plain.contains('_'), "{reason}: {plain}");
+        assert!(!plain.contains("-32001"), "{reason}: {plain}");
+        assert_eq!(e.detail(), format!("sponsor: -32001 {reason}"));
+    }
+    // A reason Core has never seen still reads as a sentence, and its code is kept for support.
+    let e = sponsor_refusal("something_new");
+    assert_eq!(e.plain(), "the sponsor refused the operation");
+    assert_eq!(e.detail(), "sponsor: -32001 something_new");
+}
+
+#[test]
+fn every_gate_reason_has_its_own_plain_sentence() {
+    for (code, reason) in GATE_REASON_WORDS {
+        let message = if *code == -32602 {
+            format!("anonymous op refused: {reason} (this sponsored op was already submitted)")
+        } else {
+            format!("API key required: anonymous access covers only sponsored ops from block-0 PQAccounts ({reason})")
+        };
+        let e = gate_refusal(*code, &message);
+        let plain = e.plain();
+        assert_ne!(
+            plain,
+            bundler_code(*code),
+            "{reason} fell to the code's text"
+        );
+        assert!(!plain.contains(reason), "{reason} shown raw: {plain}");
+        assert!(!plain.contains('_'), "{reason}: {plain}");
+        assert!(!plain.contains("API key"), "{reason}: {plain}");
+        assert!(!plain.contains(&code.to_string()), "{reason}: {plain}");
+        assert_eq!(e.detail(), format!("bundler: {code} {message}"));
+    }
+    // The gate's other answers, by their text or their code.
+    for (code, message, want) in [
+        (
+            -32003,
+            "bundler upstream unreachable",
+            "could not be reached",
+        ),
+        (
+            -32002,
+            "paymaster precheck: paymaster has no EntryPoint deposit (AA31 would follow)",
+            "paymaster check refused",
+        ),
+        (
+            -32602,
+            "sponsored op gas 30000000 is above the per-op cap 24000000",
+            "more gas than the sponsor pays",
+        ),
+        (
+            -32602,
+            "op size: op over the chain size cap",
+            "larger than the network accepts",
+        ),
+        (
+            -32005,
+            "rate limit exceeded (anonymous per-account); retry after 60s",
+            "limiting requests",
+        ),
+    ] {
+        let plain = gate_refusal(code, message).plain();
+        assert!(plain.contains(want), "{message}: {plain}");
+        assert!(!plain.contains(&code.to_string()), "{plain}");
+    }
+}
+
+#[test]
+fn the_plain_sentence_never_carries_a_code_and_the_detail_always_does() {
+    let cases = [
+        (
+            AaError::Unreachable(Service::Bundler, "io: connection reset by peer".into()),
+            "Citrate's bundler could not be reached",
+            "bundler: unreachable: io: connection reset by peer",
+        ),
+        (
+            AaError::Http(Service::Sponsor, 502),
+            "Citrate's sponsor answered with an error",
+            "sponsor: HTTP 502",
+        ),
+        (
+            AaError::Http(Service::Bundler, 429),
+            "Citrate's bundler is limiting requests",
+            "bundler: HTTP 429",
+        ),
+        (
+            AaError::Http(Service::Bundler, 413),
+            "Citrate's bundler refused the request as too large",
+            "bundler: HTTP 413",
+        ),
+        (
+            AaError::BadResponse(Service::Sponsor, "paymasterData missing".into()),
+            "Citrate's sponsor sent an answer Core cannot read",
+            "sponsor: unreadable answer: paymasterData missing",
+        ),
+        (
+            AaError::Rpc {
+                service: Service::Sponsor,
+                code: -32005,
+                message: "rate_limited".into(),
+                retry_after_sec: Some(170),
+            },
+            "the sponsor is limiting requests from this account or address; try again in 3 min",
+            "sponsor: -32005 rate_limited",
+        ),
+    ];
+    for (e, plain, detail) in cases {
+        assert_eq!(e.plain(), plain);
+        assert_eq!(e.detail(), detail);
+        assert!(!e.plain().contains('('), "{}", e.plain());
+    }
+    // The one-line form (the mint card) is unchanged for a refusal: sentence, then the code.
+    let e = sponsor_refusal("kyc_refused");
+    assert_eq!(e.explain(), format!("{} ({})", e.plain(), e.detail()));
+}
+
+#[test]
+fn only_an_answer_core_could_not_read_leaves_a_send_unresolved() {
+    // The bundler may have taken the operation.
+    for e in [
+        AaError::Unreachable(Service::Bundler, "timed out".into()),
+        AaError::Http(Service::Bundler, 502),
+        AaError::BadResponse(Service::Bundler, "not a JSON object".into()),
+        gate_refusal(-32003, "bundler upstream unreachable"),
+        gate_refusal(
+            -32602,
+            "anonymous op refused: duplicate_op (this sponsored op was already submitted)",
+        ),
+        gate_refusal(
+            -32602,
+            "anonymous op refused: approval_resend_limit (this sponsored op was already submitted)",
+        ),
+    ] {
+        assert!(e.outcome_unknown_on_send(), "{e:?}");
+    }
+    // The bundler said no: nothing is on its way.
+    for e in [
+        gate_refusal(-32500, "AA23 reverted"),
+        gate_refusal(-32602, "sponsored op gas 30000000 is above the per-op cap 24000000"),
+        gate_refusal(-32001, "API key required: anonymous access covers only sponsored ops from block-0 PQAccounts (sponsorship_window_closed)"),
+        gate_refusal(-32521, "the op's inner call reverts in simulation; not relayed"),
+        gate_refusal(-32005, "rate limit exceeded (anonymous per-ip); retry after 60s"),
+    ] {
+        assert!(!e.outcome_unknown_on_send(), "{e:?}");
+    }
+}
+
+// ------------------------------------------------------------------------------ SEND-FIX2: -32004
+
+/// The bundler's receipt answer for an operation whose bundle the network refused
+/// (citrate-bundler: error -32004, `op_dropped: <text>` or `bundle_refused: <text>`).
+#[test]
+fn a_refused_bundle_reads_as_a_plain_sentence_with_its_reason() {
+    let dropped = gate_refusal(
+        -32004,
+        "op_dropped: the EntryPoint refused the operation: AA25 invalid account nonce",
+    );
+    assert_eq!(
+        dropped.refused_after_send(),
+        Some(SendRefusal {
+            dropped: true,
+            why: "the account's next operation number was already used".into(),
+        })
+    );
+    let plain = dropped.plain();
+    assert!(plain.contains("the bundler dropped it"), "{plain}");
+    assert!(plain.contains("was already used"), "{plain}");
+    for raw in ["AA25", "-32004", "op_dropped", "EntryPoint", "nonce"] {
+        assert!(!plain.contains(raw), "{raw} in the member's copy: {plain}");
+    }
+    assert_eq!(
+        dropped.detail(),
+        "bundler: -32004 op_dropped: the EntryPoint refused the operation: AA25 invalid account nonce"
+    );
+
+    let retried = gate_refusal(
+        -32004,
+        "bundle_refused: transaction gas limit 31000000 exceeds block gas limit",
+    );
+    assert_eq!(
+        retried.refused_after_send(),
+        Some(SendRefusal {
+            dropped: false,
+            why: "the bundle needed more gas than one block allows".into(),
+        })
+    );
+    let plain = retried.plain();
+    assert!(plain.contains("will try again"), "{plain}");
+    assert!(plain.contains("more gas than one block allows"), "{plain}");
+    assert!(
+        !plain.contains("31000000") && !plain.contains('_'),
+        "{plain}"
+    );
+
+    // A reason Core has no words for is not shown raw: it is in the details.
+    let unknown = gate_refusal(-32004, "op_dropped: node said: zxcv 0x1234");
+    let plain = unknown.plain();
+    assert!(
+        plain.contains("the reason it gave is in the details"),
+        "{plain}"
+    );
+    assert!(!plain.contains("zxcv"), "{plain}");
+    assert!(unknown.detail().contains("zxcv 0x1234"));
+
+    // -32004 with neither reason word is not read as either, and still has a sentence.
+    let odd = gate_refusal(-32004, "something else");
+    assert_eq!(odd.refused_after_send(), None);
+    assert_eq!(
+        odd.plain(),
+        "the network refused the bundle that carried the operation"
+    );
+    // Only the bundler's -32004 is this answer: another code, or the sponsor, is not.
+    assert_eq!(
+        gate_refusal(-32602, "op_dropped: x").refused_after_send(),
+        None
+    );
+    assert_eq!(sponsor_refusal("op_dropped: x").refused_after_send(), None);
+    // After a send it is a refusal the bundler answered, never an unknown outcome.
+    assert!(!dropped.outcome_unknown_on_send());
+}
+
+/// R2-3: the reason word of a -32004 answer is matched whole, with its colon. `op_unknown` (the
+/// bundler has no record of the operation) is not a refusal, and its sentence does not say one.
+#[test]
+fn only_the_two_reason_words_are_a_refusal_and_op_unknown_is_named() {
+    let unknown = gate_refusal(
+        -32004,
+        "op_unknown: this bundler has no record of the operation",
+    );
+    assert_eq!(unknown.refused_after_send(), None);
+    let plain = unknown.plain();
+    assert!(plain.contains("has no record of the operation"), "{plain}");
+    assert!(!plain.contains("refused"), "{plain}");
+    assert!(!plain.contains("op_unknown"), "{plain}");
+    assert!(unknown.detail().contains("op_unknown"));
+
+    for near in [
+        "op_unknown",
+        "op_droppedx: y",
+        "op_dropped",
+        "op_dropped y",
+        "OP_DROPPED: y",
+        "x op_dropped: y",
+        "bundle_refusedx: y",
+        "bundle_refused",
+        "op_: y",
+        "",
+    ] {
+        assert_eq!(
+            gate_refusal(-32004, near).refused_after_send(),
+            None,
+            "{near:?} was read as a refusal"
+        );
+    }
+    assert!(gate_refusal(-32004, "op_dropped: y")
+        .refused_after_send()
+        .is_some_and(|r| r.dropped));
+    assert!(gate_refusal(-32004, "bundle_refused: y")
+        .refused_after_send()
+        .is_some_and(|r| !r.dropped));
+    // An empty reason after the colon is still the word.
+    assert!(gate_refusal(-32004, "op_dropped:")
+        .refused_after_send()
+        .is_some_and(|r| r.dropped));
+}

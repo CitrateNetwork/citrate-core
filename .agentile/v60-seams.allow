@@ -680,3 +680,9 @@ l0-wp09i src-tauri/src/lanes/l6/webhooks/events.rs
 l0-wp09n src-tauri/src/hermes.rs
 l0-wp09n src-tauri/src/hermes_mcp.rs
 l0-wp09n src-tauri/src/node_mcp.rs
+
+# L0-WP09z SEND-FIX2 (review of #1761, S5): AppState.pqRoute starts as "unread", not "none", so a
+# reader that forgets routeShown assumes nothing about who pays. One L3 test drew the Wallet from
+# a fresh state with the key read and relied on the old default; it now names the route it is
+# about (the wallet key sends). Test-only edit, one helper line; its assertions are unchanged.
+l0-wp09z src/onboarding/walletTruth.test.tsx
