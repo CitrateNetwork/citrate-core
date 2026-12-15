@@ -9,8 +9,8 @@
 //                     window leaves the view at the bottom
 //   scrolled up       the view stays where it is (the first message in view is kept at the same
 //                     place across arrivals, older history, late growth and pruning); arrivals
-//                     from others are counted
-//   own message       always returns to the bottom
+//                     from others are counted, in or out of order
+//   own message       always returns to the bottom (instant from more than three panes away)
 //   reduced motion    every scroll is instant (prefers-reduced-motion: reduce)
 //
 // Spec: the 0.6.2 design review, section 5 (chat scroll behaviour).
@@ -106,6 +106,22 @@ export function arrivedBelow(before: readonly string[], now: readonly string[]):
   let i = now.length;
   while (i > 0 && !had.has(now[i - 1])) i--;
   return now.slice(i);
+}
+
+/**
+ * The ids of `now` that `before` did not have, leaving out the leading block (older history added
+ * above): what arrived since, wherever its time placed it. A message that lands out of order
+ * (above the last item) is in here; `arrivedBelow` names only the ones at the very end.
+ */
+export function arrivedSince(before: readonly string[], now: readonly string[]): string[] {
+  const had = new Set(before);
+  let i = 0;
+  while (i < now.length && !had.has(now[i])) i++;
+  // Nothing of the old list is left: there is no "since" to speak of (the caller opens afresh).
+  if (i === now.length && before.length > 0) return [];
+  const out: string[] = [];
+  for (let k = before.length === 0 ? 0 : i; k < now.length; k++) if (!had.has(now[k])) out.push(now[k]);
+  return out;
 }
 
 /** How many leading ids of `now` `before` did not have (older history added above). */
@@ -286,7 +302,10 @@ export function useStickToBottom(o: StickToBottomOptions): StickToBottom {
     const own = isOwn.current;
     if (own && fresh.some((id) => own(id))) {
       setPin(true);
-      glide(el, Number.POSITIVE_INFINITY);
+      // From further than a jump glides, the member's own message lands at once: a long smooth
+      // scroll would outlast the window in which its scroll events count as this hook's, and
+      // the control would show for a moment on the way down.
+      glide(el, JUMP_SMOOTH_PANES);
       return;
     }
     if (pin.current) {
@@ -295,11 +314,13 @@ export function useStickToBottom(o: StickToBottomOptions): StickToBottom {
       else glide(el, FOLLOW_SMOOTH_PANES);
       return;
     }
-    // Reading older messages: nothing moves under the reader. Arrivals are counted. The first item
-    // they had in view is put back where it was (older history above, an out-of-order message, a
-    // pruned window); where that item cannot be read, older history added above pushes the scroll
-    // position down by its own height.
-    if (fresh.length > 0) setUnseen((u) => u + fresh.length);
+    // Reading older messages: nothing moves under the reader. Arrivals from others are counted,
+    // the ones that land out of order (not at the very end) too; older history added above is
+    // not an arrival. The first item they had in view is put back where it was (older history
+    // above, an out-of-order message, a pruned window); where that item cannot be read, older
+    // history added above pushes the scroll position down by its own height.
+    const arrived = arrivedSince(was.ids, o.ids).filter((id) => !own || !own(id)).length;
+    if (arrived > 0) setUnseen((u) => u + arrived);
     if (keepPlace(el)) now.height = el.scrollHeight;
     else if (fresh.length === 0 && addedAbove(was.ids, o.ids) > 0 && now.height !== was.height) {
       el.scrollTop += now.height - was.height;

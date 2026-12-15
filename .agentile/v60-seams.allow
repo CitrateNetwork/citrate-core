@@ -667,6 +667,29 @@ pr-1758 src/surfaces/groups/groups.css
 pr-1758 src/surfaces/groupsHonesty.test.tsx
 pr-1758 src/surfaces/journalChatFollow.test.tsx
 pr-1758 docs/adr/ADR-2026-12-14-chat-newest-at-bottom-test-renames.md
+
+# L0-WP09i (LASTWORK-REVIEW F-22, SCOPE-INVENTORY F-17; replaces #1408): the release/flags.json rows
+# HERMES_ACP_PARITY (L1, sign-off required), MARKETPLACE_INSTALL (L6-WP10) and WEBHOOKS (L6-WP17d)
+# and their `// @flag` markers (one comment line above each const, which the lanes left to L0).
+# No value changes: HERMES_ACP_PARITY and MARKETPLACE_INSTALL stay false, WEBHOOKS stays true.
+l0-wp09i src-tauri/src/lanes/l1/acp_chat.rs
+l0-wp09i src-tauri/src/lanes/l6/mcp_catalog/install.rs
+l0-wp09i src-tauri/src/lanes/l6/webhooks/events.rs
+
+# L0-WP09n (0.6.2 hardening): the built-in agent's node token keeps its full scope only for its first holder; the Hermes start path mints it fresh.
+l0-wp09n src-tauri/src/hermes.rs
+l0-wp09n src-tauri/src/hermes_mcp.rs
+l0-wp09n src-tauri/src/node_mcp.rs
+
+# L0-WP09z SEND-FIX2 (review of #1761, S5): AppState.pqRoute starts as "unread", not "none", so a
+# reader that forgets routeShown assumes nothing about who pays. One L3 test drew the Wallet from
+# a fresh state with the key read and relied on the old default; it now names the route it is
+# about (the wallet key sends). Test-only edit, one helper line; its assertions are unchanged.
+l0-wp09z src/onboarding/walletTruth.test.tsx
+
+# L0-WP09m (0.6.2 hardening): the built-in agent's contract-call proposals name themselves as the requester, so the member-account call review shows who asked.
+l0-wp09m src/shell/actions/l1/turn.ts
+
 # pr-1771 (0.6.2, lane ACP-SHELL, inventory A-02): the agent harness picker is reachable (Agents tab,
 # header chip) and names core's availability per agent. Only this PR's own paths (#1758 is on main).
 pr-1771 docs/adr/ADR-2026-12-14-agent-identity-slot-test-rename.md

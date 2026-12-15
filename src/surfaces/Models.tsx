@@ -32,6 +32,7 @@ import { LocalVision } from "../models/localVision";
 import { catalogHitDetail, humanBytes, inspectionView, latestRequest, localFileName, type InspectionView } from "../models/inspect";
 import { LicenseSheet, needsSheet } from "../models/licenseSheet";
 import type { DownloadPreflight } from "../bridge/lanes/l5";
+import { ModelBadges, capsStore } from "../models/capabilityBadges";
 
 const SOURCE_LABEL: Record<ModelSourceId, string> = {
   hf: "Hugging Face",
@@ -119,6 +120,13 @@ export function Models({ store, s }: SurfaceProps) {
   }, []);
 
   const installedFiles = new Set(st.local.map((m) => m.file));
+
+  // L5-WP06b: what each installed model can do is read again when the installed set or the model
+  // in use changes (a download, a delete, a switch).
+  const installedKey = st.local.map((m) => m.id).join("\n");
+  useEffect(() => {
+    void capsStore.refresh();
+  }, [installedKey, st.activeId]);
 
   // L5-WP03: one repo's inspection (files, roles, licence, warnings) under the results.
   const [inspection, setInspection] = useState<{ repo: string; view?: InspectionView; error?: string } | null>(null);
@@ -228,6 +236,7 @@ export function Models({ store, s }: SurfaceProps) {
               <ModelRow
                 key={m.id}
                 model={m}
+                capsId={m.id}
                 active={st.activeId === m.id}
                 recommendedTier={isRecommendedModel(m.file, tier) ? (tier?.effective ?? null) : null}
                 busy={st.selectingId === m.id}
@@ -438,8 +447,11 @@ function ModelRow({
   onDelete,
   detail = null,
   onDetails,
+  capsId,
 }: {
   model: ModelDescriptor;
+  /** L5-WP06b: installed models only: core's capability id, for the badges. */
+  capsId?: string;
   active: boolean;
   /** HUP-S1.6 — set when this model matches the machine's tier in effect. */
   recommendedTier?: TierId | null;
@@ -480,6 +492,7 @@ function ModelRow({
             {detail}
           </span>
         )}
+        {capsId && <ModelBadges id={capsId} needs />}
       </div>
       {onDetails && (
         <button className="btn btn-ghost btn-sm" onClick={onDetails}>

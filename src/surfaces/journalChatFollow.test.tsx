@@ -73,6 +73,28 @@ describe("Journal capture and chat rail: follow", () => {
     expect(jump()).toBeNull();
   });
 
+  it("the_log_is_busy_while_a_reply_streams_so_it_is_read_once_when_it_ends", () => {
+    const j = mount();
+    // Nothing streams: the log is not busy, so a finished message is announced as it arrives.
+    expect(j.el.getAttribute("aria-busy")).toBe("false");
+    const streamed = (text: string, streaming: boolean): ChatMsg => ({ ...m("a5", "Hermes", text), streaming });
+    // A reply streams in three pieces: busy for every one of them, so no piece is read out.
+    for (const piece of ["Here", "Here is the", "Here is the answer"]) {
+      j.show([...first, streamed(piece, true)]);
+      expect(j.el.getAttribute("aria-busy")).toBe("true");
+      expect(j.el.getAttribute("aria-live")).toBe("polite");
+    }
+    // The stream ends: busy goes, and the whole reply is in the log to be read once.
+    j.show([...first, streamed("Here is the answer.", false)]);
+    expect(j.el.getAttribute("aria-busy")).toBe("false");
+    expect(j.el.textContent).toContain("Here is the answer.");
+    // Only what the rail shows counts: a streaming message scrolled out of its last six does not.
+    const later = Array.from({ length: 6 }, (_, i) => m("b" + i, "You", "later " + i));
+    j.show([streamed("old", true), ...later]);
+    expect(j.el.textContent).not.toContain("old");
+    expect(j.el.getAttribute("aria-busy")).toBe("false");
+  });
+
   it("follows_at_the_bottom_and_never_moves_a_member_who_scrolled_up", () => {
     const j = mount();
     j.grow(100);
