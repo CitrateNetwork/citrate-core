@@ -37,6 +37,12 @@
 //! block), with a bound on this device's clock only as the last resort, and a new call that
 //! replaces a lapsed one must carry that one's nonce ([`prepare_replacing`]).
 //!
+//! **No record binds for good (SEND-FIX3).** That nonce binding lasts while the earlier operation
+//! could still be included, and a day past that by the network's time
+//! ([`Unresolved::released_at_secs`]). Then the record is forgotten: whatever nonce the network
+//! answers, a record stops new calls for a bounded time only. This device's clock alone never
+//! ends a binding.
+//!
 //! **Refusals (SEND-FIX B8).** Every command answers a refusal as [`CallRefusal`]: the plain
 //! sentence in `message`, the service's own code in `detail` for a details field. The code is
 //! never part of the sentence.
@@ -386,6 +392,10 @@ const MAX_UNRESOLVED: usize = 8;
 /// A settled record is kept this long past its end, for the nonce check of the next call and
 /// so the member is told its outcome.
 pub const SETTLED_KEEP_SECS: u64 = 24 * 3600;
+/// How long past the end of its sponsor's approval, by the network's time, a record still binds
+/// the next call to its nonce (SEND-FIX3). Past it the operation has long been unable to be
+/// included, so the record binds nothing and is forgotten: no record stops new calls for good.
+pub const RELEASE_MARGIN_SECS: u64 = 24 * 3600;
 /// The longest one account read or one prepare spends asking after earlier calls. A record not
 /// reached in that time is reported as not checked and keeps holding.
 pub const SETTLE_BUDGET: std::time::Duration = std::time::Duration::from_secs(20);
@@ -420,7 +430,8 @@ pub struct Unresolved {
     /// record holds no new call. An included one is kept until the member has been told once
     /// ([`settle_earlier`]). An ended one (lapsed or dropped) is kept until a call that replaces
     /// it has its own record ([`send_prepared`]): until then every prepared call is bound to its
-    /// nonce ([`EarlierOutcome::still_binds`]).
+    /// nonce ([`EarlierOutcome::still_binds`]). It is let go earlier only once the network's time
+    /// shows it can no longer be included, with a margin ([`Unresolved::released`]).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub settled: Option<EarlierOutcome>,
 }
@@ -473,6 +484,35 @@ impl Unresolved {
                 .min(by_device),
             _ => by_device,
         }
+    }
+
+    /// The network's time from which this record binds nothing (SEND-FIX3): [`RELEASE_MARGIN_SECS`]
+    /// past the end of the sponsor's approval (plus clock slack). An end Core never read counts
+    /// as the sponsor's longest validity after sending; an end later than a margin past that
+    /// counts as a margin past that. So every record has a moment it stops binding.
+    pub fn released_at_secs(&self) -> u64 {
+        let longest = self.sent_at_secs.saturating_add(MAX_SPONSOR_VALIDITY_SECS);
+        let end = match self.valid_until_secs {
+            0 => longest,
+            v => v.min(longest.saturating_add(RELEASE_MARGIN_SECS)),
+        };
+        end.saturating_add(VALIDITY_SLACK_SECS)
+            .saturating_add(RELEASE_MARGIN_SECS)
+    }
+
+    /// The record binds nothing any longer: the network's time (`chain_now_secs`, the latest
+    /// block) is at or past [`Self::released_at_secs`]. Without the network's time a record is
+    /// never released: this device's clock alone does not end a binding.
+    pub fn released(&self, chain_now_secs: Option<u64>) -> bool {
+        chain_now_secs.is_some_and(|t| t >= self.released_at_secs())
+    }
+
+    /// The sponsor's approval has ended by the network's time, not only by the bound on this
+    /// device's clock.
+    fn lapsed_by_network(&self, chain_now_secs: Option<u64>) -> bool {
+        self.valid_until_secs != 0
+            && chain_now_secs
+                .is_some_and(|t| t >= self.valid_until_secs.saturating_add(VALIDITY_SLACK_SECS))
     }
 
     fn what(&self) -> String {
@@ -617,7 +657,7 @@ impl UnresolvedStore {
             };
             let Some(at) = spent.or_else(ended) else {
                 return Err(format!(
-                    "Core is already following {MAX_UNRESOLVED} earlier calls that have no outcome yet and cannot keep a record of one more"
+                    "Core is already following {MAX_UNRESOLVED} earlier calls that have no outcome yet and cannot keep a record of one more; a new call can be sent once one of them has an outcome"
                 ));
             };
             all.remove(at);
@@ -687,8 +727,9 @@ impl UnresolvedStore {
     /// Forget records whose nonce is known to be used (included, nonce used) once they are more
     /// than [`SETTLED_KEEP_SECS`] past the longest a call can stay valid: the member has had a
     /// day to be told. An ended record (lapsed, dropped) is not forgotten by this device's
-    /// clock: it binds the next call to its nonce until that call's own record replaces it, or
-    /// the nonce is seen used.
+    /// clock: it binds the next call to its nonce until that call's own record replaces it, the
+    /// nonce is seen used, or the network's time passes [`Unresolved::released_at_secs`] (a read
+    /// of the account or a prepare forgets it then).
     pub fn prune(&self, device_now_secs: u64) -> Result<(), String> {
         let _g = UNRESOLVED_LOCK
             .lock()
@@ -917,7 +958,9 @@ const REPLACES: &str =
     "a new send takes the place of that one, so at most one of the two can go through.";
 
 /// The member's sentence for a final outcome the wallet shows once, with no new call involved.
-fn settled_sentence(u: &Unresolved, o: &EarlierOutcome) -> String {
+/// `chain_now` is the network's time on this read: a lapse is called the end of the sponsor's
+/// approval only when the network's time says so (SEND-FIX3).
+fn settled_sentence(u: &Unresolved, o: &EarlierOutcome, chain_now: Option<u64>) -> String {
     let what = u.what();
     match o {
         EarlierOutcome::Included {
@@ -938,8 +981,18 @@ fn settled_sentence(u: &Unresolved, o: &EarlierOutcome) -> String {
             "An operation from your member account was included after your earlier {what} (operation {}) was sent, most likely that one. Check your balance and activity, and send again only if you mean to send a second time.",
             u.user_op_hash
         ),
-        EarlierOutcome::Lapsed => format!(
+        EarlierOutcome::Lapsed if u.lapsed_by_network(chain_now) => format!(
             "Your earlier {what} (operation {}) did not reach a block, and the time the sponsor approved it for has ended. Nothing moved. You can send again: {REPLACES}",
+            u.user_op_hash
+        ),
+        // The network's time says the approval still runs: the lapse is this device's bound.
+        EarlierOutcome::Lapsed if chain_now.is_some() && u.valid_until_secs != 0 => format!(
+            "Your earlier {what} (operation {}) has not reached a block within the hour a sponsor's approval lasts at most, by this device's clock; by the network's time its approval has not ended yet. Nothing has moved so far. You can send again: {REPLACES}",
+            u.user_op_hash
+        ),
+        // The network's time cannot be read now, or the approval's end was never read.
+        EarlierOutcome::Lapsed => format!(
+            "Your earlier {what} (operation {}) did not reach a block in the time Core allows for it. Nothing has moved so far. You can send again: {REPLACES}",
             u.user_op_hash
         ),
         EarlierOutcome::Dropped { reason, .. } => format!(
@@ -988,7 +1041,9 @@ pub fn settle_earlier<T: RpcTransport, P: JsonRpcPost>(
 /// [`settle_earlier`], answering the ended (lapsed or dropped) calls of the account. The call
 /// prepared next replaces them: it must carry the same nonce ([`nonce_still_free`]), so one of
 /// them being included in the meantime is caught instead of sending a second time. Their records
-/// are not forgotten here: every prepare gets them again until one replacing call is sent.
+/// are not forgotten here: every prepare gets them again until one replacing call is sent, or
+/// until the network's time is past [`Unresolved::released_at_secs`] (SEND-FIX3): then the
+/// operation can no longer be included, the record is forgotten and binds nothing.
 pub fn settle_earlier_bound<T: RpcTransport, P: JsonRpcPost>(
     rpc: &RpcClient<T>,
     bundler: &AaClient<P>,
@@ -1010,10 +1065,24 @@ pub fn settle_earlier_bound<T: RpcTransport, P: JsonRpcPost>(
         }
     };
     let started = Instant::now();
+    // SEND-FIX3: the network's time, read once. A record past its window binds nothing.
+    let chain_now = if earlier.is_empty() {
+        None
+    } else {
+        chain_now_secs(rpc)
+    };
     let mut replaced = Vec::new();
     for u in earlier {
+        if releases_before_asking(&u, chain_now) {
+            store.remove(&u.user_op_hash).ok();
+            continue;
+        }
         // A record this prepare has no time left to ask after holds, as one Core cannot check.
         let o = outcome_in_budget(rpc, bundler, stack, &u, now_secs, started);
+        if releases_after_asking(&u, &o, chain_now) {
+            store.remove(&u.user_op_hash).ok();
+            continue;
+        }
         match o {
             EarlierOutcome::Lapsed | EarlierOutcome::Dropped { .. } => {
                 // The record stays, with its outcome. One that cannot be rewritten is read again
@@ -1042,6 +1111,24 @@ pub fn settle_earlier_bound<T: RpcTransport, P: JsonRpcPost>(
     Ok(replaced)
 }
 
+/// SEND-FIX3: an ended record (lapsed or dropped) whose window has passed by the network's time
+/// is let go before anyone is asked about it: its operation can no longer be included, so it
+/// binds nothing.
+fn releases_before_asking(u: &Unresolved, chain_now: Option<u64>) -> bool {
+    u.settled.as_ref().is_some_and(|o| o.still_binds()) && u.released(chain_now)
+}
+
+/// SEND-FIX3: a record whose window has passed by the network's time is let go unless what was
+/// just read about it is an inclusion (a receipt or a used nonce), which the member is told once
+/// as before. Whatever else was read (ended, waiting by this device's clock, not checkable), the
+/// operation can no longer be included.
+fn releases_after_asking(u: &Unresolved, o: &EarlierOutcome, chain_now: Option<u64>) -> bool {
+    !matches!(
+        o,
+        EarlierOutcome::Included { .. } | EarlierOutcome::NonceUsed
+    ) && u.released(chain_now)
+}
+
 /// A lapsed or dropped call a new one replaces: Core's record of it, with its outcome.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Replaced {
@@ -1055,7 +1142,9 @@ pub struct Replaced {
 ///   most likely the earlier call. Refuse this one attempt and say so, as [`settle_earlier`]
 ///   does for a used nonce;
 /// - below it: the network answered an older state of the account than the one the earlier call
-///   was made on. A call on that nonce would not share the earlier one's, so it is refused too.
+///   was made on. A call on that nonce would not share the earlier one's, so it is refused too,
+///   but only while the earlier record binds: past its window by the network's time it is not
+///   in `replaced` any longer (SEND-FIX3), so this never refuses for good.
 pub fn nonce_still_free(nonce: &[u8; 32], replaced: &[Replaced]) -> Result<(), CallRefusal> {
     for r in replaced {
         let r = &r.record;
@@ -1076,7 +1165,7 @@ pub fn nonce_still_free(nonce: &[u8; 32], replaced: &[Replaced]) -> Result<(), C
             }
             std::cmp::Ordering::Less => {
                 return Err(format!(
-                    "The network answered an older state of your member account than the one your earlier {} (operation {}) was made on, so Core cannot tell whether that one is still open. Nothing new was signed or sent. Try again in a minute.",
+                    "The network answered an older state of your member account than the one your earlier {} (operation {}) was made on. A new call on that state would not take that one's place, so Core does not send one while that one could still be included. If the network was only behind, this passes once it catches up; otherwise new calls go again a day after that call's sponsor approval ended by the network's time. Nothing new was signed or sent.",
                     r.what(), r.user_op_hash
                 )
                 .into());
@@ -1124,6 +1213,8 @@ pub struct AccountHold {
 ///   prepared call is checked against its nonce, and an included one stops that attempt once.
 ///   An ended call whose nonce has since been used is listed as that, never as ended. An ended
 ///   call is listed for a day past its end; after that its record only binds the next call;
+/// - a record past its window by the network's time ([`Unresolved::released`]) is forgotten and
+///   neither listed nor held (SEND-FIX3), unless this read found it included;
 /// - the first call that may still be included, or that Core cannot check right now, is the
 ///   hold, with the seconds until it ends at the latest;
 /// - a record file Core cannot read lists nothing here (a prepare refuses on it).
@@ -1141,9 +1232,24 @@ pub fn account_hold<T: RpcTransport, P: JsonRpcPost>(
         return AccountHold::default();
     };
     let started = Instant::now();
+    // SEND-FIX3: the network's time, read once. A record past its window binds nothing and is
+    // forgotten here as in a prepare.
+    let chain_now = if earlier.is_empty() {
+        None
+    } else {
+        chain_now_secs(rpc)
+    };
     let mut out = AccountHold::default();
     for u in earlier {
+        if releases_before_asking(&u, chain_now) {
+            store.remove(&u.user_op_hash).ok();
+            continue;
+        }
         let o = outcome_in_budget(rpc, bundler, stack, &u, now_secs, started);
+        if releases_after_asking(&u, &o, chain_now) {
+            store.remove(&u.user_op_hash).ok();
+            continue;
+        }
         if o.is_final() {
             if u.settled.as_ref() != Some(&o) {
                 // A record that cannot be rewritten is read again next time.
@@ -1161,7 +1267,7 @@ pub fn account_hold<T: RpcTransport, P: JsonRpcPost>(
                 value_wei: u.value_wei.clone(),
                 transfer: u.transfer,
                 outcome: outcome_word(&o).to_string(),
-                message: settled_sentence(&u, &o),
+                message: settled_sentence(&u, &o, chain_now),
                 detail: match &o {
                     EarlierOutcome::Dropped { detail, .. } => Some(detail.clone()),
                     _ => None,
@@ -1299,7 +1405,7 @@ pub fn send_prepared<P: JsonRpcPost>(
         .swap(vec![record(SendPhase::Sending)], &replaced)
         .map_err(|e| CallRefusal {
             message: format!(
-                "{e}, and without that record a lost answer could lead to the same call going out twice, so the call was not sent. Nothing is on chain; you can start again."
+                "{e}. Without that record a lost answer could lead to the same call going out twice, so the call was not sent. Nothing is on chain."
             ),
             detail: None,
         })?;
