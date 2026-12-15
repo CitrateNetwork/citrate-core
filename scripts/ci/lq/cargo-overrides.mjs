@@ -31,9 +31,14 @@
 // Known edges (documented, not checked): a script a workflow runs (scripts/build-sidecar.sh has its
 // own --locked tests), a cargo action step (`uses:` with a `command:` input; none today), an env
 // map built from an expression (`env: ${{ fromJSON(...) }}`), and a
-// command assembled at run time (`$CMD build`) are not read. Full-line comments are skipped. A
+// command assembled at run time (`$CMD build`) are not read, nor is a build driven by another
+// word than cargo (cross, cargo-zigbuild, rustc). Full-line comments are skipped. A
 // command word made at expansion time is refused, not read: a brace expansion that yields cargo or
 // tauri, and a variable assigned the bare cargo word; $'...' is decoded first (review round 5).
+// Text run as a script is refused, not read (LQ-WP22c): a file a step wrote, run by a shell word
+// with any flags, source, `.` or a path; a process substitution run by a shell, source or `.`; a
+// command substitution or backticks as a shell's -c text. Only a redirect onto stdout or stderr
+// leaves a message a message.
 //
 // Data source (Rule 7): the workflow texts handed in (static-ratchets.mjs reads them from the
 // judged commit with git cat-file; nothing here runs or reads the work tree).
@@ -308,9 +313,22 @@ export function cargoFindings(files) {
       for (const m of cmd.matchAll(/(?:>>?\s*|\|\s*tee\s+)(?:"([^"]+)"|'([^']+)'|([./$\w{}-]+))/g)) {
         writtenScripts.add(m[1] ?? m[2] ?? m[3]);
       }
+      // Run forms (LQ-WP22c): a shell word with any flags before the file (`bash -e b.sh`), source
+      // or `.`, and the file by any path at a command's start (`./b.sh`, `"$PWD/b.sh"`).
       for (const script of writtenScripts) {
         const quoted = script.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
-        if (new RegExp(`(?:^|[;&|\\s])(?:ba|z|da)?sh\\s+["']?${quoted}(?:["']|\\b)|(?:^|[;&|\\s])\\./${quoted}\\b`, "i").test(cmd)) {
+        // At a command's start a file runs only by a path (a bare name is looked up on PATH, and a
+        // YAML list line such as an artifact path is not a command), so a slash is required there.
+        const dir = String.raw`[^\s;&|"'<>()]*/`;
+        const file = `["']?(?:${dir})?${quoted}(?:["']|(?![\\w./-]))`;
+        const byPath = script.includes("/") ? file : `["']?${dir}${quoted}(?:["']|(?![\\w./-]))`;
+        // A prefix word, not an option that ends in one (`--env`, `--time`).
+        const start = String.raw`(?:^|[;&|(]|(?<![\w-])(?:then|do|else|exec|sudo|nohup|time|command|env)\s)\s*`;
+        if (
+          new RegExp(`(?:^|[;&|(\\s])(?:ba|z|da)?sh(?:\\s+-[A-Za-z-]+)*\\s+${file}|(?:^|[;&|\\s])\\./${quoted}\\b`, "i").test(cmd) ||
+          new RegExp(`${start}(?:source|\\.)\\s+${file}`).test(cmd) ||
+          new RegExp(`${start}${byPath}`).test(cmd)
+        ) {
           add(`runs a script written in this run block (${script}; its commands cannot be judged)`);
         }
       }
@@ -320,6 +338,15 @@ export function cargoFindings(files) {
       const runsText = /\|\s*(?:sudo\s+)?(?:ba|z|da)?sh\b|\|\s*(?:pwsh|iex|Invoke-Expression)\b|\beval\b/i.test(cmd);
       if (/\|\s*(?:sudo\s+)?(?:ba|z|da)?sh\b|\|\s*(?:pwsh|iex|Invoke-Expression)\b|\bxargs\b[^;&|\n]*\b(?:ba|z|da)?sh\b/i.test(cmd)) {
         add("pipes or passes generated text to a shell (the command cannot be judged)");
+      }
+      // The same by another spelling (LQ-WP22c): a process substitution run by a shell, source or
+      // `.` (`bash <(...)`), and a command substitution or backticks as a shell's -c text
+      // (`sh -c "$(...)"`). A process substitution for any other command (diff) is not one.
+      if (
+        /(?:^|[;&|(\s])(?:sudo\s+)?(?:(?:ba|z|da)?sh(?:\s+-[A-Za-z-]+)*|source|\.)\s+<\(/.test(cmd) ||
+        /(?:^|[;&|(\s])(?:sudo\s+)?(?:ba|z|da)?sh(?:\s+-[A-Za-z-]+)*\s+-[A-Za-z]*c[A-Za-z]*\s+["']?(?:\$\(|`)/.test(cmd)
+      ) {
+        add("runs generated text as a script by a process or command substitution (the command cannot be judged)");
       }
       // Text a shell will run is read as the shell will see it: printf %b / echo -e escapes decoded.
       if (runsText) cmd = cmd.replace(/\\x([0-9a-fA-F]{1,2})|\\0?([0-7]{1,3})/g, (_, h, o) => String.fromCharCode(h ? parseInt(h, 16) : parseInt(o, 8) & 0xff));
@@ -338,8 +365,9 @@ export function cargoFindings(files) {
         if (lockWrite) add("writes or removes Cargo.lock (a build after it is not the committed lock)");
         // A message is inert only without a redirect, tee or pipe. Those can write a script or
         // feed a later shell, so inspect any visible cargo/tauri word inside the text as well.
-        // A redirect onto an open descriptor (`>&2`, `1>&2`) writes no file, so it is not one of those.
-        const noFdDup = cmd.replace(/\d*>&\d+(?![\w./$])/g, " ");
+        // A redirect onto stdout or stderr (`>&2`, `1>&2`, `2>&1`) writes no file, so it is not one
+        // of those. Any other descriptor may be a file the step opened (`exec 3> b.sh`): judged.
+        const noFdDup = cmd.replace(/[12]?>&[12](?![\w./$])/g, " ");
         const inertMessage = !runsText && !/[>|]/.test(noFdDup) && !/\btee\b/i.test(cmd);
         if (inertMessage && /^(?:echo|printf|Write-Host|Write-Output)$/i.test(tokens[0] || "")) continue;
         // A brace expansion that makes a cargo or tauri word (`{cargo,} build`, `{c,}argo`) builds the

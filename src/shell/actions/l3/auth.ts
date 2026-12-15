@@ -14,6 +14,7 @@
 import type { GrantStatus } from "../../../bridge/domains";
 import { BRIDGE_MODE } from "../../../bridge/mode";
 import { bridge } from "../../../bridge";
+import { InvokeTimeout } from "../../../bridge/tauri/invoke";
 import { clearInbox, inboxSlice, scopeInboxToIdentity } from "../../../notify/inboxSlice";
 import { invalidateGroupActivitySession } from "../../../surfaces/groups/groupActivity";
 import { clearGroupSessionView } from "../../slices/groups";
@@ -24,6 +25,15 @@ import { storeInternals } from "../../storeInternals";
 import { readLiveClaim } from "./membership";
 import { classifyRefreshFailure, settleResume } from "../../session/resume";
 import { clearSignOutKeys, resetMemberSlices } from "../../session/sensitiveData";
+import {
+  beginSignOutGroupHistoryRemoval,
+  cancelSignOutGroupHistoryRemoval,
+  claimGroupHistoryAtSignIn,
+  eraseGroupHistoryAtSignOut,
+  groupHistoryNotRemoved,
+  settleOwedGroupHistoryRemoval,
+  signOutEndedWithEraseOwed,
+} from "../../session/groupHistoryErase";
 
 /**
  * A3-03 — is an entitlement `expiresAt` claim in the past (or anomalous)?
@@ -172,6 +182,9 @@ export async function refreshAuth(store: Store): Promise<void> {
  */
 export async function resumeSession(store: Store): Promise<void> {
   const internals = storeInternals(store);
+  // L3-WP08c: a group history removal owed from an earlier sign-out is finished before the sealed
+  // session is read, so no history can open first. The sign-in screen says what happened.
+  await settleOwedGroupHistoryRemoval();
   let refreshed = false;
   try {
     const st = await bridge.auth.refresh();
@@ -217,6 +230,10 @@ export function applyAuthStatus(
   },
 ): void {
   if (!st.signedIn) return;
+  // L3-WP08c: sealed group history belongs to the member who was signed in. Closed here, before
+  // the signed-in state renders, unless it is already open for this member; the claim removes a
+  // different member's history before the board opens and keeps the same member's.
+  claimGroupHistoryAtSignIn(st.sub ?? null, (text) => store.toast(text));
   // Inbox read IDs and previews belong to one authority identity. An absent identity cannot
   // inherit another account's saved state; a changed claim clears it before the new UI renders.
   // The authority subject is opaque. Without it, discard Inbox read state instead of
@@ -460,7 +477,48 @@ export async function authLogout(store: Store): Promise<void> {
   // core#584: a Billing checkout attempt still checking for a held grant opens nothing after sign-out.
   internals.billingAttempt++;
   if (store.state.billingChecking) store.setState({ billingChecking: false });
-  await bridge.auth.logout();
+  // L3-WP08c: before the session is ended, the group history is closed (a relay read still on its
+  // way seals nothing) and its removal is recorded on disk, so a removal that fails below, or an
+  // app that stops between here and there, is finished at the next start before history can open.
+  const member = store.state.authSub ?? null;
+  await beginSignOutGroupHistoryRemoval();
+  try {
+    await bridge.auth.logout();
+  } catch (e) {
+    if (signOutEndedWithEraseOwed(e)) {
+      // Core ended the session and owes only the erase of the saved sign-in: a completed sign-out
+      // for group history. The removal runs now and stays owed if it fails; it is never called off.
+      const left = await eraseGroupHistoryAtSignOut();
+      if (left !== null) store.toast(groupHistoryNotRemoved(left));
+      throw e;
+    }
+    if (e instanceof InvokeTimeout) {
+      // The webview stopped waiting, and the work in core goes on: whether the session ends is not
+      // known yet, and a status read now can be stale. The removal stays owed and nothing is called
+      // off; the next start or the next claim finishes it.
+      throw e;
+    }
+    // A session end that is reported as failed is not proof that the session is still live (the
+    // call can time out here while it finishes in Rust, and it can fail after the session was
+    // ended on this device). So the status is read before anything is called off.
+    let live: boolean | null;
+    try {
+      live = (await bridge.auth.status()).signedIn === true;
+    } catch {
+      live = null;
+    }
+    if (live === true) {
+      // Still signed in: this sign-out owes nothing, and the member's claim opens the history
+      // again (a removal owed since an earlier sign-out stays owed).
+      await cancelSignOutGroupHistoryRemoval(member, (text) => store.toast(text));
+    } else if (live === false) {
+      // The session is over: the removal runs now, and stays owed on disk if it fails.
+      const left = await eraseGroupHistoryAtSignOut();
+      if (left !== null) store.toast(groupHistoryNotRemoved(left));
+    }
+    // Not known: the removal stays owed; the next start or the next claim finishes it.
+    throw e;
+  }
   // L4-WP08c (review S4): the group identity links this device holds say which wallets were seen in
   // the member's groups; they go with the session. Best effort: a failure leaves sign-out intact.
   try {
@@ -496,6 +554,12 @@ export async function authLogout(store: Store): Promise<void> {
   // the revoke above succeeded: a failed sign-out leaves the member signed in with their state.
   resetMemberSlices();
   clearSignOutKeys();
+  // L3-WP08c: the sealed group chat history kept on this device goes with the session (its key
+  // first, then the files). Last, so the app already shows the signed-out state. A removal that
+  // failed twice is said here and on the sign-in screen (SignOutEraseNotice), where the member can
+  // try it again; it stays owed on disk until it is done. Sign-out stands either way.
+  const notRemoved = await eraseGroupHistoryAtSignOut();
+  if (notRemoved !== null) store.toast(groupHistoryNotRemoved(notRemoved));
 }
 
 /** Open KYC in the browser; S2 status then arrives via userinfo polling. */
