@@ -23,3 +23,7 @@ pub(crate) mod social_assertion;
 pub(crate) mod marketplace_tools;
 #[cfg(test)]
 mod marketplace_tools_tests;
+// L6-WP20a: the connector bearer seam L1's gateway calls (`ConnectorBearers::bearer_for`).
+pub(crate) mod bearer;
+#[cfg(test)]
+mod bearer_tests;
