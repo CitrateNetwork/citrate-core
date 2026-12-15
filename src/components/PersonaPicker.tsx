@@ -126,6 +126,7 @@ export function PersonaPicker({
   readAloud,
   onReadAloud,
   speechVoices,
+  readAloudUnavailable,
 }: {
   api: PersonaApi;
   chosen: HermesPersona | null;
@@ -139,6 +140,9 @@ export function PersonaPicker({
   onReadAloud?: (on: boolean) => void;
   /** The voices this system's speech engine has (for the read-aloud voice label). */
   speechVoices?: SpeechVoice[];
+  /** Why replies cannot be read aloud on this device, once the engine has settled (core #1822);
+   *  null or absent while it is not known or an engine works. */
+  readAloudUnavailable?: string | null;
 }) {
   const voices = Array.isArray(speechVoices) ? speechVoices : [];
   const [shipped, setShipped] = useState<HermesPersona[]>([]);
@@ -257,7 +261,13 @@ export function PersonaPicker({
         <label style={{ display: "flex", alignItems: "center", gap: 8, fontSize: 13, marginTop: 6 }}>
           <input type="checkbox" data-testid="persona-read-aloud" checked={!!readAloud} onChange={(e) => onReadAloud(e.target.checked)} />
           Read replies aloud
-          <span style={note}>Uses this system&apos;s speech voices, on this device. Off by default.</span>
+          {readAloudUnavailable ? (
+            <span style={note} data-testid="persona-read-aloud-unavailable">
+              Replies cannot be read aloud on this device: {readAloudUnavailable}.
+            </span>
+          ) : (
+            <span style={note}>Uses this system&apos;s speech voices, on this device. Off by default.</span>
+          )}
         </label>
       )}
 

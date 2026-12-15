@@ -648,3 +648,7 @@ l0-wp09v docs/MCP_MARKETPLACE.md
 # capability badges and voice out engine get their callers. ModelPicker.tsx and store.ts are L0's.
 # Settings.tsx is L3's: its persona voice list reads the engine that speaks (three lines).
 l0-wp10f src/surfaces/Settings.tsx
+
+# L0-WP10g (core #1822, stacked on L0-WP10f): "Read replies aloud" in Settings says why when no
+# speech engine works. Settings.tsx is L3's: it passes L5's engine reason to the picker (two lines).
+l0-wp10g src/surfaces/Settings.tsx
