@@ -11,8 +11,9 @@
 // This tripwire scans the FL production sources (tests, fixtures and comments excluded) for SALT
 // amount literals: a decimal of 16 or more digits, an exponent of 1e15 or more, a power of ten of
 // 10^19 or more, a number (typed, BigInt(...) or U256::from(...) included) times the 18-decimals
-// unit (10n ** 18n, 10u128.pow(18), WEI, SALT, ONE_SALT) either way round, parseEther / parseUnits.
-// The unit itself (10n ** 18n as the decimals, or a parsed number times it) is allowed: decimals
+// unit (10n ** 18n, 10u128.pow(18) in any integer type or exponent suffix, U256::exp10(18), WEI,
+// SALT, ONE_SALT; parentheses around either side, nested or with a cast inside, do not hide it)
+// either way round, parseEther / parseUnits. The unit itself (10n ** 18n as the decimals, or a parsed number times it) is allowed: decimals
 // do not change with the supply. A negative control proves each pattern fires.
 import { describe, expect, it } from "vitest";
 import { execFileSync } from "node:child_process";
@@ -40,9 +41,30 @@ const NOT_PRODUCTION = /(_tests?\.rs|\.test\.tsx?|\.test\.mjs|\.md|\.json|\.snap
 const INT_SUFFIX = String.raw`(?:n|_?(?:u|i)(?:8|16|32|64|128|size))?`;
 const NUM = String.raw`(?:[0-9][0-9_]*(?:\.[0-9]+)?${INT_SUFFIX}|(?:BigInt|U256::from|u128::from|BigNumber\.from)\(\s*["']?[0-9][0-9_]*["']?\s*\))`;
 // The 18-decimals unit (the decimals do not change with the supply, so the unit alone is allowed).
-const UNIT18_CORE = String.raw`(?:10n?\s*\*\*\s*1[5-8]n?|10(?:_?u128)?\.pow\(\s*1[5-8]\s*\)|\b(?:WEI|SALT|ONE_SALT|WEI_PER_SALT)\b|(?<![0-9A-Za-z_])1(?:_?000){5,6}${INT_SUFFIX}(?![0-9A-Za-z_]))`;
-const UNIT18 = String.raw`(?:${UNIT18_CORE}|\(\s*${UNIT18_CORE}\s*\))`;
+// A ten of any Rust integer type (10u128, 10_u64, 10i128), a `pow` exponent with or without its
+// u32 suffix, U256::exp10, and a cast of the unit inside the parentheses around it. A BigInt
+// exponent in parentheses (10n ** (18n)) is a parenthesized number: see unwrapParens.
+const TEN = String.raw`10(?:_?[ui](?:8|16|32|64|128|size))?`;
+const POW_ARG = (exp) => String.raw`\.pow\(\s*${exp}(?:_?u32)?\s*\)`;
+const EXP10 = (exp) => String.raw`U256::exp10\(\s*${exp}(?:_?usize)?\s*\)`;
+const CAST = String.raw`(?:\s+as\s+[ui](?:8|16|32|64|128|size))?`;
+const UNIT18_CORE = String.raw`(?:10n?\s*\*\*\s*1[5-8]n?|${TEN}${POW_ARG("1[5-8]")}|${EXP10("1[5-8]")}|\b(?:WEI|SALT|ONE_SALT|WEI_PER_SALT)\b|(?<![0-9A-Za-z_])1(?:_?000){5,6}${INT_SUFFIX}(?![0-9A-Za-z_]))`;
+const UNIT18 = String.raw`(?:${UNIT18_CORE}|\(\s*${UNIT18_CORE}${CAST}\s*\))`;
 const HIGH_POWER_EXP = String.raw`0*(?:19|[2-9][0-9]|[1-9][0-9]{2,})`;
+
+// Redundant parentheses (not a call's: no name before the opening one) around the unit or around a
+// number are taken off before the patterns run, as often as they are nested.
+const PAREN_UNIT = new RegExp(String.raw`(?<![0-9A-Za-z_])\(\s*(${UNIT18_CORE})\s*\)`, "g");
+const PAREN_NUM = new RegExp(String.raw`(?<![0-9A-Za-z_])\(\s*(${NUM})\s*\)`, "g");
+function unwrapParens(line) {
+  let l = line;
+  for (let k = 0; k < 8; k += 1) {
+    const next = l.replace(PAREN_UNIT, "$1").replace(PAREN_NUM, "$1");
+    if (next === l) break;
+    l = next;
+  }
+  return l;
+}
 
 const AMOUNT_PATTERNS = [
   // A divisor that is exactly the unit written out (10^15..10^18, `wei / 1_000_000_000_000_000_000u128`)
@@ -55,7 +77,7 @@ const AMOUNT_PATTERNS = [
       ),
   }],
   ["an exponent of 1e15 or more", /(?<![0-9A-Za-z_.])[0-9]+(\.[0-9]+)?[eE]\+?0*(1[5-9]|[2-9][0-9]|[1-9][0-9]{2,})(?![0-9])/],
-  ["a power of ten of 10^19 or more", new RegExp(String.raw`(?<![0-9A-Za-z_])10n?\s*\*\*\s*(?:${HIGH_POWER_EXP}n?(?![0-9])|\(\s*${HIGH_POWER_EXP}n?\s*\))|(?<![0-9A-Za-z_])10(_?u128)?\.pow\(\s*${HIGH_POWER_EXP}\s*\)`)],
+  ["a power of ten of 10^19 or more", new RegExp(String.raw`(?<![0-9A-Za-z_])10n?\s*\*\*\s*(?:${HIGH_POWER_EXP}n?(?![0-9])|\(\s*${HIGH_POWER_EXP}n?\s*\))|(?<![0-9A-Za-z_])${TEN}${POW_ARG(HIGH_POWER_EXP)}|\b${EXP10(HIGH_POWER_EXP)}`)],
   ["a number times the 18-decimals unit", new RegExp(String.raw`(?<![0-9A-Za-z_.])${NUM}\s*\*\s*${UNIT18}`)],
   ["the 18-decimals unit times a number", new RegExp(String.raw`${UNIT18}\s*\*\s*${NUM}`)],
   ["parseEther / parseUnits", /\bparse(Ether|Units)\s*\(/],
@@ -123,7 +145,7 @@ export function amountLiterals(file, text) {
     .split("\n")
     .forEach((line, i) => {
       // Hex is never an amount here (hashes, addresses, selectors, \u{..} escapes).
-      const l = line.replace(/0x[0-9a-fA-F_]+/g, "0x").replace(/\\u\{[0-9a-fA-F]+\}/g, "").replace(/"[0-9a-f]{64}"/g, '""');
+      const l = unwrapParens(line.replace(/0x[0-9a-fA-F_]+/g, "0x").replace(/\\u\{[0-9a-fA-F]+\}/g, "").replace(/"[0-9a-f]{64}"/g, '""'));
       for (const [what, re] of AMOUNT_PATTERNS) if (re.test(l)) out.push([i + 1, what, line.trim()]);
     });
   return out;
