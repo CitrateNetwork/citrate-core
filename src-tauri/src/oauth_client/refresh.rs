@@ -123,6 +123,78 @@ impl ConnectionManager {
     }
 }
 
+/// What a sealed connection record says about its token, without the token (L6-WP20a). The
+/// connector bearer seam (`lanes::l6::bearer`) decides readiness and the scope check from this.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct TokenMeta {
+    /// An access token is sealed (not blank).
+    pub present: bool,
+    /// The provider's stated expiry, unix seconds.
+    pub expires_at: Option<u64>,
+    /// A refresh token is sealed (not blank).
+    pub has_refresh: bool,
+    /// The scope string sealed at consent, as the provider spelled it.
+    pub scope: Option<String>,
+    pub connected_at: Option<u64>,
+}
+
+impl TokenMeta {
+    /// The token is sealed and inside its stated life.
+    pub(crate) fn still_valid(&self, now: u64) -> bool {
+        self.present && self.expires_at.is_none_or(|exp| exp > now)
+    }
+
+    /// The stated expiry is inside the refresh skew, or past.
+    pub(crate) fn due(&self, now: u64) -> bool {
+        self.expires_at
+            .is_some_and(|exp| exp <= now.saturating_add(REFRESH_SKEW_SECS))
+    }
+}
+
+impl ConnectionManager {
+    /// The sealed record's metadata for `service`. `NotConnected` when the slot is absent,
+    /// `Vault` when the vault is locked (never forces an unlock). No token leaves the vault read.
+    pub(crate) fn token_meta(
+        &self,
+        service: Service,
+        vault: &CustodyVault,
+    ) -> std::result::Result<TokenMeta, ConnError> {
+        let rec = read_record(service, vault)?;
+        Ok(TokenMeta {
+            present: !rec.access_token.expose().is_empty(),
+            expires_at: rec.expires_at,
+            has_refresh: rec.refresh_token.as_ref().is_some_and(|t| !t.is_blank()),
+            scope: rec.scope.clone(),
+            connected_at: rec.connected_at,
+        })
+    }
+
+    /// The provider said this access token is no good (`401` with `invalid_token`): mark the
+    /// sealed record expired, so the next use refreshes once (or asks the member to connect again
+    /// when no refresh token is sealed) and the refused token is never sent again. Under the
+    /// service's refresh lock; a missing record or a locked vault is left as it is.
+    pub(crate) fn mark_token_rejected(
+        &self,
+        service: Service,
+        vault: &CustodyVault,
+    ) -> std::result::Result<(), ConnError> {
+        let lock = self.service_refresh_lock(service);
+        let _guard = lock
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let rec = read_record(service, vault)?;
+        let record = StoredConnection {
+            access_token: rec.access_token.expose(),
+            refresh_token: rec.refresh_token.as_ref().map(|t| t.expose()),
+            token_type: rec.token_type.as_deref(),
+            scope: rec.scope.as_deref(),
+            expires_at: Some(0),
+            connected_at: rec.connected_at.unwrap_or_else(now_unix),
+        };
+        put_record(service, &record, vault)
+    }
+}
+
 /// The whole sealed record for `service`. `NotConnected` when the slot is absent; `Vault` when
 /// the vault is locked (a read never forces an unlock).
 pub(in crate::connections) fn read_record(

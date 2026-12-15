@@ -19,9 +19,11 @@
 //! no redirects, bounded time and response size, and nothing at all while the build has no
 //! network set (`rpc::check_rpc_allowed`). No credential is sent: the services' own limits apply.
 //!
-//! **Errors.** [`AaError::explain`] turns a refusal into one plain sentence for the member, with
-//! the service's own reason code kept verbatim at the end. It never claims what happened to the
-//! op: the caller adds whether anything was signed or sent.
+//! **Errors.** [`AaError::plain`] turns a refusal into one plain sentence for the member, with no
+//! service code in it; [`AaError::detail`] is the service's own code and text, verbatim, for a
+//! details or diagnostics field (SEND-FIX B8). [`AaError::explain`] is both in one line, for a
+//! surface that has no details field yet (the membership mint card). None of them claims what
+//! happened to the op: the caller adds whether anything was signed or sent.
 
 use std::cell::Cell;
 use std::time::Duration;
@@ -225,8 +227,11 @@ fn clean(s: &str) -> String {
     t.trim().to_string()
 }
 
-fn sponsor_reason(reason: &str) -> &'static str {
-    match reason {
+/// The member's sentence for a sponsor reason Core knows, or `None`. The reasons are
+/// citrate-bundler's (`sponsor/src/sponsor.ts`, `calldata-policy.ts`, `account-origin.ts`,
+/// `limits.ts` at f913725c); `aa_client_tests` holds the list and fails when one has no arm.
+fn sponsor_reason_known(reason: &str) -> Option<&'static str> {
+    Some(match reason {
         "paymaster_paused" => {
             "Citrate's sponsor is paused right now, so it is not paying for operations"
         }
@@ -235,6 +240,9 @@ fn sponsor_reason(reason: &str) -> &'static str {
         }
         "cost_above_cap" | "fee_above_attestor_ceiling" => {
             "the operation would cost more than the sponsor pays for one operation"
+        }
+        "op_gas_above_cap" => {
+            "the operation needs more gas than the sponsor pays for one operation"
         }
         "zero_cost_op" => "the network quoted a zero gas price, which the sponsor does not sponsor",
         // PQ-SEND: the sponsor's answers for a member mint or a member's own WorkMarket call.
@@ -247,6 +255,10 @@ fn sponsor_reason(reason: &str) -> &'static str {
         "mint_simulation_unavailable" => {
             "the sponsor could not check the call against the network right now"
         }
+        "mint_call_malformed" => "the sponsor could not read the membership mint call",
+        "mint_recipient_not_sender" => {
+            "the sponsor pays for a membership mint only to the account that sends it"
+        }
         "rate_limited" | "locked_out" => {
             "the sponsor is limiting requests from this account or address"
         }
@@ -255,6 +267,9 @@ fn sponsor_reason(reason: &str) -> &'static str {
         | "digest_mismatch"
         | "sign_failed"
         | "internal_error" => "the sponsor could not finish the request on its side",
+        "chain_clock_drift" => {
+            "the sponsor's clock and the network's clock disagree, so the sponsor did not sign"
+        }
         "sponsor_key_mismatch" | "paymaster_entry_point_mismatch" => {
             "the sponsor's key or entry point does not match the network's paymaster"
         }
@@ -265,21 +280,228 @@ fn sponsor_reason(reason: &str) -> &'static str {
         | "call_data_too_large"
         | "transfer_recipient_not_pq_account"
         | "empty_call_data_without_deploy" => "the sponsor does not pay for this kind of call",
+        "call_data_not_canonical" => "the sponsor could not read the call in the form Core sent it",
+        "init_code_too_large" | "op_over_chain_size_cap" => {
+            "the operation is larger than the network accepts"
+        }
         "account_already_deployed"
         | "account_creation_required"
         | "account_not_a_factory_clone"
         | "account_not_deployed"
         | "factory_data_not_create_account"
+        | "factory_not_block0"
         | "sender_not_factory_address" => {
             "the sponsor did not accept the account the operation comes from"
         }
-        _ => "the sponsor refused the operation",
-    }
+        _ => return None,
+    })
+}
+
+fn sponsor_reason(reason: &str) -> &'static str {
+    sponsor_reason_known(reason).unwrap_or("the sponsor refused the operation")
+}
+
+/// The gate's own refusals (citrate-bundler `gate/src/server.ts` and `anon-sponsored.ts` at
+/// f913725c). The gate answers with a JSON-RPC code shared by several reasons and names the reason
+/// inside its message, so Core finds the reason word in the text. First match wins.
+const GATE_REASONS: &[(&str, &str)] = &[
+    (
+        "duplicate_op",
+        "this exact operation was already sent to the bundler",
+    ),
+    (
+        "approval_resend_limit",
+        "this operation was already sent to the bundler too many times",
+    ),
+    (
+        "approval_not_charged",
+        "the bundler has no record of the sponsor's approval for this operation",
+    ),
+    (
+        "not_sponsored",
+        "the bundler takes an operation from Core only when Citrate's sponsor pays for it",
+    ),
+    (
+        "creation_proof_malformed",
+        "the bundler could not check how your member account was created",
+    ),
+    (
+        "factory_implementation_mismatch",
+        "the bundler does not recognise this kind of member account on this network",
+    ),
+    (
+        "sponsor_key_mismatch",
+        "the sponsor's key does not match the network's paymaster",
+    ),
+    (
+        "sponsor_signature_invalid",
+        "the sponsor's approval did not verify at the bundler",
+    ),
+    (
+        "sponsorship_window_closed",
+        "the sponsor's approval had expired before the operation reached the bundler",
+    ),
+    (
+        "sponsorship_not_yet_valid",
+        "the sponsor's approval is not valid yet (the clocks disagree)",
+    ),
+    (
+        "paymaster_refused",
+        "the network's paymaster is paused or refused the operation",
+    ),
+    (
+        "chain_unavailable",
+        "the bundler could not reach the network to check the operation",
+    ),
+    (
+        "limiter_unavailable",
+        "the bundler could not check its request limits right now",
+    ),
+    (
+        "op_hash_not_keyless",
+        "the bundler does not hold this operation, so it cannot report on it",
+    ),
+    (
+        "entry_point_not_ours",
+        "the bundler does not serve this network's entry point",
+    ),
+    ("malformed_op", "the bundler could not read the operation"),
+    (
+        "simulation_unavailable",
+        "the bundler could not check the call against the network right now",
+    ),
+    (
+        "above the per-op cap",
+        "the operation needs more gas than the sponsor pays for one operation",
+    ),
+    (
+        "op size:",
+        "the operation is larger than the network accepts",
+    ),
+    (
+        "paymaster precheck",
+        "the bundler's paymaster check refused the operation",
+    ),
+    (
+        "upstream unreachable",
+        "the bundler service behind Citrate's gate could not be reached",
+    ),
+    // A receipt read for an operation whose bundle the network refused (citrate-bundler,
+    // `eth_getUserOperationReceipt` error -32004). The reason after the word is put into the
+    // sentence by `bundle_refusal`; these rows are the sentence when the code is another one.
+    (
+        "op_dropped",
+        "the network refused the operation and the bundler dropped it",
+    ),
+    (
+        "bundle_refused",
+        "the network refused the bundle that carried the operation, and the bundler will try again",
+    ),
+];
+
+fn gate_reason(message: &str) -> Option<&'static str> {
+    GATE_REASONS
+        .iter()
+        .find(|(word, _)| message.contains(word))
+        .map(|(_, copy)| *copy)
+}
+
+/// The gate's reasons that mean an identical operation already went to the bundler.
+const GATE_ALREADY_SENT: &[&str] = &["duplicate_op", "approval_resend_limit"];
+/// The gate could not reach the bundler behind it (it may have timed out after the bundler took
+/// the operation).
+const GATE_UPSTREAM_UNREACHABLE: i64 = -32003;
+
+/// The bundler's answer to a receipt read when the bundle that carried the operation was
+/// refused by the network or the EntryPoint and the operation is in no block (citrate-bundler,
+/// SEAM "a reason for an operation that was sent and not included").
+pub const BUNDLE_REFUSED: i64 = -32004;
+/// The message of [`BUNDLE_REFUSED`] is one of these words, a colon, then text. The word is
+/// matched whole, with its colon: a longer word that starts the same way is not it.
+const OP_DROPPED: &str = "op_dropped:";
+const BUNDLE_RETRIED: &str = "bundle_refused:";
+/// The bundler has no record of the operation. This is not a refusal and says nothing about
+/// whether the operation was or will be included: Core reads it as "no answer".
+const OP_UNKNOWN: &str = "op_unknown:";
+
+/// What the bundler said about an operation it sent and the network refused.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SendRefusal {
+    /// The operation left the bundler's pool: it will not be sent again. False: the bundler
+    /// still holds it and tries again with its next bundle.
+    pub dropped: bool,
+    /// The reason in the member's words (no code): what the network or the EntryPoint objected
+    /// to, or that the reason is in the details when Core has no words for it.
+    pub why: String,
+}
+
+/// The EntryPoint's and the node's refusal texts Core has words for (ERC-4337 EntryPoint v0.7
+/// `AAxx` codes and the node's block gas refusal). Found by index search; first match wins.
+const REFUSAL_REASONS: &[(&str, &str)] = &[
+    (
+        "AA25",
+        "the account's next operation number was already used",
+    ),
+    ("AA22", "an approval in the operation had expired"),
+    ("AA32", "the sponsor's approval had expired"),
+    ("AA31", "the paymaster's deposit is too low to pay for it"),
+    ("AA33", "the network's paymaster refused the operation"),
+    (
+        "AA34",
+        "the sponsor's approval did not verify on the network",
+    ),
+    ("AA23", "the member account refused the operation"),
+    ("AA24", "the member account's signature did not verify"),
+    ("AA21", "the account could not cover the operation"),
+    ("AA20", "the member account is not on the network"),
+    (
+        "AA10",
+        "the member account already exists, so it cannot be created again",
+    ),
+    ("AA13", "the member account could not be created"),
+    ("AA14", "the member account could not be created"),
+    ("AA15", "the member account could not be created"),
+    ("AA26", "the operation needed more gas than it declared"),
+    ("AA36", "the operation needed more gas than it declared"),
+    ("AA40", "the operation needed more gas than it declared"),
+    ("AA41", "the operation needed more gas than it declared"),
+    ("AA95", "the bundle ran out of gas"),
+    ("AA50", "the paymaster's closing step failed"),
+    ("AA51", "the operation cost more than was set aside for it"),
+    (
+        "gas limit",
+        "the bundle needed more gas than one block allows",
+    ),
+];
+
+/// The member's words for the text after the reason word of a [`BUNDLE_REFUSED`] answer.
+fn refusal_reason(text: &str) -> &'static str {
+    REFUSAL_REASONS
+        .iter()
+        .find(|(word, _)| text.contains(word))
+        .map(|(_, copy)| *copy)
+        .unwrap_or("the reason it gave is in the details")
+}
+
+/// A [`BUNDLE_REFUSED`] answer read into [`SendRefusal`], or `None` for a message that is
+/// neither reason word with its colon ([`OP_UNKNOWN`] among them: it is not a refusal).
+fn bundle_refusal(message: &str) -> Option<SendRefusal> {
+    let (dropped, text) = match message.strip_prefix(OP_DROPPED) {
+        Some(text) => (true, text),
+        None => (false, message.strip_prefix(BUNDLE_RETRIED)?),
+    };
+    Some(SendRefusal {
+        dropped,
+        why: refusal_reason(text).to_string(),
+    })
 }
 
 fn bundler_code(code: i64) -> &'static str {
     match code {
         -32001 => "the bundler requires an API key, which Core does not hold",
+        -32002 => "the bundler's paymaster check refused the operation",
+        -32003 => "the bundler service behind Citrate's gate could not be reached",
+        -32004 => "the network refused the bundle that carried the operation",
         -32005 => "the bundler is limiting requests from this address",
         -32600 => "the bundler refused the request's size",
         -32601 => "the bundler does not offer this call",
@@ -300,7 +522,116 @@ fn bundler_code(code: i64) -> &'static str {
 }
 
 impl AaError {
-    /// One sentence for the member, with the service's own code or text at the end.
+    /// The cause of a JSON-RPC refusal in the member's words, with the wait when one was given.
+    fn rpc_cause(service: Service, code: i64, msg: &str, retry_after_sec: Option<u64>) -> String {
+        let cause = match service {
+            Service::Sponsor => match code {
+                -32602 => "the sponsor found a malformed field in the operation",
+                -32603 => "the sponsor could not finish the request on its side",
+                _ => sponsor_reason(msg),
+            },
+            Service::Bundler if code == BUNDLE_REFUSED => {
+                return match bundle_refusal(msg) {
+                    Some(r) if r.dropped => format!(
+                        "the network refused the operation and the bundler dropped it: {}",
+                        r.why
+                    ),
+                    Some(r) => format!(
+                        "the network refused the bundle that carried the operation ({}); the bundler still holds it and will try again",
+                        r.why
+                    ),
+                    None if msg.starts_with(OP_UNKNOWN) => {
+                        "the bundler has no record of the operation".to_string()
+                    }
+                    None => bundler_code(code).to_string(),
+                };
+            }
+            Service::Bundler => gate_reason(msg).unwrap_or_else(|| bundler_code(code)),
+        };
+        let retry = retry_after_sec
+            .map(|s| format!("; try again in {} min", s.div_ceil(60).max(1)))
+            .unwrap_or_default();
+        format!("{cause}{retry}")
+    }
+
+    /// One plain sentence for the member. No service code, HTTP status or transport text: those
+    /// are [`Self::detail`].
+    pub fn plain(&self) -> String {
+        match self {
+            AaError::Unreachable(s, _) => format!("Citrate's {} could not be reached", s.name()),
+            AaError::Http(s, 413) => {
+                format!("Citrate's {} refused the request as too large", s.name())
+            }
+            AaError::Http(s, 429) => format!("Citrate's {} is limiting requests", s.name()),
+            AaError::Http(s, _) => format!("Citrate's {} answered with an error", s.name()),
+            AaError::BadResponse(s, _) => {
+                format!("Citrate's {} sent an answer Core cannot read", s.name())
+            }
+            AaError::Rpc {
+                service,
+                code,
+                message,
+                retry_after_sec,
+            } => Self::rpc_cause(*service, *code, &clean(message), *retry_after_sec),
+        }
+    }
+
+    /// The service's own code and text, verbatim (trimmed), for a details or diagnostics field.
+    /// It is never part of the sentence the member reads first.
+    pub fn detail(&self) -> String {
+        match self {
+            AaError::Unreachable(s, e) => format!("{}: unreachable: {}", s.name(), clean(e)),
+            AaError::Http(s, code) => format!("{}: HTTP {code}", s.name()),
+            AaError::BadResponse(s, e) => {
+                format!("{}: unreadable answer: {}", s.name(), clean(e))
+            }
+            AaError::Rpc {
+                service,
+                code,
+                message,
+                ..
+            } => format!("{}: {code} {}", service.name(), clean(message)),
+        }
+    }
+
+    /// After `eth_sendUserOperation`: this failure does not say the operation was refused, so it
+    /// may be on its way to a block (LASTWORK F-11). True for a lost or unreadable answer, for the
+    /// gate losing the bundler behind it, and for the gate saying this exact operation was
+    /// already sent. Every other JSON-RPC refusal means the bundler did not take it.
+    pub fn outcome_unknown_on_send(&self) -> bool {
+        match self {
+            AaError::Rpc {
+                service: Service::Bundler,
+                code,
+                message,
+                ..
+            } => {
+                *code == GATE_UPSTREAM_UNREACHABLE
+                    || GATE_ALREADY_SENT.iter().any(|w| message.contains(w))
+            }
+            AaError::Rpc { .. } => false,
+            _ => true,
+        }
+    }
+
+    /// After `eth_getUserOperationReceipt`: the bundler says the network refused the bundle that
+    /// carried this operation ([`BUNDLE_REFUSED`]), with whether it dropped the operation and
+    /// the reason in plain words. `None` for every other failure, and for a -32004 answer whose
+    /// message starts with neither reason word (Core does not guess which it is).
+    pub fn refused_after_send(&self) -> Option<SendRefusal> {
+        match self {
+            AaError::Rpc {
+                service: Service::Bundler,
+                code,
+                message,
+                ..
+            } if *code == BUNDLE_REFUSED => bundle_refusal(&clean(message)),
+            _ => None,
+        }
+    }
+
+    /// The sentence and the service's code in one line, for a surface with no details field (the
+    /// membership mint card, `membership_pq_mint`).
     pub fn explain(&self) -> String {
         match self {
             AaError::Unreachable(s, e) => {
@@ -321,26 +652,7 @@ impl AaError {
                 s.name(),
                 clean(e)
             ),
-            AaError::Rpc {
-                service,
-                code,
-                message,
-                retry_after_sec,
-            } => {
-                let msg = clean(message);
-                let cause = match service {
-                    Service::Sponsor => match code {
-                        -32602 => "the sponsor found a malformed field in the operation",
-                        -32603 => "the sponsor could not finish the request on its side",
-                        _ => sponsor_reason(&msg),
-                    },
-                    Service::Bundler => bundler_code(*code),
-                };
-                let retry = retry_after_sec
-                    .map(|s| format!("; try again in {} min", s.div_ceil(60).max(1)))
-                    .unwrap_or_default();
-                format!("{cause}{retry} ({}: {code} {msg})", service.name())
-            }
+            AaError::Rpc { .. } => format!("{} ({})", self.plain(), self.detail()),
         }
     }
 }
