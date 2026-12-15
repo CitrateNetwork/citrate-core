@@ -35,7 +35,7 @@ impl Keyring for MemKeyring {
     }
 }
 
-fn tmp_dir(tag: &str) -> std::path::PathBuf {
+pub(super) fn tmp_dir(tag: &str) -> std::path::PathBuf {
     use std::sync::atomic::{AtomicU64, Ordering};
     static N: AtomicU64 = AtomicU64::new(0);
     let p = std::env::temp_dir().join(format!(
@@ -48,7 +48,7 @@ fn tmp_dir(tag: &str) -> std::path::PathBuf {
 }
 
 /// A test key from a one-byte seed (never 0), its canonical address.
-fn key(seed: u8) -> (k256::ecdsa::SigningKey, String) {
+pub(super) fn key(seed: u8) -> (k256::ecdsa::SigningKey, String) {
     let mut b = [0u8; 32];
     b[31] = seed;
     let sk = k256::ecdsa::SigningKey::from_slice(&b).unwrap();
@@ -57,7 +57,7 @@ fn key(seed: u8) -> (k256::ecdsa::SigningKey, String) {
 }
 
 /// EIP-191 sign `msg`, `0x` + r || s || v (v in {27, 28}), as the ceremony returns it.
-fn sign(sk: &k256::ecdsa::SigningKey, msg: &str) -> String {
+pub(super) fn sign(sk: &k256::ecdsa::SigningKey, msg: &str) -> String {
     let digest = crate::wallet::eip191_prehash(msg.as_bytes());
     let (sig, rid) = sk.sign_prehash_recoverable(&digest).unwrap();
     let mut out = sig.to_bytes().to_vec();
@@ -282,7 +282,7 @@ fn files_are_owner_only() {
 }
 
 /// A vault holding the canonical test wallet, so the ceremony really signs.
-fn vault() -> (CustodyVault, std::path::PathBuf) {
+pub(super) fn vault() -> (CustodyVault, std::path::PathBuf) {
     let dir = tmp_dir("vault");
     std::fs::create_dir_all(&dir).unwrap();
     let p = dir.join("custody.enc");
