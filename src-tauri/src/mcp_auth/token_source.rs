@@ -189,7 +189,13 @@ impl McpTokens {
 
     /// Ask the member to reconnect, once per vault, connector and record generation (the
     /// record's `connected_at`, or 0 when none is readable) until the connector works again.
-    fn notify(&self, vault: &CustodyVault, connector_id: &str, generation: u64, reason: &str) {
+    pub(crate) fn notify(
+        &self,
+        vault: &CustodyVault,
+        connector_id: &str,
+        generation: u64,
+        reason: &str,
+    ) {
         let first = self
             .notified
             .lock()
@@ -257,6 +263,24 @@ impl McpTokens {
     /// The generation of the record now sealed for this connector (0 when none is readable).
     fn generation(vault: &CustodyVault, connector_id: &str) -> u64 {
         store::read(vault, connector_id).map_or(0, |r| r.connected_at)
+    }
+
+    /// What the sealed record can do now, from its metadata only (L6-WP20a): no network, no
+    /// token out. `Ok(false)`: usable as sealed. `Ok(true)`: at or past expiry (or marked by a
+    /// 401) with a refresh token that may still be sent, so the next [`Self::bearer`] refreshes.
+    pub(crate) fn readiness(
+        &self,
+        vault: &CustodyVault,
+        connector_id: &str,
+    ) -> Result<bool, ConnectorAuthError> {
+        let rec = read(vault, connector_id)?;
+        if usable(&rec, now_unix()) {
+            return Ok(false);
+        }
+        match rec.refresh_token.as_ref().filter(|t| !t.is_blank()) {
+            Some(rt) if !self.is_consumed(vault, &rec, rt.expose()) => Ok(true),
+            _ => Err(ConnectorAuthError::ReauthRequired),
+        }
     }
 
     /// See [`ConnectorTokenSource::bearer_for`].

@@ -20,7 +20,7 @@
 import { createSlice } from "./createSlice";
 import { bridge } from "../../bridge";
 import { Unavailable } from "../../bridge/types";
-import type { HistoryMsg } from "../../bridge/lanes/l4";
+import type { HistoryClaim, HistoryMsg } from "../../bridge/lanes/l4";
 import { emitGroupActivity, groupActivitySessionEpoch } from "../../surfaces/groups/groupActivity";
 import type { Group, GroupMember, GroupMessage, GroupRole } from "../../bridge/domains";
 
@@ -104,6 +104,8 @@ const msgKey = (m: GroupMessage): string => m.id || `${m.sender}|${m.ts}|${m.bod
  * keep oldest-first order, cap length, persist, and reflect into `messages` if that group is selected.
  */
 function mergeIntoHistory(groupId: string, incoming: GroupMessage[], opts: { seal?: boolean } = {}): void {
+  // L4-WP08g: closed (sign-out began, or no member has claimed yet): nothing is kept, nothing sealed.
+  if (!historyOpen) return;
   if (!incoming.length) return;
   const s = groupsSlice.get();
   const prior = s.history[groupId] ?? [];
@@ -209,6 +211,8 @@ function importLegacyOnce(): Promise<void> {
 
 /** Read a group's sealed history once per session into memory (the newest 500). */
 async function loadSealedHistory(groupId: string): Promise<void> {
+  // L4-WP08g: closed: the store would refuse, and its refusal is not a note for the member.
+  if (!historyOpen) return;
   const epoch = historyEpoch;
   await importLegacyOnce();
   if (epoch !== historyEpoch || groupsSlice.get().historyLoaded[groupId]) return;
@@ -226,6 +230,109 @@ async function loadSealedHistory(groupId: string): Promise<void> {
       return { historyLoaded, historyNote: historyNoteFor(e) };
     });
   }
+}
+
+// ------------------------------------------------------------------ L4-WP08g
+// The history is closed from the start of sign-out until a member's claim at the next sign-in
+// succeeded: no relay read (a drain takes messages off the relay, so reading them with nowhere to
+// keep them would lose them), nothing kept in memory, nothing sealed, nothing sent through this
+// slice (the social binding broadcast in store.ts and slices/cluster.ts send on their own; they
+// keep and seal nothing).
+//
+// The module starts open: the browser preview and the unit suites have no sealed store and no
+// sign-in. In the desktop app the first signed-in state is folded by `applyAuthStatus`, which
+// closes the history and claims it before any signed-in surface renders, and the Rust commands
+// refuse every read and write until that claim succeeded (lanes/l4/groups_history.rs, SessionGate).
+let historyOpen = true;
+/** Counts claims: only the last one asked decides whether the history is open. */
+let claimSeq = 0;
+
+/** Whether group history may be read, kept and sealed right now. */
+export function groupHistoryOpen(): boolean {
+  return historyOpen;
+}
+
+/** Close the history: a read or load already on its way keeps and seals nothing. */
+export function closeGroupHistory(): void {
+  historyOpen = false;
+  historyEpoch += 1;
+}
+
+/** Why the composer refuses while the history is closed. */
+export const GROUP_HISTORY_CLOSED = "Group chat is closed on this device until your sign-in is confirmed.";
+
+const noSealedStore = (e: unknown): boolean => e instanceof Unavailable;
+
+/** Sign-out is about to end the session: close the history, then record on disk that every
+ *  group's history is to be removed (so a removal that fails or is interrupted is still owed at
+ *  the next start). Rejects when the record could not be written; the history is closed either way. */
+export async function beginGroupHistoryRemoval(): Promise<void> {
+  closeGroupHistory();
+  try {
+    await bridge.conversations.historyRemovalBegin();
+  } catch (e) {
+    // No sealed store in this build (the browser preview): nothing is kept on disk.
+    if (!noSealedStore(e)) throw e;
+  }
+}
+
+/** The session did not end: the records this sign-out wrote are cleared (one owed since an
+ *  earlier sign-out stays owed). The slice stays closed: the caller claims the history again for
+ *  the member, and the store's answer to that claim is what opens it, so the slice and the store
+ *  never disagree. A record that could not be removed rejects. */
+export async function cancelGroupHistoryRemoval(): Promise<void> {
+  try {
+    await bridge.conversations.historyRemovalCancel();
+  } catch (e) {
+    if (!noSealedStore(e)) throw e;
+  }
+}
+
+/** The app start: finish a removal that is owed. True when one was owed and is now done. */
+export async function settleGroupHistoryRemoval(): Promise<boolean> {
+  try {
+    return await bridge.conversations.historyRemovalSettle();
+  } catch (e) {
+    if (noSealedStore(e)) return false;
+    throw e;
+  }
+}
+
+/** A member signed in (`member` is the authority subject). The history stays closed until the
+ *  store answered: the same member keeps it, a different member's claim removes the previous
+ *  member's history first, and a removal owed from the last sign-out is finished. A claim that
+ *  fails rejects and leaves the history closed. */
+export async function claimGroupHistory(member: string): Promise<HistoryClaim> {
+  closeGroupHistory();
+  const seq = ++claimSeq;
+  let claim: HistoryClaim;
+  try {
+    claim = await bridge.conversations.historyClaim(member);
+  } catch (e) {
+    if (!noSealedStore(e)) throw e;
+    claim = "kept";
+  }
+  if (seq !== claimSeq) return claim;
+  if (claim !== "kept") {
+    // What an earlier session left in this window goes with what was on disk.
+    try {
+      if (typeof localStorage !== "undefined") localStorage.removeItem(HISTORY_KEY);
+    } catch {
+      /* storage unavailable: nothing was kept there */
+    }
+    groupsSlice.set({ history: {}, messages: [], historyLoaded: {}, historyNote: null, legacyImport: "done" });
+  } else if (groupsSlice.get().legacyImport === "checking") {
+    // Closing stopped a move of the 0.5.x copy part way; nothing was removed, so it is tried again.
+    await legacyRun.catch(() => {});
+    if (seq !== claimSeq) return claim;
+    groupsSlice.set({ legacyImport: "unchecked" });
+  }
+  historyOpen = true;
+  const selected = groupsSlice.get().selectedId;
+  if (selected) void selectGroup(selected);
+  // The list's histories that were not read while closed.
+  void Promise.all(groupsSlice.get().groups.map((g) => loadSealedHistory(g.id)));
+  return claim;
 }
 
 /** Sign-out (L3 E4.3): erase every group's sealed history and the key, the 0.5.x plain copy if
@@ -330,6 +437,16 @@ export async function selectGroup(groupId: string): Promise<void> {
   // Show any retained history for this group at once — never flash an empty room while the drain runs.
   const retained = groupsSlice.get().history[groupId] ?? [];
   groupsSlice.set({ selectedId: groupId, roster: [], messages: retained, error: null });
+  if (!historyOpen) {
+    // L4-WP08g: closed. The roster only; the claim selects this group again when it opens.
+    try {
+      const roster = await bridge.groups.roster(groupId);
+      if (activityEpoch === groupActivitySessionEpoch() && groupsSlice.get().selectedId === groupId) groupsSlice.set({ roster });
+    } catch (e) {
+      if (activityEpoch === groupActivitySessionEpoch() && groupsSlice.get().selectedId === groupId) groupsSlice.set({ error: message(e) });
+    }
+    return;
+  }
   try {
     const [roster, drained] = await Promise.all([
       bridge.groups.roster(groupId),
@@ -380,6 +497,11 @@ export async function sendMessageTo(groupId: string, body: string, opts: { struc
   const activityEpoch = groupActivitySessionEpoch();
   const text = (opts.structured ? body : plainText(body)).trim();
   if (!groupId || !text) return;
+  if (!historyOpen) {
+    // L4-WP08g: a message sent now could not be kept on this device.
+    groupsSlice.set({ sending: false, error: GROUP_HISTORY_CLOSED });
+    throw new Error(GROUP_HISTORY_CLOSED);
+  }
   groupsSlice.set({ sending: true, error: null });
   // Optimistic echo: the relay delivers a message only to OTHER members, never back to the sender,
   // so the sender's own message must be shown locally or it appears to vanish.
@@ -415,6 +537,8 @@ export async function mySendAddress(): Promise<string> {
 
 /** Drain new messages for a group and fold them into retained history. No-op if selection moved on. */
 export async function reloadMessages(groupId: string): Promise<void> {
+  // L4-WP08g: closed: the relay is not read (a drain would take messages nothing may keep).
+  if (!historyOpen) return;
   const activityEpoch = groupActivitySessionEpoch();
   try {
     const drained = await bridge.groups.messages(groupId);

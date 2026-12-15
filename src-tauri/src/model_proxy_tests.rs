@@ -424,6 +424,25 @@ fn a_fixed_path_post_is_a_logged_proxy_call_on_the_pinned_host() {
     assert_eq!(rig.vendor.seen.lock().unwrap().len(), n);
 }
 
+/// L1-REQ-2: an xAI image post goes through the same proxy path (pinned host, the member's xAI
+/// key, the usage log), at api.x.ai and nowhere else.
+#[test]
+fn an_xai_image_post_is_a_logged_proxy_call_on_the_pinned_xai_host() {
+    let rig = Rig::new("proxy-fixed-xai");
+    let pid = ProviderId::Vendor(Vendor::Xai);
+    let key = fake_key("xai-");
+    rig.proxy.import_key(&pid, SecretString::new(key.clone()), true).unwrap();
+    let body = serde_json::json!({"prompt": "a lemon tree", "model": "grok-imagine-image", "n": 1});
+    rig.proxy.post_fixed(&pid, "grok-imagine-image", "media", "/images/generations", &body).unwrap();
+    let seen = rig.vendor.seen.lock().unwrap().clone();
+    let post = seen.iter().find(|s| s.url.ends_with("/images/generations")).unwrap();
+    assert_eq!(post.url, "https://api.x.ai/v1/images/generations");
+    assert_eq!(post.auth, format!("authorization: Bearer {key}"));
+    let text = rig.log_text();
+    assert!(text.contains("\"xai\"") && text.contains("\"grok-imagine-image\""), "{text}");
+    assert!(!text.contains("lemon"), "no content in the log");
+}
+
 #[test]
 fn a_route_is_gated_on_local_model_only_per_call() {
     let rig = Rig::new("proxy-gate");
