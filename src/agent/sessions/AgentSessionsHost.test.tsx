@@ -157,9 +157,9 @@ describe("agent sessions host (A-04)", () => {
     expect(agentSessions.get().sessions.length).toBe(2);
     // The member signs out: nothing calls closeAllAgentSessions but the host's subscription.
     act(() => store.setState({ signedIn: false }));
-    await turn;
     expect(agentSessions.get().sessions).toEqual([]);
     expect(agentSessions.get().activeId).toBe(MAIN_SESSION_ID);
+    await turn;
     expect(api.cancelled).toEqual([api.id(1)]);
     expect(api.closed).toEqual([api.id(1)]);
   });
