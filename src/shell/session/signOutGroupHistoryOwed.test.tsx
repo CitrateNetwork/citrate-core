@@ -74,6 +74,7 @@ vi.mock("../../bridge", () => ({
 vi.mock("../networkCompat", () => ({ useNetworkLabel: () => "Citrate test network" }));
 
 import { AuthGate } from "../AuthGate";
+import { InvokeTimeout } from "../../bridge/tauri/invoke";
 import { authResume } from "./resume";
 import {
   GROUP_HISTORY_OTHER_MEMBER_REMOVED,
@@ -474,5 +475,51 @@ describe("L3-WP08c a sign-out whose erase core still owes is a completed sign-ou
     expect(OWED_UNRECORDED_TEXT).toContain(phrase ?? "\u0000");
     // core#1794 adds the second text; where the kit has it, the fixture above is that text.
     if (kit.includes("SignOutNotRecorded")) expect(kit).toContain(OWED_UNRECORDED_TEXT);
+  });
+});
+
+// Third review round (hardening): which rejections may call the removal off.
+describe("L3-WP08c a session end whose outcome is not known calls nothing off", () => {
+  it("a_webview_timeout_leaves_the_removal_owed_whatever_the_status_says", async () => {
+    // The webview stops waiting; the work in core goes on and may still end the session.
+    logoutMock.mockImplementationOnce(async () => {
+      calls.push("logout");
+      throw new InvokeTimeout("auth_logout", 12000);
+    });
+    statusMock.mockImplementation(async () => member("sub-a"));
+    await realStore.authLogout().catch(() => {});
+    await flush();
+    expect(cancelMock).not.toHaveBeenCalled();
+    expect(claimMock).not.toHaveBeenCalled();
+    expect(historyEraseMock).not.toHaveBeenCalled();
+    expect(calls).toEqual(["begin", "logout"]);
+    expect(groupHistoryOpen()).toBe(false);
+  });
+
+  it("another_rejection_with_the_session_seen_over_runs_the_removal", async () => {
+    logoutMock.mockImplementationOnce(async () => {
+      calls.push("logout");
+      throw new Error("auth: could not reach the authority");
+    });
+    statusMock.mockImplementation(async () => ({ signedIn: false }));
+    await realStore.authLogout().catch(() => {});
+    await flush();
+    expect(cancelMock).not.toHaveBeenCalled();
+    expect(claimMock).not.toHaveBeenCalled();
+    expect(historyEraseMock).toHaveBeenCalledWith(null);
+    expect(calls).toEqual(["begin", "logout", "historyErase"]);
+    expect(groupHistoryOpen()).toBe(false);
+  });
+
+  it("a_rejection_that_only_mentions_custody_is_not_an_owed_erase", async () => {
+    logoutMock.mockImplementationOnce(async () => {
+      calls.push("logout");
+      throw new Error("auth: custody unlock was refused");
+    });
+    statusMock.mockImplementation(async () => member("sub-a"));
+    await realStore.authLogout().catch(() => {});
+    await flush();
+    expect(historyEraseMock).not.toHaveBeenCalled();
+    expect(calls).toEqual(["begin", "logout", "cancel", "claim"]);
   });
 });
