@@ -419,6 +419,23 @@ fn spawn_is_follower_until_armed_then_mines() {
 
 /// The mining gate drives the armed state: a hold never arms and is reported in the status;
 /// `Ok` arms; a later hold DISARMS an armed producer, and the next spawn is a follower again.
+/// L0-WP28a: on the shipped TOK1B book the arm path holds before any network read, records why,
+/// and does not arm. This is the path the app, `node_arm_mining` and the background service share.
+#[test]
+fn the_arm_path_holds_on_a_network_with_no_producer_path() {
+    let (mgr, _fake, _data) = stub_manager("gate-network-hold");
+    mgr.set_coinbase("0xd12c00c377eb4615a7ae934df509c903a29ecb6c".to_string());
+    assert_eq!(crate::addresses::validator_registry(), "", "the shipped book is TOK1B");
+    assert!(!mgr.arm_mining_if_synced());
+    assert!(!mgr.is_mining_armed());
+    let st = mgr.status();
+    assert!(
+        st.mining_hold.as_deref().unwrap_or("").contains("cannot register a desktop node as a block producer"),
+        "{:?}",
+        st.mining_hold
+    );
+}
+
 #[test]
 fn mining_gate_verdict_arms_holds_and_disarms() {
     use crate::mining_gate::MiningHold;
