@@ -222,25 +222,31 @@ function NewChatPicker({
             const hermes = r.id === HERMES_ID;
             const blocked = !r.runnable || (!hermes && full !== null);
             const detailId = `agent-new-chat-${r.id}-detail`;
+            const whyId = `agent-new-chat-${r.id}-why`;
             return (
               <li key={r.id} data-harness={r.id} data-availability={a.state} style={{ display: "flex", alignItems: "center", gap: 10, padding: "8px 10px", border: "1px solid var(--line-1)", borderRadius: "var(--r-1)" }}>
                 <div style={{ flex: 1, minWidth: 0 }}>
                   <div style={{ display: "flex", alignItems: "center", gap: 8, flexWrap: "wrap" }}>
                     <span style={{ fontWeight: 600 }}>{r.label}</span>
-                    <span data-testid={`agent-new-chat-status-${r.id}`} style={{ fontSize: 11.5, color: a.state === "ready" ? "var(--ok)" : a.state === "not_on_windows" ? "var(--warn)" : "var(--tx-2)" }}>
+                    <span data-testid={`agent-new-chat-status-${r.id}`} style={{ fontSize: 11.5, color: a.state === "ready" || a.state === "builtin" ? "var(--ok)" : a.state === "not_on_windows" ? "var(--warn)" : "var(--tx-2)" }}>
                       {a.status}
                     </span>
                   </div>
                   <div id={detailId} style={{ fontSize: 12, color: "var(--tx-2)" }}>
                     {a.detail}
                   </div>
+                  {a.why ? (
+                    <div id={whyId} data-testid={`agent-new-chat-why-${r.id}`} style={{ fontSize: 11.5, color: "var(--tx-3)" }}>
+                      Details from this build: {a.why}
+                    </div>
+                  ) : null}
                 </div>
                 <button
                   type="button"
                   className="btn btn-primary btn-sm"
                   data-testid={`agent-new-chat-start-${r.id}`}
                   disabled={blocked}
-                  aria-describedby={detailId}
+                  aria-describedby={a.why ? `${detailId} ${whyId}` : detailId}
                   aria-label={hermes ? "Start a new Hermes chat in the main chat" : `Start a ${r.label} session`}
                   onClick={() => start(r)}
                 >
