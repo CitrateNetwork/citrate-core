@@ -29,6 +29,11 @@ macro_rules! v60_commands_l4 {
             lanes::l4::groups_history::groups_history_append,
             lanes::l4::groups_history::groups_history_erase,
             lanes::l4::groups_history::groups_history_import_legacy,
+            // L4-WP08g: a removal that is owed, and whose history it is.
+            lanes::l4::groups_history::groups_history_removal_begin,
+            lanes::l4::groups_history::groups_history_removal_cancel,
+            lanes::l4::groups_history::groups_history_removal_settle,
+            lanes::l4::groups_history::groups_history_claim,
             // L4-WP18a: sealed media intake (AR-E7.1).
             lanes::l4::media_intake::media_intake_put,
             lanes::l4::media_intake::media_intake_get,

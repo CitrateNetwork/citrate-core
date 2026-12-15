@@ -66,6 +66,9 @@ export interface MediaBlobRef {
   byReference?: boolean;
 }
 
+/** What a member's claim at sign-in did to the sealed group history (L4-WP08g). */
+export type HistoryClaim = "kept" | "removed_owed" | "removed_other_member";
+
 export interface ConversationsDomain {
   /** L4-WP03. Data source: `groups_history_load`, the sealed file
    *  `<app data>/groups-history/g-<group>.sealed` opened with the key in the OS keyring. Messages
@@ -78,6 +81,19 @@ export interface ConversationsDomain {
   /** L4-WP03. `groups_history_import_legacy`: move the plain localStorage history into the sealed
    *  store; resolves only after every written group reopened as written. */
   historyImportLegacy(json: string): Promise<ImportReport>;
+  /** L4-WP08g. Data source: `groups_history_removal_begin`, which closes the history for this run
+   *  of the app and writes `<app data>/groups-history/removal.owed`. Called before sign-out ends
+   *  the session, so a removal that fails or is interrupted is still owed at the next start. */
+  historyRemovalBegin(): Promise<void>;
+  /** L4-WP08g. `groups_history_removal_cancel`: the session did not end; nothing is owed. */
+  historyRemovalCancel(): Promise<void>;
+  /** L4-WP08g. `groups_history_removal_settle`: finish a removal that is owed (the key in the OS
+   *  keyring, then every sealed file). True when one was owed and is now done. */
+  historyRemovalSettle(): Promise<boolean>;
+  /** L4-WP08g. Data source: `groups_history_claim`, which compares `member` (the authority subject
+   *  of the signed-in claim) with the tag in `<app data>/groups-history/member`: the same member
+   *  keeps the history, a different member's claim removes it first. Opens the history for this run. */
+  historyClaim(member: string): Promise<HistoryClaim>;
   /** L4-WP08. `comms_link_request`: open the ceremony for "Link my group identity" (signs nothing).
    *  Data source: the custody wallet address and this device's comms identity. */
   commsLinkRequest(): Promise<CeremonyView>;

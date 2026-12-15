@@ -33,9 +33,9 @@ describe("Groups honesty — scoped reach, honest-empty, relay-enforced RBAC", (
     expect(html.toLowerCase()).not.toContain("enforced at the relay");
   });
 
-  it("empty_state_has_composer_first_when_group_selected", () => {
-    // L4-WP02: with a group open and no messages, the composer comes first and the honest empty
-    // note (no fabricated message) sits below it.
+  it("empty_state_has_composer_last_when_group_selected", () => {
+    // 0.6.2 (was L4-WP02, composer first): with a group open and no messages, the honest empty
+    // note (no fabricated message) sits in the thread and the composer comes after it.
     const GROUP = { id: "0x" + "cd".repeat(16), name: "Garden club", owner: "0x" + "11".repeat(20), kind: "channel" as const, members: [] };
     groupsSlice.set({ groups: [GROUP], selectedId: GROUP.id, roster: [], messages: [], history: {} });
     try {
@@ -43,8 +43,9 @@ describe("Groups honesty — scoped reach, honest-empty, relay-enforced RBAC", (
       const composerAt = open.indexOf('class="grp-composer"');
       const threadAt = open.indexOf('data-testid="group-thread"');
       expect(composerAt).toBeGreaterThan(-1);
-      expect(threadAt).toBeGreaterThan(composerAt);
-      expect(open.slice(threadAt)).toContain("Nothing here yet.");
+      expect(threadAt).toBeGreaterThan(-1);
+      expect(composerAt).toBeGreaterThan(threadAt);
+      expect(open.slice(threadAt, composerAt)).toContain("Nothing here yet.");
       expect(open).not.toContain('data-testid="group-message"');
     } finally {
       groupsSlice.set({ groups: [], selectedId: null, roster: [], messages: [], history: {} });
