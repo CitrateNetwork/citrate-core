@@ -13,6 +13,13 @@
 // remote row whose sign-in expired and could not be renewed says "Sign in again" (part 2c,
 // `authRequired`: the token source's own notice for that record); it has no approve control, and L3's
 // inbox item for `l6:connector-auth-required` deep-links here.
+// L6-WP20b: a row that can connect has a real Sign in (`connector_sign_in`: the system browser,
+// then the sealed result); the row shows the state core decided (`state`, `stateReason`) and is
+// read again on `l6:connectors-changed`.
+// L6-WP20c: a row says "Connected" only when the agent can use it (a sealed sign-in the bearer seam
+// would answer for, carried by the gateway or by Hermes's chat tools: core `agentTools.live`). A
+// sealed sign-in the agent cannot use yet says "Signed in", and the agent column says what is
+// missing. Settings › Connections shows this same list (src/surfaces/Connections.tsx).
 import { useEffect, useState } from "react";
 import { bridge } from "../../bridge";
 import { isUnavailable } from "../../bridge/types";
@@ -22,10 +29,34 @@ import { badgeText } from "./trustBadge";
 const message = (e: unknown) => (e instanceof Error ? e.message : String(e));
 const muted = { fontSize: 12, color: "var(--tx-2)", lineHeight: 1.5 } as const;
 
-/** The agent column of a row, from the gateway report core carries on it. */
+/** L6-WP20c: whether the agent can use this row: a sign-in is sealed, and core says something
+ *  carries it to the agent (`agentTools.live`, decided in core `connectors::agent_column`). */
+export function usable(v: ConnectorView): boolean {
+  return v.connected && v.agentTools.live;
+}
+
+/** The word a row leads with. "Connected" is said only when the agent can use it; a sealed sign-in
+ *  the agent cannot use yet is "Signed in", and the agent column says what is missing. */
+export function headline(v: ConnectorView): string {
+  if (usable(v)) return "Connected";
+  return v.connected ? "Signed in" : "Not connected";
+}
+
+/** The agent column of a row, from what core carries on it (and, when live, through what). */
 export function agentText(v: ConnectorView): string {
-  if (v.agentTools.live) return `Available to your agent · ${v.agentTools.count} ${v.agentTools.count === 1 ? "tool" : "tools"}`;
+  if (v.agentTools.live) {
+    const tools = `Available to your agent · ${v.agentTools.count} ${v.agentTools.count === 1 ? "tool" : "tools"}`;
+    return v.agentTools.reason ? `${tools}. ${v.agentTools.reason}` : tools;
+  }
   return v.agentTools.reason ? `Not yet available to your agent. ${v.agentTools.reason}` : "Not yet available to your agent.";
+}
+
+/** What a row says about a sign-in that is open, failed or was removed in this run of the app. */
+export function stateText(v: ConnectorView): string | null {
+  if (v.state === "connecting") return "Signing in: finish in your browser, then come back here.";
+  if (v.state === "error") return `Sign-in did not finish: ${v.stateReason ?? "no reason was given"}`;
+  if (v.state === "revoked") return "Disconnected: the sign-in was removed from this computer.";
+  return null;
 }
 
 function when(secs: number): string {
@@ -50,11 +81,14 @@ export function ConnectorRow({
   busy,
   error,
   onDisconnect,
+  onSignIn,
 }: {
   v: ConnectorView;
   busy: boolean;
   error: string | null;
   onDisconnect: () => void;
+  /** Absent: the row offers no sign-in (a surface that only lists). */
+  onSignIn?: () => void;
 }) {
   const [confirming, setConfirming] = useState(false);
   const [health, setHealth] = useState<string | null>(null);
@@ -72,6 +106,9 @@ export function ConnectorRow({
       setChecking(false);
     }
   };
+  const note = stateText(v);
+  // A row that cannot start says why instead (notConfiguredReason); one that is mid sign-in waits.
+  const canSignIn = !!onSignIn && v.configured && v.state !== "connecting" && (!v.connected || v.authRequired);
   return (
     <li className="surface" data-connector={v.id} style={{ padding: "12px 16px", display: "flex", flexDirection: "column", gap: 6, listStyle: "none" }}>
       <span style={{ display: "flex", alignItems: "center", gap: 8, flexWrap: "wrap" }}>
@@ -79,8 +116,8 @@ export function ConnectorRow({
         <span className="mono" data-trust={v.trust} style={{ fontSize: 10.5, border: "1px solid var(--line-1)", borderRadius: 999, padding: "2px 8px", color: "var(--tx-2)" }}>
           {badgeText(v.trust)}
         </span>
-        <span className="mono" data-connected={String(v.connected)} style={{ fontSize: 10.5, color: v.connected ? "var(--ok)" : "var(--tx-3)" }}>
-          {v.connected ? "Connected" : "Not connected"}
+        <span className="mono" data-connected={String(v.connected)} data-usable={String(usable(v))} style={{ fontSize: 10.5, color: usable(v) ? "var(--ok)" : "var(--tx-3)" }}>
+          {headline(v)}
           {v.connected && v.connectedAt ? ` · since ${when(v.connectedAt)}` : ""}
         </span>
       </span>
@@ -91,7 +128,19 @@ export function ConnectorRow({
       {!v.configured && v.notConfiguredReason && <span style={muted}>Cannot connect in this version: {v.notConfiguredReason}</span>}
       {v.connected && v.authRequired && (
         <span data-testid="connector-auth-required" style={{ ...muted, color: "var(--warn)" }}>
-          Sign in again: this sign-in expired and could not be renewed, so the agent cannot use it. Disconnect it, then connect it again.
+          Sign in again: this sign-in expired and could not be renewed, so the agent cannot use it.
+        </span>
+      )}
+      {note && (
+        <span data-testid="connector-state" data-state={v.state} style={{ ...muted, color: v.state === "error" ? "var(--warn)" : "var(--tx-2)" }}>
+          {note}
+        </span>
+      )}
+      {canSignIn && (
+        <span style={{ display: "flex", gap: 8 }}>
+          <button type="button" className="btn btn-ghost" data-testid="connector-sign-in" disabled={busy} onClick={onSignIn}>
+            {v.connected ? "Sign in again" : "Sign in"}
+          </button>
         </span>
       )}
       {error && (
@@ -160,7 +209,36 @@ export function ConnectedTab() {
   };
   useEffect(() => {
     void load();
+    // A sign-in ends in the browser: core says when a row changed, and the list is read again.
+    let off: (() => void) | null = null;
+    let gone = false;
+    bridge.mcpCatalog
+      .onConnectorsChanged(() => void load())
+      .then((un) => {
+        if (gone) un();
+        else off = un;
+      })
+      .catch(() => {
+        /* the web preview has no events */
+      });
+    return () => {
+      gone = true;
+      off?.();
+    };
   }, []);
+
+  const signIn = async (v: ConnectorView) => {
+    setBusy(v.id);
+    setErrors((cur) => ({ ...cur, [v.id]: "" }));
+    try {
+      await bridge.mcpCatalog.connectorSignIn(v.id);
+    } catch {
+      // The reason is on the row core returns next (`state: "error"`, `stateReason`).
+    } finally {
+      await load();
+      setBusy(null);
+    }
+  };
 
   const disconnect = async (v: ConnectorView) => {
     setBusy(v.id);
@@ -188,7 +266,7 @@ export function ConnectedTab() {
   return (
     <ul aria-label="Connected" style={{ margin: 0, padding: 0, display: "flex", flexDirection: "column", gap: 8 }}>
       {rows.map((v) => (
-        <ConnectorRow key={v.id} v={v} busy={busy === v.id} error={errors[v.id] || null} onDisconnect={() => void disconnect(v)} />
+        <ConnectorRow key={v.id} v={v} busy={busy === v.id} error={errors[v.id] || null} onDisconnect={() => void disconnect(v)} onSignIn={() => void signIn(v)} />
       ))}
     </ul>
   );

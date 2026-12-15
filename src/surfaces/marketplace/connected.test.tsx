@@ -35,7 +35,7 @@ async function mount(node: React.ReactNode = <ConnectedTab />) {
 const text = () => host?.textContent ?? "";
 const row = (id: string) => host?.querySelector(`[data-connector="${id}"]`) as HTMLElement | null;
 
-const GATEWAY = "The MCP gateway is not part of this build, so connections are not yet agent tools.";
+const GATEWAY = "The agent gateway does not carry connections in this version, so this is not an agent tool yet.";
 
 function view(patch: Partial<ConnectorView>): ConnectorView {
   return {
@@ -51,6 +51,8 @@ function view(patch: Partial<ConnectorView>): ConnectorView {
     configured: true,
     notConfiguredReason: null,
     authRequired: false,
+    state: patch.connected ? "connected" : "not_connected",
+    stateReason: null,
     ...patch,
   };
 }
@@ -81,12 +83,17 @@ describe("L6-WP11b Marketplace › Connected", () => {
     vi.spyOn(bridge.mcpCatalog, "connectorsList").mockResolvedValue(ROWS);
     await mount();
     const gh = row("native:github")!;
-    expect(gh.textContent).toMatch(/Connected/);
+    // L6-WP20c: a sealed sign-in the agent cannot use yet is "Signed in", never "Connected".
+    const lead = (el: HTMLElement) => el.querySelector("[data-connected]") as HTMLElement;
+    expect(lead(gh).textContent).toMatch(/^Signed in/);
+    expect(lead(gh).getAttribute("data-usable")).toBe("false");
     expect(gh.textContent).toMatch(/Verified brand server/);
     expect(gh.textContent).toMatch(/repo read:org/);
     expect(gh.textContent).toContain(GATEWAY);
     const linear = row("mcp:linear")!;
     expect(linear.textContent).toMatch(/Available to your agent · 3 tools/);
+    expect(lead(linear).textContent).toMatch(/^Connected/);
+    expect(lead(linear).getAttribute("data-usable")).toBe("true");
     expect(row("mcp:acme-1a2b3c4d")!.textContent).toMatch(/Added by you/);
     expect(row("mcp:acme-1a2b3c4d")!.textContent).toMatch(/Not connected/);
   });
@@ -214,10 +221,130 @@ describe("L6-WP11e auth required", () => {
     expect(line).toMatch(/Sign in again/);
     expect(line).toMatch(/expired/);
     expect(r.textContent).not.toMatch(/approve/i);
-    // Nothing on the row pretends to sign in: the only actions are Check and Disconnect.
+    // The actions are Check, Disconnect and (L6-WP20b) a real Sign in again; none approves anything.
     const labels = Array.from(r.querySelectorAll("button")).map((b) => b.textContent);
-    expect(labels.every((l) => /Check|Disconnect/.test(l ?? ""))).toBe(true);
+    expect(labels.every((l) => ["Check", "Disconnect", "Sign in again"].includes(l ?? ""))).toBe(true);
     // A row whose sign-in works says nothing about it.
     expect(row("native:github")!.querySelector('[data-testid="connector-auth-required"]')).toBeNull();
+  });
+});
+
+describe("L6-WP20b sign in", () => {
+  const SLACK = view({ id: "mcp:slack", name: "Slack", kind: "remote_mcp" });
+  const signInButton = (id: string) => row(id)?.querySelector('[data-testid="connector-sign-in"]') as HTMLButtonElement | null;
+
+  it("a_row_that_can_connect_signs_in_through_core_and_reads_the_list_again", async () => {
+    const list = vi
+      .spyOn(bridge.mcpCatalog, "connectorsList")
+      .mockResolvedValueOnce([SLACK])
+      .mockResolvedValueOnce([{ ...SLACK, connected: true, state: "connected", scope: "channels:read" }]);
+    const signIn = vi.spyOn(bridge.mcpCatalog, "connectorSignIn").mockResolvedValue({ ...SLACK, connected: true, state: "connected" });
+    await mount();
+    expect(signInButton("mcp:slack")?.textContent).toBe("Sign in");
+    await act(async () => signInButton("mcp:slack")!.click());
+    // The row id is all the webview sends: no URL, no scope, no token.
+    expect(signIn.mock.calls).toEqual([["mcp:slack"]]);
+    expect(list).toHaveBeenCalledTimes(2);
+    expect(row("mcp:slack")!.querySelector("[data-connected]")?.getAttribute("data-connected")).toBe("true");
+    expect(signInButton("mcp:slack")).toBeNull();
+  });
+
+  it("a_failed_sign_in_shows_cores_reason_and_never_says_connected", async () => {
+    const failed = { ...SLACK, state: "error" as const, stateReason: "Sign in to Citrate to connect" };
+    vi.spyOn(bridge.mcpCatalog, "connectorsList").mockResolvedValueOnce([SLACK]).mockResolvedValue([failed]);
+    vi.spyOn(bridge.mcpCatalog, "connectorSignIn").mockRejectedValue(new Error("Sign in to Citrate to connect"));
+    await mount();
+    await act(async () => signInButton("mcp:slack")!.click());
+    const note = row("mcp:slack")!.querySelector('[data-testid="connector-state"]');
+    expect(note?.getAttribute("data-state")).toBe("error");
+    expect(note?.textContent).toBe("Sign-in did not finish: Sign in to Citrate to connect");
+    expect(row("mcp:slack")!.querySelector("[data-connected]")?.getAttribute("data-connected")).toBe("false");
+    // It can be tried again.
+    expect(signInButton("mcp:slack")?.textContent).toBe("Sign in");
+  });
+
+  it("a_row_mid_sign_in_says_so_and_offers_no_second_one", async () => {
+    vi.spyOn(bridge.mcpCatalog, "connectorsList").mockResolvedValue([{ ...SLACK, state: "connecting" }]);
+    await mount();
+    expect(row("mcp:slack")!.querySelector('[data-testid="connector-state"]')?.textContent).toMatch(/finish in your browser/);
+    expect(signInButton("mcp:slack")).toBeNull();
+  });
+
+  it("a_row_that_cannot_start_has_no_sign_in", async () => {
+    vi.spyOn(bridge.mcpCatalog, "connectorsList").mockResolvedValue([
+      { ...SLACK, configured: false, notConfiguredReason: "Signing in to MCP servers is not turned on in this version" },
+    ]);
+    await mount();
+    expect(row("mcp:slack")!.textContent).toMatch(/not turned on in this version/);
+    expect(row("mcp:slack")!.querySelector("button")).toBeNull();
+  });
+
+  it("an_expired_row_signs_in_again_through_core", async () => {
+    const expired = { ...SLACK, connected: true, authRequired: true, state: "needs_reconsent" as const };
+    vi.spyOn(bridge.mcpCatalog, "connectorsList").mockResolvedValue([expired]);
+    const signIn = vi.spyOn(bridge.mcpCatalog, "connectorSignIn").mockResolvedValue(expired);
+    await mount();
+    expect(signInButton("mcp:slack")?.textContent).toBe("Sign in again");
+    await act(async () => signInButton("mcp:slack")!.click());
+    expect(signIn).toHaveBeenCalledWith("mcp:slack");
+  });
+
+  it("a_disconnected_row_says_so_until_it_is_signed_in_again", async () => {
+    vi.spyOn(bridge.mcpCatalog, "connectorsList").mockResolvedValue([{ ...SLACK, state: "revoked" }]);
+    await mount();
+    expect(row("mcp:slack")!.querySelector('[data-testid="connector-state"]')?.textContent).toMatch(/removed from this computer/);
+    expect(signInButton("mcp:slack")?.textContent).toBe("Sign in");
+  });
+
+  it("the_list_is_read_again_when_core_says_a_row_changed", async () => {
+    const list = vi.spyOn(bridge.mcpCatalog, "connectorsList").mockResolvedValue([SLACK]);
+    const got: { fire: ((id: string) => void) | null } = { fire: null };
+    const off = vi.fn();
+    vi.spyOn(bridge.mcpCatalog, "onConnectorsChanged").mockImplementation(async (cb) => {
+      got.fire = cb;
+      return off;
+    });
+    await mount();
+    expect(list).toHaveBeenCalledTimes(1);
+    await act(async () => got.fire?.("mcp:slack"));
+    expect(list).toHaveBeenCalledTimes(2);
+    act(() => root?.unmount());
+    root = null;
+    expect(off).toHaveBeenCalledTimes(1);
+  });
+
+  it("only_a_connector_id_is_a_change_notice", async () => {
+    const { changedId } = await import("../../bridge/tauri/l6");
+    expect(changedId({ connectorId: "mcp:slack" })).toBe("mcp:slack");
+    for (const bad of [null, undefined, "mcp:slack", 7, {}, { connectorId: 7 }, { connectorId: "" }]) expect(changedId(bad)).toBeNull();
+  });
+});
+
+describe("L6-WP20c connected means the agent can use it", () => {
+  const lead = (id: string) => row(id)?.querySelector("[data-connected]") as HTMLElement;
+
+  it("only_a_row_the_agent_can_use_says_connected", async () => {
+    vi.spyOn(bridge.mcpCatalog, "connectorsList").mockResolvedValue([
+      view({ connected: true }),
+      view({ id: "native:gsheets", name: "Google Sheets", connected: true, agentTools: { live: true, count: 2, reason: "Through Hermes's chat tools. An agent you run over another harness does not have them." } }),
+      view({ id: "mcp:slack", name: "Slack", kind: "remote_mcp", connected: true, agentTools: { live: false, count: 0, reason: "The connection expired. Connect it again." } }),
+      // The gateway says live but nothing is sealed here: still not "Connected".
+      view({ id: "mcp:linear", name: "Linear", kind: "remote_mcp", agentTools: { live: true, count: 3, reason: null } }),
+      view({ id: "mcp:asana", name: "Asana", kind: "remote_mcp" }),
+    ]);
+    await mount();
+    const words = ["native:github", "native:gsheets", "mcp:slack", "mcp:linear", "mcp:asana"].map((id) => [lead(id).textContent, lead(id).getAttribute("data-usable")]);
+    expect(words).toEqual([
+      ["Signed in", "false"],
+      ["Connected", "true"],
+      ["Signed in", "false"],
+      ["Not connected", "false"],
+      ["Not connected", "false"],
+    ]);
+    // What is missing is said on the row, in core's words.
+    expect(row("mcp:slack")!.textContent).toContain("Not yet available to your agent. The connection expired. Connect it again.");
+    expect(row("native:github")!.textContent).toContain(`Not yet available to your agent. ${GATEWAY}`);
+    // A live row says through what when core says so.
+    expect(row("native:gsheets")!.textContent).toContain("Available to your agent · 2 tools. Through Hermes's chat tools.");
   });
 });

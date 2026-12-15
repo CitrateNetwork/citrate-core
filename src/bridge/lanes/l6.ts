@@ -166,7 +166,16 @@ export interface ConnectorView {
   /** A remote MCP row whose sign-in expired or was refused and cannot be refreshed: core asked the
    *  member to reconnect (`l6:connector-auth-required`) for this record. Native rows: false. */
   authRequired: boolean;
+  /** L6-WP20b: where the row stands (core `sign_in::state_of`). `connecting`, `revoked` and
+   *  `error` are what this run of the app saw; after a restart such a row reads `not_connected`.
+   *  `connected` says a sign-in is sealed; whether the agent can use it is `agentTools`. */
+  state: ConnectorState;
+  /** Why the row is in `error` or `needs_reconsent`, in the flow's own words; null otherwise. */
+  stateReason: string | null;
 }
+
+/** The states of a connection row (core `lanes::l6::sign_in::State`). */
+export type ConnectorState = "not_connected" | "connecting" | "connected" | "needs_reconsent" | "revoked" | "error";
 
 /** What `connector_health` returns (core `lanes::l6::connectors::ConnectorHealth`). */
 export interface ConnectorHealth {
@@ -193,6 +202,16 @@ export interface McpCatalogDomain {
    *  probe (no token is sent) and carries its access token's stated expiry. A native row is
    *  refused: it is not checked with its provider from here. */
   connectorHealth(connectorId: string): Promise<ConnectorHealth>;
+  /** `connector_sign_in { connectorId }`: sign in to one row of `connectorsList` in the system
+   *  browser and seal the result in the vault. Takes the row id only; the endpoint is the saved
+   *  server's or the one pinned in the app. Resolves with the row after; rejects with the reason
+   *  (the row then reads `error` with that reason). Never returns a token or a URL.
+   *  Data source: `connectors_list`'s sources, the server's own OAuth metadata, the Citrate relay
+   *  for a pre-registered client, and the vault slot the sign-in is sealed in. */
+  connectorSignIn(connectorId: string): Promise<ConnectorView>;
+  /** The event `l6:connectors-changed { connectorId }`: a sign-in started or ended, or a row was
+   *  disconnected. `cb` gets the row id; read the list again. Resolves with the unsubscribe. */
+  onConnectorsChanged(cb: (connectorId: string) => void): Promise<() => void>;
   /** `mcp_catalog_list`. Data source: the verified brand servers compiled into the app, the
    *  signed subregistry when the catalog key is issued (refused with the reason otherwise), and
    *  the saved MCP servers for the installed flag. */

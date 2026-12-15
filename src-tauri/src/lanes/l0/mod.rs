@@ -16,6 +16,9 @@ pub(crate) mod flag_values;
 pub(crate) mod hooks;
 // TOK1B B21: the in-app STARK membership identity and mint (branch with no lane, seam rows pr-<n>).
 pub(crate) mod membership_stark;
+// MINT-062 (0.6.2): register the device's membership commitment with identity
+// (POST /membership/stark/commitment) and read where it stands.
+pub(crate) mod membership_stark_register;
 // L0-WP09q (CORE-MINT, owner round 8 item 5): the member's post-quantum account (sealed ML-DSA-65
 // key + wallet co-signer) and the sponsored UserOperation mint from it.
 pub(crate) mod membership_pq_mint;
@@ -24,6 +27,11 @@ pub(crate) mod pq_account_binding;
 // PQ-SEND PS-1 (0.6.1): one call (value send or contract call) from the member PQAccount.
 pub(crate) mod pq_call;
 pub(crate) mod pq_member_account;
+// FAUCET (owner decision D1, 2026-12-14): starter SALT for testing the network, asked from identity.
+pub(crate) mod starter_salt;
+// L0-WP29 (owner decision D4): the member's own membership standing, read from identity with
+// the member's session, and the one mapping from a standing to plain copy.
+pub(crate) mod membership_standing;
 // L0-WP10x: the platform presence crates for L3-WP03 (compile tests only; no call site).
 pub(crate) mod presence_deps;
 // V60 SVC-1 (review M1): one owner of the node's data dir and block production.
