@@ -40,6 +40,9 @@ export function simAcp(_host: SimHost): AcpDomain {
     onApprovalRequested: async () => () => {},
     connectorTools: no("connectorTools"),
     connectorCall: no("connectorCall"),
+    // No core in the browser preview: no connector is served, so there is no switch to show.
+    connectorReads: async () => [],
+    setConnectorRead: no("setConnectorRead"),
     sessionToolResult: no("sessionToolResult"),
   };
 }
