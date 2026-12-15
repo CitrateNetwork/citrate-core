@@ -220,9 +220,10 @@ describe("L4-WP14: Jump to latest", () => {
     stream("Working on the next step");
     // The view stays put while the reply streams.
     expect(l.top()).toBe(900);
+    // 0.6.2: the control counts what arrived while they read (the reply that started streaming).
     const b = jumpBtn()!;
-    expect(b.getAttribute("aria-label")).toBe("Jump to latest message");
-    expect(b.textContent).toBe("Jump to latest");
+    expect(b.getAttribute("aria-label")).toBe("Jump to latest, 1 new message");
+    expect(b.textContent).toBe("1 new message");
     // It is not inside the live log (so appearing is not announced as conversation).
     expect(l.el.contains(b)).toBe(false);
   });
@@ -262,6 +263,40 @@ describe("L4-WP14: Jump to latest", () => {
     stream("one");
     act(() => jumpBtn()!.click());
     expect(l.scrollTo).toHaveBeenLastCalledWith({ top: 2000, behavior: "auto" });
+  });
+
+  // 0.6.2 (design review 5.12): the turn code calls store.scrollChat() after every streamed token.
+  // It used to set scrollTop itself, which pulled a member who had scrolled up back to the bottom.
+  it("the_stores_scroll_after_a_token_never_moves_a_member_who_scrolled_up", () => {
+    vi.stubGlobal("requestAnimationFrame", (cb: FrameRequestCallback) => {
+      cb(0);
+      return 0;
+    });
+    render();
+    const l = layout();
+    l.scrollAt(900);
+    l.grow(200);
+    stream("Working");
+    store.scrollChat();
+    expect(l.top()).toBe(900);
+    expect(jumpBtn()).not.toBeNull();
+    // Back at the bottom the same call follows the stream.
+    l.scrollAt(2200 - 400);
+    expect(jumpBtn()).toBeNull();
+    l.grow(100);
+    store.scrollChat();
+    expect(l.top()).toBe(2300);
+  });
+
+  it("jump_moves_focus_to_the_composer", () => {
+    render();
+    const l = layout();
+    l.scrollAt(900);
+    const b = jumpBtn()!;
+    b.focus();
+    act(() => b.click());
+    expect(jumpBtn()).toBeNull();
+    expect(document.activeElement).toBe(host.querySelector('[data-testid="chat-composer"] textarea'));
   });
 
   it("send_always_returns_to_latest", async () => {

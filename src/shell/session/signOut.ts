@@ -12,7 +12,6 @@
 // run in core at all: the member is still signed in and is told to try again.
 import type { AppState } from "../state";
 import type { ResumeEnd } from "./resume";
-import { authResume } from "./resume";
 
 export type SignOutOwed = "eraseOwed" | "eraseUnrecorded";
 
@@ -45,30 +44,10 @@ export function eraseNotice(ended: ResumeEnd): string | null {
   return null;
 }
 
-/** Whether the last sign-out still owes its erase (cleared by the next sign-in). */
-export function signOutEraseOwed(): boolean {
-  return eraseNotice(authResume.get().ended) !== null;
-}
-
-/**
- * Settings, "Sign out": says "Signed out" only when the erase was done. When it is owed the
- * sign-in prompt that replaces the app carries the notice, and nothing is toasted here.
- */
-export async function signOutFromSettings(store: { authLogout(): Promise<void>; toast(text: string): void }): Promise<void> {
-  try {
-    await store.authLogout();
-  } catch {
-    store.toast(SIGN_OUT_FAILED_NOTICE);
-    return;
-  }
-  if (signOutEraseOwed()) return;
-  store.toast("Signed out. Your saved sign-in was erased from this computer.");
-}
-
 /**
  * Onboarding, "Sign out & switch account": the member lands on the sign-in step. If the sign-out
  * did not run they are put back on the step they were on and told; if its erase is owed the
- * sign-in step carries the notice (SignOutEraseNotice).
+ * sign-in step carries the notice (SavedSignInEraseNotice).
  */
 export async function signOutToSwitchAccount(
   store: { authLogout(): Promise<void>; toast(text: string): void; setState(patch: Partial<AppState>): void; save(): void },

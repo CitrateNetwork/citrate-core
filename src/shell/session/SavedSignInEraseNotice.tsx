@@ -3,7 +3,7 @@
 import { useAuthResume } from "./resume";
 import { eraseNotice } from "./signOut";
 
-export function SignOutEraseNotice() {
+export function SavedSignInEraseNotice() {
   const { authResume, ended } = useAuthResume();
   const notice = authResume === "signedOut" ? eraseNotice(ended) : null;
   if (!notice) return null;

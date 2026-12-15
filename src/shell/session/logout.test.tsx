@@ -33,7 +33,7 @@ vi.mock("../../bridge", () => ({
       logout: () => logoutMock(),
     },
     custody: { status: async () => ({ unlocked: false, autolockMins: 30 }) },
-    conversations: { commsLinkErase: () => linkEraseMock() },
+    conversations: { commsLinkErase: () => linkEraseMock(), historyErase: async () => {} },
   },
 }));
 
@@ -67,6 +67,12 @@ afterEach(() => {
 });
 
 const logoutButton = () => Array.from(el.querySelectorAll("button")).find((b) => (b.textContent ?? "").trim() === "Log out");
+/** L3-WP08c: Log out asks first; this clicks the control, then confirms in the question. */
+const logOutAndConfirm = async () => {
+  await act(async () => logoutButton()!.click());
+  const confirm = Array.from(document.querySelectorAll('[role="dialog"] button')).find((b) => (b.textContent ?? "").trim() === "Log out and remove") as HTMLButtonElement | undefined;
+  await act(async () => confirm!.click());
+};
 
 describe("L3-WP02 logout everywhere", () => {
   it("logout_visible_on_s1_and_hic", () => {
@@ -92,7 +98,7 @@ describe("L3-WP02 logout everywhere", () => {
   it("logout_clears_stage_to_s1_and_calls_authLogout", async () => {
     const spy = { setState: vi.fn(), save: vi.fn(), authLogout: vi.fn(async () => {}) };
     await act(async () => root.render(<LogoutButton store={spy} s={signedIn("s4")} placement="onboarding" />));
-    await act(async () => logoutButton()!.click());
+    await logOutAndConfirm();
     expect(spy.setState).toHaveBeenCalledWith({ stage: "s1", s1: "idle" });
     expect(spy.save).toHaveBeenCalled();
     expect(spy.authLogout).toHaveBeenCalledTimes(1);
@@ -103,7 +109,7 @@ describe("L3-WP02 logout everywhere", () => {
   it("logout_from_the_app_keeps_the_stage", async () => {
     const spy = { setState: vi.fn(), save: vi.fn(), authLogout: vi.fn(async () => {}) };
     await act(async () => root.render(<LogoutButton store={spy} s={signedIn("done")} placement="app" />));
-    await act(async () => logoutButton()!.click());
+    await logOutAndConfirm();
     expect(spy.authLogout).toHaveBeenCalledTimes(1);
     expect(spy.setState).not.toHaveBeenCalled();
   });
@@ -111,7 +117,7 @@ describe("L3-WP02 logout everywhere", () => {
   it("a_failed_onboarding_logout_returns_to_the_step", async () => {
     const spy = { setState: vi.fn(), save: vi.fn(), authLogout: vi.fn(async () => Promise.reject(new Error("auth: could not reach the authority"))) };
     await act(async () => root.render(<LogoutButton store={spy} s={signedIn("s4")} placement="onboarding" />));
-    await act(async () => logoutButton()!.click());
+    await logOutAndConfirm();
     expect(spy.setState).toHaveBeenLastCalledWith({ stage: "s4", s1: signedIn("s4").s1 });
     expect(el.textContent).toContain("Could not log out. Try again.");
   });
@@ -119,7 +125,7 @@ describe("L3-WP02 logout everywhere", () => {
   it("logout_failure_is_said_not_hidden", async () => {
     const spy = { setState: vi.fn(), save: vi.fn(), authLogout: vi.fn(async () => Promise.reject(new Error("auth: could not reach the authority"))) };
     await act(async () => root.render(<LogoutButton store={spy} s={signedIn("done")} placement="app" />));
-    await act(async () => logoutButton()!.click());
+    await logOutAndConfirm();
     expect(el.textContent).toContain("Could not log out. Try again.");
   });
 

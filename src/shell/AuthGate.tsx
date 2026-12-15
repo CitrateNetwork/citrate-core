@@ -8,6 +8,7 @@ import { eraseNotice } from "./session/signOut";
 import { LoaderMark } from "../components/LoaderMark";
 import marqueeBlack from "../assets/brand/citrate_marquee_black.svg";
 import { useNetworkLabel } from "./networkCompat";
+import { SignOutEraseNotice } from "./session/groupHistoryErase";
 
 /**
  * The launch auth gate (CORE-A3 security). In a Tauri build the app must NEVER
@@ -92,6 +93,8 @@ export function AuthGate() {
         </div>
       )}
       {err && <div style={{ fontSize: 12.5, color: "var(--danger)", maxWidth: 420 }}>{err}</div>}
+      {/* L3-WP08c: the last sign-out could not remove the sealed group history: said here, with a retry. */}
+      {!resuming && <SignOutEraseNotice />}
       <div className="mono" style={{ fontSize: 10, letterSpacing: ".1em", textTransform: "uppercase", color: "var(--tx-3)" }}>
         {networkName} · session sealed on this computer
       </div>

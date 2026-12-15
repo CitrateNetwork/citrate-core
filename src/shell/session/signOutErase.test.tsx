@@ -36,7 +36,7 @@ vi.mock("../networkCompat", () => ({ useNetworkLabel: () => "Citrate test networ
 import { AuthGate } from "../AuthGate";
 import { LogoutButton } from "./LogoutButton";
 import { authResume } from "./resume";
-import { ERASE_OWED_NOTICE, ERASE_UNRECORDED_NOTICE, SIGN_OUT_FAILED_NOTICE, signOutFromSettings, signOutOwed, signOutToSwitchAccount } from "./signOut";
+import { ERASE_OWED_NOTICE, ERASE_UNRECORDED_NOTICE, SIGN_OUT_FAILED_NOTICE, signOutOwed, signOutToSwitchAccount } from "./signOut";
 import { Onboarding } from "../../onboarding/Onboarding";
 import { freshState, type AppState } from "../state";
 import { store as realStore, type Store } from "../store";
@@ -52,6 +52,17 @@ const UNRECORDED =
 const inertStore = new Proxy({}, { get: () => () => undefined }) as unknown as Store;
 const textOf = (html: string) => html.replace(/<[^>]*>/g, " ").replace(/\s+/g, " ");
 const signedIn = (stage: AppState["stage"]): AppState => Object.assign(freshState("p1"), { stage, s3: "idle", signedIn: true, authEmail: EMAIL });
+
+/** Use an app-placed log-out control as the member does (L3-WP08c): open it, then confirm the
+ *  question it asks. The question can render outside `el`, so the confirm is found in the document. */
+async function logOutThrough(label: string): Promise<void> {
+  const open = Array.from(el.querySelectorAll("button")).find((b) => b.getAttribute("data-logout") === "app");
+  expect(open, "the log-out control is rendered").toBeTruthy();
+  await act(async () => open!.click());
+  const confirm = Array.from(document.querySelectorAll("button")).find((b) => b.textContent === `${label} and remove`);
+  expect(confirm, "the log-out question offers its confirm").toBeTruthy();
+  await act(async () => confirm!.click());
+}
 
 let el: HTMLDivElement;
 let root: Root;
@@ -124,8 +135,7 @@ describe("L3-WP19d a sign-out whose erase is still owed", () => {
     logoutMock.mockRejectedValueOnce(new Error(LOCKED));
     const s = signedIn("done");
     await act(async () => root.render(<LogoutButton store={realStore} s={s} placement="app" />));
-    const button = Array.from(el.querySelectorAll("button")).find((b) => b.getAttribute("data-logout") === "app");
-    await act(async () => button!.click());
+    await logOutThrough("Log out");
     expect(el.textContent).not.toContain("Could not log out");
     expect(realStore.state.signedIn).toBe(false);
     expect(authResume.get().ended).toBe("eraseOwed");
@@ -155,27 +165,33 @@ describe("L3-WP19d a sign-out whose erase is still owed", () => {
     }
   });
 
+  // Settings' "Sign out" is the shared log-out control (L3-WP08c), so it is driven here as
+  // Settings renders it: it never says the sign-out failed when only the erase is owed.
   it("settings_says_signed_out_only_when_the_erase_was_done", async () => {
-    const toast = vi.fn();
-    await signOutFromSettings({ authLogout: () => realStore.authLogout(), toast });
-    expect(toast).toHaveBeenCalledTimes(1);
-    expect(String(toast.mock.calls[0][0])).toContain("Signed out.");
-    expect(String(toast.mock.calls[0][0])).not.toContain("—");
+    const settingsControl = () => <LogoutButton store={realStore} s={signedIn("done")} placement="app" label="Sign out" />;
+    await act(async () => root.render(settingsControl()));
+    await logOutThrough("Sign out");
+    expect(logoutMock).toHaveBeenCalledTimes(1);
+    expect(realStore.state.signedIn).toBe(false);
+    expect(authResume.get()).toEqual({ authResume: "signedOut", ended: null });
+    expect(el.querySelector('[role="alert"]')).toBeNull();
 
-    toast.mockClear();
     realStore.setState({ signedIn: true, authEmail: EMAIL });
+    authResume.set({ authResume: "signedIn", ended: null });
     logoutMock.mockRejectedValueOnce(new Error(LOCKED));
-    await signOutFromSettings({ authLogout: () => realStore.authLogout(), toast });
-    expect(toast).not.toHaveBeenCalled();
+    await act(async () => root.render(settingsControl()));
+    await logOutThrough("Sign out");
     expect(realStore.state.signedIn).toBe(false);
     expect(authResume.get().ended).toBe("eraseOwed");
+    expect(el.querySelector('[role="alert"]')).toBeNull();
   });
 
   it("settings_says_so_when_the_sign_out_itself_fails", async () => {
-    const toast = vi.fn();
-    await expect(signOutFromSettings({ authLogout: () => Promise.reject(new Error("boom")), toast })).resolves.toBeUndefined();
-    expect(toast.mock.calls).toEqual([[SIGN_OUT_FAILED_NOTICE]]);
-    expect(SIGN_OUT_FAILED_NOTICE).toBe("Could not sign out. Try again.");
+    logoutMock.mockRejectedValueOnce(new Error("internal: managed state unavailable"));
+    await act(async () => root.render(<LogoutButton store={realStore} s={signedIn("done")} placement="app" label="Sign out" />));
+    await logOutThrough("Sign out");
+    expect(realStore.state.signedIn).toBe(true);
+    expect(el.querySelector('[role="alert"]')?.textContent).toBe("Could not log out. Try again.");
   });
 
   it("switching_account_goes_to_the_sign_in_step_and_signs_out", async () => {
@@ -239,7 +255,7 @@ describe("L3-WP19d a sign-out whose erase is still owed", () => {
     const settings = readFileSync("src/surfaces/Settings.tsx", "utf8");
     const onboarding = readFileSync("src/onboarding/Onboarding.tsx", "utf8");
     expect(settings).not.toContain("void store.authLogout()");
-    expect(settings).toContain("signOutFromSettings(store)");
+    expect(settings).toContain('<LogoutButton store={store} s={s} placement="app" label="Sign out" />');
     expect(settings).not.toContain("refresh token revoked at the authority and cleared from the vault");
     expect(onboarding).not.toContain("void store.authLogout();");
     expect(onboarding).toContain("signOutToSwitchAccount(store");

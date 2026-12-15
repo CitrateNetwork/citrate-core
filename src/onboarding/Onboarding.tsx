@@ -21,8 +21,9 @@ import { CHAIN_ID_TEXT } from "../network/profile";
 import { SUPPORT_EMAIL } from "../shell/UpdateBanner";
 import { LocalModelControls } from "./LocalModelControls";
 import { LogoutButton } from "../shell/session/LogoutButton";
-import { SignOutEraseNotice } from "../shell/session/SignOutEraseNotice";
+import { SavedSignInEraseNotice } from "../shell/session/SavedSignInEraseNotice";
 import { signOutToSwitchAccount } from "../shell/session/signOut";
+import { GROUP_HISTORY_REMOVED_LINE } from "../shell/session/groupHistoryErase";
 import { BRIDGE_MODE } from "../bridge/mode";
 import { FIRST_RUN_STAGES } from "../setup/firstRun/firstRun";
 import { LOCAL_MODELS, diskTooSmall, gb } from "../shell/localModels";
@@ -205,7 +206,7 @@ export function Onboarding({ store, s }: { store: Store; s: AppState }) {
             <ClaimBanner store={store} s={s} />
             <OnboardingInvite store={store} s={s} />
             {/* L3-WP19d: a sign-out whose erase is still owed says so on the sign-in step. */}
-            {s.stage === "s1" && !s.signedIn && <SignOutEraseNotice />}
+            {s.stage === "s1" && !s.signedIn && <SavedSignInEraseNotice />}
             {s.stage === "s1" && <S1 store={store} s={s} />}
             {s.stage === "s2" && <S2 store={store} s={s} />}
             {s.stage === "s3" && <S3 store={store} s={s} />}
@@ -369,6 +370,8 @@ function ClaimBanner({ store, s }: { store: Store; s: AppState }) {
         <p style={{ fontSize: 13, lineHeight: 1.55, color: "var(--tx-1)", margin: 0 }}>
           This membership was purchased as <strong>{mismatch.paidAs}</strong>, but you&rsquo;re signed in as <strong>{mismatch.signedInAs}</strong>. Sign in with the account you paid with so your seat binds to the right identity. Nothing here grants access — the authority is the gate.
         </p>
+        {/* L3-WP08c: this control signs out at once, so the line the log-out question carries is here. */}
+        <p style={{ fontSize: 12, lineHeight: 1.5, color: "var(--tx-2)", margin: 0 }}>{GROUP_HISTORY_REMOVED_LINE}</p>
         <div>
           <button
             className="btn btn-primary btn-sm"

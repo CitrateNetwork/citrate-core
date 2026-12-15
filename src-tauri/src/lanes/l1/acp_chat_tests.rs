@@ -181,8 +181,9 @@ fn a_failed_start_names_the_reason_and_a_bounded_redacted_tail() {
 // --- REVIEWER-T on #1636 (review 6271742367), non-blocking notes done in #1642. ---
 
 /// The six commands the webview can reach, by name.
-const COMMANDS: [&str; 7] = [
+const COMMANDS: [&str; 8] = [
     "agent_runtimes_list",
+    "agent_session_list",
     "agent_session_new",
     "agent_session_prompt",
     "agent_session_cancel",
@@ -606,4 +607,26 @@ fn the_parity_gates_are_wired_into_the_session_start_and_the_gateway_registratio
         at < reg.find(".register(").expect("registers"),
         "checked before registering"
     );
+}
+
+#[test]
+fn the_switcher_rows_name_each_live_session_and_its_agent() {
+    let rows = live_session_rows(vec!["codex:acp-2".into(), "goose:acp-1:x".into()]);
+    assert_eq!(
+        rows,
+        vec![
+            LiveSession {
+                session_id: "codex:acp-2".into(),
+                runtime_id: "codex".into()
+            },
+            LiveSession {
+                session_id: "goose:acp-1:x".into(),
+                runtime_id: "goose".into()
+            },
+        ]
+    );
+    // No host yet (a test process): no live session, and no panic.
+    assert!(crate::hermes::agent_runtime::live_session_keys()
+        .iter()
+        .all(|k| k.contains(':')));
 }
