@@ -8,6 +8,10 @@
 pub(crate) mod catalog_pq_sig;
 #[cfg(test)]
 mod catalog_pq_sig_tests;
+/// L9-WP19a (#1634): a group share sealed to the members' hybrid keys (format and key; not wired yet).
+pub(crate) mod group_share_seal;
+#[cfg(test)]
+mod group_share_seal_tests;
 /// L9-WP13 acceptance: the sealed group history store (lanes/l4/groups_history.rs) meets D16.
 #[cfg(test)]
 mod groups_history_acceptance_tests;
