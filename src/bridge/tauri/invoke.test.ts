@@ -57,3 +57,33 @@ describe("HUP-S0.1b deadlines for the newly-async signing and stop commands", ()
     }
   });
 });
+
+describe("SEND-FIX (LASTWORK F-11) deadlines for member-account operations", () => {
+  it("a submit outlives the bundler's 60 s send bound (a webview timeout mid-send would report a sent call as failed)", () => {
+    expect(deadlineFor("pq_call_submit")).toBeGreaterThan(60_000);
+    expect(deadlineFor("membership_pq_mint_submit")).toBeGreaterThan(60_000);
+    expect(deadlineFor("membership_pq_bind_submit")).toBeGreaterThan(60_000);
+  });
+  it("a prepare outlives the sponsor and bundler bounds it runs inside", () => {
+    // entry points 60 s + stub 30 s + estimate 60 s + sponsor signature 30 s
+    expect(deadlineFor("pq_call_prepare")).toBeGreaterThan(180_000);
+    expect(deadlineFor("membership_pq_mint_prepare")).toBeGreaterThan(180_000);
+  });
+  it("reads keep a bound above their Rust-side timeout", () => {
+    expect(deadlineFor("pq_call_status")).toBeGreaterThan(10_000);
+    expect(deadlineFor("pq_call_account")).toBeGreaterThan(INVOKE_TIMEOUT_MS);
+  });
+});
+
+describe("SEND-FIX2 S4: member-account deadlines keep real headroom over their Rust bounds", () => {
+  it("a prepare has more than a minute over the sum of the bounds it runs inside", () => {
+    // entry points 60 + stub 30 + estimate 60 + sponsor signature 30 + about eight chain reads at
+    // 6 + settling earlier calls (20, plus one check in flight: 10 + 6 + 6)
+    const rustBounds = (60 + 30 + 60 + 30 + 8 * 6 + 20 + 22) * 1000;
+    expect(deadlineFor("pq_call_prepare")).toBeGreaterThanOrEqual(rustBounds + 60_000);
+  });
+  it("the account read, which now settles earlier calls, has headroom too", () => {
+    // code and balance reads 12 + settling 20 + one check in flight 22
+    expect(deadlineFor("pq_call_account")).toBeGreaterThanOrEqual((12 + 20 + 22) * 1000 + 15_000);
+  });
+});
