@@ -1284,7 +1284,12 @@ impl ConnectorTools {
     /// (each request keeps the upstream's own deadline) and its late answer is kept, shown the
     /// next time the list is read. Answers the connector ids asked, whose rows may read
     /// differently now. Blocks for at most about `within`: call it off the main thread.
-    pub(crate) fn check_due(self: &Arc<Self>, within: Duration) -> Vec<String> {
+    pub(crate) fn check_due(
+        self: &Arc<Self>,
+        within: Duration,
+        late: impl Fn(&str) + Send + Sync + 'static,
+    ) -> Vec<String> {
+        let _ = late;
         let remotes = self.remotes();
         let started = Instant::now();
         let mut due: Vec<(RemoteServer, String)> = Vec::new();

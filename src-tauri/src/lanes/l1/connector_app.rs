@@ -303,7 +303,7 @@ pub(crate) fn connector_report(app: &tauri::AppHandle) -> GatewayReport {
     let _ = std::thread::Builder::new()
         .name("gw-report".into())
         .spawn(move || {
-            for id in tools.check_due(CHECK_WITHIN) {
+            for id in tools.check_due(CHECK_WITHIN, |_: &str| {}) {
                 let changed = serde_json::json!({ "connectorId": format!("mcp:{id}") });
                 let _ = tauri::Emitter::emit(&app, REPORT_EVENT, changed);
             }
@@ -454,7 +454,11 @@ mod tests {
         assert!(!before.contains("allow(dead_code)"), "{before}");
         assert!(!before.contains("in its own PR"), "{before}");
         assert!(body.contains(".report()"), "answers from what is known");
-        assert!(body.contains("check_due(CHECK_WITHIN)"), "checks the rest");
+        assert!(body.contains("check_due(CHECK_WITHIN,"), "checks the rest");
+        assert!(
+            body.contains("emit_report(&"),
+            "one event per check, and one per late answer"
+        );
         assert!(body.contains("spawn("), "in the background");
         assert!(body.contains("REPORT_EVENT"), "and says when a check ended");
     }

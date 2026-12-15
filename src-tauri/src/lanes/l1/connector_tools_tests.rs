@@ -999,7 +999,7 @@ fn the_report_names_each_connector_for_the_connections_list() {
     );
     // The background check reads it; the next report has its tools.
     assert_eq!(
-        w.tools.check_due(Duration::from_secs(5)),
+        w.tools.check_due(Duration::from_secs(5), |_: &str| {}),
         vec!["linear-1".to_string()]
     );
     let r = w.tools.report();
@@ -1109,7 +1109,7 @@ fn servers_are_checked_side_by_side_each_within_a_short_bound() {
     let tools = w.tools.clone();
     let started = std::time::Instant::now();
     let checked = within(Duration::from_secs(3), move || {
-        tools.check_due(Duration::from_millis(400))
+        tools.check_due(Duration::from_millis(400), |_: &str| {})
     })
     .expect("the check waited past its bound");
     // Two silent servers asked one after another would take at least twice the bound.
@@ -1130,7 +1130,12 @@ fn servers_are_checked_side_by_side_each_within_a_short_bound() {
         assert!(e.starts_with(UNREACHABLE), "{id}: {e}");
     }
     // A server still being asked is not asked a second time.
-    assert!(w.tools.check_due(Duration::from_millis(50)).is_empty());
+    let tools = w.tools.clone();
+    let again = within(Duration::from_secs(2), move || {
+        tools.check_due(Duration::from_millis(50), |_: &str| {})
+    })
+    .expect("the second check waited past its bound");
+    assert!(again.is_empty(), "{again:?}");
     assert_eq!(w.upstream.seen().len(), 2);
 }
 
@@ -1147,7 +1152,10 @@ fn a_server_being_checked_is_not_asked_by_a_second_check() {
         silent(gate),
     );
     let tools = w.tools.clone();
-    let first = std::thread::spawn(move || tools.check_due(Duration::from_millis(600)));
+    let (first_tx, first) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        let _ = first_tx.send(tools.check_due(Duration::from_millis(600), |_: &str| {}));
+    });
     let until = std::time::Instant::now() + Duration::from_secs(2);
     while w.upstream.seen().is_empty() && std::time::Instant::now() < until {
         std::thread::sleep(Duration::from_millis(5));
@@ -1155,12 +1163,77 @@ fn a_server_being_checked_is_not_asked_by_a_second_check() {
     assert_eq!(w.upstream.seen().len(), 1, "the first check asked");
     let tools = w.tools.clone();
     let second = within(Duration::from_secs(2), move || {
-        tools.check_due(Duration::from_millis(100))
+        tools.check_due(Duration::from_millis(100), |_: &str| {})
     })
     .expect("the second check waited past its bound");
     assert!(second.is_empty(), "{second:?}");
     assert_eq!(w.upstream.seen().len(), 1, "asked once");
-    assert_eq!(first.join().unwrap(), vec!["linear-1".to_string()]);
+    assert_eq!(
+        first
+            .recv_timeout(Duration::from_secs(3))
+            .expect("the first check waited past its bound"),
+        vec!["linear-1".to_string()]
+    );
+}
+
+/// A connection changed while a server was being asked: the old question is dropped and the
+/// server is asked again by the next check, so its row does not read "being checked" for a
+/// check that is not happening.
+#[test]
+fn a_change_mid_check_lets_the_next_check_ask_the_server_again() {
+    let gate = Arc::new((Mutex::new(false), std::sync::Condvar::new()));
+    let opened = gate.clone();
+    let answer = mcp_script(linear_tools(), json!({}));
+    let w = world_with(
+        FakeTokens::default(),
+        Policy::AllowReads,
+        FakeAudit::default(),
+        vec![linear()],
+        move |s: &Seen| {
+            let (open, cv) = &*opened;
+            let mut o = open.lock().unwrap();
+            while !*o {
+                o = cv.wait(o).unwrap();
+            }
+            drop(o);
+            answer(s)
+        },
+    );
+    let tools = w.tools.clone();
+    within(Duration::from_secs(3), move || {
+        tools.check_due(Duration::from_millis(100), |_: &str| {})
+    })
+    .expect("the check waited past its bound");
+    assert_eq!(w.upstream.seen().len(), 1);
+    // The member changes a connection while the server has not answered.
+    w.tools.forget();
+    assert_eq!(
+        row_of(&w.tools.report(), "linear-1").error.as_deref(),
+        Some(CHECKING)
+    );
+    {
+        let (open, cv) = &*gate;
+        *open.lock().unwrap() = true;
+        cv.notify_all();
+    }
+    let tools = w.tools.clone();
+    let asked = within(Duration::from_secs(3), move || {
+        tools.check_due(Duration::from_secs(2), |_: &str| {})
+    })
+    .expect("the check waited past its bound");
+    assert_eq!(asked, vec!["linear-1".to_string()], "asked again");
+    let row = row_of(&w.tools.report(), "linear-1");
+    assert!(row.live && row.tool_count == 2, "{row:?}");
+}
+
+/// The "being checked" line says only what happens: a check of at most [`CHECK_WITHIN`].
+#[test]
+fn the_being_checked_line_names_how_long_the_check_takes() {
+    assert!(
+        CHECKING.contains(&format!("up to {}", super::seconds(CHECK_WITHIN))),
+        "{CHECKING}"
+    );
+    assert!(!CHECKING.contains("when it answers"), "{CHECKING}");
 }
 
 #[test]
@@ -1173,7 +1246,7 @@ fn a_failed_server_is_not_asked_again_until_its_retry_time() {
         |_| Err("connection refused".into()),
     );
     assert_eq!(
-        w.tools.check_due(Duration::from_secs(2)),
+        w.tools.check_due(Duration::from_secs(2), |_: &str| {}),
         vec!["linear-1".to_string()]
     );
     assert_eq!(w.upstream.seen().len(), 1, "the handshake failed at once");
@@ -1185,7 +1258,10 @@ fn a_failed_server_is_not_asked_again_until_its_retry_time() {
         "{e}"
     );
     // Kept until its retry time: no report, check or agent listing asks it again.
-    assert!(w.tools.check_due(Duration::from_secs(2)).is_empty());
+    assert!(w
+        .tools
+        .check_due(Duration::from_secs(2), |_: &str| {})
+        .is_empty());
     let n = names(&w.tools.list(&CALLER));
     assert!(n.iter().all(|x| !x.starts_with("linear__")), "{n:?}");
     w.tools.report();
@@ -1193,7 +1269,7 @@ fn a_failed_server_is_not_asked_again_until_its_retry_time() {
     // A change to the connections (a sign-in, a new server) asks again at once.
     w.tools.forget();
     assert_eq!(
-        w.tools.check_due(Duration::from_secs(2)),
+        w.tools.check_due(Duration::from_secs(2), |_: &str| {}),
         vec!["linear-1".to_string()]
     );
     assert_eq!(w.upstream.seen().len(), 2);
@@ -1222,12 +1298,18 @@ fn a_late_answer_is_kept_unless_the_connections_changed_since_it_was_asked() {
             },
         );
         let tools = w.tools.clone();
-        within(Duration::from_secs(3), move || {
-            tools.check_due(Duration::from_millis(100))
+        let late: Arc<Mutex<Vec<String>>> = Arc::default();
+        let heard = late.clone();
+        let asked = within(Duration::from_secs(3), move || {
+            tools.check_due(Duration::from_millis(100), move |id: &str| {
+                heard.lock().unwrap().push(id.to_string())
+            })
         })
         .expect("the check waited past its bound");
+        assert_eq!(asked, vec!["linear-1".to_string()]);
         let row = row_of(&w.tools.report(), "linear-1");
         assert!(!row.live, "changed={changed}");
+        assert!(late.lock().unwrap().is_empty(), "nothing late yet");
         if changed {
             w.tools.forget();
         }
@@ -1254,8 +1336,15 @@ fn a_late_answer_is_kept_unless_the_connections_changed_since_it_was_asked() {
                 Some(CHECKING),
                 "an answer to a question asked before the change is not kept"
             );
+            assert!(late.lock().unwrap().is_empty(), "and not announced");
         } else {
             assert!(row.live && row.tool_count == 2, "{row:?}");
+            // The row changed after the check ended: the gateway says so once.
+            let until = std::time::Instant::now() + Duration::from_secs(2);
+            while late.lock().unwrap().is_empty() && std::time::Instant::now() < until {
+                std::thread::sleep(Duration::from_millis(10));
+            }
+            assert_eq!(*late.lock().unwrap(), vec!["linear-1".to_string()]);
         }
     }
 }
