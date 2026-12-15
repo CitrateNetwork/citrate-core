@@ -336,6 +336,10 @@ export function Journal({ store, s }: SurfaceProps) {
   }));
   const jMsgs = msgs.slice(-6);
   const jMsgsEmpty = msgs.length === 0;
+  // The rail is a polite live log. While a shown reply streams it is marked busy, so a screen
+  // reader is not handed the reply piece by piece: it reads the finished reply once, when the
+  // stream ends (the agent chat does the same, AgentChat.tsx).
+  const jStreaming = jMsgs.some((m) => m.streaming);
   // 0.6.2: the rail follows like every chat (chatLayoutFollow.tsx): pinned near the bottom, never
   // moved while the member reads back, "Jump to latest" when they do.
   const jStick = useStickToBottom({ conversation: s.chatThreadId, ids: jMsgs.map((m) => m.id), isOwn: (id) => jMsgs.some((m) => m.id === id && m.who === "You"), focusAfterJump: () => store.jChatInputEl ?? null });
@@ -569,7 +573,7 @@ export function Journal({ store, s }: SurfaceProps) {
             {jMicHint}
           </span>
         </div>
-        <div ref={jScrollRef} className="chat-stack-bottom" data-testid="journal-chat-messages" role="log" aria-live="polite" aria-label="Capture and chat" style={{ flex: 1, minHeight: 0, overflow: "auto", padding: "14px 16px", display: "flex", flexDirection: "column", gap: 12 }}>
+        <div ref={jScrollRef} className="chat-stack-bottom" data-testid="journal-chat-messages" role="log" aria-live="polite" aria-busy={jStreaming} aria-label="Capture and chat" style={{ flex: 1, minHeight: 0, overflow: "auto", padding: "14px 16px", display: "flex", flexDirection: "column", gap: 12 }}>
           {jMsgsEmpty && (
             <p style={{ fontSize: 12, lineHeight: 1.6, color: "var(--tx-3)", margin: 0 }}>
               Talk or type. Save what lands as a note or a runnable prompt on this page, or send it straight to your agent — same agent, same approvals.

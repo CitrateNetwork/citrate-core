@@ -1840,7 +1840,7 @@ export async function handleTool(store: Store, call: ToolCall, asstId: string, e
       book: flAddressBook,
       reads: { codeSize: (a) => bridge.contracts.codeSize("citrate", a), viewCall: (a, d) => bridge.contracts.viewCall("citrate", a, d) },
       publisher: () => store.state.custodyAddr,
-      propose: (i) => store.proposeContractCall(i),
+      propose: (i) => store.proposeContractCall({ ...i, origin: "agent:hermes" }),
     });
     status = out.status;
     result = out.result;
@@ -1884,7 +1884,7 @@ export async function handleTool(store: Store, call: ToolCall, asstId: string, e
         return g?.members.find((m) => m.address.toLowerCase() === self)?.role ?? null;
       },
       binding: () => store.flRoundBinding(),
-      propose: (intent) => store.proposeContractCall(intent),
+      propose: (intent) => store.proposeContractCall({ ...intent, origin: "agent:hermes" }),
     });
     status = out.status;
     result = out.result;
@@ -1897,7 +1897,7 @@ export async function handleTool(store: Store, call: ToolCall, asstId: string, e
       wallet: () => store.state.walletAddr,
       call: (address, data) => bridge.contracts.viewCall("citrate", address, data),
       chainNow: () => latestBlockTime(),
-      propose: (intent) => store.proposeContractCall(intent),
+      propose: (intent) => store.proposeContractCall({ ...intent, origin: "agent:hermes" }),
     });
     status = out.status;
     result = out.result;
@@ -1909,7 +1909,7 @@ export async function handleTool(store: Store, call: ToolCall, asstId: string, e
       readMarket: () => store.flMarketOffers(),
       terms: () => loadWorkerTerms(),
       machine: async () => machineFrom((await bridge.tier.recommend())?.facts),
-      propose: (intent) => store.proposeContractCall(intent),
+      propose: (intent) => store.proposeContractCall({ ...intent, origin: "agent:hermes" }),
     });
     status = out.status;
     result = out.result;

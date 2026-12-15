@@ -11,7 +11,7 @@ import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
-import { addedAbove, arrivedBelow, FOLLOW_SMOOTH_PANES, JUMP_SMOOTH_PANES, JumpToLatest, newMessagesLabel, useStickToBottom } from "./chatLayoutFollow";
+import { addedAbove, arrivedBelow, arrivedSince, FOLLOW_SMOOTH_PANES, JUMP_SMOOTH_PANES, JumpToLatest, newMessagesLabel, useStickToBottom } from "./chatLayoutFollow";
 import { followIfPinned, shouldFollow, STICK_THRESHOLD_PX } from "./chatLayout";
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
@@ -284,6 +284,60 @@ describe("useStickToBottom: own send, older history, another conversation", () =
     render({ conversation: "c1", ids: [...letters(11), "mine"], own: ["mine"] });
     expect(l.scrollTo).toHaveBeenLastCalledWith({ top: 1200, behavior: "smooth" });
     expect(l.top()).toBe(1200);
+    expect(jumpBtn()).toBeNull();
+  });
+
+  it("own_send_from_far_up_lands_at_once_and_never_shows_the_control", () => {
+    const l = open({ conversation: "c1", ids: letters(40) });
+    // Reading at the top of 4000 px: the bottom is nine panes away.
+    l.readAt(0);
+    expect(jumpBtn()).not.toBeNull();
+    l.scrollTo.mockClear();
+    render({ conversation: "c1", ids: [...letters(40), "mine"], own: ["mine"] });
+    // Instant, not a glide that outlasts the window in which its scroll events are the hook's.
+    expect(l.scrollTo).toHaveBeenCalledTimes(1);
+    expect(l.scrollTo).toHaveBeenLastCalledWith({ top: 4100, behavior: "auto" });
+    expect(l.top()).toBe(4100);
+    expect(jumpBtn()).toBeNull();
+    // The scroll event of that move finds the view at the bottom: nothing to show.
+    act(() => l.el.dispatchEvent(new Event("scroll")));
+    expect(jumpBtn()).toBeNull();
+    // Still following: the next message from someone else is followed, with no control.
+    render({ conversation: "c1", ids: [...letters(40), "mine", "theirs"], own: ["mine"] });
+    expect(l.top()).toBe(4200);
+    expect(jumpBtn()).toBeNull();
+  });
+
+  it("own_send_from_within_three_panes_still_glides", () => {
+    const l = open({ conversation: "c1", ids: letters(40) });
+    // Exactly three panes from the new bottom (4100 px with the message that is about to land).
+    l.readAt(4100 - PANE_PX - 3 * PANE_PX);
+    render({ conversation: "c1", ids: [...letters(40), "mine"], own: ["mine"] });
+    expect(l.scrollTo).toHaveBeenLastCalledWith({ top: 4100, behavior: "smooth" });
+    expect(jumpBtn()).toBeNull();
+  });
+
+  it("an_out_of_order_arrival_from_another_member_is_counted", () => {
+    const l = open({ conversation: "c1", ids: ["a", "b", "c", "d", "e", "f", "g", "h", "j", "k"] });
+    l.readAt(200);
+    expect(jumpBtn()!.dataset.unseen).toBe("0");
+    l.scrollTo.mockClear();
+    // "i" arrives late and is placed by its time, above the last two items.
+    render({ conversation: "c1", ids: ["a", "b", "c", "d", "e", "f", "g", "h", "i", "j", "k"] });
+    expect(jumpBtn()!.textContent).toBe("1 new message");
+    expect(l.top()).toBe(200);
+    expect(l.scrollTo).not.toHaveBeenCalled();
+    // One more out of order together with one at the end: both count.
+    render({ conversation: "c1", ids: ["a", "b", "c", "d", "e", "f", "g", "h", "i", "i2", "j", "k", "l"] });
+    expect(jumpBtn()!.textContent).toBe("3 new messages");
+    // The member's own message that lands out of order is not an arrival to count.
+    render({ conversation: "c1", ids: ["a", "b", "c", "d", "e", "f", "g", "h", "i", "i2", "mine", "j", "k", "l"], own: ["mine"] });
+    expect(jumpBtn()!.textContent).toBe("3 new messages");
+    // Older history added above is not an arrival either.
+    render({ conversation: "c1", ids: ["x1", "x2", "a", "b", "c", "d", "e", "f", "g", "h", "i", "i2", "mine", "j", "k", "l"], own: ["mine"] });
+    expect(jumpBtn()!.textContent).toBe("3 new messages");
+    // Jumping clears the count.
+    act(() => jumpBtn()!.click());
     expect(jumpBtn()).toBeNull();
   });
 
@@ -581,5 +635,23 @@ describe("arrivedBelow and addedAbove", () => {
     // An item placed in the middle is neither.
     expect(arrivedBelow(["a", "c"], ["a", "b", "c"])).toEqual([]);
     expect(addedAbove(["a", "c"], ["a", "b", "c"])).toBe(0);
+  });
+
+  it("arrivedSince_names_every_arrival_but_not_older_history", () => {
+    // At the end, as arrivedBelow.
+    expect(arrivedSince(["a", "b"], ["a", "b", "c", "d"])).toEqual(["c", "d"]);
+    expect(arrivedSince(["a", "b"], ["a", "b"])).toEqual([]);
+    expect(arrivedSince([], ["a", "b"])).toEqual(["a", "b"]);
+    // Out of order: placed above the last item.
+    expect(arrivedSince(["a", "c"], ["a", "b", "c"])).toEqual(["b"]);
+    expect(arrivedSince(["a", "c"], ["a", "b", "c", "d"])).toEqual(["b", "d"]);
+    // Older history added above is not an arrival, with or without one below.
+    expect(arrivedSince(["c", "d"], ["a", "b", "c", "d"])).toEqual([]);
+    expect(arrivedSince(["c", "d"], ["a", "b", "c", "d", "e"])).toEqual(["e"]);
+    // The oldest item left the window while one arrived.
+    expect(arrivedSince(["a", "b", "c"], ["b", "c", "d"])).toEqual(["d"]);
+    // Nothing of the old list is left: another conversation, not arrivals.
+    expect(arrivedSince(["a", "b"], ["x", "y"])).toEqual([]);
+    expect(arrivedSince(["a"], [])).toEqual([]);
   });
 });

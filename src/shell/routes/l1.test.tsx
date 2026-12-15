@@ -69,16 +69,30 @@ describe("L1-WP20 agent identity surface", () => {
     ]);
     const state = (id: string) => host.querySelector(`[data-harness="${id}"]`)?.getAttribute("data-availability");
     const status = (id: string) => host.querySelector(`[data-testid="harness-status-${id}"]`)?.textContent;
-    expect(state("hermes")).toBe("ready");
-    expect(status("hermes")).toBe("Ready");
+    expect(state("hermes")).toBe("builtin");
+    expect(status("hermes")).toBe("Built in");
     expect(state("goose")).toBe("not_on_windows");
     expect(status("goose")).toBe("Not available on Windows yet");
     expect(radio("goose").disabled).toBe(true);
     expect(state("codex")).toBe("not_installed");
     expect(status("codex")).toBe("Not installed");
-    // Each radio is described by its row's own sentence.
-    const described = radio("goose").getAttribute("aria-describedby")!;
-    expect(host.querySelector(`#${described}`)?.textContent).toContain("not on Windows yet");
+    // Each radio is described by its row's own sentence, then core's reason.
+    const described = radio("goose").getAttribute("aria-describedby")!.split(" ");
+    expect(host.querySelector(`#${described[0]}`)?.textContent).toBe("This agent does not run on Windows in this build.");
+    expect(host.querySelector(`#${described[1]}`)?.textContent).toContain("not on Windows yet");
+  });
+
+  it("core's reason is a detail line under the member's sentence, and the radio is described by both (review 1771 item 5)", async () => {
+    await mount(async () => rows);
+    const why = host.querySelector('[data-testid="harness-why-codex"]');
+    expect(why?.textContent).toBe("Details from this build: not installable in this build (waits on the signing ceremony)");
+    const ids = radio("codex").getAttribute("aria-describedby")!.split(" ");
+    expect(ids.length).toBe(2);
+    expect(host.querySelector(`#${ids[0]}`)?.textContent).toBe("This agent is not part of this build and cannot be installed from it yet.");
+    expect(host.querySelector(`#${ids[1]}`)).toBe(why);
+    // A row that runs has no detail line.
+    expect(host.querySelector('[data-testid="harness-why-goose"]')).toBeNull();
+    expect(radio("goose").getAttribute("aria-describedby")!.split(" ").length).toBe(1);
   });
 
   it("says once that goose and Codex ask before they act", async () => {

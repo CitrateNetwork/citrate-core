@@ -408,18 +408,23 @@ def check_profile(p, node_table):
             "rpcUrl": url, "bootnodes": list(nodes), "addressBook": p.get("addressBook")}
 
 
-def load_registry(book_path, genesis, chain_id):
+def load_registry(book_path, genesis, chain_id, compiled_activations=False):
     """The validator registry the app hands the node (crate::addresses), from the profile's book.
-    The book must be for the profile's genesis and chain id, as the K6 gate requires."""
+    The book must be for the profile's genesis and chain id, as the K6 gate requires. A genesis that
+    compiles its activations (r1006, r1007, tok1b) is given no registry (node.rs node_consensus_env),
+    so its book need not name one (the TOK1B book names none): None then."""
     book = load_json(book_path, "profile", "the address book")
     bg = str(book.get("genesisHash", "")).lower()
     if bg != genesis:
         raise Refused("profile", f"address book {book_path} is for genesis {bg or 'none'}, the profile is {genesis}")
     if book.get("chainId") != chain_id:
         raise Refused("profile", f"address book {book_path} is for chain {book.get('chainId')!r}, the profile is {chain_id}")
+    if compiled_activations:
+        return None
     reg = (book.get("addresses") or {}).get("ValidatorRegistry")
     if not isinstance(reg, str) or not ADDR_RE.match(reg):
-        raise Refused("profile", f"address book {book_path} has no ValidatorRegistry")
+        raise Refused("profile", f"address book {book_path} has no ValidatorRegistry, which the node needs "
+                                 "because this genesis profile does not compile its activations")
     return reg
 
 
@@ -615,7 +620,7 @@ def run(a, v):
     book = a.address_book or (str(SRC_TAURI / prof["addressBook"]) if prof["addressBook"] else None)
     if not book:
         raise Refused("profile", "profile not ready: addressBook is not set (or pass --address-book)")
-    registry = load_registry(book, prof["genesisHash"], prof["chainId"])
+    registry = load_registry(book, prof["genesisHash"], prof["chainId"], prof["compiledActivations"])
     remote = a.rpc or prof["rpcUrl"]
     v.doc["profile"] = {"name": name, "chainId": prof["chainId"], "genesisHash": prof["genesisHash"],
                         "genesisProfile": prof["genesisProfile"],
@@ -677,6 +682,7 @@ def run(a, v):
                consts["key_file_env"]: str(key_path), "NO_COLOR": "1", "CLICOLOR": "0",
                **dict(consts["consensus"]), "CITRATE_METRICS_ADDR": f"127.0.0.1:{ports['metrics']}"}
         if not prof["compiledActivations"]:
+            assert registry is not None
             env[consts["activation"][0]] = consts["activation"][1]
             env[consts["registry_env"]] = registry
         assert consts["never_env"] not in env

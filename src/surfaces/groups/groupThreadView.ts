@@ -72,15 +72,32 @@ export function pageOldestFirst(model: ThreadItem[], opts: ThreadViewOptions = {
   return { items: kept.slice(start), more: start > 0, start };
 }
 
+/** The time a key from `itemKey` carries (what follows its last "@"); null when it has none. */
+function keyTime(key: string): number | null {
+  const at = key.lastIndexOf("@");
+  const text = at < 0 ? "" : key.slice(at + 1);
+  const n = text === "" ? Number.NaN : Number(text);
+  return Number.isFinite(n) ? n : null;
+}
+
 /**
  * The page of `all` (oldest first, from `oldestFirst`) that starts at the item named `floor`, and
- * never holds fewer than the newest `page` items. With no floor, or one that is no longer in the
- * list, it is the newest `page` items.
+ * never holds fewer than the newest `page` items. With no floor it is the newest `page` items.
+ *
+ * A floor that is no longer in the list (the in-memory window is the newest 500, so the oldest
+ * item leaves when one arrives; or the item's key changed) does not collapse the page: it starts
+ * at the oldest item still there at or after the floor's time (the key carries the time), so a
+ * member who loaded older messages keeps everything that is still in the window. Only a floor
+ * with no readable time, or one newer than every item, falls back to the newest `page` items.
  */
 export function pageFrom(all: ThreadItem[], floor: string | null, page: number = THREAD_PAGE): ThreadView {
   const size = pageSize(page);
   const newest = Math.max(0, all.length - size);
-  const at = floor === null ? -1 : all.findIndex((t) => itemKey(t) === floor);
+  let at = floor === null ? -1 : all.findIndex((t) => itemKey(t) === floor);
+  if (at < 0 && floor !== null) {
+    const from = keyTime(floor);
+    if (from !== null) at = all.findIndex((t) => time(t) >= from);
+  }
   const start = at < 0 ? newest : Math.min(at, newest);
   return { items: all.slice(start), more: start > 0, start };
 }

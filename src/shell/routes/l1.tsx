@@ -13,8 +13,9 @@
 //
 // 0.6.2 (inventory row A-02): the surface is reachable. It carries the "Agents" tab in the Agent
 // strip (order 35, after Setup), the chat header's identity chip opens it, and each row says what
-// core reports in plain words (src/agent/harnessAvailability.ts): ready, not installed, not
-// available on Windows yet, or not available in this build. goose and Codex carry the note that
+// core reports in plain words (src/agent/harnessAvailability.ts): ready, built in, not installed,
+// not available on Windows yet, or not available in this build, with core's own reason as a
+// separate detail line. goose and Codex carry the note that
 // they ask before they act.
 import { useEffect, useRef, useState } from "react";
 import { registerSurfaces } from "./registry";
@@ -37,6 +38,7 @@ export interface AgentIdentityProps {
 /** The status chip's colours per state, from the token pairs (text on its own wash). */
 const CHIP: Record<HarnessState, { color: string; background: string }> = {
   ready: { color: "var(--ok)", background: "var(--ok-bg)" },
+  builtin: { color: "var(--ok)", background: "var(--ok-bg)" },
   not_installed: { color: "var(--tx-2)", background: "var(--srf-inset)" },
   not_on_windows: { color: "var(--warn)", background: "var(--warn-bg)" },
   unavailable: { color: "var(--tx-2)", background: "var(--srf-inset)" },
@@ -111,6 +113,7 @@ export function AgentIdentity({ list, rebuild, go }: AgentIdentityProps) {
             {rows.map((r) => {
               const a = harnessAvailability(r);
               const detailId = `agent-harness-${r.id}-detail`;
+              const whyId = `agent-harness-${r.id}-why`;
               return (
                 <li key={r.id} data-harness={r.id} data-availability={a.state} className="surface" style={{ padding: "10px 12px", opacity: r.runnable ? 1 : 0.85 }}>
                   <label style={{ display: "flex", alignItems: "center", gap: 8, cursor: r.runnable ? "pointer" : "default" }}>
@@ -120,7 +123,7 @@ export function AgentIdentity({ list, rebuild, go }: AgentIdentityProps) {
                       value={r.id}
                       disabled={!r.runnable}
                       checked={harness === r.id}
-                      aria-describedby={detailId}
+                      aria-describedby={a.why ? `${detailId} ${whyId}` : detailId}
                       onChange={() => pick(r.id)}
                     />
                     <span style={{ fontWeight: 600 }}>{r.label}</span>
@@ -135,6 +138,11 @@ export function AgentIdentity({ list, rebuild, go }: AgentIdentityProps) {
                   <div id={detailId} style={{ fontSize: 12, color: "var(--tx-2)", margin: "4px 0 0 24px" }}>
                     {a.detail}
                   </div>
+                  {a.why ? (
+                    <div id={whyId} data-testid={`harness-why-${r.id}`} style={{ fontSize: 11.5, color: "var(--tx-3)", margin: "2px 0 0 24px" }}>
+                      Details from this build: {a.why}
+                    </div>
+                  ) : null}
                 </li>
               );
             })}

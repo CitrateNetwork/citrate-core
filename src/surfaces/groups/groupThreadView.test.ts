@@ -108,8 +108,11 @@ describe("threadView: newest at the bottom", () => {
     expect(three.items).toHaveLength(120);
     expect(three.more).toBe(false);
     expect(olderFloor(all, three)).toBeNull();
-    // A floor that is no longer in the list (dropped from the memory window) is the newest page.
-    expect(texts(pageFrom(all, "0xgone@1"))).toEqual(texts(opened));
+    // A floor with no readable time, or one newer than every item, is the newest page.
+    expect(texts(pageFrom(all, "0xgone"))).toEqual(texts(opened));
+    expect(texts(pageFrom(all, "0xgone@"))).toEqual(texts(opened));
+    expect(texts(pageFrom(all, "0xgone@not-a-time"))).toEqual(texts(opened));
+    expect(texts(pageFrom(all, "0xgone@9999"))).toEqual(texts(opened));
     // A floor inside the newest page never shrinks it below a page: older history that loads later
     // fills the page.
     const few = upTo(3);
@@ -122,6 +125,38 @@ describe("threadView: newest at the bottom", () => {
     const twice = oldestFirst(threadModel([msg("1", DANA, "ok", 1), msg("2", DANA, "ok", 2)]));
     expect(twice[0].ref).toBe(twice[1].ref);
     expect(itemKey(twice[0])).not.toBe(itemKey(twice[1]));
+  });
+
+  it("a_floor_that_left_the_window_does_not_collapse_the_page_to_the_newest_fifty", () => {
+    const WINDOW = 500;
+    const window = (from: number) => oldestFirst(threadModel(Array.from({ length: WINDOW }, (_, i) => msg(String(from + i), DANA, "m" + (from + i), from + i))));
+    // The member pressed "Load older messages" up to the start of the 500 message window.
+    const before = window(1);
+    const floor = itemKey(before[0]);
+    const shown = pageFrom(before, floor);
+    expect(shown.items).toHaveLength(WINDOW);
+    expect(shown.more).toBe(false);
+    // One message arrives; the window drops its oldest item, which was the floor.
+    const after = window(2);
+    expect(after.some((t) => itemKey(t) === floor)).toBe(false);
+    const kept = pageFrom(after, floor);
+    expect(kept.items).toHaveLength(WINDOW);
+    expect(kept.start).toBe(0);
+    expect(kept.items[0].text).toBe("m2");
+    expect(kept.items[WINDOW - 1].text).toBe("m501");
+    // And again on every later arrival: the page stays the whole window, it never slides to 50.
+    expect(pageFrom(window(40), floor).items).toHaveLength(WINDOW);
+    // A floor in the middle that left: the page starts at the oldest item still there after it.
+    const mid = itemKey(before[19]); // m20
+    const gap = before.filter((_, i) => i < 10 || i >= 30); // m11..m30 are gone
+    const fromGap = pageFrom(gap, mid);
+    expect(fromGap.items[0].text).toBe("m31");
+    expect(fromGap.start).toBe(10);
+    // An item with the same time as the lost floor is where it starts.
+    const same = oldestFirst(threadModel([msg("1", DANA, "a", 5), msg("2", DANA, "b", 7), msg("3", DANA, "c", 7), msg("4", DANA, "d", 9)]));
+    expect(pageFrom(same, "0xlost@7", 1).items[0].text).toBe("b");
+    // Never fewer than a page, as with a floor that is there.
+    expect(pageFrom(window(2), "0xlost@480").items).toHaveLength(THREAD_PAGE);
   });
 
   it("orphan_reply_still_shows_top_level", () => {

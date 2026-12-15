@@ -689,3 +689,109 @@ fn a_refused_send_does_not_hold_the_day() {
     let r = nightly_tick_with(&port, &c, AnchorGate::Ready, Some(REG), &reloaded.days()).unwrap();
     assert_eq!(r.raised.len(), 1, "the day can be anchored again");
 }
+
+// ---------------------------------------------------------------------------------------------
+// the network gate: no single-key anchor transaction where the network admits none
+
+fn profile_named(id: &str) -> &'static crate::network_profile::NetworkProfile {
+    crate::network_profile::profile(id).expect("a known profile")
+}
+
+/// The shipped network publishes a post-quantum account stack, so the anchor signer is off in
+/// this build; an earlier network without one would still allow it.
+#[test]
+fn the_shipped_network_does_not_allow_the_single_key_anchor() {
+    let active = crate::network_profile::active().expect("the active profile");
+    assert!(active.pq_accounts.is_some());
+    assert!(!anchor_key_sends_allowed(active));
+    assert!(!anchor_available());
+    assert!(anchor_key_sends_allowed(profile_named("r1007")));
+}
+
+/// Not available wins over a pinned registry and the member's setting; where it is available the
+/// gate is the one it always was.
+#[test]
+fn a_network_without_anchor_sends_gates_everything_off() {
+    let off = ChainSettings::default();
+    let on = ChainSettings {
+        anchor_nightly: true,
+        share_benchmarks: false,
+    };
+    for (reg, s) in [
+        (None, &off),
+        (None, &on),
+        (Some(REG), &off),
+        (Some(REG), &on),
+    ] {
+        assert_eq!(anchor_gate_on(false, reg, s), AnchorGate::NotOnNetwork);
+        assert_eq!(anchor_gate_on(true, reg, s), anchor_gate(reg, s));
+    }
+    let line = anchor_status_line(AnchorGate::NotOnNetwork);
+    assert!(line.contains("not available on this network"));
+    assert!(line.contains("stay on this device"));
+    assert!(!line.contains('\u{2014}'), "no em-dashes: {line}");
+}
+
+/// A tick on such a network raises no card, reads nothing from the sidecar and creates no
+/// ceremony, even with a registry pinned and closed days waiting.
+#[test]
+fn a_tick_on_a_network_without_anchor_sends_touches_nothing() {
+    let port = Port::default();
+    let c = AnchorCeremony::new();
+    let r = nightly_tick(&port, &c, AnchorGate::NotOnNetwork, Some(REG)).unwrap();
+    assert!(r.raised.is_empty());
+    assert!(r.skipped.is_empty());
+    assert!(port.calls.borrow().is_empty());
+    assert!(c.pending().is_empty());
+}
+
+/// Turning nightly anchoring on is refused there (so no anchor key is ever created); turning it
+/// off, and the benchmark choice, behave as before.
+#[test]
+fn nightly_anchoring_cannot_be_turned_on_where_the_network_does_not_allow_it() {
+    let on = ChainSettings {
+        anchor_nightly: true,
+        share_benchmarks: false,
+    };
+    let err = apply_settings_on(on, false, true, true).unwrap_err();
+    assert!(err.contains("not available on this network"), "{err}");
+    assert_eq!(
+        apply_settings_on(ChainSettings::default(), false, true, true),
+        Ok(ChainSettings::default())
+    );
+    let bench = ChainSettings {
+        anchor_nightly: false,
+        share_benchmarks: true,
+    };
+    assert_eq!(apply_settings_on(bench, false, false, true), Ok(bench));
+    assert_eq!(apply_settings_on(on, true, true, true), Ok(on));
+    assert!(apply_settings_on(on, true, false, true).is_err());
+}
+
+/// An approval signs nothing there, even with a registry pinned; where it is allowed the pinned
+/// registry is still required.
+#[test]
+fn an_approval_signs_nothing_where_the_network_does_not_allow_it() {
+    let err = anchor_approve_registry(false, Some(REG.to_string())).unwrap_err();
+    assert!(err.contains("not available on this network"), "{err}");
+    assert!(err.contains("nothing was signed"), "{err}");
+    assert_eq!(
+        anchor_approve_registry(true, Some(REG.to_string())),
+        Ok(REG.to_string())
+    );
+    let err = anchor_approve_registry(true, None).unwrap_err();
+    assert!(
+        err.contains("not in this app's 40204 address book"),
+        "{err}"
+    );
+    assert!(err.contains("nothing was signed"), "{err}");
+}
+
+/// The gate's wire name, which the daily report reads.
+#[test]
+fn the_network_gate_has_a_stable_wire_name() {
+    assert_eq!(
+        serde_json::to_string(&AnchorGate::NotOnNetwork).unwrap(),
+        "\"not_on_network\""
+    );
+}
