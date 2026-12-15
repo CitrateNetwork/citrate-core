@@ -164,8 +164,11 @@ describe("plan and wrong-genesis on this tree", () => {
     try {
       fs.writeFileSync(path.join(dir, "v.json"), JSON.stringify(verdict({ heights: [0, 5342] })));
       fs.writeFileSync(path.join(dir, "n.json"), JSON.stringify(negative()));
+      // The reference these fixtures model (r1007 as the active, unretired profile).
+      fs.writeFileSync(path.join(dir, "ref.json"), JSON.stringify({ active: "r1007", profiles: { r1007: { ...R1007 } } }));
       const r = spawnSync(process.execPath, [SCRIPT, "summarize", "--verdict", path.join(dir, "v.json"), "--negative", path.join(dir, "n.json"),
-        "--arch", "aarch64", "--rev", REV, "--expect-sha256", SHA, "--expect-fingerprint", FP, "--out", path.join(dir, "s.json")], { encoding: "utf8" });
+        "--arch", "aarch64", "--rev", REV, "--expect-sha256", SHA, "--expect-fingerprint", FP, "--reference", path.join(dir, "ref.json"), "--out", path.join(dir, "s.json")], { encoding: "utf8" });
+      expect(r.stderr).toMatch(/sampled heights/);
       expect(r.status).toBe(1);
       expect(fs.existsSync(path.join(dir, "s.json"))).toBe(false);
       expect(spawnSync(process.execPath, [SCRIPT, "nonsense"], { encoding: "utf8" }).status).toBe(2);
