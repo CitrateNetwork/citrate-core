@@ -150,7 +150,8 @@ impl Services {
                 "verificationGasLimit": "0x3e8",
                 "callGasLimit": "0x2710",
             }),
-            paymaster_data: "0x5150".into(),
+            // validUntil (6 bytes) | validAfter (6 bytes) | the rest, as the sponsor signs it.
+            paymaster_data: format!("0x{:012x}{:012x}5150", NOW + 600, 0),
             accepts_as: format!("0x{}", "42".repeat(32)),
         }
     }
@@ -2629,22 +2630,16 @@ fn an_ended_record_still_binds_inside_its_window_whatever_this_devices_clock_say
     assert_eq!(hex0x(&out.expect("prepared").op.nonce), number_text(5));
 }
 
-/// R3-1: a record whose approval end Core never read, or one far in the future, is let go by the
-/// network's time too: a day past the sponsor's longest validity after it was sent, and never
-/// later than a day past that again.
+/// R3-1, as tightened in round 4: a record whose approval end Core never read, or one later than
+/// the sponsor's longest validity, is given an end by the network's time at the first read that
+/// can read it (that time plus the sponsor's longest validity), and is let go a day past that.
+/// The time this device's clock gave the record at send plays no part.
 #[test]
 fn a_record_without_a_usable_approval_end_is_let_go_by_the_networks_time() {
     let m = member();
-    for (valid_until, release) in [
-        (
-            0,
-            NOW + MAX_SPONSOR_VALIDITY_SECS + VALIDITY_SLACK_SECS + DAY,
-        ),
-        (
-            u64::MAX,
-            NOW + MAX_SPONSOR_VALIDITY_SECS + VALIDITY_SLACK_SECS + 2 * DAY,
-        ),
-    ] {
+    let first_read = NOW + 60;
+    let release = first_read + MAX_SPONSOR_VALIDITY_SECS + VALIDITY_SLACK_SECS + DAY;
+    for valid_until in [0, u64::MAX] {
         let dir = scratch("r3-no-end");
         UnresolvedStore::in_dir(&dir)
             .put(Unresolved {
@@ -2655,12 +2650,15 @@ fn a_record_without_a_usable_approval_end_is_let_go_by_the_networks_time() {
                 to: a(&FRIEND),
                 value_wei: "1000".into(),
                 transfer: true,
-                sent_at_secs: NOW,
+                // This device's clock was a month behind when the call was sent.
+                sent_at_secs: NOW - 30 * DAY,
                 valid_until_secs: valid_until,
                 phase: SendPhase::NoAnswer,
                 settled: Some(EarlierOutcome::Lapsed),
             })
             .expect("put");
+        let (_, out) = attempt(&dir, &m, 2, Some(first_read), first_read);
+        assert!(out.is_err(), "let go at its first read");
         let (_, out) = attempt(&dir, &m, 2, Some(release - 1), release - 1);
         assert!(out.is_err(), "let go before its window ended");
         let (_, out) = attempt(&dir, &m, 2, Some(release), release);
@@ -2798,4 +2796,241 @@ fn an_inclusion_found_after_the_window_is_still_told_once() {
     // Told once: the next attempt goes on.
     let (_, out) = attempt(&dir, &m, 6, Some(later + 60), later + 60);
     assert!(out.is_ok(), "the inclusion was told more than once");
+}
+
+// ------------------------------------------------------------------ SEND-FIX3 (round 4, R4-1)
+
+/// A call whose answer was lost, sent while this device's clock read `device_now`, with a sponsor
+/// approval ending at `valid_until` by the network's time (`None`: an end Core cannot read).
+fn lost_at(
+    store: &UnresolvedStore,
+    m: &Member,
+    valid_until: Option<u64>,
+    device_now: u64,
+) -> Unresolved {
+    let mut c = sent_call();
+    c.account = m.account.clone();
+    c.op.sender = m.account.address;
+    let data = match valid_until {
+        Some(v) => {
+            let mut d = v.to_be_bytes()[2..].to_vec();
+            d.extend_from_slice(&[0u8; 6]);
+            d
+        }
+        None => vec![0u8; 4],
+    };
+    c.op.paymaster = Some(crate::lanes::l0::aa_userop::PaymasterFields {
+        address: [0x9a; 20],
+        verification_gas_limit: 1,
+        post_op_gas_limit: 0,
+        data,
+    });
+    send_prepared(
+        &bundler_of(&Services::new().losing("eth_sendUserOperation")),
+        &c,
+        &c.op,
+        store,
+        device_now,
+    )
+    .expect("unconfirmed");
+    store.list().expect("readable")[0].clone()
+}
+
+/// R4-1 (a): Core said an earlier call ended (by this device's clock, or by the bundler's
+/// "dropped") and it was included after all. When the member's first visit comes after the
+/// record's window, the record is not let go unread: the member is told an operation was
+/// included, once, and only then is a new send free.
+#[test]
+fn a_record_is_not_let_go_without_reading_its_nonce_first() {
+    for how in ["clock", "dropped"] {
+        for first_visit in [NOW + 2 * DAY, NOW + 30 * DAY] {
+            let dir = scratch("r4-wrong-verdict");
+            let m = member();
+            let store = UnresolvedStore::in_dir(&dir);
+            lost_call(&store, &m, 600);
+            if how == "clock" {
+                let chain = funded(&m);
+                chain.block_time.set(Some(NOW + 100));
+                let hold = hold_of(&store, &m, chain, &Services::new(), NOW + 4000);
+                assert_eq!(hold.settled[0].outcome, "lapsed");
+            } else {
+                let gone = Services::new().refusing(
+                    "eth_getUserOperationReceipt",
+                    -32004,
+                    "op_dropped: no longer in the mempool",
+                );
+                let chain = funded(&m);
+                chain.block_time.set(Some(NOW + 100));
+                assert!(status_with(&gone, &store, chain).is_ok());
+            }
+            assert!(store.list().expect("readable")[0]
+                .settled
+                .as_ref()
+                .is_some_and(|o| o.still_binds()));
+            // The earlier call was included (nonce 6). First visit after the window.
+            let (hold, out) = attempt(&dir, &m, 6, Some(first_visit), first_visit);
+            assert!(
+                hold.settled.iter().any(|s| s.outcome == "nonce-used"),
+                "the account read let the record go without saying an operation was included"
+            );
+            let e = out.expect_err("a new send went out with nothing said about the inclusion");
+            assert!(
+                e.message.contains("was included"),
+                "the refusal does not say an operation was included"
+            );
+            // Told once.
+            let (_, out) = attempt(&dir, &m, 6, Some(first_visit + 60), first_visit + 60);
+            assert!(out.is_ok(), "the inclusion was told more than once");
+        }
+    }
+}
+
+/// R4-1 (b): this device's clock was days behind when a call was sent and its answer was lost.
+/// The record still holds while the call can be included by the network's time, and a call that
+/// lands before the next attempt stops that attempt once.
+#[test]
+fn a_device_clock_behind_at_send_does_not_let_a_record_go_early() {
+    for end in [Some(NOW + 600), None] {
+        for behind in [3 * DAY, 30 * DAY] {
+            let dir = scratch("r4-behind");
+            let m = member();
+            lost_at(&UnresolvedStore::in_dir(&dir), &m, end, NOW - behind);
+            // 100 s after sending the call is still in the bundler's pool.
+            let store = UnresolvedStore::in_dir(&dir);
+            let chain = funded(&m);
+            chain.block_time.set(Some(NOW + 100));
+            let hold = hold_of(&store, &m, chain, &Services::new(), NOW - behind + 100);
+            assert!(
+                hold.unresolved.is_some(),
+                "a call that can still be included holds nothing"
+            );
+            assert_eq!(store.list().expect("readable").len(), 1);
+            // It lands; the member tries again.
+            let (_, out) = attempt(&dir, &m, 6, Some(NOW + 300), NOW - behind + 300);
+            let e = out.expect_err("a second send went out after the first one landed");
+            assert!(
+                e.message.contains("was included"),
+                "the refusal does not say an operation was included"
+            );
+        }
+    }
+}
+
+/// R4-1 (c): the first read after a record's window cannot read the nonce. The record stays and
+/// holds (Core cannot check), and the next read that can read it tells an inclusion once.
+#[test]
+fn an_unreadable_nonce_after_the_window_keeps_the_record() {
+    let dir = scratch("r4-nonce-down");
+    let m = member();
+    lost_call(&UnresolvedStore::in_dir(&dir), &m, 600);
+    let later = NOW + 2 * DAY;
+    let store = UnresolvedStore::in_dir(&dir);
+    let chain = funded(&m);
+    chain.nonce.set(6);
+    chain.block_time.set(Some(later));
+    chain.nonce_down.set(true);
+    let rpc = RpcClient::with_transport(chain);
+    let svc = Services::new();
+    let hold = account_hold(
+        &rpc,
+        &bundler_of(&svc),
+        &stack(),
+        &m.account.address,
+        &store,
+        later,
+    );
+    assert_eq!(
+        store.list().expect("readable").len(),
+        1,
+        "a record was let go without a nonce read"
+    );
+    assert!(hold.unresolved.as_ref().is_some_and(|v| !v.checked));
+    let e = settle_at(&store, &m, &rpc, &svc, later).expect_err("a new call went out unchecked");
+    assert!(e.message.contains("cannot check"));
+    // The next visit reads the nonce: told once, then free.
+    let (hold, out) = attempt(&dir, &m, 6, Some(later + 60), later + 60);
+    assert!(hold.settled.iter().any(|s| s.outcome == "nonce-used"));
+    assert!(out
+        .expect_err("the inclusion was not told")
+        .message
+        .contains("was included"));
+    let (_, out) = attempt(&dir, &m, 6, Some(later + 120), later + 120);
+    assert!(out.is_ok());
+}
+
+/// R4-1 low: an end Core cannot read and this device's clock far ahead at send, then set right.
+/// The record's end comes from the network's time at its first read, so it does not hold for
+/// months.
+#[test]
+fn an_unread_end_and_a_device_clock_ahead_do_not_hold_for_months() {
+    let dir = scratch("r4-ahead");
+    let m = member();
+    lost_at(&UnresolvedStore::in_dir(&dir), &m, None, NOW + 3650 * DAY);
+    let (hold, out) = attempt(&dir, &m, 5, Some(NOW + 700), NOW + 700);
+    assert!(hold.unresolved.is_some(), "it may still be included: it holds");
+    assert!(out.is_err());
+    for later in [2 * DAY, 90 * DAY] {
+        let (hold, out) = attempt(&dir, &m, 5, Some(NOW + later), NOW + later);
+        assert!(hold.unresolved.is_none(), "still held long after it could land");
+        assert_eq!(
+            hex0x(&out.expect("still refused long after it could land").op.nonce),
+            number_text(5)
+        );
+    }
+}
+
+/// R4-1 (fix 2): a sponsor approval whose end Core cannot check against the network's time is
+/// refused before anything is signed: no end, an end later than the network's time plus the
+/// sponsor's longest validity, or no readable network time.
+#[test]
+fn a_sponsor_approval_without_a_checkable_end_is_refused_before_signing() {
+    let m = member();
+    let longest = NOW + MAX_SPONSOR_VALIDITY_SECS + VALIDITY_SLACK_SECS;
+    let with_end = |end: u64| {
+        let mut svc = Services::new();
+        svc.paymaster_data = format!("0x{end:012x}{:012x}5150", 0);
+        svc
+    };
+    let mut no_end = Services::new();
+    no_end.paymaster_data = "0x5150".into();
+    for (svc, network) in [
+        (no_end, Some(NOW)),
+        (with_end(longest + 1), Some(NOW)),
+        (with_end(NOW + 600), None),
+    ] {
+        let chain = funded(&m);
+        chain.block_time.set(network);
+        let rpc = RpcClient::with_transport(chain);
+        let e = prepare_after(&[], &rpc, &svc, &m, FRIEND)
+            .expect_err("an approval Core cannot bound was accepted");
+        assert!(
+            e.message.contains("Nothing was signed or sent"),
+            "the refusal does not say nothing was signed"
+        );
+        assert_eq!(svc.count("eth_sendUserOperation"), 0);
+    }
+    let chain = funded(&m);
+    let rpc = RpcClient::with_transport(chain);
+    assert!(prepare_after(&[], &rpc, &with_end(longest), &m, FRIEND).is_ok());
+}
+
+/// R4-1 (mutation): the account read alone, with the nonce read and unused, lets a record go
+/// after its window; no prepare is needed.
+#[test]
+fn the_account_read_alone_lets_a_record_go_once_its_nonce_is_unused() {
+    let dir = scratch("r4-read-lets-go");
+    let m = member();
+    let store = UnresolvedStore::in_dir(&dir);
+    lost_call(&store, &m, 600);
+    store
+        .settle(HASH42, &EarlierOutcome::Lapsed)
+        .expect("settled");
+    let chain = funded(&m);
+    chain.block_time.set(Some(NOW + 2 * DAY));
+    let hold = hold_of(&store, &m, chain, &Services::new(), NOW + 2 * DAY);
+    assert_eq!(hold, AccountHold::default());
+    assert!(
+        store.list().expect("readable").is_empty(),
+        "the account read kept a record past its window with its nonce unused"
+    );
 }
