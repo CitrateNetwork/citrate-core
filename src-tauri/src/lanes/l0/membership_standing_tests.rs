@@ -610,36 +610,33 @@ fn identity_is_not_asked_for_any_other_refusal() {
 #[test]
 fn a_kyc_refused_mint_reads_as_the_members_own_reason_and_the_code_is_kept_aside() {
     let e = OpRefusal::Service(kyc_refused());
-    let (line, detail) = explain_mint_refusal(&e, || Facts {
+    let r = explain_mint_refusal(e, || Facts {
         kyc: Kyc::NoPerson,
         ..verified()
     });
-    assert!(line.contains("one person check"));
-    assert!(line.ends_with("Nothing was signed or sent."));
+    assert!(r.message.contains("one person check"));
+    assert!(r.message.ends_with("Nothing was signed or sent."));
     for raw in ["kyc_refused", "-32001", "sponsor:", "("] {
-        assert!(!line.contains(raw), "{raw} is in the sentence");
+        assert!(!r.message.contains(raw), "{raw} is in the sentence");
     }
-    assert_eq!(detail.as_deref(), Some("sponsor: -32001 kyc_refused"));
+    assert_eq!(r.detail.as_deref(), Some("sponsor: -32001 kyc_refused"));
 }
 
 #[test]
-fn a_mint_refusal_core_cannot_explain_is_the_one_line_it_was() {
-    // Standing unknown (an older identity): today's line, code in brackets, nothing kept aside.
+fn a_mint_refusal_core_cannot_explain_is_the_refusal_it_was() {
+    // Standing unknown (an older identity): the mint's own refusal (AR-L0-WP09x), sentence and
+    // details as the mint card already shows them.
     let e = OpRefusal::Service(kyc_refused());
-    let (line, detail) = explain_mint_refusal(&e, || Facts::UNREAD);
-    assert_eq!(
-        line,
-        format!("{}. Nothing was signed or sent.", e.explain())
-    );
-    assert_eq!(detail, None);
+    let r = explain_mint_refusal(e.clone(), || Facts::UNREAD);
+    assert_eq!(r, CallRefusal::from(e));
+    assert_eq!(r.detail.as_deref(), Some("sponsor: -32001 kyc_refused"));
     // Any other refusal: identity is not asked.
     let other = OpRefusal::Other("this mint needs too much gas".into());
-    let (line, detail) = explain_mint_refusal(&other, || panic!("identity was asked"));
+    let r = explain_mint_refusal(other, || panic!("identity was asked"));
     assert_eq!(
-        line,
-        "this mint needs too much gas. Nothing was signed or sent."
+        r,
+        CallRefusal::from("this mint needs too much gas. Nothing was signed or sent.")
     );
-    assert_eq!(detail, None);
 }
 
 // ------------------------------------------------------------------------------ the view

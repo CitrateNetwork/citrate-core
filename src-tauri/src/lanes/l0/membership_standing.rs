@@ -429,23 +429,12 @@ pub fn explain_call_refusal(r: CallRefusal, facts: impl FnOnce() -> Facts) -> Ca
     }
 }
 
-/// The membership mint's refusal as one line (the mint card has no details field). A KYC refusal
-/// whose standing Core knows is the member's own reason with no service code in it; the code is
-/// returned beside it for the standing view's details. Every other refusal is unchanged.
-pub fn explain_mint_refusal(
-    e: &OpRefusal,
-    facts: impl FnOnce() -> Facts,
-) -> (String, Option<String>) {
-    let detail = e.detail();
-    if is_kyc_refusal(detail.as_deref()) {
-        if let Some(sentence) = refusal_sentence(&facts()) {
-            return (sentence, detail);
-        }
-    }
-    (
-        format!("{}. Nothing was signed or sent.", e.explain()),
-        None,
-    )
+/// The membership mint's refusal as the mint card gets it (a sentence and a details field, as
+/// every member-account command answers since AR-L0-WP09x). A KYC refusal whose standing Core
+/// knows is the member's own reason with no service code in it; the sponsor's code stays in the
+/// details field. Every other refusal is [`CallRefusal::from`] the operation's refusal, unchanged.
+pub fn explain_mint_refusal(e: OpRefusal, facts: impl FnOnce() -> Facts) -> CallRefusal {
+    explain_call_refusal(CallRefusal::from(e), facts)
 }
 
 // ------------------------------------------------------------------------------ the view
@@ -511,10 +500,13 @@ pub fn call_refusal(app: &tauri::AppHandle, account: &[u8; 20], r: CallRefusal) 
 }
 
 /// [`explain_mint_refusal`] with the standing read from identity (`membership_pq_mint_prepare`).
-pub fn mint_refusal(app: &tauri::AppHandle, account: &[u8; 20], e: OpRefusal) -> String {
-    let (sentence, detail) = explain_mint_refusal(&e, || sponsor_facts(app, account));
-    remember_mint_detail(detail);
-    sentence
+/// The standing view keeps the sponsor's code only when the refusal was told as the member's own
+/// standing.
+pub fn mint_refusal(app: &tauri::AppHandle, account: &[u8; 20], e: OpRefusal) -> CallRefusal {
+    let generic = CallRefusal::from(e.clone());
+    let r = explain_mint_refusal(e, || sponsor_facts(app, account));
+    remember_mint_detail(if r != generic { r.detail.clone() } else { None });
+    r
 }
 
 /// This device's member account address, when the wallet is unlocked and a member key exists:

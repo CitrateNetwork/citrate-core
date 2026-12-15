@@ -1508,6 +1508,76 @@ pub fn account_hold<T: RpcTransport, P: JsonRpcPost>(
     out
 }
 
+// ------------------------------------------------------------------------------ the review
+
+/// Who asked for a call when it is the member, in the app.
+pub const MEMBER_ORIGIN: &str = "local-user";
+/// Who asked when the built-in agent proposed the call in a chat.
+pub const HERMES_ORIGIN: &str = "agent:hermes";
+/// Shown when the caller names anyone else: Core does not vouch for the name, and it never reads
+/// as the member.
+pub const UNKNOWN_ORIGIN: &str = "unknown requester";
+
+/// The origin the review and the ceremony show, from a closed list. The webview says who
+/// proposed the call (the member's own button, or the built-in agent's tool); any other text,
+/// however close, is [`UNKNOWN_ORIGIN`].
+pub fn call_origin(named: Option<&str>) -> &'static str {
+    match named {
+        None | Some(MEMBER_ORIGIN) => MEMBER_ORIGIN,
+        Some(HERMES_ORIGIN) => HERMES_ORIGIN,
+        Some(_) => UNKNOWN_ORIGIN,
+    }
+}
+
+/// What the member reads before approving a member-account call: the inner
+/// `execute(to, value, data)` as the transaction ceremony's own decoder reads it
+/// (`txdecode::decode_transaction`, the reviewed list of calls Core understands), never a
+/// summary of bytes it does not understand.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CallReview {
+    /// The decoded action (function and arguments where the decoder knows them), or
+    /// [`crate::ceremony::UNRECOGNIZED_ACTION`].
+    pub action: String,
+    /// The contract or account the call goes to.
+    pub destination: String,
+    /// The value sent with the call, decimal wei.
+    pub value_wei: String,
+    /// The call's 4-byte selector, when it has one.
+    pub selector: Option<String>,
+    /// The whole calldata (`0x` for a plain send), shown as it is when it cannot be decoded.
+    pub data: String,
+    /// The call cannot be decoded: approving needs the explicit raw acknowledgement.
+    pub requires_raw_ack: bool,
+    /// Who asked ([`call_origin`]).
+    pub origin: String,
+}
+
+/// The review of `req`, asked for by `origin`. A call the decoder does not understand (an
+/// unknown selector, a malformed one) is [`crate::ceremony::UNRECOGNIZED_ACTION`] and needs the
+/// raw acknowledgement, the rule the transaction ceremony applies to the same bytes.
+pub fn review_of(req: &CallRequest, origin: &str) -> CallReview {
+    let destination = hex0x(&req.to);
+    let data = hex0x(&req.data);
+    let tx = serde_json::json!({
+        "to": destination,
+        "value": format!("0x{:x}", req.value),
+        "data": data,
+    });
+    let action = crate::txdecode::decode_transaction(&tx.to_string())
+        .map(|(_, display)| display.action)
+        .unwrap_or_else(|| crate::ceremony::UNRECOGNIZED_ACTION.to_string());
+    CallReview {
+        requires_raw_ack: action == crate::ceremony::UNRECOGNIZED_ACTION,
+        action,
+        destination,
+        value_wei: req.value.to_string(),
+        selector: (req.data.len() >= 4).then(|| hex0x(&req.data[..4])),
+        data,
+        origin: origin.to_string(),
+    }
+}
+
 // ------------------------------------------------------------------------------ pending calls
 
 pub struct PendingCall {
@@ -1527,6 +1597,9 @@ pub struct PendingCall {
     /// The network's time this call's approval end was checked against at prepare
     /// ([`prepare_replacing_checked`]).
     checked_at_secs: u64,
+    /// The call could not be decoded for the member ([`review_of`]): it is sent only with the
+    /// explicit raw acknowledgement ([`take_acknowledged`]).
+    requires_raw_ack: bool,
 }
 
 static PENDING: Mutex<Option<HashMap<String, PendingCall>>> = Mutex::new(None);
@@ -1569,6 +1642,17 @@ fn take(id: &str) -> Result<PendingCall, String> {
             "this call waited too long for approval and expired; nothing was sent. Start again."
                 .into(),
         );
+    }
+    Ok(c)
+}
+
+/// [`take`], with the raw acknowledgement rule: a call that could not be decoded for the member
+/// is handed out only with `raw_ack`. Without it the prepared call is dropped, so it cannot be
+/// sent later either.
+fn take_acknowledged(id: &str, raw_ack: bool) -> Result<PendingCall, String> {
+    let c = take(id)?;
+    if c.requires_raw_ack && !raw_ack {
+        return Err("this call could not be decoded, and it was not acknowledged as raw data; nothing was sent. Start again.".into());
     }
     Ok(c)
 }
@@ -1797,6 +1881,8 @@ pub struct PqCallReady {
     pub user_op_hash: String,
     /// Seconds the member has to approve.
     pub expires_in_secs: u64,
+    /// The decoded call, or the raw one with `requiresRawAck` ([`review_of`]).
+    pub review: CallReview,
 }
 
 /// A sent call.
@@ -1837,7 +1923,7 @@ fn now_secs() -> u64 {
 }
 
 /// [`crate::blocking::off_main`] for a body that refuses with a [`CallRefusal`].
-async fn off_main_refusal<T, F>(f: F) -> Result<T, CallRefusal>
+pub(super) async fn off_main_refusal<T, F>(f: F) -> Result<T, CallRefusal>
 where
     T: Send + 'static,
     F: FnOnce() -> Result<T, CallRefusal> + Send + 'static,
@@ -1942,7 +2028,9 @@ pub async fn pq_call_account(app: tauri::AppHandle) -> Result<PqCallAccount, Str
 
 /// **pq_call_prepare**: check one call (`to`, `value_wei` decimal, `data` hex; empty data = a
 /// plain transfer) against the chain, build the sponsored UserOp from the member's PQAccount and
-/// open its `personal_sign` ceremony. Signs and sends nothing.
+/// open its `personal_sign` ceremony. Signs and sends nothing. The answer carries the call's
+/// review ([`review_of`]: decoded, or raw with the acknowledgement rule) and `origin` names who
+/// asked ([`call_origin`], a closed list).
 /// Data source: the active profile's `pqAccounts` and checked chain RPC (`eth_getCode` of the
 /// recipient and the account, `eth_getBalance`, `EntryPoint.getNonce`, `eth_gasPrice`), the FL
 /// payouts policy held by the ceremony state, the sponsor (`pm_getPaymasterStubData`,
@@ -1956,9 +2044,11 @@ pub async fn pq_call_prepare(
     to: String,
     value_wei: String,
     data: String,
+    origin: Option<String>,
 ) -> Result<PqCallReady, CallRefusal> {
     off_main_refusal(move || -> Result<PqCallReady, CallRefusal> {
         let req = parse_request(&to, &value_wei, &data)?;
+        let review = review_of(&req, call_origin(origin.as_deref()));
         let (stack, profile) = stack_profile()?;
         let rpc = super::membership_stark::chain_rpc(profile)?;
         let ceremony = ceremony_state(&app)?;
@@ -2003,7 +2093,7 @@ pub async fn pq_call_prepare(
         .map_err(|r| super::membership_standing::call_refusal(&app, &account.address, r))?;
 
         let view = ceremony.0.request(crate::ceremony::SignatureIntent {
-            origin: "local-user".to_string(),
+            origin: review.origin.clone(),
             kind: crate::ceremony::IntentKind::PersonalSign,
             chain_id: stack.chain_id,
             raw: hex0x(&prepared.hash),
@@ -2025,6 +2115,7 @@ pub async fn pq_call_prepare(
             max_cost_wei: prepared.max_cost_wei.to_string(),
             user_op_hash: hex0x(&prepared.hash),
             expires_in_secs: PENDING_TTL.as_secs(),
+            review: review.clone(),
         };
         hold(
             view.id,
@@ -2039,6 +2130,7 @@ pub async fn pq_call_prepare(
                 transfer: req.is_transfer(),
                 replaced: replaced.into_iter().map(|r| r.record).collect(),
                 checked_at_secs,
+                requires_raw_ack: review.requires_raw_ack,
             },
         )?;
         Ok(ready)
@@ -2052,6 +2144,8 @@ pub async fn pq_call_prepare(
 /// the prepared op's hash.
 /// A send with no readable answer is reported as sent but not `confirmed` and recorded as
 /// unresolved (see the module notes); only a refusal the bundler answered is an error.
+/// A call that could not be decoded for the member (`PqCallReady.review.requiresRawAck`) is sent
+/// only with `raw_ack: true`; without it the prepared call is dropped and nothing is sent.
 /// Data source: the prepared call held in memory under `ceremony_id`, the sealed member key, and
 /// the bundler's `eth_sendUserOperation` answer; writes Core's `pq_call/unresolved.json`.
 #[tauri::command]
@@ -2059,9 +2153,12 @@ pub async fn pq_call_submit(
     app: tauri::AppHandle,
     ceremony_id: String,
     sig_hex: String,
+    raw_ack: Option<bool>,
 ) -> Result<PqCallSent, CallRefusal> {
     off_main_refusal(move || -> Result<PqCallSent, CallRefusal> {
-        let c = take(&ceremony_id)?;
+        // The member key signs and the call is sent only past this: an undecodable call needs
+        // the explicit raw acknowledgement, bound to this ceremony id.
+        let c = take_acknowledged(&ceremony_id, raw_ack == Some(true))?;
         let wallet_sig = hex::decode(sig_hex.trim_start_matches("0x"))
             .map_err(|_| "the wallet signature is not hex; nothing was sent".to_string())?;
         let key = with_keys(&app, |s| s.open())?.ok_or_else(|| {
