@@ -261,6 +261,11 @@ pub(crate) fn install_from_app<R: Runtime>(app: &AppHandle<R>) {
         crate::lanes::l3::agent_tools::call_l3_tool(&app3, call.agent, tool, args)
     });
     let gw = McpGateway::new(core.clone(), node_on.clone());
+    // L1-WP26a: the member's connector tools, served to every published session.
+    let gw = match super::connector_app::install(wry) {
+        Some(connectors) => gw.with_connectors(connectors),
+        None => gw,
+    };
     // ACP-061 (A61-3b): a chat tool call reaches the webview as a `core_tool_call` event in the
     // published session's own ACP event log (read with the agent's events).
     gw.chat_tools()
