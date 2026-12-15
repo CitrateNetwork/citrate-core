@@ -26,6 +26,9 @@ export const FLAG_ROWS: readonly FlagRow[] = [
   { id: "NET_CONNECT_CHOICE", lane: "L7", default: true, signoff: "none" },
   { id: "SENSITIVE_GC", lane: "L3", default: true, signoff: "none" },
   { id: "ACP_CHAT", lane: "L1", default: true, signoff: "required" },
+  { id: "HERMES_ACP_PARITY", lane: "L1", default: false, signoff: "required" },
+  { id: "MARKETPLACE_INSTALL", lane: "L6", default: false, signoff: "none" },
+  { id: "WEBHOOKS", lane: "L6", default: true, signoff: "none" },
 ];
 
 /** Each flag's value in this build. */
@@ -40,6 +43,9 @@ export const FLAGS = {
   NET_CONNECT_CHOICE: true,
   SENSITIVE_GC: true,
   ACP_CHAT: true,
+  HERMES_ACP_PARITY: false,
+  MARKETPLACE_INSTALL: false,
+  WEBHOOKS: true,
 } as const;
 
 export type FlagId = keyof typeof FLAGS;
