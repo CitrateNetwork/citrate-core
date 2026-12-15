@@ -126,6 +126,8 @@ beforeEach(() => {
     calls.push("claim");
     return "kept";
   });
+  // A one-time status answer a test queued and the code did not read is dropped, not handed on.
+  statusMock.mockReset();
   statusMock.mockImplementation(async () => ({ signedIn: false }));
   forgetGroupHistoryClaim();
   signOutErase.set({ groupHistory: null, removedOnRetry: false });
