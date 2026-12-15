@@ -39,7 +39,7 @@ use std::path::PathBuf;
 use std::sync::Mutex;
 use zeroize::{Zeroize, Zeroizing};
 
-use super::aa_client::{AaClient, AaStack, JsonRpcPost, SponsorContext};
+use super::aa_client::{AaClient, AaError, AaStack, JsonRpcPost, SponsorContext};
 use super::aa_userop::{PaymasterFields, UserOp};
 use crate::custody::Keyring;
 use crate::hermes_history::{open_in, seal_in, KeyGen, KeySet, SealDomain};
@@ -439,6 +439,74 @@ fn grouped(v: u128) -> String {
     out
 }
 
+/// What an operation does, for the sentences that name it (SEND-FIX B7: a send is not "this mint").
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum OpKind {
+    /// The membership mint.
+    Mint,
+    /// A plain SALT transfer (`execute(to, value, "")`).
+    Send,
+    /// A contract call.
+    Call,
+}
+
+impl OpKind {
+    /// The word the member reads: "this mint", "this send", "this call".
+    pub fn noun(self) -> &'static str {
+        match self {
+            OpKind::Mint => "mint",
+            OpKind::Send => "send",
+            OpKind::Call => "call",
+        }
+    }
+}
+
+/// Why an operation could not be built: a service's answer (kept whole, so the caller can show the
+/// plain sentence and keep the code for diagnostics) or Core's own sentence.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum OpRefusal {
+    Service(AaError),
+    Other(String),
+}
+
+impl OpRefusal {
+    /// The member's sentence, with no service code in it.
+    pub fn plain(&self) -> String {
+        match self {
+            OpRefusal::Service(e) => e.plain(),
+            OpRefusal::Other(s) => s.clone(),
+        }
+    }
+
+    /// The service's own code and text, when a service answered.
+    pub fn detail(&self) -> Option<String> {
+        match self {
+            OpRefusal::Service(e) => Some(e.detail()),
+            OpRefusal::Other(_) => None,
+        }
+    }
+
+    /// Sentence and code in one line (a surface with no details field: the mint card).
+    pub fn explain(&self) -> String {
+        match self {
+            OpRefusal::Service(e) => e.explain(),
+            OpRefusal::Other(s) => s.clone(),
+        }
+    }
+}
+
+impl From<String> for OpRefusal {
+    fn from(s: String) -> Self {
+        OpRefusal::Other(s)
+    }
+}
+
+impl From<AaError> for OpRefusal {
+    fn from(e: AaError) -> Self {
+        OpRefusal::Service(e)
+    }
+}
+
 /// The declared (verification, call, pre-verification) limits for the bundler's estimate plus
 /// `paymaster_gas` (paymaster verification + postOp), within [`MAX_OP_GAS`]. The margins
 /// (+30 % / +20 % / +10 %) apply in full when they fit; otherwise the headroom over the bare
@@ -446,6 +514,7 @@ fn grouped(v: u128) -> String {
 /// to call, then to verification, and no limit drops below its estimate. A bare estimate already
 /// over the cap is refused: the sponsor would not pay for it.
 pub fn clamp_to_op_cap(
+    kind: OpKind,
     verification: u128,
     call: u128,
     pre_verification: u128,
@@ -457,7 +526,8 @@ pub fn clamp_to_op_cap(
         .saturating_add(paymaster_gas);
     if bare > MAX_OP_GAS {
         return Err(format!(
-            "this mint needs {} gas, more than the {} Citrate's sponsor pays for one operation; nothing was signed or sent",
+            "this {} needs {} gas, more than the {} Citrate's sponsor pays for one operation; nothing was signed or sent",
+            kind.noun(),
             grouped(bare),
             grouped(MAX_OP_GAS)
         ));
@@ -526,9 +596,8 @@ pub struct PreparedOp {
     pub max_cost_wei: u128,
 }
 
-/// Build the op for one call from the member's account: account state and fees from the chain,
-/// the sponsor's stub, the bundler's estimate (plus margins), then the sponsor's signed fields.
-/// Nothing is signed by the member here.
+/// [`prepare_op`] for the membership mint, with a refusal as one line (sentence and service code:
+/// the mint card has no details field).
 pub fn prepare_sponsored_op<T: RpcTransport, P: JsonRpcPost>(
     rpc: &RpcClient<T>,
     sponsor: &AaClient<P>,
@@ -538,6 +607,33 @@ pub fn prepare_sponsored_op<T: RpcTransport, P: JsonRpcPost>(
     public_key: &[u8; PUBLIC_KEY_LEN],
     call_data: Vec<u8>,
 ) -> Result<PreparedOp, String> {
+    prepare_op(
+        OpKind::Mint,
+        rpc,
+        sponsor,
+        bundler,
+        stack,
+        account,
+        public_key,
+        call_data,
+    )
+    .map_err(|e| e.explain())
+}
+
+/// Build the op for one call from the member's account: account state and fees from the chain,
+/// the sponsor's stub, the bundler's estimate (plus margins), then the sponsor's signed fields.
+/// Nothing is signed by the member here. `kind` names the operation in Core's own refusals.
+#[allow(clippy::too_many_arguments)]
+pub fn prepare_op<T: RpcTransport, P: JsonRpcPost>(
+    kind: OpKind,
+    rpc: &RpcClient<T>,
+    sponsor: &AaClient<P>,
+    bundler: &AaClient<P>,
+    stack: &AaStack,
+    account: &MemberAccount,
+    public_key: &[u8; PUBLIC_KEY_LEN],
+    call_data: Vec<u8>,
+) -> Result<PreparedOp, OpRefusal> {
     let deployed = is_deployed(rpc, stack, &account.address)?;
     let nonce = entry_point_nonce(rpc, stack, &account.address)?;
     let gas_price = u128::from(
@@ -576,21 +672,18 @@ pub fn prepare_sponsored_op<T: RpcTransport, P: JsonRpcPost>(
     op.check().map_err(|e| e.to_string())?;
 
     // 1. The sponsor's layout (nothing signed), 2. the bundler's estimate with it.
-    let layout = sponsor
-        .paymaster_estimate_fields(&op, stack, &ctx)
-        .map_err(|e| e.explain())?;
+    let layout = sponsor.paymaster_estimate_fields(&op, stack, &ctx)?;
     op.paymaster = Some(layout.paymaster);
     // A deployed account sends its creation proof to the gate (CREATION_HEADER): its memo of an
     // earlier proof lapses after 30 days unused, and a block-0 account never had one.
     let creation = deployed.then_some(account.factory_data.as_slice());
-    let est = bundler
-        .estimate_gas_for(&op, stack, creation)
-        .map_err(|e| e.explain())?;
+    let est = bundler.estimate_gas_for(&op, stack, creation)?;
     if let (Some(pm), Some(v)) = (op.paymaster.as_mut(), est.paymaster_verification_gas_limit) {
         pm.verification_gas_limit = pm.verification_gas_limit.max(v);
     }
     // Margins over the estimate, within the sponsor's per-op cap (refused up front when over).
     let (v, c, p) = clamp_to_op_cap(
+        kind,
         est.verification_gas_limit,
         est.call_gas_limit,
         est.pre_verification_gas
@@ -602,9 +695,7 @@ pub fn prepare_sponsored_op<T: RpcTransport, P: JsonRpcPost>(
     op.pre_verification_gas = p;
 
     // 3. The sponsor signs exactly these limits (its digest covers them).
-    let signed = sponsor
-        .paymaster_data(&op, stack, &ctx)
-        .map_err(|e| e.explain())?;
+    let signed = sponsor.paymaster_data(&op, stack, &ctx)?;
     op.paymaster = Some(signed.paymaster);
     op.signature = Vec::new();
     op.check().map_err(|e| e.to_string())?;
@@ -619,11 +710,12 @@ pub fn prepare_sponsored_op<T: RpcTransport, P: JsonRpcPost>(
         .saturating_add(pm.post_op_gas_limit)
         .saturating_add(op.pre_verification_gas);
     if gas > MAX_OP_GAS {
-        return Err(format!(
-            "the sponsor's paymaster limits take this mint to {} gas, over the {} per-operation cap; nothing was signed or sent",
+        return Err(OpRefusal::Other(format!(
+            "the sponsor's paymaster limits take this {} to {} gas, over the {} per-operation cap; nothing was signed or sent",
+            kind.noun(),
             grouped(gas),
             grouped(MAX_OP_GAS)
-        ));
+        )));
     }
     let max_cost_wei = gas.saturating_mul(op.max_fee_per_gas);
     let hash = op_hash(&op, stack);
