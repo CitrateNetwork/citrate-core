@@ -447,6 +447,22 @@ fn run_prepare_with(
     Vec<(String, Value)>,
     MemberAccount,
 ) {
+    run_prepare_call(
+        code,
+        estimate,
+        execute_calldata(&[0xb7; 20], 0, &[0x0c, 0x8e, 0x0e, 0x23]),
+    )
+}
+
+fn run_prepare_call(
+    code: Vec<u8>,
+    estimate: Value,
+    call_data: Vec<u8>,
+) -> (
+    Result<PreparedOp, String>,
+    Vec<(String, Value)>,
+    MemberAccount,
+) {
     let stack = test_stack();
     let key = PqKey::generate();
     let acct = member_account(&stack, key.public_key_hash(), [0x77; 20]).expect("account");
@@ -462,15 +478,17 @@ fn run_prepare_with(
     };
     let sponsor = AaClient::new(&svc, stack.sponsor_url.clone(), Service::Sponsor);
     let bundler = AaClient::new(&svc, stack.bundler_url.clone(), Service::Bundler);
-    let out = prepare_sponsored_op(
+    let out = prepare_op(
+        OpKind::Mint,
         &rpc,
         &sponsor,
         &bundler,
         &stack,
         &acct,
         key.public_key(),
-        execute_calldata(&[0xb7; 20], 0, &[0x0c, 0x8e, 0x0e, 0x23]),
-    );
+        call_data,
+    )
+    .map_err(|e| e.plain());
     let seen = svc.seen.borrow().clone();
     (out, seen, acct)
 }
@@ -607,55 +625,143 @@ fn the_identity_binding_signature_is_the_accounts_erc1271_form() {
 // ------------------------------------------------------------------------------ the per-op gas cap
 
 // LEAD DECISION 2026-12-10 (REVIEWER-C3 on #1645 @d1b7e090): the sponsor and the gate refuse a
-// sponsored op whose verification + call + pre-verification + paymaster gas exceeds 24,000,000.
-// Core keeps its margins but never declares more than the cap, and refuses up front when the bare
-// estimate is already over it. Numbers from the STARK-SOAK rehearsal (host 2 ss-rehearsal
-// mint-pass): actualGasUsed 19,973,680, about 11M of it pre-verification (632 KB of calldata).
+// sponsored op whose verification + call + pre-verification + paymaster gas exceeds the cap.
+// Core keeps its margins but never declares more than the cap, and refuses up front when the
+// least it could declare is already over it. 0.6.2 (lead default 2026-12-14): the cap is
+// 28,000,000 in Core, the sponsor and the gate, under the bundler's 29,000,000 bundle limit and
+// the network's 30,000,000 block ceiling; a membership mint declares 24.9M to 25.2M bare.
 
 const PM_GAS: u128 = 200_000;
 
 #[test]
 fn the_per_op_gas_cap_is_the_sponsors() {
-    assert_eq!(MAX_OP_GAS, 24_000_000);
+    assert_eq!(MAX_OP_GAS, 28_000_000);
+}
+
+#[test]
+fn one_operation_fits_one_bundle_and_one_bundle_fits_one_block() {
+    assert_eq!(BUNDLE_GAS_LIMIT, 29_000_000);
+    assert_eq!(BLOCK_GAS_CEILING, 30_000_000);
+    const { assert!(MAX_OP_GAS < BUNDLE_GAS_LIMIT) };
+    const { assert!(BUNDLE_GAS_LIMIT < BLOCK_GAS_CEILING) };
+    // The cap has one definition: nothing else in the member-account code spells the figure.
+    for src in [
+        include_str!("pq_member_account.rs"),
+        include_str!("pq_call.rs"),
+        include_str!("membership_pq_mint.rs"),
+        include_str!("aa_client.rs"),
+    ] {
+        assert!(
+            src.matches(&["28_000", "_000"].concat()).count() <= 1,
+            "the cap is written out more than once"
+        );
+        assert!(!src.contains(&["24_000", "_000"].concat()), "the old cap");
+    }
+}
+
+#[test]
+fn intrinsic_gas_is_the_transaction_base_plus_the_call_datas_bytes() {
+    assert_eq!(intrinsic_gas(&[]), 21_000);
+    assert_eq!(intrinsic_gas(&[0, 1, 0, 0xff]), 21_000 + 4 + 16 + 4 + 16);
+    let call = execute_calldata(&[0xb7; 20], 0, &[0x0c, 0x8e, 0x0e, 0x23]);
+    assert_eq!(
+        intrinsic_gas(&call),
+        21_000 + u128::from(calldata_gas(&call))
+    );
 }
 
 #[test]
 fn realistic_estimates_under_the_cap_keep_their_full_margins() {
     // C3's realistic estimate: pre-verification 10.2M, call 7M, verification 2M.
     let (v, c, p) =
-        clamp_to_op_cap(OpKind::Mint, 2_000_000, 7_000_000, 10_200_000, PM_GAS).expect("fits");
+        clamp_to_op_cap(OpKind::Mint, 2_000_000, 7_000_000, 10_200_000, PM_GAS, 0).expect("fits");
     assert_eq!((v, c, p), (2_600_000, 8_400_000, 11_220_000));
     assert!(v + c + p + PM_GAS <= MAX_OP_GAS);
+    // A small estimate keeps its percentage margin (the fixed headroom is a floor, not an extra).
+    let (v, c, p) = clamp_to_op_cap(OpKind::Send, 1_000, 10_000, 100, 0, 0).expect("fits");
+    assert_eq!((v, c, p), (1_300, 12_000, 110));
 }
 
 #[test]
 fn rehearsal_sized_estimates_are_clamped_to_the_cap_never_below_the_estimate() {
-    // At least the rehearsal's 19.97M used: pre-verification 11M, call 7.5M, verification 2.5M.
-    // Full margins would declare 24.55M; the headroom goes to pre-verification, then call, then
-    // verification.
-    let (ev, ec, ep) = (2_500_000u128, 7_500_000u128, 11_000_000u128);
-    let (v, c, p) = clamp_to_op_cap(OpKind::Mint, ev, ec, ep, PM_GAS).expect("clamped");
+    // A mint-sized estimate: pre-verification 11M, call 10.5M, verification 2.5M. Full margins
+    // would declare 28.15M; the room goes to pre-verification, then call, then verification.
+    let (ev, ec, ep) = (2_500_000u128, 10_500_000u128, 11_000_000u128);
+    let (v, c, p) = clamp_to_op_cap(OpKind::Mint, ev, ec, ep, PM_GAS, 0).expect("clamped");
     assert_eq!(v + c + p + PM_GAS, MAX_OP_GAS, "the whole cap, no more");
     assert!(
         v >= ev && c >= ec && p >= ep,
         "never below the bare estimate"
     );
     assert_eq!(p, 12_100_000, "pre-verification keeps its full +10 %");
-    assert_eq!(c, 9_000_000, "call keeps its full +20 %");
-    assert_eq!(v, 2_700_000, "verification gets what is left");
+    assert_eq!(c, 12_600_000, "call keeps its full +20 %");
+    assert_eq!(v, 3_100_000, "verification gets what is left");
 }
 
 #[test]
 fn a_bare_estimate_over_the_cap_is_refused_up_front() {
-    let e =
-        clamp_to_op_cap(OpKind::Mint, 3_000_000, 9_000_000, 11_500_000, 600_000).expect_err("over");
-    assert!(e.contains("24,000,000"), "{e}");
-    assert!(e.contains("24,100,000"), "{e}");
+    let e = clamp_to_op_cap(OpKind::Mint, 3_000_000, 13_000_000, 11_500_000, 600_000, 0)
+        .expect_err("over");
+    assert!(e.contains("28,000,000"), "{e}");
+    // The least it could declare: the estimate plus verification's 100,000 headroom.
+    assert!(e.contains("28,200,000"), "{e}");
     assert!(e.contains("nothing was signed or sent"), "{e}");
-    // Exactly at the cap with no margin left is still sendable.
-    let (v, c, p) = clamp_to_op_cap(OpKind::Mint, 2_000_000, 9_000_000, 12_800_000, PM_GAS)
+    // Exactly at the cap with only verification's headroom is still sendable.
+    let (v, c, p) = clamp_to_op_cap(OpKind::Mint, 2_000_000, 12_900_000, 12_800_000, PM_GAS, 0)
         .expect("at the cap");
-    assert_eq!((v, c, p), (2_000_000, 9_000_000, 12_800_000));
+    assert_eq!((v, c, p), (2_100_000, 12_900_000, 12_800_000));
+    // One gas more is refused.
+    assert!(clamp_to_op_cap(OpKind::Mint, 2_000_000, 12_900_001, 12_800_000, PM_GAS, 0).is_err());
+}
+
+#[test]
+fn verification_keeps_its_headroom_before_any_other_margin() {
+    // Room for 150,000 over the bare estimate: verification's 100,000 comes first, and
+    // pre-verification gets the rest.
+    let (v, c, p) =
+        clamp_to_op_cap(OpKind::Mint, 2_000_000, 12_850_000, 12_800_000, PM_GAS, 0).expect("fits");
+    assert_eq!((v, c, p), (2_100_000, 12_850_000, 12_850_000));
+}
+
+#[test]
+fn the_call_declares_its_figure_less_the_call_datas_own_cost_when_the_whole_does_not_fit() {
+    // The call figure 13M holds 9M of call data cost that pre-verification already pays.
+    let (ev, ec, ep, pm, call_data_gas) = (
+        3_000_000u128,
+        13_000_000u128,
+        11_500_000u128,
+        600_000u128,
+        9_000_000u128,
+    );
+    let (v, c, p) = clamp_to_op_cap(OpKind::Mint, ev, ec, ep, pm, call_data_gas).expect("fits");
+    assert_eq!(p, 12_650_000, "pre-verification keeps its full +10 %");
+    assert_eq!(v, 3_100_000, "verification keeps its headroom");
+    assert_eq!(c, 11_650_000, "the call gets the rest of the cap");
+    assert!(
+        c >= ec - call_data_gas,
+        "never below its figure less the call data"
+    );
+    assert_eq!(v + c + p + pm, MAX_OP_GAS);
+    // When everything fits, the same call data cost changes nothing: full margins.
+    let small = clamp_to_op_cap(OpKind::Send, 1_000_000, 100_000, 60_000, PM_GAS, 22_000);
+    assert_eq!(small.expect("fits"), (1_300_000, 120_000, 66_000));
+}
+
+#[test]
+fn a_call_figure_that_does_not_fit_without_its_call_data_cost_is_refused() {
+    // A proof-sized call from an account that already has code: the figure is the node's buffer
+    // over call data cost AND execution. Less the call data cost it is still over the cap.
+    let e = clamp_to_op_cap(
+        OpKind::Mint,
+        2_200_000,
+        34_200_000,
+        10_600_000,
+        PM_GAS,
+        10_100_000,
+    )
+    .expect_err("over");
+    assert!(e.contains("this mint needs 37,200,000 gas"), "{e}");
+    assert!(e.contains("28,000,000"), "{e}");
 }
 
 fn hex_q(v: u128) -> String {
@@ -667,7 +773,7 @@ fn a_rehearsal_sized_mint_is_sponsored_within_the_cap() {
     let est = json!({
         "preVerificationGas": hex_q(11_000_000),
         "verificationGasLimit": hex_q(2_500_000),
-        "callGasLimit": hex_q(7_500_000),
+        "callGasLimit": hex_q(10_500_000),
     });
     let (out, seen, _) = run_prepare_with(vec![], est);
     let p = out.expect("prepared");
@@ -694,11 +800,11 @@ fn a_mint_over_the_cap_is_refused_before_the_sponsor_signs() {
     let est = json!({
         "preVerificationGas": hex_q(12_000_000),
         "verificationGasLimit": hex_q(3_000_000),
-        "callGasLimit": hex_q(9_000_000),
+        "callGasLimit": hex_q(13_000_000),
     });
     let (out, seen, _) = run_prepare_with(vec![], est);
     let e = out.expect_err("over the cap");
-    assert!(e.contains("24,000,000"), "{e}");
+    assert!(e.contains("28,000,000"), "{e}");
     let methods: Vec<&str> = seen
         .iter()
         .map(|(_, r)| r["method"].as_str().unwrap_or_default())
@@ -706,6 +812,59 @@ fn a_mint_over_the_cap_is_refused_before_the_sponsor_signs() {
     assert!(
         !methods.contains(&"pm_getPaymasterData"),
         "the sponsor was not asked to sign: {methods:?}"
+    );
+}
+
+// ------------------------------------------------------------------------------ a proof-sized first operation (0.6.2)
+//
+// The membership mint is a member's first operation and carries a proof of about 630 KB. For an
+// account with no code yet the bundler's call figure is the node's estimate of sending the call
+// data to an address with no code: the node's buffer (twice) over the call data's own cost, with
+// no execution in it. The call data's cost is already paid by pre-verification gas.
+
+/// `execute(mint, 0, <a proof of 630,000 non-zero bytes>)`.
+fn proof_sized_call() -> Vec<u8> {
+    let proof: Vec<u8> = (0..630_000u32).map(|i| (i % 251) as u8 + 1).collect();
+    execute_calldata(&[0xb7; 20], 0, &proof)
+}
+
+#[test]
+fn a_first_mint_whose_call_figure_is_only_call_data_cost_is_prepared_within_the_cap() {
+    let call_data = proof_sized_call();
+    let intrinsic = 21_000 + u128::from(calldata_gas(&call_data));
+    let (est_v, est_c, est_p) = (2_200_000u128, 2 * intrinsic, 10_600_000u128);
+    let est = json!({
+        "preVerificationGas": hex_q(est_p),
+        "verificationGasLimit": hex_q(est_v),
+        "callGasLimit": hex_q(est_c),
+    });
+    let (out, _, _) = run_prepare_call(vec![], est, call_data);
+    let p = out.expect("prepared");
+    assert!(p.deploying);
+    let pm = p.op.paymaster.as_ref().expect("paymaster");
+    let total = p.op.verification_gas_limit
+        + p.op.call_gas_limit
+        + p.op.pre_verification_gas
+        + pm.verification_gas_limit
+        + pm.post_op_gas_limit;
+    assert!(total <= MAX_OP_GAS, "declared {total}");
+    // The call keeps its figure less the call data's own cost, and never the doubled figure.
+    assert!(
+        p.op.call_gas_limit >= est_c - intrinsic,
+        "call {}",
+        p.op.call_gas_limit
+    );
+    assert!(p.op.call_gas_limit < est_c, "call {}", p.op.call_gas_limit);
+    // Pre-verification keeps its full margin; verification keeps headroom over the estimate.
+    assert!(
+        p.op.pre_verification_gas >= est_p + est_p / 10,
+        "pre-verification {}",
+        p.op.pre_verification_gas
+    );
+    assert!(
+        p.op.verification_gas_limit >= est_v + 100_000,
+        "verification {}",
+        p.op.verification_gas_limit
     );
 }
 
@@ -840,7 +999,8 @@ fn the_gas_cap_refusal_names_the_operation_it_refuses() {
         (OpKind::Send, "this send needs"),
         (OpKind::Call, "this call needs"),
     ] {
-        let e = clamp_to_op_cap(kind, 3_000_000, 9_000_000, 11_500_000, 600_000).expect_err("over");
+        let e =
+            clamp_to_op_cap(kind, 3_000_000, 13_000_000, 11_500_000, 600_000, 0).expect_err("over");
         assert!(e.contains(word), "{e}");
         if kind != OpKind::Mint {
             assert!(!e.contains("mint"), "{e}");

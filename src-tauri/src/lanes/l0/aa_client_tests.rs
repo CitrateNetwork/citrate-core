@@ -912,3 +912,164 @@ fn only_the_two_reason_words_are_a_refusal_and_op_unknown_is_named() {
         .refused_after_send()
         .is_some_and(|r| r.dropped));
 }
+
+// ------------------------------------------------------------------ no receipt, with a word (0.6.2)
+
+/// citrate-bundler's answer for an operation with no receipt: JSON-RPC error -32004 whose message
+/// starts with one word (`CitrateOps.ts`, `citrateNoReceiptAnswer`).
+fn no_receipt(word: &str, text: &str, dropped: bool, known: bool) -> Result<(u16, Value), String> {
+    rpc_err(
+        200,
+        -32004,
+        &format!("{word}: {text}"),
+        Some(json!({
+            "userOpHash": format!("0x{}", "ab".repeat(32)),
+            "reason": if known { text } else { word },
+            "dropped": dropped,
+            "failures": 1,
+            "known": known,
+        })),
+    )
+}
+
+fn standing_of(answer: Result<(u16, Value), String>) -> Result<OpStanding, AaError> {
+    let pb = Playback::new(vec![answer]);
+    AaClient::bundler(&pb, &stack()).standing(&[0xab; 32])
+}
+
+/// An older bundler answers `null` for every operation that has no receipt: that still means
+/// "waiting", and a receipt is still a receipt.
+#[test]
+fn a_null_receipt_is_still_waiting_and_a_receipt_is_still_included() {
+    assert_eq!(standing_of(ok(1, Value::Null)), Ok(OpStanding::Waiting));
+    let included = standing_of(ok(
+        1,
+        json!({
+            "userOpHash": format!("0x{}", "ab".repeat(32)),
+            "success": false,
+            "actualGasCost": "0x1",
+            "receipt": {
+                "transactionHash": format!("0x{}", "cd".repeat(32)),
+                "blockNumber": "0x1f4",
+            },
+        }),
+    ));
+    assert!(
+        matches!(&included, Ok(OpStanding::Included(r)) if !r.success && r.block_number == 500),
+        "{included:?}"
+    );
+}
+
+/// "No record" is not a refusal and not an outcome: the bundler keeps its record in memory, so
+/// after a restart it answers this for an operation that can still be included.
+#[test]
+fn a_bundler_with_no_record_of_the_operation_is_neither_a_refusal_nor_an_outcome() {
+    let s = standing_of(no_receipt(
+        "op_unknown",
+        "this bundler has no record of the operation",
+        false,
+        false,
+    ))
+    .expect("not an error");
+    let OpStanding::NoRecord { detail } = &s else {
+        panic!("{s:?}");
+    };
+    assert!(
+        detail.contains("-32004") && detail.contains("op_unknown"),
+        "{detail}"
+    );
+}
+
+#[test]
+fn a_refused_send_that_the_bundler_tries_again_is_not_final() {
+    let s = standing_of(no_receipt(
+        "bundle_refused",
+        "the EntryPoint refused the operation: AA25 invalid account nonce",
+        false,
+        true,
+    ))
+    .expect("not an error");
+    let OpStanding::SendRefused { cause, detail } = &s else {
+        panic!("{s:?}");
+    };
+    assert!(detail.contains("AA25"), "{detail}");
+    assert!(
+        !cause.contains("AA25") && !cause.contains("32004"),
+        "{cause}"
+    );
+}
+
+/// A dropped operation is final, and its cause is a sentence: the service's own words (and any
+/// code in them) are the detail.
+#[test]
+fn a_dropped_operation_is_final_and_its_cause_is_a_plain_sentence() {
+    let cases = [
+        (
+            "no longer valid at bundling: the sponsor approval ended (the last send was refused: internal error: gas limit)",
+            "approval",
+        ),
+        (
+            "the operation is no longer in the mempool (it stopped being valid, or a newer one replaced it)",
+            "replaced",
+        ),
+        (
+            "the EntryPoint refused the operation: AA33 reverted 0x08c379a0",
+            "entry point",
+        ),
+        ("some words this version has never seen -32000 0xdead", "did not accept"),
+    ];
+    let mut causes = vec![];
+    for (text, expect) in cases {
+        let s = standing_of(no_receipt("op_dropped", text, true, true)).expect("not an error");
+        let OpStanding::Dropped { cause, detail } = &s else {
+            panic!("{s:?}");
+        };
+        assert!(cause.contains(expect), "{text}: {cause}");
+        assert!(
+            detail.contains(text.split(':').next().unwrap_or(text)),
+            "{detail}"
+        );
+        for raw in ["AA", "0x", "-32", "op_dropped", "mempool"] {
+            assert!(!cause.contains(raw), "{raw} in the member's words: {cause}");
+        }
+        causes.push(*cause);
+    }
+    causes.dedup();
+    assert_eq!(causes.len(), 4, "each case has its own sentence");
+}
+
+/// A word this version does not know under the same code: not final, no cause claimed.
+#[test]
+fn an_unknown_no_receipt_word_claims_nothing() {
+    let s =
+        standing_of(no_receipt("op_parked", "held for later", false, true)).expect("not an error");
+    let OpStanding::Unexplained { detail } = &s else {
+        panic!("{s:?}");
+    };
+    assert!(detail.contains("op_parked"), "{detail}");
+}
+
+/// Only the bundler's -32004 is read this way: any other failure of the read stays a failure.
+#[test]
+fn other_receipt_failures_stay_failures() {
+    for answer in [
+        rpc_err(
+            200,
+            -32603,
+            "internal error: op_dropped: not this code",
+            None,
+        ),
+        rpc_err(200, -32005, "rate limit exceeded", None),
+        Err("connection reset".to_string()),
+    ] {
+        assert!(standing_of(answer).is_err());
+    }
+    // The sponsor never answers a receipt; its -32004 is not the bundler's.
+    let e = AaError::Rpc {
+        service: Service::Sponsor,
+        code: -32004,
+        message: "op_dropped: x".into(),
+        retry_after_sec: None,
+    };
+    assert_eq!(no_receipt_standing(&e), None);
+}

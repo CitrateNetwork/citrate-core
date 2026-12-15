@@ -679,7 +679,7 @@ fn a_send_over_the_gas_cap_is_called_a_send_and_a_call_a_call() {
         svc.estimate = json!({
             "preVerificationGas": "0x64",
             "verificationGasLimit": "0x3e8",
-            // 30,000,000: over the 24,000,000 per-operation cap on its own.
+            // 30,000,000: over the 28,000,000 per-operation cap on its own.
             "callGasLimit": "0x1c9c380",
         });
         svc

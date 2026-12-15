@@ -938,6 +938,41 @@ fn adv2b_correct_verifier_succeeds() {
 }
 
 // ===========================================================================
+// The authorize request asks for consent, so the refresh token is issued (0.6.2)
+// ===========================================================================
+
+/// OpenID Connect Core 11: an authorization server ignores `offline_access` unless the request's
+/// `prompt` contains `consent`. Citrate's identity service follows that rule (its client-flow
+/// regression test signs `citrate-core` in with `prompt=consent` and then refreshes), and it grants
+/// consent to its own first-party clients without a consent page. Without the parameter the token
+/// answer carries no refresh token and the session ends with the access token.
+#[test]
+fn the_authorize_request_asks_for_consent_so_a_refresh_token_is_issued() {
+    let url = build_authorize_url(
+        "https://auth.example/auth",
+        "citrate-core",
+        "http://127.0.0.1:1/auth/callback",
+        "chal",
+        "st",
+        "no",
+    )
+    .unwrap();
+    let query: HashMap<String, String> = url::Url::parse(&url)
+        .unwrap()
+        .query_pairs()
+        .map(|(k, v)| (k.into_owned(), v.into_owned()))
+        .collect();
+    assert_eq!(query.get("prompt").map(String::as_str), Some("consent"));
+    let scope = query.get("scope").cloned().unwrap_or_default();
+    assert!(
+        scope.split(' ').any(|s| s == "offline_access"),
+        "scope was {scope}"
+    );
+    // One prompt value only: no `none` (which would forbid the sign-in page) beside it.
+    assert_eq!(url.matches("prompt=").count(), 1);
+}
+
+// ===========================================================================
 // ADV-3 — PKCE plain downgrade attempt (S256 enforced)
 // ===========================================================================
 

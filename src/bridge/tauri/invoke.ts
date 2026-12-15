@@ -158,6 +158,10 @@ const LONG: Record<string, number> = {
   validator_activation_status: 45_000,
   // K4: three sequential eth_calls (BOND, REWARD, ROUNDS), each bounded by the RPC timeout.
   storage_pin_params: 25_000,
+  // MINT-062 follow-up: one identity call each, bounded Rust-side at OIDC_HTTP_TIMEOUT (15 s). The
+  // 12 s backstop would cut a slow registration off while it may still be recorded.
+  membership_stark_register: 20_000,
+  membership_stark_registration: 20_000,
   // HUP-S0.1b: supervised daemons get a ~10 s graceful shutdown before SIGKILL.
   node_stop: 20_000,
   // V60 SVC-1: a follower restart of an armed node (stop, then start) in the app or the service.
