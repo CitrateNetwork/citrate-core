@@ -37,9 +37,11 @@ pub(crate) const CONNECTOR_TOOLS_ON: bool = true;
 const HERMES: &str = "hermes";
 /// How often a waiting call looks for the member's answer.
 const CARD_POLL: Duration = Duration::from_millis(150);
-/// The event the gateway sends when its background check of one remote server's tool list ended,
-/// payload `{ connectorId: "mcp:<id>" }`: that row may read differently now. L6's bridge reads the
-/// Connections list again on it (`src/bridge/tauri/l6.ts`, `GATEWAY_REPORT_EVENT`).
+/// The event the gateway sends when its background check of the remote servers' tool lists ended
+/// (once per check), and again when a server answers after the check ended: payload
+/// `{ connectorId: "mcp:<id>", connectorIds: ["mcp:<id>", ...] }`, `connectorId` being the first
+/// of the rows that may read differently now. L6's bridge reads the Connections list again on it
+/// (`src/bridge/tauri/l6.ts`, `GATEWAY_REPORT_EVENT`).
 pub(crate) const REPORT_EVENT: &str = "l1:connector-report";
 
 static TOOLS: OnceLock<Arc<ConnectorTools>> = OnceLock::new();
@@ -303,16 +305,28 @@ pub(crate) fn connector_report(app: &tauri::AppHandle) -> GatewayReport {
     let _ = std::thread::Builder::new()
         .name("gw-report".into())
         .spawn(move || {
-            for id in tools.check_due(CHECK_WITHIN, |_: &str| {}) {
-                let changed = serde_json::json!({ "connectorId": format!("mcp:{id}") });
-                let _ = tauri::Emitter::emit(&app, REPORT_EVENT, changed);
-            }
+            let late_app = app.clone();
+            let asked = tools.check_due(CHECK_WITHIN, move |id: &str| {
+                emit_report(&late_app, &[id.to_string()])
+            });
+            emit_report(&app, &asked);
         });
     GatewayReport {
         running: true,
         reason: None,
         servers,
     }
+}
+
+/// Say on [`REPORT_EVENT`] that the rows of connector ids `ids` may read differently now. Nothing
+/// is sent for no rows.
+fn emit_report(app: &tauri::AppHandle, ids: &[String]) {
+    let rows: Vec<String> = ids.iter().map(|id| format!("mcp:{id}")).collect();
+    let Some(first) = rows.first() else {
+        return;
+    };
+    let changed = serde_json::json!({ "connectorId": first, "connectorIds": rows });
+    let _ = tauri::Emitter::emit(app, REPORT_EVENT, changed);
 }
 
 /// The session a built-in agent chat is decided and recorded under.
@@ -460,7 +474,9 @@ mod tests {
             "one event per check, and one per late answer"
         );
         assert!(body.contains("spawn("), "in the background");
-        assert!(body.contains("REPORT_EVENT"), "and says when a check ended");
+        let emit = &src[src.find("fn emit_report(").expect("the one sender")..];
+        let emit = &emit[..emit.find("\n}\n").expect("its end")];
+        assert!(emit.contains("REPORT_EVENT"), "and says when a check ended");
     }
 
     #[test]

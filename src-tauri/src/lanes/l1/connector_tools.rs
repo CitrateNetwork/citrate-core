@@ -55,7 +55,7 @@ pub(crate) const UNTRUSTED_NOTE: &str = "[Untrusted content from an outside serv
 pub(crate) const REDACTED: &str = "[redacted]";
 /// A remote server's row on the Connections list while its tool list has not been read yet.
 pub(crate) const CHECKING: &str =
-    "Core is asking this server for its tools now. This line updates when it answers.";
+    "Core is asking this server for its tools now, for up to 8 seconds. This line updates then.";
 /// How a remote server's row starts when its tool list could not be read.
 pub(crate) const UNREACHABLE: &str =
     "Core could not read this server's tools when it last checked:";
@@ -1281,15 +1281,18 @@ impl ConnectorTools {
     /// is not known (never read, or its failure's retry time passed) and that no check is asking
     /// already, all at the same time, and wait at most `within` for them. A server that has not
     /// answered by then is kept as not answering until its retry time; its question goes on
-    /// (each request keeps the upstream's own deadline) and its late answer is kept, shown the
-    /// next time the list is read. Answers the connector ids asked, whose rows may read
-    /// differently now. Blocks for at most about `within`: call it off the main thread.
+    /// (each request keeps the upstream's own deadline), its late answer is kept, and `late` is
+    /// called with that server's connector id (not for an answer a connection change dropped).
+    /// Answers the connector ids asked, whose rows may read differently now. Blocks for at most
+    /// about `within`: call it off the main thread.
     pub(crate) fn check_due(
         self: &Arc<Self>,
         within: Duration,
         late: impl Fn(&str) + Send + Sync + 'static,
     ) -> Vec<String> {
-        let _ = late;
+        let late: Arc<dyn Fn(&str) + Send + Sync> = Arc::new(late);
+        // Set, under the cache lock, when this call stops waiting: an answer after that is late.
+        let over = Arc::new(std::sync::atomic::AtomicBool::new(false));
         let remotes = self.remotes();
         let started = Instant::now();
         let mut due: Vec<(RemoteServer, String)> = Vec::new();
@@ -1315,15 +1318,21 @@ impl ConnectorTools {
         for (s, name) in &due {
             let (this, done) = (Arc::clone(self), tx.clone());
             let (server, server_name) = (s.clone(), name.clone());
+            let (late, over) = (late.clone(), over.clone());
             let spawned = std::thread::Builder::new()
                 .name("gw-tools-check".into())
                 .spawn(move || {
                     let read = this.read_tools("gw:report", &server, &server_name);
                     let mut c = this.cache();
+                    let kept = c.epoch == epoch;
                     c.keep(epoch, &server_name, &read, Instant::now());
                     c.checked(epoch, &server_name);
+                    let after = over.load(std::sync::atomic::Ordering::SeqCst);
                     drop(c);
                     let _ = done.send(());
+                    if kept && after {
+                        late(&server.connector_id);
+                    }
                 });
             if spawned.is_err() {
                 let mut c = self.cache();
@@ -1346,11 +1355,12 @@ impl ConnectorTools {
         }
         // Each server still being asked reads as not answering, until its late answer or its
         // retry time.
-        let late = Err(format!("it did not answer within {}", seconds(within)));
+        let silent = Err(format!("it did not answer within {}", seconds(within)));
         let mut c = self.cache();
+        over.store(true, std::sync::atomic::Ordering::SeqCst);
         for (_, name) in &due {
             if c.epoch == epoch && c.checking.contains(name) {
-                c.keep(epoch, name, &late, Instant::now());
+                c.keep(epoch, name, &silent, Instant::now());
             }
         }
         drop(c);
