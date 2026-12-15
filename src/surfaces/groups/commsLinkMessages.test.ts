@@ -2,8 +2,8 @@
 // A thread ingests every link BEFORE any social binding, so a binding sent from a linked group
 // identity finds its link (WP08b resolves the sender through it). Red first.
 import { describe, expect, it } from "vitest";
-import { COMMS_LINK_MSG_PREFIX, isControlMessage } from "../groupControlMessages";
-import { commsLinkMessage, ingestControlMessages, parseCommsLinkMessage } from "./commsLinkMessages";
+import { COMMS_LINK_MSG_PREFIX, COMMS_UNLINK_MSG_PREFIX, isControlMessage } from "../groupControlMessages";
+import { commsLinkMessage, commsUnlinkMessage, ingestControlMessages, parseCommsLinkMessage } from "./commsLinkMessages";
 import { SOCIAL_BINDING_MSG_PREFIX } from "../../bridge/domains";
 
 const P = {
@@ -87,5 +87,35 @@ describe("ingestControlMessages", () => {
       },
     );
     expect(seen).toEqual(["0xe"]);
+  });
+});
+
+// L4-WP08d: a signed unlink rides as `\u0001cunlink1:`; a thread ingests links, then unlinks, then
+// bindings, so an unlink in the same batch as the link it ends wins.
+
+describe("cunlink1 control messages", () => {
+  it("uses its own prefix, hidden, never parsed as a link", () => {
+    expect(COMMS_UNLINK_MSG_PREFIX).toBe("\u0001cunlink1:");
+    expect(isControlMessage(commsUnlinkMessage(P))).toBe(true);
+    expect(parseCommsLinkMessage(commsUnlinkMessage(P))).toBeNull();
+  });
+
+  it("links, then unlinks, then bindings", async () => {
+    const order: string[] = [];
+    await ingestControlMessages(
+      [
+        { sender: "0xu", body: commsUnlinkMessage(P) },
+        { sender: "0xa", body: SOCIAL_BINDING_MSG_PREFIX + JSON.stringify({ n: 1 }) },
+        { sender: "0xl", body: commsLinkMessage(P) },
+      ],
+      {
+        ingestLink: async (s) => (order.push("link:" + s), true),
+        ingestUnlink: async (s) => (order.push("unlink:" + s), true),
+        ingestBinding: async (s) => {
+          order.push("bind:" + s);
+        },
+      },
+    );
+    expect(order).toEqual(["link:0xl", "unlink:0xu", "bind:0xa"]);
   });
 });

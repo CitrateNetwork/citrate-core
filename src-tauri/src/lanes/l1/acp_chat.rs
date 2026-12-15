@@ -139,8 +139,11 @@ pub(crate) const ACP_CHAT: bool = true;
 /// ACP-061 (A61-3a): whether chat runs Hermes, the default harness, over ACP without the member
 /// picking it. Off until Hermes over ACP has the HTTP chat's tools (A61-3b) and the parity eval over
 /// ACP (L1-WP22, `scripts/eval-sidecar.mjs`) scores within the HTTP run; until then Hermes stays on
-/// the HTTP sidecar and only a harness the member picks (goose, Codex) runs over ACP. Not a
-/// release flag: it flips in the PR that carries the parity evidence.
+/// the HTTP sidecar and only a harness the member picks (goose, Codex) runs over ACP. Row in
+/// `release/flags.json` (L0-WP09i): lane L1, default false, sign-off required. It flips only in
+/// the PR that carries the parity evidence and the verified record
+/// `release/signoffs/HERMES_ACP_PARITY.json` (`flags_tests` refuses a true value without it).
+// @flag HERMES_ACP_PARITY
 pub const HERMES_ACP_PARITY: bool = false;
 
 /// Whether chat uses agent `id` over ACP by default: Hermes only once [`HERMES_ACP_PARITY`]
@@ -857,6 +860,34 @@ pub async fn agent_session_events(
 pub struct SessionClosed {
     pub closed: bool,
     pub worktree: Option<WorktreeClose>,
+}
+
+/// One live ACP session, for the app's session switcher.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct LiveSession {
+    /// The id every `agent_session_*` command takes.
+    pub session_id: String,
+    /// The agent that runs it (`goose`, `codex`, `hermes`, ...).
+    pub runtime_id: String,
+}
+
+/// The switcher's rows for live session keys: the agent id is the key up to its first `:`.
+pub fn live_session_rows(keys: Vec<String>) -> Vec<LiveSession> {
+    keys.into_iter()
+        .map(|k| LiveSession {
+            runtime_id: k.split(':').next().unwrap_or_default().to_string(),
+            session_id: k,
+        })
+        .collect()
+}
+
+/// `agent_session_list`: the live ACP sessions core holds (many at once), sorted by id.
+/// Data source: Core's ACP host (its in-memory session table).
+#[tauri::command]
+pub fn agent_session_list() -> Result<Vec<LiveSession>, String> {
+    acp_chat_on()?;
+    Ok(live_session_rows(rt::live_session_keys()))
 }
 
 /// `agent_session_close { sessionId }`: stop the agent, revoke the route, and close the worktree
