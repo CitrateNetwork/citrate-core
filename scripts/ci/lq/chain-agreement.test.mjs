@@ -430,6 +430,27 @@ describe("the reference network is the base branch's active profile", () => {
     expect(() => checkReference(shipped(), notBool)).toThrow(/compiledActivations/);
   });
 
+  // L0-WP01y (REV-POOL 6361285661): the base check refuses on its own, not only through a
+  // head-vs-base mismatch: a head exactly as bad as the base is still refused, in the base wording.
+  it("a head as bad as the base branch is still refused by the base check (fail closed)", () => {
+    const noGp = () => { const d = shipped(); delete d.profiles[d.active].genesisProfile; return d; };
+    expect(() => checkReference(noGp(), noGp())).toThrow(/base branch's .* has no genesisProfile \(fail closed\)/);
+    const noEntry = () => { const d = shipped(); delete d.nodeGenesisProfiles.tok1b; return d; };
+    expect(() => checkReference(noEntry(), noEntry())).toThrow(/base branch's nodeGenesisProfiles\.tok1b\.compiledActivations .*\(fail closed\)/);
+    const notBool = () => { const d = shipped(); d.nodeGenesisProfiles.tok1b.compiledActivations = "true"; return d; };
+    expect(() => checkReference(notBool(), notBool())).toThrow(/base branch's nodeGenesisProfiles\.tok1b\.compiledActivations .*\(fail closed\)/);
+  });
+
+  // cold-sync.py reads the flag with `is True`: a head value that only loosely equals the base's
+  // (1, "true") is refused, so the comparison stays strict.
+  it("a head compiledActivations that is not a boolean is refused against a true base", () => {
+    for (const v of [1, "true", "1"]) {
+      const head = shipped();
+      head.nodeGenesisProfiles.tok1b.compiledActivations = v;
+      expect(() => checkReference(head, shipped()), String(v)).toThrow(/the head's nodeGenesisProfiles\.tok1b\.compiledActivations/);
+    }
+  });
+
   it("the shipped genesis profile compiles its activations and passes against itself", () => {
     const s = shipped();
     expect(s.profiles[s.active].genesisProfile).toBe("tok1b");

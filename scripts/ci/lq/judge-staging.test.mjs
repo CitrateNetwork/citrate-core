@@ -181,6 +181,9 @@ describe("an LQ workflow never pipes into a reader that stops at the first match
       "x | grep -l y",
       "x | grep -m1 y",
       "x | grep --max-count=1 y",
+      // L0-WP01y (REV-POOL 6361285661): a flag after a quoted pattern that holds `|` is still seen.
+      "x | grep -E 'a|b' -q",
+      "x | grep \"a|b\" -l",
     ]) expect(pipesEarly(l).length, l).toBe(1);
     for (const l of [
       "if git show \"$base:x\" | grep '^export' >/dev/null; then",
