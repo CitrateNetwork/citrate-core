@@ -1366,6 +1366,7 @@ pub fn nonce_still_free(nonce: &[u8; 32], replaced: &[Replaced]) -> Result<(), C
 /// ([`settle_earlier_bound`]): the prepared op is handed out only when its nonce is still theirs
 /// and its sponsor approval ends within the sponsor's longest validity by the network's time
 /// ([`sponsor_end_refusal`]).
+#[cfg(test)]
 #[allow(clippy::too_many_arguments)]
 pub fn prepare_replacing<T: RpcTransport, P: JsonRpcPost>(
     replaced: &[Replaced],

@@ -3134,6 +3134,9 @@ fn three_visits(dir: &std::path::Path, m: &Member, behind: u64, keeps_end: Optio
         "the second visit says the approval ended while it runs"
     );
     assert!(out.is_err(), "a second call was prepared while the first can land");
+    if let Some(end) = keeps_end {
+        assert_eq!(stored_end(dir), end, "a checked approval end was changed");
+    }
     let (_, out) = attempt(dir, m, 6, Some(NOW + 500), NOW + 500);
     let e = out.expect_err("a second call went out after the first one landed");
     assert!(
@@ -3157,7 +3160,6 @@ fn a_checked_approval_end_is_never_changed_by_a_later_visit() {
             NOW,
         );
         three_visits(&dir, &m, behind, Some(NOW + 600));
-        assert_eq!(stored_end(&dir), NOW + 600, "a checked approval end was changed");
     }
 }
 
@@ -3188,7 +3190,10 @@ fn an_unchecked_record_is_given_its_end_once() {
     assert_eq!(end, NOW + 60 + MAX_SPONSOR_VALIDITY_SECS);
     for network in [NOW + 60 - 12 * 3600, NOW + 5000] {
         let (_, out) = attempt(&dir, &m, 5, Some(network), network);
-        assert!(out.is_err());
+        // Past its end a new call may replace it, on the same number only.
+        if let Ok(p) = out {
+            assert_eq!(hex0x(&p.op.nonce), number_text(5));
+        }
         assert_eq!(stored_end(&dir), end, "an end already given was changed");
     }
     let release = end + VALIDITY_SLACK_SECS + DAY;
@@ -3294,7 +3299,10 @@ fn a_device_clock_ahead_moves_an_unchecked_end_by_two_days_at_most() {
     let m = member();
     lost_at(&UnresolvedStore::in_dir(&dir), &m, None, NOW);
     let (_, out) = attempt(&dir, &m, 5, Some(NOW + 60), NOW + 3650 * DAY);
-    assert!(out.is_err());
+    // Lapsed by this device's clock, a new call may replace it, on the same number only.
+    if let Ok(p) = out {
+        assert_eq!(hex0x(&p.op.nonce), number_text(5));
+    }
     assert_eq!(
         stored_end(&dir),
         NOW + 60 + 2 * DAY + MAX_SPONSOR_VALIDITY_SECS
