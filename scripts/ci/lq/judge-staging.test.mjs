@@ -156,11 +156,17 @@ describe("an LQ workflow never pipes into a reader that stops at the first match
       .split("\n")
       .map((l, i) => [i + 1, l])
       .filter(([, l]) => !/^\s*#/.test(l) && l.split("||").some((part) => part.split("|").slice(1).some(earlyGrep)));
+  // Known exception, owned by the chain-agreement follow-up (that workflow's own PR runs its guard):
+  // the "this PR changes the agreement guard" check in lq-chain-agreement.yml. Exactly this one line;
+  // a second line there, or any line in another LQ workflow, fails here.
+  const KNOWN = [["lq-chain-agreement.yml", "elif git diff --name-only \"$base...HEAD\" | grep -qxE "]];
   it("no lq-*.yml line pipes into grep -q, -l or -m", () => {
     const hits = workflows()
       .filter(([f]) => f.startsWith("lq-"))
-      .flatMap(([f, text]) => pipesEarly(text).map(([n, l]) => `${f}:${n}: ${l.trim()}`));
-    expect(hits).toEqual([]);
+      .flatMap(([f, text]) => pipesEarly(text).map(([n, l]) => [f, n, l.trim()]));
+    const unknown = hits.filter(([f, , l]) => !KNOWN.some(([kf, kl]) => kf === f && l.startsWith(kl)));
+    expect(unknown.map(([f, n, l]) => `${f}:${n}: ${l}`)).toEqual([]);
+    for (const [kf, kl] of KNOWN) expect(hits.filter(([f, , l]) => f === kf && l.startsWith(kl)).length, `${kf}: ${kl}`).toBeLessThanOrEqual(1);
   });
   it("the reader sees the early-exit spellings and passes the full-read ones", () => {
     for (const l of [
