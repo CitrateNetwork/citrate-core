@@ -2504,3 +2504,270 @@ fn the_cap_never_drops_a_record_that_is_still_unsettled() {
     assert!(send_prepared(&bundler_of(&svc), &c, &c.op, &store, NOW).is_err());
     assert_eq!(svc.count("eth_sendUserOperation"), 0);
 }
+
+// ------------------------------------------------------------------ SEND-FIX3 (round 3, R3-1)
+
+const DAY: u64 = 24 * 3600;
+
+/// The account's operation number the test chain answers, as Core writes it in a record.
+fn number_text(n: u64) -> String {
+    format!("0x{n:064x}")
+}
+
+/// A prepare after the account read and the settle, the way the wallet runs them, on a chain at
+/// operation number `chain_number` and the network's time `network_now`; this device's clock
+/// reads `device_now`. A fresh store over `dir` each time (a restart between attempts).
+fn attempt(
+    dir: &std::path::Path,
+    m: &Member,
+    chain_number: u64,
+    network_now: Option<u64>,
+    device_now: u64,
+) -> (AccountHold, Result<PreparedOp, CallRefusal>) {
+    let store = UnresolvedStore::in_dir(dir);
+    let svc = Services::new();
+    let chain = funded(m);
+    chain.nonce.set(chain_number);
+    chain.block_time.set(network_now);
+    let rpc = RpcClient::with_transport(chain);
+    let hold = account_hold(
+        &rpc,
+        &bundler_of(&svc),
+        &stack(),
+        &m.account.address,
+        &store,
+        device_now,
+    );
+    let out = settle_at(&store, m, &rpc, &svc, device_now)
+        .and_then(|replaced| prepare_after(&replaced, &rpc, &svc, m, FRIEND));
+    (hold, out)
+}
+
+/// R3-1: an ended record does not stop new sends for good, whatever operation number the chain
+/// answers. Once the earlier call can no longer be included by the network's time, with a day of
+/// margin, a new send goes out on the number the chain answers.
+#[test]
+fn an_ended_record_does_not_block_new_sends_for_good() {
+    let dir = scratch("r3-ended");
+    let m = member();
+    let store = UnresolvedStore::in_dir(&dir);
+    lost_call(&store, &m, 600);
+    store
+        .settle(HASH42, &EarlierOutcome::Lapsed)
+        .expect("settled");
+    let low = 2;
+    for later in [2 * DAY, 30 * DAY, 365 * DAY] {
+        let (hold, out) = attempt(&dir, &m, low, Some(NOW + later), NOW + later);
+        assert_eq!(hold.unresolved, None, "no hold is shown");
+        let prepared = out.expect("an ended record stops new sends long after its call could land");
+        assert_eq!(hex0x(&prepared.op.nonce), number_text(low));
+    }
+    // The record is gone: nothing is left that could stop a later send.
+    assert!(
+        UnresolvedStore::in_dir(&dir)
+            .list()
+            .expect("readable")
+            .is_empty(),
+        "the ended record was kept after it stopped binding"
+    );
+}
+
+/// R3-1 (no answer): a call whose answer was lost holds until it can no longer be included, and
+/// then binds nothing for good either, whatever operation number the chain answers.
+#[test]
+fn an_unanswered_record_does_not_block_new_sends_for_good() {
+    let dir = scratch("r3-noanswer");
+    let m = member();
+    lost_call(&UnresolvedStore::in_dir(&dir), &m, 600);
+    let zero = 0;
+    for later in [2 * DAY, 90 * DAY] {
+        let (hold, out) = attempt(&dir, &m, zero, Some(NOW + later), NOW + later);
+        assert_eq!(hold.unresolved, None, "no hold is shown");
+        let prepared = out.expect("an unanswered record stops new sends long after its call could land");
+        assert_eq!(hex0x(&prepared.op.nonce), number_text(zero));
+    }
+}
+
+/// R2-1 kept: while the earlier call could still be included by the network's time (and for a
+/// day past that), the binding holds, whatever this device's clock says and with the network's
+/// time unreadable. The refusal of a lower number does not promise that a minute will change it.
+#[test]
+fn an_ended_record_still_binds_inside_its_window_whatever_this_devices_clock_says() {
+    let dir = scratch("r3-window");
+    let m = member();
+    let store = UnresolvedStore::in_dir(&dir);
+    lost_call(&store, &m, 600);
+    store
+        .settle(HASH42, &EarlierOutcome::Lapsed)
+        .expect("settled");
+    let end = NOW + 600 + VALIDITY_SLACK_SECS + DAY;
+    for (network_now, device_now) in [
+        (Some(NOW + 100), NOW + 365 * DAY),
+        (Some(end - 1), NOW + 365 * DAY),
+        (None, NOW + 365 * DAY),
+        (Some(end - 1), NOW),
+    ] {
+        let (_, out) = attempt(&dir, &m, 2, network_now, device_now);
+        let e = out.expect_err("a lower number passed while the earlier call could still land");
+        assert!(
+            !e.message.contains("in a minute"),
+            "the refusal promises a minute for a state a minute may not change"
+        );
+        assert!(e.message.contains("Nothing new was signed or sent"));
+        assert_eq!(
+            UnresolvedStore::in_dir(&dir)
+                .list()
+                .expect("readable")
+                .len(),
+            1,
+            "the ended record went inside its window"
+        );
+    }
+    // The same number as the earlier call is still the one a new send carries.
+    let (_, out) = attempt(&dir, &m, 5, Some(end - 1), NOW + 365 * DAY);
+    assert_eq!(hex0x(&out.expect("prepared").op.nonce), number_text(5));
+}
+
+/// R3-1: a record whose approval end Core never read, or one far in the future, is let go by the
+/// network's time too: a day past the sponsor's longest validity after it was sent, and never
+/// later than a day past that again.
+#[test]
+fn a_record_without_a_usable_approval_end_is_let_go_by_the_networks_time() {
+    let m = member();
+    for (valid_until, release) in [
+        (
+            0,
+            NOW + MAX_SPONSOR_VALIDITY_SECS + VALIDITY_SLACK_SECS + DAY,
+        ),
+        (
+            u64::MAX,
+            NOW + MAX_SPONSOR_VALIDITY_SECS + VALIDITY_SLACK_SECS + 2 * DAY,
+        ),
+    ] {
+        let dir = scratch("r3-no-end");
+        UnresolvedStore::in_dir(&dir)
+            .put(Unresolved {
+                chain_id: 40204,
+                account: hex0x(&m.account.address),
+                user_op_hash: HASH42.into(),
+                nonce: number_text(5),
+                to: a(&FRIEND),
+                value_wei: "1000".into(),
+                transfer: true,
+                sent_at_secs: NOW,
+                valid_until_secs: valid_until,
+                phase: SendPhase::NoAnswer,
+                settled: Some(EarlierOutcome::Lapsed),
+            })
+            .expect("put");
+        let (_, out) = attempt(&dir, &m, 2, Some(release - 1), release - 1);
+        assert!(out.is_err(), "let go before its window ended");
+        let (_, out) = attempt(&dir, &m, 2, Some(release), release);
+        assert!(out.is_ok(), "a record without a usable approval end binds for good");
+    }
+}
+
+/// Nit (round 3): a call that lapsed by this device's clock alone, while the network's time says
+/// its approval still runs, is not described as an ended approval.
+#[test]
+fn a_lapse_by_this_devices_clock_alone_is_not_called_the_end_of_the_approval() {
+    let store = UnresolvedStore::in_dir(&scratch("r3-clock-line"));
+    let m = member();
+    lost_call(&store, &m, 600);
+    let chain = funded(&m);
+    chain.block_time.set(Some(NOW + 100));
+    let hold = hold_of(&store, &m, chain, &Services::new(), NOW + 4000);
+    assert_eq!(hold.settled.len(), 1);
+    assert_eq!(hold.settled[0].outcome, "lapsed");
+    let line = &hold.settled[0].message;
+    assert!(
+        !line.contains("the time the sponsor approved it for has ended"),
+        "the line claims the approval ended while the network's time says it runs"
+    );
+    assert!(
+        line.contains("this device's clock"),
+        "the line does not say the lapse is by this device's clock"
+    );
+    assert!(line.contains("takes the place of"));
+}
+
+/// Nit (round 3): when Core cannot keep a record of a ninth call, the refusal does not tell the
+/// member they can start again, since the next attempt is refused the same way.
+#[test]
+fn a_send_core_cannot_record_over_the_cap_does_not_say_start_again() {
+    let store = UnresolvedStore::in_dir(&scratch("r3-ninth"));
+    for i in 0..(MAX_UNRESOLVED as u64) {
+        store
+            .put(Unresolved {
+                chain_id: 40204,
+                account: a(&[0x11; 20]),
+                user_op_hash: format!("0x{i:064x}"),
+                nonce: number_text(i),
+                to: a(&FRIEND),
+                value_wei: "1".into(),
+                transfer: true,
+                sent_at_secs: NOW + i,
+                valid_until_secs: NOW + 600,
+                phase: SendPhase::NoAnswer,
+                settled: None,
+            })
+            .expect("put");
+    }
+    let svc = Services::new();
+    let c = sent_call();
+    let e = send_prepared(&bundler_of(&svc), &c, &c.op, &store, NOW).expect_err("not sent");
+    assert_eq!(svc.count("eth_sendUserOperation"), 0);
+    assert!(
+        !e.message.to_lowercase().contains("start again"),
+        "the ninth-send refusal says the member can start again"
+    );
+    assert!(e.message.contains("Nothing is on chain"));
+    assert!(
+        e.message.contains("has an outcome"),
+        "the refusal does not say what lets a new call go"
+    );
+}
+
+/// Nit (round 3): over the cap, a record whose number is known to be used makes room before an
+/// ended one, even when the ended one is older.
+#[test]
+fn over_the_cap_a_used_record_goes_before_an_ended_one() {
+    let store = UnresolvedStore::in_dir(&scratch("r3-cap-order"));
+    let rec = |i: u64, settled: Option<EarlierOutcome>| Unresolved {
+        chain_id: 40204,
+        account: a(&[0x11; 20]),
+        user_op_hash: format!("0x{i:064x}"),
+        nonce: number_text(i),
+        to: a(&FRIEND),
+        value_wei: "1".into(),
+        transfer: true,
+        sent_at_secs: NOW + i,
+        valid_until_secs: NOW + 600,
+        phase: SendPhase::NoAnswer,
+        settled,
+    };
+    store
+        .put(rec(0, Some(EarlierOutcome::Lapsed)))
+        .expect("put");
+    store
+        .put(rec(1, Some(EarlierOutcome::NonceUsed)))
+        .expect("put");
+    for i in 2..8 {
+        store.put(rec(i, None)).expect("put");
+    }
+    store.put(rec(8, None)).expect("room is made");
+    let kept = store.list().expect("readable");
+    assert_eq!(kept.len(), MAX_UNRESOLVED);
+    assert!(
+        kept.iter().any(|u| u.user_op_hash == rec(0, None).user_op_hash),
+        "the ended record went before the used one"
+    );
+    assert!(
+        !kept.iter().any(|u| u.user_op_hash == rec(1, None).user_op_hash),
+        "the used record was kept over the cap"
+    );
+    // The next one over the cap takes the ended record.
+    store.put(rec(9, None)).expect("room is made");
+    let kept = store.list().expect("readable");
+    assert!(!kept.iter().any(|u| u.settled.is_some()));
+}
