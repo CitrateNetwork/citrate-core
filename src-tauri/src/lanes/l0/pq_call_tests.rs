@@ -2967,13 +2967,23 @@ fn an_unread_end_and_a_device_clock_ahead_do_not_hold_for_months() {
     let m = member();
     lost_at(&UnresolvedStore::in_dir(&dir), &m, None, NOW + 3650 * DAY);
     let (hold, out) = attempt(&dir, &m, 5, Some(NOW + 700), NOW + 700);
-    assert!(hold.unresolved.is_some(), "it may still be included: it holds");
+    assert!(
+        hold.unresolved.is_some(),
+        "it may still be included: it holds"
+    );
     assert!(out.is_err());
     for later in [2 * DAY, 90 * DAY] {
         let (hold, out) = attempt(&dir, &m, 5, Some(NOW + later), NOW + later);
-        assert!(hold.unresolved.is_none(), "still held long after it could land");
+        assert!(
+            hold.unresolved.is_none(),
+            "still held long after it could land"
+        );
         assert_eq!(
-            hex0x(&out.expect("still refused long after it could land").op.nonce),
+            hex0x(
+                &out.expect("still refused long after it could land")
+                    .op
+                    .nonce
+            ),
             number_text(5)
         );
     }

@@ -1142,8 +1142,7 @@ fn with_network_end(store: &UnresolvedStore, u: Unresolved, chain_now: Option<u6
         return u;
     };
     let latest = t.saturating_add(MAX_SPONSOR_VALIDITY_SECS);
-    if u.valid_until_secs != 0 && u.valid_until_secs <= latest.saturating_add(VALIDITY_SLACK_SECS)
-    {
+    if u.valid_until_secs != 0 && u.valid_until_secs <= latest.saturating_add(VALIDITY_SLACK_SECS) {
         return u;
     }
     // A record that cannot be rewritten gets the same end at its next read, or a later one.
