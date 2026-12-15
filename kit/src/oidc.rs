@@ -66,6 +66,12 @@ pub const REFRESH_SLOT: &str = "oidc-refresh";
 /// The OAuth scope A3 requests: identity + the wallet/kyc/entitlement claims and
 /// a refresh token (`offline_access`).
 const SCOPE: &str = "openid profile wallet kyc offline_access";
+/// The `prompt` the authorize request carries. OpenID Connect Core 11: an authorization server
+/// ignores `offline_access` unless `prompt` contains `consent`, so without it the token answer
+/// has no refresh token and the session ends with the access token (one hour, or a restart).
+/// Citrate's identity service grants consent to its own first-party clients without a page, and
+/// shows this client the sign-in page on every request, so the member sees no extra step.
+const PROMPT: &str = "consent";
 
 /// PKCE code-challenge method. **S256 only** — `plain` is never offered or
 /// accepted (ADV-3).
@@ -750,6 +756,7 @@ fn build_authorize_url(
         .append_pair("client_id", client_id)
         .append_pair("redirect_uri", redirect_uri)
         .append_pair("scope", SCOPE)
+        .append_pair("prompt", PROMPT)
         .append_pair("state", state)
         .append_pair("nonce", nonce)
         .append_pair("code_challenge", challenge)

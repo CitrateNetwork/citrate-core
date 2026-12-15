@@ -52,6 +52,10 @@ describe("AccountMenu", () => {
     const logout = m.host.querySelector<HTMLButtonElement>('[data-logout="app"]');
     expect(logout?.textContent).toBe("Log out");
     await act(async () => logout?.click());
+    // L3-WP08c: Log out asks first (it says what signing out removes); the member confirms.
+    expect(store.authLogout).not.toHaveBeenCalled();
+    const confirm = Array.from(m.host.querySelectorAll<HTMLButtonElement>('[role="dialog"] button')).find((b) => (b.textContent ?? "").trim() === "Log out and remove");
+    await act(async () => confirm?.click());
     expect(store.authLogout).toHaveBeenCalledTimes(1);
   });
 

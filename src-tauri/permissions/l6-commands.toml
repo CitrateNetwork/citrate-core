@@ -57,6 +57,7 @@ commands.allow = [
   "connectors_list",
   "connector_revoke",
   "connector_health",
+  "connector_sign_in",
   "webhooks_list",
   "webhook_add",
   "webhook_remove",
