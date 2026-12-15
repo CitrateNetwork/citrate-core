@@ -423,6 +423,13 @@ describe("review round 8: written or generated scripts reach a shell in more spe
     expect(at(twoLines("printf 'true\\n' > b.sh", "cat b.sh"))).toEqual([]);
   });
   it.each([
+    ["an option named --env", 'docker run --env "$RUNNER_TEMP/k" img'],
+    ["an option named --time", 'tool --time "$RUNNER_TEMP/k"'],
+    ["an option named --command", 'tool --command "$RUNNER_TEMP/k"'],
+  ])("a written file passed to %s is not run", (_, run) => {
+    expect(at(twoLines('printf \'x\\n\' > "$RUNNER_TEMP/k"', run)), run).toEqual([]);
+  });
+  it.each([
     ["descriptor 3", "echo 'cargo build --release' >&3"],
     ["descriptor 9, named", "echo 'cargo build --release' 1>&9"],
   ])("a message redirected onto %s is judged (only stdout and stderr write no file)", (_, command) => {

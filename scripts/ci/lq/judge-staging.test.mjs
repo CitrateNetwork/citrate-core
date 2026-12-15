@@ -95,6 +95,8 @@ describe("a judging script staged as one file imports nothing beside it", () => 
       ['import data from "./x.json" with { type: "json" };', "./x.json"],
       ['const r = createRequire(import.meta.url); const x = require("./x.cjs");', "./x.cjs"],
       ['import{a}from"./tight.mjs";', "./tight.mjs"],
+      ['/* note */ import "./after-comment.mjs";', "./after-comment.mjs"],
+      ['/** note */ export { a } from "./after-doc.mjs";', "./after-doc.mjs"],
     ];
     for (const [src, spec] of seen) expect(relativeImports(src), src).toEqual([spec]);
     const none = [
@@ -115,9 +117,13 @@ describe("a judging script staged as one file imports nothing beside it", () => 
         "          cp scripts/ci/lq/two.mjs \"$RUNNER_TEMP/two.mjs\"",
         '          # git show "$TIP:scripts/ci/lq/three.mjs" > "$RUNNER_TEMP/three.mjs"',
         '          git show "$base:scripts/ci/lq/$f" > "$stage/$f"',
+        "          git show $TIP:scripts/ci/lq/four.mjs > \"$RUNNER_TEMP/four.mjs\"",
+        '          git show "$TIP":scripts/ci/lq/five.mjs > "$RUNNER_TEMP/five.mjs"',
+        '          git cat-file -p "$TIP:scripts/ci/lq/six.mjs" > "$RUNNER_TEMP/six.mjs"',
+        "          git cat-file blob '$TIP:scripts/ci/lq/seven.mjs' > \"$RUNNER_TEMP/seven.mjs\"",
       ].join("\n"),
     ];
-    expect(singleFileJudges([wf]).map((j) => j.name)).toEqual(["one.mjs", "two.mjs"]);
+    expect(singleFileJudges([wf]).map((j) => j.name).sort()).toEqual(["five.mjs", "four.mjs", "one.mjs", "seven.mjs", "six.mjs", "two.mjs"]);
   });
 
   it("a sibling import added to a staged judge is refused (this tree's chain-touch.mjs with one import line)", () => {
@@ -126,5 +132,48 @@ describe("a judging script staged as one file imports nothing beside it", () => 
     expect(at).toBeGreaterThan(-1);
     const planted = `${text.slice(0, at)}\nimport { cargoFindings } from "./cargo-overrides.mjs";${text.slice(at)}`;
     expect(relativeImports(planted)).toEqual(["./cargo-overrides.mjs"]);
+  });
+});
+
+// LQ-WP22c (review of #1823): in the LQ workflows a pipe ends in a reader that takes all its
+// input (`grep ... >/dev/null`, not `grep -q`, `-l` or `-m`), so a step's result never depends on
+// timing.
+describe("an LQ workflow never pipes into a reader that stops at the first match", () => {
+  // A pipe stage (split on a single `|`) that is grep with -q, -l, -m (in any flag cluster) or
+  // their long names. Token reading, no backtracking pattern.
+  const earlyGrep = (stage) => {
+    const t = stage.trim().split(/\s+/);
+    if (t[0] !== "grep") return false;
+    return t.slice(1).some((w) =>
+      /^--(?:quiet|silent|files-with-matches|max-count)(?:=|$)/.test(w) || (/^-[A-Za-z0-9]+$/.test(w) && /[qlm]/.test(w.slice(1).replace(/[0-9]+$/, ""))),
+    );
+  };
+  const pipesEarly = (text) =>
+    text
+      .split("\n")
+      .map((l, i) => [i + 1, l])
+      .filter(([, l]) => !/^\s*#/.test(l) && l.split("||").some((part) => part.split("|").slice(1).some(earlyGrep)));
+  it("no lq-*.yml line pipes into grep -q, -l or -m", () => {
+    const hits = workflows()
+      .filter(([f]) => f.startsWith("lq-"))
+      .flatMap(([f, text]) => pipesEarly(text).map(([n, l]) => `${f}:${n}: ${l.trim()}`));
+    expect(hits).toEqual([]);
+  });
+  it("the reader sees the early-exit spellings and passes the full-read ones", () => {
+    for (const l of [
+      "if git show \"$base:x\" | grep -q '^export'; then",
+      "elif git diff --name-only \"$b...HEAD\" | grep -qxE 'a|b'; then",
+      "x | grep -E -q y",
+      "x | grep --quiet y",
+      "x | grep -l y",
+      "x | grep -m1 y",
+      "x | grep --max-count=1 y",
+    ]) expect(pipesEarly(l).length, l).toBe(1);
+    for (const l of [
+      "if git show \"$base:x\" | grep '^export' >/dev/null; then",
+      "elif git diff --name-only \"$b...HEAD\" | grep -xE 'a|b' >/dev/null; then",
+      "grep -q pattern file.txt",
+      "# x | grep -q y",
+    ]) expect(pipesEarly(l), l).toEqual([]);
   });
 });
