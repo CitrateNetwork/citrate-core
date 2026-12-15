@@ -14,6 +14,7 @@
 import type { GrantStatus } from "../../../bridge/domains";
 import { BRIDGE_MODE } from "../../../bridge/mode";
 import { bridge } from "../../../bridge";
+import { InvokeTimeout } from "../../../bridge/tauri/invoke";
 import { clearInbox, inboxSlice, scopeInboxToIdentity } from "../../../notify/inboxSlice";
 import { invalidateGroupActivitySession } from "../../../surfaces/groups/groupActivity";
 import { clearGroupSessionView } from "../../slices/groups";
@@ -489,6 +490,12 @@ export async function authLogout(store: Store): Promise<void> {
       // for group history. The removal runs now and stays owed if it fails; it is never called off.
       const left = await eraseGroupHistoryAtSignOut();
       if (left !== null) store.toast(groupHistoryNotRemoved(left));
+      throw e;
+    }
+    if (e instanceof InvokeTimeout) {
+      // The webview stopped waiting, and the work in core goes on: whether the session ends is not
+      // known yet, and a status read now can be stale. The removal stays owed and nothing is called
+      // off; the next start or the next claim finishes it.
       throw e;
     }
     // A session end that is reported as failed is not proof that the session is still live (the

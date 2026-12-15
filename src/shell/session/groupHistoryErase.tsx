@@ -27,6 +27,8 @@
 // - Lead rule: core's own answer that it ended the session and only its erase of the saved sign-in
 //   is owed (`signOutEndedWithEraseOwed`) is a completed sign-out here. The removal runs, and stays
 //   owed if it fails; it is never called off, whatever a status read says.
+// - A webview timeout of the session end is "not known": the removal stays owed and nothing is
+//   called off, whatever a status read says.
 //
 // What this does not do: it removes nothing from other members' devices or from the relay. A
 // session that ends by itself removes nothing at that moment. History sealed by a build before
