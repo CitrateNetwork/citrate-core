@@ -305,11 +305,7 @@ pub(crate) fn connector_report(app: &tauri::AppHandle) -> GatewayReport {
     let _ = std::thread::Builder::new()
         .name("gw-report".into())
         .spawn(move || {
-            let late_app = app.clone();
-            let asked = tools.check_due(CHECK_WITHIN, move |id: &str| {
-                emit_report(&late_app, &[id.to_string()])
-            });
-            emit_report(&app, &asked);
+            tools.check_and_announce(CHECK_WITHIN, move |ids: &[String]| emit_report(&app, ids));
         });
     GatewayReport {
         running: true,
@@ -468,10 +464,13 @@ mod tests {
         assert!(!before.contains("allow(dead_code)"), "{before}");
         assert!(!before.contains("in its own PR"), "{before}");
         assert!(body.contains(".report()"), "answers from what is known");
-        assert!(body.contains("check_due(CHECK_WITHIN,"), "checks the rest");
         assert!(
-            body.contains("emit_report(&"),
-            "one event per check, and one per late answer"
+            body.contains("check_and_announce(CHECK_WITHIN,"),
+            "checks the rest (its announcing is tested in connector_tools_tests)"
+        );
+        assert!(
+            body.contains("emit_report(&app, ids)"),
+            "every announcement is sent"
         );
         assert!(body.contains("spawn("), "in the background");
         let emit = &src[src.find("fn emit_report(").expect("the one sender")..];

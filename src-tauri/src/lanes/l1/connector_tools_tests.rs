@@ -1226,6 +1226,114 @@ fn a_change_mid_check_lets_the_next_check_ask_the_server_again() {
     assert!(row.live && row.tool_count == 2, "{row:?}");
 }
 
+/// A server that answers inside the bound is covered by the check's own announcement and is
+/// never announced as late: at most one late announcement per server per check.
+#[test]
+fn an_answer_within_the_bound_is_never_announced_late() {
+    let w = world_with(
+        FakeTokens::default(),
+        Policy::AllowReads,
+        FakeAudit::default(),
+        vec![linear(), asana()],
+        mcp_script(linear_tools(), json!({})),
+    );
+    let late: Arc<Mutex<Vec<String>>> = Arc::default();
+    let heard = late.clone();
+    let tools = w.tools.clone();
+    let asked = within(Duration::from_secs(3), move || {
+        tools.check_due(Duration::from_secs(2), move |id: &str| {
+            heard.lock().unwrap().push(id.to_string())
+        })
+    })
+    .expect("the check waited past its bound");
+    assert_eq!(asked, vec!["linear-1".to_string(), "asana-1".to_string()]);
+    assert!(row_of(&w.tools.report(), "linear-1").live);
+    // Any late call would come from a check thread right after it answered.
+    std::thread::sleep(Duration::from_millis(200));
+    assert!(
+        late.lock().unwrap().is_empty(),
+        "{:?}",
+        late.lock().unwrap()
+    );
+}
+
+/// The end of a check is announced once, with every server it asked; a check that asked no one
+/// announces nothing; a late answer is announced on its own.
+#[test]
+fn a_check_announces_once_with_every_server_it_asked() {
+    let w = world_with(
+        FakeTokens::default(),
+        Policy::AllowReads,
+        FakeAudit::default(),
+        vec![linear(), asana()],
+        mcp_script(linear_tools(), json!({})),
+    );
+    let heard: Arc<Mutex<Vec<Vec<String>>>> = Arc::default();
+    let rec = heard.clone();
+    let tools = w.tools.clone();
+    within(Duration::from_secs(3), move || {
+        tools.check_and_announce(Duration::from_secs(2), move |ids: &[String]| {
+            rec.lock().unwrap().push(ids.to_vec())
+        })
+    })
+    .expect("the check waited past its bound");
+    std::thread::sleep(Duration::from_millis(200));
+    assert_eq!(
+        *heard.lock().unwrap(),
+        vec![vec!["linear-1".to_string(), "asana-1".to_string()]]
+    );
+    // Nothing is due now: nothing is asked and nothing is announced.
+    let rec = heard.clone();
+    w.tools
+        .check_and_announce(Duration::from_secs(2), move |ids: &[String]| {
+            rec.lock().unwrap().push(ids.to_vec())
+        });
+    assert_eq!(heard.lock().unwrap().len(), 1);
+
+    // A silent server: the end of the check is announced, then its late answer on its own.
+    let gate = Arc::new((Mutex::new(false), std::sync::Condvar::new()));
+    let opened = gate.clone();
+    let answer = mcp_script(linear_tools(), json!({}));
+    let w = world_with(
+        FakeTokens::default(),
+        Policy::AllowReads,
+        FakeAudit::default(),
+        vec![linear()],
+        move |s: &Seen| {
+            let (open, cv) = &*opened;
+            let mut o = open.lock().unwrap();
+            while !*o {
+                o = cv.wait(o).unwrap();
+            }
+            drop(o);
+            answer(s)
+        },
+    );
+    let heard: Arc<Mutex<Vec<Vec<String>>>> = Arc::default();
+    let rec = heard.clone();
+    let tools = w.tools.clone();
+    within(Duration::from_secs(3), move || {
+        tools.check_and_announce(Duration::from_millis(100), move |ids: &[String]| {
+            rec.lock().unwrap().push(ids.to_vec())
+        })
+    })
+    .expect("the check waited past its bound");
+    assert_eq!(*heard.lock().unwrap(), vec![vec!["linear-1".to_string()]]);
+    {
+        let (open, cv) = &*gate;
+        *open.lock().unwrap() = true;
+        cv.notify_all();
+    }
+    let until = std::time::Instant::now() + Duration::from_secs(3);
+    while heard.lock().unwrap().len() < 2 && std::time::Instant::now() < until {
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    assert_eq!(
+        *heard.lock().unwrap(),
+        vec![vec!["linear-1".to_string()], vec!["linear-1".to_string()]]
+    );
+}
+
 /// The "being checked" line says only what happens: a check of at most [`CHECK_WITHIN`].
 #[test]
 fn the_being_checked_line_names_how_long_the_check_takes() {

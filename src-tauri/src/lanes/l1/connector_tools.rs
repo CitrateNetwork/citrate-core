@@ -1367,6 +1367,22 @@ impl ConnectorTools {
         due.into_iter().map(|(s, _)| s.connector_id).collect()
     }
 
+    /// [`Self::check_due`], then say which rows may read differently: `announce` is called once
+    /// with every connector id the check asked when it ends (not at all when it asked none), and
+    /// once more with one id for each answer that arrives after it ended.
+    pub(crate) fn check_and_announce(
+        self: &Arc<Self>,
+        within: Duration,
+        announce: impl Fn(&[String]) + Send + Sync + 'static,
+    ) {
+        let announce = Arc::new(announce);
+        let late = announce.clone();
+        let asked = self.check_due(within, move |id: &str| late(&[id.to_string()]));
+        if !asked.is_empty() {
+            announce(&asked);
+        }
+    }
+
     fn remotes(&self) -> Vec<RemoteServer> {
         self.deps.servers.remote().unwrap_or_default()
     }
