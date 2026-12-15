@@ -63,6 +63,8 @@ describe("Inbox identity isolation", () => {
 
   it("discards a daemon drain begun under A after B becomes active", async () => {
     applyAuthStatus(store, claim("A"));
+    // L3-WP08c: group history opens for A once A's claim is answered; the drain begins after that.
+    await new Promise((r) => setTimeout(r, 0));
     const groupId = "a1".repeat(32);
     const me = "0x1111111111111111111111111111111111111111";
     const other = "0x2222222222222222222222222222222222222222";

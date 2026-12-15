@@ -301,7 +301,10 @@ impl NodeMcpState {
 }
 
 /// Token labels core keeps for the tokens it issues itself (compared trimmed, ignoring case).
-pub const RESERVED_TOKEN_LABELS: &[&str] = &[crate::hermes_mcp::HERMES_NODE_TOKEN_LABEL];
+pub const RESERVED_TOKEN_LABELS: &[&str] = &[
+    crate::hermes_mcp::HERMES_NODE_TOKEN_LABEL,
+    crate::node_mcp_token::OTHER_HOLDER_LABEL,
+];
 
 /// Whether `label` is one of [`RESERVED_TOKEN_LABELS`].
 pub fn is_reserved_label(label: &str) -> bool {
