@@ -57,15 +57,20 @@
 //! where the disk record goes cannot be cleared by the store: the history is still removed, and
 //! the store then stays closed until that folder is taken away by hand.
 //!
-//! **Whose history it is (L4-WP08g).** The keyring item [`MEMBER_ACCOUNT`], beside the history
-//! key, holds a SHA-256 tag of the signed-in member's authority subject. Nothing in the folder
-//! says whose the history is, so nothing written to or removed from the folder changes it. At
-//! sign-in the member claims the history ([`GroupsHistoryStore::claim`]): the same member keeps
-//! it (a session that ended by itself, then the same member signing back in); a different
-//! member's claim removes everything first. A history key with no member item beside it is
-//! history sealed before this record existed: it goes to the first member who signs in. The
-//! commands also refuse every read and write until a member has claimed in this run of the app
-//! ([`SessionGate`]), so nothing is read or sealed while nobody is signed in.
+//! **Whose history it is (L4-WP08g).** The history key's own keyring record holds a SHA-256 tag
+//! of the signed-in member's authority subject in front of the key ([`RECORD_MAGIC`]). Whose the
+//! history is therefore cannot change unless the key itself is replaced, and a record put in its
+//! place without the key opens nothing. Nothing in the folder, and no other keyring item, says
+//! whose the history is. At sign-in the member claims the history
+//! ([`GroupsHistoryStore::claim`]): the same member keeps it (a session that ended by itself, then
+//! the same member signing back in); a different member's claim removes everything first. Only a
+//! key record in the form used before 0.6.2 (the bare key, no tag) is history sealed before this
+//! record existed: it goes to the first member who signs in, and the claim rewrites it with the
+//! tag. A claim with no key and no history mints the key with the tag at once, and a key minted
+//! for the claimed member later in the run carries the tag too. The commands also refuse every
+//! read and write until a member has claimed in this run of the app ([`SessionGate`]), so nothing
+//! is read or sealed while nobody is signed in. One app identifier runs one instance (the
+//! single-instance plugin); two instances over one folder are not supported.
 //!
 //! **Fail closed.** A file that does not open is never shown and never overwritten; files with no key
 //! in the keyring are refused, and a new key is never minted over them; an unreachable keyring
@@ -115,9 +120,13 @@ const PENDING_STEM: &str = "rotate.pending";
 const OWED_FILE: &str = "removal.owed";
 /// The keyring item, beside the history key, that says a removal of everything is owed.
 pub const OWED_ACCOUNT: &str = "groups-history-removal-owed-v1";
-/// The keyring item, beside the history key, that holds the tag of the member the history
-/// belongs to.
+/// A keyring item an earlier build of this work package kept beside the history key. Never read;
+/// removed when seen. Whose the history is now lives in the key record itself.
 pub const MEMBER_ACCOUNT: &str = "groups-history-member-v1";
+/// The start of a key record that names its member: magic, the 64-character member tag, then the
+/// key set. A record without it is the bare key set of a build before 0.6.2.
+pub const RECORD_MAGIC: &[u8] = b"CGHM1\0";
+const TAG_LEN: usize = 64;
 /// A file an earlier build of this work package kept in the folder. Never read; removed when seen.
 const STRAY_MEMBER_FILE: &str = "member";
 const MEMBER_TAG_DOMAIN: &[u8] = b"citrate.core.groups-history.member.v1\0";
@@ -145,6 +154,8 @@ pub struct SessionGate {
     /// A removal was already owed when this one began (or that could not be told): calling this
     /// one off clears nothing and opens nothing.
     already_owed: std::sync::atomic::AtomicBool,
+    /// The tag of the member who claimed in this run, so a key minted later carries it.
+    member: Mutex<Option<String>>,
 }
 
 impl SessionGate {
@@ -153,6 +164,16 @@ impl SessionGate {
             open: std::sync::atomic::AtomicBool::new(false),
             before: std::sync::atomic::AtomicBool::new(false),
             already_owed: std::sync::atomic::AtomicBool::new(false),
+            member: Mutex::new(None),
+        }
+    }
+    /// The tag of the member who claimed in this run, if any.
+    pub fn member_tag(&self) -> Option<String> {
+        self.member.lock().ok().and_then(|m| m.clone())
+    }
+    fn set_member_tag(&self, tag: Option<String>) {
+        if let Ok(mut m) = self.member.lock() {
+            *m = tag;
         }
     }
     pub fn is_open(&self) -> bool {
@@ -364,6 +385,54 @@ static STORE_LOCK: Mutex<()> = Mutex::new(());
 pub struct GroupsHistoryStore<'a> {
     dir: PathBuf,
     keyring: &'a dyn Keyring,
+    /// The tag of the member who claimed in this run of the app; a key minted while it is set
+    /// names that member.
+    member: Option<String>,
+}
+
+/// The history key record: the key set, and the tag of the member it belongs to (`None` for a
+/// record in the form used before 0.6.2).
+struct KeyRecord {
+    keys: KeySet,
+    member: Option<String>,
+}
+
+fn malformed_key() -> String {
+    "the group history key in the keychain is malformed".into()
+}
+
+fn encode_record(keys: &KeySet, member: Option<&str>) -> Zeroizing<Vec<u8>> {
+    let inner = keys.encode();
+    let Some(tag) = member else {
+        return inner;
+    };
+    let mut out = Zeroizing::new(Vec::with_capacity(
+        RECORD_MAGIC.len() + TAG_LEN + inner.len(),
+    ));
+    out.extend_from_slice(RECORD_MAGIC);
+    out.extend_from_slice(tag.as_bytes());
+    out.extend_from_slice(&inner);
+    out
+}
+
+fn decode_record(b: &[u8]) -> Result<KeyRecord, String> {
+    let Some(rest) = b.strip_prefix(RECORD_MAGIC) else {
+        let keys = KeySet::decode(b).map_err(|_| malformed_key())?;
+        return Ok(KeyRecord { keys, member: None });
+    };
+    if rest.len() < TAG_LEN {
+        return Err(malformed_key());
+    }
+    let (tag, key) = rest.split_at(TAG_LEN);
+    if !tag.iter().all(|c| matches!(c, b'0'..=b'9' | b'a'..=b'f')) {
+        return Err(malformed_key());
+    }
+    let keys = KeySet::decode(key).map_err(|_| malformed_key())?;
+    let member = String::from_utf8(tag.to_vec()).map_err(|_| malformed_key())?;
+    Ok(KeyRecord {
+        keys,
+        member: Some(member),
+    })
 }
 
 impl<'a> GroupsHistoryStore<'a> {
@@ -371,7 +440,32 @@ impl<'a> GroupsHistoryStore<'a> {
         Self {
             dir: dir.into(),
             keyring,
+            member: None,
         }
+    }
+
+    /// The store as seen by the member who claimed in this run (that member's tag).
+    pub fn with_member_tag(mut self, tag: Option<String>) -> Self {
+        self.member = tag;
+        self
+    }
+
+    /// The key record, or `None` when the keyring holds none.
+    fn record(&self) -> Result<Option<KeyRecord>, String> {
+        let stored = self
+            .keyring
+            .get(KEY_ACCOUNT)
+            .map_err(|_| Self::unreachable())?;
+        match stored.map(Zeroizing::new) {
+            None => Ok(None),
+            Some(raw) => decode_record(&raw).map(Some),
+        }
+    }
+
+    fn put_record(&self, keys: &KeySet, member: Option<&str>) -> Result<(), String> {
+        self.keyring
+            .set(KEY_ACCOUNT, &encode_record(keys, member))
+            .map_err(|_| Self::unreachable())
     }
 
     fn unreachable() -> String {
@@ -404,14 +498,16 @@ impl<'a> GroupsHistoryStore<'a> {
         Ok(out)
     }
 
-    /// The key; minted only when `mint` and no group file exists. A `{cur, prev}` record (an erase
-    /// that stopped during its reseal) is finished first.
+    /// The key; minted only when `mint` and no group file exists.
     fn keys(&self, mint: bool) -> Result<Option<KeySet>, String> {
-        let stored = self
-            .keyring
-            .get(KEY_ACCOUNT)
-            .map_err(|_| Self::unreachable())?;
-        let Some(raw) = stored.map(Zeroizing::new) else {
+        self.keys_and_member(mint).map(|r| r.map(|r| r.keys))
+    }
+
+    /// The key record; a key is minted only when `mint` and no group file exists, naming the
+    /// member this store was opened for. A `{cur, prev}` record (an erase that stopped during its
+    /// reseal) is finished first.
+    fn keys_and_member(&self, mint: bool) -> Result<Option<KeyRecord>, String> {
+        let Some(rec) = self.record()? else {
             if !self.stems()?.is_empty() {
                 return Err(
                     "group history exists but its key is not in the keychain; it cannot be opened"
@@ -428,21 +524,24 @@ impl<'a> GroupsHistoryStore<'a> {
                 cur: KeyGen::mint(1),
                 prev: None,
             };
-            self.keyring
-                .set(KEY_ACCOUNT, &keys.encode())
-                .map_err(|_| Self::unreachable())?;
-            return Ok(Some(keys));
+            self.put_record(&keys, self.member.as_deref())?;
+            return Ok(Some(KeyRecord {
+                keys,
+                member: self.member.clone(),
+            }));
         };
-        let keys = KeySet::decode(&raw)
-            .map_err(|_| "the group history key in the keychain is malformed".to_string())?;
-        if keys.prev.is_some() || self.pending_path().exists() {
+        if rec.keys.prev.is_some() || self.pending_path().exists() {
             // An interrupted erase: the file it named goes first, before anything is resealed.
-            for stem in self.read_erase_marker(&keys)? {
+            for stem in self.read_erase_marker(&rec.keys)? {
                 remove_if_present(&self.path(&stem))?;
             }
-            return self.finish_erase(keys).map(Some);
+            let keys = self.finish_erase(rec.keys, rec.member.as_deref())?;
+            return Ok(Some(KeyRecord {
+                keys,
+                member: rec.member,
+            }));
         }
-        Ok(Some(keys))
+        Ok(Some(rec))
     }
 
     fn pending_path(&self) -> PathBuf {
@@ -581,7 +680,8 @@ impl<'a> GroupsHistoryStore<'a> {
     }
 
     /// A member signed in. Finishes a removal that is owed, removes the history when it belongs
-    /// to another member, and records this member beside the key. An error leaves the store closed.
+    /// to another member, and records this member in the key record. An error leaves the store
+    /// closed.
     pub fn claim(&self, member: &str) -> Result<Claim, String> {
         if member.is_empty() || member.len() > MAX_ID_BYTES {
             return Err("a member is needed to open group history".into());
@@ -594,29 +694,39 @@ impl<'a> GroupsHistoryStore<'a> {
             self.erase_all_locked()?;
             done = Claim::RemovedOwed;
         }
-        // Nothing in the folder says whose the history is; a file left there is not read.
+        // Nothing in the folder, and no item beside the key, says whose the history is; what an
+        // earlier build left there is not read.
         remove_if_present(&self.dir.join(STRAY_MEMBER_FILE))?;
         let want = member_tag(member);
-        let have = self
-            .keyring
-            .get(MEMBER_ACCOUNT)
-            .map_err(|_| Self::unreachable())?;
-        match have {
-            Some(h) if h == want.as_bytes() => return Ok(done),
+        let fresh = || KeySet {
+            cur: KeyGen::mint(1),
+            prev: None,
+        };
+        if self.record()?.is_none() {
+            // Group files with no key are refused and never minted over; with none, the key is
+            // minted now so that it names this member from the start.
+            if self.stems()?.is_empty() {
+                remove_if_present(&self.pending_path())?;
+                self.put_record(&fresh(), Some(&want))?;
+            }
+            return Ok(done);
+        }
+        let rec = self.keys_and_member(false)?.ok_or_else(Self::unreachable)?;
+        match rec.member.as_deref() {
+            Some(have) if have == want => Ok(done),
+            // A record in the form used before 0.6.2 (no member): it becomes this member's.
+            None => {
+                self.put_record(&rec.keys, Some(&want))?;
+                Ok(done)
+            }
             Some(_) => {
                 // Another member's: the intent is recorded before anything goes.
                 self.write_owed()?;
                 self.erase_all_locked()?;
-                done = Claim::RemovedOtherMember;
+                self.put_record(&fresh(), Some(&want))?;
+                Ok(Claim::RemovedOtherMember)
             }
-            // No member beside the key: nothing was kept yet, or it was sealed before members
-            // were recorded. It becomes this member's.
-            None => {}
         }
-        self.keyring
-            .set(MEMBER_ACCOUNT, want.as_bytes())
-            .map_err(|_| Self::unreachable())?;
-        Ok(done)
     }
 
     /// Erase step 1: record, sealed under the current key and written atomically, which group
@@ -717,7 +827,7 @@ impl<'a> GroupsHistoryStore<'a> {
     /// forget the previous key. A file that opens under no key is left as it is (unreadable): it
     /// never blocks the others, and retiring the key cannot lose what no key opens. A file that
     /// could not be READ stops the erase (a retry may read it), and the next command resumes.
-    fn finish_erase(&self, keys: KeySet) -> Result<KeySet, String> {
+    fn finish_erase(&self, keys: KeySet, member: Option<&str>) -> Result<KeySet, String> {
         let keys = if keys.prev.is_some() {
             keys
         } else {
@@ -730,9 +840,7 @@ impl<'a> GroupsHistoryStore<'a> {
                 cur: KeyGen::mint(next),
                 prev: Some(keys.cur),
             };
-            self.keyring
-                .set(KEY_ACCOUNT, &rotating.encode())
-                .map_err(|_| Self::unreachable())?;
+            self.put_record(&rotating, member)?;
             #[cfg(test)]
             crash_point(CrashPoint::NewKeyStored)?;
             rotating
@@ -770,9 +878,7 @@ impl<'a> GroupsHistoryStore<'a> {
             cur: keys.cur,
             prev: None,
         };
-        self.keyring
-            .set(KEY_ACCOUNT, &done.encode())
-            .map_err(|_| Self::unreachable())?;
+        self.put_record(&done, member)?;
         Ok(done)
     }
 
@@ -849,12 +955,13 @@ impl<'a> GroupsHistoryStore<'a> {
         };
         let stem = stem(group)?;
         self.refuse_if_owed()?;
-        let Some(keys) = self.keys(false)? else {
+        let Some(rec) = self.keys_and_member(false)? else {
             return Ok(());
         };
         if !self.path(&stem).exists() {
             return Ok(());
         }
+        let keys = rec.keys;
         // Step 1: the intent is durable before the file goes.
         self.write_erase_marker(&keys, std::slice::from_ref(&stem))?;
         #[cfg(test)]
@@ -863,8 +970,9 @@ impl<'a> GroupsHistoryStore<'a> {
         remove_if_present(&self.path(&stem))?;
         #[cfg(test)]
         crash_point(CrashPoint::FileRemoved)?;
-        if self.stems()?.is_empty() {
-            // Nothing left to reseal: the key itself goes, then the marker. If the delete fails,
+        if self.stems()?.is_empty() && rec.member.is_none() {
+            // Nothing left to reseal and no member named: the key itself goes, then the marker.
+            // A record that names its member is rotated instead (below), so the member stays. If the delete fails,
             // the marker survives and the next command's recovery rotates the key away; if only
             // the marker removal fails, no key opens it and the next mint removes it.
             self.keyring
@@ -874,7 +982,7 @@ impl<'a> GroupsHistoryStore<'a> {
             crash_point(CrashPoint::KeyDeleted)?;
             return remove_if_present(&self.pending_path());
         }
-        self.finish_erase(keys).map(|_| ())
+        self.finish_erase(keys, rec.member.as_deref()).map(|_| ())
     }
 
     /// Import the legacy localStorage value (`{ "<group id>": GroupMessage[] }`). Groups with a bad
@@ -1047,7 +1155,7 @@ fn with_store<T: Send + 'static>(
             .map_err(|e| e.to_string())?
             .join(HISTORY_DIR);
         let keyring = crate::custody::OsKeyring::legacy();
-        f(&GroupsHistoryStore::new(dir, &keyring))
+        f(&GroupsHistoryStore::new(dir, &keyring).with_member_tag(GATE.member_tag()))
     })
 }
 
@@ -1104,6 +1212,8 @@ pub async fn groups_history_removal_begin(app: tauri::AppHandle) -> Result<(), S
     // store has answered, a removal counts as already owed, so a cancel clears nothing.
     GATE.begin_removal();
     GATE.note_already_owed(true);
+    // Nothing minted from here on names the member who is signing out.
+    GATE.set_member_tag(None);
     let already = with_store(app, false, |s| s.mark_removal_owed()).await?;
     GATE.note_already_owed(already);
     Ok(())
@@ -1140,12 +1250,15 @@ pub async fn groups_history_removal_settle(app: tauri::AppHandle) -> Result<bool
 /// subject the webview passes from the signed-in claim), the owed records and the history key.
 #[tauri::command]
 pub async fn groups_history_claim(app: tauri::AppHandle, member: String) -> Result<Claim, String> {
+    let tag = member_tag(&member);
     match with_store(app, false, move |s| s.claim(&member)).await {
         Ok(c) => {
+            GATE.set_member_tag(Some(tag));
             GATE.open();
             Ok(c)
         }
         Err(e) => {
+            GATE.set_member_tag(None);
             GATE.close();
             Err(e)
         }
