@@ -59,12 +59,6 @@ export function AgentIdentityChip({ list, go, acpChat, desktop }: AgentIdentityC
     answers === profile.harness
       ? `${profile.name} answers new chats with ${label}. Choose another agent`
       : `${profile.name} answers new chats with ${label} until ${labelOf(profile.harness)} is ready. Choose another agent`;
-  return () => {
-      live = false;
-    };
-  }, [profile.harness]);
-  const text = `${profile.name} · ${label}`;
-  const hint = `${profile.name} answers new chats with ${label}. Choose another agent`;
   return (
     <button
       type="button"
