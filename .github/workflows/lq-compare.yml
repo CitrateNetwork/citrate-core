@@ -113,10 +113,38 @@ jobs:
           echo "merge base: $base"
           echo "LQ_BASE_SHA=$base" >> "$GITHUB_ENV"
           echo "LQ_HEAD_SHA=$(git rev-parse HEAD)" >> "$GITHUB_ENV"
+          # A judging script is run from a copy of the merge base's file, written out of git
+          # objects. A copy can only import what lies beside it, so each one is staged with every
+          # scripts/ci/lq module it imports, followed through imports of imports: the lines
+          # `... from "./name.mjs"` and `import "./name.mjs"` (comment lines left out).
+          # scripts/ci/lq/lq-compare-workflow.test.mjs runs these lines and refuses any other form of
+          # relative import in those scripts. A module the base does not hold stops the step.
+          # The folder starts empty (LQ-WP22c), so every file in it was written here from the base.
+          stage="$RUNNER_TEMP/lq-base"
+          rm -rf "$stage"
+          mkdir -p "$stage"
+          stage_base() {
+            local todo="$1" f dep
+            while [ -n "$todo" ]; do
+              f="${todo%% *}"
+              if [ "$f" = "$todo" ]; then todo=""; else todo="${todo#* }"; fi
+              [ ! -f "$stage/$f" ] || continue
+              if ! git cat-file -e "$base:scripts/ci/lq/$f" 2>/dev/null; then
+                echo "::error title=lq / ratchet::scripts/ci/lq/$f is imported by a judging script but is not in the merge base $base"
+                exit 1
+              fi
+              git show "$base:scripts/ci/lq/$f" > "$stage/$f"
+              for dep in $(sed -nE -e '/^[[:space:]]*(\/\/|\/\*|\*)/d' \
+                  -e 's/^.*[[:space:]]from[[:space:]]+"\.\/([A-Za-z0-9._-]+\.mjs)";?[[:space:]]*$/\1/p' \
+                  -e 's/^import[[:space:]]+"\.\/([A-Za-z0-9._-]+\.mjs)";?[[:space:]]*$/\1/p' "$stage/$f"); do
+                todo="${todo:+$todo }$dep"
+              done
+            done
+          }
           # LQ-WP17: the static ratchets judge with the merge base's copy once the base has one.
           if git cat-file -e "$base:scripts/ci/lq/static-ratchets.mjs" 2>/dev/null; then
-            git show "$base:scripts/ci/lq/static-ratchets.mjs" > "$RUNNER_TEMP/static-ratchets.mjs"
-            echo "LQ_STATIC=$RUNNER_TEMP/static-ratchets.mjs" >> "$GITHUB_ENV"
+            stage_base static-ratchets.mjs
+            echo "LQ_STATIC=$stage/static-ratchets.mjs" >> "$GITHUB_ENV"
           else
             echo "LQ_STATIC=scripts/ci/lq/static-ratchets.mjs" >> "$GITHUB_ENV"
           fi
@@ -124,10 +152,11 @@ jobs:
           # to the script applies from the next PR on. PR code still runs in the measuring steps,
           # so review of those files is the control (see the header).
           # LQ-WP01's script is measure-only, so the base's script judges only once it exports
-          # compare; before that the head's script does (the bootstrap case).
-          if git show "$base:scripts/ci/lq/ratchet.mjs" 2>/dev/null | grep -q '^export function compare('; then
-            git show "$base:scripts/ci/lq/ratchet.mjs" > "$RUNNER_TEMP/ratchet.mjs"
-            echo "LQ_SCRIPT=$RUNNER_TEMP/ratchet.mjs" >> "$GITHUB_ENV"
+          # compare; before that the head's script does (the bootstrap case). grep reads the whole
+          # blob (no -q), so the choice is the same on every run (LQ-WP22c).
+          if git show "$base:scripts/ci/lq/ratchet.mjs" 2>/dev/null | grep '^export function compare(' >/dev/null; then
+            stage_base ratchet.mjs
+            echo "LQ_SCRIPT=$stage/ratchet.mjs" >> "$GITHUB_ENV"
             echo "rules: scripts/ci/lq/ratchet.mjs at the merge base"
           else
             echo "LQ_SCRIPT=scripts/ci/lq/ratchet.mjs" >> "$GITHUB_ENV"

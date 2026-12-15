@@ -1867,7 +1867,7 @@ pub(crate) fn restart_if_running<R: tauri::Runtime>(
         return Ok(false);
     }
     m.stop();
-    if let Err(e) = crate::hermes_mcp::sync_for_app(app) {
+    if let Err(e) = crate::hermes_mcp::sync_for_start(app) {
         eprintln!("hermes: MCP allowlist not updated: {e}");
     }
     m.start_after_restart().map_err(|e| e.to_string())?;
@@ -2044,7 +2044,14 @@ pub fn hermes_start_sync(app: tauri::AppHandle) -> std::result::Result<HermesSta
     let m = manager(&app)?;
     // HUP-S4.3: bring the MCP allowlist in line with the member's settings before the child reads
     // it. A write failure means no MCP this session (logged), never a failed start.
-    if let Err(e) = crate::hermes_mcp::sync_for_app(&app) {
+    // A start that finds Hermes running changes nothing (idempotent), so it keeps the live node
+    // token; a real start issues a new one for the shim it is about to run.
+    let synced = if m.is_started() {
+        crate::hermes_mcp::sync_for_app(&app)
+    } else {
+        crate::hermes_mcp::sync_for_start(&app)
+    };
+    if let Err(e) = synced {
         eprintln!("hermes: MCP allowlist not updated: {e}");
     }
     m.start().map_err(|e| e.to_string())?;
