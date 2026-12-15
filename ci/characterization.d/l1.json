@@ -238,6 +238,23 @@
       "supersededBy": [
         "L1-WP09"
       ]
+    },
+    {
+      "id": "CH-14",
+      "lane": "L1",
+      "runner": "cargo",
+      "package": "citrate-core",
+      "filter": "provider_guard::tests::",
+      "files": [
+        "src-tauri/src/provider_guard_tests.rs"
+      ],
+      "covers": [
+        "src-tauri/src/provider_guard.rs"
+      ],
+      "pins": "spend guard: token and currency caps are a hard stop before a call, an unpriced model under a currency cap is refused, the anomaly halts (burst, unknown model, token spike) pause a provider until the member resumes it, and the sealed guard file fails closed (existing tests, kept as is)",
+      "supersededBy": [
+        "L1-WP27b"
+      ]
     }
   ],
   "external": [

@@ -69,7 +69,7 @@
       "runner": "vitest",
       "files": ["src/shell/actions/l5/characterization/adapters.characterization.test.tsx"],
       "covers": ["src/fl/Adapters.tsx"],
-      "pins": "the adapter gate says LoRAFactory download is not built (the gate takes a local file) and shows the Scorecards needed card that sends the member to scripts/eval-tools.mjs (E13)",
+      "pins": "the adapter gate says LoRAFactory download is not built (the gate takes a local file) and shows the Scorecards needed card, which since L5-WP16c runs the tool-call eval in the app and still names scripts/eval-tools.mjs as the other way (E13)",
       "tests": ["notes_lorafactory_download_is_not_built", "scorecards_needed_card_names_the_eval_scripts"],
       "supersededBy": ["L5-WP16", "L5-WP17"]
     },
