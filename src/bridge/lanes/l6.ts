@@ -210,7 +210,9 @@ export interface McpCatalogDomain {
    *  for a pre-registered client, and the vault slot the sign-in is sealed in. */
   connectorSignIn(connectorId: string): Promise<ConnectorView>;
   /** The event `l6:connectors-changed { connectorId }`: a sign-in started or ended, or a row was
-   *  disconnected. `cb` gets the row id; read the list again. Resolves with the unsubscribe. */
+   *  disconnected; and the agent gateway's `l1:connector-report { connectorId }`: its background
+   *  check of a remote server's tool list ended. `cb` gets the row id; read the list again.
+   *  Resolves with the unsubscribe (for both). */
   onConnectorsChanged(cb: (connectorId: string) => void): Promise<() => void>;
   /** `mcp_catalog_list`. Data source: the verified brand servers compiled into the app, the
    *  signed subregistry when the catalog key is issued (refused with the reason otherwise), and
