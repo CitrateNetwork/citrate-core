@@ -137,8 +137,12 @@ const LONG: Record<string, number> = {
   // call) and the bundler (60 s per call) inside one command. The 12 s backstop would report
   // "timed out" for a prepare that is still running, and for a submit that core goes on to send:
   // the member would be told it failed and send again. Each deadline sits above the Rust bounds.
-  pq_call_account: 30_000, // chain reads (code, balance)
-  pq_call_prepare: 240_000, // chain reads, entry points (60), stub (30), estimate (60), sign (30)
+  // SEND-FIX2 S4: the account read also settles earlier calls (bounded at 20 s in Rust, plus the
+  // check in flight: a receipt read 10, two chain reads 12), and a prepare's Rust bounds sum to
+  // about 280 s on a slow day (entry points 60, stub 30, estimate 60, sign 30, about eight chain
+  // reads at 6, the same settling). Each deadline keeps real headroom over that sum.
+  pq_call_account: 75_000, // chain reads (code, balance) 12, settling earlier calls up to 42
+  pq_call_prepare: 360_000, // about 280 s of Rust bounds, 80 s of headroom
   pq_call_submit: 90_000, // eth_sendUserOperation (60)
   pq_call_status: 20_000, // one receipt read (10)
   // The membership mint and the account binding use the same services; the mint also proves.

@@ -158,8 +158,11 @@ describe("Feature (B8): a refusal in the Send card", () => {
 });
 
 describe("Feature (F-11): an earlier send with no confirmed outcome", () => {
+  const NET = freshState("p1").netKey;
+  const hold = (over: Record<string, unknown> = {}) => ({ hash: HASH, to: MEMBER, valueWei: "1", label: "send of 1 SALT", sentAtMs: Date.now(), fromCore: true, endsAtMs: Date.now() + 9 * 60_000, net: NET, account: MEMBER, ...over });
+
   it("holds the form and names the operation", () => {
-    const card = sendCard(render({ pqRoute: "ready", pqAddr: MEMBER, liquid: 2.5, pqUnresolved: { hash: HASH, to: MEMBER, valueWei: "1", label: "send of 1 SALT", sentAtMs: 0, fromCore: true } }));
+    const card = sendCard(render({ pqRoute: "ready", pqAddr: MEMBER, liquid: 2.5, pqUnresolved: hold() }));
     expect(card).toContain(HASH);
     expect(card).toContain("has no confirmed outcome yet");
     expect(card).toMatch(/<button[^>]*disabled[^>]*>\s*Review/);
@@ -169,6 +172,48 @@ describe("Feature (F-11): an earlier send with no confirmed outcome", () => {
     const card = sendCard(render({ pqRoute: "ready", pqAddr: MEMBER, liquid: 2.5 }));
     expect(card).not.toMatch(/<button[^>]*disabled[^>]*>\s*Review/);
     expect(card).not.toContain("send-blocked");
+  });
+
+  // SEND-FIX2 S1: the hold has a visible way out and a stated end.
+  it("says when the wait ends at the latest and offers Check again", () => {
+    const card = sendCard(render({ pqRoute: "ready", pqAddr: MEMBER, liquid: 2.5, pqUnresolved: hold() }));
+    expect(card).toContain("The wait ends by ");
+    expect(card).toContain("(about 9 min from now)");
+    expect(card).toContain('data-testid="send-check-again"');
+    expect(card).toContain("Check again");
+  });
+
+  it("a hold past its stated end no longer closes the form (a call sent in 1970 holds nothing)", () => {
+    for (const pqUnresolved of [hold({ sentAtMs: 0, endsAtMs: undefined }), hold({ endsAtMs: Date.now() - 1 }), hold({ fromCore: false, sentAtMs: Date.now() - 63 * 60_000, endsAtMs: undefined })]) {
+      const card = sendCard(render({ pqRoute: "ready", pqAddr: MEMBER, liquid: 2.5, pqUnresolved }));
+      expect(card).not.toMatch(/<button[^>]*disabled[^>]*>\s*Review/);
+      expect(card).not.toContain("send-blocked");
+      expect(card).not.toContain("send-check-again");
+    }
+  });
+
+  it("a hold made on another network, or for another account, does not close this form", () => {
+    for (const pqUnresolved of [hold({ net: "0x" + "bb".repeat(32) }), hold({ account: "0x" + "c2".repeat(20) })]) {
+      const card = sendCard(render({ pqRoute: "ready", pqAddr: MEMBER, liquid: 2.5, pqUnresolved }));
+      expect(card).not.toMatch(/<button[^>]*disabled[^>]*>\s*Review/);
+      expect(card).not.toContain(HASH);
+    }
+  });
+
+  it("an accepted send is said to be waiting for a block", () => {
+    const card = sendCard(render({ pqRoute: "ready", pqAddr: MEMBER, liquid: 2.5, pqUnresolved: hold({ accepted: true }) }));
+    expect(card).toContain("was accepted and is waiting for a block");
+    expect(card).toMatch(/<button[^>]*disabled[^>]*>\s*Review/);
+  });
+});
+
+describe("Feature (SEND-FIX2 S5): the route starts as unread", () => {
+  it("a fresh state assumes nothing about who pays: not the wallet key", () => {
+    expect(freshState("p1").pqRoute).toBe("unread");
+    // Drawn without any read, the card makes no claim about gas and shows no receive address.
+    const html = render({});
+    expect(sendCard(html)).not.toContain("gas is paid from this wallet");
+    expect(receiveCard(html)).not.toContain("receive-address");
   });
 });
 

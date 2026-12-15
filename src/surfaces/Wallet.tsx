@@ -22,10 +22,13 @@ import { OnChainSbtEmblem } from "../identity/SbtEmblem";
 import { BRIDGE_MODE } from "../bridge/mode";
 import { RegisteredAgents } from "../onboarding/AgentIdentityStep";
 import { StarkMembershipCard } from "../identity/StarkMembershipCard";
+import { StarterSaltCard } from "../wallet/StarterSaltCard";
 import { readStakeSalt, readsValidatorRewards, saltFromWei, STAKE_NOT_READ, validatorDash } from "../shell/chainTruth";
 import { memberKeyRuleKey } from "../shell/store";
 import { rpcHost, CHAIN_ID_TEXT } from "../network/profile";
 import { grantExplanation } from "../data/grantCopy";
+import { holdLine } from "../wallet/pqHold";
+import { usePqHold } from "../wallet/usePqHold";
 import { payerBalance, receiveView, routeShown, sendBlocker, sendHint } from "../wallet/pqCall";
 import { MembershipStandingLine } from "../wallet/MembershipStandingLine";
 
@@ -159,7 +162,10 @@ export function Wallet({ store, s }: SurfaceProps) {
   };
   // SEND-FIX B1 and F-11: why Send cannot be used right now (no member account yet, or an
   // earlier send with no confirmed outcome), said in the card itself.
-  const sendBlocked = BRIDGE_MODE === "tauri" ? sendBlocker(route, s.pqUnresolved) : null;
+  // SEND-FIX2 S1: a hold is this network's and this account's, it ends at a stated time, and
+  // while it is shown the Wallet asks core to settle it (timer, and "Check again").
+  const pqHold = usePqHold(store, s, BRIDGE_MODE === "tauri");
+  const sendBlocked = BRIDGE_MODE === "tauri" ? (pqHold.hold ? holdLine(pqHold.hold, pqHold.now) : sendBlocker(route, null)) : null;
   const eoaStr = s.eoaLiquid == null ? UNKNOWN_GLYPH : fmt2(s.eoaLiquid);
 
   // Send is a REAL native SALT transfer: build the pending ceremony + broadcast
@@ -335,6 +341,8 @@ export function Wallet({ store, s }: SurfaceProps) {
             </div>
           )}
 
+          {BRIDGE_MODE === "tauri" && s.signedIn && <StarterSaltCard account={s.pqAddr || null} onPaid={() => void store.refreshWallet()} onOpen={(url) => void store.openExternal(url)} />}
+
           <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 12 }}>
             <div className="surface" style={{ padding: 18, display: "flex", flexDirection: "column", gap: 12 }}>
               <span style={{ fontSize: 14, fontWeight: 500 }}>Send</span>
@@ -350,6 +358,13 @@ export function Wallet({ store, s }: SurfaceProps) {
                 <p role="status" data-testid="send-blocked" style={{ fontSize: 12, lineHeight: 1.5, color: "var(--tx-2)", margin: 0 }}>
                   {sendBlocked}
                 </p>
+              )}
+              {pqHold.hold && (
+                <span>
+                  <button className="btn btn-ghost btn-sm" data-testid="send-check-again" onClick={pqHold.checkAgain} disabled={pqHold.checking}>
+                    {pqHold.checking ? "Checking…" : "Check again"}
+                  </button>
+                </span>
               )}
               <span style={{ display: "flex", alignItems: "center", gap: 10 }}>
                 <button className="btn btn-secondary" onClick={onSendTx} disabled={!!sendBlocked}>

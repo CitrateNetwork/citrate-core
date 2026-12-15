@@ -510,7 +510,25 @@ export function lockClosure(text, roots, sourceMatch) {
 
 // ---- classification --------------------------------------------------------------------------
 
+/** JSON.parse that never rounds an integer (#1684). The TOK1B network cut carries
+ *  validator_activation_height = u64::MAX (18446744073709551615); a plain JSON.parse reads it, and
+ *  u64::MAX - 1, as the same double. An integer a double cannot hold exactly comes back as a BigInt
+ *  made from its own digits (the reviver's source text, Node 22+); every other value is what
+ *  JSON.parse gives. A number that cannot be read exactly and is not plain digits (1e400, or a
+ *  large value written with a fraction or an exponent) throws, and so does a runtime without the
+ *  source text: callers fail closed, never compare a rounded value. */
+export function losslessJson(text) {
+  return JSON.parse(text, (_key, v, ctx) => {
+    if (typeof v !== "number" || Number.isSafeInteger(v) || (Number.isFinite(v) && !Number.isInteger(v))) return v;
+    const src = ctx && typeof ctx.source === "string" ? ctx.source : null;
+    if (src === null) throw new Error("a JSON integer above 2^53 cannot be read exactly on this Node (JSON.parse source text needs Node 22+)");
+    if (!/^-?[0-9]+$/.test(src)) throw new Error(`JSON number ${src.slice(0, 40)} cannot be read exactly`);
+    return BigInt(src);
+  });
+}
+
 function canonical(v) {
+  if (typeof v === "bigint") return v.toString();
   if (Array.isArray(v)) return `[${v.map(canonical).join(",")}]`;
   if (v && typeof v === "object") return `{${Object.keys(v).sort().map((k) => `${JSON.stringify(k)}:${canonical(v[k])}`).join(",")}}`;
   return JSON.stringify(v === undefined ? null : v);
@@ -671,7 +689,8 @@ function contractTouches(ce, files, readBase, readHead) {
   const nc = ce.network_cut;
   if (files.includes(nc.path)) {
     try {
-      const a = JSON.parse(readBase(nc.path) ?? "null"), b = JSON.parse(readHead(nc.path) ?? "null");
+      // Lossless (#1684): two integers above 2^53 that round to one double are still two values.
+      const a = losslessJson(readBase(nc.path) ?? "null"), b = losslessJson(readHead(nc.path) ?? "null");
       for (const k of nc.keys) if (canonical(a?.[k]) !== canonical(b?.[k])) hits.push(`${nc.path} ${k}`);
     } catch {
       hits.push(`${nc.path} (unreadable at base or head, fail closed)`);
@@ -734,7 +753,7 @@ export async function contractEvidence(map, files, read, readers = {}) {
     }
     if (digest) {
       let cutJson = null;
-      try { cutJson = JSON.parse(read.head(ce.network_cut.path) ?? "null"); } catch { cutJson = null; }
+      try { cutJson = losslessJson(read.head(ce.network_cut.path) ?? "null"); } catch { cutJson = null; }
       const copy = read.headBytes(ce.canonical_copy);
       const copyDigest = copy === null ? null : sha256(copy);
       let bad = false;

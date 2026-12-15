@@ -98,7 +98,7 @@ jobs:
             const m = JSON.parse(fs.readFileSync(p, "utf8"));
             for (const c of m.components) if (c.build && c.build.kind === "cargo") c.build.reproducible = true;
             fs.writeFileSync(p, JSON.stringify(m, null, 2) + "\n");'
-          echo "recipe: build.reproducible=true for every cargo component (runner copy)" >> "$GITHUB_STEP_SUMMARY"
+          echo "recipe: build.reproducible=true for every Rust component (runner copy)" >> "$GITHUB_STEP_SUMMARY"
 
       - name: Clone the pinned source (public; full clone, the build script takes the rev from it)
         run: |
