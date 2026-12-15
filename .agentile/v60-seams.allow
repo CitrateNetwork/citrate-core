@@ -729,3 +729,13 @@ pr-1782 src/shell/store.ts
 pr-1782 src/surfaces/Dashboard.tsx
 pr-1782 src/agent/agentProfile.ts
 pr-1782 src/agent/agentProfile.test.ts
+# pr-1782 while #1771 is not on main: its paths are in this diff too (they go when #1771 lands).
+pr-1782 docs/adr/ADR-2026-12-14-agent-identity-slot-test-rename.md
+pr-1782 src/agent/AgentIdentityChip.test.tsx
+pr-1782 src/agent/AgentIdentityChip.tsx
+pr-1782 src/agent/harnessAvailability.test.ts
+pr-1782 src/agent/harnessAvailability.ts
+pr-1782 src/components/agentChatHicSlot.test.tsx
+pr-1782 src/shell/places.v060.test.ts
+pr-1782 src/shell/routes/l1.test.tsx
+pr-1782 src/shell/routes/l1.tsx
