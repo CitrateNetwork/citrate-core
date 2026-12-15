@@ -1207,9 +1207,9 @@ fn everything_is_gone_only_when_the_keyring_holds_no_key_member_or_owed_record()
     s.mark_removal_owed().unwrap();
     assert!(kr.get(OWED_ACCOUNT).unwrap().is_some());
     assert_eq!(s.settle_removal(), Ok(true));
-    for account in [KEY_ACCOUNT, MEMBER_ACCOUNT, OWED_ACCOUNT] {
-        assert!(kr.get(account).unwrap().is_none(), "{account} is gone");
-    }
+    assert!(kr.get(KEY_ACCOUNT).unwrap().is_none());
+    assert!(kr.get(MEMBER_ACCOUNT).unwrap().is_none());
+    assert!(kr.get(OWED_ACCOUNT).unwrap().is_none());
     assert!(!owed(&dir).exists());
 }
 
