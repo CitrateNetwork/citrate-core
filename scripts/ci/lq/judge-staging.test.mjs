@@ -151,11 +151,15 @@ describe("an LQ workflow never pipes into a reader that stops at the first match
       /^--(?:quiet|silent|files-with-matches|max-count)(?:=|$)/.test(w) || (/^-[A-Za-z0-9]+$/.test(w) && /[qlm]/.test(w.slice(1).replace(/[0-9]+$/, ""))),
     );
   };
+  // Quoted text is blanked to one token first (L0-WP01y, review 6361285661), so a `|` inside a
+  // quoted pattern does not split a stage and a flag after it is still read. A quote left open on
+  // the line stays as it is (read as before).
+  const unquote = (l) => l.replace(/'[^']*'|"[^"]*"/g, "Q");
   const pipesEarly = (text) =>
     text
       .split("\n")
       .map((l, i) => [i + 1, l])
-      .filter(([, l]) => !/^\s*#/.test(l) && l.split("||").some((part) => part.split("|").slice(1).some(earlyGrep)));
+      .filter(([, l]) => !/^\s*#/.test(l) && unquote(l).split("||").some((part) => part.split("|").slice(1).some(earlyGrep)));
   // No exceptions: the agreement-guard check in lq-chain-agreement.yml reads the whole list since
   // LQ-WP22d (#1826), so it is held to this rule like every other LQ workflow line.
   it("no lq-*.yml line pipes into grep -q, -l or -m", () => {
