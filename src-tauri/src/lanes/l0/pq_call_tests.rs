@@ -2821,7 +2821,20 @@ fn lost_at(
     valid_until: Option<u64>,
     device_now: u64,
 ) -> Unresolved {
+    lost_checked(store, m, valid_until, 0, device_now)
+}
+
+/// [`lost_at`] for a call whose approval end Core checked at prepare against the network's time
+/// `checked_at` (0: a record written before that check existed).
+fn lost_checked(
+    store: &UnresolvedStore,
+    m: &Member,
+    valid_until: Option<u64>,
+    checked_at: u64,
+    device_now: u64,
+) -> Unresolved {
     let mut c = sent_call();
+    c.checked_at_secs = checked_at;
     c.account = m.account.clone();
     c.op.sender = m.account.address;
     let data = match valid_until {
@@ -3086,4 +3099,204 @@ fn a_record_without_an_end_is_never_past_its_window() {
     assert!(!ended.released(Some(ended.released_at_secs() - 1)));
     assert!(ended.released(Some(ended.released_at_secs())));
     assert!(!ended.released(None));
+}
+
+// ------------------------------------------------------------------ SEND-FIX3 round 5 (R5-1)
+
+const ENDED_LINE: &str = "the time the sponsor approved it for has ended";
+
+/// The approval end the store keeps for the one record over `dir`.
+fn stored_end(dir: &std::path::Path) -> u64 {
+    let list = UnresolvedStore::in_dir(dir).list().expect("readable");
+    assert_eq!(list.len(), 1, "the record is gone");
+    list[0].valid_until_secs
+}
+
+/// One lost call, then three visits: the first on the network time `behind` seconds before the
+/// second's, the second while the call can still be included, the third after it landed. At most one of the two calls lands, and no line says the approval ended while it runs.
+fn three_visits(dir: &std::path::Path, m: &Member, behind: u64, keeps_end: Option<u64>) {
+    let (hold, out) = attempt(dir, m, 5, Some(NOW + 100 - behind), NOW + 100);
+    assert!(out.is_err(), "a second call was prepared while the first can land");
+    assert!(
+        hold.settled.iter().all(|s| !s.message.contains(ENDED_LINE)),
+        "the first visit says the approval ended while it runs"
+    );
+    if let Some(end) = keeps_end {
+        assert_eq!(stored_end(dir), end, "a checked approval end was changed");
+    }
+    let (hold, out) = attempt(dir, m, 5, Some(NOW + 300), NOW + 300);
+    assert!(
+        hold.unresolved.is_some(),
+        "a call that can still be included holds nothing"
+    );
+    assert!(
+        hold.settled.iter().all(|s| !s.message.contains(ENDED_LINE)),
+        "the second visit says the approval ended while it runs"
+    );
+    assert!(out.is_err(), "a second call was prepared while the first can land");
+    let (_, out) = attempt(dir, m, 6, Some(NOW + 500), NOW + 500);
+    let e = out.expect_err("a second call went out after the first one landed");
+    assert!(
+        e.message.contains("was included"),
+        "the refusal does not say an operation was included"
+    );
+}
+
+/// R5-1: an approval end Core checked at prepare is never changed by a later visit, whatever
+/// network time that visit reads.
+#[test]
+fn a_checked_approval_end_is_never_changed_by_a_later_visit() {
+    for behind in [12 * 3600, 89_000, 90_000, 2 * DAY] {
+        let dir = scratch("r5-checked");
+        let m = member();
+        lost_checked(
+            &UnresolvedStore::in_dir(&dir),
+            &m,
+            Some(NOW + 600),
+            NOW,
+            NOW,
+        );
+        three_visits(&dir, &m, behind, Some(NOW + 600));
+        assert_eq!(stored_end(&dir), NOW + 600, "a checked approval end was changed");
+    }
+}
+
+/// R5-1: a record written before the check existed, with and without a sponsor end, keeps the
+/// same guarantees whatever network time its first visit reads.
+#[test]
+fn an_unchecked_record_keeps_its_guarantees_through_a_late_network_time() {
+    for end in [Some(NOW + 600), None] {
+        for behind in [12 * 3600, 90_000, 2 * DAY] {
+            let dir = scratch("r5-unchecked");
+            let m = member();
+            lost_at(&UnresolvedStore::in_dir(&dir), &m, end, NOW);
+            three_visits(&dir, &m, behind, end);
+        }
+    }
+}
+
+/// R5-1: an unchecked record is given its end once. A later visit, earlier or later by the
+/// network's time, does not change it, and the record is let go a day past that end.
+#[test]
+fn an_unchecked_record_is_given_its_end_once() {
+    let dir = scratch("r5-once");
+    let m = member();
+    lost_at(&UnresolvedStore::in_dir(&dir), &m, None, NOW);
+    let (_, out) = attempt(&dir, &m, 5, Some(NOW + 60), NOW + 60);
+    assert!(out.is_err());
+    let end = stored_end(&dir);
+    assert_eq!(end, NOW + 60 + MAX_SPONSOR_VALIDITY_SECS);
+    for network in [NOW + 60 - 12 * 3600, NOW + 5000] {
+        let (_, out) = attempt(&dir, &m, 5, Some(network), network);
+        assert!(out.is_err());
+        assert_eq!(stored_end(&dir), end, "an end already given was changed");
+    }
+    let release = end + VALIDITY_SLACK_SECS + DAY;
+    let (_, out) = attempt(&dir, &m, 5, Some(release), release);
+    assert_eq!(hex0x(&out.expect("prepared").op.nonce), number_text(5));
+}
+
+/// R5-1: a record marked checked whose end could not have passed the check (none) is treated as
+/// unchecked, so it is not held for good.
+#[test]
+fn a_checked_record_without_an_end_is_still_given_one() {
+    let dir = scratch("r5-checked-no-end");
+    let m = member();
+    lost_checked(&UnresolvedStore::in_dir(&dir), &m, None, NOW, NOW);
+    let (_, out) = attempt(&dir, &m, 5, Some(NOW + 60), NOW + 60);
+    assert!(out.is_err());
+    assert_eq!(stored_end(&dir), NOW + 60 + MAX_SPONSOR_VALIDITY_SECS);
+}
+
+/// A record written before the check existed reads as unchecked.
+#[test]
+fn a_record_written_before_the_check_reads_as_unchecked() {
+    let u: Unresolved = serde_json::from_value(json!({
+        "chainId": 40204,
+        "account": a(&[0x11; 20]),
+        "userOpHash": HASH42,
+        "nonce": number_text(5),
+        "to": a(&FRIEND),
+        "valueWei": "1",
+        "transfer": true,
+        "sentAtSecs": NOW,
+        "validUntilSecs": NOW + 600,
+    }))
+    .expect("an older record still reads");
+    assert_eq!((u.checked_at_secs, u.anchored_at_secs), (0, 0));
+}
+
+/// A prepare on the network time `network` while this device's clock reads `device_now`.
+fn prepare_on(
+    m: &Member,
+    svc: &Services,
+    network: Option<u64>,
+    device_now: u64,
+) -> Result<(PreparedOp, u64), CallRefusal> {
+    let chain = funded(m);
+    chain.block_time.set(network);
+    let rpc = RpcClient::with_transport(chain);
+    let sponsor = AaClient::new(svc, stack().sponsor_url.clone(), Service::Sponsor);
+    prepare_replacing_checked(
+        &[],
+        &rpc,
+        &sponsor,
+        &bundler_of(svc),
+        &stack(),
+        &m.account,
+        m.key.public_key(),
+        &transfer(FRIEND, 1000),
+        device_now,
+    )
+}
+
+/// R5 nit: when the approval end is within the hour by this device's clock but not by the
+/// network's time Core reads, the refusal says Core's network time is behind, not that the
+/// sponsor's approval is too long. When both clocks agree the end is too far, it says so of the
+/// sponsor. A prepare that passes answers the network time it checked against.
+#[test]
+fn the_end_check_says_which_side_is_out_of_range() {
+    let m = member();
+    let svc = Services::new();
+    let e = prepare_on(&m, &svc, Some(NOW - 7200), NOW)
+        .map(|_| ())
+        .expect_err("an end beyond the network's hour was used");
+    assert!(
+        e.message.contains("Nothing was signed or sent"),
+        "the refusal does not say nothing was signed"
+    );
+    assert!(
+        !e.message.contains("The sponsor's approval of this call does not end"),
+        "the refusal blames the sponsor for Core's network time"
+    );
+    assert!(
+        e.message.contains("behind"),
+        "the refusal does not say Core's network time is behind"
+    );
+    let mut far = Services::new();
+    far.paymaster_data = format!("0x{:012x}{:012x}5150", NOW + 3 * 3600, 0);
+    let e = prepare_on(&m, &far, Some(NOW), NOW)
+        .map(|_| ())
+        .expect_err("an end beyond the hour was used");
+    assert!(
+        e.message.contains("The sponsor's approval of this call does not end"),
+        "the refusal does not name the sponsor's side"
+    );
+    let (_, checked) = prepare_on(&m, &svc, Some(NOW - 600), NOW).expect("prepared");
+    assert_eq!(checked, NOW - 600);
+}
+
+/// R5-1: for an unchecked record, this device's clock moves the end Core gives it later by two
+/// days at most, so a device clock far ahead at that visit does not hold it for months.
+#[test]
+fn a_device_clock_ahead_moves_an_unchecked_end_by_two_days_at_most() {
+    let dir = scratch("r5-cap");
+    let m = member();
+    lost_at(&UnresolvedStore::in_dir(&dir), &m, None, NOW);
+    let (_, out) = attempt(&dir, &m, 5, Some(NOW + 60), NOW + 3650 * DAY);
+    assert!(out.is_err());
+    assert_eq!(
+        stored_end(&dir),
+        NOW + 60 + 2 * DAY + MAX_SPONSOR_VALIDITY_SECS
+    );
 }
