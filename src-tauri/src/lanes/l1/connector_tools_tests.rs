@@ -1342,18 +1342,20 @@ fn the_card_names_the_account_when_core_knows_it_and_says_so_when_it_does_not() 
     let asks = w.approver.asks.lock().unwrap().clone();
     let account = |i: usize| {
         let rows = &asks[i].0.detail.rows;
+        // On failure only the row labels are printed, never their values (the account label).
+        let labels: Vec<&str> = rows.iter().map(|(k, _)| k.as_str()).collect();
         // One Account row, among Core's own rows, before any argument.
         assert_eq!(
             rows.iter().filter(|(k, _)| k == "Account").count(),
             1,
-            "{rows:?}"
+            "{labels:?}"
         );
         let at = rows.iter().position(|(k, _)| k == "Account").unwrap();
         let first_arg = rows
             .iter()
             .position(|(k, _)| k.starts_with(ARGUMENT_LABEL))
             .unwrap();
-        assert!(at < first_arg, "{rows:?}");
+        assert!(at < first_arg, "{labels:?}");
         rows[at].1.clone()
     };
     assert_eq!(account(0), "octo-member");
