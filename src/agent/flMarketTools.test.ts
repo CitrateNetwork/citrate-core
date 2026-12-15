@@ -18,6 +18,7 @@ import { JOIN_WAITS_FOR_GSEC, WORK_MARKET_JOIN_ABI } from "../fl/Matches";
 import type { MarketView, OfferView } from "../fl/market";
 import type { WorkerTerms } from "../fl/workerTerms";
 import { ACTIVE_PROFILE, type NetworkProfile } from "../network/profile";
+import { flJoinAvailable, JOIN_NEXT_UPDATE, PQ_FL_SEND_IN_BUILD } from "../fl/joinAvailability";
 
 const call = (name: string, args: Record<string, unknown> = {}): ToolCall => ({ id: "c1", name, arguments: JSON.stringify(args) });
 const noop = () => {};
@@ -48,6 +49,9 @@ const deps = (over: Partial<FlMarketDeps> = {}): FlMarketDeps => ({
   terms: async () => terms,
   machine: async () => ({ memoryGb: 24, memoryKind: "VRAM" }),
   propose: async () => ({ proposed: true }),
+  // These cases are about the offer rules, so the build can send the join here. The build gate
+  // itself has its own cases ("the build's join gate").
+  joinAvailable: true,
   ...over,
 });
 
@@ -119,6 +123,51 @@ describe("fl_offers_list once WorkMarket is deployed", () => {
     expect((await runFlMarketTool("fl_offers_list", {}, deps({ terms: async () => { throw new Error("Your terms are kept by the desktop app"); } }))).result).toMatch(/worker terms could not be read/);
     expect((await runFlMarketTool("fl_offers_list", {}, deps({ readMarket: async () => { throw new Error("rpc timeout"); } }))).result).toBe("Offers: — (core's offers read failed: rpc timeout)");
     expect((await runFlMarketTool("fl_offers_list", {}, deps({ readMarket: async () => ({ available: false, reason: "WorkMarket is not in this build's address book", market: null, offers: [] }) }))).result).toContain("Offers: — (WorkMarket is not in this build's address book)");
+  });
+});
+
+describe("the build's join gate (the one the Join button follows)", () => {
+  const PQ = { ...(ACTIVE_PROFILE as NetworkProfile), pqAccounts: (ACTIVE_PROFILE as NetworkProfile).pqAccounts ?? ({} as NonNullable<NetworkProfile["pqAccounts"]>), payoutsOpen: true } as NetworkProfile;
+  const EOA = { ...(ACTIVE_PROFILE as NetworkProfile), pqAccounts: undefined, payoutsOpen: true } as NetworkProfile;
+
+  it("where the build cannot send the join, a joinable offer is refused with the button's words and nothing is proposed", async () => {
+    const propose = vi.fn();
+    const out = await runFlMarketTool("fl_join_propose", { offerId: 1 }, deps({ propose, joinAvailable: false }));
+    expect(out.status).toBe("ok");
+    expect(out.result).toContain(JOIN_NEXT_UPDATE);
+    expect(out.result).toContain("Nothing was proposed");
+    expect(propose).not.toHaveBeenCalled();
+  });
+
+  it("with no override the tool reads the same gate as the button: flJoinAvailable on the active profile", async () => {
+    const propose = vi.fn(async () => ({ proposed: true }));
+    const d = deps({ propose });
+    delete d.joinAvailable;
+    const out = await runFlMarketTool("fl_join_propose", { offerId: 1 }, d);
+    if (flJoinAvailable()) {
+      expect(propose).toHaveBeenCalledTimes(1);
+    } else {
+      expect(out.result).toContain(JOIN_NEXT_UPDATE);
+      expect(propose).not.toHaveBeenCalled();
+    }
+  });
+
+  it("the gate is the build fact on a PQ-account network, and open on an EOA network", () => {
+    expect(flJoinAvailable(PQ)).toBe(PQ_FL_SEND_IN_BUILD);
+    expect(flJoinAvailable(EOA)).toBe(true);
+  });
+
+  it("an offer that cannot be joined for its own reason keeps that reason where joining is closed", async () => {
+    const propose = vi.fn();
+    const d = deps({ readMarket: async () => market(offer(3, { full: true })), propose, joinAvailable: false });
+    expect((await runFlMarketTool("fl_join_propose", { offerId: 3 }, d)).result).toMatch(/all 8 worker places are taken/);
+    expect((await runFlMarketTool("fl_join_propose", { offerId: 9 }, d)).result).toMatch(/no offer 9/);
+    expect(propose).not.toHaveBeenCalled();
+  });
+
+  it("listing offers stays a read where joining is closed", async () => {
+    const out = await runFlMarketTool("fl_offers_list", {}, deps({ joinAvailable: false }));
+    expect(out.result).toContain("1 offers shown");
   });
 });
 

@@ -46,6 +46,11 @@ pub const STDIO_FLAG: &str = "--mcp-stdio";
 pub const IDENTITY_CHALLENGE_HEADER: &str = "x-citrate-identity-challenge";
 /// Response header with the server's proofs for that challenge (comma-separated hex).
 pub const IDENTITY_HEADER: &str = "x-citrate-identity";
+/// The holder value the stdio shim sends with its connect token: 32 random bytes as hex, drawn
+/// once per shim process and kept in its memory only. The server binds an in-memory token (the
+/// built-in agent's) to the first value presented with it
+/// ([`crate::node_mcp_token::TokenStore::holder_scope`]); member-issued tokens ignore it.
+pub const HOLDER_HEADER: &str = "x-citrate-holder";
 const MAX_HEADER_BYTES: usize = 16 * 1024;
 const MAX_BODY_BYTES: usize = 1024 * 1024;
 const MAX_CONNECTIONS: usize = 32;
@@ -460,7 +465,9 @@ pub fn handle_request(shared: &ServerShared, req: &HttpRequest) -> HttpResponse 
                 .or_else(|| a.strip_prefix("bearer "))
         })
         .map(str::trim);
-    let Some(auth) = token.and_then(|t| shared.tokens.verify(t, shared.core.now())) else {
+    let holder = req.headers.get(HOLDER_HEADER).map(String::as_str);
+    let Some(auth) = token.and_then(|t| shared.tokens.verify_held(t, holder, shared.core.now()))
+    else {
         let mut r = simple(
             401,
             "a valid connect token is required (create one in Citrate Core: Settings, API endpoints & keys)",
@@ -791,6 +798,10 @@ pub fn run_stdio_shim(
     token: &str,
 ) -> i32 {
     let mut session: Option<String> = None;
+    // This process's holder value: drawn here, sent only together with the token (so only to a
+    // server that has just proved it is Core), never written anywhere. Without randomness no
+    // value is sent, and an in-memory token then has the read tools only (fail closed).
+    let holder = holder_value();
     // The token goes only to a server that has just proved it is Core (holds this token). The
     // check runs before every request, not once: Core can quit mid-run and another program can
     // take the port.
@@ -815,6 +826,9 @@ pub fn run_stdio_shim(
             continue;
         }
         let mut headers = vec![("Authorization".to_string(), format!("Bearer {token}"))];
+        if let Some(h) = &holder {
+            headers.push((HOLDER_HEADER.to_string(), h.clone()));
+        }
         let stateless = parsed
             .as_ref()
             .map(stateless_headers_for)
@@ -859,6 +873,14 @@ pub fn run_stdio_shim(
         }
     }
     0
+}
+
+/// 32 bytes from the OS CSPRNG as hex: one shim process's holder value ([`HOLDER_HEADER`]).
+fn holder_value() -> Option<String> {
+    use rand::RngCore;
+    let mut raw = [0u8; 32];
+    rand::rngs::OsRng.try_fill_bytes(&mut raw).ok()?;
+    Some(hex::encode(raw))
 }
 
 /// Ask the server to prove it holds `token` (a fresh challenge, no token sent). `Err` is the

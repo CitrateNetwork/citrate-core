@@ -32,6 +32,11 @@ export function simMcpCatalog(_host: SimHost): McpCatalogDomain {
     connectorHealth: async (): Promise<never> => {
       throw new Unavailable("mcpCatalog", "connectorHealth", CONNECTORS_WHY);
     },
+    connectorSignIn: async (): Promise<never> => {
+      throw new Unavailable("mcpCatalog", "connectorSignIn", CONNECTORS_WHY);
+    },
+    // The preview has no core to emit the event: nothing is ever delivered.
+    onConnectorsChanged: async () => () => {},
     installStage: noInstall("installStage"),
     installApprove: noInstall("installApprove"),
     mcpCatalogList: async (): Promise<never> => {

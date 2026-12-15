@@ -131,17 +131,18 @@ describe("L4 characterization: the group thread", () => {
     await render();
     const thread = host.querySelector("[data-testid=group-thread]") as HTMLElement;
     const t = thread.textContent ?? "";
-    // L4-WP02 replaced this pin with a stricter one (AR-E5.1): the thread shows newest first; the
-    // name is kept as the test id (ci/characterization.d/l4.json "replaced").
-    expect(t.indexOf("third")).toBeLessThan(t.indexOf("second"));
-    expect(t.indexOf("second")).toBeLessThan(t.indexOf("first"));
-    expect(shownTexts()).toEqual(["third", "second", "first"]);
-    // The retained history is still kept oldest first by receipt time, whatever order a drain
-    // returns; only the view reverses it.
+    // L4-WP02 replaced this pin (AR-E5.1, newest first). 0.6.2 replaces it again by owner ask: the
+    // thread shows oldest first with the newest message at the bottom, in exact order; the name is
+    // kept as the test id (ci/characterization.d/l4.json "replaced").
+    expect(t.indexOf("first")).toBeLessThan(t.indexOf("second"));
+    expect(t.indexOf("second")).toBeLessThan(t.indexOf("third"));
+    expect(shownTexts()).toEqual(["first", "second", "third"]);
+    // The retained history is kept oldest first by receipt time, whatever order a drain returns,
+    // and the view shows it in that order.
     vi.spyOn(bridge.groups, "messages").mockResolvedValue([msg("5", DANA, "fifth", 5), msg("4", DANA, "fourth", 4)]);
     await act(async () => reloadMessages(GROUP.id));
     expect(groupsSlice.get().history[GROUP.id].map((m) => m.body)).toEqual(["first", "second", "third", "fourth", "fifth"]);
-    expect(shownTexts()).toEqual(["fifth", "fourth", "third", "second", "first"]);
+    expect(shownTexts()).toEqual(["first", "second", "third", "fourth", "fifth"]);
   });
 
   it("char_composer_below_thread", async () => {
@@ -152,13 +153,15 @@ describe("L4 characterization: the group thread", () => {
     expect(thread).not.toBeNull();
     expect(composer).not.toBeNull();
     expect(composer.contains(host.querySelector("#grp-msg"))).toBe(true);
-    // L4-WP02 replaced this pin with a stricter one (AR-E5.1): the composer is ABOVE the thread; the
-    // name is kept as the test id (ci/characterization.d/l4.json "replaced").
-    expect(composer.compareDocumentPosition(thread) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
-    expect(thread.compareDocumentPosition(composer) & Node.DOCUMENT_POSITION_PRECEDING).toBeTruthy();
-    // The composer is a sibling before the scrolling thread, not inside it.
+    // L4-WP02 replaced this pin (AR-E5.1, composer above). 0.6.2 replaces it again by owner ask:
+    // the composer is BELOW the thread, as the test's name says, and is the last thing in the
+    // thread column (ci/characterization.d/l4.json "replaced").
+    expect(thread.compareDocumentPosition(composer) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    expect(composer.compareDocumentPosition(thread) & Node.DOCUMENT_POSITION_PRECEDING).toBeTruthy();
+    // The composer is a sibling after the scrolling thread, not inside it.
     expect(thread.contains(composer)).toBe(false);
     expect(thread.parentElement).toBe(composer.parentElement);
+    expect(composer.nextElementSibling).toBeNull();
   });
 
   it("char_replies_oldest_first_in_fold", async () => {
@@ -189,8 +192,8 @@ describe("L4 characterization: the group thread", () => {
     seed([msg("1", DANA, "from dana", 1), msg("2", CARL, "from carl", 2), msg("3", ME, "from me", 3)]);
     await render();
     // A verified face shows its handle; any other address its short form; this device is "You".
-    // (Shown newest first since L4-WP02; the names are unchanged.)
-    expect(shownNames()).toEqual(["You", "0x3333…3333", "@dana"]);
+    // (Shown oldest first, newest at the bottom, since 0.6.2; the names are unchanged.)
+    expect(shownNames()).toEqual(["@dana", "0x3333…3333", "You"]);
     // Faces are looked up by the addresses as the comms daemon reports them (roster then senders).
     expect(resolve.mock.calls.at(-1)?.[0]).toEqual([DANA, ME, CARL]);
   });
@@ -199,8 +202,8 @@ describe("L4 characterization: the group thread", () => {
     seed([msg("1", DANA, "long", 1), msg("2", "0xabcdef", "short", 2), msg("3", "0x0123456789", "twelve", 3)]);
     await render();
     // More than 12 characters: the first 6, an ellipsis, the last 4. Up to 12: as it is.
-    // (Shown newest first since L4-WP02; the formats are unchanged.)
-    expect(shownNames()).toEqual(["0x0123456789", "0xabcdef", "0x2222…2222"]);
+    // (Shown oldest first, newest at the bottom, since 0.6.2; the formats are unchanged.)
+    expect(shownNames()).toEqual(["0x2222…2222", "0xabcdef", "0x0123456789"]);
   });
 
   it("char_poll_every_4s", async () => {

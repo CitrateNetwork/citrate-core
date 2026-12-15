@@ -27,7 +27,8 @@ import type { AppState, ChatMsg } from "../shell/state";
 import { LocalModelAsk } from "./LocalModelAsk";
 import { ChatHistoryPanel } from "./ChatHistoryPanel";
 import { loadChatHistory } from "../shell/slices/chatHistory";
-import { composerMax, fitComposer, prefersReducedMotion, scrollToEdge, shouldFollow, useFitToViewport } from "./chatLayout";
+import { composerMax, fitComposer, useFitToViewport } from "./chatLayout";
+import { JumpToLatest, useStickToBottom } from "./chatLayoutFollow";
 import { RunReceipts, RunTimeline } from "./RunTimeline";
 import { MessageBoundary } from "./MessageBoundary";
 import "./chatBubbles.css";
@@ -201,16 +202,21 @@ export function AgentChat({ store, s, identitySlot, hicSlot }: { store: Store; s
   // 0.5.4: the composer grows with what is typed or pasted, up to its cap, then scrolls inside.
   const inputMax = composerMax(paneHeight);
   const fitInput = useCallback(() => fitComposer(store.chatInputEl, inputMax), [store, inputMax]);
-  // Follow new messages unless the member scrolled up; sending always jumps back to the latest.
-  const follow = useRef(true);
-  // L4-WP14: whether the transcript is at the latest message (drives "Jump to latest"), and a
-  // short window after a jump in which the smooth scroll's own scroll events keep follow on.
-  const [atLatest, setAtLatest] = useState(true);
-  const jumping = useRef(0);
-  const followLatest = () => {
-    follow.current = true;
-    setAtLatest(true);
-  };
+  // 0.6.2: the shared chat follow (chatLayoutFollow.tsx). The view stays on the newest message
+  // while the member is near the bottom, never moves them while they read older messages (they get
+  // "Jump to latest" with a count), and their own message always returns to the bottom.
+  const chatIds = s.chatMsgs.map((m) => m.id);
+  const ownIds = new Set(s.chatMsgs.filter((m) => m.who === "You").map((m) => m.id));
+  const stick = useStickToBottom({ conversation: s.chatThreadId, ids: chatIds, isOwn: (id) => ownIds.has(id), focusAfterJump: () => store.chatInputEl });
+  const followLatest = stick.pin;
+  const stickRef = stick.ref;
+  const scrollElRef = useCallback(
+    (el: HTMLDivElement | null) => {
+      store.chatScrollEl = el;
+      stickRef(el);
+    },
+    [store, stickRef],
+  );
   // #690: what the member attached with @ (or the attach button) to the message being typed.
   const [attached, setAttached] = useState<ChatAttachment[]>([]);
   const [mention, setMention] = useState<{ query: string } | null>(null);
@@ -469,20 +475,6 @@ export function AgentChat({ store, s, identitySlot, hicSlot }: { store: Store; s
     else { d.start(); setMicOn(true); }
   };
 
-  // Post-commit auto-scroll (keyed on chatMsgs) so the stream follows, unless the member has
-  // scrolled up to read (tracked on scroll, so a long streamed chunk does not drop the follow).
-  useEffect(() => {
-    const el = store.chatScrollEl;
-    if (!el || !follow.current) return;
-    // Following a stream is instant: a smooth scroll restarted on every chunk would never arrive.
-    scrollToEdge(el, "bottom", { reduced: true });
-  }, [s.chatMsgs, store]);
-  const jumpToLatest = () => {
-    const el = store.chatScrollEl;
-    jumping.current = Date.now() + 1000;
-    followLatest();
-    if (el) scrollToEdge(el, "bottom", { reduced: prefersReducedMotion() });
-  };
   // A send (or an accepted brief) clears the composer through the store; shrink it back to fit.
   useEffect(() => {
     fitInput();
@@ -689,20 +681,13 @@ export function AgentChat({ store, s, identitySlot, hicSlot }: { store: Store; s
         {announce}
       </div>
       <div
-        ref={(el) => { store.chatScrollEl = el; }}
+        ref={scrollElRef}
+        className="chat-stack-bottom"
         data-testid="chat-messages"
         role="log"
         aria-live="polite"
         aria-busy={streamingNow}
         aria-label="Conversation with Hermes"
-        // A wheel or touch by the member ends the jump window at once: they are reading again.
-        onWheel={() => { jumping.current = 0; }}
-        onTouchStart={() => { jumping.current = 0; }}
-        onScroll={(e) => {
-          const at = Date.now() < jumping.current || shouldFollow(e.currentTarget);
-          follow.current = at;
-          setAtLatest(at);
-        }}
         style={{ flex: 1, minHeight: 0, overflow: "auto", padding: 16, display: "flex", flexDirection: "column", gap: 16 }}
       >
         {showSuggestions && (
@@ -883,13 +868,7 @@ export function AgentChat({ store, s, identitySlot, hicSlot }: { store: Store; s
           </div>
         )}
       </div>
-      {!atLatest && (
-        <div className="chat-jump-anchor">
-          <button type="button" className="btn btn-sm chat-jump-latest" data-testid="chat-jump-latest" aria-label="Jump to latest message" onClick={jumpToLatest}>
-            Jump to latest
-          </button>
-        </div>
-      )}
+      <JumpToLatest show={!stick.pinned} unseen={stick.unseen} onJump={stick.jump} />
       {/* rc.5 FIX 4: suggestions and the plan card share one bounded area that scrolls on its own,
           so a tall card can never push the composer out of the pane. */}
       <div data-testid="chat-extras" style={{ flexShrink: 0, maxHeight: "45%", overflow: "auto" }}>

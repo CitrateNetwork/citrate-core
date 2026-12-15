@@ -22,6 +22,7 @@ import type { Brief, ChatConsent, FlRoundPlan, McpPendingView, ShellPendingView 
 import { type ChatAttachment, MAX_ATTACHMENTS, contextPreamble } from "../../../agent/chatAttachments";
 import type { MediaAttachment } from "../../../components/mediaIntake";
 import { mediaPreamble } from "../../../components/mediaFit";
+import { followIfPinned } from "../../../components/chatLayout";
 import type { Claim } from "../../../daemons/api";
 import { DEFAULT_PROPOSAL, approveAndStartRound, formatPlanForAgent, proposalFromToolArgs } from "../../../fl/flRounds";
 import { DELEGATE_TOOL_NAME, DELEGATION_STATUS_TOOL_NAME, delegationApproval, isDelegationDeclined, runDelegationStatusTool, runDelegationTool } from "../../../agent/cognition";
@@ -1013,10 +1014,17 @@ export async function checkDaemonReply(store: Store, reply: string, outputs: Tur
   return checked.text;
 }
 
+/**
+ * After a chat change, let the transcripts follow. A surface that follows through
+ * useStickToBottom (components/chatLayoutFollow.tsx) moves only while the member is pinned to the
+ * bottom, so a streamed token never pulls back a member who scrolled up to read. An element no
+ * surface registered keeps the old behaviour (straight to the bottom).
+ */
 export function scrollChat(store: Store): void {
   requestAnimationFrame(() => {
-    if (store.chatScrollEl) store.chatScrollEl.scrollTop = store.chatScrollEl.scrollHeight;
-    if (store.jChatScrollEl) store.jChatScrollEl.scrollTop = store.jChatScrollEl.scrollHeight;
+    for (const el of [store.chatScrollEl, store.jChatScrollEl]) {
+      if (el && !followIfPinned(el)) el.scrollTop = el.scrollHeight;
+    }
   });
 }
 
@@ -1831,7 +1839,7 @@ export async function handleTool(store: Store, call: ToolCall, asstId: string, e
       book: flAddressBook,
       reads: { codeSize: (a) => bridge.contracts.codeSize("citrate", a), viewCall: (a, d) => bridge.contracts.viewCall("citrate", a, d) },
       publisher: () => store.state.custodyAddr,
-      propose: (i) => store.proposeContractCall(i),
+      propose: (i) => store.proposeContractCall({ ...i, origin: "agent:hermes" }),
     });
     status = out.status;
     result = out.result;
@@ -1875,7 +1883,7 @@ export async function handleTool(store: Store, call: ToolCall, asstId: string, e
         return g?.members.find((m) => m.address.toLowerCase() === self)?.role ?? null;
       },
       binding: () => store.flRoundBinding(),
-      propose: (intent) => store.proposeContractCall(intent),
+      propose: (intent) => store.proposeContractCall({ ...intent, origin: "agent:hermes" }),
     });
     status = out.status;
     result = out.result;
@@ -1888,7 +1896,7 @@ export async function handleTool(store: Store, call: ToolCall, asstId: string, e
       wallet: () => store.state.walletAddr,
       call: (address, data) => bridge.contracts.viewCall("citrate", address, data),
       chainNow: () => latestBlockTime(),
-      propose: (intent) => store.proposeContractCall(intent),
+      propose: (intent) => store.proposeContractCall({ ...intent, origin: "agent:hermes" }),
     });
     status = out.status;
     result = out.result;
@@ -1900,7 +1908,7 @@ export async function handleTool(store: Store, call: ToolCall, asstId: string, e
       readMarket: () => store.flMarketOffers(),
       terms: () => loadWorkerTerms(),
       machine: async () => machineFrom((await bridge.tier.recommend())?.facts),
-      propose: (intent) => store.proposeContractCall(intent),
+      propose: (intent) => store.proposeContractCall({ ...intent, origin: "agent:hermes" }),
     });
     status = out.status;
     result = out.result;
