@@ -25,6 +25,11 @@
 // pins WorkMarket (the hub's first render is the read in flight, data-phase "reading", and the
 // chat rail says "Reading the round ledgers.") and does not pin PatronageLedger or LoRAFactory
 // ("Not available yet on this network"). The flag did not change anything.
+//
+// 0.6.2 chat order (owner ask 2026-12-13): only the chat snapshot was re-taken on purpose. The group
+// thread now reads newest at the bottom with the composer under it (the composer and the status
+// line moved after the thread, the thread is a named focusable region). The Rounds snapshot and
+// the flag's behaviour are unchanged.
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { renderToStaticMarkup } from "react-dom/server";
 import { WagmiProvider } from "wagmi";

@@ -261,8 +261,29 @@ fn openai_and_a_custom_endpoint_take_remote_image_posts() {
     };
     let ep = resolve_custom(&c).unwrap();
     assert!(join_checked(&ep, "/images/generations").is_ok());
-    // xAI, DeepSeek and Meta stay chat-only.
-    assert!(join_checked(&resolve_vendor(Vendor::Xai).unwrap(), "/images/generations").is_err());
+    // DeepSeek and Meta stay chat-only (xAI takes images since L1-REQ-2, below).
+    for v in [Vendor::DeepSeek, Vendor::Meta, Vendor::Anthropic, Vendor::Gemini] {
+        assert!(join_checked(&resolve_vendor(v).unwrap(), "/images/generations").is_err(), "{v:?}");
+    }
+}
+
+/// L1-REQ-2 (for L5-WP10): xAI's image API is OpenAI-shaped at `POST /v1/images/generations`
+/// (<https://docs.x.ai/docs/guides/image-generations>), so its pinned spec allows that one path,
+/// on api.x.ai only; edits and variations stay refused.
+#[test]
+fn xai_takes_remote_image_posts_on_its_pinned_host_only() {
+    let xai = resolve_vendor(Vendor::Xai).unwrap();
+    assert_eq!(
+        join_checked(&xai, "/images/generations").unwrap().as_str(),
+        "https://api.x.ai/v1/images/generations"
+    );
+    for bad in ["/images/edits", "/images/variations", "/images/generations/x", "/v1/images/generations"] {
+        assert!(join_checked(&xai, bad).is_err(), "{bad}");
+    }
+    assert_eq!(
+        vendor_spec(Vendor::Xai).paths,
+        &["/chat/completions", "/models", "/images/generations"]
+    );
 }
 
 #[test]
