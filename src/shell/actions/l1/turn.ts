@@ -22,6 +22,7 @@ import type { Brief, ChatConsent, FlRoundPlan, McpPendingView, ShellPendingView 
 import { type ChatAttachment, MAX_ATTACHMENTS, contextPreamble } from "../../../agent/chatAttachments";
 import type { MediaAttachment } from "../../../components/mediaIntake";
 import { mediaPreamble } from "../../../components/mediaFit";
+import { followIfPinned } from "../../../components/chatLayout";
 import type { Claim } from "../../../daemons/api";
 import { DEFAULT_PROPOSAL, approveAndStartRound, formatPlanForAgent, proposalFromToolArgs } from "../../../fl/flRounds";
 import { DELEGATE_TOOL_NAME, DELEGATION_STATUS_TOOL_NAME, delegationApproval, isDelegationDeclined, runDelegationStatusTool, runDelegationTool } from "../../../agent/cognition";
@@ -1013,10 +1014,17 @@ export async function checkDaemonReply(store: Store, reply: string, outputs: Tur
   return checked.text;
 }
 
+/**
+ * After a chat change, let the transcripts follow. A surface that follows through
+ * useStickToBottom (components/chatLayoutFollow.tsx) moves only while the member is pinned to the
+ * bottom, so a streamed token never pulls back a member who scrolled up to read. An element no
+ * surface registered keeps the old behaviour (straight to the bottom).
+ */
 export function scrollChat(store: Store): void {
   requestAnimationFrame(() => {
-    if (store.chatScrollEl) store.chatScrollEl.scrollTop = store.chatScrollEl.scrollHeight;
-    if (store.jChatScrollEl) store.jChatScrollEl.scrollTop = store.jChatScrollEl.scrollHeight;
+    for (const el of [store.chatScrollEl, store.jChatScrollEl]) {
+      if (el && !followIfPinned(el)) el.scrollTop = el.scrollHeight;
+    }
   });
 }
 

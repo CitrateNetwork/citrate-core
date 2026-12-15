@@ -20,6 +20,7 @@ import type { ActivationStatusView, NodeCrashLoopView } from "../../bridge/domai
 import type { SyncProgress } from "../syncProgress";
 import type { ValidatorActivation, ValidatorCounts } from "../chainTruth";
 import type { PqRoute } from "../../wallet/pqCall";
+import type { PqHold } from "../../wallet/pqHold";
 import { currentNetKey, type ArchivedNetwork, type NetRead, type NetworkNotice, type PersistScope } from "../netScope";
 
 export interface CoreState {
@@ -230,17 +231,19 @@ export interface CoreState {
   /**
    * SEND-FIX (0.6.2): how the active network sends for this device, from the last pq_call_account
    * read (`pqRouteOf`): `none` (the wallet key sends), `no-account`, `not-deployed`, `ready`, or
-   * `unread` after a failed read. It is folded in the same read as `custodyAddr` and the
-   * balances, so until those are read on this network the Wallet treats it as unread
-   * (`routeShown`); the initial `none` is never shown on its own.
+   * `unread` before the first read and after a failed one. It is folded in the same read as
+   * `custodyAddr` and the balances, so until those are read on this network the Wallet treats it
+   * as unread (`routeShown`). It starts as `unread` (SEND-FIX2 S5): a reader that forgets
+   * `routeShown` then assumes nothing, never that the wallet key pays.
    */
   pqRoute: PqRoute;
   /**
    * LASTWORK F-11: a member-account call that was sent with no confirmed outcome. While set, a
    * new send or contract call waits. `fromCore` is true when core holds the record
-   * (pq_call_account.unresolved); false when only this session knows of it.
+   * (pq_call_account.unresolved); false when only this session knows of it. It belongs to one
+   * network and account and has an end (SEND-FIX2: `net`, `account`, `endsAtMs`; wallet/pqHold.ts).
    */
-  pqUnresolved: { hash: string; to: string; valueWei: string; label: string; sentAtMs: number; fromCore: boolean } | null;
+  pqUnresolved: PqHold | null;
   /**
    * SEND-FIX B8: the last send's refusal or outcome, shown in the Send card until the next
    * attempt. `text` is plain copy; `detail` is the service's own code, shown only under Details.
@@ -393,7 +396,7 @@ export function freshCore(pid: string): CoreState {
     walletAddr: makeAddr(P.name),
     custodyAddr: "",
     pqAddr: "",
-    pqRoute: "none",
+    pqRoute: "unread",
     pqUnresolved: null,
     sendNotice: null,
     eoaLiquid: null,
