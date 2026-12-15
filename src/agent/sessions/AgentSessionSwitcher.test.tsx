@@ -176,6 +176,17 @@ describe("agent session switcher (A-02, A-04)", () => {
     expect(openedRows).toEqual([]);
   });
 
+  it("the picker words each row as the Agents page does: Hermes is built in, core's reason is a detail line (review 1771 item 5)", async () => {
+    await mount(emptySessions(), { list: async () => WINDOWS_ROWS });
+    await act(async () => q<HTMLButtonElement>("agent-new-chat-open")!.click());
+    expect(q("agent-new-chat-status-hermes")?.textContent).toBe("Built in");
+    expect(q("agent-new-chat-why-hermes")).toBeNull();
+    expect(q("agent-new-chat-why-goose")?.textContent).toBe("Details from this build: not on Windows yet (external agents run on Windows once the Windows agent sandbox (L2-WP09) lands)");
+    const ids = q("agent-new-chat-start-goose")!.getAttribute("aria-describedby")!.split(" ");
+    expect(ids.length).toBe(2);
+    expect(host.querySelector(`#${ids[0]}`)?.textContent).toBe("This agent does not run on Windows in this build.");
+  });
+
   it("at the bound, goose and Codex cannot be started and the picker says why; Hermes still can", async () => {
     let state = emptySessions();
     for (let i = 0; i < MAX_AGENT_SESSIONS; i++) state = withOpened(state, "goose", "goose").state;
