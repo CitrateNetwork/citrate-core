@@ -3316,3 +3316,58 @@ fn a_device_clock_ahead_moves_an_unchecked_end_by_two_days_at_most() {
         NOW + 60 + 2 * DAY + MAX_SPONSOR_VALIDITY_SECS
     );
 }
+
+/// R5-1 (mutation): a checked approval end is kept even when this device's clock agrees with the
+/// network time of that later visit, so nothing but the check keeps the end; and the record a
+/// send writes carries the time it was checked against.
+#[test]
+fn a_checked_end_is_kept_when_both_clocks_read_earlier() {
+    for behind in [12 * 3600, 3 * DAY] {
+        let dir = scratch("r5-both-behind");
+        let m = member();
+        let u = lost_checked(
+            &UnresolvedStore::in_dir(&dir),
+            &m,
+            Some(NOW + 600),
+            NOW,
+            NOW,
+        );
+        assert_eq!(u.checked_at_secs, NOW, "the record lost its check time");
+        let early = NOW + 100 - behind;
+        let (_, out) = attempt(&dir, &m, 5, Some(early), early);
+        assert!(out.is_err());
+        assert_eq!(
+            stored_end(&dir),
+            NOW + 600,
+            "a checked approval end was changed"
+        );
+        let (hold, _) = attempt(&dir, &m, 5, Some(NOW + 300), NOW + 300);
+        assert!(
+            hold.unresolved.is_some(),
+            "a call that can still be included holds nothing"
+        );
+        let (_, out) = attempt(&dir, &m, 6, Some(NOW + 500), NOW + 500);
+        assert!(out
+            .expect_err("a second call went out after the first one landed")
+            .message
+            .contains("was included"));
+    }
+}
+
+/// R5-1 (mutation): a record marked checked whose end could not have passed the check (later
+/// than the check time plus the sponsor's longest validity) is treated as unchecked.
+#[test]
+fn a_checked_record_with_an_end_out_of_range_is_still_given_one() {
+    let dir = scratch("r5-checked-far");
+    let m = member();
+    lost_checked(
+        &UnresolvedStore::in_dir(&dir),
+        &m,
+        Some(NOW + 30 * DAY),
+        NOW,
+        NOW,
+    );
+    let (_, out) = attempt(&dir, &m, 5, Some(NOW + 60), NOW + 60);
+    assert!(out.is_err());
+    assert_eq!(stored_end(&dir), NOW + 60 + MAX_SPONSOR_VALIDITY_SECS);
+}
