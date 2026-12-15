@@ -119,7 +119,9 @@ jobs:
           # `... from "./name.mjs"` and `import "./name.mjs"` (comment lines left out).
           # scripts/ci/lq/lq-compare-workflow.test.mjs runs these lines and refuses any other form of
           # relative import in those scripts. A module the base does not hold stops the step.
+          # The folder starts empty (LQ-WP22c), so every file in it was written here from the base.
           stage="$RUNNER_TEMP/lq-base"
+          rm -rf "$stage"
           mkdir -p "$stage"
           stage_base() {
             local todo="$1" f dep
@@ -150,8 +152,9 @@ jobs:
           # to the script applies from the next PR on. PR code still runs in the measuring steps,
           # so review of those files is the control (see the header).
           # LQ-WP01's script is measure-only, so the base's script judges only once it exports
-          # compare; before that the head's script does (the bootstrap case).
-          if git show "$base:scripts/ci/lq/ratchet.mjs" 2>/dev/null | grep -q '^export function compare('; then
+          # compare; before that the head's script does (the bootstrap case). grep reads the whole
+          # blob (no -q), so the choice is the same on every run (LQ-WP22c).
+          if git show "$base:scripts/ci/lq/ratchet.mjs" 2>/dev/null | grep '^export function compare(' >/dev/null; then
             stage_base ratchet.mjs
             echo "LQ_SCRIPT=$stage/ratchet.mjs" >> "$GITHUB_ENV"
             echo "rules: scripts/ci/lq/ratchet.mjs at the merge base"

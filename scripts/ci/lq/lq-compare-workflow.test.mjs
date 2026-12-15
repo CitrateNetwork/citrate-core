@@ -111,6 +111,31 @@ describe("lq-compare.yml stages the merge base's judging scripts with what they 
     }
   });
 
+  // The staging folder holds only what this step writes from the merge base: anything already
+  // in it before the step (left by an earlier step) is gone, and every staged file is the base's.
+  it("empties the staging folder first: a file already there is replaced by the merge base's copy or removed", () => {
+    const s = scratch({
+      [`${LQ}/static-ratchets.mjs`]: 'import { a } from "./a.mjs";\nconsole.log("usage", a);\n',
+      [`${LQ}/a.mjs`]: 'export const a = "from the base";\n',
+      [`${LQ}/ratchet.mjs`]: 'export function compare() {}\nconsole.log("usage");\n',
+    });
+    try {
+      const pre = path.join(s.tmp, "lq-base");
+      fs.mkdirSync(pre, { recursive: true });
+      fs.writeFileSync(path.join(pre, "a.mjs"), 'export const a = "already there";\n');
+      fs.writeFileSync(path.join(pre, "extra.mjs"), "export const x = 1;\n");
+      const env = stage(s);
+      expect(path.dirname(env.LQ_STATIC)).toBe(pre);
+      expect(fs.readdirSync(pre).sort()).toEqual(["a.mjs", "ratchet.mjs", "static-ratchets.mjs"]);
+      expect(fs.readFileSync(path.join(pre, "a.mjs"), "utf8")).toBe(git(s.dir, "show", `${s.base}:${LQ}/a.mjs`));
+      const r = spawnSync("node", [env.LQ_STATIC], { cwd: s.dir, encoding: "utf8" });
+      expect(r.status, r.stderr).toBe(0);
+      expect(r.stdout).toContain("usage from the base");
+    } finally {
+      clean(s);
+    }
+  });
+
   it("stops with a message when a staged script imports a module the merge base does not hold", () => {
     const s = scratch({
       [`${LQ}/static-ratchets.mjs`]: 'import { a } from "./gone.mjs";\n',
