@@ -164,6 +164,14 @@ describe("an LQ workflow never pipes into a reader that stops at the first match
       .flatMap(([f, text]) => pipesEarly(text).map(([n, l]) => [f, n, l.trim()]));
     expect(hits.map(([f, n, l]) => `${f}:${n}: ${l}`)).toEqual([]);
   });
+  // L0-WP01y: the same rule for every workflow, not only the LQ ones. Under `set -o pipefail` an
+  // early-exit reader can end the pipe before the writer is done, the writer then fails on the closed
+  // pipe and the step's condition depends on timing (lane-guard.yml's seam candidate, release.yml's
+  // aarch64 check were the last two).
+  it("no workflow line pipes into grep -q, -l or -m", () => {
+    const hits = workflows().flatMap(([f, text]) => pipesEarly(text).map(([n, l]) => [f, n, l.trim()]));
+    expect(hits.map(([f, n, l]) => `${f}:${n}: ${l}`)).toEqual([]);
+  });
   it("the reader sees the early-exit spellings and passes the full-read ones", () => {
     for (const l of [
       "if git show \"$base:x\" | grep -q '^export'; then",

@@ -689,3 +689,11 @@ l0-wp09z src/onboarding/walletTruth.test.tsx
 
 # L0-WP09m (0.6.2 hardening): the built-in agent's contract-call proposals name themselves as the requester, so the member-account call review shows who asked.
 l0-wp09m src/shell/actions/l1/turn.ts
+
+# L0-WP01y (0.6.2 triage, LQ follow-up): every workflow pipe ends in a reader that takes all its
+# input (judge-staging's rule widened from lq-*.yml to every workflow, for lane-guard.yml and
+# release.yml), and lq / chain-agreement's plan refuses a head that moves the reference genesis
+# profile or its compiledActivations (LQ-FU round 5, the plan half of #1827).
+l0-wp01y scripts/ci/lq/judge-staging.test.mjs
+l0-wp01y scripts/ci/lq/chain-agreement.mjs
+l0-wp01y scripts/ci/lq/chain-agreement.test.mjs
