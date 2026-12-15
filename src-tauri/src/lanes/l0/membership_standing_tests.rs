@@ -140,6 +140,17 @@ fn the_commitment_answer_is_read_strictly() {
     }
 }
 
+/// REV-SEND follow-up (#1811's rule, kept by #1785 on the registration card): a 404 that is not
+/// identity's own `{"error":"not_found"}` (a proxy, an identity build without the route) says
+/// nothing about the member's commitment, so the Wallet line must not say "register".
+#[test]
+fn a_404_that_is_not_identitys_own_is_not_no_commitment() {
+    assert_eq!(
+        read_commitment(Err(AuthError::Rejected(404))),
+        Commitment::Unknown
+    );
+}
+
 #[test]
 fn the_standing_path_names_this_devices_account_or_nothing() {
     assert_eq!(standing_path(None), "/membership/standing");
