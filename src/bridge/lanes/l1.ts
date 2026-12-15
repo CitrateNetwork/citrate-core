@@ -110,6 +110,12 @@ export interface ApprovalCardDetail {
 }
 
 /** Mirrors Rust `acp_permission::CardView`. */
+/** L1-WP26b: one connector's "agents may read" switch (`native:<service>` or `mcp:<id>`). */
+export interface ConnectorReadSwitch {
+  connector: string;
+  agentsMayRead: boolean;
+}
+
 export interface ApprovalCardOpen {
   cardId: string;
   sessionId: string;
@@ -191,6 +197,13 @@ export interface AcpDomain {
    *  untrusted outside content. Data source: the provider's API through core; no token reaches
    *  the webview. */
   connectorCall(sessionId: string, name: string, args: unknown): Promise<unknown>;
+  /** L1-WP26b `gateway_connector_reads`: the member's "agents may read" switch for every
+   *  connector the gateway could serve. A connection that existed before this build first ran
+   *  starts off. Data source: core's `connector-reads.json` in the app's agent folder. */
+  connectorReads(): Promise<ConnectorReadSwitch[]>;
+  /** L1-WP26b `gateway_connector_read_set`: the member turns "agents may read" on or off for one
+   *  connector. Data source: the same file, written by core only. */
+  setConnectorRead(connector: string, on: boolean): Promise<void>;
   /** ACP-061 `agent_session_tool_result`: the chat's answer to a `core_tool_call` event (status
    *  ok, denied or error). Data source: the chat tool run in this app; core refuses a call that is
    *  not waiting (answered, timed out or never made). */

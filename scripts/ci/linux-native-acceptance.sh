@@ -1170,7 +1170,7 @@ rpc_probe() { # kind label
   rc=$?
   printf '%s\n' "$out" >"$W/logs/rpc-$kind-$label.txt"
   if [ "$rc" -eq 0 ]; then
-    pass "$kind rpc [$label]: the node answers on 127.0.0.1:8545 with chain 40204 and the r1007 genesis ($(grep -c '^PASS' <<<"$out") checks; logs/rpc-$kind-$label.txt)"
+    pass "$kind rpc [$label]: the node answers on 127.0.0.1:8545 with chain 40204 and the genesis of release/network-cut.json ($(grep -c '^PASS' <<<"$out") checks; logs/rpc-$kind-$label.txt)"
   else
     fail "$kind rpc [$label]: $(grep '^FAIL' <<<"$out" | head -n 3 | paste -sd ';' -) (logs/rpc-$kind-$label.txt)"
   fi

@@ -35,7 +35,7 @@ async function mount(node: React.ReactNode = <ConnectedTab />) {
 const text = () => host?.textContent ?? "";
 const row = (id: string) => host?.querySelector(`[data-connector="${id}"]`) as HTMLElement | null;
 
-const GATEWAY = "The MCP gateway is not part of this build, so connections are not yet agent tools.";
+const GATEWAY = "The agent gateway does not carry connections in this version, so this is not an agent tool yet.";
 
 function view(patch: Partial<ConnectorView>): ConnectorView {
   return {
@@ -83,12 +83,17 @@ describe("L6-WP11b Marketplace › Connected", () => {
     vi.spyOn(bridge.mcpCatalog, "connectorsList").mockResolvedValue(ROWS);
     await mount();
     const gh = row("native:github")!;
-    expect(gh.textContent).toMatch(/Connected/);
+    // L6-WP20c: a sealed sign-in the agent cannot use yet is "Signed in", never "Connected".
+    const lead = (el: HTMLElement) => el.querySelector("[data-connected]") as HTMLElement;
+    expect(lead(gh).textContent).toMatch(/^Signed in/);
+    expect(lead(gh).getAttribute("data-usable")).toBe("false");
     expect(gh.textContent).toMatch(/Verified brand server/);
     expect(gh.textContent).toMatch(/repo read:org/);
     expect(gh.textContent).toContain(GATEWAY);
     const linear = row("mcp:linear")!;
     expect(linear.textContent).toMatch(/Available to your agent · 3 tools/);
+    expect(lead(linear).textContent).toMatch(/^Connected/);
+    expect(lead(linear).getAttribute("data-usable")).toBe("true");
     expect(row("mcp:acme-1a2b3c4d")!.textContent).toMatch(/Added by you/);
     expect(row("mcp:acme-1a2b3c4d")!.textContent).toMatch(/Not connected/);
   });
@@ -312,5 +317,34 @@ describe("L6-WP20b sign in", () => {
     const { changedId } = await import("../../bridge/tauri/l6");
     expect(changedId({ connectorId: "mcp:slack" })).toBe("mcp:slack");
     for (const bad of [null, undefined, "mcp:slack", 7, {}, { connectorId: 7 }, { connectorId: "" }]) expect(changedId(bad)).toBeNull();
+  });
+});
+
+describe("L6-WP20c connected means the agent can use it", () => {
+  const lead = (id: string) => row(id)?.querySelector("[data-connected]") as HTMLElement;
+
+  it("only_a_row_the_agent_can_use_says_connected", async () => {
+    vi.spyOn(bridge.mcpCatalog, "connectorsList").mockResolvedValue([
+      view({ connected: true }),
+      view({ id: "native:gsheets", name: "Google Sheets", connected: true, agentTools: { live: true, count: 2, reason: "Through Hermes's chat tools. An agent you run over another harness does not have them." } }),
+      view({ id: "mcp:slack", name: "Slack", kind: "remote_mcp", connected: true, agentTools: { live: false, count: 0, reason: "The connection expired. Connect it again." } }),
+      // The gateway says live but nothing is sealed here: still not "Connected".
+      view({ id: "mcp:linear", name: "Linear", kind: "remote_mcp", agentTools: { live: true, count: 3, reason: null } }),
+      view({ id: "mcp:asana", name: "Asana", kind: "remote_mcp" }),
+    ]);
+    await mount();
+    const words = ["native:github", "native:gsheets", "mcp:slack", "mcp:linear", "mcp:asana"].map((id) => [lead(id).textContent, lead(id).getAttribute("data-usable")]);
+    expect(words).toEqual([
+      ["Signed in", "false"],
+      ["Connected", "true"],
+      ["Signed in", "false"],
+      ["Not connected", "false"],
+      ["Not connected", "false"],
+    ]);
+    // What is missing is said on the row, in core's words.
+    expect(row("mcp:slack")!.textContent).toContain("Not yet available to your agent. The connection expired. Connect it again.");
+    expect(row("native:github")!.textContent).toContain(`Not yet available to your agent. ${GATEWAY}`);
+    // A live row says through what when core says so.
+    expect(row("native:gsheets")!.textContent).toContain("Available to your agent · 2 tools. Through Hermes's chat tools.");
   });
 });
