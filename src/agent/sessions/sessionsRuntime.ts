@@ -10,9 +10,11 @@
 // Human in control: an agent's permission request reaches the member on the same approval card as
 // in the main chat (`approve`, the Signature Ceremony's chainless card). A request from a session
 // the member is not looking at also raises that session's count (the switcher badge, the Chat tab
-// badge and an inbox item) and a notice. Only the member's explicit approval allows it: a closed
-// session, a stopped turn or a withdrawn card is a refusal, and core is told so. Nothing here
-// approves on the member's behalf.
+// badge and an inbox item) and a notice. A card lives as long as the turn that raised it: when the
+// turn ends (it finished, failed or was stopped) or the session closes, a card still waiting is
+// withdrawn and the count goes back down. Only the member's explicit approval allows it: a closed
+// session, a stopped or ended turn or a withdrawn card is a refusal, and core is told so. Nothing
+// here approves on the member's behalf.
 //
 // These sessions run goose and Codex. Hermes is refused over ACP in this build (core's
 // HERMES_ACP_PARITY is off), so Hermes stays the main chat, on its own service, one conversation
@@ -48,7 +50,8 @@ export interface SessionsDeps {
    *  refuses a cloud session while remote sends are not allowed. */
   cloud: () => boolean;
   /** Put the request on the member's approval card; true only on an explicit approval. The card
-   *  is withdrawn (and answers false) when `signal` aborts. */
+   *  is withdrawn (and answers false) when `signal` aborts: when its turn ends or its session
+   *  closes. */
   approve: (ask: AgentPermissionAsk, signal: AbortSignal) => Promise<boolean>;
   /** A short notice inside the app (store.toast). */
   notify: (text: string) => void;
@@ -165,6 +168,14 @@ export async function sendInSession(id: string, text: string): Promise<boolean> 
   l.turn = turn;
   const stopWithLife = () => turn.abort();
   l.life.signal.addEventListener("abort", stopWithLife, { once: true });
+  // This turn's approval cards: withdrawn when the turn ends or the session closes. `waiting` is
+  // how many of them still count toward the session's badge; once the turn has ended the count is
+  // settled here, and a card that settles later changes nothing (it is not the next turn's).
+  const cards = new AbortController();
+  const withdrawWithLife = () => cards.abort();
+  l.life.signal.addEventListener("abort", withdrawWithLife, { once: true });
+  let waiting = 0;
+  let ended = false;
   const replyId = `m${++msgSeq}`;
   const sent: SessionMsg[] = [
     { id: `m${++msgSeq}`, role: "user", text: body },
@@ -180,15 +191,20 @@ export async function sendInSession(id: string, text: string): Promise<boolean> 
       return { ...x, msgs: at < 0 ? x.msgs.concat([row]) : [...x.msgs.slice(0, at), row, ...x.msgs.slice(at)] };
     });
   const onAgentPermission = async (ask: AgentPermissionAsk): Promise<boolean> => {
+    if (ended || cards.signal.aborted) return false;
+    waiting += 1;
     patch(id, (x) => ({ ...x, pendingApprovals: x.pendingApprovals + 1 }));
     if (agentSessions.get().activeId !== id) d.notify(`${sessionOf(id)?.title ?? ask.agent} is waiting for your approval.`);
     try {
       // Only an explicit approval is true; a withdrawn or failed card is a refusal.
-      return (await d.approve(ask, l.life.signal)) === true;
+      return (await d.approve(ask, cards.signal)) === true;
     } catch {
       return false;
     } finally {
-      patch(id, (x) => ({ ...x, pendingApprovals: Math.max(0, x.pendingApprovals - 1) }));
+      if (!ended) {
+        waiting -= 1;
+        patch(id, (x) => ({ ...x, pendingApprovals: Math.max(0, x.pendingApprovals - 1) }));
+      }
     }
   };
   let failed: string | null = null;
@@ -216,7 +232,14 @@ export async function sendInSession(id: string, text: string): Promise<boolean> 
     else failed = e instanceof Error ? e.message : String(e);
   } finally {
     l.life.signal.removeEventListener("abort", stopWithLife);
+    l.life.signal.removeEventListener("abort", withdrawWithLife);
     if (l.turn === turn) l.turn = null;
+    // The turn is over: a card still waiting is withdrawn (a refusal) and leaves the count now.
+    ended = true;
+    cards.abort();
+    const left = waiting;
+    waiting = 0;
+    if (left > 0) patch(id, (x) => ({ ...x, pendingApprovals: Math.max(0, x.pendingApprovals - left) }));
   }
   if (stopped) say(id, "Stopped by you.");
   if (failed) say(id, failed);
