@@ -727,3 +727,5 @@ pr-1782 src/shell/actions/l1/turn.ts
 pr-1782 src/shell/placeView.render.test.tsx
 pr-1782 src/shell/store.ts
 pr-1782 src/surfaces/Dashboard.tsx
+pr-1782 src/agent/agentProfile.ts
+pr-1782 src/agent/agentProfile.test.ts

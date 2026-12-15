@@ -79,6 +79,22 @@ const drafts = new Map<string, string>();
 const scrolls = new Map<string, SavedScroll>();
 let deps: SessionsDeps | null = null;
 let msgSeq = 0;
+/** Whether the chat surface (the switcher and the panes) is on screen. The host sets it on mount
+ *  and unmount; a session whose tab is active is still "away" while the member is elsewhere in the
+ *  app. True until a host says otherwise (sessions open only from a mounted host). */
+let chatShown = true;
+
+/** The host says whether the chat surface is on screen. Shown again: the active session's replies
+ *  are read, so its unread count clears. */
+export function setChatShown(shown: boolean): void {
+  chatShown = shown;
+  if (!shown) return;
+  const st = agentSessions.get();
+  if (st.sessions.some((x) => x.id === st.activeId && x.unread)) agentSessions.set(withSession(st, st.activeId, (x) => ({ ...x, unread: 0 })));
+}
+
+/** Away from a session: another tab is active, or the chat surface is not on screen. */
+const awayFrom = (id: string) => !chatShown || agentSessions.get().activeId !== id;
 
 /** Wire the runtime to the app (the Chat surface does this once it mounts). */
 export function configureAgentSessions(d: SessionsDeps): void {
@@ -194,7 +210,7 @@ export async function sendInSession(id: string, text: string): Promise<boolean> 
     if (ended || cards.signal.aborted) return false;
     waiting += 1;
     patch(id, (x) => ({ ...x, pendingApprovals: x.pendingApprovals + 1 }));
-    if (agentSessions.get().activeId !== id) d.notify(`${sessionOf(id)?.title ?? ask.agent} is waiting for your approval.`);
+    if (awayFrom(id)) d.notify(`${sessionOf(id)?.title ?? ask.agent} is waiting for your approval.`);
     try {
       // Only an explicit approval is true; a withdrawn or failed card is a refusal.
       return (await d.approve(ask, cards.signal)) === true;
@@ -243,7 +259,7 @@ export async function sendInSession(id: string, text: string): Promise<boolean> 
   }
   if (stopped) say(id, "Stopped by you.");
   if (failed) say(id, failed);
-  const away = agentSessions.get().activeId !== id;
+  const away = awayFrom(id);
   patch(id, (x) => ({
     ...x,
     working: false,
@@ -309,5 +325,6 @@ export function resetAgentSessions(): void {
   scrolls.clear();
   deps = null;
   msgSeq = 0;
+  chatShown = true;
   agentSessions.set(emptySessions());
 }

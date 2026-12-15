@@ -9,7 +9,8 @@
 // The host wires the sessions runtime to the app once: core's ACP session commands (bridge.acp),
 // the chat's system prompt, the member's model route, the approval card (the Signature Ceremony's
 // chainless card, the same one the main chat uses) and the app's notice line. Signing out closes
-// every agent session.
+// every agent session. While the host is mounted the chat surface is on screen; away from it a
+// session's approval and reply are announced and counted even when its tab is the active one.
 //
 // Shown only where an ACP host exists: the ACP_CHAT flag is on and this is the desktop app.
 //
@@ -23,11 +24,11 @@ import { flag } from "../../shell/flags";
 import type { Store } from "../../shell/store";
 import type { AppState } from "../../shell/state";
 import { approveAgentPermission, sidecarSystemPrompt } from "../../shell/actions/l1/turn";
-import { agentProfile, setAgentHarness } from "../agentProfile";
+import { agentProfile, restoreAgentHarness, setAgentHarness } from "../agentProfile";
 import { AgentSessionPane } from "./AgentSessionPane";
 import { AgentSessionSwitcher, type SwitcherRuntimeRow } from "./AgentSessionSwitcher";
 import { MAIN_SESSION_ID, approvalsWaiting, captureScroll, restoreScroll, type SessionStatus } from "./sessionsModel";
-import { agentSessions, closeAgentSession, closeAllAgentSessions, configureAgentSessions, openAgentSession, scrollOf, setScroll, showSession } from "./sessionsRuntime";
+import { agentSessions, closeAgentSession, closeAllAgentSessions, configureAgentSessions, openAgentSession, scrollOf, setChatShown, setScroll, showSession } from "./sessionsRuntime";
 
 export const MAIN_PANEL_ID = "agent-session-panel-main";
 
@@ -89,6 +90,14 @@ export function AgentSessionsHost({ store, s, children, enabled = agentSessionsA
     if (enabled) wireAgentSessions(store);
   }, [enabled, store]);
 
+  // The chat surface is on screen while this host is mounted. Away from it (another place of the
+  // app), a session's approval and reply are announced and counted even when its tab is active.
+  useEffect(() => {
+    if (!enabled) return;
+    setChatShown(true);
+    return () => setChatShown(false);
+  }, [enabled]);
+
   // Record where the member is reading in the main chat while it is on screen.
   useEffect(() => {
     mainShown.current = mainActive;
@@ -116,16 +125,20 @@ export function AgentSessionsHost({ store, s, children, enabled = agentSessionsA
 
   const onNewHermes = useCallback(
     (row: SwitcherRuntimeRow) => {
-      // The main chat answers with the member's harness: a new Hermes chat makes that Hermes.
+      // The main chat answers with the member's harness: a new Hermes chat makes that Hermes, and
+      // the member is told, since later new chats in the main chat run on Hermes too.
       const before = agentProfile().harness;
-      if (before !== row.id) {
+      const changed = before !== row.id;
+      if (changed) {
         const why = setAgentHarness(row.id, [row]);
         if (why) return why;
       }
       if (!store.newChat()) {
-        if (before !== row.id) setAgentHarness(before, [{ id: before, label: before, runnable: true, reason: null }]);
+        // Refused: the member's agent is put back exactly as it was read.
+        if (changed) restoreAgentHarness(before);
         return "Finish or stop the current reply in the main chat first.";
       }
+      if (changed) store.toast(`New chats in the main chat now run on ${row.label}. You can change this under Agent, Agents.`);
       showSession(MAIN_SESSION_ID);
       return null;
     },
