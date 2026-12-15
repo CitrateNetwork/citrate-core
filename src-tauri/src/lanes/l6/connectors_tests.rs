@@ -256,10 +256,15 @@ fn the_view_matches_the_bridge_type() {
             "name",
             "notConfiguredReason",
             "scope",
+            "state",
+            "stateReason",
             "trust",
         ]
     );
     assert_eq!(v["trust"], "verified_brand");
+    // L6-WP20b: the row's state, and no reason while there is nothing to explain.
+    assert_eq!(v["state"], "not_connected");
+    assert_eq!(v["stateReason"], serde_json::Value::Null);
     assert_eq!(
         v["agentTools"],
         serde_json::json!({ "live": false, "count": 0, "reason": GATEWAY_NOT_IN_BUILD })

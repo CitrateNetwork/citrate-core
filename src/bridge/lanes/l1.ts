@@ -100,6 +100,25 @@ export interface AcpSessionClosed {
   worktree: AgentWorktreeClose | null;
 }
 
+/** Mirrors Rust `connector_tools::CardDetail`. */
+export interface ApprovalCardDetail {
+  /** Connector, Tool, Kind, Sends to, then one row per decoded argument. */
+  rows: [string, string][];
+  /** The arguments as they are, when core could not decode them into rows. */
+  raw: string | null;
+  requiresRawAck: boolean;
+}
+
+/** Mirrors Rust `acp_permission::CardView`. */
+export interface ApprovalCardOpen {
+  cardId: string;
+  sessionId: string;
+  route: string;
+  summary: string;
+  expiresAtMs: number;
+  detail?: ApprovalCardDetail;
+}
+
 export interface AcpDomain {
   /** `agent_runtime_auth_status`. Data source: core's app data folder (metadata only). Only an
    *  agent `release/agents.lock.json` names is accepted. */
@@ -155,7 +174,23 @@ export interface AcpDomain {
   sessionClose(sessionId: string): Promise<AcpSessionClosed>;
   /** L1-WP06 `acp_permission_decide`: the member's answer to an approval card. Data source: core's
    *  open card list (an unknown, decided or expired card is refused). */
-  permissionDecide(cardId: string, allow: boolean): Promise<void>;
+  permissionDecide(cardId: string, allow: boolean, rawAck?: boolean): Promise<void>;
+  /** L1-WP26a `acp_permission_cards`: the open approval cards. A gateway tool card carries
+   *  `detail` (the decoded call, or its raw arguments with `requiresRawAck`). Data source: core's
+   *  in-memory card list. */
+  permissionCards(): Promise<ApprovalCardOpen[]>;
+  /** L1-WP26a: called when core opens an approval card (`hic://approval-requested`). Resolves
+   *  with the unsubscribe. */
+  onApprovalRequested(cb: () => void): Promise<() => void>;
+  /** L1-WP26a `gateway_connector_tools`: the connector tools the built-in agent may call in chat
+   *  `sessionId`, as MCP tool entries. Data source: core's native catalog and each enabled remote
+   *  MCP server's own tool list. */
+  connectorTools(sessionId: string): Promise<unknown[]>;
+  /** L1-WP26a `gateway_connector_call`: run one connector tool through core's gateway path (HIC
+   *  decision, approval card, audit line). Resolves with an MCP tool result whose text is
+   *  untrusted outside content. Data source: the provider's API through core; no token reaches
+   *  the webview. */
+  connectorCall(sessionId: string, name: string, args: unknown): Promise<unknown>;
   /** ACP-061 `agent_session_tool_result`: the chat's answer to a `core_tool_call` event (status
    *  ok, denied or error). Data source: the chat tool run in this app; core refuses a call that is
    *  not waiting (answered, timed out or never made). */

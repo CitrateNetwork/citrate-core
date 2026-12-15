@@ -73,6 +73,28 @@
       "default": true,
       "signoff": "required",
       "record": "release/signoffs/ACP_CHAT.json"
+    },
+    {
+      "id": "HERMES_ACP_PARITY",
+      "lane": "L1",
+      "where": "src-tauri/src/lanes/l1/acp_chat.rs",
+      "default": false,
+      "signoff": "required",
+      "record": "release/signoffs/HERMES_ACP_PARITY.json"
+    },
+    {
+      "id": "MARKETPLACE_INSTALL",
+      "lane": "L6",
+      "where": "src-tauri/src/lanes/l6/mcp_catalog/install.rs",
+      "default": false,
+      "signoff": "none"
+    },
+    {
+      "id": "WEBHOOKS",
+      "lane": "L6",
+      "where": "src-tauri/src/lanes/l6/webhooks/events.rs",
+      "default": true,
+      "signoff": "none"
     }
   ]
 }

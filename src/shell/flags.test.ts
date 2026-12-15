@@ -57,6 +57,41 @@ describe("flags.gen.ts", () => {
     expect(flag("PQC_CLAIMS_ALLOWED")).toBe(false);
     expect(flag("MODELS_LOCAL_VISION")).toBe(false);
     expect(flag("NET_CONNECT_CHOICE")).toBe(true);
+    expect(flag("HERMES_ACP_PARITY")).toBe(false);
+    expect(flag("MARKETPLACE_INSTALL")).toBe(false);
+    // 0.6.0 RC2 (owner 2026-12-12): automatic webhook delivery ships on (#1716).
+    expect(flag("WEBHOOKS")).toBe(true);
+  });
+
+  it("HERMES_ACP_PARITY, MARKETPLACE_INSTALL and WEBHOOKS are rows on their marked consts", () => {
+    // L0-WP09i (LASTWORK-REVIEW F-22): three shipped switches join the table at the values main
+    // already compiles. HERMES_ACP_PARITY needs a verified record before it can be true.
+    const rows = JSON.parse(read(TABLE)).flags;
+    const want = [
+      {
+        id: "HERMES_ACP_PARITY",
+        lane: "L1",
+        where: "src-tauri/src/lanes/l1/acp_chat.rs",
+        default: false,
+        signoff: "required",
+        record: "release/signoffs/HERMES_ACP_PARITY.json",
+      },
+      {
+        id: "MARKETPLACE_INSTALL",
+        lane: "L6",
+        where: "src-tauri/src/lanes/l6/mcp_catalog/install.rs",
+        default: false,
+        signoff: "none",
+      },
+      { id: "WEBHOOKS", lane: "L6", where: "src-tauri/src/lanes/l6/webhooks/events.rs", default: true, signoff: "none" },
+    ];
+    for (const row of want) {
+      expect(rows.find((r: { id: string }) => r.id === row.id)).toEqual(row);
+      const marked = read(row.where).split(`// @flag ${row.id}\n`);
+      expect(marked.length).toBe(2);
+      const decl = `const ${row.id}: bool = ${row.default};`;
+      expect([`pub ${decl}`, `pub(crate) ${decl}`]).toContain(marked[1].split("\n")[0]);
+    }
   });
 
   it("MODELS_LOCAL_VISION is a table-only L5 flag, off until L5 flips its own row", () => {

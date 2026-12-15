@@ -15,7 +15,18 @@ import type {
   WebhookDelivery,
   WebhookView,
 } from "../lanes/l6";
+import { listen } from "@tauri-apps/api/event";
 import { invoke } from "./invoke";
+
+/** The event core emits when a connection row changed (core `sign_in::CHANGED_EVENT`). */
+export const CONNECTORS_CHANGED_EVENT = "l6:connectors-changed";
+
+/** Only `{ connectorId: string }` is a notice; anything else is dropped. */
+export function changedId(p: unknown): string | null {
+  if (typeof p !== "object" || p === null) return null;
+  const id = (p as { connectorId?: unknown }).connectorId;
+  return typeof id === "string" && id.length > 0 ? id : null;
+}
 
 export const tauriMcpCatalog: McpCatalogDomain = {
   connectorsList() {
@@ -26,6 +37,15 @@ export const tauriMcpCatalog: McpCatalogDomain = {
   },
   connectorHealth(connectorId) {
     return invoke<ConnectorHealth>("connector_health", { connectorId });
+  },
+  connectorSignIn(connectorId) {
+    return invoke<ConnectorView>("connector_sign_in", { connectorId });
+  },
+  onConnectorsChanged(cb) {
+    return listen<unknown>(CONNECTORS_CHANGED_EVENT, (ev) => {
+      const id = changedId(ev.payload);
+      if (id) cb(id);
+    });
   },
   installStage(entryId) {
     return invoke<McpInstallOutcome<McpInstallStaged>>("mcp_install_stage", { entryId });
