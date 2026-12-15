@@ -2583,7 +2583,8 @@ fn an_unanswered_record_does_not_block_new_sends_for_good() {
     for later in [2 * DAY, 90 * DAY] {
         let (hold, out) = attempt(&dir, &m, zero, Some(NOW + later), NOW + later);
         assert_eq!(hold.unresolved, None, "no hold is shown");
-        let prepared = out.expect("an unanswered record stops new sends long after its call could land");
+        let prepared =
+            out.expect("an unanswered record stops new sends long after its call could land");
         assert_eq!(hex0x(&prepared.op.nonce), number_text(zero));
     }
 }
@@ -2663,7 +2664,10 @@ fn a_record_without_a_usable_approval_end_is_let_go_by_the_networks_time() {
         let (_, out) = attempt(&dir, &m, 2, Some(release - 1), release - 1);
         assert!(out.is_err(), "let go before its window ended");
         let (_, out) = attempt(&dir, &m, 2, Some(release), release);
-        assert!(out.is_ok(), "a record without a usable approval end binds for good");
+        assert!(
+            out.is_ok(),
+            "a record without a usable approval end binds for good"
+        );
     }
 }
 
@@ -2759,11 +2763,14 @@ fn over_the_cap_a_used_record_goes_before_an_ended_one() {
     let kept = store.list().expect("readable");
     assert_eq!(kept.len(), MAX_UNRESOLVED);
     assert!(
-        kept.iter().any(|u| u.user_op_hash == rec(0, None).user_op_hash),
+        kept.iter()
+            .any(|u| u.user_op_hash == rec(0, None).user_op_hash),
         "the ended record went before the used one"
     );
     assert!(
-        !kept.iter().any(|u| u.user_op_hash == rec(1, None).user_op_hash),
+        !kept
+            .iter()
+            .any(|u| u.user_op_hash == rec(1, None).user_op_hash),
         "the used record was kept over the cap"
     );
     // The next one over the cap takes the ended record.
