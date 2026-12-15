@@ -423,6 +423,26 @@ mod tests {
         assert_eq!(action_request(&caller, &read).class, ActionClass::McpRead);
     }
 
+    /// CONN-FIX: the report L6's `connectors_list` reads answers from what the gateway knows and
+    /// checks the rest in the background, then says so on `l1:connector-report`; it has its caller
+    /// now, so it carries no dead-code allowance.
+    #[test]
+    fn the_report_seam_never_waits_and_checks_in_the_background() {
+        let src = include_str!("connector_app.rs");
+        let at = src
+            .find("pub(crate) fn connector_report(")
+            .expect("the seam");
+        let end = src[at..].find("\n}\n").expect("its end") + at;
+        let body = &src[at..end];
+        let before = &src[src[..at].rfind("\n}\n").expect("the item before")..at];
+        assert!(!before.contains("allow(dead_code)"), "{before}");
+        assert!(!before.contains("in its own PR"), "{before}");
+        assert!(body.contains(".report()"), "answers from what is known");
+        assert!(body.contains("check_due(CHECK_WITHIN)"), "checks the rest");
+        assert!(body.contains("spawn("), "in the background");
+        assert!(body.contains("REPORT_EVENT"), "and says when a check ended");
+    }
+
     #[test]
     fn a_card_that_is_answered_closed_or_past_its_end_gives_one_plain_answer() {
         let far = crate::hic_records::now_ms() + 60_000;

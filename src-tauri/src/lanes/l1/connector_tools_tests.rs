@@ -985,6 +985,23 @@ fn the_report_names_each_connector_for_the_connections_list() {
         vec![linear()],
         mcp_script(linear_tools(), json!({})),
     );
+    // The report never asks the network: a server not read yet says it is being checked.
+    let first = w.tools.report();
+    assert!(w.upstream.seen().is_empty(), "the report sent nothing");
+    assert_eq!(
+        first.iter().find(|x| x.connector_id == "linear-1").cloned(),
+        Some(ServerReport {
+            connector_id: "linear-1".into(),
+            live: false,
+            tool_count: 0,
+            error: Some(CHECKING.to_string()),
+        })
+    );
+    // The background check reads it; the next report has its tools.
+    assert_eq!(
+        w.tools.check_due(Duration::from_secs(5)),
+        vec!["linear-1".to_string()]
+    );
     let r = w.tools.report();
     let row = |id: &str| r.iter().find(|x| x.connector_id == id).cloned().unwrap();
     assert_eq!(
@@ -1014,6 +1031,201 @@ fn the_report_names_each_connector_for_the_connections_list() {
             error: None
         }
     );
+}
+
+// ------------------------------------------------------------------------------ CONN-FIX: the
+// Connections list never waits on a remote server
+
+fn asana() -> RemoteServer {
+    RemoteServer {
+        name: "asana".into(),
+        connector_id: "asana-1".into(),
+        url: Url::parse("https://mcp.asana.com/sse").unwrap(),
+        writes_enabled: false,
+    }
+}
+
+/// A stand-in server that never answers: every request waits until `gate` opens (never, unless
+/// the test opens it).
+fn silent(
+    gate: Arc<(Mutex<bool>, std::sync::Condvar)>,
+) -> impl Fn(&Seen) -> Result<UpReply, String> + Send + Sync + 'static {
+    move |_s: &Seen| {
+        let (open, cv) = &*gate;
+        let mut o = open.lock().unwrap();
+        while !*o {
+            o = cv.wait(o).unwrap();
+        }
+        Err("closed".into())
+    }
+}
+
+/// Run `f` on its own thread; `Some(answer)` when it returned within `within`.
+fn within<T: Send + 'static>(within: Duration, f: impl FnOnce() -> T + Send + 'static) -> Option<T> {
+    let (tx, rx) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        let _ = tx.send(f());
+    });
+    rx.recv_timeout(within).ok()
+}
+
+fn row_of(r: &[ServerReport], id: &str) -> ServerReport {
+    r.iter().find(|x| x.connector_id == id).cloned().unwrap()
+}
+
+#[test]
+fn the_report_answers_at_once_while_a_server_never_answers() {
+    let gate = Arc::new((Mutex::new(false), std::sync::Condvar::new()));
+    let w = world_with(
+        FakeTokens::default(),
+        Policy::AllowReads,
+        FakeAudit::default(),
+        vec![linear()],
+        silent(gate),
+    );
+    let tools = w.tools.clone();
+    let r = within(Duration::from_secs(2), move || tools.report())
+        .expect("the report waited on a server that never answers");
+    let row = row_of(&r, "linear-1");
+    assert!(!row.live && row.tool_count == 0);
+    assert_eq!(row.error.as_deref(), Some(CHECKING));
+    // The native rows are there too: nothing about them waits on a remote server.
+    assert!(row_of(&r, "native:github").live);
+}
+
+#[test]
+fn servers_are_checked_side_by_side_each_within_a_short_bound() {
+    let gate = Arc::new((Mutex::new(false), std::sync::Condvar::new()));
+    let w = world_with(
+        FakeTokens::default(),
+        Policy::AllowReads,
+        FakeAudit::default(),
+        vec![linear(), asana()],
+        silent(gate),
+    );
+    let tools = w.tools.clone();
+    let started = std::time::Instant::now();
+    let checked = within(Duration::from_secs(3), move || {
+        tools.check_due(Duration::from_millis(400))
+    })
+    .expect("the check waited past its bound");
+    // Two silent servers asked one after another would take at least twice the bound.
+    assert!(
+        started.elapsed() < Duration::from_millis(790),
+        "asked one after another: {:?}",
+        started.elapsed()
+    );
+    assert_eq!(checked, vec!["linear-1".to_string(), "asana-1".to_string()]);
+    // Both were asked: one handshake each, at the same time.
+    assert_eq!(w.upstream.seen().len(), 2);
+    let r = w.tools.report();
+    for id in ["linear-1", "asana-1"] {
+        let row = row_of(&r, id);
+        assert!(!row.live, "{id}");
+        let e = row.error.unwrap_or_default();
+        assert!(e.contains("did not answer within"), "{id}: {e}");
+        assert!(e.starts_with(UNREACHABLE), "{id}: {e}");
+    }
+    // A server still being asked is not asked a second time.
+    assert!(w.tools.check_due(Duration::from_millis(50)).is_empty());
+    assert_eq!(w.upstream.seen().len(), 2);
+}
+
+#[test]
+fn a_failed_server_is_not_asked_again_until_its_retry_time() {
+    let w = world_with(
+        FakeTokens::default(),
+        Policy::AllowReads,
+        FakeAudit::default(),
+        vec![linear()],
+        |_| Err("connection refused".into()),
+    );
+    assert_eq!(
+        w.tools.check_due(Duration::from_secs(2)),
+        vec!["linear-1".to_string()]
+    );
+    assert_eq!(w.upstream.seen().len(), 1, "the handshake failed at once");
+    let row = row_of(&w.tools.report(), "linear-1");
+    assert!(!row.live);
+    let e = row.error.unwrap_or_default();
+    assert!(
+        e.starts_with(UNREACHABLE) && e.contains("connection refused"),
+        "{e}"
+    );
+    // Kept until its retry time: no report, check or agent listing asks it again.
+    assert!(w.tools.check_due(Duration::from_secs(2)).is_empty());
+    let n = names(&w.tools.list(&CALLER));
+    assert!(n.iter().all(|x| !x.starts_with("linear__")), "{n:?}");
+    w.tools.report();
+    assert_eq!(w.upstream.seen().len(), 1, "a failure is kept");
+    // A change to the connections (a sign-in, a new server) asks again at once.
+    w.tools.forget();
+    assert_eq!(
+        w.tools.check_due(Duration::from_secs(2)),
+        vec!["linear-1".to_string()]
+    );
+    assert_eq!(w.upstream.seen().len(), 2);
+}
+
+#[test]
+fn a_late_answer_is_kept_unless_the_connections_changed_since_it_was_asked() {
+    for changed in [false, true] {
+        let gate = Arc::new((Mutex::new(false), std::sync::Condvar::new()));
+        let opened = gate.clone();
+        let tools_json = linear_tools();
+        let answer = mcp_script(tools_json, json!({}));
+        let w = world_with(
+            FakeTokens::default(),
+            Policy::AllowReads,
+            FakeAudit::default(),
+            vec![linear()],
+            move |s: &Seen| {
+                let (open, cv) = &*opened;
+                let mut o = open.lock().unwrap();
+                while !*o {
+                    o = cv.wait(o).unwrap();
+                }
+                drop(o);
+                answer(s)
+            },
+        );
+        let tools = w.tools.clone();
+        within(Duration::from_secs(3), move || {
+            tools.check_due(Duration::from_millis(100))
+        })
+        .expect("the check waited past its bound");
+        let row = row_of(&w.tools.report(), "linear-1");
+        assert!(!row.live, "changed={changed}");
+        if changed {
+            w.tools.forget();
+        }
+        {
+            let (open, cv) = &*gate;
+            *open.lock().unwrap() = true;
+            cv.notify_all();
+        }
+        // The late question finishes (handshake, initialized, tools/list) and is then kept or not.
+        let until = std::time::Instant::now() + Duration::from_secs(3);
+        while w.upstream.seen().len() < 3 && std::time::Instant::now() < until {
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        let mut row = row_of(&w.tools.report(), "linear-1");
+        while !changed && !row.live && std::time::Instant::now() < until {
+            std::thread::sleep(Duration::from_millis(10));
+            row = row_of(&w.tools.report(), "linear-1");
+        }
+        if changed {
+            std::thread::sleep(Duration::from_millis(200));
+            row = row_of(&w.tools.report(), "linear-1");
+            assert_eq!(
+                row.error.as_deref(),
+                Some(CHECKING),
+                "an answer to a question asked before the change is not kept"
+            );
+        } else {
+            assert!(row.live && row.tool_count == 2, "{row:?}");
+        }
+    }
 }
 
 #[test]
