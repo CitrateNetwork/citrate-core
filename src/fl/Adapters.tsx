@@ -9,8 +9,10 @@
 // built: the gate takes a local file.
 // =====================================================================
 import { useEffect, useState } from "react";
+import { bridge } from "../bridge";
 import { BRIDGE_MODE } from "../bridge/mode";
 import type { FlAdapterGateRecord, FlAdapterGateRequest, FlOverview, FlRoundsDomain } from "../bridge/domains";
+import { AdapterEvalRunner, type EvalMedia } from "../models/AdapterEvalRunner";
 import { Card, Chip, Eyebrow, HicBadge, KV, Note, shortHex, Unknown, type Tone } from "./primitives";
 
 export const CHECKS = [
@@ -124,9 +126,11 @@ export interface AdaptersViewProps {
   toast: (m: string) => void;
   go: (route: string) => void;
   pick?: (ext: string[]) => Promise<string | null>;
+  /** L5-WP16c: core's eval commands (the in-app eval run). */
+  media?: EvalMedia;
 }
 
-export function AdaptersView({ fl, toast, go, pick = pickFile }: AdaptersViewProps) {
+export function AdaptersView({ fl, toast, go, pick = pickFile, media = bridge.media }: AdaptersViewProps) {
   const [ov, setOv] = useState<FlOverview | null>(null);
   const [ovErr, setOvErr] = useState<string | null>(null);
   const [from, setFrom] = useState<"round" | "file">("round");
@@ -284,8 +288,9 @@ export function AdaptersView({ fl, toast, go, pick = pickFile }: AdaptersViewPro
           <Card testid="scorecards-needed">
             <b style={{ fontWeight: 500, fontSize: 13.5 }}>Scorecards needed</b>
             <span className="fl-muted" style={{ fontSize: 12.5 }}>
-              The packaged app cannot run the eval tools yet. Run scripts/eval-tools.mjs (and optionally scripts/eval-qa.mjs) for the base model and for the base model with this adapter (--adapter-sha256), then add both scorecards.
+              Run the eval here, or add scorecards made with scripts/eval-tools.mjs (and optionally scripts/eval-qa.mjs) for the base model and for the base model with this adapter (--adapter-sha256).
             </span>
+            <AdapterEvalRunner media={media} adapterPath={f.adapter} adapterSha256={f.sha} onScorecards={(files) => setF((x) => ({ ...x, baseTools: files.baseToolsPath, candTools: files.candidateToolsPath }))} />
             <div style={{ display: "grid", gridTemplateColumns: "repeat(2, minmax(0, 1fr))", gap: 10 }}>
               {field("baseTools", "Base tool-call scorecard", ["json"])}
               {field("candTools", "Candidate tool-call scorecard", ["json"])}
