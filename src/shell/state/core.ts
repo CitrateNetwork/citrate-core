@@ -19,6 +19,8 @@ import type { Activity, LogLine, Pin, JournalPage, CerSpec, WalletReview, Knowle
 import type { ActivationStatusView, NodeCrashLoopView } from "../../bridge/domains";
 import type { SyncProgress } from "../syncProgress";
 import type { ValidatorActivation, ValidatorCounts } from "../chainTruth";
+import type { PqRoute } from "../../wallet/pqCall";
+import type { PqHold } from "../../wallet/pqHold";
 import { currentNetKey, type ArchivedNetwork, type NetRead, type NetworkNotice, type PersistScope } from "../netScope";
 
 export interface CoreState {
@@ -226,6 +228,27 @@ export interface CoreState {
    * account's when `pqAddr` is set; null otherwise or before a read.
    */
   eoaLiquid: number | null;
+  /**
+   * SEND-FIX (0.6.2): how the active network sends for this device, from the last pq_call_account
+   * read (`pqRouteOf`): `none` (the wallet key sends), `no-account`, `not-deployed`, `ready`, or
+   * `unread` before the first read and after a failed one. It is folded in the same read as
+   * `custodyAddr` and the balances, so until those are read on this network the Wallet treats it
+   * as unread (`routeShown`). It starts as `unread` (SEND-FIX2 S5): a reader that forgets
+   * `routeShown` then assumes nothing, never that the wallet key pays.
+   */
+  pqRoute: PqRoute;
+  /**
+   * LASTWORK F-11: a member-account call that was sent with no confirmed outcome. While set, a
+   * new send or contract call waits. `fromCore` is true when core holds the record
+   * (pq_call_account.unresolved); false when only this session knows of it. It belongs to one
+   * network and account and has an end (SEND-FIX2: `net`, `account`, `endsAtMs`; wallet/pqHold.ts).
+   */
+  pqUnresolved: PqHold | null;
+  /**
+   * SEND-FIX B8: the last send's refusal or outcome, shown in the Send card until the next
+   * attempt. `text` is plain copy; `detail` is the service's own code, shown only under Details.
+   */
+  sendNotice: { text: string; detail: string | null } | null;
   socketPath: string;
   deviceId: string;
   pins: Pin[];
@@ -373,6 +396,9 @@ export function freshCore(pid: string): CoreState {
     walletAddr: makeAddr(P.name),
     custodyAddr: "",
     pqAddr: "",
+    pqRoute: "unread",
+    pqUnresolved: null,
+    sendNotice: null,
     eoaLiquid: null,
     socketPath: "~/.citrate/core/memory/" + first + ".sock",
     deviceId: "dev_" + makeAddr(P.name + "::device").slice(2, 12),
