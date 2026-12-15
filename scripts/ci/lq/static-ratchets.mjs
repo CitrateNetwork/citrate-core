@@ -34,6 +34,8 @@
 //           not in a comment; the five roots of LQ section 4.5 always, any other root unless it is
 //           grandfathered in the baseline. The count of .expect( calls on production lines never
 //           goes up in any member crate (base tree count vs head tree count).
+//   Locked  Every workflow builds Rust locked, with no cargo config, toolchain or env override
+//           (scripts/ci/lq/cargo-overrides.mjs, LQ-WP17b; a tree check).
 //   IPC     The registered command set (src-tauri/src/commands/l*.rs, or lib.rs generate_handler!
 //           before the L0-WP03 split) is compared base vs head: a removed command must be named in
 //           REMOVED (src-tauri/src/removed_commands_tests.rs) so it cannot come back silently, and
@@ -76,6 +78,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
+import { cargoFindings, isWorkflowPath } from "./cargo-overrides.mjs";
 
 export const BASELINE_PATH = "scripts/ci/lq/static-ratchets.baseline.json";
 export const REQUIRED_ROOTS = [
@@ -765,6 +768,11 @@ function treeFindings(t, baseline) {
     const at = entries[0];
     add("Rule 7", at?.file ?? "src-tauri/src", at?.line ?? 0, `command ${c} has no \`/// Data source: ...\` line on its function${at ? "" : " (no #[tauri::command] fn found)"}`);
   }
+  // Locked builds (LQ-WP17b, scripts/ci/lq/cargo-overrides.mjs): every workflow builds Rust as
+  // Cargo.lock and the checked-in cargo config say.
+  const wfs = H.files.filter(isWorkflowPath);
+  H.load(wfs);
+  for (const f of cargoFindings(wfs.map((p) => ({ path: p, text: H.read(p) })))) add("locked builds", f.file, f.line, f.msg);
   return findings;
 }
 

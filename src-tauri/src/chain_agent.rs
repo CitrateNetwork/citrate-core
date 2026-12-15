@@ -11,6 +11,11 @@
 //!   and keeps that feature off. Both features stay off until the member turns them on.
 //! - Receipts: the live 40204 RPC, through the anchor ceremony.
 //!
+//! Network gate: an anchor is one transaction signed by the anchor key alone. On a network whose
+//! profile publishes a post-quantum account stack ([`anchor_key_sends_allowed`]) no such
+//! transaction is admitted, so the gate is [`AnchorGate::NotOnNetwork`]: no anchor key is created,
+//! no card is raised and nothing is signed, whatever the address book or the settings say.
+//!
 //! Signing (Rule 3): only through `citrate_core_kit::ceremony::anchor::AnchorCeremony`, with the
 //! separate no-funds anchor key sealed in the OS keyring. The sidecar never holds it. A day is
 //! marked anchored in the sidecar's ledger only after a mined receipt with status 1.
@@ -132,6 +137,9 @@ pub fn apply_settings(
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "snake_case")]
 pub enum AnchorGate {
+    /// The network admits no single-key anchor transaction ([`anchor_key_sends_allowed`]): the
+    /// anchor key is never created or used, whatever the address book or the settings say.
+    NotOnNetwork,
     /// No `AnchorRegistry` in the address book.
     NotDeployed,
     /// Deployed, but the member has not turned nightly anchoring on.
@@ -148,8 +156,67 @@ pub fn anchor_gate(registry: Option<&str>, s: &ChainSettings) -> AnchorGate {
     }
 }
 
+/// Whether the anchor key's own transaction can be sent on `profile`'s network. An anchor is one
+/// transaction signed by the anchor key alone (secp256k1) to `AnchorRegistry`. A network that
+/// publishes a post-quantum account stack (`pqAccounts`) moves every account action through those
+/// accounts and admits no such transaction, so there the anchor signer is off: no anchor key is
+/// created, no card is raised and nothing is signed.
+pub fn anchor_key_sends_allowed(profile: &crate::network_profile::NetworkProfile) -> bool {
+    profile.pq_accounts.is_none()
+}
+
+/// [`anchor_key_sends_allowed`] for the network this build targets. A profile that cannot be read
+/// counts as not allowed (fail closed).
+pub fn anchor_available() -> bool {
+    crate::network_profile::active()
+        .map(anchor_key_sends_allowed)
+        .unwrap_or(false)
+}
+
+/// [`anchor_gate`] on a network where the anchor transaction can (`available`) or cannot be sent.
+/// Not available wins over everything else.
+pub fn anchor_gate_on(available: bool, registry: Option<&str>, s: &ChainSettings) -> AnchorGate {
+    if !available {
+        return AnchorGate::NotOnNetwork;
+    }
+    anchor_gate(registry, s)
+}
+
+/// [`apply_settings`] on a network where the anchor transaction can or cannot be sent: turning
+/// nightly anchoring on is refused where it cannot. Turning anything off is always allowed.
+pub fn apply_settings_on(
+    requested: ChainSettings,
+    anchor_available: bool,
+    anchor_deployed: bool,
+    benchmark_deployed: bool,
+) -> Result<ChainSettings, String> {
+    if requested.anchor_nightly && !anchor_available {
+        return Err(
+            "Nightly anchoring cannot be turned on: it is not available on this network.".into(),
+        );
+    }
+    apply_settings(requested, anchor_deployed, benchmark_deployed)
+}
+
+/// The registry an approval may sign for, or why nothing is signed: the network must admit the
+/// anchor transaction and the address book must pin `AnchorRegistry`.
+pub fn anchor_approve_registry(
+    available: bool,
+    registry: Option<String>,
+) -> Result<String, String> {
+    if !available {
+        return Err(
+            "Nightly anchoring is not available on this network; nothing was signed.".into(),
+        );
+    }
+    registry.ok_or_else(|| {
+        "AnchorRegistry is not in this app's 40204 address book; nothing was signed.".to_string()
+    })
+}
+
 pub fn anchor_status_line(gate: AnchorGate) -> String {
     match gate {
+        AnchorGate::NotOnNetwork => "Nightly anchoring is not available on this network: account actions here go through post-quantum accounts, and an anchor is a single-key transaction. Decision records stay on this device.".into(),
         AnchorGate::NotDeployed => "Nightly anchoring is off: AnchorRegistry is not in this app's 40204 address book. Decision records stay on this device.".into(),
         AnchorGate::Off => "Nightly anchoring is off. Turn it on to anchor each day's decision records on 40204.".into(),
         AnchorGate::Ready => "Nightly anchoring is on. Each closed day waits for your approval before it is sent.".into(),
@@ -601,7 +668,7 @@ fn status_view(app: &tauri::AppHandle) -> Result<ChainStatusView, String> {
     let settings = load_settings(&settings_path(app)?);
     let a_reg = anchor_registry();
     let b_reg = benchmark_registry();
-    let gate = anchor_gate(a_reg.as_deref(), &settings);
+    let gate = anchor_gate_on(anchor_available(), a_reg.as_deref(), &settings);
     let (anchor_key, anchor_key_error) = match anchor_address(&keyring()) {
         Ok(a) => (a, None),
         Err(e) => (None, Some(e.to_string())),
@@ -655,11 +722,12 @@ pub async fn hermes_chain_settings_set(
     share_benchmarks: bool,
 ) -> Result<ChainStatusView, String> {
     crate::blocking::off_main(move || {
-        let s = apply_settings(
+        let s = apply_settings_on(
             ChainSettings {
                 anchor_nightly,
                 share_benchmarks,
             },
+            anchor_available(),
             anchor_registry().is_some(),
             benchmark_registry().is_some(),
         )?;
@@ -710,8 +778,7 @@ pub async fn hermes_anchor_approve(
     id: String,
 ) -> Result<AnchorApproveView, String> {
     crate::blocking::off_main(move || {
-        let registry = anchor_registry()
-            .ok_or("AnchorRegistry is not in this app's 40204 address book; nothing was signed.")?;
+        let registry = anchor_approve_registry(anchor_available(), anchor_registry())?;
         let held = submitted(&app);
         if let Some(why) = held.blocked() {
             return Err(format!("{why}; nothing was signed."));
@@ -829,7 +896,11 @@ fn repoll_submitted(port: &dyn AnchorPort, held: &InFlightAnchors) {
 /// raise approval cards now, otherwise the member-facing reason (the same status line the app shows).
 pub fn anchor_ready(app: &tauri::AppHandle) -> Result<(), String> {
     let registry = anchor_registry();
-    let gate = anchor_gate(registry.as_deref(), &load_settings(&settings_path(app)?));
+    let gate = anchor_gate_on(
+        anchor_available(),
+        registry.as_deref(),
+        &load_settings(&settings_path(app)?),
+    );
     match gate {
         AnchorGate::Ready => Ok(()),
         g => Err(anchor_status_line(g)),
@@ -842,7 +913,11 @@ pub fn anchor_ready(app: &tauri::AppHandle) -> Result<(), String> {
 pub fn anchor_now(app: &tauri::AppHandle) -> Result<TickReport, String> {
     anchor_ready(app)?;
     let registry = anchor_registry();
-    let gate = anchor_gate(registry.as_deref(), &load_settings(&settings_path(app)?));
+    let gate = anchor_gate_on(
+        anchor_available(),
+        registry.as_deref(),
+        &load_settings(&settings_path(app)?),
+    );
     let m = crate::hermes::chain::manager_for(app)?;
     if !m.is_running() {
         return Err(
@@ -869,7 +944,12 @@ pub fn start_nightly_if_ready(app: tauri::AppHandle) -> bool {
     let Ok(path) = settings_path(&app) else {
         return false;
     };
-    if anchor_gate(registry.as_deref(), &load_settings(&path)) != AnchorGate::Ready {
+    if anchor_gate_on(
+        anchor_available(),
+        registry.as_deref(),
+        &load_settings(&path),
+    ) != AnchorGate::Ready
+    {
         return false;
     }
     if STARTED.set(()).is_err() {
@@ -878,7 +958,7 @@ pub fn start_nightly_if_ready(app: tauri::AppHandle) -> bool {
     std::thread::spawn(move || loop {
         let registry = anchor_registry();
         let gate = settings_path(&app)
-            .map(|p| anchor_gate(registry.as_deref(), &load_settings(&p)))
+            .map(|p| anchor_gate_on(anchor_available(), registry.as_deref(), &load_settings(&p)))
             .unwrap_or(AnchorGate::Off);
         if let Ok(m) = crate::hermes::chain::manager_for(&app) {
             if m.is_running() {
