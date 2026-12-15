@@ -321,3 +321,55 @@ describe("SEND-FIX copy rules", () => {
     }
   });
 });
+
+// ------------------------------------------------------------------ SEND-FIX2 (0.6.2)
+
+describe("SEND-FIX2: a refused bundle has its own status line", () => {
+  it("dropped says refused, the reason, that nothing moved, and never that it is waiting", () => {
+    const line = callStatusLine("Send SALT", { state: "refused", dropped: true, message: "the sponsor's approval had expired", detail: "bundler: -32004 op_dropped: AA32" }, "0xh");
+    expect(line).toContain("was refused by the network and the bundler dropped it: the sponsor's approval had expired.");
+    expect(line).toContain("nothing moved");
+    expect(line).toContain("You can start again");
+    expect(line).not.toContain("Waiting");
+    expect(line).not.toMatch(/AA32|-32004|op_dropped/);
+  });
+
+  it("a used operation number says an operation was included, never dropped and never that nothing moved", () => {
+    const line = callStatusLine("Send SALT", { state: "nonceUsed" }, "0xh");
+    expect(line).toContain("was included");
+    expect(line).toContain("0xh");
+    expect(line).toContain("send again only if you mean to send a second time");
+    expect(line).not.toMatch(/dropped|nothing moved|start again|Waiting/i);
+    expect(line).not.toContain("\u2014");
+  });
+
+  it("not dropped says the bundler will try again and not to send it again", () => {
+    const line = callStatusLine("Send SALT", { state: "refused", dropped: false, message: "the bundle ran out of gas", detail: null }, "0xh");
+    expect(line).toContain("was refused by the network on its last try (the bundle ran out of gas)");
+    expect(line).toContain("will try again");
+    expect(line).toContain("Do not send it again");
+  });
+});
+
+describe("SEND-FIX2 S4: a webview deadline is plain copy with the raw text as detail", () => {
+  it("an InvokeTimeout becomes a sentence without the command's name or the milliseconds", () => {
+    const raw = 'command "pq_call_prepare" timed out after 360000ms';
+    const e = toPqCallError(Object.assign(new Error(raw), { name: "InvokeTimeout", command: "pq_call_prepare", ms: 360000 }));
+    expect(e).toBeInstanceOf(PqCallError);
+    expect(e.message).toContain("did not finish preparing this call in time");
+    expect(e.message).not.toMatch(/pq_call_prepare|360000|timed out after/);
+    expect(e.detail).toBe(raw);
+  });
+
+  it("a prepare that times out rejects with that sentence", async () => {
+    const io: PqCallIo = {
+      mode: "tauri",
+      invoke: async () => {
+        throw Object.assign(new Error('command "pq_call_prepare" timed out after 360000ms'), { name: "InvokeTimeout", command: "pq_call_prepare" });
+      },
+    };
+    const err = await preparePqCall(io, MEMBER, "1", "0x").catch((e: unknown) => e);
+    expect((err as PqCallError).message).toContain("Nothing was signed or sent");
+    expect((err as PqCallError).message).not.toContain("pq_call_prepare");
+  });
+});

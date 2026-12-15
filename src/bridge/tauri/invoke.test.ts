@@ -74,3 +74,16 @@ describe("SEND-FIX (LASTWORK F-11) deadlines for member-account operations", () 
     expect(deadlineFor("pq_call_account")).toBeGreaterThan(INVOKE_TIMEOUT_MS);
   });
 });
+
+describe("SEND-FIX2 S4: member-account deadlines keep real headroom over their Rust bounds", () => {
+  it("a prepare has more than a minute over the sum of the bounds it runs inside", () => {
+    // entry points 60 + stub 30 + estimate 60 + sponsor signature 30 + about eight chain reads at
+    // 6 + settling earlier calls (20, plus one check in flight: 10 + 6 + 6)
+    const rustBounds = (60 + 30 + 60 + 30 + 8 * 6 + 20 + 22) * 1000;
+    expect(deadlineFor("pq_call_prepare")).toBeGreaterThanOrEqual(rustBounds + 60_000);
+  });
+  it("the account read, which now settles earlier calls, has headroom too", () => {
+    // code and balance reads 12 + settling 20 + one check in flight 22
+    expect(deadlineFor("pq_call_account")).toBeGreaterThanOrEqual((12 + 20 + 22) * 1000 + 15_000);
+  });
+});

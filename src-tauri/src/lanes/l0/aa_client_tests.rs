@@ -794,6 +794,125 @@ fn only_an_answer_core_could_not_read_leaves_a_send_unresolved() {
     }
 }
 
+// ------------------------------------------------------------------------------ SEND-FIX2: -32004
+
+/// The bundler's receipt answer for an operation whose bundle the network refused
+/// (citrate-bundler: error -32004, `op_dropped: <text>` or `bundle_refused: <text>`).
+#[test]
+fn a_refused_bundle_reads_as_a_plain_sentence_with_its_reason() {
+    let dropped = gate_refusal(
+        -32004,
+        "op_dropped: the EntryPoint refused the operation: AA25 invalid account nonce",
+    );
+    assert_eq!(
+        dropped.refused_after_send(),
+        Some(SendRefusal {
+            dropped: true,
+            why: "the account's next operation number was already used".into(),
+        })
+    );
+    let plain = dropped.plain();
+    assert!(plain.contains("the bundler dropped it"), "{plain}");
+    assert!(plain.contains("was already used"), "{plain}");
+    for raw in ["AA25", "-32004", "op_dropped", "EntryPoint", "nonce"] {
+        assert!(!plain.contains(raw), "{raw} in the member's copy: {plain}");
+    }
+    assert_eq!(
+        dropped.detail(),
+        "bundler: -32004 op_dropped: the EntryPoint refused the operation: AA25 invalid account nonce"
+    );
+
+    let retried = gate_refusal(
+        -32004,
+        "bundle_refused: transaction gas limit 31000000 exceeds block gas limit",
+    );
+    assert_eq!(
+        retried.refused_after_send(),
+        Some(SendRefusal {
+            dropped: false,
+            why: "the bundle needed more gas than one block allows".into(),
+        })
+    );
+    let plain = retried.plain();
+    assert!(plain.contains("will try again"), "{plain}");
+    assert!(plain.contains("more gas than one block allows"), "{plain}");
+    assert!(
+        !plain.contains("31000000") && !plain.contains('_'),
+        "{plain}"
+    );
+
+    // A reason Core has no words for is not shown raw: it is in the details.
+    let unknown = gate_refusal(-32004, "op_dropped: node said: zxcv 0x1234");
+    let plain = unknown.plain();
+    assert!(
+        plain.contains("the reason it gave is in the details"),
+        "{plain}"
+    );
+    assert!(!plain.contains("zxcv"), "{plain}");
+    assert!(unknown.detail().contains("zxcv 0x1234"));
+
+    // -32004 with neither reason word is not read as either, and still has a sentence.
+    let odd = gate_refusal(-32004, "something else");
+    assert_eq!(odd.refused_after_send(), None);
+    assert_eq!(
+        odd.plain(),
+        "the network refused the bundle that carried the operation"
+    );
+    // Only the bundler's -32004 is this answer: another code, or the sponsor, is not.
+    assert_eq!(
+        gate_refusal(-32602, "op_dropped: x").refused_after_send(),
+        None
+    );
+    assert_eq!(sponsor_refusal("op_dropped: x").refused_after_send(), None);
+    // After a send it is a refusal the bundler answered, never an unknown outcome.
+    assert!(!dropped.outcome_unknown_on_send());
+}
+
+/// R2-3: the reason word of a -32004 answer is matched whole, with its colon. `op_unknown` (the
+/// bundler has no record of the operation) is not a refusal, and its sentence does not say one.
+#[test]
+fn only_the_two_reason_words_are_a_refusal_and_op_unknown_is_named() {
+    let unknown = gate_refusal(
+        -32004,
+        "op_unknown: this bundler has no record of the operation",
+    );
+    assert_eq!(unknown.refused_after_send(), None);
+    let plain = unknown.plain();
+    assert!(plain.contains("has no record of the operation"), "{plain}");
+    assert!(!plain.contains("refused"), "{plain}");
+    assert!(!plain.contains("op_unknown"), "{plain}");
+    assert!(unknown.detail().contains("op_unknown"));
+
+    for near in [
+        "op_unknown",
+        "op_droppedx: y",
+        "op_dropped",
+        "op_dropped y",
+        "OP_DROPPED: y",
+        "x op_dropped: y",
+        "bundle_refusedx: y",
+        "bundle_refused",
+        "op_: y",
+        "",
+    ] {
+        assert_eq!(
+            gate_refusal(-32004, near).refused_after_send(),
+            None,
+            "{near:?} was read as a refusal"
+        );
+    }
+    assert!(gate_refusal(-32004, "op_dropped: y")
+        .refused_after_send()
+        .is_some_and(|r| r.dropped));
+    assert!(gate_refusal(-32004, "bundle_refused: y")
+        .refused_after_send()
+        .is_some_and(|r| !r.dropped));
+    // An empty reason after the colon is still the word.
+    assert!(gate_refusal(-32004, "op_dropped:")
+        .refused_after_send()
+        .is_some_and(|r| r.dropped));
+}
+
 // ------------------------------------------------------------------ no receipt, with a word (0.6.2)
 
 /// citrate-bundler's answer for an operation with no receipt: JSON-RPC error -32004 whose message
