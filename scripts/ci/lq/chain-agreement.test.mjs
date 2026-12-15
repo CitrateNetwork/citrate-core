@@ -9,7 +9,7 @@ import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { spawnSync } from "node:child_process";
-import { R1007, checkLaunchConstants, checkReference, compare, plan, summarize, wrongGenesis } from "./chain-agreement.mjs";
+import { R1007, checkLaunchConstants, checkReference, compare, plan, referenceOf, summarize, wrongGenesis } from "./chain-agreement.mjs";
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 const repo = path.join(here, "..", "..", "..");
@@ -47,7 +47,8 @@ function negative(over = {}, detail = {}) {
   const rules = RULES.map((rule) => ({ rule, status: st[rule] ?? "ok", detail: d[rule] ?? "" }));
   return { verdict: rules.some((r) => r.status === "FAIL") ? "FAIL" : "PASS", rules };
 }
-const opts = (o = {}) => ({ arch: "aarch64", rev: REV, expectSha256: SHA, expectFingerprint: FP, ...o });
+// The reference network (the base branch's active profile); these fixtures model r1007 as it was.
+const opts = (o = {}) => ({ arch: "aarch64", rev: REV, expectSha256: SHA, expectFingerprint: FP, reference: R1007, ...o });
 const summary = (arch, v = verdict()) => summarize(v, negative(), opts({ arch }));
 
 describe("summarize (agreement-<arch>.json)", () => {
@@ -243,10 +244,9 @@ describe("the r1007 reference endpoint is the base branch's", () => {
     expect(r.stderr).toMatch(/--reference/);
   });
 
-  // The plan's success path needs the tool to take the reference network from the base branch's
-  // active profile instead of the R1007 constant: the shipped tree is on TOK1B since the reroll.
-  // Skipped until the tool learns TOK1B: https://github.com/CitrateNetwork/citrate-core/issues/1695
-  it.skip("plan succeeds on the shipped tree with the base branch's profiles (skipped: the tool is r1007-only, https://github.com/CitrateNetwork/citrate-core/issues/1695)", () => {
+  // LQ-WP22d: runs now (the name is kept so the test count does not move; the tool takes the
+  // reference network from the base branch's active profile, genesis-2026-12 on the shipped tree).
+  it("plan succeeds on the shipped tree with the base branch's profiles (skipped: the tool is r1007-only, https://github.com/CitrateNetwork/citrate-core/issues/1695)", () => {
     const ok = spawnSync(process.execPath, [SCRIPT, "plan", "--root", repo, "--arch", "x86_64", "--reference", path.join(repo, "src-tauri/network/profiles.json")], { encoding: "utf8" });
     expect(ok.status, ok.stderr).toBe(0);
     expect(ok.stdout).toMatch(/^asset=citrate-x86_64-unknown-linux-gnu-[0-9a-f]{12}$/m);
@@ -369,5 +369,79 @@ describe("the judge is the default branch, the bound is at least 5000 blocks", (
   it("summarize refuses an agreement anchor below 5000", () => {
     expect(() => summarize(verdict({ heights: [0, 1000, 2000, 3000, 4000] }), negative(), opts())).toThrow(/below 5000/);
     expect(summarize(verdict(), negative(), opts()).height).toBe(5342);
+  });
+});
+
+// LQ-WP22d (core#1695 item 2): the reference network is the base branch's active profile, not a
+// constant. On the shipped tree that is genesis-2026-12 (TOK1B, chain 40204). The base branch's copy
+// of this script and its profiles.json judge, so a head still cannot move the reference.
+describe("the reference network is the base branch's active profile", () => {
+  const shipped = () => JSON.parse(fs.readFileSync(path.join(repo, "src-tauri/network/profiles.json"), "utf8"));
+  const TOK1B = Object.freeze({ chainId: 40204, genesisHash: "0xe369690404ecbcaeeeca7e9706ee0398e25c8d35e49c9752ff3fa94fdcdff82e" });
+  const tokVerdict = () => verdict({ chainId: TOK1B.chainId, genesis: TOK1B.genesisHash, hash: (x) => (x === 0 ? TOK1B.genesisHash : h(x)) });
+  const tokWrong = TOK1B.genesisHash.slice(0, -1) + "0";
+  const tokNegative = () => negative({}, {
+    endpoint_identity: `https://rpc.citrate.ai block 0 is ${TOK1B.genesisHash}, the profile genesis is ${tokWrong}`,
+    local_genesis: `the node's block 0 is ${TOK1B.genesisHash}, the profile genesis is ${tokWrong}: wrong chain, refused and stopped`,
+  });
+
+  it("the shipped profiles name genesis-2026-12 (TOK1B) as the reference", () => {
+    expect(referenceOf(shipped())).toEqual({ name: "genesis-2026-12", ...TOK1B });
+    expect(() => checkReference(shipped(), shipped())).not.toThrow();
+  });
+
+  it("a retired active profile, a missing one, or one with a malformed genesis or chain id is refused", () => {
+    const retired = shipped();
+    retired.active = "r1007"; // still carries its retired note
+    expect(() => referenceOf(retired)).toThrow(/retired/);
+    const missing = shipped();
+    missing.active = "nowhere";
+    expect(() => referenceOf(missing)).toThrow(/no active profile/);
+    const badHash = shipped();
+    badHash.profiles[badHash.active].genesisHash = "0x1234";
+    expect(() => referenceOf(badHash)).toThrow(/genesis/);
+    const badId = shipped();
+    badId.profiles[badId.active].chainId = "40204";
+    expect(() => referenceOf(badId)).toThrow(/chain id/);
+  });
+
+  it("a TOK1B run is recorded against the TOK1B reference", () => {
+    const s = summarize(tokVerdict(), tokNegative(), opts({ reference: TOK1B }));
+    expect(s.chainId).toBe(40204);
+    expect(s.genesisHash).toBe(TOK1B.genesisHash);
+    expect(s.label).toBe("agreement to height 5342");
+  });
+
+  it("a run on another genesis than the reference is refused", () => {
+    expect(() => summarize(verdict(), negative(), opts({ reference: TOK1B }))).toThrow(/genesis/);
+    expect(() => summarize(tokVerdict(), tokNegative(), opts({ reference: R1007 }))).toThrow(/genesis/);
+  });
+
+  it("summarize without a well-formed reference is refused", () => {
+    expect(() => summarize(tokVerdict(), tokNegative(), opts({ reference: undefined }))).toThrow(/reference/);
+    expect(() => summarize(tokVerdict(), tokNegative(), opts({ reference: { chainId: 40204, genesisHash: "0x12" } }))).toThrow(/reference/);
+  });
+
+  it("the summarize CLI needs --reference (the base branch's profiles)", () => {
+    const r = spawnSync(process.execPath, [SCRIPT, "summarize", "--verdict", "v.json", "--out", "o.json"], { encoding: "utf8" });
+    expect(r.status).toBe(2);
+    expect(r.stderr).toMatch(/--reference/);
+  });
+
+  it("the workflow passes the base branch's profiles to summarize too", () => {
+    const wf = fs.readFileSync(path.join(repo, ".github", "workflows", "lq-chain-agreement.yml"), "utf8");
+    const code = wf.split("\n").filter((l) => !/^\s*#/.test(l)).join("\n");
+    const at = code.indexOf('chain-agreement.mjs" summarize ');
+    expect(at).toBeGreaterThan(-1);
+    const call = code.slice(at, code.indexOf("--out", at));
+    expect(call).toContain('--reference "$T/src-tauri-base/network/profiles.json"');
+  });
+
+  it("the agreement-guard check reads the whole file list (grep without -q)", () => {
+    const wf = fs.readFileSync(path.join(repo, ".github", "workflows", "lq-chain-agreement.yml"), "utf8");
+    const line = wf.split("\n").find((l) => l.includes('git diff --name-only "$base...HEAD"'));
+    expect(line).toBeDefined();
+    expect(line).toContain(">/dev/null; then");
+    expect(line.split("|")[1].trim().split(/\s+/).slice(1).some((w) => /^-[A-Za-z]*q/.test(w))).toBe(false);
   });
 });
