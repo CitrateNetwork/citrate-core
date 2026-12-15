@@ -3044,3 +3044,31 @@ fn the_account_read_alone_lets_a_record_go_once_its_nonce_is_unused() {
         "the account read kept a record past its window with its nonce unused"
     );
 }
+
+/// R4-1 (mutation): a record without an approval end is never past its window, whatever the
+/// network's time; it first gets an end from the network's time.
+#[test]
+fn a_record_without_an_end_is_never_past_its_window() {
+    let u = Unresolved {
+        chain_id: 40204,
+        account: a(&[0x11; 20]),
+        user_op_hash: HASH42.into(),
+        nonce: number_text(5),
+        to: a(&FRIEND),
+        value_wei: "1".into(),
+        transfer: true,
+        sent_at_secs: NOW,
+        valid_until_secs: 0,
+        phase: SendPhase::NoAnswer,
+        settled: Some(EarlierOutcome::Lapsed),
+    };
+    assert!(!u.released(Some(NOW + 3650 * DAY)));
+    assert!(!u.released(None));
+    let ended = Unresolved {
+        valid_until_secs: NOW + 600,
+        ..u
+    };
+    assert!(!ended.released(Some(ended.released_at_secs() - 1)));
+    assert!(ended.released(Some(ended.released_at_secs())));
+    assert!(!ended.released(None));
+}
