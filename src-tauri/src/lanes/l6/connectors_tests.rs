@@ -4,7 +4,7 @@
 // the sealed record serves that URL; the agent column mirrors L1's gateway report.
 
 use super::connectors::{
-    build, GatewayReport, GatewayServer, NativeRow, RecordMeta, GATEWAY_NOT_IN_BUILD,
+    build, GatewayReport, GatewayServer, NativeRow, RecordMeta, GATEWAY_NO_CONNECTIONS,
     MCP_SIGN_IN_OFF, V2_OFF,
 };
 use crate::connections::{ConnectionStatus, Service, ALL_SERVICES};
@@ -194,10 +194,14 @@ fn the_agent_column_mirrors_the_gateway_report() {
         AuthRef::for_url("linear", LINEAR),
     );
     let both = native(&[Service::GitHub], &[Service::GitHub]);
-    // This build has no gateway: nothing is an agent tool, and the row says why.
+    // The gateway carries no connection in this version: none is an agent tool through it, and
+    // the row says why.
     for r in build(&both, true, &reg, true, &none, &off()) {
         assert!(!r.agent_tools.live && r.agent_tools.count == 0);
-        assert_eq!(r.agent_tools.reason.as_deref(), Some(GATEWAY_NOT_IN_BUILD));
+        assert_eq!(
+            r.agent_tools.reason.as_deref(),
+            Some(GATEWAY_NO_CONNECTIONS)
+        );
     }
     let report = |live: bool, tools: u32| GatewayReport {
         running: true,
@@ -267,7 +271,7 @@ fn the_view_matches_the_bridge_type() {
     assert_eq!(v["stateReason"], serde_json::Value::Null);
     assert_eq!(
         v["agentTools"],
-        serde_json::json!({ "live": false, "count": 0, "reason": GATEWAY_NOT_IN_BUILD })
+        serde_json::json!({ "live": false, "count": 0, "reason": GATEWAY_NO_CONNECTIONS })
     );
     let member = serde_json::to_value(TrustBadge::MemberAdded).expect("json");
     assert_eq!(member, "member_added");
@@ -363,4 +367,192 @@ fn auth_required_follows_the_records_notice() {
     assert!(!row.connected && !row.auth_required);
     let row = &build(&[], true, &reg, true, &none, &off())[0];
     assert!(!row.auth_required);
+}
+
+// ------------------------------------------------ L6-WP20c: "the agent can use it" is one rule
+
+use super::connectors::{build_with, chat_tools, listed, CHAT_TOOLS_NOTE};
+
+fn ready_all(_: &str) -> Result<(), String> {
+    Ok(())
+}
+
+fn no_phase(_: &str) -> Option<super::sign_in::Phase> {
+    None
+}
+
+/// A sealed sign-in the bearer seam would refuse is not an agent tool, whatever carries it, and
+/// the row says what is missing in the seam's own words.
+#[test]
+fn a_row_the_bearer_seam_refuses_is_not_an_agent_tool() {
+    let mut reg = Registry::default();
+    server(
+        &mut reg,
+        "linear",
+        LINEAR,
+        AuthRef::for_url("linear", LINEAR),
+    );
+    let sealed = |_: &str, _: &str| {
+        Some(RecordMeta {
+            serves: true,
+            scope: None,
+            connected_at: 42,
+            client_kind: "cimd".into(),
+            auth_required: false,
+        })
+    };
+    let live = GatewayReport {
+        running: true,
+        reason: None,
+        servers: vec![GatewayServer {
+            connector_id: Some("linear".into()),
+            live: true,
+            tool_count: 3,
+            error: None,
+        }],
+    };
+    let natives = native(
+        &[Service::GoogleSheets, Service::GitHub],
+        &[Service::GoogleSheets, Service::GitHub],
+    );
+    let refused = |row: &str| -> Result<(), String> {
+        assert!(
+            row == "mcp:linear" || row == "native:gsheets" || row == "native:github",
+            "asked only for sealed rows: {row}"
+        );
+        Err("The connection expired. Connect it again.".to_string())
+    };
+    let rows = build_with(
+        &natives,
+        true,
+        &reg,
+        true,
+        &sealed,
+        &live,
+        &[],
+        &no_phase,
+        &refused,
+    );
+    for id in ["mcp:linear", "native:gsheets", "native:github"] {
+        let r = rows.iter().find(|r| r.id == id).expect("row");
+        assert!(r.connected, "{id}: the sign-in is sealed");
+        assert!(!r.agent_tools.live, "{id}: the seam would refuse it");
+        assert_eq!(r.agent_tools.count, 0);
+        assert_eq!(
+            r.agent_tools.reason.as_deref(),
+            Some("The connection expired. Connect it again.")
+        );
+    }
+    // The same rows when the seam would answer: the gateway's server and the chat tools carry them.
+    let rows = build_with(
+        &natives,
+        true,
+        &reg,
+        true,
+        &sealed,
+        &live,
+        &[],
+        &no_phase,
+        &ready_all,
+    );
+    let linear = rows.iter().find(|r| r.id == "mcp:linear").expect("row");
+    assert!(linear.agent_tools.live && linear.agent_tools.count == 3);
+    assert_eq!(linear.agent_tools.reason, None);
+}
+
+/// Google Sheets and Calendar are agent tools today through Hermes's chat tools; the row says
+/// through what, and that another harness does not have them. Nothing else is live without the
+/// gateway, and nothing is live without a sealed sign-in.
+#[test]
+fn sheets_and_calendar_are_agent_tools_through_hermes_chat_tools() {
+    let all = [
+        Service::GitHub,
+        Service::GoogleDrive,
+        Service::Notion,
+        Service::GoogleSheets,
+        Service::GoogleCalendar,
+    ];
+    let rows = build_with(
+        &native(&all, &all),
+        true,
+        &Registry::default(),
+        true,
+        &none,
+        &off(),
+        &[],
+        &no_phase,
+        &ready_all,
+    );
+    let col = |id: &str| {
+        rows.iter()
+            .find(|r| r.id == id)
+            .map(|r| r.agent_tools.clone())
+            .expect("row")
+    };
+    let sheets = col("native:gsheets");
+    assert!(sheets.live);
+    assert_eq!(sheets.count, 2);
+    assert_eq!(sheets.reason.as_deref(), Some(CHAT_TOOLS_NOTE));
+    let cal = col("native:gcal");
+    assert!(cal.live);
+    assert_eq!(cal.count, 1);
+    for id in ["native:github", "native:gdrive", "native:notion"] {
+        let c = col(id);
+        assert!(!c.live, "{id}: no chat tool and no gateway server");
+        assert_eq!(c.reason.as_deref(), Some(GATEWAY_NO_CONNECTIONS));
+    }
+    // Not sealed: never live.
+    let rows = build_with(
+        &native(&[], &all),
+        true,
+        &Registry::default(),
+        true,
+        &none,
+        &off(),
+        &[],
+        &no_phase,
+        &ready_all,
+    );
+    assert!(rows.iter().all(|r| !r.agent_tools.live));
+    assert!(!CHAT_TOOLS_NOTE.contains('\u{2014}') && !GATEWAY_NO_CONNECTIONS.contains('\u{2014}'));
+}
+
+/// The chat tools named here are the ones the webview registers for Hermes: the table and
+/// `EVERYDAY_TOOL_NAMES` in src/agent/everydayTools.ts cannot drift apart unseen.
+#[test]
+fn the_chat_tool_table_matches_the_webviews_everyday_tools() {
+    let ts = include_str!("../../../../src/agent/everydayTools.ts");
+    let at = ts
+        .find("export const EVERYDAY_TOOL_NAMES = [")
+        .expect("EVERYDAY_TOOL_NAMES");
+    let end = ts[at..].find(']').expect("list end") + at;
+    let list = &ts[at..end];
+    for service in ALL_SERVICES.iter() {
+        for tool in chat_tools(*service) {
+            assert!(
+                list.contains(&format!("\"{tool}\"")),
+                "{tool} not in {list}"
+            );
+        }
+    }
+    for tool in ["gsheets_read", "gsheets_append", "calendar_list"] {
+        assert!(
+            ALL_SERVICES.iter().any(|s| chat_tools(*s).contains(&tool)),
+            "{tool} is carried by no row"
+        );
+    }
+    // The gateway's words are the webview's words.
+    let ts = include_str!("../../../../src/surfaces/marketplace/agentTools.ts");
+    assert!(ts.contains(GATEWAY_NO_CONNECTIONS));
+}
+
+/// Hugging Face cannot connect in any build today (no client registered, no relay row): it has
+/// no row unless a token from an older version is still sealed, which can then be removed.
+#[test]
+fn hugging_face_has_no_row_unless_a_token_is_sealed() {
+    assert!(!listed(Service::HuggingFace, false));
+    assert!(listed(Service::HuggingFace, true));
+    for s in ALL_SERVICES.iter().filter(|s| **s != Service::HuggingFace) {
+        assert!(listed(*s, false) && listed(*s, true), "{}", s.id());
+    }
 }
