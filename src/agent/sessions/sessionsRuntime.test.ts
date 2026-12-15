@@ -15,6 +15,7 @@ import {
   openAgentSession,
   resetAgentSessions,
   sendInSession,
+  setChatShown,
   setDraft,
   showSession,
   stopSession,
@@ -112,6 +113,28 @@ describe("agent sessions runtime (A-04)", () => {
     expect(notices).toContain("Codex answered.");
     showSession(b);
     expect(get(b).unread).toBe(0);
+  });
+
+  it("the member away from the chat, with this session's tab still active, is told and the reply counts as unread (review 1782 item 7)", async () => {
+    const a = open(goose);
+    expect(agentSessions.get().activeId).toBe(a);
+    // The member goes to another place of the app (the chat surface is not on screen).
+    setChatShown(false);
+    const pa = sendInSession(a, "edit");
+    await vi.waitFor(() => expect(api.opened.length).toBe(1));
+    api.ask(api.id(1), "card-7");
+    await vi.waitFor(() => expect(cards.length).toBe(1));
+    expect(notices).toContain("goose is waiting for your approval.");
+    cards[0].answer(true);
+    await vi.waitFor(() => expect(api.decided).toEqual([["card-7", true]]));
+    api.say(api.id(1), "done");
+    api.finish(api.id(1));
+    await pa;
+    expect(get(a).unread).toBe(1);
+    expect(notices).toContain("goose answered.");
+    // Back on the chat with the same tab active: the reply is read.
+    setChatShown(true);
+    expect(get(a).unread).toBe(0);
   });
 
   it("an approval from a background session is counted and announced, and never answered for the member", async () => {

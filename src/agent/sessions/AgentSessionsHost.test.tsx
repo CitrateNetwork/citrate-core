@@ -4,6 +4,7 @@ import { describe, it, expect, beforeEach, afterEach, vi } from "vitest";
 import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { store } from "../../shell/store";
+import { agentProfile, resetAgentProfile, setAgentHarness } from "../agentProfile";
 import { AgentSessionsHost, MAIN_PANEL_ID, mainStatusOf } from "./AgentSessionsHost";
 import { AcpReplay } from "./fixtures/acpSessionReplay";
 import { MAIN_SESSION_ID } from "./sessionsModel";
@@ -171,6 +172,71 @@ describe("agent sessions host (A-04)", () => {
     if (!a.ok) throw new Error("not opened");
     act(() => store.setState({ signedIn: false }));
     expect(agentSessions.get().sessions.map((x) => x.id)).toEqual([a.id]);
+  });
+
+  it("leaving the Chat tab counts a session's reply as unread and says so; coming back clears it (review 1782 item 7)", async () => {
+    await mount();
+    const notes: string[] = [];
+    configureAgentSessions({ api, systemPrompt: () => "system", cloud: () => false, approve: async () => false, notify: (t) => notes.push(t) });
+    let id = "";
+    await act(async () => {
+      const r = openAgentSession(goose);
+      if (r.ok) id = r.id;
+    });
+    const turn = sendInSession(id, "hi");
+    await vi.waitFor(() => expect(api.core(api.id(1)).prompts).toEqual(["hi"]));
+    // The member opens another place: the chat surface (and this host) unmounts; the tab stays active.
+    act(() => root.unmount());
+    api.say(api.id(1), "hello");
+    api.finish(api.id(1));
+    await turn;
+    expect(agentSessions.get().activeId).toBe(id);
+    expect(agentSessions.get().sessions[0].unread).toBe(1);
+    expect(notes).toContain("goose answered.");
+    root = createRoot(host);
+    await mount();
+    expect(agentSessions.get().sessions[0].unread).toBe(0);
+  });
+
+  it("New Hermes chat says the main chat now runs on Hermes; a refused one puts the earlier agent back as it was (review 1782 item 6)", async () => {
+    resetAgentProfile();
+    expect(setAgentHarness("goose", [goose])).toBeNull();
+    const toasts: string[] = [];
+    const toast = vi.spyOn(store, "toast").mockImplementation((t: string) => void toasts.push(t));
+    const newChat = vi.spyOn(store, "newChat").mockReturnValueOnce(false).mockReturnValueOnce(true);
+    try {
+      await mount();
+      await act(async () => q<HTMLButtonElement>("agent-new-chat-open")!.click());
+      await act(async () => q<HTMLButtonElement>("agent-new-chat-start-hermes")!.click());
+      // Refused (a reply is running in the main chat): the member's agent is goose again, untouched.
+      expect(q("agent-new-chat-note")?.textContent).toBe("Finish or stop the current reply in the main chat first.");
+      expect(agentProfile().harness).toBe("goose");
+      expect(toasts).toEqual([]);
+      await act(async () => q<HTMLButtonElement>("agent-new-chat-start-hermes")!.click());
+      expect(agentProfile().harness).toBe("hermes");
+      expect(toasts).toEqual(["New chats in the main chat now run on Hermes. You can change this under Agent, Agents."]);
+    } finally {
+      toast.mockRestore();
+      newChat.mockRestore();
+      resetAgentProfile();
+    }
+  });
+
+  it("New Hermes chat when Hermes already answers says nothing extra", async () => {
+    resetAgentProfile();
+    const toasts: string[] = [];
+    const toast = vi.spyOn(store, "toast").mockImplementation((t: string) => void toasts.push(t));
+    const newChat = vi.spyOn(store, "newChat").mockReturnValue(true);
+    try {
+      await mount();
+      await act(async () => q<HTMLButtonElement>("agent-new-chat-open")!.click());
+      await act(async () => q<HTMLButtonElement>("agent-new-chat-start-hermes")!.click());
+      expect(agentProfile().harness).toBe("hermes");
+      expect(toasts).toEqual([]);
+    } finally {
+      toast.mockRestore();
+      newChat.mockRestore();
+    }
   });
 
   it("the main chat's status comes from the store: idle, working, or waiting on its own card", () => {
