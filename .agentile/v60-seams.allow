@@ -694,6 +694,15 @@ l0-wp09m src/shell/actions/l1/turn.ts
 # capability badges and voice out engine get their callers. ModelPicker.tsx and store.ts are L0's.
 # Settings.tsx is L3's: its persona voice list reads the engine that speaks (three lines).
 l0-wp10f src/surfaces/Settings.tsx
+
+# pr-1778 (0.6.2, finding F-26 / inventory A-03): packaged ACP acceptance on the installed .deb
+# (linux-native-acceptance.sh --acp, its drive and stand-in model server). The acceptance pins for
+# the live 0.6.1 come from main (#1802). No app code, no workflow change.
+pr-1778 docs/LINUX_NATIVE_ACCEPTANCE.md
+pr-1778 scripts/ci/linux-native-acceptance.sh
+pr-1778 scripts/ci/linux-native-acceptance/acp-drive.py
+pr-1778 scripts/ci/linux-native-acceptance/acp-model-stub.py
+pr-1778 scripts/ci/linux-native-acceptance/acp.test.mjs
 # L0-WP09p the review step of a signed-in remote server (lane CONN-REMOTE, 0.6.2; contract
 # SEAM-bearer_for section 14, left with no owner because it crosses L1 and L6). L1 gets the review
 # check (one MCP handshake and one tools/list Core makes through L6's bearer seam, uncached), its

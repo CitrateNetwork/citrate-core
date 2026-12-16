@@ -1046,6 +1046,24 @@ fn the_report_names_each_connector_for_the_connections_list() {
         vec![linear()],
         mcp_script(linear_tools(), json!({})),
     );
+    // The report never asks the network: a server not read yet says it is being checked.
+    let first = w.tools.report();
+    assert!(w.upstream.seen().is_empty(), "the report sent nothing");
+    assert_eq!(
+        first.iter().find(|x| x.connector_id == "linear-1").cloned(),
+        Some(ServerReport {
+            connector_id: "linear-1".into(),
+            live: false,
+            tool_count: 0,
+            error: Some(CHECKING.to_string()),
+            held: 0,
+        })
+    );
+    // The background check reads it; the next report has its tools.
+    assert_eq!(
+        w.tools.check_due(Duration::from_secs(5), |_: &str| {}),
+        vec!["linear-1".to_string()]
+    );
     let r = w.tools.report();
     let row = |id: &str| r.iter().find(|x| x.connector_id == id).cloned().unwrap();
     assert_eq!(
@@ -1078,6 +1096,432 @@ fn the_report_names_each_connector_for_the_connections_list() {
             held: 0,
         }
     );
+}
+
+// ------------------------------------------------------------------------------ CONN-FIX: the
+// Connections list never waits on a remote server
+
+fn asana() -> RemoteServer {
+    RemoteServer {
+        name: "asana".into(),
+        connector_id: "asana-1".into(),
+        url: Url::parse("https://mcp.asana.com/sse").unwrap(),
+        writes_enabled: false,
+        // Never answers in these tests, so it has no reviewed tools to pin.
+        pins: Vec::new(),
+    }
+}
+
+/// A stand-in server that never answers: every request waits until `gate` opens (never, unless
+/// the test opens it).
+fn silent(
+    gate: Arc<(Mutex<bool>, std::sync::Condvar)>,
+) -> impl Fn(&Seen) -> Result<UpReply, String> + Send + Sync + 'static {
+    move |_s: &Seen| {
+        let (open, cv) = &*gate;
+        let mut o = open.lock().unwrap();
+        while !*o {
+            o = cv.wait(o).unwrap();
+        }
+        Err("closed".into())
+    }
+}
+
+/// Run `f` on its own thread; `Some(answer)` when it returned within `within`.
+fn within<T: Send + 'static>(
+    within: Duration,
+    f: impl FnOnce() -> T + Send + 'static,
+) -> Option<T> {
+    let (tx, rx) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        let _ = tx.send(f());
+    });
+    rx.recv_timeout(within).ok()
+}
+
+fn row_of(r: &[ServerReport], id: &str) -> ServerReport {
+    r.iter().find(|x| x.connector_id == id).cloned().unwrap()
+}
+
+#[test]
+fn the_report_answers_at_once_while_a_server_never_answers() {
+    let gate = Arc::new((Mutex::new(false), std::sync::Condvar::new()));
+    let w = world_with(
+        FakeTokens::default(),
+        Policy::AllowReads,
+        FakeAudit::default(),
+        vec![linear()],
+        silent(gate),
+    );
+    let tools = w.tools.clone();
+    let r = within(Duration::from_secs(2), move || tools.report())
+        .expect("the report waited on a server that never answers");
+    let row = row_of(&r, "linear-1");
+    assert!(!row.live && row.tool_count == 0);
+    assert_eq!(row.error.as_deref(), Some(CHECKING));
+    // The native rows are there too: nothing about them waits on a remote server.
+    assert!(row_of(&r, "native:github").live);
+}
+
+#[test]
+fn servers_are_checked_side_by_side_each_within_a_short_bound() {
+    let gate = Arc::new((Mutex::new(false), std::sync::Condvar::new()));
+    let w = world_with(
+        FakeTokens::default(),
+        Policy::AllowReads,
+        FakeAudit::default(),
+        vec![linear(), asana()],
+        silent(gate),
+    );
+    let tools = w.tools.clone();
+    let started = std::time::Instant::now();
+    let checked = within(Duration::from_secs(3), move || {
+        tools.check_due(Duration::from_millis(400), |_: &str| {})
+    })
+    .expect("the check waited past its bound");
+    // Two silent servers asked one after another would take at least twice the bound.
+    assert!(
+        started.elapsed() < Duration::from_millis(790),
+        "asked one after another: {:?}",
+        started.elapsed()
+    );
+    assert_eq!(checked, vec!["linear-1".to_string(), "asana-1".to_string()]);
+    // Both were asked: one handshake each, at the same time.
+    assert_eq!(w.upstream.seen().len(), 2);
+    let r = w.tools.report();
+    for id in ["linear-1", "asana-1"] {
+        let row = row_of(&r, id);
+        assert!(!row.live, "{id}");
+        let e = row.error.unwrap_or_default();
+        assert!(e.contains("did not answer within"), "{id}: {e}");
+        assert!(e.starts_with(UNREACHABLE), "{id}: {e}");
+    }
+    // A server still being asked is not asked a second time.
+    let tools = w.tools.clone();
+    let again = within(Duration::from_secs(2), move || {
+        tools.check_due(Duration::from_millis(50), |_: &str| {})
+    })
+    .expect("the second check waited past its bound");
+    assert!(again.is_empty(), "{again:?}");
+    assert_eq!(w.upstream.seen().len(), 2);
+}
+
+/// Two reads of the list at about the same time (the Settings link and the Connections list)
+/// start two checks; a server the first one is asking is not asked by the second.
+#[test]
+fn a_server_being_checked_is_not_asked_by_a_second_check() {
+    let gate = Arc::new((Mutex::new(false), std::sync::Condvar::new()));
+    let w = world_with(
+        FakeTokens::default(),
+        Policy::AllowReads,
+        FakeAudit::default(),
+        vec![linear()],
+        silent(gate),
+    );
+    let tools = w.tools.clone();
+    let (first_tx, first) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        let _ = first_tx.send(tools.check_due(Duration::from_millis(600), |_: &str| {}));
+    });
+    let until = std::time::Instant::now() + Duration::from_secs(2);
+    while w.upstream.seen().is_empty() && std::time::Instant::now() < until {
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    assert_eq!(w.upstream.seen().len(), 1, "the first check asked");
+    let tools = w.tools.clone();
+    let second = within(Duration::from_secs(2), move || {
+        tools.check_due(Duration::from_millis(100), |_: &str| {})
+    })
+    .expect("the second check waited past its bound");
+    assert!(second.is_empty(), "{second:?}");
+    assert_eq!(w.upstream.seen().len(), 1, "asked once");
+    assert_eq!(
+        first
+            .recv_timeout(Duration::from_secs(3))
+            .expect("the first check waited past its bound"),
+        vec!["linear-1".to_string()]
+    );
+}
+
+/// A connection changed while a server was being asked: the old question is dropped and the
+/// server is asked again by the next check, so its row does not read "being checked" for a
+/// check that is not happening.
+#[test]
+fn a_change_mid_check_lets_the_next_check_ask_the_server_again() {
+    let gate = Arc::new((Mutex::new(false), std::sync::Condvar::new()));
+    let opened = gate.clone();
+    let answer = mcp_script(linear_tools(), json!({}));
+    let w = world_with(
+        FakeTokens::default(),
+        Policy::AllowReads,
+        FakeAudit::default(),
+        vec![linear()],
+        move |s: &Seen| {
+            let (open, cv) = &*opened;
+            let mut o = open.lock().unwrap();
+            while !*o {
+                o = cv.wait(o).unwrap();
+            }
+            drop(o);
+            answer(s)
+        },
+    );
+    let tools = w.tools.clone();
+    within(Duration::from_secs(3), move || {
+        tools.check_due(Duration::from_millis(100), |_: &str| {})
+    })
+    .expect("the check waited past its bound");
+    assert_eq!(w.upstream.seen().len(), 1);
+    // The member changes a connection while the server has not answered.
+    w.tools.forget();
+    assert_eq!(
+        row_of(&w.tools.report(), "linear-1").error.as_deref(),
+        Some(CHECKING)
+    );
+    {
+        let (open, cv) = &*gate;
+        *open.lock().unwrap() = true;
+        cv.notify_all();
+    }
+    let tools = w.tools.clone();
+    let asked = within(Duration::from_secs(3), move || {
+        tools.check_due(Duration::from_secs(2), |_: &str| {})
+    })
+    .expect("the check waited past its bound");
+    assert_eq!(asked, vec!["linear-1".to_string()], "asked again");
+    let row = row_of(&w.tools.report(), "linear-1");
+    assert!(row.live && row.tool_count == 2, "{row:?}");
+}
+
+/// A server that answers inside the bound is covered by the check's own announcement and is
+/// never announced as late: at most one late announcement per server per check.
+#[test]
+fn an_answer_within_the_bound_is_never_announced_late() {
+    let w = world_with(
+        FakeTokens::default(),
+        Policy::AllowReads,
+        FakeAudit::default(),
+        vec![linear(), asana()],
+        mcp_script(linear_tools(), json!({})),
+    );
+    let late: Arc<Mutex<Vec<String>>> = Arc::default();
+    let heard = late.clone();
+    let tools = w.tools.clone();
+    let asked = within(Duration::from_secs(3), move || {
+        tools.check_due(Duration::from_secs(2), move |id: &str| {
+            heard.lock().unwrap().push(id.to_string())
+        })
+    })
+    .expect("the check waited past its bound");
+    assert_eq!(asked, vec!["linear-1".to_string(), "asana-1".to_string()]);
+    assert!(row_of(&w.tools.report(), "linear-1").live);
+    // Any late call would come from a check thread right after it answered.
+    std::thread::sleep(Duration::from_millis(200));
+    assert!(
+        late.lock().unwrap().is_empty(),
+        "{:?}",
+        late.lock().unwrap()
+    );
+}
+
+/// The end of a check is announced once, with every server it asked; a check that asked no one
+/// announces nothing; a late answer is announced on its own.
+#[test]
+fn a_check_announces_once_with_every_server_it_asked() {
+    let w = world_with(
+        FakeTokens::default(),
+        Policy::AllowReads,
+        FakeAudit::default(),
+        vec![linear(), asana()],
+        mcp_script(linear_tools(), json!({})),
+    );
+    let heard: Arc<Mutex<Vec<Vec<String>>>> = Arc::default();
+    let rec = heard.clone();
+    let tools = w.tools.clone();
+    within(Duration::from_secs(3), move || {
+        tools.check_and_announce(Duration::from_secs(2), move |ids: &[String]| {
+            rec.lock().unwrap().push(ids.to_vec())
+        })
+    })
+    .expect("the check waited past its bound");
+    std::thread::sleep(Duration::from_millis(200));
+    assert_eq!(
+        *heard.lock().unwrap(),
+        vec![vec!["linear-1".to_string(), "asana-1".to_string()]]
+    );
+    // Nothing is due now: nothing is asked and nothing is announced.
+    let rec = heard.clone();
+    w.tools
+        .check_and_announce(Duration::from_secs(2), move |ids: &[String]| {
+            rec.lock().unwrap().push(ids.to_vec())
+        });
+    assert_eq!(heard.lock().unwrap().len(), 1);
+
+    // A silent server: the end of the check is announced, then its late answer on its own.
+    let gate = Arc::new((Mutex::new(false), std::sync::Condvar::new()));
+    let opened = gate.clone();
+    let answer = mcp_script(linear_tools(), json!({}));
+    let w = world_with(
+        FakeTokens::default(),
+        Policy::AllowReads,
+        FakeAudit::default(),
+        vec![linear()],
+        move |s: &Seen| {
+            let (open, cv) = &*opened;
+            let mut o = open.lock().unwrap();
+            while !*o {
+                o = cv.wait(o).unwrap();
+            }
+            drop(o);
+            answer(s)
+        },
+    );
+    let heard: Arc<Mutex<Vec<Vec<String>>>> = Arc::default();
+    let rec = heard.clone();
+    let tools = w.tools.clone();
+    within(Duration::from_secs(3), move || {
+        tools.check_and_announce(Duration::from_millis(100), move |ids: &[String]| {
+            rec.lock().unwrap().push(ids.to_vec())
+        })
+    })
+    .expect("the check waited past its bound");
+    assert_eq!(*heard.lock().unwrap(), vec![vec!["linear-1".to_string()]]);
+    {
+        let (open, cv) = &*gate;
+        *open.lock().unwrap() = true;
+        cv.notify_all();
+    }
+    let until = std::time::Instant::now() + Duration::from_secs(3);
+    while heard.lock().unwrap().len() < 2 && std::time::Instant::now() < until {
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    assert_eq!(
+        *heard.lock().unwrap(),
+        vec![vec!["linear-1".to_string()], vec!["linear-1".to_string()]]
+    );
+}
+
+/// The "being checked" line says only what happens: a check of at most [`CHECK_WITHIN`].
+#[test]
+fn the_being_checked_line_names_how_long_the_check_takes() {
+    assert!(
+        CHECKING.contains(&format!("up to {}", super::seconds(CHECK_WITHIN))),
+        "{CHECKING}"
+    );
+    assert!(!CHECKING.contains("when it answers"), "{CHECKING}");
+}
+
+#[test]
+fn a_failed_server_is_not_asked_again_until_its_retry_time() {
+    let w = world_with(
+        FakeTokens::default(),
+        Policy::AllowReads,
+        FakeAudit::default(),
+        vec![linear()],
+        |_| Err("connection refused".into()),
+    );
+    assert_eq!(
+        w.tools.check_due(Duration::from_secs(2), |_: &str| {}),
+        vec!["linear-1".to_string()]
+    );
+    assert_eq!(w.upstream.seen().len(), 1, "the handshake failed at once");
+    let row = row_of(&w.tools.report(), "linear-1");
+    assert!(!row.live);
+    let e = row.error.unwrap_or_default();
+    assert!(
+        e.starts_with(UNREACHABLE) && e.contains("connection refused"),
+        "{e}"
+    );
+    // Kept until its retry time: no report, check or agent listing asks it again.
+    assert!(w
+        .tools
+        .check_due(Duration::from_secs(2), |_: &str| {})
+        .is_empty());
+    let n = names(&w.tools.list(&CALLER));
+    assert!(n.iter().all(|x| !x.starts_with("linear__")), "{n:?}");
+    w.tools.report();
+    assert_eq!(w.upstream.seen().len(), 1, "a failure is kept");
+    // A change to the connections (a sign-in, a new server) asks again at once.
+    w.tools.forget();
+    assert_eq!(
+        w.tools.check_due(Duration::from_secs(2), |_: &str| {}),
+        vec!["linear-1".to_string()]
+    );
+    assert_eq!(w.upstream.seen().len(), 2);
+}
+
+#[test]
+fn a_late_answer_is_kept_unless_the_connections_changed_since_it_was_asked() {
+    for changed in [false, true] {
+        let gate = Arc::new((Mutex::new(false), std::sync::Condvar::new()));
+        let opened = gate.clone();
+        let tools_json = linear_tools();
+        let answer = mcp_script(tools_json, json!({}));
+        let w = world_with(
+            FakeTokens::default(),
+            Policy::AllowReads,
+            FakeAudit::default(),
+            vec![linear()],
+            move |s: &Seen| {
+                let (open, cv) = &*opened;
+                let mut o = open.lock().unwrap();
+                while !*o {
+                    o = cv.wait(o).unwrap();
+                }
+                drop(o);
+                answer(s)
+            },
+        );
+        let tools = w.tools.clone();
+        let late: Arc<Mutex<Vec<String>>> = Arc::default();
+        let heard = late.clone();
+        let asked = within(Duration::from_secs(3), move || {
+            tools.check_due(Duration::from_millis(100), move |id: &str| {
+                heard.lock().unwrap().push(id.to_string())
+            })
+        })
+        .expect("the check waited past its bound");
+        assert_eq!(asked, vec!["linear-1".to_string()]);
+        let row = row_of(&w.tools.report(), "linear-1");
+        assert!(!row.live, "changed={changed}");
+        assert!(late.lock().unwrap().is_empty(), "nothing late yet");
+        if changed {
+            w.tools.forget();
+        }
+        {
+            let (open, cv) = &*gate;
+            *open.lock().unwrap() = true;
+            cv.notify_all();
+        }
+        // The late question finishes (handshake, initialized, tools/list) and is then kept or not.
+        let until = std::time::Instant::now() + Duration::from_secs(3);
+        while w.upstream.seen().len() < 3 && std::time::Instant::now() < until {
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        let mut row = row_of(&w.tools.report(), "linear-1");
+        while !changed && !row.live && std::time::Instant::now() < until {
+            std::thread::sleep(Duration::from_millis(10));
+            row = row_of(&w.tools.report(), "linear-1");
+        }
+        if changed {
+            std::thread::sleep(Duration::from_millis(200));
+            row = row_of(&w.tools.report(), "linear-1");
+            assert_eq!(
+                row.error.as_deref(),
+                Some(CHECKING),
+                "an answer to a question asked before the change is not kept"
+            );
+            assert!(late.lock().unwrap().is_empty(), "and not announced");
+        } else {
+            assert!(row.live && row.tool_count == 2, "{row:?}");
+            // The row changed after the check ended: the gateway says so once.
+            let until = std::time::Instant::now() + Duration::from_secs(2);
+            while late.lock().unwrap().is_empty() && std::time::Instant::now() < until {
+                std::thread::sleep(Duration::from_millis(10));
+            }
+            assert_eq!(*late.lock().unwrap(), vec!["linear-1".to_string()]);
+        }
+    }
 }
 
 #[test]
@@ -1477,6 +1921,8 @@ fn the_report_counts_only_the_tools_an_agent_is_offered() {
         vec![reviewed(slack_saved(), &linear_tools())],
         review_script(linear_tools()),
     );
+    // The report reads what the background check (#1825) found.
+    w.tools.check_due(Duration::from_secs(5), |_: &str| {});
     let r = w.tools.report();
     let row = r
         .iter()
@@ -1506,6 +1952,8 @@ fn the_report_counts_only_the_tools_an_agent_is_offered() {
         )],
         review_script(json!([{"name": "notion-search"}, {"name": "notion-create-pages"}])),
     );
+    // The report reads what the background check (#1825) found.
+    w.tools.check_due(Duration::from_secs(5), |_: &str| {});
     let r = w.tools.report();
     let row = r
         .iter()
@@ -1535,6 +1983,8 @@ fn turning_script(
 }
 
 fn report_of(w: &World, connector: &str) -> ServerReport {
+    // What the background check (#1825) finds; a server it read already is not asked again.
+    w.tools.check_due(Duration::from_secs(5), |_: &str| {});
     w.tools
         .report()
         .into_iter()
