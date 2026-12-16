@@ -13,6 +13,14 @@
 //!    new run of the app asks again.
 //!
 //! Data source: `<app local data>/agent/connector-reads.json`, written only by this module.
+//!
+//! **Who can change the file.** On macOS and Linux it is created with mode 0600 and replaced by
+//! rename, and a file that its group or anyone else could write is not believed (every switch
+//! reads as off until the member sets one). On Windows the file has no ACL of its own: it takes
+//! the ACL of the app's local data folder under the member's profile, which Windows gives to that
+//! user, SYSTEM and Administrators only. Either way a program running as the member can still
+//! write it, as it can every other settings file of the app; closing that needs the sealed store
+//! and is not done here.
 
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, HashSet};
@@ -46,6 +54,31 @@ enum Stored {
     Doc(Doc),
     /// A file that is not a valid record.
     Unreadable,
+}
+
+/// Whether only the file's owner can write it. On unix: no group or other write bit. Elsewhere
+/// the file's protection is its folder's (see the module note), so this is always true.
+#[cfg(unix)]
+fn owner_only_writable(meta: &std::fs::Metadata) -> bool {
+    use std::os::unix::fs::PermissionsExt;
+    meta.permissions().mode() & 0o022 == 0
+}
+
+#[cfg(not(unix))]
+fn owner_only_writable(_: &std::fs::Metadata) -> bool {
+    true
+}
+
+/// A new file at `path` (which must not exist). On unix it is created with mode 0600.
+fn new_owner_only(path: &std::path::Path) -> std::io::Result<std::fs::File> {
+    let mut o = std::fs::OpenOptions::new();
+    o.write(true).create_new(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        o.mode(0o600);
+    }
+    o.open(path)
 }
 
 /// A connector id as the bearer seam spells it (`native:<service>`, `mcp:<id>`).
@@ -82,7 +115,7 @@ impl ReadSwitches {
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Stored::Absent,
             Err(_) => return Stored::Unreadable,
         };
-        if !meta.is_file() || meta.len() > MAX_FILE_BYTES {
+        if !meta.is_file() || meta.len() > MAX_FILE_BYTES || !owner_only_writable(&meta) {
             return Stored::Unreadable;
         }
         let Ok(bytes) = std::fs::read(&self.path) else {
@@ -96,10 +129,16 @@ impl ReadSwitches {
 
     fn save(&self, doc: &Doc) -> Result<(), String> {
         let bytes = serde_json::to_vec_pretty(doc).map_err(|e| e.to_string())?;
+        let failed = |e: std::io::Error| format!("the switches could not be saved: {e}");
         let tmp = self.path.with_extension("json.tmp");
-        std::fs::write(&tmp, bytes).map_err(|e| format!("the switches could not be saved: {e}"))?;
-        std::fs::rename(&tmp, &self.path)
-            .map_err(|e| format!("the switches could not be saved: {e}"))
+        // A leftover from an interrupted save is not written through (it may be another file's
+        // name by now): it is removed and a new file is made, owner-only from its first byte.
+        let _ = std::fs::remove_file(&tmp);
+        let mut file = new_owner_only(&tmp).map_err(failed)?;
+        std::io::Write::write_all(&mut file, &bytes).map_err(failed)?;
+        file.sync_all().map_err(failed)?;
+        drop(file);
+        std::fs::rename(&tmp, &self.path).map_err(failed)
     }
 
     fn lock_write(&self) -> std::sync::MutexGuard<'_, ()> {
@@ -169,6 +208,11 @@ impl ReadSwitches {
     pub(crate) fn allowed_before(&self, session: &str, connector: &str) -> bool {
         self.lock_allowed()
             .contains(&(session.to_string(), connector.to_string()))
+    }
+
+    /// `session` ended: everything it was allowed is dropped.
+    pub(crate) fn forget_session(&self, session: &str) {
+        self.lock_allowed().retain(|(s, _)| s != session);
     }
 
     /// The member allowed `session` its first read of `connector`.
@@ -296,6 +340,60 @@ mod tests {
         assert!(s.set("../../etc", true).is_err());
         assert!(s.set("native:github", true).is_ok());
         let _ = std::fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    fn a_sessions_end_drops_what_it_was_allowed_and_nothing_else() {
+        let d = dir("end");
+        let s = ReadSwitches::new(&d);
+        s.remember("goose:1", "native:github");
+        s.remember("goose:1", "native:notion");
+        s.remember("goose:11", "native:github");
+        s.forget_session("goose:1");
+        assert!(!s.allowed_before("goose:1", "native:github"));
+        assert!(!s.allowed_before("goose:1", "native:notion"));
+        assert!(s.allowed_before("goose:11", "native:github"));
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn the_switches_file_is_readable_and_writable_by_its_owner_only() {
+        use std::os::unix::fs::PermissionsExt;
+        let d = dir("mode");
+        let s = ReadSwitches::new(&d);
+        s.record_first_run(&["native:github".into()])
+            .expect("record");
+        let mode =
+            |p: &std::path::Path| std::fs::metadata(p).expect("meta").permissions().mode() & 0o777;
+        assert_eq!(mode(&d.join(FILE)), 0o600);
+        // A set keeps it so, also when the file was widened meanwhile by its owner.
+        std::fs::set_permissions(d.join(FILE), std::fs::Permissions::from_mode(0o644))
+            .expect("chmod");
+        s.set("native:github", true).expect("set");
+        assert_eq!(mode(&d.join(FILE)), 0o600);
+        assert!(s.reads_on("native:github"));
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_switches_file_others_can_write_is_not_believed() {
+        use std::os::unix::fs::PermissionsExt;
+        for open_mode in [0o620, 0o602, 0o666] {
+            let d = dir("writable");
+            let s = ReadSwitches::new(&d);
+            s.record_first_run(&[]).expect("record");
+            assert!(s.reads_on("native:github"));
+            std::fs::set_permissions(d.join(FILE), std::fs::Permissions::from_mode(open_mode))
+                .expect("chmod");
+            // Every switch reads as off until the member sets one, which writes it owner-only.
+            assert!(!s.reads_on("native:github"), "{open_mode:o}");
+            s.set("native:notion", true).expect("set");
+            assert!(s.reads_on("native:notion"));
+            assert!(!s.reads_on("native:github"));
+            let _ = std::fs::remove_dir_all(&d);
+        }
     }
 
     #[test]
