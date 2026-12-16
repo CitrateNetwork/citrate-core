@@ -4,7 +4,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
-import { AddFilesButton, DROP_PROMPT, MediaTray, useMediaIntake, type DropEvent, type MediaIntakeDeps } from "./MediaTray";
+import { AddFilesButton, DROP_PROMPT, MediaStorageLine, MediaTray, useMediaIntake, type DropEvent, type MediaIntakeDeps, type MediaStorageDeps } from "./MediaTray";
 import type { MediaAttachment } from "./mediaIntake";
 import { Unavailable } from "../bridge/types";
 import { NO_MEDIA_STORE } from "../bridge/sim/l4";
@@ -251,5 +251,75 @@ describe("L4-WP18c media tray", () => {
     });
     act(() => root.render(<></>));
     expect(d.del).not.toHaveBeenCalled();
+  });
+});
+
+// L4-WP18i (0.6.2 MEDIA): the tray says how much sealed media this device keeps against the 5 GB
+// cap, offers Delete all media, and says when older media was removed to make room.
+describe("L4-WP18i media storage in the tray", () => {
+  const storage = (over: Partial<MediaStorageDeps> = {}) => {
+    const calls = { erase: 0 };
+    const s: MediaStorageDeps = {
+      usage: vi.fn(async () => ({ bytes: 1_240_000_000, items: 12, cap: 5_000_000_000 })),
+      eraseAll: vi.fn(async () => {
+        calls.erase++;
+      }),
+      confirm: () => true,
+      ...over,
+    };
+    return { s, calls };
+  };
+  const q = (id: string) => host.querySelector(`[data-testid="${id}"]`) as HTMLElement | null;
+
+  it("shows the sealed bytes against the 5 GB cap", async () => {
+    const { s } = storage();
+    act(() => root.render(<MediaStorageLine storage={s} refreshKey={1} evicted={0} />));
+    await flush();
+    expect(q("media-storage")?.textContent).toContain("Media on this device: 1.2 GB of 5.0 GB (12 items), sealed");
+    expect(q("media-evicted")).toBeNull();
+  });
+
+  it("Delete all media asks first, erases, and reads the usage again", async () => {
+    const { s, calls } = storage();
+    act(() => root.render(<MediaStorageLine storage={s} refreshKey={1} evicted={0} />));
+    await flush();
+    await act(async () => q("media-delete-all")?.click());
+    await flush();
+    expect(calls.erase).toBe(1);
+    expect(s.usage).toHaveBeenCalledTimes(2);
+
+    const no = storage({ confirm: () => false });
+    act(() => root.render(<MediaStorageLine storage={no.s} refreshKey={2} evicted={0} />));
+    await flush();
+    await act(async () => q("media-delete-all")?.click());
+    await flush();
+    expect(no.calls.erase).toBe(0);
+  });
+
+  it("says when older media was removed to stay under the cap", async () => {
+    const { s } = storage();
+    act(() => root.render(<MediaStorageLine storage={s} refreshKey={1} evicted={2} />));
+    await flush();
+    expect(q("media-evicted")?.textContent).toBe("2 older media items were removed to stay under 5 GB. Pin media to keep it.");
+  });
+
+  it("with no media store (the preview) it shows nothing", async () => {
+    const { s } = storage({ usage: vi.fn(async () => Promise.reject(new Unavailable("conversations", "mediaUsage", NO_MEDIA_STORE))) });
+    act(() => root.render(<MediaStorageLine storage={s} refreshKey={1} evicted={0} />));
+    await flush();
+    expect(q("media-storage")).toBeNull();
+  });
+
+  it("the intake hook counts what each put removed", async () => {
+    let n = 0;
+    const d = deps({ put: vi.fn(async () => ({ ...ref(++n), ...(n === 2 ? { evicted: ["a".repeat(32), "b".repeat(32)] } : {}) })) });
+    let api: Api | null = null;
+    act(() => root.render(<Harness d={d} onApi={(a) => (api = a)} />));
+    await flush();
+    await act(async () => {
+      await api!.addPaths(["/x/1.png", "/x/2.png"], "picker");
+    });
+    await flush();
+    expect(api!.evicted).toBe(2);
   });
 });

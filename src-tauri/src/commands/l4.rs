@@ -38,6 +38,11 @@ macro_rules! v60_commands_l4 {
             lanes::l4::media_intake::media_intake_put,
             lanes::l4::media_intake::media_intake_get,
             lanes::l4::media_intake::media_intake_delete,
+            // L4-WP18i: the 5 GB cap, pins and Delete all media.
+            lanes::l4::media_intake::media_intake_usage,
+            lanes::l4::media_intake::media_intake_pinned,
+            lanes::l4::media_intake::media_intake_pin,
+            lanes::l4::media_intake::media_intake_erase_all,
             // L4-WP18d: the OS file picker, from Rust.
             lanes::l4::media_paths::media_pick,
             // L4-WP08a: the group identity link (AR-E5.3).

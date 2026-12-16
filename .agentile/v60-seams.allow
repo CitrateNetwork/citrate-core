@@ -21,6 +21,14 @@
 #   - one malformed row fails the guard for every seam PR, so keep the file clean.
 # Each WP's block names the lane-file section it comes from (lanes/L0_INTEGRATION_SEAMS.md 5).
 
+# L0-WP01y (0.6.2 triage, LQ follow-up): every workflow pipe ends in a reader that takes all its
+# input (judge-staging's rule widened from lq-*.yml to every workflow, for lane-guard.yml and
+# release.yml), and lq / chain-agreement's plan refuses a head that moves the reference genesis
+# profile or its compiledActivations (LQ-FU round 5, the plan half of #1827).
+l0-wp01y scripts/ci/lq/judge-staging.test.mjs
+l0-wp01y scripts/ci/lq/chain-agreement.mjs
+l0-wp01y scripts/ci/lq/chain-agreement.test.mjs
+
 # L0-WP03 per-lane Rust command registration (lanes/L0_INTEGRATION_SEAMS.md 5, L0-WP03 step 3):
 # structural tests in other lanes' files that read the generate_handler! list from lib.rs move to
 # commands::registry_source(). Test-only edits; each migrated test keeps its mutation proof.
@@ -703,6 +711,28 @@ pr-1778 scripts/ci/linux-native-acceptance.sh
 pr-1778 scripts/ci/linux-native-acceptance/acp-drive.py
 pr-1778 scripts/ci/linux-native-acceptance/acp-model-stub.py
 pr-1778 scripts/ci/linux-native-acceptance/acp.test.mjs
+
+# pr-1816 (0.6.2, ACP-LOCALFIX; inventory A-05, A-11, A-18): an agent's turn on a session's local
+# model route completes (Core's own server is called with its key; the Responses wire is answered
+# on the local route; namespaced function tools are carried), the launch check lists /v1/messages,
+# and a helper that writes a release .deb with this checkout's app for packaged acceptance.
+# Stacked on pr-1778. No workflow change, no store or flag change.
+pr-1816 docs/ACP_HOST.md
+pr-1816 docs/LINUX_NATIVE_ACCEPTANCE.md
+pr-1816 scripts/ci/linux-native-acceptance/swap-app-binary.sh
+pr-1816 scripts/ci/linux-native-acceptance/swap-app-binary.test.mjs
+pr-1816 src-tauri/src/agent_runtime_ipc.rs
+pr-1816 src-tauri/src/agent_runtime_ipc_tests.rs
+pr-1816 src-tauri/src/lanes/l1/acp_chat.rs
+pr-1816 src-tauri/src/lanes/l1/local_endpoints_tests.rs
+pr-1816 src-tauri/src/lanes/l1/local_forward.rs
+pr-1816 src-tauri/src/lanes/l1/mod.rs
+pr-1816 src-tauri/src/model_proxy.rs
+pr-1816 src-tauri/src/model_proxy_http.rs
+pr-1816 src-tauri/src/model_proxy_responses.rs
+pr-1816 src-tauri/src/model_proxy_responses_tests.rs
+pr-1816 src-tauri/src/serve.rs
+pr-1816 src-tauri/src/serve_tests.rs
 
 # L0-WP10g (core #1822, stacked on L0-WP10f): "Read replies aloud" in Settings says why when no
 # speech engine works. Settings.tsx is L3's: it passes L5's engine reason to the picker (two lines).

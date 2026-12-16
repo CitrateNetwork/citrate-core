@@ -13,8 +13,9 @@
 //! One session:
 //! - a model route minted for it alone (label `ag:<id>:<16 hex>`): the member's chosen cloud
 //!   model through the proxy when the chat asks for the cloud (only while remote sends are allowed,
-//!   checked again before every turn), else Core's own llama-server with no key; revoked when the
-//!   session closes and when the agent exits for any reason;
+//!   checked again before every turn), else Core's own llama-server (the agent holds only its
+//!   route token; the proxy presents the server's key, `lanes::l1::local_forward`); revoked when
+//!   the session closes and when the agent exits for any reason;
 //! - for Hermes, the system prompt the chat gives, written into the agent's own home (goose and
 //!   Codex keep their own);
 //! - with a granted default workspace (L1-WP21) and `worktree`, its own git worktree there
@@ -536,6 +537,15 @@ fn mint_route<R: tauri::Runtime>(
             "the local model isn't running yet: start it from Models, then try again".into(),
         );
     }
+    // Core's llama-server takes a per-session key (PBA-L7b-001). The agent never holds it: the
+    // proxy asks the serve state at every call on this route and presents the key itself, only
+    // while the server Core started is running (`lanes::l1::local_forward`).
+    let handle = app.clone();
+    proxy.set_core_llama(std::sync::Arc::new(move || {
+        let serve = tauri::Manager::try_state::<crate::serve::ServeState>(&handle)?;
+        let (port, key) = serve.0.live_key()?;
+        Some(crate::model_proxy::CoreLlamaLive { port, key })
+    }));
     let model = serve.0.current_model_file();
     let grant = proxy
         .mint_local_route(label, &model, LocalSource::CoreLlama)
@@ -652,6 +662,10 @@ fn open_agent<R: tauri::Runtime>(
         }
     })?;
     check_runnable(rt::AGENTS_LOCK_JSON, id, &|b| found_in_app(app, b))?;
+    if !cloud {
+        // Before a route is minted: the local model route must serve this agent's wire.
+        rt::check_local_route_served(id)?;
+    }
     let chat_tools = chat_tools_for(id, tools, HERMES_ACP_PARITY)?;
     let installed = bundled_files(app, b)?;
     if id == HERMES {

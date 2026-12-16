@@ -345,13 +345,19 @@ fn a_routed_launch_is_refused_until_the_proxy_serves_the_agents_path() {
     let codex = AgentId::parse("codex").unwrap();
     let gc = mint_agent_route(&rig.proxy, &codex, ProviderId::Vendor(Vendor::OpenAi), "gpt-known", rig.gate()).unwrap();
     assert!(prepare_launch(&fx.homes(), "codex", &installed(&fx, "codex"), AGENTS_LOCK_JSON, inherited().into_iter(), Some(Route { grant: &gc, model: "gpt-known" })).is_ok());
-    // Claude's /v1/messages (L1-WP12) is not served yet: refused, nothing written.
+    // Claude's /v1/messages is served since L1-WP12 (inventory A-05, 0.6.2): its routed launch
+    // goes through as well, and no token is written to its home. The test keeps its name; an
+    // agent whose path the proxy does not serve is still refused (check_route_served).
     let (id, path) = ("claude", "/v1/messages");
     let agent = AgentId::parse(id).unwrap();
     let g = mint_agent_route(&rig.proxy, &agent, ProviderId::Vendor(Vendor::OpenAi), "gpt-known", rig.gate()).unwrap();
-    let e = prepare_launch(&fx.homes(), id, &installed(&fx, id), AGENTS_LOCK_JSON, inherited().into_iter(), Some(Route { grant: &g, model: "gpt-known" })).unwrap_err();
-    assert!(e.contains(path) && e.contains("does not serve"), "{id}: {e}");
-    assert!(all_files(&fx.homes().home(&agent)).is_empty(), "{id}: nothing written for a refused route");
+    assert_eq!(route_path(id), Some(path));
+    let r = prepare_launch(&fx.homes(), id, &installed(&fx, id), AGENTS_LOCK_JSON, inherited().into_iter(), Some(Route { grant: &g, model: "gpt-known" }));
+    assert!(r.is_ok(), "{id}: {:?}", r.err());
+    for (f, text) in all_files(&fx.homes().home(&agent)) {
+        assert!(!text.contains(g.bearer.expose()), "{id}: the route token is never written ({})", f.display());
+    }
+    assert!(check_route_served("nobody").is_err());
     // Its own sign-in (no route) still launches.
     assert!(prepare_launch(&fx.homes(), id, &installed(&fx, id), AGENTS_LOCK_JSON, inherited().into_iter(), None).is_ok());
 }
@@ -1387,6 +1393,25 @@ fn hermes_route_reaches_the_chat_completions_path_the_proxy_serves() {
     assert_eq!(route_path("hermes"), Some(crate::model_proxy_http::CHAT_PATH));
 }
 
+// ACP-LOCALFIX (0.6.2, inventory A-05): `/v1/messages` is served (L1-WP12), so Claude Agent's
+// routed launch is no longer refused for its path. A local model route serves fewer paths than a
+// cloud one, and says so before an agent starts.
+#[test]
+fn claude_route_reaches_the_messages_path_the_proxy_serves() {
+    assert!(check_route_served("claude").is_ok());
+    assert_eq!(route_path("claude"), Some(crate::model_proxy_http::MESSAGES_PATH));
+}
+
+#[test]
+fn a_local_route_serves_the_chat_and_responses_wires_only() {
+    for id in ["hermes", "goose", "codex"] {
+        assert!(check_local_route_served(id).is_ok(), "{id}");
+    }
+    let e = check_local_route_served("claude").unwrap_err();
+    assert!(e.contains("/v1/messages") && e.contains("local model"), "{e}");
+    assert!(check_local_route_served("nobody").is_err());
+}
+
 // --- ACP-061 (A61-2): goose and Codex from Core's bundle. ---
 
 /// The lock with goose (`goose-acp`, no ACP argument) and Codex delivered in Core's bundle, and
@@ -1681,6 +1706,18 @@ fn codex_config_at(level: HicLevel, route: bool) -> Result<String, String> {
     let r = route.then_some(Route { grant: &g, model: "gpt-known" });
     prepare_launch_at(&homes, "codex", &inst, &lock, inherited().into_iter(), r, level)?;
     Ok(std::fs::read_to_string(homes.home(&id).join(".codex/config.toml")).unwrap())
+}
+
+// ACP-LOCALFIX (0.6.2, inventory A-11): Codex 0.177.3 offers its model the hosted web_search tool
+// unless its config says otherwise. Core's proxy carries function tools only and refuses a
+// request that holds a hosted one, so Core's config switches it off, with or without a route.
+#[test]
+fn codex_config_switches_the_hosted_web_search_tool_off() {
+    for route in [true, false] {
+        let cfg = codex_config_at(HicLevel::ApproveEach, route).unwrap();
+        let top = cfg.split("\n[").next().unwrap_or("");
+        assert!(top.lines().any(|l| l == "web_search = \"disabled\""), "a top-level key, route {route}: {cfg}");
+    }
 }
 
 #[test]

@@ -1619,3 +1619,31 @@ fn connector_tools_reach_a_published_session_only_and_run_through_their_own_gate
     assert!(node.get("result").is_some() || node.get("error").is_some());
     assert_eq!(w.audit.lines.lock().unwrap().len(), before);
 }
+
+// ------------------------------------------------------------------------------ L1-WP26c
+
+#[test]
+fn closing_a_session_drops_what_the_member_allowed_its_connector_reads() {
+    use crate::lanes::l1::connector_tools::tests::{reply, world, Policy};
+    use crate::lanes::l1::connector_tools::ReadGate;
+    let w = world(Policy::AllowReads, |_| Ok(reply(200, "[]")));
+    w.reads.first_read_asks.store(true, Ordering::SeqCst);
+    let probe = Arc::new(Probe::default());
+    let core = Arc::new(McpCore::new(probe, Arc::new(ApprovalInbox::new())));
+    let gw = McpGateway::new(core, Arc::new(|| true)).with_connectors(w.tools.clone());
+    gw.open_session("goose:1").expect("session");
+    gw.open_session("goose:2").expect("session");
+    assert!(gw.bind_session("goose:1", "goose-rt:acp-1"));
+    assert!(gw.bind_session("goose:2", "goose-rt:acp-2"));
+    w.reads.remember("goose-rt:acp-1", "native:github");
+    w.reads.remember("goose-rt:acp-2", "native:github");
+    assert!(gw.close_session("goose:1"));
+    // The closed session's answer is gone; the other session's is kept.
+    assert!(!w.reads.allowed_before("goose-rt:acp-1", "native:github"));
+    assert!(w.reads.allowed_before("goose-rt:acp-2", "native:github"));
+    // Closing a session that was never published, or closing twice, changes nothing.
+    gw.open_session("goose:3").expect("session");
+    assert!(gw.close_session("goose:3"));
+    assert!(!gw.close_session("goose:1"));
+    assert!(w.reads.allowed_before("goose-rt:acp-2", "native:github"));
+}

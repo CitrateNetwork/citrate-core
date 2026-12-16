@@ -625,6 +625,12 @@ impl McpGateway {
     /// chat tool call it has waiting ends with an error.
     pub(crate) fn close_session(&self, session: &str) -> bool {
         self.chat.remove(session);
+        // L1-WP26c: what the member allowed this session's connector reads ends with it.
+        if let (Some(connectors), Some(published)) =
+            (&self.connectors, self.bearers.published(session))
+        {
+            connectors.end_session(&published);
+        }
         self.bearers.revoke(session)
     }
 
