@@ -44,7 +44,7 @@ import type { TokenMeter } from "../../../daemons/tokenMeter";
 import { WIDGET_QUERIES, isWidgetQuery } from "../../../widgets/catalog";
 import { type WorkerTerms, loadWorkerTerms } from "../../../fl/workerTerms";
 import { annotationFor, LANE_TOOLS } from "../../../agent/toolAnnotations";
-import { runLaneTool } from "./laneTools";
+import { appendReplyMedia, runLaneTool } from "./laneTools";
 import { approvalNoted, beginTurn, commandRan, endTurn, markStopping, notePhase, noteStep, planReported, toolFinished, toolStarted, usageReported, verifierReported } from "../../slices/turnActivity";
 import { belnapCodecTool } from "../../../agent/belnap";
 import { bridge } from "../../../bridge";
@@ -1949,6 +1949,9 @@ export async function handleTool(store: Store, call: ToolCall, asstId: string, e
           },
           cardForCall(call.name, ann, args as Record<string, unknown>),
         ),
+      // L1-WP28a: sealed media a lane tool made goes on this turn's reply.
+      attachMedia: (m) =>
+        store.setState((s) => ({ chatMsgs: appendReplyMedia(s.chatMsgs, asstId, m) })),
     });
     if (out) {
       status = out.status;
