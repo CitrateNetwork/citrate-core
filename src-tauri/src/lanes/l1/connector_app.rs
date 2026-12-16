@@ -14,7 +14,7 @@ use super::acp_permission::{decide_tool, harness_of, ToolPre};
 use super::connector_reads::ReadSwitches;
 use super::connector_tools::{
     Approver, Ask, Audit, AuditVerdict, Caller, CardAnswer, ConnectorTools, Deps, NoToken, Pre,
-    ReadGate, RemoteServer, Servers, Taint, Tokens, BUILT_IN_AGENT, NATIVE_TOOLS,
+    ReadGate, RemoteServer, Servers, Taint, Tokens, BUILT_IN_AGENT, CHECK_WITHIN, NATIVE_TOOLS,
 };
 use super::connector_upstream::PinnedHttps;
 use super::mcp_audit::{AuditLog, Verdict as LogVerdict};
@@ -38,6 +38,12 @@ pub(crate) const CONNECTOR_TOOLS_ON: bool = true;
 const HERMES: &str = BUILT_IN_AGENT;
 /// How often a waiting call looks for the member's answer.
 const CARD_POLL: Duration = Duration::from_millis(150);
+/// The event the gateway sends when its background check of the remote servers' tool lists ended
+/// (once per check), and again when a server answers after the check ended: payload
+/// `{ connectorId: "mcp:<id>", connectorIds: ["mcp:<id>", ...] }`, `connectorId` being the first
+/// of the rows that may read differently now. L6's bridge reads the Connections list again on it
+/// (`src/bridge/tauri/l6.ts`, `GATEWAY_REPORT_EVENT`).
+pub(crate) const REPORT_EVENT: &str = "l1:connector-report";
 
 static TOOLS: OnceLock<Arc<ConnectorTools>> = OnceLock::new();
 /// The member's read switches (L1-WP26b), shared by the call path and the two commands.
@@ -357,11 +363,11 @@ pub(crate) fn install(app: &tauri::AppHandle) -> Option<Arc<ConnectorTools>> {
     Some(TOOLS.get_or_init(|| tools).clone())
 }
 
-/// L6's gateway report (lanes/L6 section 3.6): whether the gateway serves connector tools and
-/// what it knows of each connector. Blocking: a remote server not listed yet is asked for its
-/// tools. Call it off the main thread.
-// The seam L6 asked for (lanes/L6 section 3.6): its `connectors_list` calls this in its own PR.
-#[allow(dead_code)]
+/// L6's gateway report (lanes/L6 section 3.6), read by `connectors_list`: whether the gateway
+/// serves connector tools and what it knows of each connector. Never waits on the network: a
+/// remote server whose tool list is not known yet reads as being checked, and one that could not
+/// be read says what Core saw. Those servers are then asked in the background, side by side, each
+/// for at most [`CHECK_WITHIN`]; [`REPORT_EVENT`] says which rows the check ended for.
 pub(crate) fn connector_report(app: &tauri::AppHandle) -> GatewayReport {
     let Some(tools) = install(app) else {
         return GatewayReport {
@@ -370,20 +376,40 @@ pub(crate) fn connector_report(app: &tauri::AppHandle) -> GatewayReport {
             servers: Vec::new(),
         };
     };
+    let servers = tools
+        .report()
+        .into_iter()
+        .map(|r| GatewayServer {
+            connector_id: Some(r.connector_id),
+            live: r.live,
+            tool_count: r.tool_count,
+            error: r.error,
+        })
+        .collect();
+    // Nothing waits on this thread. A check that cannot start leaves each row as it reads, and
+    // the next read of the list tries again.
+    let app = app.clone();
+    let _ = std::thread::Builder::new()
+        .name("gw-report".into())
+        .spawn(move || {
+            tools.check_and_announce(CHECK_WITHIN, move |ids: &[String]| emit_report(&app, ids));
+        });
     GatewayReport {
         running: true,
         reason: None,
-        servers: tools
-            .report()
-            .into_iter()
-            .map(|r| GatewayServer {
-                connector_id: Some(r.connector_id),
-                live: r.live,
-                tool_count: r.tool_count,
-                error: r.error,
-            })
-            .collect(),
+        servers,
     }
+}
+
+/// Say on [`REPORT_EVENT`] that the rows of connector ids `ids` may read differently now. Nothing
+/// is sent for no rows.
+fn emit_report(app: &tauri::AppHandle, ids: &[String]) {
+    let rows: Vec<String> = ids.iter().map(|id| format!("mcp:{id}")).collect();
+    let Some(first) = rows.first() else {
+        return;
+    };
+    let changed = serde_json::json!({ "connectorId": first, "connectorIds": rows });
+    let _ = tauri::Emitter::emit(app, REPORT_EVENT, changed);
 }
 
 /// The session a built-in agent chat is decided and recorded under.
@@ -623,6 +649,35 @@ mod tests {
             ..ask
         };
         assert_eq!(action_request(&caller, &read).class, ActionClass::McpRead);
+    }
+
+    /// CONN-FIX: the report L6's `connectors_list` reads answers from what the gateway knows and
+    /// checks the rest in the background, then says so on `l1:connector-report`; it has its caller
+    /// now, so it carries no dead-code allowance.
+    #[test]
+    fn the_report_seam_never_waits_and_checks_in_the_background() {
+        let src = include_str!("connector_app.rs");
+        let at = src
+            .find("pub(crate) fn connector_report(")
+            .expect("the seam");
+        let end = src[at..].find("\n}\n").expect("its end") + at;
+        let body = &src[at..end];
+        let before = &src[src[..at].rfind("\n}\n").expect("the item before")..at];
+        assert!(!before.contains("allow(dead_code)"), "{before}");
+        assert!(!before.contains("in its own PR"), "{before}");
+        assert!(body.contains(".report()"), "answers from what is known");
+        assert!(
+            body.contains("check_and_announce(CHECK_WITHIN,"),
+            "checks the rest (its announcing is tested in connector_tools_tests)"
+        );
+        assert!(
+            body.contains("emit_report(&app, ids)"),
+            "every announcement is sent"
+        );
+        assert!(body.contains("spawn("), "in the background");
+        let emit = &src[src.find("fn emit_report(").expect("the one sender")..];
+        let emit = &emit[..emit.find("\n}\n").expect("its end")];
+        assert!(emit.contains("REPORT_EVENT"), "and says when a check ended");
     }
 
     #[test]
