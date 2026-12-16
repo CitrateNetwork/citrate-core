@@ -393,6 +393,71 @@ describe("the reference network is the base branch's active profile", () => {
     expect(() => checkReference(shipped(), shipped())).not.toThrow();
   });
 
+  // L0-WP01y (LQ-FU round 5, the plan half of #1827): the base's cold-sync.py reads the head's
+  // genesisProfile and nodeGenesisProfiles.<gp>.compiledActivations to decide whether the node takes
+  // its validator activations from the genesis or asks the book for a ValidatorRegistry. A head may
+  // not move either: the base branch's values judge, a missing base entry is refused (fail closed).
+  it("a head that turns off the reference genesis profile's compiled activations is refused", () => {
+    const head = shipped();
+    head.nodeGenesisProfiles.tok1b.compiledActivations = false;
+    expect(() => checkReference(head, shipped())).toThrow(/compiledActivations/);
+  });
+
+  it("a head that drops the reference genesis profile's node entry is refused", () => {
+    const head = shipped();
+    delete head.nodeGenesisProfiles.tok1b;
+    expect(() => checkReference(head, shipped())).toThrow(/compiledActivations/);
+    const none = shipped();
+    delete none.nodeGenesisProfiles;
+    expect(() => checkReference(none, shipped())).toThrow(/compiledActivations/);
+  });
+
+  it("a head that renames the active profile's genesis profile is refused", () => {
+    const head = shipped();
+    head.profiles[head.active].genesisProfile = "r1007";
+    expect(() => checkReference(head, shipped())).toThrow(/genesisProfile/);
+  });
+
+  it("a base branch with no genesis profile or no compiledActivations for it is refused (fail closed)", () => {
+    const noGp = shipped();
+    delete noGp.profiles[noGp.active].genesisProfile;
+    expect(() => checkReference(shipped(), noGp)).toThrow(/genesisProfile/);
+    const noEntry = shipped();
+    delete noEntry.nodeGenesisProfiles.tok1b;
+    expect(() => checkReference(shipped(), noEntry)).toThrow(/compiledActivations/);
+    const notBool = shipped();
+    notBool.nodeGenesisProfiles.tok1b.compiledActivations = "true";
+    expect(() => checkReference(shipped(), notBool)).toThrow(/compiledActivations/);
+  });
+
+  // L0-WP01y (REV-POOL 6361285661): the base check refuses on its own, not only through a
+  // head-vs-base mismatch: a head exactly as bad as the base is still refused, in the base wording.
+  it("a head as bad as the base branch is still refused by the base check (fail closed)", () => {
+    const noGp = () => { const d = shipped(); delete d.profiles[d.active].genesisProfile; return d; };
+    expect(() => checkReference(noGp(), noGp())).toThrow(/base branch's .* has no genesisProfile \(fail closed\)/);
+    const noEntry = () => { const d = shipped(); delete d.nodeGenesisProfiles.tok1b; return d; };
+    expect(() => checkReference(noEntry(), noEntry())).toThrow(/base branch's nodeGenesisProfiles\.tok1b\.compiledActivations .*\(fail closed\)/);
+    const notBool = () => { const d = shipped(); d.nodeGenesisProfiles.tok1b.compiledActivations = "true"; return d; };
+    expect(() => checkReference(notBool(), notBool())).toThrow(/base branch's nodeGenesisProfiles\.tok1b\.compiledActivations .*\(fail closed\)/);
+  });
+
+  // cold-sync.py reads the flag with `is True`: a head value that only loosely equals the base's
+  // (1, "true") is refused, so the comparison stays strict.
+  it("a head compiledActivations that is not a boolean is refused against a true base", () => {
+    for (const v of [1, "true", "1"]) {
+      const head = shipped();
+      head.nodeGenesisProfiles.tok1b.compiledActivations = v;
+      expect(() => checkReference(head, shipped()), String(v)).toThrow(/the head's nodeGenesisProfiles\.tok1b\.compiledActivations/);
+    }
+  });
+
+  it("the shipped genesis profile compiles its activations and passes against itself", () => {
+    const s = shipped();
+    expect(s.profiles[s.active].genesisProfile).toBe("tok1b");
+    expect(s.nodeGenesisProfiles.tok1b.compiledActivations).toBe(true);
+    expect(() => checkReference(shipped(), shipped())).not.toThrow();
+  });
+
   it("a retired active profile, a missing one, or one with a malformed genesis or chain id is refused", () => {
     const retired = shipped();
     retired.active = "r1007"; // still carries its retired note

@@ -12,6 +12,7 @@ const decoded: ApprovalCardOpen = {
   detail: {
     rows: [
       ["Connector", "native:github"],
+      ["Account", "account not shown (Core does not record which account this connection is signed in to)"],
       ["Tool", "github__create_issue"],
       ["Kind", "write (changes something in the service)"],
       ["Sends to", "api.github.com"],
@@ -21,7 +22,7 @@ const decoded: ApprovalCardOpen = {
     requiresRawAck: false,
   },
 };
-const raw: ApprovalCardOpen = { ...decoded, cardId: "ap-2", detail: { rows: decoded.detail!.rows.slice(0, 4), raw: '{"blob":"AAAA"}', requiresRawAck: true } };
+const raw: ApprovalCardOpen = { ...decoded, cardId: "ap-2", detail: { rows: decoded.detail!.rows.slice(0, 5), raw: '{"blob":"AAAA"}', requiresRawAck: true } };
 
 function deps(answers: string[], over: Partial<GatewayCardDeps> = {}) {
   const asked: { title: string; rows: { k: string; v: string }[] }[] = [];
@@ -153,5 +154,13 @@ describe("a first-read card (L1-WP26b)", () => {
     const spec = rowsOf(named);
     expect(spec.title).toBe("Approve a connector action");
     expect(spec.card.rows.filter((r) => r.k === "Allows")).toEqual([{ k: "Allows", v: "this one call only" }]);
+  });
+});
+
+describe("the account row (L1-WP26c)", () => {
+  it("core's Account row is shown as core wrote it, right after the connector", () => {
+    const spec = gatewayCardSpec(decoded) as unknown as { card: { rows: { k: string; v: string }[] } };
+    expect(spec.card.rows[0].k).toBe("Connector");
+    expect(spec.card.rows[1]).toEqual({ k: "Account", v: "account not shown (Core does not record which account this connection is signed in to)" });
   });
 });

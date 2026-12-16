@@ -28,7 +28,8 @@ export interface MediaAttachment {
   sha256: string;
   /** The sealed blob; null only while intake is in flight or when it failed (see intakeError). */
   blobId: string | null;
-  source: "picker" | "drop" | "paste";
+  /** `generated`: an image Hermes made (L5-WP08n), sealed by core and put on the reply (L1-WP28a). */
+  source: "picker" | "drop" | "paste" | "generated";
   /** Set when sealing failed; the chip says so, the message still sends. */
   intakeError?: string;
 }
@@ -39,6 +40,8 @@ export interface MediaRef {
   sha256: string;
   bytes: number;
   byReference?: boolean;
+  /** L4-WP18i: blobs removed to stay under the 5 GB media cap, oldest first (absent when none). */
+  evicted?: string[];
 }
 
 /** `media_intake_put`'s shape: exactly one of `path` or `bytes`. */
