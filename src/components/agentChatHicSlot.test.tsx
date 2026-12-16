@@ -75,8 +75,12 @@ describe("Dashboard AgentChat mount: the L2 HIC slot (L4-WP15)", () => {
     expect(control()?.textContent).not.toMatch(/HIC-\d/);
   });
 
-  it("no_identity_slot_until_l1_wp20", async () => {
+  // 0.6.2 (A-02): the slot was empty until something filled it; the Dashboard now passes the
+  // agent identity chip (docs/adr/ADR-2026-12-14-agent-identity-slot-test-rename.md).
+  it("identity_slot_holds_the_agent_chip", async () => {
     await mountDashboard("1");
-    expect(host.querySelector('[data-testid="chat-identity-slot"]')).toBeNull();
+    const slot = host.querySelector('[data-testid="chat-identity-slot"]');
+    expect(slot).not.toBeNull();
+    expect(slot?.querySelector('[data-testid="agent-identity-chip"]')).not.toBeNull();
   });
 });

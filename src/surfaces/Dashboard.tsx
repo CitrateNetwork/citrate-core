@@ -3,8 +3,11 @@ import { useBlockNumber, useReadContract } from "wagmi";
 import { CONSENSUS_SET_UNAVAILABLE, PRODUCER_SAMPLE_BLOCKS, producerShortfall, producerWindowLabel, readStakeSalt, STAKE_NOT_READ, validatorDash } from "../shell/chainTruth";
 import book from "../../src-tauri/addresses/40204.json";
 import { AgentChat } from "../components/AgentChat";
+import { AgentIdentityChip } from "../agent/AgentIdentityChip";
 import { HicChatControl } from "../agent/hicChatControl";
 import { bridge } from "../bridge";
+import { BRIDGE_MODE } from "../bridge/mode";
+import { flag } from "../shell/flags";
 import { Store } from "../shell/store";
 import { AppState, nodeLabel } from "../shell/state";
 import { citrate } from "../chain";
@@ -200,6 +203,10 @@ export function Dashboard({ store, s }: { store: Store; s: AppState }) {
   // authority badge). It reads the level a new session runs at from core; `go` opens Agent settings.
   const readHic = useCallback(() => bridge.hic.levelGet(null), []);
   const hicSlot = <HicChatControl read={readHic} go={goRoute} />;
+  // 0.6.2 (A-02, G-14): the header's identity chip names the agent that answers new chats (Hermes
+  // when chat falls back) and opens the harness picker.
+  const listRuntimes = useCallback(() => bridge.acp.runtimesList(), []);
+  const identitySlot = <AgentIdentityChip list={listRuntimes} go={goRoute} acpChat={flag("ACP_CHAT")} desktop={BRIDGE_MODE === "tauri"} />;
 
   // 0.5.4: the right column (widgets, daemons, transactions, tutorials) collapses to a strip, so the
   // chat takes the width. Toggle, ⌥⌘B / Ctrl+Alt+B; the choice is persisted (hermesRailCollapsed).
@@ -245,7 +252,7 @@ export function Dashboard({ store, s }: { store: Store; s: AppState }) {
           stretching to the right rail's height (which pushed the composer below the fold). */}
       <div style={{ display: "grid", gridTemplateColumns: railCollapsed ? "minmax(0,1fr) " + RAIL_COLLAPSED_WIDTH + "px" : "minmax(0,1fr) 316px", gap: 16, alignItems: "start" }}>
         {/* chat pane — shared component, also mounted on the Agent surface (#62) */}
-        <AgentChat store={store} s={s} hicSlot={hicSlot} />
+        <AgentChat store={store} s={s} identitySlot={identitySlot} hicSlot={hicSlot} />
 
         {/* right rail (collapsible, 0.5.4) */}
         {railCollapsed ? (

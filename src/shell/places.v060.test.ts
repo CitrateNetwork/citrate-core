@@ -143,8 +143,9 @@ describe("L3-WP09 four places", () => {
   });
 
   it("high_control_tabs_hidden_when_off", () => {
-    expect(labels("agent")).toEqual(["Chat", "Work", "Setup"]);
-    expect(labels("agent", false, true)).toEqual(["Chat", "Work", "Setup", "Journal", "Learn"]);
+    // 0.6.2 (A-02): "Agents" is L1's registered agent/identity tab (order 35, after Setup).
+    expect(labels("agent")).toEqual(["Chat", "Work", "Setup", "Agents"]);
+    expect(labels("agent", false, true)).toEqual(["Chat", "Work", "Setup", "Agents", "Journal", "Learn"]);
     expect(labels("groups")).toEqual(["Chat", "Members", "Train together"]);
     expect(labels("groups", true)).toEqual(["Chat", "Members", "Train together", "ALF"]);
     expect(labels("node")).toEqual(["Status", "Machines", "Storage", "Wallet"]);
