@@ -111,6 +111,13 @@ export function setAgentHarness(id: string, rows: readonly HarnessRow[]): string
   return null;
 }
 
+/** Put back the harness this profile held a moment earlier (read with agentProfile()), when a
+ *  change made for one action is undone because the action was refused. It checks the id's form
+ *  only: the value was valid when it was read, so no list row is needed. */
+export function restoreAgentHarness(previous: string): void {
+  if (HARNESS_ID.test(previous)) profileSlice.set({ harness: previous });
+}
+
 /** Set the avatar: a built-in id, or a file the avatar store kept under its sha256. */
 export function setAgentAvatar(a: AgentAvatar): string | null {
   if (!validAvatar(a)) return "an avatar is a built-in picture or a picture file kept on this device";

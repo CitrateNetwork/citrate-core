@@ -780,3 +780,30 @@ pr-1771 src/shell/places.v060.test.ts
 pr-1771 src/shell/routes/l1.test.tsx
 pr-1771 src/shell/routes/l1.tsx
 pr-1771 src/surfaces/Dashboard.tsx
+
+# pr-1782 (0.6.2, lane ACP-SHELL, inventory A-04): several agent sessions at once with a switcher;
+# approvals from a background session surface. Only this PR's own paths (#1758 is on main; #1771 has its own block).
+pr-1782 src/agent/acpProvider.ts
+pr-1782 src/agent/sessions/AgentSessionPane.tsx
+pr-1782 src/agent/sessions/AgentSessionSwitcher.test.tsx
+pr-1782 src/agent/sessions/AgentSessionSwitcher.tsx
+pr-1782 src/agent/sessions/AgentSessionsHost.test.tsx
+pr-1782 src/agent/sessions/AgentSessionsHost.tsx
+pr-1782 src/agent/sessions/agentSessions.css
+pr-1782 src/agent/sessions/approvalWithdraw.test.ts
+pr-1782 src/agent/sessions/fixtures/acpSessionReplay.ts
+pr-1782 src/agent/sessions/inboxSource.test.ts
+pr-1782 src/agent/sessions/inboxSource.ts
+pr-1782 src/agent/sessions/sessionsModel.test.ts
+pr-1782 src/agent/sessions/sessionsModel.ts
+pr-1782 src/agent/sessions/sessionsRuntime.test.ts
+pr-1782 src/agent/sessions/sessionsRuntime.ts
+pr-1782 src/notify/sources/index.ts
+pr-1782 src/notify/trainTogetherSource.test.ts
+pr-1782 src/shell/PlaceView.tsx
+pr-1782 src/shell/actions/l1/turn.ts
+pr-1782 src/shell/placeView.render.test.tsx
+pr-1782 src/shell/store.ts
+pr-1782 src/surfaces/Dashboard.tsx
+pr-1782 src/agent/agentProfile.ts
+pr-1782 src/agent/agentProfile.test.ts

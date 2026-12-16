@@ -1144,7 +1144,7 @@ const ACP_TITLE_MAX = 300;
  * it is shown as such and clipped. True only when the member pressed Approve; core then answers the
  * agent `allow_once` (never a standing grant).
  */
-export async function approveAgentPermission(store: Store, a: AgentPermissionAsk): Promise<boolean> {
+export async function approveAgentPermission(store: Store, a: AgentPermissionAsk, signal?: AbortSignal): Promise<boolean> {
   const title = a.title.length > ACP_TITLE_MAX ? a.title.slice(0, ACP_TITLE_MAX) + " …" : a.title;
   const verb = ACP_KIND_VERB[a.toolKind] ?? "act";
   const r = await store.requestSig({
@@ -1168,7 +1168,8 @@ export async function approveAgentPermission(store: Store, a: AgentPermissionAsk
       ],
     },
     hic: { reason: "Core's HIC policy asks you before this agent acts" },
-  });
+    // 0.6.2 (A-04): a session that closes withdraws its card, which answers "expired" (a refusal).
+  }, signal);
   return r === "approved";
 }
 

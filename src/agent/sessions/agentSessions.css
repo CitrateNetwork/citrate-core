@@ -1,0 +1,9 @@
+/* citrate-core: the agent session switcher (0.6.2, A-04). Colours are the register tokens only.
+   The focus ring uses the app focus colour when the token refresh defines it (--focus-color) and
+   the deep accent otherwise, 2 px with a 2 px offset, on every control of the strip. */
+.agent-session-tab:focus-visible,
+.agent-session-dialog:focus-visible {
+  outline: 2px solid var(--focus-color, var(--accent-deep));
+  outline-offset: 2px;
+}
+.agent-session-tab:hover { border-color: var(--line-2); }

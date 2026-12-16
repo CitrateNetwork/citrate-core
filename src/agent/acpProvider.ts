@@ -189,6 +189,12 @@ export function createAcpProvider(api: AcpSessionApi, opts: AcpProviderOptions):
       opening = api
         .sessionNew(opts.runtimeId, opts.systemPrompt(), opts.cloud, opts.worktree, opts.tools ? opts.tools() : null)
         .then((o) => {
+          // 0.6.2 (A-04): released while core was still starting the agent. The session that just
+          // opened is closed, not kept: nothing would ever close it otherwise.
+          if (closed) {
+            void api.sessionClose(o.sessionId).catch(() => undefined);
+            throw new TurnStopped();
+          }
           sessionId = o.sessionId;
           lastSeq = 0;
           opts.onOpened?.(o);
@@ -218,6 +224,8 @@ export function createAcpProvider(api: AcpSessionApi, opts: AcpProviderOptions):
       if (!text.trim()) throw new Error("there is no message to send");
       callbacks.onStatus("thinking");
       const id = await ensureSession();
+      // 0.6.2 (A-04): stopped while the agent was starting. No prompt is sent after a Stop.
+      if (signal?.aborted) throw new TurnStopped();
       const titles = new Map<string, string>();
       // Turn state in one object: callbacks below set it, and the reads after them must see that.
       const st = {

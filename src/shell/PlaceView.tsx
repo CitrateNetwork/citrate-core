@@ -5,12 +5,14 @@
 // statement of what is missing, never placeholder data (Rule 1). Routes and redirects live in
 // places.ts; the map is docs/nav/FIVE_PLACE_ROUTE_MAP.md. High-control-only tabs and sub-tabs leave the
 // strips when high-control mode is off; their surfaces still open from a direct link.
-import type { ReactNode } from "react";
+import { useSyncExternalStore, type ReactNode } from "react";
 import type { Store } from "./store";
 import type { AppState } from "./state";
 import { ACCOUNT_SETTINGS, PLACES, locate, sectionFor, visibleSubTabs, visibleTabs } from "./places";
 import { useHighControl } from "./highControl";
 import { SetupPage } from "../setup/SetupPage";
+import { agentSessions } from "../agent/sessions/sessionsRuntime";
+import { approvalsWaiting } from "../agent/sessions/sessionsModel";
 import { Dashboard, Wallet, Node, Storage, Commissary, Settings, Journal, ALF } from "../surfaces";
 import { HermesWork } from "../surfaces/hermes/HermesWork";
 import { HermesLearn } from "../surfaces/hermes/HermesLearn";
@@ -27,6 +29,9 @@ import { NodeAdvanced } from "../surfaces/node/NodeAdvanced";
 import { surfaceForRoute, type SurfaceDecl } from "./routes/registry";
 // Every lane's route declarations (src/shell/routes/l0.tsx to l9.tsx), L0-WP08.
 import "./routes";
+
+/** 0.6.2 (A-04): approval cards waiting across the open agent sessions. */
+const waitingNow = () => approvalsWaiting(agentSessions.get());
 
 function TabStrip({ id, items, active, store, sub, badges }: { id: string; items: { label: string; route: string }[]; active: string | null; store: Store; sub?: boolean; badges?: Record<string, number> }) {
   return (
@@ -176,9 +181,12 @@ export function PlaceView({ store, s }: { store: Store; s: AppState }) {
   const subs = tab ? visibleSubTabs(tab, highControl) : [];
   // Approvals awaiting the member badge Agent › Work (design slice 1), as they badge Agent in the sidebar.
   const pending = agentSlice.use().approvals.length;
+  // 0.6.2 (A-04): approvals waiting in agent sessions badge the Chat tab from any Agent tab.
+  // A number snapshot: a token streamed in a session does not re-render the place.
+  const sessionApprovals = useSyncExternalStore(agentSessions.subscribe, waitingNow, waitingNow);
   return (
     <>
-      {tabs.length > 1 && <TabStrip id="place-tabs" items={tabs} active={loc.tab} store={store} badges={loc.place === "agent" ? { "agent/work": pending } : undefined} />}
+      {tabs.length > 1 && <TabStrip id="place-tabs" items={tabs} active={loc.tab} store={store} badges={loc.place === "agent" ? { "agent/work": pending, "agent/chat": sessionApprovals } : undefined} />}
       {subs.length > 1 && <TabStrip id="place-subtabs" items={subs} active={loc.sub} store={store} sub />}
       <div data-surface={loc.route} style={{ flex: 1, minHeight: 0, overflow: "auto" }}>
         {surfaceFor(loc.route, store, s)}

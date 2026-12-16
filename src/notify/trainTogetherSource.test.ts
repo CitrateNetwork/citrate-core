@@ -52,7 +52,7 @@ async function app() {
 describe("Train together round ping, registered with the inbox (L3-WP15e)", () => {
   it("registered_after_the_other_sources", async () => {
     const a = await app();
-    expect(a.registeredInboxSources().map((s) => s.id)).toEqual(["approvals", "node", "setup", "agent", "mentions", "train-together"]);
+    expect(a.registeredInboxSources().map((s) => s.id)).toEqual(["approvals", "node", "setup", "agent", "mentions", "train-together", "agent-sessions"]);
   });
 
   it("an_accepted_round_reaches_the_inbox_through_the_registered_source", async () => {
