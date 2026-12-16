@@ -8,7 +8,7 @@ pub(crate) mod hooks;
 
 // L5-WP02: the capability registry core, its tests and a GGUF header writer they share.
 #[cfg(test)]
-mod gguf_fixture;
+pub(crate) mod gguf_fixture;
 pub(crate) mod gguf_meta;
 #[cfg(test)]
 mod gguf_meta_tests;
@@ -44,6 +44,11 @@ pub(crate) mod voice_stt;
 mod voice_stt_tests;
 #[cfg(test)]
 mod voice_tests;
+
+// L5-WP08m: an image or video model is never served as the chat model.
+pub(crate) mod chat_model;
+#[cfg(test)]
+mod chat_model_tests;
 
 // L5-WP08: an image made for the chat (the image_generate tool body) over the media routes.
 pub(crate) mod media_chat;
