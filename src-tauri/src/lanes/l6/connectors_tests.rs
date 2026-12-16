@@ -556,3 +556,151 @@ fn hugging_face_has_no_row_unless_a_token_is_sealed() {
         assert!(listed(*s, false) && listed(*s, true), "{}", s.id());
     }
 }
+
+// ------------------------------------------------------------------ L6-WP20d: the gateway's report
+
+fn carried(servers: &[(&str, bool, u32, Option<&str>)]) -> GatewayReport {
+    GatewayReport {
+        running: true,
+        reason: None,
+        servers: servers
+            .iter()
+            .map(|(id, live, tools, error)| GatewayServer {
+                connector_id: Some((*id).to_string()),
+                live: *live,
+                tool_count: *tools,
+                error: error.map(str::to_string),
+            })
+            .collect(),
+    }
+}
+
+/// L1's gateway reports a native connection under its row id (`native:<service>`). A sealed
+/// native row the gateway carries is an agent tool with the gateway's own tool count; one it
+/// does not carry is not, and says so.
+#[test]
+fn a_native_row_is_an_agent_tool_when_the_gateway_reports_its_tools() {
+    let natives = native(
+        &[Service::GitHub, Service::Notion, Service::GoogleSheets],
+        &[Service::GitHub, Service::Notion, Service::GoogleSheets],
+    );
+    let gw = carried(&[
+        ("native:github", true, 5, None),
+        ("native:gsheets", true, 2, None),
+    ]);
+    let rows = build_with(
+        &natives,
+        true,
+        &Registry::default(),
+        true,
+        &none,
+        &gw,
+        &[],
+        &no_phase,
+        &ready_all,
+    );
+    let at = |id: &str| {
+        rows.iter()
+            .find(|r| r.id == id)
+            .expect("row")
+            .agent_tools
+            .clone()
+    };
+    let gh = at("native:github");
+    assert!(gh.live && gh.count == 5 && gh.reason.is_none(), "{gh:?}");
+    // The gateway's tools win over the chat-tools note: every harness has them.
+    let sheets = at("native:gsheets");
+    assert!(
+        sheets.live && sheets.count == 2 && sheets.reason.is_none(),
+        "{sheets:?}"
+    );
+    // Sealed, the seam would answer, but the gateway carries nothing for it.
+    let notion = at("native:notion");
+    assert!(!notion.live && notion.count == 0);
+    assert_eq!(
+        notion.reason.as_deref(),
+        Some("The MCP gateway reports no server for this connection.")
+    );
+    // A row the gateway lists but could not serve says the gateway's reason.
+    let gw = carried(&[("native:github", false, 0, Some("GitHub answered HTTP 503"))]);
+    let rows = build_with(
+        &natives,
+        true,
+        &Registry::default(),
+        true,
+        &none,
+        &gw,
+        &[],
+        &no_phase,
+        &ready_all,
+    );
+    let gh = &rows
+        .iter()
+        .find(|r| r.id == "native:github")
+        .expect("row")
+        .agent_tools;
+    assert!(!gh.live);
+    assert_eq!(gh.reason.as_deref(), Some("GitHub answered HTTP 503"));
+}
+
+/// The gateway carries a remote server only when it is turned on. A signed-in server that is
+/// saved turned off (every first sign-in) is not an agent tool, and the row gives the reason the
+/// review step gives, not a sentence about a missing server.
+#[test]
+fn a_signed_in_server_that_is_turned_off_says_why_it_is_not_carried() {
+    let mut reg = Registry::default();
+    server(
+        &mut reg,
+        "linear",
+        LINEAR,
+        AuthRef::for_url("linear", LINEAR),
+    );
+    assert!(!reg.servers[0].enabled, "a saved server starts turned off");
+    let sealed = |_: &str, _: &str| {
+        Some(RecordMeta {
+            serves: true,
+            scope: None,
+            connected_at: 42,
+            client_kind: "cimd".into(),
+            auth_required: false,
+        })
+    };
+    let rows = build_with(
+        &[],
+        true,
+        &reg,
+        true,
+        &sealed,
+        &carried(&[]),
+        &[],
+        &no_phase,
+        &ready_all,
+    );
+    let linear = rows.iter().find(|r| r.id == "mcp:linear").expect("row");
+    assert!(linear.connected && !linear.agent_tools.live);
+    assert_eq!(
+        linear.agent_tools.reason.as_deref(),
+        crate::mcp_servers::review_blocked(&reg.servers[0])
+    );
+    assert!(linear.agent_tools.reason.is_some());
+}
+
+/// `connectors_list` asks L1's gateway for its report (`connector_app::connector_report`); it no
+/// longer answers "no connections" on the gateway's behalf.
+#[test]
+fn connectors_list_reads_the_gateways_own_report() {
+    let src = include_str!("connectors.rs");
+    let at = src
+        .find("pub(crate) async fn connectors_list(")
+        .expect("the command");
+    let end = src[at..].find("\n}\n").expect("its end") + at;
+    let body = &src[at..end];
+    assert!(
+        body.contains("crate::lanes::l1::connector_app::connector_report(&app)"),
+        "connectors_list must read the gateway's report"
+    );
+    assert!(
+        !body.contains("GatewayReport::not_in_build()"),
+        "the fixed no-connections report is for tests only"
+    );
+}
