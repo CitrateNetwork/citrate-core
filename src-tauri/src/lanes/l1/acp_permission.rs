@@ -468,6 +468,7 @@ impl crate::lanes::l2::hic::engine::DecisionRecorder for Outbox {
 pub fn install<R: tauri::Runtime>(app: &tauri::AppHandle<R>) -> Result<(), String> {
     let store = crate::lanes::l2::hic::store::LevelStore::for_app(app)?;
     let outbox = Outbox(crate::hic_records::outbox_for_app(app)?);
+    let _ = FORCED_SOURCE.set(WithWorktree(store.clone()));
     let _ = INSTALLED.set(HicPermissionPolicy {
         engine: HicEngine::new(Box::new(WithWorktree(store)), Box::new(outbox)),
         sessions: Box::new(LiveSessions),
@@ -514,20 +515,50 @@ pub(crate) enum ToolPre {
     Deny(String),
 }
 
-/// An approval id for a card the engine did not ask for (a write it would allow): its allow
-/// record's id under a `gw-` prefix, kept to the approval id charset.
-fn forced_card_id(record_id: &str) -> String {
-    let tail: String = record_id
-        .chars()
-        .filter(|c| c.is_ascii_alphanumeric() || matches!(c, '_' | '-'))
-        .take(120)
-        .collect();
-    format!("gw-{tail}")
+/// Why a card that Core opens on its own rule is open (every connector write, and another
+/// harness's first read of a connector in a session).
+pub(crate) const FORCED_REASON: &str = "this call always asks";
+
+/// The policy source a forced card is planned from: the same level store the engine reads.
+static FORCED_SOURCE: OnceLock<WithWorktree> = OnceLock::new();
+
+/// What a forced card needs from the member's policy.
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) enum Forced {
+    Deny(String),
+    Card {
+        approval_id: String,
+        route: ApprovalRoute,
+        reason: String,
+    },
+}
+
+/// Plan a card that opens whatever the matrix says, from the matrix alone. The engine is not
+/// asked to decide, so no allow record is written and no envelope use is spent for a call the
+/// member may still decline: a refusal stays a refusal, the matrix's own ask keeps its route and
+/// reason, and where the matrix would allow, the card says [`FORCED_REASON`].
+pub(crate) fn forced_plan(
+    source: &dyn crate::lanes::l2::hic::engine::PolicySource,
+    req: &ActionRequest,
+    now_ms: u64,
+) -> Forced {
+    use crate::lanes::l2::hic::engine::{approval_id, evaluate, Verdict as Matrix};
+    let card = |route, reason| Forced::Card {
+        approval_id: approval_id(req, now_ms),
+        route,
+        reason,
+    };
+    match evaluate(&source.policy(&req.session_id, now_ms), req, now_ms) {
+        Matrix::Deny { reason, .. } => Forced::Deny(reason),
+        Matrix::Ask { route, reason } => card(route, reason),
+        Matrix::Allow { .. } => card(ApprovalRoute::ControlDecision, FORCED_REASON.to_string()),
+    }
 }
 
 /// L1-WP26a: decide one gateway tool call with the installed HIC engine and, when it asks or
-/// `force_card` is set (every connector write), open the member's card with `detail` on it. With
-/// no policy installed nothing runs.
+/// `force_card` is set (every connector write, a first connector read), open the member's card
+/// with `detail` on it. A forced card is planned by [`forced_plan`], so the engine records no
+/// allow for it. With no policy installed nothing runs.
 pub(crate) fn decide_tool(
     req: &ActionRequest,
     detail: super::connector_tools::CardDetail,
@@ -537,19 +568,28 @@ pub(crate) fn decide_tool(
         return ToolPre::Deny("no HIC policy is installed, so no connector tool runs".into());
     };
     let now = (p.clock)();
-    let (approval_id, route, reason) = match p.engine.decide(req, now) {
-        Decision::Deny { reason, .. } => return ToolPre::Deny(reason),
-        Decision::Allow { .. } if !force_card => return ToolPre::Allow,
-        Decision::Allow { record_id, .. } => (
-            forced_card_id(&record_id),
-            ApprovalRoute::ControlDecision,
-            "every connector write asks".to_string(),
-        ),
-        Decision::Ask {
-            approval_id,
-            route,
-            reason,
-        } => (approval_id, route, reason),
+    let (approval_id, route, reason) = if force_card {
+        let Some(source) = FORCED_SOURCE.get() else {
+            return ToolPre::Deny("no HIC policy is installed, so no connector tool runs".into());
+        };
+        match forced_plan(source, req, now) {
+            Forced::Deny(reason) => return ToolPre::Deny(reason),
+            Forced::Card {
+                approval_id,
+                route,
+                reason,
+            } => (approval_id, route, reason),
+        }
+    } else {
+        match p.engine.decide(req, now) {
+            Decision::Deny { reason, .. } => return ToolPre::Deny(reason),
+            Decision::Allow { .. } => return ToolPre::Allow,
+            Decision::Ask {
+                approval_id,
+                route,
+                reason,
+            } => (approval_id, route, reason),
+        }
     };
     let ev = match approval_requested(&approval_id, &req.session_id, route, &req.summary) {
         Ok(ev) => ev,

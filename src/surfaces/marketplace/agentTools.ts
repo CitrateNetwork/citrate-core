@@ -2,9 +2,11 @@
 //
 // Data source (Rule 7): the MCP gateway status report, `mcp_gateway_status` (L1 AR-E1.10, interface
 // in lanes/L6 section 3.6). A connector counts as an agent tool only when that report lists a live
-// server for it with at least one tool. This build has no MCP gateway, so the report is the real
-// state of the build: not running, no servers. Every connected row therefore says it is not yet
-// available to the agent. When L1 ships the gateway, `gatewayReport()` reads it (WP11 / WP13).
+// server for it with at least one tool. L6-WP20c: the agent gateway is part of the app and serves
+// the node's own tools, but it mounts no connection's server in this version, so for connections
+// the report is: not running, no servers. The rows themselves come from core's `connectors_list`,
+// which carries this report on each row (`ConnectorView.agentTools`); the words here are core's
+// (`connectors::GATEWAY_NO_CONNECTIONS`, checked by a Rust test).
 
 /** One server in the gateway report (frozen shape from L1's `mcp_gateway_status`). */
 export interface GatewayServer {
@@ -22,11 +24,11 @@ export interface GatewayReport {
   servers: GatewayServer[];
 }
 
-export const GATEWAY_NOT_IN_BUILD = "The MCP gateway is not part of this build, so connections are not yet agent tools.";
+export const GATEWAY_NO_CONNECTIONS = "The agent gateway does not carry connections in this version, so this is not an agent tool yet.";
 
 /** The gateway status of this build. */
 export function gatewayReport(): GatewayReport {
-  return { running: false, reason: GATEWAY_NOT_IN_BUILD, servers: [] };
+  return { running: false, reason: GATEWAY_NO_CONNECTIONS, servers: [] };
 }
 
 export interface AgentToolState {
@@ -43,7 +45,7 @@ export function agentToolsFor(report: GatewayReport, service: string): AgentTool
   return { live: true, reason: null };
 }
 
-/** The label a connected row carries. */
+/** The label a signed-in row carries. "Connected" is said only when the agent can use it. */
 export function connectedLabel(state: AgentToolState): string {
-  return state.live ? "Connected. Available to your agent" : "Connected. Not yet available to your agent";
+  return state.live ? "Connected. Available to your agent" : "Signed in. Not yet available to your agent";
 }

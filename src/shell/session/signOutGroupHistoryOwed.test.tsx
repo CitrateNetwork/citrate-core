@@ -175,7 +175,9 @@ describe("L3-WP08c a removal that is owed is remembered", () => {
       throw new Error("auth: custody vault locked or unavailable");
     });
     statusMock.mockResolvedValueOnce({ signedIn: false });
-    await expect(realStore.authLogout()).rejects.toThrow("custody vault locked");
+    // L3-WP19d (core#1817): core's answer that only the erase is owed is a completed sign-out, so
+    // the sign-out resolves; the removal runs once, at the end, as on a clean sign-out.
+    await expect(realStore.authLogout()).resolves.toBeUndefined();
     expect(cancelMock).not.toHaveBeenCalled();
     expect(claimMock).not.toHaveBeenCalled();
     expect(calls).toEqual(["begin", "logout", "historyErase"]);
@@ -190,7 +192,7 @@ describe("L3-WP08c a removal that is owed is remembered", () => {
     });
     statusMock.mockResolvedValueOnce({ signedIn: false });
     historyEraseMock.mockImplementation(() => Promise.reject(new Error("the keychain is locked")));
-    await expect(realStore.authLogout()).rejects.toThrow("custody vault locked");
+    await expect(realStore.authLogout()).resolves.toBeUndefined();
     expect(cancelMock).not.toHaveBeenCalled();
     expect(signOutErase.get().groupHistory).toBe("the keychain is locked");
     expect(groupHistoryOpen()).toBe(false);
@@ -456,9 +458,38 @@ describe("L3-WP08c a sign-out whose erase core still owes is a completed sign-ou
     expect(groupHistoryOpen()).toBe(false);
   });
 
+  // Lead rule, with core#1817: the sign-out resolves into the signed-out state, the sign-in prompt
+  // says the erase is owed, and the group history removal runs exactly once.
+  it("an_owed_erase_ends_signed_out_with_the_notice_and_removes_the_history_once", async () => {
+    for (const [text, ended] of [
+      [OWED_TEXT, "eraseOwed"],
+      [OWED_UNRECORDED_TEXT, "eraseUnrecorded"],
+    ] as const) {
+      calls.length = 0;
+      historyEraseMock.mockClear();
+      realStore.setState({ signedIn: true, authSub: "sub-a", authEmail: "member@example.invalid" });
+      authResume.set({ authResume: "signedIn", ended: null });
+      logoutMock.mockImplementationOnce(async () => {
+        calls.push("logout");
+        throw new Error(text);
+      });
+      statusMock.mockImplementation(async () => member("sub-a"));
+      await expect(realStore.authLogout()).resolves.toBeUndefined();
+      await flush();
+      expect(realStore.state.signedIn, ended).toBe(false);
+      expect(authResume.get(), ended).toEqual({ authResume: "signedOut", ended });
+      expect(historyEraseMock, ended).toHaveBeenCalledTimes(1);
+      expect(calls, ended).toEqual(["begin", "logout", "historyErase"]);
+      expect(cancelMock, ended).not.toHaveBeenCalled();
+      expect(claimMock, ended).not.toHaveBeenCalled();
+      expect(groupHistoryOpen(), ended).toBe(false);
+    }
+  });
+
   it("the_words_matched_are_the_kits_own", () => {
     const kit = readFileSync("kit/src/oidc.rs", "utf8");
-    const mine = readFileSync("src/shell/session/groupHistoryErase.tsx", "utf8");
+    // One matcher decides for both the sign-in prompt and group history: signOutOwed (signOut.ts).
+    const mine = readFileSync("src/shell/session/signOut.ts", "utf8");
     const quoted = (src: string, lead: string): string | null => {
       const at = src.indexOf(lead);
       if (at < 0) return null;
@@ -466,8 +497,9 @@ describe("L3-WP08c a sign-out whose erase core still owes is a completed sign-ou
       const end = src.indexOf('"', from);
       return end < 0 ? null : src.slice(from, end);
     };
-    const phrase = quoted(mine, 'const OWED_ERASE = "');
-    expect(phrase, "groupHistoryErase.tsx declares OWED_ERASE").toBeTruthy();
+    const phrase = quoted(mine, 'const CUSTODY = "');
+    expect(phrase, "signOut.ts declares CUSTODY").toBeTruthy();
+    expect(readFileSync("src/shell/session/groupHistoryErase.tsx", "utf8")).not.toContain("custody vault locked");
     const custodyText = quoted(kit, 'AuthError::Custody => "');
     expect(custodyText, "kit oidc.rs has the Custody text").toBeTruthy();
     expect(custodyText).toBe(OWED_TEXT);

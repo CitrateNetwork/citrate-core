@@ -13,8 +13,11 @@
 //!   not saved yet (`sign_in::unsaved_offers`), each a row to sign in from;
 //! - the state of a row (`sign_in::state_of`): what is sealed, the token source's reconnect
 //!   notice, and the sign-in attempts of this run of the app (in memory);
-//! - the agent column: L1's MCP gateway report (`mcp_gateway_status`, section 3.6). This build has
-//!   no gateway, so the report is the build's real state: not running, no servers.
+//! - the agent column (`agent_column`, L6-WP20c): whether the bearer seam would answer for the
+//!   sealed sign-in (`bearer::ConnectorBearers::ready`), then what carries it to the agent:
+//!   Hermes's chat tools for Google Sheets and Calendar (`chat_tools`), L1's MCP gateway report
+//!   (`lanes::l1::connector_app::connector_report`, section 3.6; L6-WP20d) for the native
+//!   connections it has tools for and for each signed-in server that is turned on.
 //!
 //! Social identities (`social_status`) and vendor agent sign-ins (`agent_signin_list`) keep their
 //! own commands and sections; they are not rows here.
@@ -28,10 +31,19 @@ use crate::lanes::l6::mcp_catalog::TrustBadge;
 use crate::lanes::l6::sign_in::{state_of, Phase};
 use crate::mcp_servers::{sign_in_for, Registry};
 
-/// The gateway's reason while it is not part of the build (same words as the Marketplace's
-/// `GATEWAY_NOT_IN_BUILD` in `src/surfaces/marketplace/agentTools.ts`).
-pub(crate) const GATEWAY_NOT_IN_BUILD: &str =
-    "The MCP gateway is not part of this build, so connections are not yet agent tools.";
+/// The gateway's reason while it carries no connections (same words as `GATEWAY_NO_CONNECTIONS`
+/// in `src/surfaces/marketplace/agentTools.ts`). The agent gateway is part of the app and serves
+/// the node's own tools (`lanes/l1/mcp_gateway.rs`); it does not mount a connection's server yet,
+/// so no connection is an agent tool through it (L6-WP20c; the earlier text said the gateway was
+/// not in the build, which stopped being true).
+#[cfg(test)]
+pub(crate) const GATEWAY_NO_CONNECTIONS: &str =
+    "The agent gateway does not carry connections in this version, so this is not an agent tool yet.";
+/// L6-WP20c: the note on a Google Sheets or Google Calendar row the agent can use. Those two are
+/// reached by Hermes's own chat tools (`src/agent/everydayTools.ts`), not through the gateway, so
+/// an agent run over another harness does not have them.
+pub(crate) const CHAT_TOOLS_NOTE: &str =
+    "Through Hermes's chat tools. An agent you run over another harness does not have them.";
 /// Why a native row cannot start while connections v2 is off in this version.
 pub(crate) const V2_OFF: &str =
     "Connecting this service is not turned on in this version (connections v2 is off)";
@@ -40,6 +52,9 @@ pub(crate) const MCP_SIGN_IN_OFF: &str =
     "Signing in to MCP servers is not turned on in this version";
 const NO_SERVER: &str = "The MCP gateway reports no server for this connection.";
 const NO_TOOLS: &str = "The MCP gateway reports no tools for this connection.";
+/// A signed-in server the member has not turned on: the gateway does not carry it.
+const SERVER_OFF: &str =
+    "This server is turned off. Turn it on under Marketplace, Your servers, to give it to your agent.";
 
 /// One server in L1's gateway report (frozen shape, lanes/L6 section 3.6).
 #[derive(Debug, Clone)]
@@ -59,11 +74,14 @@ pub(crate) struct GatewayReport {
 }
 
 impl GatewayReport {
-    /// The report of a build without the gateway.
+    /// The report of a build whose gateway mounts no connection's server (0.6.1 and earlier):
+    /// nothing is carried. The tests' fixture since L6-WP20d; the app asks L1
+    /// (`lanes::l1::connector_app::connector_report`).
+    #[cfg(test)]
     pub(crate) fn not_in_build() -> Self {
         GatewayReport {
             running: false,
-            reason: Some(GATEWAY_NOT_IN_BUILD.to_string()),
+            reason: Some(GATEWAY_NO_CONNECTIONS.to_string()),
             servers: Vec::new(),
         }
     }
@@ -101,6 +119,13 @@ pub(crate) struct ConnectorView {
     pub(crate) state: &'static str,
     /// Why the row is in `error` or `needs_reconsent`; `None` otherwise. The flow's own words.
     pub(crate) state_reason: Option<String>,
+}
+
+/// L6-WP20c: whether a native service has a row. Hugging Face has no client registered and no
+/// relay row, so it cannot connect in any build today: it is listed only while a token from an
+/// older version is still sealed, so that token can be removed.
+pub(crate) fn listed(service: Service, connected: bool) -> bool {
+    connected || !matches!(service, Service::HuggingFace)
 }
 
 /// A native service's status and whether its flow can start in this run.
@@ -184,6 +209,55 @@ fn agent_tools(report: &GatewayReport, connector_id: Option<&str>) -> AgentTools
     }
 }
 
+/// The chat tools Hermes has for a native service (`EVERYDAY_TOOL_NAMES` in
+/// `src/agent/everydayTools.ts`: `gsheets_read`, `gsheets_append`; `calendar_list`), each a
+/// command of `google_workspace.rs` that reads the service's sealed token. Empty: none.
+pub(crate) fn chat_tools(service: Service) -> &'static [&'static str] {
+    match service {
+        Service::GoogleSheets => &["gsheets_read", "gsheets_append"],
+        Service::GoogleCalendar => &["calendar_list"],
+        Service::GitHub | Service::GoogleDrive | Service::Notion | Service::HuggingFace => &[],
+    }
+}
+
+/// L6-WP20c: the agent column of a row, so that "the agent can use it" is one rule:
+/// a sign-in is sealed, the bearer seam would answer for it (`ready`: `ConnectorBearers::ready`,
+/// the same decision `bearer_for` makes, without the token), and something carries it to the
+/// agent: Hermes's chat tools for Sheets and Calendar, L1's gateway for everything else. When
+/// one of those is missing, the reason says which.
+fn agent_column(
+    row_id: &str,
+    sealed: bool,
+    native: Option<Service>,
+    connector_id: Option<&str>,
+    gateway: &GatewayReport,
+    ready: &dyn Fn(&str) -> Result<(), String>,
+) -> AgentTools {
+    // L1 reports a native connection under its row id (`native:<service>`), a remote server
+    // under its connector id.
+    let via_gateway = agent_tools(gateway, connector_id.or(native.map(|_| row_id)));
+    if !sealed {
+        return via_gateway;
+    }
+    if let Err(reason) = ready(row_id) {
+        return AgentTools {
+            live: false,
+            count: 0,
+            reason: Some(reason),
+        };
+    }
+    const NONE: &[&str] = &[];
+    let chat = native.map_or(NONE, chat_tools);
+    if via_gateway.live || chat.is_empty() {
+        return via_gateway;
+    }
+    AgentTools {
+        live: true,
+        count: u32::try_from(chat.len()).unwrap_or(u32::MAX),
+        reason: Some(CHAT_TOOLS_NOTE.to_string()),
+    }
+}
+
 /// Every row with no offers and no attempt of this run known ([`build_with`]); the tests' form.
 #[cfg(test)]
 pub(crate) fn build(
@@ -203,13 +277,15 @@ pub(crate) fn build(
         gateway,
         &[],
         &|_| None,
+        &|_| Ok(()),
     )
 }
 
 /// Every row: the native services in `ALL_SERVICES` order, then each saved server whose sign-in
 /// names its URL, in file order, then each of `offers` (the working-set servers not saved yet,
 /// `sign_in::unsaved_offers`). `record(connectorId, url)` reads a sealed record's metadata;
-/// `phase(rowId)` is what this run of the app saw of the row's last sign-in (L6-WP20b).
+/// `phase(rowId)` is what this run of the app saw of the row's last sign-in (L6-WP20b);
+/// `ready(rowId)` is whether the bearer seam would answer for a sealed row, or why not (WP20c).
 // One argument per source the list is built from; each is a test seam.
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn build_with(
@@ -221,6 +297,7 @@ pub(crate) fn build_with(
     gateway: &GatewayReport,
     offers: &[&BrandServer],
     phase: &dyn Fn(&str) -> Option<Phase>,
+    ready: &dyn Fn(&str) -> Result<(), String>,
 ) -> Vec<ConnectorView> {
     let mut rows: Vec<ConnectorView> = native
         .iter()
@@ -235,6 +312,14 @@ pub(crate) fn build_with(
             });
             let id = format!("native:{}", n.service.id());
             let (state, state_reason) = state_of(n.status.connected, false, phase(&id).as_ref());
+            let agent = agent_column(
+                &id,
+                n.status.connected,
+                Some(n.service),
+                None,
+                gateway,
+                ready,
+            );
             ConnectorView {
                 id,
                 name: service_name(n.service).to_string(),
@@ -244,7 +329,7 @@ pub(crate) fn build_with(
                 connected: n.status.connected,
                 scope: n.status.scope.clone(),
                 connected_at: n.status.connected_at,
-                agent_tools: agent_tools(gateway, None),
+                agent_tools: agent,
                 client_mode: Some(mode_str(&setup.mode)),
                 configured: n.configured,
                 not_configured_reason: reason,
@@ -266,6 +351,16 @@ pub(crate) fn build_with(
         let auth_required = meta.as_ref().is_some_and(|m| m.auth_required);
         let (state, state_reason) =
             state_of(meta.is_some(), auth_required, phase(&row_id).as_ref());
+        let mut agent = agent_column(&row_id, meta.is_some(), None, Some(id), gateway, ready);
+        // The gateway carries a server only while it is turned on (L6-WP20d): for a signed-in
+        // server it does not list, say why it is off, not that a server is missing.
+        if meta.is_some() && !s.enabled && agent.reason.as_deref() == Some(NO_SERVER) {
+            agent.reason = Some(
+                crate::mcp_servers::review_blocked(s)
+                    .unwrap_or(SERVER_OFF)
+                    .to_string(),
+            );
+        }
         rows.push(ConnectorView {
             id: row_id,
             name: brand.map_or_else(|| s.name.clone(), |b| b.name.to_string()),
@@ -278,7 +373,7 @@ pub(crate) fn build_with(
             connected: meta.is_some(),
             scope: meta.as_ref().and_then(|m| m.scope.clone()),
             connected_at: meta.as_ref().map(|m| m.connected_at),
-            agent_tools: agent_tools(gateway, Some(id)),
+            agent_tools: agent,
             client_mode: meta
                 .as_ref()
                 .and_then(|m| record_mode(&m.client_kind))
@@ -328,8 +423,9 @@ fn brand_mode(b: &BrandServer) -> Option<&'static str> {
 /// **connectors_list**: every connection the member can make, with its state.
 /// Data source: the custody vault (`connection-<service>`, `connection-mcp-<connectorId>`; scope
 /// and time only), `mcp-servers.json`, the compiled provider registry and brand rows, the MCP token
-/// source's reconnect notices (in memory, per record; L6-WP11e), and L1's gateway report (absent
-/// in this build). Never returns a token; never unlocks the vault.
+/// source's reconnect notices (in memory, per record; L6-WP11e), and L1's gateway report
+/// (`lanes::l1::connector_app::connector_report`: the compiled native tool table, the bearer
+/// seam's `ready`, and each turned-on signed-in server's own `tools/list`). Never returns a token; never unlocks the vault.
 #[tauri::command]
 pub(crate) async fn connectors_list(app: tauri::AppHandle) -> Result<Vec<ConnectorView>, String> {
     crate::blocking::off_main(move || {
@@ -344,6 +440,9 @@ pub(crate) async fn connectors_list(app: tauri::AppHandle) -> Result<Vec<Connect
             .into_iter()
             .filter_map(|status| {
                 let service = Service::from_id(&status.service)?;
+                if !listed(service, status.connected) {
+                    return None;
+                }
                 Some(NativeRow {
                     service,
                     configured: conn.0.is_configured(service),
@@ -368,15 +467,24 @@ pub(crate) async fn connectors_list(app: tauri::AppHandle) -> Result<Vec<Connect
             .duration_since(std::time::UNIX_EPOCH)
             .map_or(0, |d| d.as_secs());
         let phase = |row: &str| crate::lanes::l6::sign_in::attempts().get(row, now);
+        // The bearer seam's own decision for a sealed row (no token read out, no network).
+        let ready = |row: &str| {
+            crate::lanes::l6::bearer::with_app(&app, |b| b.ready(row))
+                .and_then(|r| r)
+                .map(|_| ())
+                .map_err(|e| e.member_message().to_string())
+        };
         Ok(build_with(
             &native,
             crate::connections::oauth_client::connections_v2_enabled(),
             &reg,
             crate::connections::mcp_auth::mcp_remote_auth_enabled(),
             &record,
-            &GatewayReport::not_in_build(),
+            // L1's gateway says what it carries (blocking; this closure is off the main thread).
+            &crate::lanes::l1::connector_app::connector_report(&app),
             &crate::lanes::l6::sign_in::unsaved_offers(&reg),
             &phase,
+            &ready,
         ))
     })
     .await

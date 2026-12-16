@@ -23,6 +23,11 @@ pub(crate) enum RevokeOutcome {
     NotSupported,
     /// The revoke was attempted and not confirmed; carries a short reason (never a credential).
     Failed(String),
+    /// L6-WP20c: not attempted, because another Google connection is still sealed. Drive, Sheets
+    /// and Calendar sign in with one Google client, and Google keeps one grant per account for a
+    /// client: revoking this token would end the others' access too. The grant is revoked when
+    /// the last of them is disconnected.
+    SharedGrantKept,
 }
 
 impl RevokeOutcome {
@@ -32,6 +37,9 @@ impl RevokeOutcome {
             RevokeOutcome::Revoked => "revoked at the provider",
             RevokeOutcome::NotSupported => "no revoke path; grant stays at the provider",
             RevokeOutcome::Failed(_) => "revoke failed",
+            RevokeOutcome::SharedGrantKept => {
+                "not revoked; another Google connection uses the same grant"
+            }
         }
     }
 
@@ -45,9 +53,35 @@ impl RevokeOutcome {
                 provider_name(service),
                 provider_name(service)
             )),
+            RevokeOutcome::SharedGrantKept => Some(
+                "Disconnected on this device: the token is removed from this computer. Google \
+                 keeps one permission for Citrate Core across Drive, Sheets and Calendar, so it \
+                 was not revoked while another of them is connected. It is revoked when you \
+                 disconnect the last one, or you can remove Citrate Core in your Google account \
+                 settings."
+                    .to_string(),
+            ),
             _ => None,
         }
     }
+}
+
+const GOOGLE_SERVICES: [Service; 3] = [
+    Service::GoogleDrive,
+    Service::GoogleSheets,
+    Service::GoogleCalendar,
+];
+
+fn is_google(service: Service) -> bool {
+    GOOGLE_SERVICES.contains(&service)
+}
+
+/// Whether `service` is a Google connection and another Google connection is still sealed.
+fn another_google_sealed(service: Service, vault: &CustodyVault) -> bool {
+    is_google(service)
+        && GOOGLE_SERVICES
+            .iter()
+            .any(|s| *s != service && vault.custody_get(&slot(*s)).is_ok())
 }
 
 fn provider_name(service: Service) -> &'static str {
@@ -75,6 +109,7 @@ impl ConnectionManager {
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         let outcome = match super::refresh::read_record(service, vault) {
+            Ok(_) if another_google_sealed(service, vault) => RevokeOutcome::SharedGrantKept,
             Ok(rec) => self.revoke_at_provider(
                 service,
                 rec.access_token.expose(),
@@ -124,7 +159,16 @@ impl ConnectionManager {
                 let Some(relay) = relay else {
                     return RevokeOutcome::Failed(relay::RelayError::NotSignedIn.reason());
                 };
-                let body = match relay::revoke_body(access_token) {
+                // Google: the refresh token when one is sealed (revoking it ends the grant, as on
+                // the direct path below). GitHub: the access token (it has no refresh token).
+                let token = if is_google(service) {
+                    refresh_token
+                        .filter(|t| !t.is_empty())
+                        .unwrap_or(access_token)
+                } else {
+                    access_token
+                };
+                let body = match relay::revoke_body(token) {
                     Ok(body) => body,
                     Err(_) => {
                         return RevokeOutcome::Failed("the request could not be built".into())
