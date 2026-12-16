@@ -37,6 +37,17 @@ export interface AgentWorktreeClose {
     | { kind: "failed"; error: string };
 }
 
+/** L1-WP21c: the default workspace folder (`~/Citrate Workspace`), from Rust
+ *  `lanes::l1::workspace_status::WorkspaceStatus`. */
+export interface WorkspaceStatus {
+  path: string;
+  /** A live read grant and a live write grant name exactly this folder. */
+  granted: boolean;
+  /** A new install whose first run granted the folder: the terminal default is on. False on an
+   *  upgrade, with no readable first-run marker, and on Windows. */
+  freshDefault: boolean;
+}
+
 /** L1-WP17b `hermes_serving_window`: the local model server's context window. `ctxTokens` is
  *  null while the server is not running. */
 export interface ServingWindow {
@@ -89,6 +100,31 @@ export interface AcpSessionClosed {
   worktree: AgentWorktreeClose | null;
 }
 
+/** Mirrors Rust `connector_tools::CardDetail`. */
+export interface ApprovalCardDetail {
+  /** Connector, Tool, Kind, Sends to, then one row per decoded argument. */
+  rows: [string, string][];
+  /** The arguments as they are, when core could not decode them into rows. */
+  raw: string | null;
+  requiresRawAck: boolean;
+}
+
+/** Mirrors Rust `acp_permission::CardView`. */
+/** L1-WP26b: one connector's "agents may read" switch (`native:<service>` or `mcp:<id>`). */
+export interface ConnectorReadSwitch {
+  connector: string;
+  agentsMayRead: boolean;
+}
+
+export interface ApprovalCardOpen {
+  cardId: string;
+  sessionId: string;
+  route: string;
+  summary: string;
+  expiresAtMs: number;
+  detail?: ApprovalCardDetail;
+}
+
 export interface AcpDomain {
   /** `agent_runtime_auth_status`. Data source: core's app data folder (metadata only). Only an
    *  agent `release/agents.lock.json` names is accepted. */
@@ -111,6 +147,10 @@ export interface AcpDomain {
    *  so the branch starts tainted). Data source: the same Rust-owned session body as the plain
    *  open (agentHarness.sessionOpen / sessionOpenCloud). Resolves with the session id. */
   sessionOpenBranch(cloud: boolean, systemPrompt: string, toolsJson: string, persona: SessionPersonaChoice | null, history: SessionSeedTurn[], branchOf: string[]): Promise<string>;
+  /** L1-WP21c `workspace_default_status`, read only. Data source: the grant document
+   *  (`<app data>/agent/agent-grants.json`), the member's home folder and the first-run marker of
+   *  the Hermes data folder. Read by the terminal default and the upgrade checklist card. */
+  workspaceStatus(): Promise<WorkspaceStatus>;
   /** L1-WP17b `hermes_serving_window`. Data source: the running llama-server's plan in core
    *  (`ServeState::ctx_size`), the same window `hermes_session_open` sends as `contextTokens`. */
   servingWindow(): Promise<ServingWindow>;
@@ -140,7 +180,30 @@ export interface AcpDomain {
   sessionClose(sessionId: string): Promise<AcpSessionClosed>;
   /** L1-WP06 `acp_permission_decide`: the member's answer to an approval card. Data source: core's
    *  open card list (an unknown, decided or expired card is refused). */
-  permissionDecide(cardId: string, allow: boolean): Promise<void>;
+  permissionDecide(cardId: string, allow: boolean, rawAck?: boolean): Promise<void>;
+  /** L1-WP26a `acp_permission_cards`: the open approval cards. A gateway tool card carries
+   *  `detail` (the decoded call, or its raw arguments with `requiresRawAck`). Data source: core's
+   *  in-memory card list. */
+  permissionCards(): Promise<ApprovalCardOpen[]>;
+  /** L1-WP26a: called when core opens an approval card (`hic://approval-requested`). Resolves
+   *  with the unsubscribe. */
+  onApprovalRequested(cb: () => void): Promise<() => void>;
+  /** L1-WP26a `gateway_connector_tools`: the connector tools the built-in agent may call in chat
+   *  `sessionId`, as MCP tool entries. Data source: core's native catalog and each enabled remote
+   *  MCP server's own tool list. */
+  connectorTools(sessionId: string): Promise<unknown[]>;
+  /** L1-WP26a `gateway_connector_call`: run one connector tool through core's gateway path (HIC
+   *  decision, approval card, audit line). Resolves with an MCP tool result whose text is
+   *  untrusted outside content. Data source: the provider's API through core; no token reaches
+   *  the webview. */
+  connectorCall(sessionId: string, name: string, args: unknown): Promise<unknown>;
+  /** L1-WP26b `gateway_connector_reads`: the member's "agents may read" switch for every
+   *  connector the gateway could serve. A connection that existed before this build first ran
+   *  starts off. Data source: core's `connector-reads.json` in the app's agent folder. */
+  connectorReads(): Promise<ConnectorReadSwitch[]>;
+  /** L1-WP26b `gateway_connector_read_set`: the member turns "agents may read" on or off for one
+   *  connector. Data source: the same file, written by core only. */
+  setConnectorRead(connector: string, on: boolean): Promise<void>;
   /** ACP-061 `agent_session_tool_result`: the chat's answer to a `core_tool_call` event (status
    *  ok, denied or error). Data source: the chat tool run in this app; core refuses a call that is
    *  not waiting (answered, timed out or never made). */

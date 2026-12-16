@@ -1,7 +1,7 @@
 // L4 bridge impl, TAURI: `bridge.conversations` in the desktop app (src/bridge/lanes/l4.ts). Each member
 // invokes one registered L4 command (src-tauri/src/commands/l4.rs) through `./invoke`.
 import { invoke } from "./invoke";
-import type { CommsLinkPayload, CommsLinkView, ConversationsDomain, HistoryPage, ImportReport, MediaBlobRef } from "../lanes/l4";
+import type { CommsLinkPayload, CommsLinkView, ConversationsDomain, HistoryClaim, HistoryPage, ImportReport, MediaBlobRef, MediaUsage } from "../lanes/l4";
 import type { CeremonyView } from "../types";
 
 export const tauriConversations: ConversationsDomain = {
@@ -16,6 +16,18 @@ export const tauriConversations: ConversationsDomain = {
   },
   historyImportLegacy(json) {
     return invoke<ImportReport>("groups_history_import_legacy", { json });
+  },
+  async historyRemovalBegin() {
+    await invoke<null>("groups_history_removal_begin");
+  },
+  async historyRemovalCancel() {
+    await invoke<null>("groups_history_removal_cancel");
+  },
+  historyRemovalSettle() {
+    return invoke<boolean>("groups_history_removal_settle");
+  },
+  historyClaim(member) {
+    return invoke<HistoryClaim>("groups_history_claim", { member });
   },
   commsLinkRequest() {
     return invoke<CeremonyView>("comms_link_request");
@@ -37,6 +49,9 @@ export const tauriConversations: ConversationsDomain = {
   },
   async commsLinkErase() {
     await invoke<null>("comms_link_erase");
+  },
+  commsLinkEraseNotice() {
+    return invoke<string | null>("comms_link_erase_notice");
   },
   commsUnlinkRequest() {
     return invoke<CeremonyView>("comms_unlink_request");
@@ -64,6 +79,18 @@ export const tauriConversations: ConversationsDomain = {
   },
   mediaPick() {
     return invoke<string[]>("media_pick");
+  },
+  mediaUsage() {
+    return invoke<MediaUsage>("media_intake_usage");
+  },
+  mediaPinned(blobId) {
+    return invoke<boolean>("media_intake_pinned", { blobId });
+  },
+  async mediaPin(blobId, pinned) {
+    await invoke<null>("media_intake_pin", { blobId, pinned });
+  },
+  async mediaEraseAll() {
+    await invoke<null>("media_intake_erase_all");
   },
   async setName(group, name) {
     await invoke<null>("groups_set_name", { group, name });

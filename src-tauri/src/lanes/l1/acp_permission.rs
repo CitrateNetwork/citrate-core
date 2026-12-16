@@ -216,7 +216,17 @@ pub struct CardView {
     pub route: &'static str,
     pub summary: String,
     pub expires_at_ms: u64,
+    /// L1-WP26a: the decoded call of a gateway tool card (connector, tool, kind, where it goes,
+    /// each argument), or its raw arguments with `requiresRawAck`. Absent on an ACP permission
+    /// card, whose request carries no arguments Core can vouch for.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub detail: Option<super::connector_tools::CardDetail>,
 }
+
+/// Why an allow on a card whose arguments could not be decoded is refused without the
+/// acknowledgement. The card stays open.
+pub const RAW_ACK_NEEDED: &str =
+    "this request's arguments could not be decoded; acknowledge the raw data to allow it";
 
 /// The open approval cards. Each is decided at most once; an expired card cannot be decided.
 #[derive(Default)]
@@ -248,11 +258,32 @@ impl Cards {
     }
 
     /// The member's answer. Refused for a card that is unknown, already decided or expired.
+    #[cfg(test)]
     pub fn decide(&self, card_id: &str, allow: bool, now_ms: u64) -> Result<(), String> {
-        let p = self
-            .lock()
+        self.decide_acked(card_id, allow, false, now_ms)
+    }
+
+    /// [`Self::decide`] with the raw acknowledgement (L1-WP26a): a card whose arguments could not
+    /// be decoded is allowed only with `raw_ack`. Without it the allow is refused and the card
+    /// stays open; a refusal needs no acknowledgement.
+    pub fn decide_acked(
+        &self,
+        card_id: &str,
+        allow: bool,
+        raw_ack: bool,
+        now_ms: u64,
+    ) -> Result<(), String> {
+        let mut open = self.lock();
+        let needs_ack = open
+            .get(card_id)
+            .is_some_and(|p| p.view.detail.as_ref().is_some_and(|d| d.requires_raw_ack));
+        if allow && needs_ack && !raw_ack {
+            return Err(RAW_ACK_NEEDED.into());
+        }
+        let p = open
             .remove(card_id)
             .ok_or("no open card with this id (decided, expired or unknown)")?;
+        drop(open);
         if now_ms >= p.view.expires_at_ms {
             return Err("this card has expired".into());
         }
@@ -320,6 +351,7 @@ impl PermissionPolicy for HicPermissionPolicy {
                     route: ev.route,
                     summary: format!("{summary} ({reason})"),
                     expires_at_ms: now.saturating_add(CARD_TTL_MS),
+                    detail: None,
                 };
                 match self.cards.open_card(view, now) {
                     Ok(decided) => {
@@ -436,6 +468,7 @@ impl crate::lanes::l2::hic::engine::DecisionRecorder for Outbox {
 pub fn install<R: tauri::Runtime>(app: &tauri::AppHandle<R>) -> Result<(), String> {
     let store = crate::lanes::l2::hic::store::LevelStore::for_app(app)?;
     let outbox = Outbox(crate::hic_records::outbox_for_app(app)?);
+    let _ = FORCED_SOURCE.set(WithWorktree(store.clone()));
     let _ = INSTALLED.set(HicPermissionPolicy {
         engine: HicEngine::new(Box::new(WithWorktree(store)), Box::new(outbox)),
         sessions: Box::new(LiveSessions),
@@ -453,11 +486,134 @@ pub fn acp_permission_cards() -> Vec<CardView> {
     cards().list(crate::hic_records::now_ms())
 }
 
-/// **acp_permission_decide**: the member's answer on one card, once.
+/// **acp_permission_decide**: the member's answer on one card, once. `raw_ack` is the member's
+/// acknowledgement of raw data, needed to allow a card whose `detail.requiresRawAck` is set.
 /// Data source: the in-memory card list ([`Cards`]).
 #[tauri::command]
-pub fn acp_permission_decide(card_id: String, allow: bool) -> Result<(), String> {
-    cards().decide(&card_id, allow, crate::hic_records::now_ms())
+pub fn acp_permission_decide(
+    card_id: String,
+    allow: bool,
+    raw_ack: Option<bool>,
+) -> Result<(), String> {
+    cards().decide_acked(
+        &card_id,
+        allow,
+        raw_ack == Some(true),
+        crate::hic_records::now_ms(),
+    )
+}
+
+/// L1-WP26a: the HIC decision for one gateway tool call, before it runs.
+pub(crate) enum ToolPre {
+    /// The member's policy allows it, and its record is written.
+    Allow,
+    /// A card is open; the member's answer arrives here. `expires_at_ms` is the card's end.
+    Card {
+        decided: oneshot::Receiver<Verdict>,
+        expires_at_ms: u64,
+    },
+    Deny(String),
+}
+
+/// Why a card that Core opens on its own rule is open (every connector write, and another
+/// harness's first read of a connector in a session).
+pub(crate) const FORCED_REASON: &str = "this call always asks";
+
+/// The policy source a forced card is planned from: the same level store the engine reads.
+static FORCED_SOURCE: OnceLock<WithWorktree> = OnceLock::new();
+
+/// What a forced card needs from the member's policy.
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) enum Forced {
+    Deny(String),
+    Card {
+        approval_id: String,
+        route: ApprovalRoute,
+        reason: String,
+    },
+}
+
+/// Plan a card that opens whatever the matrix says, from the matrix alone. The engine is not
+/// asked to decide, so no allow record is written and no envelope use is spent for a call the
+/// member may still decline: a refusal stays a refusal, the matrix's own ask keeps its route and
+/// reason, and where the matrix would allow, the card says [`FORCED_REASON`].
+pub(crate) fn forced_plan(
+    source: &dyn crate::lanes::l2::hic::engine::PolicySource,
+    req: &ActionRequest,
+    now_ms: u64,
+) -> Forced {
+    use crate::lanes::l2::hic::engine::{approval_id, evaluate, Verdict as Matrix};
+    let card = |route, reason| Forced::Card {
+        approval_id: approval_id(req, now_ms),
+        route,
+        reason,
+    };
+    match evaluate(&source.policy(&req.session_id, now_ms), req, now_ms) {
+        Matrix::Deny { reason, .. } => Forced::Deny(reason),
+        Matrix::Ask { route, reason } => card(route, reason),
+        Matrix::Allow { .. } => card(ApprovalRoute::ControlDecision, FORCED_REASON.to_string()),
+    }
+}
+
+/// L1-WP26a: decide one gateway tool call with the installed HIC engine and, when it asks or
+/// `force_card` is set (every connector write, a first connector read), open the member's card
+/// with `detail` on it. A forced card is planned by [`forced_plan`], so the engine records no
+/// allow for it. With no policy installed nothing runs.
+pub(crate) fn decide_tool(
+    req: &ActionRequest,
+    detail: super::connector_tools::CardDetail,
+    force_card: bool,
+) -> ToolPre {
+    let Some(p) = INSTALLED.get() else {
+        return ToolPre::Deny("no HIC policy is installed, so no connector tool runs".into());
+    };
+    let now = (p.clock)();
+    let (approval_id, route, reason) = if force_card {
+        let Some(source) = FORCED_SOURCE.get() else {
+            return ToolPre::Deny("no HIC policy is installed, so no connector tool runs".into());
+        };
+        match forced_plan(source, req, now) {
+            Forced::Deny(reason) => return ToolPre::Deny(reason),
+            Forced::Card {
+                approval_id,
+                route,
+                reason,
+            } => (approval_id, route, reason),
+        }
+    } else {
+        match p.engine.decide(req, now) {
+            Decision::Deny { reason, .. } => return ToolPre::Deny(reason),
+            Decision::Allow { .. } => return ToolPre::Allow,
+            Decision::Ask {
+                approval_id,
+                route,
+                reason,
+            } => (approval_id, route, reason),
+        }
+    };
+    let ev = match approval_requested(&approval_id, &req.session_id, route, &req.summary) {
+        Ok(ev) => ev,
+        Err(e) => return ToolPre::Deny(e),
+    };
+    let expires_at_ms = now.saturating_add(CARD_TTL_MS);
+    let view = CardView {
+        card_id: approval_id,
+        session_id: req.session_id.clone(),
+        route: ev.route,
+        summary: format!("{} ({reason})", req.summary),
+        expires_at_ms,
+        detail: Some(detail),
+    };
+    match p.cards.open_card(view, now) {
+        Ok(decided) => {
+            p.events.opened(&ev);
+            ToolPre::Card {
+                decided,
+                expires_at_ms,
+            }
+        }
+        Err(e) => ToolPre::Deny(e),
+    }
 }
 
 #[cfg(test)]

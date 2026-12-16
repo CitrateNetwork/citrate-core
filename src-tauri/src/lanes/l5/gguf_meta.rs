@@ -53,6 +53,9 @@ pub struct GgufMeta {
     pub has_audio_encoder: bool,
     pub has_chat_template: bool,
     pub chat_template_markers: TemplateMarkers,
+    /// L5-WP08m: any `tokenizer.ggml.*` key is present (every llama.cpp text model has one; an
+    /// image or video diffusion GGUF has none).
+    pub has_tokenizer: bool,
 }
 
 /// Read a GGUF file's header. `None` when the file is missing, is not a v2/v3 GGUF, or the header
@@ -101,6 +104,10 @@ fn parse<R: Read>(r: &mut R) -> Option<GgufMeta> {
                 if let Some(v) = read_int(r, ty)? {
                     contexts.push((k.to_owned(), v));
                 }
+            }
+            (k, _) if k.starts_with("tokenizer.ggml.") => {
+                m.has_tokenizer = true;
+                skip_value(r, ty, 0)?
             }
             _ => skip_value(r, ty, 0)?,
         }

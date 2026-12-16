@@ -16,8 +16,10 @@ export const L5_TOOLS: LaneToolRecord = {
   labels: {
     [IMAGE_TOOL]: "Made an image",
   },
-  handle(name, args) {
+  handle(name, args, ctx) {
     if (name !== IMAGE_TOOL) return undefined;
+    // L5-WP08n: the turn loop's way to put media on the reply (L1), when it offers one.
+    const attach = typeof ctx?.attachMedia === "function" ? (ctx.attachMedia as (m: unknown) => void) : undefined;
     // The bridge is loaded only when the tool runs, so plain-Node loaders of the tool list never
     // pull in the app's bridge.
     return import("../../bridge").then(({ bridge }) =>
@@ -25,6 +27,7 @@ export const L5_TOOLS: LaneToolRecord = {
         options: () => bridge.media.imageOptions(),
         consent: (providerId, prompt) => bridge.media.imageConsent(providerId, prompt),
         generate: (req) => bridge.media.generateForChat(req),
+        ...(attach ? { attachMedia: attach } : {}),
       }),
     );
   },

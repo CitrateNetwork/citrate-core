@@ -96,7 +96,10 @@ describe("onboarding S5: the grant ceremony claims no UserOp or sponsored transa
 
 describe("Wallet: Receive and the identity tab call the wallet a device key", () => {
   function wallet(tab: string, linked: boolean, over: Partial<AppState>) {
-    const s = signedIn(over);
+    // These cases are a network where the wallet key itself sends and receives. The Wallet folds
+    // that route in the same read as the key (store.refreshWallet); a fresh state starts as
+    // "unread" (SEND-FIX2 S5), so the cases say which route they are about.
+    const s = signedIn({ pqRoute: "none", ...over });
     s.wTab = tab;
     return renderToStaticMarkup(<Wallet store={stubStore(linked)} s={s} />);
   }

@@ -15,6 +15,12 @@
 #            installs it and restarts into it; an altered signature, another key's signature,
 #            an altered artifact and a feed that is not newer are each refused with no restart.
 #            DIR comes from linux-native-acceptance/update-e2e-build.sh; docs/UPDATER_E2E.md
+#   acp      (--acp, F-26 / A-03) one real ACP turn with each bundled agent (goose, Codex) in the
+#            installed .deb, and one approval card nobody answers: the app's own page is driven
+#            through WebKitWebDriver and calls the commands the chat calls; the bundled agent runs
+#            under the app's ACP host; its model call goes through Core's model proxy to a stand-in
+#            local model server with a fixed answer (linux-native-acceptance/acp-model-stub.py).
+#            docs/LINUX_NATIVE_ACCEPTANCE.md, "Packaged ACP acceptance"
 #
 # Plan and criteria: .agentile/sprints/active/sprint-scl-s14-native/S14.6_LINUX_PLAN.md.
 # How to run it safely: docs/LINUX_NATIVE_ACCEPTANCE.md.
@@ -32,7 +38,7 @@
 # Usage:
 #   scripts/ci/linux-native-acceptance.sh --deb NEW.deb [--deb-from OLD.deb]
 #                                         [--appimage NEW.AppImage [--appimage-from OLD.AppImage]]
-#                                         [--log-dir DIR] [--work DIR]
+#                                         [--acp] [--log-dir DIR] [--work DIR]
 #   scripts/ci/linux-native-acceptance.sh --fetch <aarch64|x86_64> [--cache DIR] ...
 #        download the packages pinned in linux-native-acceptance/pins.txt (sha256-checked);
 #        add --fetch-only to download and stop. A pin is either an asset of its GitHub release
@@ -70,6 +76,11 @@
 #   K1L_PERF_VERSION, K1L_PERF_RUNNER, K1L_PERF_URL  copied into that record (version of the package
 #                        under test, the runner label + "/<kind>", the run's URL); empty when unset, and
 #                        perf-budget.mjs then refuses the run as a baseline.
+#   K1L_ACP_AGENTS       acp: the agents that each run one turn (default "goose codex")
+#   K1L_ACP_PERMISSION_AGENT  acp: the agent of the approval-card leg (default goose; empty = no card leg)
+#   K1L_ACP_NO_ANSWER_SECS    acp: how long the open card is left unanswered (default 20)
+#   K1L_ACP_TURN_TIMEOUT      acp: seconds for one command, a turn included (default 180)
+#   K1L_ACP_ONLY         1 = with --acp, skip launch/restart/quit/reap and run only the acp scenario
 #   K1L_PINS_FILE        the pins file (default linux-native-acceptance/pins.txt; its sigs/ dir is
 #                        next to it). Tests only.
 #   K1L_FEED_URL         the live updater feed --check-pins compares "to" with (default production)
@@ -89,6 +100,12 @@ SIGS="$(dirname "$PINS")/sigs"
 PIN_CDN="https://citrate-cdn.nyc3.cdn.digitaloceanspaces.com/downloads/updater"
 FEED_URL="${K1L_FEED_URL:-$PIN_CDN/latest.json}"
 SIDECAR_NAMES="citrate node-agent mem-mcp llama-server ipfs comms-member-daemon cluster-daemon hermes"
+# acp: the file name of the app's default local model (src-tauri/src/model.rs MODEL_FILE; the two
+# are held equal by linux-native-acceptance/acp.test.mjs). The acp scenario puts a placeholder of
+# that name, marked verified, in the throwaway HOME so the app starts its local model server; the
+# stand-in server never reads it.
+ACP_MODEL_FILE="gemma-4-E4B-it-Q4_0.gguf"
+ACP_DRIVER_PORT=4477
 
 die() { echo "::error::$*" >&2; exit 2; }
 
@@ -96,7 +113,7 @@ die() { echo "::error::$*" >&2; exit 2; }
 # Outer phase: stage the packages, then enter the namespace.
 # ============================================================================================
 outer_main() {
-  local DEB="" DEB_FROM="" AI="" AI_FROM="" FETCH="" CACHE="" WORK="" LOG_DIR="" SELFTEST=0 FETCH_ONLY=0 UE=""
+  local DEB="" DEB_FROM="" AI="" AI_FROM="" FETCH="" CACHE="" WORK="" LOG_DIR="" SELFTEST=0 FETCH_ONLY=0 UE="" ACP=0
   while [ $# -gt 0 ]; do
     case "$1" in
       --deb) DEB="$2"; shift 2 ;;
@@ -110,6 +127,7 @@ outer_main() {
       --self-test) SELFTEST=1; shift ;;
       --fetch-only) FETCH_ONLY=1; shift ;;
       --update-e2e) UE="$2"; shift 2 ;;
+      --acp) ACP=1; shift ;;
       --check-pins) check_pins ""; exit $? ;;
       --verify-pin) [ $# -ge 5 ] || die "usage: --verify-pin <to|from> <arch> <deb|AppImage> FILE"
         verify_pin "$2" "$3" "$4" "$5"; exit $? ;;
@@ -122,6 +140,9 @@ outer_main() {
   for t in unshare nsenter setpriv setsid dpkg dpkg-deb python3 ss ip sha256sum Xvfb; do
     command -v "$t" >/dev/null || die "missing tool: $t"
   done
+  if [ "$ACP" -eq 1 ]; then
+    command -v WebKitWebDriver >/dev/null || die "missing tool: WebKitWebDriver (apt-get install webkit2gtk-driver), needed by --acp"
+  fi
   WORK="${WORK:-$ROOT/target/linux-native-acceptance}"
   mkdir -p "$WORK" || die "cannot create $WORK"
   WORK="$(cd "$WORK" && pwd)"
@@ -151,7 +172,8 @@ outer_main() {
   fi
   [ -n "$DEB$AI$UE" ] || die "nothing to test: pass --deb and/or --appimage (or --fetch), or --update-e2e"
   local RUN; RUN="$(mktemp -d "$WORK/run.XXXXXX")" || die "mktemp failed"
-  stage_and_enter "$RUN" "$DEB" "$DEB_FROM" "$AI" "$AI_FROM" "${K1L_QUIT:-x11}" "$UE"
+  [ "$ACP" -eq 0 ] || [ -n "$DEB" ] || die "--acp needs the .deb under test (--deb or --fetch)"
+  stage_and_enter "$RUN" "$DEB" "$DEB_FROM" "$AI" "$AI_FROM" "${K1L_QUIT:-x11}" "$UE" "$ACP"
   local rc=$?
   if [ -n "$LOG_DIR" ]; then mkdir -p "$LOG_DIR" && cp -r "$RUN/logs/." "$LOG_DIR/"; fi
   cleanup_run "$RUN" "$WORK"
@@ -165,7 +187,7 @@ cleanup_run() {
   case "$run" in "$work"/run.*) ;; *) echo "not removing $run (outside $work)"; return 0 ;; esac
   [ -d "$run" ] && [ ! -L "$run" ] || return 0
   # The namespace made files owned by subordinate ids only if it used them; it maps root to us.
-  rm -rf -- "${run:?}/root-deb" "${run:?}/home-"* "${run:?}/apps" "${run:?}/pkgs" "${run:?}/ref-"* "${run:?}/feed" "${run:?}/ue-sigs" 2>/dev/null
+  rm -rf -- "${run:?}/root-deb" "${run:?}/home-"* "${run:?}/apps" "${run:?}/pkgs" "${run:?}/ref-"* "${run:?}/feed" "${run:?}/ue-sigs" "${run:?}/acp-"* 2>/dev/null
   echo "logs: $run/logs"
 }
 
@@ -277,8 +299,8 @@ is_appimage() { # ELF with the AppImage type-2 magic "AI\x02" at offset 8
     [ "$(dd if="$1" bs=1 skip=8 count=3 2>/dev/null | od -An -tx1 | tr -d ' \n')" = 414902 ]
 }
 
-stage_and_enter() { # run deb deb_from ai ai_from quit [update-e2e dir]
-  local RUN="$1" DEB="$2" DEB_FROM="$3" AI="$4" AI_FROM="$5" QUIT="$6" UE="${7:-}"
+stage_and_enter() { # run deb deb_from ai ai_from quit [update-e2e dir] [acp 0|1]
+  local RUN="$1" DEB="$2" DEB_FROM="$3" AI="$4" AI_FROM="$5" QUIT="$6" UE="${7:-}" ACP="${8:-0}"
   mkdir -p "$RUN/pkgs" "$RUN/logs"
   local KINDS="" src dst
   for pair in "to.deb:$DEB" "from.deb:$DEB_FROM" "to.AppImage:$AI" "from.AppImage:$AI_FROM"; do
@@ -306,12 +328,18 @@ stage_and_enter() { # run deb deb_from ai ai_from quit [update-e2e dir]
     echo "staged update-e2e <- $UE ($(tr '\n' ' ' <"$UE/versions"))"
     KINDS="$KINDS update-e2e"
   fi
+  if [ "$ACP" -eq 1 ]; then
+    # acp runs on the installed .deb, after its other scenarios (or alone with K1L_ACP_ONLY=1).
+    [ "${K1L_ACP_ONLY:-0}" = 1 ] && KINDS="${KINDS/deb/}"
+    KINDS="$KINDS acp-deb"
+  fi
   # Host facts the inner probes check against; the inner side cannot see them any more.
   # The inner side runs from a copy of the harness inside the run dir: the checkout may live
   # under /tmp or /home, which the namespace hides.
   mkdir -p "$RUN/harness/scripts/ci/lib" "$RUN/harness/scripts/ci/linux-native-acceptance"
   cp "$SELF" "$RUN/harness/scripts/ci/" && cp "$ROOT/scripts/ci/lib/pidns.sh" "$RUN/harness/scripts/ci/lib/" &&
     cp "$HERE/x11_windows.py" "$HERE/unseal-attempt.sh" "$HERE/node-rpc-probe.py" "$HERE/ref-binary.sh" \
+      "$HERE/acp-drive.py" "$HERE/acp-model-stub.py" \
       "$RUN/harness/scripts/ci/linux-native-acceptance/" || return 2
   # K1L_RPC_PROBE=1: what the node must answer, from the network cut this checkout ships.
   local want_gen="" want_fp="" want_rev=""
@@ -346,6 +374,9 @@ stage_and_enter() { # run deb deb_from ai ai_from quit [update-e2e dir]
       K1L_UE_TIMEOUT="${K1L_UE_TIMEOUT:-240}" K1L_UE_SETTLE="${K1L_UE_SETTLE:-15}" \
       K1L_PERF_IDLE_SECS="${K1L_PERF_IDLE_SECS:-0}" K1L_PERF_VERSION="${K1L_PERF_VERSION:-}" \
       K1L_PERF_RUNNER="${K1L_PERF_RUNNER:-}" K1L_PERF_URL="${K1L_PERF_URL:-}" \
+      K1L_ACP_AGENTS="${K1L_ACP_AGENTS-goose codex}" K1L_ACP_PERMISSION_AGENT="${K1L_ACP_PERMISSION_AGENT-goose}" \
+      K1L_ACP_NO_ANSWER_SECS="${K1L_ACP_NO_ANSWER_SECS:-20}" K1L_ACP_TURN_TIMEOUT="${K1L_ACP_TURN_TIMEOUT:-180}" \
+      K1L_ACP_MODEL_FILE="$ACP_MODEL_FILE" \
       bash "$RUN/harness/scripts/ci/linux-native-acceptance.sh" --inner
   local rc=$?
   [ -f "$RUN/logs/summary.txt" ] && cat "$RUN/logs/summary.txt"
@@ -407,6 +438,17 @@ self_test() { # work logdir
     echo "self-test confine-check: -> WRONG" | tee -a "$logdir/self-test.txt"
     fails=$((fails + 1))
   fi
+  # acp: the stand-in model server and the drive's judgement, each against its own controls.
+  local t
+  for t in acp-model-stub acp-drive; do
+    if python3 -I "$HERE/$t.py" --self-test >"$logdir/$t-self-test.txt" 2>&1; then
+      echo "self-test $t: $(tail -n 1 "$logdir/$t-self-test.txt") -> ok" | tee -a "$logdir/self-test.txt"
+    else
+      sed "s/^/self-test $t: /" "$logdir/$t-self-test.txt" | tee -a "$logdir/self-test.txt"
+      echo "self-test $t: -> WRONG" | tee -a "$logdir/self-test.txt"
+      fails=$((fails + 1))
+    fi
+  done
   # mode → the scenario that must fail ("" = everything passes)
   # mode:scenario-that-must-fail[:text the summary must show]. node-never / node-exits (#772): the
   # launch fails and the summary names the cause; lock-held (LQ-WP14): it names the LOCK holder.
@@ -1170,7 +1212,7 @@ rpc_probe() { # kind label
   rc=$?
   printf '%s\n' "$out" >"$W/logs/rpc-$kind-$label.txt"
   if [ "$rc" -eq 0 ]; then
-    pass "$kind rpc [$label]: the node answers on 127.0.0.1:8545 with chain 40204 and the r1007 genesis ($(grep -c '^PASS' <<<"$out") checks; logs/rpc-$kind-$label.txt)"
+    pass "$kind rpc [$label]: the node answers on 127.0.0.1:8545 with chain 40204 and the genesis of release/network-cut.json ($(grep -c '^PASS' <<<"$out") checks; logs/rpc-$kind-$label.txt)"
   else
     fail "$kind rpc [$label]: $(grep '^FAIL' <<<"$out" | head -n 3 | paste -sd ';' -) (logs/rpc-$kind-$label.txt)"
   fi
@@ -1216,6 +1258,78 @@ run_kind() { # kind
   scenario_restart "$kind"
   quit_app "$kind" after-restart
   scenario_reap "$kind"
+  stop_session_services
+}
+
+# --------------------------------------------------------------------------------------------
+# acp (--acp): one real ACP turn per bundled agent, and one approval card nobody answers, in the
+# installed package. Nothing is added to the app: WebKitWebDriver starts it (the platform webview
+# offers automation to an app started with TAURI_WEBVIEW_AUTOMATION=true), acp-drive.py calls the
+# chat's own commands from the app's page, and the app's supervisor starts the stand-in model
+# server through its developer override CITRATE_LLAMA_SERVER_BIN. Fresh HOME; the only seeded
+# state is a placeholder model file marked verified. The app is quit as a member quits it, and
+# must leave no process and no listener, like every other leg.
+# --------------------------------------------------------------------------------------------
+run_acp() { # kind (deb)
+  local kind="$1" tag="acp-$1"
+  HOME_DIR="$W/home-$tag"; mkdir -p "$HOME_DIR"
+  start_session_services "$tag" || { fail "$tag session: could not start the private bus/keyring"; return 1; }
+  infra_tree; BASE_SOCKETS="$(listening "${INFRA_TREE[@]}")"
+  install_pkg "$kind" to || { stop_session_services; return 1; }
+  local data="$HOME_DIR/.local/share/ai.citrate.core" dir="$W/$tag" calls="$W/logs/$tag-model-calls.jsonl"
+  mkdir -p "$data/models" "$dir" &&
+    printf 'placeholder for packaged ACP acceptance; never loaded\n' >"$data/models/$K1L_ACP_MODEL_FILE" &&
+    printf '{"verified":true}\n' >"$data/models/$K1L_ACP_MODEL_FILE.status.json" &&
+    printf '#!/bin/sh\nexec python3 -I "%s" --k1l-log "%s" --k1l-side-effect "%s" "$@"\n' \
+      "$HERE/acp-model-stub.py" "$calls" "$dir/side-effect" >"$dir/llama-server" &&
+    chmod 0755 "$dir/llama-server" || { fail "$tag: could not prepare the HOME"; stop_session_services; return 1; }
+  ensure_keyring "$tag" drive || { fail "$tag: the session keyring daemon died and could not be started again"; stop_session_services; return 1; }
+  local -a envv=(HOME="$HOME_DIR" XDG_CONFIG_HOME="$HOME_DIR/.config" XDG_DATA_HOME="$HOME_DIR/.local/share"
+    XDG_CACHE_HOME="$HOME_DIR/.cache" XDG_STATE_HOME="$HOME_DIR/.local/state"
+    XDG_RUNTIME_DIR="$XRT" DBUS_SESSION_BUS_ADDRESS="unix:path=$XRT/bus" DISPLAY="$K1L_PRIVATE_DISPLAY"
+    NO_AT_BRIDGE=1 TMPDIR=/tmp TAURI_WEBVIEW_AUTOMATION=true CITRATE_LLAMA_SERVER_BIN="$dir/llama-server")
+  # shellcheck disable=SC2206 # K1L_EXTRA_ENV is a space-separated list of NAME=value
+  [ -n "$K1L_EXTRA_ENV" ] && envv+=($K1L_EXTRA_ENV)
+  "${CONFINE[@]}" env "${envv[@]}" WebKitWebDriver --host=127.0.0.1 --port="$ACP_DRIVER_PORT" </dev/null >>"$W/logs/$tag-webdriver.log" 2>&1 &
+  local drv=$!
+  local -a card=()
+  [ -z "$K1L_ACP_PERMISSION_AGENT" ] || card=(--permission-agent "$K1L_ACP_PERMISSION_AGENT" --permission-marker K1L-ACP-PERMISSION
+    --side-effect "$dir/side-effect" --no-answer-secs "$K1L_ACP_NO_ANSWER_SECS")
+  "${CONFINE[@]}" env "${envv[@]}" python3 -I "$HERE/acp-drive.py" --driver "http://127.0.0.1:$ACP_DRIVER_PORT" --app "$APP_EXE" \
+    --agents "${K1L_ACP_AGENTS// /,}" --expect-text "K1L-ACP-STUB-OK: the packaged turn reached the stand-in model." \
+    --bundle-root "$W/root-$kind" --stub-log "$calls" --out "$W/logs/$tag" --turn-timeout "$K1L_ACP_TURN_TIMEOUT" \
+    --keep-app "${card[@]}" </dev/null >"$W/logs/$tag-drive.log" 2>&1
+  local rc=$? line n_pass=0 n_fail=0
+  while IFS= read -r line; do
+    case "$line" in
+      "PASS "*) say "$line"; n_pass=$((n_pass + 1)) ;;
+      "FAIL "*) say "$line"; n_fail=$((n_fail + 1)); FAILED=1 ;;
+    esac
+  done <"$W/logs/$tag-drive.log"
+  if [ "$rc" -ne 0 ] && [ "$n_fail" -eq 0 ]; then
+    fail "$tag: the drive ended with status $rc and no verdict (logs/$tag-drive.log)"
+    tail -n 20 "$W/logs/$tag-drive.log" | sed 's/^/    | /' | tee -a "$SUMMARY"
+  fi
+  [ "$rc" -ne 0 ] || [ "$n_fail" -ne 0 ] || pass "$tag: $n_pass checks on the packaged app (record: logs/$tag/acp-record.json; the stand-in model's calls: logs/${calls##*/})"
+  [ ! -e "$dir/side-effect" ] || fail "$tag: the file an unanswered shell call would create exists"
+  # The app WebKitWebDriver started, to quit it as the other legs do.
+  local p exe; APP_PID=""
+  while read -r p exe; do
+    # No early exit: descendants would write the rest of its list into a closed pipe.
+    [ -z "$APP_PID" ] && [ "${exe% (deleted)}" = "$APP_EXE" ] && APP_PID="$p"
+  done < <(descendants "$drv")
+  if [ -z "$APP_PID" ]; then
+    fail "$tag: the app is not running at the end of the drive (logs/$tag-webdriver.log)"
+    kill -TERM "$drv" 2>/dev/null; wait_gone "$drv" 5 || kill -KILL "$drv" 2>/dev/null
+    stop_strays; stop_session_services; return 1
+  fi
+  sidecars_of "$APP_PID" >"$W/logs/sidecars-$tag.txt"
+  # The driver is the session's, not the app's, while the app is quit and the leftovers are counted.
+  INFRA_PIDS+=("$drv")
+  quit_app "$tag" after-turns || stop_strays
+  kill -TERM "$drv" 2>/dev/null; wait_gone "$drv" 5 || kill -KILL "$drv" 2>/dev/null
+  local -a keep=(); for p in "${INFRA_PIDS[@]}"; do [ "$p" = "$drv" ] || keep+=("$p"); done
+  INFRA_PIDS=("${keep[@]}")
   stop_session_services
 }
 
@@ -1590,6 +1704,7 @@ inner_main() {
     say "== $kind"
     case "$kind" in
       update-e2e) run_update_e2e || true ;;
+      acp-*) run_acp "${kind#acp-}" || true ;;
       *) run_kind "$kind" || true ;;
     esac
   done

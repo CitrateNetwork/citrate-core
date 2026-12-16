@@ -83,8 +83,10 @@ jobs:
           # Only decides whether the characterization job runs; the guard re-checks (a) and (b).
           # An L0 seam branch, or a branch with no lane (not feat/v60-*, L0-WP01o), with the label.
           seam=false
-          if { printf '%s' "$branch" | grep -Eq '^feat/v60-l0-wp(0[1-9]|10)[a-z]?-[a-z0-9][a-z0-9.-]*$' ||
-            ! printf '%s' "$branch" | grep -q '^feat/v60-'; } &&
+          # grep reads all its input (no -q): under pipefail an early exit could fail printf on the
+          # closed pipe and flip the answer (L0-WP01y, the #1823 rule).
+          if { printf '%s' "$branch" | grep -E '^feat/v60-l0-wp(0[1-9]|10)[a-z]?-[a-z0-9][a-z0-9.-]*$' >/dev/null ||
+            ! printf '%s' "$branch" | grep '^feat/v60-' >/dev/null; } &&
             jq -e 'index("seam") != null' >/dev/null <<<"$labels"; then
             seam=true
           fi

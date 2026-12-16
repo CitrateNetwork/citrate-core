@@ -73,6 +73,49 @@ describe("L4-WP03 bridge contract: sealed group history", () => {
   });
 });
 
+// L4-WP08g: a removal that is owed, and whose history it is.
+describe("L4-WP08g: conversations.historyRemoval* and conversations.historyClaim", () => {
+  it("the tauri bridge invokes the removal and claim commands with the frozen arguments", async () => {
+    const calls: Array<[string, unknown]> = [];
+    vi.resetModules();
+    vi.doMock("../tauri/invoke", () => ({
+      invoke: async (cmd: string, args: unknown) => {
+        calls.push([cmd, args]);
+        if (cmd === "groups_history_removal_settle") return true;
+        if (cmd === "groups_history_claim") return "removed_other_member";
+        return null;
+      },
+    }));
+    const { tauriConversations } = await import("../tauri/l4");
+    await expect(tauriConversations.historyRemovalBegin()).resolves.toBeUndefined();
+    await expect(tauriConversations.historyRemovalCancel()).resolves.toBeUndefined();
+    expect(await tauriConversations.historyRemovalSettle()).toBe(true);
+    expect(await tauriConversations.historyClaim("sub-1")).toBe("removed_other_member");
+    expect(calls).toEqual([
+      ["groups_history_removal_begin", undefined],
+      ["groups_history_removal_cancel", undefined],
+      ["groups_history_removal_settle", undefined],
+      ["groups_history_claim", { member: "sub-1" }],
+    ]);
+    vi.doUnmock("../tauri/invoke");
+    vi.resetModules();
+  });
+
+  it("the preview has no sealed store, so there is nothing to record or claim, and it says so", async () => {
+    const { simConversations } = await import("../sim/l4");
+    const { isUnavailable } = await import("../types");
+    const sim = simConversations({} as never);
+    for (const call of [() => sim.historyRemovalBegin(), () => sim.historyRemovalCancel(), () => sim.historyRemovalSettle(), () => sim.historyClaim("sub-1")]) {
+      const err = await call().then(
+        () => null,
+        (e: unknown) => e,
+      );
+      expect(isUnavailable(err)).toBe(true);
+      expect(String((err as Error).message)).toContain("kept for this session only");
+    }
+  });
+});
+
 // L4-WP07b: durable names through the comms daemon (citrate-comms L4-WP05 setName / setNick).
 describe("L4-WP07b: conversations.setName and conversations.setNick", () => {
   it("the tauri bridge invokes groups_set_name and groups_set_nick with the frozen arguments", async () => {
@@ -229,6 +272,26 @@ describe("L4-WP08 bridge contract: group identity link", () => {
     expect(isUnavailable(err)).toBe(true);
     expect(String((err as Error).message)).toContain("no group identity link");
     await expect(sim.commsLinkErase()).resolves.toBeUndefined();
+  });
+});
+
+describe("L4-WP08e bridge contract: the erase-failure notice", () => {
+  it("tauri_notice_invokes_the_command_and_sim_has_none", async () => {
+    const calls: Array<[string, unknown]> = [];
+    vi.resetModules();
+    vi.doMock("../tauri/invoke", () => ({
+      invoke: async (cmd: string, args: unknown) => {
+        calls.push([cmd, args]);
+        return cmd === "comms_link_erase_notice" ? "could not erase" : null;
+      },
+    }));
+    const { tauriConversations: t } = await import("../tauri/l4");
+    expect(await t.commsLinkEraseNotice()).toBe("could not erase");
+    expect(calls).toEqual([["comms_link_erase_notice", undefined]]);
+    vi.doUnmock("../tauri/invoke");
+    vi.resetModules();
+    const { simConversations } = await import("../sim/l4");
+    await expect(simConversations({} as never).commsLinkEraseNotice()).resolves.toBeNull();
   });
 });
 

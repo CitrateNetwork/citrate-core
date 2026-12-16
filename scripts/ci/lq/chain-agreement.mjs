@@ -3,28 +3,31 @@
 // author: Larry Klosowski (LQ lane, LQ-WP07; Claude Opus 5.5)
 // status: active
 //
-// LQ-WP07 (planset 2026-11-07-v060, lanes/LQ_NON_REGRESSION_GUARD.md): r1007 block-hash agreement,
+// LQ-WP07 (planset 2026-11-07-v060, lanes/LQ_NON_REGRESSION_GUARD.md): reference-network block-hash agreement,
 // the check `lq / chain-agreement` (.github/workflows/lq-chain-agreement.yml).
 //
 // Data source (Rule 7): scripts/e2e/cold-sync.py verdict.json files from a cold start of the pinned
-// runtime-deps node asset against the live r1007 network (rpc.citrate.ai and the cut's bootnodes),
+// runtime-deps node asset against the live reference network (rpc.citrate.ai and the cut's bootnodes),
 // bounded mode, anchored-prefix agreement (sync.by_number: the node's and the network's block hash
 // at height 0, every K-th height and the anchor). Pins: release/components.json (citrate-node rev,
 // via scripts/component-pins.mjs digest) and release/network-cut.json (consensus fingerprint).
 //
 //   node scripts/ci/lq/chain-agreement.mjs plan --root <dir> --arch x86_64|aarch64 --reference <base profiles.json>
-//       refuses a head whose r1007 rpcUrl, bootnodes or active profile differ from the base branch's,
+//       refuses a head whose reference rpcUrl, bootnodes, active profile, genesisProfile or that genesis
+//       profile's nodeGenesisProfiles compiledActivations differ from the base branch's,
 //       or whose node.rs launch constants are not shaped like the app's, then prints asset=, sha256=, rev=, fingerprint= lines (shape-checked) for $GITHUB_OUTPUT
 //   node scripts/ci/lq/chain-agreement.mjs wrong-genesis --root <dir> --profiles <file> [--name <p>] --out <dir>
 //       writes wrong-profile.json and wrong-book.json (the profile with its genesis flipped)
 //   node scripts/ci/lq/chain-agreement.mjs summarize --verdict <f> --negative <f> --arch <a> --rev <sha>
-//        --expect-sha256 <hex> --expect-fingerprint <0x..> --out <agreement-<arch>.json>
+//        --expect-sha256 <hex> --expect-fingerprint <0x..> --reference <base profiles.json> --out <agreement-<arch>.json>
 //   node scripts/ci/lq/chain-agreement.mjs compare --out <file> <agreement-a.json> <agreement-b.json>...
 // Exit 0 pass, 1 refused (nothing written), 2 usage.
 //
-// The r1007 identity (chain id and genesis) is a constant here, not read from the tree under test:
-// the workflow runs the base branch's copy of this file, so a PR that moves the profile or the cut
-// to another chain is refused by the rules it did not write. Honest label: a pass is "agreement to
+// The reference network (chain id and genesis) is the base branch's active profile
+// (LQ-WP22d, core#1695 item 2: genesis-2026-12, TOK1B, since the reroll), never the tree under
+// test: the workflow runs the base branch's copy of this file with the base branch's profiles.json
+// (plan and summarize --reference), so a PR that moves the profile or the cut to another chain is
+// refused by rules and data it did not write. R1007 stays as the retired network's identity. Honest label: a pass is "agreement to
 // height N" on a bounded run, never "sync complete".
 import fs from "node:fs";
 import path from "node:path";
@@ -33,6 +36,7 @@ import { fileURLToPath } from "node:url";
 // component-pins.mjs from the base branch, and only reads the head's pins as data.
 import { component, parsePins, pinnedDigest, revFor } from "../../component-pins.mjs";
 
+/** The retired r1007 network (replaced by the TOK1B genesis in 0.6.0). Not the reference: see referenceOf. */
 export const R1007 = Object.freeze({
   chainId: 40204,
   genesisHash: "0xcf68634502b4fca1e977ac8dd35aa006bb40c04208d5cd55f1c2b508bba96631",
@@ -120,22 +124,42 @@ export function checkLaunchConstants(src) {
 }
 
 /**
- * The r1007 reference (the RPC the legs compare against and the bootnodes the node peers with) is
- * the base branch's: the head's profiles.json may not move it. Otherwise a head could point both legs
- * at another network that shares r1007's chain id and genesis, and agreement there would read as
- * r1007 evidence. A change to the reference lands in its own PR, judged against the old one.
+ * The reference network (chain id, genesis, the RPC the legs compare against and the bootnodes the
+ * node peers with) is the base branch's active profile: the head's profiles.json may not move it.
+ * Otherwise a head could point both legs at another network that shares the reference's chain id and
+ * genesis, and agreement there would read as reference evidence. A change to the reference lands in
+ * its own PR, judged against the old one. A retired or malformed active profile is refused.
  */
-export function checkReference(head, trusted) {
+export function referenceOf(trusted) {
   const name = trusted?.active;
   const t = trusted?.profiles?.[name];
-  if (typeof name !== "string" || !t) refuse("the base branch's profiles.json has no active profile (fail closed)");
-  if (t.chainId !== R1007.chainId || String(t.genesisHash).toLowerCase() !== R1007.genesisHash) refuse(`the base branch's active profile ${name} is not r1007`);
+  if (typeof name !== "string" || !t || typeof t !== "object") refuse("the base branch's profiles.json has no active profile (fail closed)");
+  if (t.retired) refuse(`the base branch's active profile ${name} is retired (fail closed)`);
+  if (!Number.isInteger(t.chainId) || t.chainId <= 0) refuse(`the base branch's active profile ${name} has no chain id (fail closed)`);
+  const genesisHash = String(t.genesisHash ?? "").toLowerCase();
+  if (!HASH.test(genesisHash)) refuse(`the base branch's active profile ${name} genesis is not 0x + 64 hex (fail closed)`);
+  return { name, chainId: t.chainId, genesisHash };
+}
+
+export function checkReference(head, trusted) {
+  const { name } = referenceOf(trusted);
+  const t = trusted.profiles[name];
   if (head?.active !== name) refuse(`the head's active profile ${String(head?.active)} is not the base branch's ${name}`);
   const p = head.profiles?.[name] || {};
   if (p.rpcUrl !== t.rpcUrl) refuse(`the head's ${name} rpcUrl ${String(p.rpcUrl)} is not the base branch's ${t.rpcUrl}: change the reference endpoint in its own PR`);
   const norm = (b) => (Array.isArray(b) ? b.map(String) : []).sort();
   const hb = norm(p.bootnodes), tb = norm(t.bootnodes);
   if (!tb.length || hb.length !== tb.length || hb.some((b, i) => b !== tb[i])) refuse(`the head's ${name} bootnodes differ from the base branch's: change them in their own PR`);
+  // L0-WP01y (LQ-FU round 5): the base's cold-sync.py reads the head's genesisProfile and its
+  // nodeGenesisProfiles entry to decide where the node's validator activations come from (compiled
+  // into the genesis, or a ValidatorRegistry from the book). Both are the base branch's here.
+  const gp = t.genesisProfile;
+  if (typeof gp !== "string" || !gp) refuse(`the base branch's ${name} has no genesisProfile (fail closed)`);
+  if (p.genesisProfile !== gp) refuse(`the head's ${name} genesisProfile ${String(p.genesisProfile)} is not the base branch's ${gp}: change it in its own PR`);
+  const base = trusted.nodeGenesisProfiles?.[gp]?.compiledActivations;
+  if (typeof base !== "boolean") refuse(`the base branch's nodeGenesisProfiles.${gp}.compiledActivations is not true or false (fail closed)`);
+  const own = head.nodeGenesisProfiles?.[gp]?.compiledActivations;
+  if (own !== base) refuse(`the head's nodeGenesisProfiles.${gp}.compiledActivations ${String(own)} is not the base branch's ${base}: change it in its own PR`);
 }
 
 /** The same profile and address book with another genesis (last hex digit flipped). */
@@ -157,12 +181,14 @@ export function summarize(v, neg, o) {
   if (!REV.test(o.rev ?? "")) refuse("--rev must be the 40-hex node rev");
   if (!SHA.test(o.expectSha256 ?? "")) refuse("--expect-sha256 must be 64 hex");
   if (!FP.test(o.expectFingerprint ?? "")) refuse("--expect-fingerprint must be 0x + 32 hex");
+  const ref = o.reference;
+  if (!Number.isInteger(ref?.chainId) || !HASH.test(ref?.genesisHash ?? "")) refuse("summarize needs the reference network (the base branch's active profile)");
   const st = statusOf(v);
   const bad = MUST_OK.filter((r) => st[r] !== "ok").concat(Object.keys(st).filter((r) => st[r] === "FAIL"));
   if (v?.verdict !== "PASS" || bad.length) refuse(`the cold-sync verdict is not PASS (${v?.verdict}; rules not ok: ${[...new Set(bad)].join(", ") || "none listed"})`);
-  if (v.profile?.chainId !== R1007.chainId) refuse(`chain id ${v.profile?.chainId} is not r1007's ${R1007.chainId}`);
-  if (v.profile?.genesisHash !== R1007.genesisHash || v.node?.local_genesis !== R1007.genesisHash)
-    refuse(`block 0 ${v.node?.local_genesis} (profile ${v.profile?.genesisHash}) is not the r1007 genesis ${R1007.genesisHash}`);
+  if (v.profile?.chainId !== ref.chainId) refuse(`chain id ${v.profile?.chainId} is not the reference network's ${ref.chainId}`);
+  if (v.profile?.genesisHash !== ref.genesisHash || v.node?.local_genesis !== ref.genesisHash)
+    refuse(`block 0 ${v.node?.local_genesis} (profile ${v.profile?.genesisHash}) is not the reference genesis ${ref.genesisHash}`);
   if (v.node?.sha256 !== o.expectSha256) refuse(`node bytes sha256 ${v.node?.sha256} are not the pinned ${o.expectSha256} (a dirty or other binary)`);
   if (v.node?.consensus_fingerprint !== o.expectFingerprint) refuse(`node consensus fingerprint ${v.node?.consensus_fingerprint} is not the expected ${o.expectFingerprint}`);
   const by = v.sync?.by_number;
@@ -174,24 +200,24 @@ export function summarize(v, neg, o) {
     if (!HASH.test(s.node ?? "") || s.node !== s.network) refuse(`height ${s.height}: node ${s.node}, network ${s.network}`);
     prev = s.height;
   }
-  if (by[0].height !== 0 || by[0].node !== R1007.genesisHash) refuse("the first sampled height is not block 0 at the r1007 genesis");
+  if (by[0].height !== 0 || by[0].node !== ref.genesisHash) refuse("the first sampled height is not block 0 at the reference genesis");
   const anchor = v.sync.anchor;
   if (!anchor || anchor.height !== prev || anchor.hash !== by.at(-1).node) refuse("the last sampled height is not the agreement anchor");
   if (anchor.height < MIN_HEIGHT) refuse(`agreement anchor ${anchor.height} is below ${MIN_HEIGHT} blocks (run bounded to at least ${MIN_HEIGHT})`);
   const ns = statusOf(neg);
   if (neg?.verdict !== "FAIL" || ns.endpoint_identity !== "FAIL" || ns.local_genesis !== "FAIL" || ns.reaches_target !== "skip")
     refuse("the wrong genesis case was not refused by both the endpoint and the node");
-  // A refusal counts only as an observed mismatch: both sides served block 0, it is r1007's, and the
+  // A refusal counts only as an observed mismatch: both sides served block 0, it is the reference's, and the
   // (altered) profile genesis is not. A transport error or a node that exited is no evidence.
   const detail = (rule) => String((neg.rules || []).find((r) => r?.rule === rule)?.detail ?? "");
   const seen = [
     detail("endpoint_identity").match(/ block 0 is (0x[0-9a-f]{64}), the profile genesis is (0x[0-9a-f]{64})$/),
     detail("local_genesis").match(/^the node's block 0 is (0x[0-9a-f]{64}), the profile genesis is (0x[0-9a-f]{64}):/),
   ];
-  if (!seen.every((m) => m && m[1] === R1007.genesisHash && m[2] !== R1007.genesisHash))
+  if (!seen.every((m) => m && m[1] === ref.genesisHash && m[2] !== ref.genesisHash))
     refuse("the wrong genesis case was not refused by both the endpoint and the node (no observed block-0 mismatch: an unreachable endpoint or a node that exited is not a refusal)");
   return {
-    version: 1, tool: "lq chain-agreement", arch: o.arch, rev: o.rev, chainId: R1007.chainId, genesisHash: R1007.genesisHash,
+    version: 1, tool: "lq chain-agreement", arch: o.arch, rev: o.rev, chainId: ref.chainId, genesisHash: ref.genesisHash,
     consensusFingerprint: o.expectFingerprint, node_sha256: o.expectSha256, height: anchor.height,
     label: `agreement to height ${anchor.height}`, sampled: by.map((s) => ({ height: s.height, hash: s.node })),
     negative: "wrong genesis refused (endpoint and node)", ...(o.run ? { run: o.run } : {}),
@@ -250,8 +276,10 @@ function main(argv) {
     wrongGenesis(path.resolve(o.root || "."), o.profiles, o.name || null, o.out);
   } else if (cmd === "summarize") {
     if (!o.verdict || !o.out) throw new UsageError("summarize needs --verdict and --out");
+    if (!o.reference) throw new UsageError("summarize needs --reference <the base branch's src-tauri/network/profiles.json>");
+    const reference = referenceOf(readJson(o.reference));
     const neg = o.negative && fs.existsSync(o.negative) ? readJson(o.negative) : null;
-    write(o.out, summarize(readJson(o.verdict), neg, { arch: o.arch, rev: o.rev, expectSha256: o["expect-sha256"], expectFingerprint: o["expect-fingerprint"], run: o.run }));
+    write(o.out, summarize(readJson(o.verdict), neg, { arch: o.arch, rev: o.rev, expectSha256: o["expect-sha256"], expectFingerprint: o["expect-fingerprint"], run: o.run, reference }));
   } else if (cmd === "compare") {
     if (!o.out || o._.length === 0) throw new UsageError("compare needs --out and the summaries");
     write(o.out, compare(o._.map(readJson)));

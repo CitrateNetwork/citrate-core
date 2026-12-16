@@ -142,7 +142,9 @@ impl ProxyError {
             ProxyError::Egress(_) => "egress_refused",
             ProxyError::Refused(Refusal::Halted(_)) => "halted",
             ProxyError::Refused(Refusal::PriceUnknown) => "price_unknown",
-            ProxyError::Refused(Refusal::CapExceeded { .. }) => "cap_exceeded",
+            ProxyError::Refused(Refusal::CapExceeded { .. } | Refusal::ImageCapExceeded { .. }) => {
+                "cap_exceeded"
+            }
             ProxyError::LogUnavailable(_) => "log_unavailable",
             ProxyError::Provider(ProviderError::Unauthorized) => "key_rejected",
             ProxyError::Provider(ProviderError::RateLimited) => "rate_limited",
@@ -276,9 +278,22 @@ pub struct ProxyGrant {
 pub(crate) enum RouteScope {
     /// A vendor, the gateway or a confirmed custom endpoint, with the member's key.
     Cloud,
-    /// A local model server, with no key: only for an agent the ACP host spawned.
+    /// A local model server, for an agent the ACP host spawned. No stored key is read for it: a
+    /// member's endpoint is called with none, and Core's own server with the key Core gave it
+    /// when it started it ([`CoreLlamaLive`]).
     LocalAgent(LocalSource),
 }
+
+/// Core's own llama-server while it runs: its loopback port and the per-session key Core started
+/// it with (`serve::LlamaServerManager::live_key`). The key is Core's own state: it is in no file
+/// and no keychain, the agent never holds it, and the proxy sends it only to that port.
+pub(crate) struct CoreLlamaLive {
+    pub port: u16,
+    pub key: zeroize::Zeroizing<String>,
+}
+
+/// Answers [`CoreLlamaLive`] at each call, or `None` while the server is not running.
+pub(crate) type CoreLlamaSource = Arc<dyn Fn() -> Option<CoreLlamaLive> + Send + Sync>;
 
 /// The local server a `LocalAgent` route targets. Resolved again at every call, so an endpoint the
 /// member removes or edits, or a port Core takes over, stops the route.
@@ -366,6 +381,8 @@ pub struct ModelProxy {
     inner: Mutex<Inner>,
     routes: Mutex<HashMap<[u8; 32], RouteEntry>>,
     port: std::sync::atomic::AtomicU16,
+    /// Where Core's own llama-server is, asked at every call on a `LocalSource::CoreLlama` route.
+    core_llama: Mutex<Option<CoreLlamaSource>>,
 }
 
 /// A call that passed the guard and has its begin record written.
@@ -434,6 +451,7 @@ impl ModelProxy {
             inner: Mutex::new(Inner { guard, log }),
             routes: Mutex::new(HashMap::new()),
             port: std::sync::atomic::AtomicU16::new(0),
+            core_llama: Mutex::new(None),
         }
     }
 
@@ -803,17 +821,33 @@ impl ModelProxy {
         result
     }
 
-    /// One logged vendor operation core composes itself (a fixed-path media request, a Cognition
-    /// delegation step): the same steps as [`Self::call`] (egress, the guard's unmetered check,
-    /// begin record written before anything is sent, the key read last, end record written before
-    /// the result is returned), with no token reservation (`GuardBook::admit_unmetered`). `model_is_members` marks a model the member chose in a
-    /// setting (it does not trip the unknown-model halt).
+    /// One logged vendor operation core composes itself (a Cognition delegation step): the same
+    /// steps as [`Self::call`] (egress, the guard's unmetered check, begin record written before
+    /// anything is sent, the key read last, end record written before the result is returned),
+    /// with no token reservation (`GuardBook::admit_unmetered`). `model_is_members` marks a model
+    /// the member chose in a setting (it does not trip the unknown-model halt).
     pub(crate) fn logged_op<T>(
         &self,
         provider: &ProviderId,
         model: &str,
         session_id: &str,
         model_is_members: bool,
+        op: impl FnOnce(&ProviderCtx<'_>) -> Result<T, ProviderError>,
+    ) -> Result<T, ProxyError> {
+        self.logged_op_counted(provider, model, session_id, model_is_members, None, op)
+    }
+
+    /// [`Self::logged_op`], and with `images: Some(n)` an image post of `n` images: the guard checks
+    /// the daily and monthly currency caps with each image at its estimate
+    /// (`GuardBook::admit_image`), and the begin record reserves that amount, which stays counted
+    /// (an image reply reports no token usage to settle it).
+    fn logged_op_counted<T>(
+        &self,
+        provider: &ProviderId,
+        model: &str,
+        session_id: &str,
+        model_is_members: bool,
+        images: Option<u64>,
         op: impl FnOnce(&ProviderCtx<'_>) -> Result<T, ProviderError>,
     ) -> Result<T, ProxyError> {
         if model.is_empty() || model.len() > 200 || !valid_label(session_id, 128) {
@@ -842,17 +876,31 @@ impl ModelProxy {
                 reserve_out: 0,
                 price: None,
             };
-            if let Err(refusal) = guard.admit_unmetered(&plan, &known, now) {
-                let err = ProxyError::Refused(refusal);
-                let mut r = Self::record_for(Kind::Refused, &call_id, &route, &endpoint, now);
-                r.outcome = Some(err.outcome().into());
-                let _ = log.append(r);
-                let _ = crate::provider_guard::save(&self.dir, guard);
-                return Err(err);
-            }
+            let admitted = match images {
+                None => guard.admit_unmetered(&plan, &known, now).map(|()| None),
+                Some(n) => {
+                    log.check_clock(now).map_err(ProxyError::LogUnavailable)?;
+                    let (today, month) = log.period_use(&plan.provider, now);
+                    guard
+                        .admit_image(&plan, &known, n, today, month, now)
+                        .map(Some)
+                }
+            };
+            let reserved = match admitted {
+                Ok(reserved) => reserved,
+                Err(refusal) => {
+                    let err = ProxyError::Refused(refusal);
+                    let mut r = Self::record_for(Kind::Refused, &call_id, &route, &endpoint, now);
+                    r.outcome = Some(err.outcome().into());
+                    let _ = log.append(r);
+                    let _ = crate::provider_guard::save(&self.dir, guard);
+                    return Err(err);
+                }
+            };
             let mut r = Self::record_for(Kind::Begin, &call_id, &route, &endpoint, now);
             r.reserve_in = Some(0);
             r.reserve_out = Some(0);
+            r.reserve_micros = reserved;
             log.append(r).map_err(ProxyError::LogUnavailable)?;
             plan
         };
@@ -1079,7 +1127,9 @@ impl ModelProxy {
     }
 
     /// One fixed-path JSON POST core composes itself (a remote image, `/images/generations`),
-    /// through [`Self::logged_op`]. Returns the answer body.
+    /// through the logged-op steps. Every such post is an image post: its `n` images (1 when absent)
+    /// are checked against the daily and monthly spend caps before anything is sent, and counted
+    /// toward them. Returns the answer body.
     pub(crate) fn post_fixed(
         &self,
         id: &ProviderId,
@@ -1088,7 +1138,11 @@ impl ModelProxy {
         path: &'static str,
         body: &serde_json::Value,
     ) -> Result<String, ProxyError> {
-        self.logged_op(id, model, session_id, true, |ctx| {
+        let images = body
+            .get("n")
+            .and_then(serde_json::Value::as_u64)
+            .unwrap_or(1);
+        self.logged_op_counted(id, model, session_id, true, Some(images), |ctx| {
             let resp = ctx.send(crate::model_provider::OutboundRequest {
                 method: crate::model_provider::Method::Post,
                 path: path.to_string(),
@@ -1380,6 +1434,24 @@ impl ModelProxy {
 
     pub fn port(&self) -> u16 {
         self.port.load(std::sync::atomic::Ordering::SeqCst)
+    }
+
+    /// Tells the proxy how to ask for Core's own llama-server (set by whoever mints a
+    /// `LocalSource::CoreLlama` route, from the app's serve state).
+    pub(crate) fn set_core_llama(&self, source: CoreLlamaSource) {
+        *self.core_llama.lock().unwrap_or_else(|e| e.into_inner()) = Some(source);
+    }
+
+    /// Core's own llama-server right now: `None` when it is not running, or nothing has said
+    /// where it is. Asked at every call, so a server stopped since the route was minted is not
+    /// called and its key is not sent to whatever holds its port.
+    pub(crate) fn core_llama(&self) -> Option<CoreLlamaLive> {
+        let source = self
+            .core_llama
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .clone();
+        source.and_then(|f| f())
     }
 
     /// Mint a bearer bound to one provider, model and session. In-process only: no command

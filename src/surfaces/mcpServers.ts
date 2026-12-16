@@ -31,6 +31,9 @@ export interface McpServerView {
   allowWriteTools: boolean;
   enabled: boolean;
   needsReview: boolean;
+  /** L0-WP09p: the server signs in (core `ServerView.signs_in`): core's agent gateway checks it
+   *  and carries it to the agent, and the Hermes sidecar is never handed it. */
+  signsIn?: boolean;
 }
 
 export interface McpFieldError {
@@ -53,6 +56,10 @@ export interface McpProbeTool {
   trust: string;
   offered: boolean;
   skipReason: string | null;
+  /** A server that signs in: the server's title for the tool, cleaned and cut by core. */
+  title?: string | null;
+  /** A server that signs in: the input schema an agent is given for the tool, as JSON text. */
+  inputSchema?: string | null;
 }
 
 export interface McpProbeReport {

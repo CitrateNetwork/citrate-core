@@ -967,12 +967,16 @@ describe("workflow wiring (tripwires)", () => {
     expect(job).toMatch(/fails closed/);
     // The merge base's script judges once it exists there, so a PR's edit to the rules applies from
     // the next PR on. PR code still runs in the measuring steps; review is the control there.
-    expect(job).toMatch(/git show "\$base:scripts\/ci\/lq\/ratchet\.mjs" > "\$RUNNER_TEMP\/ratchet\.mjs"/);
+    // The base's copy is staged with what it imports (lq-compare-workflow.test.mjs runs the lines).
+    expect(job).toContain('git show "$base:scripts/ci/lq/$f" > "$stage/$f"');
+    expect(job).toContain("stage_base ratchet.mjs");
+    expect(job).toContain('echo "LQ_SCRIPT=$stage/ratchet.mjs" >> "$GITHUB_ENV"');
     expect(job).toMatch(/node "\$LQ_SCRIPT" compare/);
   });
   it("the merge base's script judges only once it has compare (LQ-WP01's measure-only script cannot refuse every PR)", () => {
     const job = wf.slice(wf.indexOf("\n  ratchet:"), wf.indexOf("\n  record:"));
-    expect(job).toMatch(/git show "\$base:scripts\/ci\/lq\/ratchet\.mjs" 2>\/dev\/null \| grep -q '\^export function compare\('/);
+    // grep reads the whole blob (no -q), so the choice is the same on every run (LQ-WP22c).
+    expect(job).toMatch(/git show "\$base:scripts\/ci\/lq\/ratchet\.mjs" 2>\/dev\/null \| grep '\^export function compare\(' >\/dev\/null; then/);
     expect(fs.readFileSync(SCRIPT, "utf8")).toMatch(/^export function compare\(/m);
   });
   it("merge_group and push runs find the PRs by the queue branch and by squash or merge-commit subjects", () => {

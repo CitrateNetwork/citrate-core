@@ -38,6 +38,7 @@ import { contextRows, contextSummary } from "../agent/hermesContext";
 import { datasetAttachment, groupAttachment, journalAttachment, matchAttachments, mentionAt, MAX_ATTACHMENTS, type ChatAttachment } from "../agent/chatAttachments";
 import { AddFilesButton, MediaTray, useMediaIntake } from "./MediaTray";
 import { MediaChip } from "./MediaChip";
+import { MediaInlineList } from "./MediaChipInline";
 import { ChatCommandBar, chatCommands, exactCommand, slashMatches, type ChatCommand } from "./ChatCommandBar";
 import { failureCopy, hermesDownCopy, type FailureAction } from "../agent/chatFailure";
 import { stepAnnouncement } from "../agent/runTimeline";
@@ -720,7 +721,9 @@ export function AgentChat({ store, s, identitySlot, hicSlot }: { store: Store; s
             {m.run && <RunTimeline run={m.run} onStop={m.run.outcome === null ? () => store.stopAgentTurn() : undefined} />}
             {!(m.run && m.streaming && m.text === "") && <div
               data-testid={m.brief ? "brief-card" : undefined}
-              className={m.who === "You" ? "chat-bubble-you" : undefined}
+              // 0.6.2 L4-WP13b: the reply sits in its own bubble too, while streaming and when final.
+              // A turn with nothing to show (a failure with no text) draws no empty bubble.
+              className={m.who === "You" ? "chat-bubble-you" : m.text !== "" || m.streaming || !!m.media?.length || !!m.attachments?.length ? "chat-bubble-agent" : undefined}
               style={{ fontSize: 13.5, lineHeight: 1.6, color: "var(--tx-1)", overflowWrap: "anywhere", ...(m.brief ? { border: "1px solid var(--line-2)", borderRadius: 8, padding: "10px 12px", background: "var(--srf-1)" } : {}) }}
             >
               {/* HUP-S0.4: agent replies render as markdown while streaming too (no reflow jump at the
@@ -737,6 +740,7 @@ export function AgentChat({ store, s, identitySlot, hicSlot }: { store: Store; s
                   ))}
                 </span>
               )}
+              {m.media && <MediaInlineList media={m.media} /* L4-WP18i: images and video, inline */ />}
               {m.attachments && m.attachments.length > 0 && (
                 <span data-testid="msg-attachments" style={{ display: "flex", gap: 6, flexWrap: "wrap", marginTop: 4 }}>
                   {m.attachments.map((a) => (
@@ -985,7 +989,7 @@ export function AgentChat({ store, s, identitySlot, hicSlot }: { store: Store; s
         </div>
       )}
       <div data-testid="chat-composer" style={{ display: "flex", flexDirection: "column", gap: 8, padding: "12px 16px", borderTop: "1px solid var(--line-1)", flexShrink: 0 }}>
-        <MediaTray items={media.items} busy={media.busy} dragging={media.dragging} model={activeModel.label} caps={null} load={loadBlob} onRemove={media.remove} />
+        <MediaTray items={media.items} busy={media.busy} dragging={media.dragging} model={activeModel.label} caps={null} load={loadBlob} onRemove={media.remove} evicted={media.evicted} />
         {attached.length > 0 && (
           <div data-testid="composer-attachments" style={{ display: "flex", gap: 6, flexWrap: "wrap" }}>
             {attached.map((a) => (
