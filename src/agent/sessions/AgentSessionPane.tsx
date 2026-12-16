@@ -116,7 +116,11 @@ export function AgentSessionPane({ session, active }: { session: AgentSession; a
           ) : m.role === "agent" ? (
             <div key={m.id} className="chat-msg-agent" style={{ display: "flex", flexDirection: "column", gap: 2 }}>
               <span style={{ fontSize: 12, fontWeight: 600, color: "var(--tx-2)" }}>{session.title}</span>
-              {m.text ? <Markdown text={m.text} /> : <span style={{ fontSize: 12, color: "var(--tx-3)" }}>Working…</span>}
+              {/* 0.6.2 L4-WP13b (owner: input and output in bubbles): the reply sits in the agent
+                  bubble, as in the main chat, while working and when final; the name stays above it. */}
+              <div className="chat-bubble-agent" style={{ fontSize: 13.5, lineHeight: 1.6, color: "var(--tx-1)", overflowWrap: "anywhere" }}>
+                {m.text ? <Markdown text={m.text} /> : <span style={{ fontSize: 12, color: "var(--tx-3)" }}>Working…</span>}
+              </div>
             </div>
           ) : (
             <div key={m.id} data-role="activity" style={{ fontSize: 12, color: "var(--tx-3)" }}>
