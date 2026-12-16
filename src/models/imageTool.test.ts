@@ -150,4 +150,61 @@ describe("L5 lane tool record (L5-WP08b)", () => {
     expect(L5_TOOLS.labels.image_generate).toBe("Made an image");
     expect(L5_TOOLS.handle("memory_search", {}, {})).toBeUndefined();
   });
+
+  // L5-WP08n (0.6.2 MEDIA): the sealed copy core keeps is attached to the reply, and the tool only
+  // says "shown in the chat" when it was.
+  const sealed = { blobId: "0123456789abcdef0123456789abcdef", sha256: "ab".repeat(32), bytes: 42 };
+
+  it("a sealed copy is attached to the reply as generated media", async () => {
+    const { d } = deps(opts([route("local", true)]));
+    const attached: unknown[] = [];
+    const out = await runImageGenerate({ prompt: "a lemon" }, {
+      ...d,
+      generate: async (req) => ({ ...result(req), ...sealed }),
+      attachMedia: (a) => attached.push(a),
+    });
+    expect(attached).toEqual([
+      {
+        id: "gen-0123456789abcdef0123456789abcdef",
+        kind: "image",
+        mime: "image/png",
+        name: "Generated image 1024x1024.png",
+        bytes: 42,
+        sha256: "ab".repeat(32),
+        blobId: "0123456789abcdef0123456789abcdef",
+        source: "generated",
+      },
+    ]);
+    expect(out.ok && out.shown).toMatch(/^Shown in the chat\. No charge/);
+  });
+
+  it("with no way to attach, or no sealed copy, it never claims the image is shown", async () => {
+    const { d } = deps(opts([route("local", true)]));
+    const noCtx = await runImageGenerate({ prompt: "a lemon" }, { ...d, generate: async (req) => ({ ...result(req), ...sealed }) });
+    expect(noCtx.ok && noCtx.shown).toMatch(/^Saved in the member's folder\./);
+    expect(noCtx.ok && noCtx.shown).not.toMatch(/Shown in the chat/);
+
+    const attached: unknown[] = [];
+    const noCopy = await runImageGenerate({ prompt: "a lemon" }, {
+      ...d,
+      generate: async (req) => ({ ...result(req), keptError: "the keychain is not reachable; media stays closed" }),
+      attachMedia: (a) => attached.push(a),
+    });
+    expect(attached).toEqual([]);
+    expect(noCopy.ok && noCopy.shown).toContain("not shown in the chat (the keychain is not reachable; media stays closed)");
+  });
+
+  it("an attach that throws does not fail the tool: the image was made and saved", async () => {
+    const { d } = deps(opts([route("local", true)]));
+    const out = await runImageGenerate({ prompt: "a lemon" }, {
+      ...d,
+      generate: async (req) => ({ ...result(req), ...sealed }),
+      attachMedia: () => {
+        throw new Error("no reply message");
+      },
+    });
+    expect(out.ok).toBe(true);
+    expect(out.ok && out.shown).toContain("not shown in the chat (no reply message)");
+  });
 });
+

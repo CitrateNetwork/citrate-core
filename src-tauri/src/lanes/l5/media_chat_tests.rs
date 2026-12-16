@@ -165,3 +165,151 @@ fn provider_route_respects_local_only() {
         assert!(!src.contains(banned), "{banned} in media_chat.rs");
     }
 }
+
+// ---------------------------------------------------------------------------------------------
+// L5-WP08n (0.6.2 MEDIA): every image made for the chat is also sealed into the media store
+// (`lanes::l4::media_intake`: ML-KEM-768-wrapped AES-256-GCM per file), so the reply can show it
+// from the sealed copy and it follows the chat's retention. The copy in the granted folder stays
+// as the member asked.
+// ---------------------------------------------------------------------------------------------
+
+use crate::custody::{CustodyError, Keyring};
+use crate::lanes::l4::media_intake::{MediaRef, MediaStore};
+
+#[derive(Default)]
+struct MemKeyring(std::sync::Mutex<std::collections::HashMap<String, Vec<u8>>>);
+
+impl Keyring for MemKeyring {
+    fn get(&self, a: &str) -> std::result::Result<Option<Vec<u8>>, CustodyError> {
+        Ok(self.0.lock().unwrap().get(a).cloned())
+    }
+    fn set(&self, a: &str, s: &[u8]) -> std::result::Result<(), CustodyError> {
+        self.0.lock().unwrap().insert(a.to_string(), s.to_vec());
+        Ok(())
+    }
+    fn delete(&self, a: &str) -> std::result::Result<(), CustodyError> {
+        self.0.lock().unwrap().remove(a);
+        Ok(())
+    }
+}
+
+struct DeadKeyring;
+
+impl Keyring for DeadKeyring {
+    fn get(&self, _a: &str) -> std::result::Result<Option<Vec<u8>>, CustodyError> {
+        Err(CustodyError::KeyringUnavailable)
+    }
+    fn set(&self, _a: &str, _s: &[u8]) -> std::result::Result<(), CustodyError> {
+        Err(CustodyError::KeyringUnavailable)
+    }
+    fn delete(&self, _a: &str) -> std::result::Result<(), CustodyError> {
+        Err(CustodyError::KeyringUnavailable)
+    }
+}
+
+fn media_tmp(tag: &str) -> std::path::PathBuf {
+    let d = std::env::temp_dir().join(format!(
+        "citrate-l5-wp08n-{tag}-{}-{:?}",
+        std::process::id(),
+        std::thread::current().id()
+    ));
+    let _ = std::fs::remove_dir_all(&d);
+    d
+}
+
+#[test]
+fn a_generated_image_is_sealed_and_opens_to_the_same_bytes() {
+    let dir = media_tmp("seal");
+    let kr = MemKeyring::default();
+    let store = MediaStore::new(&dir, &kr);
+    let bytes = png(512, 512);
+    let copy = seal_copy(&store, None, &item(), Some(&bytes)).expect("sealed");
+    assert_eq!(copy.bytes, bytes.len() as u64);
+    assert!(!copy.by_reference);
+    assert_eq!(&store.get(&copy.blob_id).expect("opens")[..], &bytes[..]);
+    // Sealed on disk: the PNG signature is not in any file of the store.
+    for e in std::fs::read_dir(&dir).unwrap().flatten() {
+        let raw = std::fs::read(e.path()).unwrap();
+        assert!(
+            !raw.windows(4).any(|w| w == b"IHDR"),
+            "{:?} holds plaintext",
+            e.path()
+        );
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn the_copy_is_refused_honestly_and_the_image_is_still_returned() {
+    let dir = media_tmp("refuse");
+    let kr = MemKeyring::default();
+    let store = MediaStore::new(&dir, &kr);
+    let off = seal_copy(&store, Some("off"), &item(), Some(&png(1, 1))).unwrap_err();
+    assert!(off.contains("CITRATE_MEDIA_INTAKE"), "{off}");
+    let unread = seal_copy(&store, None, &item(), None).unwrap_err();
+    assert!(unread.contains("could not be read"), "{unread}");
+    let dead = DeadKeyring;
+    let closed = seal_copy(
+        &MediaStore::new(&dir, &dead),
+        None,
+        &item(),
+        Some(&png(1, 1)),
+    )
+    .unwrap_err();
+    assert!(closed.contains("keychain"), "{closed}");
+
+    let r = with_copy(chat_result(&item(), Some((1, 1))), Err(closed.clone()));
+    assert_eq!(r.blob_id, None);
+    assert_eq!(r.kept_error.as_deref(), Some(closed.as_str()));
+    assert_eq!(
+        r.gallery_id, "m1-abcd",
+        "the image itself is still reported"
+    );
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn the_result_carries_the_sealed_copy_and_keeps_the_frozen_shape_without_one() {
+    let plain = serde_json::to_value(chat_result(&item(), None)).unwrap();
+    for k in ["blobId", "sha256", "bytes", "keptError"] {
+        assert!(
+            plain.get(k).is_none(),
+            "{k} must be absent with no copy: {plain}"
+        );
+    }
+    let copy = MediaRef {
+        blob_id: "0123456789abcdef0123456789abcdef".into(),
+        sha256: "ab".repeat(32),
+        bytes: 42,
+        by_reference: false,
+    };
+    let r = with_copy(chat_result(&item(), None), Ok(copy));
+    let v = serde_json::to_value(&r).unwrap();
+    assert_eq!(v["blobId"], "0123456789abcdef0123456789abcdef");
+    assert_eq!(v["sha256"], "ab".repeat(32));
+    assert_eq!(v["bytes"], 42);
+    assert!(v.get("keptError").is_none());
+}
+
+#[test]
+fn tripwire_the_command_seals_the_saved_bytes_before_it_answers() {
+    let src = include_str!("media_chat.rs");
+    let cmd = &src[src
+        .find("pub async fn media_generate_for_chat(")
+        .expect("command")..];
+    let read = cmd
+        .find("read_gallery_file(")
+        .expect("reads the saved file");
+    let seal = cmd.find("seal_copy(").expect("seals a copy");
+    let answer = cmd.find("with_copy(").expect("puts the copy in the result");
+    let emit = cmd.find("\"media://generated\"").expect("emits");
+    assert!(read < seal && seal < answer && answer < emit);
+    assert!(
+        cmd.contains("media_intake::media_dir(&app)"),
+        "the store's own folder"
+    );
+    assert!(
+        cmd.contains("media_intake::FLAG"),
+        "the store's flag is honoured"
+    );
+}
