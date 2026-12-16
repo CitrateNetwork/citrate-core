@@ -126,6 +126,21 @@ fn an_existing_workspace_folder_is_granted_as_it_is() {
 }
 
 #[test]
+fn an_existing_folder_others_can_write_is_offered_not_granted() {
+    for mode in [0o775, 0o757, 0o777] {
+        let f = fx();
+        let ws = f.home.join(WORKSPACE_DIR_NAME);
+        std::fs::create_dir(&ws).expect("mkdir");
+        std::fs::set_permissions(&ws, std::fs::Permissions::from_mode(mode)).expect("chmod");
+        let out = ensure_workspace(&f.home, &f.store, Install::Fresh, |_| Ok(()), no_push);
+        assert_eq!(out, Ok(WorkspaceOutcome::Offered), "{mode:o}");
+        assert!(live_grants(&f.store).is_empty(), "{mode:o}");
+        let kept = std::fs::metadata(&ws).expect("meta").permissions().mode() & 0o777;
+        assert_eq!(kept, mode, "the member's folder is not changed");
+    }
+}
+
+#[test]
 fn grant_recorded_in_hic_outbox() {
     let f = fx();
     let seen = Mutex::new(Vec::new());

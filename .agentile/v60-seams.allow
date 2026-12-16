@@ -21,6 +21,14 @@
 #   - one malformed row fails the guard for every seam PR, so keep the file clean.
 # Each WP's block names the lane-file section it comes from (lanes/L0_INTEGRATION_SEAMS.md 5).
 
+# L0-WP01y (0.6.2 triage, LQ follow-up): every workflow pipe ends in a reader that takes all its
+# input (judge-staging's rule widened from lq-*.yml to every workflow, for lane-guard.yml and
+# release.yml), and lq / chain-agreement's plan refuses a head that moves the reference genesis
+# profile or its compiledActivations (LQ-FU round 5, the plan half of #1827).
+l0-wp01y scripts/ci/lq/judge-staging.test.mjs
+l0-wp01y scripts/ci/lq/chain-agreement.mjs
+l0-wp01y scripts/ci/lq/chain-agreement.test.mjs
+
 # L0-WP03 per-lane Rust command registration (lanes/L0_INTEGRATION_SEAMS.md 5, L0-WP03 step 3):
 # structural tests in other lanes' files that read the generate_handler! list from lib.rs move to
 # commands::registry_source(). Test-only edits; each migrated test keeps its mutation proof.
@@ -704,10 +712,6 @@ pr-1778 scripts/ci/linux-native-acceptance/acp-drive.py
 pr-1778 scripts/ci/linux-native-acceptance/acp-model-stub.py
 pr-1778 scripts/ci/linux-native-acceptance/acp.test.mjs
 
-# L0-WP01y (0.6.2 triage, LQ follow-up): every workflow pipe ends in a reader that takes all its
-# input (judge-staging's rule widened from lq-*.yml to every workflow, for lane-guard.yml and
-# release.yml), and lq / chain-agreement's plan refuses a head that moves the reference genesis
-# profile or its compiledActivations (LQ-FU round 5, the plan half of #1827).
-l0-wp01y scripts/ci/lq/judge-staging.test.mjs
-l0-wp01y scripts/ci/lq/chain-agreement.mjs
-l0-wp01y scripts/ci/lq/chain-agreement.test.mjs
+# L0-WP10g (core #1822, stacked on L0-WP10f): "Read replies aloud" in Settings says why when no
+# speech engine works. Settings.tsx is L3's: it passes L5's engine reason to the picker (two lines).
+l0-wp10g src/surfaces/Settings.tsx

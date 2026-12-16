@@ -1,7 +1,7 @@
 // L1 bridge impl, TAURI: `bridge.acp` in the desktop app (src/bridge/lanes/l1.ts). Each member
 // L1 adds here invokes one registered L1 command (src-tauri/src/commands/l1.rs) through
 // `./invoke`.
-import type { AcpDomain, ApprovalCardOpen, AcpSessionClosed, ConnectorReadSwitch, AcpSessionEvent, AcpSessionOpened, AgentHomeStatus, AgentRuntimeInfo, ServingWindow } from "../lanes/l1";
+import type { AcpDomain, ApprovalCardOpen, AcpSessionClosed, ConnectorReadSwitch, AcpSessionEvent, AcpSessionOpened, AgentHomeStatus, AgentRuntimeInfo, ServingWindow, WorkspaceStatus } from "../lanes/l1";
 import { listen } from "@tauri-apps/api/event";
 import { invoke } from "./invoke";
 
@@ -22,6 +22,9 @@ export const tauriAcp: AcpDomain = {
     // The persona travels as for a plain open (HUP-S3.3); core checks the history and its parents.
     const extra = persona ? ("persona" in persona ? { persona: persona.persona } : { customPersona: persona.customPersona }) : {};
     return invoke<string>(cloud ? "hermes_session_open_cloud" : "hermes_session_open", { systemPrompt, toolsJson, ...extra, history, branchOf });
+  },
+  workspaceStatus() {
+    return invoke<WorkspaceStatus>("workspace_default_status");
   },
   servingWindow() {
     return invoke<ServingWindow>("hermes_serving_window");
