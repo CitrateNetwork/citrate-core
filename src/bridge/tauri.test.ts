@@ -339,7 +339,7 @@ vi.mock("@tauri-apps/api/core", () => ({
 }));
 
 import { createTauriBridge } from "./tauri";
-import { isUnavailable } from "./types";
+import { AuthRefreshFailed, authRefreshFailure, isUnavailable } from "./types";
 
 describe("tauri adapter — config round-trip proof (A1.4, frontend half)", () => {
   beforeEach(() => {
@@ -489,6 +489,47 @@ describe("tauri adapter — auth domain invokes real OIDC commands (A3.3)", () =
       expect(Object.keys(st)).not.toContain("refresh_token");
       expect(JSON.stringify(st)).not.toContain("token");
     }
+  });
+
+  // L0-WP29 (core#1754): auth_refresh rejects with { kind, message }. The adapter turns it into an
+  // AuthRefreshFailed so callers branch on the kind; anything else is rethrown unchanged.
+  it("refresh_rejects_with_the_kind_core_gave_and_its_message", async () => {
+    const bridge = createTauriBridge();
+    for (const kind of ["refused", "transient", "locked", "notSignedIn", "invalid"] as const) {
+      invokeMock.mockRejectedValueOnce({ kind, message: `auth: ${kind} text` });
+      const err = await bridge.auth.refresh().then(
+        () => null,
+        (e: unknown) => e,
+      );
+      expect(err).toBeInstanceOf(AuthRefreshFailed);
+      expect((err as AuthRefreshFailed).kind).toBe(kind);
+      expect((err as AuthRefreshFailed).message).toBe(`auth: ${kind} text`);
+    }
+    expect(invokeMock).toHaveBeenCalledWith("auth_refresh", undefined);
+  });
+
+  it("refresh_rethrows_an_error_without_a_known_kind_unchanged", async () => {
+    const bridge = createTauriBridge();
+    const plain = "auth: could not reach the authority";
+    const timeout = new Error("invoke timed out");
+    const unknownKind = { kind: "somethingElse", message: "x" };
+    for (const raw of [plain, timeout, unknownKind, null]) {
+      invokeMock.mockRejectedValueOnce(raw);
+      const err = await bridge.auth.refresh().then(
+        () => "resolved",
+        (e: unknown) => e,
+      );
+      expect(err).toBe(raw);
+      expect(err).not.toBeInstanceOf(AuthRefreshFailed);
+    }
+  });
+
+  it("authRefreshFailure_reads_only_the_kind_never_the_text", () => {
+    // A message that names a refusal does not make one: the kind decides.
+    expect(authRefreshFailure({ kind: "transient", message: "auth: token exchange rejected" })?.kind).toBe("transient");
+    expect(authRefreshFailure({ message: "auth: token exchange rejected" })).toBeNull();
+    expect(authRefreshFailure("auth: token exchange rejected")).toBeNull();
+    expect(authRefreshFailure({ kind: "refused" })?.message).toBe("auth: the session could not be refreshed");
   });
 
   it("logout + kycStart invoke their commands and return void", async () => {

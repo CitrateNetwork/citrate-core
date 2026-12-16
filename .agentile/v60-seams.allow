@@ -690,6 +690,10 @@ l0-wp09z src/onboarding/walletTruth.test.tsx
 # L0-WP09m (0.6.2 hardening): the built-in agent's contract-call proposals name themselves as the requester, so the member-account call review shows who asked.
 l0-wp09m src/shell/actions/l1/turn.ts
 
+# L0-WP10f the L5 call sites (inventory rows M-01 and S-16; L5-WP06b #1788, L5-WP12b #1790): L5's
+# capability badges and voice out engine get their callers. ModelPicker.tsx and store.ts are L0's.
+# Settings.tsx is L3's: its persona voice list reads the engine that speaks (three lines).
+l0-wp10f src/surfaces/Settings.tsx
 # L0-WP09p the review step of a signed-in remote server (lane CONN-REMOTE, 0.6.2; contract
 # SEAM-bearer_for section 14, left with no owner because it crosses L1 and L6). L1 gets the review
 # check (one MCP handshake and one tools/list Core makes through L6's bearer seam, uncached), its

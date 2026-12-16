@@ -12,14 +12,15 @@
 //! webview). Neither hands a token to an agent process.
 
 use super::acp_permission::{decide_tool, harness_of, ToolPre};
+use super::connector_reads::ReadSwitches;
 use super::connector_tools::{
     Approver, Ask, Audit, AuditVerdict, Caller, CardAnswer, ConnectorTools, Deps, NoToken, Pre,
-    RemoteServer, ReviewListing, Servers, Taint, Tokens,
+    ReadGate, RemoteServer, ReviewListing, Servers, Taint, Tokens, BUILT_IN_AGENT, NATIVE_TOOLS,
 };
 use super::connector_upstream::PinnedHttps;
 use super::mcp_audit::{AuditLog, Verdict as LogVerdict};
 use crate::lanes::l2::hic::action::{ActionClass, ActionCost, ActionRequest, ActionScope};
-use crate::lanes::l6::bearer::{self, Need};
+use crate::lanes::l6::bearer::{self, BearerRefusal, Need};
 use crate::lanes::l6::connectors::{GatewayReport, GatewayServer};
 use citrate_acp_host::permission::{oneshot, Verdict};
 use serde_json::Value;
@@ -35,11 +36,13 @@ use zeroize::Zeroizing;
 pub(crate) const CONNECTOR_TOOLS_ON: bool = true;
 
 /// The built-in agent's id, for a call that comes through the commands.
-const HERMES: &str = "hermes";
+const HERMES: &str = BUILT_IN_AGENT;
 /// How often a waiting call looks for the member's answer.
 const CARD_POLL: Duration = Duration::from_millis(150);
 
 static TOOLS: OnceLock<Arc<ConnectorTools>> = OnceLock::new();
+/// The member's read switches (L1-WP26b), shared by the call path and the two commands.
+static READS: OnceLock<Arc<AppReads>> = OnceLock::new();
 /// Sessions that received a connector result (outside content) in this run.
 static READ_OUTSIDE: LazyLock<Mutex<HashSet<String>>> = LazyLock::new(Default::default);
 
@@ -265,6 +268,81 @@ impl Taint for AppTaint {
     }
 }
 
+/// Whether a readiness answer from the bearer seam means the connection exists. `None`: it
+/// cannot be told now (the app is starting or shutting down). A locked vault, a lapsed token or
+/// a missing Citrate session still mean a connection the member made.
+fn connection_exists<T>(answer: Result<Result<T, BearerRefusal>, BearerRefusal>) -> Option<bool> {
+    match answer {
+        Err(_) | Ok(Err(BearerRefusal::Unavailable)) => None,
+        Ok(Ok(_)) => Some(true),
+        Ok(Err(
+            BearerRefusal::NotConnected
+            | BearerRefusal::UnknownConnector
+            | BearerRefusal::NotAgentUsable
+            | BearerRefusal::Disabled,
+        )) => Some(false),
+        Ok(Err(_)) => Some(true),
+    }
+}
+
+/// Every native connector id in the catalog, once each.
+fn native_connectors() -> Vec<&'static str> {
+    let mut ids: Vec<&'static str> = NATIVE_TOOLS.iter().map(|t| t.connector).collect();
+    ids.sort_unstable();
+    ids.dedup();
+    ids
+}
+
+/// The member's read switches with the app behind them (L1-WP26b).
+struct AppReads {
+    app: tauri::AppHandle,
+    switches: ReadSwitches,
+}
+
+impl AppReads {
+    /// Every connector id the gateway could serve now: the native ones and the member's remote
+    /// servers. `None` when the remote list cannot be read.
+    fn known(&self) -> Option<Vec<String>> {
+        let mut ids: Vec<String> = native_connectors().iter().map(|c| c.to_string()).collect();
+        for s in AppServers(self.app.clone()).remote().ok()? {
+            ids.push(format!("mcp:{}", s.connector_id));
+        }
+        Some(ids)
+    }
+
+    /// Write the first-run record once: the connections that exist now start with reads off.
+    /// Nothing is written while any connector's state cannot be told; until then every switch
+    /// is off.
+    fn ensure_first_run(&self) {
+        if self.switches.recorded() {
+            return;
+        }
+        let Some(ids) = self.known() else { return };
+        let mut connected = Vec::new();
+        for id in ids {
+            match connection_exists(bearer::with_app(&self.app, |b| b.ready(&id))) {
+                None => return,
+                Some(true) => connected.push(id),
+                Some(false) => {}
+            }
+        }
+        let _ = self.switches.record_first_run(&connected);
+    }
+}
+
+impl ReadGate for AppReads {
+    fn reads_on(&self, connector: &str) -> bool {
+        self.ensure_first_run();
+        self.switches.reads_on(connector)
+    }
+    fn allowed_before(&self, session: &str, connector: &str) -> bool {
+        self.switches.allowed_before(session, connector)
+    }
+    fn remember(&self, session: &str, connector: &str) {
+        self.switches.remember(session, connector);
+    }
+}
+
 /// Build the app's connector tools once (`hooks::setup`). `None` when the build has them off or
 /// the app's data folder cannot be read; then no agent sees a connector tool.
 pub(crate) fn install(app: &tauri::AppHandle) -> Option<Arc<ConnectorTools>> {
@@ -276,7 +354,16 @@ pub(crate) fn install(app: &tauri::AppHandle) -> Option<Arc<ConnectorTools>> {
     }
     let dir = app.path().app_local_data_dir().ok()?.join("agent");
     std::fs::create_dir_all(&dir).ok()?;
+    let reads = READS
+        .get_or_init(|| {
+            Arc::new(AppReads {
+                app: app.clone(),
+                switches: ReadSwitches::new(&dir),
+            })
+        })
+        .clone();
     let tools = Arc::new(ConnectorTools::new(Deps {
+        reads,
         tokens: Arc::new(AppTokens(app.clone())),
         upstream: Arc::new(PinnedHttps),
         approver: Arc::new(AppApprover),
@@ -399,9 +486,124 @@ pub async fn gateway_connector_call(
     .await
 }
 
+/// One connector's "agents may read" switch, for the Connections list.
+#[derive(serde::Serialize, Clone, Debug, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct ConnectorReadSwitch {
+    /// The connector id (`native:<service>` or `mcp:<id>`).
+    pub connector: String,
+    /// Whether agents may read through it.
+    pub agents_may_read: bool,
+}
+
+fn reads_for(app: &tauri::AppHandle) -> Result<Arc<AppReads>, String> {
+    install(app).ok_or("connector tools are off in this build")?;
+    READS
+        .get()
+        .cloned()
+        .ok_or_else(|| "connector tools are off in this build".to_string())
+}
+
+/// **gateway_connector_reads**: the member's "agents may read" switch for every connector the
+/// gateway could serve. A connection that existed before this build first ran starts off.
+/// Data source: `<app local data>/agent/connector-reads.json` (written by Core only).
+#[tauri::command]
+pub async fn gateway_connector_reads(
+    app: tauri::AppHandle,
+) -> Result<Vec<ConnectorReadSwitch>, String> {
+    blocking(move || {
+        let reads = reads_for(&app)?;
+        let ids = reads
+            .known()
+            .ok_or("the member's servers could not be read")?;
+        Ok(ids
+            .into_iter()
+            .map(|connector| ConnectorReadSwitch {
+                agents_may_read: reads.reads_on(&connector),
+                connector,
+            })
+            .collect())
+    })
+    .await
+}
+
+/// **gateway_connector_read_set**: the member turns "agents may read" on or off for one
+/// connector. Only the app's own window can call this; no agent has a tool for it.
+/// Data source: `<app local data>/agent/connector-reads.json` (written by Core only).
+#[tauri::command]
+pub async fn gateway_connector_read_set(
+    app: tauri::AppHandle,
+    connector: String,
+    on: bool,
+) -> Result<(), String> {
+    blocking(move || {
+        let reads = reads_for(&app)?;
+        reads.ensure_first_run();
+        reads.switches.set(&connector, on)
+    })
+    .await
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_connection_counts_as_existing_unless_the_seam_says_there_is_none() {
+        type R = Result<Result<(), BearerRefusal>, BearerRefusal>;
+        let seam = |r: BearerRefusal| -> R { Ok(Err(r)) };
+        // It cannot be told while the app's state is not there.
+        let app_not_there: R = Err(BearerRefusal::Unavailable);
+        assert_eq!(connection_exists(app_not_there), None);
+        assert_eq!(connection_exists(seam(BearerRefusal::Unavailable)), None);
+        let ready: R = Ok(Ok(()));
+        assert_eq!(connection_exists(ready), Some(true));
+        // Sealed, but not usable right now: still a connection the member made.
+        for there in [
+            BearerRefusal::VaultLocked,
+            BearerRefusal::ReauthRequired,
+            BearerRefusal::NotSignedIn,
+            BearerRefusal::ScopeNotGranted,
+            BearerRefusal::Network,
+            BearerRefusal::RateLimited,
+        ] {
+            assert_eq!(connection_exists(seam(there)), Some(true), "{there:?}");
+        }
+        for none in [
+            BearerRefusal::NotConnected,
+            BearerRefusal::UnknownConnector,
+            BearerRefusal::NotAgentUsable,
+            BearerRefusal::Disabled,
+        ] {
+            assert_eq!(connection_exists(seam(none)), Some(false), "{none:?}");
+        }
+        // Only "the app's state is not there" is ever left undecided.
+        for r in bearer::ALL_REFUSALS {
+            assert_eq!(
+                connection_exists(seam(r)).is_none(),
+                r == BearerRefusal::Unavailable,
+                "{r:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn every_native_connector_has_one_switch() {
+        let ids = native_connectors();
+        assert_eq!(
+            ids,
+            [
+                "native:gcal",
+                "native:gdrive",
+                "native:github",
+                "native:gsheets",
+                "native:notion"
+            ]
+        );
+        assert!(ids
+            .iter()
+            .all(|c| super::super::connector_reads::valid_connector(c)));
+    }
 
     #[test]
     fn a_chat_session_key_is_the_agent_and_a_plain_id() {

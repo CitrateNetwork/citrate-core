@@ -131,7 +131,8 @@ pub(crate) trait Upstream: Send + Sync {
 #[derive(Clone, Debug, PartialEq, Eq, serde::Serialize)]
 #[serde(rename_all = "camelCase")]
 pub(crate) struct CardDetail {
-    /// `Connector`, `Tool`, `Kind`, `Sends to`, then one row per decoded argument.
+    /// Core's own rows (`Connector`, `Tool`, `Kind`, `Sends to`), then one row per decoded
+    /// argument, each labelled `Argument: <name>` so no argument can pass for one of Core's rows.
     pub rows: Vec<(String, String)>,
     /// The arguments as they are, when they could not be decoded into rows.
     pub raw: Option<String>,
@@ -222,9 +223,26 @@ pub(crate) trait Taint: Send + Sync {
     fn mark(&self, session: &str);
 }
 
+/// The agent id of Citrate's own built-in agent (Core's record of the session, never the
+/// agent's word). Its reads follow the member's switch and policy; every other harness also asks
+/// once per connector per session.
+pub(crate) const BUILT_IN_AGENT: &str = "hermes";
+
+/// L1-WP26b: the member's consent to connector reads (production:
+/// [`super::connector_reads::AppReads`]).
+pub(crate) trait ReadGate: Send + Sync {
+    /// The member's "agents may read" switch for `connector`. Off means no agent reads it.
+    fn reads_on(&self, connector: &str) -> bool;
+    /// Whether the member already allowed `session` a read of `connector` on a card.
+    fn allowed_before(&self, session: &str, connector: &str) -> bool;
+    /// The member allowed `session` its first read of `connector`.
+    fn remember(&self, session: &str, connector: &str);
+}
+
 /// Everything [`ConnectorTools`] reaches outside itself.
 #[derive(Clone)]
 pub(crate) struct Deps {
+    pub reads: Arc<dyn ReadGate>,
     pub tokens: Arc<dyn Tokens>,
     pub upstream: Arc<dyn Upstream>,
     pub approver: Arc<dyn Approver>,
@@ -1143,6 +1161,9 @@ pub(crate) fn decode_args(args: &Value) -> Option<Vec<(String, String)>> {
     Some(rows)
 }
 
+/// The label prefix of every argument row on a card. None of Core's own rows starts with it.
+pub(crate) const ARGUMENT_LABEL: &str = "Argument: ";
+
 /// The card for one call: who is asked of, what runs, where it goes, and every argument.
 pub(crate) fn card_detail(
     connector: &str,
@@ -1168,7 +1189,11 @@ pub(crate) fn card_detail(
     ];
     match decode_args(args) {
         Some(decoded) => {
-            rows.extend(decoded);
+            rows.extend(
+                decoded
+                    .into_iter()
+                    .map(|(k, v)| (format!("{ARGUMENT_LABEL}{k}"), v)),
+            );
             CardDetail {
                 rows,
                 raw: None,
@@ -1718,7 +1743,13 @@ impl ConnectorTools {
             connector: connector.clone(),
             server: server.to_string(),
             tool: tool.to_string(),
-            summary: format!("{}: {} ({})", caller.agent, bounded(&t.title, 80), server),
+            // Core's own name for the tool leads. The title is the server's own words and is
+            // marked as such, like its description is for the model.
+            summary: format!(
+                "{}: {server}__{tool} ({server} says: \"{}\")",
+                caller.agent,
+                bounded(&t.title, 80)
+            ),
             detail: card_detail(&connector, server, tool, write, &host, args),
             host,
         };
@@ -1774,22 +1805,60 @@ impl ConnectorTools {
                 .audit
                 .begin(caller, &ask.server, &ask.tool, kind, v, args)
         };
-        // Every write asks: a card even where the member's policy would allow it.
-        let (seq, card) = match self.deps.approver.decide(caller, ask, ask.write) {
+        // A read needs the member's "agents may read" switch for this connector.
+        if !ask.write && !self.deps.reads.reads_on(&ask.connector) {
+            if let Ok(seq) = begin(AuditVerdict::Deny) {
+                let _ = self.deps.audit.end(seq, "denied");
+            }
+            return tool_err(&format!(
+                "Not run: the member has not let agents read from {} yet. They can turn that on \
+                 in Settings, Connections.",
+                ask.server
+            ));
+        }
+        // A harness other than the built-in agent asks once before its first read of a connector
+        // in a session.
+        let first_read = !ask.write
+            && caller.agent != BUILT_IN_AGENT
+            && !self
+                .deps
+                .reads
+                .allowed_before(caller.session, &ask.connector);
+        let asked_first;
+        let ask = if first_read {
+            let mut a = ask.clone();
+            a.detail.rows.push((
+                "Asks".to_string(),
+                "the first read from this connector in this session; later reads in this session \
+                 follow your agent control level"
+                    .to_string(),
+            ));
+            asked_first = a;
+            &asked_first
+        } else {
+            ask
+        };
+        // Every write asks, and so does a first read: a card even where the member's policy would
+        // allow it.
+        let force = ask.write || first_read;
+        let (seq, card) = match self.deps.approver.decide(caller, ask, force) {
             Pre::Deny(reason) => {
                 if let Ok(seq) = begin(AuditVerdict::Deny) {
                     let _ = self.deps.audit.end(seq, "denied");
                 }
                 return tool_err(&format!("Not run: {reason}"));
             }
-            // A write is never run on the policy's word alone.
-            Pre::Allow if ask.write => {
+            // A write is never run on the policy's word alone, and neither is a first read.
+            Pre::Allow if force => {
                 if let Ok(seq) = begin(AuditVerdict::Deny) {
                     let _ = self.deps.audit.end(seq, "denied");
                 }
-                return tool_err(
-                    "Not run: a write needs the member's approval card, and none could be opened.",
-                );
+                return tool_err(if ask.write {
+                    "Not run: a write needs the member's approval card, and none could be opened."
+                } else {
+                    "Not run: the first read from this connector needs the member's approval \
+                     card, and none could be opened."
+                });
             }
             Pre::Allow => match begin(AuditVerdict::Allow) {
                 Ok(seq) => (seq, None),
@@ -1812,6 +1881,9 @@ impl ConnectorTools {
             if !word.is_empty() {
                 let _ = self.deps.audit.end(seq, word);
                 return tool_err(line);
+            }
+            if first_read {
+                self.deps.reads.remember(caller.session, &ask.connector);
             }
         }
         let sent = run();

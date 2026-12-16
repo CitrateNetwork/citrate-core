@@ -127,10 +127,12 @@ mod contract_recipient {
                     json!(word(if a == SMART_WALLET { WALLET_IMPL } else { OTHER_IMPL }))
                 }
                 "eth_call" => {
-                    assert_eq!(
-                        body["params"][0]["to"].as_str().map(str::to_ascii_lowercase).as_deref(),
-                        Some(crate::addresses::citrate_wallet_factory())
-                    );
+                    // Only ever the factory the book names: never an empty or other `to`.
+                    let to = body["params"][0]["to"].as_str().map(str::to_ascii_lowercase);
+                    let factory = crate::addresses::citrate_wallet_factory();
+                    if factory.is_empty() || to.as_deref() != Some(factory) {
+                        return Err(RpcError::Node(format!("eth_call to {to:?}, not the book's factory")));
+                    }
                     json!(word(WALLET_IMPL))
                 }
                 "eth_estimateGas" => json!("0x5208"),
@@ -139,6 +141,25 @@ mod contract_recipient {
             Ok(json!({"jsonrpc": "2.0", "id": body["id"], "result": result}))
         }
     }
+
+    /// The r1007 book (src/fl/fixtures/r1007-book.json), which names a CitrateWalletFactory, on
+    /// this thread until the guard drops. The shipped TOK1B book names none.
+    struct FactoryBook;
+    impl FactoryBook {
+        fn set() -> Self {
+            crate::addresses::set_thread_test_book(include_str!("../../src/fl/fixtures/r1007-book.json"))
+                .expect("the r1007 book fixture loads");
+            assert_eq!(crate::addresses::citrate_wallet_factory(), R1007_FACTORY, "the book names the factory");
+            FactoryBook
+        }
+    }
+    impl Drop for FactoryBook {
+        fn drop(&mut self) {
+            crate::addresses::clear_thread_test_book();
+        }
+    }
+    /// CitrateWalletFactory in the r1007 book fixture.
+    const R1007_FACTORY: &str = "0x6ee3b59099c9c812cdf1c9e7e6ff166b2558434c";
 
     fn node(code_fails: bool) -> RpcClient<BookNode> {
         RpcClient::with_transport(BookNode { code_fails, slot_fails: false, methods: RefCell::default() })
@@ -183,6 +204,7 @@ mod contract_recipient {
 
     #[test]
     fn value_to_a_citrate_wallet_is_built() {
+        let _book = FactoryBook::set();
         let rpc = node(false);
         let intent = transfer_intent(&rpc, FROM, SMART_WALLET, 5).expect("smart wallet");
         assert_eq!(
@@ -195,6 +217,7 @@ mod contract_recipient {
 
     #[test]
     fn the_same_proxy_code_for_another_implementation_is_refused() {
+        let _book = FactoryBook::set();
         let rpc = node(false);
         let err = transfer_intent(&rpc, FROM, OTHER_PROXY, 5).expect_err("other implementation");
         assert_eq!(err, CONTRACT_RECIPIENT);
@@ -203,6 +226,7 @@ mod contract_recipient {
 
     #[test]
     fn an_unreadable_implementation_slot_is_refused() {
+        let _book = FactoryBook::set();
         let rpc = RpcClient::with_transport(BookNode {
             code_fails: false,
             slot_fails: true,
@@ -210,6 +234,40 @@ mod contract_recipient {
         });
         let err = transfer_intent(&rpc, FROM, SMART_WALLET, 5).expect_err("fail closed");
         assert!(err.contains("could not check the recipient"), "{err}");
+    }
+
+    // The shipped book (TOK1B genesis) names no CitrateWalletFactory, so no address is a member
+    // wallet on this network: the wallet proxy code is refused as a contract at once, with no
+    // storage or factory read.
+    #[test]
+    fn with_no_factory_in_the_book_the_wallet_proxy_is_refused_without_a_wallet_read() {
+        assert_eq!(crate::addresses::citrate_wallet_factory(), "", "the shipped book names no factory");
+        for to in [SMART_WALLET, OTHER_PROXY] {
+            let rpc = node(false);
+            let err = transfer_intent(&rpc, FROM, to, 5).expect_err("no member wallet on this network");
+            assert_eq!(err, CONTRACT_RECIPIENT);
+            assert_eq!(*rpc.transport().methods.borrow(), ["eth_getCode"], "no wallet read, no estimate");
+        }
+        // A recipient without code is still built under the same book.
+        let rpc = node(false);
+        transfer_intent(&rpc, FROM, PLAIN, 5).expect("plain account");
+        assert_eq!(*rpc.transport().methods.borrow(), ["eth_getCode", "eth_estimateGas"]);
+    }
+
+    // The accepted path asks the factory the book names, and only it.
+    #[test]
+    fn the_wallet_check_reads_the_factory_the_book_names() {
+        let book = FactoryBook::set();
+        let rpc = node(false);
+        transfer_intent(&rpc, FROM, SMART_WALLET, 5).expect("smart wallet");
+        assert_eq!(
+            *rpc.transport().methods.borrow(),
+            ["eth_getCode", "eth_getStorageAt", "eth_call", "eth_estimateGas"]
+        );
+        drop(book);
+        // Back on the shipped book the same recipient is refused.
+        let rpc = node(false);
+        assert_eq!(transfer_intent(&rpc, FROM, SMART_WALLET, 5).expect_err("no factory"), CONTRACT_RECIPIENT);
     }
 
     #[test]

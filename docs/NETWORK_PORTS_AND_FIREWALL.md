@@ -10,7 +10,9 @@ status: active (L7-WP04; runtime check on macOS, Windows and Linux is L7-WP21)
 Which programs in Citrate Core accept connections from your other machines, on which ports, and
 what to allow in your firewall. Citrate Core never changes your firewall. Its `net_firewall_hints`
 command reads the firewall and returns this table with a state per program (allowed, blocked or
-unknown); showing it in the "Add a machine" sheet is the next L7-WP04 step.
+unknown). The app shows it on Node > Machines under "Firewall" (L7-WP04d): press "Check the
+firewall" and each row says Allowed, Blocked or Not read, with the steps below where something is
+blocked or could not be read. Nothing is read until you press the button.
 
 Source of truth for the table: `src-tauri/src/net/firewall.rs` (`PORTS`), lanes/L7_NETWORKING.md
 section 3.7.
