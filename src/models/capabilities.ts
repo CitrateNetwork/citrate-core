@@ -17,6 +17,11 @@ const CAP_LABEL: Record<CapName, string> = {
   reasoning: "Reasoning",
 };
 
+/** The word a badge shows for a capability. */
+export function capLabel(cap: CapName): string {
+  return CAP_LABEL[cap];
+}
+
 /** The capabilities usable now, in [`CAP_ORDER`]. */
 export function usableBadges(c: ModelCapabilities): CapName[] {
   return CAP_ORDER.filter((cap) => c.usable[cap] === true);

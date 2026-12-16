@@ -345,13 +345,19 @@ fn a_routed_launch_is_refused_until_the_proxy_serves_the_agents_path() {
     let codex = AgentId::parse("codex").unwrap();
     let gc = mint_agent_route(&rig.proxy, &codex, ProviderId::Vendor(Vendor::OpenAi), "gpt-known", rig.gate()).unwrap();
     assert!(prepare_launch(&fx.homes(), "codex", &installed(&fx, "codex"), AGENTS_LOCK_JSON, inherited().into_iter(), Some(Route { grant: &gc, model: "gpt-known" })).is_ok());
-    // Claude's /v1/messages (L1-WP12) is not served yet: refused, nothing written.
+    // Claude's /v1/messages is served since L1-WP12 (inventory A-05, 0.6.2): its routed launch
+    // goes through as well, and no token is written to its home. The test keeps its name; an
+    // agent whose path the proxy does not serve is still refused (check_route_served).
     let (id, path) = ("claude", "/v1/messages");
     let agent = AgentId::parse(id).unwrap();
     let g = mint_agent_route(&rig.proxy, &agent, ProviderId::Vendor(Vendor::OpenAi), "gpt-known", rig.gate()).unwrap();
-    let e = prepare_launch(&fx.homes(), id, &installed(&fx, id), AGENTS_LOCK_JSON, inherited().into_iter(), Some(Route { grant: &g, model: "gpt-known" })).unwrap_err();
-    assert!(e.contains(path) && e.contains("does not serve"), "{id}: {e}");
-    assert!(all_files(&fx.homes().home(&agent)).is_empty(), "{id}: nothing written for a refused route");
+    assert_eq!(route_path(id), Some(path));
+    let r = prepare_launch(&fx.homes(), id, &installed(&fx, id), AGENTS_LOCK_JSON, inherited().into_iter(), Some(Route { grant: &g, model: "gpt-known" }));
+    assert!(r.is_ok(), "{id}: {:?}", r.err());
+    for (f, text) in all_files(&fx.homes().home(&agent)) {
+        assert!(!text.contains(g.bearer.expose()), "{id}: the route token is never written ({})", f.display());
+    }
+    assert!(check_route_served("nobody").is_err());
     // Its own sign-in (no route) still launches.
     assert!(prepare_launch(&fx.homes(), id, &installed(&fx, id), AGENTS_LOCK_JSON, inherited().into_iter(), None).is_ok());
 }
@@ -546,25 +552,83 @@ fn test_gateway() {
     crate::lanes::l1::gateway_sessions::install(core, Arc::new(|| true));
 }
 
-/// The acp-host test agent next to this test binary (`cargo test --workspace` builds it; a
-/// package-only run builds it here once).
+/// The acp-host test agent. With the classic layout it sits next to this test binary's `deps`
+/// folder (`cargo test --workspace` builds it there). Otherwise (a package-only run, or a cargo
+/// whose build-dir layout puts this test binary elsewhere) it is built once, and its path is the
+/// one cargo reports for it in its JSON build messages, so no folder layout is assumed.
 fn acp_test_agent() -> PathBuf {
     static BIN: OnceLock<PathBuf> = OnceLock::new();
     BIN.get_or_init(|| {
         let exe = std::env::current_exe().unwrap();
-        let profile_dir = exe.parent().and_then(Path::parent).unwrap().to_path_buf();
-        let bin = profile_dir.join("acp-test-agent");
-        if !bin.exists() {
-            let mut cmd = std::process::Command::new(env!("CARGO"));
-            cmd.args(["build", "--locked", "-p", "citrate-acp-host", "--bin", "acp-test-agent"]);
-            if profile_dir.ends_with("release") {
-                cmd.arg("--release");
-            }
-            assert!(cmd.status().unwrap().success(), "build the acp-host test agent");
+        let next_to_deps = exe.parent().and_then(Path::parent).map(|p| p.join("acp-test-agent"));
+        if let Some(bin) = next_to_deps.filter(|b| b.is_file()) {
+            return bin;
         }
+        let mut cmd = std::process::Command::new(env!("CARGO"));
+        cmd.args([
+            "build",
+            "--locked",
+            "--message-format=json",
+            "-p",
+            "citrate-acp-host",
+            "--bin",
+            "acp-test-agent",
+        ]);
+        // The test agent is built in the same profile kind as this test binary.
+        if !cfg!(debug_assertions) {
+            cmd.arg("--release");
+        }
+        cmd.stderr(std::process::Stdio::inherit());
+        let out = cmd.output().expect("run cargo build for the acp-host test agent");
+        assert!(out.status.success(), "build the acp-host test agent");
+        let bin = acp_test_agent_in_build_output(&String::from_utf8_lossy(&out.stdout))
+            .expect("cargo names the acp-test-agent executable it built");
+        assert!(bin.is_file(), "the acp-test-agent cargo reports exists: {}", bin.display());
         bin
     })
     .clone()
+}
+
+/// The `acp-test-agent` executable named in cargo's `--message-format=json` output, if any.
+fn acp_test_agent_in_build_output(stdout: &str) -> Option<PathBuf> {
+    stdout
+        .lines()
+        .filter_map(|l| serde_json::from_str::<serde_json::Value>(l).ok())
+        .filter(|m| m["reason"] == "compiler-artifact" && m["target"]["name"] == "acp-test-agent")
+        .filter_map(|m| m["executable"].as_str().map(PathBuf::from))
+        .next_back()
+}
+
+/// The test agent is found where cargo says it wrote it, whatever the target or build-dir layout:
+/// cargo 1.100 puts a unit-test binary under `<profile>/build/<pkg>/<hash>/out/`, so a path two
+/// folders up from the test binary is not the profile folder there.
+#[test]
+fn the_acp_test_agent_is_the_executable_cargo_reports_for_it() {
+    let out = [
+        r#"{"reason":"compiler-artifact","target":{"name":"citrate_acp_host","kind":["lib"]},"executable":null}"#,
+        r#"{"reason":"build-script-executed","package_id":"x"}"#,
+        r#"{"reason":"compiler-artifact","target":{"name":"other-bin","kind":["bin"]},"executable":"/t/debug/other-bin"}"#,
+        r#"{"reason":"compiler-artifact","target":{"name":"acp-test-agent","kind":["bin"]},"executable":"/t/debug/acp-test-agent"}"#,
+        r#"{"reason":"build-finished","success":true}"#,
+    ]
+    .join("\n");
+    assert_eq!(
+        acp_test_agent_in_build_output(&out),
+        Some(PathBuf::from("/t/debug/acp-test-agent"))
+    );
+}
+
+#[test]
+fn no_acp_test_agent_is_claimed_when_cargo_reports_none() {
+    let out = [
+        "not json",
+        r#"{"reason":"compiler-artifact","target":{"name":"acp-test-agent","kind":["bin"]},"executable":null}"#,
+        r#"{"reason":"compiler-artifact","target":{"name":"other-bin","kind":["bin"]},"executable":"/t/debug/other-bin"}"#,
+        r#"{"reason":"build-finished","success":false}"#,
+    ]
+    .join("\n");
+    assert_eq!(acp_test_agent_in_build_output(&out), None);
+    assert_eq!(acp_test_agent_in_build_output(""), None);
 }
 
 /// A launch of the acp-host test agent as agent `id`, the way prepare_launch makes one (#1089): the
@@ -1387,6 +1451,25 @@ fn hermes_route_reaches_the_chat_completions_path_the_proxy_serves() {
     assert_eq!(route_path("hermes"), Some(crate::model_proxy_http::CHAT_PATH));
 }
 
+// ACP-LOCALFIX (0.6.2, inventory A-05): `/v1/messages` is served (L1-WP12), so Claude Agent's
+// routed launch is no longer refused for its path. A local model route serves fewer paths than a
+// cloud one, and says so before an agent starts.
+#[test]
+fn claude_route_reaches_the_messages_path_the_proxy_serves() {
+    assert!(check_route_served("claude").is_ok());
+    assert_eq!(route_path("claude"), Some(crate::model_proxy_http::MESSAGES_PATH));
+}
+
+#[test]
+fn a_local_route_serves_the_chat_and_responses_wires_only() {
+    for id in ["hermes", "goose", "codex"] {
+        assert!(check_local_route_served(id).is_ok(), "{id}");
+    }
+    let e = check_local_route_served("claude").unwrap_err();
+    assert!(e.contains("/v1/messages") && e.contains("local model"), "{e}");
+    assert!(check_local_route_served("nobody").is_err());
+}
+
 // --- ACP-061 (A61-2): goose and Codex from Core's bundle. ---
 
 /// The lock with goose (`goose-acp`, no ACP argument) and Codex delivered in Core's bundle, and
@@ -1681,6 +1764,18 @@ fn codex_config_at(level: HicLevel, route: bool) -> Result<String, String> {
     let r = route.then_some(Route { grant: &g, model: "gpt-known" });
     prepare_launch_at(&homes, "codex", &inst, &lock, inherited().into_iter(), r, level)?;
     Ok(std::fs::read_to_string(homes.home(&id).join(".codex/config.toml")).unwrap())
+}
+
+// ACP-LOCALFIX (0.6.2, inventory A-11): Codex 0.177.3 offers its model the hosted web_search tool
+// unless its config says otherwise. Core's proxy carries function tools only and refuses a
+// request that holds a hosted one, so Core's config switches it off, with or without a route.
+#[test]
+fn codex_config_switches_the_hosted_web_search_tool_off() {
+    for route in [true, false] {
+        let cfg = codex_config_at(HicLevel::ApproveEach, route).unwrap();
+        let top = cfg.split("\n[").next().unwrap_or("");
+        assert!(top.lines().any(|l| l == "web_search = \"disabled\""), "a top-level key, route {route}: {cfg}");
+    }
 }
 
 #[test]

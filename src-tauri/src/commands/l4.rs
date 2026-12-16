@@ -29,10 +29,20 @@ macro_rules! v60_commands_l4 {
             lanes::l4::groups_history::groups_history_append,
             lanes::l4::groups_history::groups_history_erase,
             lanes::l4::groups_history::groups_history_import_legacy,
+            // L4-WP08g: a removal that is owed, and whose history it is.
+            lanes::l4::groups_history::groups_history_removal_begin,
+            lanes::l4::groups_history::groups_history_removal_cancel,
+            lanes::l4::groups_history::groups_history_removal_settle,
+            lanes::l4::groups_history::groups_history_claim,
             // L4-WP18a: sealed media intake (AR-E7.1).
             lanes::l4::media_intake::media_intake_put,
             lanes::l4::media_intake::media_intake_get,
             lanes::l4::media_intake::media_intake_delete,
+            // L4-WP18i: the 5 GB cap, pins and Delete all media.
+            lanes::l4::media_intake::media_intake_usage,
+            lanes::l4::media_intake::media_intake_pinned,
+            lanes::l4::media_intake::media_intake_pin,
+            lanes::l4::media_intake::media_intake_erase_all,
             // L4-WP18d: the OS file picker, from Rust.
             lanes::l4::media_paths::media_pick,
             // L4-WP08a: the group identity link (AR-E5.3).

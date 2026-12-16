@@ -1,7 +1,8 @@
 // L1 bridge impl, TAURI: `bridge.acp` in the desktop app (src/bridge/lanes/l1.ts). Each member
 // L1 adds here invokes one registered L1 command (src-tauri/src/commands/l1.rs) through
 // `./invoke`.
-import type { AcpDomain, AcpSessionClosed, AcpSessionEvent, AcpSessionOpened, AgentHomeStatus, AgentRuntimeInfo, ServingWindow } from "../lanes/l1";
+import type { AcpDomain, ApprovalCardOpen, AcpSessionClosed, ConnectorReadSwitch, AcpSessionEvent, AcpSessionOpened, AgentHomeStatus, AgentRuntimeInfo, ServingWindow, WorkspaceStatus } from "../lanes/l1";
+import { listen } from "@tauri-apps/api/event";
 import { invoke } from "./invoke";
 
 export const tauriAcp: AcpDomain = {
@@ -21,6 +22,9 @@ export const tauriAcp: AcpDomain = {
     // The persona travels as for a plain open (HUP-S3.3); core checks the history and its parents.
     const extra = persona ? ("persona" in persona ? { persona: persona.persona } : { customPersona: persona.customPersona }) : {};
     return invoke<string>(cloud ? "hermes_session_open_cloud" : "hermes_session_open", { systemPrompt, toolsJson, ...extra, history, branchOf });
+  },
+  workspaceStatus() {
+    return invoke<WorkspaceStatus>("workspace_default_status");
   },
   servingWindow() {
     return invoke<ServingWindow>("hermes_serving_window");
@@ -52,7 +56,25 @@ export const tauriAcp: AcpDomain = {
   sessionToolResult(sessionId, callId, status, content) {
     return invoke<void>("agent_session_tool_result", { sessionId, callId, status, content });
   },
-  permissionDecide(cardId, allow) {
-    return invoke<void>("acp_permission_decide", { cardId, allow });
+  permissionDecide(cardId, allow, rawAck) {
+    return invoke<void>("acp_permission_decide", rawAck ? { cardId, allow, rawAck: true } : { cardId, allow });
+  },
+  permissionCards() {
+    return invoke<ApprovalCardOpen[]>("acp_permission_cards");
+  },
+  async onApprovalRequested(cb) {
+    return listen<unknown>("hic://approval-requested", () => cb());
+  },
+  connectorTools(sessionId) {
+    return invoke<unknown[]>("gateway_connector_tools", { sessionId });
+  },
+  connectorCall(sessionId, name, args) {
+    return invoke<unknown>("gateway_connector_call", { sessionId, name, arguments: args });
+  },
+  connectorReads() {
+    return invoke<ConnectorReadSwitch[]>("gateway_connector_reads");
+  },
+  setConnectorRead(connector, on) {
+    return invoke<void>("gateway_connector_read_set", { connector, on });
   },
 };

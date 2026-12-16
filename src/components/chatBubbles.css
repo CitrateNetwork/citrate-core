@@ -1,31 +1,56 @@
 /* =====================================================================
    citrate-core — agent chat bubbles (0.6.0 L4-WP13, AR-E6.1, F-15, design board 02).
-   The member's messages sit right-aligned in a filled bubble; the agent's sit on the page, left,
-   under its name. Colours are the register tokens (no new tokens). Motion is the shared
-   .cc-fade-up (tokens.css), which the tokens.css reduced-motion rule stops; this sheet adds none.
+   The member's messages sit right-aligned in a filled bubble. 0.6.2 L4-WP13b (owner 2026-12-15:
+   "input text and output text in bubbles"): the agent's reply sits left, under its name, in its
+   own bubble on the inset fill, sized to its text; its run timeline and cards keep the full width.
+   Colours are the register tokens (no new tokens). Motion is the shared .cc-fade-up (tokens.css),
+   which the tokens.css reduced-motion rule stops; this sheet adds none.
    ===================================================================== */
 .chat-msg-you { align-items: flex-end; }
 .chat-msg-agent { align-items: stretch; }
 .chat-bubble-you {
   max-width: min(78%, 640px);
+  min-width: 0;
   background: var(--srf-2);
   border: 1px solid var(--line-1);
   border-radius: 12px 12px 4px 12px;
   padding: 8px 12px;
 }
+/* min-width: 0 lets the bubble be narrower than a long code line, which then scrolls inside its
+   own block (CodeBlock's pre) instead of pushing the bubble past the pane. */
+.chat-bubble-agent {
+  align-self: flex-start;
+  max-width: min(88%, 760px);
+  min-width: 0;
+  background: var(--srf-inset);
+  border: 1px solid var(--line-1);
+  border-radius: 12px 12px 12px 4px;
+  padding: 8px 12px;
+}
 
-/* L4-WP14: "Jump to latest" floats over the bottom of the transcript, outside the live log. */
+/* L4-WP14: "Jump to latest" floats over the bottom of the transcript, outside the live log.
+   0.6.2: one control for every chat surface (JumpToLatest, chatLayoutFollow.tsx); its focus ring
+   is the shared .btn:focus-visible ring (tokens.css). */
 .chat-jump-anchor { position: relative; height: 0; flex-shrink: 0; }
 .chat-jump-latest {
   position: absolute;
-  bottom: 8px;
-  left: 50%;
-  transform: translateX(-50%);
+  bottom: 12px;
+  /* Centred with auto margins, not a transform: the shared .cc-fade-up it appears with animates
+     transform and would undo a translateX. */
+  left: 0;
+  right: 0;
+  margin: 0 auto;
+  width: fit-content;
   border-radius: 999px;
-  background: var(--srf-1);
+  background: var(--srf-2);
   border: 1px solid var(--line-2);
   z-index: 1;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
 }
+/* 0.6.2: with messages waiting the control shows their count and takes the accent. */
+.chat-jump-unseen, .chat-jump-unseen:hover { background: var(--accent); color: var(--on-accent); border-color: var(--accent); }
 /* L4-WP15: message actions stay out of the way: 14 px icon buttons shown on hover or keyboard
    focus of the message (opacity only, so they stay in the tab order), always shown where there is
    no hover. */
@@ -36,3 +61,6 @@
 }
 .chat-act { padding: 0 6px; color: var(--tx-3); }
 .chat-act:hover, .chat-act:focus-visible { color: var(--tx-1); }
+/* 0.6.2: a short conversation sits at the bottom of its pane, next to the composer (an auto
+   margin, not justify-content: the pane still scrolls from its top once it overflows). */
+.chat-stack-bottom > :first-child { margin-top: auto; }

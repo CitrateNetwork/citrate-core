@@ -19,7 +19,7 @@
 // store.setState. onJNew / onJEdit / onJPin are inline handlers in the
 // design's view derivation, reproduced here 1:1 against existing state.
 // =====================================================================
-import { useRef, useState } from "react";
+import { useCallback, useRef, useState } from "react";
 import { LoaderMark } from "../components/LoaderMark";
 import { SurfaceProps } from "./shared";
 import { JournalPage } from "../shell/state";
@@ -36,6 +36,8 @@ import { HermesDailyReport } from "../journal/HermesDailyReport";
 import { BRIDGE_MODE } from "../bridge/mode";
 import { invoke as bridgeInvoke } from "../bridge/tauri/invoke";
 import { LocalModelAsk } from "../components/LocalModelAsk";
+import { JumpToLatest, useStickToBottom } from "../components/chatLayoutFollow";
+import "../components/chatBubbles.css";
 
 // HUP-S7.3: approving an anchor waits for its receipt (up to about a minute), so that one command
 // gets a longer UI deadline than the default.
@@ -335,6 +337,21 @@ export function Journal({ store, s }: SurfaceProps) {
   }));
   const jMsgs = msgs.slice(-6);
   const jMsgsEmpty = msgs.length === 0;
+  // The rail is a polite live log. While a shown reply streams it is marked busy, so a screen
+  // reader is not handed the reply piece by piece: it reads the finished reply once, when the
+  // stream ends (the agent chat does the same, AgentChat.tsx).
+  const jStreaming = jMsgs.some((m) => m.streaming);
+  // 0.6.2: the rail follows like every chat (chatLayoutFollow.tsx): pinned near the bottom, never
+  // moved while the member reads back, "Jump to latest" when they do.
+  const jStick = useStickToBottom({ conversation: s.chatThreadId, ids: jMsgs.map((m) => m.id), isOwn: (id) => jMsgs.some((m) => m.id === id && m.who === "You"), focusAfterJump: () => store.jChatInputEl ?? null });
+  const jStickRef = jStick.ref;
+  const jScrollRef = useCallback(
+    (el: HTMLDivElement | null) => {
+      store.jChatScrollEl = el;
+      jStickRef(el);
+    },
+    [store, jStickRef],
+  );
   // SCL-S7.5a: a message held for the local model shows its question instead of a spinner.
   const chatThinking = (s.chatStatus === "thinking" || s.chatStatus === "tool") && !s.chatRouteHold;
   const chatThinkingLabel = s.chatStatus === "tool" ? "running tools" : "reasoning";
@@ -557,18 +574,23 @@ export function Journal({ store, s }: SurfaceProps) {
             {jMicHint}
           </span>
         </div>
-        <div ref={(el) => { store.jChatScrollEl = el; }} style={{ flex: 1, minHeight: 0, overflow: "auto", padding: "14px 16px", display: "flex", flexDirection: "column", gap: 12 }}>
+        <div ref={jScrollRef} className="chat-stack-bottom" data-testid="journal-chat-messages" role="log" aria-live="polite" aria-busy={jStreaming} aria-label="Capture and chat" style={{ flex: 1, minHeight: 0, overflow: "auto", padding: "14px 16px", display: "flex", flexDirection: "column", gap: 12 }}>
           {jMsgsEmpty && (
             <p style={{ fontSize: 12, lineHeight: 1.6, color: "var(--tx-3)", margin: 0 }}>
               Talk or type. Save what lands as a note or a runnable prompt on this page, or send it straight to your agent — same agent, same approvals.
             </p>
           )}
           {jMsgs.map((m) => (
-            <div key={m.id} style={{ display: "flex", flexDirection: "column", gap: 4 }}>
+            // 0.6.2: the member's and the model's turns sit in the agent chat's bubbles
+            // (components/chatBubbles.css); a finished turn with no text draws no empty bubble.
+            <div key={m.id} data-msg-id={m.id} className={m.who === "You" ? "chat-msg-you" : "chat-msg-agent"} style={{ display: "flex", flexDirection: "column", gap: 4 }}>
               <span className="mono" style={{ fontSize: 9, letterSpacing: ".12em", textTransform: "uppercase", color: m.whoColor }}>
                 {m.who}
               </span>
-              <span style={{ fontSize: 12.5, lineHeight: 1.55, color: "var(--tx-1)", whiteSpace: "pre-wrap" }}>
+              <span
+                className={m.who === "You" ? "chat-bubble-you" : m.text !== "" || m.streaming ? "chat-bubble-agent" : undefined}
+                style={{ fontSize: 12.5, lineHeight: 1.55, color: "var(--tx-1)", whiteSpace: "pre-wrap", overflowWrap: "anywhere" }}
+              >
                 {m.text}
                 {m.streaming && <span style={{ display: "inline-block", width: 6, height: 12, background: "var(--accent)", marginLeft: 2, verticalAlign: -2, animation: "ccCaret 1s step-end infinite" }}></span>}
               </span>
@@ -588,6 +610,7 @@ export function Journal({ store, s }: SurfaceProps) {
             </div>
           )}
         </div>
+        <JumpToLatest show={!jStick.pinned} unseen={jStick.unseen} onJump={jStick.jump} testId="journal-jump-latest" />
         {jInterimShow && (
           <div style={{ padding: "8px 16px", borderTop: "1px dashed var(--line-2)" }}>
             <span style={{ fontSize: 12, lineHeight: 1.5, color: "var(--tx-2)", fontStyle: "italic" }}>{s.jInterim}</span>
@@ -610,7 +633,8 @@ export function Journal({ store, s }: SurfaceProps) {
               className="input"
               placeholder="Speak or type a thought…"
               onKeyDown={(e) => {
-                if (e.key === "Enter" && !e.shiftKey) {
+                // Enter that confirms an IME candidate is not a send.
+                if (e.key === "Enter" && !e.shiftKey && !e.nativeEvent.isComposing) {
                   e.preventDefault();
                   const v = (e.target as HTMLInputElement).value;
                   (e.target as HTMLInputElement).value = "";

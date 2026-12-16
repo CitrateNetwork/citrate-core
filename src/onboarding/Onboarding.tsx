@@ -21,6 +21,9 @@ import { CHAIN_ID_TEXT } from "../network/profile";
 import { SUPPORT_EMAIL } from "../shell/UpdateBanner";
 import { LocalModelControls } from "./LocalModelControls";
 import { LogoutButton } from "../shell/session/LogoutButton";
+import { SavedSignInEraseNotice } from "../shell/session/SavedSignInEraseNotice";
+import { signOutToSwitchAccount } from "../shell/session/signOut";
+import { GROUP_HISTORY_REMOVED_LINE } from "../shell/session/groupHistoryErase";
 import { BRIDGE_MODE } from "../bridge/mode";
 import { FIRST_RUN_STAGES } from "../setup/firstRun/firstRun";
 import { LOCAL_MODELS, diskTooSmall, gb } from "../shell/localModels";
@@ -202,6 +205,8 @@ export function Onboarding({ store, s }: { store: Store; s: AppState }) {
           <div style={{ width: "100%", maxWidth: 620, display: "flex", flexDirection: "column", gap: 22 }}>
             <ClaimBanner store={store} s={s} />
             <OnboardingInvite store={store} s={s} />
+            {/* L3-WP19d: a sign-out whose erase is still owed says so on the sign-in step. */}
+            {s.stage === "s1" && !s.signedIn && <SavedSignInEraseNotice />}
             {s.stage === "s1" && <S1 store={store} s={s} />}
             {s.stage === "s2" && <S2 store={store} s={s} />}
             {s.stage === "s3" && <S3 store={store} s={s} />}
@@ -365,14 +370,12 @@ function ClaimBanner({ store, s }: { store: Store; s: AppState }) {
         <p style={{ fontSize: 13, lineHeight: 1.55, color: "var(--tx-1)", margin: 0 }}>
           This membership was purchased as <strong>{mismatch.paidAs}</strong>, but you&rsquo;re signed in as <strong>{mismatch.signedInAs}</strong>. Sign in with the account you paid with so your seat binds to the right identity. Nothing here grants access — the authority is the gate.
         </p>
+        {/* L3-WP08c: this control signs out at once, so the line the log-out question carries is here. */}
+        <p style={{ fontSize: 12, lineHeight: 1.5, color: "var(--tx-2)", margin: 0 }}>{GROUP_HISTORY_REMOVED_LINE}</p>
         <div>
           <button
             className="btn btn-primary btn-sm"
-            onClick={() => {
-              store.setState({ stage: "s1", s1: "idle" });
-              store.save();
-              void store.authLogout();
-            }}
+            onClick={() => void signOutToSwitchAccount(store, { stage: s.stage, s1: s.s1 })}
           >
             Sign out &amp; switch account
           </button>
@@ -425,7 +428,7 @@ function S2({ store, s }: { store: Store; s: AppState }) {
           <div style={{ display: "flex", flexDirection: "column", gap: 4 }}>
             <div style={{ fontSize: 14, fontWeight: 500 }}>Verification in progress</div>
             <div className="mono" style={{ fontSize: 11, color: "var(--tx-3)" }}>
-              polling /kyc/status · every 5s
+              auth.citrate.ai · this page updates when your account shows the result
             </div>
           </div>
         </div>

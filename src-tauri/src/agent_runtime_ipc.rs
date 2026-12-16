@@ -12,11 +12,11 @@
 //! every session, with a bearer of its own revoked on every way the session closes
 //! (`lanes::l1::gateway_sessions`).
 //!
-//! Not wired to a Tauri command yet: an agent is runnable only once the component updater installs
-//! it (WP13; "not installable in this build" until the signing ceremony), so the `agent_session_*`
-//! commands land with the install path. Sign-out and removal already stop the agent's sessions.
-//! Until then only sign-out and removal call into this module outside its tests, hence the
-//! dead-code allowance below (the same one `agent_auth.rs` carries for the same reason).
+//! Reached from the `agent_session_*` commands (`lanes::l1::acp_chat`, L1-WP09) for the agents
+//! Core ships in its own bundle (Hermes, goose, Codex), and from sign-out and removal, which stop
+//! an agent's sessions. The install-folder launch (`Installed::Native`, `Installed::FromLock`) has
+//! no caller outside its tests until the component updater installs a signed agent (L1-WP13),
+//! hence the dead-code allowance below (the same one `agent_auth.rs` carries for the same reason).
 #![cfg_attr(not(test), allow(dead_code))]
 
 use crate::hermes::agent_auth::{self, AgentHomes, AgentId, ROUTE_TOKEN_ENV};
@@ -395,8 +395,9 @@ pub fn harness_policy(
 }
 
 /// Codex's `CODEX_HOME/config.toml`: its HIC policy keys (`approval_policy`, `sandbox_mode`), its
-/// analytics off (VET-AGT-2026-12-12-codex), and, with a route, the Core proxy as its model
-/// provider (the route token named by `env_key`, never written).
+/// hosted web search tool off (Core's proxy carries function tools only and refuses a request
+/// that holds a hosted one), its analytics off (VET-AGT-2026-12-12-codex), and, with a route, the
+/// Core proxy as its model provider (the route token named by `env_key`, never written).
 fn codex_config(
     route: Option<&Route<'_>>,
     policy: &crate::lanes::l2::hic::harness_map::HarnessLaunchPolicy,
@@ -413,6 +414,7 @@ fn codex_config(
     for (k, v) in &policy.config_overrides {
         out.push_str(&format!("{k} = {}\n", toml_str(v)));
     }
+    out.push_str("web_search = \"disabled\"\n");
     out.push_str("\n[analytics]\nenabled = false\n");
     if let Some(r) = route {
         out.push_str(&format!(
@@ -435,9 +437,17 @@ fn route_path(id: &str) -> Option<&'static str> {
     }
 }
 
-/// The paths the in-process proxy serves today (`model_proxy_http`): Chat Completions and, since
-/// L1-WP10, Responses. `/v1/messages` (L1-WP12) joins this list when it lands.
+/// The paths the in-process proxy serves (`model_proxy_http::serve_one`): Chat Completions,
+/// Responses (L1-WP10) and Messages (L1-WP12).
 const PROXY_SERVES: &[&str] = &[
+    crate::model_proxy_http::CHAT_PATH,
+    crate::model_proxy_http::RESPONSES_PATH,
+    crate::model_proxy_http::MESSAGES_PATH,
+];
+
+/// The paths a local model route serves (`lanes::l1::local_forward`): Chat Completions, and
+/// Responses answered from the local server's chat wire. Not Messages.
+const LOCAL_ROUTE_SERVES: &[&str] = &[
     crate::model_proxy_http::CHAT_PATH,
     crate::model_proxy_http::RESPONSES_PATH,
 ];
@@ -450,6 +460,20 @@ pub(crate) fn check_route_served(id: &str) -> Result<(), String> {
         Some(p) if PROXY_SERVES.contains(&p) => Ok(()),
         Some(p) => Err(format!(
             "{id} reaches its model at {p}, which the Core proxy does not serve yet; it can use only its own sign-in"
+        )),
+        None => Err(format!(
+            "{id} has no proxy wiring yet; it can use only its own sign-in"
+        )),
+    }
+}
+
+/// [`check_route_served`] for a session on the local model: refuses an agent whose wire a local
+/// model route does not serve, before a route is minted or an agent started.
+pub(crate) fn check_local_route_served(id: &str) -> Result<(), String> {
+    match route_path(id) {
+        Some(p) if LOCAL_ROUTE_SERVES.contains(&p) => Ok(()),
+        Some(p) => Err(format!(
+            "{id} reaches its model at {p}, which Core does not serve for the local model yet; it can use a cloud model or its own sign-in"
         )),
         None => Err(format!(
             "{id} has no proxy wiring yet; it can use only its own sign-in"
@@ -1327,6 +1351,16 @@ fn wait_not_closing(key: &str) {
     {
         std::thread::sleep(Duration::from_millis(20));
     }
+}
+
+/// The keys (`<agent id>:<ACP session id>`) of every live session, sorted. For the app's session
+/// switcher: core holds many sessions at once.
+pub fn live_session_keys() -> Vec<String> {
+    let mut keys: Vec<String> = live()
+        .map(|m| lock(m).keys().cloned().collect())
+        .unwrap_or_default();
+    keys.sort();
+    keys
 }
 
 pub fn session(key: &str) -> Option<Arc<Session>> {

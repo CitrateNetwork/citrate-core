@@ -64,7 +64,21 @@ export interface MediaBlobRef {
   sha256: string;
   bytes: number;
   byReference?: boolean;
+  /** L4-WP18i: blobs removed to stay under the 5 GB media cap, oldest first (absent when none). */
+  evicted?: string[];
 }
+
+/** L4-WP18i: what `media_intake_usage` answers (Rust `MediaUsage`). */
+export interface MediaUsage {
+  /** Sealed bytes on disk. */
+  bytes: number;
+  items: number;
+  /** The total cap (5 GB). */
+  cap: number;
+}
+
+/** What a member's claim at sign-in did to the sealed group history (L4-WP08g). */
+export type HistoryClaim = "kept" | "removed_owed" | "removed_other_member";
 
 export interface ConversationsDomain {
   /** L4-WP03. Data source: `groups_history_load`, the sealed file
@@ -78,6 +92,19 @@ export interface ConversationsDomain {
   /** L4-WP03. `groups_history_import_legacy`: move the plain localStorage history into the sealed
    *  store; resolves only after every written group reopened as written. */
   historyImportLegacy(json: string): Promise<ImportReport>;
+  /** L4-WP08g. Data source: `groups_history_removal_begin`, which closes the history for this run
+   *  of the app and writes `<app data>/groups-history/removal.owed`. Called before sign-out ends
+   *  the session, so a removal that fails or is interrupted is still owed at the next start. */
+  historyRemovalBegin(): Promise<void>;
+  /** L4-WP08g. `groups_history_removal_cancel`: the session did not end; nothing is owed. */
+  historyRemovalCancel(): Promise<void>;
+  /** L4-WP08g. `groups_history_removal_settle`: finish a removal that is owed (the key in the OS
+   *  keyring, then every sealed file). True when one was owed and is now done. */
+  historyRemovalSettle(): Promise<boolean>;
+  /** L4-WP08g. Data source: `groups_history_claim`, which compares `member` (the authority subject
+   *  of the signed-in claim) with the tag in `<app data>/groups-history/member`: the same member
+   *  keeps the history, a different member's claim removes it first. Opens the history for this run. */
+  historyClaim(member: string): Promise<HistoryClaim>;
   /** L4-WP08. `comms_link_request`: open the ceremony for "Link my group identity" (signs nothing).
    *  Data source: the custody wallet address and this device's comms identity. */
   commsLinkRequest(): Promise<CeremonyView>;
@@ -116,6 +143,17 @@ export interface ConversationsDomain {
   /** L4-WP18e. `media_pick`: the OS file picker opened from Rust (#1355); the chosen paths, none when
    *  cancelled. Only paths Rust recorded this way (or from a window drop) may be passed to mediaPut. */
   mediaPick(): Promise<string[]>;
+  /** L4-WP18i. `media_intake_usage`: sealed bytes kept, item count and the 5 GB cap. Data source: the
+   *  sizes of the store's sealed files. */
+  mediaUsage(): Promise<MediaUsage>;
+  /** L4-WP18i. `media_intake_pinned`: whether one blob is pinned. Data source: its sealed record. */
+  mediaPinned(blobId: string): Promise<boolean>;
+  /** L4-WP18i. `media_intake_pin`: pin (never removed to make room) or unpin one blob. Data source:
+   *  the member's click; writes its sealed record. */
+  mediaPin(blobId: string, pinned: boolean): Promise<void>;
+  /** L4-WP18i. `media_intake_erase_all`: Delete all media (the key first, then every sealed file).
+   *  Data source: the member's click. */
+  mediaEraseAll(): Promise<void>;
   /** L4-WP07b. Data source: `groups_set_name`, the comms-member-daemon's signed NameAssertion
    *  (citrate-comms L4-WP05), applied by every member to its roster. An older daemon rejects with
    *  NAMES_NEED_NEWER_DAEMON (groupNames.ts); the caller then sends the hidden control message. */

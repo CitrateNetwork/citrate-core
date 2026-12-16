@@ -31,7 +31,20 @@ describe("LogoutButton accessibility (L3-WP17)", () => {
   it("a_failed_logout_is_an_alert", async () => {
     const m = mount(<LogoutButton store={failing as never} s={s as never} placement="app" />);
     await act(async () => m.host.querySelector("button")?.click());
+    // L3-WP08c: the question comes first; the failure shows after the member confirms.
+    await act(async () => (Array.from(m.host.querySelectorAll('[role="dialog"] button')).find((b) => (b.textContent ?? "").trim() === "Log out and remove") as HTMLButtonElement).click());
     expect(m.host.querySelector('[role="alert"]')?.textContent).toBe("Could not log out. Try again.");
+    expect(await axeFindings(m.host)).toEqual([]);
+  });
+
+  it("the_log_out_question_has_no_axe_violations_and_is_a_named_modal", async () => {
+    const m = mount(<LogoutButton store={ok as never} s={s as never} placement="app" />);
+    await act(async () => m.host.querySelector("button")?.click());
+    const dialog = m.host.querySelector('[role="dialog"]');
+    expect(dialog?.getAttribute("aria-modal")).toBe("true");
+    const title = dialog?.getAttribute("aria-labelledby");
+    expect(title && document.getElementById(title)?.textContent).toBe("Log out of Citrate Core?");
+    expect(dialog?.getAttribute("aria-describedby")).toBeTruthy();
     expect(await axeFindings(m.host)).toEqual([]);
   });
 });

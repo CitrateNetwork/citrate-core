@@ -90,6 +90,9 @@ macro_rules! v60_commands_l6 {
             lanes::l6::connectors::connector_revoke,
             // L6-WP11d: is that row answering (an unauthenticated MCP probe; no token sent).
             lanes::l6::connectors::connector_health,
+            // L6-WP20b: sign in to one of those rows in the system browser (PKCE S256, state and
+            // issuer checked, token sealed). Takes a row id only; never returns a token or a URL.
+            lanes::l6::sign_in::connector_sign_in,
             lanes::l6::webhooks::webhooks_list,
             lanes::l6::webhooks::webhook_add,
             lanes::l6::webhooks::webhook_remove,

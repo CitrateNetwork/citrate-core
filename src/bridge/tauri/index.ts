@@ -42,7 +42,7 @@ import type {
   ChatRoute,
   ChatRouteStatus,
 } from "../domains";
-import { SignedTxExpired } from "../types";
+import { SignedTxExpired, authRefreshFailure } from "../types";
 import { tauriImportKnowledge } from "./knowledge";
 
 export function createTauriBridge(): Omit<BridgeContract, "mode"> {
@@ -112,7 +112,14 @@ export function createTauriBridge(): Omit<BridgeContract, "mode"> {
         return invoke<AuthStatus>("auth_userinfo");
       },
       async refresh(): Promise<AuthStatus> {
-        return invoke<AuthStatus>("auth_refresh");
+        try {
+          return await invoke<AuthStatus>("auth_refresh");
+        } catch (e) {
+          // L0-WP29: auth_refresh returns a STRUCTURED error ({ kind, message }). The kind says
+          // what the failure means (only "refused" is the authority declining the session); the
+          // message text never decides.
+          throw authRefreshFailure(e) ?? e;
+        }
       },
       async logout(): Promise<void> {
         await invoke("auth_logout");

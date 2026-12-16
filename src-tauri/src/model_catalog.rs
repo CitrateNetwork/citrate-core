@@ -191,11 +191,26 @@ pub fn hf_search(
         let Ok(facts) = hf_repo(http, &r.id, None, token) else {
             continue;
         };
+        // L5-WP08m: an image or video generation repo is not a chat model; the catalog serves
+        // chat models only, so it is not offered.
+        if is_media_repo(&facts.info) {
+            continue;
+        }
         if let Ok(mut hits) = hf_files(http, &r.id, &facts.commit, token) {
             out.append(&mut hits);
         }
     }
     Ok(out)
+}
+
+/// L5-WP08m: the repo's pipeline tag (or, with none, any of its tags) names image or video
+/// generation.
+fn is_media_repo(info: &HfModelInfo) -> bool {
+    use crate::lanes::l5::chat_model::is_media_pipeline;
+    match info.pipeline_tag.as_deref() {
+        Some(p) => is_media_pipeline(p),
+        None => info.tags.iter().any(|t| is_media_pipeline(t)),
+    }
 }
 
 /// The most entries one tree read asks for (Hugging Face's page limit).
@@ -1293,6 +1308,17 @@ pub(crate) fn refuse_non_base(path: &std::path::Path) -> Result<(), String> {
     }
 }
 
+/// L5-WP08m: an image or video model (or any GGUF with no tokenizer) is never served as the chat
+/// model; the refusal names the file, what it is and what to do. The file is never deleted: a
+/// verified download stays for an image runtime. A missing file or an unreadable header is left to
+/// the readiness gate and the serve path.
+pub(crate) fn refuse_non_chat(path: &std::path::Path) -> Result<(), String> {
+    let name = path
+        .file_name()
+        .map_or_else(String::new, |n| n.to_string_lossy().into_owned());
+    crate::lanes::l5::chat_model::refusal(&name, crate::lanes::l5::gguf_meta::read(path).as_ref())
+}
+
 /// L5-WP04: what the download of a catalog id needs before a byte is requested: the licence at
 /// its commit (and the sheet's single-use id when it needs acceptance), the gated-repo note
 /// and the disk check. Read-only: the repo facts and tree, the acceptance record, free space.
@@ -1470,6 +1496,8 @@ pub fn model_catalog_select_sync(
     let path = models_dir.join(&file);
     // L5-WP03: an adapter or projector is never served as the base model.
     refuse_non_base(&path)?;
+    // L5-WP08m: nor is an image or video model (llama-server cannot load one).
+    refuse_non_chat(&path)?;
     // L5-WP07: the target's own verified projector (bytes checked against its pin) starts with it.
     let projector = crate::lanes::l5::model_companion::launch_companion(
         &crate::lanes::l5::model_companion::companion_dir(&models_dir),

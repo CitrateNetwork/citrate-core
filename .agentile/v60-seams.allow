@@ -21,6 +21,14 @@
 #   - one malformed row fails the guard for every seam PR, so keep the file clean.
 # Each WP's block names the lane-file section it comes from (lanes/L0_INTEGRATION_SEAMS.md 5).
 
+# L0-WP01y (0.6.2 triage, LQ follow-up): every workflow pipe ends in a reader that takes all its
+# input (judge-staging's rule widened from lq-*.yml to every workflow, for lane-guard.yml and
+# release.yml), and lq / chain-agreement's plan refuses a head that moves the reference genesis
+# profile or its compiledActivations (LQ-FU round 5, the plan half of #1827).
+l0-wp01y scripts/ci/lq/judge-staging.test.mjs
+l0-wp01y scripts/ci/lq/chain-agreement.mjs
+l0-wp01y scripts/ci/lq/chain-agreement.test.mjs
+
 # L0-WP03 per-lane Rust command registration (lanes/L0_INTEGRATION_SEAMS.md 5, L0-WP03 step 3):
 # structural tests in other lanes' files that read the generate_handler! list from lib.rs move to
 # commands::registry_source(). Test-only edits; each migrated test keeps its mutation proof.
@@ -643,6 +651,30 @@ l0-wp09v src-tauri/src/lanes/l1/node_write_gate_tests.rs
 l0-wp09v src-tauri/src/lanes/l6/characterization/mcp_servers_char_tests.rs
 l0-wp09v src-tauri/src/node_mcp.rs
 l0-wp09v docs/MCP_MARKETPLACE.md
+# pr-1758 (0.6.2, owner ask 2026-12-13): chat reads newest at the bottom on every chat surface; one
+# shared follow hook and Jump to latest control (Groups chat, Hermes and ACP chat, Journal rail).
+pr-1758 ci/characterization.d/l4.json
+pr-1758 src/components/AgentChat.tsx
+pr-1758 src/components/agentChatCharacterize.test.tsx
+pr-1758 src/components/agentChatLayout.test.tsx
+pr-1758 src/components/chatBubbles.css
+pr-1758 src/components/chatLayout.test.ts
+pr-1758 src/components/chatLayout.ts
+pr-1758 src/components/chatLayoutFollow.test.tsx
+pr-1758 src/components/chatLayoutFollow.tsx
+pr-1758 src/fl/__snapshots__/groupRoundCardsFlagOff.test.tsx.snap
+pr-1758 src/fl/groupRoundCardsFlagOff.test.tsx
+pr-1758 src/shell/actions/l1/turn.ts
+pr-1758 src/surfaces/Journal.tsx
+pr-1758 src/surfaces/groups/GroupChat.tsx
+pr-1758 src/surfaces/groups/groupCharacterize.test.tsx
+pr-1758 src/surfaces/groups/groupOrder.test.tsx
+pr-1758 src/surfaces/groups/groupThreadView.test.ts
+pr-1758 src/surfaces/groups/groupThreadView.ts
+pr-1758 src/surfaces/groups/groups.css
+pr-1758 src/surfaces/groupsHonesty.test.tsx
+pr-1758 src/surfaces/journalChatFollow.test.tsx
+pr-1758 docs/adr/ADR-2026-12-14-chat-newest-at-bottom-test-renames.md
 
 # L0-WP09i (LASTWORK-REVIEW F-22, SCOPE-INVENTORY F-17; replaces #1408): the release/flags.json rows
 # HERMES_ACP_PARITY (L1, sign-off required), MARKETPLACE_INSTALL (L6-WP10) and WEBHOOKS (L6-WP17d)
@@ -651,3 +683,100 @@ l0-wp09v docs/MCP_MARKETPLACE.md
 l0-wp09i src-tauri/src/lanes/l1/acp_chat.rs
 l0-wp09i src-tauri/src/lanes/l6/mcp_catalog/install.rs
 l0-wp09i src-tauri/src/lanes/l6/webhooks/events.rs
+
+# L0-WP09n (0.6.2 hardening): the built-in agent's node token keeps its full scope only for its first holder; the Hermes start path mints it fresh.
+l0-wp09n src-tauri/src/hermes.rs
+l0-wp09n src-tauri/src/hermes_mcp.rs
+l0-wp09n src-tauri/src/node_mcp.rs
+
+# L0-WP09z SEND-FIX2 (review of #1761, S5): AppState.pqRoute starts as "unread", not "none", so a
+# reader that forgets routeShown assumes nothing about who pays. One L3 test drew the Wallet from
+# a fresh state with the key read and relied on the old default; it now names the route it is
+# about (the wallet key sends). Test-only edit, one helper line; its assertions are unchanged.
+l0-wp09z src/onboarding/walletTruth.test.tsx
+
+# L0-WP09m (0.6.2 hardening): the built-in agent's contract-call proposals name themselves as the requester, so the member-account call review shows who asked.
+l0-wp09m src/shell/actions/l1/turn.ts
+
+# L0-WP10f the L5 call sites (inventory rows M-01 and S-16; L5-WP06b #1788, L5-WP12b #1790): L5's
+# capability badges and voice out engine get their callers. ModelPicker.tsx and store.ts are L0's.
+# Settings.tsx is L3's: its persona voice list reads the engine that speaks (three lines).
+l0-wp10f src/surfaces/Settings.tsx
+
+# pr-1778 (0.6.2, finding F-26 / inventory A-03): packaged ACP acceptance on the installed .deb
+# (linux-native-acceptance.sh --acp, its drive and stand-in model server). The acceptance pins for
+# the live 0.6.1 come from main (#1802). No app code, no workflow change.
+pr-1778 docs/LINUX_NATIVE_ACCEPTANCE.md
+pr-1778 scripts/ci/linux-native-acceptance.sh
+pr-1778 scripts/ci/linux-native-acceptance/acp-drive.py
+pr-1778 scripts/ci/linux-native-acceptance/acp-model-stub.py
+pr-1778 scripts/ci/linux-native-acceptance/acp.test.mjs
+
+# pr-1816 (0.6.2, ACP-LOCALFIX; inventory A-05, A-11, A-18): an agent's turn on a session's local
+# model route completes (Core's own server is called with its key; the Responses wire is answered
+# on the local route; namespaced function tools are carried), the launch check lists /v1/messages,
+# and a helper that writes a release .deb with this checkout's app for packaged acceptance.
+# Stacked on pr-1778. No workflow change, no store or flag change.
+pr-1816 docs/ACP_HOST.md
+pr-1816 docs/LINUX_NATIVE_ACCEPTANCE.md
+pr-1816 scripts/ci/linux-native-acceptance/swap-app-binary.sh
+pr-1816 scripts/ci/linux-native-acceptance/swap-app-binary.test.mjs
+pr-1816 src-tauri/src/agent_runtime_ipc.rs
+pr-1816 src-tauri/src/agent_runtime_ipc_tests.rs
+pr-1816 src-tauri/src/lanes/l1/acp_chat.rs
+pr-1816 src-tauri/src/lanes/l1/local_endpoints_tests.rs
+pr-1816 src-tauri/src/lanes/l1/local_forward.rs
+pr-1816 src-tauri/src/lanes/l1/mod.rs
+pr-1816 src-tauri/src/model_proxy.rs
+pr-1816 src-tauri/src/model_proxy_http.rs
+pr-1816 src-tauri/src/model_proxy_responses.rs
+pr-1816 src-tauri/src/model_proxy_responses_tests.rs
+pr-1816 src-tauri/src/serve.rs
+pr-1816 src-tauri/src/serve_tests.rs
+
+# pr-1845 (0.6.2, test-only): the ACP host tests locate acp-test-agent where cargo built it, in any
+# build-dir layout. One test file, no production code.
+pr-1845 src-tauri/src/agent_runtime_ipc_tests.rs
+
+# L0-WP10g (core #1822, stacked on L0-WP10f): "Read replies aloud" in Settings says why when no
+# speech engine works. Settings.tsx is L3's: it passes L5's engine reason to the picker (two lines).
+l0-wp10g src/surfaces/Settings.tsx
+# L0-WP09p the review step of a signed-in remote server (lane CONN-REMOTE, 0.6.2; contract
+# SEAM-bearer_for section 14, left with no owner because it crosses L1 and L6). L1 gets the review
+# check (one MCP handshake and one tools/list Core makes through L6's bearer seam, uncached), its
+# app binding, and a gateway report that counts only the tools an agent is offered. L6's review
+# command calls that check for a server that signs in, its gate records it, the "gateway is not
+# built" sentence goes with its constant, the Connections row names its saved server and offers the
+# review and the turn-on, and the Hermes sidecar's server list leaves out every server that signs in.
+l0-wp09p src-tauri/src/hermes_mcp.rs
+l0-wp09p src-tauri/src/lanes/l1/connector_app.rs
+l0-wp09p src-tauri/src/lanes/l1/connector_tools.rs
+l0-wp09p src-tauri/src/lanes/l1/connector_tools_tests.rs
+l0-wp09p src-tauri/src/lanes/l6/connectors.rs
+l0-wp09p src-tauri/src/lanes/l6/connectors_tests.rs
+l0-wp09p src-tauri/src/lanes/l6/mcp_catalog/install.rs
+l0-wp09p src-tauri/src/lanes/l6/mcp_catalog/install_tests.rs
+l0-wp09p src-tauri/src/mcp_servers.rs
+l0-wp09p src-tauri/src/mcp_servers_tests.rs
+l0-wp09p src/bridge/lanes/l6.ts
+l0-wp09p src/surfaces/McpServersPanel.tsx
+l0-wp09p src/surfaces/marketplace/ConnectedTab.tsx
+l0-wp09p src/surfaces/marketplace/ConnectorReview.tsx
+l0-wp09p src/surfaces/marketplace/connectorReview.test.tsx
+l0-wp09p src/surfaces/mcpServers.ts
+l0-wp09p src-tauri/src/lanes/l6/sign_in.rs
+l0-wp09p src-tauri/src/lanes/l6/sign_in_tests.rs
+l0-wp09p docs/MCP_USER_SERVERS.md
+
+# pr-1771 (0.6.2, lane ACP-SHELL, inventory A-02): the agent harness picker is reachable (Agents tab,
+# header chip) and names core's availability per agent. Only this PR's own paths (#1758 is on main).
+pr-1771 docs/adr/ADR-2026-12-14-agent-identity-slot-test-rename.md
+pr-1771 src/agent/AgentIdentityChip.test.tsx
+pr-1771 src/agent/AgentIdentityChip.tsx
+pr-1771 src/agent/harnessAvailability.test.ts
+pr-1771 src/agent/harnessAvailability.ts
+pr-1771 src/components/agentChatHicSlot.test.tsx
+pr-1771 src/shell/places.v060.test.ts
+pr-1771 src/shell/routes/l1.test.tsx
+pr-1771 src/shell/routes/l1.tsx
+pr-1771 src/surfaces/Dashboard.tsx

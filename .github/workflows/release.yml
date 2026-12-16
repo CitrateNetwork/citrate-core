@@ -700,7 +700,8 @@ jobs:
         if: ${{ env.STAGE_PINNED == 'true' }}
         run: |
           set -euo pipefail
-          if node scripts/component-pins.mjs pending | awk -F'\t' '$1 == "citrate-node" && $2 == "aarch64-unknown-linux-gnu"' | grep -q .; then
+          # grep reads all its input (no -q), so the answer never depends on timing (L0-WP01y).
+          if node scripts/component-pins.mjs pending | awk -F'\t' '$1 == "citrate-node" && $2 == "aarch64-unknown-linux-gnu"' | grep . >/dev/null; then
             echo "::error::citrate-node is not built for aarch64-unknown-linux-gnu in this release (release/network-cut.json notBuilt); no Linux aarch64 package"
             exit 1
           fi
@@ -895,6 +896,9 @@ jobs:
       - name: Build the AppImage and .deb; name them as the updater feed does
         run: |
           set -euo pipefail
+          node --test scripts/ci/pin-appimage-tools.nodecheck.mjs
+          export XDG_CACHE_HOME="$RUNNER_TEMP/citrate-tauri-cache"
+          scripts/ci/pin-appimage-tools.sh prepare "${TRIPLE%%-*}" "$XDG_CACHE_HOME"
           APPIMAGE_EXTRACT_AND_RUN=1 NO_STRIP=1 npx tauri build --target "$TRIPLE" \
             --config src-tauri/tauri.bundle-linux.conf.json -- --locked
           V="$(node -p 'require("./src-tauri/tauri.conf.json").version')"

@@ -27,7 +27,8 @@ import type { AppState, ChatMsg } from "../shell/state";
 import { LocalModelAsk } from "./LocalModelAsk";
 import { ChatHistoryPanel } from "./ChatHistoryPanel";
 import { loadChatHistory } from "../shell/slices/chatHistory";
-import { composerMax, fitComposer, prefersReducedMotion, scrollToEdge, shouldFollow, useFitToViewport } from "./chatLayout";
+import { composerMax, fitComposer, useFitToViewport } from "./chatLayout";
+import { JumpToLatest, useStickToBottom } from "./chatLayoutFollow";
 import { RunReceipts, RunTimeline } from "./RunTimeline";
 import { MessageBoundary } from "./MessageBoundary";
 import "./chatBubbles.css";
@@ -37,6 +38,7 @@ import { contextRows, contextSummary } from "../agent/hermesContext";
 import { datasetAttachment, groupAttachment, journalAttachment, matchAttachments, mentionAt, MAX_ATTACHMENTS, type ChatAttachment } from "../agent/chatAttachments";
 import { AddFilesButton, MediaTray, useMediaIntake } from "./MediaTray";
 import { MediaChip } from "./MediaChip";
+import { MediaInlineList } from "./MediaChipInline";
 import { ChatCommandBar, chatCommands, exactCommand, slashMatches, type ChatCommand } from "./ChatCommandBar";
 import { failureCopy, hermesDownCopy, type FailureAction } from "../agent/chatFailure";
 import { stepAnnouncement } from "../agent/runTimeline";
@@ -201,16 +203,21 @@ export function AgentChat({ store, s, identitySlot, hicSlot }: { store: Store; s
   // 0.5.4: the composer grows with what is typed or pasted, up to its cap, then scrolls inside.
   const inputMax = composerMax(paneHeight);
   const fitInput = useCallback(() => fitComposer(store.chatInputEl, inputMax), [store, inputMax]);
-  // Follow new messages unless the member scrolled up; sending always jumps back to the latest.
-  const follow = useRef(true);
-  // L4-WP14: whether the transcript is at the latest message (drives "Jump to latest"), and a
-  // short window after a jump in which the smooth scroll's own scroll events keep follow on.
-  const [atLatest, setAtLatest] = useState(true);
-  const jumping = useRef(0);
-  const followLatest = () => {
-    follow.current = true;
-    setAtLatest(true);
-  };
+  // 0.6.2: the shared chat follow (chatLayoutFollow.tsx). The view stays on the newest message
+  // while the member is near the bottom, never moves them while they read older messages (they get
+  // "Jump to latest" with a count), and their own message always returns to the bottom.
+  const chatIds = s.chatMsgs.map((m) => m.id);
+  const ownIds = new Set(s.chatMsgs.filter((m) => m.who === "You").map((m) => m.id));
+  const stick = useStickToBottom({ conversation: s.chatThreadId, ids: chatIds, isOwn: (id) => ownIds.has(id), focusAfterJump: () => store.chatInputEl });
+  const followLatest = stick.pin;
+  const stickRef = stick.ref;
+  const scrollElRef = useCallback(
+    (el: HTMLDivElement | null) => {
+      store.chatScrollEl = el;
+      stickRef(el);
+    },
+    [store, stickRef],
+  );
   // #690: what the member attached with @ (or the attach button) to the message being typed.
   const [attached, setAttached] = useState<ChatAttachment[]>([]);
   const [mention, setMention] = useState<{ query: string } | null>(null);
@@ -469,20 +476,6 @@ export function AgentChat({ store, s, identitySlot, hicSlot }: { store: Store; s
     else { d.start(); setMicOn(true); }
   };
 
-  // Post-commit auto-scroll (keyed on chatMsgs) so the stream follows, unless the member has
-  // scrolled up to read (tracked on scroll, so a long streamed chunk does not drop the follow).
-  useEffect(() => {
-    const el = store.chatScrollEl;
-    if (!el || !follow.current) return;
-    // Following a stream is instant: a smooth scroll restarted on every chunk would never arrive.
-    scrollToEdge(el, "bottom", { reduced: true });
-  }, [s.chatMsgs, store]);
-  const jumpToLatest = () => {
-    const el = store.chatScrollEl;
-    jumping.current = Date.now() + 1000;
-    followLatest();
-    if (el) scrollToEdge(el, "bottom", { reduced: prefersReducedMotion() });
-  };
   // A send (or an accepted brief) clears the composer through the store; shrink it back to fit.
   useEffect(() => {
     fitInput();
@@ -689,20 +682,13 @@ export function AgentChat({ store, s, identitySlot, hicSlot }: { store: Store; s
         {announce}
       </div>
       <div
-        ref={(el) => { store.chatScrollEl = el; }}
+        ref={scrollElRef}
+        className="chat-stack-bottom"
         data-testid="chat-messages"
         role="log"
         aria-live="polite"
         aria-busy={streamingNow}
         aria-label="Conversation with Hermes"
-        // A wheel or touch by the member ends the jump window at once: they are reading again.
-        onWheel={() => { jumping.current = 0; }}
-        onTouchStart={() => { jumping.current = 0; }}
-        onScroll={(e) => {
-          const at = Date.now() < jumping.current || shouldFollow(e.currentTarget);
-          follow.current = at;
-          setAtLatest(at);
-        }}
         style={{ flex: 1, minHeight: 0, overflow: "auto", padding: 16, display: "flex", flexDirection: "column", gap: 16 }}
       >
         {showSuggestions && (
@@ -735,7 +721,9 @@ export function AgentChat({ store, s, identitySlot, hicSlot }: { store: Store; s
             {m.run && <RunTimeline run={m.run} onStop={m.run.outcome === null ? () => store.stopAgentTurn() : undefined} />}
             {!(m.run && m.streaming && m.text === "") && <div
               data-testid={m.brief ? "brief-card" : undefined}
-              className={m.who === "You" ? "chat-bubble-you" : undefined}
+              // 0.6.2 L4-WP13b: the reply sits in its own bubble too, while streaming and when final.
+              // A turn with nothing to show (a failure with no text) draws no empty bubble.
+              className={m.who === "You" ? "chat-bubble-you" : m.text !== "" || m.streaming || !!m.media?.length || !!m.attachments?.length ? "chat-bubble-agent" : undefined}
               style={{ fontSize: 13.5, lineHeight: 1.6, color: "var(--tx-1)", overflowWrap: "anywhere", ...(m.brief ? { border: "1px solid var(--line-2)", borderRadius: 8, padding: "10px 12px", background: "var(--srf-1)" } : {}) }}
             >
               {/* HUP-S0.4: agent replies render as markdown while streaming too (no reflow jump at the
@@ -752,6 +740,7 @@ export function AgentChat({ store, s, identitySlot, hicSlot }: { store: Store; s
                   ))}
                 </span>
               )}
+              {m.media && <MediaInlineList media={m.media} /* L4-WP18i: images and video, inline */ />}
               {m.attachments && m.attachments.length > 0 && (
                 <span data-testid="msg-attachments" style={{ display: "flex", gap: 6, flexWrap: "wrap", marginTop: 4 }}>
                   {m.attachments.map((a) => (
@@ -883,13 +872,7 @@ export function AgentChat({ store, s, identitySlot, hicSlot }: { store: Store; s
           </div>
         )}
       </div>
-      {!atLatest && (
-        <div className="chat-jump-anchor">
-          <button type="button" className="btn btn-sm chat-jump-latest" data-testid="chat-jump-latest" aria-label="Jump to latest message" onClick={jumpToLatest}>
-            Jump to latest
-          </button>
-        </div>
-      )}
+      <JumpToLatest show={!stick.pinned} unseen={stick.unseen} onJump={stick.jump} />
       {/* rc.5 FIX 4: suggestions and the plan card share one bounded area that scrolls on its own,
           so a tall card can never push the composer out of the pane. */}
       <div data-testid="chat-extras" style={{ flexShrink: 0, maxHeight: "45%", overflow: "auto" }}>
@@ -1006,7 +989,7 @@ export function AgentChat({ store, s, identitySlot, hicSlot }: { store: Store; s
         </div>
       )}
       <div data-testid="chat-composer" style={{ display: "flex", flexDirection: "column", gap: 8, padding: "12px 16px", borderTop: "1px solid var(--line-1)", flexShrink: 0 }}>
-        <MediaTray items={media.items} busy={media.busy} dragging={media.dragging} model={activeModel.label} caps={null} load={loadBlob} onRemove={media.remove} />
+        <MediaTray items={media.items} busy={media.busy} dragging={media.dragging} model={activeModel.label} caps={null} load={loadBlob} onRemove={media.remove} evicted={media.evicted} />
         {attached.length > 0 && (
           <div data-testid="composer-attachments" style={{ display: "flex", gap: 6, flexWrap: "wrap" }}>
             {attached.map((a) => (

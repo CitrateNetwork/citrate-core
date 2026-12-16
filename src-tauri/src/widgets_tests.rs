@@ -366,3 +366,37 @@ fn the_app_csp_frames_only_the_widget_scheme() {
     // The app's own script policy is untouched.
     assert_eq!(d.get("script-src").map(String::as_str), Some("'self'"));
 }
+
+#[test]
+fn the_app_csp_allows_blob_only_for_images_and_media() {
+    // 0.6.2 MEDIA: inline chat images and video (and the MediaChip thumbnail) are blob: URLs made
+    // by the app's own script from sealed bytes. blob: is allowed for img-src and media-src only.
+    for (name, raw) in [
+        ("tauri.conf.json", include_str!("../tauri.conf.json")),
+        ("tauri.devnet.conf.json", include_str!("../tauri.devnet.conf.json")),
+    ] {
+        let conf: serde_json::Value = serde_json::from_str(raw).expect(name);
+        let csp = conf["app"]["security"]["csp"].as_str().expect("csp string");
+        let d = directives(csp);
+        assert_eq!(
+            d.get("img-src").map(String::as_str),
+            Some("'self' data: asset: https://asset.localhost blob:"),
+            "{name} img-src"
+        );
+        assert_eq!(
+            d.get("media-src").map(String::as_str),
+            Some("'self' blob:"),
+            "{name} media-src"
+        );
+        for (k, v) in &d {
+            if k != "img-src" && k != "media-src" {
+                assert!(
+                    !v.split_whitespace().any(|s| s.starts_with("blob:")),
+                    "{name}: blob: must not appear in {k}"
+                );
+            }
+        }
+        assert_eq!(d.get("default-src").map(String::as_str), Some("'self'"), "{name}");
+        assert_eq!(d.get("script-src").map(String::as_str), Some("'self'"), "{name}");
+    }
+}
