@@ -495,3 +495,115 @@ fn interleaved_refusal_ends_the_stream_with_an_error_at_the_endpoint() {
     assert!(last.starts_with("event: error\n"), "{last}");
     assert!(!resp.contains("response.completed") && !resp.contains("response.incomplete"), "{resp}");
 }
+
+// ACP-LOCALFIX (0.6.2, inventory A-11): Codex 0.177.3 sends some of its function tools grouped
+// under a tool namespace (`{"type": "namespace", "name": ..., "tools": [function tools]}`) and
+// expects a call of one back as a function_call item that names the namespace. Seen on build host
+// 2, 2026-12-14, from the bundled `codex` with the config Core writes: exec_command, write_stdin,
+// view_image and list_agent_models as functions; message_user, multi_agent_v1 and goals as
+// namespaces; and the hosted web_search tool. A namespace is carried (its tools reach the model
+// as function tools under one flat name each); a hosted tool is still refused, and Core's Codex
+// config switches web search off.
+
+fn namespaced_body() -> Value {
+    json!({"model": "gpt-known", "input": "hi", "tools": [
+        {"type": "function", "name": "exec_command", "strict": false, "parameters": {"type": "object"}},
+        {"type": "namespace", "name": "message_user", "description": "Ask the user questions.", "tools": [
+            {"type": "function", "name": "request_user_input", "description": "ask", "strict": false,
+             "parameters": {"type": "object", "properties": {"questions": {"type": "array"}}}}]},
+        {"type": "namespace", "name": "goals", "tools": [
+            {"type": "function", "name": "get", "parameters": {"type": "object"}},
+            {"type": "function", "name": "set", "parameters": {"type": "object"}}]}]})
+}
+
+#[test]
+fn namespace_tools_reach_the_model_as_function_tools() {
+    let r = from_responses_body(&namespaced_body()).expect("a namespace of function tools is carried");
+    let names: Vec<&str> = r.tools.iter().map(|t| t.name.as_str()).collect();
+    assert_eq!(names, ["exec_command", "message_user__request_user_input", "goals__get", "goals__set"]);
+    assert_eq!(r.tools[1].description, "ask");
+    assert_eq!(r.tools[1].parameters["properties"]["questions"]["type"], "array");
+    // With tool_choice none nothing is offered, namespaced or not.
+    let mut none = namespaced_body();
+    none["tool_choice"] = json!("none");
+    assert!(from_responses_body(&none).unwrap().tools.is_empty());
+}
+
+#[test]
+fn a_namespaced_call_in_the_history_keeps_the_name_the_model_saw() {
+    let mut v = namespaced_body();
+    v["input"] = json!([
+        {"type": "message", "role": "user", "content": "ask me"},
+        {"type": "function_call", "call_id": "call_1", "namespace": "message_user", "name": "request_user_input", "arguments": "{}"},
+        {"type": "function_call_output", "call_id": "call_1", "output": "unavailable"}]);
+    let r = from_responses_body(&v).unwrap();
+    assert_eq!(r.messages[1].tool_calls[0].name, "message_user__request_user_input");
+    assert_eq!(r.messages[2].tool_call_id.as_deref(), Some("call_1"));
+}
+
+#[test]
+fn a_models_call_of_a_namespaced_tool_goes_back_with_its_namespace() {
+    let names = ToolNames::of(&namespaced_body());
+    let r = ChatResponse {
+        content: String::new(),
+        tool_calls: vec![
+            ToolCall { id: "call_1".into(), name: "message_user__request_user_input".into(), arguments: "{}".into() },
+            ToolCall { id: "call_2".into(), name: "exec_command".into(), arguments: "{\"cmd\":\"ls\"}".into() },
+        ],
+        usage: None,
+        finish: FinishReason::ToolCalls,
+    };
+    let v = response_json_with("resp_1", "gpt-known", &r, &names);
+    assert_eq!((v["output"][0]["namespace"].as_str(), v["output"][0]["name"].as_str()), (Some("message_user"), Some("request_user_input")));
+    assert_eq!(v["output"][0]["call_id"], "call_1");
+    assert_eq!(v["output"][1]["name"], "exec_command");
+    assert!(v["output"][1].get("namespace").is_none(), "a plain function carries no namespace: {v}");
+    // Streamed: the item events and the terminal response say the same.
+    let mut out = Vec::new();
+    let mut st = StreamState::default();
+    write_stream_tail_with(&mut out, &mut st, "resp_1", "gpt-known", &r, &names).unwrap();
+    let text = String::from_utf8(out).unwrap();
+    let datas: Vec<Value> = text.lines().filter_map(|l| l.strip_prefix("data: ")).map(|d| serde_json::from_str(d).unwrap()).collect();
+    let done: Vec<&Value> = datas.iter().filter(|d| d["type"] == "response.output_item.done").collect();
+    assert_eq!((done[0]["item"]["namespace"].as_str(), done[0]["item"]["name"].as_str()), (Some("message_user"), Some("request_user_input")));
+    assert!(done[1]["item"].get("namespace").is_none());
+    let args_done: Vec<&Value> = datas.iter().filter(|d| d["type"] == "response.function_call_arguments.done").collect();
+    assert_eq!(args_done[0]["name"], "request_user_input");
+    let last = datas.last().unwrap();
+    assert_eq!(last["type"], "response.completed");
+    assert_eq!(last["response"]["output"][0]["namespace"], "message_user");
+    // Without the request's namespaces a flat name is left as the model gave it.
+    let plain = response_json("resp_1", "gpt-known", &r);
+    assert_eq!(plain["output"][0]["name"], "message_user__request_user_input");
+}
+
+#[test]
+fn a_namespace_holds_function_tools_only_and_no_name_twice() {
+    let hosted = json!({"model": "m", "input": "hi", "tools": [
+        {"type": "namespace", "name": "web", "tools": [{"type": "web_search"}]}]});
+    assert!(from_responses_body(&hosted).unwrap_err().contains("only function tools"));
+    let strict = json!({"model": "m", "input": "hi", "tools": [
+        {"type": "namespace", "name": "ns", "tools": [{"type": "function", "name": "f", "strict": true}]}]});
+    assert!(from_responses_body(&strict).unwrap_err().contains("strict"));
+    let unnamed = json!({"model": "m", "input": "hi", "tools": [
+        {"type": "namespace", "tools": [{"type": "function", "name": "f"}]}]});
+    assert!(from_responses_body(&unnamed).unwrap_err().contains("namespace needs a name"));
+    let twice = json!({"model": "m", "input": "hi", "tools": [
+        {"type": "function", "name": "ns__f"},
+        {"type": "namespace", "name": "ns", "tools": [{"type": "function", "name": "f"}]}]});
+    assert!(from_responses_body(&twice).unwrap_err().contains("share the name"));
+    // A hosted tool at the top level is refused as before.
+    let web = json!({"model": "m", "input": "hi", "tools": [{"type": "web_search"}]});
+    assert!(from_responses_body(&web).unwrap_err().contains("only function tools are supported, not web_search"));
+}
+
+#[test]
+fn a_namespaced_call_round_trips_through_the_proxy() {
+    let rig = Rig::new("resp-ns");
+    let g = rig.proxy.mint_route(rig.route("gpt-known"), rig.gate()).unwrap();
+    let resp = serve(&rig, &post(g.bearer.expose(), namespaced_body().to_string().into_bytes(), &[]));
+    assert_eq!(status_of(&resp), 200, "{resp}");
+    let up = upstream(&rig).pop().unwrap().to_string();
+    assert!(up.contains("message_user__request_user_input") && up.contains("goals__set"), "{up}");
+    assert!(!up.contains("\"namespace\""), "the vendor sees function tools only: {up}");
+}

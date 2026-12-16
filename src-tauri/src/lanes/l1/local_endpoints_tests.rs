@@ -491,11 +491,16 @@ fn a_local_route_is_never_a_cloud_route_and_is_revoked_with_its_agent() {
 // no key, the route's model, and none of the caller's headers; an endpoint removed since the mint
 // stops the route; a local route serves chat completions only.
 
-use crate::model_proxy_http::{serve_one, HttpReq, CHAT_PATH, RESPONSES_PATH};
+use crate::model_proxy_http::{serve_one, HttpReq, CHAT_PATH, MESSAGES_PATH, RESPONSES_PATH};
 use std::io::{Read as _, Write as _};
 
 /// A one-shot local model server: answers `reply` to the first request and hands back what it got.
 fn local_server(reply: &'static str) -> (u16, std::thread::JoinHandle<String>) {
+    local_server_owned(reply.to_string())
+}
+
+/// [`local_server`] for a reply built by the test.
+fn local_server_owned(reply: String) -> (u16, std::thread::JoinHandle<String>) {
     let l = std::net::TcpListener::bind(("127.0.0.1", 0)).unwrap();
     let port = l.local_addr().unwrap().port();
     let t = std::thread::spawn(move || {
@@ -631,7 +636,16 @@ fn a_local_route_refuses_another_model_and_other_paths() {
         &local_post(
             RESPONSES_PATH,
             &b,
-            serde_json::json!({"model": "llama3.2", "input": "hi"}),
+            serde_json::json!({"model": "gpt-known", "input": "hi"}),
+        ),
+    );
+    assert!(resp.starts_with("HTTP/1.1 400"), "{resp}");
+    let resp = served(
+        &rig,
+        &local_post(
+            MESSAGES_PATH,
+            &b,
+            serde_json::json!({"model": "llama3.2", "messages": []}),
         ),
     );
     assert!(resp.starts_with("HTTP/1.1 404"), "{resp}");
@@ -705,4 +719,351 @@ fn revoking_a_local_route_cuts_its_running_answer_off() {
         !resp.to_ascii_lowercase().contains("content-length"),
         "chunked, never a length too: {resp}"
     );
+}
+
+// ACP-LOCALFIX (0.6.2): Core's own llama-server takes a per-session key (PBA-L7b-001), so a route
+// to it presents the running server's key, which the agent never holds; a member's endpoint is
+// still called with none. And a local route answers the Responses wire (Codex) from the
+// chat-completions wire every local server speaks.
+
+use crate::model_proxy::CoreLlamaLive;
+use serde_json::{json, Value};
+
+fn core_key() -> String {
+    "c".repeat(64)
+}
+
+/// A route of `agent` to Core's own llama-server, which is running at `port` (`None`: stopped).
+fn core_route(rig: &Rig, port: Option<u16>, agent: &str) -> String {
+    rig.proxy.set_core_llama(std::sync::Arc::new(move || {
+        port.map(|port| CoreLlamaLive {
+            port,
+            key: zeroize::Zeroizing::new(core_key()),
+        })
+    }));
+    let id = AgentId::parse(agent).unwrap();
+    mint_local_agent_route(&rig.proxy, &id, "gemma.gguf", LocalSource::CoreLlama)
+        .unwrap()
+        .bearer
+        .expose()
+        .to_string()
+}
+
+fn http_reply(status: &str, content_type: &str, body: &str) -> String {
+    format!(
+        "HTTP/1.1 {status}\r\nContent-Type: {content_type}\r\nContent-Length: {}\r\n\r\n{body}",
+        body.len()
+    )
+}
+
+/// A chunked server-sent-event answer, one chunk per event.
+fn chunked_sse(events: &[&str], finished: bool) -> String {
+    let mut out = String::from(
+        "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nTransfer-Encoding: chunked\r\n\r\n",
+    );
+    for e in events {
+        let line = format!("data: {e}\n\n");
+        out.push_str(&format!("{:x}\r\n{line}\r\n", line.len()));
+    }
+    if finished {
+        out.push_str("0\r\n\r\n");
+    }
+    out
+}
+
+fn answer_body(resp: &str) -> Value {
+    serde_json::from_str(resp.split("\r\n\r\n").nth(1).unwrap_or("")).unwrap_or(Value::Null)
+}
+
+/// The `data:` documents of every `kind` event in a streamed answer, in order.
+fn events_of(resp: &str, kind: &str) -> Vec<Value> {
+    let head = format!("event: {kind}");
+    let mut out = Vec::new();
+    let mut lines = resp.lines();
+    while let Some(l) = lines.next() {
+        if l == head {
+            let data = lines.next().and_then(|d| d.strip_prefix("data: "));
+            out.push(serde_json::from_str(data.unwrap_or("")).unwrap_or(Value::Null));
+        }
+    }
+    out
+}
+
+fn authorization_lines(got: &str) -> Vec<String> {
+    got.lines()
+        .filter(|l| l.to_ascii_lowercase().starts_with("authorization:"))
+        .map(str::to_string)
+        .collect()
+}
+
+fn responses_body(stream: bool) -> Value {
+    json!({
+        "model": "gemma.gguf", "store": false, "stream": stream, "instructions": "be brief",
+        "input": [
+            {"type": "message", "role": "developer",
+             "content": [{"type": "input_text", "text": "rules"}]},
+            {"type": "message", "role": "user",
+             "content": [{"type": "input_text", "text": "context"}]},
+            {"type": "message", "role": "user",
+             "content": [{"type": "input_text", "text": "hi"}]}],
+        "tools": [{"type": "function", "name": "shell", "description": "run a command",
+                   "strict": false, "parameters": {"type": "object"}}],
+        "tool_choice": "auto",
+    })
+}
+
+#[test]
+fn cores_own_server_is_called_with_its_key_and_never_the_agents_token() {
+    let rig = Rig::new("l1-local-corekey");
+    let (port, up) = local_server(LOCAL_REPLY);
+    let b = core_route(&rig, Some(port), "goose");
+    // No keychain read: the server's key is Core's own state, not a stored secret.
+    rig.kr.fail.store(true, Ordering::SeqCst);
+    let resp = served(
+        &rig,
+        &local_post(
+            CHAT_PATH,
+            &b,
+            json!({"messages": [{"role": "user", "content": "hi"}]}),
+        ),
+    );
+    assert!(resp.starts_with("HTTP/1.1 200"), "{resp}");
+    assert!(resp.ends_with("{\"choices\": [1]}\n"), "{resp}");
+    assert!(
+        !resp.contains(&core_key()),
+        "the server's key never reaches the agent"
+    );
+    let got = up.join().unwrap();
+    assert!(
+        got.starts_with("POST /v1/chat/completions HTTP/1.1\r\n"),
+        "{got}"
+    );
+    assert_eq!(
+        authorization_lines(&got),
+        [format!("Authorization: Bearer {}", core_key())],
+        "exactly the running server's key"
+    );
+    let lower = got.to_ascii_lowercase();
+    for h in ["cookie", "x-forwarded-for", &b] {
+        assert!(!lower.contains(&h.to_ascii_lowercase()), "{h} crossed");
+    }
+    assert!(got.contains("\"model\":\"gemma.gguf\""), "{got}");
+    assert_eq!(rig.vendor.calls(), 0);
+}
+
+#[test]
+fn cores_own_server_that_is_not_running_is_not_called() {
+    let rig = Rig::new("l1-local-corestopped");
+    let goose = AgentId::parse("goose").unwrap();
+    // Nothing has told the proxy where Core's server is.
+    let unset = mint_local_agent_route(&rig.proxy, &goose, "gemma.gguf", LocalSource::CoreLlama)
+        .unwrap()
+        .bearer
+        .expose()
+        .to_string();
+    // The server is known and stopped.
+    let stopped = core_route(&rig, None, "goose");
+    for b in [unset, stopped] {
+        for (path, body) in [
+            (CHAT_PATH, json!({"messages": []})),
+            (RESPONSES_PATH, json!({"input": "hi"})),
+        ] {
+            let resp = served(&rig, &local_post(path, &b, body));
+            assert!(resp.starts_with("HTTP/1.1 503"), "{path}: {resp}");
+            assert!(resp.contains("local_model_stopped"), "{path}: {resp}");
+        }
+    }
+}
+
+#[test]
+fn a_members_endpoint_is_never_sent_cores_key() {
+    let rig = Rig::new("l1-local-epnokey");
+    let (port, up) = local_server(LOCAL_REPLY);
+    // Core's server is running with a key; the route below is to the member's own endpoint.
+    let _core = core_route(&rig, Some(1), "goose");
+    let b = local_route(&rig, port);
+    let resp = served(
+        &rig,
+        &local_post(
+            CHAT_PATH,
+            &b,
+            json!({"messages": [{"role": "user", "content": "hi"}]}),
+        ),
+    );
+    assert!(resp.starts_with("HTTP/1.1 200"), "{resp}");
+    let got = up.join().unwrap();
+    assert!(authorization_lines(&got).is_empty(), "{got}");
+    assert!(!got.contains(&core_key()), "{got}");
+}
+
+#[test]
+fn a_local_route_answers_the_responses_wire_from_a_chat_completions_server() {
+    let rig = Rig::new("l1-local-resp");
+    let reply = json!({
+        "choices": [{"index": 0, "finish_reason": "stop",
+                     "message": {"role": "assistant", "content": "local says hi"}}],
+        "usage": {"prompt_tokens": 7, "completion_tokens": 3},
+    });
+    let (port, up) =
+        local_server_owned(http_reply("200 OK", "application/json", &reply.to_string()));
+    let b = core_route(&rig, Some(port), "codex");
+    let resp = served(&rig, &local_post(RESPONSES_PATH, &b, responses_body(false)));
+    assert!(resp.starts_with("HTTP/1.1 200"), "{resp}");
+    let v = answer_body(&resp);
+    assert_eq!(v["object"], "response", "{resp}");
+    assert_eq!(v["status"], "completed");
+    assert_eq!(v["model"], "gemma.gguf");
+    assert_eq!(v["output"][0]["content"][0]["text"], "local says hi");
+    assert_eq!(v["usage"]["input_tokens"], 7);
+    assert_eq!(v["usage"]["output_tokens"], 3);
+    let got = up.join().unwrap();
+    assert!(
+        got.starts_with("POST /v1/chat/completions HTTP/1.1\r\n"),
+        "the local server is asked on the chat wire: {got}"
+    );
+    assert_eq!(
+        authorization_lines(&got),
+        [format!("Authorization: Bearer {}", core_key())]
+    );
+    assert!(!got.contains(&b), "the agent's route token never crosses");
+    let sent = answer_body(&got);
+    assert_eq!(sent["model"], "gemma.gguf");
+    assert_eq!(sent["stream"], false);
+    // A strict chat template takes one system turn and alternating turns after it.
+    let roles: Vec<&str> = sent["messages"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|m| m["role"].as_str().unwrap())
+        .collect();
+    assert_eq!(roles, ["system", "user"], "{sent}");
+    assert_eq!(sent["messages"][0]["content"], "be brief\n\nrules");
+    assert_eq!(sent["messages"][1]["content"], "context\n\nhi");
+    assert_eq!(sent["tools"][0]["type"], "function");
+    assert_eq!(sent["tools"][0]["function"]["name"], "shell");
+    assert!(
+        sent.get("max_tokens").is_none(),
+        "no output ceiling was asked for, so none is invented: {sent}"
+    );
+    assert_eq!(
+        rig.vendor.calls(),
+        0,
+        "a local route never reaches a vendor"
+    );
+}
+
+#[test]
+fn a_local_route_streams_the_responses_wire() {
+    let rig = Rig::new("l1-local-resp-stream");
+    let (port, up) = local_server_owned(chunked_sse(
+        &[
+            r#"{"choices":[{"index":0,"delta":{"role":"assistant","content":""},"finish_reason":null}]}"#,
+            r#"{"choices":[{"index":0,"delta":{"content":"local "},"finish_reason":null}]}"#,
+            r#"{"choices":[{"index":0,"delta":{"content":"stream"},"finish_reason":null}]}"#,
+            r#"{"choices":[{"index":0,"delta":{},"finish_reason":"stop"}]}"#,
+            r#"{"choices":[],"usage":{"prompt_tokens":4,"completion_tokens":2}}"#,
+            "[DONE]",
+        ],
+        true,
+    ));
+    let b = core_route(&rig, Some(port), "codex");
+    let mut body = responses_body(true);
+    body["max_output_tokens"] = json!(64);
+    let resp = served(&rig, &local_post(RESPONSES_PATH, &b, body));
+    assert!(resp.starts_with("HTTP/1.1 200"), "{resp}");
+    assert!(resp.contains("Content-Type: text/event-stream"), "{resp}");
+    assert_eq!(events_of(&resp, "response.created").len(), 1, "{resp}");
+    let deltas: Vec<String> = events_of(&resp, "response.output_text.delta")
+        .iter()
+        .map(|d| d["delta"].as_str().unwrap_or("").to_string())
+        .collect();
+    assert_eq!(deltas, ["local ", "stream"], "text arrives as it is made");
+    let done = events_of(&resp, "response.completed");
+    assert_eq!(done.len(), 1, "{resp}");
+    assert_eq!(
+        done[0]["response"]["output"][0]["content"][0]["text"],
+        "local stream"
+    );
+    assert_eq!(done[0]["response"]["usage"]["output_tokens"], 2);
+    let sent = answer_body(&up.join().unwrap());
+    assert_eq!(sent["stream"], true);
+    assert_eq!(sent["max_tokens"], 64);
+}
+
+#[test]
+fn a_local_models_tool_call_reaches_the_agent_as_a_function_call() {
+    let rig = Rig::new("l1-local-resp-tool");
+    let (port, _up) = local_server_owned(chunked_sse(
+        &[
+            r#"{"choices":[{"index":0,"delta":{"tool_calls":[{"index":0,"id":"call_1","type":"function","function":{"name":"shell","arguments":"{\"command\":"}}]},"finish_reason":null}]}"#,
+            r#"{"choices":[{"index":0,"delta":{"tool_calls":[{"index":0,"function":{"arguments":"[\"ls\"]}"}}]},"finish_reason":null}]}"#,
+            r#"{"choices":[{"index":0,"delta":{},"finish_reason":"tool_calls"}]}"#,
+            "[DONE]",
+        ],
+        true,
+    ));
+    let b = core_route(&rig, Some(port), "codex");
+    let resp = served(&rig, &local_post(RESPONSES_PATH, &b, responses_body(true)));
+    let done = events_of(&resp, "response.completed");
+    assert_eq!(done.len(), 1, "{resp}");
+    let call = &done[0]["response"]["output"][0];
+    assert_eq!(call["type"], "function_call", "{resp}");
+    assert_eq!(call["call_id"], "call_1");
+    assert_eq!(call["name"], "shell");
+    assert_eq!(call["arguments"], "{\"command\":[\"ls\"]}");
+}
+
+#[test]
+fn a_local_server_that_refuses_is_an_error_never_an_answer() {
+    for stream in [false, true] {
+        let rig = Rig::new("l1-local-resp-refused");
+        let (port, _up) = local_server_owned(http_reply(
+            "401 Unauthorized",
+            "application/json",
+            "{\"error\": {\"message\": \"Invalid API Key\"}}",
+        ));
+        let b = core_route(&rig, Some(port), "codex");
+        let resp = served(
+            &rig,
+            &local_post(RESPONSES_PATH, &b, responses_body(stream)),
+        );
+        assert!(resp.starts_with("HTTP/1.1 502"), "{resp}");
+        assert!(
+            resp.contains("HTTP 401"),
+            "the local status is named: {resp}"
+        );
+        assert!(!resp.contains("response.completed"), "{resp}");
+        assert!(!resp.contains(&core_key()), "{resp}");
+    }
+}
+
+#[test]
+fn a_local_answer_cut_off_mid_stream_never_completes() {
+    let rig = Rig::new("l1-local-resp-cut");
+    let (port, _up) = local_server_owned(chunked_sse(
+        &[r#"{"choices":[{"index":0,"delta":{"content":"half"},"finish_reason":null}]}"#],
+        false,
+    ));
+    let b = core_route(&rig, Some(port), "codex");
+    let resp = served(&rig, &local_post(RESPONSES_PATH, &b, responses_body(true)));
+    assert_eq!(
+        events_of(&resp, "response.output_text.delta").len(),
+        1,
+        "{resp}"
+    );
+    assert_eq!(events_of(&resp, "error").len(), 1, "{resp}");
+    assert!(events_of(&resp, "response.completed").is_empty(), "{resp}");
+}
+
+#[test]
+fn a_tool_a_local_model_cannot_run_is_refused_before_anything_is_sent() {
+    let rig = Rig::new("l1-local-resp-hosted");
+    // Bound and never accepted: a call that reached it would hang, not answer 400.
+    let l = std::net::TcpListener::bind(("127.0.0.1", 0)).unwrap();
+    let b = core_route(&rig, Some(l.local_addr().unwrap().port()), "codex");
+    let mut body = responses_body(false);
+    body["tools"] = json!([{"type": "web_search"}]);
+    let resp = served(&rig, &local_post(RESPONSES_PATH, &b, body));
+    assert!(resp.starts_with("HTTP/1.1 400"), "{resp}");
+    assert!(resp.contains("only function tools"), "{resp}");
 }

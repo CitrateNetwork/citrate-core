@@ -704,6 +704,28 @@ pr-1778 scripts/ci/linux-native-acceptance/acp-drive.py
 pr-1778 scripts/ci/linux-native-acceptance/acp-model-stub.py
 pr-1778 scripts/ci/linux-native-acceptance/acp.test.mjs
 
+# pr-1816 (0.6.2, ACP-LOCALFIX; inventory A-05, A-11, A-18): an agent's turn on a session's local
+# model route completes (Core's own server is called with its key; the Responses wire is answered
+# on the local route; namespaced function tools are carried), the launch check lists /v1/messages,
+# and a helper that writes a release .deb with this checkout's app for packaged acceptance.
+# Stacked on pr-1778. No workflow change, no store or flag change.
+pr-1816 docs/ACP_HOST.md
+pr-1816 docs/LINUX_NATIVE_ACCEPTANCE.md
+pr-1816 scripts/ci/linux-native-acceptance/swap-app-binary.sh
+pr-1816 scripts/ci/linux-native-acceptance/swap-app-binary.test.mjs
+pr-1816 src-tauri/src/agent_runtime_ipc.rs
+pr-1816 src-tauri/src/agent_runtime_ipc_tests.rs
+pr-1816 src-tauri/src/lanes/l1/acp_chat.rs
+pr-1816 src-tauri/src/lanes/l1/local_endpoints_tests.rs
+pr-1816 src-tauri/src/lanes/l1/local_forward.rs
+pr-1816 src-tauri/src/lanes/l1/mod.rs
+pr-1816 src-tauri/src/model_proxy.rs
+pr-1816 src-tauri/src/model_proxy_http.rs
+pr-1816 src-tauri/src/model_proxy_responses.rs
+pr-1816 src-tauri/src/model_proxy_responses_tests.rs
+pr-1816 src-tauri/src/serve.rs
+pr-1816 src-tauri/src/serve_tests.rs
+
 # L0-WP10g (core #1822, stacked on L0-WP10f): "Read replies aloud" in Settings says why when no
 # speech engine works. Settings.tsx is L3's: it passes L5's engine reason to the picker (two lines).
 l0-wp10g src/surfaces/Settings.tsx
