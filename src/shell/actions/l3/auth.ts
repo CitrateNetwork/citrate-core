@@ -24,9 +24,9 @@ import type { AuthStatus } from "../../../bridge/types";
 import { BRIDGE_MODE } from "../../../bridge/mode";
 import { bridge } from "../../../bridge";
 import { InvokeTimeout } from "../../../bridge/tauri/invoke";
-import { clearInbox, inboxSlice, scopeInboxToIdentity } from "../../../notify/inboxSlice";
+import { clearInbox, inboxSlice, pushItems, scopeInboxToIdentity } from "../../../notify/inboxSlice";
 import { invalidateGroupActivitySession } from "../../../surfaces/groups/groupActivity";
-import { clearGroupSessionView } from "../../slices/groups";
+import { clearGroupSessionView, clearThreadsAtSignOut } from "../../slices/groups";
 import { isGrantOnChain } from "../../grantReads";
 import type { AppState } from "../../state";
 import type { Store } from "../../store";
@@ -344,6 +344,7 @@ export async function authLogin(store: Store): Promise<void> {
   resetSessionRecovery(internals.claimSession);
   internals.applyAuthStatus(st);
   settleResume(store.state.signedIn);
+  if (store.state.signedIn) await showLinkEraseNotice(store);
   // The login result may carry only id_token claims (no email/wallet). Fold
   // the live /userinfo immediately so the real identity (email/wallet/tier)
   // is complete on the first render — never a persona fallback for a signed-in
@@ -357,6 +358,24 @@ export async function authLogin(store: Store): Promise<void> {
   // identity check is still pending gets it back (one poll, bounded; a no-op outside Tauri).
   if (store.state.s2 === "pending") internals.pollKyc();
   store.save();
+}
+
+/** L3-WP08b: when the last sign-out could not erase the group identity link files (Rust retried
+ *  once and logged it), say so now: a toast, and an inbox item that stays. Shown once (the read
+ *  takes the record). A failed read never blocks sign-in. */
+async function showLinkEraseNotice(store: Store): Promise<void> {
+  let notice: string | null = null;
+  try {
+    notice = await bridge.conversations.commsLinkEraseNotice();
+  } catch {
+    return;
+  }
+  if (!notice) return;
+  store.toast(notice);
+  const at = Date.now();
+  pushItems("node", [
+    { id: `node:link-erase-failed:${at}`, kind: "node", title: "Group identity links were not erased", detail: notice.slice(0, 180), at, route: "groups/chat", sourceId: "node", sticky: false, read: false },
+  ]);
 }
 
 /**
@@ -612,6 +631,9 @@ export async function authLogout(store: Store): Promise<void> {
   // core#584: a Billing checkout attempt still checking for a held grant opens nothing after sign-out.
   internals.billingAttempt++;
   if (store.state.billingChecking) store.setState({ billingChecking: false });
+  // L3-WP08b: the group thread held in memory goes first, so nothing held there is handed to link
+  // ingest once the session ends (Rust refuses link ingest while signed out as well).
+  clearThreadsAtSignOut();
   // L3-WP08c: before the session is ended, the group history is closed (a relay read still on its
   // way seals nothing) and its removal is recorded on disk, so a removal that fails below, or an
   // app that stops between here and there, is finished at the next start before history can open.
@@ -655,7 +677,8 @@ export async function authLogout(store: Store): Promise<void> {
     }
   }
   // L4-WP08c (review S4): the group identity links this device holds say which wallets were seen in
-  // the member's groups; they go with the session. Best effort: a failure leaves sign-out intact.
+  // the member's groups; they go with the session. Rust retries a failed erase once, logs it and
+  // leaves a notice for the next sign-in (showLinkEraseNotice); sign-out stands either way.
   try {
     await bridge.conversations.commsLinkErase();
   } catch {
