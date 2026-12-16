@@ -703,6 +703,10 @@ pr-1778 scripts/ci/linux-native-acceptance.sh
 pr-1778 scripts/ci/linux-native-acceptance/acp-drive.py
 pr-1778 scripts/ci/linux-native-acceptance/acp-model-stub.py
 pr-1778 scripts/ci/linux-native-acceptance/acp.test.mjs
+
+# L0-WP10g (core #1822, stacked on L0-WP10f): "Read replies aloud" in Settings says why when no
+# speech engine works. Settings.tsx is L3's: it passes L5's engine reason to the picker (two lines).
+l0-wp10g src/surfaces/Settings.tsx
 # L0-WP09p the review step of a signed-in remote server (lane CONN-REMOTE, 0.6.2; contract
 # SEAM-bearer_for section 14, left with no owner because it crosses L1 and L6). L1 gets the review
 # check (one MCP handshake and one tools/list Core makes through L6's bearer seam, uncached), its
