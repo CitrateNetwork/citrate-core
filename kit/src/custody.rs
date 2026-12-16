@@ -569,6 +569,59 @@ pub struct CustodyVault {
 #[derive(Default)]
 struct VaultInner {
     session: Option<Session>,
+    /// Set while the session exists only for scoped borrowers
+    /// ([`CustodyVault::auto_unlock_scoped`]); `None` once any caller asked for the vault itself.
+    /// Written only together with `session`, under the one mutex hold that opens, claims or
+    /// drops it, so an open session whose ownership is undecided is never visible.
+    scoped: Option<ScopedSession>,
+}
+
+/// Who an unlock is for (`CustodyVault::unlock_inner`).
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum OpenFor {
+    /// A caller that asked for the vault to be open: it stays open for them.
+    Caller,
+    /// One piece of background work ([`CustodyVault::auto_unlock_scoped`]).
+    Scope,
+}
+
+/// A session opened by [`CustodyVault::auto_unlock_scoped`] that nobody else has asked for.
+struct ScopedSession {
+    /// The session's `unlocked_at`: which session this is. Two sessions never share it, because
+    /// making one takes an Argon2id run.
+    opened_at: Instant,
+    /// Live [`ScopedUnlock`] guards on it. The last one to go locks the vault.
+    borrowers: u32,
+}
+
+/// Held by a caller that needed the vault open for one piece of work
+/// ([`CustodyVault::auto_unlock_scoped`]). Dropping it locks the vault again if this scope
+/// opened it and no other caller asked for it since.
+pub struct ScopedUnlock<'a> {
+    vault: &'a CustodyVault,
+    /// The session this guard borrows, when a scope opened it; `None` when the vault was open
+    /// already or another caller asked for it (then dropping the guard changes nothing).
+    borrowed: Option<Instant>,
+}
+
+impl Drop for ScopedUnlock<'_> {
+    fn drop(&mut self) {
+        let Some(at) = self.borrowed else { return };
+        let mut inner = self.vault.lock_inner();
+        let last = match inner.scoped.as_mut() {
+            Some(scoped) if scoped.opened_at == at => {
+                scoped.borrowers = scoped.borrowers.saturating_sub(1);
+                scoped.borrowers == 0
+            }
+            // Another caller asked for the vault, or this session is gone: nothing to undo.
+            _ => false,
+        };
+        if last {
+            inner.scoped = None;
+            // Zeroizing<[u8;N]> wipes on drop.
+            inner.session = None;
+        }
+    }
 }
 
 impl CustodyVault {
@@ -1133,9 +1186,44 @@ impl CustodyVault {
     /// derived key. Wrong passphrase / no vault → `Denied` (no oracle). Enforces
     /// the N-attempt lockout with a cooloff.
     pub fn unlock(&self, passphrase: &mut [u8]) -> Result<()> {
-        let result = self.unlock_inner(passphrase);
+        self.unlock_as(passphrase, OpenFor::Caller).map(|_| ())
+    }
+
+    /// [`Self::unlock`] for a caller or for a scope ([`OpenFor`]). Who the session is for is
+    /// decided in the same critical section that opens it (`unlock_inner`). For a scope the
+    /// answer is the session it borrows, if any.
+    fn unlock_as(&self, passphrase: &mut [u8], open: OpenFor) -> Result<Option<Instant>> {
+        let result = self.unlock_inner(passphrase, open);
         passphrase.zeroize(); // scrub the caller's inbound passphrase (spec)
         result
+    }
+
+    /// A caller asked for the vault to be open. If it is open now, the session is from here on
+    /// not one that only scoped borrowers hold, so no [`ScopedUnlock`] will lock it; returns
+    /// whether it was open. One critical section: the answer and the claim cannot be split.
+    fn claim_if_open(&self) -> bool {
+        let mut inner = self.lock_inner();
+        self.expire_if_stale(&mut inner);
+        if inner.session.is_none() {
+            return false;
+        }
+        inner.scoped = None;
+        true
+    }
+
+    /// A scope wants the open session, under the held mutex: it joins the session when scopes
+    /// alone hold it, and borrows nothing when a caller asked for it (then the scope's end
+    /// changes nothing). `None` as the outer value when the vault is locked.
+    fn join_if_open(&self, inner: &mut VaultInner) -> Option<Option<Instant>> {
+        self.expire_if_stale(inner);
+        let at = inner.session.as_ref().map(|s| s.unlocked_at)?;
+        Some(match inner.scoped.as_mut() {
+            Some(scoped) if scoped.opened_at == at => {
+                scoped.borrowers = scoped.borrowers.saturating_add(1);
+                Some(at)
+            }
+            _ => None,
+        })
     }
 
     /// Seamless device-bound provisioning (owner decision): idempotently make the
@@ -1159,9 +1247,53 @@ impl CustodyVault {
     /// still hold funds. The real recovery for a lost keychain is the BIP39 seed
     /// (D-B1-1). `init`/`unlock` each zeroize the passphrase copy they are handed.
     pub fn ensure_auto_unlocked(&self) -> Result<()> {
-        // Idempotent fast path: an already-unlocked session needs nothing.
-        if self.is_unlocked() {
-            return Ok(());
+        self.auto_unlock(OpenFor::Caller).map(|_| ())
+    }
+
+    /// Open the vault for one piece of work and lock it again afterwards, when it was locked.
+    ///
+    /// For a caller that runs in the background and has no other use for the vault (the session
+    /// refresh and the sign-out, which read and re-seal one slot). The device-bound unlock is
+    /// the same as [`Self::ensure_auto_unlocked`]; the difference is what happens when the
+    /// returned guard is dropped:
+    /// - a caller had asked for the vault to be open: nothing (the guard borrows nothing);
+    /// - this call opened it, or joined a session only scopes hold: the last such guard to go
+    ///   locks it, unless a caller asked for the vault meanwhile through
+    ///   [`Self::ensure_auto_unlocked`] or [`Self::unlock`], in which case it stays open for
+    ///   that caller with the auto-lock window it already has;
+    /// - [`Self::lock`] always stands: a vault locked while a scope is opening it or holds it
+    ///   is locked when the scope ends, and the scope's later reads fail closed.
+    ///
+    /// Whether a session belongs to scopes is decided, and the guard's borrow taken, in the
+    /// same critical section that opens or finds the session. While any guard is alive on a
+    /// scoped session no other scope can lock it.
+    ///
+    /// Fails closed exactly like [`Self::ensure_auto_unlocked`].
+    pub fn auto_unlock_scoped(&self) -> Result<ScopedUnlock<'_>> {
+        let borrowed = self.auto_unlock(OpenFor::Scope)?;
+        Ok(ScopedUnlock {
+            vault: self,
+            borrowed,
+        })
+    }
+
+    /// The body of [`Self::ensure_auto_unlocked`] and [`Self::auto_unlock_scoped`]. For a scope
+    /// the answer is the session it borrows, if any; for a caller it is always `None`.
+    fn auto_unlock(&self, open: OpenFor) -> Result<Option<Instant>> {
+        // Idempotent fast path: an already-unlocked session needs no passphrase. Who it is for
+        // is settled in the same critical section that found it open.
+        match open {
+            OpenFor::Caller => {
+                if self.claim_if_open() {
+                    return Ok(None);
+                }
+            }
+            OpenFor::Scope => {
+                let mut inner = self.lock_inner();
+                if let Some(borrowed) = self.join_if_open(&mut inner) {
+                    return Ok(borrowed);
+                }
+            }
         }
         let pass = self.get_or_create_auto_passphrase()?;
         // Fresh install: initialize the vault under the device passphrase. `init`
@@ -1171,9 +1303,9 @@ impl CustodyVault {
             let mut init_pass = *pass; // stack copy; `init` zeroizes it
             self.init(&mut init_pass)?;
         }
-        // Unlock the session under the same passphrase (`unlock` zeroizes its arg).
-        let mut unlock_pass = *pass; // stack copy; `unlock` zeroizes it
-        self.unlock(&mut unlock_pass)
+        // Unlock the session under the same passphrase (`unlock_as` zeroizes its arg).
+        let mut unlock_pass = *pass; // stack copy; `unlock_as` zeroizes it
+        self.unlock_as(&mut unlock_pass, open)
         // `pass` (Zeroizing) wipes on drop here.
     }
 
@@ -1215,13 +1347,22 @@ impl CustodyVault {
     /// wrong-passphrase path, so vault existence is not a timing oracle.
     const DUMMY_SALT: [u8; SALT_LEN] = [0x5A; SALT_LEN];
 
-    fn unlock_inner(&self, passphrase: &[u8]) -> Result<()> {
+    fn unlock_inner(&self, passphrase: &[u8], open: OpenFor) -> Result<Option<Instant>> {
         // BND-1: hold the mutex across the ENTIRE check→derive→verify→record
         // sequence. Unlock attempts are serialized, so at most one Argon2id
         // trial is ever in flight and the persisted lockout is read+written
         // atomically. This intentionally serializes unlocks (a human types one
         // passphrase at a time; a concurrent storm is the attack).
         let mut inner = self.lock_inner();
+
+        // A scope that finds the vault opened while it waited for the mutex (by a caller or by
+        // another scope) takes or declines its borrow here and derives nothing: it never
+        // replaces a session another guard is working on.
+        if open == OpenFor::Scope {
+            if let Some(borrowed) = self.join_if_open(&mut inner) {
+                return Ok(borrowed);
+            }
+        }
 
         // CRY-2: if there is no vault, still spend one Argon2id derivation over
         // the supplied passphrase (fixed dummy salt) before denying, so
@@ -1331,8 +1472,22 @@ impl CustodyVault {
                 if had_state || cooloff_elapsed {
                     write_lockout(&LockoutState::default())?;
                 }
+                // The session and who it is for are recorded together, under this one hold.
+                let at = session.unlocked_at;
                 inner.session = Some(session);
-                Ok(())
+                match open {
+                    OpenFor::Caller => {
+                        inner.scoped = None;
+                        Ok(None)
+                    }
+                    OpenFor::Scope => {
+                        inner.scoped = Some(ScopedSession {
+                            opened_at: at,
+                            borrowers: 1,
+                        });
+                        Ok(Some(at))
+                    }
+                }
             }
             Err(e) => {
                 // Only a genuine wrong-passphrase / corrupt-vault counts toward
@@ -1429,6 +1584,56 @@ impl CustodyVault {
         let mut inner = self.lock_inner();
         // Zeroizing<[u8;N]> wipes on drop; take() drops the session here.
         inner.session = None;
+        inner.scoped = None;
+    }
+
+    /// The path of a small flag file beside the envelope. A flag holds no secret: it is a note
+    /// that outlives the process and can be written and read while the vault is locked.
+    fn flag_path(&self, name: &str) -> Result<PathBuf> {
+        let plain = !name.is_empty()
+            && name
+                .bytes()
+                .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-');
+        if !plain {
+            return Err(CustodyError::Denied);
+        }
+        let mut os = self.path.clone().into_os_string();
+        os.push(format!(".{name}.flag"));
+        Ok(PathBuf::from(os))
+    }
+
+    /// Set the flag `name` beside the envelope (see [`Self::flag_path`]). Works on a locked vault.
+    pub fn set_flag(&self, name: &str) -> Result<()> {
+        let path = self.flag_path(name)?;
+        // Whatever is already at the path counts as set ([`Self::has_flag`]) and is left alone:
+        // nothing is written through a link.
+        if std::fs::symlink_metadata(&path).is_ok() {
+            return Ok(());
+        }
+        std::fs::write(&path, b"1").map_err(|e| CustodyError::Io(e.to_string()))
+    }
+
+    /// Whether the flag `name` is set. Fails closed: a flag that cannot be read counts as set,
+    /// and so does anything at all at its path (a link, wherever it points, or a folder): the
+    /// path itself is looked at, never what a link there leads to.
+    pub fn has_flag(&self, name: &str) -> bool {
+        match self.flag_path(name) {
+            Ok(path) => match std::fs::symlink_metadata(&path) {
+                Ok(_) => true,
+                Err(e) => e.kind() != std::io::ErrorKind::NotFound,
+            },
+            Err(_) => false,
+        }
+    }
+
+    /// Remove the flag `name`. Removing one that is not set is a success.
+    pub fn clear_flag(&self, name: &str) -> Result<()> {
+        let path = self.flag_path(name)?;
+        match std::fs::remove_file(&path) {
+            Ok(()) => Ok(()),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
+            Err(e) => Err(CustodyError::Io(e.to_string())),
+        }
     }
 
     /// Auto-lock: if the session is older than the configured window, drop it.
@@ -1446,6 +1651,7 @@ impl CustodyVault {
             .unwrap_or(false);
         if stale {
             inner.session = None;
+            inner.scoped = None;
         }
     }
 
