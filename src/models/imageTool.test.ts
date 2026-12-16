@@ -1,12 +1,13 @@
 // L5-WP08: the image_generate agent tool. The deps stand in for core's three commands
 // (media_options, media_consent_prepare, media_generate_for_chat) as test fixtures only; core's
 // side is covered by src-tauri/src/lanes/l5/media_chat_tests.rs and media_tests.rs.
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { readFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import type { ChatImageRequest, ChatImageResult, MediaImageOptions, MediaImageRoute } from "../bridge/lanes/l5";
-import { IMAGE_GENERATE_DEF, IMAGE_PROMPT_MAX, IMAGE_SIZES, numericUsage, pickImageRoute, runImageGenerate, type ImageToolDeps } from "./imageTool";
+import { IMAGE_GENERATE_DEF, IMAGE_PROMPT_MAX, IMAGE_SIZES, IMAGE_TOOL, numericUsage, pickImageRoute, generatedMedia, runImageGenerate, type ImageToolDeps } from "./imageTool";
+import { L5_TOOLS } from "../agent/lanes/l5Tools";
 
 const here = dirname(fileURLToPath(import.meta.url));
 const mediaRs = readFileSync(join(here, "../../src-tauri/src/media.rs"), "utf8");
@@ -149,5 +150,121 @@ describe("L5 lane tool record (L5-WP08b)", () => {
     expect(L5_TOOLS.annotations.image_generate).toEqual({ effect: "spend", trust: "trusted" });
     expect(L5_TOOLS.labels.image_generate).toBe("Made an image");
     expect(L5_TOOLS.handle("memory_search", {}, {})).toBeUndefined();
+  });
+
+  // L5-WP08n (0.6.2 MEDIA): the sealed copy core keeps is attached to the reply, and the tool only
+  // says "shown in the chat" when it was.
+  const sealed = { blobId: "0123456789abcdef0123456789abcdef", sha256: "ab".repeat(32), bytes: 42 };
+
+  it("a sealed copy is attached to the reply as generated media", async () => {
+    const { d } = deps(opts([route("local", true)]));
+    const attached: unknown[] = [];
+    const out = await runImageGenerate({ prompt: "a lemon" }, {
+      ...d,
+      generate: async (req) => ({ ...result(req), ...sealed }),
+      attachMedia: (a) => attached.push(a),
+    });
+    expect(attached).toEqual([
+      {
+        id: "gen-0123456789abcdef0123456789abcdef",
+        kind: "image",
+        mime: "image/png",
+        name: "Generated image 1024x1024.png",
+        bytes: 42,
+        sha256: "ab".repeat(32),
+        blobId: "0123456789abcdef0123456789abcdef",
+        source: "generated",
+      },
+    ]);
+    expect(out.ok && out.shown).toMatch(/^Shown in the chat\. No charge/);
+  });
+
+  it("with no way to attach, or no sealed copy, it never claims the image is shown", async () => {
+    const { d } = deps(opts([route("local", true)]));
+    const noCtx = await runImageGenerate({ prompt: "a lemon" }, { ...d, generate: async (req) => ({ ...result(req), ...sealed }) });
+    expect(noCtx.ok && noCtx.shown).toMatch(/^Saved in the member's folder\./);
+    expect(noCtx.ok && noCtx.shown).not.toMatch(/Shown in the chat/);
+
+    const attached: unknown[] = [];
+    const noCopy = await runImageGenerate({ prompt: "a lemon" }, {
+      ...d,
+      generate: async (req) => ({ ...result(req), keptError: "the keychain is not reachable; media stays closed" }),
+      attachMedia: (a) => attached.push(a),
+    });
+    expect(attached).toEqual([]);
+    expect(noCopy.ok && noCopy.shown).toContain("not shown in the chat (the keychain is not reachable; media stays closed)");
+  });
+
+  it("generatedMedia needs every sealed field and names the file by its mime", () => {
+    const base = { ...result({ route: "local" } as ChatImageRequest), ...sealed };
+    expect(generatedMedia({ ...base, sha256: undefined })).toBeNull();
+    expect(generatedMedia({ ...base, bytes: undefined })).toBeNull();
+    expect(generatedMedia({ ...base, blobId: undefined })).toBeNull();
+    expect(generatedMedia({ ...base, mime: "image/jpeg" })?.name).toBe("Generated image 1024x1024.jpg");
+    expect(generatedMedia({ ...base, mime: "image/webp" })?.name).toBe("Generated image 1024x1024.webp");
+    expect(generatedMedia({ ...base, width: null })?.name).toBe("Generated image.png");
+  });
+
+  it("an attach that throws does not fail the tool: the image was made and saved", async () => {
+    const { d } = deps(opts([route("local", true)]));
+    const out = await runImageGenerate({ prompt: "a lemon" }, {
+      ...d,
+      generate: async (req) => ({ ...result(req), ...sealed }),
+      attachMedia: () => {
+        throw new Error("no reply message");
+      },
+    });
+    expect(out.ok).toBe(true);
+    expect(out.ok && out.shown).toContain("not shown in the chat (no reply message)");
+  });
+});
+
+// L5-WP08n (0.6.2 MEDIA): L5's tool handler hands the turn loop's attachMedia to image_generate,
+// so a generated image's sealed copy lands on the reply. The bridge below is a test fixture standing
+// in for core's media commands (only L5_TOOLS.handle loads it); the tests above use deps instead.
+vi.mock("../bridge", () => ({
+  bridge: {
+    media: {
+      imageOptions: async () => ({
+        image: [{ id: "local", available: true, reason: null, destination: "this device (127.0.0.1:7860)", cost: "No charge: runs on this device", model: "m" }],
+        sizes: [...IMAGE_SIZES],
+        settings: { remoteProvider: "openai" },
+        targets: [{ grantId: "g1", root: "/u/Pictures" }],
+        targetsError: null,
+      }),
+      imageConsent: async () => ({ consentId: "c-1" }),
+      generateForChat: async () => ({
+        galleryId: "m1-abcd",
+        mime: "image/png",
+        width: 512,
+        height: 512,
+        route: "local",
+        host: "this device (127.0.0.1:7860)",
+        costLine: "No charge: runs on this device",
+        usage: null,
+        blobId: "0123456789abcdef0123456789abcdef",
+        sha256: "ab".repeat(32),
+        bytes: 42,
+      }),
+    },
+  },
+}));
+
+describe("L5 lane tools (L5-WP08n)", () => {
+  it("image_generate attaches the sealed copy through the turn's attachMedia", async () => {
+    const attached: unknown[] = [];
+    const out = (await L5_TOOLS.handle(IMAGE_TOOL, { prompt: "a lemon" }, { attachMedia: (m: unknown) => attached.push(m) })) as { ok: boolean; shown?: string };
+    expect(attached).toHaveLength(1);
+    expect((attached[0] as { blobId: string }).blobId).toBe("0123456789abcdef0123456789abcdef");
+    expect(out.ok && out.shown).toMatch(/^Shown in the chat\./);
+  });
+
+  it("with no attachMedia in the context it says the image was saved, not shown", async () => {
+    const out = (await L5_TOOLS.handle(IMAGE_TOOL, { prompt: "a lemon" }, {})) as { ok: boolean; shown?: string };
+    expect(out.ok && out.shown).toMatch(/^Saved in the member's folder\./);
+  });
+
+  it("another tool name is not L5's", () => {
+    expect(L5_TOOLS.handle("shell_run", {}, {})).toBeUndefined();
   });
 });

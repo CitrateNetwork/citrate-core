@@ -118,6 +118,7 @@ describe("setup source", () => {
   it("registered_with_the_other_sources", async () => {
     await import("./sources");
     const { registeredInboxSources } = await import("./inboxSlice");
-    expect(registeredInboxSources().map((s) => s.id)).toEqual(["approvals", "node", "setup", "agent", "mentions", "agent-sessions"]);
+    // L3-WP15e adds L8's "train-together" after them (trainTogetherSource.test.ts pins the full list).
+    expect(registeredInboxSources().map((s) => s.id).slice(0, 5)).toEqual(["approvals", "node", "setup", "agent", "mentions"]);
   });
 });

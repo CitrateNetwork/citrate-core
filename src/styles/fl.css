@@ -28,8 +28,9 @@
   background: var(--tx-1); color: var(--srf-0);
 }
 
-.fl-card { background: var(--srf-1); border: 1px solid var(--line-1); border-radius: var(--r-2); }
-.fl-card-2 { background: var(--srf-2); border: 1px solid var(--line-2); border-radius: var(--r-2); }
+/* 0.6.2 AR-L0-WP26: cards rest on the first elevation step (tokens.css, both registers). */
+.fl-card { background: var(--srf-1); border: 1px solid var(--line-1); border-radius: var(--r-2); box-shadow: var(--elev-1); }
+.fl-card-2 { background: var(--srf-2); border: 1px solid var(--line-2); border-radius: var(--r-2); box-shadow: var(--elev-1); }
 .fl-inset { background: var(--srf-inset); border-radius: var(--r-1); }
 
 .fl-kv { display: grid; grid-template-columns: minmax(96px, max-content) minmax(0, 1fr); gap: 5px 14px; margin: 0; font-size: 12.5px; }

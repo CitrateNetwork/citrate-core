@@ -47,6 +47,39 @@ export interface ImageToolDeps {
   options(): Promise<MediaImageOptions>;
   consent(providerId: string, prompt: string): Promise<{ consentId: string }>;
   generate(req: ChatImageRequest): Promise<ChatImageResult>;
+  /** L5-WP08n: put the sealed copy on the reply (the turn loop's handler context, L1). Absent when
+   *  the turn offers no way to attach. */
+  attachMedia?: (media: GeneratedMedia) => void;
+}
+
+/** One generated image as reply media: the shape of a sealed chat attachment (L4 `MediaAttachment`,
+ *  source `generated`). Every field comes from core's answer. */
+export interface GeneratedMedia {
+  id: string;
+  kind: "image";
+  mime: string;
+  name: string;
+  bytes: number;
+  sha256: string;
+  blobId: string;
+  source: "generated";
+}
+
+/** The reply media for a result with a sealed copy, else null. */
+export function generatedMedia(img: ChatImageResult): GeneratedMedia | null {
+  if (!img.blobId || !img.sha256 || typeof img.bytes !== "number") return null;
+  const ext = img.mime === "image/jpeg" ? "jpg" : img.mime === "image/webp" ? "webp" : "png";
+  const dims = img.width && img.height ? ` ${img.width}x${img.height}` : "";
+  return {
+    id: "gen-" + img.blobId,
+    kind: "image",
+    mime: img.mime,
+    name: `Generated image${dims}.${ext}`,
+    bytes: img.bytes,
+    sha256: img.sha256,
+    blobId: img.blobId,
+    source: "generated",
+  };
 }
 
 /** What the model gets back: the chat-image record (no provider text) or the reason. */
@@ -112,5 +145,20 @@ export async function runImageGenerate(args: unknown, deps: ImageToolDeps): Prom
   }
   const img = await deps.generate(req);
   const image: ChatImageResult = { ...img, usage: numericUsage(img.usage) };
-  return { ok: true, image, shown: `Shown in the chat. ${img.costLine}` };
+  // Say "shown" only when the sealed copy was put on the reply.
+  const media = generatedMedia(img);
+  let notShown: string | null = img.keptError ?? null;
+  if (media && deps.attachMedia) {
+    try {
+      deps.attachMedia(media);
+    } catch (e) {
+      notShown = e instanceof Error ? e.message : String(e);
+    }
+  }
+  const shown = media && deps.attachMedia && notShown === null
+    ? `Shown in the chat. ${img.costLine}`
+    : notShown !== null
+      ? `Saved in the member's folder; not shown in the chat (${notShown}). ${img.costLine}`
+      : `Saved in the member's folder. ${img.costLine}`;
+  return { ok: true, image, shown };
 }

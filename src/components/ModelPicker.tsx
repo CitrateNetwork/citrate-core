@@ -12,6 +12,7 @@
 // default when nothing is selected.
 import type { CSSProperties } from "react";
 import type { ModelChoice } from "../agent/modelRouter";
+import { ChoiceBadges } from "../models/capabilityBadges";
 
 const sourceLabel: Record<ModelChoice["source"], string> = {
   local: "on-device",
@@ -67,6 +68,7 @@ export function ModelPicker({
           >
             <span style={{ width: 6, height: 6, borderRadius: 999, flexShrink: 0, background: c.ready ? "var(--accent)" : "var(--tx-3)" }} aria-hidden></span>
             <span style={{ flex: 1, minWidth: 0, fontSize: 13, whiteSpace: "nowrap", overflow: "hidden", textOverflow: "ellipsis" }}>{c.label}</span>
+            <ChoiceBadges choice={c} />
             <span className="mono" style={{ fontSize: 10, letterSpacing: ".06em", textTransform: "uppercase", color: notReady ? "var(--warn)" : "var(--tx-3)" }}>{hint}</span>
             {selected && (
               <span aria-hidden style={{ color: "var(--accent-text)", fontSize: 12 }}>✓</span>

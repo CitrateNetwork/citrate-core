@@ -78,12 +78,17 @@ macro_rules! v60_commands_l1 {
             hermes::agent_auth::agent_runtime_auth_status,
             hermes::agent_auth::agent_runtime_sign_out,
             hermes::agent_auth::agent_runtime_remove,
+            // L1-WP21c: the default workspace's status (terminal default, upgrade card), read only.
+            lanes::l1::workspace_status::workspace_default_status,
             // L1-WP06 (v060) — approval cards for ACP agents' permission requests.
             lanes::l1::acp_permission::acp_permission_cards,
             lanes::l1::acp_permission::acp_permission_decide,
             // L1-WP26a: connector tools for the built-in agent's chat, through the gateway path.
             lanes::l1::connector_app::gateway_connector_tools,
             lanes::l1::connector_app::gateway_connector_call,
+            // L1-WP26b: the member's "agents may read" switch per connector.
+            lanes::l1::connector_app::gateway_connector_reads,
+            lanes::l1::connector_app::gateway_connector_read_set,
             // L1-WP09 (v060) — chat over ACP: the harness list and one session's lifecycle.
             lanes::l1::acp_chat::agent_runtimes_list,
             lanes::l1::acp_chat::agent_session_new,

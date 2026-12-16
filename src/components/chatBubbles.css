@@ -1,16 +1,30 @@
 /* =====================================================================
    citrate-core — agent chat bubbles (0.6.0 L4-WP13, AR-E6.1, F-15, design board 02).
-   The member's messages sit right-aligned in a filled bubble; the agent's sit on the page, left,
-   under its name. Colours are the register tokens (no new tokens). Motion is the shared
-   .cc-fade-up (tokens.css), which the tokens.css reduced-motion rule stops; this sheet adds none.
+   The member's messages sit right-aligned in a filled bubble. 0.6.2 L4-WP13b (owner 2026-12-15:
+   "input text and output text in bubbles"): the agent's reply sits left, under its name, in its
+   own bubble on the inset fill, sized to its text; its run timeline and cards keep the full width.
+   Colours are the register tokens (no new tokens). Motion is the shared .cc-fade-up (tokens.css),
+   which the tokens.css reduced-motion rule stops; this sheet adds none.
    ===================================================================== */
 .chat-msg-you { align-items: flex-end; }
 .chat-msg-agent { align-items: stretch; }
 .chat-bubble-you {
   max-width: min(78%, 640px);
+  min-width: 0;
   background: var(--srf-2);
   border: 1px solid var(--line-1);
   border-radius: 12px 12px 4px 12px;
+  padding: 8px 12px;
+}
+/* min-width: 0 lets the bubble be narrower than a long code line, which then scrolls inside its
+   own block (CodeBlock's pre) instead of pushing the bubble past the pane. */
+.chat-bubble-agent {
+  align-self: flex-start;
+  max-width: min(88%, 760px);
+  min-width: 0;
+  background: var(--srf-inset);
+  border: 1px solid var(--line-1);
+  border-radius: 12px 12px 12px 4px;
   padding: 8px 12px;
 }
 

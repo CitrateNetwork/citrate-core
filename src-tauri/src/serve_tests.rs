@@ -439,6 +439,31 @@ fn pba_l7b_001_spawn_spec_carries_a_per_session_api_key_in_env_not_argv() {
     assert_ne!(other.api_key().as_str(), key.as_str());
 }
 
+// ACP-LOCALFIX (0.6.2): the model proxy presents the server's key on an agent's local route, and
+// only to a server this manager is running: a stopped server hands out no port and no key.
+#[test]
+fn the_key_for_the_local_route_exists_only_while_the_server_runs() {
+    let (mgr, _dir) = stub_manager("livekey");
+    let mgr = mgr
+        .with_spawn_args(long_lived_args())
+        .with_health_interval(std::time::Duration::from_secs(3600));
+    assert!(mgr.live_key().is_none(), "never started");
+    mgr.start_if_ready(true).expect("stub llama-server starts");
+    let mut live = None;
+    for _ in 0..100 {
+        live = mgr.live_key();
+        if live.is_some() {
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(50));
+    }
+    let (port, key) = live.expect("a running server has a port and a key");
+    assert_eq!(port, mgr.port());
+    assert_eq!(key.as_str(), mgr.api_key().as_str());
+    mgr.stop();
+    assert!(mgr.live_key().is_none(), "stopped");
+}
+
 #[test]
 fn pba_l7b_001_spawn_args_disable_the_web_ui_and_slots_endpoint() {
     let (mgr, _dir) = stub_manager("nowebui");

@@ -720,7 +720,9 @@ export function AgentChat({ store, s, identitySlot, hicSlot }: { store: Store; s
             {m.run && <RunTimeline run={m.run} onStop={m.run.outcome === null ? () => store.stopAgentTurn() : undefined} />}
             {!(m.run && m.streaming && m.text === "") && <div
               data-testid={m.brief ? "brief-card" : undefined}
-              className={m.who === "You" ? "chat-bubble-you" : undefined}
+              // 0.6.2 L4-WP13b: the reply sits in its own bubble too, while streaming and when final.
+              // A turn with nothing to show (a failure with no text) draws no empty bubble.
+              className={m.who === "You" ? "chat-bubble-you" : m.text !== "" || m.streaming || !!m.media?.length || !!m.attachments?.length ? "chat-bubble-agent" : undefined}
               style={{ fontSize: 13.5, lineHeight: 1.6, color: "var(--tx-1)", overflowWrap: "anywhere", ...(m.brief ? { border: "1px solid var(--line-2)", borderRadius: 8, padding: "10px 12px", background: "var(--srf-1)" } : {}) }}
             >
               {/* HUP-S0.4: agent replies render as markdown while streaming too (no reflow jump at the

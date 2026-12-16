@@ -20,6 +20,9 @@
 // `NeedAction::InstallComponent`, ...) are first produced by later WPs.
 #![allow(dead_code)]
 
+use super::chat_model::{
+    is_media_pipeline, media_arch, media_detail, media_pipeline_kind, MediaKind,
+};
 use super::gguf_meta::{template_markers, GgufMeta};
 use crate::model_registry::RegistryModel;
 use serde::Serialize;
@@ -482,10 +485,25 @@ pub fn derive(i: &CapInputs) -> ModelCapabilities {
 /// Claims from the model's own header, its projector and its HF repo.
 fn local_claims(d: &mut Draft, i: &CapInputs) {
     if let Some(g) = &i.gguf {
+        // L5-WP08m: an image or video diffusion architecture is not text; an image one makes images
+        // (not usable here: no local image engine ships in this build).
+        let media = g
+            .architecture
+            .as_deref()
+            .and_then(|a| media_arch(a).map(|k| (a, k)));
+        if let Some((arch, kind)) = media {
+            let why = media_detail(kind, arch);
+            let ev = d.ev(CapSource::Gguf, format!("{why}: not a chat model"), None);
+            d.claim(CapName::Text, CapState::No, false, ev);
+            if kind == MediaKind::Image {
+                d.local(CapName::ImageGen, CapSource::Gguf, why, None);
+            }
+        }
         let chat_arch = g
             .architecture
             .as_ref()
-            .filter(|a| !ENCODER_ONLY_ARCHS.contains(&a.as_str()));
+            .filter(|a| !ENCODER_ONLY_ARCHS.contains(&a.as_str()))
+            .filter(|_| media.is_none());
         if let Some(arch) = chat_arch {
             d.local(
                 CapName::Text,
@@ -510,9 +528,24 @@ fn local_claims(d: &mut Draft, i: &CapInputs) {
         }
     }
     let Some(h) = &i.hf else { return };
-    let known = |t: &&str| TEXT_PIPELINES.contains(t) || AUDIO_IN_PIPELINES.contains(t);
+    let known = |t: &&str| {
+        TEXT_PIPELINES.contains(t) || AUDIO_IN_PIPELINES.contains(t) || is_media_pipeline(t)
+    };
     let tag = h.tags.iter().map(String::as_str).find(known);
     if let Some(p) = h.pipeline_tag.as_deref().or(tag) {
+        // L5-WP08m: an image or video generation pipeline is not text.
+        if let Some(kind) = media_pipeline_kind(p) {
+            let why = format!("pipeline_tag = {p}");
+            let ev = d.ev(
+                CapSource::HfTags,
+                format!("{why}: not a chat model"),
+                hf_url(h),
+            );
+            d.claim(CapName::Text, CapState::No, false, ev);
+            if kind == MediaKind::Image {
+                d.local(CapName::ImageGen, CapSource::HfTags, why, hf_url(h));
+            }
+        }
         if TEXT_PIPELINES.contains(&p) {
             d.local(
                 CapName::Text,
