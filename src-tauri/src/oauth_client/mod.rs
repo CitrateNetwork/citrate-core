@@ -87,8 +87,11 @@ pub(crate) fn connections_v2_enabled() -> bool {
 }
 
 /// Whether the provider's relay row has a revocation endpoint (citrate-identity
-/// `src/oauth-relay/providers.ts`: GitHub yes, Notion no). A service without one is
+/// `src/oauth-relay/providers.ts`: GitHub and Google yes, Notion no). A service without one is
 /// disconnected locally and the grant stays listed at the provider.
 pub(crate) fn relay_revokes(service: Service) -> bool {
-    matches!(service, Service::GitHub)
+    matches!(
+        service,
+        Service::GitHub | Service::GoogleDrive | Service::GoogleSheets | Service::GoogleCalendar
+    )
 }

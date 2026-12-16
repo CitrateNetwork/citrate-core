@@ -884,3 +884,125 @@ fn an_onchain_entry_alone_adds_no_claim() {
         .all(|cap| c.caps.get(*cap) == CapState::Unknown));
     assert_eq!(c.origin, ModelOrigin::Registry);
 }
+
+// L5-WP08m (0.6.2 MEDIA): an image or video diffusion header is not a chat model. Its
+// architecture used to count as text evidence, so the owner's Ideogram GGUF read as a text model.
+#[test]
+fn an_image_model_header_is_not_text_and_makes_images_not_usable_here() {
+    let ideogram = meta(&gguf(
+        3,
+        &[
+            ("general.architecture", V::s("ideogram")),
+            ("general.name", V::s("Ideogram-4.6-dev-Q4_K_M")),
+        ],
+    ));
+    let c = derive(&CapInputs {
+        served: Some(served(4096, false)),
+        ..local(ideogram)
+    });
+    assert_eq!(c.caps.get(CapName::Text), CapState::No);
+    assert!(!c.usable.get(CapName::Text));
+    let text_ev = c.evidence_for("text");
+    assert_eq!(sources(&c, "text"), vec![CapSource::Gguf]);
+    assert!(
+        text_ev[0].detail.contains("ideogram"),
+        "{:?}",
+        text_ev[0].detail
+    );
+    assert!(
+        text_ev[0].detail.contains("image model"),
+        "{:?}",
+        text_ev[0].detail
+    );
+    assert_eq!(c.caps.get(CapName::ImageGen), CapState::Yes);
+    assert!(
+        !c.usable.get(CapName::ImageGen),
+        "no local image engine ships in this build"
+    );
+    assert_eq!(c.caps.get(CapName::Tools), CapState::Unknown);
+}
+
+#[test]
+fn a_video_model_header_is_not_text_and_claims_no_image() {
+    let wan = meta(&gguf(3, &[("general.architecture", V::s("wan"))]));
+    let c = derive(&local(wan));
+    assert_eq!(c.caps.get(CapName::Text), CapState::No);
+    assert!(c.evidence_for("text")[0].detail.contains("video model"));
+    assert_eq!(c.caps.get(CapName::ImageGen), CapState::Unknown);
+}
+
+#[test]
+fn a_text_to_image_pipeline_tag_is_image_generation_not_text() {
+    let hf = HfModelInfo {
+        repo: "Abiray/Ideogram-4.6-dev-GGUF".into(),
+        pipeline_tag: Some("text-to-image".into()),
+        ..HfModelInfo::default()
+    };
+    let c = derive(&CapInputs {
+        id: "hf:Abiray/Ideogram-4.6-dev-GGUF/Ideogram-4.6-dev-Q4_K_M.gguf@abc".into(),
+        origin: ModelOrigin::Catalog,
+        as_of_ms: NOW,
+        hf: Some(hf),
+        ..CapInputs::default()
+    });
+    assert_eq!(c.caps.get(CapName::Text), CapState::No);
+    assert_eq!(sources(&c, "text"), vec![CapSource::HfTags]);
+    assert_eq!(c.caps.get(CapName::ImageGen), CapState::Yes);
+    assert_eq!(sources(&c, "imageGen"), vec![CapSource::HfTags]);
+    assert!(!c.usable.get(CapName::ImageGen));
+}
+
+#[test]
+fn a_chat_header_still_reads_as_text() {
+    let c = derive(&local(meta(&gemma4_weights())));
+    assert_eq!(c.caps.get(CapName::Text), CapState::Yes);
+    assert_eq!(c.caps.get(CapName::ImageGen), CapState::Unknown);
+}
+
+#[test]
+fn a_text_to_video_pipeline_tag_is_not_text_and_claims_no_image() {
+    // cargo-mutants (2026-12-16): deleting the video arm of `media_pipeline_kind` was not caught.
+    for p in ["text-to-video", "image-to-video"] {
+        let hf = HfModelInfo {
+            repo: "acme/clip-GGUF".into(),
+            pipeline_tag: Some(p.into()),
+            ..HfModelInfo::default()
+        };
+        let c = derive(&CapInputs {
+            id: "hf:acme/clip-GGUF/clip-Q4_K_M.gguf@abc".into(),
+            origin: ModelOrigin::Catalog,
+            as_of_ms: NOW,
+            hf: Some(hf),
+            ..CapInputs::default()
+        });
+        assert_eq!(c.caps.get(CapName::Text), CapState::No, "{p}");
+        assert_eq!(
+            c.caps.get(CapName::ImageGen),
+            CapState::Unknown,
+            "{p}: a video model is not an image model"
+        );
+    }
+}
+
+#[test]
+fn with_no_pipeline_tag_the_repo_tags_decide() {
+    // cargo-mutants (2026-12-16): the tag fallback's `||`s were not pinned.
+    let derive_tags = |tags: &[&str]| {
+        derive(&CapInputs {
+            id: "hf:acme/x-GGUF/x-Q4_K_M.gguf@abc".into(),
+            origin: ModelOrigin::Catalog,
+            as_of_ms: NOW,
+            hf: Some(HfModelInfo {
+                repo: "acme/x-GGUF".into(),
+                tags: tags.iter().map(|t| t.to_string()).collect(),
+                ..HfModelInfo::default()
+            }),
+            ..CapInputs::default()
+        })
+    };
+    let text = derive_tags(&["gguf", "text-generation"]);
+    assert_eq!(text.caps.get(CapName::Text), CapState::Yes);
+    let image = derive_tags(&["gguf", "text-to-image"]);
+    assert_eq!(image.caps.get(CapName::Text), CapState::No);
+    assert_eq!(image.caps.get(CapName::ImageGen), CapState::Yes);
+}

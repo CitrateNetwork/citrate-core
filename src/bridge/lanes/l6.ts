@@ -172,6 +172,13 @@ export interface ConnectorView {
   state: ConnectorState;
   /** Why the row is in `error` or `needs_reconsent`, in the flow's own words; null otherwise. */
   stateReason: string | null;
+  /** L0-WP09p: the saved MCP server behind a remote row (core `connectors::ServerRef`): its name
+   *  in `mcp-servers.json`, whether it is turned on under a review that still matches, and its
+   *  switch for tools that change things. `toolsChanged`: the server lists a tool now that is
+   *  not one the member reviewed (added or changed since); that tool is held back from every
+   *  agent until the member reviews again. Null for a native row and for an offered server that
+   *  is not saved yet. Never a URL or a token. */
+  server?: { name: string; enabled: boolean; allowWriteTools: boolean; toolsChanged?: boolean } | null;
 }
 
 /** The states of a connection row (core `lanes::l6::sign_in::State`). */
@@ -210,7 +217,9 @@ export interface McpCatalogDomain {
    *  for a pre-registered client, and the vault slot the sign-in is sealed in. */
   connectorSignIn(connectorId: string): Promise<ConnectorView>;
   /** The event `l6:connectors-changed { connectorId }`: a sign-in started or ended, or a row was
-   *  disconnected. `cb` gets the row id; read the list again. Resolves with the unsubscribe. */
+   *  disconnected; and the agent gateway's `l1:connector-report { connectorId }`: its background
+   *  check of a remote server's tool list ended. `cb` gets the row id; read the list again.
+   *  Resolves with the unsubscribe (for both). */
   onConnectorsChanged(cb: (connectorId: string) => void): Promise<() => void>;
   /** `mcp_catalog_list`. Data source: the verified brand servers compiled into the app, the
    *  signed subregistry when the catalog key is issued (refused with the reason otherwise), and

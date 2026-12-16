@@ -1141,3 +1141,97 @@ fn the_licence_gate_needs_a_pinned_revision() {
     let src = include_str!("model_catalog.rs");
     assert!(!src.contains("desc.revision.clone().unwrap_or_default()"), "no empty-commit fallback");
 }
+
+// ---------------------------------------------------------------------------------------------
+// L5-WP08m (0.6.2 MEDIA): an image or video model is never served as the chat model. Owner report
+// 2026-12-15: an Ideogram GGUF downloaded, was selected, and llama-server exited on every start.
+// ---------------------------------------------------------------------------------------------
+
+/// The owner's Ideogram file's header: four keys, no tokenizer.
+fn ideogram_gguf() -> Vec<u8> {
+    use crate::lanes::l5::gguf_fixture::{gguf, V};
+    gguf(
+        3,
+        &[
+            ("general.architecture", V::s("ideogram")),
+            ("general.quantization_version", V::U32(2)),
+            ("general.file_type", V::U32(15)),
+            ("general.name", V::s("Ideogram-4.6-dev-Q4_K_M")),
+        ],
+    )
+}
+
+#[test]
+fn an_image_model_is_refused_as_the_chat_model_and_its_file_is_kept() {
+    use crate::lanes::l5::gguf_fixture::{gemma4_weights, gguf, V};
+    let dir = catalog_tmp("image-model-select");
+    std::fs::create_dir_all(&dir).unwrap();
+    let file = "Ideogram-4.6-dev-Q4_K_M.gguf";
+    std::fs::write(dir.join(file), ideogram_gguf()).unwrap();
+    let err = refuse_non_chat(&dir.join(file)).expect_err("an image model is not a chat model");
+    assert!(err.contains("an image model"), "{err}");
+    assert!(err.contains("Chat needs a text model"), "{err}");
+    assert!(dir.join(file).exists(), "a verified download is never deleted for this");
+    // It is still a base model by the older rule (not an adapter or projector): only the chat
+    // rule catches it, which is why select needs both.
+    assert!(refuse_non_base(&dir.join(file)).is_ok());
+
+    std::fs::write(dir.join("gemma.gguf"), gemma4_weights()).unwrap();
+    assert!(refuse_non_chat(&dir.join("gemma.gguf")).is_ok());
+    let llama = gguf(3, &[("general.architecture", V::s("llama")), ("tokenizer.ggml.model", V::s("llama"))]);
+    std::fs::write(dir.join("llama.gguf"), llama).unwrap();
+    assert!(refuse_non_chat(&dir.join("llama.gguf")).is_ok());
+    std::fs::write(dir.join("u.gguf"), gguf_body(1)).unwrap();
+    assert!(refuse_non_chat(&dir.join("u.gguf")).is_ok(), "an unreadable header is left to the serve path");
+    assert!(refuse_non_chat(&dir.join("absent.gguf")).is_ok(), "a missing file is the readiness gate's job");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// The body of `fn <name>(` in `src`, up to its closing line.
+fn fn_body<'a>(src: &'a str, sig: &str) -> &'a str {
+    let at = &src[src.find(sig).unwrap_or_else(|| panic!("{sig} not found"))..];
+    &at[..at.find("\n}\n").expect("fn ends")]
+}
+
+#[test]
+fn tripwire_select_refuses_a_non_chat_model_before_anything_is_served() {
+    let src = include_str!("model_catalog.rs");
+    let sel = fn_body(src, "pub fn model_catalog_select_sync(");
+    let chat = sel.find("refuse_non_chat(&path)").expect("select checks the chat rule");
+    let serve = sel.find(".select_model_with_projector(").expect("select serves");
+    assert!(chat < serve, "the check runs before the server is switched");
+}
+
+#[test]
+fn tripwire_the_restart_refuses_a_non_chat_model_before_starting() {
+    // The selected model survives a restart: without this, a member who selected an image model
+    // before 0.6.2 would keep a crash loop after the upgrade.
+    let src = include_str!("serve.rs");
+    let start = fn_body(src, "pub async fn model_serve_start(");
+    let chat = start
+        .find("refuse_non_chat(&current)")
+        .expect("start checks the chat rule");
+    let spawn = start.find("model_serve_start_sync(").expect("start spawns");
+    assert!(chat < spawn, "the check runs before llama-server is spawned");
+    assert!(start.contains("refuse_non_base(&current)"), "and the base rule");
+}
+
+#[test]
+fn hf_search_leaves_out_image_and_video_generation_repos() {
+    let sha = hex64('A');
+    let tree = format!(r#"[{{"path":"model-q4.gguf","size":135,"lfs":{{"oid":"sha256:{sha}","size":4590807392}}}}]"#);
+    let pics_tree = format!(r#"[{{"path":"Pics-Q4_K_M.gguf","size":135,"lfs":{{"oid":"sha256:{sha}","size":6182887808}}}}]"#);
+    let pics_info = format!(r#"{{"id":"acme/pics-gguf","sha":"{COMMIT_B}","pipeline_tag":"text-to-image","tags":["gguf"],"config":{{}}}}"#);
+    let clip_info = format!(r#"{{"id":"acme/clip-gguf","sha":"{COMMIT_B}","tags":["gguf","text-to-video"],"config":{{}}}}"#);
+    let http = FixtureHttp::new(&[
+        (format!("/tree/{COMMIT_A}").as_str(), tree.as_str()),
+        (format!("/tree/{COMMIT_B}").as_str(), pics_tree.as_str()),
+        ("/models/acme/cool-gguf?", INFO_A),
+        ("/models/acme/pics-gguf?", pics_info.as_str()),
+        ("/models/acme/clip-gguf?", clip_info.as_str()),
+        ("search=", r#"[{"id":"acme/pics-gguf"},{"id":"acme/cool-gguf"},{"id":"acme/clip-gguf"}]"#),
+    ]);
+    let out = hf_search(&http, "q", None).expect("search resolves");
+    let repos: Vec<&str> = out.iter().map(|h| h.model.repo.as_str()).collect();
+    assert_eq!(repos, vec!["acme/cool-gguf"], "only the chat model is offered");
+}

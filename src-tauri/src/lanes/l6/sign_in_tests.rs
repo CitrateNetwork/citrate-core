@@ -56,6 +56,7 @@ fn rows_with(
         &GatewayReport::not_in_build(),
         &unsaved_offers(reg),
         phase,
+        &|_| Ok(()),
     )
 }
 
@@ -248,10 +249,47 @@ fn the_server_saved_after_sign_in_is_off_and_needs_review() {
     assert!(unsaved_offers(&reg).iter().all(|b| b.id != "slack"));
     let at = endpoint(&reg, "slack").expect("endpoint");
     assert!(at.save.is_none());
-    // A name already taken by another server gets a numbered one.
+    // A name already taken by another server gets another one.
     let mut reg = Registry::default();
     server(&mut reg, "slack", "https://plain.example/mcp", None);
+    assert_eq!(save_input(slack, &reg).expect("input").name, "slack-mcp");
+    server(&mut reg, "slack-mcp", "https://plain2.example/mcp", None);
     assert_eq!(save_input(slack, &reg).expect("input").name, "slack-2");
+}
+
+/// Lane CONN-REMOTE: every server offered for sign-in is saved under a name the agent gateway can
+/// mount. The gateway keeps `github` and `notion` for the native connectors' tools, so the GitHub
+/// and Notion MCP servers are saved under another name and their sign-in still names them.
+#[test]
+fn every_offered_server_is_saved_under_a_name_the_gateway_can_carry() {
+    use crate::lanes::l1::connector_tools::carries_server_name;
+    let mut seen = Vec::new();
+    for offer in offers() {
+        let mut reg = Registry::default();
+        let input = save_input(offer, &reg).expect("input");
+        assert!(carries_server_name(&input.name), "{}", input.name);
+        apply_save(&mut reg, input.clone(), &MemSecrets::default()).expect("save");
+        let (id, _) = sign_in_for(&reg.servers[0]).expect("bound");
+        assert_eq!(id, offer.id);
+        assert!(
+            crate::lanes::l1::connector_app::remote_of(&reg.servers[0]).is_some(),
+            "{}",
+            offer.id
+        );
+        seen.push((offer.id, input.name));
+    }
+    let name = |id: &str| {
+        seen.iter()
+            .find(|(i, _)| *i == id)
+            .map(|(_, n)| n.clone())
+            .expect(id)
+    };
+    assert_eq!(name("slack"), "slack");
+    assert_eq!(name("linear"), "linear");
+    assert_eq!(name("asana"), "asana");
+    assert_eq!(name("hubspot"), "hubspot");
+    assert_eq!(name("notion"), "notion-mcp");
+    assert_eq!(name("github"), "github-mcp");
 }
 
 // ------------------------------------------------------------------ the state of a row
@@ -391,9 +429,29 @@ fn rows_carry_their_state_and_reason() {
         configured: true,
     };
     let gw = GatewayReport::not_in_build();
-    let rows = build_with(&[native(false)], true, &reg, true, &none, &gw, &[], &phase);
+    let rows = build_with(
+        &[native(false)],
+        true,
+        &reg,
+        true,
+        &none,
+        &gw,
+        &[],
+        &phase,
+        &|_| Ok(()),
+    );
     assert_eq!(state(&rows, "native:github"), ("revoked", None, false));
-    let rows = build_with(&[native(true)], true, &reg, true, &none, &gw, &[], &phase);
+    let rows = build_with(
+        &[native(true)],
+        true,
+        &reg,
+        true,
+        &none,
+        &gw,
+        &[],
+        &phase,
+        &|_| Ok(()),
+    );
     assert_eq!(state(&rows, "native:github"), ("connected", None, true));
     // The plain list (no attempts known) agrees with what is sealed.
     let rows = build(&[native(true)], true, &reg, true, &none, &gw);

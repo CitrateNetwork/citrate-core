@@ -13,11 +13,16 @@
 //! Data sources (Rule 7): the routes, grants and gallery of `crate::media` (`media.json` settings,
 //! `agent_grants` folder grants, `<app data>/media/gallery.json`); the width and height are read
 //! from the saved file's own header bytes (PNG IHDR, JPEG SOF, WebP VP8/VP8L/VP8X), never from
-//! the requested size. Keyless: nothing here signs or holds a key.
+//! the requested size. L5-WP08n: the bytes of the saved file are also sealed into the media store
+//! (`lanes::l4::media_intake`, the same at-rest envelope as chat history: a per-file AES-256-GCM key
+//! wrapped under ML-KEM-768), so the reply shows the image from its sealed copy and the copy
+//! follows the chat's retention. Nothing here signs or holds a wallet key; the store's media key
+//! never leaves the store.
 
 use serde::Serialize;
 use serde_json::Value;
 
+use crate::lanes::l4::media_intake;
 use crate::media::{GalleryItem, Target, MAX_PROMPT_CHARS};
 
 /// The size asked for when the caller names none (one of `media::SIZES`).
@@ -41,6 +46,19 @@ pub struct ChatImageResult {
     pub cost_line: String,
     /// The provider's reported usage, when it sent one.
     pub usage: Option<Value>,
+    /// L5-WP08n: the sealed copy in the media store (`lanes::l4::media_intake`), read with
+    /// `media_intake_get`. Additive: absent when no copy was kept, so v1 readers see v1.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub blob_id: Option<String>,
+    /// The copy's sha256 (lower-case hex), with `blob_id`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub sha256: Option<String>,
+    /// The copy's size in bytes, with `blob_id`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub bytes: Option<u64>,
+    /// Why no sealed copy was kept (the image itself was still saved in the folder).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub kept_error: Option<String>,
 }
 
 /// The `media://generated` event payload (frozen v1).
@@ -150,7 +168,49 @@ pub fn chat_result(item: &GalleryItem, dims: Option<(u32, u32)>) -> ChatImageRes
         host: item.destination.clone(),
         cost_line: item.cost.clone(),
         usage: item.usage.clone(),
+        blob_id: None,
+        sha256: None,
+        bytes: None,
+        kept_error: None,
     }
+}
+
+/// L5-WP08n: seal a copy of the saved image (`bytes`, `None` when the file could not be read
+/// back) into the media store, under the store's own flag (`flag`: the value of
+/// [`media_intake::FLAG`]). Data source: the bytes of the file core just saved.
+pub fn seal_copy(
+    store: &media_intake::MediaStore<'_>,
+    flag: Option<&str>,
+    item: &GalleryItem,
+    bytes: Option<&[u8]>,
+) -> Result<media_intake::MediaRef, String> {
+    if !media_intake::flag_on(flag) {
+        return Err(format!(
+            "media keeping is off on this device ({})",
+            media_intake::FLAG
+        ));
+    }
+    let bytes = bytes.ok_or_else(|| "the saved image could not be read back".to_string())?;
+    let name = std::path::Path::new(&item.path)
+        .file_name()
+        .map_or_else(|| "image".to_string(), |n| n.to_string_lossy().into_owned());
+    store.put(&name, &item.mime, None, Some(bytes.to_vec()))
+}
+
+/// The chat record with the sealed copy, or the reason there is none.
+pub fn with_copy(
+    mut r: ChatImageResult,
+    copy: Result<media_intake::MediaRef, String>,
+) -> ChatImageResult {
+    match copy {
+        Ok(c) => {
+            r.blob_id = Some(c.blob_id);
+            r.sha256 = Some(c.sha256);
+            r.bytes = Some(c.bytes);
+        }
+        Err(e) => r.kept_error = Some(e),
+    }
+    r
 }
 
 /// **media_generate_for_chat**: make one image on `route` for the chat and save it into
@@ -187,15 +247,22 @@ pub async fn media_generate_for_chat(
         crate::media::media_generate_image(app.clone(), route, prompt, size, grant, consent_id)
             .await?;
     let path = item.path.clone();
-    let dims = crate::blocking::off_main(move || {
-        Ok::<_, String>(
-            crate::media::read_gallery_file(std::path::Path::new(&path))
-                .ok()
-                .and_then(|b| image_dims(&b)),
-        )
+    let saved = item.clone();
+    let dir = media_intake::media_dir(&app);
+    let (dims, copy) = crate::blocking::off_main(move || {
+        let bytes = crate::media::read_gallery_file(std::path::Path::new(&path)).ok();
+        let dims = bytes.as_deref().and_then(image_dims);
+        // L5-WP08n: a sealed copy for the chat (the member's folder keeps its own copy).
+        let copy = dir.and_then(|d| {
+            let keyring = crate::custody::OsKeyring::legacy();
+            let store = media_intake::MediaStore::new(d, &keyring);
+            let flag = std::env::var(media_intake::FLAG).ok();
+            seal_copy(&store, flag.as_deref(), &saved, bytes.as_deref())
+        });
+        Ok::<_, String>((dims, copy))
     })
     .await?;
-    let result = chat_result(&item, dims);
+    let result = with_copy(chat_result(&item, dims), copy);
     use tauri::Emitter;
     let _ = app.emit(
         "media://generated",

@@ -37,6 +37,17 @@ export interface AgentWorktreeClose {
     | { kind: "failed"; error: string };
 }
 
+/** L1-WP21c: the default workspace folder (`~/Citrate Workspace`), from Rust
+ *  `lanes::l1::workspace_status::WorkspaceStatus`. */
+export interface WorkspaceStatus {
+  path: string;
+  /** A live read grant and a live write grant name exactly this folder. */
+  granted: boolean;
+  /** A new install whose first run granted the folder: the terminal default is on. False on an
+   *  upgrade, with no readable first-run marker, and on Windows. */
+  freshDefault: boolean;
+}
+
 /** L1-WP17b `hermes_serving_window`: the local model server's context window. `ctxTokens` is
  *  null while the server is not running. */
 export interface ServingWindow {
@@ -99,6 +110,12 @@ export interface ApprovalCardDetail {
 }
 
 /** Mirrors Rust `acp_permission::CardView`. */
+/** L1-WP26b: one connector's "agents may read" switch (`native:<service>` or `mcp:<id>`). */
+export interface ConnectorReadSwitch {
+  connector: string;
+  agentsMayRead: boolean;
+}
+
 export interface ApprovalCardOpen {
   cardId: string;
   sessionId: string;
@@ -130,6 +147,10 @@ export interface AcpDomain {
    *  so the branch starts tainted). Data source: the same Rust-owned session body as the plain
    *  open (agentHarness.sessionOpen / sessionOpenCloud). Resolves with the session id. */
   sessionOpenBranch(cloud: boolean, systemPrompt: string, toolsJson: string, persona: SessionPersonaChoice | null, history: SessionSeedTurn[], branchOf: string[]): Promise<string>;
+  /** L1-WP21c `workspace_default_status`, read only. Data source: the grant document
+   *  (`<app data>/agent/agent-grants.json`), the member's home folder and the first-run marker of
+   *  the Hermes data folder. Read by the terminal default and the upgrade checklist card. */
+  workspaceStatus(): Promise<WorkspaceStatus>;
   /** L1-WP17b `hermes_serving_window`. Data source: the running llama-server's plan in core
    *  (`ServeState::ctx_size`), the same window `hermes_session_open` sends as `contextTokens`. */
   servingWindow(): Promise<ServingWindow>;
@@ -176,6 +197,13 @@ export interface AcpDomain {
    *  untrusted outside content. Data source: the provider's API through core; no token reaches
    *  the webview. */
   connectorCall(sessionId: string, name: string, args: unknown): Promise<unknown>;
+  /** L1-WP26b `gateway_connector_reads`: the member's "agents may read" switch for every
+   *  connector the gateway could serve. A connection that existed before this build first ran
+   *  starts off. Data source: core's `connector-reads.json` in the app's agent folder. */
+  connectorReads(): Promise<ConnectorReadSwitch[]>;
+  /** L1-WP26b `gateway_connector_read_set`: the member turns "agents may read" on or off for one
+   *  connector. Data source: the same file, written by core only. */
+  setConnectorRead(connector: string, on: boolean): Promise<void>;
   /** ACP-061 `agent_session_tool_result`: the chat's answer to a `core_tool_call` event (status
    *  ok, denied or error). Data source: the chat tool run in this app; core refuses a call that is
    *  not waiting (answered, timed out or never made). */

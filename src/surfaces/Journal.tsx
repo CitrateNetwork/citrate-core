@@ -37,6 +37,7 @@ import { BRIDGE_MODE } from "../bridge/mode";
 import { invoke as bridgeInvoke } from "../bridge/tauri/invoke";
 import { LocalModelAsk } from "../components/LocalModelAsk";
 import { JumpToLatest, useStickToBottom } from "../components/chatLayoutFollow";
+import "../components/chatBubbles.css";
 
 // HUP-S7.3: approving an anchor waits for its receipt (up to about a minute), so that one command
 // gets a longer UI deadline than the default.
@@ -580,11 +581,16 @@ export function Journal({ store, s }: SurfaceProps) {
             </p>
           )}
           {jMsgs.map((m) => (
-            <div key={m.id} style={{ display: "flex", flexDirection: "column", gap: 4 }}>
+            // 0.6.2: the member's and the model's turns sit in the agent chat's bubbles
+            // (components/chatBubbles.css); a finished turn with no text draws no empty bubble.
+            <div key={m.id} data-msg-id={m.id} className={m.who === "You" ? "chat-msg-you" : "chat-msg-agent"} style={{ display: "flex", flexDirection: "column", gap: 4 }}>
               <span className="mono" style={{ fontSize: 9, letterSpacing: ".12em", textTransform: "uppercase", color: m.whoColor }}>
                 {m.who}
               </span>
-              <span style={{ fontSize: 12.5, lineHeight: 1.55, color: "var(--tx-1)", whiteSpace: "pre-wrap" }}>
+              <span
+                className={m.who === "You" ? "chat-bubble-you" : m.text !== "" || m.streaming ? "chat-bubble-agent" : undefined}
+                style={{ fontSize: 12.5, lineHeight: 1.55, color: "var(--tx-1)", whiteSpace: "pre-wrap", overflowWrap: "anywhere" }}
+              >
                 {m.text}
                 {m.streaming && <span style={{ display: "inline-block", width: 6, height: 12, background: "var(--accent)", marginLeft: 2, verticalAlign: -2, animation: "ccCaret 1s step-end infinite" }}></span>}
               </span>

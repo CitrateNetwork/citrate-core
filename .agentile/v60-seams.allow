@@ -690,6 +690,72 @@ l0-wp09z src/onboarding/walletTruth.test.tsx
 # L0-WP09m (0.6.2 hardening): the built-in agent's contract-call proposals name themselves as the requester, so the member-account call review shows who asked.
 l0-wp09m src/shell/actions/l1/turn.ts
 
+# L0-WP10f the L5 call sites (inventory rows M-01 and S-16; L5-WP06b #1788, L5-WP12b #1790): L5's
+# capability badges and voice out engine get their callers. ModelPicker.tsx and store.ts are L0's.
+# Settings.tsx is L3's: its persona voice list reads the engine that speaks (three lines).
+l0-wp10f src/surfaces/Settings.tsx
+
+# pr-1778 (0.6.2, finding F-26 / inventory A-03): packaged ACP acceptance on the installed .deb
+# (linux-native-acceptance.sh --acp, its drive and stand-in model server). The acceptance pins for
+# the live 0.6.1 come from main (#1802). No app code, no workflow change.
+pr-1778 docs/LINUX_NATIVE_ACCEPTANCE.md
+pr-1778 scripts/ci/linux-native-acceptance.sh
+pr-1778 scripts/ci/linux-native-acceptance/acp-drive.py
+pr-1778 scripts/ci/linux-native-acceptance/acp-model-stub.py
+pr-1778 scripts/ci/linux-native-acceptance/acp.test.mjs
+
+# pr-1816 (0.6.2, ACP-LOCALFIX; inventory A-05, A-11, A-18): an agent's turn on a session's local
+# model route completes (Core's own server is called with its key; the Responses wire is answered
+# on the local route; namespaced function tools are carried), the launch check lists /v1/messages,
+# and a helper that writes a release .deb with this checkout's app for packaged acceptance.
+# Stacked on pr-1778. No workflow change, no store or flag change.
+pr-1816 docs/ACP_HOST.md
+pr-1816 docs/LINUX_NATIVE_ACCEPTANCE.md
+pr-1816 scripts/ci/linux-native-acceptance/swap-app-binary.sh
+pr-1816 scripts/ci/linux-native-acceptance/swap-app-binary.test.mjs
+pr-1816 src-tauri/src/agent_runtime_ipc.rs
+pr-1816 src-tauri/src/agent_runtime_ipc_tests.rs
+pr-1816 src-tauri/src/lanes/l1/acp_chat.rs
+pr-1816 src-tauri/src/lanes/l1/local_endpoints_tests.rs
+pr-1816 src-tauri/src/lanes/l1/local_forward.rs
+pr-1816 src-tauri/src/lanes/l1/mod.rs
+pr-1816 src-tauri/src/model_proxy.rs
+pr-1816 src-tauri/src/model_proxy_http.rs
+pr-1816 src-tauri/src/model_proxy_responses.rs
+pr-1816 src-tauri/src/model_proxy_responses_tests.rs
+pr-1816 src-tauri/src/serve.rs
+pr-1816 src-tauri/src/serve_tests.rs
+
+# L0-WP10g (core #1822, stacked on L0-WP10f): "Read replies aloud" in Settings says why when no
+# speech engine works. Settings.tsx is L3's: it passes L5's engine reason to the picker (two lines).
+l0-wp10g src/surfaces/Settings.tsx
+# L0-WP09p the review step of a signed-in remote server (lane CONN-REMOTE, 0.6.2; contract
+# SEAM-bearer_for section 14, left with no owner because it crosses L1 and L6). L1 gets the review
+# check (one MCP handshake and one tools/list Core makes through L6's bearer seam, uncached), its
+# app binding, and a gateway report that counts only the tools an agent is offered. L6's review
+# command calls that check for a server that signs in, its gate records it, the "gateway is not
+# built" sentence goes with its constant, the Connections row names its saved server and offers the
+# review and the turn-on, and the Hermes sidecar's server list leaves out every server that signs in.
+l0-wp09p src-tauri/src/hermes_mcp.rs
+l0-wp09p src-tauri/src/lanes/l1/connector_app.rs
+l0-wp09p src-tauri/src/lanes/l1/connector_tools.rs
+l0-wp09p src-tauri/src/lanes/l1/connector_tools_tests.rs
+l0-wp09p src-tauri/src/lanes/l6/connectors.rs
+l0-wp09p src-tauri/src/lanes/l6/connectors_tests.rs
+l0-wp09p src-tauri/src/lanes/l6/mcp_catalog/install.rs
+l0-wp09p src-tauri/src/lanes/l6/mcp_catalog/install_tests.rs
+l0-wp09p src-tauri/src/mcp_servers.rs
+l0-wp09p src-tauri/src/mcp_servers_tests.rs
+l0-wp09p src/bridge/lanes/l6.ts
+l0-wp09p src/surfaces/McpServersPanel.tsx
+l0-wp09p src/surfaces/marketplace/ConnectedTab.tsx
+l0-wp09p src/surfaces/marketplace/ConnectorReview.tsx
+l0-wp09p src/surfaces/marketplace/connectorReview.test.tsx
+l0-wp09p src/surfaces/mcpServers.ts
+l0-wp09p src-tauri/src/lanes/l6/sign_in.rs
+l0-wp09p src-tauri/src/lanes/l6/sign_in_tests.rs
+l0-wp09p docs/MCP_USER_SERVERS.md
+
 # pr-1771 (0.6.2, lane ACP-SHELL, inventory A-02): the agent harness picker is reachable (Agents tab,
 # header chip) and names core's availability per agent. Only this PR's own paths (#1758 is on main).
 pr-1771 docs/adr/ADR-2026-12-14-agent-identity-slot-test-rename.md
