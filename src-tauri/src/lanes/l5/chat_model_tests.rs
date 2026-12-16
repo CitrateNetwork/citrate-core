@@ -181,3 +181,19 @@ fn media_pipelines_are_image_and_video_generation_only() {
         assert!(!is_media_pipeline(p), "{p}");
     }
 }
+
+#[test]
+fn pipeline_kinds_name_image_and_video() {
+    use super::chat_model::media_pipeline_kind;
+    assert_eq!(media_pipeline_kind("text-to-video"), Some(MediaKind::Video));
+    assert_eq!(
+        media_pipeline_kind("image-to-video"),
+        Some(MediaKind::Video)
+    );
+    assert_eq!(media_pipeline_kind("text-to-image"), Some(MediaKind::Image));
+    assert_eq!(
+        media_pipeline_kind("unconditional-image-generation"),
+        Some(MediaKind::Image)
+    );
+    assert_eq!(media_pipeline_kind("text-generation"), None);
+}

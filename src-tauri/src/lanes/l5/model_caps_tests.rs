@@ -958,3 +958,28 @@ fn a_chat_header_still_reads_as_text() {
     assert_eq!(c.caps.get(CapName::Text), CapState::Yes);
     assert_eq!(c.caps.get(CapName::ImageGen), CapState::Unknown);
 }
+
+#[test]
+fn a_text_to_video_pipeline_tag_is_not_text_and_claims_no_image() {
+    // cargo-mutants (2026-12-16): deleting the video arm of `media_pipeline_kind` was not caught.
+    for p in ["text-to-video", "image-to-video"] {
+        let hf = HfModelInfo {
+            repo: "acme/clip-GGUF".into(),
+            pipeline_tag: Some(p.into()),
+            ..HfModelInfo::default()
+        };
+        let c = derive(&CapInputs {
+            id: "hf:acme/clip-GGUF/clip-Q4_K_M.gguf@abc".into(),
+            origin: ModelOrigin::Catalog,
+            as_of_ms: NOW,
+            hf: Some(hf),
+            ..CapInputs::default()
+        });
+        assert_eq!(c.caps.get(CapName::Text), CapState::No, "{p}");
+        assert_eq!(
+            c.caps.get(CapName::ImageGen),
+            CapState::Unknown,
+            "{p}: a video model is not an image model"
+        );
+    }
+}
