@@ -831,6 +831,11 @@ pub async fn model_serve_start(app_h: tauri::AppHandle) -> std::result::Result<(
             .ok_or_else(|| "internal: managed state unavailable".to_string())?;
         let st1 = tauri::Manager::try_state::<crate::model::ModelState>(&app_h)
             .ok_or_else(|| "internal: managed state unavailable".to_string())?;
+        // L5-WP08m: the selected model outlives a restart, so the start checks it too: an adapter,
+        // projector, image or video model is refused here instead of crash-looping llama-server.
+        let current = st0.0.current_model_path();
+        crate::model_catalog::refuse_non_base(&current)?;
+        crate::model_catalog::refuse_non_chat(&current)?;
         // HUP-S9.4: put back the LoRA adapter the member loaded before a restart, if the eval
         // gate still allows it on this base (never fails the start).
         crate::fl_rounds::reapply_before_start(&app_h);
