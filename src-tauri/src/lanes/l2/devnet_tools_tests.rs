@@ -290,11 +290,10 @@ fn arguments_outside_the_schema_are_refused() {
 #[cfg(unix)]
 #[test]
 fn start_deploy_call_stop_on_the_devnet_opens_no_ceremony() {
-    use std::os::unix::fs::PermissionsExt;
     let dir = scratch("flow");
     let bin = dir.join("anvil");
-    std::fs::write(&bin, "#!/bin/sh\nexec sleep 30\n").expect("fixture");
-    std::fs::set_permissions(&bin, std::fs::Permissions::from_mode(0o755)).expect("chmod");
+    // In a child process, not in-process (#1859: ETXTBSY when another test thread forks).
+    super::devnet_process_tests::write_executable(&bin, "#!/bin/sh\nexec sleep 30\n");
     let devnet = Devnet::default();
     let rpc = AnvilAnswers::new();
     let env = DevnetEnv {
