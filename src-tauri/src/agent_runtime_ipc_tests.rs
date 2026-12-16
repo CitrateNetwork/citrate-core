@@ -567,6 +567,38 @@ fn acp_test_agent() -> PathBuf {
     .clone()
 }
 
+/// The test agent is found where cargo says it wrote it, whatever the target or build-dir layout:
+/// cargo 1.100 puts a unit-test binary under `<profile>/build/<pkg>/<hash>/out/`, so a path two
+/// folders up from the test binary is not the profile folder there.
+#[test]
+fn the_acp_test_agent_is_the_executable_cargo_reports_for_it() {
+    let out = [
+        r#"{"reason":"compiler-artifact","target":{"name":"citrate_acp_host","kind":["lib"]},"executable":null}"#,
+        r#"{"reason":"build-script-executed","package_id":"x"}"#,
+        r#"{"reason":"compiler-artifact","target":{"name":"other-bin","kind":["bin"]},"executable":"/t/debug/other-bin"}"#,
+        r#"{"reason":"compiler-artifact","target":{"name":"acp-test-agent","kind":["bin"]},"executable":"/t/debug/acp-test-agent"}"#,
+        r#"{"reason":"build-finished","success":true}"#,
+    ]
+    .join("\n");
+    assert_eq!(
+        acp_test_agent_in_build_output(&out),
+        Some(PathBuf::from("/t/debug/acp-test-agent"))
+    );
+}
+
+#[test]
+fn no_acp_test_agent_is_claimed_when_cargo_reports_none() {
+    let out = [
+        "not json",
+        r#"{"reason":"compiler-artifact","target":{"name":"acp-test-agent","kind":["bin"]},"executable":null}"#,
+        r#"{"reason":"compiler-artifact","target":{"name":"other-bin","kind":["bin"]},"executable":"/t/debug/other-bin"}"#,
+        r#"{"reason":"build-finished","success":false}"#,
+    ]
+    .join("\n");
+    assert_eq!(acp_test_agent_in_build_output(&out), None);
+    assert_eq!(acp_test_agent_in_build_output(""), None);
+}
+
 /// A launch of the acp-host test agent as agent `id`, the way prepare_launch makes one (#1089): the
 /// binary is copied into Core's sealed install folder under `root`, and the session runs in
 /// `root/work`, outside the install folder and the agent's home.
