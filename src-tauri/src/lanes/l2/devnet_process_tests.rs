@@ -150,7 +150,21 @@ fn anvil_args_are_loopback_chain_31337_and_never_a_fork() {
 fn free_loopback_port_is_nonzero_and_bindable() {
     let p = free_loopback_port().expect("port");
     assert_ne!(p, 0);
-    std::net::TcpListener::bind(("127.0.0.1", p)).expect("the port was free");
+    // The probe listener is closed when free_loopback_port returns, but a child that another test
+    // thread forked meanwhile holds a copy of it until that child execs (the same fork window as
+    // #1859). AddrInUse is retried for up to 2 s so that copy can go; any other error, or a port
+    // still taken after the wait, fails.
+    let mut tries = 0;
+    loop {
+        match std::net::TcpListener::bind(("127.0.0.1", p)) {
+            Ok(_) => break,
+            Err(e) if e.kind() == std::io::ErrorKind::AddrInUse && tries < 100 => {
+                tries += 1;
+                std::thread::sleep(Duration::from_millis(20));
+            }
+            Err(e) => panic!("the port was free: {e:?} after {tries} retries"),
+        }
+    }
 }
 
 #[test]
