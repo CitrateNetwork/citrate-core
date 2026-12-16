@@ -983,3 +983,26 @@ fn a_text_to_video_pipeline_tag_is_not_text_and_claims_no_image() {
         );
     }
 }
+
+#[test]
+fn with_no_pipeline_tag_the_repo_tags_decide() {
+    // cargo-mutants (2026-12-16): the tag fallback's `||`s were not pinned.
+    let derive_tags = |tags: &[&str]| {
+        derive(&CapInputs {
+            id: "hf:acme/x-GGUF/x-Q4_K_M.gguf@abc".into(),
+            origin: ModelOrigin::Catalog,
+            as_of_ms: NOW,
+            hf: Some(HfModelInfo {
+                repo: "acme/x-GGUF".into(),
+                tags: tags.iter().map(|t| t.to_string()).collect(),
+                ..HfModelInfo::default()
+            }),
+            ..CapInputs::default()
+        })
+    };
+    let text = derive_tags(&["gguf", "text-generation"]);
+    assert_eq!(text.caps.get(CapName::Text), CapState::Yes);
+    let image = derive_tags(&["gguf", "text-to-image"]);
+    assert_eq!(image.caps.get(CapName::Text), CapState::No);
+    assert_eq!(image.caps.get(CapName::ImageGen), CapState::Yes);
+}
