@@ -683,6 +683,10 @@ fn a_store_full_of_pinned_media_refuses_and_keeps_nothing_new() {
         .expect_err("full");
     assert!(err.contains("full"), "{err}");
     assert!(err.contains("pinned"), "{err}");
+    assert!(
+        err.contains(" GB of "),
+        "the refusal names the usage and the cap: {err}"
+    );
     assert_eq!(
         files(&dir).len(),
         before,
@@ -779,6 +783,30 @@ fn tripwire_the_new_commands_name_their_data_source_and_are_registered() {
             "{cmd} registered"
         );
     }
+    // Each command is the thin wrapper over its store method (the commands need an AppHandle,
+    // so this pins the call; the store methods are tested above).
+    for (cmd, call) in [
+        (
+            "media_intake_usage",
+            "with_store(app, false, |s| s.usage()).await",
+        ),
+        (
+            "media_intake_pinned",
+            "with_store(app, false, move |s| s.is_pinned(&blob_id)).await",
+        ),
+        (
+            "media_intake_pin",
+            "with_store(app, false, move |s| s.pin(&blob_id, pinned)).await",
+        ),
+        (
+            "media_intake_erase_all",
+            "with_store(app, false, |s| s.erase_all()).await",
+        ),
+    ] {
+        let at = src.find(&format!("pub async fn {cmd}(")).expect(cmd);
+        let body = &src[at..at + src[at..].find("\n}\n").expect("end")];
+        assert!(body.contains(call), "{cmd} calls {call}");
+    }
     let perms = include_str!("../../../permissions/l4-commands.toml");
     for cmd in [
         "media_intake_usage",
@@ -788,4 +816,100 @@ fn tripwire_the_new_commands_name_their_data_source_and_are_registered() {
     ] {
         assert!(perms.contains(&format!("\"{cmd}\"")), "{cmd} allowed");
     }
+}
+
+#[test]
+fn sizes_read_as_decimal_gb_with_one_decimal() {
+    assert_eq!(gb(TOTAL_CAP), "5.0 GB");
+    assert_eq!(gb(4_840_000_000), "4.8 GB");
+    assert_eq!(gb(0), "0.0 GB");
+}
+
+#[test]
+fn usage_with_no_media_folder_is_empty_and_an_unreadable_folder_says_so() {
+    let kr = MemKeyring::default();
+    let gone = tmp("usage-none").join("never-made");
+    let u = MediaStore::new(&gone, &kr)
+        .usage()
+        .expect("no folder yet is empty");
+    assert_eq!((u.bytes, u.items, u.cap), (0, 0, TOTAL_CAP));
+
+    // A file where the folder should be: read_dir fails with something other than NotFound.
+    let not_dir = tmp("usage-file").join("media");
+    std::fs::write(&not_dir, b"x").expect("file");
+    let err = MediaStore::new(&not_dir, &kr)
+        .usage()
+        .expect_err("not a folder");
+    assert!(err.contains("the media folder cannot be read"), "{err}");
+}
+
+#[test]
+fn a_file_kept_by_reference_counts_as_an_item_with_no_sealed_bytes() {
+    let dir = tmp("usage-ref");
+    let src = tmp("usage-ref-src").join("long.wav");
+    std::fs::write(&src, vec![3u8; 4096]).expect("src");
+    let kr = MemKeyring::default();
+    let s = MediaStore::new(&dir, &kr).with_copy_limit(1024);
+    let r = s
+        .put(
+            "long.wav",
+            "audio/wav",
+            Some(src.to_str().expect("utf8")),
+            None,
+        )
+        .expect("put");
+    assert!(r.by_reference);
+    let u = s.usage().expect("usage");
+    assert_eq!(
+        (u.items, u.bytes),
+        (1, 0),
+        "one record, no sealed content file"
+    );
+}
+
+#[test]
+fn eviction_that_lands_exactly_on_the_cap_keeps_the_new_item() {
+    let dir = tmp("evict-exact");
+    let kr = MemKeyring::default();
+    let (ids, used) = three(&dir, &kr);
+    // Same plaintext size, so the same sealed size: the cap holds exactly three.
+    let s = MediaStore::new(&dir, &kr).with_total_cap(used);
+    let r = put_bytes(&s, "new.bin", &[9u8; 1000]);
+    assert_eq!(
+        r.evicted,
+        vec![ids[0].clone()],
+        "one went; exactly at the cap is within it"
+    );
+    assert_eq!(s.usage().expect("usage").bytes, used);
+}
+
+#[test]
+fn eviction_tolerates_a_missing_record_and_reports_a_file_it_cannot_remove() {
+    // A content file whose record is gone is still removed to make room.
+    let dir = tmp("evict-orphan");
+    let kr = MemKeyring::default();
+    let (ids, used) = three(&dir, &kr);
+    std::fs::remove_file(dir.join(format!("{RECORD_PREFIX}{}.sealed", ids[0])))
+        .expect("drop record");
+    let s = MediaStore::new(&dir, &kr).with_total_cap(used);
+    let r = put_bytes(&s, "new.bin", &[9u8; 1000]);
+    assert_eq!(r.evicted, vec![ids[0].clone()]);
+
+    // A record that cannot be removed (a folder in its place) stops the put, which keeps nothing new.
+    let dir = tmp("evict-stuck");
+    let (ids, used) = three(&dir, &kr);
+    let rec = dir.join(format!("{RECORD_PREFIX}{}.sealed", ids[0]));
+    std::fs::remove_file(&rec).expect("drop record");
+    std::fs::create_dir(&rec).expect("dir in its place");
+    let before: Vec<String> = files(&dir).into_iter().map(|f| f.0).collect();
+    let s = MediaStore::new(&dir, &kr).with_total_cap(used);
+    let err = s
+        .put("new.bin", "text/plain", None, Some(vec![9u8; 1000]))
+        .expect_err("stuck");
+    assert!(err.contains("the media could not be removed"), "{err}");
+    let after: Vec<String> = files(&dir).into_iter().map(|f| f.0).collect();
+    assert!(
+        after.iter().all(|n| before.contains(n)),
+        "nothing new kept: {after:?}"
+    );
 }
