@@ -73,7 +73,8 @@ import { validateNewSkill, runPrompt, migrateLegacyUserSkills } from "../agent/u
 import { actionableWorkflowError, hostOs, isToolchainRefusal } from "../agent/toolchainGuidance";
 import { type DeployEvidence, type DeployLedger, type TurnToolOutput } from "../agent/deployClaims";
 import { personaChoice, sidecarLoopNeeded, verifierChip, workflowRefusal, workflowSummary } from "../agent/trackWorkflows";
-import { browserSpeech, speakReply, type SpeechEngine } from "../agent/speech";
+import { speakReply, type SpeechEngine } from "../agent/speech";
+import { appVoiceOut } from "../voice/voiceOut";
 import type { Brief, GrantStatus, GroupRole, HermesPersona, SessionPersonaChoice, ShellPendingView, McpPendingView } from "../bridge/domains";
 import { bindSimHost, bridge } from "../bridge";
 import { sidecarAlertText } from "./sidecarAlert";
@@ -3423,7 +3424,7 @@ export class Store {
   /** HUP-S3.7 — speak a finished answer with the persona's voice when reading aloud is on. */
   private readAloud(text: string): void {
     if (!this.state.hermesReadAloud) return;
-    if (!this.speech) this.speech = browserSpeech();
+    if (!this.speech) this.speech = appVoiceOut();
     speakReply(this.speech, text, this.state.hermesPersona?.tts_voice ?? null);
   }
 
