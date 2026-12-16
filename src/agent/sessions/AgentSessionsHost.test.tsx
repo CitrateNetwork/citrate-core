@@ -174,6 +174,34 @@ describe("agent sessions host (A-04)", () => {
     expect(agentSessions.get().sessions.map((x) => x.id)).toEqual([a.id]);
   });
 
+  it("a session's reply sits in the agent bubble, as the main chat's does; the member's text stays in their own (L4-WP13b)", async () => {
+    await mount();
+    let id = "";
+    await act(async () => {
+      const r = openAgentSession(goose);
+      if (r.ok) id = r.id;
+    });
+    const turn = sendInSession(id, "plan my week");
+    await vi.waitFor(() => expect(api.core(api.id(1)).prompts).toEqual(["plan my week"]));
+    const log = () => q(`agent-session-pane-${id}`)!;
+    // While the agent is working, its placeholder already sits in the bubble (the main chat bubbles a streaming turn too).
+    await vi.waitFor(() => expect(log().querySelector(".chat-msg-agent .chat-bubble-agent")?.textContent).toContain("Working"));
+    await act(async () => {
+      api.say(api.id(1), "Here is the plan.");
+      api.finish(api.id(1));
+      await turn;
+    });
+    const agentBubbles = log().querySelectorAll(".chat-bubble-agent");
+    expect(agentBubbles).toHaveLength(1);
+    expect(agentBubbles[0].textContent).toContain("Here is the plan.");
+    // The agent's name stays above its bubble, not inside it.
+    expect(agentBubbles[0].textContent).not.toContain("goose");
+    expect(agentBubbles[0].closest(".chat-msg-agent")?.textContent).toContain("goose");
+    const you = log().querySelector(".chat-msg-you .chat-bubble-you");
+    expect(you?.textContent).toContain("plan my week");
+    expect(you?.querySelector(".chat-bubble-agent")).toBeNull();
+  });
+
   it("leaving the Chat tab counts a session's reply as unread and says so; coming back clears it (review 1782 item 7)", async () => {
     await mount();
     const notes: string[] = [];
