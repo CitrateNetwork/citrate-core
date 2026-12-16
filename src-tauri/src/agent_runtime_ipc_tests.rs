@@ -546,25 +546,51 @@ fn test_gateway() {
     crate::lanes::l1::gateway_sessions::install(core, Arc::new(|| true));
 }
 
-/// The acp-host test agent next to this test binary (`cargo test --workspace` builds it; a
-/// package-only run builds it here once).
+/// The acp-host test agent. With the classic layout it sits next to this test binary's `deps`
+/// folder (`cargo test --workspace` builds it there). Otherwise (a package-only run, or a cargo
+/// whose build-dir layout puts this test binary elsewhere) it is built once, and its path is the
+/// one cargo reports for it in its JSON build messages, so no folder layout is assumed.
 fn acp_test_agent() -> PathBuf {
     static BIN: OnceLock<PathBuf> = OnceLock::new();
     BIN.get_or_init(|| {
         let exe = std::env::current_exe().unwrap();
-        let profile_dir = exe.parent().and_then(Path::parent).unwrap().to_path_buf();
-        let bin = profile_dir.join("acp-test-agent");
-        if !bin.exists() {
-            let mut cmd = std::process::Command::new(env!("CARGO"));
-            cmd.args(["build", "--locked", "-p", "citrate-acp-host", "--bin", "acp-test-agent"]);
-            if profile_dir.ends_with("release") {
-                cmd.arg("--release");
-            }
-            assert!(cmd.status().unwrap().success(), "build the acp-host test agent");
+        let next_to_deps = exe.parent().and_then(Path::parent).map(|p| p.join("acp-test-agent"));
+        if let Some(bin) = next_to_deps.filter(|b| b.is_file()) {
+            return bin;
         }
+        let mut cmd = std::process::Command::new(env!("CARGO"));
+        cmd.args([
+            "build",
+            "--locked",
+            "--message-format=json",
+            "-p",
+            "citrate-acp-host",
+            "--bin",
+            "acp-test-agent",
+        ]);
+        // The test agent is built in the same profile kind as this test binary.
+        if !cfg!(debug_assertions) {
+            cmd.arg("--release");
+        }
+        cmd.stderr(std::process::Stdio::inherit());
+        let out = cmd.output().expect("run cargo build for the acp-host test agent");
+        assert!(out.status.success(), "build the acp-host test agent");
+        let bin = acp_test_agent_in_build_output(&String::from_utf8_lossy(&out.stdout))
+            .expect("cargo names the acp-test-agent executable it built");
+        assert!(bin.is_file(), "the acp-test-agent cargo reports exists: {}", bin.display());
         bin
     })
     .clone()
+}
+
+/// The `acp-test-agent` executable named in cargo's `--message-format=json` output, if any.
+fn acp_test_agent_in_build_output(stdout: &str) -> Option<PathBuf> {
+    stdout
+        .lines()
+        .filter_map(|l| serde_json::from_str::<serde_json::Value>(l).ok())
+        .filter(|m| m["reason"] == "compiler-artifact" && m["target"]["name"] == "acp-test-agent")
+        .filter_map(|m| m["executable"].as_str().map(PathBuf::from))
+        .last()
 }
 
 /// The test agent is found where cargo says it wrote it, whatever the target or build-dir layout:
