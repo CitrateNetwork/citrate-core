@@ -694,3 +694,7 @@ l0-wp09m src/shell/actions/l1/turn.ts
 # capability badges and voice out engine get their callers. ModelPicker.tsx and store.ts are L0's.
 # Settings.tsx is L3's: its persona voice list reads the engine that speaks (three lines).
 l0-wp10f src/surfaces/Settings.tsx
+
+# pr-1845 (0.6.2, test-only): the ACP host tests locate acp-test-agent where cargo built it, in any
+# build-dir layout. One test file, no production code.
+pr-1845 src-tauri/src/agent_runtime_ipc_tests.rs
