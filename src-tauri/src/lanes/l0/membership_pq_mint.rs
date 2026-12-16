@@ -622,7 +622,9 @@ pub async fn membership_pq_mint_prepare(
             &account,
             &public_key,
             call_data,
-        )?;
+        )
+        // L0-WP29 (D4): a sponsor kyc_refused is told as the member's own standing.
+        .map_err(|e| super::membership_standing::mint_refusal(&app, &account.address, e))?;
 
         let ceremony = tauri::Manager::try_state::<crate::ceremony::CeremonyState>(&app)
             .ok_or_else(|| "internal: managed state unavailable".to_string())?;

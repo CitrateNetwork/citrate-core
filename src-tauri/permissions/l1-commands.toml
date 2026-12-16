@@ -63,6 +63,8 @@ commands.allow = [
   "acp_permission_decide",
   "gateway_connector_tools",
   "gateway_connector_call",
+  "gateway_connector_reads",
+  "gateway_connector_read_set",
   "agent_runtimes_list",
   "agent_session_new",
   "agent_session_prompt",

@@ -197,6 +197,31 @@ describe("L7-WP08g part 2: the old wizard behind high-control, and the rollback 
     expect(wizard()).not.toBeNull();
   });
 
+  // L7-WP04d: the firewall check is on the page, and nothing is read from the OS until asked.
+  it("shows the firewall check, which reads nothing until the member asks", async () => {
+    stubBridge();
+    const hints = vi.spyOn(bridge.net, "firewallHints").mockResolvedValue([
+      { os: "macos", program: "citrate", port: 30303, proto: "tcp", why: "Chain sync with other nodes.", state: "allowed", steps: [] },
+    ]);
+    await mount();
+    const check = document.querySelector("[data-firewall-check]");
+    expect(check).not.toBeNull();
+    expect(check!.textContent).toContain("Not checked yet.");
+    expect(hints).not.toHaveBeenCalled();
+    await act(async () => button("Check the firewall")!.click());
+    await flush();
+    expect(hints).toHaveBeenCalledTimes(1);
+    expect(check!.textContent).toContain("The firewall lets all 1 in.");
+  });
+
+  it("the browser preview shows no firewall check", async () => {
+    stubBridge();
+    const store = { toast: () => {}, linkThisDevice: vi.fn(), clearPendingPairLink: vi.fn() } as unknown as Store;
+    await act(async () => root.render(<Cluster store={store} s={{ ...freshState("p1"), pendingPairLink: null }} fleet={fleet()} desktop={false} />));
+    await flush();
+    expect(document.querySelector("[data-firewall-check]")).toBeNull();
+  });
+
   it("NET_CONNECT_CHOICE off: the old wizard shows and Add a machine opens the pairing sheet directly", async () => {
     const { machines } = stubBridge();
     flags.connectChoice = false;
