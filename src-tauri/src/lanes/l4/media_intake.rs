@@ -76,6 +76,10 @@ pub const COPY_LIMIT: u64 = 512 * 1024 * 1024;
 pub const MAX_NAME_CHARS: usize = 255;
 /// The longest mime type kept, bytes; anything longer or malformed becomes the generic type.
 pub const MAX_MIME_BYTES: usize = 127;
+/// L4-WP18i (lead decision 2026-12-15, 0.6.2 MEDIA): the most sealed media bytes kept on this
+/// device, 5 GB. A put that would go over removes the oldest unpinned media first; pinned media is
+/// never removed to make room.
+pub const TOTAL_CAP: u64 = 5_000_000_000;
 /// The feature flag (default on). Off, every put refuses and the chat keeps a file as a name only.
 pub const FLAG: &str = "CITRATE_MEDIA_INTAKE";
 
@@ -106,6 +110,22 @@ pub struct MediaRef {
     /// The file was over [`COPY_LIMIT`]: kept by its path and sha256, not copied.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub by_reference: bool,
+    /// L4-WP18i: the blobs removed to stay under [`TOTAL_CAP`], oldest first. Additive: absent
+    /// when nothing was removed.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub evicted: Vec<String>,
+}
+
+/// L4-WP18i: how much sealed media this device keeps (`media_intake_usage`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct MediaUsage {
+    /// The bytes of the sealed content files on disk.
+    pub bytes: u64,
+    /// The media kept (one per record; a file kept by reference counts with no bytes).
+    pub items: u64,
+    /// [`TOTAL_CAP`].
+    pub cap: u64,
 }
 
 /// The sealed record of one blob.
@@ -118,6 +138,9 @@ struct Record {
     bytes: u64,
     /// The canonical path of a file kept by reference; `None` for a copy.
     path: Option<String>,
+    /// L4-WP18i: the member pinned it: never removed to make room. Absent in older records.
+    #[serde(default)]
+    pinned: bool,
 }
 
 /// The flag's value: on unless set to an off word.
@@ -201,6 +224,11 @@ fn random_id() -> String {
     hex::encode(b)
 }
 
+/// Bytes as decimal GB with one decimal ("4.8 GB").
+fn gb(bytes: u64) -> String {
+    format!("{:.1} GB", bytes as f64 / 1e9)
+}
+
 fn sha_hex(bytes: &[u8]) -> String {
     hex::encode(Sha256::digest(bytes))
 }
@@ -213,6 +241,7 @@ pub struct MediaStore<'a> {
     dir: PathBuf,
     keyring: &'a dyn Keyring,
     copy_limit: u64,
+    total_cap: u64,
 }
 
 impl<'a> MediaStore<'a> {
@@ -221,7 +250,15 @@ impl<'a> MediaStore<'a> {
             dir: dir.into(),
             keyring,
             copy_limit: COPY_LIMIT,
+            total_cap: TOTAL_CAP,
         }
+    }
+
+    /// A store with a smaller total cap, so a test can cross it without 5 GB of files.
+    #[cfg(test)]
+    pub(crate) fn with_total_cap(mut self, cap: u64) -> Self {
+        self.total_cap = cap;
+        self
     }
 
     /// A store with a smaller copy limit, so a test can cross it without a 512 MB file.
@@ -367,6 +404,7 @@ impl<'a> MediaStore<'a> {
                         sha256,
                         bytes,
                         path: None,
+                        pinned: false,
                     },
                 )
             }
@@ -380,12 +418,156 @@ impl<'a> MediaStore<'a> {
             let _ = std::fs::remove_file(self.path(BLOB_PREFIX, &id));
             return Err(e);
         }
+        let evicted = match self.make_room(&keys, &id) {
+            Ok(ev) => ev,
+            Err(e) => {
+                let _ = std::fs::remove_file(self.path(BLOB_PREFIX, &id));
+                let _ = std::fs::remove_file(self.path(RECORD_PREFIX, &id));
+                return Err(e);
+            }
+        };
         Ok(MediaRef {
             blob_id: id,
             sha256: record.sha256,
             bytes: record.bytes,
             by_reference: record.path.is_some(),
+            evicted,
         })
+    }
+
+    /// This store's sealed files in the folder: (id, is content file, size, last write).
+    fn sealed_files(&self) -> Result<Vec<(String, bool, u64, std::time::SystemTime)>, String> {
+        let unreadable = |e: std::io::Error| {
+            format!("the media folder cannot be read ({})", io_reason(e.kind()))
+        };
+        let rd = match std::fs::read_dir(&self.dir) {
+            Ok(r) => r,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
+            Err(e) => return Err(unreadable(e)),
+        };
+        let mut out = Vec::new();
+        for e in rd.filter_map(Result::ok) {
+            let name = e.file_name();
+            let Some(stem) = name.to_str().and_then(|n| n.strip_suffix(".sealed")) else {
+                continue;
+            };
+            let (id, content) = match (
+                stem.strip_prefix(BLOB_PREFIX),
+                stem.strip_prefix(RECORD_PREFIX),
+            ) {
+                (Some(id), _) => (id, true),
+                (_, Some(id)) => (id, false),
+                _ => continue,
+            };
+            if !valid_blob_id(id) {
+                continue;
+            }
+            let m = e.metadata().map_err(unreadable)?;
+            let at = m.modified().map_err(unreadable)?;
+            out.push((id.to_string(), content, m.len(), at));
+        }
+        Ok(out)
+    }
+
+    /// L4-WP18i: how much sealed media is kept. Data source: the sizes of this store's files.
+    pub fn usage(&self) -> Result<MediaUsage, String> {
+        let files = self.sealed_files()?;
+        Ok(MediaUsage {
+            bytes: files.iter().filter(|f| f.1).map(|f| f.2).sum(),
+            items: files.iter().filter(|f| !f.1).count() as u64,
+            cap: self.total_cap,
+        })
+    }
+
+    /// Under the store lock, after `new_id` was written: remove the oldest unpinned content until
+    /// the total is within the cap. A record that does not open is not pinned (it cannot be shown
+    /// either). When pinned media alone keeps the total over the cap, refuse: the caller removes
+    /// `new_id`.
+    fn make_room(&self, keys: &KeySet, new_id: &str) -> Result<Vec<String>, String> {
+        let files = self.sealed_files()?;
+        let mut total: u64 = files.iter().filter(|f| f.1).map(|f| f.2).sum();
+        if total <= self.total_cap {
+            return Ok(Vec::new());
+        }
+        let mut oldest: Vec<_> = files.iter().filter(|f| f.1 && f.0 != new_id).collect();
+        oldest.sort_by_key(|f| f.3);
+        let mut evicted = Vec::new();
+        for (id, _, size, _) in oldest {
+            if total <= self.total_cap {
+                break;
+            }
+            if self.record_pinned(keys, id) {
+                continue;
+            }
+            self.remove_files(id)?;
+            total = total.saturating_sub(*size);
+            evicted.push(id.clone());
+        }
+        if total > self.total_cap {
+            return Err(format!(
+                "media on this device is full ({} of {}) and the rest is pinned, which is never removed to make room; unpin or delete some media, then add it again",
+                gb(total),
+                gb(self.total_cap)
+            ));
+        }
+        Ok(evicted)
+    }
+
+    fn record_pinned(&self, keys: &KeySet, id: &str) -> bool {
+        self.open_file(keys, RECORD_PREFIX, id, MAX_RECORD_BYTES)
+            .ok()
+            .and_then(|raw| serde_json::from_slice::<Record>(&raw).ok())
+            .is_some_and(|r| r.pinned)
+    }
+
+    /// Remove one blob's two files (the caller holds the store lock).
+    fn remove_files(&self, id: &str) -> Result<(), String> {
+        for prefix in [BLOB_PREFIX, RECORD_PREFIX] {
+            match std::fs::remove_file(self.path(prefix, id)) {
+                Err(e) if e.kind() != std::io::ErrorKind::NotFound => {
+                    return Err(format!(
+                        "the media could not be removed ({})",
+                        io_reason(e.kind())
+                    ))
+                }
+                _ => {}
+            }
+        }
+        Ok(())
+    }
+
+    /// L4-WP18i: pin (never removed to make room) or unpin one blob. The pin is sealed in its
+    /// record; the content is not touched.
+    pub fn pin(&self, id: &str, pinned: bool) -> Result<(), String> {
+        if !valid_blob_id(id) {
+            return Err("that is not a media id".into());
+        }
+        let _g = STORE_LOCK
+            .lock()
+            .map_err(|_| "the media store lock is poisoned")?;
+        let keys = self
+            .keys(false)?
+            .ok_or_else(|| "that media is not on this device".to_string())?;
+        let raw = self.open_file(&keys, RECORD_PREFIX, id, MAX_RECORD_BYTES)?;
+        let mut record: Record = serde_json::from_slice(&raw)
+            .map_err(|_| "this media's record does not open".to_string())?;
+        record.pinned = pinned;
+        let plain = Zeroizing::new(serde_json::to_vec(&record).map_err(|e| e.to_string())?);
+        self.write_file(&keys.cur, RECORD_PREFIX, id, &plain)
+    }
+
+    /// Whether one blob is pinned.
+    pub fn is_pinned(&self, id: &str) -> Result<bool, String> {
+        if !valid_blob_id(id) {
+            return Err("that is not a media id".into());
+        }
+        let keys = self
+            .keys(false)?
+            .ok_or_else(|| "that media is not on this device".to_string())?;
+        let raw = self.open_file(&keys, RECORD_PREFIX, id, MAX_RECORD_BYTES)?;
+        let record: Record = serde_json::from_slice(&raw)
+            .map_err(|_| "this media's record does not open".to_string())?;
+        Ok(record.pinned)
     }
 
     /// Read a picked file: its bytes (a copy) up to the limit, else its sha256 only (a reference).
@@ -431,6 +613,7 @@ impl<'a> MediaStore<'a> {
                 sha256,
                 bytes,
                 path: None,
+                pinned: false,
             };
             return Ok((Some(buf), record));
         }
@@ -454,6 +637,7 @@ impl<'a> MediaStore<'a> {
             sha256: hex::encode(h.finalize()),
             bytes,
             path: Some(canon.to_string_lossy().into_owned()),
+            pinned: false,
         };
         Ok((None, record))
     }
@@ -708,6 +892,42 @@ pub async fn media_intake_get(
 #[tauri::command]
 pub async fn media_intake_delete(app: tauri::AppHandle, blob_id: String) -> Result<(), String> {
     with_store(app, false, move |s| s.delete(&blob_id)).await
+}
+
+/// **media_intake_usage** (L4-WP18i): the sealed bytes kept, the number of media and the 5 GB cap,
+/// for the media tray's line.
+/// Data source: the sizes of this store's sealed files in `<app data>/media/` (no key needed).
+#[tauri::command]
+pub async fn media_intake_usage(app: tauri::AppHandle) -> Result<MediaUsage, String> {
+    with_store(app, false, |s| s.usage()).await
+}
+
+/// **media_intake_pinned** (L4-WP18i): whether one blob is pinned, for its Pin control.
+/// Data source: the blob's sealed record in `<app data>/media/`, opened with the key in the OS
+/// keyring.
+#[tauri::command]
+pub async fn media_intake_pinned(app: tauri::AppHandle, blob_id: String) -> Result<bool, String> {
+    with_store(app, false, move |s| s.is_pinned(&blob_id)).await
+}
+
+/// **media_intake_pin** (L4-WP18i): pin or unpin one blob, so it is never removed to make room.
+/// Data source: the member's click on the media's Pin control; writes the sealed record in
+/// `<app data>/media/`, opened with the key in the OS keyring.
+#[tauri::command]
+pub async fn media_intake_pin(
+    app: tauri::AppHandle,
+    blob_id: String,
+    pinned: bool,
+) -> Result<(), String> {
+    with_store(app, false, move |s| s.pin(&blob_id, pinned)).await
+}
+
+/// **media_intake_erase_all** (L4-WP18i): "Delete all media": the key first (crypto-erase), then
+/// every sealed file of this store. Conversations that showed them say the media is gone.
+/// Data source: the member's click on Delete all media; this store's files and its keyring entry.
+#[tauri::command]
+pub async fn media_intake_erase_all(app: tauri::AppHandle) -> Result<(), String> {
+    with_store(app, false, |s| s.erase_all()).await
 }
 
 #[cfg(test)]

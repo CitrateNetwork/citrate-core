@@ -566,3 +566,226 @@ fn list_blobs_names_each_blob_once_with_its_time() {
         .is_empty());
     let _ = std::fs::remove_dir_all(&d);
 }
+
+// ---- L4-WP18i (0.6.2 MEDIA): the total cap, oldest-unpinned eviction, pins and usage ----
+
+fn set_age(dir: &Path, id: &str, secs_ago: u64) {
+    let at = std::time::SystemTime::now() - std::time::Duration::from_secs(secs_ago);
+    for p in [format!("b-{id}.sealed"), format!("m-{id}.sealed")] {
+        let f = std::fs::File::options()
+            .write(true)
+            .open(dir.join(p))
+            .expect("open");
+        f.set_modified(at).expect("set mtime");
+    }
+}
+
+/// Three blobs of 1000 bytes, oldest first, and the store's sealed bytes for them.
+fn three(dir: &Path, kr: &MemKeyring) -> (Vec<String>, u64) {
+    let s = MediaStore::new(dir, kr);
+    let ids: Vec<String> = (0..3u8)
+        .map(|i| put_bytes(&s, &format!("f{i}.bin"), &[i; 1000]).blob_id)
+        .collect();
+    for (i, id) in ids.iter().enumerate() {
+        set_age(dir, id, 3000 - 1000 * i as u64);
+    }
+    (ids, s.usage().expect("usage").bytes)
+}
+
+#[test]
+fn the_total_cap_is_five_gb() {
+    assert_eq!(TOTAL_CAP, 5_000_000_000);
+    let dir = tmp("cap-const");
+    let kr = MemKeyring::default();
+    assert_eq!(MediaStore::new(&dir, &kr).usage().unwrap().cap, TOTAL_CAP);
+}
+
+#[test]
+fn usage_counts_sealed_bytes_and_items() {
+    let dir = tmp("usage");
+    let kr = MemKeyring::default();
+    let s = MediaStore::new(&dir, &kr);
+    assert_eq!(
+        s.usage().unwrap(),
+        MediaUsage {
+            bytes: 0,
+            items: 0,
+            cap: TOTAL_CAP
+        }
+    );
+    put_bytes(&s, "a", SECRET);
+    put_bytes(&s, "b", &[7u8; 2000]);
+    let blob_bytes: u64 = files(&dir)
+        .iter()
+        .filter(|(n, _)| n.starts_with("b-"))
+        .map(|(_, b)| b.len() as u64)
+        .sum();
+    let u = s.usage().unwrap();
+    assert_eq!(u.items, 2);
+    assert_eq!(u.bytes, blob_bytes);
+    assert!(
+        u.bytes > 2000 + SECRET.len() as u64,
+        "sealed bytes, not plaintext"
+    );
+    // A foreign file in the folder is not counted.
+    std::fs::write(dir.join("gallery.json"), b"{}").unwrap();
+    assert_eq!(s.usage().unwrap(), u);
+}
+
+#[test]
+fn a_put_over_the_cap_evicts_the_oldest_unpinned_first() {
+    let dir = tmp("evict");
+    let kr = MemKeyring::default();
+    let (ids, used) = three(&dir, &kr);
+    let s = MediaStore::new(&dir, &kr).with_total_cap(used + used / 6);
+    s.pin(&ids[0], true).expect("pin the oldest");
+    let r = put_bytes(&s, "new.bin", &[9u8; 1000]);
+    assert_eq!(r.evicted, vec![ids[1].clone()], "the oldest unpinned went");
+    assert!(s.get(&ids[0]).is_ok(), "pinned stays");
+    assert!(s.get(&ids[1]).unwrap_err().contains("not on this device"));
+    assert!(s.get(&ids[2]).is_ok());
+    assert_eq!(&s.get(&r.blob_id).unwrap()[..], &[9u8; 1000][..]);
+    assert!(s.usage().unwrap().bytes <= used + used / 6);
+    // On the wire: `evicted` names what went.
+    let v = serde_json::to_value(&r).unwrap();
+    assert_eq!(v["evicted"], serde_json::json!([ids[1]]));
+}
+
+#[test]
+fn under_the_cap_nothing_is_evicted_and_the_shape_is_unchanged() {
+    let dir = tmp("no-evict");
+    let kr = MemKeyring::default();
+    let (ids, used) = three(&dir, &kr);
+    let s = MediaStore::new(&dir, &kr).with_total_cap(used * 2);
+    let r = put_bytes(&s, "new.bin", &[1u8; 10]);
+    assert!(r.evicted.is_empty());
+    assert!(serde_json::to_value(&r).unwrap().get("evicted").is_none());
+    assert!(ids.iter().all(|id| s.get(id).is_ok()));
+}
+
+#[test]
+fn a_store_full_of_pinned_media_refuses_and_keeps_nothing_new() {
+    let dir = tmp("full");
+    let kr = MemKeyring::default();
+    let (ids, used) = three(&dir, &kr);
+    let s = MediaStore::new(&dir, &kr).with_total_cap(used + 10);
+    for id in &ids {
+        s.pin(id, true).unwrap();
+    }
+    let before = files(&dir).len();
+    let err = s
+        .put(
+            "new.bin",
+            "application/octet-stream",
+            None,
+            Some(vec![2u8; 1000]),
+        )
+        .expect_err("full");
+    assert!(err.contains("full"), "{err}");
+    assert!(err.contains("pinned"), "{err}");
+    assert_eq!(
+        files(&dir).len(),
+        before,
+        "the new file left nothing behind"
+    );
+    assert!(
+        ids.iter().all(|id| s.get(id).is_ok()),
+        "no pinned item went"
+    );
+}
+
+#[test]
+fn a_pin_is_sealed_in_the_record_and_survives_a_restart() {
+    let dir = tmp("pin");
+    let kr = MemKeyring::default();
+    let id = put_bytes(&MediaStore::new(&dir, &kr), "a", SECRET).blob_id;
+    MediaStore::new(&dir, &kr).pin(&id, true).unwrap();
+    assert_eq!(MediaStore::new(&dir, &kr).is_pinned(&id), Ok(true));
+    for (_, b) in files(&dir) {
+        assert!(
+            !contains(&b, b"pinned"),
+            "the pin is inside the sealed record"
+        );
+    }
+    MediaStore::new(&dir, &kr).pin(&id, false).unwrap();
+    assert_eq!(MediaStore::new(&dir, &kr).is_pinned(&id), Ok(false));
+    assert!(MediaStore::new(&dir, &kr).pin("../x", true).is_err());
+    assert!(MediaStore::new(&dir, &kr)
+        .pin(&"0".repeat(32), true)
+        .unwrap_err()
+        .contains("not on this device"));
+    // The content is unchanged by a pin.
+    assert_eq!(&MediaStore::new(&dir, &kr).get(&id).unwrap()[..], SECRET);
+}
+
+#[test]
+fn a_record_written_before_pins_reads_as_unpinned() {
+    // Records sealed by 0.6.1 have no `pinned` field.
+    let rec: Record = serde_json::from_str(
+        r#"{"name":"a","mime":"text/plain","sha256":"00","bytes":1,"path":null}"#,
+    )
+    .unwrap();
+    assert!(!rec.pinned);
+}
+
+#[test]
+fn a_generated_image_referenced_from_a_reply_survives_the_leftover_sweep() {
+    let dir = tmp("sweep");
+    let kr = MemKeyring::default();
+    let s = MediaStore::new(&dir, &kr);
+    let kept = put_bytes(&s, "Generated image.png", &[0x89, b'P', b'N', b'G']).blob_id;
+    let orphan = put_bytes(&s, "gone.png", &[1, 2, 3]).blob_id;
+    // The reply as the chat history keeps it (L1-WP28a appends the generated copy to `media`).
+    let msgs = serde_json::json!([
+        {"id": "m1", "who": "You", "text": "draw a lemon"},
+        {"id": "m2", "who": "Agent", "text": "", "media": [{
+            "id": format!("gen-{kept}"), "kind": "image", "mime": "image/png",
+            "name": "Generated image.png", "bytes": 4, "sha256": "ab".repeat(32),
+            "blobId": kept, "source": "generated"
+        }]}
+    ]);
+    let refs = crate::hermes_history::media_ids(&msgs);
+    assert!(refs.contains(&kept));
+    let later = std::time::SystemTime::now() + std::time::Duration::from_secs(3 * 24 * 60 * 60);
+    let rep = crate::lanes::l3::data_hygiene::sweep_orphan_media(
+        &s.list_blobs().unwrap(),
+        Some(&refs),
+        later,
+        &|id| s.delete(id),
+    );
+    assert_eq!((rep.kept_referenced, rep.removed), (1, 1));
+    assert!(s.get(&kept).is_ok(), "the referenced generated image stays");
+    assert!(s.get(&orphan).is_err(), "an unreferenced old blob goes");
+}
+
+#[test]
+fn tripwire_the_new_commands_name_their_data_source_and_are_registered() {
+    let src = include_str!("media_intake.rs");
+    for cmd in [
+        "media_intake_usage",
+        "media_intake_pinned",
+        "media_intake_pin",
+        "media_intake_erase_all",
+    ] {
+        let at = src.find(&format!("pub async fn {cmd}(")).expect(cmd);
+        let head = &src[..at];
+        let doc = &head[head.rfind("\n\n").unwrap_or(0)..];
+        assert!(
+            doc.contains("/// Data source:"),
+            "{cmd} names its data source"
+        );
+        assert!(
+            crate::commands::registry_source().contains(&format!("media_intake::{cmd}")),
+            "{cmd} registered"
+        );
+    }
+    let perms = include_str!("../../../permissions/l4-commands.toml");
+    for cmd in [
+        "media_intake_usage",
+        "media_intake_pinned",
+        "media_intake_pin",
+        "media_intake_erase_all",
+    ] {
+        assert!(perms.contains(&format!("\"{cmd}\"")), "{cmd} allowed");
+    }
+}
