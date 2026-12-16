@@ -27,9 +27,11 @@ export type AuthResumeState = "resuming" | "signedIn" | "signedOut";
  * Why a resume ended signed out, when the member should be told:
  * "ended": auth.citrate.ai declined the refresh (revoked, or older than its 14 days);
  * "notUnlocked": the authority could not be reached, or the resume did not settle in time;
+ * "eraseOwed" / "eraseUnrecorded" (L3-WP19d, ./signOut.ts): the member signed out and core
+ * could not erase the saved sign-in yet;
  * null: nothing to explain (never signed in, or logged out on purpose).
  */
-export type ResumeEnd = "ended" | "notUnlocked" | null;
+export type ResumeEnd = "ended" | "notUnlocked" | "eraseOwed" | "eraseUnrecorded" | null;
 
 export interface AuthResume {
   authResume: AuthResumeState;
