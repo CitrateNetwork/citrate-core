@@ -734,6 +734,10 @@ pr-1816 src-tauri/src/model_proxy_responses_tests.rs
 pr-1816 src-tauri/src/serve.rs
 pr-1816 src-tauri/src/serve_tests.rs
 
+# pr-1845 (0.6.2, test-only): the ACP host tests locate acp-test-agent where cargo built it, in any
+# build-dir layout. One test file, no production code.
+pr-1845 src-tauri/src/agent_runtime_ipc_tests.rs
+
 # L0-WP10g (core #1822, stacked on L0-WP10f): "Read replies aloud" in Settings says why when no
 # speech engine works. Settings.tsx is L3's: it passes L5's engine reason to the picker (two lines).
 l0-wp10g src/surfaces/Settings.tsx
