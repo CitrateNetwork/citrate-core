@@ -590,7 +590,7 @@ fn acp_test_agent_in_build_output(stdout: &str) -> Option<PathBuf> {
         .filter_map(|l| serde_json::from_str::<serde_json::Value>(l).ok())
         .filter(|m| m["reason"] == "compiler-artifact" && m["target"]["name"] == "acp-test-agent")
         .filter_map(|m| m["executable"].as_str().map(PathBuf::from))
-        .last()
+        .next_back()
 }
 
 /// The test agent is found where cargo says it wrote it, whatever the target or build-dir layout:
