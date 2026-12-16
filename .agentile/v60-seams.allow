@@ -695,6 +695,15 @@ l0-wp09m src/shell/actions/l1/turn.ts
 # Settings.tsx is L3's: its persona voice list reads the engine that speaks (three lines).
 l0-wp10f src/surfaces/Settings.tsx
 
+# pr-1778 (0.6.2, finding F-26 / inventory A-03): packaged ACP acceptance on the installed .deb
+# (linux-native-acceptance.sh --acp, its drive and stand-in model server). The acceptance pins for
+# the live 0.6.1 come from main (#1802). No app code, no workflow change.
+pr-1778 docs/LINUX_NATIVE_ACCEPTANCE.md
+pr-1778 scripts/ci/linux-native-acceptance.sh
+pr-1778 scripts/ci/linux-native-acceptance/acp-drive.py
+pr-1778 scripts/ci/linux-native-acceptance/acp-model-stub.py
+pr-1778 scripts/ci/linux-native-acceptance/acp.test.mjs
+
 # pr-1845 (0.6.2, test-only): the ACP host tests locate acp-test-agent where cargo built it, in any
 # build-dir layout. One test file, no production code.
 pr-1845 src-tauri/src/agent_runtime_ipc_tests.rs

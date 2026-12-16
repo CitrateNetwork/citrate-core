@@ -140,6 +140,94 @@ desktop they belong to the login session, not to Citrate.
    that is not newer. How the inputs are built, the cases and the checklist mapping:
    [UPDATER_E2E.md](UPDATER_E2E.md).
 
+8. `acp` (only with `--acp`; finding F-26, inventory row A-03): one real ACP turn with each bundled
+   agent, and one approval card nobody answers, in the installed `.deb`. See
+   [Packaged ACP acceptance](#packaged-acp-acceptance).
+
+## Packaged ACP acceptance
+
+`--acp` adds the `acp` scenario for the `.deb` under test (`K1L_ACP_ONLY=1` runs it alone). It
+proves the path a member's chat takes when they pick goose or Codex as the harness, in the
+packaged app, with no network, model file or GPU:
+
+```text
+the app's own page  ->  agent_session_* commands  ->  Core's ACP host  ->  the bundled agent
+(goose-acp, or codex-acp on agent-node)  ->  Core's model proxy, the session's local route  ->
+the local model server Core's supervisor started (here: the stand-in)
+```
+
+Nothing is added to the app for this, and nothing test-only is compiled into it:
+
+- **The driver.** `WebKitWebDriver` (package `webkit2gtk-driver`) starts the installed app. The
+  platform webview offers automation to any Tauri app started with `TAURI_WEBVIEW_AUTOMATION=true`
+  in its environment. `linux-native-acceptance/acp-drive.py` then calls, from the app's page, the
+  commands the chat calls (`src/agent/acpProvider.ts`): `model_serve_start`, `agent_runtimes_list`,
+  `agent_session_new`, `agent_session_prompt`, `agent_session_events`, `agent_session_cancel`,
+  `agent_session_close` and `acp_permission_cards`. It never calls `acp_permission_decide`.
+- **The model.** `linux-native-acceptance/acp-model-stub.py` stands in for the local model server.
+  The harness names it to the app through the app's existing developer override
+  `CITRATE_LLAMA_SERVER_BIN`, so Core's supervisor starts it with the real server's arguments and
+  environment. Like the real server it answers `/health` without a key and refuses a chat call
+  that does not carry the server's key (`LLAMA_API_KEY`) with a 401. Its answer is a fixed text,
+  or, for the card leg, one call of the agent's shell tool. It logs each call (path, model, key
+  presented or not; never the key, never message text).
+- **The HOME** is new. The only seeded state is a placeholder file under the default local model's
+  name with its `verified` status file, so the app agrees to start its local model server. The
+  stand-in never reads it.
+
+What is judged, per agent in `K1L_ACP_AGENTS` (default `goose codex`):
+
+1. the harness picker lists the agent as runnable;
+2. the session opens on the local route;
+3. the prompt ends with stop reason `end_turn`;
+4. the event log holds agent message chunks with the stand-in's fixed text;
+5. the stand-in's own log shows the call arrived for the session's model with the server's key;
+6. the agent's process runs from a file of the installed package;
+7. the session closes, and is unknown afterwards.
+
+And for `K1L_ACP_PERMISSION_AGENT` (default `goose`), the approval card:
+
+1. a turn whose model answer is a shell call produces a `permission` event with verdict `pending`
+   and a card id, and `acp_permission_cards` lists that card;
+2. nobody answers for `K1L_ACP_NO_ANSWER_SECS` (default 20; the card itself stays open 15
+   minutes): the turn is still waiting, no `permission` event says `allow`, and the file the shell
+   call would create does not exist;
+3. Stop (`agent_session_cancel`) ends the turn as `cancelled`; after the close the card is gone
+   and the file still does not exist.
+
+Then the app is quit as in the other legs (window close), and no process or listener may be left.
+
+The record is `logs/acp-deb/acp-record.json` (every command's answer and the event logs) and
+`logs/acp-deb-model-calls.jsonl` (the stand-in's calls).
+
+`--self-test` also runs both helpers' own self-tests: the stand-in against its contract (17
+checks), and the drive's judgement against a scripted app that is right once and wrong in 18
+named ways (each must produce its FAIL line).
+
+### Status on the live release (2026-12-14, Citrate Core 0.6.1)
+
+Run on build host 1 against the published 0.6.1 x86_64 `.deb` (sha256 `f1565dc6...`): the harness
+drives the packaged app end to end, both agents start from the package and their sessions open
+and close, and the app quits clean. The run is **red**, for two reasons in the app, not in the
+harness:
+
+- **goose:** the turn ends with "Authentication required". The call on the session's local route
+  reaches the local model server without that server's key and is answered 401.
+- **Codex:** the turn ends with the agent reporting a 404. Codex speaks the Responses wire; the
+  local route serves chat completions only.
+
+So in 0.6.1 neither agent completes a turn on the local model, and a green run of this scenario
+is not yet recorded anywhere. One diagnostic run, on the host only and never committed, switched
+the stand-in's key check off: goose's turn and the whole card leg then passed (18 of 18 checks,
+quit clean). That shows the judgement of a working turn and of an unanswered card runs against
+the real package; the committed stand-in keeps the key check, as the real server does. No
+workflow job runs `acp` yet (see CI below); once the app serves both, it should run on every
+change and on each release build.
+
+Not covered by `acp`: the AppImage and macOS (the driver is WebKitGTK's), the cloud route (it
+needs a member's vendor key and the vendor's host), a session with a worktree, Hermes over ACP
+(refused in this build), and the approval card as the member sees it drawn in the chat.
+
 ## Limits
 
 - **AppImage runs extracted.** Inside an unprivileged user namespace the setuid `fusermount`
@@ -147,7 +235,8 @@ desktop they belong to the login session, not to Citrate.
   mount path a member gets by default is not exercised here.
 - **No sign-in.** The app stops at "Sign in" (interactive OIDC). Only what starts without a
   signed-in member is covered: the node, IPFS and the memory daemon. Hermes, llama-server
-  (needs a downloaded model) and the comms/cluster daemons are not started.
+  (needs a downloaded model) and the comms/cluster daemons are not started. (The `acp` scenario
+  starts a stand-in for llama-server and the bundled agents; it does not sign in either.)
 - **Offline.** Loopback only, so the node never peers or syncs.
 - **Root inside the namespace, without capabilities.** The app runs as root of the nested namespace
   (your uid outside) with no capability and `no_new_privs` set.
@@ -165,6 +254,13 @@ live updater feed serves, so the pinned jobs test what members run. The `update-
 test AppImages first ([UPDATER_E2E.md](UPDATER_E2E.md)). As with K1-F, the job lifts
 `kernel.apparmor_restrict_unprivileged_userns` only on the throwaway runner and only if the
 `unshare` probe fails. Never change that sysctl on a desktop.
+
+No workflow job runs the `acp` scenario yet: `--acp` is run by hand, on a build host or a runner.
+The helpers' self-tests do run in the `self-test` job. A job for it (both arches, the pinned "to"
+`.deb`, and the release build's own `.deb` in `branch-build`) is a workflow change, which needs an
+LQ or L0 lane branch; it was run once from this change's branch (run 49323442354, on request) and
+is left for that lane, to switch on when the live release can pass (see "Status on the live
+release" above).
 
 ### The branch's own build (LQ-WP15)
 

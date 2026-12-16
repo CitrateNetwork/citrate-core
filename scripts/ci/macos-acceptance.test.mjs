@@ -1099,7 +1099,13 @@ describe("tripwires", () => {
   });
   it("the folders the app makes outside ~/Library are documented (workspace, storage-key runtime folder)", () => {
     const doc = H.parseLocations(read(path.join(here, "macos-acceptance", "data-locations.txt")));
-    const ws = /pub const WORKSPACE_DIR_NAME: &str = "([^"]+)";/.exec(read(path.join(repo, "src-tauri", "src", "lanes", "l1", "workspace_default.rs")));
+    // The name is declared in one L1 module and may be re-exported by another (`pub use
+    // super::<module>::WORKSPACE_DIR_NAME;`): follow the re-export to the declaration.
+    const l1 = path.join(repo, "src-tauri", "src", "lanes", "l1");
+    let wsSrc = read(path.join(l1, "workspace_default.rs"));
+    const reexport = /pub use super::([a-z_]+)::WORKSPACE_DIR_NAME;/.exec(wsSrc);
+    if (reexport) wsSrc = read(path.join(l1, `${reexport[1]}.rs`));
+    const ws = /pub const WORKSPACE_DIR_NAME: &str = "([^"]+)";/.exec(wsSrc);
     expect(ws).not.toBeNull();
     expect(doc.filter((d) => d.base === "HOME").map((d) => d.prefix)).toContain(ws[1]);
     const node = read(path.join(repo, "src-tauri", "src", "node.rs"));
