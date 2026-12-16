@@ -318,6 +318,34 @@ describe("L6-WP20b sign in", () => {
     expect(changedId({ connectorId: "mcp:slack" })).toBe("mcp:slack");
     for (const bad of [null, undefined, "mcp:slack", 7, {}, { connectorId: 7 }, { connectorId: "" }]) expect(changedId(bad)).toBeNull();
   });
+
+  // CONN-FIX: the list never waits on the gateway's network check; the gateway says when a check
+  // of a server ended (core `connector_app::REPORT_EVENT`), and the list is read again.
+  it("the_list_is_read_again_when_the_gateway_ends_a_check_of_a_server", async () => {
+    vi.resetModules();
+    const handlers = new Map<string, (ev: { payload: unknown }) => void>();
+    const offs: string[] = [];
+    vi.doMock("@tauri-apps/api/event", () => ({
+      listen: vi.fn(async (name: string, h: (ev: { payload: unknown }) => void) => {
+        handlers.set(name, h);
+        return () => offs.push(name);
+      }),
+    }));
+    try {
+      const { tauriMcpCatalog } = await import("../../bridge/tauri/l6");
+      const got: string[] = [];
+      const off = await tauriMcpCatalog.onConnectorsChanged((id) => got.push(id));
+      handlers.get("l1:connector-report")?.({ payload: { connectorId: "mcp:linear-1" } });
+      handlers.get("l6:connectors-changed")?.({ payload: { connectorId: "mcp:slack" } });
+      handlers.get("l1:connector-report")?.({ payload: { nothing: true } });
+      expect(got).toEqual(["mcp:linear-1", "mcp:slack"]);
+      off();
+      expect([...offs].sort()).toEqual(["l1:connector-report", "l6:connectors-changed"]);
+    } finally {
+      vi.doUnmock("@tauri-apps/api/event");
+      vi.resetModules();
+    }
+  });
 });
 
 describe("L6-WP20c connected means the agent can use it", () => {

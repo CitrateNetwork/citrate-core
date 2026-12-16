@@ -61,6 +61,30 @@ kit through foundation.css: Space Grotesk display, Geist body, Geist Mono for nu
 addresses; 8 pt spacing (`--s-2` = 8px); motion 140/220/420/900 ms (`--dur-fast`, `--dur-base`,
 `--dur-slow`, `--dur-narrative`).
 
+## App-level tokens (0.6.2, AR-L0-WP26)
+
+The kit is a document kit. A desktop app also needs a focus indicator that shows on every surface,
+native controls that follow the register, elevation that works on the dark register, and a short
+set of type roles. These live in `tokens.css` only, never in `foundation.css`, and are checked by
+`src/styles/appTokens.test.ts`. They change no colour in the map above.
+
+- Focus: `--focus-color` is `--accent-deep` on Charter (4.0 to 1 on paper) and `--accent` on
+  Instrument (9.2 to 1 on the field). `--focus-ring` is a 2 px surface gap plus a 2 px solid ring of
+  that colour. One zero-specificity rule gives every focusable element a 2 px outline of the same
+  colour on keyboard focus. The sidebar, always deep evergreen, takes the lime.
+- Native controls: each register declares `color-scheme` (light, dark), and `--control-accent`
+  sets the `accent-color` of checkboxes, radios, ranges and progress bars.
+- Hover: `--hover-fill` is a wash of the register's text colour. A bare `.btn` shows it on hover.
+- Elevation: `--elev-1` (resting card), `--elev-2` (popover, floating control), `--elev-3`
+  (dialog). Charter uses soft ink shadows. Instrument uses a deeper drop plus a faint top
+  highlight and names no kit shadow, because the kit shadows end in a light stone hairline.
+  `.surface`, `.fl-card` and `.fl-card-2` rest on `--elev-1`.
+- Type roles: `--fs-micro` 11, `--fs-caption` 12, `--fs-body` 13, `--fs-body-lg` 14, `--fs-title`
+  16, `--fs-h3` 18, `--fs-h2` 20, `--fs-h1` 24 (px); `--fw-regular` 400, `--fw-medium` 500,
+  `--fw-semibold` 600; `--measure` 68ch. No size is under 11 px and every weight has a shipped font
+  file. `.btn` and `.input` read them; other components adopt them surface by surface.
+- Rendering: `html` asks for antialiased text, as the kit's `.citrate-page` class does.
+
 ## FL and mesh tokens (new in UX-0)
 
 Declared in both register blocks of `tokens.css`, each naming another token. Every state colour
