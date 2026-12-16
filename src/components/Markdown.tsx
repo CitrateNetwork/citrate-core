@@ -211,7 +211,11 @@ function inline(text: string, keyPrefix: string, inLink = false): ReactNode[] {
 
 // ---- block recognizers ----------------------------------------------------
 
-const H_SIZE: Record<number, number> = { 1: 20, 2: 17, 3: 15, 4: 14, 5: 13, 6: 12.5 };
+// 0.6.2 L4-WP13b (owner report 2026-12-15, "some of the output text is too big"): a heading is the
+// size of the text around it (1em, so it follows the agent chat, group chat or run step it sits in)
+// and reads as a heading by weight (600, a weight the app ships; --fw-semibold). It was 20 px for
+// "#" against 13.5 px message text.
+const H_SIZE = "1em";
 const RE_BLANK = /^\s*$/;
 const RE_FENCE_OPEN = /^ {0,3}(`{3,}|~{3,})\s*([^`\s]*)[^`]*$/;
 const RE_HEADING = /^ {0,3}(#{1,6})\s+(.*?)\s*#*\s*$/;
@@ -354,9 +358,8 @@ function render(text: string): ReactNode {
 
     const h = RE_HEADING.exec(line);
     if (h) {
-      const lvl = h[1].length;
       blocks.push(
-        <div key={k()} style={{ fontSize: H_SIZE[lvl], fontWeight: 600, lineHeight: 1.35, margin: "4px 0 1px" }}>
+        <div key={k()} style={{ fontSize: H_SIZE, fontWeight: 600, lineHeight: 1.45, margin: "4px 0 1px" }}>
           {inline(h[2], k())}
         </div>,
       );
@@ -440,8 +443,11 @@ function render(text: string): ReactNode {
       buf.push(lines[i]);
       i++;
     }
+    // 0.6.2 L4-WP13b: the paragraph keeps the size and face of the message it sits in. The global
+    // `p` rule (foundation.css, --t-md 16 px) otherwise made reply text larger than the 13.5 px chat
+    // text around it.
     blocks.push(
-      <p key={k()} style={{ margin: "2px 0", lineHeight: 1.6, whiteSpace: "pre-wrap" }}>
+      <p key={k()} style={{ margin: "2px 0", fontSize: "1em", fontFamily: "inherit", lineHeight: 1.6, whiteSpace: "pre-wrap" }}>
         {inline(buf.join("\n"), k())}
       </p>,
     );
