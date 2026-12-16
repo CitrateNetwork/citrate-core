@@ -763,3 +763,16 @@ l0-wp09p src/surfaces/mcpServers.ts
 l0-wp09p src-tauri/src/lanes/l6/sign_in.rs
 l0-wp09p src-tauri/src/lanes/l6/sign_in_tests.rs
 l0-wp09p docs/MCP_USER_SERVERS.md
+
+# pr-1771 (0.6.2, lane ACP-SHELL, inventory A-02): the agent harness picker is reachable (Agents tab,
+# header chip) and names core's availability per agent. Only this PR's own paths (#1758 is on main).
+pr-1771 docs/adr/ADR-2026-12-14-agent-identity-slot-test-rename.md
+pr-1771 src/agent/AgentIdentityChip.test.tsx
+pr-1771 src/agent/AgentIdentityChip.tsx
+pr-1771 src/agent/harnessAvailability.test.ts
+pr-1771 src/agent/harnessAvailability.ts
+pr-1771 src/components/agentChatHicSlot.test.tsx
+pr-1771 src/shell/places.v060.test.ts
+pr-1771 src/shell/routes/l1.test.tsx
+pr-1771 src/shell/routes/l1.tsx
+pr-1771 src/surfaces/Dashboard.tsx
