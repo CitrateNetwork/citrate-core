@@ -1,12 +1,14 @@
 // L6-WP14 (AR-E8.5, F-17): Slack and Linear are never disabled placeholders. A row is a live
-// connector or it is absent. Linear connects through its own MCP server (a pinned, verified brand
-// row, L6-WP07), so its row opens Marketplace › MCP servers, which L6 registers at
-// `marketplace/mcp`. Slack's MCP server needs a publisher approval first (L6-WP07 matrix), so
-// Slack has no row at all until a verified connector exists. Gmail stays as it is until L6-WP15.
-import { afterEach, describe, expect, it } from "vitest";
+// connector or it is absent. L6-WP20c: both are rows of the one list now (core offers their MCP
+// servers for sign-in, `connectors_list`), so the Linear link to the Marketplace and the "Slack has
+// no row" rule are gone (docs/adr/ADR-2026-12-14-l6-wp20c-connections-one-list-test-superseded.md).
+// Gmail stays as it is until L6-WP15.
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { Connections } from "./Connections";
+import { bridge } from "../bridge";
+import type { ConnectorView } from "../bridge/lanes/l6";
 import { store } from "../shell/store";
 import { freshState } from "../shell/state";
 import "../shell/routes";
@@ -21,7 +23,28 @@ afterEach(() => {
   host?.remove();
   host = null;
   root = null;
+  vi.restoreAllMocks();
 });
+
+function offered(id: string, name: string): ConnectorView {
+  return {
+    id,
+    name,
+    kind: "remote_mcp",
+    trust: "verified_brand",
+    connected: false,
+    scope: null,
+    connectedAt: null,
+    agentTools: { live: false, count: 0, reason: null },
+    clientMode: "relay",
+    configured: true,
+    notConfiguredReason: null,
+    authRequired: false,
+    state: "not_connected",
+    stateReason: null,
+  };
+}
+
 async function mount() {
   host = document.createElement("div");
   document.body.appendChild(host);
@@ -32,24 +55,27 @@ async function mount() {
 }
 
 describe("L6-WP14 Slack and Linear", () => {
-  it("slack_and_linear_rows_route_to_marketplace_entries", async () => {
+  it("slack_and_linear_are_rows_of_the_one_list_with_no_placeholder", async () => {
+    vi.spyOn(bridge.mcpCatalog, "connectorsList").mockResolvedValue([offered("mcp:linear", "Linear"), offered("mcp:slack", "Slack")]);
+    const signIn = vi.spyOn(bridge.mcpCatalog, "connectorSignIn").mockResolvedValue(offered("mcp:slack", "Slack"));
     store.setState({ route: "settings/connections", toast: null });
     await mount();
-    // No placeholder for either.
+    // No placeholder for either, and no second place to find Linear.
     expect(host!.querySelector('[data-testid="saas-slack-unavailable"]')).toBeNull();
     expect(host!.querySelector('[data-testid="saas-linear-unavailable"]')).toBeNull();
-    // Slack has no verified connector: no row at all.
-    expect(host!.textContent).not.toMatch(/Slack/);
-    // Linear routes to its Marketplace entry, with no disabled Connect button.
-    const a = host!.querySelector('[data-testid="saas-linear-marketplace"]') as HTMLAnchorElement;
-    expect(a).not.toBeNull();
-    expect(a.getAttribute("href")).toBe("#/marketplace/mcp");
-    // The copy matches what the MCP tab does today (it lists; install is behind its own flag).
-    expect(a.textContent).toBe("See it in Marketplace › MCP servers →");
-    const row = a.closest("[data-saas-row]") as HTMLElement;
-    expect(row.querySelector("button[disabled]")).toBeNull();
-    await act(async () => a.click());
-    expect(store.state.route).toBe("marketplace/mcp");
+    expect(host!.querySelector('[data-testid="saas-linear-marketplace"]')).toBeNull();
+    expect(host!.querySelector("[data-saas-row]")).toBeNull();
+    for (const id of ["mcp:linear", "mcp:slack"]) {
+      const row = host!.querySelector(`[data-connector="${id}"]`) as HTMLElement;
+      expect(row).not.toBeNull();
+      expect(row.querySelector("[data-connected]")?.textContent).toBe("Not connected");
+      // A real action, never a disabled Connect.
+      expect(row.querySelector("button[disabled]")).toBeNull();
+      expect(row.querySelector('[data-testid="connector-sign-in"]')?.textContent).toBe("Sign in");
+    }
+    const slack = host!.querySelector('[data-connector="mcp:slack"] [data-testid="connector-sign-in"]') as HTMLButtonElement;
+    await act(async () => slack.click());
+    expect(signIn).toHaveBeenCalledWith("mcp:slack");
   });
 
   it("marketplace_mcp_route_is_registered_by_l6", () => {

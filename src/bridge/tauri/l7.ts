@@ -3,7 +3,7 @@
 // `./invoke`, or listens to one L7 event.
 import { listen } from "@tauri-apps/api/event";
 import { invoke } from "./invoke";
-import type { MachineView, NetDomain, NetStatus, StatusNotice } from "../lanes/l7";
+import type { FirewallHint, MachineView, NetDomain, NetStatus, StatusNotice } from "../lanes/l7";
 
 /** The event core emits when this machine's network reading changes (L7 section 3.5). */
 export const NET_STATUS_EVENT = "net://status-changed";
@@ -20,6 +20,7 @@ export const tauriNet: NetDomain = {
   status: () => invoke<NetStatus>("net_status"),
   chooseLink: (kind) => invoke<NetStatus>("net_choose_link", { kind }),
   machines: () => invoke<MachineView[]>("net_machines"),
+  firewallHints: () => invoke<FirewallHint[]>("net_firewall_hints"),
   onStatusChanged: (cb) =>
     listen<unknown>(NET_STATUS_EVENT, (ev) => {
       const n = asNotice(ev.payload);

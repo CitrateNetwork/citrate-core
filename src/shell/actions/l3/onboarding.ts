@@ -125,20 +125,57 @@ export function onS2Start(store: Store): void {
   }, 2600);
 }
 
+/** L3-WP19c: the S2 identity poll reads every 5 s while the member is likely in the browser flow. */
+export const KYC_POLL_FAST_MS = 5_000;
+/** L3-WP19c: 10 minutes at the fast cadence. */
+export const KYC_POLL_FAST_ATTEMPTS = 120;
+/** L3-WP19c: then every 30 s. */
+export const KYC_POLL_SLOW_MS = 30_000;
+/** L3-WP19c: the poll's bound, about an hour in all (10 minutes fast, 50 minutes slow). */
+export const KYC_POLL_MAX_ATTEMPTS = KYC_POLL_FAST_ATTEMPTS + 100;
+
+/** L3-WP19c: the running S2 poll of each Store. A newer start replaces the older one. */
+const kycPollGen = new WeakMap<Store, number>();
+
 /**
  * Poll the live /userinfo entitlement for a KYC status change while S2 is
  * pending (Tauri only). Stops once the claim resolves to a terminal state.
+ *
+ * L3-WP19c (core#1754). This poll had no bound: it read every 5 s for as long as S2 stayed
+ * "pending", whether or not the read worked, and every start added one more chain of ticks. On an
+ * app left open past the access token's hour each read was a 401, S2 could never leave "pending",
+ * and the authority was asked without end. Now:
+ *  - one poll per Store: a newer start replaces the running one;
+ *  - it stops when the member is no longer signed in (a sign-out, or a session that ended);
+ *  - it is bounded: KYC_POLL_MAX_ATTEMPTS reads, fast for the browser flow and slow after. Past
+ *    the bound the claim is still read when the window regains focus (recheckEntitlementOnFocus)
+ *    and at the next launch, and both fold kyc_status;
+ *  - the read is store.authUserinfo, which renews an expired session once and refuses locally
+ *    while a failed round is waited out (actions/l3/auth.ts liveClaim), so a tick during that wait
+ *    costs the authority nothing.
  */
 export function pollKyc(store: Store): void {
   if (BRIDGE_MODE !== "tauri") return;
-  const tick = () => {
-    if (store.state.s2 !== "pending") return; // resolved or navigated away
-    void store.authUserinfo().finally(() => {
-      if (store.state.s2 === "pending") setTimeout(tick, 5000);
-      else store.save();
-    });
+  const gen = (kycPollGen.get(store) ?? 0) + 1;
+  kycPollGen.set(store, gen);
+  const live = () => kycPollGen.get(store) === gen && store.state.s2 === "pending" && store.state.signedIn;
+  const tick = (attempt: number) => {
+    if (!live()) return; // resolved, navigated away, signed out, or replaced by a newer poll
+    void store
+      .authUserinfo()
+      .catch(() => {
+        /* honest no-op: the last folded status stands; the next tick reads again, within the bound */
+      })
+      .finally(() => {
+        if (store.state.s2 !== "pending") {
+          store.save();
+          return;
+        }
+        if (!live() || attempt + 1 >= KYC_POLL_MAX_ATTEMPTS) return;
+        setTimeout(() => tick(attempt + 1), attempt + 1 < KYC_POLL_FAST_ATTEMPTS ? KYC_POLL_FAST_MS : KYC_POLL_SLOW_MS);
+      });
   };
-  setTimeout(tick, 5000);
+  setTimeout(() => tick(0), KYC_POLL_FAST_MS);
 }
 
 export function onS3Pay(store: Store): void {
@@ -225,6 +262,17 @@ export function endS3Check(store: Store): void {
 }
 
 /**
+ * L3-WP19c: the live claim read that rides beside a chain grant read in pollMembership and
+ * pollGrant. It folds the claim for display when it works and never rejects, so the grant read
+ * is judged on its own. Data source: store.authUserinfo (the live /userinfo, through liveClaim).
+ */
+function claimReadForDisplay(store: Store): Promise<void> {
+  return store.authUserinfo().catch(() => {
+    /* honest no-op: the last folded claim stands; the grant read beside it decides */
+  });
+}
+
+/**
  * CORE-D3.C — poll while S3 is "paying" (Tauri only), advancing to "settled"
  * ONLY once the REAL on-chain membership grant lands: `MembershipStakeVault`
  * attributes at least its own READ VALIDATOR_STAKE_REQUIREMENT() to the member AND the member holds the SBT
@@ -272,8 +320,11 @@ export function pollMembership(store: Store, attempt = 0, gen = storeInternals(s
     // slow tick. core-membership caches the verdict 15 s.
     if (attempt % 6 === 0 || attempt >= FAST_ATTEMPTS) void internals.readSignerHealth();
     const member = store.identity().wallet;
-    // Read the REAL on-chain grant; fold /userinfo for display (never the decision).
-    void Promise.all([bridge.membership.grantStatus(member), store.authUserinfo()])
+    // Read the REAL on-chain grant; fold /userinfo for display (never the decision). L3-WP19c:
+    // the two are read independently. A claim read that fails, or is refused locally while a
+    // failed session round is waited out (actions/l3/auth.ts liveClaim), must not drop the chain
+    // read beside it: the grant alone settles S3.
+    void Promise.all([bridge.membership.grantStatus(member), claimReadForDisplay(store)])
       .then(([grant]) => {
         if (store.state.s3 !== "paying" || gen !== internals.s3PollGen) return;
         // ONLY the genuine on-chain grant settles S3 — never the pre-payment
@@ -478,8 +529,9 @@ export function pollGrant(store: Store, attempt = 0): void {
     if (store.state.s5 !== "settling") return; // resolved or navigated away
     const member = store.identity().wallet;
     // Read the REAL on-chain grant (attributedStake + SBT) and re-check the live
-    // entitlement leg. Both must be real for S5 to settle (Rule 1).
-    void Promise.all([bridge.membership.grantStatus(member), store.authUserinfo()])
+    // entitlement leg. The grant settles S5 (see below); the claim only refines the tier, so
+    // (L3-WP19c) a claim read that fails or is refused locally does not drop the chain read.
+    void Promise.all([bridge.membership.grantStatus(member), claimReadForDisplay(store)])
       .then(([grant]) => {
         if (store.state.s5 !== "settling") return;
         const grantOnChain = isGrantOnChain(grant);
