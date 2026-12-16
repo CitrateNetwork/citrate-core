@@ -33,6 +33,7 @@ import type { Store } from "../../store";
 import { storeInternals } from "../../storeInternals";
 import { readLiveClaim, resetSessionRecovery } from "./membership";
 import { classifyRefreshFailure, settleResume, type ResumeEnd } from "../../session/resume";
+import { signOutOwed, type SignOutOwed } from "../../session/signOut";
 import { clearSignOutKeys, resetMemberSlices } from "../../session/sensitiveData";
 import {
   beginSignOutGroupHistoryRemoval,
@@ -41,7 +42,6 @@ import {
   eraseGroupHistoryAtSignOut,
   groupHistoryNotRemoved,
   settleOwedGroupHistoryRemoval,
-  signOutEndedWithEraseOwed,
 } from "../../session/groupHistoryErase";
 
 /**
@@ -597,7 +597,13 @@ export async function recheckEntitlementOnFocus(store: Store): Promise<void> {
   }
 }
 
-/** Sign out: revoke + clear the vault slot + wipe the session, then reset. */
+/**
+ * Sign out: revoke + clear the vault slot + wipe the session, then reset.
+ *
+ * L3-WP19d: core wipes its in-memory session first and can then fail to erase the sealed one. The
+ * app holds no session then, so the reset below runs all the same; what is still owed is said on
+ * the sign-in step (session/signOut.ts) and this resolves. Any other failure rejects as before.
+ */
 export async function authLogout(store: Store): Promise<void> {
   const internals = storeInternals(store);
   store.stopEntitlementPoll();
@@ -611,42 +617,42 @@ export async function authLogout(store: Store): Promise<void> {
   // app that stops between here and there, is finished at the next start before history can open.
   const member = store.state.authSub ?? null;
   await beginSignOutGroupHistoryRemoval();
+  let owed: SignOutOwed | null = null;
   try {
     await bridge.auth.logout();
   } catch (e) {
-    if (signOutEndedWithEraseOwed(e)) {
-      // Core ended the session and owes only the erase of the saved sign-in: a completed sign-out
-      // for group history. The removal runs now and stays owed if it fails; it is never called off.
-      const left = await eraseGroupHistoryAtSignOut();
-      if (left !== null) store.toast(groupHistoryNotRemoved(left));
+    // L3-WP19d: core's own answer that it ended the session and owes only the erase of the saved
+    // sign-in is a completed sign-out. It goes on below like any other (signed-out state, group
+    // history removal that stays owed if it fails, never called off) and the prompt says what is owed.
+    owed = signOutOwed(e);
+    if (owed === null) {
+      if (e instanceof InvokeTimeout) {
+        // The webview stopped waiting, and the work in core goes on: whether the session ends is not
+        // known yet, and a status read now can be stale. The removal stays owed and nothing is called
+        // off; the next start or the next claim finishes it.
+        throw e;
+      }
+      // A session end that is reported as failed is not proof that the session is still live (the
+      // call can time out here while it finishes in Rust, and it can fail after the session was
+      // ended on this device). So the status is read before anything is called off.
+      let live: boolean | null;
+      try {
+        live = (await bridge.auth.status()).signedIn === true;
+      } catch {
+        live = null;
+      }
+      if (live === true) {
+        // Still signed in: this sign-out owes nothing, and the member's claim opens the history
+        // again (a removal owed since an earlier sign-out stays owed).
+        await cancelSignOutGroupHistoryRemoval(member, (text) => store.toast(text));
+      } else if (live === false) {
+        // The session is over: the removal runs now, and stays owed on disk if it fails.
+        const left = await eraseGroupHistoryAtSignOut();
+        if (left !== null) store.toast(groupHistoryNotRemoved(left));
+      }
+      // Not known: the removal stays owed; the next start or the next claim finishes it.
       throw e;
     }
-    if (e instanceof InvokeTimeout) {
-      // The webview stopped waiting, and the work in core goes on: whether the session ends is not
-      // known yet, and a status read now can be stale. The removal stays owed and nothing is called
-      // off; the next start or the next claim finishes it.
-      throw e;
-    }
-    // A session end that is reported as failed is not proof that the session is still live (the
-    // call can time out here while it finishes in Rust, and it can fail after the session was
-    // ended on this device). So the status is read before anything is called off.
-    let live: boolean | null;
-    try {
-      live = (await bridge.auth.status()).signedIn === true;
-    } catch {
-      live = null;
-    }
-    if (live === true) {
-      // Still signed in: this sign-out owes nothing, and the member's claim opens the history
-      // again (a removal owed since an earlier sign-out stays owed).
-      await cancelSignOutGroupHistoryRemoval(member, (text) => store.toast(text));
-    } else if (live === false) {
-      // The session is over: the removal runs now, and stays owed on disk if it fails.
-      const left = await eraseGroupHistoryAtSignOut();
-      if (left !== null) store.toast(groupHistoryNotRemoved(left));
-    }
-    // Not known: the removal stays owed; the next start or the next claim finishes it.
-    throw e;
   }
   // L4-WP08c (review S4): the group identity links this device holds say which wallets were seen in
   // the member's groups; they go with the session. Best effort: a failure leaves sign-out intact.
@@ -660,10 +666,11 @@ export async function authLogout(store: Store): Promise<void> {
   clearInbox();
   store.setState(signedOutState());
   // L3-WP02: a deliberate logout lands on the plain sign-in prompt, with no "session ended" notice.
-  settleResume(false);
+  // L3-WP19d: unless the erase of the saved sign-in is still owed, which the prompt then says.
+  settleResume(false, owed);
   store.save();
-  // L3-WP08: the webview keys tied to the member go with the session (sensitiveData.ts). Only after
-  // the revoke above succeeded: a failed sign-out leaves the member signed in with their state.
+  // L3-WP08: the webview keys tied to the member go with the session (sensitiveData.ts). Only once
+  // core holds no session: a sign-out that did not run threw above and left the member's state.
   resetMemberSlices();
   clearSignOutKeys();
   // L3-WP08c: the sealed group chat history kept on this device goes with the session (its key

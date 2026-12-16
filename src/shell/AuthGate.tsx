@@ -4,6 +4,7 @@
 import { useEffect, useState } from "react";
 import { store } from "./store";
 import { REFRESH_LIFETIME_DAYS, RESUME_BOUND_MS, resumeTimedOut, useAuthResume } from "./session/resume";
+import { eraseNotice } from "./session/signOut";
 import { LoaderMark } from "../components/LoaderMark";
 import marqueeBlack from "../assets/brand/citrate_marquee_black.svg";
 import { useNetworkLabel } from "./networkCompat";
@@ -59,7 +60,7 @@ export function AuthGate() {
         </div>
         {!resuming && ended && (
           <div role="status" style={{ fontSize: 13.5, fontWeight: 500, color: "var(--tx-1)" }}>
-            {ended === "ended" ? "Your session ended. Sign in again." : "We could not unlock your session. Sign in again."}
+            {eraseNotice(ended) ?? (ended === "ended" ? "Your session ended. Sign in again." : "We could not unlock your session. Sign in again.")}
           </div>
         )}
         <p style={{ fontSize: 14.5, lineHeight: 1.6, color: "var(--tx-2)", margin: 0 }}>
