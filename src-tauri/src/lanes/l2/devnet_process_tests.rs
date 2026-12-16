@@ -59,11 +59,64 @@ fn scratch(name: &str) -> PathBuf {
 
 #[cfg(unix)]
 fn fixture_anvil(dir: &Path, body: &str) -> AnvilState {
-    use std::os::unix::fs::PermissionsExt;
     let p = dir.join("anvil");
-    std::fs::write(&p, format!("#!/bin/sh\n{body}\n")).expect("write fixture");
-    std::fs::set_permissions(&p, std::fs::Permissions::from_mode(0o755)).expect("chmod");
+    write_executable(&p, format!("#!/bin/sh\n{body}\n"));
     AnvilState::Found(p)
+}
+
+/// Write an executable stand-in from a child process that exits before the stand-in runs.
+///
+/// Not `std::fs::write` + chmod (#1859): that holds the file open for writing in this test
+/// process, and the tests run on many threads that spawn children; a child forked during the
+/// write inherits the descriptor until it execs, and running the file while any writer is open
+/// fails with ETXTBSY ("Text file busy"), so `Devnet::start` reports "anvil did not start". Once
+/// the writing `sh` has exited, no process holds a writer, and none can gain one later. Same cause
+/// and fix as fork_dry_run_tests' script() (#1086) and shutdown_coverage_tests' write_executable.
+#[cfg(unix)]
+pub(super) fn write_executable(path: &Path, body: impl AsRef<[u8]>) {
+    use std::io::Write as _;
+    let mut child = std::process::Command::new("/bin/sh")
+        .args(["-c", "cat > \"$1\" && chmod 755 \"$1\"", "sh"])
+        .arg(path)
+        .stdin(std::process::Stdio::piped())
+        .spawn()
+        .expect("run sh to write the stand-in");
+    child
+        .stdin
+        .take()
+        .expect("stdin")
+        .write_all(body.as_ref())
+        .expect("write the stand-in");
+    let status = child.wait().expect("wait for sh");
+    assert!(status.success(), "write stand-in {}", path.display());
+}
+
+#[cfg(unix)]
+#[test]
+fn a_written_stand_in_runs_at_once_with_its_body() {
+    let dir = scratch("standin");
+    let p = dir.join("anvil");
+    write_executable(&p, "#!/bin/sh\necho \"ran $1\"\n");
+    let out = std::process::Command::new(&p)
+        .arg("--host")
+        .output()
+        .expect("the stand-in runs right after it is written");
+    assert!(out.status.success(), "{out:?}");
+    assert_eq!(String::from_utf8_lossy(&out.stdout), "ran --host\n");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn no_l2_devnet_test_writes_an_executable_in_the_test_process() {
+    // #1859: every anvil stand-in in these files comes from write_executable, never from an
+    // in-process write followed by a chmod to an executable mode.
+    let chmod_exec = format!("from_mode(0o{}", "755");
+    for (name, text) in [
+        ("devnet_process_tests.rs", include_str!("devnet_process_tests.rs")),
+        ("devnet_tools_tests.rs", include_str!("devnet_tools_tests.rs")),
+    ] {
+        assert!(!text.contains(&chmod_exec), "{name} chmods a stand-in in-process");
+    }
 }
 
 #[test]
