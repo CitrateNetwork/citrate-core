@@ -112,10 +112,19 @@ fn no_l2_devnet_test_writes_an_executable_in_the_test_process() {
     // in-process write followed by a chmod to an executable mode.
     let chmod_exec = format!("from_mode(0o{}", "755");
     for (name, text) in [
-        ("devnet_process_tests.rs", include_str!("devnet_process_tests.rs")),
-        ("devnet_tools_tests.rs", include_str!("devnet_tools_tests.rs")),
+        (
+            "devnet_process_tests.rs",
+            include_str!("devnet_process_tests.rs"),
+        ),
+        (
+            "devnet_tools_tests.rs",
+            include_str!("devnet_tools_tests.rs"),
+        ),
     ] {
-        assert!(!text.contains(&chmod_exec), "{name} chmods a stand-in in-process");
+        assert!(
+            !text.contains(&chmod_exec),
+            "{name} chmods a stand-in in-process"
+        );
     }
 }
 
