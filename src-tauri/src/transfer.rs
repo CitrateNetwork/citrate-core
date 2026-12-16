@@ -126,12 +126,18 @@ fn word32(v: &[u8]) -> Option<[u8; 32]> {
 
 /// Whether `code` at `to` is a member's smart wallet: the factory's proxy runtime, with the
 /// ERC1967 slot holding the book factory's `implementation()`. Reads that fail are errors.
+/// A book that names no CitrateWalletFactory (the TOK1B genesis book) has no member wallets, so
+/// the answer is "not a wallet" at once, with no storage or factory read.
 fn is_citrate_wallet<T: crate::rpc::RpcTransport>(
     rpc: &crate::rpc::RpcClient<T>,
     to: &str,
     code: &[u8],
 ) -> Result<bool, String> {
     if hex::encode(code) != CITRATE_WALLET_PROXY_RUNTIME[2..] {
+        return Ok(false);
+    }
+    let factory = crate::addresses::citrate_wallet_factory();
+    if factory.is_empty() {
         return Ok(false);
     }
     let unreadable = |e: String| format!("wallet: could not check the recipient: {e}");
@@ -147,7 +153,6 @@ fn is_citrate_wallet<T: crate::rpc::RpcTransport>(
         .and_then(|s| hex::decode(s).ok())
         .and_then(|b| word32(&b))
         .ok_or_else(|| unreadable("the implementation slot is not a word".into()))?;
-    let factory = crate::addresses::citrate_wallet_factory();
     let implementation = rpc
         .eth_call(serde_json::json!({"to": factory, "data": FACTORY_IMPLEMENTATION_SELECTOR}))
         .map_err(|e| unreadable(e.to_string()))
@@ -162,8 +167,9 @@ fn is_citrate_wallet<T: crate::rpc::RpcTransport>(
 /// The body of [`wallet_send`]: the native transfer of `value_wei` from `from` to `to` (both
 /// already validated), with the gas the node estimates for it (`money_gas`). A recipient that
 /// holds code (`eth_getCode` is not empty) is refused with [`CONTRACT_RECIPIENT`] before the
-/// estimate, unless it is a member's smart wallet ([`is_citrate_wallet`]); a recipient whose code
-/// or wallet slot cannot be read is refused too (fail closed).
+/// estimate, unless it is a member's smart wallet ([`is_citrate_wallet`]; none on a network whose
+/// book names no wallet factory); a recipient whose code or wallet slot cannot be read is refused
+/// too (fail closed).
 /// Data source: the live 40204 RPC (`eth_getCode`, `eth_getStorageAt`, `eth_call` on the book's
 /// CitrateWalletFactory, `eth_estimateGas`).
 pub(crate) fn transfer_intent<T: crate::rpc::RpcTransport>(

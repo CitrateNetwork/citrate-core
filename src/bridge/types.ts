@@ -32,6 +32,45 @@ export class SignedTxExpired extends Error {
   }
 }
 
+/**
+ * L0-WP29 (core#1754): what a failed `auth.refresh` means, as core classified it (kit oidc.rs
+ * `RefreshFailureKind`). Only "refused" is the authority declining the session.
+ *  - "refused": the token endpoint answered the refresh with the OAuth error `invalid_grant`;
+ *  - "transient": the refresh could not be completed and nothing says the session is over (the
+ *    authority was not reached, timed out, or answered something else);
+ *  - "locked": the sealed session could not be read or stored on this computer;
+ *  - "notSignedIn": there is no session, or a sign-out or sign-in overtook the refresh;
+ *  - "invalid": the answer failed this build's own checks.
+ */
+export type AuthRefreshFailureKind = "refused" | "transient" | "locked" | "notSignedIn" | "invalid";
+
+const AUTH_REFRESH_FAILURE_KINDS: readonly string[] = ["refused", "transient", "locked", "notSignedIn", "invalid"];
+
+/**
+ * L0-WP29 (core#1754): `auth.refresh` rejected. Callers branch on `kind`, never on the message
+ * text. The message is core's token-free text (ADV-9), kept for the notices that show it.
+ */
+export class AuthRefreshFailed extends Error {
+  readonly kind: AuthRefreshFailureKind;
+  constructor(kind: AuthRefreshFailureKind, message: string) {
+    super(message);
+    this.name = "AuthRefreshFailed";
+    this.kind = kind;
+  }
+}
+
+/**
+ * L0-WP29: the structured error of the Rust `auth_refresh` ({ kind, message }) as an
+ * AuthRefreshFailed; null for anything else (a timeout of the invoke itself, a plain string), which
+ * the caller rethrows unchanged and which therefore carries no kind.
+ */
+export function authRefreshFailure(e: unknown): AuthRefreshFailed | null {
+  if (!e || typeof e !== "object") return null;
+  const { kind, message } = e as { kind?: unknown; message?: unknown };
+  if (typeof kind !== "string" || !AUTH_REFRESH_FAILURE_KINDS.includes(kind)) return null;
+  return new AuthRefreshFailed(kind as AuthRefreshFailureKind, typeof message === "string" ? message : "auth: the session could not be refreshed");
+}
+
 export class Unavailable extends Error {
   readonly kind = "unavailable" as const;
   readonly domain: string;
