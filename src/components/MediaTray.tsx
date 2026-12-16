@@ -103,6 +103,8 @@ export function useMediaIntake(deps: MediaIntakeDeps = desktopDeps) {
   const [items, setItems] = useState<MediaAttachment[]>([]);
   const [busy, setBusy] = useState(0);
   const [dragging, setDragging] = useState(false);
+  // L4-WP18i: media the store removed to stay under the 5 GB cap while files were added.
+  const [evicted, setEvicted] = useState(0);
   const itemsRef = useRef<MediaAttachment[]>([]);
   itemsRef.current = items;
   const depsRef = useRef(deps);
@@ -112,7 +114,14 @@ export function useMediaIntake(deps: MediaIntakeDeps = desktopDeps) {
     if (files.length === 0) return;
     setBusy((b) => b + files.length);
     try {
-      const put: MediaPut = (name, mime, path, bytes) => depsRef.current.put(name, mime, path, bytes).catch((e: unknown) => Promise.reject(reasonOf(e)));
+      const put: MediaPut = (name, mime, path, bytes) =>
+        depsRef.current.put(name, mime, path, bytes).then(
+          (r) => {
+            if (r.evicted && r.evicted.length > 0) setEvicted((n) => n + (r.evicted?.length ?? 0));
+            return r;
+          },
+          (e: unknown) => Promise.reject(reasonOf(e)),
+        );
       const chips = await intakeFiles(files, source, put);
       setItems((cur) => cur.concat(chips));
     } finally {
@@ -194,7 +203,7 @@ export function useMediaIntake(deps: MediaIntakeDeps = desktopDeps) {
     };
   }, [addPaths]);
 
-  return { items, busy, dragging, addFiles, addPaths, pickFiles, onPaste, remove, take };
+  return { items, busy, dragging, evicted, addFiles, addPaths, pickFiles, onPaste, remove, take };
 }
 
 const plural = (n: number, one: string) => `${n} ${one}${n === 1 ? "" : "s"}`;
@@ -215,10 +224,75 @@ export interface MediaTrayProps {
   caps: CapsView | null;
   load?: (blobId: string) => Promise<Uint8Array>;
   onRemove: (a: MediaAttachment) => void;
+  /** L4-WP18i: media removed to stay under the 5 GB cap while these files were added. */
+  evicted?: number;
+}
+
+/** L4-WP18i: the media store's usage and Delete all media. */
+export interface MediaStorageDeps {
+  usage(): Promise<{ bytes: number; items: number; cap: number }>;
+  eraseAll(): Promise<void>;
+  /** Asks the member before Delete all media. */
+  confirm(text: string): boolean;
+}
+
+const desktopStorage: MediaStorageDeps = {
+  usage: () => bridge.conversations.mediaUsage(),
+  eraseAll: () => bridge.conversations.mediaEraseAll(),
+  confirm: (text) => typeof window !== "undefined" && typeof window.confirm === "function" && window.confirm(text),
+};
+
+const gbText = (n: number) => `${(n / 1e9).toFixed(1)} GB`;
+
+/** L4-WP18i (lead decision: the media tray, not Settings): how much sealed media this device keeps
+ *  against the 5 GB cap, Delete all media, and what was removed to make room. Data sources:
+ *  `media_intake_usage` (the store's file sizes) and `media_intake_erase_all` (the member's click).
+ *  With no media store (the browser preview) it shows nothing. */
+export function MediaStorageLine({ storage = desktopStorage, refreshKey, evicted }: { storage?: MediaStorageDeps; refreshKey: number; evicted: number }) {
+  const [u, setU] = useState<{ bytes: number; items: number; cap: number } | null>(null);
+  const [err, setErr] = useState<string | null>(null);
+  const [tick, setTick] = useState(0);
+  useEffect(() => {
+    let live = true;
+    storage.usage().then(
+      (v) => live && setU(v),
+      () => live && setU(null),
+    );
+    return () => {
+      live = false;
+    };
+  }, [refreshKey, tick]);
+  if (!u) return null;
+  const eraseAll = async () => {
+    if (!storage.confirm("Delete every image, video and file kept for your chats on this device? Conversations stay, but their media will be gone.")) return;
+    try {
+      await storage.eraseAll();
+      setErr(null);
+    } catch (e) {
+      setErr(e instanceof Error ? e.message : String(e));
+    }
+    setTick((t) => t + 1);
+  };
+  return (
+    <div data-testid="media-storage-line" style={{ display: "flex", gap: 8, alignItems: "center", flexWrap: "wrap", color: "var(--tx-3)", fontSize: 12 }}>
+      <span data-testid="media-storage">
+        Media on this device: {gbText(u.bytes)} of {gbText(u.cap)} ({u.items} {u.items === 1 ? "item" : "items"}), sealed
+      </span>
+      <button type="button" className="btn btn-ghost" data-testid="media-delete-all" onClick={() => void eraseAll()}>
+        Delete all media
+      </button>
+      {evicted > 0 && (
+        <span data-testid="media-evicted" role="status">
+          {evicted} older media {evicted === 1 ? "item was" : "items were"} removed to stay under {gbText(u.cap).replace(".0 GB", " GB")}. Pin media to keep it.
+        </span>
+      )}
+      {err && <span role="alert">Not deleted: {err}</span>}
+    </div>
+  );
 }
 
 /** The chips above the message box, the drop zone while dragging, and the live announcement. */
-export function MediaTray({ items, busy, dragging, model, caps, load, onRemove }: MediaTrayProps) {
+export function MediaTray({ items, busy, dragging, model, caps, load, onRemove, evicted = 0 }: MediaTrayProps) {
   const announce = trayAnnouncement(items.length, busy, dragging);
   return (
     <>
@@ -237,6 +311,7 @@ export function MediaTray({ items, busy, dragging, model, caps, load, onRemove }
           ))}
         </div>
       )}
+      {items.length > 0 && <MediaStorageLine refreshKey={items.length} evicted={evicted} />}
     </>
   );
 }
