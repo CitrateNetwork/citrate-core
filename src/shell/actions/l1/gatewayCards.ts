@@ -23,25 +23,31 @@ export interface GatewayCardDeps {
 
 export const RAW_TITLE = "Cannot decode this call: raw data shown";
 export const RAW_ACK_TITLE = "Acknowledge raw data";
+export const FIRST_READ_TITLE = "Let this agent read from a connector";
+/** The label of the row core adds to a first-read card (connector_tools.rs `gated`). */
+export const FIRST_READ_ROW = "Asks";
 
 /** The card the member reads for one gateway tool call. */
 export function gatewayCardSpec(c: ApprovalCardOpen): CerSpec {
   const d = c.detail;
   const raw = d?.requiresRawAck === true;
   const rows = (d?.rows ?? []).map(([k, v]) => ({ k, v }));
+  // Core adds an "Asks" row only to a first-read card. An argument can never carry that label:
+  // core labels every argument row "Argument: <name>".
+  const firstRead = rows.some((r) => r.k === FIRST_READ_ROW);
   if (raw) rows.push({ k: "Arguments (raw, not decoded)", v: d?.raw ?? "" });
-  rows.push({ k: "Allows", v: "this one call only" });
+  rows.push({ k: "Allows", v: firstRead ? "this read, and this agent's later reads from this connector in this session" : "this one call only" });
   return {
     origin: "agent gateway",
     requester: c.sessionId,
-    title: raw ? RAW_TITLE : "Approve a connector action",
+    title: raw ? RAW_TITLE : firstRead ? FIRST_READ_TITLE : "Approve a connector action",
     chainless: true,
     rows: [],
     cost: "none, no chain transaction",
     sponsor: "explicit decision required",
     sponsorColor: "var(--tx-3)",
     card: { kind: "fields", tool: "connector", summary: c.summary, rows },
-    hic: { reason: raw ? "Core could not decode this call's arguments. Read the raw data before you decide." : "Every connector write asks you first" },
+    hic: { reason: raw ? "Core could not decode this call's arguments. Read the raw data before you decide." : firstRead ? "An agent's first read from a connector asks you once per session" : "Every connector write asks you first" },
   } as CerSpec;
 }
 

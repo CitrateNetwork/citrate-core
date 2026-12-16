@@ -26,6 +26,7 @@
 import { useEffect, useState } from "react";
 import { createPublicClient } from "viem";
 import { Store } from "../shell/store";
+import { LogoutButton } from "../shell/session/LogoutButton";
 import { HermesModelPicker } from "./HermesModelPicker";
 import { AiProviderEditor } from "./AiProviderEditor";
 import { AppState, fmtSaltFromWei } from "../shell/state";
@@ -37,7 +38,7 @@ import { NetworkProfilePanel, useNetworkState } from "../network/NetworkPanel";
 import { bridge, type AppConfig } from "../bridge";
 import { DiagnosticReport } from "../components/DiagnosticReport";
 import { PersonaPicker } from "../components/PersonaPicker";
-import { browserSpeech } from "../agent/speech";
+import { useAppVoices } from "../voice/useAppVoices";
 import { ComponentUpdates } from "../components/ComponentUpdates";
 import { updateCheckText, useSharedAppUpdate } from "../shell/updater";
 import type { AiProviderStatus, ConnectionInfo } from "../bridge/domains";
@@ -191,6 +192,8 @@ export function Settings({ store, s, sections, heading = "Settings" }: { store: 
   // when signed in, falling back to the sim persona only in web-dev.
   const id = store.identity();
   const effTier = s.entitlement === "lapsed" ? "free" : s.tier;
+  // L5-WP12b: the voices of the engine that reads replies aloud (system voices when core has them).
+  const personaVoices = useAppVoices(s.sSec === "personas");
   // C1-P: the plan line's price is read from core-membership (cached in the store).
   useEffect(() => (s.sSec === "billing" ? store.watchMembershipPrice() : undefined), [s.sSec, store]);
 
@@ -607,15 +610,8 @@ export function Settings({ store, s, sections, heading = "Settings" }: { store: 
                 >
                   Manage account ↗
                 </button>
-                <button
-                  className="btn btn-ghost btn-sm"
-                  onClick={() => {
-                    void store.authLogout();
-                    store.toast("Signed out — refresh token revoked at the authority and cleared from the vault");
-                  }}
-                >
-                  Sign out
-                </button>
+                {/* L3-WP08c: the same question as every other log-out control (it says what is removed). */}
+                <LogoutButton store={store} s={s} placement="app" label="Sign out" />
               </div>
             </div>
           </div>
@@ -1187,7 +1183,7 @@ export function Settings({ store, s, sections, heading = "Settings" }: { store: 
                 onRemoveCustom={(id) => store.removeCustomPersona(id)}
                 readAloud={s.hermesReadAloud}
                 onReadAloud={(on) => store.setHermesReadAloud(on)}
-                speechVoices={browserSpeech().voices()}
+                speechVoices={personaVoices}
               />
             </div>
           </div>

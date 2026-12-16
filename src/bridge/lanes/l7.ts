@@ -22,6 +22,28 @@ export interface NetDomain {
   /** "Your machines": this machine first, then each paired one. Data source: core `net_machines`
    *  (`fleet.json`, `device-links.json`, the Tailscale report, the mesh switch), read-only. */
   machines(): Promise<MachineView[]>;
+  /** L7-WP04: which programs and ports this machine's firewall should let in for linking
+   *  machines, and what the firewall says about each now. Data source: core `net_firewall_hints`
+   *  (the OS firewall through fixed read-only commands, and the lane's port table). Read-only:
+   *  nothing in core changes a firewall. Runs OS commands, so call it when the member asks. */
+  firewallHints(): Promise<FirewallHint[]>;
+}
+
+/** L7 section 3.2 `FirewallHint` (Rust `net::firewall::FirewallHint`; the keys are pinned by
+ *  firewall_tests.rs `hints_serialize_in_the_lane_shape`). */
+export interface FirewallHint {
+  os: "macos" | "windows" | "linux";
+  /** The program as the OS firewall names it ("Citrate Core", "citrate", "ipfs.exe"). */
+  program: string;
+  /** One port, or an inclusive range. */
+  port: number | [number, number];
+  proto: "tcp" | "udp";
+  /** What the port is for, in core's words. */
+  why: string;
+  /** `allowed` only when the firewall said so; anything not read or not understood is `unknown`. */
+  state: "allowed" | "blocked" | "unknown";
+  /** What the member can do in the OS, in core's words. */
+  steps: string[];
 }
 
 /** What `net://status-changed` carries: the wire names of the `NetStatus` fields that changed.

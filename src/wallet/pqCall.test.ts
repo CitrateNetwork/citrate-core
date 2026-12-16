@@ -13,6 +13,7 @@ import {
   pqRouteOf,
   preparePqCall,
   receiveView,
+  reviewView,
   routeShown,
   saltFromWei,
   saltText,
@@ -20,6 +21,7 @@ import {
   sendHint,
   toPqCallError,
   unconfirmedLine,
+  type CallReview,
   type PqCallAccount,
   type PqCallIo,
   type PqCallReady,
@@ -371,5 +373,71 @@ describe("SEND-FIX2 S4: a webview deadline is plain copy with the raw text as de
     const err = await preparePqCall(io, MEMBER, "1", "0x").catch((e: unknown) => e);
     expect((err as PqCallError).message).toContain("Nothing was signed or sent");
     expect((err as PqCallError).message).not.toContain("pq_call_prepare");
+  });
+});
+
+// 0.6.2 hardening: the member-account call review is core's decode of the call, or the raw
+// call with the acknowledgement rule.
+describe("the call review (decoded, or raw with the acknowledgement)", () => {
+  const token = "0x" + "33".repeat(20);
+  const decoded: CallReview = { action: `Transfer 1000 to 0x${"44".repeat(20)} via token ${token} (transfer calldata)`, destination: token, valueWei: "0", selector: "0xa9059cbb", data: "0xa9059cbb" + "00".repeat(64), requiresRawAck: false, origin: "local-user" };
+  const rawData = "0xdeadbeef" + "ab".repeat(40);
+  const raw: CallReview = { action: "Unrecognized", destination: token, valueWei: "7", selector: "0xdeadbeef", data: rawData, requiresRawAck: true, origin: "agent:hermes" };
+  const call = (review: CallReview | undefined): PqCallReady => ({ ...r, to: token, valueWei: review?.valueWei ?? "0", data: review?.data ?? "0xdeadbeef", review });
+
+  it("a decoded call's review view carries core's action, target, value and who asked", () => {
+    const v = reviewView(call(decoded));
+    expect(v.requiresRawAck).toBe(false);
+    expect(v.decoded.action).toBe(decoded.action);
+    expect(v.decoded.destination).toBe(token);
+    expect(v.decoded.cost).toContain("0 SALT");
+    expect(v.origin).toBe("local-user");
+    expect(v.id).toBe("c1");
+  });
+
+  it("a call core could not decode needs the raw acknowledgement and names the agent that asked", () => {
+    const v = reviewView(call(raw));
+    expect(v.requiresRawAck).toBe(true);
+    expect(v.origin).toBe("agent:hermes");
+    expect(v.decoded.action).toBe("Unrecognized");
+  });
+
+  it("a contract call whose answer carries no review is treated as raw, never as decoded", () => {
+    const v = reviewView(call(undefined));
+    expect(v.requiresRawAck).toBe(true);
+    // A plain send needs no decode: it is its recipient and amount.
+    expect(reviewView(r).requiresRawAck).toBe(false);
+  });
+
+  it("the summary of a raw call says it cannot be decoded and shows the target, value, selector and every byte", () => {
+    const text = callSummary(call(raw), "Contract call · run()").join(" ");
+    expect(text).toMatch(/cannot decode this call/i);
+    expect(text).toContain("raw data");
+    expect(text).toContain(token);
+    expect(text).toContain("0xdeadbeef");
+    expect(text).toContain(rawData);
+    expect(text).toContain("7");
+    expect(text).toContain("agent:hermes");
+    // The name the requester gave the call is theirs, not core's reading of the bytes.
+    expect(text).toMatch(/the requester calls it/i);
+    expect(text).not.toMatch(/calldata 0xdeadbeef, \d+ bytes\)\./);
+  });
+
+  it("the summary of a decoded call is core's decode", () => {
+    const text = callSummary(call(decoded), "Contract call · transfer(address,uint256)").join(" ");
+    expect(text).toContain(decoded.action);
+    expect(text).not.toMatch(/cannot decode/i);
+  });
+
+  it("approve passes the acknowledgement to core's submit, and prepare passes who asked", async () => {
+    const { x, calls } = io();
+    await approvePqCall(x, call(raw), true);
+    expect(calls).toEqual([
+      ["sign_approve", { id: "c1", rawAck: true }],
+      ["pq_call_submit", { ceremonyId: "c1", sigHex: "0xabc", rawAck: true }],
+    ]);
+    const p = io();
+    await preparePqCall(p.x, token, "0", rawData, "agent:hermes");
+    expect(p.calls[0]).toEqual(["pq_call_prepare", { to: token, valueWei: "0", data: rawData, origin: "agent:hermes" }]);
   });
 });

@@ -48,9 +48,25 @@ const UNBOUNDED = new Set<string>([
   "media_pick", // L4-WP18e: the OS file picker opened from Rust waits on the member
 ]);
 
+/** The kit's bound on each HTTP call to the authority (kit oidc.rs `OIDC_HTTP_TIMEOUT`, 15 s). */
+export const OIDC_HTTP_TIMEOUT_MS = 15_000;
+/** HTTP calls one sign-out can make (kit oidc.rs `AuthManager::logout`): the discovery fetch that
+ *  names the revocation endpoint, then the revoke. */
+export const AUTH_LOGOUT_HTTP_CALLS = 2;
+/** What a sign-out may spend outside those calls: opening the vault (the system keychain can ask
+ *  the member first) and erasing the sealed session. Not bounded by the kit; a keychain prompt left
+ *  unanswered for longer than this still ends here as an `InvokeTimeout`. */
+export const AUTH_LOGOUT_VAULT_ALLOWANCE_MS = 60_000;
+/** AR-L0-WP29b: the deadline of `auth_logout`. Under the 12 s backstop a slow authority made the
+ *  app report a failed sign-out while core went on and signed out. invoke.test.ts reads the two
+ *  kit figures from kit/src/oidc.rs, so a change there fails the test until this follows. */
+export const AUTH_LOGOUT_DEADLINE_MS = AUTH_LOGOUT_HTTP_CALLS * OIDC_HTTP_TIMEOUT_MS + AUTH_LOGOUT_VAULT_ALLOWANCE_MS;
+
 /** HUP-S0.2 — commands that are long but BOUNDED Rust-side get a deadline just above that bound, so
  *  the Rust error (with its real cause) always arrives first and the UI never abandons a live turn. */
 const LONG: Record<string, number> = {
+  // AR-L0-WP29b: a sign-out revokes at the authority before it returns (see above).
+  auth_logout: AUTH_LOGOUT_DEADLINE_MS,
   // D-12 invites: each group-daemon call is bounded at 5 s Rust-side (plus a ≤ 3 s connect).
   // Create reads the group name; revoke and decline read the inbox, then answer each requester;
   // approve adds, then (after an error) reads the roster; requests and my-requests make one or
@@ -152,12 +168,18 @@ const LONG: Record<string, number> = {
   membership_pq_mint_prepare: 630_000, // STARK proof, then the same sponsor and bundler calls
   membership_pq_mint_submit: 90_000,
   membership_pq_mint_status: 20_000,
+  // L0-WP29: two identity reads (the member's session) and two chain reads, each bounded in Rust.
+  membership_standing: 45_000,
   // Join-8: the send half of sign_prepare + sign_send_prepared polls the same 60 s receipt budget.
   sign_send_prepared: 75_000,
   // Join-8: the activation read is bounded Rust-side by READ_BUDGET (30 s) plus one RPC (6 s).
   validator_activation_status: 45_000,
   // K4: three sequential eth_calls (BOND, REWARD, ROUNDS), each bounded by the RPC timeout.
   storage_pin_params: 25_000,
+  // MINT-062 follow-up: one identity call each, bounded Rust-side at OIDC_HTTP_TIMEOUT (15 s). The
+  // 12 s backstop would cut a slow registration off while it may still be recorded.
+  membership_stark_register: 20_000,
+  membership_stark_registration: 20_000,
   // HUP-S0.1b: supervised daemons get a ~10 s graceful shutdown before SIGKILL.
   node_stop: 20_000,
   // V60 SVC-1: a follower restart of an armed node (stop, then start) in the app or the service.

@@ -1,7 +1,7 @@
 // L1 bridge impl, TAURI: `bridge.acp` in the desktop app (src/bridge/lanes/l1.ts). Each member
 // L1 adds here invokes one registered L1 command (src-tauri/src/commands/l1.rs) through
 // `./invoke`.
-import type { AcpDomain, ApprovalCardOpen, AcpSessionClosed, AcpSessionEvent, AcpSessionOpened, AgentHomeStatus, AgentRuntimeInfo, ServingWindow } from "../lanes/l1";
+import type { AcpDomain, ApprovalCardOpen, AcpSessionClosed, ConnectorReadSwitch, AcpSessionEvent, AcpSessionOpened, AgentHomeStatus, AgentRuntimeInfo, ServingWindow } from "../lanes/l1";
 import { listen } from "@tauri-apps/api/event";
 import { invoke } from "./invoke";
 
@@ -67,5 +67,11 @@ export const tauriAcp: AcpDomain = {
   },
   connectorCall(sessionId, name, args) {
     return invoke<unknown>("gateway_connector_call", { sessionId, name, arguments: args });
+  },
+  connectorReads() {
+    return invoke<ConnectorReadSwitch[]>("gateway_connector_reads");
+  },
+  setConnectorRead(connector, on) {
+    return invoke<void>("gateway_connector_read_set", { connector, on });
   },
 };
