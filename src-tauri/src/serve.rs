@@ -244,6 +244,13 @@ impl LlamaServerManager {
         self.api_key.clone()
     }
 
+    /// The running server's loopback port and its per-session key, for the model proxy's local
+    /// route (`lanes::l1::local_forward`); `None` unless this manager's server is Running, so the
+    /// key is only ever sent to a server Core started and still supervises.
+    pub(crate) fn live_key(&self) -> Option<(u16, Zeroizing<String>)> {
+        self.is_running().then(|| (self.port, self.api_key.clone()))
+    }
+
     /// Test hook: override the `/health` probe cadence. Used by the spawn-wiring
     /// test to disable the 5s race that made it flaky (F-2). The health-driven
     /// restart path has its own dedicated coverage and is unaffected.
@@ -831,6 +838,11 @@ pub async fn model_serve_start(app_h: tauri::AppHandle) -> std::result::Result<(
             .ok_or_else(|| "internal: managed state unavailable".to_string())?;
         let st1 = tauri::Manager::try_state::<crate::model::ModelState>(&app_h)
             .ok_or_else(|| "internal: managed state unavailable".to_string())?;
+        // L5-WP08m: the selected model outlives a restart, so the start checks it too: an adapter,
+        // projector, image or video model is refused here instead of crash-looping llama-server.
+        let current = st0.0.current_model_path();
+        crate::model_catalog::refuse_non_base(&current)?;
+        crate::model_catalog::refuse_non_chat(&current)?;
         // HUP-S9.4: put back the LoRA adapter the member loaded before a restart, if the eval
         // gate still allows it on this base (never fails the start).
         crate::fl_rounds::reapply_before_start(&app_h);
