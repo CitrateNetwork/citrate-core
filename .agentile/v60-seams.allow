@@ -703,6 +703,7 @@ pr-1778 scripts/ci/linux-native-acceptance.sh
 pr-1778 scripts/ci/linux-native-acceptance/acp-drive.py
 pr-1778 scripts/ci/linux-native-acceptance/acp-model-stub.py
 pr-1778 scripts/ci/linux-native-acceptance/acp.test.mjs
+
 # pr-1816 (0.6.2, ACP-LOCALFIX; inventory A-05, A-11, A-18): an agent's turn on a session's local
 # model route completes (Core's own server is called with its key; the Responses wire is answered
 # on the local route; namespaced function tools are carried), the launch check lists /v1/messages,
@@ -724,3 +725,7 @@ pr-1816 src-tauri/src/model_proxy_responses.rs
 pr-1816 src-tauri/src/model_proxy_responses_tests.rs
 pr-1816 src-tauri/src/serve.rs
 pr-1816 src-tauri/src/serve_tests.rs
+
+# L0-WP10g (core #1822, stacked on L0-WP10f): "Read replies aloud" in Settings says why when no
+# speech engine works. Settings.tsx is L3's: it passes L5's engine reason to the picker (two lines).
+l0-wp10g src/surfaces/Settings.tsx
