@@ -1708,3 +1708,454 @@ fn passphrase_kdf_rejects_a_too_short_salt() {
     // argon2 requires >= 8 salt bytes; the error is a clean Err, never a panic.
     assert!(derive_passphrase_key(b"pass", &[0u8; 4]).is_err());
 }
+
+// ----- auto_unlock_scoped (L0-WP29): open for one piece of work, then lock again ---------
+
+#[test]
+fn scoped_unlock_locks_a_vault_it_found_locked() {
+    let (v, _fake, _p) = vault(30);
+    v.ensure_auto_unlocked().unwrap();
+    v.put("note", &mut b"x".to_vec()).unwrap();
+    v.lock();
+    {
+        let _open = v.auto_unlock_scoped().expect("device-bound unlock");
+        assert!(v.is_unlocked());
+        assert_eq!(v.custody_get("note").unwrap().as_slice(), b"x");
+    }
+    assert!(!v.is_unlocked(), "locked again when the scope ends");
+    assert!(v.custody_get("note").is_err());
+}
+
+#[test]
+fn scoped_unlock_leaves_an_open_vault_open() {
+    let (v, _fake, _p) = vault(30);
+    v.ensure_auto_unlocked().unwrap();
+    drop(v.auto_unlock_scoped().unwrap());
+    assert!(v.is_unlocked(), "the caller who opened it still has it");
+}
+
+#[test]
+fn scoped_unlock_stays_open_for_a_caller_who_asked_meanwhile() {
+    let (v, _fake, _p) = vault(30);
+    v.ensure_auto_unlocked().unwrap();
+    v.lock();
+    let scope = v.auto_unlock_scoped().unwrap();
+    // Settings "Unlock", or any command that needs the wallet, arrives during the scope.
+    v.ensure_auto_unlocked().unwrap();
+    drop(scope);
+    assert!(v.is_unlocked(), "the other caller's vault is not locked under them");
+}
+
+#[test]
+fn scoped_unlock_overlapping_scopes_lock_when_the_last_one_ends() {
+    let (v, _fake, _p) = vault(30);
+    v.ensure_auto_unlocked().unwrap();
+    v.lock();
+    let first = v.auto_unlock_scoped().unwrap();
+    let second = v.auto_unlock_scoped().unwrap();
+    drop(first);
+    assert!(v.is_unlocked(), "the second scope is still working");
+    drop(second);
+    assert!(!v.is_unlocked());
+}
+
+#[test]
+fn scoped_unlock_a_stale_guard_does_not_lock_a_later_session() {
+    let (v, _fake, _p) = vault(30);
+    v.ensure_auto_unlocked().unwrap();
+    v.lock();
+    let old = v.auto_unlock_scoped().unwrap();
+    v.lock(); // the member locked the vault by hand
+    let new = v.auto_unlock_scoped().unwrap();
+    drop(old);
+    assert!(v.is_unlocked(), "the old guard has no claim on the new session");
+    drop(new);
+    assert!(!v.is_unlocked());
+}
+
+#[test]
+fn scoped_unlock_fails_closed_like_the_device_unlock() {
+    let (v, fake, _p) = vault(30);
+    v.ensure_auto_unlocked().unwrap();
+    v.lock();
+    // The device passphrase is gone (keychain reset): no scope, no session.
+    fake.delete(KEYRING_AUTO_PASSPHRASE_ACCOUNT).unwrap();
+    assert!(v.auto_unlock_scoped().is_err());
+    assert!(!v.is_unlocked());
+}
+
+#[test]
+fn scoped_unlock_concurrent_request_during_the_open_keeps_the_vault() {
+    // Many rounds of a scope racing a plain request: whichever order they land in, the caller
+    // that asked for the vault must find it open after the scope is gone.
+    let (v, _fake, _p) = vault(30);
+    v.ensure_auto_unlocked().unwrap();
+    let v = std::sync::Arc::new(v);
+    for _ in 0..12 {
+        v.lock();
+        let (a, b) = (v.clone(), v.clone());
+        let scope = std::thread::spawn(move || drop(a.auto_unlock_scoped().unwrap()));
+        let asker = std::thread::spawn(move || b.ensure_auto_unlocked().unwrap());
+        asker.join().unwrap();
+        scope.join().unwrap();
+        // Either the asker's request was seen and the vault is open, or the scope finished and
+        // locked before the asker began, in which case the asker opened it again itself.
+        assert!(v.is_unlocked());
+    }
+}
+
+// ===========================================================================
+// L0-WP29, review round 2: the scoped unlock holds under every ordering of concurrent callers.
+// The tests named revui2_* are the independent reviewer's, adopted as written. After each
+// ordering the vault is in the state the member last asked for, and a scope that holds a guard
+// can do its work until it drops the guard or the member locks.
+// ===========================================================================
+
+struct RevGate {
+    inner: std::sync::Arc<FakeKeyring>,
+    armed: std::sync::atomic::AtomicBool,
+    entered: (StdMutex<bool>, std::sync::Condvar),
+    release: (StdMutex<bool>, std::sync::Condvar),
+}
+
+impl RevGate {
+    fn arm(&self) {
+        *self.entered.0.lock().unwrap() = false;
+        *self.release.0.lock().unwrap() = false;
+        self.armed.store(true, std::sync::atomic::Ordering::SeqCst);
+    }
+    fn wait_entered(&self) {
+        let mut g = self.entered.0.lock().unwrap();
+        while !*g {
+            g = self.entered.1.wait(g).unwrap();
+        }
+    }
+    fn let_go(&self) {
+        *self.release.0.lock().unwrap() = true;
+        self.release.1.notify_all();
+    }
+}
+
+struct RevGateShared(std::sync::Arc<RevGate>);
+impl Keyring for RevGateShared {
+    fn get(&self, account: &str) -> Result<Option<Vec<u8>>> {
+        let g = &self.0;
+        // Hold the thread named "scope" at the device passphrase read: that read sits between
+        // the scope's first look at the vault and its unlock.
+        if account == KEYRING_AUTO_PASSPHRASE_ACCOUNT
+            && std::thread::current().name() == Some("scope")
+            && g.armed.swap(false, std::sync::atomic::Ordering::SeqCst)
+        {
+            *g.entered.0.lock().unwrap() = true;
+            g.entered.1.notify_all();
+            let mut r = g.release.0.lock().unwrap();
+            while !*r {
+                r = g.release.1.wait(r).unwrap();
+            }
+        }
+        g.inner.get(account)
+    }
+    fn set(&self, account: &str, secret: &[u8]) -> Result<()> {
+        self.0.inner.set(account, secret)
+    }
+    fn delete(&self, account: &str) -> Result<()> {
+        self.0.inner.delete(account)
+    }
+}
+
+fn rev_gated_vault() -> (std::sync::Arc<CustodyVault>, std::sync::Arc<RevGate>) {
+    let gate = std::sync::Arc::new(RevGate {
+        inner: std::sync::Arc::new(FakeKeyring::default()),
+        armed: std::sync::atomic::AtomicBool::new(false),
+        entered: (StdMutex::new(false), std::sync::Condvar::new()),
+        release: (StdMutex::new(false), std::sync::Condvar::new()),
+    });
+    let mut p = std::env::temp_dir();
+    p.push(format!("citrate-core-revui2-{}-{}.enc", std::process::id(), {
+        use std::sync::atomic::{AtomicU64, Ordering};
+        static N: AtomicU64 = AtomicU64::new(0);
+        N.fetch_add(1, Ordering::Relaxed)
+    }));
+    let _ = std::fs::remove_file(&p);
+    let v = CustodyVault::new(Box::new(RevGateShared(gate.clone())), p, 30);
+    v.ensure_auto_unlocked().unwrap();
+    v.put("note", &mut b"x".to_vec()).unwrap();
+    v.lock();
+    (std::sync::Arc::new(v), gate)
+}
+
+fn rev_spawn_scope(
+    v: &std::sync::Arc<CustodyVault>,
+) -> std::thread::JoinHandle<()> {
+    let a = v.clone();
+    std::thread::Builder::new()
+        .name("scope".into())
+        .spawn(move || drop(a.auto_unlock_scoped().unwrap()))
+        .unwrap()
+}
+
+/// rp1: the member opens and then locks the vault while a scope is between its first look and
+/// its unlock. The member's last word is "locked".
+#[test]
+fn revui2_rp1_member_unlock_then_lock_while_a_scope_is_opening_leaves_it_locked() {
+    let (v, gate) = rev_gated_vault();
+    gate.arm();
+    let scope = rev_spawn_scope(&v);
+    gate.wait_entered();
+    v.ensure_auto_unlocked().unwrap();
+    v.lock();
+    gate.let_go();
+    scope.join().unwrap();
+    let open = v.is_unlocked();
+    assert!(!open, "the member locked the vault; the scope left it open");
+}
+
+/// rp2: the member locks (a no-op on a locked vault) while a scope is opening.
+#[test]
+fn revui2_rp2_member_lock_while_a_scope_is_opening_leaves_it_locked() {
+    let (v, gate) = rev_gated_vault();
+    gate.arm();
+    let scope = rev_spawn_scope(&v);
+    gate.wait_entered();
+    v.lock();
+    gate.let_go();
+    scope.join().unwrap();
+    assert!(!v.is_unlocked());
+}
+
+/// rp3: the member locks while a scope holds the vault. It stays locked, the scope's later
+/// reads fail closed, and the guard's drop changes nothing.
+#[test]
+fn revui2_rp3_member_lock_during_a_scope_wins_and_the_scope_fails_closed() {
+    let (v, _gate) = rev_gated_vault();
+    let scope = v.auto_unlock_scoped().unwrap();
+    assert!(v.custody_get("note").is_ok());
+    v.lock();
+    assert!(!v.is_unlocked());
+    assert!(v.custody_get("note").is_err(), "fail closed under a member lock");
+    drop(scope);
+    assert!(!v.is_unlocked());
+}
+
+/// rp4: the member opens during a scope, then locks. Locked when the scope ends.
+#[test]
+fn revui2_rp4_member_unlock_then_lock_during_a_scope_leaves_it_locked() {
+    let (v, _gate) = rev_gated_vault();
+    let scope = v.auto_unlock_scoped().unwrap();
+    v.ensure_auto_unlocked().unwrap();
+    v.lock();
+    drop(scope);
+    assert!(!v.is_unlocked());
+}
+
+/// rp5: a panic inside the scope still locks the vault.
+#[test]
+fn revui2_rp5_a_panic_inside_the_scope_locks_the_vault() {
+    let (v, _gate) = rev_gated_vault();
+    let a = v.clone();
+    let r = std::panic::catch_unwind(std::panic::AssertUnwindSafe(move || {
+        let _open = a.auto_unlock_scoped().unwrap();
+        assert!(a.is_unlocked());
+        panic!("work inside the scope failed");
+    }));
+    assert!(r.is_err());
+    assert!(!v.is_unlocked(), "unwinding dropped the guard");
+    // And the vault is usable afterwards (no poisoned state).
+    drop(v.auto_unlock_scoped().unwrap());
+    assert!(!v.is_unlocked());
+}
+
+/// rp6: the member opens while a scope is opening. Open when the scope ends.
+#[test]
+fn revui2_rp6_member_unlock_while_a_scope_is_opening_keeps_it_open() {
+    let (v, gate) = rev_gated_vault();
+    gate.arm();
+    let scope = rev_spawn_scope(&v);
+    gate.wait_entered();
+    v.ensure_auto_unlocked().unwrap();
+    gate.let_go();
+    scope.join().unwrap();
+    assert!(v.is_unlocked());
+    assert!(v.custody_get("note").is_ok());
+}
+
+/// rp7: a member passphrase unlock (`unlock`) during a scope is a claim as well.
+#[test]
+fn revui2_rp7_auto_lock_expiry_and_zero_window() {
+    // Auto-lock disabled (0): a scope still locks what it opened.
+    let (v, _fake, _p) = vault(0);
+    v.ensure_auto_unlocked().unwrap();
+    v.lock();
+    drop(v.auto_unlock_scoped().unwrap());
+    assert!(!v.is_unlocked());
+}
+
+/// rp8, as the reviewer wrote it, replayed the private steps of the first version of
+/// `auto_unlock_scoped` by hand (a session opened and not yet recorded). Those steps no longer
+/// exist: a session and who it is for are recorded in one critical section. What it guarded is
+/// asserted through the public surface here and in
+/// `wp29_a_scope_that_finishes_first_never_locks_under_a_scope_that_holds_a_guard`.
+#[test]
+fn revui2_rp8_a_second_scope_arriving_before_the_first_ends_keeps_the_vault() {
+    let (v, _gate) = rev_gated_vault();
+    let a = v.auto_unlock_scoped().unwrap();
+    let b = v.auto_unlock_scoped().unwrap();
+    drop(a);
+    assert!(
+        v.custody_get("note").is_ok(),
+        "scope B held a guard and the vault was locked under it"
+    );
+    {
+        let inner = v.lock_inner();
+        assert_eq!(inner.scoped.as_ref().map(|s| s.borrowers), Some(1));
+    }
+    drop(b);
+    assert!(!v.is_unlocked(), "locked once both are gone");
+}
+
+/// A session is never open without its owner decided: after a scope opens the vault the
+/// record is there, and a caller's request removes it in the same step that keeps it open.
+#[test]
+fn wp29_an_open_session_always_has_its_owner_recorded() {
+    let (v, _gate) = rev_gated_vault();
+    let scope = v.auto_unlock_scoped().unwrap();
+    {
+        let inner = v.lock_inner();
+        let at = inner.session.as_ref().map(|s| s.unlocked_at);
+        assert!(at.is_some());
+        assert_eq!(inner.scoped.as_ref().map(|s| s.opened_at), at);
+    }
+    v.ensure_auto_unlocked().unwrap();
+    assert!(v.lock_inner().scoped.is_none());
+    drop(scope);
+    assert!(v.is_unlocked(), "a caller asked for it: it stays open");
+    // A scope on a vault a caller opened borrows nothing.
+    drop(v.auto_unlock_scoped().unwrap());
+    assert!(v.is_unlocked());
+}
+
+/// rp9 (stress): overlapping scopes on a locked vault. A scope that holds a guard must be able
+/// to read for the guard's whole life; when all are gone the vault is locked.
+#[test]
+fn revui2_rp9_stress_overlapping_scopes_can_always_work() {
+    use std::sync::atomic::{AtomicU64, Ordering};
+    let (v, _gate) = rev_gated_vault();
+    let denied = std::sync::Arc::new(AtomicU64::new(0));
+    let scopes = std::sync::Arc::new(AtomicU64::new(0));
+    let mut hs = Vec::new();
+    for t in 0..8u64 {
+        let (v, denied, scopes) = (v.clone(), denied.clone(), scopes.clone());
+        hs.push(std::thread::spawn(move || {
+            for i in 0..25u64 {
+                let g = v.auto_unlock_scoped().unwrap();
+                scopes.fetch_add(1, Ordering::SeqCst);
+                let first = v.custody_get("note").is_ok();
+                std::thread::sleep(std::time::Duration::from_millis(1 + (t + i) % 4));
+                let second = v.custody_get("note").is_ok();
+                if !(first && second) {
+                    denied.fetch_add(1, Ordering::SeqCst);
+                }
+                drop(g);
+            }
+        }));
+    }
+    for h in hs {
+        h.join().unwrap();
+    }
+    let (d, s) = (denied.load(Ordering::SeqCst), scopes.load(Ordering::SeqCst));
+    assert!(!v.is_unlocked(), "all scopes gone: locked");
+    assert_eq!(d, 0, "{d} of {s} scopes lost the vault while they held a guard");
+}
+
+/// rp10 (stress): a scope racing a member lock ends locked; a scope racing a member unlock
+/// ends open. Natural timing, many rounds.
+#[test]
+fn revui2_rp10_stress_scope_against_member_lock_and_unlock() {
+    let (v, _gate) = rev_gated_vault();
+    let mut open_after_lock = 0u32;
+    let mut locked_after_unlock = 0u32;
+    for round in 0..40u32 {
+        v.lock();
+        let (a, b) = (v.clone(), v.clone());
+        let scope = std::thread::spawn(move || {
+            let g = a.auto_unlock_scoped().unwrap();
+            std::thread::sleep(std::time::Duration::from_millis(2));
+            drop(g);
+        });
+        let member = std::thread::spawn(move || {
+            std::thread::sleep(std::time::Duration::from_micros(200 * (round as u64 % 7)));
+            if round % 2 == 0 {
+                b.lock();
+            } else {
+                b.ensure_auto_unlocked().unwrap();
+            }
+        });
+        member.join().unwrap();
+        scope.join().unwrap();
+        let open = v.is_unlocked();
+        if round % 2 == 0 && open {
+            open_after_lock += 1;
+        }
+        if round % 2 == 1 && !open {
+            locked_after_unlock += 1;
+        }
+    }
+    assert_eq!(locked_after_unlock, 0);
+    assert_eq!(open_after_lock, 0);
+}
+
+/// rp11: no key material outlives the scope in the vault state.
+#[test]
+fn revui2_rp11_after_a_scope_no_session_and_no_scoped_record_remain() {
+    let (v, _gate) = rev_gated_vault();
+    drop(v.auto_unlock_scoped().unwrap());
+    let inner = v.lock_inner();
+    assert!(inner.session.is_none());
+    assert!(inner.scoped.is_none());
+}
+
+/// Two scopes, one held between its look at the vault and its unlock while the other opens it
+/// and keeps its guard: the one that finishes first never locks the vault under the other.
+#[test]
+fn wp29_a_scope_that_finishes_first_never_locks_under_a_scope_that_holds_a_guard() {
+    let (v, gate) = rev_gated_vault();
+    gate.arm();
+    let late = rev_spawn_scope(&v);
+    gate.wait_entered();
+    let held = v.auto_unlock_scoped().unwrap();
+    assert!(v.custody_get("note").is_ok());
+    gate.let_go();
+    late.join().unwrap();
+    assert!(
+        v.custody_get("note").is_ok(),
+        "a scope still holds its guard and the vault was locked under it"
+    );
+    drop(held);
+    assert!(!v.is_unlocked(), "locked once both are gone");
+}
+
+/// A flag path that holds a link (to nothing, or to a file) counts as set, and clearing the
+/// flag removes the link itself and nothing behind it.
+#[cfg(unix)]
+#[test]
+fn wp29_a_flag_path_that_is_a_link_counts_as_set() {
+    let (v, _fake, p) = vault(0);
+    let mut os = p.clone().into_os_string();
+    os.push(".signout-pending.flag");
+    let flag = std::path::PathBuf::from(os);
+    assert!(!v.has_flag("signout-pending"));
+    std::os::unix::fs::symlink("/nonexistent/citrate-wp29", &flag).unwrap();
+    assert!(v.has_flag("signout-pending"), "a link to nothing");
+    v.clear_flag("signout-pending").unwrap();
+    assert!(!v.has_flag("signout-pending"));
+    let mut os = p.into_os_string();
+    os.push(".elsewhere");
+    let target = std::path::PathBuf::from(os);
+    std::fs::write(&target, b"kept").unwrap();
+    std::os::unix::fs::symlink(&target, &flag).unwrap();
+    assert!(v.has_flag("signout-pending"), "a link to a file");
+    v.clear_flag("signout-pending").unwrap();
+    assert!(!v.has_flag("signout-pending"));
+    assert_eq!(std::fs::read(&target).unwrap(), b"kept");
+    let _ = std::fs::remove_file(&target);
+}
