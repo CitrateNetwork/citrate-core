@@ -11,6 +11,7 @@ import {
   agentProfile,
   checkAvatarFile,
   resetAgentProfile,
+  restoreAgentHarness,
   sanitizeAgentName,
   setAgentName,
   setAgentAvatar,
@@ -145,5 +146,16 @@ describe("L1-WP20b harness", () => {
     setAgentName("Juniper");
     expect(agentProfile()).toMatchObject({ name: "Juniper", harness: "goose" });
     expect(agentPlaceLabel()).toBe("Juniper");
+  });
+
+  it("restoreAgentHarness puts back the harness read a moment earlier, with no list row (review 1782 item 6)", () => {
+    expect(setAgentHarness("goose", [{ id: "goose", label: "goose", runnable: true, reason: null }])).toBeNull();
+    const before = agentProfile().harness;
+    expect(setAgentHarness("hermes", [{ id: "hermes", label: "Hermes", runnable: true, reason: null }])).toBeNull();
+    restoreAgentHarness(before);
+    expect(agentProfile().harness).toBe("goose");
+    // A value that is not a harness id is not stored.
+    restoreAgentHarness("Not An Id!");
+    expect(agentProfile().harness).toBe("goose");
   });
 });

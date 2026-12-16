@@ -13,6 +13,8 @@ import { freshState, type AppState } from "./state";
 import { locate } from "./places";
 import { setHighControl } from "./highControl";
 import { registeredRoutes, surfaceForRoute } from "./routes/registry";
+import { agentSessions, resetAgentSessions } from "../agent/sessions/sessionsRuntime";
+import { emptySessions, withOpened, withSession } from "../agent/sessions/sessionsModel";
 
 /** Render with high-control mode on (the toggle comes with L3-WP10), then turn it off again. */
 function withHighControl<T>(f: () => T): T {
@@ -82,6 +84,17 @@ function selected(markup: string): string[] {
 }
 
 describe("Agent", () => {
+  it("badges the Chat tab with approvals waiting in agent sessions, from any Agent tab (0.6.2, A-04)", () => {
+    expect(html("agent/work")).not.toContain("awaiting your review");
+    const a = withOpened(emptySessions(), "goose", "goose");
+    agentSessions.set(withSession(a.state, a.id!, (x) => ({ ...x, pendingApprovals: 2 })));
+    try {
+      expect(html("agent/work")).toContain('aria-label="2 awaiting your review"');
+    } finally {
+      resetAgentSessions();
+    }
+  });
+
   it("shows Chat, Work, Setup with Chat selected on the old dashboard route; Journal and Learn in high-control mode", () => {
     const h = html("dashboard");
     expect(tabs(h, "place-tabs")).toEqual(["Chat", "Work", "Setup"]);

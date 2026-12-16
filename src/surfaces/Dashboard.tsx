@@ -4,6 +4,7 @@ import { CONSENSUS_SET_UNAVAILABLE, PRODUCER_SAMPLE_BLOCKS, producerShortfall, p
 import book from "../../src-tauri/addresses/40204.json";
 import { AgentChat } from "../components/AgentChat";
 import { AgentIdentityChip } from "../agent/AgentIdentityChip";
+import { AgentSessionsHost } from "../agent/sessions/AgentSessionsHost";
 import { HicChatControl } from "../agent/hicChatControl";
 import { bridge } from "../bridge";
 import { BRIDGE_MODE } from "../bridge/mode";
@@ -252,7 +253,9 @@ export function Dashboard({ store, s }: { store: Store; s: AppState }) {
           stretching to the right rail's height (which pushed the composer below the fold). */}
       <div style={{ display: "grid", gridTemplateColumns: railCollapsed ? "minmax(0,1fr) " + RAIL_COLLAPSED_WIDTH + "px" : "minmax(0,1fr) 316px", gap: 16, alignItems: "start" }}>
         {/* chat pane — shared component, also mounted on the Agent surface (#62) */}
-        <AgentChat store={store} s={s} identitySlot={identitySlot} hicSlot={hicSlot} />
+        <AgentSessionsHost store={store} s={s}>
+          <AgentChat store={store} s={s} identitySlot={identitySlot} hicSlot={hicSlot} />
+        </AgentSessionsHost>
 
         {/* right rail (collapsible, 0.5.4) */}
         {railCollapsed ? (
