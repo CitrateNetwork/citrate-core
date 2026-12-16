@@ -277,12 +277,13 @@ fn the_result_carries_the_sealed_copy_and_keeps_the_frozen_shape_without_one() {
             "{k} must be absent with no copy: {plain}"
         );
     }
-    let copy = MediaRef {
-        blob_id: "0123456789abcdef0123456789abcdef".into(),
-        sha256: "ab".repeat(32),
-        bytes: 42,
-        by_reference: false,
-    };
+    // Built from its wire form, so a later additive field of the store's answer needs no edit here.
+    let copy: MediaRef = serde_json::from_value(serde_json::json!({
+        "blobId": "0123456789abcdef0123456789abcdef",
+        "sha256": "ab".repeat(32),
+        "bytes": 42
+    }))
+    .expect("a MediaRef");
     let r = with_copy(chat_result(&item(), None), Ok(copy));
     let v = serde_json::to_value(&r).unwrap();
     assert_eq!(v["blobId"], "0123456789abcdef0123456789abcdef");
