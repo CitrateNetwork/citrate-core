@@ -822,3 +822,6 @@ pr-1875 src/agent/hicChatControl.tsx
 pr-1875 src/agent/hicRuntimeProfileGate.ts
 pr-1875 src/agent/hicRuntimeProfileSignoff.test.tsx
 pr-1875 src/agent/hicRuntimeProfileSignoff.tsx
+pr-1871 src/bridge/tauri/invoke.ts
+pr-1871 src/bridge/tauri/invoke.test.ts
+pr-1871 src/agent/acpProvider.test.ts

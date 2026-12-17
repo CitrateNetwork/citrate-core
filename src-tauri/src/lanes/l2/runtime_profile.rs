@@ -326,6 +326,27 @@ fn valid_host(h: &str) -> bool {
 /// the allowlist; installs from registries with no allowlist; an unknown or repeated still-asks
 /// class; anything but "Ask each time" with no folder.
 pub fn validate(t: &ProfileTerms, grants: &[GrantedRoot]) -> Result<(), String> {
+    validate_shape(t)?;
+    for r in &t.folders.roots {
+        if !grants
+            .iter()
+            .any(|g| g.write && is_inside(&g.root, Path::new(r), false))
+        {
+            return Err(format!(
+                "{r} is not inside a folder you granted for writing"
+            ));
+        }
+    }
+    Ok(())
+}
+
+/// [`validate`] without the grant check: what this build allows at all for the runtime. Run again
+/// on every profile Core loads (review of #1874), so a profile that verifies but was never one
+/// this build would sign (a forged seal, a replaced keyring item) is treated as no profile. The
+/// per-runtime ceiling is the runtime's default profile: no field may give more than it does
+/// (owner D1 and D12 are not expressible at all: push and pull requests only ask, and no field
+/// names signing, money, keys or the agent's own permissions).
+pub fn validate_shape(t: &ProfileTerms) -> Result<(), String> {
     if !valid_runtime_id(&t.runtime_id) {
         return Err("not a runtime id".into());
     }
@@ -373,17 +394,8 @@ pub fn validate(t: &ProfileTerms, grants: &[GrantedRoot]) -> Result<(), String> 
         }
     }
     for r in &t.folders.roots {
-        let p = Path::new(r);
-        if !is_clean_absolute(p) {
+        if !is_clean_absolute(Path::new(r)) {
             return Err(format!("{r} is not an absolute path without '..'"));
-        }
-        if !grants
-            .iter()
-            .any(|g| g.write && is_inside(&g.root, p, false))
-        {
-            return Err(format!(
-                "{r} is not inside a folder you granted for writing"
-            ));
         }
     }
     match t.network.kind {
@@ -407,6 +419,16 @@ pub fn validate(t: &ProfileTerms, grants: &[GrantedRoot]) -> Result<(), String> 
     for c in &t.still_asks {
         if !ENVELOPE_CLASSES.iter().any(|(n, _)| n == c) {
             return Err(format!("{c:?} is not an action Core can hold back"));
+        }
+    }
+    if auto {
+        let mut ceiling = default_terms(&t.runtime_id, &t.folders.roots);
+        ceiling.still_asks = t.still_asks.clone();
+        if changes(Some(&ceiling), t).1 {
+            return Err(format!(
+                "this gives {} more than this version of Citrate Core allows",
+                t.runtime_id
+            ));
         }
     }
     Ok(())
@@ -444,11 +466,19 @@ fn describe_folders(f: &Folders) -> String {
     }
 }
 
-fn describe_commands(c: Commands) -> &'static str {
-    match c {
-        Commands::None => "runs no command without asking",
-        Commands::BuildTestGit => "builds, tests and makes local commits without asking",
-        Commands::AnyInFolder => "runs any command in its folder without asking",
+/// What a commands setting does for `runtime_id` on this build (review of #1875: only what holds).
+fn describe_commands(c: Commands, runtime_id: &str) -> &'static str {
+    match (c, runtime_id) {
+        (Commands::None, _) => "runs no command without asking",
+        (Commands::BuildTestGit, _) => {
+            "builds and tests through its project settings; local commits ask on this version"
+        }
+        (Commands::AnyInFolder, "goose") => {
+            "runs any command in its folder without asking; commands are not sandboxed and can reach outside the folder"
+        }
+        (Commands::AnyInFolder, _) => {
+            "runs commands that change nothing in its sandbox; a command that changes files, and every commit, asks on this version"
+        }
     }
 }
 
@@ -519,8 +549,8 @@ pub fn changes(before: Option<&ProfileTerms>, after: &ProfileTerms) -> (Vec<Stri
     );
     line(
         "Commands",
-        describe_commands(b.commands).into(),
-        describe_commands(after.commands).into(),
+        describe_commands(b.commands, &after.runtime_id).into(),
+        describe_commands(after.commands, &after.runtime_id).into(),
         commands_rank(after.commands) > commands_rank(b.commands),
     );
     let net_wider = match (b.network.kind, after.network.kind) {
@@ -574,11 +604,18 @@ pub fn changes(before: Option<&ProfileTerms>, after: &ProfileTerms) -> (Vec<Stri
         ));
     }
     widens |= !dropped.is_empty();
-    out.push(
-        "Always asks you: signing, spending or sending SALT, your keys, and any change to its own permissions."
-            .into(),
-    );
+    out.push(always_asks(&after.runtime_id).into());
     (out, widens)
+}
+
+/// The closing line of the sign-off list, per runtime (review of #1874 and #1875: goose's
+/// unsandboxed commands are not bound by the always-asks list, so it does not promise that).
+fn always_asks(runtime_id: &str) -> &'static str {
+    if runtime_id == "goose" {
+        "Always asks you: Core never signs, spends or sends SALT for goose. Commands Core recognises as pushing, opening a pull request, publishing, sending, signing, or touching keys or settings ask you; this check is best effort, and other commands run without asking."
+    } else {
+        "Always asks you: signing, spending or sending SALT, your keys, and any change to its own permissions."
+    }
 }
 
 /// One signed version.
@@ -696,6 +733,8 @@ pub struct ProfileStore {
     key: Option<Arc<Zeroizing<Vec<u8>>>>,
     keyring: Arc<dyn AiKeyring>,
     write: WriteFn,
+    /// Where a loaded profile Core refuses is reported (the HIC outbox in the app).
+    rejections: Option<Arc<dyn ChangeRecorder + Send + Sync>>,
 }
 
 impl ProfileStore {
@@ -721,6 +760,7 @@ impl ProfileStore {
             key: key.map(Arc::new),
             keyring,
             write: atomic_write,
+            rejections: None,
         }
     }
 
@@ -810,13 +850,55 @@ impl ProfileStore {
 
     /// The profile in force for `runtime_id`.
     pub fn current(&self, runtime_id: &str) -> ProfileRead {
-        let _w = write_lock();
-        match self.load() {
-            Err(e) => ProfileRead::Unreadable(e),
-            Ok(doc) => match live(&doc, runtime_id) {
-                Some(v) => ProfileRead::Signed(Box::new(v.clone())),
-                None => ProfileRead::None,
+        let read = {
+            let _w = write_lock();
+            match self.load() {
+                Err(e) => ProfileRead::Unreadable(e),
+                Ok(doc) => match live(&doc, runtime_id) {
+                    Some(v) => ProfileRead::Signed(Box::new(v.clone())),
+                    None => ProfileRead::None,
+                },
+            }
+        };
+        // Review of #1874: a profile that verifies is still checked against what this build would
+        // sign. One that is not fails closed to "ask each time", with an audit record.
+        match read {
+            ProfileRead::Signed(v) => match validate_shape(&v.terms) {
+                Ok(()) => ProfileRead::Signed(v),
+                Err(e) => {
+                    self.report_rejected(&v, &e);
+                    ProfileRead::Unreadable(format!(
+                        "the saved profile for {runtime_id} is outside what this version of \
+                         Citrate Core allows ({e}), so it asks you each time"
+                    ))
+                }
             },
+            other => other,
+        }
+    }
+
+    /// A store that reports a loaded profile it refuses to `rec` (once per terms hash per run).
+    pub fn with_rejection_recorder(mut self, rec: Arc<dyn ChangeRecorder + Send + Sync>) -> Self {
+        self.rejections = Some(rec);
+        self
+    }
+
+    fn report_rejected(&self, v: &ProfileVersion, why: &str) {
+        static SEEN: OnceLock<Mutex<std::collections::HashSet<String>>> = OnceLock::new();
+        let Some(rec) = self.rejections.as_ref() else {
+            return;
+        };
+        let first = SEEN
+            .get_or_init(Mutex::default)
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .insert(format!("{}|{}", self.file().display(), v.terms_hash));
+        if first {
+            let now = std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map_or(0, |d| d.as_millis() as u64);
+            // A record that cannot be written changes nothing: the profile is refused either way.
+            let _ = rec.record(rejected_event(v, why), now);
         }
     }
 
@@ -974,6 +1056,41 @@ fn live<'a>(doc: &'a ProfileDoc, runtime_id: &str) -> Option<&'a ProfileVersion>
         .rev()
         .find(|v| !v.pending)
         .filter(|v| v.revoked_at_ms.is_none())
+}
+
+/// The audit record for a loaded profile Core refuses (it acts as if none were signed).
+fn rejected_event(v: &ProfileVersion, why: &str) -> HicEvent {
+    HicEvent {
+        kind: "hic.decision".into(),
+        decision: "denied".into(),
+        subject: fit(
+            &format!(
+                "runtime profile {} v{} refused at load",
+                v.terms.runtime_id, v.version
+            ),
+            300,
+        ),
+        reason: fit(
+            &format!(
+                "the saved profile is outside what this version of Citrate Core allows ({why}); \
+                 the runtime asks the member each time"
+            ),
+            400,
+        ),
+        outcome: None,
+        outcome_detail: None,
+        evidence: vec![HicEvidence {
+            kind: "runtime_profile.rejected".into(),
+            uri: fit(
+                &format!(
+                    "citrate-core://runtime-profile/{}/v{}",
+                    v.terms.runtime_id, v.version
+                ),
+                300,
+            ),
+            digest: Some(v.terms_hash.clone()),
+        }],
+    }
 }
 
 fn profile_event(
@@ -1203,7 +1320,8 @@ pub(crate) fn store_for_app(app: &tauri::AppHandle) -> Result<ProfileStore, Stri
         .app_data_dir()
         .map_err(|e| e.to_string())?
         .join("agent");
-    Ok(ProfileStore::open(dir, Arc::new(crate::ai::OsAiKeyring)))
+    Ok(ProfileStore::open(dir, Arc::new(crate::ai::OsAiKeyring))
+        .with_rejection_recorder(Arc::new(AppRecorder(app.clone()))))
 }
 
 /// The member's active write grants now. An unreadable grants file grants nothing.
