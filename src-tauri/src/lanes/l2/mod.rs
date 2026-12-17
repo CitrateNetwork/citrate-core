@@ -19,6 +19,9 @@ pub(crate) mod envelope_faucet;
 
 /// The HIC-2 envelope commands (L2 section 3.2 `hic_envelope_*`; L2-WP05 part 3).
 pub(crate) mod envelope_ipc;
+
+/// Runtime permission profiles, signed per agent runtime (0.6.3 AUTONOMY-IMPL AI-2).
+pub(crate) mod runtime_profile;
 #[cfg(test)]
 mod envelope_ipc_tests;
 

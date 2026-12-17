@@ -6,6 +6,12 @@
 // invokes a registered L2 command, the sim one answers honestly or throws `Unavailable`
 // (src/bridge/types.ts), never an invented value (Rule 1). Types only in this file.
 import type {
+  ProfileConfirmation,
+  ProfileTerms,
+  ProfileVersion,
+  RuntimeProfileView,
+} from "../../agent/hicRuntimeProfile";
+import type {
   HicDefaultView,
   HicEnvelopeConfirmation,
   HicEnvelopeTerms,
@@ -54,4 +60,17 @@ export interface HicDomain {
    *  `GET /sessions/:id/shell/pending` itself and answers it through the HIC engine. The webview
    *  sends no argv and no allow; anything but `allowed` / `declined` means the member decides. */
   shellAutoDecide(sessionId: string, id: string): Promise<HicShellAutoDecideView>;
+  /** 0.6.3 AI-2. Data source: `runtime_profile_get` over the sealed
+   *  `<app data>/agent/runtime-profiles.json`. The signed profile of one runtime, or none. */
+  runtimeProfileGet(runtimeId: string): Promise<RuntimeProfileView>;
+  /** 0.6.3 AI-2. `runtime_profile_prepare`: checks the terms against what this build offers and
+   *  the active write grants; what changes and a one-shot id valid for 120 s. Nothing is stored. */
+  runtimeProfilePrepare(terms: ProfileTerms): Promise<ProfileConfirmation>;
+  /** 0.6.3 AI-2. `runtime_profile_confirm`: the member's HIC-1 confirm; recorded, then in force. */
+  runtimeProfileConfirm(id: string): Promise<ProfileVersion>;
+  /** 0.6.3 AI-2. `runtime_profile_discard`: drops a prepared sign-off; nothing is stored. */
+  runtimeProfileDiscard(id: string): Promise<void>;
+  /** 0.6.3 AI-2. `runtime_profile_revoke`: the runtime asks each time again at once. Returns why
+   *  the record could not be written, if it could not (the revoke still holds). */
+  runtimeProfileRevoke(runtimeId: string): Promise<string | null>;
 }
