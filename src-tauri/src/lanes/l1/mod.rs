@@ -24,6 +24,8 @@ pub(crate) mod agent_avatar;
 pub(crate) mod workspace_default;
 // L1-WP21 part c: the workspace's status for the terminal default and the upgrade card (read only).
 pub(crate) mod workspace_status;
+// 0.6.3 (AI-6 notify half): the Hermes sessions whose approval cards wait for the member.
+pub(crate) mod hermes_waiting;
 // L1-WP18a: the HIC engine gate in front of every Hermes node MCP write tool (owner sign-off).
 pub(crate) mod node_write_gate;
 #[cfg(test)]
