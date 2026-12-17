@@ -816,3 +816,9 @@ pr-1874 src/agent/hicRuntimeProfile.ts
 pr-1874 src/bridge/lanes/l2.ts
 pr-1874 src/bridge/sim/l2.ts
 pr-1874 src/bridge/tauri/l2.ts
+pr-1875 src/agent/acpProvider.test.ts
+pr-1875 src/agent/acpProvider.ts
+pr-1875 src/agent/hicChatControl.tsx
+pr-1875 src/agent/hicRuntimeProfileGate.ts
+pr-1875 src/agent/hicRuntimeProfileSignoff.test.tsx
+pr-1875 src/agent/hicRuntimeProfileSignoff.tsx
