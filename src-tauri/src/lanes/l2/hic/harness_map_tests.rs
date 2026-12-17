@@ -122,7 +122,7 @@ fn hic0_never_enables_write_tools() {
             "acceptEdits",
             "auto_edit",
             "smart_approve",
-            "GOOSE_MODE=approve",
+            "GOOSE_MODE=auto",
         ] {
             assert!(!t.contains(w), "{h:?} at HIC-0: {t}");
         }
@@ -132,8 +132,112 @@ fn hic0_never_enables_write_tools() {
     let claude =
         text(&launch_policy(&Harness::ClaudeAgent, HicLevel::Observe, true).expect("claude"));
     assert!(claude.contains("plan"), "{claude}");
-    let goose = text(&launch_policy(&Harness::Goose, HicLevel::Observe, true).expect("goose"));
-    assert!(goose.contains("GOOSE_MODE=chat"), "{goose}");
+    // 0.6.3 (AI-1): goose 1.63.0 loads `chat` as `approve`, so HIC-0 says `approve` plainly and
+    // its permission file never allows a tool that writes, edits or runs a command.
+    let gp = launch_policy(&Harness::Goose, HicLevel::Observe, true).expect("goose");
+    let goose = text(&gp);
+    assert!(goose.contains("GOOSE_MODE=approve"), "{goose}");
+    assert!(!goose.contains("GOOSE_MODE=chat"), "{goose}");
+    let perms = gp.goose_permissions.expect("HIC-0 goose writes its permission file");
+    assert!(perms.always_allow.is_empty(), "{perms:?}");
+    for t in GOOSE_EFFECT_TOOLS {
+        assert!(perms.never_allow.iter().any(|x| x == t), "{t} at HIC-0: {perms:?}");
+    }
+}
+
+// 0.6.3 (AUTONOMY-IMPL AI-1, owner D4): goose runs `approve` at every level, so goose asks and
+// Core's engine decides. `chat` is a retired alias, `smart_approve` lets an LLM classifier decide
+// and `auto` allows everything; no cell names any of them.
+#[test]
+fn every_goose_cell_is_approve_and_never_a_goose_decided_mode() {
+    for l in LEVELS {
+        let c = cell(&Harness::Goose, l).expect("cell");
+        let modes: Vec<&str> = c
+            .policy
+            .env
+            .iter()
+            .filter(|(k, _)| k == "GOOSE_MODE")
+            .map(|(_, v)| v.as_str())
+            .collect();
+        assert_eq!(modes, ["approve"], "{l:?}");
+        for in_sandbox in [false, true] {
+            let p = launch_policy(&Harness::Goose, l, in_sandbox).expect("launchable");
+            let t = text(&p);
+            for w in ["GOOSE_MODE=chat", "GOOSE_MODE=smart_approve", "GOOSE_MODE=auto"] {
+                assert!(!t.contains(w), "{l:?} sandbox {in_sandbox}: {t}");
+            }
+        }
+    }
+}
+
+// 0.6.3 (AI-1): goose's own permission file never pre-allows a tool that changes anything, at any
+// level; above HIC-0 those tools ask, so each one reaches Core as session/request_permission.
+#[test]
+fn goose_permission_file_never_pre_allows_an_effect() {
+    for l in LEVELS {
+        let p = cell(&Harness::Goose, l)
+            .expect("cell")
+            .policy
+            .goose_permissions
+            .expect("every goose cell writes its permission file");
+        assert!(p.always_allow.is_empty(), "{l:?}: {p:?}");
+        let listed = if l == HicLevel::Observe {
+            &p.never_allow
+        } else {
+            &p.ask_before
+        };
+        for t in GOOSE_EFFECT_TOOLS {
+            assert!(listed.iter().any(|x| x == t), "{l:?}: {t} in {p:?}");
+        }
+        let y = p.to_yaml().expect("yaml");
+        assert!(y.contains("\nuser:\n  always_allow: []\n"), "{l:?}: {y}");
+    }
+    for h in [
+        Harness::Hermes,
+        Harness::Codex,
+        Harness::ClaudeAgent,
+        Harness::GeminiCli,
+    ] {
+        for l in LEVELS {
+            let c = cell(&h, l).expect("cell");
+            assert!(c.policy.goose_permissions.is_none(), "{h:?} {l:?}");
+        }
+    }
+}
+
+#[test]
+fn goose_permission_yaml_refuses_a_name_it_would_have_to_quote() {
+    for bad in ["", "developer__shell: x", "a\nb", "Developer__Write", "x]"] {
+        let p = GoosePermissions {
+            always_allow: vec![bad.to_string()],
+            ..GoosePermissions::default()
+        };
+        assert!(p.to_yaml().is_err(), "{bad:?}");
+    }
+}
+
+// 0.6.3 (AI-1): every Codex cell sends its escalations to the member (`approvals_reviewer =
+// "user"`, not Codex's AI reviewer) and starts codex-acp in the cell's own mode
+// (`INITIAL_AGENT_MODE`), so no session runs in codex-acp's `agent` mode before set_mode lands.
+#[test]
+fn every_codex_cell_asks_the_member_and_starts_in_cores_mode() {
+    for l in LEVELS {
+        let p = cell(&Harness::Codex, l).expect("cell").policy;
+        assert!(
+            p.config_overrides
+                .iter()
+                .any(|(k, v)| k == "approvals_reviewer" && v == "user"),
+            "{l:?}: {:?}",
+            p.config_overrides
+        );
+        let mode = p.acp_mode.clone().expect("a Codex cell names its mode");
+        assert_eq!(
+            p.env,
+            vec![(CODEX_INITIAL_MODE_ENV.to_string(), mode)],
+            "{l:?}"
+        );
+        assert!(!text(&p).contains("auto_review"), "{l:?}");
+    }
 }
 
 #[test]

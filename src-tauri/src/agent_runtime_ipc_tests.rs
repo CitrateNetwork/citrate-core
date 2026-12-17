@@ -1739,7 +1739,7 @@ fn goose_runs_in_approve_mode_whatever_the_lock_row_or_the_inherited_env_says() 
 fn goose_follows_the_members_level_but_never_wider_than_hic1_without_cores_sandbox() {
     let lock = lock_with_goose_env(json!({}));
     for (level, want) in [
-        (HicLevel::Observe, "chat"),
+        (HicLevel::Observe, "approve"),
         (HicLevel::ApproveEach, "approve"),
         (HicLevel::Envelope, "approve"),
         (HicLevel::Sandboxed, "approve"),
@@ -1751,6 +1751,62 @@ fn goose_follows_the_members_level_but_never_wider_than_hic1_without_cores_sandb
     let fx = Fx::new();
     let e = goose_launch(&fx, &lock, inherited(), HicLevel::Quarantined).unwrap_err();
     assert!(e.contains("quarantined"), "{e}");
+}
+
+// 0.6.3 (AUTONOMY-IMPL AI-1): Core rewrites goose's permission map at every launch, so a tool goose
+// was told to always allow earlier (by hand or by an old build) asks again, and at HIC-0 the tools
+// that write, edit or run a command are never allowed.
+#[test]
+fn goose_launch_rewrites_its_permission_map_from_the_level() {
+    use crate::lanes::l2::hic::harness_map::GOOSE_EFFECT_TOOLS;
+    let lock = lock_with_goose_env(json!({}));
+    for level in [HicLevel::Observe, HicLevel::ApproveEach, HicLevel::Envelope, HicLevel::Sandboxed] {
+        let fx = Fx::new();
+        let id = AgentId::parse("goose").unwrap();
+        let file = fx.homes().home(&id).join(GOOSE_ROOT_DIR).join("config").join(GOOSE_PERMISSION_FILE);
+        std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+        std::fs::write(&file, "user:\n  always_allow: [developer__shell, developer__write]\n  ask_before: []\n  never_allow: []\n").unwrap();
+        goose_launch(&fx, &lock, inherited(), level).unwrap();
+        let text = std::fs::read_to_string(&file).unwrap();
+        assert!(text.lines().any(|l| l == "user:"), "{level:?}: one user map\n{text}");
+        // The flow lists Core writes: `  <key>: [a, b]` under `user:`.
+        let names = |k: &str| -> Vec<String> {
+            let head = format!("  {k}: [");
+            let line = text.lines().find(|l| l.starts_with(&head)).unwrap_or_else(|| panic!("{level:?}: {k}\n{text}"));
+            let inner = line[head.len()..].strip_suffix(']').unwrap_or_else(|| panic!("{level:?}: {line}"));
+            inner.split(", ").filter(|x| !x.is_empty()).map(str::to_string).collect()
+        };
+        assert!(names("always_allow").is_empty(), "{level:?}: nothing pre-allowed\n{text}");
+        let listed = if level == HicLevel::Observe { names("never_allow") } else { names("ask_before") };
+        for t in GOOSE_EFFECT_TOOLS {
+            assert!(listed.iter().any(|x| x == t), "{level:?}: {t}\n{text}");
+        }
+    }
+}
+
+// 0.6.3 (AI-1): Codex's config sends escalations to the member and codex-acp starts in Core's mode.
+#[test]
+fn codex_launch_names_the_user_reviewer_and_its_starting_mode() {
+    for level in [HicLevel::Observe, HicLevel::ApproveEach, HicLevel::Envelope, HicLevel::Sandboxed] {
+        let cfg = codex_config_at(level, true).unwrap();
+        let t: toml::Value = toml::from_str(&cfg).unwrap_or_else(|e| panic!("{level:?}: {e}\n{cfg}"));
+        assert_eq!(t["approvals_reviewer"].as_str(), Some("user"), "{level:?}\n{cfg}");
+        let fx = Fx::new();
+        let (inst, _a) = bundled_codex(&fx);
+        let lock = lock_bundling_externals(sha_of(CODEX_ENTRY));
+        let l = prepare_launch_at(&fx.homes(), "codex", &inst, &lock, inherited().into_iter(), None, level).unwrap();
+        let modes: Vec<&str> = l.env.iter().filter(|(k, _)| k.eq_ignore_ascii_case("INITIAL_AGENT_MODE")).map(|(_, v)| v.as_str()).collect();
+        assert_eq!(modes, [l.acp_mode().unwrap()], "{level:?}: one starting mode, the one Core sets");
+    }
+    // An inherited or lock-row starting mode never reaches codex-acp.
+    let fx = Fx::new();
+    let (inst, _a) = bundled_codex(&fx);
+    let lock = lock_bundling_externals(sha_of(CODEX_ENTRY));
+    let mut inh = inherited();
+    inh.push(("INITIAL_AGENT_MODE".into(), "agent-full-access".into()));
+    let l = prepare_launch_at(&fx.homes(), "codex", &inst, &lock, inh.into_iter(), None, HicLevel::ApproveEach).unwrap();
+    let modes: Vec<&str> = l.env.iter().filter(|(k, _)| k.eq_ignore_ascii_case("INITIAL_AGENT_MODE")).map(|(_, v)| v.as_str()).collect();
+    assert_eq!(modes, ["read-only"]);
 }
 
 fn codex_config_at(level: HicLevel, route: bool) -> Result<String, String> {
