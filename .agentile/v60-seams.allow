@@ -811,3 +811,6 @@ pr-1873 src-tauri/src/agent_runtime_ipc.rs
 pr-1873 src-tauri/src/agent_runtime_ipc_tests.rs
 pr-1873 src-tauri/src/lanes/l2/hic/harness_map.rs
 pr-1873 src-tauri/src/lanes/l2/hic/harness_map_tests.rs
+pr-1871 src/bridge/tauri/invoke.ts
+pr-1871 src/bridge/tauri/invoke.test.ts
+pr-1871 src/agent/acpProvider.test.ts
