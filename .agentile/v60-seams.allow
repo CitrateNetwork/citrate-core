@@ -807,3 +807,7 @@ pr-1782 src/shell/store.ts
 pr-1782 src/surfaces/Dashboard.tsx
 pr-1782 src/agent/agentProfile.ts
 pr-1782 src/agent/agentProfile.test.ts
+pr-1873 src-tauri/src/agent_runtime_ipc.rs
+pr-1873 src-tauri/src/agent_runtime_ipc_tests.rs
+pr-1873 src-tauri/src/lanes/l2/hic/harness_map.rs
+pr-1873 src-tauri/src/lanes/l2/hic/harness_map_tests.rs
