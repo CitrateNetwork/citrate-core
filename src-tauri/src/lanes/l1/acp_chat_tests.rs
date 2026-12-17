@@ -633,8 +633,10 @@ fn the_switcher_rows_name_each_live_session_and_its_agent() {
 
 // ---------------------------------------------------------------------------------------------
 // 0.6.3 (HERMES-CODEX): Hermes's `codex_task`. The folder a task works in must be one the member
-// granted; a read-only task's write asks are refused by Core before any card.
+// granted; it must be named by its real path. Unix only: Codex does not run on Windows in this
+// build, and the tests make symlinks.
 
+#[cfg(unix)]
 mod codex_task {
     use super::*;
     use crate::agent_grants::{Access, Grant, GrantKind, GrantState};
@@ -770,28 +772,10 @@ mod codex_task {
         let link = d.repo().join("escape");
         std::os::unix::fs::symlink(&outside, &link).unwrap();
         let e = task_folder(&st, &link.display().to_string(), false, T0 + 1).unwrap_err();
-        assert!(e.contains("granted for reading"), "{e}");
-    }
-
-    #[test]
-    fn a_read_only_task_refuses_every_write_kind_and_an_ask_with_no_kind() {
-        for k in READ_ONLY_REFUSED_KINDS {
-            let why = read_only_refusal(Some(k), true).expect(k);
-            assert!(why.contains("read-only"), "{k}: {why}");
-        }
-        assert!(read_only_refusal(None, true).is_some());
-        for k in ["read", "search", "think", "fetch"] {
-            assert_eq!(
-                read_only_refusal(Some(k), true),
-                None,
-                "{k} goes to the HIC engine"
-            );
-        }
-        // A task that may write: every ask goes to the HIC engine, unchanged.
-        for k in ["edit", "delete", "move", "execute", "read"] {
-            assert_eq!(read_only_refusal(Some(k), false), None, "{k}");
-        }
-        assert_eq!(read_only_refusal(None, false), None);
+        assert!(
+            e.contains("granted for reading") || e.contains("real path"),
+            "{e}"
+        );
     }
 
     #[test]
@@ -804,30 +788,63 @@ mod codex_task {
     }
 
     #[test]
-    fn the_permission_policy_checks_read_only_before_the_engine_or_a_card() {
-        let src = include_str!("acp_permission.rs");
-        let answer = src
-            .find("fn answer(&self, ask: &PermissionAsk) -> Answer {")
-            .expect("answer");
-        let refusal = src[answer..]
-            .find("read_only_refusal(")
-            .expect("checked in answer")
-            + answer;
-        let engine = src[answer..].find("self.engine.decide").expect("engine") + answer;
+    fn a_path_that_is_not_the_folders_real_path_is_refused_so_the_card_names_where_codex_runs() {
+        let d = Dir::new("canon");
+        let st = state(vec![grant(&d.repo(), Access::Read)]);
+        let real = d.repo().display().to_string();
+        assert!(task_folder(&st, &real, false, T0 + 1).is_ok());
         assert!(
-            refusal < engine,
-            "refused before the HIC engine decides or a card opens"
+            task_folder(&st, &format!("{real}/"), false, T0 + 1).is_ok(),
+            "a trailing / is the same folder"
         );
+        for p in [
+            format!("{real}/src/.."),
+            format!("{real}//src"),
+            format!("{real}/./src"),
+        ] {
+            let e = task_folder(&st, &p, false, T0 + 1).unwrap_err();
+            assert!(e.contains("not the folder's real path"), "{p}: {e}");
+        }
+        // A link that stays inside the grant is refused too: the card would name the link.
+        let link = d.repo().join("alias");
+        std::os::unix::fs::symlink(d.repo().join("src"), &link).unwrap();
+        let e = task_folder(&st, &link.display().to_string(), false, T0 + 1).unwrap_err();
+        assert!(e.contains("not the folder's real path"), "{e}");
     }
 
+    // Behaviour (replaces a source-order check): an ungranted folder is refused by the grant check
+    // itself, before the launch table, a route or an agent is touched. In a mock app Codex's
+    // bundled files are absent, so any later step would answer with a different error.
     #[test]
-    fn a_task_folder_is_checked_before_a_route_is_minted_or_an_agent_starts() {
-        let src = include_str!("acp_chat.rs");
-        let open = src.find("fn open_agent<").expect("open_agent");
-        let body = &src[open..];
-        let check = body.find("task_folder(").expect("folder checked");
-        let mint = body.find("mint_route(").expect("route minted");
-        let start = body.find("rt::open_session(").expect("started");
-        assert!(check < mint && check < start, "the grant check comes first");
+    fn open_agent_refuses_an_ungranted_folder_before_anything_starts() {
+        let d = Dir::new("open");
+        let app = tauri::test::mock_app();
+        let before = crate::hermes::agent_runtime::live_session_keys();
+        let place = Placement {
+            folder: Some(d.repo().display().to_string()),
+            read_only: true,
+        };
+        let e = open_agent(app.handle(), "codex", "x", false, false, None, &place).unwrap_err();
+        assert!(
+            e.contains("not inside a folder you granted for reading"),
+            "{e}"
+        );
+        assert_eq!(
+            crate::hermes::agent_runtime::live_session_keys(),
+            before,
+            "nothing started"
+        );
+        // Without a folder the same call goes on to the launch checks (and fails there instead).
+        let e = open_agent(
+            app.handle(),
+            "codex",
+            "x",
+            false,
+            false,
+            None,
+            &Placement::default(),
+        )
+        .unwrap_err();
+        assert!(!e.contains("granted"), "{e}");
     }
 }

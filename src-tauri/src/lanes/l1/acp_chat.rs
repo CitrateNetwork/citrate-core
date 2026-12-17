@@ -386,8 +386,8 @@ pub fn opened_session(key: &str) -> Result<Opened, String> {
 }
 
 /// 0.6.3 (HERMES-CODEX): the sessions opened as read-only tasks (Hermes's `codex_task` with
-/// `readOnly`). Core's permission policy refuses their write asks itself
-/// ([`read_only_refusal`]), whatever the webview answers.
+/// `readOnly`). Core's permission policy refuses every ask of theirs that is not a plain read
+/// (`acp_permission::read_only_refusal`, default deny), whatever the webview answers.
 static READ_ONLY: LazyLock<Mutex<HashSet<String>>> = LazyLock::new(Default::default);
 
 fn read_only_sessions() -> std::sync::MutexGuard<'static, HashSet<String>> {
@@ -399,23 +399,9 @@ pub fn is_read_only_session(key: &str) -> bool {
     read_only_sessions().contains(key)
 }
 
-/// The ACP tool kinds a read-only task never gets: a change to a file, or a command run outside
-/// Codex's read-only sandbox (an escalation from that sandbox is what asks).
-pub const READ_ONLY_REFUSED_KINDS: &[&str] = &["edit", "delete", "move", "execute"];
-
-/// Why a permission ask of a read-only task is refused before any card (`None`: it goes to the
-/// HIC engine as usual). An ask with no kind is refused too: it cannot be shown to be a read.
-pub fn read_only_refusal(tool_kind: Option<&str>, read_only: bool) -> Option<String> {
-    if !read_only {
-        return None;
-    }
-    match tool_kind {
-        Some(k) if !READ_ONLY_REFUSED_KINDS.contains(&k) => None,
-        Some(k) => Some(format!(
-            "this task is read-only: the member did not allow Codex to {k} anything"
-        )),
-        None => Some("this task is read-only: an action of no stated kind is refused".into()),
-    }
+/// Marks session `key` read-only (before it is reachable from the webview).
+pub(crate) fn remember_read_only(key: &str) {
+    read_only_sessions().insert(key.to_string());
 }
 
 /// 0.6.3 (HERMES-CODEX): the folder a task session works in, checked against the member's grant
@@ -441,6 +427,15 @@ pub fn task_folder(
         .map_err(|e| format!("{path}: the folder cannot be opened ({e})"))?;
     if !real.is_dir() {
         return Err(format!("{} is not a folder", real.display()));
+    }
+    // The card names the path Hermes gave; Codex must run exactly there, so a path that is not
+    // the folder's own real path (a link, `..`, a doubled `/`) is refused, never followed.
+    let given = path.trim_end_matches('/');
+    if real.as_os_str() != std::ffi::OsStr::new(if given.is_empty() { "/" } else { given }) {
+        return Err(format!(
+            "{path} is not the folder's real path ({}); ask again with the real path, so the card names where Codex runs",
+            real.display()
+        ));
     }
     let live = |a: Access| {
         st.grants.iter().any(|g| {
@@ -733,7 +728,7 @@ fn launch_level<R: tauri::Runtime>(
 
 /// 0.6.3 (HERMES-CODEX): where a task session works and whether it may write. `folder` (checked
 /// with [`task_folder`] before anything starts) replaces the default workspace; `read_only` caps
-/// the launch level ([`rt::read_only_level`]) and refuses write asks ([`read_only_refusal`]).
+/// the launch level ([`rt::read_only_level`]) and refuses every ask that is not a read (`acp_permission::read_only_refusal`).
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Placement {
     pub folder: Option<String>,
@@ -841,7 +836,7 @@ fn open_agent<R: tauri::Runtime>(
     let home = homes.home(&AgentId::parse(id).map_err(|e| e.to_string())?);
     // A task's granted folder (a worktree in it when asked and it is a repository), else the
     // default workspace only with a worktree, as before.
-    let (workspace, in_worktree) = match task_dir {
+    let (workspace, in_worktree) = match task_dir.clone() {
         Some(dir) => (Some(dir), worktree),
         None if worktree => (granted_workspace(app), true),
         None => (None, false),
@@ -863,7 +858,35 @@ fn open_agent<R: tauri::Runtime>(
     )?;
     // Before the session is reachable from the webview: its asks are judged read-only from the first.
     if place.read_only {
-        read_only_sessions().insert(key.clone());
+        remember_read_only(&key);
+    }
+    // The folder was resolved once, before the start. Placing the session resolved it again: if a
+    // component was swapped in between, or the grant was revoked meanwhile, the session is ended
+    // here, before any prompt can reach it.
+    if let Some(dir) = &task_dir {
+        let again = std::fs::canonicalize(dir).ok();
+        let regrant = grant_state(app).and_then(|st| {
+            task_folder(
+                &st,
+                &dir.display().to_string(),
+                !place.read_only,
+                now_secs(),
+            )
+        });
+        let inside = match work.as_ref() {
+            Some(WorkDir::Worktree(w)) => w.repo_root == *dir && w.path.starts_with(dir),
+            Some(WorkDir::Folder { path, .. }) => path.as_path() == dir.as_path(),
+            None => false,
+        };
+        if again.as_deref() != Some(dir.as_path()) || regrant.is_err() || !inside {
+            let _ = rt::end_session(&key);
+            forget(&key, Some(proxy.as_ref()));
+            return Err(format!(
+                "{} changed or lost its grant while Codex was starting; the session was ended{}",
+                dir.display(),
+                regrant.err().map(|e| format!(" ({e})")).unwrap_or_default()
+            ));
+        }
     }
     opened().insert(
         key.clone(),
