@@ -1081,7 +1081,8 @@ fn tainted_at(class: ActionClass, in_sandbox: bool) -> ActionRequest {
 #[test]
 fn a_strict_envelope_runs_nothing_once_tainted() {
     let s = taint_session(super::envelope::TaintRule::Strict);
-    for class in ActionClass::ALL {
+    // Reads run at every level but HIC-0 and X, tainted or not (they change nothing).
+    for class in ActionClass::ALL.into_iter().filter(|c| !c.is_read_only()) {
         for sb in [true, false] {
             assert!(
                 !matches!(
@@ -1136,7 +1137,7 @@ fn local_undoable_keeps_only_undoable_local_effects_running_after_taint() {
                 | ActionClass::GitLocal
                 | ActionClass::ShellExec
         );
-        if !local {
+        if !local && !class.is_read_only() {
             for rule in [strict_local, goose] {
                 assert!(
                     !runs(rule, class, true),
