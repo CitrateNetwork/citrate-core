@@ -1003,18 +1003,39 @@ pub async fn agent_session_prompt(
     .await
 }
 
+/// 0.6.3 (AI-6): Stop for one session. `cancel` sends `session/cancel` (when the session is
+/// live); then every approval card the session still has open is closed, whatever `cancel`
+/// returned, so the agent's waiting requests are answered `cancelled` (ACP: a client that sends
+/// `session/cancel` answers every pending permission request `cancelled`) and a later Approve
+/// finds no card. Returns `cancel`'s result.
+pub(crate) fn stop_session_turn(
+    session_id: &str,
+    cards: &super::acp_permission::Cards,
+    cancel: Option<Box<dyn FnOnce() -> Result<(), String> + '_>>,
+) -> Result<(), String> {
+    let sent = cancel.map_or(Ok(()), |c| c());
+    cards.close_session(session_id);
+    sent
+}
+
 /// `agent_session_cancel { sessionId }`: Stop. `session/cancel`, then the agent's process group is
-/// killed if the turn has not ended within the grace.
-/// Data source: the agent process's ACP stdio (`session/cancel`) and its process group.
+/// killed if the turn has not ended within the grace. The session's open approval cards close
+/// (0.6.3 AI-6, [`stop_session_turn`]).
+/// Data source: the agent process's ACP stdio (`session/cancel`), its process group, and Core's
+/// in-memory card list (`acp_permission::Cards`).
 #[tauri::command]
 pub async fn agent_session_cancel(session_id: String) -> Result<(), String> {
     acp_chat_on()?;
     crate::blocking::off_main(move || {
         opened_session(&session_id)?;
-        match rt::session(&session_id) {
-            Some(s) => s.cancel(),
-            None => Ok(()),
-        }
+        let live = rt::session(&session_id);
+        stop_session_turn(
+            &session_id,
+            &super::acp_permission::cards(),
+            live.map(|s| -> Box<dyn FnOnce() -> Result<(), String>> {
+                Box::new(move || s.cancel())
+            }),
+        )
     })
     .await
 }

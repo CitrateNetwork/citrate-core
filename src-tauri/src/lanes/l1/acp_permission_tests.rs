@@ -161,11 +161,20 @@ fn hic1_always_cards() {
     let file = wt.join("src.rs");
     // The answers stay alive: a card whose agent stopped waiting is swept from the list.
     let mut waiting = Vec::new();
-    for kind in ["edit", "delete", "execute", "fetch", "other"] {
-        let a = f.policy.answer(&ask(kind, "work", &[&file]));
+    // 0.6.3 (AI-6 review): one session holds at most MAX_CARDS_PER_SESSION (4) cards, so the
+    // fifth kind asks from a second session (another agent's).
+    for (i, kind) in ["edit", "delete", "execute", "fetch", "other"]
+        .iter()
+        .enumerate()
+    {
+        let mut a = ask(kind, "work", &[&file]);
+        if i >= MAX_CARDS_PER_SESSION {
+            a.runtime_id = "goose".into();
+        }
+        let a = f.policy.answer(&a);
         assert!(
-            matches!(a, Answer::Later { .. }),
-            "{kind}: HIC-1 opens a card"
+            matches!(a, Answer::Parked { .. }),
+            "{kind}: HIC-1 opens a card the run is parked on"
         );
         waiting.push(a);
     }
@@ -173,9 +182,15 @@ fn hic1_always_cards() {
     assert!(f.records.0.lock().expect("records").is_empty());
     let listed = f.cards.list(T0);
     assert_eq!(listed.len(), 5);
+    // 0.6.3 (AI-6, owner D6): an ACP permission card has no deadline.
     assert!(listed.iter().all(|c| c.route == "control"
-        && c.session_id == "codex:s1"
-        && c.expires_at_ms == T0 + CARD_TTL_MS));
+        && (c.session_id == "codex:s1" || c.session_id == "goose:s1")
+        && c.expires_at_ms.is_none()
+        && c.opened_at_ms == T0));
+    assert_eq!(
+        listed.iter().filter(|c| c.session_id == "codex:s1").count(),
+        MAX_CARDS_PER_SESSION
+    );
 }
 
 #[test]
@@ -183,15 +198,13 @@ fn hic1_maps_allow_always_to_once() {
     let wt = worktree("once");
     let f = fixture(HicLevel::ApproveEach, Some(wt.clone()), true);
     let a = ask("edit", "write a file", &[&wt.join("a.txt")]);
-    let Answer::Later {
+    let Answer::Parked {
         card_id,
         mut decided,
-        expires_in,
     } = f.policy.answer(&a)
     else {
-        panic!("a card")
+        panic!("a parked card")
     };
-    assert_eq!(expires_in, Duration::from_millis(CARD_TTL_MS));
     f.cards.decide(&card_id, true, T0 + 1).expect("decide");
     let v = decided.try_recv().expect("the member's answer");
     assert!(matches!(v, Verdict::Allow(_)));
@@ -222,19 +235,19 @@ fn hic3_outside_the_worktree_or_unsandboxed_asks() {
     let f = fixture(HicLevel::Sandboxed, Some(wt.clone()), true);
     assert!(matches!(
         f.policy.answer(&ask("edit", "edit", &[&other.join("x")])),
-        Answer::Later { .. }
+        Answer::Parked { .. }
     ));
     // One location inside and one outside: the whole call asks.
     assert!(matches!(
         f.policy
             .answer(&ask("move", "move", &[&wt.join("a"), &other.join("b")])),
-        Answer::Later { .. }
+        Answer::Parked { .. }
     ));
     // No sandbox launch record: the session is not at HIC-3.
     let g = fixture(HicLevel::Sandboxed, Some(wt.clone()), false);
     assert!(matches!(
         g.policy.answer(&ask("edit", "edit", &[&wt.join("a")])),
-        Answer::Later { .. }
+        Answer::Parked { .. }
     ));
 }
 
@@ -286,7 +299,7 @@ fn signing_subject_never_policy_answered() {
                         !is_now_allow(&a),
                         "{level:?} {kind} {title}: never policy-allowed"
                     );
-                    if let Answer::Later { card_id, .. } = &a {
+                    if let Answer::Parked { card_id, .. } = &a {
                         let card = f
                             .cards
                             .list(T0)
@@ -317,26 +330,93 @@ fn quarantine_denies_all() {
     assert!(f.cards.list(T0).is_empty());
 }
 
+/// A card with a deadline (a gateway connector card, [`decide_tool`]'s [`CARD_TTL_MS`]) ends at
+/// it. 0.6.3 (AI-6): an ACP permission card has none ([`parked_card_outlives_any_deadline`]).
 #[test]
 fn expired_request_answers_cancelled() {
-    let wt = worktree("ttl");
-    let f = fixture(HicLevel::ApproveEach, Some(wt.clone()), true);
-    let Answer::Later { card_id, .. } = f.policy.answer(&ask("edit", "e", &[&wt.join("a")])) else {
-        panic!("a card")
+    let cards = Cards::default();
+    let view = CardView {
+        card_id: "gw-1".into(),
+        session_id: "codex:s1".into(),
+        route: "control",
+        summary: "a connector write".into(),
+        expires_at_ms: Some(T0 + CARD_TTL_MS),
+        opened_at_ms: T0,
+        detail: None,
     };
-    let e = f
-        .cards
-        .decide(&card_id, true, T0 + CARD_TTL_MS)
+    let _keep = cards.open_card(view, T0).expect("open");
+    assert_eq!(cards.list(T0 + CARD_TTL_MS - 1).len(), 1);
+    let e = cards
+        .decide("gw-1", true, T0 + CARD_TTL_MS)
         .expect_err("expired");
     assert!(e.contains("expired"), "{e}");
-    assert!(f.cards.list(T0 + CARD_TTL_MS).is_empty());
+    assert!(cards.list(T0 + CARD_TTL_MS).is_empty());
+}
+
+// 0.6.3 (AI-6, owner D6) BDD "A held call waits instead of failing": the member is away well past
+// the old 15 minute card limit; the card is still listed and their answer still reaches the agent.
+#[test]
+fn parked_card_outlives_any_deadline() {
+    let wt = worktree("parked");
+    let f = fixture(HicLevel::ApproveEach, Some(wt.clone()), true);
+    let Answer::Parked {
+        card_id,
+        mut decided,
+    } = f.policy.answer(&ask("edit", "e", &[&wt.join("a")]))
+    else {
+        panic!("a parked card")
+    };
+    let later = T0 + 100 * CARD_TTL_MS;
+    let listed = f.cards.list(later);
+    assert_eq!(listed.len(), 1, "still waiting for the member");
+    assert_eq!(listed[0].card_id, card_id);
+    f.cards
+        .decide(&card_id, true, later)
+        .expect("a late answer");
+    assert!(matches!(decided.try_recv(), Ok(Verdict::Allow(_))));
+}
+
+// 0.6.3 (AI-6): the session's agent exits or is stopped: its parked cards close and the waiting
+// request is answered cancelled; another session's card stays.
+#[test]
+fn closing_a_session_cancels_only_its_cards() {
+    let wt = worktree("close");
+    let f = fixture(HicLevel::ApproveEach, Some(wt.clone()), true);
+    let Answer::Parked {
+        card_id,
+        mut decided,
+    } = f.policy.answer(&ask("edit", "e", &[&wt.join("a")]))
+    else {
+        panic!("a parked card")
+    };
+    let other = CardView {
+        card_id: "other-1".into(),
+        session_id: "goose:s9".into(),
+        route: "control",
+        summary: "another session".into(),
+        expires_at_ms: None,
+        opened_at_ms: T0,
+        detail: None,
+    };
+    let _other = f.cards.open_card(other, T0).expect("open");
+    assert_eq!(f.cards.close_session("codex:s1"), 1);
+    assert!(matches!(decided.try_recv(), Ok(Verdict::Cancelled(_))));
+    assert!(f.cards.decide(&card_id, true, T0 + 1).is_err());
+    let left = f.cards.list(T0 + 1);
+    assert_eq!(left.len(), 1);
+    assert_eq!(left[0].card_id, "other-1");
+    assert_eq!(
+        f.cards.close_session("codex:s1"),
+        0,
+        "nothing left to close"
+    );
 }
 
 #[test]
 fn a_card_whose_agent_stopped_waiting_cannot_be_allowed() {
     let wt = worktree("gone");
     let f = fixture(HicLevel::ApproveEach, Some(wt.clone()), true);
-    let Answer::Later {
+    let Answer::Parked {
         card_id, decided, ..
     } = f.policy.answer(&ask("edit", "e", &[&wt.join("a")]))
     else {
@@ -350,7 +430,7 @@ fn a_card_whose_agent_stopped_waiting_cannot_be_allowed() {
 fn card_decided_once() {
     let wt = worktree("once2");
     let f = fixture(HicLevel::ApproveEach, Some(wt.clone()), true);
-    let Answer::Later {
+    let Answer::Parked {
         card_id,
         decided: _keep,
         ..
@@ -394,15 +474,20 @@ fn an_unwritable_record_denies_the_allow() {
 fn open_cards_are_bounded() {
     let wt = worktree("bound");
     let f = fixture(HicLevel::ApproveEach, Some(wt.clone()), true);
+    // 0.6.3 (AI-6): one session holds at most MAX_CARDS_PER_SESSION, so the list is filled from
+    // several sessions; this session's own ask then finds it full.
     let mut keep = Vec::new();
     for i in 0..MAX_OPEN_CARDS {
-        match f
-            .policy
-            .answer(&ask("edit", &format!("e{i}"), &[&wt.join(format!("f{i}"))]))
-        {
-            Answer::Later { decided, .. } => keep.push(decided),
-            Answer::Now(v) => panic!("card {i}: {v:?}"),
-        }
+        let view = CardView {
+            card_id: format!("fill-{i}"),
+            session_id: format!("goose:fill{}", i / MAX_CARDS_PER_SESSION),
+            route: "control",
+            summary: "a waiting card".into(),
+            expires_at_ms: None,
+            opened_at_ms: T0,
+            detail: None,
+        };
+        keep.push(f.cards.open_card(view, T0).expect("open"));
     }
     let over = f.policy.answer(&ask("edit", "one more", &[&wt.join("g")]));
     assert!(is_now_deny(&over), "a full card list denies");
@@ -630,5 +715,110 @@ fn a_session_that_is_not_read_only_still_asks_as_before() {
     a.session_id = "s1".into();
     a.runtime_id = "goose".into();
     // goose:s1 was never marked read-only: HIC-1 opens a card.
-    assert!(matches!(f.policy.answer(&a), Answer::Later { .. }));
+    assert!(matches!(f.policy.answer(&a), Answer::Parked { .. }));
+}
+
+// 0.6.3 (AI-6) review: one session holds at most MAX_CARDS_PER_SESSION waiting cards; its next ask
+// is refused (fail closed) while another session still opens a card.
+#[test]
+fn one_session_cannot_hold_every_card_slot() {
+    let wt = worktree("per-session");
+    let f = fixture(HicLevel::ApproveEach, Some(wt.clone()), true);
+    let mut keep = Vec::new();
+    for i in 0..MAX_CARDS_PER_SESSION {
+        match f
+            .policy
+            .answer(&ask("edit", &format!("e{i}"), &[&wt.join(format!("p{i}"))]))
+        {
+            Answer::Parked { decided, .. } => keep.push(decided),
+            _ => panic!("card {i} should open"),
+        }
+    }
+    let over = f.policy.answer(&ask("edit", "one more", &[&wt.join("q")]));
+    assert!(is_now_deny(&over), "the session's cap denies");
+    assert_eq!(f.cards.list(T0).len(), MAX_CARDS_PER_SESSION);
+    let other = CardView {
+        card_id: "other-session".into(),
+        session_id: "goose:s2".into(),
+        route: "control",
+        summary: "another session".into(),
+        expires_at_ms: None,
+        opened_at_ms: T0,
+        detail: None,
+    };
+    let _other = f
+        .cards
+        .open_card(other, T0)
+        .expect("another session still opens a card");
+    // An answer frees the slot.
+    let first = f
+        .cards
+        .list(T0)
+        .into_iter()
+        .find(|c| c.session_id == "codex:s1")
+        .expect("a codex card")
+        .card_id;
+    f.cards.decide(&first, false, T0 + 1).expect("decide");
+    assert!(matches!(
+        f.policy.answer(&ask("edit", "after", &[&wt.join("r")])),
+        Answer::Parked { .. }
+    ));
+}
+
+// 0.6.3 (AI-6) review: Stop (`agent_session_cancel`) closes the session's parked cards, so the
+// agent is answered cancelled and a later Approve finds no card; another session's card stays.
+// The card closes also when `session/cancel` could not be sent, and with no live session.
+#[test]
+fn stop_closes_the_sessions_parked_cards_as_cancelled() {
+    use super::super::acp_chat::stop_session_turn;
+    let wt = worktree("stop");
+    let f = fixture(HicLevel::ApproveEach, Some(wt.clone()), true);
+    let other = CardView {
+        card_id: "other-stop".into(),
+        session_id: "goose:s3".into(),
+        route: "control",
+        summary: "another session".into(),
+        expires_at_ms: None,
+        opened_at_ms: T0,
+        detail: None,
+    };
+    let _other = f.cards.open_card(other, T0).expect("open");
+    for (n, cancel) in [
+        (1, Some(Ok(()))),
+        (2, Some(Err("the agent session has ended".to_string()))),
+        (3, None),
+    ] {
+        let Answer::Parked {
+            card_id,
+            mut decided,
+        } = f
+            .policy
+            .answer(&ask("edit", &format!("stop{n}"), &[&wt.join("a")]))
+        else {
+            panic!("a parked card")
+        };
+        let sent = std::cell::Cell::new(false);
+        let c = cancel
+            .clone()
+            .map(|r| -> Box<dyn FnOnce() -> Result<(), String> + '_> {
+                Box::new(|| {
+                    sent.set(true);
+                    r
+                })
+            });
+        let out = stop_session_turn("codex:s1", &f.cards, c);
+        assert_eq!(out, cancel.clone().unwrap_or(Ok(())), "case {n}");
+        assert_eq!(sent.get(), cancel.is_some(), "case {n}");
+        assert!(
+            matches!(decided.try_recv(), Ok(Verdict::Cancelled(_))),
+            "case {n}: the waiting request is answered cancelled"
+        );
+        assert!(
+            f.cards.decide(&card_id, true, T0 + 1).is_err(),
+            "case {n}: Approve after Stop finds no card"
+        );
+        let left = f.cards.list(T0 + 1);
+        assert_eq!(left.len(), 1, "case {n}");
+        assert_eq!(left[0].card_id, "other-stop");
+    }
 }

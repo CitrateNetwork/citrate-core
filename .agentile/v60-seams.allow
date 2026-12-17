@@ -807,6 +807,10 @@ pr-1782 src/shell/store.ts
 pr-1782 src/surfaces/Dashboard.tsx
 pr-1782 src/agent/agentProfile.ts
 pr-1782 src/agent/agentProfile.test.ts
+pr-1873 src-tauri/src/agent_runtime_ipc.rs
+pr-1873 src-tauri/src/agent_runtime_ipc_tests.rs
+pr-1873 src-tauri/src/lanes/l2/hic/harness_map.rs
+pr-1873 src-tauri/src/lanes/l2/hic/harness_map_tests.rs
 pr-1871 src/bridge/tauri/invoke.ts
 pr-1871 src/bridge/tauri/invoke.test.ts
 pr-1871 src/agent/acpProvider.test.ts
@@ -829,3 +833,24 @@ pr-1872 src-tauri/src/lanes/l1/acp_chat.rs
 pr-1872 src-tauri/src/lanes/l1/acp_chat_tests.rs
 pr-1872 src-tauri/src/lanes/l1/acp_permission.rs
 pr-1872 src-tauri/src/lanes/l1/acp_permission_tests.rs
+
+# 0.6.3 AI-6 (owner D6): an ACP agent's approval card parks the run with no deadline; core's open
+# card list is the agent-cards inbox source (OS notification). Keyed to #1879 (no-lane branch).
+pr-1879 crates/citrate-acp-host/src/permission.rs
+pr-1879 crates/citrate-acp-host/src/session.rs
+pr-1879 crates/citrate-acp-host/tests/permission_tests.rs
+pr-1879 src-tauri/src/agent_runtime_ipc.rs
+pr-1879 src-tauri/src/lanes/l1/acp_permission.rs
+pr-1879 src-tauri/src/lanes/l1/acp_permission_tests.rs
+pr-1879 src/bridge/lanes/l1.ts
+pr-1879 src/notify/agentCardsSource.test.ts
+pr-1879 src/notify/inboxSlice.ts
+pr-1879 src/notify/sources/agentCards.ts
+pr-1879 src/notify/sources/index.ts
+pr-1879 src/notify/trainTogetherSource.test.ts
+pr-1879 src/shell/actions/l1/approveAgentPermission.test.ts
+pr-1879 src/shell/actions/l1/turn.ts
+pr-1879 src-tauri/src/lanes/l1/acp_chat.rs
+pr-1879 src/agent/sessions/inboxSource.ts
+pr-1879 src/agent/sessions/inboxSource.test.ts
+pr-1879 docs/adr/ADR-2026-12-17-agent-sessions-inbox-source-superseded.md
