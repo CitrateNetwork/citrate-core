@@ -9,6 +9,7 @@ import { TurnStopped, type AgentPermissionAsk, type SendOpts, type ToolCall, typ
 const { invokeMock } = vi.hoisted(() => ({ invokeMock: vi.fn() }));
 vi.mock("@tauri-apps/api/core", () => ({ invoke: invokeMock }));
 import { tauriAcp } from "../bridge/tauri/l1";
+import { readFileSync } from "node:fs";
 
 type Script = (log: Log, prompt: string) => Promise<string>;
 
@@ -439,11 +440,19 @@ describe("a long ACP turn over the app's bridge", () => {
     invokeMock.mockImplementation(async (cmd: string, args?: Record<string, unknown>) => {
       commands.push(cmd);
       switch (cmd) {
-        case "agent_session_new":
-          return { sessionId: "codex:s1", runtimeId: "codex", model: "m", cloud: false, workPath: "/w", branch: null, workReason: null };
+        case "agent_session_new": {
+          const runtimeId = String(args?.runtimeId);
+          return { sessionId: `${runtimeId}:s1`, runtimeId, model: "m", cloud: false, workPath: "/w", branch: null, workReason: null };
+        }
         case "agent_session_prompt":
           return new Promise((resolve) => {
-            const timers = [setTimeout(() => chunk("Reading the repo. "), 3_000), setTimeout(() => (chunk("Done: 3 files changed."), endTurn?.("end_turn")), answerAfterMs)];
+            const timers = [
+              setTimeout(() => chunk("Reading the repo. "), 3_000),
+              // Past the old 12 s backstop: a permission card and a chat tool call, mid-turn.
+              setTimeout(() => push("permission", { toolCallId: "t1", toolKind: "edit", title: "edit parser.rs", verdict: "pending", hicCardId: "card-1" }), 13_000),
+              setTimeout(() => push("core_tool_call", { callId: "cw-1", name: "node_status", arguments: "{}" }), 14_000),
+              setTimeout(() => (chunk("Done: 3 files changed."), endTurn?.("end_turn")), answerAfterMs),
+            ];
             endTurn = (stopReason) => {
               endTurn = null;
               timers.forEach(clearTimeout);
@@ -462,6 +471,9 @@ describe("a long ACP turn over the app's bridge", () => {
         }
         case "agent_session_close":
           return { closed: true, worktree: null };
+        case "acp_permission_decide":
+        case "agent_session_tool_result":
+          return undefined;
         default:
           throw new Error(`unexpected command ${cmd}`);
       }
@@ -471,22 +483,34 @@ describe("a long ACP turn over the app's bridge", () => {
 
   const settle = <T,>(p: Promise<T>) => p.then((value) => ({ value }), (error: unknown) => ({ error }));
 
-  it("a turn that answers after 20 s completes with its text, streaming on the way", async () => {
-    core(20_000);
-    const c = callbacks();
-    const out = settle(provider(tauriAcp, "codex").send({ messages: user("refactor the parser"), callbacks: c.cb }));
+  // Every runtime core offers (release/agents.lock.json, the agent_runtimes_list rows) runs its
+  // turns through the same agent_session_* commands, so none of them may be cut off at 12 s.
+  const RUNTIMES = (JSON.parse(readFileSync("release/agents.lock.json", "utf8")) as { agents: { id: string }[] }).agents.map((a) => a.id);
+
+  it("the lock offers goose and codex among its runtimes", () => {
+    expect(RUNTIMES).toEqual(expect.arrayContaining(["goose", "codex", "hermes"]));
+  });
+
+  it.each(RUNTIMES)("%s: a turn that answers after 20 s completes with its text, streaming on the way", async (runtimeId) => {
+    const { commands } = core(20_000);
+    const c = callbacks({ onAgentPermission: async () => true, onToolCall: async () => "height 1234" });
+    const out = settle(provider(tauriAcp, runtimeId).send({ messages: user("refactor the parser"), callbacks: c.cb }));
     await vi.advanceTimersByTimeAsync(5_000);
     expect(c.tokens).toEqual(["Reading the repo. "]);
     await vi.advanceTimersByTimeAsync(20_000);
     expect(await out).toEqual({ value: { role: "assistant", content: "Reading the repo. Done: 3 files changed." } });
     expect(c.status.at(-1)).toBe("done");
+    expect(invokeMock.mock.calls).toContainEqual(["agent_session_new", expect.objectContaining({ runtimeId })]);
+    expect(invokeMock.mock.calls).toContainEqual(["acp_permission_decide", { cardId: "card-1", allow: true }]);
+    expect(invokeMock.mock.calls).toContainEqual(["agent_session_tool_result", { sessionId: `${runtimeId}:s1`, callId: "cw-1", status: "ok", content: "height 1234" }]);
+    expect(commands.filter((x) => x === "agent_session_prompt")).toHaveLength(1);
   });
 
-  it("Stop 15 s into a long turn still cancels it", async () => {
+  it.each(RUNTIMES)("%s: Stop 15 s into a long turn still cancels it", async (runtimeId) => {
     const { commands } = core(60_000);
     const ac = new AbortController();
     const c = callbacks();
-    const out = settle(provider(tauriAcp, "codex").send({ messages: user("refactor the parser"), signal: ac.signal, callbacks: c.cb }));
+    const out = settle(provider(tauriAcp, runtimeId).send({ messages: user("refactor the parser"), signal: ac.signal, callbacks: c.cb }));
     await vi.advanceTimersByTimeAsync(15_000);
     ac.abort();
     await vi.advanceTimersByTimeAsync(2_000);
