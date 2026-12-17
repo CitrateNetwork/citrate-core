@@ -11,6 +11,7 @@ import type {
   HicShellAutoDecideView,
   HicStopAllView,
 } from "../../agent/hic";
+import type { HicPlanPrepared, HicSafePrepared } from "../../agent/modes/autonomyModes";
 
 export const tauriHic: HicDomain = {
   levelGet(sessionId) {
@@ -48,6 +49,15 @@ export const tauriHic: HicDomain = {
   },
   envelopeRevoke(envelopeId) {
     return invoke<HicEnvelopeView[]>("hic_envelope_revoke", { envelopeId });
+  },
+  modeSafePrepare(hours) {
+    return invoke<HicSafePrepared>("hic_mode_safe_prepare", { hours });
+  },
+  modePlanPrepare(plan) {
+    return invoke<HicPlanPrepared>("hic_mode_plan_prepare", { plan });
+  },
+  modePlanConfirm(id) {
+    return invoke<HicEnvelopeView>("hic_mode_plan_confirm", { id });
   },
   shellAutoDecide(sessionId, id) {
     return invoke<HicShellAutoDecideView>("hic_shell_auto_decide", { sessionId, id });

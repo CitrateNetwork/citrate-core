@@ -22,6 +22,9 @@ pub(crate) mod envelope_ipc;
 #[cfg(test)]
 mod envelope_ipc_tests;
 
+/// The autonomy modes' envelope terms: safe actions and an approved plan (0.6.3 AI-5).
+pub(crate) mod autonomy_modes;
+
 /// The compile and gate steps as agent tools (L2-WP14).
 pub(crate) mod node_mcp_tools_deploy;
 #[cfg(test)]
