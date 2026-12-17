@@ -99,6 +99,28 @@ pub fn names_signing_call(title: &str) -> bool {
         })
 }
 
+/// 0.6.3 (HERMES-CODEX): a read-only task is default deny. Its ask passes on to the HIC engine
+/// only when it is a plain read: `class_of` is `FsRead` with the kind compared in lower case
+/// (`Read`, `SEARCH`), which a title naming a signing call never is. Every other kind (`fetch`,
+/// `other`, `switch_mode`, an unknown kind, none) is refused here, before the engine or a card.
+pub fn read_only_refusal(ask: &PermissionAsk) -> Option<String> {
+    let kind = ask
+        .tool_kind
+        .as_deref()
+        .map(|k| k.trim().to_ascii_lowercase());
+    let mut plain = ask.clone();
+    plain.tool_kind = kind.clone();
+    if class_of(&plain) == ActionClass::FsRead {
+        return None;
+    }
+    let what = kind
+        .filter(|k| !k.is_empty())
+        .unwrap_or_else(|| "unnamed".into());
+    Some(format!(
+        "this task is read-only: the member allowed Codex to read only, and this action ({what}) is not a read"
+    ))
+}
+
 /// The HIC class of an ACP tool call. Unknown kinds are judged as an MCP write (they ask).
 pub fn class_of(ask: &PermissionAsk) -> ActionClass {
     if ask.title.as_deref().is_some_and(names_signing_call) {
@@ -325,6 +347,13 @@ impl PermissionPolicy for HicPermissionPolicy {
             return Answer::Now(Verdict::Deny("Core does not know this session".into()));
         };
         let key = format!("{}:{}", ask.runtime_id, ask.session_id);
+        // 0.6.3 (HERMES-CODEX): a read-only task's write asks are refused here, before the engine
+        // or any card: the member chose read-only on the task's own card.
+        if super::acp_chat::is_read_only_session(&key) {
+            if let Some(why) = read_only_refusal(ask) {
+                return Answer::Now(Verdict::Deny(why));
+            }
+        }
         let reqs = requests(ask, &key, &facts);
         let summary = reqs.first().map(|r| r.summary.clone()).unwrap_or_default();
         let decision = combine(reqs.iter().map(|r| self.engine.decide(r, now)).collect());

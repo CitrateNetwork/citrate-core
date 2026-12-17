@@ -38,8 +38,10 @@ export const tauriAcp: AcpDomain = {
   runtimesList() {
     return invoke<AgentRuntimeInfo[]>("agent_runtimes_list");
   },
-  sessionNew(runtimeId, systemPrompt, cloud, worktree, tools) {
-    return invoke<AcpSessionOpened>("agent_session_new", { runtimeId, systemPrompt, cloud, worktree, tools: tools ?? null });
+  sessionNew(runtimeId, systemPrompt, cloud, worktree, tools, place) {
+    // 0.6.3: a task's folder and read-only travel only when given; core checks the folder's grant.
+    const extra = place ? { folder: place.folder, readOnly: place.readOnly } : {};
+    return invoke<AcpSessionOpened>("agent_session_new", { runtimeId, systemPrompt, cloud, worktree, tools: tools ?? null, ...extra });
   },
   sessionPrompt(sessionId, text) {
     return invoke<{ stopReason: string }>("agent_session_prompt", { sessionId, text });

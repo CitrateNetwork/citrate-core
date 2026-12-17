@@ -74,6 +74,15 @@ export interface AgentRuntimeInfo {
   reason: string | null;
 }
 
+/** 0.6.3 (HERMES-CODEX) `agent_session_new` `folder` / `readOnly` (Rust `acp_chat::Placement`): the
+ *  session works in `folder`, which core checks against the member's active folder grants (for
+ *  writing too unless `readOnly`); a read-only session launches at HIC-1 at most and core refuses
+ *  its write asks. */
+export interface AcpPlacement {
+  folder: string;
+  readOnly: boolean;
+}
+
 /** L1-WP09 `agent_session_new`: the session core started (Rust `acp_chat::SessionOpened`). */
 export interface AcpSessionOpened {
   sessionId: string;
@@ -168,8 +177,9 @@ export interface AcpDomain {
    *  build) on the member's cloud model (`cloud`, only while remote sends are allowed) or core's
    *  local model, in its own worktree of the granted workspace when `worktree`. Data source: the
    *  agent process's ACP stdio through core's host. `tools` (ACP-061, Hermes only): the chat's tool
-   *  list (`annotatedAgentTools()`), offered to the agent as `chat__*` tools of core's MCP gateway. */
-  sessionNew(runtimeId: string, systemPrompt: string, cloud: boolean, worktree: boolean, tools?: unknown[] | null): Promise<AcpSessionOpened>;
+   *  list (`annotatedAgentTools()`), offered to the agent as `chat__*` tools of core's MCP gateway.
+   *  `place` (0.6.3, Hermes's `codex_task`): a granted folder and read-only, checked by core. */
+  sessionNew(runtimeId: string, systemPrompt: string, cloud: boolean, worktree: boolean, tools?: unknown[] | null, place?: AcpPlacement): Promise<AcpSessionOpened>;
   /** L1-WP09 `agent_session_prompt`: one member turn; resolves with its stop reason. */
   sessionPrompt(sessionId: string, text: string): Promise<{ stopReason: string }>;
   /** L1-WP09 `agent_session_cancel`: Stop the running turn. */

@@ -31,7 +31,7 @@
 //! llama-server (`serve`); the grant store and `~/Citrate Workspace`; the agent process's ACP stdio
 //! (`citrate_acp_host`).
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
 use std::sync::{Arc, LazyLock, Mutex};
 use std::time::Duration;
@@ -385,8 +385,86 @@ pub fn opened_session(key: &str) -> Result<Opened, String> {
         .ok_or_else(|| "no such agent session (it was closed or never opened)".into())
 }
 
+/// 0.6.3 (HERMES-CODEX): the sessions opened as read-only tasks (Hermes's `codex_task` with
+/// `readOnly`). Core's permission policy refuses every ask of theirs that is not a plain read
+/// (`acp_permission::read_only_refusal`, default deny), whatever the webview answers.
+static READ_ONLY: LazyLock<Mutex<HashSet<String>>> = LazyLock::new(Default::default);
+
+fn read_only_sessions() -> std::sync::MutexGuard<'static, HashSet<String>> {
+    READ_ONLY.lock().unwrap_or_else(|p| p.into_inner())
+}
+
+/// Whether session `key` was opened as a read-only task.
+pub fn is_read_only_session(key: &str) -> bool {
+    read_only_sessions().contains(key)
+}
+
+/// Marks session `key` read-only (before it is reachable from the webview).
+pub(crate) fn remember_read_only(key: &str) {
+    read_only_sessions().insert(key.to_string());
+}
+
+/// 0.6.3 (HERMES-CODEX): the folder a task session works in, checked against the member's grant
+/// document (`agent_grants.rs`) at `now`: `path` must be absolute and resolve (links followed) to
+/// a folder inside an active folder grant for reading, and for writing too when `write`. The
+/// read-only full-access window does not count (as for datasets, `fl_datasets::folder_read_granted`).
+/// Answers the resolved folder.
+pub fn task_folder(
+    st: &crate::agent_grants::GrantState,
+    path: &str,
+    write: bool,
+    now: u64,
+) -> Result<PathBuf, String> {
+    use crate::agent_grants::{Access, GrantKind};
+    let p = std::path::Path::new(path);
+    if path.trim().is_empty() || !p.is_absolute() {
+        return Err(format!(
+            "{path:?} is not an absolute folder path; name a folder you granted in Settings"
+        ));
+    }
+    let real = p
+        .canonicalize()
+        .map_err(|e| format!("{path}: the folder cannot be opened ({e})"))?;
+    if !real.is_dir() {
+        return Err(format!("{} is not a folder", real.display()));
+    }
+    // The card names the path Hermes gave; Codex must run exactly there, so a path that is not
+    // the folder's own real path (a link, `..`, a doubled `/`) is refused, never followed.
+    let given = path.trim_end_matches('/');
+    if real.as_os_str() != std::ffi::OsStr::new(if given.is_empty() { "/" } else { given }) {
+        return Err(format!(
+            "{path} is not the folder's real path ({}); ask again with the real path, so the card names where Codex runs",
+            real.display()
+        ));
+    }
+    let live = |a: Access| {
+        st.grants.iter().any(|g| {
+            g.kind == GrantKind::Folder
+                && g.access == a
+                && g.revoked_at.is_none()
+                && now >= g.granted_at
+                && !matches!(g.expires_at, Some(t) if now >= t)
+                && real.starts_with(std::path::Path::new(&g.root))
+        })
+    };
+    if !live(Access::Read) {
+        return Err(format!(
+            "{} is not inside a folder you granted for reading (Settings, Grants); nothing was started",
+            real.display()
+        ));
+    }
+    if write && !live(Access::Write) {
+        return Err(format!(
+            "{} is not inside a folder you granted for writing (Settings, Grants); ask for a read-only task, or grant writing first",
+            real.display()
+        ));
+    }
+    Ok(real)
+}
+
 /// Forgets `key` and revokes its route (idempotent).
 pub fn forget(key: &str, proxy: Option<&ModelProxy>) -> Option<Opened> {
+    read_only_sessions().remove(key);
     let o = opened().remove(key);
     if let (Some(o), Some(p)) = (&o, proxy) {
         p.revoke_session(&o.route_label);
@@ -506,13 +584,14 @@ fn granted_workspace<R: tauri::Runtime>(_app: &tauri::AppHandle<R>) -> Option<Pa
 }
 
 /// Mints the session's route: the member's cloud choice (only while remote sends are allowed), or
-/// Core's running llama-server. Answers the grant and the model it is bound to.
+/// Core's running llama-server. Answers the grant, the model it is bound to, and for the local
+/// model the server's real context window (its `--ctx-size`; `None` for a cloud route).
 fn mint_route<R: tauri::Runtime>(
     app: &tauri::AppHandle<R>,
     proxy: &ModelProxy,
     label: &str,
     cloud: bool,
-) -> Result<(ProxyGrant, String), String> {
+) -> Result<(ProxyGrant, String, Option<u32>), String> {
     if cloud {
         let route_dir = crate::chat_route::route_dir(app)?;
         crate::chat_route::remote_chat_allowed(&route_dir)?;
@@ -528,7 +607,7 @@ fn mint_route<R: tauri::Runtime>(
                 route_dir,
             )
             .map_err(|e| e.to_string())?;
-        return Ok((grant, model));
+        return Ok((grant, model, None));
     }
     let serve = tauri::Manager::try_state::<crate::serve::ServeState>(app)
         .ok_or("internal: serve state unavailable")?;
@@ -547,10 +626,11 @@ fn mint_route<R: tauri::Runtime>(
         Some(crate::model_proxy::CoreLlamaLive { port, key })
     }));
     let model = serve.0.current_model_file();
+    let ctx = serve.0.ctx_size();
     let grant = proxy
         .mint_local_route(label, &model, LocalSource::CoreLlama)
         .map_err(|e| e.to_string())?;
-    Ok((grant, model))
+    Ok((grant, model, Some(ctx)))
 }
 
 /// The files of bundled agent `b` in this app: its externalBins next to Core's executable and
@@ -646,6 +726,34 @@ fn launch_level<R: tauri::Runtime>(
     }
 }
 
+/// 0.6.3 (HERMES-CODEX): where a task session works and whether it may write. `folder` (checked
+/// with [`task_folder`] before anything starts) replaces the default workspace; `read_only` caps
+/// the launch level ([`rt::read_only_level`]) and refuses every ask that is not a read (`acp_permission::read_only_refusal`).
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Placement {
+    pub folder: Option<String>,
+    pub read_only: bool,
+}
+
+/// The member's grant document, read now; a corrupted one grants nothing.
+fn grant_state<R: tauri::Runtime>(
+    app: &tauri::AppHandle<R>,
+) -> Result<crate::agent_grants::GrantState, String> {
+    match crate::agent_grants::GrantStore::for_app(app)?.load() {
+        crate::agent_grants::Loaded::Ok(st) => Ok(st),
+        crate::agent_grants::Loaded::Corrupted(e) => Err(format!(
+            "the saved folder grants could not be read ({e}), so no folder is granted; reset them in Settings"
+        )),
+    }
+}
+
+fn now_secs() -> u64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_secs())
+        .unwrap_or(0)
+}
+
 fn open_agent<R: tauri::Runtime>(
     app: &tauri::AppHandle<R>,
     id: &str,
@@ -653,8 +761,19 @@ fn open_agent<R: tauri::Runtime>(
     cloud: bool,
     worktree: bool,
     tools: Option<&Value>,
+    place: &Placement,
 ) -> Result<SessionOpened, String> {
     hermes_acp_gate(id, HERMES_ACP_PARITY)?;
+    // Before anything starts or a route is minted: the task's folder must be one the member granted.
+    let task_dir = match &place.folder {
+        Some(f) => Some(task_folder(
+            &grant_state(app)?,
+            f,
+            !place.read_only,
+            now_secs(),
+        )?),
+        None => None,
+    };
     let b = bundled_launch(id).ok_or_else(|| {
         match check_runnable(rt::AGENTS_LOCK_JSON, id, &|_| Err("not bundled".into())) {
             Err(why) => why,
@@ -674,7 +793,12 @@ fn open_agent<R: tauri::Runtime>(
     let homes = homes_for_app(app)?;
     let proxy = crate::ai::proxy_for_app(app)?;
     let label = new_route_label(id)?;
-    let (grant, model) = mint_route(app, &proxy, &label, cloud)?;
+    let (grant, model, local_ctx) = mint_route(app, &proxy, &label, cloud)?;
+    let level = if place.read_only {
+        rt::read_only_level(launch_level(app))
+    } else {
+        launch_level(app)
+    };
     let revoke = |e: String| {
         proxy.revoke_session(&label);
         e
@@ -692,14 +816,15 @@ fn open_agent<R: tauri::Runtime>(
             route,
             system_prompt,
         ),
-        _ => rt::prepare_launch_at(
+        _ => rt::prepare_launch_tuned(
             &homes,
             id,
             &installed,
             rt::AGENTS_LOCK_JSON,
             std::env::vars(),
             Some(route),
-            launch_level(app),
+            level,
+            local_ctx,
         ),
     }
     .map_err(revoke)?;
@@ -709,13 +834,15 @@ fn open_agent<R: tauri::Runtime>(
     };
     drop(grant);
     let home = homes.home(&AgentId::parse(id).map_err(|e| e.to_string())?);
-    let workspace = if worktree {
-        granted_workspace(app)
-    } else {
-        None
+    // A task's granted folder (a worktree in it when asked and it is a repository), else the
+    // default workspace only with a worktree, as before.
+    let (workspace, in_worktree) = match task_dir.clone() {
+        Some(dir) => (Some(dir), worktree),
+        None if worktree => (granted_workspace(app), true),
+        None => (None, false),
     };
     let (key, work) = match workspace {
-        Some(ws) => rt::open_session(&homes, launch, &ws, true)
+        Some(ws) => rt::open_session(&homes, launch, &ws, in_worktree)
             .map(|(k, w)| (k, Some(w)))
             .map_err(|f| revoke(describe_failure(&f)))?,
         None => rt::start_session(launch)
@@ -729,6 +856,38 @@ fn open_agent<R: tauri::Runtime>(
         rt::session(&key).map(|s| move |f| s.on_exit(f)),
         Box::new(move || p.revoke_session(&l)),
     )?;
+    // Before the session is reachable from the webview: its asks are judged read-only from the first.
+    if place.read_only {
+        remember_read_only(&key);
+    }
+    // The folder was resolved once, before the start. Placing the session resolved it again: if a
+    // component was swapped in between, or the grant was revoked meanwhile, the session is ended
+    // here, before any prompt can reach it.
+    if let Some(dir) = &task_dir {
+        let again = std::fs::canonicalize(dir).ok();
+        let regrant = grant_state(app).and_then(|st| {
+            task_folder(
+                &st,
+                &dir.display().to_string(),
+                !place.read_only,
+                now_secs(),
+            )
+        });
+        let inside = match work.as_ref() {
+            Some(WorkDir::Worktree(w)) => w.repo_root == *dir && w.path.starts_with(dir),
+            Some(WorkDir::Folder { path, .. }) => path.as_path() == dir.as_path(),
+            None => false,
+        };
+        if again.as_deref() != Some(dir.as_path()) || regrant.is_err() || !inside {
+            let _ = rt::end_session(&key);
+            forget(&key, Some(proxy.as_ref()));
+            return Err(format!(
+                "{} changed or lost its grant while Codex was starting; the session was ended{}",
+                dir.display(),
+                regrant.err().map(|e| format!(" ({e})")).unwrap_or_default()
+            ));
+        }
+    }
     opened().insert(
         key.clone(),
         Opened {
@@ -765,9 +924,13 @@ pub async fn agent_runtimes_list(app: tauri::AppHandle) -> Result<Vec<RuntimeInf
 /// with a bundled runtime from Core's launch table (`BUNDLED`). Blocks until the agent answered
 /// `initialize` and `session/new`. `systemPrompt` is Hermes's; goose and Codex keep their own.
 /// `tools` (Hermes only, ACP-061 A61-3b): the chat's tool list, offered as `chat__*` gateway tools.
+/// `folder` and `readOnly` (0.6.3, Hermes's `codex_task`): the session works in that folder, which
+/// must be inside the member's active folder grant (for writing too unless `readOnly`), and a
+/// read-only session launches at HIC-1 at most with every write ask refused by Core.
 /// Data source: the agent process's ACP stdio through Core's host, the model proxy, the grant store,
 /// and the chat's tool list from the webview (`annotatedAgentTools()`).
 #[tauri::command]
+#[allow(clippy::too_many_arguments)]
 pub async fn agent_session_new(
     app: tauri::AppHandle,
     runtime_id: String,
@@ -775,8 +938,14 @@ pub async fn agent_session_new(
     cloud: bool,
     worktree: bool,
     tools: Option<Value>,
+    folder: Option<String>,
+    read_only: Option<bool>,
 ) -> Result<SessionOpened, String> {
     acp_chat_on()?;
+    let place = Placement {
+        folder,
+        read_only: read_only.unwrap_or(false),
+    };
     crate::blocking::off_main(move || {
         open_agent(
             &app,
@@ -785,6 +954,7 @@ pub async fn agent_session_new(
             cloud,
             worktree,
             tools.as_ref(),
+            &place,
         )
     })
     .await
