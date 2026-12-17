@@ -53,4 +53,11 @@ card), since an ACP card no longer has one. The lead signs off on this.
 
 ## Daily log
 
-- 2026-12-17: AI-6 written; host runs below.
+- 2026-12-17: AI-6 written and opened as #1879 (label `seam`). Host 1: citrate-acp-host
+  permission_tests 9 passed (2 new), every host test file green; core `lanes::l1::acp_permission`
+  19 passed (3 new); wider core filter 540 passed; 5 of 5 Rust mutants killed; clippy clean on
+  both crates. Host 2: vitest 63 files / 542 tests, 5 of 5 TypeScript mutants killed, tsc clean.
+  Not run: a real agent exit with a parked card (the exit hook is wired, only `close_session` is
+  unit-tested); the OS notification on screen.
+- 2026-12-17: not started this session: AI-5, AI-7, AI-8, the #1872 follow-up, the sidecar half of
+  AI-6 (citrate-agent-runtime). Design notes in the lane handover (AUTONOMY-IMPL-2).
