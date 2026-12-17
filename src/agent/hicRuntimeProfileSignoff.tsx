@@ -33,6 +33,9 @@ export interface SignoffCopy {
 
 const NEVER = "It can never spend your SALT, sign anything, or change its own permissions.";
 
+/** goose's commands are not bound by NEVER on this version (review of #1875): only what Core itself keeps. */
+const GOOSE_NEVER = "Core never signs, spends or sends SALT for goose: those always ask you in Core.";
+
 /** The sign-off copy for a runtime this build offers a profile for, or the ask-each-time copy. */
 export function signoffCopy(runtimeId: string, offersAuto: boolean, label: string = runtimeId): SignoffCopy {
   if (!offersAuto) {
@@ -50,8 +53,8 @@ export function signoffCopy(runtimeId: string, offersAuto: boolean, label: strin
       return {
         title: "Set up Codex for coding in your repo",
         paragraphs: [
-          "Codex will work in a copy of the repo you pick. Inside that copy it can read, edit, run commands in its sandbox and make commits without asking you.",
-          "It asks you before it pushes code, opens a pull request, writes outside that copy, or reaches any website. Installing packages asks you on this version.",
+          "Codex will work in a copy of the repo you pick. Inside that copy it can read and edit files without asking you, and run commands that change nothing in its sandbox.",
+          "On this version, a command that changes files and every commit ask you first. It asks you before it pushes code, opens a pull request, writes outside that copy, or reaches any website. Installing packages asks you too.",
           NEVER,
           "You can stop Codex at any time from the HIC pill. Any change that gives Codex more freedom asks you to sign again.",
         ],
@@ -62,9 +65,10 @@ export function signoffCopy(runtimeId: string, offersAuto: boolean, label: strin
       return {
         title: "Set up goose for long tasks",
         paragraphs: [
-          "goose will work in the folder you pick. It can change files in that folder and run commands there without asking you each time.",
-          "On this version of Citrate Core, goose's commands are not run in a sandbox. A command it runs can reach anything your user account can, including the internet, and it can install packages. Only pick a folder you are comfortable with, and keep an eye on long runs.",
-          `It asks you before it writes outside the folder. ${NEVER}`,
+          "goose will work in the folder you pick. It can change files in that folder without asking you each time. Its file edits outside the folder ask you.",
+          "Its commands are different. On this version of Citrate Core, goose runs commands in that folder without asking you, and they are not run in a sandbox: a command can write, delete, install or connect anywhere your user account can, outside the folder too. Only pick a folder you are comfortable with, and keep an eye on long runs.",
+          "Core reads each command and asks you first when it recognises pushing code, opening a pull request, publishing, installing, sending to a chain or signing, using keys, connecting to another machine, uploading, or changing goose's or Core's settings. This check is best effort: a command can hide what it does, and then it runs without asking.",
+          GOOSE_NEVER,
           "Any change that gives goose more freedom asks you to sign again.",
         ],
         asksFolder: true,
@@ -74,8 +78,8 @@ export function signoffCopy(runtimeId: string, offersAuto: boolean, label: strin
       return {
         title: "Set up Hermes",
         paragraphs: [
-          "When Hermes runs over ACP, it can edit files and make local commits in the folder you pick without asking you each time.",
-          "It asks you before it runs commands, sends messages, writes to your connected apps, spends money, installs packages or pushes code. It can never sign anything.",
+          "When Hermes runs over ACP, it can edit files in the folder you pick without asking you each time.",
+          "On this version it asks you before every command, builds, tests and local commits included. It also asks before it sends messages, writes to your connected apps, spends money, installs packages or pushes code. It can never sign anything.",
           "Any change that gives Hermes more freedom asks you to sign again.",
         ],
         asksFolder: true,
@@ -197,7 +201,7 @@ export function RuntimeProfileSignoff({ runtimeId, onDone }: RuntimeProfileSigno
       ) : pending ? (
         <>
           <p ref={summary} tabIndex={-1} style={{ margin: 0, fontSize: 13 }}>
-            Version {pending.version}. Core will let {runtimeId} do this without asking you:
+            Version {pending.version}. What this profile does:
           </p>
           <ul data-testid="runtime-profile-changes" style={{ margin: 0, paddingLeft: 18, fontSize: 12.5 }}>
             {pending.changes.map((c, i) => (

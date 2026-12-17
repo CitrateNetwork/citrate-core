@@ -56,7 +56,13 @@ const confirmation = (runtimeId: string): ProfileConfirmation => ({
   version: 1,
   termsHash: "0xabc",
   widens: true,
-  changes: ["Files: the folder you pick", "Still asks you: pushing code, opening a pull request, signing, spending, keys"],
+  // Core's own lines (runtime_profile.rs `changes`) for the default Codex profile.
+  changes: [
+    "How it works: acts without asking inside these limits.",
+    "Folders: only the copy of the repo Core makes for each session.",
+    "Push and pull requests: asks before every push and pull request.",
+    "Always asks you: signing, spending or sending SALT, your keys, and any change to its own permissions.",
+  ],
   expiresAtMs: Date.now() + 120_000,
 });
 
@@ -104,7 +110,19 @@ describe("sign-off copy", () => {
     expect(signoffCopy("codex", true).title).toBe("Set up Codex for coding in your repo");
     expect(signoffCopy("codex", true).paragraphs.join(" ")).toMatch(/asks you before it pushes code, opens a pull request/);
     expect(signoffCopy("goose", true).title).toBe("Set up goose for long tasks");
-    expect(signoffCopy("goose", true).paragraphs.join(" ")).toMatch(/not run in a sandbox/);
+    // Review of #1875: only what this build keeps.
+    const goose = signoffCopy("goose", true).paragraphs.join(" ");
+    expect(goose).toMatch(/runs commands in that folder without asking you, and they are not run in a sandbox/);
+    expect(goose).toMatch(/outside the folder too/);
+    expect(goose).toMatch(/best effort/);
+    expect(goose).not.toMatch(/asks you before it writes outside the folder/i);
+    expect(goose).not.toMatch(/sign anything|change its own permissions/);
+    const codex = signoffCopy("codex", true).paragraphs.join(" ");
+    expect(codex).toMatch(/every commit ask you first/);
+    expect(codex).not.toMatch(/make commits without asking|run commands in its sandbox and/);
+    const hermes = signoffCopy("hermes", true).paragraphs.join(" ");
+    expect(hermes).toMatch(/asks you before every command, builds, tests and local commits included/);
+    expect(hermes).not.toMatch(/make local commits/);
     expect(signoffCopy("goose", true).asksFolder).toBe(true);
     expect(signoffCopy("hermes", true).title).toBe("Set up Hermes");
     expect(signoffCopy("gemini", false).paragraphs.join(" ")).toMatch(/asks you before each action/);
@@ -129,7 +147,11 @@ describe("the sign-off screen", () => {
     expect(document.body.textContent).toMatch(/Set up Codex for coding in your repo/);
     await click(button("Review and sign"));
     expect(prepare).toHaveBeenCalledWith(terms("codex"));
-    expect(q("runtime-profile-changes")?.textContent).toMatch(/Still asks you/);
+    // Core's list is shown as it is, under a heading that does not claim every line runs unasked.
+    expect(q("runtime-profile-changes")?.querySelectorAll("li")).toHaveLength(4);
+    expect(q("runtime-profile-changes")?.textContent).toContain("Always asks you: signing, spending or sending SALT");
+    expect(document.body.textContent).toMatch(/Version 1\. What this profile does:/);
+    expect(document.body.textContent).not.toMatch(/without asking you:/);
     // A confirm in the first moments (a held Enter, a double click) is ignored.
     await click(button("Sign and start"));
     expect(confirm).not.toHaveBeenCalled();
