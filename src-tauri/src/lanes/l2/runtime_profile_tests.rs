@@ -75,8 +75,16 @@ impl ChangeRecorder for Rec {
         crate::hic_records::validate(&ev)?;
         if let Some(s) = self.store.lock().unwrap().as_ref() {
             // The write lock is held by sign(); read the file the way a second process would.
-            let rt = ev.subject.split_whitespace().nth(2).unwrap_or("").to_string();
-            self.seen_in_force.lock().unwrap().push(current_unlocked(s, &rt));
+            let rt = ev
+                .subject
+                .split_whitespace()
+                .nth(2)
+                .unwrap_or("")
+                .to_string();
+            self.seen_in_force
+                .lock()
+                .unwrap()
+                .push(current_unlocked(s, &rt));
         }
         if self.fail {
             return Err("the outbox is full".into());
@@ -91,7 +99,7 @@ fn current_unlocked(s: &ProfileStore, rt: &str) -> ProfileRead {
     match s.load() {
         Err(e) => ProfileRead::Unreadable(e),
         Ok(doc) => match super::live(&doc, rt) {
-            Some(v) => ProfileRead::Signed(v.clone()),
+            Some(v) => ProfileRead::Signed(Box::new(v.clone())),
             None => ProfileRead::None,
         },
     }
@@ -125,8 +133,17 @@ fn every_default_profile_validates_and_keeps_push_asking() {
 fn codex_default_network_is_the_registries_not_github_com() {
     let t = default_terms("codex", &[]);
     assert_eq!(t.network.kind, NetworkKind::Allowlist);
-    assert!(!t.network.hosts.iter().any(|h| h == "github.com"), "{:?}", t.network.hosts);
-    for h in ["registry.npmjs.org", "crates.io", "pypi.org", "codeload.github.com"] {
+    assert!(
+        !t.network.hosts.iter().any(|h| h == "github.com"),
+        "{:?}",
+        t.network.hosts
+    );
+    for h in [
+        "registry.npmjs.org",
+        "crates.io",
+        "pypi.org",
+        "codeload.github.com",
+    ] {
         assert!(t.network.hosts.iter().any(|x| x == h), "{h}");
     }
     assert_eq!(t.folders.kind, FolderKind::SessionWorktree);
@@ -157,7 +174,10 @@ fn ask_each_time_carries_no_freedom() {
     assert!(validate(&t, &grants()).is_err());
     let mut t = ask_each_time("codex");
     t.profile_id = "coding-in-a-repo".into();
-    assert!(validate(&t, &grants()).is_err(), "an ask profile under the auto id");
+    assert!(
+        validate(&t, &grants()).is_err(),
+        "an ask profile under the auto id"
+    );
 }
 
 #[test]
@@ -172,7 +192,11 @@ fn folders_must_sit_inside_a_write_grant() {
         let t = default_terms("goose", &[root.to_string()]);
         assert!(validate(&t, &grants()).is_err(), "{why}: {root}");
     }
-    validate(&default_terms("goose", &[format!("{WORK}/report")]), &grants()).unwrap();
+    validate(
+        &default_terms("goose", &[format!("{WORK}/report")]),
+        &grants(),
+    )
+    .unwrap();
     let none = default_terms("goose", &[]);
     assert!(validate(&none, &grants()).unwrap_err().contains("folder"));
     let mut codex = default_terms("codex", &[]);
@@ -180,7 +204,9 @@ fn folders_must_sit_inside_a_write_grant() {
         kind: FolderKind::Granted,
         roots: vec![WORK.into()],
     };
-    assert!(validate(&codex, &grants()).unwrap_err().contains("copy of the repo"));
+    assert!(validate(&codex, &grants())
+        .unwrap_err()
+        .contains("copy of the repo"));
 }
 
 #[test]
@@ -190,13 +216,23 @@ fn network_and_install_fields_must_agree() {
         kind: NetworkKind::Open,
         hosts: vec!["pypi.org".into()],
     };
-    assert!(validate(&t, &grants()).is_err(), "hosts only with an allowlist");
+    assert!(
+        validate(&t, &grants()).is_err(),
+        "hosts only with an allowlist"
+    );
     t.network = Network {
         kind: NetworkKind::Allowlist,
         hosts: vec![],
     };
     assert!(validate(&t, &grants()).is_err(), "an empty allowlist");
-    for bad in ["*.npmjs.org", "localhost", "evil.com/path", "a..b.com", ".x.com", "x y.com"] {
+    for bad in [
+        "*.npmjs.org",
+        "localhost",
+        "evil.com/path",
+        "a..b.com",
+        ".x.com",
+        "x y.com",
+    ] {
         t.network = Network {
             kind: NetworkKind::Allowlist,
             hosts: vec![bad.into()],
@@ -205,10 +241,16 @@ fn network_and_install_fields_must_agree() {
     }
     let mut t = goose_terms();
     t.installs = Installs::AllowlistedRegistries;
-    assert!(validate(&t, &grants()).is_err(), "installs need the listed sites");
+    assert!(
+        validate(&t, &grants()).is_err(),
+        "installs need the listed sites"
+    );
     let mut t = goose_terms();
     t.still_asks = vec!["KeyOp".into()];
-    assert!(validate(&t, &grants()).is_err(), "the fixed list is not a member addition");
+    assert!(
+        validate(&t, &grants()).is_err(),
+        "the fixed list is not a member addition"
+    );
 }
 
 // Never in a profile: a value the harness would read as its own full-access mode, or a push that
@@ -224,11 +266,17 @@ fn the_wire_shape_has_no_full_access_or_push_value() {
     ] {
         let mut v = base.clone();
         v[field] = value.clone();
-        assert!(serde_json::from_value::<ProfileTerms>(v).is_err(), "{field}={value}");
+        assert!(
+            serde_json::from_value::<ProfileTerms>(v).is_err(),
+            "{field}={value}"
+        );
     }
     let mut v = base;
     v["approvalPolicy"] = serde_json::json!("never");
-    assert!(serde_json::from_value::<ProfileTerms>(v).is_err(), "unknown fields are refused");
+    assert!(
+        serde_json::from_value::<ProfileTerms>(v).is_err(),
+        "unknown fields are refused"
+    );
 }
 
 #[test]
@@ -237,7 +285,11 @@ fn the_terms_hash_is_canonical() {
     let mut b = a.clone();
     b.network.hosts.reverse();
     b.network.hosts.push("PyPI.org".into());
-    assert_eq!(a.hash().unwrap(), b.hash().unwrap(), "order, case and repeats do not count");
+    assert_eq!(
+        a.hash().unwrap(),
+        b.hash().unwrap(),
+        "order, case and repeats do not count"
+    );
     let mut c = a.clone();
     c.turn_limit = TurnLimit::Standard;
     assert_ne!(a.hash().unwrap(), c.hash().unwrap());
@@ -251,21 +303,30 @@ fn signing_records_first_then_stores_version_one() {
     let (s, _k) = store("sign");
     let rec = Rec::watching(&s);
     assert_eq!(s.current("goose"), ProfileRead::None);
-    let v = s.sign(&goose_terms(), None, &grants(), &who(), NOW, &rec).unwrap();
+    let v = s
+        .sign(&goose_terms(), None, &grants(), &who(), NOW, &rec)
+        .unwrap();
     assert_eq!(v.version, 1);
     assert_eq!(v.terms_hash, goose_terms().hash().unwrap());
     assert_eq!(v.signed_by, who().member);
     assert_eq!(v.device_id, who().device);
     assert_eq!(v.supersedes, None);
-    assert_eq!(s.current("goose"), ProfileRead::Signed(v.clone()));
+    assert_eq!(s.current("goose"), ProfileRead::Signed(Box::new(v.clone())));
     let seen = rec.seen_in_force.lock().unwrap().clone();
-    assert_eq!(seen, vec![ProfileRead::None], "not in force while its record is written");
+    assert_eq!(
+        seen,
+        vec![ProfileRead::None],
+        "not in force while its record is written"
+    );
     let ev = rec.events();
     assert_eq!(ev.len(), 1);
     assert_eq!(ev[0].kind, "hic.level_changed");
     assert_eq!(ev[0].decision, "approved");
     assert_eq!(ev[0].evidence[0].kind, "runtime_profile.signed");
-    assert_eq!(ev[0].evidence[0].digest.as_deref(), Some(v.terms_hash.as_str()));
+    assert_eq!(
+        ev[0].evidence[0].digest.as_deref(),
+        Some(v.terms_hash.as_str())
+    );
     assert!(ev[0].reason.contains(&who().member) && ev[0].reason.contains(&who().device));
 }
 
@@ -276,7 +337,9 @@ fn a_sign_off_whose_record_fails_does_not_take_effect() {
         fail: true,
         ..Rec::default()
     };
-    let e = s.sign(&goose_terms(), None, &grants(), &who(), NOW, &rec).unwrap_err();
+    let e = s
+        .sign(&goose_terms(), None, &grants(), &who(), NOW, &rec)
+        .unwrap_err();
     assert!(e.contains("could not be recorded"), "{e}");
     assert_eq!(s.current("goose"), ProfileRead::None);
     assert!(s.history("goose").unwrap().is_empty());
@@ -287,7 +350,9 @@ fn a_sign_off_whose_record_fails_does_not_take_effect() {
 fn a_new_version_links_to_the_one_it_replaces() {
     let (s, _k) = store("version2");
     let rec = Rec::default();
-    let v1 = s.sign(&goose_terms(), None, &grants(), &who(), NOW, &rec).unwrap();
+    let v1 = s
+        .sign(&goose_terms(), None, &grants(), &who(), NOW, &rec)
+        .unwrap();
     let mut wider = goose_terms();
     wider.installs = Installs::AllowlistedRegistries;
     wider.network = Network {
@@ -295,10 +360,19 @@ fn a_new_version_links_to_the_one_it_replaces() {
         hosts: vec!["pypi.org".into()],
     };
     // A sign-off prepared before v1 (base None) is refused: the member did not see v1.
-    let e = s.sign(&wider, None, &grants(), &who(), NOW + 1, &rec).unwrap_err();
+    let e = s
+        .sign(&wider, None, &grants(), &who(), NOW + 1, &rec)
+        .unwrap_err();
     assert!(e.contains("changed since"), "{e}");
     let v2 = s
-        .sign(&wider, Some(&v1.terms_hash), &grants(), &who(), NOW + 2, &rec)
+        .sign(
+            &wider,
+            Some(&v1.terms_hash),
+            &grants(),
+            &who(),
+            NOW + 2,
+            &rec,
+        )
         .unwrap();
     assert_eq!(v2.version, 2);
     assert_eq!(v2.supersedes.as_deref(), Some(v1.terms_hash.as_str()));
@@ -314,10 +388,14 @@ fn a_new_version_links_to_the_one_it_replaces() {
 fn a_damaged_or_replayed_file_holds_no_profile() {
     let (s, _k) = store("damaged");
     let rec = Rec::default();
-    let v1 = s.sign(&goose_terms(), None, &grants(), &who(), NOW, &rec).unwrap();
+    let v1 = s
+        .sign(&goose_terms(), None, &grants(), &who(), NOW, &rec)
+        .unwrap();
     let old = std::fs::read(s.file()).unwrap();
     // Edited outside the app: the seal does not verify.
-    let text = String::from_utf8(old.clone()).unwrap().replace("long-tasks", "long-taskz");
+    let text = String::from_utf8(old.clone())
+        .unwrap()
+        .replace("long-tasks", "long-taskz");
     std::fs::write(s.file(), text).unwrap();
     assert!(matches!(s.current("goose"), ProfileRead::Unreadable(_)));
     // An older sealed file put back after a newer save (a revoke) does not verify either.
@@ -327,9 +405,14 @@ fn a_damaged_or_replayed_file_holds_no_profile() {
     assert_eq!(s.current("goose"), ProfileRead::None);
     std::fs::write(s.file(), &old).unwrap();
     let r = s.current("goose");
-    assert!(matches!(&r, ProfileRead::Unreadable(e) if e.contains("not the latest")), "{r:?}");
+    assert!(
+        matches!(&r, ProfileRead::Unreadable(e) if e.contains("not the latest")),
+        "{r:?}"
+    );
     // Signing over a damaged file sets it aside and starts again from nothing.
-    let again = s.sign(&goose_terms(), None, &grants(), &who(), NOW + 2, &rec).unwrap();
+    let again = s
+        .sign(&goose_terms(), None, &grants(), &who(), NOW + 2, &rec)
+        .unwrap();
     assert_eq!(again.version, 1);
     assert_ne!(again.signed_at_ms, v1.signed_at_ms);
     let aside = std::fs::read_dir(s.file().parent().unwrap())
@@ -344,28 +427,63 @@ fn without_the_keyring_nothing_is_in_force_and_nothing_is_signed() {
     let dir = tmp("nokeyring");
     let good = Arc::new(MemKeyring::default());
     let s = ProfileStore::open(dir.clone(), good);
-    s.sign(&goose_terms(), None, &grants(), &who(), NOW, &Rec::default()).unwrap();
+    s.sign(
+        &goose_terms(),
+        None,
+        &grants(),
+        &who(),
+        NOW,
+        &Rec::default(),
+    )
+    .unwrap();
     let s2 = ProfileStore::open(dir, Arc::new(MemKeyring::failing()));
     assert!(matches!(s2.current("goose"), ProfileRead::Unreadable(_)));
     let e = s2
-        .sign(&goose_terms(), None, &grants(), &who(), NOW, &Rec::default())
+        .sign(
+            &goose_terms(),
+            None,
+            &grants(),
+            &who(),
+            NOW,
+            &Rec::default(),
+        )
         .unwrap_err();
     assert!(e.contains("keyring"), "{e}");
-    assert!(s2.file().exists(), "a file that only lacks its key is left in place");
+    assert!(
+        s2.file().exists(),
+        "a file that only lacks its key is left in place"
+    );
 }
 
 #[test]
 fn a_disk_that_refuses_the_write_signs_nothing() {
     let (s, _k) = store("diskfail");
     let s = s.with_write(|_, _| Err(std::io::Error::other("disk full")));
-    assert!(s.sign(&goose_terms(), None, &grants(), &who(), NOW, &Rec::default()).is_err());
+    assert!(s
+        .sign(
+            &goose_terms(),
+            None,
+            &grants(),
+            &who(),
+            NOW,
+            &Rec::default()
+        )
+        .is_err());
     assert_eq!(s.current("goose"), ProfileRead::None);
 }
 
 #[test]
 fn revoke_is_immediate_and_never_refused_for_its_record() {
     let (s, _k) = store("revoke");
-    s.sign(&goose_terms(), None, &grants(), &who(), NOW, &Rec::default()).unwrap();
+    s.sign(
+        &goose_terms(),
+        None,
+        &grants(),
+        &who(),
+        NOW,
+        &Rec::default(),
+    )
+    .unwrap();
     let failing = Rec {
         fail: true,
         ..Rec::default()
@@ -373,7 +491,11 @@ fn revoke_is_immediate_and_never_refused_for_its_record() {
     let note = s.revoke("goose", &who(), NOW + 1, &failing).unwrap();
     assert!(note.is_some(), "the record failure is reported");
     assert_eq!(s.current("goose"), ProfileRead::None);
-    assert_eq!(s.revoke("goose", &who(), NOW + 2, &failing).unwrap(), None, "twice is a no-op");
+    assert_eq!(
+        s.revoke("goose", &who(), NOW + 2, &failing).unwrap(),
+        None,
+        "twice is a no-op"
+    );
 }
 
 #[test]
@@ -400,7 +522,9 @@ fn prepare_and_confirm_are_one_shot_and_expire() {
     discard(&c.id);
     assert!(confirm(&s, &c.id, &grants(), &who(), NOW + 1, &rec).is_err());
     // The same settings again are not a new version.
-    assert!(prepare(&s, &goose_terms(), &grants(), NOW).unwrap_err().contains("already"));
+    assert!(prepare(&s, &goose_terms(), &grants(), NOW)
+        .unwrap_err()
+        .contains("already"));
 }
 
 #[test]
@@ -429,9 +553,18 @@ fn the_change_screen_says_before_and_now_and_flags_widening() {
     after.installs = Installs::Ask;
     let (lines, widens) = changes(Some(&before), &after);
     assert!(widens);
-    let net = lines.iter().find(|l| l.starts_with("Internet")).expect("internet line");
-    assert!(net.contains("Before: listed sites only") && net.contains("Now: any website"), "{net}");
-    assert!(!lines.iter().any(|l| l.starts_with("Commands")), "unchanged fields are not listed: {lines:?}");
+    let net = lines
+        .iter()
+        .find(|l| l.starts_with("Internet"))
+        .expect("internet line");
+    assert!(
+        net.contains("Before: listed sites only") && net.contains("Now: any website"),
+        "{net}"
+    );
+    assert!(
+        !lines.iter().any(|l| l.starts_with("Commands")),
+        "unchanged fields are not listed: {lines:?}"
+    );
     let (_, narrows) = changes(Some(&after), &before);
     assert!(narrows, "allowlist with installs is wider on installs");
     let mut narrower = after.clone();
@@ -439,10 +572,15 @@ fn the_change_screen_says_before_and_now_and_flags_widening() {
     let (_, w) = changes(Some(&after), &narrower);
     assert!(!w, "turning the network off only narrows");
     for l in lines.iter().chain(changes(None, &goose_terms()).0.iter()) {
-        assert!(!l.contains('\u{2014}') && !l.contains('\u{2013}'), "no dashes in copy: {l}");
+        assert!(
+            !l.contains('\u{2014}') && !l.contains('\u{2013}'),
+            "no dashes in copy: {l}"
+        );
     }
     let (first, _) = changes(None, &goose_terms());
-    assert!(first.iter().any(|l| l.contains("signing, spending or sending SALT, your keys")));
+    assert!(first
+        .iter()
+        .any(|l| l.contains("signing, spending or sending SALT, your keys")));
 }
 
 #[test]
