@@ -850,3 +850,18 @@ pr-1879 src-tauri/src/lanes/l1/acp_chat.rs
 pr-1879 src/agent/sessions/inboxSource.ts
 pr-1879 src/agent/sessions/inboxSource.test.ts
 pr-1879 docs/adr/ADR-2026-12-17-agent-sessions-inbox-source-superseded.md
+
+# 0.6.3 AI-6 notify half: the Hermes sidecar's waiting cards per session reach the inbox (hermes-cards
+# source, hermes_sessions_waiting). Keyed to #1882 (no-lane branch).
+pr-1882 src-tauri/permissions/l1-commands.toml
+pr-1882 src-tauri/src/commands/l1.rs
+pr-1882 src-tauri/src/lanes/l1/hermes_waiting.rs
+pr-1882 src-tauri/src/lanes/l1/hermes_waiting_tests.rs
+pr-1882 src-tauri/src/lanes/l1/mod.rs
+pr-1882 src/bridge/lanes/l1.ts
+pr-1882 src/bridge/sim/l1.ts
+pr-1882 src/bridge/tauri/l1.ts
+pr-1882 src/notify/hermesCardsSource.test.ts
+pr-1882 src/notify/inboxSlice.ts
+pr-1882 src/notify/sources/hermesCards.ts
+pr-1882 src/notify/sources/index.ts
