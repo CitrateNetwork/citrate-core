@@ -22,6 +22,7 @@
 // =====================================================================
 import type { AgentPermissionAsk, ChatProvider, SendOpts, ToolCall, ToolCallMeta, TurnActivityEvent } from "./harness";
 import { TurnStopped } from "./harness";
+import { runtimeProfileGate } from "./hicRuntimeProfileGate";
 
 /** One session event as core reports it (bridge `AcpSessionEvent`). */
 export interface AcpEvent {
@@ -72,6 +73,11 @@ export interface AcpProviderOptions {
    *  `chat__*` tools of core's MCP gateway; each call comes back as a `core_tool_call` event and
    *  runs through `callbacks.onToolCall`, as the HTTP chat's core-hosted calls do. */
   tools?: () => unknown[];
+  /** 0.6.3 (AI-3): waits, before the session starts, for the member's first-use answer on the
+   *  runtime's permission profile (default: `runtimeProfileGate`, which shows the sign-off only
+   *  when the chat's HIC control is mounted). Its answer is core's to apply; the session starts
+   *  either way. */
+  profileGate?: (runtimeId: string) => Promise<unknown>;
 }
 
 /** Posted back when the member stopped the turn before a chat tool ran. */
@@ -186,8 +192,13 @@ export function createAcpProvider(api: AcpSessionApi, opts: AcpProviderOptions):
   const ensureSession = (): Promise<string> => {
     if (sessionId) return Promise.resolve(sessionId);
     if (!opening) {
-      opening = api
-        .sessionNew(opts.runtimeId, opts.systemPrompt(), opts.cloud, opts.worktree, opts.tools ? opts.tools() : null)
+      const gate = opts.profileGate ?? runtimeProfileGate;
+      opening = gate(opts.runtimeId)
+        .catch(() => undefined)
+        .then(() => {
+          if (closed) throw new TurnStopped();
+          return api.sessionNew(opts.runtimeId, opts.systemPrompt(), opts.cloud, opts.worktree, opts.tools ? opts.tools() : null);
+        })
         .then((o) => {
           // 0.6.2 (A-04): released while core was still starting the agent. The session that just
           // opened is closed, not kept: nothing would ever close it otherwise.
