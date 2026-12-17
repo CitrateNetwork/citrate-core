@@ -1181,8 +1181,7 @@ pub fn session_envelope(
     use super::hic::envelope::{Envelope, TaintRule, MAX_ENVELOPE_MS};
     let t = &v.terms;
     // Review of #1878: the loaded terms are checked again against what this build would sign.
-    if t.mode != ProfileMode::AutoSafe || v.revoked_at_ms.is_some() || validate_shape(t).is_err()
-    {
+    if t.mode != ProfileMode::AutoSafe || v.revoked_at_ms.is_some() || validate_shape(t).is_err() {
         return None;
     }
     let roots: Vec<PathBuf> = match t.folders.kind {
@@ -1194,7 +1193,11 @@ pub fn session_envelope(
             .roots
             .iter()
             .map(PathBuf::from)
-            .filter(|r| grants.iter().any(|g| g.write && is_inside(&g.root, r, false)))
+            .filter(|r| {
+                grants
+                    .iter()
+                    .any(|g| g.write && is_inside(&g.root, r, false))
+            })
             .collect(),
         FolderKind::None => return None,
     };

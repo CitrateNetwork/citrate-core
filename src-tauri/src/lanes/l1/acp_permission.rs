@@ -241,11 +241,17 @@ pub fn goose_command_escalation(command: &str) -> Option<ActionClass> {
         found.push(ActionClass::KeyOp);
     }
     for segment in command.split(|c: char| {
-        matches!(c, '\n' | '\r' | ';' | '&' | '|' | '(' | ')' | '`' | '{' | '}' | '$' | '<' | '>')
+        matches!(
+            c,
+            '\n' | '\r' | ';' | '&' | '|' | '(' | ')' | '`' | '{' | '}' | '$' | '<' | '>'
+        )
     }) {
         let words: Vec<String> = segment
             .split_whitespace()
-            .map(|w| w.trim_matches(|c| matches!(c, '\'' | '"' | '\\')).to_string())
+            .map(|w| {
+                w.trim_matches(|c| matches!(c, '\'' | '"' | '\\'))
+                    .to_string()
+            })
             .filter(|w| !w.is_empty())
             .collect();
         for (i, w) in words.iter().enumerate() {
@@ -330,7 +336,9 @@ fn command_class(prog: &str, args: &[String]) -> Option<ActionClass> {
             .map(String::as_str)
     };
     match prog {
-        "git" if has("push") || has("send-email") || has("request-pull") => Some(ActionClass::GitPush),
+        "git" if has("push") || has("send-email") || has("request-pull") => {
+            Some(ActionClass::GitPush)
+        }
         "gh" => match (sub(0), sub(1)) {
             (Some("auth" | "secret" | "ssh-key" | "gpg-key"), _) => Some(ActionClass::KeyOp),
             (Some("api"), _) => Some(ActionClass::GitPush),
@@ -339,9 +347,10 @@ fn command_class(prog: &str, args: &[String]) -> Option<ActionClass> {
             (None, _) => None,
         },
         "npm" | "pnpm" | "yarn" | "bun" => match sub(0) {
-            Some("publish" | "unpublish" | "deprecate" | "dist-tag" | "owner" | "token" | "login" | "adduser") => {
-                Some(ActionClass::GitPush)
-            }
+            Some(
+                "publish" | "unpublish" | "deprecate" | "dist-tag" | "owner" | "token" | "login"
+                | "adduser",
+            ) => Some(ActionClass::GitPush),
             Some("install" | "i" | "add" | "ci" | "dlx" | "x" | "exec" | "create" | "init") => {
                 Some(ActionClass::PackageInstall)
             }
@@ -368,25 +377,38 @@ fn command_class(prog: &str, args: &[String]) -> Option<ActionClass> {
             Some("send" | "publish" | "mktx" | "wallet") => Some(ActionClass::ChainTxPropose),
             _ => None,
         },
-        "forge" if sub(0) == Some("create") || has("--broadcast") => Some(ActionClass::ChainTxPropose),
+        "forge" if sub(0) == Some("create") || has("--broadcast") => {
+            Some(ActionClass::ChainTxPropose)
+        }
         p if p.starts_with("citrate")
-            && lower
-                .iter()
-                .any(|a| matches!(a.as_str(), "send" | "transfer" | "deploy" | "sign" | "stake" | "tx")) =>
+            && lower.iter().any(|a| {
+                matches!(
+                    a.as_str(),
+                    "send" | "transfer" | "deploy" | "sign" | "stake" | "tx"
+                )
+            }) =>
         {
             Some(ActionClass::ChainTxPropose)
         }
-        "security" | "op" | "pass" | "gopass" | "secret-tool" | "keyctl" | "ssh-add" | "ssh-keygen"
-        | "gpg" | "gpg2" | "bw" | "lpass" | "vault" | "age-keygen" => Some(ActionClass::KeyOp),
+        "security" | "op" | "pass" | "gopass" | "secret-tool" | "keyctl" | "ssh-add"
+        | "ssh-keygen" | "gpg" | "gpg2" | "bw" | "lpass" | "vault" | "age-keygen" => {
+            Some(ActionClass::KeyOp)
+        }
         "ssh" | "scp" | "sftp" | "mosh" | "telnet" | "nc" | "ncat" | "netcat" | "socat" | "ftp"
         | "lftp" | "mail" | "mailx" | "sendmail" | "mutt" | "msmtp" => Some(ActionClass::NetEgress),
         "rsync" if args.iter().any(|a| remote_spec(a)) => Some(ActionClass::NetEgress),
         "curl" if curl_sends(args) => Some(ActionClass::NetEgress),
         "wget"
             if lower.iter().any(|a| {
-                ["--post-data", "--post-file", "--method", "--body-data", "--body-file"]
-                    .iter()
-                    .any(|f| a.starts_with(f))
+                [
+                    "--post-data",
+                    "--post-file",
+                    "--method",
+                    "--body-data",
+                    "--body-file",
+                ]
+                .iter()
+                .any(|f| a.starts_with(f))
             }) =>
         {
             Some(ActionClass::NetEgress)
@@ -408,7 +430,8 @@ fn remote_spec(a: &str) -> bool {
         || (!a.starts_with('-')
             && !a.starts_with('/')
             && !a.starts_with('.')
-            && a.split_once(':').is_some_and(|(h, _)| !h.is_empty() && !h.contains('/')))
+            && a.split_once(':')
+                .is_some_and(|(h, _)| !h.is_empty() && !h.contains('/')))
 }
 
 /// Whether curl's flags send data (a body, a form, a file, or a method other than GET or HEAD),
@@ -508,11 +531,7 @@ pub fn requests(ask: &PermissionAsk, key: &str, facts: &SessionFacts) -> Vec<Act
 
 /// Each request's decision, in order. Stops after an escalated goose command's first request when
 /// it does not allow, so nothing is recorded as allowed for a command the member must decide.
-pub fn decide_in_order(
-    engine: &HicEngine,
-    reqs: &[ActionRequest],
-    now_ms: u64,
-) -> Vec<Decision> {
+pub fn decide_in_order(engine: &HicEngine, reqs: &[ActionRequest], now_ms: u64) -> Vec<Decision> {
     let gated = reqs.len() == 2
         && reqs[0].harness == Harness::Goose
         && reqs[1].class == ActionClass::ShellExec

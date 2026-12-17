@@ -822,7 +822,10 @@ mod profiles {
         assert!(is_card(&g.policy.answer(&s)));
         // A goose command in its folder that sends to a chain is still the member's (the ask as
         // goose 1.63.0 builds it).
-        let s = goose_real_ask("shell", json!({"command": "cast send 0xabc 'f()' --rpc-url x"}));
+        let s = goose_real_ask(
+            "shell",
+            json!({"command": "cast send 0xabc 'f()' --rpc-url x"}),
+        );
         assert!(is_card(&g.policy.answer(&s)));
         assert!(g
             .policy
@@ -958,7 +961,10 @@ mod profiles {
             "tree only reads"
         );
         assert_eq!(
-            place("developer: read image \u{b7} a.png", json!({"path": "a.png"})),
+            place(
+                "developer: read image \u{b7} a.png",
+                json!({"path": "a.png"})
+            ),
             None,
             "read_image may reach the network: not placed"
         );
@@ -992,9 +998,13 @@ mod profiles {
     fn goose_title(tool: &str, args: &serde_json::Value) -> String {
         let base = format!("developer: {}", tool.replace('_', " "));
         let keys: &[&str] = if tool == "shell" {
-            &["command", "path", "file", "query", "url", "uri", "name", "pattern", "source"]
+            &[
+                "command", "path", "file", "query", "url", "uri", "name", "pattern", "source",
+            ]
         } else {
-            &["path", "file", "command", "query", "url", "uri", "name", "pattern", "source"]
+            &[
+                "path", "file", "command", "query", "url", "uri", "name", "pattern", "source",
+            ]
         };
         let detail = keys.iter().find_map(|k| {
             let v = args.get(*k)?;
@@ -1081,10 +1091,16 @@ mod profiles {
             assert_eq!(profile_allows(&g), before, "{cmd:?}: nothing recorded as allowed");
         }
         // A chain sender is the signature ceremony's.
-        let cards = g.policy.cards.list(T0);
-        assert!(cards
-            .iter()
-            .any(|c| c.route == "ceremony" && c.summary.contains("cast send")));
+        let mut c = fx("cmd-cast", "goose", true, None, None);
+        c.policy.sessions = Box::new(At(Some(c.root.clone())));
+        let a = c.policy.answer(&goose_real_ask(
+            "shell",
+            json!({"command": "cast send 0xabc 'f()' --rpc-url x"}),
+        ));
+        assert!(is_card(&a));
+        let cards = c.policy.cards.list(T0);
+        assert_eq!(cards.len(), 1);
+        assert_eq!(cards[0].route, "ceremony", "{:?}", cards[0]);
     }
 
     #[test]
@@ -1102,7 +1118,9 @@ mod profiles {
             "ls -la && cat README.md",
             "python3 -m pytest -q",
         ] {
-            let a = g.policy.answer(&goose_real_ask("shell", json!({"command": cmd})));
+            let a = g
+                .policy
+                .answer(&goose_real_ask("shell", json!({"command": cmd})));
             assert!(is_now_allow(&a), "{cmd:?} runs in its folder (D14)");
         }
     }
@@ -1191,7 +1209,12 @@ mod profiles {
         g.policy.sessions = Box::new(At(Some(g.root.clone())));
         let outside = worktree("ai4-lnk-outside");
         std::os::unix::fs::symlink(&outside, g.root.join("link")).expect("link");
-        let target = g.root.join("link").join("new").join("deeper").join("file.md");
+        let target = g
+            .root
+            .join("link")
+            .join("new")
+            .join("deeper")
+            .join("file.md");
         assert_eq!(
             canonical_location(&target.to_string_lossy()),
             outside.join("new").join("deeper").join("file.md")
@@ -1221,10 +1244,15 @@ mod profiles {
         // A link that stays inside the folder is still the folder.
         std::fs::create_dir_all(wt.join("src")).expect("src");
         std::os::unix::fs::symlink(wt.join("src"), wt.join("alias")).expect("link");
-        let a = c
-            .policy
-            .answer(&ask("edit", "edit", &[&wt.join("alias").join("new").join("a.rs")]));
-        assert!(is_now_allow(&a), "inside the worktree through an inner link");
+        let a = c.policy.answer(&ask(
+            "edit",
+            "edit",
+            &[&wt.join("alias").join("new").join("a.rs")],
+        ));
+        assert!(
+            is_now_allow(&a),
+            "inside the worktree through an inner link"
+        );
     }
 
     #[cfg(unix)]
@@ -1244,9 +1272,10 @@ mod profiles {
             .answer(&goose_real_ask("write", json!({"path": p, "content": "x"})));
         assert!(!is_now_allow(&a), "a write through a dangling link");
         let climb = format!("{}/new/../../x.md", g.root.display());
-        let a = g
-            .policy
-            .answer(&goose_real_ask("write", json!({"path": climb, "content": "x"})));
+        let a = g.policy.answer(&goose_real_ask(
+            "write",
+            json!({"path": climb, "content": "x"}),
+        ));
         assert!(!is_now_allow(&a), "a path that climbs");
         assert_eq!(profile_allows(&g), 0);
     }
@@ -1263,10 +1292,11 @@ mod profiles {
         }]));
         let g2 = granted.clone();
         let bases = Bases::default();
-        let source = ProfileSource::new(Box::new(StoreAt(levels.clone(), None)), levels, move || {
-            p2.clone()
-        })
-        .with_grants(move |_| Ok(g2.lock().expect("grants").clone()));
+        let source =
+            ProfileSource::new(Box::new(StoreAt(levels.clone(), None)), levels, move || {
+                p2.clone()
+            })
+            .with_grants(move |_| Ok(g2.lock().expect("grants").clone()));
         let policy = HicPermissionPolicy {
             engine: HicEngine::new(Box::new(source), Box::new(bases)),
             sessions: Box::new(At(None)),

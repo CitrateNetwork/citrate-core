@@ -782,7 +782,10 @@ fn a_profile_envelope_holds_only_undoable_local_effects() {
 fn ask_each_time_a_revoked_profile_or_no_folder_gives_no_envelope() {
     let wt = PathBuf::from("/home/m/.citrate/wt/s1");
     let ask = version_of(ask_each_time("goose"));
-    assert_eq!(session_envelope(&ask, "goose:s1", Some(&wt), &grants(), 0, NOW), None);
+    assert_eq!(
+        session_envelope(&ask, "goose:s1", Some(&wt), &grants(), 0, NOW),
+        None
+    );
     let mut revoked = version_of(goose_terms());
     revoked.revoked_at_ms = Some(NOW);
     assert_eq!(
@@ -791,7 +794,10 @@ fn ask_each_time_a_revoked_profile_or_no_folder_gives_no_envelope() {
     );
     let mut relative = version_of(goose_terms());
     relative.terms.folders.roots = vec!["Work".into()];
-    assert_eq!(session_envelope(&relative, "goose:s1", None, &grants(), 0, NOW), None);
+    assert_eq!(
+        session_envelope(&relative, "goose:s1", None, &grants(), 0, NOW),
+        None
+    );
 }
 
 #[test]
@@ -892,7 +898,10 @@ fn a_profile_envelope_holds_only_folders_still_granted() {
         root: PathBuf::from(WORK),
         write: false,
     }];
-    assert_eq!(session_envelope(&goose, "goose:s1", None, &read_only, 0, NOW), None);
+    assert_eq!(
+        session_envelope(&goose, "goose:s1", None, &read_only, 0, NOW),
+        None
+    );
     let mut two = goose_terms();
     two.folders.roots = vec![WORK.to_string(), "/home/m/Other".to_string()];
     let v = version_of_with(two, &[WORK, "/home/m/Other"]);
@@ -901,7 +910,10 @@ fn a_profile_envelope_holds_only_folders_still_granted() {
     // Terms this build would not sign give nothing, whatever was saved.
     let mut forged = version_of(default_terms("hermes", &[WORK.to_string()]));
     forged.terms.commands = Commands::AnyInFolder;
-    assert_eq!(session_envelope(&forged, "hermes:s1", None, &grants(), 0, NOW), None);
+    assert_eq!(
+        session_envelope(&forged, "hermes:s1", None, &grants(), 0, NOW),
+        None
+    );
 }
 
 fn version_of_with(terms: ProfileTerms, roots: &[&str]) -> ProfileVersion {
@@ -927,7 +939,14 @@ fn the_profile_source_reads_grants_each_time_and_pins_the_ceiling() {
     let levels = LevelStore::new(tmp("pin-levels"));
     let (profiles, _) = store("pin");
     profiles
-        .sign_off(&goose_terms(), None, &grants(), &who(), NOW, &Rec::default())
+        .sign_off(
+            &goose_terms(),
+            None,
+            &grants(),
+            &who(),
+            NOW,
+            &Rec::default(),
+        )
         .expect("signed");
     let granted = Arc::new(Mutex::new(Ok::<_, String>(grants())));
     let g2 = granted.clone();
@@ -936,15 +955,30 @@ fn the_profile_source_reads_grants_each_time_and_pins_the_ceiling() {
         .with_grants(move |_| g2.lock().unwrap().clone());
     let first = src.policy("goose:s1", NOW).envelope.expect("envelope");
     assert_eq!(first.expires_at_ms, NOW + MAX_ENVELOPE_MS);
-    let later = src.policy("goose:s1", NOW + 60_000).envelope.expect("envelope");
-    assert_eq!(later.expires_at_ms, NOW + MAX_ENVELOPE_MS, "pinned to the first use");
+    let later = src
+        .policy("goose:s1", NOW + 60_000)
+        .envelope
+        .expect("envelope");
+    assert_eq!(
+        later.expires_at_ms,
+        NOW + MAX_ENVELOPE_MS,
+        "pinned to the first use"
+    );
     *granted.lock().unwrap() = Ok(vec![]);
-    assert!(src.policy("goose:s1", NOW + 1).envelope.is_none(), "grant revoked");
+    assert!(
+        src.policy("goose:s1", NOW + 1).envelope.is_none(),
+        "grant revoked"
+    );
     *granted.lock().unwrap() = Err("unreadable".into());
-    assert!(src.policy("goose:s1", NOW + 2).envelope.is_none(), "grants unreadable");
+    assert!(
+        src.policy("goose:s1", NOW + 2).envelope.is_none(),
+        "grants unreadable"
+    );
     // With no grant reader at all, a profile with folders gives nothing.
     let p3 = profiles.clone();
     let bare_levels = LevelStore::new(tmp("pin-levels-2"));
-    let bare = ProfileSource::new(Box::new(bare_levels.clone()), bare_levels, move || p3.clone());
+    let bare = ProfileSource::new(Box::new(bare_levels.clone()), bare_levels, move || {
+        p3.clone()
+    });
     assert!(bare.policy("goose:s1", NOW).envelope.is_none());
 }
