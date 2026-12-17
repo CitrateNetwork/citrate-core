@@ -592,3 +592,111 @@ fn a_forced_card_is_planned_from_the_matrix_alone_with_no_allow_record_and_no_en
     // member's answer is what the gateway's audit log records.
     assert_eq!(uses.load(std::sync::atomic::Ordering::SeqCst), 0);
 }
+
+// --- 0.6.3 (HERMES-CODEX): a read-only task is default deny. ---
+
+fn read_only_fixture(name: &str) -> (Fixture, PathBuf) {
+    let wt = worktree(name);
+    // The widest level, in a sandbox, inside the worktree: the engine would allow or ask; the
+    // read-only gate must answer first.
+    let f = fixture(HicLevel::Sandboxed, Some(wt.clone()), true);
+    super::super::acp_chat::remember_read_only("ro-codex:s1");
+    (f, wt)
+}
+
+/// An ask of the read-only test session (its own key, so no other test's session is read-only).
+fn ro_ask(kind: &str, title: &str, locations: &[&Path]) -> PermissionAsk {
+    let mut a = ask(kind, title, locations);
+    a.runtime_id = "ro-codex".into();
+    a
+}
+
+fn refused_read_only(a: &Answer) -> bool {
+    matches!(a, Answer::Now(Verdict::Deny(m)) if m.contains("read-only"))
+}
+
+#[test]
+fn a_read_only_task_refuses_every_ask_that_is_not_a_read_before_any_card() {
+    let (f, wt) = read_only_fixture("ro-deny");
+    let file = wt.join("a.rs");
+    for kind in [
+        "edit",
+        "Edit",
+        "EXECUTE",
+        "delete",
+        "move",
+        "fetch",
+        "Fetch",
+        "other",
+        "switch_mode",
+        "made-up",
+        "",
+    ] {
+        let a = f.policy.answer(&ro_ask(kind, "work", &[&file]));
+        assert!(
+            refused_read_only(&a),
+            "{kind:?}: refused by the read-only gate"
+        );
+    }
+    // No kind at all.
+    let mut none = ro_ask("read", "work", &[&file]);
+    none.tool_kind = None;
+    assert!(refused_read_only(&f.policy.answer(&none)), "no kind");
+    // A read whose title names a signing call is not a read.
+    let a = f
+        .policy
+        .answer(&ro_ask("read", "eth_sendTransaction to 0xabc", &[&file]));
+    assert!(refused_read_only(&a), "a signing title");
+    assert!(
+        f.opened.0.lock().expect("opened").is_empty(),
+        "no card opened"
+    );
+    assert!(f.cards.list(T0).is_empty(), "no card listed");
+    assert!(
+        f.records.0.lock().expect("records").is_empty(),
+        "no allow recorded"
+    );
+}
+
+#[test]
+fn a_read_only_task_passes_plain_reads_in_any_case_to_the_engine() {
+    let (f, wt) = read_only_fixture("ro-read");
+    let file = wt.join("a.rs");
+    for kind in ["read", "Read", "SEARCH", "think", " search "] {
+        let a = f.policy.answer(&ro_ask(kind, "look", &[&file]));
+        assert!(!refused_read_only(&a), "{kind:?} goes to the HIC engine");
+    }
+}
+
+#[test]
+fn read_only_refusal_follows_class_of_with_the_kind_in_lower_case() {
+    for kind in ["read", "READ", "Search", "think"] {
+        assert_eq!(read_only_refusal(&ask(kind, "plain", &[])), None, "{kind}");
+    }
+    for kind in [
+        "edit",
+        "Move",
+        "delete",
+        "execute",
+        "fetch",
+        "other",
+        "switch_mode",
+        "x",
+    ] {
+        assert!(
+            read_only_refusal(&ask(kind, "plain", &[])).is_some(),
+            "{kind}"
+        );
+    }
+}
+
+#[test]
+fn a_session_that_is_not_read_only_still_asks_as_before() {
+    let wt = worktree("rw");
+    let f = fixture(HicLevel::ApproveEach, Some(wt.clone()), true);
+    let mut a = ask("fetch", "work", &[&wt.join("a")]);
+    a.session_id = "s1".into();
+    a.runtime_id = "goose".into();
+    // goose:s1 was never marked read-only: HIC-1 opens a card.
+    assert!(matches!(f.policy.answer(&a), Answer::Parked { .. }));
+}

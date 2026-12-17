@@ -398,9 +398,18 @@ pub fn harness_policy(
 /// hosted web search tool off (Core's proxy carries function tools only and refuses a request
 /// that holds a hosted one), its analytics off (VET-AGT-2026-12-12-codex), and, with a route, the
 /// Core proxy as its model provider (the route token named by `env_key`, never written).
+///
+/// 0.6.3 (HERMES-CODEX): with a route on Core's local model, `context_window` is the running
+/// llama-server's `--ctx-size` (`serve::ServeState::ctx_size`), written as Codex's
+/// `model_context_window` (a top-level `ConfigToml` key in codex-rs 0.177.3,
+/// `config/src/config_toml.rs`; applied by `models-manager` `with_config_overrides`), so Codex
+/// plans and compacts for the window the server really has instead of its 272k fallback. Codex
+/// 0.177.3 has no max-output key, and this key does not change its "Model metadata ... not found"
+/// warning (that one depends only on the slug being in Codex's own catalog).
 fn codex_config(
     route: Option<&Route<'_>>,
     policy: &crate::lanes::l2::hic::harness_map::HarnessLaunchPolicy,
+    context_window: Option<u32>,
 ) -> String {
     let mut out = String::from(
         "# Written by Citrate Core at every launch: Codex's HIC policy and its model route.\n",
@@ -410,6 +419,9 @@ fn codex_config(
             "model = {}\nmodel_provider = \"citrate\"\n",
             toml_str(r.model)
         ));
+        if let Some(n) = context_window.filter(|n| *n > 0) {
+            out.push_str(&format!("model_context_window = {n}\n"));
+        }
     }
     for (k, v) in &policy.config_overrides {
         out.push_str(&format!("{k} = {}\n", toml_str(v)));
@@ -517,10 +529,49 @@ pub fn prepare_launch_at(
     route: Option<Route<'_>>,
     level: crate::lanes::l2::hic::level::HicLevel,
 ) -> Result<Launch, String> {
+    prepare_launch_tuned(
+        homes, id, installed, lock_json, inherited, route, level, None,
+    )
+}
+
+/// 0.6.3 (HERMES-CODEX): a read-only task never launches wider than HIC-1 (Codex's read-only
+/// cell). Observe stays Observe and a quarantined level stays refused; only a wider level narrows.
+pub fn read_only_level(
+    level: crate::lanes::l2::hic::level::HicLevel,
+) -> crate::lanes::l2::hic::level::HicLevel {
+    use crate::lanes::l2::hic::level::HicLevel;
+    match level {
+        HicLevel::Envelope | HicLevel::Sandboxed => HicLevel::ApproveEach,
+        other => other,
+    }
+}
+
+/// [`prepare_launch_at`] with Codex's real context window on Core's local model
+/// (`codex_context_window`, [`codex_config`]); `None` writes no window.
+#[allow(clippy::too_many_arguments)]
+pub fn prepare_launch_tuned(
+    homes: &AgentHomes,
+    id: &str,
+    installed: &Installed,
+    lock_json: &str,
+    inherited: impl Iterator<Item = (String, String)>,
+    route: Option<Route<'_>>,
+    level: crate::lanes::l2::hic::level::HicLevel,
+    codex_context_window: Option<u32>,
+) -> Result<Launch, String> {
     if route.is_some() {
         check_route_served(id)?;
     }
-    prepare_launch_unchecked_at(homes, id, installed, lock_json, inherited, route, level)
+    prepare_launch_unchecked_at(
+        homes,
+        id,
+        installed,
+        lock_json,
+        inherited,
+        route,
+        level,
+        codex_context_window,
+    )
 }
 
 /// [`prepare_launch`] without the served-path check: the wiring itself, for its tests and the
@@ -541,9 +592,11 @@ fn prepare_launch_unchecked(
         inherited,
         route,
         crate::lanes::l2::hic::level::HicLevel::ApproveEach,
+        None,
     )
 }
 
+#[allow(clippy::too_many_arguments)]
 fn prepare_launch_unchecked_at(
     homes: &AgentHomes,
     id: &str,
@@ -552,6 +605,7 @@ fn prepare_launch_unchecked_at(
     inherited: impl Iterator<Item = (String, String)>,
     route: Option<Route<'_>>,
     level: crate::lanes::l2::hic::level::HicLevel,
+    codex_context_window: Option<u32>,
 ) -> Result<Launch, String> {
     // Before anything is written: a quarantined session or a policy Core cannot apply is refused.
     let policy = harness_policy(id, level)?;
@@ -781,7 +835,7 @@ fn prepare_launch_unchecked_at(
     // ACP-061: the HIC policy last, so neither the lock row's env nor the route can weaken it.
     if let Some(p) = &policy {
         if id == "codex" {
-            let cfg = codex_config(route.as_ref(), p);
+            let cfg = codex_config(route.as_ref(), p, codex_context_window);
             homes
                 .write_in_home(&agent, &[".codex"], "config.toml", cfg.as_bytes())
                 .map_err(|e| e.to_string())?;
