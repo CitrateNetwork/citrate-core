@@ -1615,7 +1615,8 @@ impl ChangeRecorder for AppRecorder {
 }
 
 /// **runtime_profile_get**: the signed profile of one runtime, or none, and the terms the sign-off
-/// screen offers. Data source: the sealed `<app data>/agent/runtime-profiles.json`.
+/// screen offers.
+/// Data source: the sealed `<app data>/agent/runtime-profiles.json`.
 #[tauri::command]
 pub async fn runtime_profile_get(
     app: tauri::AppHandle,
@@ -1644,8 +1645,9 @@ pub async fn runtime_profile_prepare(
 }
 
 /// **runtime_profile_confirm**: the member's HIC-1 confirmation of a prepared sign-off, recorded
-/// before it takes effect. Data source: the profile store, the active folder grants, the wallet
-/// address and device id from custody, core's HIC outbox.
+/// before it takes effect.
+/// Data source: the profile store, the active folder grants, the wallet address and device id
+/// from custody, core's HIC outbox.
 #[tauri::command]
 pub async fn runtime_profile_confirm(
     app: tauri::AppHandle,
@@ -1667,6 +1669,7 @@ pub async fn runtime_profile_confirm(
 
 /// **runtime_profile_discard**: drop a prepared sign-off (the member chose "Ask me each time
 /// instead" or closed the screen). Nothing is stored.
+/// Data source: the in-memory list of prepared sign-offs.
 #[tauri::command]
 pub async fn runtime_profile_discard(id: String) -> Result<(), String> {
     crate::blocking::off_main(move || {
