@@ -50,8 +50,13 @@ fn a_count_that_is_not_a_whole_number_is_left_out() {
 
 #[test]
 fn a_huge_count_is_capped() {
-    let list = json!({"sessions": [{"id": "a", "waitingForMember": u64::MAX}]});
-    assert_eq!(waiting_from_list(&list)[0].waiting, MAX_COUNT);
+    let list = json!({"sessions": [
+        {"id": "a", "waitingForMember": u64::MAX},
+        {"id": "b", "waitingForMember": 500},
+        {"id": "c", "waitingForMember": MAX_COUNT},
+    ]});
+    let got: Vec<u32> = waiting_from_list(&list).iter().map(|w| w.waiting).collect();
+    assert_eq!(got, vec![MAX_COUNT, MAX_COUNT, MAX_COUNT]);
 }
 
 #[test]
