@@ -1086,6 +1086,12 @@ pub fn session_worktree(key: &str) -> Option<PathBuf> {
     }
 }
 
+/// 0.6.3 (AI-4): the folder session `key` works in, worktree or workspace folder (its agent's
+/// working directory), for placing a permission ask that names no path (a goose shell command).
+pub fn session_workdir(key: &str) -> Option<PathBuf> {
+    Some(lock(&WORK).get(key)?.work.path().to_path_buf())
+}
+
 /// What closing one session's worktree did, for the member (#1018): a sign-out, a removal or a
 /// failed start answers it instead of dropping it.
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]

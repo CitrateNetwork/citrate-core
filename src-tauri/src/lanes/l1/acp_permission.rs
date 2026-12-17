@@ -54,8 +54,12 @@ pub struct SessionFacts {
     /// From the session's sandbox launch record; false when none exists.
     pub in_sandbox: bool,
     /// Whether the session's context may hold untrusted content. Core does not track this for
-    /// ACP sessions yet, so production says true.
+    /// ACP sessions yet, so production says true (a signed runtime profile still runs its
+    /// undoable local effects, owner D2).
     pub tainted: bool,
+    /// 0.6.3 (AI-4): the folder the session works in (its worktree or workspace folder,
+    /// canonical), for an ask that names no path.
+    pub workdir: Option<PathBuf>,
 }
 
 pub trait SessionFactsSource: Send + Sync {
@@ -134,9 +138,44 @@ pub fn canonical_location(p: &str) -> PathBuf {
     }
 }
 
+/// 0.6.3 (AI-4): where a goose ask lands. goose 1.63.0 sends its asks with no kind and no location
+/// (`acp/server/tool_calls/conversion.rs` `build_permission_tool_call_update`): the title is
+/// `<extension>: <tool> · <detail>` and the arguments (`rawInput`) carry the path. The developer
+/// extension's tools are placed: `write` and `edit` as a file write at their `path` (a relative
+/// path is taken from the session's folder, as goose does); `shell` as a command in the session's
+/// folder (goose's shell has no folder argument). Anything else, or a write whose path is
+/// missing, is not placed and is judged by [`class_of`] (an MCP write: it asks).
+pub fn goose_placement(
+    ask: &PermissionAsk,
+    workdir: Option<&std::path::Path>,
+) -> Option<(ActionClass, Option<PathBuf>)> {
+    let head = ask.title.as_deref()?.split(" \u{b7} ").next()?.trim();
+    match head {
+        "developer: write" | "developer: edit" => {
+            let p = ask.raw_input.as_ref()?.get("path")?.as_str()?;
+            let raw = std::path::Path::new(p);
+            let abs = if raw.is_absolute() {
+                raw.to_path_buf()
+            } else {
+                workdir?.join(raw)
+            };
+            Some((
+                ActionClass::FsWrite,
+                Some(canonical_location(&abs.to_string_lossy())),
+            ))
+        }
+        "developer: shell" => Some((ActionClass::ShellExec, Some(workdir?.to_path_buf()))),
+        _ => None,
+    }
+}
+
 /// One engine request per location (one with no path when the call names none).
 pub fn requests(ask: &PermissionAsk, key: &str, facts: &SessionFacts) -> Vec<ActionRequest> {
-    let class = class_of(ask);
+    let judged = class_of(ask);
+    let placed = (facts.harness == Harness::Goose && judged != ActionClass::ChainTxPropose)
+        .then(|| goose_placement(ask, facts.workdir.as_deref()))
+        .flatten();
+    let class = placed.as_ref().map_or(judged, |(c, _)| *c);
     let summary = crate::hic_records::fit(
         &format!(
             "{}: {}",
@@ -161,6 +200,9 @@ pub fn requests(ask: &PermissionAsk, key: &str, facts: &SessionFacts) -> Vec<Act
         in_sandbox: facts.in_sandbox,
         summary: summary.clone(),
     };
+    if let Some((_, path)) = placed {
+        return vec![base(path)];
+    }
     if ask.locations.is_empty() {
         return vec![base(None)];
     }
@@ -403,9 +445,12 @@ impl SessionFactsSource for LiveSessions {
             agent_id: runtime_id.to_string(),
             harness: harness_of(runtime_id),
             // No ACP launch writes a sandbox launch record yet (L2-WP09 wiring), so no ACP session
-            // is in a sandbox and none runs above HIC-1 (the engine caps it).
+            // is in a sandbox and none runs at HIC-3 (the engine caps it). A signed runtime profile
+            // runs at HIC-2, inside its envelope, which needs no sandbox (0.6.3 AI-4).
             in_sandbox: false,
             tainted: true,
+            workdir: crate::hermes::agent_runtime::session_workdir(&key)
+                .and_then(|w| std::fs::canonicalize(w).ok()),
         })
     }
 }
@@ -469,8 +514,27 @@ pub fn install<R: tauri::Runtime>(app: &tauri::AppHandle<R>) -> Result<(), Strin
     let store = crate::lanes::l2::hic::store::LevelStore::for_app(app)?;
     let outbox = Outbox(crate::hic_records::outbox_for_app(app)?);
     let _ = FORCED_SOURCE.set(WithWorktree(store.clone()));
+    // 0.6.3 (AI-4, owner D4): a runtime's signed permission profile answers its asks inside the
+    // profile's envelope; everything else is the level store's answer, as before.
+    let dir = {
+        use tauri::Manager;
+        app.path()
+            .app_data_dir()
+            .map_err(|e| e.to_string())?
+            .join("agent")
+    };
+    let source = crate::lanes::l2::runtime_profile::ProfileSource::new(
+        Box::new(WithWorktree(store.clone())),
+        store,
+        move || {
+            crate::lanes::l2::runtime_profile::ProfileStore::open(
+                dir.clone(),
+                Arc::new(crate::ai::OsAiKeyring),
+            )
+        },
+    );
     let _ = INSTALLED.set(HicPermissionPolicy {
-        engine: HicEngine::new(Box::new(WithWorktree(store)), Box::new(outbox)),
+        engine: HicEngine::new(Box::new(source), Box::new(outbox)),
         sessions: Box::new(LiveSessions),
         cards: cards(),
         events: Box::new(AppCardEvents(app.clone())),

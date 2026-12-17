@@ -722,6 +722,11 @@ impl ProfileStore {
         self.dir.join(PROFILES_FILE)
     }
 
+    /// Whether the store holds its seal key (a store opened while the keyring was down has none).
+    pub fn has_key(&self) -> bool {
+        self.key.is_some()
+    }
+
     fn committed(&self) -> Result<u64, String> {
         let down = || "the OS keyring is unavailable, so no profile is in force".to_string();
         match self.keyring.get(GEN_ACCOUNT).map_err(|_| down())? {
@@ -1010,6 +1015,190 @@ fn profile_event(
             ),
             digest: Some(v.terms_hash.clone()),
         }],
+    }
+}
+
+// ---------------------------------------------------------------------------------------------
+// AI-4: the signed profile as the engine reads it, for ACP sessions.
+// ---------------------------------------------------------------------------------------------
+
+/// Envelope ids compiled from a runtime profile start with this.
+pub const PROFILE_ENVELOPE_PREFIX: &str = "profile-";
+/// Operations one session may run under its profile before every effect asks again.
+pub const SESSION_MAX_OPS: u32 = 10_000;
+
+/// The per-session envelope a signed "Auto for safe actions" profile gives an ACP session of its
+/// runtime, or `None` (ask each time). Scope: Codex the session's worktree (no worktree, no
+/// envelope); goose and Hermes the profile's folders. Classes: file writes everywhere; local git
+/// for Codex and Hermes; commands only for goose with "any command in its folder" (Codex asks
+/// for a command only to leave its own sandbox, so that ask stays with the member; owner D14 for
+/// goose). Never a delete, a push, an install, the network, a connector write or anything the
+/// engine keeps from envelopes. The member's still-asks classes are taken out. Taint (D2): these
+/// undoable local effects keep running after untrusted content; goose's commands too (D14).
+pub fn session_envelope(
+    v: &ProfileVersion,
+    session_id: &str,
+    worktree: Option<&Path>,
+    ops_used: u32,
+    now_ms: u64,
+) -> Option<super::hic::envelope::Envelope> {
+    use super::hic::action::ActionClass as C;
+    use super::hic::envelope::{Envelope, TaintRule, MAX_ENVELOPE_MS};
+    let t = &v.terms;
+    if t.mode != ProfileMode::AutoSafe || v.revoked_at_ms.is_some() {
+        return None;
+    }
+    let roots: Vec<PathBuf> = match t.folders.kind {
+        FolderKind::SessionWorktree => vec![worktree?.to_path_buf()],
+        FolderKind::Granted => t.folders.roots.iter().map(PathBuf::from).collect(),
+        FolderKind::None => return None,
+    };
+    if roots.is_empty() || roots.iter().any(|r| !is_clean_absolute(r)) {
+        return None;
+    }
+    let goose = t.runtime_id == "goose";
+    let mut classes = vec![C::FsWrite];
+    if !goose {
+        classes.push(C::GitLocal);
+    }
+    if goose && t.commands == Commands::AnyInFolder {
+        classes.push(C::ShellExec);
+    }
+    classes.retain(|c| {
+        !t.still_asks.iter().any(|n| {
+            ENVELOPE_CLASSES
+                .iter()
+                .any(|(name, class)| name == n && class == c)
+        })
+    });
+    if classes.is_empty() {
+        return None;
+    }
+    let mut h = Sha256::new();
+    h.update(session_id.as_bytes());
+    Some(Envelope {
+        id: format!(
+            "{PROFILE_ENVELOPE_PREFIX}{}-v{}-{}",
+            t.runtime_id,
+            v.version,
+            hex::encode(&h.finalize()[..6])
+        ),
+        action_classes: classes,
+        scope_roots: roots,
+        max_ops: SESSION_MAX_OPS,
+        ops_used: ops_used.min(SESSION_MAX_OPS),
+        max_wall_ms: MAX_ENVELOPE_MS,
+        wall_used_ms: 0,
+        expires_at_ms: now_ms.saturating_add(MAX_ENVELOPE_MS),
+        model_spend_micro_usd: 0,
+        model_spent_micro_usd: 0,
+        faucet: false,
+        taint: TaintRule::LocalUndoable {
+            shell_unsandboxed: goose,
+        },
+    })
+}
+
+/// The engine's policy source for ACP sessions: `inner`'s answer (the level store and the
+/// session's worktree), with a runtime's signed profile laid over it. The profile raises a
+/// session to HIC-2 under [`session_envelope`] only when the member set no level for that session
+/// itself, the level store reads cleanly with its flag on, and the level in force is not HIC-0 or
+/// quarantined: a
+/// member's own choice, an observe-only default and a read error all win (a permission never
+/// widens on a read error). Uses of a profile envelope are counted here, in memory, per envelope
+/// id; the allow record each use writes first (H-8) is the durable trace.
+pub struct ProfileSource {
+    pub inner: Box<dyn super::hic::engine::PolicySource>,
+    pub levels: super::hic::store::LevelStore,
+    /// Opens the profile store on first use (the OS keyring is read then, off the main thread),
+    /// and again after an open that found no key (a keyring that was down is tried again).
+    pub open_profiles: Box<dyn Fn() -> ProfileStore + Send + Sync>,
+    pub profiles: Mutex<Option<ProfileStore>>,
+    pub used: Mutex<std::collections::HashMap<String, u32>>,
+}
+
+impl ProfileSource {
+    /// A source over `inner` and `levels` whose profile store `open` opens on first use.
+    pub fn new(
+        inner: Box<dyn super::hic::engine::PolicySource>,
+        levels: super::hic::store::LevelStore,
+        open: impl Fn() -> ProfileStore + Send + Sync + 'static,
+    ) -> Self {
+        ProfileSource {
+            inner,
+            levels,
+            open_profiles: Box::new(open),
+            profiles: Mutex::new(None),
+            used: Mutex::default(),
+        }
+    }
+
+    fn profiles(&self) -> ProfileStore {
+        let mut held = self.profiles.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(s) = held.as_ref().filter(|s| s.has_key()) {
+            return s.clone();
+        }
+        let s = (self.open_profiles)();
+        *held = Some(s.clone());
+        s
+    }
+
+    fn used(&self) -> std::sync::MutexGuard<'_, std::collections::HashMap<String, u32>> {
+        self.used.lock().unwrap_or_else(|e| e.into_inner())
+    }
+}
+
+impl super::hic::engine::PolicySource for ProfileSource {
+    fn policy(&self, session_id: &str, now_ms: u64) -> super::hic::engine::SessionPolicy {
+        use super::hic::level::{HicLevel, LevelRead};
+        use super::hic::store::LevelSource;
+        let mut p = self.inner.policy(session_id, now_ms);
+        let (read, source, _) = self.levels.read(Some(session_id));
+        let open = match (&read, source) {
+            (_, LevelSource::Session) => false,
+            (LevelRead::Unreadable(_), _) => false,
+            (r, _) => matches!(r.in_force(), HicLevel::ApproveEach | HicLevel::Envelope | HicLevel::Sandboxed),
+        };
+        // The level store's rollback flag (CITRATE_HIC_LEVELS off) also turns profiles off.
+        if !open || !self.levels.enabled() || p.level != read {
+            return p;
+        }
+        let Some(runtime) = session_id.split(':').next().filter(|r| valid_runtime_id(r)) else {
+            return p;
+        };
+        let ProfileRead::Signed(v) = self.profiles().current(runtime) else {
+            return p;
+        };
+        let probe = session_envelope(&v, session_id, p.worktree.as_deref(), 0, now_ms);
+        let used = probe
+            .as_ref()
+            .and_then(|e| self.used().get(&e.id).copied())
+            .unwrap_or(0);
+        if let Some(env) = session_envelope(&v, session_id, p.worktree.as_deref(), used, now_ms) {
+            p.level = LevelRead::Set(HicLevel::Envelope);
+            p.envelope = Some(env);
+        }
+        p
+    }
+
+    fn consume_envelope(
+        &self,
+        req: &super::hic::action::ActionRequest,
+        envelope_id: &str,
+        caps: &super::hic::envelope::SpendCaps,
+        now_ms: u64,
+    ) -> Result<u32, String> {
+        if !envelope_id.starts_with(PROFILE_ENVELOPE_PREFIX) {
+            return self.inner.consume_envelope(req, envelope_id, caps, now_ms);
+        }
+        let mut used = self.used();
+        let n = used.entry(envelope_id.to_string()).or_insert(0);
+        let next = n
+            .checked_add(req.cost.ops.max(1))
+            .filter(|x| *x <= SESSION_MAX_OPS)
+            .ok_or("the session used every operation its profile allows")?;
+        *n = next;
+        Ok(SESSION_MAX_OPS - next)
     }
 }
 

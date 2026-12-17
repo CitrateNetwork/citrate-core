@@ -117,6 +117,7 @@ fn gen_envelope(r: &mut Rng) -> Option<Envelope> {
         model_spend_micro_usd: r.pick(&[0, 10, 10_000]),
         model_spent_micro_usd: r.pick(&[0, 8]),
         faucet: r.coin(),
+        taint: crate::lanes::l2::hic::envelope::TaintRule::Strict,
     })
 }
 
@@ -828,6 +829,7 @@ fn hic2_needs_an_untainted_request_inside_the_envelope() {
         model_spend_micro_usd: 0,
         model_spent_micro_usd: 0,
         faucet: false,
+        taint: crate::lanes::l2::hic::envelope::TaintRule::Strict,
     });
     let mut w = request(ActionClass::FsWrite);
     w.scope.path = Some(PathBuf::from(format!("{WT}/a.txt")));
@@ -934,6 +936,7 @@ fn envelope_bounds_are_inclusive_at_the_limit_and_refuse_one_past_it() {
         model_spend_micro_usd: 50,
         model_spent_micro_usd: 20,
         faucet: false,
+        taint: crate::lanes::l2::hic::envelope::TaintRule::Strict,
     };
     let caps = SpendCaps {
         model_spend_remaining_micro_usd: 30,
@@ -1044,4 +1047,136 @@ fn class_tables_match_the_lane_contract() {
             PackageInstall
         ]
     );
+}
+
+// ---- 0.6.3 (AUTONOMY-IMPL AI-4, owner D2): what a tainted session still runs ----
+
+fn taint_session(rule: super::envelope::TaintRule) -> SessionPolicy {
+    let mut s = session(HicLevel::Envelope);
+    s.envelope = Some(Envelope {
+        id: "env-t".into(),
+        action_classes: ActionClass::ALL.to_vec(),
+        scope_roots: vec![PathBuf::from(WT)],
+        max_ops: 100,
+        ops_used: 0,
+        max_wall_ms: 60_000,
+        wall_used_ms: 0,
+        expires_at_ms: NOW + 60_000,
+        model_spend_micro_usd: 0,
+        model_spent_micro_usd: 0,
+        faucet: false,
+        taint: rule,
+    });
+    s
+}
+
+fn tainted_at(class: ActionClass, in_sandbox: bool) -> ActionRequest {
+    let mut r = request(class);
+    r.tainted = true;
+    r.in_sandbox = in_sandbox;
+    r.scope.path = Some(PathBuf::from(format!("{WT}/a.txt")));
+    r
+}
+
+#[test]
+fn a_strict_envelope_runs_nothing_once_tainted() {
+    let s = taint_session(super::envelope::TaintRule::Strict);
+    for class in ActionClass::ALL {
+        for sb in [true, false] {
+            assert!(
+                !matches!(evaluate(&s, &tainted_at(class, sb), NOW), Verdict::Allow { .. }),
+                "{class:?}"
+            );
+        }
+    }
+}
+
+#[test]
+fn local_undoable_keeps_only_undoable_local_effects_running_after_taint() {
+    use super::envelope::TaintRule;
+    let runs = |rule: TaintRule, class: ActionClass, sb: bool| {
+        matches!(
+            evaluate(&taint_session(rule), &tainted_at(class, sb), NOW),
+            Verdict::Allow { .. }
+        )
+    };
+    let strict_local = TaintRule::LocalUndoable {
+        shell_unsandboxed: false,
+    };
+    let goose = TaintRule::LocalUndoable {
+        shell_unsandboxed: true,
+    };
+    for class in [ActionClass::FsWrite, ActionClass::FsDelete, ActionClass::GitLocal] {
+        assert!(runs(strict_local, class, false), "{class:?}");
+    }
+    assert!(runs(strict_local, ActionClass::ShellExec, true), "a sandboxed command");
+    assert!(!runs(strict_local, ActionClass::ShellExec, false), "an unsandboxed command asks");
+    assert!(runs(goose, ActionClass::ShellExec, false), "goose's folder shell (D14)");
+    for class in ActionClass::ALL {
+        let local = matches!(
+            class,
+            ActionClass::FsWrite
+                | ActionClass::FsDelete
+                | ActionClass::GitLocal
+                | ActionClass::ShellExec
+        );
+        if !local {
+            for rule in [strict_local, goose] {
+                assert!(!runs(rule, class, true), "{class:?} leaves the computer: asks");
+            }
+        }
+    }
+    // The envelope still bounds it: outside its folder a tainted write asks.
+    let mut out = tainted_at(ActionClass::FsWrite, false);
+    out.scope.path = Some(PathBuf::from("/home/member/a.txt"));
+    assert!(matches!(
+        evaluate(&taint_session(goose), &out, NOW),
+        Verdict::Ask { .. }
+    ));
+}
+
+#[test]
+fn waived_runs_what_the_envelope_covers_and_never_more() {
+    use super::envelope::TaintRule;
+    let s = taint_session(TaintRule::Waived);
+    let w = tainted_at(ActionClass::FsWrite, false);
+    assert!(matches!(evaluate(&s, &w, NOW), Verdict::Allow { .. }));
+    // Never a class the engine keeps from every envelope, whatever the rule.
+    for class in ActionClass::ALL {
+        let v = evaluate(&s, &tainted_at(class, true), NOW);
+        let untainted = evaluate(&s, &request_at(class), NOW);
+        if !matches!(untainted, Verdict::Allow { .. }) {
+            assert!(!matches!(v, Verdict::Allow { .. }), "{class:?}");
+        }
+    }
+    assert!(
+        matches!(evaluate(&s, &w, NOW + 60_000), Verdict::Ask { .. }),
+        "expired"
+    );
+}
+
+fn request_at(class: ActionClass) -> ActionRequest {
+    let mut r = tainted_at(class, true);
+    r.tainted = false;
+    r
+}
+
+#[test]
+fn every_rule_agrees_with_strict_on_an_untainted_request() {
+    use super::envelope::TaintRule;
+    for class in ActionClass::ALL {
+        let strict = evaluate(&taint_session(TaintRule::Strict), &request_at(class), NOW);
+        for rule in [
+            TaintRule::LocalUndoable {
+                shell_unsandboxed: true,
+            },
+            TaintRule::Waived,
+        ] {
+            assert_eq!(
+                evaluate(&taint_session(rule), &request_at(class), NOW),
+                strict,
+                "{class:?}"
+            );
+        }
+    }
 }

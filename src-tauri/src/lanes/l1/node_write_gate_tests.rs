@@ -190,6 +190,7 @@ fn hic2_covering(class: ActionClass) -> SessionPolicy {
             model_spend_micro_usd: 0,
             model_spent_micro_usd: 0,
             faucet: true,
+            taint: crate::lanes::l2::hic::envelope::TaintRule::Strict,
         }),
         worktree: None,
         // The faucet window has a request left, so the envelope covers faucet_request.

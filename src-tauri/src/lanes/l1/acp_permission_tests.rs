@@ -85,6 +85,7 @@ impl SessionFactsSource for Known {
             harness: harness_of(runtime_id),
             in_sandbox: self.in_sandbox,
             tainted: true,
+            workdir: None,
         })
     }
 }
@@ -523,4 +524,393 @@ fn a_forced_card_is_planned_from_the_matrix_alone_with_no_allow_record_and_no_en
     // Planning a card used no envelope. It has no recorder to write an allow record with: the
     // member's answer is what the gateway's audit log records.
     assert_eq!(uses.load(std::sync::atomic::Ordering::SeqCst), 0);
+}
+
+// ---------------------------------------------------------------------------------------------
+// 0.6.3 (AUTONOMY-IMPL AI-4, owner D4, D2, D10, D14): a runtime's signed permission profile
+// answers its ACP asks. Spec 4.8: "goose writes inside its folder without a card", "goose writing
+// outside its folder asks", "Codex asks for what the profile does not allow". The level store,
+// the profile store, the engine and the card list are the real ones; only the keyring and the
+// recorders are test doubles.
+// ---------------------------------------------------------------------------------------------
+
+mod profiles {
+    use super::*;
+    use crate::lanes::l2::hic::envelope::GrantedRoot;
+    use crate::lanes::l2::hic::store::{ChangeRecorder, LevelStore};
+    use crate::lanes::l2::runtime_profile::{
+        ask_each_time, default_terms, ProfileSource, ProfileStore, Signer,
+    };
+    use crate::provider_fixtures_tests::MemKeyring;
+
+    struct NoRec;
+    impl ChangeRecorder for NoRec {
+        fn record(&self, _: crate::hic_records::HicEvent, _: u64) -> Result<(), String> {
+            Ok(())
+        }
+    }
+
+    #[derive(Clone, Default)]
+    struct Bases(Arc<Mutex<Vec<AllowBasis>>>);
+    impl DecisionRecorder for Bases {
+        fn record_allow(
+            &self,
+            _: &ActionRequest,
+            _: HicLevel,
+            basis: &AllowBasis,
+            _: u64,
+        ) -> Result<String, String> {
+            let mut v = self.0.lock().expect("bases");
+            v.push(basis.clone());
+            Ok(format!("rec-{}", v.len()))
+        }
+    }
+
+    /// The level store's answer plus a fixed worktree (production: `WithWorktree`).
+    struct StoreAt(LevelStore, Option<PathBuf>);
+    impl PolicySource for StoreAt {
+        fn policy(&self, session_id: &str, now_ms: u64) -> SessionPolicy {
+            let mut p = self.0.policy(session_id, now_ms);
+            p.worktree = self.1.clone();
+            p
+        }
+        fn consume_envelope(
+            &self,
+            r: &ActionRequest,
+            id: &str,
+            c: &SpendCaps,
+            n: u64,
+        ) -> Result<u32, String> {
+            self.0.consume_envelope(r, id, c, n)
+        }
+    }
+
+    struct At(Option<PathBuf>);
+    impl SessionFactsSource for At {
+        fn facts(&self, runtime_id: &str, acp_session_id: &str) -> Option<SessionFacts> {
+            (acp_session_id == "s1").then(|| SessionFacts {
+                agent_id: runtime_id.to_string(),
+                harness: harness_of(runtime_id),
+                in_sandbox: false,
+                // Production: Core does not track ACP taint, so every session counts as tainted.
+                tainted: true,
+                workdir: self.0.clone(),
+            })
+        }
+    }
+
+    struct Fx {
+        policy: HicPermissionPolicy,
+        bases: Bases,
+        levels: LevelStore,
+        profiles: ProfileStore,
+        root: PathBuf,
+    }
+
+    fn who() -> Signer {
+        Signer {
+            member: "local-member".into(),
+            device: "unknown-device".into(),
+        }
+    }
+
+    /// A goose or Codex session `s1` with `runtime`'s default profile signed (unless `sign` is
+    /// false), the profile folder `root`, the Codex worktree `wt` and goose's working folder
+    /// `workdir`.
+    fn fx(tag: &str, runtime: &str, sign: bool, wt: Option<PathBuf>, workdir: Option<PathBuf>) -> Fx {
+        let root = worktree(&format!("ai4-{tag}-root"));
+        let data = worktree(&format!("ai4-{tag}-data"));
+        let levels = LevelStore::new(data.clone());
+        let profiles = ProfileStore::open(data, Arc::new(MemKeyring::default()));
+        if sign {
+            let grants = [GrantedRoot {
+                root: root.clone(),
+                write: true,
+            }];
+            let t = default_terms(runtime, &[root.display().to_string()]);
+            profiles
+                .sign(&t, None, &grants, &who(), T0, &NoRec)
+                .expect("signed");
+        }
+        let bases = Bases::default();
+        let p2 = profiles.clone();
+        let source = ProfileSource::new(
+            Box::new(StoreAt(levels.clone(), wt)),
+            levels.clone(),
+            move || p2.clone(),
+        );
+        let policy = HicPermissionPolicy {
+            engine: HicEngine::new(Box::new(source), Box::new(bases.clone())),
+            sessions: Box::new(At(workdir)),
+            cards: Arc::new(Cards::default()),
+            events: Box::new(Opened::default()),
+            clock,
+        };
+        Fx {
+            policy,
+            bases,
+            levels,
+            profiles,
+            root,
+        }
+    }
+
+    /// A goose 1.63.0 ask: kind `other`, no location, the title and the arguments.
+    fn goose_ask(tool: &str, args: serde_json::Value) -> PermissionAsk {
+        let mut a = PermissionAsk::from_request(&json!({
+            "sessionId": "s1",
+            "toolCall": {"toolCallId": "t1", "kind": "other",
+                         "title": format!("developer: {tool} \u{b7} something"),
+                         "rawInput": args},
+            "options": [
+                {"optionId": "allow_always", "name": "allow_always", "kind": "allow_always"},
+                {"optionId": "allow_once", "name": "allow_once", "kind": "allow_once"},
+                {"optionId": "reject_once", "name": "reject_once", "kind": "reject_once"}
+            ]
+        }));
+        a.runtime_id = "goose".into();
+        a
+    }
+
+    fn is_card(a: &Answer) -> bool {
+        matches!(a, Answer::Later { .. })
+    }
+
+    fn profile_allows(f: &Fx) -> usize {
+        f.bases
+            .0
+            .lock()
+            .expect("bases")
+            .iter()
+            .filter(|b| matches!(b, AllowBasis::Envelope { id, .. } if id.starts_with("profile-")))
+            .count()
+    }
+
+    #[test]
+    fn goose_writes_inside_its_folder_without_a_card() {
+        let f = fx("gw", "goose", true, None, None);
+        let file = f.root.join("draft.md");
+        for tool in ["write", "edit"] {
+            let a = f
+                .policy
+                .answer(&goose_ask(tool, json!({"path": file, "content": "x"})));
+            assert!(is_now_allow(&a), "{tool}: inside the profile's folder, tainted or not");
+        }
+        assert_eq!(profile_allows(&f), 2, "each allow recorded first, on the profile envelope");
+    }
+
+    #[test]
+    fn goose_writing_outside_its_folder_asks() {
+        let f = fx("go", "goose", true, None, None);
+        let elsewhere = worktree("ai4-go-elsewhere").join("other.md");
+        let a = f
+            .policy
+            .answer(&goose_ask("write", json!({"path": elsewhere, "content": "x"})));
+        assert!(is_card(&a), "outside the folder: the member decides");
+        // A path that climbs out of the folder is judged where it lands.
+        let climb = format!("{}/../ai4-go-elsewhere/x.md", f.root.display());
+        let a = f.policy.answer(&goose_ask("write", json!({"path": climb})));
+        assert!(!is_now_allow(&a), "{climb}");
+        // No path at all: not placed, judged as an MCP write, which asks.
+        let a = f.policy.answer(&goose_ask("write", json!({"content": "x"})));
+        assert!(is_card(&a));
+        assert_eq!(profile_allows(&f), 0);
+    }
+
+    #[test]
+    fn goose_shell_runs_in_its_folder_and_asks_elsewhere() {
+        let mut f = fx("gs", "goose", true, None, None);
+        f.policy.sessions = Box::new(At(Some(f.root.clone())));
+        let a = f
+            .policy
+            .answer(&goose_ask("shell", json!({"command": "npm test"})));
+        assert!(is_now_allow(&a), "a command in its folder runs (D14)");
+        let mut away = fx("gs-away", "goose", true, None, None);
+        away.policy.sessions = Box::new(At(Some(worktree("ai4-gs-away"))));
+        let a = away
+            .policy
+            .answer(&goose_ask("shell", json!({"command": "npm test"})));
+        assert!(is_card(&a), "working outside the folder: asks");
+        let mut nowhere = fx("gs-none", "goose", true, None, None);
+        nowhere.policy.sessions = Box::new(At(None));
+        let a = nowhere
+            .policy
+            .answer(&goose_ask("shell", json!({"command": "ls"})));
+        assert!(is_card(&a), "no known folder: asks");
+    }
+
+    #[test]
+    fn goose_relative_paths_are_taken_from_its_folder() {
+        let mut f = fx("gr", "goose", true, None, None);
+        f.policy.sessions = Box::new(At(Some(f.root.clone())));
+        let a = f
+            .policy
+            .answer(&goose_ask("write", json!({"path": "notes/a.md", "content": "x"})));
+        assert!(is_now_allow(&a));
+    }
+
+    #[test]
+    fn codex_edits_in_its_worktree_without_a_card_and_asks_for_the_rest() {
+        let wt = worktree("ai4-cx-wt");
+        let f = fx("cx", "codex", true, Some(wt.clone()), None);
+        let a = f.policy.answer(&ask("edit", "edit src.rs", &[&wt.join("src.rs")]));
+        assert!(is_now_allow(&a), "an edit inside the worktree");
+        let mut waiting = Vec::new();
+        for kind in ["execute", "fetch", "delete", "other"] {
+            let a = f.policy.answer(&ask(kind, "work", &[&wt.join("x")]));
+            assert!(is_card(&a), "{kind}: still asks under the profile");
+            waiting.push(a);
+        }
+        let outside = worktree("ai4-cx-out").join("a.rs");
+        let a = f.policy.answer(&ask("edit", "edit", &[&outside]));
+        assert!(is_card(&a), "outside the worktree");
+        assert_eq!(profile_allows(&f), 1);
+    }
+
+    #[test]
+    fn codex_without_a_worktree_gets_no_envelope() {
+        let wt = worktree("ai4-cx-nowt");
+        let f = fx("cxn", "codex", true, None, None);
+        let a = f.policy.answer(&ask("edit", "edit", &[&wt.join("a.rs")]));
+        assert!(is_card(&a));
+    }
+
+    #[test]
+    fn signing_and_self_widening_never_run_from_a_profile() {
+        let wt = worktree("ai4-sign-wt");
+        let f = fx("sign", "codex", true, Some(wt.clone()), None);
+        let a = f
+            .policy
+            .answer(&ask("edit", "mcp__citrate__node__tx_propose", &[&wt.join("x")]));
+        assert!(is_card(&a), "a signing call is never answered from policy");
+        assert!(f
+            .policy
+            .cards
+            .list(T0)
+            .iter()
+            .any(|c| c.route == "ceremony"));
+        let mut g = fx("sign-g", "goose", true, None, None);
+        g.policy.sessions = Box::new(At(Some(g.root.clone())));
+        let mut s = goose_ask("write", json!({"path": g.root.join("a")}));
+        s.title = Some("eth_sendTransaction".into());
+        assert!(is_card(&g.policy.answer(&s)));
+        // A goose command in its folder that names a signing call is still the member's.
+        let mut s = goose_ask("shell", json!({"command": "cast send"}));
+        s.title = Some("developer: shell \u{b7} cast eth_sendTransaction".into());
+        assert!(is_card(&g.policy.answer(&s)));
+        assert!(g.policy.cards.list(T0).iter().all(|c| c.route == "ceremony"));
+        assert_eq!(profile_allows(&f) + profile_allows(&g), 0);
+    }
+
+    #[test]
+    fn no_profile_or_a_revoked_one_asks_each_time() {
+        let f = fx("none", "goose", false, None, None);
+        let file = f.root.join("a.md");
+        assert!(is_card(&f.policy.answer(&goose_ask("write", json!({"path": file})))));
+        let g = fx("revoked", "goose", true, None, None);
+        g.profiles.revoke("goose", &who(), T0 + 1, &NoRec).expect("revoke");
+        let file = g.root.join("a.md");
+        assert!(is_card(&g.policy.answer(&goose_ask("write", json!({"path": file})))));
+    }
+
+    #[test]
+    fn an_ask_each_time_profile_asks_each_time() {
+        let f = fx("ask", "goose", false, None, None);
+        f.profiles
+            .sign(&ask_each_time("goose"), None, &[], &who(), T0, &NoRec)
+            .expect("signed");
+        let file = f.root.join("a.md");
+        assert!(is_card(&f.policy.answer(&goose_ask("write", json!({"path": file})))));
+    }
+
+    fn write_levels(levels: &LevelStore, doc: serde_json::Value) {
+        std::fs::write(levels.file(), doc.to_string()).expect("levels");
+    }
+
+    #[test]
+    fn the_members_own_choices_win_over_the_profile() {
+        // The member set HIC-1 for this session.
+        let f = fx("own", "goose", true, None, None);
+        write_levels(
+            &f.levels,
+            json!({"version": 1, "default": null,
+                   "sessions": {"goose:s1": {"level": "1", "changedAtMs": 1}}}),
+        );
+        let file = f.root.join("a.md");
+        assert!(is_card(&f.policy.answer(&goose_ask("write", json!({"path": file})))));
+        // The member's default is observe only.
+        let g = fx("obs", "goose", true, None, None);
+        write_levels(
+            &g.levels,
+            json!({"version": 1, "default": {"level": "0", "changedAtMs": 1}, "sessions": {}}),
+        );
+        let file = g.root.join("a.md");
+        assert!(is_now_deny(&g.policy.answer(&goose_ask("write", json!({"path": file})))));
+        // A quarantined session.
+        let q = fx("quar", "goose", true, None, None);
+        write_levels(
+            &q.levels,
+            json!({"version": 1, "default": null,
+                   "sessions": {"goose:s1": {"level": "X", "changedAtMs": 1, "reason": "stop"}}}),
+        );
+        let file = q.root.join("a.md");
+        assert!(is_now_deny(&q.policy.answer(&goose_ask("write", json!({"path": file})))));
+        // A level store that does not read: nothing widens.
+        let u = fx("unread", "goose", true, None, None);
+        std::fs::write(u.levels.file(), b"not json").expect("levels");
+        let file = u.root.join("a.md");
+        assert!(is_card(&u.policy.answer(&goose_ask("write", json!({"path": file})))));
+    }
+
+    #[test]
+    fn the_level_flag_off_turns_profiles_off() {
+        let f = fx("flag", "goose", true, None, None);
+        let bases = Bases::default();
+        let p2 = f.profiles.clone();
+        let off = f.levels.clone().with_flag(false);
+        let source = ProfileSource::new(
+            Box::new(StoreAt(off.clone(), None)),
+            off,
+            move || p2.clone(),
+        );
+        let policy = HicPermissionPolicy {
+            engine: HicEngine::new(Box::new(source), Box::new(bases)),
+            sessions: Box::new(At(None)),
+            cards: Arc::new(Cards::default()),
+            events: Box::new(Opened::default()),
+            clock,
+        };
+        let file = f.root.join("a.md");
+        assert!(is_card(&policy.answer(&goose_ask("write", json!({"path": file})))));
+    }
+
+    #[test]
+    fn goose_placement_reads_the_developer_tools_only() {
+        let wd = worktree("ai4-place");
+        let place = |title: &str, args: serde_json::Value| {
+            let mut a = goose_ask("x", args);
+            a.title = Some(title.to_string());
+            goose_placement(&a, Some(&wd))
+        };
+        assert_eq!(
+            place("developer: write \u{b7} a.md", json!({"path": "a.md"})).map(|p| p.0),
+            Some(ActionClass::FsWrite)
+        );
+        assert_eq!(
+            place("developer: shell \u{b7} ls", json!({"command": "ls"})),
+            Some((ActionClass::ShellExec, Some(wd.clone())))
+        );
+        assert_eq!(place("developer: tree \u{b7} .", json!({"path": "."})), None);
+        assert_eq!(place("other: write \u{b7} a", json!({"path": "a"})), None);
+        assert_eq!(place("developer: write", json!({})), None, "a write with no path");
+        assert_eq!(place("developer: write", json!({"path": 3})), None);
+        let mut no_args = goose_ask("write", json!({}));
+        no_args.raw_input = None;
+        assert_eq!(goose_placement(&no_args, Some(&wd)), None);
+        // A Codex ask is never placed by goose's rules.
+        let f = fx("cxplace", "codex", false, None, None);
+        let mut c = goose_ask("write", json!({"path": f.root.join("a")}));
+        c.runtime_id = "codex".into();
+        assert!(is_card(&f.policy.answer(&c)), "judged by its kind (other): asks");
+    }
 }

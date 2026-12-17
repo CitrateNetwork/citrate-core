@@ -469,3 +469,137 @@ fn the_view_offers_the_default_and_reports_an_unreadable_store() {
     assert!(u.reason.is_some());
     assert!(view(&s, "Codex!").is_err());
 }
+
+// ---- AI-4: the profile as the engine reads it ----
+
+fn version_of(terms: ProfileTerms) -> ProfileVersion {
+    let (s, _) = store("env");
+    s.sign(&terms, None, &grants(), &who(), NOW, &Rec::default())
+        .expect("signed")
+}
+
+#[test]
+fn a_profile_envelope_holds_only_undoable_local_effects() {
+    use crate::lanes::l2::hic::action::ActionClass as C;
+    use crate::lanes::l2::hic::envelope::TaintRule;
+    let wt = PathBuf::from("/home/m/.citrate/wt/s1");
+    let codex = version_of(default_terms("codex", &[]));
+    let e = session_envelope(&codex, "codex:s1", Some(&wt), 0, NOW).expect("codex");
+    assert_eq!(e.action_classes, vec![C::FsWrite, C::GitLocal]);
+    assert_eq!(e.scope_roots, vec![wt.clone()]);
+    assert_eq!(
+        e.taint,
+        TaintRule::LocalUndoable {
+            shell_unsandboxed: false
+        }
+    );
+    assert!(e.id.starts_with(PROFILE_ENVELOPE_PREFIX));
+    assert_eq!(session_envelope(&codex, "codex:s1", None, 0, NOW), None, "no worktree");
+
+    let goose = version_of(goose_terms());
+    let e = session_envelope(&goose, "goose:s1", None, 0, NOW).expect("goose");
+    assert_eq!(e.action_classes, vec![C::FsWrite, C::ShellExec]);
+    assert_eq!(e.scope_roots, vec![PathBuf::from(WORK)]);
+    assert_eq!(
+        e.taint,
+        TaintRule::LocalUndoable {
+            shell_unsandboxed: true
+        }
+    );
+
+    let hermes = version_of(default_terms("hermes", &[WORK.to_string()]));
+    let e = session_envelope(&hermes, "hermes:s1", None, 0, NOW).expect("hermes");
+    assert_eq!(e.action_classes, vec![C::FsWrite, C::GitLocal]);
+
+    for v in [&codex, &goose, &hermes] {
+        let e = session_envelope(v, "x:s1", Some(&wt), 0, NOW).expect("envelope");
+        for c in &e.action_classes {
+            assert!(
+                matches!(c, C::FsWrite | C::GitLocal | C::ShellExec),
+                "{c:?} is never in a profile envelope"
+            );
+        }
+        assert!(!e.faucet && e.model_spend_micro_usd == 0);
+        assert_eq!(e.expires_at_ms, NOW + crate::lanes::l2::hic::envelope::MAX_ENVELOPE_MS);
+    }
+}
+
+#[test]
+fn ask_each_time_a_revoked_profile_or_no_folder_gives_no_envelope() {
+    let wt = PathBuf::from("/home/m/.citrate/wt/s1");
+    let ask = version_of(ask_each_time("goose"));
+    assert_eq!(session_envelope(&ask, "goose:s1", Some(&wt), 0, NOW), None);
+    let mut revoked = version_of(goose_terms());
+    revoked.revoked_at_ms = Some(NOW);
+    assert_eq!(session_envelope(&revoked, "goose:s1", Some(&wt), 0, NOW), None);
+    let mut relative = version_of(goose_terms());
+    relative.terms.folders.roots = vec!["Work".into()];
+    assert_eq!(session_envelope(&relative, "goose:s1", None, 0, NOW), None);
+}
+
+#[test]
+fn still_asks_classes_leave_the_profile_envelope() {
+    use crate::lanes::l2::hic::action::ActionClass as C;
+    let mut t = goose_terms();
+    t.still_asks = vec!["ShellExec".into()];
+    let v = version_of(t);
+    let e = session_envelope(&v, "goose:s1", None, 0, NOW).expect("goose");
+    assert_eq!(e.action_classes, vec![C::FsWrite]);
+    let mut t = goose_terms();
+    t.still_asks = vec!["ShellExec".into(), "FsWrite".into()];
+    let v = version_of(t);
+    assert_eq!(session_envelope(&v, "goose:s1", None, 0, NOW), None, "nothing left");
+}
+
+#[test]
+fn a_profile_envelope_is_one_per_session_and_counts_its_uses() {
+    let goose = version_of(goose_terms());
+    let a = session_envelope(&goose, "goose:s1", None, 7, NOW).expect("a");
+    let b = session_envelope(&goose, "goose:s2", None, 0, NOW).expect("b");
+    assert_ne!(a.id, b.id);
+    assert_eq!(a.ops_used, 7);
+    let full = session_envelope(&goose, "goose:s1", None, u32::MAX, NOW).expect("full");
+    assert_eq!(full.ops_used, SESSION_MAX_OPS);
+}
+
+#[test]
+fn a_profile_envelope_stops_at_its_operation_limit() {
+    use crate::lanes::l2::hic::action::{ActionClass, ActionCost, ActionRequest, ActionScope, Harness};
+    use crate::lanes::l2::hic::engine::PolicySource;
+    use crate::lanes::l2::hic::envelope::SpendCaps;
+    use crate::lanes::l2::hic::store::LevelStore;
+    let levels = LevelStore::new(tmp("ops-levels"));
+    let (profiles, _) = store("ops");
+    let p2 = profiles.clone();
+    let src = ProfileSource::new(Box::new(levels.clone()), levels, move || p2.clone());
+    let mut req = ActionRequest {
+        session_id: "goose:s1".into(),
+        agent_id: "goose".into(),
+        harness: Harness::Goose,
+        class: ActionClass::FsWrite,
+        scope: ActionScope::default(),
+        cost: ActionCost::default(),
+        tainted: true,
+        in_sandbox: false,
+        summary: "write".into(),
+    };
+    let id = "profile-goose-v1-000000000000";
+    req.cost.ops = SESSION_MAX_OPS - 1;
+    assert_eq!(src.consume_envelope(&req, id, &SpendCaps::default(), NOW), Ok(1));
+    req.cost.ops = 0;
+    assert_eq!(
+        src.consume_envelope(&req, id, &SpendCaps::default(), NOW),
+        Ok(0),
+        "a use counts as one at least"
+    );
+    assert!(src.consume_envelope(&req, id, &SpendCaps::default(), NOW).is_err());
+    assert!(
+        src.consume_envelope(&req, "profile-goose-v1-111111111111", &SpendCaps::default(), NOW)
+            .is_ok(),
+        "another session's envelope counts on its own"
+    );
+    assert!(
+        src.consume_envelope(&req, "env-1", &SpendCaps::default(), NOW).is_err(),
+        "an envelope Core did not compile from a profile goes to the inner store"
+    );
+}
