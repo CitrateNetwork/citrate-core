@@ -471,7 +471,7 @@ fn describe_commands(c: Commands, runtime_id: &str) -> &'static str {
     match (c, runtime_id) {
         (Commands::None, _) => "runs no command without asking",
         (Commands::BuildTestGit, _) => {
-            "builds and tests through its project settings; local commits ask on this version"
+            "asks before every command on this version, builds, tests and local commits included"
         }
         (Commands::AnyInFolder, "goose") => {
             "runs any command in its folder without asking; commands are not sandboxed and can reach outside the folder"
