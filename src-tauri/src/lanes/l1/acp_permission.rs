@@ -248,8 +248,8 @@ pub fn goose_command_escalation(command: &str) -> Option<ActionClass> {
             .map(|w| w.trim_matches(|c| matches!(c, '\'' | '"' | '\\')).to_string())
             .filter(|w| !w.is_empty())
             .collect();
-        for i in 0..words.len() {
-            let prog = words[i]
+        for (i, w) in words.iter().enumerate() {
+            let prog = w
                 .rsplit('/')
                 .next()
                 .unwrap_or_default()
@@ -427,19 +427,20 @@ fn curl_sends(args: &[String]) -> bool {
         {
             return true;
         }
-        if long("--request") || a == "-X" || (a.starts_with("-X") && a.len() > 2) {
-            let m = match a.as_str() {
-                "-X" | "--request" => it.peek().map(|s| s.to_ascii_uppercase()),
-                x if x.starts_with("--request=") => Some(x["--request=".len()..].to_ascii_uppercase()),
-                x => Some(x[2..].to_ascii_uppercase()),
-            };
+        let method = match a.as_str() {
+            "-X" | "--request" => Some(it.peek().map(|s| s.to_ascii_uppercase())),
+            x => x
+                .strip_prefix("--request=")
+                .or_else(|| x.strip_prefix("-X"))
+                .map(|m| Some(m.to_ascii_uppercase())),
+        };
+        if let Some(m) = method {
             if !matches!(m.as_deref(), Some("GET" | "HEAD")) {
                 return true;
             }
             continue;
         }
-        if a.starts_with('-') && !a.starts_with("--") {
-            let flags = &a[1..];
+        if let Some(flags) = a.strip_prefix('-').filter(|f| !f.starts_with('-')) {
             // Short flags may be grouped (`-sSd`); a value may follow the last one.
             if flags.chars().any(|c| matches!(c, 'd' | 'F' | 'T' | 'K')) {
                 return true;
