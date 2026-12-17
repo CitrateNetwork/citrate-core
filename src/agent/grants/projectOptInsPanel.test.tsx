@@ -10,7 +10,7 @@
 import { describe, it, expect, vi } from "vitest";
 import { act } from "react";
 import { createRoot } from "react-dom/client";
-import { ProjectOptInsPanel, OPT_INS_HINT, type OptInsView } from "./ProjectOptInsPanel";
+import { ProjectOptInsPanel, OPT_INS_HINT, OPT_IN_LABELS, type OptInsView } from "./ProjectOptInsPanel";
 import type { GrantsIo } from "./grants";
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
@@ -126,5 +126,14 @@ describe("ProjectOptInsPanel (V1)", () => {
     expect(OPT_INS_HINT).not.toMatch(/—/);
     expect(OPT_INS_HINT).toMatch(/ask you first by default/);
     expect(OPT_INS_HINT).toMatch(/a web page, a tool's output or a group message/);
+  });
+
+  // 0.6.3 AI-8 (owner decision D12): the local branch rule has plain words that say push still
+  // asks, and no label offers a push.
+  it("the branch rule says it stays local and push still asks", () => {
+    expect(OPT_IN_LABELS["git-branch"]).toMatch(/local only/);
+    expect(OPT_IN_LABELS["git-branch"]).toMatch(/push still asks/);
+    expect(OPT_IN_LABELS["git-branch"]).not.toMatch(/—/);
+    expect(Object.keys(OPT_IN_LABELS).filter((k) => /push|pr\b|fetch/.test(k))).toEqual([]);
   });
 });

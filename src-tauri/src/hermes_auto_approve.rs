@@ -43,6 +43,8 @@ pub const OPT_IN_RULES: &[&str] = &[
     "git-diff",
     "git-add",
     "git-commit",
+    // 0.6.3 AI-8: local branches only (citrate-agent-runtime `git-branch`); push always asks (D12).
+    "git-branch",
 ];
 /// Most project folders the member may opt in (the sidecar's `MAX_OPT_INS`).
 pub const MAX_PROJECTS: usize = 64;

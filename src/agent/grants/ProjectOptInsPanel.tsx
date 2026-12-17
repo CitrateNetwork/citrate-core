@@ -49,10 +49,11 @@ export const OPT_IN_LABELS: Record<string, string> = {
   "git-diff": "git diff",
   "git-add": "git add",
   "git-commit": "git commit",
+  "git-branch": "git branch or switch (local only, push still asks)",
 };
 
 export const OPT_INS_HINT =
-  "These ask you first by default, because they can run code the project itself defines (scripts, build files, test binaries, git filters) or make a commit. " +
+  "These ask you first by default, because they can run code the project itself defines (scripts, build files, test binaries, git filters) or make a commit or a branch. " +
   "Turn one on for a project and Hermes runs it there without asking, in the sandbox with no network, writing only that project. " +
   "It asks again once the conversation reads something from outside (a web page, a tool's output or a group message). Changes apply to new conversations.";
 

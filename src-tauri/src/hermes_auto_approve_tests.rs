@@ -142,9 +142,28 @@ fn the_opt_in_ids_match_the_sidecar_rule_names() {
             "git-status",
             "git-diff",
             "git-add",
-            "git-commit"
+            "git-commit",
+            "git-branch"
         ]
     );
+}
+
+/// 0.6.3 AI-8: the member can turn on local branches for a project; core saves that rule and no
+/// push rule exists to turn on (owner decision D12: push and pull requests always ask).
+#[test]
+fn a_project_can_opt_in_to_local_branches_but_never_to_push() {
+    let dir = scratch("git-branch");
+    let proj = scratch("git-branch-proj");
+    let root = proj.to_string_lossy().to_string();
+    set(&dir, &root, &rules(&["git-branch", "git-commit"]), 1).unwrap();
+    let saved = load(&dir).unwrap();
+    assert_eq!(saved.projects.len(), 1);
+    assert_eq!(saved.projects[0].rules, rules(&["git-branch", "git-commit"]));
+    for push in ["git-push", "gh-pr", "git-fetch"] {
+        assert!(set(&dir, &root, &rules(&[push]), 2).is_err(), "{push}");
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+    let _ = std::fs::remove_dir_all(&proj);
 }
 
 #[test]
