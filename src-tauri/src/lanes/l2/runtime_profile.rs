@@ -1173,18 +1173,29 @@ pub fn session_envelope(
     v: &ProfileVersion,
     session_id: &str,
     worktree: Option<&Path>,
+    grants: &[GrantedRoot],
     ops_used: u32,
-    now_ms: u64,
+    started_ms: u64,
 ) -> Option<super::hic::envelope::Envelope> {
     use super::hic::action::ActionClass as C;
     use super::hic::envelope::{Envelope, TaintRule, MAX_ENVELOPE_MS};
     let t = &v.terms;
-    if t.mode != ProfileMode::AutoSafe || v.revoked_at_ms.is_some() {
+    // Review of #1878: the loaded terms are checked again against what this build would sign.
+    if t.mode != ProfileMode::AutoSafe || v.revoked_at_ms.is_some() || validate_shape(t).is_err()
+    {
         return None;
     }
     let roots: Vec<PathBuf> = match t.folders.kind {
         FolderKind::SessionWorktree => vec![worktree?.to_path_buf()],
-        FolderKind::Granted => t.folders.roots.iter().map(PathBuf::from).collect(),
+        // Review of #1878: a profile never widens a grant (spec 3.4). Only the signed folders
+        // still inside an active write grant of now are in scope; a revoked grant stops writes.
+        FolderKind::Granted => t
+            .folders
+            .roots
+            .iter()
+            .map(PathBuf::from)
+            .filter(|r| grants.iter().any(|g| g.write && is_inside(&g.root, r, false)))
+            .collect(),
         FolderKind::None => return None,
     };
     if roots.is_empty() || roots.iter().any(|r| !is_clean_absolute(r)) {
@@ -1223,7 +1234,8 @@ pub fn session_envelope(
         ops_used: ops_used.min(SESSION_MAX_OPS),
         max_wall_ms: MAX_ENVELOPE_MS,
         wall_used_ms: 0,
-        expires_at_ms: now_ms.saturating_add(MAX_ENVELOPE_MS),
+        // Review of #1878: the 24 h ceiling counts from the session's first use (spec 4.5).
+        expires_at_ms: started_ms.saturating_add(MAX_ENVELOPE_MS),
         model_spend_micro_usd: 0,
         model_spent_micro_usd: 0,
         faucet: false,
@@ -1249,6 +1261,11 @@ pub struct ProfileSource {
     pub open_profiles: Box<dyn Fn() -> ProfileStore + Send + Sync>,
     pub profiles: Mutex<Option<ProfileStore>>,
     pub used: Mutex<std::collections::HashMap<String, u32>>,
+    /// The member's active write grants at a time (ms). Read at every answer, so a revoked
+    /// folder grant stops writes there at once; an error gives no envelope.
+    pub grants: Box<dyn Fn(u64) -> Result<Vec<GrantedRoot>, String> + Send + Sync>,
+    /// When each profile envelope was first used (ms), for its 24 h ceiling.
+    pub started: Mutex<std::collections::HashMap<String, u64>>,
 }
 
 impl ProfileSource {
@@ -1264,7 +1281,19 @@ impl ProfileSource {
             open_profiles: Box::new(open),
             profiles: Mutex::new(None),
             used: Mutex::default(),
+            grants: Box::new(|_| Err("no folder grants are read here".into())),
+            started: Mutex::default(),
         }
+    }
+
+    /// Reads the member's active write grants with `grants` (none are read by default, so a
+    /// profile with granted folders gives no envelope).
+    pub fn with_grants(
+        mut self,
+        grants: impl Fn(u64) -> Result<Vec<GrantedRoot>, String> + Send + Sync + 'static,
+    ) -> Self {
+        self.grants = Box::new(grants);
+        self
     }
 
     fn profiles(&self) -> ProfileStore {
@@ -1306,12 +1335,25 @@ impl super::hic::engine::PolicySource for ProfileSource {
         let ProfileRead::Signed(v) = self.profiles().current(runtime) else {
             return p;
         };
-        let probe = session_envelope(&v, session_id, p.worktree.as_deref(), 0, now_ms);
-        let used = probe
-            .as_ref()
-            .and_then(|e| self.used().get(&e.id).copied())
-            .unwrap_or(0);
-        if let Some(env) = session_envelope(&v, session_id, p.worktree.as_deref(), used, now_ms) {
+        let grants = match v.terms.folders.kind {
+            FolderKind::Granted => match (self.grants)(now_ms) {
+                Ok(g) => g,
+                Err(_) => return p,
+            },
+            _ => Vec::new(),
+        };
+        let wt = p.worktree.as_deref();
+        let Some(probe) = session_envelope(&v, session_id, wt, &grants, 0, now_ms) else {
+            return p;
+        };
+        let used = self.used().get(&probe.id).copied().unwrap_or(0);
+        let started = *self
+            .started
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .entry(probe.id.clone())
+            .or_insert(now_ms);
+        if let Some(env) = session_envelope(&v, session_id, wt, &grants, used, started) {
             p.level = LevelRead::Set(HicLevel::Envelope);
             p.envelope = Some(env);
         }
@@ -1518,6 +1560,15 @@ pub(crate) fn store_for_app(app: &tauri::AppHandle) -> Result<ProfileStore, Stri
 
 /// The member's active write grants now. An unreadable grants file grants nothing.
 fn grants_for_app(app: &tauri::AppHandle, now_ms: u64) -> Result<Vec<GrantedRoot>, String> {
+    active_write_grants(app, now_ms)
+}
+
+/// The member's active folder grants at `now_ms`, from the grant document (`agent_grants`). An
+/// unreadable document is an error, which gives no profile envelope.
+pub fn active_write_grants<R: tauri::Runtime>(
+    app: &tauri::AppHandle<R>,
+    now_ms: u64,
+) -> Result<Vec<GrantedRoot>, String> {
     match crate::agent_grants::GrantStore::for_app(app)?.load() {
         crate::agent_grants::Loaded::Ok(st) => {
             Ok(super::hic::envelope::active_roots(&st, now_ms / 1000))

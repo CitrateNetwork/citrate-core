@@ -622,7 +622,7 @@ fn a_profile_envelope_holds_only_undoable_local_effects() {
     use crate::lanes::l2::hic::envelope::TaintRule;
     let wt = PathBuf::from("/home/m/.citrate/wt/s1");
     let codex = version_of(default_terms("codex", &[]));
-    let e = session_envelope(&codex, "codex:s1", Some(&wt), 0, NOW).expect("codex");
+    let e = session_envelope(&codex, "codex:s1", Some(&wt), &grants(), 0, NOW).expect("codex");
     assert_eq!(e.action_classes, vec![C::FsWrite, C::GitLocal]);
     assert_eq!(e.scope_roots, vec![wt.clone()]);
     assert_eq!(
@@ -633,13 +633,13 @@ fn a_profile_envelope_holds_only_undoable_local_effects() {
     );
     assert!(e.id.starts_with(PROFILE_ENVELOPE_PREFIX));
     assert_eq!(
-        session_envelope(&codex, "codex:s1", None, 0, NOW),
+        session_envelope(&codex, "codex:s1", None, &grants(), 0, NOW),
         None,
         "no worktree"
     );
 
     let goose = version_of(goose_terms());
-    let e = session_envelope(&goose, "goose:s1", None, 0, NOW).expect("goose");
+    let e = session_envelope(&goose, "goose:s1", None, &grants(), 0, NOW).expect("goose");
     assert_eq!(e.action_classes, vec![C::FsWrite, C::ShellExec]);
     assert_eq!(e.scope_roots, vec![PathBuf::from(WORK)]);
     assert_eq!(
@@ -650,11 +650,11 @@ fn a_profile_envelope_holds_only_undoable_local_effects() {
     );
 
     let hermes = version_of(default_terms("hermes", &[WORK.to_string()]));
-    let e = session_envelope(&hermes, "hermes:s1", None, 0, NOW).expect("hermes");
+    let e = session_envelope(&hermes, "hermes:s1", None, &grants(), 0, NOW).expect("hermes");
     assert_eq!(e.action_classes, vec![C::FsWrite, C::GitLocal]);
 
     for v in [&codex, &goose, &hermes] {
-        let e = session_envelope(v, "x:s1", Some(&wt), 0, NOW).expect("envelope");
+        let e = session_envelope(v, "x:s1", Some(&wt), &grants(), 0, NOW).expect("envelope");
         for c in &e.action_classes {
             assert!(
                 matches!(c, C::FsWrite | C::GitLocal | C::ShellExec),
@@ -673,16 +673,16 @@ fn a_profile_envelope_holds_only_undoable_local_effects() {
 fn ask_each_time_a_revoked_profile_or_no_folder_gives_no_envelope() {
     let wt = PathBuf::from("/home/m/.citrate/wt/s1");
     let ask = version_of(ask_each_time("goose"));
-    assert_eq!(session_envelope(&ask, "goose:s1", Some(&wt), 0, NOW), None);
+    assert_eq!(session_envelope(&ask, "goose:s1", Some(&wt), &grants(), 0, NOW), None);
     let mut revoked = version_of(goose_terms());
     revoked.revoked_at_ms = Some(NOW);
     assert_eq!(
-        session_envelope(&revoked, "goose:s1", Some(&wt), 0, NOW),
+        session_envelope(&revoked, "goose:s1", Some(&wt), &grants(), 0, NOW),
         None
     );
     let mut relative = version_of(goose_terms());
     relative.terms.folders.roots = vec!["Work".into()];
-    assert_eq!(session_envelope(&relative, "goose:s1", None, 0, NOW), None);
+    assert_eq!(session_envelope(&relative, "goose:s1", None, &grants(), 0, NOW), None);
 }
 
 #[test]
@@ -691,13 +691,13 @@ fn still_asks_classes_leave_the_profile_envelope() {
     let mut t = goose_terms();
     t.still_asks = vec!["ShellExec".into()];
     let v = version_of(t);
-    let e = session_envelope(&v, "goose:s1", None, 0, NOW).expect("goose");
+    let e = session_envelope(&v, "goose:s1", None, &grants(), 0, NOW).expect("goose");
     assert_eq!(e.action_classes, vec![C::FsWrite]);
     let mut t = goose_terms();
     t.still_asks = vec!["ShellExec".into(), "FsWrite".into()];
     let v = version_of(t);
     assert_eq!(
-        session_envelope(&v, "goose:s1", None, 0, NOW),
+        session_envelope(&v, "goose:s1", None, &grants(), 0, NOW),
         None,
         "nothing left"
     );
@@ -706,11 +706,11 @@ fn still_asks_classes_leave_the_profile_envelope() {
 #[test]
 fn a_profile_envelope_is_one_per_session_and_counts_its_uses() {
     let goose = version_of(goose_terms());
-    let a = session_envelope(&goose, "goose:s1", None, 7, NOW).expect("a");
-    let b = session_envelope(&goose, "goose:s2", None, 0, NOW).expect("b");
+    let a = session_envelope(&goose, "goose:s1", None, &grants(), 7, NOW).expect("a");
+    let b = session_envelope(&goose, "goose:s2", None, &grants(), 0, NOW).expect("b");
     assert_ne!(a.id, b.id);
     assert_eq!(a.ops_used, 7);
-    let full = session_envelope(&goose, "goose:s1", None, u32::MAX, NOW).expect("full");
+    let full = session_envelope(&goose, "goose:s1", None, &grants(), u32::MAX, NOW).expect("full");
     assert_eq!(full.ops_used, SESSION_MAX_OPS);
 }
 
@@ -841,4 +841,75 @@ fn the_always_asks_line_is_true_for_each_runtime() {
         assert!(cmd.contains("commit") && cmd.contains("ask"), "{rt}: {cmd}");
         assert!(!cmd.contains("makes local commits without asking"), "{rt}: {cmd}");
     }
+}
+
+/// Review of #1878 (MEDIUM): a profile never widens a grant. Folders are intersected with the
+/// active write grants at every answer, and the loaded terms are checked again.
+#[test]
+fn a_profile_envelope_holds_only_folders_still_granted() {
+    let goose = version_of(goose_terms());
+    assert_eq!(
+        session_envelope(&goose, "goose:s1", None, &[], 0, NOW),
+        None,
+        "the grant was revoked"
+    );
+    let read_only = [GrantedRoot {
+        root: PathBuf::from(WORK),
+        write: false,
+    }];
+    assert_eq!(session_envelope(&goose, "goose:s1", None, &read_only, 0, NOW), None);
+    let mut two = goose_terms();
+    two.folders.roots = vec![WORK.to_string(), "/home/m/Other".to_string()];
+    let v = version_of_with(two, &[WORK, "/home/m/Other"]);
+    let e = session_envelope(&v, "goose:s1", None, &grants(), 0, NOW).expect("one left");
+    assert_eq!(e.scope_roots, vec![PathBuf::from(WORK)]);
+    // Terms this build would not sign give nothing, whatever was saved.
+    let mut forged = version_of(default_terms("hermes", &[WORK.to_string()]));
+    forged.terms.commands = Commands::AnyInFolder;
+    assert_eq!(session_envelope(&forged, "hermes:s1", None, &grants(), 0, NOW), None);
+}
+
+fn version_of_with(terms: ProfileTerms, roots: &[&str]) -> ProfileVersion {
+    let (s, _) = store("env-with");
+    let g: Vec<GrantedRoot> = roots
+        .iter()
+        .map(|r| GrantedRoot {
+            root: PathBuf::from(r),
+            write: true,
+        })
+        .collect();
+    s.sign_off(&terms, None, &g, &who(), NOW, &Rec::default())
+        .expect("signed")
+}
+
+/// Review of #1878: the source reads the grants at each answer and pins the 24 h ceiling to the
+/// session's first use.
+#[test]
+fn the_profile_source_reads_grants_each_time_and_pins_the_ceiling() {
+    use crate::lanes::l2::hic::engine::PolicySource;
+    use crate::lanes::l2::hic::envelope::MAX_ENVELOPE_MS;
+    use crate::lanes::l2::hic::store::LevelStore;
+    let levels = LevelStore::new(tmp("pin-levels"));
+    let (profiles, _) = store("pin");
+    profiles
+        .sign_off(&goose_terms(), None, &grants(), &who(), NOW, &Rec::default())
+        .expect("signed");
+    let granted = Arc::new(Mutex::new(Ok::<_, String>(grants())));
+    let g2 = granted.clone();
+    let p2 = profiles.clone();
+    let src = ProfileSource::new(Box::new(levels.clone()), levels, move || p2.clone())
+        .with_grants(move |_| g2.lock().unwrap().clone());
+    let first = src.policy("goose:s1", NOW).envelope.expect("envelope");
+    assert_eq!(first.expires_at_ms, NOW + MAX_ENVELOPE_MS);
+    let later = src.policy("goose:s1", NOW + 60_000).envelope.expect("envelope");
+    assert_eq!(later.expires_at_ms, NOW + MAX_ENVELOPE_MS, "pinned to the first use");
+    *granted.lock().unwrap() = Ok(vec![]);
+    assert!(src.policy("goose:s1", NOW + 1).envelope.is_none(), "grant revoked");
+    *granted.lock().unwrap() = Err("unreadable".into());
+    assert!(src.policy("goose:s1", NOW + 2).envelope.is_none(), "grants unreadable");
+    // With no grant reader at all, a profile with folders gives nothing.
+    let p3 = profiles.clone();
+    let bare_levels = LevelStore::new(tmp("pin-levels-2"));
+    let bare = ProfileSource::new(Box::new(bare_levels.clone()), bare_levels, move || p3.clone());
+    assert!(bare.policy("goose:s1", NOW).envelope.is_none());
 }
