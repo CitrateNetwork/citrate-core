@@ -2,7 +2,7 @@
 // keeps a sequenced event log with core's contract (agent_session_events: events after `after`,
 // the newest seq; the stop record written before the prompt answers), so the provider is driven
 // by the same event shapes core's ACP host writes (crates/citrate-acp-host/src/events.rs).
-import { describe, it, expect, vi } from "vitest";
+import { afterEach, beforeEach, describe, it, expect, vi } from "vitest";
 import { createAcpProvider, stepOf, textOf, TOOL_STOPPED, toolStatusOf, type AcpEvent, type AcpSessionApi } from "./acpProvider";
 import { TurnStopped, type AgentPermissionAsk, type SendOpts, type ToolCall, type ToolCallMeta, type TurnActivityEvent } from "./harness";
 
@@ -416,5 +416,82 @@ describe("ACP-061 mode lock: nothing after a violation reaches the member (REVIE
     expect(asked).toEqual([]);
     expect(r.decided).toEqual([]);
     expect(c.activity.some((e) => e.kind === "tool_start" || e.kind === "approval")).toBe(false);
+  });
+});
+
+// 0.6.2 hotfix: a turn that took more than 12 s failed with `Agent could not answer: command
+// "agent_session_prompt" timed out after 12000ms`, while core went on running it. These run the
+// provider on the app's real bridge (bridge/tauri/l1 through the timeout-wrapped invoke) against a
+// double of core's commands, on fake time.
+describe("a long ACP turn over the app's bridge", () => {
+  beforeEach(() => vi.useFakeTimers());
+  afterEach(() => vi.useRealTimers());
+
+  /** Core's agent_session_* commands: the turn answers `answerAfterMs` after the prompt, streaming
+   *  its first words at 3 s; Stop ends it `cancelled` (core's stop record, then the prompt's answer). */
+  function core(answerAfterMs: number) {
+    const log: AcpEvent[] = [];
+    const push = (kind: string, body: Record<string, unknown>) => log.push({ seq: log.length + 1, kind, body });
+    const chunk = (text: string) => push("message_chunk", { role: "agent", content: { type: "text", text } });
+    const commands: string[] = [];
+    let endTurn: ((stopReason: string) => void) | null = null;
+    invokeMock.mockReset();
+    invokeMock.mockImplementation(async (cmd: string, args?: Record<string, unknown>) => {
+      commands.push(cmd);
+      switch (cmd) {
+        case "agent_session_new":
+          return { sessionId: "codex:s1", runtimeId: "codex", model: "m", cloud: false, workPath: "/w", branch: null, workReason: null };
+        case "agent_session_prompt":
+          return new Promise((resolve) => {
+            const timers = [setTimeout(() => chunk("Reading the repo. "), 3_000), setTimeout(() => (chunk("Done: 3 files changed."), endTurn?.("end_turn")), answerAfterMs)];
+            endTurn = (stopReason) => {
+              endTurn = null;
+              timers.forEach(clearTimeout);
+              push("stopped", { stopReason });
+              resolve({ stopReason });
+            };
+          });
+        case "agent_session_cancel":
+          endTurn?.("cancelled");
+          return undefined;
+        case "agent_session_events": {
+          const after = Number(args?.after);
+          const waitMs = Number(args?.waitMs);
+          if (waitMs > 0 && !log.some((e) => e.seq > after)) await new Promise((r) => setTimeout(r, waitMs));
+          return { events: log.filter((e) => e.seq > after), lastSeq: log.length };
+        }
+        case "agent_session_close":
+          return { closed: true, worktree: null };
+        default:
+          throw new Error(`unexpected command ${cmd}`);
+      }
+    });
+    return { commands };
+  }
+
+  const settle = <T,>(p: Promise<T>) => p.then((value) => ({ value }), (error: unknown) => ({ error }));
+
+  it("a turn that answers after 20 s completes with its text, streaming on the way", async () => {
+    core(20_000);
+    const c = callbacks();
+    const out = settle(provider(tauriAcp, "codex").send({ messages: user("refactor the parser"), callbacks: c.cb }));
+    await vi.advanceTimersByTimeAsync(5_000);
+    expect(c.tokens).toEqual(["Reading the repo. "]);
+    await vi.advanceTimersByTimeAsync(20_000);
+    expect(await out).toEqual({ value: { role: "assistant", content: "Reading the repo. Done: 3 files changed." } });
+    expect(c.status.at(-1)).toBe("done");
+  });
+
+  it("Stop 15 s into a long turn still cancels it", async () => {
+    const { commands } = core(60_000);
+    const ac = new AbortController();
+    const c = callbacks();
+    const out = settle(provider(tauriAcp, "codex").send({ messages: user("refactor the parser"), signal: ac.signal, callbacks: c.cb }));
+    await vi.advanceTimersByTimeAsync(15_000);
+    ac.abort();
+    await vi.advanceTimersByTimeAsync(2_000);
+    const r = await out;
+    expect("error" in r && r.error).toBeInstanceOf(TurnStopped);
+    expect(commands).toContain("agent_session_cancel");
   });
 });

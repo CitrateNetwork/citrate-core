@@ -2,13 +2,17 @@
 // a local model turn (bounded Rust-side at AI_REQUEST_TIMEOUT = 300 s) and a catalog model
 // download (drives its own progress) were rejected in the UI while Rust kept working, so replies
 // were lost and a retry corrupted the download's .part file.
-import { describe, it, expect } from "vitest";
+import { describe, it, expect, vi } from "vitest";
 import { readFileSync } from "node:fs";
+
+const { invokeMock } = vi.hoisted(() => ({ invokeMock: vi.fn() }));
+vi.mock("@tauri-apps/api/core", () => ({ invoke: invokeMock }));
 import {
   AUTH_LOGOUT_DEADLINE_MS,
   AUTH_LOGOUT_HTTP_CALLS,
   AUTH_LOGOUT_VAULT_ALLOWANCE_MS,
   deadlineFor,
+  invoke,
   INVOKE_TIMEOUT_MS,
   OIDC_HTTP_TIMEOUT_MS,
 } from "./invoke";
@@ -117,6 +121,64 @@ describe("AR-L0-WP29b the sign-out deadline covers core's worst case", () => {
     expect(deadlineFor("auth_logout")).toBeGreaterThan(INVOKE_TIMEOUT_MS);
     // Bounded all the same: a sign-out that never answers must not hold the button busy for good.
     expect(Number.isFinite(deadlineFor("auth_logout"))).toBe(true);
+  });
+});
+
+// 0.6.2 hotfix: every ACP agent turn past 12 s failed with `command "agent_session_prompt" timed
+// out after 12000ms` while core went on running it. The bounds below are read from core's source.
+describe("ACP session commands are not cut off before core's own bounds", () => {
+  const HOST = readFileSync("src-tauri/src/agent_runtime_ipc.rs", "utf8");
+  const ACP_CHAT = readFileSync("src-tauri/src/lanes/l1/acp_chat.rs", "utf8");
+  const secs = (field: string) => {
+    const m = new RegExp(`${field}: Duration::from_secs\\((\\d+)\\)`).exec(HOST);
+    expect(m, `agent_runtime_ipc.rs host_config sets ${field} in whole seconds`).not.toBeNull();
+    return Number(m![1]) * 1000;
+  };
+
+  it("an agent turn is never pre-empted: Stop, the agent's exit and close end it", () => {
+    expect(deadlineFor("agent_session_prompt")).toBe(Infinity);
+  });
+
+  it("the invoke of agent_session_prompt is still pending after 12 s", async () => {
+    vi.useFakeTimers();
+    try {
+      invokeMock.mockReset();
+      invokeMock.mockImplementation(() => new Promise((r) => setTimeout(() => r({ stopReason: "end_turn" }), 60_000)));
+      let settled: unknown = "pending";
+      const p = invoke("agent_session_prompt", { sessionId: "codex:s1", text: "a long task" }).then(
+        (v) => (settled = v),
+        (e: unknown) => (settled = e),
+      );
+      await vi.advanceTimersByTimeAsync(INVOKE_TIMEOUT_MS + 1_000);
+      expect(settled).toBe("pending");
+      await vi.advanceTimersByTimeAsync(60_000);
+      await p;
+      expect(settled).toEqual({ stopReason: "end_turn" });
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("starting an agent outlives the host's init timeout, and stays bounded", () => {
+    expect(deadlineFor("agent_session_new")).toBeGreaterThan(secs("init_timeout"));
+    expect(Number.isFinite(deadlineFor("agent_session_new"))).toBe(true);
+  });
+
+  it("the events long-poll outlives its Rust cap", () => {
+    const m = /pub const MAX_EVENTS_WAIT_MS: u64 = ([\d_]+);/.exec(ACP_CHAT);
+    expect(m, "acp_chat.rs declares MAX_EVENTS_WAIT_MS").not.toBeNull();
+    expect(deadlineFor("agent_session_events")).toBeGreaterThan(Number(m![1].replace(/_/g, "")));
+  });
+
+  it("Stop answers within the cancel grace, under the backstop", () => {
+    expect(secs("cancel_grace")).toBeLessThan(INVOKE_TIMEOUT_MS);
+    expect(deadlineFor("agent_session_cancel")).toBe(INVOKE_TIMEOUT_MS);
+  });
+
+  it("the Hermes daemon open and close outlive the 30 s loopback control bound", () => {
+    for (const c of ["hermes_session_open_unattended", "hermes_session_close"]) {
+      expect(deadlineFor(c)).toBeGreaterThan(30_000);
+    }
   });
 });
 
