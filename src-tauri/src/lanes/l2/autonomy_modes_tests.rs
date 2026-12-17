@@ -105,8 +105,15 @@ fn req(class: ActionClass, path: &str) -> ActionRequest {
 #[test]
 fn safe_terms_cover_reads_edits_commands_and_local_git_in_write_grants_only() {
     let t = safe_terms(&grants(), 8, NOW).expect("terms");
-    assert_eq!(t.action_classes, vec!["FsRead", "FsWrite", "ShellExec", "GitLocal"]);
-    assert_eq!(t.scope_roots, vec![WORK.to_string()], "a read-only grant is no scope");
+    assert_eq!(
+        t.action_classes,
+        vec!["FsRead", "FsWrite", "ShellExec", "GitLocal"]
+    );
+    assert_eq!(
+        t.scope_roots,
+        vec![WORK.to_string()],
+        "a read-only grant is no scope"
+    );
     assert_eq!(t.expires_at_ms, NOW + 8 * HOUR_MS);
     assert_eq!(t.max_wall_ms, 8 * HOUR_MS);
     assert_eq!(t.model_spend_micro_usd, 0);
@@ -117,8 +124,20 @@ fn safe_terms_cover_reads_edits_commands_and_local_git_in_write_grants_only() {
 fn safe_terms_never_name_what_leaves_the_computer_or_deletes() {
     // BDD: "Auto for safe actions still asks before anything leaves the computer".
     let t = safe_terms(&grants(), 1, NOW).expect("terms");
-    for out in ["NetEgress", "McpWrite", "PackageInstall", "FsDelete", "ModelSpend", "FaucetRequest", "DevnetTx", "DevnetDeploy"] {
-        assert!(!t.action_classes.iter().any(|c| c == out), "{out} must still ask");
+    for out in [
+        "NetEgress",
+        "McpWrite",
+        "PackageInstall",
+        "FsDelete",
+        "ModelSpend",
+        "FaucetRequest",
+        "DevnetTx",
+        "DevnetDeploy",
+    ] {
+        assert!(
+            !t.action_classes.iter().any(|c| c == out),
+            "{out} must still ask"
+        );
     }
 }
 
@@ -158,13 +177,37 @@ fn safe_prepare_grants_nothing_until_confirmed_and_then_covers_an_edit() {
     assert!(p.confirmation.session_id.is_none(), "the default envelope");
     assert!(env.list(NOW).expect("list").is_empty());
     let rec = Rec::default();
-    let e = grant_confirm(&env, &p.confirmation.id, &grants(), 0, NOW + 1, &rec, None).expect("granted");
+    let e = grant_confirm(&env, &p.confirmation.id, &grants(), 0, NOW + 1, &rec, None)
+        .expect("granted");
     assert_eq!(e.session_id, None);
-    let live = env.envelope_for("any-session", NOW + 2).expect("default envelope");
+    let live = env
+        .envelope_for("any-session", NOW + 2)
+        .expect("default envelope");
     let caps = SpendCaps::default();
-    assert!(live.covers(&req(ActionClass::FsWrite, "/home/m/work/a.ts"), ActionClass::FsWrite, &caps, NOW + 2).is_some());
-    assert!(live.covers(&req(ActionClass::FsWrite, "/home/m/other/a.ts"), ActionClass::FsWrite, &caps, NOW + 2).is_none());
-    assert!(live.covers(&req(ActionClass::FsDelete, "/home/m/work/a.ts"), ActionClass::FsDelete, &caps, NOW + 2).is_none());
+    assert!(live
+        .covers(
+            &req(ActionClass::FsWrite, "/home/m/work/a.ts"),
+            ActionClass::FsWrite,
+            &caps,
+            NOW + 2
+        )
+        .is_some());
+    assert!(live
+        .covers(
+            &req(ActionClass::FsWrite, "/home/m/other/a.ts"),
+            ActionClass::FsWrite,
+            &caps,
+            NOW + 2
+        )
+        .is_none());
+    assert!(live
+        .covers(
+            &req(ActionClass::FsDelete, "/home/m/work/a.ts"),
+            ActionClass::FsDelete,
+            &caps,
+            NOW + 2
+        )
+        .is_none());
 }
 
 // ---- Approve the plan ----------------------------------------------------------------------------
@@ -173,12 +216,28 @@ fn safe_prepare_grants_nothing_until_confirmed_and_then_covers_an_edit() {
 fn a_plan_compiles_to_its_folders_actions_and_hours() {
     let p = compile_plan(PLAN, &grants(), None, NOW).expect("plan");
     assert_eq!(p.goal, "fix the failing login test");
-    assert_eq!(p.steps, vec!["Run the tests", "Fix the login check", "Commit on a local branch"]);
+    assert_eq!(
+        p.steps,
+        vec![
+            "Run the tests",
+            "Fix the login check",
+            "Commit on a local branch"
+        ]
+    );
     assert_eq!(p.folders, vec!["/home/m/work/app".to_string()]);
-    assert_eq!(p.actions, vec!["read files", "edit files", "run commands", "local git"]);
-    assert_eq!(p.still_asks, vec!["Pushing a branch or opening a pull request".to_string()]);
+    assert_eq!(
+        p.actions,
+        vec!["read files", "edit files", "run commands", "local git"]
+    );
+    assert_eq!(
+        p.still_asks,
+        vec!["Pushing a branch or opening a pull request".to_string()]
+    );
     assert_eq!(p.hours, 2);
-    assert_eq!(p.terms.action_classes, vec!["FsRead", "FsWrite", "ShellExec", "GitLocal"]);
+    assert_eq!(
+        p.terms.action_classes,
+        vec!["FsRead", "FsWrite", "ShellExec", "GitLocal"]
+    );
     assert_eq!(p.terms.scope_roots, vec!["/home/m/work/app".to_string()]);
     assert_eq!(p.terms.expires_at_ms, NOW + 2 * HOUR_MS);
     assert!(p.plan_sha256.starts_with("0x") && p.plan_sha256.len() == 66);
@@ -195,35 +254,67 @@ fn a_plan_never_grants_push_or_what_leaves_the_computer() {
 #[test]
 fn a_plan_without_hours_runs_three() {
     let text = "Goal: g\nFolders: /home/m/work\nActions: run commands\nSteps:\n- one\n";
-    assert_eq!(compile_plan(text, &grants(), None, NOW).expect("plan").hours, DEFAULT_PLAN_HOURS);
-    let text = "Goal: g\nFolders: /home/m/work\nActions: run commands\nHours: 5 hours\nSteps:\n- one\n";
-    assert_eq!(compile_plan(text, &grants(), None, NOW).expect("plan").hours, 5);
+    assert_eq!(
+        compile_plan(text, &grants(), None, NOW)
+            .expect("plan")
+            .hours,
+        DEFAULT_PLAN_HOURS
+    );
+    let text =
+        "Goal: g\nFolders: /home/m/work\nActions: run commands\nHours: 5 hours\nSteps:\n- one\n";
+    assert_eq!(
+        compile_plan(text, &grants(), None, NOW)
+            .expect("plan")
+            .hours,
+        5
+    );
 }
 
 #[test]
 fn a_plan_folder_outside_the_write_grants_is_refused() {
     // BDD: "A step outside the plan asks" starts with a plan that cannot reach past its grant.
-    for f in ["/home/m/docs", "/home/m/other", "relative/path", "/home/m/work/../other"] {
+    for f in [
+        "/home/m/docs",
+        "/home/m/other",
+        "relative/path",
+        "/home/m/work/../other",
+    ] {
         let text = format!("Goal: g\nFolders: {f}\nActions: edit files\nSteps:\n- one\n");
-        assert!(compile_plan(&text, &grants(), None, NOW).is_err(), "{f} must be refused");
+        assert!(
+            compile_plan(&text, &grants(), None, NOW).is_err(),
+            "{f} must be refused"
+        );
     }
 }
 
 #[test]
 fn a_plan_folder_may_start_at_home() {
     let text = "Goal: g\nFolders:\n- ~/work/app\nActions: edit files\nSteps:\n- one\n";
-    let p = compile_plan(text, &grants(), Some(std::path::Path::new("/home/m")), NOW).expect("plan");
+    let p =
+        compile_plan(text, &grants(), Some(std::path::Path::new("/home/m")), NOW).expect("plan");
     assert_eq!(p.folders, vec!["/home/m/work/app".to_string()]);
-    assert!(compile_plan(text, &grants(), None, NOW).is_err(), "no home known");
+    assert!(
+        compile_plan(text, &grants(), None, NOW).is_err(),
+        "no home known"
+    );
 }
 
 #[test]
 fn a_plan_must_name_a_goal_a_folder_a_step_and_an_action_that_runs() {
     let cases = [
-        ("Folders: /home/m/work\nActions: edit files\nSteps:\n- one\n", "Goal"),
+        (
+            "Folders: /home/m/work\nActions: edit files\nSteps:\n- one\n",
+            "Goal",
+        ),
         ("Goal: g\nActions: edit files\nSteps:\n- one\n", "folder"),
-        ("Goal: g\nFolders: /home/m/work\nActions: edit files\n", "step"),
-        ("Goal: g\nFolders: /home/m/work\nActions: read files, push\nSteps:\n- one\n", "at least one action"),
+        (
+            "Goal: g\nFolders: /home/m/work\nActions: edit files\n",
+            "step",
+        ),
+        (
+            "Goal: g\nFolders: /home/m/work\nActions: read files, push\nSteps:\n- one\n",
+            "at least one action",
+        ),
     ];
     for (text, why) in cases {
         let e = compile_plan(text, &grants(), None, NOW).expect_err(why);
@@ -235,7 +326,10 @@ fn a_plan_must_name_a_goal_a_folder_a_step_and_an_action_that_runs() {
 fn an_unknown_action_word_is_refused_and_the_known_words_are_named() {
     let text = "Goal: g\nFolders: /home/m/work\nActions: edit files, do anything\nSteps:\n- one\n";
     let e = compile_plan(text, &grants(), None, NOW).expect_err("unknown");
-    assert!(e.contains("do anything") && e.contains("edit files") && e.contains("push"), "{e}");
+    assert!(
+        e.contains("do anything") && e.contains("edit files") && e.contains("push"),
+        "{e}"
+    );
 }
 
 #[test]
@@ -263,7 +357,13 @@ fn the_same_plan_always_has_the_same_hash_and_line_ends_do_not_change_it() {
     let a = compile_plan(PLAN, &grants(), None, NOW).expect("a");
     let b = compile_plan(&PLAN.replace('\n', "\r\n"), &grants(), None, NOW + 5).expect("b");
     assert_eq!(a.plan_sha256, b.plan_sha256);
-    let c = compile_plan(&PLAN.replace("Fix the login", "Fix the signup"), &grants(), None, NOW).expect("c");
+    let c = compile_plan(
+        &PLAN.replace("Fix the login", "Fix the signup"),
+        &grants(),
+        None,
+        NOW,
+    )
+    .expect("c");
     assert_ne!(a.plan_sha256, c.plan_sha256);
 }
 
@@ -273,23 +373,46 @@ fn an_approved_plan_is_recorded_before_its_envelope_and_covers_only_its_folder()
     let d = dir();
     let env = store(&d);
     let p = plan_prepare(&env, PLAN, &grants(), None, NOW).expect("prepared");
-    assert!(env.list(NOW).expect("list").is_empty(), "nothing before approval");
+    assert!(
+        env.list(NOW).expect("list").is_empty(),
+        "nothing before approval"
+    );
     let rec = Rec::default();
     let e = plan_confirm(&env, &p.confirmation.id, &grants(), NOW + 1, &rec).expect("granted");
     assert_eq!(e.scope_roots, vec!["/home/m/work/app".to_string()]);
     assert_eq!(
         rec.kinds.lock().expect("lock").clone(),
-        vec!["hic.decision".to_string(), "hic.envelope_granted".to_string()],
+        vec![
+            "hic.decision".to_string(),
+            "hic.envelope_granted".to_string()
+        ],
         "the plan is recorded first"
     );
     let first = rec.events.lock().expect("lock")[0].clone();
     assert_eq!(first.decision, "approved");
     assert_eq!(first.evidence[0].kind, PLAN_EVIDENCE_KIND);
-    assert_eq!(first.evidence[0].digest.as_deref(), Some(p.plan.plan_sha256.as_str()));
+    assert_eq!(
+        first.evidence[0].digest.as_deref(),
+        Some(p.plan.plan_sha256.as_str())
+    );
     let live = env.envelope_for("s1", NOW + 2).expect("default envelope");
     let caps = SpendCaps::default();
-    assert!(live.covers(&req(ActionClass::FsWrite, "/home/m/work/app/src/a.ts"), ActionClass::FsWrite, &caps, NOW + 2).is_some());
-    assert!(live.covers(&req(ActionClass::FsWrite, "/home/m/work/other/readme.md"), ActionClass::FsWrite, &caps, NOW + 2).is_none());
+    assert!(live
+        .covers(
+            &req(ActionClass::FsWrite, "/home/m/work/app/src/a.ts"),
+            ActionClass::FsWrite,
+            &caps,
+            NOW + 2
+        )
+        .is_some());
+    assert!(live
+        .covers(
+            &req(ActionClass::FsWrite, "/home/m/work/other/readme.md"),
+            ActionClass::FsWrite,
+            &caps,
+            NOW + 2
+        )
+        .is_none());
 }
 
 #[test]
@@ -301,11 +424,21 @@ fn a_plan_whose_record_fails_grants_nothing_and_its_id_is_used_up() {
         fail_decision: true,
         ..Rec::default()
     };
-    let e = plan_confirm(&env, &p.confirmation.id, &grants(), NOW + 1, &failing).expect_err("refused");
+    let e =
+        plan_confirm(&env, &p.confirmation.id, &grants(), NOW + 1, &failing).expect_err("refused");
     assert!(e.contains("nothing was granted"), "{e}");
     assert!(env.list(NOW + 2).expect("list").is_empty());
     // The envelope path cannot take the same id afterwards.
-    assert!(grant_confirm(&env, &p.confirmation.id, &grants(), 0, NOW + 3, &Rec::default(), None).is_err());
+    assert!(grant_confirm(
+        &env,
+        &p.confirmation.id,
+        &grants(),
+        0,
+        NOW + 3,
+        &Rec::default(),
+        None
+    )
+    .is_err());
 }
 
 #[test]
@@ -317,7 +450,14 @@ fn a_plan_id_is_one_shot_and_expires() {
     plan_confirm(&env, &p.confirmation.id, &grants(), NOW + 1, &rec).expect("granted");
     assert!(plan_confirm(&env, &p.confirmation.id, &grants(), NOW + 2, &rec).is_err());
     let late = plan_prepare(&env, PLAN, &grants(), None, NOW).expect("prepared");
-    let e = plan_confirm(&env, &late.confirmation.id, &grants(), late.confirmation.expires_at_ms, &rec).expect_err("late");
+    let e = plan_confirm(
+        &env,
+        &late.confirmation.id,
+        &grants(),
+        late.confirmation.expires_at_ms,
+        &rec,
+    )
+    .expect_err("late");
     assert!(e.contains("passed"), "{e}");
 }
 

@@ -229,7 +229,10 @@ pub(crate) fn store_for_app(app: &tauri::AppHandle) -> Result<EnvelopeStore, Str
 }
 
 /// The member's active folder grants now. An unreadable grants file grants nothing (fail closed).
-pub(crate) fn grants_for_app(app: &tauri::AppHandle, now_ms: u64) -> Result<Vec<GrantedRoot>, String> {
+pub(crate) fn grants_for_app(
+    app: &tauri::AppHandle,
+    now_ms: u64,
+) -> Result<Vec<GrantedRoot>, String> {
     match crate::agent_grants::GrantStore::for_app(app)?.load() {
         crate::agent_grants::Loaded::Ok(st) => {
             Ok(super::hic::envelope::active_roots(&st, now_ms / 1000))

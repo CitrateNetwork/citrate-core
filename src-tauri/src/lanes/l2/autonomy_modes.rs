@@ -77,9 +77,7 @@ const MAX_PENDING_PLANS: usize = 16;
 
 fn hours_ok(hours: u32) -> Result<u64, String> {
     if hours == 0 || hours > MAX_MODE_HOURS {
-        return Err(format!(
-            "a mode runs between 1 and {MAX_MODE_HOURS} hours"
-        ));
+        return Err(format!("a mode runs between 1 and {MAX_MODE_HOURS} hours"));
     }
     Ok(u64::from(hours) * HOUR_MS)
 }
@@ -188,8 +186,12 @@ fn folder_path(raw: &str, home: Option<&Path>) -> Result<PathBuf, String> {
         None => PathBuf::from(raw),
     };
     let clean = p.is_absolute()
-        && p.components()
-            .all(|c| matches!(c, Component::RootDir | Component::Prefix(_) | Component::Normal(_)));
+        && p.components().all(|c| {
+            matches!(
+                c,
+                Component::RootDir | Component::Prefix(_) | Component::Normal(_)
+            )
+        });
     if !clean {
         return Err(format!("{raw} is not a full folder path"));
     }
@@ -259,7 +261,11 @@ pub fn compile_plan(
                 }
                 steps.push(clip(item(v)));
             }
-            Section::None => return Err(format!("{v:?} is not under a heading (Goal, Folders, Actions, Hours or Steps)")),
+            Section::None => {
+                return Err(format!(
+                    "{v:?} is not under a heading (Goal, Folders, Actions, Hours or Steps)"
+                ))
+            }
         }
         Ok(())
     };
@@ -486,7 +492,9 @@ pub fn plan_confirm(
     }
     if let Err(e) = rec.record(plan_record(&plan.goal, &plan.sha), now_ms) {
         discard(id);
-        return Err(format!("the plan could not be recorded, so nothing was granted ({e})"));
+        return Err(format!(
+            "the plan could not be recorded, so nothing was granted ({e})"
+        ));
     }
     let r = grant_confirm(envelopes, id, grants, 0, now_ms, rec, None);
     if r.is_err() {
