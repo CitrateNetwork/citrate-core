@@ -9,7 +9,7 @@ import { createRoot, type Root } from "react-dom/client";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { bridge } from "../bridge";
 import type { ProfileConfirmation, ProfileTerms, ProfileVersion, RuntimeProfileView } from "./hicRuntimeProfile";
-import { currentSignoff, finishSignoff, needsSignoff, registerSignoffHost, resetSignoffGateForTests, runtimeProfileGate } from "./hicRuntimeProfileGate";
+import { currentSignoff, finishSignoff, needsSignoff, registerSignoffHost, resetSignoffGateForTests, runtimeProfileGate, signoffHostMounted } from "./hicRuntimeProfileGate";
 import { folderLooksUsable, RuntimeProfileSignoff, RuntimeProfileSignoffHost, SIGNOFF_GUARD_MS, signoffCopy, termsToSign } from "./hicRuntimeProfileSignoff";
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
@@ -207,9 +207,11 @@ describe("the first-use gate", () => {
 
   it("with no screen mounted, or a profile it cannot read, the session starts at once", async () => {
     const read = vi.fn(async () => view("codex"));
+    expect(signoffHostMounted()).toBe(false);
     expect(await runtimeProfileGate("codex", read)).toBeNull();
     expect(read).not.toHaveBeenCalled();
     const off = registerSignoffHost();
+    expect(signoffHostMounted()).toBe(true);
     expect(await runtimeProfileGate("codex", () => Promise.reject(new Error("no store")))).toBeNull();
     expect(await runtimeProfileGate("codex", async () => view("codex", { state: "signed" }))).toBeNull();
     off();

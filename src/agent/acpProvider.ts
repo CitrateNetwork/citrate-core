@@ -22,7 +22,10 @@
 // =====================================================================
 import type { AgentPermissionAsk, ChatProvider, SendOpts, ToolCall, ToolCallMeta, TurnActivityEvent } from "./harness";
 import { TurnStopped } from "./harness";
-import { runtimeProfileGate } from "./hicRuntimeProfileGate";
+import { runtimeProfileGate, signoffHostMounted } from "./hicRuntimeProfileGate";
+
+/** The gate a provider uses unless told otherwise: only when the sign-off screen can be shown. */
+const defaultProfileGate = (runtimeId: string) => (signoffHostMounted() ? runtimeProfileGate(runtimeId) : null);
 
 /** One session event as core reports it (bridge `AcpSessionEvent`). */
 export interface AcpEvent {
@@ -77,7 +80,7 @@ export interface AcpProviderOptions {
    *  runtime's permission profile (default: `runtimeProfileGate`, which shows the sign-off only
    *  when the chat's HIC control is mounted). Its answer is core's to apply; the session starts
    *  either way. */
-  profileGate?: (runtimeId: string) => Promise<unknown>;
+  profileGate?: (runtimeId: string) => Promise<unknown> | null;
 }
 
 /** Posted back when the member stopped the turn before a chat tool ran. */
@@ -192,13 +195,18 @@ export function createAcpProvider(api: AcpSessionApi, opts: AcpProviderOptions):
   const ensureSession = (): Promise<string> => {
     if (sessionId) return Promise.resolve(sessionId);
     if (!opening) {
-      const gate = opts.profileGate ?? runtimeProfileGate;
-      opening = gate(opts.runtimeId)
-        .catch(() => undefined)
-        .then(() => {
-          if (closed) throw new TurnStopped();
-          return api.sessionNew(opts.runtimeId, opts.systemPrompt(), opts.cloud, opts.worktree, opts.tools ? opts.tools() : null);
-        })
+      const start = () => api.sessionNew(opts.runtimeId, opts.systemPrompt(), opts.cloud, opts.worktree, opts.tools ? opts.tools() : null);
+      // No sign-off to wait for (no host mounted): core is asked at once, as before the gate.
+      const waiting = (opts.profileGate ?? defaultProfileGate)(opts.runtimeId);
+      const started = waiting
+        ? waiting
+            .catch(() => undefined)
+            .then(() => {
+              if (closed) throw new TurnStopped();
+              return start();
+            })
+        : start();
+      opening = started
         .then((o) => {
           // 0.6.2 (A-04): released while core was still starting the agent. The session that just
           // opened is closed, not kept: nothing would ever close it otherwise.

@@ -57,6 +57,11 @@ export function registerSignoffHost(): () => void {
   };
 }
 
+/** Whether a host that can show the sign-off screen is mounted now. */
+export function signoffHostMounted(): boolean {
+  return hosts > 0;
+}
+
 /** Whether the member must be shown the sign-off before `view`'s runtime starts. */
 export function needsSignoff(view: RuntimeProfileView | null | undefined): boolean {
   return !!view && view.state === "none" && view.offersAuto === true;
