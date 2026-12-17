@@ -350,15 +350,17 @@ fn a_sign_off_whose_record_fails_does_not_take_effect() {
 fn a_new_version_links_to_the_one_it_replaces() {
     let (s, _k) = store("version2");
     let rec = Rec::default();
-    let v1 = s
-        .sign_off(&goose_terms(), None, &grants(), &who(), NOW, &rec)
-        .unwrap();
-    let mut wider = goose_terms();
-    wider.installs = Installs::AllowlistedRegistries;
-    wider.network = Network {
-        kind: NetworkKind::Allowlist,
-        hosts: vec!["pypi.org".into()],
+    // v1 keeps goose off the internet; v2 is goose's default (any website), which is wider and
+    // still inside what this build offers goose.
+    let mut narrow = goose_terms();
+    narrow.network = Network {
+        kind: NetworkKind::Off,
+        hosts: vec![],
     };
+    let v1 = s
+        .sign_off(&narrow, None, &grants(), &who(), NOW, &rec)
+        .unwrap();
+    let wider = goose_terms();
     // A sign-off prepared before v1 (base None) is refused: the member did not see v1.
     let e = s
         .sign_off(&wider, None, &grants(), &who(), NOW + 1, &rec)
@@ -577,7 +579,7 @@ fn the_change_screen_says_before_and_now_and_flags_widening() {
             "no dashes in copy: {l}"
         );
     }
-    let (first, _) = changes(None, &goose_terms());
+    let (first, _) = changes(None, &default_terms("hermes", &[WORK.to_string()]));
     assert!(first
         .iter()
         .any(|l| l.contains("signing, spending or sending SALT, your keys")));
@@ -774,24 +776,40 @@ fn a_profile_envelope_stops_at_its_operation_limit() {
 fn a_sealed_profile_outside_what_this_build_allows_is_refused_at_load() {
     let forged: Vec<(&str, Box<dyn Fn(&mut ProfileTerms)>)> = vec![
         // A runtime this build offers only "ask each time".
-        ("aider", Box::new(|t: &mut ProfileTerms| {
-            *t = default_terms("goose", &[WORK.to_string()]);
-            t.runtime_id = "aider".into();
-        })),
+        (
+            "aider",
+            Box::new(|t: &mut ProfileTerms| {
+                *t = default_terms("goose", &[WORK.to_string()]);
+                t.runtime_id = "aider".into();
+            }),
+        ),
         // Codex given the open internet (its ceiling is the registry list).
-        ("codex", Box::new(|t: &mut ProfileTerms| {
-            *t = default_terms("codex", &[]);
-            t.network = Network { kind: NetworkKind::Open, hosts: vec![] };
-        })),
+        (
+            "codex",
+            Box::new(|t: &mut ProfileTerms| {
+                *t = default_terms("codex", &[]);
+                t.network = Network {
+                    kind: NetworkKind::Open,
+                    hosts: vec![],
+                };
+            }),
+        ),
         // Hermes given any command (its ceiling is build, test and local git).
-        ("hermes", Box::new(|t: &mut ProfileTerms| {
-            *t = default_terms("hermes", &[WORK.to_string()]);
-            t.commands = Commands::AnyInFolder;
-        })),
+        (
+            "hermes",
+            Box::new(|t: &mut ProfileTerms| {
+                *t = default_terms("hermes", &[WORK.to_string()]);
+                t.commands = Commands::AnyInFolder;
+            }),
+        ),
         // A folder that is not a clean absolute path.
-        ("goose", Box::new(|t: &mut ProfileTerms| {
-            *t = default_terms("goose", &["/home/m/Work/../..".to_string()]);
-        })),
+        (
+            "goose",
+            Box::new(|t: &mut ProfileTerms| {
+                *t = default_terms("goose", &[WORK.to_string()]);
+                t.folders.roots = vec!["/home/m/Work/../..".to_string()];
+            }),
+        ),
     ];
     for (rt, edit) in forged {
         let (s, _k) = store("forged");
@@ -816,7 +834,10 @@ fn a_sealed_profile_outside_what_this_build_allows_is_refused_at_load() {
         let ev = rec.events();
         assert_eq!(ev.len(), before + 1, "{rt}: one record per refused profile");
         let last = &ev[before];
-        assert_eq!((last.kind.as_str(), last.decision.as_str()), ("hic.decision", "denied"));
+        assert_eq!(
+            (last.kind.as_str(), last.decision.as_str()),
+            ("hic.decision", "denied")
+        );
         assert_eq!(last.evidence[0].kind, "runtime_profile.rejected");
         // The goose profile signed the normal way is still in force.
         if rt != "goose" {
@@ -831,15 +852,25 @@ fn the_always_asks_line_is_true_for_each_runtime() {
     let goose = changes(None, &goose_terms()).0;
     let last = goose.last().unwrap();
     assert!(last.contains("best effort"), "{last}");
-    assert!(!last.contains("any change to its own permissions"), "{last}");
+    assert!(
+        !last.contains("any change to its own permissions"),
+        "{last}"
+    );
     let cmd = goose.iter().find(|l| l.starts_with("Commands")).unwrap();
     assert!(cmd.contains("not sandboxed"), "{cmd}");
     for rt in ["codex", "hermes"] {
-        let roots = if rt == "codex" { vec![] } else { vec![WORK.to_string()] };
+        let roots = if rt == "codex" {
+            vec![]
+        } else {
+            vec![WORK.to_string()]
+        };
         let lines = changes(None, &default_terms(rt, &roots)).0;
         let cmd = lines.iter().find(|l| l.starts_with("Commands")).unwrap();
         assert!(cmd.contains("commit") && cmd.contains("ask"), "{rt}: {cmd}");
-        assert!(!cmd.contains("makes local commits without asking"), "{rt}: {cmd}");
+        assert!(
+            !cmd.contains("makes local commits without asking"),
+            "{rt}: {cmd}"
+        );
     }
 }
 
