@@ -630,3 +630,204 @@ fn the_switcher_rows_name_each_live_session_and_its_agent() {
         .iter()
         .all(|k| k.contains(':')));
 }
+
+// ---------------------------------------------------------------------------------------------
+// 0.6.3 (HERMES-CODEX): Hermes's `codex_task`. The folder a task works in must be one the member
+// granted; a read-only task's write asks are refused by Core before any card.
+
+mod codex_task {
+    use super::*;
+    use crate::agent_grants::{Access, Grant, GrantKind, GrantState};
+
+    const T0: u64 = 1_800_000_000;
+
+    struct Dir(PathBuf);
+    impl Dir {
+        fn new(tag: &str) -> Dir {
+            let p = std::env::temp_dir().join(format!(
+                "core-codex-task-{tag}-{}-{}",
+                std::process::id(),
+                rand::random::<u32>()
+            ));
+            let _ = std::fs::remove_dir_all(&p);
+            std::fs::create_dir_all(p.join("repo/src")).unwrap();
+            Dir(p.canonicalize().unwrap())
+        }
+        fn repo(&self) -> PathBuf {
+            self.0.join("repo")
+        }
+    }
+    impl Drop for Dir {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
+
+    fn grant(root: &std::path::Path, access: Access) -> Grant {
+        Grant {
+            id: format!("g-{}", rand::random::<u32>()),
+            kind: GrantKind::Folder,
+            root: root.display().to_string(),
+            access,
+            scope: "subtree".into(),
+            granted_at: T0,
+            expires_at: None,
+            granted_by: "member".into(),
+            reason: "Granted in Settings".into(),
+            revoked_at: None,
+        }
+    }
+
+    fn state(grants: Vec<Grant>) -> GrantState {
+        GrantState {
+            grants,
+            ..GrantState::default()
+        }
+    }
+
+    #[test]
+    fn a_folder_the_member_never_granted_is_refused() {
+        let d = Dir::new("ungranted");
+        let e = task_folder(
+            &state(vec![]),
+            &d.repo().display().to_string(),
+            false,
+            T0 + 1,
+        )
+        .unwrap_err();
+        assert!(
+            e.contains("not inside a folder you granted for reading"),
+            "{e}"
+        );
+    }
+
+    #[test]
+    fn a_read_grant_allows_a_read_only_task_in_the_folder_and_below_it() {
+        let d = Dir::new("read");
+        let st = state(vec![grant(&d.repo(), Access::Read)]);
+        for p in [d.repo(), d.repo().join("src")] {
+            let got = task_folder(&st, &p.display().to_string(), false, T0 + 1).unwrap();
+            assert_eq!(got, p.canonicalize().unwrap());
+        }
+        // The folder above the grant is not covered.
+        let e = task_folder(&st, &d.0.display().to_string(), false, T0 + 1).unwrap_err();
+        assert!(e.contains("granted for reading"), "{e}");
+    }
+
+    #[test]
+    fn a_writing_task_needs_the_write_grant_too() {
+        let d = Dir::new("write");
+        let st = state(vec![grant(&d.repo(), Access::Read)]);
+        let e = task_folder(&st, &d.repo().display().to_string(), true, T0 + 1).unwrap_err();
+        assert!(e.contains("granted for writing"), "{e}");
+        let st = state(vec![
+            grant(&d.repo(), Access::Read),
+            grant(&d.repo(), Access::Write),
+        ]);
+        assert!(task_folder(&st, &d.repo().display().to_string(), true, T0 + 1).is_ok());
+    }
+
+    #[test]
+    fn revoked_expired_future_and_full_access_grants_do_not_count() {
+        let d = Dir::new("dead");
+        let p = d.repo().display().to_string();
+        let mut revoked = grant(&d.repo(), Access::Read);
+        revoked.revoked_at = Some(T0 + 1);
+        let mut expired = grant(&d.repo(), Access::Read);
+        expired.expires_at = Some(T0 + 5);
+        let mut later = grant(&d.repo(), Access::Read);
+        later.granted_at = T0 + 100;
+        let mut full = grant(&d.0, Access::Read);
+        full.kind = GrantKind::FullAccess;
+        for (what, g) in [
+            ("revoked", revoked),
+            ("expired", expired),
+            ("not yet", later),
+            ("full access", full),
+        ] {
+            assert!(
+                task_folder(&state(vec![g]), &p, false, T0 + 10).is_err(),
+                "{what}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_relative_or_missing_path_is_refused_and_a_link_is_judged_where_it_leads() {
+        let d = Dir::new("paths");
+        let st = state(vec![grant(&d.repo(), Access::Read)]);
+        for p in ["", "repo", "./repo"] {
+            let e = task_folder(&st, p, false, T0 + 1).unwrap_err();
+            assert!(e.contains("not an absolute folder path"), "{p:?}: {e}");
+        }
+        let gone = d.0.join("gone").display().to_string();
+        assert!(task_folder(&st, &gone, false, T0 + 1)
+            .unwrap_err()
+            .contains("cannot be opened"));
+        // A link inside the grant that leads outside it is refused (the link is followed first).
+        let outside = d.0.join("outside");
+        std::fs::create_dir_all(&outside).unwrap();
+        let link = d.repo().join("escape");
+        std::os::unix::fs::symlink(&outside, &link).unwrap();
+        let e = task_folder(&st, &link.display().to_string(), false, T0 + 1).unwrap_err();
+        assert!(e.contains("granted for reading"), "{e}");
+    }
+
+    #[test]
+    fn a_read_only_task_refuses_every_write_kind_and_an_ask_with_no_kind() {
+        for k in READ_ONLY_REFUSED_KINDS {
+            let why = read_only_refusal(Some(k), true).expect(k);
+            assert!(why.contains("read-only"), "{k}: {why}");
+        }
+        assert!(read_only_refusal(None, true).is_some());
+        for k in ["read", "search", "think", "fetch"] {
+            assert_eq!(
+                read_only_refusal(Some(k), true),
+                None,
+                "{k} goes to the HIC engine"
+            );
+        }
+        // A task that may write: every ask goes to the HIC engine, unchanged.
+        for k in ["edit", "delete", "move", "execute", "read"] {
+            assert_eq!(read_only_refusal(Some(k), false), None, "{k}");
+        }
+        assert_eq!(read_only_refusal(None, false), None);
+    }
+
+    #[test]
+    fn a_closed_session_is_no_longer_read_only() {
+        let key = format!("codex:ro-{}", rand::random::<u32>());
+        read_only_sessions().insert(key.clone());
+        assert!(is_read_only_session(&key));
+        forget(&key, None);
+        assert!(!is_read_only_session(&key));
+    }
+
+    #[test]
+    fn the_permission_policy_checks_read_only_before_the_engine_or_a_card() {
+        let src = include_str!("acp_permission.rs");
+        let answer = src
+            .find("fn answer(&self, ask: &PermissionAsk) -> Answer {")
+            .expect("answer");
+        let refusal = src[answer..]
+            .find("read_only_refusal(")
+            .expect("checked in answer")
+            + answer;
+        let engine = src[answer..].find("self.engine.decide").expect("engine") + answer;
+        assert!(
+            refusal < engine,
+            "refused before the HIC engine decides or a card opens"
+        );
+    }
+
+    #[test]
+    fn a_task_folder_is_checked_before_a_route_is_minted_or_an_agent_starts() {
+        let src = include_str!("acp_chat.rs");
+        let open = src.find("fn open_agent<").expect("open_agent");
+        let body = &src[open..];
+        let check = body.find("task_folder(").expect("folder checked");
+        let mint = body.find("mint_route(").expect("route minted");
+        let start = body.find("rt::open_session(").expect("started");
+        assert!(check < mint && check < start, "the grant check comes first");
+    }
+}

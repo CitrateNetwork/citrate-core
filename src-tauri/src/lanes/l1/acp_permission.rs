@@ -325,6 +325,14 @@ impl PermissionPolicy for HicPermissionPolicy {
             return Answer::Now(Verdict::Deny("Core does not know this session".into()));
         };
         let key = format!("{}:{}", ask.runtime_id, ask.session_id);
+        // 0.6.3 (HERMES-CODEX): a read-only task's write asks are refused here, before the engine
+        // or any card: the member chose read-only on the task's own card.
+        if let Some(why) = super::acp_chat::read_only_refusal(
+            ask.tool_kind.as_deref(),
+            super::acp_chat::is_read_only_session(&key),
+        ) {
+            return Answer::Now(Verdict::Deny(why));
+        }
         let reqs = requests(ask, &key, &facts);
         let summary = reqs.first().map(|r| r.summary.clone()).unwrap_or_default();
         let decision = combine(reqs.iter().map(|r| self.engine.decide(r, now)).collect());

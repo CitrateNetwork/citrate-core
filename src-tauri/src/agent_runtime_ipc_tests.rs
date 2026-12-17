@@ -1842,3 +1842,58 @@ fn codex_launches_carry_the_levels_acp_mode_and_other_agents_none() {
     let g = goose_launch(&fx, &lock_with_goose_env(json!({})), inherited(), HicLevel::ApproveEach).unwrap();
     assert_eq!(g.acp_mode(), None, "goose has no session mode from Core");
 }
+
+// 0.6.3 (HERMES-CODEX): on Core's local model Codex is told the running server's real context
+// window (`model_context_window`, a codex-rs 0.177.3 ConfigToml key), as a top-level key.
+#[test]
+fn codex_config_carries_the_local_servers_context_window_only_with_a_route() {
+    let rig = Rig::new("acp-codex-ctx");
+    let id = AgentId::parse("codex").unwrap();
+    let g = mint_agent_route(&rig.proxy, &id, ProviderId::Vendor(Vendor::OpenAi), "qwen.gguf", rig.gate()).unwrap();
+    let policy = harness_policy("codex", HicLevel::ApproveEach).unwrap().unwrap();
+    let route = Route { grant: &g, model: "qwen.gguf" };
+    let cfg = codex_config(Some(&route), &policy, Some(16_384));
+    let t: toml::Value = toml::from_str(&cfg).unwrap_or_else(|e| panic!("{e}\n{cfg}"));
+    assert_eq!(t["model_context_window"].as_integer(), Some(16_384), "{cfg}");
+    assert_eq!(t["model"].as_str(), Some("qwen.gguf"));
+    // Cloud (no window), a zero window, or no route: no key, and never a max-output key Codex
+    // 0.177.3 does not have.
+    for c in [
+        codex_config(Some(&route), &policy, None),
+        codex_config(Some(&route), &policy, Some(0)),
+        codex_config(None, &policy, Some(16_384)),
+    ] {
+        assert!(!c.contains("model_context_window"), "{c}");
+    }
+    assert!(!cfg.contains("max_output"), "{cfg}");
+}
+
+#[test]
+fn the_codex_launch_writes_the_window_it_is_given() {
+    let rig = Rig::new("acp-codex-ctx-launch");
+    let fx = Fx::new();
+    let homes = fx.homes();
+    let id = AgentId::parse("codex").unwrap();
+    let g = mint_agent_route(&rig.proxy, &id, ProviderId::Vendor(Vendor::OpenAi), "gpt-known", rig.gate()).unwrap();
+    let (inst, _a) = bundled_codex(&fx);
+    let lock = lock_bundling_externals(sha_of(CODEX_ENTRY));
+    let r = Some(Route { grant: &g, model: "gpt-known" });
+    prepare_launch_tuned(&homes, "codex", &inst, &lock, inherited().into_iter(), r, HicLevel::ApproveEach, Some(8192)).unwrap();
+    let cfg = std::fs::read_to_string(homes.home(&id).join(".codex/config.toml")).unwrap();
+    let t: toml::Value = toml::from_str(&cfg).unwrap();
+    assert_eq!(t["model_context_window"].as_integer(), Some(8192), "{cfg}");
+}
+
+#[test]
+fn a_read_only_task_never_launches_wider_than_hic1() {
+    assert_eq!(read_only_level(HicLevel::Observe), HicLevel::Observe);
+    assert_eq!(read_only_level(HicLevel::ApproveEach), HicLevel::ApproveEach);
+    assert_eq!(read_only_level(HicLevel::Envelope), HicLevel::ApproveEach);
+    assert_eq!(read_only_level(HicLevel::Sandboxed), HicLevel::ApproveEach);
+    assert_eq!(read_only_level(HicLevel::Quarantined), HicLevel::Quarantined, "still refused");
+    for l in HicLevel::ALL {
+        if let Ok(Some(p)) = harness_policy("codex", read_only_level(l)) {
+            assert_eq!(p.acp_mode.as_deref(), Some("read-only"), "{l:?}");
+        }
+    }
+}
