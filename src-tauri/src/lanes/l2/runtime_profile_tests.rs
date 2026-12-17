@@ -350,15 +350,17 @@ fn a_sign_off_whose_record_fails_does_not_take_effect() {
 fn a_new_version_links_to_the_one_it_replaces() {
     let (s, _k) = store("version2");
     let rec = Rec::default();
-    let v1 = s
-        .sign_off(&goose_terms(), None, &grants(), &who(), NOW, &rec)
-        .unwrap();
-    let mut wider = goose_terms();
-    wider.installs = Installs::AllowlistedRegistries;
-    wider.network = Network {
-        kind: NetworkKind::Allowlist,
-        hosts: vec!["pypi.org".into()],
+    // v1 keeps goose off the internet; v2 is goose's default (any website), which is wider and
+    // still inside what this build offers goose.
+    let mut narrow = goose_terms();
+    narrow.network = Network {
+        kind: NetworkKind::Off,
+        hosts: vec![],
     };
+    let v1 = s
+        .sign_off(&narrow, None, &grants(), &who(), NOW, &rec)
+        .unwrap();
+    let wider = goose_terms();
     // A sign-off prepared before v1 (base None) is refused: the member did not see v1.
     let e = s
         .sign_off(&wider, None, &grants(), &who(), NOW + 1, &rec)
@@ -577,7 +579,7 @@ fn the_change_screen_says_before_and_now_and_flags_widening() {
             "no dashes in copy: {l}"
         );
     }
-    let (first, _) = changes(None, &goose_terms());
+    let (first, _) = changes(None, &default_terms("hermes", &[WORK.to_string()]));
     assert!(first
         .iter()
         .any(|l| l.contains("signing, spending or sending SALT, your keys")));
@@ -644,7 +646,8 @@ fn a_sealed_profile_outside_what_this_build_allows_is_refused_at_load() {
         (
             "goose",
             Box::new(|t: &mut ProfileTerms| {
-                *t = default_terms("goose", &["/home/m/Work/../..".to_string()]);
+                *t = default_terms("goose", &[WORK.to_string()]);
+                t.folders.roots = vec!["/home/m/Work/../..".to_string()];
             }),
         ),
     ];
