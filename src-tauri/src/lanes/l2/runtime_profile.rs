@@ -313,8 +313,7 @@ fn valid_host(h: &str) -> bool {
         && !h.starts_with(['.', '-'])
         && !h.ends_with(['.', '-'])
         && !h.contains("..")
-        && h
-            .bytes()
+        && h.bytes()
             .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'.' || b == b'-')
 }
 
@@ -343,7 +342,10 @@ pub fn validate(t: &ProfileTerms, grants: &[GrantedRoot]) -> Result<(), String> 
         ASK_EACH_TIME_ID
     };
     if t.profile_id != want_id {
-        return Err(format!("{} is not a profile of {}", t.profile_id, t.runtime_id));
+        return Err(format!(
+            "{} is not a profile of {}",
+            t.profile_id, t.runtime_id
+        ));
     }
     if !auto && *t != ask_each_time(&t.runtime_id) {
         return Err("\"Ask each time\" has no folders, commands, network or installs".into());
@@ -375,8 +377,13 @@ pub fn validate(t: &ProfileTerms, grants: &[GrantedRoot]) -> Result<(), String> 
         if !is_clean_absolute(p) {
             return Err(format!("{r} is not an absolute path without '..'"));
         }
-        if !grants.iter().any(|g| g.write && is_inside(&g.root, p, false)) {
-            return Err(format!("{r} is not inside a folder you granted for writing"));
+        if !grants
+            .iter()
+            .any(|g| g.write && is_inside(&g.root, p, false))
+        {
+            return Err(format!(
+                "{r} is not inside a folder you granted for writing"
+            ));
         }
     }
     match t.network.kind {
@@ -430,7 +437,9 @@ fn describe_mode(m: ProfileMode) -> &'static str {
 fn describe_folders(f: &Folders) -> String {
     match f.kind {
         FolderKind::None => "no folder".into(),
-        FolderKind::SessionWorktree => "only the copy of the repo Core makes for each session".into(),
+        FolderKind::SessionWorktree => {
+            "only the copy of the repo Core makes for each session".into()
+        }
         FolderKind::Granted => format!("only in {}", f.roots.join(", ")),
     }
 }
@@ -628,7 +637,10 @@ fn check_doc(doc: &ProfileDoc) -> Result<(), String> {
         }
         for v in versions {
             if v.terms.runtime_id != *rt || v.terms.hash()? != v.terms_hash {
-                return Err(format!("{rt} v{}: the terms do not match their hash", v.version));
+                return Err(format!(
+                    "{rt} v{}: the terms do not match their hash",
+                    v.version
+                ));
             }
         }
     }
@@ -654,7 +666,8 @@ fn atomic_write(file: &Path, bytes: &[u8]) -> std::io::Result<()> {
 pub enum ProfileRead {
     /// No profile signed (or the last one was revoked): ask each time.
     None,
-    Signed(ProfileVersion),
+    /// Boxed: a version is far larger than the other variants (clippy `large_enum_variant`).
+    Signed(Box<ProfileVersion>),
     /// The store does not verify: ask each time, and say why.
     Unreadable(String),
 }
@@ -788,9 +801,11 @@ impl ProfileStore {
         .map_err(|e| e.to_string())?;
         (self.write)(&self.file(), &sealed)
             .map_err(|_| "cannot write the runtime profiles".to_string())?;
-        self.keyring.set(GEN_ACCOUNT, &next.to_string()).map_err(|_| {
-            "cannot commit the runtime profiles to the OS keyring, so none is in force".into()
-        })
+        self.keyring
+            .set(GEN_ACCOUNT, &next.to_string())
+            .map_err(|_| {
+                "cannot commit the runtime profiles to the OS keyring, so none is in force".into()
+            })
     }
 
     /// The profile in force for `runtime_id`.
@@ -799,7 +814,7 @@ impl ProfileStore {
         match self.load() {
             Err(e) => ProfileRead::Unreadable(e),
             Ok(doc) => match live(&doc, runtime_id) {
-                Some(v) => ProfileRead::Signed(v.clone()),
+                Some(v) => ProfileRead::Signed(Box::new(v.clone())),
                 None => ProfileRead::None,
             },
         }
@@ -893,7 +908,9 @@ impl ProfileStore {
         let ev = profile_event(&entry, action, signer, current.as_deref());
         if let Err(e) = rec.record(ev, now_ms) {
             let _ = self.put_back(before.as_ref());
-            return Err(format!("the sign-off could not be recorded, so it did not take effect: {e}"));
+            return Err(format!(
+                "the sign-off could not be recorded, so it did not take effect: {e}"
+            ));
         }
         if let Some(v) = doc
             .runtimes
@@ -1166,7 +1183,7 @@ pub(crate) fn view(store: &ProfileStore, runtime_id: &str) -> Result<RuntimeProf
     let read = store.current(runtime_id);
     let (state, reason, current) = match read {
         ProfileRead::None => ("none", None, None),
-        ProfileRead::Signed(v) => ("signed", None, Some(v)),
+        ProfileRead::Signed(v) => ("signed", None, Some(*v)),
         ProfileRead::Unreadable(e) => ("unreadable", Some(e), None),
     };
     Ok(RuntimeProfileView {
@@ -1252,7 +1269,12 @@ pub async fn runtime_profile_prepare(
 ) -> Result<ProfileConfirmation, String> {
     crate::blocking::off_main(move || {
         let now = crate::hic_records::now_ms();
-        prepare(&store_for_app(&app)?, &terms, &grants_for_app(&app, now)?, now)
+        prepare(
+            &store_for_app(&app)?,
+            &terms,
+            &grants_for_app(&app, now)?,
+            now,
+        )
     })
     .await
 }
