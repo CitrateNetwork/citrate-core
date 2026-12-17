@@ -807,6 +807,9 @@ pr-1782 src/shell/store.ts
 pr-1782 src/surfaces/Dashboard.tsx
 pr-1782 src/agent/agentProfile.ts
 pr-1782 src/agent/agentProfile.test.ts
+pr-1871 src/bridge/tauri/invoke.ts
+pr-1871 src/bridge/tauri/invoke.test.ts
+pr-1871 src/agent/acpProvider.test.ts
 
 # pr-1872 (0.6.3, HERMES-CODEX, branch feat/hermes-codex-task, no lane): Hermes's codex_task tool. The
 # webview tool and its gate (L0 store/turn, L1 bridge and ACP provider) and Core's folder grant check and

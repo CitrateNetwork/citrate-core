@@ -46,6 +46,12 @@ const UNBOUNDED = new Set<string>([
   "media_intake_put", // L4-WP18: hashes a picked file of any size, seals a copy up to 512 MB
   "media_intake_get", // L4-WP18: opens a sealed blob of up to 512 MB
   "media_pick", // L4-WP18e: the OS file picker opened from Rust waits on the member
+  // L1-WP09: one ACP agent turn (Codex, goose, Hermes over ACP) answers at its stop reason, which a
+  // real task reaches in minutes. It is bounded by Stop (agent_session_cancel: session/cancel, then
+  // the agent's group is killed after the 5 s grace), by the agent's exit (the host ends the turn
+  // within ~1 s) and by agent_session_close. Under the 12 s backstop the chat said "could not
+  // answer" while the turn ran on, and the next send met "a turn is already running".
+  "agent_session_prompt",
 ]);
 
 /** The kit's bound on each HTTP call to the authority (kit oidc.rs `OIDC_HTTP_TIMEOUT`, 15 s). */
@@ -102,6 +108,16 @@ const LONG: Record<string, number> = {
   // HUP-S1.1c: session calls; events is a long-poll capped at 20 s Rust-side.
   hermes_session_open: 45_000,
   hermes_session_open_cloud: 45_000,
+  // The scheduled-daemon open and the close are the same loopback control calls (30 s bound).
+  hermes_session_open_unattended: 45_000,
+  hermes_session_close: 45_000,
+  // L1-WP09: starting an ACP agent blocks until it answers initialize and session/new, bounded
+  // Rust-side at host_config().init_timeout (90 s), after its worktree is placed. A first start
+  // (Codex: the bundled agent-node runs its entry script) can pass 12 s; a session that opens after
+  // the UI gave up is never closed.
+  agent_session_new: 120_000,
+  // L1-WP09: the ACP events long-poll is capped Rust-side at acp_chat::MAX_EVENTS_WAIT_MS (25 s).
+  agent_session_events: 30_000,
   // D-11 (P-8): two calls to Devin's API through the proxy (GET /self then POST /sessions; the
   // session then its messages), each bounded at provider_egress::CALL_TIMEOUT (600 s).
   delegation_approve: 1_230_000,
