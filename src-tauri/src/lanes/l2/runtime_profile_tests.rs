@@ -770,11 +770,14 @@ fn a_profile_envelope_stops_at_its_operation_limit() {
         "an envelope Core did not compile from a profile goes to the inner store"
     );
 
+/// An edit that turns signed terms into ones this build would not sign.
+type Forge = Box<dyn Fn(&mut ProfileTerms)>;
+
 /// Review of #1874 (MEDIUM): a profile that verifies under the seal but that this build would never
 /// sign is refused at load. It acts as "ask each time" and the refusal is recorded once.
 #[test]
 fn a_sealed_profile_outside_what_this_build_allows_is_refused_at_load() {
-    let forged: Vec<(&str, Box<dyn Fn(&mut ProfileTerms)>)> = vec![
+    let forged: Vec<(&str, Forge)> = vec![
         // A runtime this build offers only "ask each time".
         (
             "aider",
