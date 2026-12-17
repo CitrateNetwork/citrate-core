@@ -284,7 +284,8 @@ const SETTINGS_NEEDLES: &[&str] = &[
     "permission.yaml",
     ".codex",
     ".citrate",
-    "ai.citrate.core",
+    // Core's app data folder, in every flavour (the identifier ends in .core or .core.devnet).
+    "citrate.core",
     "citrate core",
     "hic-levels",
     "runtime-profiles",
