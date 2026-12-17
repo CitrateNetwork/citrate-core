@@ -829,3 +829,10 @@ pr-1872 src-tauri/src/lanes/l1/acp_chat.rs
 pr-1872 src-tauri/src/lanes/l1/acp_chat_tests.rs
 pr-1872 src-tauri/src/lanes/l1/acp_permission.rs
 pr-1872 src-tauri/src/lanes/l1/acp_permission_tests.rs
+
+# pr-1881 (0.6.3, AUTONOMY-IMPL-3, branch feat/autonomy-063-git-branch-optin, no lane): AI-8, the
+# git-branch opt-in rule id core accepts (Hermes auto-approve opt-ins) and its settings label.
+pr-1881 src-tauri/src/hermes_auto_approve.rs
+pr-1881 src-tauri/src/hermes_auto_approve_tests.rs
+pr-1881 src/agent/grants/ProjectOptInsPanel.tsx
+pr-1881 src/agent/grants/projectOptInsPanel.test.tsx
