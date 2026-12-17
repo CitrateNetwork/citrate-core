@@ -829,3 +829,6 @@ pr-1878 src-tauri/src/lanes/l2/hic/envelope_store.rs
 pr-1878 src-tauri/src/lanes/l2/hic/shell_auto_tests.rs
 pr-1878 src-tauri/src/lanes/l2/runtime_profile.rs
 pr-1878 src-tauri/src/lanes/l2/runtime_profile_tests.rs
+pr-1871 src/bridge/tauri/invoke.ts
+pr-1871 src/bridge/tauri/invoke.test.ts
+pr-1871 src/agent/acpProvider.test.ts

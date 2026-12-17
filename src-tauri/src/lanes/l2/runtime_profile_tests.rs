@@ -767,4 +767,78 @@ fn a_profile_envelope_stops_at_its_operation_limit() {
             .is_err(),
         "an envelope Core did not compile from a profile goes to the inner store"
     );
+
+/// Review of #1874 (MEDIUM): a profile that verifies under the seal but that this build would never
+/// sign is refused at load. It acts as "ask each time" and the refusal is recorded once.
+#[test]
+fn a_sealed_profile_outside_what_this_build_allows_is_refused_at_load() {
+    let forged: Vec<(&str, Box<dyn Fn(&mut ProfileTerms)>)> = vec![
+        // A runtime this build offers only "ask each time".
+        ("aider", Box::new(|t: &mut ProfileTerms| {
+            *t = default_terms("goose", &[WORK.to_string()]);
+            t.runtime_id = "aider".into();
+        })),
+        // Codex given the open internet (its ceiling is the registry list).
+        ("codex", Box::new(|t: &mut ProfileTerms| {
+            *t = default_terms("codex", &[]);
+            t.network = Network { kind: NetworkKind::Open, hosts: vec![] };
+        })),
+        // Hermes given any command (its ceiling is build, test and local git).
+        ("hermes", Box::new(|t: &mut ProfileTerms| {
+            *t = default_terms("hermes", &[WORK.to_string()]);
+            t.commands = Commands::AnyInFolder;
+        })),
+        // A folder that is not a clean absolute path.
+        ("goose", Box::new(|t: &mut ProfileTerms| {
+            *t = default_terms("goose", &["/home/m/Work/../..".to_string()]);
+        })),
+    ];
+    for (rt, edit) in forged {
+        let (s, _k) = store("forged");
+        let rec = Arc::new(Rec::default());
+        let s = s.with_rejection_recorder(rec.clone());
+        let ok = s
+            .sign_off(&goose_terms(), None, &grants(), &who(), NOW, &*rec)
+            .unwrap();
+        let mut doc = s.load().unwrap();
+        let mut v = ok.clone();
+        edit(&mut v.terms);
+        v.terms_hash = v.terms.hash().unwrap();
+        doc.runtimes.insert(rt.to_string(), vec![v]);
+        s.save(&doc).unwrap();
+        let before = rec.events().len();
+        let r = s.current(rt);
+        assert!(
+            matches!(&r, ProfileRead::Unreadable(e) if e.contains("outside what this version")),
+            "{rt}: {r:?}"
+        );
+        let _ = s.current(rt);
+        let ev = rec.events();
+        assert_eq!(ev.len(), before + 1, "{rt}: one record per refused profile");
+        let last = &ev[before];
+        assert_eq!((last.kind.as_str(), last.decision.as_str()), ("hic.decision", "denied"));
+        assert_eq!(last.evidence[0].kind, "runtime_profile.rejected");
+        // The goose profile signed the normal way is still in force.
+        if rt != "goose" {
+            assert!(s.current("goose").signed().is_some(), "{rt}");
+        }
+    }
+}
+
+/// Review of #1874 and #1875: each runtime's closing line says only what holds on this build.
+#[test]
+fn the_always_asks_line_is_true_for_each_runtime() {
+    let goose = changes(None, &goose_terms()).0;
+    let last = goose.last().unwrap();
+    assert!(last.contains("best effort"), "{last}");
+    assert!(!last.contains("any change to its own permissions"), "{last}");
+    let cmd = goose.iter().find(|l| l.starts_with("Commands")).unwrap();
+    assert!(cmd.contains("not sandboxed"), "{cmd}");
+    for rt in ["codex", "hermes"] {
+        let roots = if rt == "codex" { vec![] } else { vec![WORK.to_string()] };
+        let lines = changes(None, &default_terms(rt, &roots)).0;
+        let cmd = lines.iter().find(|l| l.starts_with("Commands")).unwrap();
+        assert!(cmd.contains("commit") && cmd.contains("ask"), "{rt}: {cmd}");
+        assert!(!cmd.contains("makes local commits without asking"), "{rt}: {cmd}");
+    }
 }
