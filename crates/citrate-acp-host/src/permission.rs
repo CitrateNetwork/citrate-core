@@ -6,7 +6,8 @@
 //! ([`Answer::Later`]). A later answer is awaited off the connection's message loop, so the
 //! session's other traffic keeps flowing while the card is open; a card that closes without an
 //! answer (its sender dropped) or is not answered within its expiry answers `cancelled`, never an
-//! allow.
+//! allow. A parked card ([`Answer::Parked`]) has no expiry: it waits for the member's answer, its
+//! close, or the end of the session.
 
 use serde_json::{json, Value};
 
@@ -47,14 +48,23 @@ pub enum Verdict {
 /// The channel a card's answer arrives on (re-exported so the app needs no tokio feature of its own).
 pub use tokio::sync::oneshot;
 
-/// A policy's answer: now, or once the member answers card `card_id`. The host waits at most
-/// `expires_in`; then the agent receives `cancelled` and the card's sender finds no receiver.
+/// A policy's answer: now, or once the member answers card `card_id`. For [`Answer::Later`] the
+/// host waits at most `expires_in`; then the agent receives `cancelled` and the card's sender finds
+/// no receiver.
 pub enum Answer {
     Now(Verdict),
     Later {
         card_id: String,
         decided: oneshot::Receiver<Verdict>,
         expires_in: std::time::Duration,
+    },
+    /// 0.6.3 (AI-6, owner D6): the run is parked on card `card_id` with no deadline. The host
+    /// waits until the member answers, the card closes without an answer (its sender dropped:
+    /// `cancelled`), or the session is ended. A member who steps away comes back to a run that
+    /// is still waiting, not to a declined call.
+    Parked {
+        card_id: String,
+        decided: oneshot::Receiver<Verdict>,
     },
 }
 

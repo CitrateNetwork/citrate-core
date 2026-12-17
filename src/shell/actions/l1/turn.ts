@@ -26,6 +26,9 @@ import { followIfPinned } from "../../../components/chatLayout";
 import type { Claim } from "../../../daemons/api";
 import { DEFAULT_PROPOSAL, approveAndStartRound, formatPlanForAgent, proposalFromToolArgs } from "../../../fl/flRounds";
 import { DELEGATE_TOOL_NAME, DELEGATION_STATUS_TOOL_NAME, delegationApproval, isDelegationDeclined, runDelegationStatusTool, runDelegationTool } from "../../../agent/cognition";
+import { CODEX_TASK_TOOL, CODEX_TASK_TOOL_NAME, codexTaskCardRows, isCodexTaskDeclined, runCodexTask } from "../../../agent/codexTask";
+import type { GrantsView } from "../../../agent/grants/grants";
+import { flag } from "../../flags";
 import { DEPLOY_CLAIM_CHIP, type DeployEvidence, type DeployLedger, type TurnToolOutput, checkDeployClaims, collectDeployEvidence, newDeployLedger, sidecarToolOrigin } from "../../../agent/deployClaims";
 import { ENVELOPE_NEEDS_DESKTOP, approveEnvelope, envelopeOff } from "../../../fl/authority";
 import { ESCALATE_TOOL_NAME, escalationApproval, isEscalationDeclined, runEscalationTool } from "../../../agent/escalation";
@@ -80,7 +83,7 @@ import type { FlAttestation } from "../../../fl/collect";
 import { storeInternals } from "../../storeInternals";
 
 /** Tools whose handler asks on its own one ceremony (a hic reason rides that card). Exported for the gate tripwires. */
-export const SELF_GATED_TOOLS: ReadonlySet<string> = new Set(["memory_assert", "journal_append", "group_create", "group_invite", "skill_write", "contract_deploy", "fl_round_start", ESCALATE_TOOL_NAME, DELEGATE_TOOL_NAME, "widget_create", "gsheets_append", "schedule_add", "fl_adapter_load_propose", "fl_dataset_create", "fl_dataset_clean_propose", "fl_envelope_propose", "fl_join_propose", "fl_withdraw_propose", "fl_round_open_propose", "fl_collect_plan", "fl_dataset_publish_propose", "group_join_propose", "group_role_propose", "cluster_mesh_propose"]);
+export const SELF_GATED_TOOLS: ReadonlySet<string> = new Set(["memory_assert", "journal_append", "group_create", "group_invite", "skill_write", "contract_deploy", "fl_round_start", ESCALATE_TOOL_NAME, DELEGATE_TOOL_NAME, CODEX_TASK_TOOL_NAME, "widget_create", "gsheets_append", "schedule_add", "fl_adapter_load_propose", "fl_dataset_create", "fl_dataset_clean_propose", "fl_envelope_propose", "fl_join_propose", "fl_withdraw_propose", "fl_round_open_propose", "fl_collect_plan", "fl_dataset_publish_propose", "group_join_propose", "group_role_propose", "cluster_mesh_propose"]);
 
 /**
  * SCL-S7.5a — how long a held chat message waits for the app's own startup start of the local
@@ -639,7 +642,9 @@ export async function sendChat(store: Store, text: string, opts: { attachments?:
         onCommandApproval: (p) => (stopped() ? Promise.resolve(false) : store.approveShellRun(p)),
         onMcpApproval: (p) => (stopped() ? Promise.resolve(false) : store.approveMcpRequest(p)),
         // L1-WP09: an ACP agent's permission request that core's HIC engine put on a card.
-        onAgentPermission: (a) => (stopped() ? Promise.resolve(false) : approveAgentPermission(store, a)),
+        // 0.6.3 (AI-6): with the turn's signal, Stop withdraws the card, so Approve after Stop
+        // never reaches the stopped run.
+        onAgentPermission: (a) => answerAgentPermission(store, a, ac.signal),
         onActivity: (ev) => {
           // Board 01: the run timeline, from the provider's own reports.
           if (ev.kind === "page") {
@@ -1138,6 +1143,11 @@ const ACP_KIND_VERB: Record<string, string> = {
 /** The longest agent-written title shown on a card (the agent's own text, untrusted). */
 const ACP_TITLE_MAX = 300;
 
+/** 0.6.3 (AI-6, owner D6): what an ACP agent does while its card is open. Core keeps the request
+ *  open with no deadline (`acp_permission.rs`, `Answer::Parked`) until the member answers or the
+ *  session ends. */
+export const AGENT_PARKED_ROW = "the agent's run is paused and waits for your answer, however long you take; nothing runs until you answer";
+
 /**
  * L1-WP09 (L1-WP06 card): put an ACP agent's permission request in front of the member on the
  * Signature Ceremony's chainless card with the HIC banner. The title is the agent's own words, so
@@ -1165,12 +1175,25 @@ export async function approveAgentPermission(store: Store, a: AgentPermissionAsk
         { k: "Kind", v: a.toolKind },
         { k: "The agent describes it as", v: title },
         { k: "Allows", v: "this one call only" },
+        // 0.6.3 (AI-6, owner D6): core parks the agent's run on this card with no deadline.
+        { k: "While you decide", v: AGENT_PARKED_ROW },
       ],
     },
     hic: { reason: "Core's HIC policy asks you before this agent acts" },
     // 0.6.2 (A-04): a session that closes withdraws its card, which answers "expired" (a refusal).
   }, signal);
   return r === "approved";
+}
+
+/**
+ * 0.6.3 (AI-6): the chat's answer to an ACP agent's permission ask. Core parks the agent's run on
+ * the card with no deadline, so the card must end with the turn: `signal` is the turn's abort
+ * signal. A turn already stopped answers false without a card; Stop while the card is open
+ * withdraws it ("expired", a refusal), so a later Approve cannot reach the stopped run.
+ */
+export function answerAgentPermission(store: Store, a: AgentPermissionAsk, signal: AbortSignal): Promise<boolean> {
+  if (signal.aborted) return Promise.resolve(false);
+  return approveAgentPermission(store, a, signal);
 }
 
 export async function handleTool(store: Store, call: ToolCall, asstId: string, ensure: () => void, meta?: ToolCallMeta, signal?: AbortSignal): Promise<string> {
@@ -1296,6 +1319,50 @@ export async function handleTool(store: Store, call: ToolCall, asstId: string, e
     status = isDelegationDeclined(result) ? "declined" : "ok";
   } else if (call.name === DELEGATION_STATUS_TOOL_NAME) {
     result = await runDelegationStatusTool({ status: (id) => bridge.delegation.status(id) }, args as Record<string, unknown>);
+  } else if (call.name === CODEX_TASK_TOOL_NAME) {
+    // 0.6.3 (HERMES-CODEX): one card for the task (folder, exact text, read-only or write) before
+    // any Codex session opens; Codex's own actions keep their ACP cards. The member's Stop for this
+    // chat turn (or a daemon run's) cancels the Codex turn.
+    const stop = signal ?? internals.turnAbort?.signal;
+    const tag = (id: string) => "codex:" + id;
+    result = await runCodexTask(
+      {
+        enabled: flag("ACP_CHAT") && BRIDGE_MODE === "tauri",
+        cloud: store.chatCloudRoute,
+        runtimesList: () => bridge.acp.runtimesList(),
+        grantsView: () => invoke<GrantsView>("agent_grants_view", {}),
+        api: bridge.acp,
+        confirm: (v) =>
+          ask(
+            {
+              origin: "chat agent",
+              requester: "dashboard agent · tool " + CODEX_TASK_TOOL_NAME,
+              title: v.readOnly ? "Let Codex read a folder for a task" : "Let Codex work on a task in a folder",
+              chainless: true,
+              rows: codexTaskCardRows(v, hic?.reason),
+              cost: v.cloud ? "model usage on your cloud provider, billed by them; no chain transaction" : "none, it runs on this computer; no chain transaction",
+              sponsor: "explicit decision required",
+              sponsorColor: "var(--tx-3)",
+            },
+            fieldsCard(
+              CODEX_TASK_TOOL_NAME,
+              CODEX_TASK_TOOL.annotations,
+              { folder: v.folder, access: v.readOnly ? "read only" : "may write, each change asked", task: v.task },
+              v.readOnly ? `let Codex read ${v.folder} for this task` : `let Codex work in ${v.folder} on this task`,
+            ),
+          ),
+        approvePermission: (a) => approveAgentPermission(store, a, stop),
+        activity: (ev) => {
+          if (ev.kind === "tool_start") toolStarted(tag(ev.callId), "codex · " + ev.tool);
+          else if (ev.kind === "tool_output") toolFinished(tag(ev.callId), ev.status === "completed");
+          else if (ev.kind === "approval") approvalNoted(tag(ev.callId), "codex · " + ev.tool, ev.state);
+          else if (ev.kind === "notice") store.toast(ev.text);
+        },
+        ...(stop ? { signal: stop } : {}),
+      },
+      args as Record<string, unknown>,
+    );
+    status = isCodexTaskDeclined(result) ? "declined" : "ok";
   } else if (call.name === "memory_assert") {
     // Hermes "remember this fact": the card is the HIC-1 gate; on approve the fact is a
     // durable write into the personal tenant of the bundled memory daemon (mem-mcp).
