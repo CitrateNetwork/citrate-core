@@ -1174,7 +1174,10 @@ impl super::hic::engine::PolicySource for ProfileSource {
         let open = match (&read, source) {
             (_, LevelSource::Session) => false,
             (LevelRead::Unreadable(_), _) => false,
-            (r, _) => matches!(r.in_force(), HicLevel::ApproveEach | HicLevel::Envelope | HicLevel::Sandboxed),
+            (r, _) => matches!(
+                r.in_force(),
+                HicLevel::ApproveEach | HicLevel::Envelope | HicLevel::Sandboxed
+            ),
         };
         // The level store's rollback flag (CITRATE_HIC_LEVELS off) also turns profiles off.
         if !open || !self.levels.enabled() || p.level != read {

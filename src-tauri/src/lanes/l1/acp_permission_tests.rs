@@ -617,7 +617,13 @@ mod profiles {
     /// A goose or Codex session `s1` with `runtime`'s default profile signed (unless `sign` is
     /// false), the profile folder `root`, the Codex worktree `wt` and goose's working folder
     /// `workdir`.
-    fn fx(tag: &str, runtime: &str, sign: bool, wt: Option<PathBuf>, workdir: Option<PathBuf>) -> Fx {
+    fn fx(
+        tag: &str,
+        runtime: &str,
+        sign: bool,
+        wt: Option<PathBuf>,
+        workdir: Option<PathBuf>,
+    ) -> Fx {
         let root = worktree(&format!("ai4-{tag}-root"));
         let data = worktree(&format!("ai4-{tag}-data"));
         let levels = LevelStore::new(data.clone());
@@ -694,25 +700,35 @@ mod profiles {
             let a = f
                 .policy
                 .answer(&goose_ask(tool, json!({"path": file, "content": "x"})));
-            assert!(is_now_allow(&a), "{tool}: inside the profile's folder, tainted or not");
+            assert!(
+                is_now_allow(&a),
+                "{tool}: inside the profile's folder, tainted or not"
+            );
         }
-        assert_eq!(profile_allows(&f), 2, "each allow recorded first, on the profile envelope");
+        assert_eq!(
+            profile_allows(&f),
+            2,
+            "each allow recorded first, on the profile envelope"
+        );
     }
 
     #[test]
     fn goose_writing_outside_its_folder_asks() {
         let f = fx("go", "goose", true, None, None);
         let elsewhere = worktree("ai4-go-elsewhere").join("other.md");
-        let a = f
-            .policy
-            .answer(&goose_ask("write", json!({"path": elsewhere, "content": "x"})));
+        let a = f.policy.answer(&goose_ask(
+            "write",
+            json!({"path": elsewhere, "content": "x"}),
+        ));
         assert!(is_card(&a), "outside the folder: the member decides");
         // A path that climbs out of the folder is judged where it lands.
         let climb = format!("{}/../ai4-go-elsewhere/x.md", f.root.display());
         let a = f.policy.answer(&goose_ask("write", json!({"path": climb})));
         assert!(!is_now_allow(&a), "{climb}");
         // No path at all: not placed, judged as an MCP write, which asks.
-        let a = f.policy.answer(&goose_ask("write", json!({"content": "x"})));
+        let a = f
+            .policy
+            .answer(&goose_ask("write", json!({"content": "x"})));
         assert!(is_card(&a));
         assert_eq!(profile_allows(&f), 0);
     }
@@ -743,9 +759,10 @@ mod profiles {
     fn goose_relative_paths_are_taken_from_its_folder() {
         let mut f = fx("gr", "goose", true, None, None);
         f.policy.sessions = Box::new(At(Some(f.root.clone())));
-        let a = f
-            .policy
-            .answer(&goose_ask("write", json!({"path": "notes/a.md", "content": "x"})));
+        let a = f.policy.answer(&goose_ask(
+            "write",
+            json!({"path": "notes/a.md", "content": "x"}),
+        ));
         assert!(is_now_allow(&a));
     }
 
@@ -753,7 +770,9 @@ mod profiles {
     fn codex_edits_in_its_worktree_without_a_card_and_asks_for_the_rest() {
         let wt = worktree("ai4-cx-wt");
         let f = fx("cx", "codex", true, Some(wt.clone()), None);
-        let a = f.policy.answer(&ask("edit", "edit src.rs", &[&wt.join("src.rs")]));
+        let a = f
+            .policy
+            .answer(&ask("edit", "edit src.rs", &[&wt.join("src.rs")]));
         assert!(is_now_allow(&a), "an edit inside the worktree");
         let mut waiting = Vec::new();
         for kind in ["execute", "fetch", "delete", "other"] {
@@ -779,9 +798,11 @@ mod profiles {
     fn signing_and_self_widening_never_run_from_a_profile() {
         let wt = worktree("ai4-sign-wt");
         let f = fx("sign", "codex", true, Some(wt.clone()), None);
-        let a = f
-            .policy
-            .answer(&ask("edit", "mcp__citrate__node__tx_propose", &[&wt.join("x")]));
+        let a = f.policy.answer(&ask(
+            "edit",
+            "mcp__citrate__node__tx_propose",
+            &[&wt.join("x")],
+        ));
         assert!(is_card(&a), "a signing call is never answered from policy");
         assert!(f
             .policy
@@ -798,7 +819,12 @@ mod profiles {
         let mut s = goose_ask("shell", json!({"command": "cast send"}));
         s.title = Some("developer: shell \u{b7} cast eth_sendTransaction".into());
         assert!(is_card(&g.policy.answer(&s)));
-        assert!(g.policy.cards.list(T0).iter().all(|c| c.route == "ceremony"));
+        assert!(g
+            .policy
+            .cards
+            .list(T0)
+            .iter()
+            .all(|c| c.route == "ceremony"));
         assert_eq!(profile_allows(&f) + profile_allows(&g), 0);
     }
 
@@ -806,11 +832,17 @@ mod profiles {
     fn no_profile_or_a_revoked_one_asks_each_time() {
         let f = fx("none", "goose", false, None, None);
         let file = f.root.join("a.md");
-        assert!(is_card(&f.policy.answer(&goose_ask("write", json!({"path": file})))));
+        assert!(is_card(
+            &f.policy.answer(&goose_ask("write", json!({"path": file})))
+        ));
         let g = fx("revoked", "goose", true, None, None);
-        g.profiles.revoke("goose", &who(), T0 + 1, &NoRec).expect("revoke");
+        g.profiles
+            .revoke("goose", &who(), T0 + 1, &NoRec)
+            .expect("revoke");
         let file = g.root.join("a.md");
-        assert!(is_card(&g.policy.answer(&goose_ask("write", json!({"path": file})))));
+        assert!(is_card(
+            &g.policy.answer(&goose_ask("write", json!({"path": file})))
+        ));
     }
 
     #[test]
@@ -820,7 +852,9 @@ mod profiles {
             .sign(&ask_each_time("goose"), None, &[], &who(), T0, &NoRec)
             .expect("signed");
         let file = f.root.join("a.md");
-        assert!(is_card(&f.policy.answer(&goose_ask("write", json!({"path": file})))));
+        assert!(is_card(
+            &f.policy.answer(&goose_ask("write", json!({"path": file})))
+        ));
     }
 
     fn write_levels(levels: &LevelStore, doc: serde_json::Value) {
@@ -837,7 +871,9 @@ mod profiles {
                    "sessions": {"goose:s1": {"level": "1", "changedAtMs": 1}}}),
         );
         let file = f.root.join("a.md");
-        assert!(is_card(&f.policy.answer(&goose_ask("write", json!({"path": file})))));
+        assert!(is_card(
+            &f.policy.answer(&goose_ask("write", json!({"path": file})))
+        ));
         // The member's default is observe only.
         let g = fx("obs", "goose", true, None, None);
         write_levels(
@@ -845,7 +881,9 @@ mod profiles {
             json!({"version": 1, "default": {"level": "0", "changedAtMs": 1}, "sessions": {}}),
         );
         let file = g.root.join("a.md");
-        assert!(is_now_deny(&g.policy.answer(&goose_ask("write", json!({"path": file})))));
+        assert!(is_now_deny(
+            &g.policy.answer(&goose_ask("write", json!({"path": file})))
+        ));
         // A quarantined session.
         let q = fx("quar", "goose", true, None, None);
         write_levels(
@@ -854,12 +892,16 @@ mod profiles {
                    "sessions": {"goose:s1": {"level": "X", "changedAtMs": 1, "reason": "stop"}}}),
         );
         let file = q.root.join("a.md");
-        assert!(is_now_deny(&q.policy.answer(&goose_ask("write", json!({"path": file})))));
+        assert!(is_now_deny(
+            &q.policy.answer(&goose_ask("write", json!({"path": file})))
+        ));
         // A level store that does not read: nothing widens.
         let u = fx("unread", "goose", true, None, None);
         std::fs::write(u.levels.file(), b"not json").expect("levels");
         let file = u.root.join("a.md");
-        assert!(is_card(&u.policy.answer(&goose_ask("write", json!({"path": file})))));
+        assert!(is_card(
+            &u.policy.answer(&goose_ask("write", json!({"path": file})))
+        ));
     }
 
     #[test]
@@ -868,11 +910,9 @@ mod profiles {
         let bases = Bases::default();
         let p2 = f.profiles.clone();
         let off = f.levels.clone().with_flag(false);
-        let source = ProfileSource::new(
-            Box::new(StoreAt(off.clone(), None)),
-            off,
-            move || p2.clone(),
-        );
+        let source = ProfileSource::new(Box::new(StoreAt(off.clone(), None)), off, move || {
+            p2.clone()
+        });
         let policy = HicPermissionPolicy {
             engine: HicEngine::new(Box::new(source), Box::new(bases)),
             sessions: Box::new(At(None)),
@@ -881,7 +921,9 @@ mod profiles {
             clock,
         };
         let file = f.root.join("a.md");
-        assert!(is_card(&policy.answer(&goose_ask("write", json!({"path": file})))));
+        assert!(is_card(
+            &policy.answer(&goose_ask("write", json!({"path": file})))
+        ));
     }
 
     #[test]
@@ -900,9 +942,16 @@ mod profiles {
             place("developer: shell \u{b7} ls", json!({"command": "ls"})),
             Some((ActionClass::ShellExec, Some(wd.clone())))
         );
-        assert_eq!(place("developer: tree \u{b7} .", json!({"path": "."})), None);
+        assert_eq!(
+            place("developer: tree \u{b7} .", json!({"path": "."})),
+            None
+        );
         assert_eq!(place("other: write \u{b7} a", json!({"path": "a"})), None);
-        assert_eq!(place("developer: write", json!({})), None, "a write with no path");
+        assert_eq!(
+            place("developer: write", json!({})),
+            None,
+            "a write with no path"
+        );
         assert_eq!(place("developer: write", json!({"path": 3})), None);
         let mut no_args = goose_ask("write", json!({}));
         no_args.raw_input = None;
@@ -911,6 +960,9 @@ mod profiles {
         let f = fx("cxplace", "codex", false, None, None);
         let mut c = goose_ask("write", json!({"path": f.root.join("a")}));
         c.runtime_id = "codex".into();
-        assert!(is_card(&f.policy.answer(&c)), "judged by its kind (other): asks");
+        assert!(
+            is_card(&f.policy.answer(&c)),
+            "judged by its kind (other): asks"
+        );
     }
 }

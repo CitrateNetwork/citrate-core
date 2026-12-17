@@ -1084,7 +1084,10 @@ fn a_strict_envelope_runs_nothing_once_tainted() {
     for class in ActionClass::ALL {
         for sb in [true, false] {
             assert!(
-                !matches!(evaluate(&s, &tainted_at(class, sb), NOW), Verdict::Allow { .. }),
+                !matches!(
+                    evaluate(&s, &tainted_at(class, sb), NOW),
+                    Verdict::Allow { .. }
+                ),
                 "{class:?}"
             );
         }
@@ -1106,12 +1109,25 @@ fn local_undoable_keeps_only_undoable_local_effects_running_after_taint() {
     let goose = TaintRule::LocalUndoable {
         shell_unsandboxed: true,
     };
-    for class in [ActionClass::FsWrite, ActionClass::FsDelete, ActionClass::GitLocal] {
+    for class in [
+        ActionClass::FsWrite,
+        ActionClass::FsDelete,
+        ActionClass::GitLocal,
+    ] {
         assert!(runs(strict_local, class, false), "{class:?}");
     }
-    assert!(runs(strict_local, ActionClass::ShellExec, true), "a sandboxed command");
-    assert!(!runs(strict_local, ActionClass::ShellExec, false), "an unsandboxed command asks");
-    assert!(runs(goose, ActionClass::ShellExec, false), "goose's folder shell (D14)");
+    assert!(
+        runs(strict_local, ActionClass::ShellExec, true),
+        "a sandboxed command"
+    );
+    assert!(
+        !runs(strict_local, ActionClass::ShellExec, false),
+        "an unsandboxed command asks"
+    );
+    assert!(
+        runs(goose, ActionClass::ShellExec, false),
+        "goose's folder shell (D14)"
+    );
     for class in ActionClass::ALL {
         let local = matches!(
             class,
@@ -1122,7 +1138,10 @@ fn local_undoable_keeps_only_undoable_local_effects_running_after_taint() {
         );
         if !local {
             for rule in [strict_local, goose] {
-                assert!(!runs(rule, class, true), "{class:?} leaves the computer: asks");
+                assert!(
+                    !runs(rule, class, true),
+                    "{class:?} leaves the computer: asks"
+                );
             }
         }
     }
