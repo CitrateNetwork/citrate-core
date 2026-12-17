@@ -1784,6 +1784,24 @@ fn goose_launch_rewrites_its_permission_map_from_the_level() {
     }
 }
 
+// 0.6.3 (AI-1, review of #1873): a link planted where goose's permission map goes fails the launch
+// closed; the file it points at is never written.
+#[cfg(unix)]
+#[test]
+fn a_link_at_gooses_permission_map_fails_the_launch() {
+    let lock = lock_with_goose_env(json!({}));
+    let fx = Fx::new();
+    let id = AgentId::parse("goose").unwrap();
+    let file = fx.homes().home(&id).join(GOOSE_ROOT_DIR).join("config").join(GOOSE_PERMISSION_FILE);
+    std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+    let outside = std::env::temp_dir().join(format!("goose-perm-outside-{}", std::process::id()));
+    std::fs::write(&outside, "user:\n  always_allow: [developer__shell]\n").unwrap();
+    std::os::unix::fs::symlink(&outside, &file).unwrap();
+    assert!(goose_launch(&fx, &lock, inherited(), HicLevel::ApproveEach).is_err());
+    assert_eq!(std::fs::read_to_string(&outside).unwrap(), "user:\n  always_allow: [developer__shell]\n");
+    let _ = std::fs::remove_file(&outside);
+}
+
 // 0.6.3 (AI-1): Codex's config sends escalations to the member and codex-acp starts in Core's mode.
 #[test]
 fn codex_launch_names_the_user_reviewer_and_its_starting_mode() {
