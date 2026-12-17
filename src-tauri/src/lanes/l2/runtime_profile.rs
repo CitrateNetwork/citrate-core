@@ -841,7 +841,7 @@ impl ProfileStore {
     /// between, this one is refused. Two-phase, the envelope store's pattern: saved as pending,
     /// recorded, then made live; a record that fails puts the previous state back, so nothing
     /// takes effect unrecorded.
-    pub fn sign(
+    pub fn sign_off(
         &self,
         terms: &ProfileTerms,
         base: Option<&str>,
@@ -1329,7 +1329,7 @@ pub fn confirm(
     if now_ms >= taken.confirm_by_ms {
         return Err("this sign-off expired; open it again".into());
     }
-    store.sign(
+    store.sign_off(
         &taken.terms,
         taken.base.as_deref(),
         grants,

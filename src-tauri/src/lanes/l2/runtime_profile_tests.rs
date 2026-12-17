@@ -304,7 +304,7 @@ fn signing_records_first_then_stores_version_one() {
     let rec = Rec::watching(&s);
     assert_eq!(s.current("goose"), ProfileRead::None);
     let v = s
-        .sign(&goose_terms(), None, &grants(), &who(), NOW, &rec)
+        .sign_off(&goose_terms(), None, &grants(), &who(), NOW, &rec)
         .unwrap();
     assert_eq!(v.version, 1);
     assert_eq!(v.terms_hash, goose_terms().hash().unwrap());
@@ -338,7 +338,7 @@ fn a_sign_off_whose_record_fails_does_not_take_effect() {
         ..Rec::default()
     };
     let e = s
-        .sign(&goose_terms(), None, &grants(), &who(), NOW, &rec)
+        .sign_off(&goose_terms(), None, &grants(), &who(), NOW, &rec)
         .unwrap_err();
     assert!(e.contains("could not be recorded"), "{e}");
     assert_eq!(s.current("goose"), ProfileRead::None);
@@ -351,7 +351,7 @@ fn a_new_version_links_to_the_one_it_replaces() {
     let (s, _k) = store("version2");
     let rec = Rec::default();
     let v1 = s
-        .sign(&goose_terms(), None, &grants(), &who(), NOW, &rec)
+        .sign_off(&goose_terms(), None, &grants(), &who(), NOW, &rec)
         .unwrap();
     let mut wider = goose_terms();
     wider.installs = Installs::AllowlistedRegistries;
@@ -361,11 +361,11 @@ fn a_new_version_links_to_the_one_it_replaces() {
     };
     // A sign-off prepared before v1 (base None) is refused: the member did not see v1.
     let e = s
-        .sign(&wider, None, &grants(), &who(), NOW + 1, &rec)
+        .sign_off(&wider, None, &grants(), &who(), NOW + 1, &rec)
         .unwrap_err();
     assert!(e.contains("changed since"), "{e}");
     let v2 = s
-        .sign(
+        .sign_off(
             &wider,
             Some(&v1.terms_hash),
             &grants(),
@@ -389,7 +389,7 @@ fn a_damaged_or_replayed_file_holds_no_profile() {
     let (s, _k) = store("damaged");
     let rec = Rec::default();
     let v1 = s
-        .sign(&goose_terms(), None, &grants(), &who(), NOW, &rec)
+        .sign_off(&goose_terms(), None, &grants(), &who(), NOW, &rec)
         .unwrap();
     let old = std::fs::read(s.file()).unwrap();
     // Edited outside the app: the seal does not verify.
@@ -411,7 +411,7 @@ fn a_damaged_or_replayed_file_holds_no_profile() {
     );
     // Signing over a damaged file sets it aside and starts again from nothing.
     let again = s
-        .sign(&goose_terms(), None, &grants(), &who(), NOW + 2, &rec)
+        .sign_off(&goose_terms(), None, &grants(), &who(), NOW + 2, &rec)
         .unwrap();
     assert_eq!(again.version, 1);
     assert_ne!(again.signed_at_ms, v1.signed_at_ms);
@@ -427,7 +427,7 @@ fn without_the_keyring_nothing_is_in_force_and_nothing_is_signed() {
     let dir = tmp("nokeyring");
     let good = Arc::new(MemKeyring::default());
     let s = ProfileStore::open(dir.clone(), good);
-    s.sign(
+    s.sign_off(
         &goose_terms(),
         None,
         &grants(),
@@ -439,7 +439,7 @@ fn without_the_keyring_nothing_is_in_force_and_nothing_is_signed() {
     let s2 = ProfileStore::open(dir, Arc::new(MemKeyring::failing()));
     assert!(matches!(s2.current("goose"), ProfileRead::Unreadable(_)));
     let e = s2
-        .sign(
+        .sign_off(
             &goose_terms(),
             None,
             &grants(),
@@ -460,7 +460,7 @@ fn a_disk_that_refuses_the_write_signs_nothing() {
     let (s, _k) = store("diskfail");
     let s = s.with_write(|_, _| Err(std::io::Error::other("disk full")));
     assert!(s
-        .sign(
+        .sign_off(
             &goose_terms(),
             None,
             &grants(),
@@ -475,7 +475,7 @@ fn a_disk_that_refuses_the_write_signs_nothing() {
 #[test]
 fn revoke_is_immediate_and_never_refused_for_its_record() {
     let (s, _k) = store("revoke");
-    s.sign(
+    s.sign_off(
         &goose_terms(),
         None,
         &grants(),
