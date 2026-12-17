@@ -642,7 +642,9 @@ export async function sendChat(store: Store, text: string, opts: { attachments?:
         onCommandApproval: (p) => (stopped() ? Promise.resolve(false) : store.approveShellRun(p)),
         onMcpApproval: (p) => (stopped() ? Promise.resolve(false) : store.approveMcpRequest(p)),
         // L1-WP09: an ACP agent's permission request that core's HIC engine put on a card.
-        onAgentPermission: (a) => (stopped() ? Promise.resolve(false) : approveAgentPermission(store, a)),
+        // 0.6.3 (AI-6): with the turn's signal, Stop withdraws the card, so Approve after Stop
+        // never reaches the stopped run.
+        onAgentPermission: (a) => answerAgentPermission(store, a, ac.signal),
         onActivity: (ev) => {
           // Board 01: the run timeline, from the provider's own reports.
           if (ev.kind === "page") {
@@ -1181,6 +1183,17 @@ export async function approveAgentPermission(store: Store, a: AgentPermissionAsk
     // 0.6.2 (A-04): a session that closes withdraws its card, which answers "expired" (a refusal).
   }, signal);
   return r === "approved";
+}
+
+/**
+ * 0.6.3 (AI-6): the chat's answer to an ACP agent's permission ask. Core parks the agent's run on
+ * the card with no deadline, so the card must end with the turn: `signal` is the turn's abort
+ * signal. A turn already stopped answers false without a card; Stop while the card is open
+ * withdraws it ("expired", a refusal), so a later Approve cannot reach the stopped run.
+ */
+export function answerAgentPermission(store: Store, a: AgentPermissionAsk, signal: AbortSignal): Promise<boolean> {
+  if (signal.aborted) return Promise.resolve(false);
+  return approveAgentPermission(store, a, signal);
 }
 
 export async function handleTool(store: Store, call: ToolCall, asstId: string, ensure: () => void, meta?: ToolCallMeta, signal?: AbortSignal): Promise<string> {

@@ -61,3 +61,12 @@ card), since an ACP card no longer has one. The lead signs off on this.
   unit-tested); the OS notification on screen.
 - 2026-12-17: not started this session: AI-5, AI-7, AI-8, the #1872 follow-up, the sidecar half of
   AI-6 (citrate-agent-runtime). Design notes in the lane handover (AUTONOMY-IMPL-2).
+- 2026-12-17: review 6400591416 (Matr0xshka) on #1879 addressed. Stop (`agent_session_cancel`,
+  through `stop_session_turn`) closes the session's cards as cancelled; the main chat passes the
+  turn's abort signal to the card; at most 4 waiting cards per session (fails closed); the
+  0.6.2 `agent-sessions` inbox source removed (lead decision, ADR
+  2026-12-17-agent-sessions-inbox-source-superseded); a gateway card in the inbox says when it
+  ends. Merged main (#1872). Host 1: `lanes::l1::acp_permission` 25 passed, wider core 557
+  passed, host crate green, 4 of 4 Rust mutants killed, clippy clean, rustfmt applied. Host 2:
+  vitest 169 files / 1708 tests in src/notify, src/shell/actions/l1, src/agent, src/bridge;
+  5 of 5 TypeScript mutants killed; tsc clean.

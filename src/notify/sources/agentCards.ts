@@ -29,17 +29,26 @@ function agentOf(c: ApprovalCardOpen): string {
   return /^[a-z0-9-]{1,24}$/.test(agent) ? agent : "Your agent";
 }
 
-/** The inbox item for one open card. */
+/** "14:05" in the member's locale: when a card with a deadline ends. */
+function clock(ms: number): string {
+  return new Date(ms).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
+}
+
+/** The inbox item for one open card. A card with a deadline (a connector call, which keeps the
+ *  15 minute limit) says when it ends; a parked card has none. */
 export function cardItem(c: ApprovalCardOpen, now: number): InboxItem {
   const who = agentOf(c);
+  const ends = typeof c.expiresAtMs === "number" && Number.isFinite(c.expiresAtMs) ? c.expiresAtMs : null;
   return {
     id: `${AGENT_CARDS_SOURCE_ID}:${c.cardId}`,
     kind: "waiting",
     title: `${who} is waiting for your approval`.slice(0, 64),
     detail:
-      c.route === "ceremony"
-        ? "Your agent's run is paused until you open the request and decide. Nothing is signed until you do."
-        : "Your agent's run is paused until you answer its approval card. Nothing runs until you answer.",
+      ends !== null
+        ? `Your agent's call waits for your answer until ${clock(ends)}. After that it is refused and nothing runs.`
+        : c.route === "ceremony"
+          ? "Your agent's run is paused until you open the request and decide. Nothing is signed until you do."
+          : "Your agent's run is paused until you answer its approval card. Nothing runs until you answer.",
     at: typeof c.openedAtMs === "number" && Number.isFinite(c.openedAtMs) ? c.openedAtMs : now,
     route: "agent/chat",
     sourceId: AGENT_CARDS_SOURCE_ID,

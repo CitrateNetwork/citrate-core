@@ -39,6 +39,9 @@ use crate::lanes::l2::hic::ipc::{approval_requested, HicApprovalRequested};
 pub const CARD_TTL_MS: u64 = crate::ceremony::PENDING_TTL_MS;
 /// At most this many cards wait at once (the approval inbox's bound).
 pub const MAX_OPEN_CARDS: usize = 16;
+/// 0.6.3 (AI-6): at most this many cards wait at once for one session. A parked card has no
+/// deadline, so without this one agent could hold every slot until the member answers.
+pub const MAX_CARDS_PER_SESSION: usize = 4;
 
 /// Node MCP and wallet calls that sign, whatever kind the agent gives the tool call.
 const SIGNING_CALLS: &[&str] = &[
@@ -302,6 +305,15 @@ impl Cards {
         }
         if open.len() >= MAX_OPEN_CARDS {
             return Err(format!("{MAX_OPEN_CARDS} approval cards are already open"));
+        }
+        let mine = open
+            .values()
+            .filter(|p| p.view.session_id == view.session_id)
+            .count();
+        if mine >= MAX_CARDS_PER_SESSION {
+            return Err(format!(
+                "this session already has {MAX_CARDS_PER_SESSION} approval cards waiting for the member"
+            ));
         }
         let (tx, rx) = oneshot::channel();
         open.insert(view.card_id.clone(), Pending { tx, view });

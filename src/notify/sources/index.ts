@@ -9,7 +9,6 @@ import { nodeAlertsSource } from "./node";
 import { mentionsSource } from "./mentions";
 import { setupSource } from "./setup";
 import { trainTogetherPingsSource } from "../../fl/trainTogetherPings";
-import { agentSessionsSource } from "../../agent/sessions/inboxSource";
 import { agentCardsSource } from "./agentCards";
 
 registerInboxSource(approvalsSource);
@@ -18,8 +17,8 @@ registerInboxSource(setupSource);
 registerInboxSource(agentPingSource);
 registerInboxSource(mentionsSource);
 registerInboxSource(trainTogetherPingsSource);
-// 0.6.2 (A-04): approvals waiting in agent sessions opened beside the main chat.
-registerInboxSource(agentSessionsSource);
-// 0.6.3 (AI-6, owner D6): every agent approval card core holds open (the run waits on it with no
-// deadline); a growing set is one OS notification through the router.
+// 0.6.3 (AI-6, owner D6): every agent approval card core holds open, in the main chat and in
+// sessions opened beside it (the run waits on it with no deadline); a growing set is one OS
+// notification through the router. It replaces 0.6.2's per-session "agent-sessions" source,
+// whose waiting items the inbox never accepted and which would count each card twice.
 registerInboxSource(agentCardsSource);

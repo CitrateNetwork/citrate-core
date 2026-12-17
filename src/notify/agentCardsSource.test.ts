@@ -112,6 +112,26 @@ describe("agent-cards inbox source (AI-6)", () => {
     expect(r.off).toEqual({ event: 1, timer: 1 });
   });
 
+  it("a_card_with_a_deadline_says_when_it_ends", async () => {
+    const ends = new Date(2026, 11, 17, 14, 5).getTime();
+    const r = await rig([card("gw1", { expiresAtMs: ends })]);
+    const detail = r.pushes[0][0].detail;
+    const hhmm = new Date(ends).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
+    expect(detail).toContain(`until ${hhmm}`);
+    expect(detail).toContain("refused");
+    expect(detail).not.toContain("paused until you answer");
+    expect(detail.length).toBeLessThanOrEqual(180);
+    r.stop();
+  });
+
+  it("the_agent_sessions_source_is_no_longer_registered", async () => {
+    const { registeredInboxSources } = await import("./inboxSlice");
+    await import("./sources");
+    const ids = registeredInboxSources().map((s) => s.id);
+    expect(ids).toContain("agent-cards");
+    expect(ids).not.toContain("agent-sessions");
+  });
+
   it("a_card_id_that_is_not_a_plain_key_is_left_out", async () => {
     const r = await rig([card("bad id <x>"), card("ok-1")]);
     expect(r.pushes[0].map((i) => i.id)).toEqual(["agent-cards:ok-1"]);
