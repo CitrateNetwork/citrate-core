@@ -113,7 +113,8 @@ const LONG: Record<string, number> = {
   hermes_session_close: 45_000,
   // L1-WP09: starting an ACP agent blocks until it answers initialize and session/new, bounded
   // Rust-side at host_config().init_timeout (90 s), after its worktree is placed. A first start
-  // (Codex through npx) can pass 12 s; a session that opens after the UI gave up is never closed.
+  // (Codex: the bundled agent-node runs its entry script) can pass 12 s; a session that opens after
+  // the UI gave up is never closed.
   agent_session_new: 120_000,
   // L1-WP09: the ACP events long-poll is capped Rust-side at acp_chat::MAX_EVENTS_WAIT_MS (25 s).
   agent_session_events: 30_000,
