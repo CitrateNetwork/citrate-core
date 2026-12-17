@@ -121,7 +121,11 @@ export interface ApprovalCardOpen {
   sessionId: string;
   route: string;
   summary: string;
-  expiresAtMs: number;
+  /** When the card ends unanswered. Absent on an ACP permission card: the agent's run waits for
+   *  the member with no deadline (0.6.3 AI-6, owner D6). */
+  expiresAtMs?: number;
+  /** When the card opened (0.6.3 AI-6). */
+  openedAtMs?: number;
   detail?: ApprovalCardDetail;
 }
 

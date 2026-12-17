@@ -11,7 +11,11 @@
 //!   `allow_once`, `citrate_acp_host::permission::outcome`).
 //! - An `Ask` opens an approval card the member answers in the app ([`Cards`]). The card carries
 //!   no approve action outside the app: the `hic://approval-requested` event only links to it.
-//!   It expires with the ceremony's pending TTL, and the agent then receives `cancelled`.
+//! - 0.6.3 (AI-6, owner D6): the agent's run is parked on that card with no deadline. It waits
+//!   until the member answers, or until the session's agent exits or is stopped, which closes the
+//!   session's cards ([`Cards::close_session`]) and answers the agent `cancelled`. A gateway
+//!   connector card (L1-WP26a, [`decide_tool`]) is a live HTTP call whose client keeps its own
+//!   time limit, so it still ends with the ceremony's pending TTL ([`CARD_TTL_MS`]).
 //! - A request whose subject signs (a transaction, a deploy, a faucet call) is never answered from
 //!   policy at any level: the engine routes it to the SignatureCeremony, which here is a card; the
 //!   tool the agent then calls opens the ceremony itself.
@@ -25,13 +29,13 @@ use citrate_acp_host::permission::{oneshot, Answer, PermissionAsk, PermissionPol
 use std::collections::HashMap;
 use std::path::PathBuf;
 use std::sync::{Arc, LazyLock, Mutex, OnceLock};
-use std::time::Duration;
 
 use crate::lanes::l2::hic::action::{ActionClass, ActionCost, ActionRequest, ActionScope, Harness};
 use crate::lanes::l2::hic::engine::{ApprovalRoute, Decision, HicEngine};
 use crate::lanes::l2::hic::ipc::{approval_requested, HicApprovalRequested};
 
-/// How long a card stays open: the SignatureCeremony's pending TTL (the approval inbox's too).
+/// How long a gateway connector card stays open: the SignatureCeremony's pending TTL (the
+/// approval inbox's too). An ACP permission card has no deadline (0.6.3 AI-6, owner D6).
 pub const CARD_TTL_MS: u64 = crate::ceremony::PENDING_TTL_MS;
 /// At most this many cards wait at once (the approval inbox's bound).
 pub const MAX_OPEN_CARDS: usize = 16;
@@ -215,7 +219,12 @@ pub struct CardView {
     pub session_id: String,
     pub route: &'static str,
     pub summary: String,
-    pub expires_at_ms: u64,
+    /// When the card ends unanswered; `None` for a parked ACP permission card, which waits for
+    /// the member with no deadline (0.6.3 AI-6, owner D6).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub expires_at_ms: Option<u64>,
+    /// When the card opened (0.6.3 AI-6): how long the run has waited.
+    pub opened_at_ms: u64,
     /// L1-WP26a: the decoded call of a gateway tool card (connector, tool, kind, where it goes,
     /// each argument), or its raw arguments with `requiresRawAck`. Absent on an ACP permission
     /// card, whose request carries no arguments Core can vouch for.
@@ -240,7 +249,27 @@ impl Cards {
     }
 
     fn sweep(open: &mut HashMap<String, Pending>, now_ms: u64) {
-        open.retain(|_, p| now_ms < p.view.expires_at_ms && !p.tx.is_closed());
+        open.retain(|_, p| !expired(&p.view, now_ms) && !p.tx.is_closed());
+    }
+
+    /// 0.6.3 (AI-6): close every card of session `session_id` (its agent exited or was stopped).
+    /// Each waiting agent request is answered `cancelled`; a later answer finds no card. Returns
+    /// how many closed.
+    pub fn close_session(&self, session_id: &str) -> usize {
+        let mut open = self.lock();
+        let ids: Vec<String> = open
+            .iter()
+            .filter(|(_, p)| p.view.session_id == session_id)
+            .map(|(id, _)| id.clone())
+            .collect();
+        for id in &ids {
+            if let Some(p) = open.remove(id) {
+                let _ = p.tx.send(Verdict::Cancelled(
+                    "the session ended before the member answered".into(),
+                ));
+            }
+        }
+        ids.len()
     }
 
     fn open_card(&self, view: CardView, now_ms: u64) -> Result<oneshot::Receiver<Verdict>, String> {
@@ -284,7 +313,7 @@ impl Cards {
             .remove(card_id)
             .ok_or("no open card with this id (decided, expired or unknown)")?;
         drop(open);
-        if now_ms >= p.view.expires_at_ms {
+        if expired(&p.view, now_ms) {
             return Err("this card has expired".into());
         }
         let v = if allow {
@@ -300,9 +329,16 @@ impl Cards {
         let mut open = self.lock();
         Self::sweep(&mut open, now_ms);
         let mut v: Vec<CardView> = open.values().map(|p| p.view.clone()).collect();
-        v.sort_by_key(|c| c.expires_at_ms);
+        v.sort_by(|a, b| {
+            (a.opened_at_ms, &a.card_id).cmp(&(b.opened_at_ms, &b.card_id))
+        });
         v
     }
+}
+
+/// Whether card `view` has ended unanswered at `now_ms`. A parked card never does.
+fn expired(view: &CardView, now_ms: u64) -> bool {
+    view.expires_at_ms.is_some_and(|end| now_ms >= end)
 }
 
 /// The policy the ACP host asks.
@@ -345,21 +381,22 @@ impl PermissionPolicy for HicPermissionPolicy {
                     Ok(ev) => ev,
                     Err(e) => return Answer::Now(Verdict::Deny(e)),
                 };
+                // 0.6.3 (AI-6, owner D6): the run is parked on the card with no deadline.
                 let view = CardView {
                     card_id: approval_id.clone(),
                     session_id: key,
                     route: ev.route,
                     summary: format!("{summary} ({reason})"),
-                    expires_at_ms: now.saturating_add(CARD_TTL_MS),
+                    expires_at_ms: None,
+                    opened_at_ms: now,
                     detail: None,
                 };
                 match self.cards.open_card(view, now) {
                     Ok(decided) => {
                         self.events.opened(&ev);
-                        Answer::Later {
+                        Answer::Parked {
                             card_id: approval_id,
                             decided,
-                            expires_in: Duration::from_millis(CARD_TTL_MS),
                         }
                     }
                     Err(e) => Answer::Now(Verdict::Deny(e)),
@@ -601,7 +638,8 @@ pub(crate) fn decide_tool(
         session_id: req.session_id.clone(),
         route: ev.route,
         summary: format!("{} ({reason})", req.summary),
-        expires_at_ms,
+        expires_at_ms: Some(expires_at_ms),
+        opened_at_ms: now,
         detail: Some(detail),
     };
     match p.cards.open_card(view, now) {

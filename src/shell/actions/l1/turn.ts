@@ -1138,6 +1138,11 @@ const ACP_KIND_VERB: Record<string, string> = {
 /** The longest agent-written title shown on a card (the agent's own text, untrusted). */
 const ACP_TITLE_MAX = 300;
 
+/** 0.6.3 (AI-6, owner D6): what an ACP agent does while its card is open. Core keeps the request
+ *  open with no deadline (`acp_permission.rs`, `Answer::Parked`) until the member answers or the
+ *  session ends. */
+export const AGENT_PARKED_ROW = "the agent's run is paused and waits for your answer, however long you take; nothing runs until you answer";
+
 /**
  * L1-WP09 (L1-WP06 card): put an ACP agent's permission request in front of the member on the
  * Signature Ceremony's chainless card with the HIC banner. The title is the agent's own words, so
@@ -1165,6 +1170,8 @@ export async function approveAgentPermission(store: Store, a: AgentPermissionAsk
         { k: "Kind", v: a.toolKind },
         { k: "The agent describes it as", v: title },
         { k: "Allows", v: "this one call only" },
+        // 0.6.3 (AI-6, owner D6): core parks the agent's run on this card with no deadline.
+        { k: "While you decide", v: AGENT_PARKED_ROW },
       ],
     },
     hic: { reason: "Core's HIC policy asks you before this agent acts" },

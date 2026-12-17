@@ -1,0 +1,56 @@
+---
+created: 2026-12-17
+branch: feat/autonomy-063-park
+author: Larry Klosowski (lane AUTONOMY-IMPL-2; Claude Opus 5.5)
+status: active
+---
+
+# Sprint autonomy-063, second lane: work log
+
+Companion to `SPRINT.md` in this folder (it lands with #1873; this file is separate so the two PRs
+never touch the same lines). Decisions, method and exit criteria are in `SPRINT.md`; this file
+records the second lane's work packages and evidence.
+
+## AI-6: pause and notify instead of the decline (owner D6)
+
+Branch `feat/autonomy-063-park`, from `origin/main` `b99ed395`.
+
+What changes:
+
+- An ACP agent's permission ask that needs the member is parked with no deadline
+  (`citrate_acp_host::permission::Answer::Parked`). Before, Core's card ended after the ceremony's
+  pending TTL (15 minutes, `ceremony::PENDING_TTL_MS`) and the agent was answered `cancelled`.
+- The card closes, and the agent is answered `cancelled`, when the session's agent exits on its
+  own, at `agent_session_close`, or at stop-all (`Cards::close_session`, run from the session's
+  exit hook in `agent_runtime_ipc.rs`).
+- Core's open card list is an inbox source (`agent-cards`), so a waiting card is a sticky
+  "Waiting on you" item and the OS router posts one notification when the waiting set grows (only
+  when the window is not in front, the member allowed notifications, and outside quiet hours).
+- The card says the run waits for the member.
+
+Deliberately unchanged, with why:
+
+- Gateway connector cards (L1-WP26a) and `chat__*` tool calls (`chat_tools.rs` `CALL_WAIT`, 300 s)
+  are live MCP HTTP calls from the agent's own MCP client, which keeps its own time limit; parking
+  them in Core would hold a thread for a call the client has already given up on. They keep their
+  limits.
+- The node MCP approval inbox (`node_mcp_approvals::REQUEST_TTL_MS`) serves external MCP clients
+  that poll a request id; its TTL and the characterization tests that pin it are unchanged.
+- The Hermes sidecar's own 300 s waits (`ACTION_APPROVAL_TIMEOUT`, `MCP_APPROVAL_TIMEOUT`, the
+  `shell_run` approval and the core-call deadline) live in citrate-agent-runtime: a cross-repo
+  follow-up.
+
+Data sources (Rule 7): the agent's `session/request_permission` (ACP host); Core's in-memory card
+list (`acp_permission::Cards`, read by `acp_permission_cards`); the session's exit hook (ACP host);
+the inbox's waiting set and `notify_waiting` (`<app local data>/notify/prefs.json`, the OS
+permission, window focus).
+
+Ratchet: no test is renamed or removed. Three existing tests change what they assert, because they
+pinned the old 15 minute limit on ACP cards: `hic1_always_cards` and
+`hic1_maps_allow_always_to_once` now assert a parked card with no deadline, and
+`expired_request_answers_cancelled` now checks a card that has a deadline (a gateway connector
+card), since an ACP card no longer has one. The lead signs off on this.
+
+## Daily log
+
+- 2026-12-17: AI-6 written; host runs below.

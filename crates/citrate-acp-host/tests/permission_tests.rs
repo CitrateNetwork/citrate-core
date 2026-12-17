@@ -31,6 +31,8 @@ fn spec() -> AgentSpec {
 struct Cards {
     open: Mutex<Vec<(PermissionAsk, oneshot::Sender<Verdict>)>>,
     ttl: Duration,
+    /// 0.6.3 (AI-6): answer [`Answer::Parked`] (no deadline) instead of [`Answer::Later`].
+    parked: bool,
 }
 
 impl Default for Cards {
@@ -38,6 +40,7 @@ impl Default for Cards {
         Cards {
             open: Mutex::default(),
             ttl: Duration::from_secs(30),
+            parked: false,
         }
     }
 }
@@ -51,6 +54,12 @@ impl PermissionPolicy for Cards {
         let mut open = self.open.lock().expect("cards");
         let card_id = format!("card-{}", open.len());
         open.push((ask.clone(), tx));
+        if self.parked {
+            return Answer::Parked {
+                card_id,
+                decided: rx,
+            };
+        }
         Answer::Later {
             card_id,
             decided: rx,
@@ -230,6 +239,64 @@ fn an_unanswered_card_expires_cancelled_and_a_late_answer_finds_no_one() {
     assert_eq!(
         evs.last().expect("event")["reason"],
         "the approval card expired"
+    );
+}
+
+// 0.6.3 (AI-6, owner D6): a parked card has no deadline. The member answers long after a short
+// card would have expired, and the allow still reaches the agent.
+#[test]
+fn a_parked_card_waits_past_any_deadline_and_the_late_answer_is_delivered() {
+    let cards = Arc::new(Cards {
+        ttl: Duration::from_millis(300),
+        parked: true,
+        ..Cards::default()
+    });
+    let h = host(cards.clone());
+    let s = start(&h, "parked");
+    let member = answer_when_open(cards, |_ask, tx| {
+        std::thread::sleep(Duration::from_millis(1500));
+        tx.send(Verdict::Allow("the member came back".into()))
+            .expect("the parked card is still waiting");
+    });
+    assert_eq!(
+        s.prompt(text("permission edit")).expect("prompt"),
+        "end_turn"
+    );
+    member.join().expect("member");
+    let out = last_chunk(&s);
+    assert!(out.contains("\"allow\""), "{out}");
+    let evs = permission_events(&s);
+    assert_eq!(evs.len(), 2, "{evs:?}");
+    assert_eq!(evs[0]["verdict"], "pending");
+    assert_eq!(evs[1]["verdict"], "allow");
+    assert_eq!(evs[1]["hicCardId"], "card-0");
+}
+
+// 0.6.3 (AI-6): a parked card that Core closes (its session ended) answers cancelled, never an
+// allow.
+#[test]
+fn a_parked_card_closed_by_core_answers_cancelled() {
+    let cards = Arc::new(Cards {
+        parked: true,
+        ..Cards::default()
+    });
+    let h = host(cards.clone());
+    let s = start(&h, "parked-close");
+    let member = answer_when_open(cards, |_ask, tx| {
+        std::thread::sleep(Duration::from_millis(500));
+        drop(tx);
+    });
+    assert_eq!(
+        s.prompt(text("permission execute")).expect("prompt"),
+        "end_turn"
+    );
+    member.join().expect("member");
+    let out = last_chunk(&s);
+    assert!(out.contains("cancelled") && !out.contains("allow"), "{out}");
+    let evs = permission_events(&s);
+    assert_eq!(
+        evs.last().expect("event")["reason"],
+        "the approval card closed without an answer"
     );
 }
 
