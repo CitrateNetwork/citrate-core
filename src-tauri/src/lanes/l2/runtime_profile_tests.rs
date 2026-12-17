@@ -612,7 +612,7 @@ fn the_view_offers_the_default_and_reports_an_unreadable_store() {
 
 fn version_of(terms: ProfileTerms) -> ProfileVersion {
     let (s, _) = store("env");
-    s.sign(&terms, None, &grants(), &who(), NOW, &Rec::default())
+    s.sign_off(&terms, None, &grants(), &who(), NOW, &Rec::default())
         .expect("signed")
 }
 

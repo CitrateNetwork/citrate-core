@@ -635,7 +635,7 @@ mod profiles {
             }];
             let t = default_terms(runtime, &[root.display().to_string()]);
             profiles
-                .sign(&t, None, &grants, &who(), T0, &NoRec)
+                .sign_off(&t, None, &grants, &who(), T0, &NoRec)
                 .expect("signed");
         }
         let bases = Bases::default();
@@ -849,7 +849,7 @@ mod profiles {
     fn an_ask_each_time_profile_asks_each_time() {
         let f = fx("ask", "goose", false, None, None);
         f.profiles
-            .sign(&ask_each_time("goose"), None, &[], &who(), T0, &NoRec)
+            .sign_off(&ask_each_time("goose"), None, &[], &who(), T0, &NoRec)
             .expect("signed");
         let file = f.root.join("a.md");
         assert!(is_card(
