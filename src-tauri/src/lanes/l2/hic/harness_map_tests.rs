@@ -138,10 +138,15 @@ fn hic0_never_enables_write_tools() {
     let goose = text(&gp);
     assert!(goose.contains("GOOSE_MODE=approve"), "{goose}");
     assert!(!goose.contains("GOOSE_MODE=chat"), "{goose}");
-    let perms = gp.goose_permissions.expect("HIC-0 goose writes its permission file");
+    let perms = gp
+        .goose_permissions
+        .expect("HIC-0 goose writes its permission file");
     assert!(perms.always_allow.is_empty(), "{perms:?}");
     for t in GOOSE_EFFECT_TOOLS {
-        assert!(perms.never_allow.iter().any(|x| x == t), "{t} at HIC-0: {perms:?}");
+        assert!(
+            perms.never_allow.iter().any(|x| x == t),
+            "{t} at HIC-0: {perms:?}"
+        );
     }
 }
 
@@ -163,7 +168,11 @@ fn every_goose_cell_is_approve_and_never_a_goose_decided_mode() {
         for in_sandbox in [false, true] {
             let p = launch_policy(&Harness::Goose, l, in_sandbox).expect("launchable");
             let t = text(&p);
-            for w in ["GOOSE_MODE=chat", "GOOSE_MODE=smart_approve", "GOOSE_MODE=auto"] {
+            for w in [
+                "GOOSE_MODE=chat",
+                "GOOSE_MODE=smart_approve",
+                "GOOSE_MODE=auto",
+            ] {
                 assert!(!t.contains(w), "{l:?} sandbox {in_sandbox}: {t}");
             }
         }

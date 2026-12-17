@@ -56,7 +56,8 @@ pub struct GoosePermissions {
 
 /// The goose developer extension's tools that change files or run commands
 /// (`platform_extensions/developer/mod.rs` in goose 1.63.0).
-pub const GOOSE_EFFECT_TOOLS: [&str; 3] = ["developer__write", "developer__edit", "developer__shell"];
+pub const GOOSE_EFFECT_TOOLS: [&str; 3] =
+    ["developer__write", "developer__edit", "developer__shell"];
 
 impl GoosePermissions {
     /// The file's text. Only names from [`GOOSE_EFFECT_TOOLS`]-shaped ids (`[a-z0-9_]`) are

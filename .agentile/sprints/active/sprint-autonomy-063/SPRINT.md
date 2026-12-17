@@ -35,7 +35,7 @@ allowed in its folder with a warning until the sandbox lands). Also: fix the goo
 
 | WP | Scope | PR | State |
 |---|---|---|---|
-| AI-1 | Launch configuration fixes: Codex `approvals_reviewer = "user"` in every cell; `INITIAL_AGENT_MODE` equal to the cell's ACP mode so codex-acp never starts in its own `agent` mode; goose HIC-0 cell `approve` (the `chat` alias is retired in goose 1.63.0); goose HIC-2 and HIC-3 cells never `smart_approve` or `auto`; goose `permission.yaml` rewritten by Core at every routed launch (HIC-0: write, edit and shell never allowed; other levels: nothing pre-allowed) | 1 | in progress |
+| AI-1 | Launch configuration fixes: Codex `approvals_reviewer = "user"` in every cell; `INITIAL_AGENT_MODE` equal to the cell's ACP mode so codex-acp never starts in its own `agent` mode; goose HIC-0 cell `approve` (the `chat` alias is retired in goose 1.63.0); goose HIC-2 and HIC-3 cells never `smart_approve` or `auto`; goose `permission.yaml` rewritten by Core at every routed launch (HIC-0: write, edit and shell never allowed; other levels: nothing pre-allowed) | 1 | PR open (see daily log) |
 | AI-2 | Runtime permission profiles, store and IPC: default profiles (Codex "Coding in a repo", goose "Long tasks", Hermes "Everyday and projects", any other runtime "Ask each time" only); `runtime-profiles.json` sealed, append-only versions with terms hash; prepare and confirm with a one-shot id inside 120 s; a record written before the profile takes effect; an unreadable file counts as no profile | 2 | planned |
 | AI-3 | Sign-off screen on first use (`agent_session_new` for a runtime with no profile) and the change screen; plain-language copy from spec 4.7 | 2 or 3 | planned |
 | AI-4 | Core answers ACP permission asks from the signed profile: a per-session envelope compiled from the profile, the D2 taint rule in the engine, goose in-folder write and shell (D10, D14), Codex in-worktree edits; signing, keys, grant and level changes, push and PR still ask | 3 | planned |
@@ -78,3 +78,10 @@ tests.
 ## Daily log
 
 - 2026-12-17: sprint opened; AI-1 started on `feat/autonomy-063-profiles`.
+- 2026-12-17: AI-1 red proven on host 1 (cells reverted: 4 harness_map tests fail). AI-2
+  (`feat/autonomy-063-profile-store`) and AI-3 (`feat/autonomy-063-signoff`, stacked on AI-2)
+  committed; AI-3 vitest 186 files / 1841 tests green and tsc clean on host 2, 4 of 4 mutants
+  killed. AI-4 (`feat/autonomy-063-acp-answers`, stacked on AI-2) written; host run queued.
+  Finding: goose 1.63.0 permission asks carry no kind and no location, only `rawInput`; AI-4 adds
+  `raw_input` to the ACP host's `PermissionAsk`. AI-5 to AI-8 not started this session (see the
+  lane handover).
