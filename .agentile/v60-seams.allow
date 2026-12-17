@@ -816,3 +816,16 @@ pr-1874 src/agent/hicRuntimeProfile.ts
 pr-1874 src/bridge/lanes/l2.ts
 pr-1874 src/bridge/sim/l2.ts
 pr-1874 src/bridge/tauri/l2.ts
+pr-1878 crates/citrate-acp-host/src/permission.rs
+pr-1878 crates/citrate-acp-host/tests/host_parts_tests.rs
+pr-1878 src-tauri/src/agent_runtime_ipc.rs
+pr-1878 src-tauri/src/lanes/l1/acp_permission.rs
+pr-1878 src-tauri/src/lanes/l1/acp_permission_tests.rs
+pr-1878 src-tauri/src/lanes/l1/node_write_gate_tests.rs
+pr-1878 src-tauri/src/lanes/l2/hic/engine.rs
+pr-1878 src-tauri/src/lanes/l2/hic/engine_tests.rs
+pr-1878 src-tauri/src/lanes/l2/hic/envelope.rs
+pr-1878 src-tauri/src/lanes/l2/hic/envelope_store.rs
+pr-1878 src-tauri/src/lanes/l2/hic/shell_auto_tests.rs
+pr-1878 src-tauri/src/lanes/l2/runtime_profile.rs
+pr-1878 src-tauri/src/lanes/l2/runtime_profile_tests.rs
