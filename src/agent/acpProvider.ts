@@ -34,6 +34,12 @@ export interface AcpEvent {
   body: Record<string, unknown>;
 }
 
+/** 0.6.3: where a task session works and whether it may write (bridge `AcpPlacement`). */
+export interface AcpPlacement {
+  folder: string;
+  readOnly: boolean;
+}
+
 /** What starting a session answered (bridge `AcpSessionOpened`). */
 export interface AcpOpened {
   sessionId: string;
@@ -47,7 +53,7 @@ export interface AcpOpened {
 
 /** The session API the provider runs on (bridge.acp in the app). */
 export interface AcpSessionApi {
-  sessionNew(runtimeId: string, systemPrompt: string, cloud: boolean, worktree: boolean, tools?: unknown[] | null): Promise<AcpOpened>;
+  sessionNew(runtimeId: string, systemPrompt: string, cloud: boolean, worktree: boolean, tools?: unknown[] | null, place?: AcpPlacement): Promise<AcpOpened>;
   sessionPrompt(sessionId: string, text: string): Promise<{ stopReason: string }>;
   sessionCancel(sessionId: string): Promise<void>;
   sessionEvents(sessionId: string, after: number, waitMs: number): Promise<{ events: AcpEvent[]; lastSeq: number }>;
@@ -81,6 +87,8 @@ export interface AcpProviderOptions {
    *  when the chat's HIC control is mounted). Its answer is core's to apply; the session starts
    *  either way. */
   profileGate?: (runtimeId: string) => Promise<unknown> | null;
+  /** 0.6.3 (Hermes's `codex_task`): the granted folder the session works in, and read-only. */
+  place?: AcpPlacement;
 }
 
 /** Posted back when the member stopped the turn before a chat tool ran. */
@@ -195,7 +203,12 @@ export function createAcpProvider(api: AcpSessionApi, opts: AcpProviderOptions):
   const ensureSession = (): Promise<string> => {
     if (sessionId) return Promise.resolve(sessionId);
     if (!opening) {
-      const start = () => api.sessionNew(opts.runtimeId, opts.systemPrompt(), opts.cloud, opts.worktree, opts.tools ? opts.tools() : null);
+      const start = () => {
+        const tools = opts.tools ? opts.tools() : null;
+        return opts.place
+          ? api.sessionNew(opts.runtimeId, opts.systemPrompt(), opts.cloud, opts.worktree, tools, opts.place)
+          : api.sessionNew(opts.runtimeId, opts.systemPrompt(), opts.cloud, opts.worktree, tools);
+      };
       // No sign-off to wait for (no host mounted): core is asked at once, as before the gate.
       const waiting = (opts.profileGate ?? defaultProfileGate)(opts.runtimeId);
       const started = waiting

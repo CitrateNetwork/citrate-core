@@ -822,6 +822,50 @@ pr-1875 src/agent/hicChatControl.tsx
 pr-1875 src/agent/hicRuntimeProfileGate.ts
 pr-1875 src/agent/hicRuntimeProfileSignoff.test.tsx
 pr-1875 src/agent/hicRuntimeProfileSignoff.tsx
+pr-1873 src-tauri/src/agent_runtime_ipc.rs
+pr-1873 src-tauri/src/agent_runtime_ipc_tests.rs
+pr-1873 src-tauri/src/lanes/l2/hic/harness_map.rs
+pr-1873 src-tauri/src/lanes/l2/hic/harness_map_tests.rs
 pr-1871 src/bridge/tauri/invoke.ts
 pr-1871 src/bridge/tauri/invoke.test.ts
 pr-1871 src/agent/acpProvider.test.ts
+
+# pr-1872 (0.6.3, HERMES-CODEX, branch feat/hermes-codex-task, no lane): Hermes's codex_task tool. The
+# webview tool and its gate (L0 store/turn, L1 bridge and ACP provider) and Core's folder grant check and
+# read-only default deny for the task's ACP session (L1 acp_chat, acp_permission, agent runtime).
+pr-1872 src/agent/codexTask.ts
+pr-1872 src/agent/codexTask.test.ts
+pr-1872 src/agent/acpProvider.ts
+pr-1872 src/bridge/lanes/l1.ts
+pr-1872 src/bridge/tauri/l1.ts
+pr-1872 src/shell/actions/l1/turn.ts
+pr-1872 src/shell/store.ts
+pr-1872 src/shell/codexTaskTool.test.ts
+pr-1872 src/shell/codexTaskExposure.test.ts
+pr-1872 src-tauri/src/agent_runtime_ipc.rs
+pr-1872 src-tauri/src/agent_runtime_ipc_tests.rs
+pr-1872 src-tauri/src/lanes/l1/acp_chat.rs
+pr-1872 src-tauri/src/lanes/l1/acp_chat_tests.rs
+pr-1872 src-tauri/src/lanes/l1/acp_permission.rs
+pr-1872 src-tauri/src/lanes/l1/acp_permission_tests.rs
+
+# 0.6.3 AI-6 (owner D6): an ACP agent's approval card parks the run with no deadline; core's open
+# card list is the agent-cards inbox source (OS notification). Keyed to #1879 (no-lane branch).
+pr-1879 crates/citrate-acp-host/src/permission.rs
+pr-1879 crates/citrate-acp-host/src/session.rs
+pr-1879 crates/citrate-acp-host/tests/permission_tests.rs
+pr-1879 src-tauri/src/agent_runtime_ipc.rs
+pr-1879 src-tauri/src/lanes/l1/acp_permission.rs
+pr-1879 src-tauri/src/lanes/l1/acp_permission_tests.rs
+pr-1879 src/bridge/lanes/l1.ts
+pr-1879 src/notify/agentCardsSource.test.ts
+pr-1879 src/notify/inboxSlice.ts
+pr-1879 src/notify/sources/agentCards.ts
+pr-1879 src/notify/sources/index.ts
+pr-1879 src/notify/trainTogetherSource.test.ts
+pr-1879 src/shell/actions/l1/approveAgentPermission.test.ts
+pr-1879 src/shell/actions/l1/turn.ts
+pr-1879 src-tauri/src/lanes/l1/acp_chat.rs
+pr-1879 src/agent/sessions/inboxSource.ts
+pr-1879 src/agent/sessions/inboxSource.test.ts
+pr-1879 docs/adr/ADR-2026-12-17-agent-sessions-inbox-source-superseded.md
