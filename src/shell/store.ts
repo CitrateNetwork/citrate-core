@@ -70,6 +70,7 @@ import { type ModelChoice } from "../agent/modelRouter";
 import { formatMemoryHits } from "../agent/knowledgeSearch";
 import { escalationOffered, withEscalationTool } from "../agent/escalation";
 import { cognitionConnected, delegationOffered, withDelegationTools } from "../agent/cognition";
+import { codexTaskOffered, withCodexTaskTool } from "../agent/codexTask";
 import { validateNewSkill, runPrompt, migrateLegacyUserSkills } from "../agent/userSkills";
 import { actionableWorkflowError, hostOs, isToolchainRefusal } from "../agent/toolchainGuidance";
 import { type DeployEvidence, type DeployLedger, type TurnToolOutput } from "../agent/deployClaims";
@@ -1444,7 +1445,15 @@ export class Store {
         // HUP-S1.1 (US-1.1 AC3): the session is saved so a reloaded view picks it back up. Only the
         // first sidecar provider of this app load does that; a later rebuild (persona or provider
         // change) means a fresh session, so the saved one is let go.
-        const sessionTools = withDelegationTools(withEscalationTool(annotatedAgentTools(), escalationReady), delegationReady);
+        // 0.6.3 (HERMES-CODEX): codex_task only while core lists Codex as ready; a failed read offers none.
+        const codexReady = flag("ACP_CHAT") && (await (async () => {
+          try {
+            return codexTaskOffered(await bridge.acp.runtimesList(), true);
+          } catch {
+            return false;
+          }
+        })());
+        const sessionTools = withCodexTaskTool(withDelegationTools(withEscalationTool(annotatedAgentTools(), escalationReady), delegationReady), codexReady);
         const sidecarKey = JSON.stringify({ cloud: cloudChoice, cloudName, persona: this.sidecarPersonaChoice(), tools: sessionTools });
         if (opts.keepSession && this.provider && this.sidecarKey === sidecarKey) {
           this.reflectProvider();

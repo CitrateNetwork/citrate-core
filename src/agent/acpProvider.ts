@@ -30,6 +30,12 @@ export interface AcpEvent {
   body: Record<string, unknown>;
 }
 
+/** 0.6.3: where a task session works and whether it may write (bridge `AcpPlacement`). */
+export interface AcpPlacement {
+  folder: string;
+  readOnly: boolean;
+}
+
 /** What starting a session answered (bridge `AcpSessionOpened`). */
 export interface AcpOpened {
   sessionId: string;
@@ -43,7 +49,7 @@ export interface AcpOpened {
 
 /** The session API the provider runs on (bridge.acp in the app). */
 export interface AcpSessionApi {
-  sessionNew(runtimeId: string, systemPrompt: string, cloud: boolean, worktree: boolean, tools?: unknown[] | null): Promise<AcpOpened>;
+  sessionNew(runtimeId: string, systemPrompt: string, cloud: boolean, worktree: boolean, tools?: unknown[] | null, place?: AcpPlacement): Promise<AcpOpened>;
   sessionPrompt(sessionId: string, text: string): Promise<{ stopReason: string }>;
   sessionCancel(sessionId: string): Promise<void>;
   sessionEvents(sessionId: string, after: number, waitMs: number): Promise<{ events: AcpEvent[]; lastSeq: number }>;
@@ -72,6 +78,8 @@ export interface AcpProviderOptions {
    *  `chat__*` tools of core's MCP gateway; each call comes back as a `core_tool_call` event and
    *  runs through `callbacks.onToolCall`, as the HTTP chat's core-hosted calls do. */
   tools?: () => unknown[];
+  /** 0.6.3 (Hermes's `codex_task`): the granted folder the session works in, and read-only. */
+  place?: AcpPlacement;
 }
 
 /** Posted back when the member stopped the turn before a chat tool ran. */
@@ -186,8 +194,12 @@ export function createAcpProvider(api: AcpSessionApi, opts: AcpProviderOptions):
   const ensureSession = (): Promise<string> => {
     if (sessionId) return Promise.resolve(sessionId);
     if (!opening) {
-      opening = api
-        .sessionNew(opts.runtimeId, opts.systemPrompt(), opts.cloud, opts.worktree, opts.tools ? opts.tools() : null)
+      const tools = opts.tools ? opts.tools() : null;
+      opening = (
+        opts.place
+          ? api.sessionNew(opts.runtimeId, opts.systemPrompt(), opts.cloud, opts.worktree, tools, opts.place)
+          : api.sessionNew(opts.runtimeId, opts.systemPrompt(), opts.cloud, opts.worktree, tools)
+      )
         .then((o) => {
           // 0.6.2 (A-04): released while core was still starting the agent. The session that just
           // opened is closed, not kept: nothing would ever close it otherwise.
