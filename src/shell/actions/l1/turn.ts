@@ -642,7 +642,9 @@ export async function sendChat(store: Store, text: string, opts: { attachments?:
         onCommandApproval: (p) => (stopped() ? Promise.resolve(false) : store.approveShellRun(p)),
         onMcpApproval: (p) => (stopped() ? Promise.resolve(false) : store.approveMcpRequest(p)),
         // L1-WP09: an ACP agent's permission request that core's HIC engine put on a card.
-        onAgentPermission: (a) => (stopped() ? Promise.resolve(false) : approveAgentPermission(store, a)),
+        // 0.6.3 (AI-6): with the turn's signal, Stop withdraws the card, so Approve after Stop
+        // never reaches the stopped run.
+        onAgentPermission: (a) => answerAgentPermission(store, a, ac.signal),
         onActivity: (ev) => {
           // Board 01: the run timeline, from the provider's own reports.
           if (ev.kind === "page") {
@@ -1141,6 +1143,11 @@ const ACP_KIND_VERB: Record<string, string> = {
 /** The longest agent-written title shown on a card (the agent's own text, untrusted). */
 const ACP_TITLE_MAX = 300;
 
+/** 0.6.3 (AI-6, owner D6): what an ACP agent does while its card is open. Core keeps the request
+ *  open with no deadline (`acp_permission.rs`, `Answer::Parked`) until the member answers or the
+ *  session ends. */
+export const AGENT_PARKED_ROW = "the agent's run is paused and waits for your answer, however long you take; nothing runs until you answer";
+
 /**
  * L1-WP09 (L1-WP06 card): put an ACP agent's permission request in front of the member on the
  * Signature Ceremony's chainless card with the HIC banner. The title is the agent's own words, so
@@ -1168,12 +1175,25 @@ export async function approveAgentPermission(store: Store, a: AgentPermissionAsk
         { k: "Kind", v: a.toolKind },
         { k: "The agent describes it as", v: title },
         { k: "Allows", v: "this one call only" },
+        // 0.6.3 (AI-6, owner D6): core parks the agent's run on this card with no deadline.
+        { k: "While you decide", v: AGENT_PARKED_ROW },
       ],
     },
     hic: { reason: "Core's HIC policy asks you before this agent acts" },
     // 0.6.2 (A-04): a session that closes withdraws its card, which answers "expired" (a refusal).
   }, signal);
   return r === "approved";
+}
+
+/**
+ * 0.6.3 (AI-6): the chat's answer to an ACP agent's permission ask. Core parks the agent's run on
+ * the card with no deadline, so the card must end with the turn: `signal` is the turn's abort
+ * signal. A turn already stopped answers false without a card; Stop while the card is open
+ * withdraws it ("expired", a refusal), so a later Approve cannot reach the stopped run.
+ */
+export function answerAgentPermission(store: Store, a: AgentPermissionAsk, signal: AbortSignal): Promise<boolean> {
+  if (signal.aborted) return Promise.resolve(false);
+  return approveAgentPermission(store, a, signal);
 }
 
 export async function handleTool(store: Store, call: ToolCall, asstId: string, ensure: () => void, meta?: ToolCallMeta, signal?: AbortSignal): Promise<string> {

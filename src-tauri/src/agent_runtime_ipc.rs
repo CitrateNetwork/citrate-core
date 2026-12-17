@@ -1095,6 +1095,13 @@ pub fn start_session(l: Launch) -> Result<String, Box<StartFailure>> {
                 }),
             )
         } else {
+            // 0.6.3 (AI-6, owner D6): the session's approval cards wait with no deadline, so
+            // they close when its agent exits (on its own, at end_session or at stop-all): the
+            // agent's waiting request is answered cancelled and the card leaves the app's list.
+            let closing = key.clone();
+            started.on_exit(Box::new(move || {
+                crate::lanes::l1::acp_permission::cards().close_session(&closing);
+            }));
             lock(&reg.live).insert(key.clone(), Arc::new(started));
             gateway_sessions::keep(&key, lease);
             drop(st);
