@@ -357,7 +357,9 @@ fn parked_card_outlives_any_deadline() {
     let listed = f.cards.list(later);
     assert_eq!(listed.len(), 1, "still waiting for the member");
     assert_eq!(listed[0].card_id, card_id);
-    f.cards.decide(&card_id, true, later).expect("a late answer");
+    f.cards
+        .decide(&card_id, true, later)
+        .expect("a late answer");
     assert!(matches!(decided.try_recv(), Ok(Verdict::Allow(_))));
 }
 
@@ -390,7 +392,11 @@ fn closing_a_session_cancels_only_its_cards() {
     let left = f.cards.list(T0 + 1);
     assert_eq!(left.len(), 1);
     assert_eq!(left[0].card_id, "other-1");
-    assert_eq!(f.cards.close_session("codex:s1"), 0, "nothing left to close");
+    assert_eq!(
+        f.cards.close_session("codex:s1"),
+        0,
+        "nothing left to close"
+    );
 }
 
 #[test]

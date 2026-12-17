@@ -329,9 +329,7 @@ impl Cards {
         let mut open = self.lock();
         Self::sweep(&mut open, now_ms);
         let mut v: Vec<CardView> = open.values().map(|p| p.view.clone()).collect();
-        v.sort_by(|a, b| {
-            (a.opened_at_ms, &a.card_id).cmp(&(b.opened_at_ms, &b.card_id))
-        });
+        v.sort_by(|a, b| (a.opened_at_ms, &a.card_id).cmp(&(b.opened_at_ms, &b.card_id)));
         v
     }
 }
