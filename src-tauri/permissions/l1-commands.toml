@@ -62,6 +62,7 @@ commands.allow = [
   "workspace_default_status",
   "acp_permission_cards",
   "acp_permission_decide",
+  "hermes_sessions_waiting",
   "gateway_connector_tools",
   "gateway_connector_call",
   "gateway_connector_reads",

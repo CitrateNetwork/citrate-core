@@ -37,6 +37,8 @@ export function simAcp(_host: SimHost): AcpDomain {
     // L1-WP26a: the preview has no gateway and no connector tokens, so no card opens and no
     // connector tool runs.
     permissionCards: async () => [],
+    // No Hermes sidecar runs in the preview, so no Hermes card can wait.
+    hermesWaiting: async () => [],
     onApprovalRequested: async () => () => {},
     connectorTools: no("connectorTools"),
     connectorCall: no("connectorCall"),
