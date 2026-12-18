@@ -29,6 +29,14 @@ l0-wp01y scripts/ci/lq/judge-staging.test.mjs
 l0-wp01y scripts/ci/lq/chain-agreement.mjs
 l0-wp01y scripts/ci/lq/chain-agreement.test.mjs
 
+# 0.6.3 #1872 follow-up: codex_task from the signed profile; a lost grant ends the task. Keyed to #1911 (no-lane branch).
+pr-1911 src-tauri/src/agent_grants.rs
+pr-1911 src-tauri/src/lanes/l1/acp_chat.rs
+pr-1911 src-tauri/src/lanes/l1/acp_chat_tests.rs
+pr-1911 src-tauri/src/lanes/l1/acp_permission.rs
+pr-1911 src-tauri/src/lanes/l1/acp_permission_tests.rs
+pr-1911 src/agent/codexTask.ts
+
 # L0-WP03 per-lane Rust command registration (lanes/L0_INTEGRATION_SEAMS.md 5, L0-WP03 step 3):
 # structural tests in other lanes' files that read the generate_handler! list from lib.rs move to
 # commands::registry_source(). Test-only edits; each migrated test keeps its mutation proof.
@@ -935,10 +943,3 @@ pr-1893 e2e/screenshots/shoot.sh
 pr-1893 e2e/screenshots/sync-docs.mjs
 pr-1893 e2e/screenshots/lib/profile_path.py
 pr-1893 e2e/screenshots/lib/test_profile_path.py
-# 0.6.3 #1872 follow-up: codex_task from the signed profile; a lost grant ends the task. Keyed to #1911 (no-lane branch).
-pr-1911 src-tauri/src/agent_grants.rs
-pr-1911 src-tauri/src/lanes/l1/acp_chat.rs
-pr-1911 src-tauri/src/lanes/l1/acp_chat_tests.rs
-pr-1911 src-tauri/src/lanes/l1/acp_permission.rs
-pr-1911 src-tauri/src/lanes/l1/acp_permission_tests.rs
-pr-1911 src/agent/codexTask.ts
