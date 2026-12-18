@@ -1,0 +1,161 @@
+# created: 2026-12-17 | branch: feat/v60-l0-wp31-windows-llama-crt
+# author: Larry Klosowski + Claude Opus 5.5 (WIN-FIX lane, 0.6.3)
+# status: active
+#
+# Windows local inference gate (core #1764, #1766): build the release's two static llama-server
+# tiers exactly as release-windows.yml does (scripts/ci/build-llama-windows.ps1), then on fresh
+# Windows Server 2022 (Windows 10 21H2 code base) and 2025 (Windows 11 24H2) runners load real,
+# digest-pinned GGUFs and serve a request (scripts/ci/windows-llama-load.ps1):
+#   qwen    Qwen2.5-0.5B-Instruct Q4_0 (Qwen/Qwen2.5-0.5B-Instruct-GGUF @ 9217f5db): a completion.
+#   gemma   gemma-4-E4B-it Q4_0, the app's default model (src-tauri/src/model.rs pin): a completion.
+#   bge     bge-base-en-v1.5 f16, the bundled embedder (runtime-deps pin): an embedding.
+# The installed-package version of this check runs in release-windows.yml's smoke job.
+#
+# PUBLISHES NOTHING: contents: read, no secrets, short-lived artifacts only.
+
+name: windows-llama
+
+on:
+  workflow_dispatch:
+  pull_request:
+    paths:
+      - ".github/workflows/windows-llama.yml"
+      - ".github/workflows/release-windows.yml"
+      - "scripts/ci/build-llama-windows.ps1"
+      - "scripts/ci/windows-llama-load.ps1"
+  push:
+    branches: ["feat/v60-l0-wp31-windows-llama-crt"]
+    paths:
+      - ".github/workflows/windows-llama.yml"
+      - "scripts/ci/build-llama-windows.ps1"
+      - "scripts/ci/windows-llama-load.ps1"
+
+permissions:
+  contents: read
+
+concurrency:
+  group: windows-llama-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  # The tag release-windows.yml builds (release/components.json llama.cpp source).
+  LLAMA_TAG: b10909
+  LLAMA_REV: a2878d30df0130dde503a7d9ba30d3d21bd71b9f
+  QWEN_URL: https://huggingface.co/Qwen/Qwen2.5-0.5B-Instruct-GGUF/resolve/9217f5db79a29953eb74d5343926648285ec7e67/qwen2.5-0.5b-instruct-q4_0.gguf
+  QWEN_SHA256: 7671c0c304e6ce5a7fc577bcb12aba01e2c155cc2efd29b2213c95b18edaf6ed
+  GEMMA_URL: https://huggingface.co/ggml-org/gemma-4-E4B-it-GGUF/resolve/main/gemma-4-E4B-it-Q4_0.gguf
+  GEMMA_SHA256: a555b900214b477d8880e7832e0b8925e139b0159640036b09fe472b6f2097f2
+
+jobs:
+  build:
+    name: build llama-server ${{ matrix.tier }}
+    runs-on: windows-2022
+    timeout-minutes: 90
+    strategy:
+      fail-fast: false
+      matrix:
+        tier: [portable, haswell, control-062]
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+      - name: Clone llama.cpp at the pinned tag
+        shell: bash
+        run: |
+          set -euo pipefail
+          git config --global core.autocrlf false
+          git clone --quiet --filter=blob:none --no-checkout https://github.com/ggml-org/llama.cpp.git llama.cpp
+          got="$(git -C llama.cpp rev-parse "refs/tags/$LLAMA_TAG^{commit}")"
+          [ "$got" = "$LLAMA_REV" ] || { echo "::error::tag $LLAMA_TAG is $got, pinned $LLAMA_REV"; exit 1; }
+          git -C llama.cpp checkout --quiet --detach "$LLAMA_REV"
+      - name: Build (release tier)
+        if: matrix.tier != 'control-062'
+        shell: pwsh
+        run: |
+          $name = if ('${{ matrix.tier }}' -eq 'portable') { 'llama-server.exe' } else { 'llama-server-${{ matrix.tier }}.exe' }
+          ./scripts/ci/build-llama-windows.ps1 -Src llama.cpp -Tier '${{ matrix.tier }}' -Out out -Name $name
+      # Bring-up evidence only: the 0.6.2 configuration (shared libraries, static CRT per DLL), to
+      # show this gate fails on the #1764 defect. Not a release tier.
+      - name: Build (0.6.2 configuration, control)
+        if: matrix.tier == 'control-062'
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $vs = & "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe" -latest -products * -property installationPath
+          & "$vs\Common7\Tools\Launch-VsDevShell.ps1" -Arch amd64 -HostArch amd64 -SkipAutomaticLocation | Out-Null
+          $src = (Resolve-Path llama.cpp).Path; $bld = Join-Path $src 'build-win'
+          cmake -S $src -B $bld -G Ninja "-DCMAKE_BUILD_TYPE=Release" "-DCMAKE_TOOLCHAIN_FILE=$src\cmake\x64-windows-llvm.cmake" `
+            "-DCMAKE_POLICY_DEFAULT_CMP0091=NEW" "-DCMAKE_MSVC_RUNTIME_LIBRARY=MultiThreaded" "-DBUILD_SHARED_LIBS=ON" `
+            "-DLLAMA_BUILD_SERVER=ON" "-DLLAMA_BUILD_TESTS=OFF" "-DLLAMA_BUILD_EXAMPLES=OFF" "-DLLAMA_BUILD_BORINGSSL=ON" `
+            "-DLLAMA_BUILD_WEBUI=OFF" "-DLLAMA_USE_PREBUILT_UI=OFF" "-DGGML_NATIVE=OFF" "-DGGML_BACKEND_DL=ON" `
+            "-DGGML_CPU_ALL_VARIANTS=ON" "-DGGML_OPENMP=OFF"
+          if ($LASTEXITCODE) { throw 'configure failed' }
+          cmake --build $bld --config Release -j $env:NUMBER_OF_PROCESSORS
+          if ($LASTEXITCODE) { throw 'build failed' }
+          New-Item -ItemType Directory -Force out | Out-Null
+          Get-ChildItem $bld -Recurse -File -Filter llama-server.exe | Copy-Item -Destination out
+          Get-ChildItem $bld -Recurse -File -Filter *.dll | Copy-Item -Destination out -Force
+      - name: sha256
+        shell: pwsh
+        run: Get-ChildItem out -File | Get-FileHash -Algorithm SHA256 | ForEach-Object { "$($_.Hash.ToLower())  $([IO.Path]::GetFileName($_.Path))" } | Tee-Object out\SHA256SUMS-llama
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: llama-${{ matrix.tier }}
+          path: out
+          retention-days: 7
+
+  load:
+    name: load ${{ matrix.model }} on ${{ matrix.os }} (${{ matrix.tier }})
+    needs: build
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-2022, windows-2025]
+        tier: [portable, haswell]
+        model: [qwen, gemma, bge]
+        include:
+          - { os: windows-2025, tier: control-062, model: qwen }
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        with:
+          name: llama-${{ matrix.tier }}
+          path: ${{ runner.temp }}\llama
+      - name: CPU
+        shell: pwsh
+        run: |
+          Get-CimInstance Win32_Processor | Select-Object Name, NumberOfCores, NumberOfLogicalProcessors | Format-List | Out-String | Write-Host
+          [Environment]::OSVersion.VersionString
+      - name: Fetch the model fixture
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          D="$(cygpath -u "$RUNNER_TEMP")/model"; mkdir -p "$D"
+          case "${{ matrix.model }}" in
+            qwen)  curl -fsSL --retry 3 -o "$D/model.gguf" "$QWEN_URL";  echo "SHA=$QWEN_SHA256" >> "$GITHUB_ENV" ;;
+            gemma) curl -fsSL --retry 3 -o "$D/model.gguf" "$GEMMA_URL"; echo "SHA=$GEMMA_SHA256" >> "$GITHUB_ENV" ;;
+            bge)   gh release download runtime-deps -R "$GITHUB_REPOSITORY" -p bge-base-en-v1.5-f16.gguf -D "$D"
+                   mv "$D/bge-base-en-v1.5-f16.gguf" "$D/model.gguf"
+                   echo "SHA=$(awk '$2=="bge-base-en-v1.5-f16.gguf"{print $1}' src-tauri/runtime-deps.sha256)" >> "$GITHUB_ENV" ;;
+          esac
+          ls -la "$D"
+      - name: Load and serve
+        shell: pwsh
+        run: |
+          $exe = if ('${{ matrix.tier }}' -eq 'haswell') { 'llama-server-haswell.exe' } else { 'llama-server.exe' }
+          $extra = @{}
+          if ('${{ matrix.model }}' -eq 'bge') { $extra.Embedding = $true }
+          ./scripts/ci/windows-llama-load.ps1 -Server "$env:RUNNER_TEMP\llama\$exe" -Model "$env:RUNNER_TEMP\model\model.gguf" `
+            -Sha256 $env:SHA -Label '${{ matrix.tier }}-${{ matrix.model }}-${{ matrix.os }}' -LogDir out -ReadyTimeoutSec 600 @extra
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        if: always()
+        with:
+          name: llama-load-${{ matrix.tier }}-${{ matrix.model }}-${{ matrix.os }}
+          path: out
+          retention-days: 7
