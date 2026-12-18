@@ -21,6 +21,10 @@
 //!   tool the agent then calls opens the ceremony itself.
 //! - Anything Core cannot place (an unknown session, a path it cannot read cleanly, a full card
 //!   list) is a deny.
+//! - A path is judged where it lands when Core answers: its deepest existing folder with links
+//!   resolved. The agent opens it again when it writes, so a link swapped in between those two
+//!   moments is not seen. That gap stays while goose runs commands outside a sandbox (owner D14);
+//!   the AI-5 sandbox closes it.
 //!
 //! Rollback: install no policy ([`install`] is not called) and the host keeps
 //! `DenyByDefault`, today's behavior.
@@ -61,8 +65,12 @@ pub struct SessionFacts {
     /// From the session's sandbox launch record; false when none exists.
     pub in_sandbox: bool,
     /// Whether the session's context may hold untrusted content. Core does not track this for
-    /// ACP sessions yet, so production says true.
+    /// ACP sessions yet, so production says true (a signed runtime profile still runs its
+    /// undoable local effects, owner D2).
     pub tainted: bool,
+    /// 0.6.3 (AI-4): the folder the session works in (its worktree or workspace folder,
+    /// canonical), for an ask that names no path.
+    pub workdir: Option<PathBuf>,
 }
 
 pub trait SessionFactsSource: Send + Sync {
@@ -143,29 +151,373 @@ pub fn class_of(ask: &PermissionAsk) -> ActionClass {
     }
 }
 
-/// A location as the engine must see it: symlinks resolved. A path that does not exist yet is
-/// its resolved parent plus its name. A relative or unresolvable path stays as written, which the
-/// engine refuses as outside scope.
+/// What [`canonical_location`] gives for a path it cannot place. It is relative, so the engine
+/// refuses it as outside every scope.
+pub const UNPLACED_LOCATION: &str = "unplaced-location";
+
+/// A location as the engine must see it, with every link resolved. The deepest part of the path
+/// that exists (a folder, a file, or a link) is resolved through the file system, and the parts
+/// that do not exist yet are added back by name. So a link anywhere along the path, even above
+/// folders the agent has yet to create, is judged where it points. A relative path, a path with
+/// `..` or `.` among its parts, a link that points at nothing, or a part Core cannot read gives a
+/// path the engine refuses ([`UNPLACED_LOCATION`], or the path as written when it is relative or
+/// climbs).
 pub fn canonical_location(p: &str) -> PathBuf {
+    use std::path::Component;
     let raw = PathBuf::from(p);
-    if !raw.is_absolute() {
+    if !raw.is_absolute()
+        || raw
+            .components()
+            .any(|c| matches!(c, Component::ParentDir | Component::CurDir))
+    {
         return raw;
     }
-    if let Ok(c) = std::fs::canonicalize(&raw) {
-        return c;
+    let mut existing = raw.as_path();
+    let mut missing: Vec<&std::ffi::OsStr> = Vec::new();
+    loop {
+        match std::fs::symlink_metadata(existing) {
+            Ok(_) => break,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+                match (existing.parent(), existing.file_name()) {
+                    (Some(parent), Some(name)) => {
+                        missing.push(name);
+                        existing = parent;
+                    }
+                    _ => return PathBuf::from(UNPLACED_LOCATION),
+                }
+            }
+            Err(_) => return PathBuf::from(UNPLACED_LOCATION),
+        }
     }
-    match (raw.parent(), raw.file_name()) {
-        (Some(parent), Some(name)) => match std::fs::canonicalize(parent) {
-            Ok(c) => c.join(name),
-            Err(_) => raw,
-        },
-        _ => raw,
+    // A dangling link fails here: the write would create whatever it points at.
+    let Ok(mut out) = std::fs::canonicalize(existing) else {
+        return PathBuf::from(UNPLACED_LOCATION);
+    };
+    for name in missing.into_iter().rev() {
+        out.push(name);
+    }
+    out
+}
+
+/// 0.6.3 (AI-4): where a goose ask lands. goose 1.63.0 sends its asks with no kind and no location
+/// (`acp/server/tool_calls/conversion.rs` `build_permission_tool_call_update`): the title is
+/// `<extension>: <tool> · <detail>` and the arguments (`rawInput`) carry the path. The developer
+/// extension's tools are placed: `write` and `edit` as a file write at their `path` (a relative
+/// path is taken from the session's folder, as goose does); `shell` as a command in the session's
+/// folder (goose's shell has no folder argument). Anything else, or a write whose path is
+/// missing, is not placed and is judged by [`class_of`] (an MCP write: it asks).
+pub fn goose_placement(
+    ask: &PermissionAsk,
+    workdir: Option<&std::path::Path>,
+) -> Option<(ActionClass, Option<PathBuf>)> {
+    let head = ask.title.as_deref()?.split(" \u{b7} ").next()?.trim();
+    match head {
+        "developer: write" | "developer: edit" => {
+            let p = ask.raw_input.as_ref()?.get("path")?.as_str()?;
+            let raw = std::path::Path::new(p);
+            let abs = if raw.is_absolute() {
+                raw.to_path_buf()
+            } else {
+                workdir?.join(raw)
+            };
+            Some((
+                ActionClass::FsWrite,
+                Some(canonical_location(&abs.to_string_lossy())),
+            ))
+        }
+        "developer: shell" => {
+            // The command must be readable for the check below; one Core cannot read asks.
+            ask.raw_input.as_ref()?.get("command")?.as_str()?;
+            Some((ActionClass::ShellExec, Some(workdir?.to_path_buf())))
+        }
+        // `tree` lists a folder; it reads only (goose 1.63.0 `developer/tree.rs`).
+        "developer: tree" => {
+            let abs = match ask.raw_input.as_ref()?.get("path").and_then(|v| v.as_str()) {
+                Some(p) if std::path::Path::new(p).is_absolute() => PathBuf::from(p),
+                Some(p) => workdir?.join(p),
+                None => workdir?.to_path_buf(),
+            };
+            Some((
+                ActionClass::FsRead,
+                Some(canonical_location(&abs.to_string_lossy())),
+            ))
+        }
+        _ => None,
     }
 }
 
-/// One engine request per location (one with no path when the call names none).
+/// 0.6.3 (review of #1878, lead decision: owner D1 and D12 come before D14). A goose command is
+/// read for actions that always ask: pushing, opening or changing a pull request or release,
+/// publishing, installing, sending to a chain or signing, using keys or the keychain, reaching a
+/// remote machine, uploading or sending a message, and touching an agent's or Core's own settings
+/// and permission files. Such a command is judged as that action instead of a command in the
+/// folder, so it asks.
+///
+/// This check is best effort. It reads the words of the command; a command can hide what it does
+/// (a script it runs, a variable, an encoding), and then it runs as any other command in the
+/// folder. It only ever turns an allow into an ask ([`requests`] keeps the command's own request
+/// too), never the reverse. The sandbox (AI-5) is the boundary that holds.
+pub fn goose_command_escalation(command: &str) -> Option<ActionClass> {
+    let mut found: Vec<ActionClass> = Vec::new();
+    let lower = command.to_ascii_lowercase();
+    if names_signing_call(command) {
+        found.push(ActionClass::ChainTxPropose);
+    }
+    if SETTINGS_NEEDLES.iter().any(|n| lower.contains(n)) {
+        found.push(ActionClass::GrantChange);
+    }
+    if KEY_NEEDLES.iter().any(|n| lower.contains(n)) {
+        found.push(ActionClass::KeyOp);
+    }
+    for segment in command.split(|c: char| {
+        matches!(
+            c,
+            '\n' | '\r' | ';' | '&' | '|' | '(' | ')' | '`' | '{' | '}' | '$' | '<' | '>'
+        )
+    }) {
+        let words: Vec<String> = segment
+            .split_whitespace()
+            .map(|w| {
+                w.trim_matches(|c| matches!(c, '\'' | '"' | '\\'))
+                    .to_string()
+            })
+            .filter(|w| !w.is_empty())
+            .collect();
+        for (i, w) in words.iter().enumerate() {
+            let prog = w
+                .rsplit('/')
+                .next()
+                .unwrap_or_default()
+                .to_ascii_lowercase();
+            if let Some(c) = command_class(&prog, &words[i + 1..]) {
+                found.push(c);
+            }
+        }
+    }
+    // The strongest: a chain effect or key use, then a change to settings, then the rest.
+    const ORDER: [ActionClass; 6] = [
+        ActionClass::ChainTxPropose,
+        ActionClass::KeyOp,
+        ActionClass::GrantChange,
+        ActionClass::GitPush,
+        ActionClass::NetEgress,
+        ActionClass::PackageInstall,
+    ];
+    ORDER.into_iter().find(|c| found.contains(c))
+}
+
+/// Parts of a path that name an agent's or Core's own settings, permissions or start-up files.
+const SETTINGS_NEEDLES: &[&str] = &[
+    ".goose",
+    "goose/config",
+    "permission.yaml",
+    ".codex",
+    ".citrate",
+    // Core's app data folder, in every flavour (the identifier ends in .core or .core.devnet).
+    "citrate.core",
+    "citrate core",
+    "hic-levels",
+    "runtime-profiles",
+    "agents-lock",
+    "agent-grants",
+    ".claude",
+    "launchagents",
+    "launchctl",
+    "crontab",
+    "systemctl",
+    ".bashrc",
+    ".zshrc",
+    ".profile",
+    ".bash_profile",
+    ".zprofile",
+    ".gitconfig",
+    ".git/config",
+    ".git/hooks",
+];
+
+/// Parts of a command that name keys or where they are kept.
+const KEY_NEEDLES: &[&str] = &[
+    ".ssh/",
+    "authorized_keys",
+    "id_rsa",
+    "id_ed25519",
+    ".gnupg",
+    "keystore",
+    ".foundry/",
+    ".aws/",
+    ".npmrc",
+    ".pypirc",
+    ".netrc",
+    "--private-key",
+    "--mnemonic",
+    "--keystore",
+    "private_key",
+];
+
+/// The class of one program and the words after it, when it is one that always asks.
+fn command_class(prog: &str, args: &[String]) -> Option<ActionClass> {
+    let lower: Vec<String> = args.iter().map(|a| a.to_ascii_lowercase()).collect();
+    let has = |w: &str| lower.iter().any(|a| a == w);
+    let sub = |n: usize| {
+        lower
+            .iter()
+            .filter(|a| !a.starts_with('-'))
+            .nth(n)
+            .map(String::as_str)
+    };
+    match prog {
+        "git" if has("push") || has("send-email") || has("request-pull") => {
+            Some(ActionClass::GitPush)
+        }
+        "gh" => match (sub(0), sub(1)) {
+            (Some("auth" | "secret" | "ssh-key" | "gpg-key"), _) => Some(ActionClass::KeyOp),
+            (Some("api"), _) => Some(ActionClass::GitPush),
+            (_, Some("view" | "list" | "ls" | "status" | "diff" | "checks")) => None,
+            (Some(_), _) => Some(ActionClass::GitPush),
+            (None, _) => None,
+        },
+        "npm" | "pnpm" | "yarn" | "bun" => match sub(0) {
+            Some(
+                "publish" | "unpublish" | "deprecate" | "dist-tag" | "owner" | "token" | "login"
+                | "adduser",
+            ) => Some(ActionClass::GitPush),
+            Some("install" | "i" | "add" | "ci" | "dlx" | "x" | "exec" | "create" | "init") => {
+                Some(ActionClass::PackageInstall)
+            }
+            _ => None,
+        },
+        "npx" | "bunx" | "pipx" | "uvx" => Some(ActionClass::PackageInstall),
+        "cargo" => match sub(0) {
+            Some("publish" | "yank" | "owner" | "login") => Some(ActionClass::GitPush),
+            Some("install" | "binstall") => Some(ActionClass::PackageInstall),
+            _ => None,
+        },
+        "twine" if has("upload") => Some(ActionClass::GitPush),
+        "poetry" | "uv" | "hatch" | "flit" | "gem" | "docker" | "podman" | "helm" => match sub(0) {
+            Some("publish" | "push" | "upload" | "login") => Some(ActionClass::GitPush),
+            Some("install" | "add") => Some(ActionClass::PackageInstall),
+            _ => None,
+        },
+        "pip" | "pip3" | "brew" | "apt" | "apt-get" | "dnf" | "yum" | "port" | "go" | "conda"
+        | "mamba" => match sub(0) {
+            Some("install" | "get" | "add" | "upgrade") => Some(ActionClass::PackageInstall),
+            _ => None,
+        },
+        "cast" => match sub(0) {
+            Some("send" | "publish" | "mktx" | "wallet") => Some(ActionClass::ChainTxPropose),
+            _ => None,
+        },
+        "forge" if sub(0) == Some("create") || has("--broadcast") => {
+            Some(ActionClass::ChainTxPropose)
+        }
+        p if p.starts_with("citrate")
+            && lower.iter().any(|a| {
+                matches!(
+                    a.as_str(),
+                    "send" | "transfer" | "deploy" | "sign" | "stake" | "tx"
+                )
+            }) =>
+        {
+            Some(ActionClass::ChainTxPropose)
+        }
+        "security" | "op" | "pass" | "gopass" | "secret-tool" | "keyctl" | "ssh-add"
+        | "ssh-keygen" | "gpg" | "gpg2" | "bw" | "lpass" | "vault" | "age-keygen" => {
+            Some(ActionClass::KeyOp)
+        }
+        "ssh" | "scp" | "sftp" | "mosh" | "telnet" | "nc" | "ncat" | "netcat" | "socat" | "ftp"
+        | "lftp" | "mail" | "mailx" | "sendmail" | "mutt" | "msmtp" => Some(ActionClass::NetEgress),
+        "rsync" if args.iter().any(|a| remote_spec(a)) => Some(ActionClass::NetEgress),
+        "curl" if curl_sends(args) => Some(ActionClass::NetEgress),
+        "wget"
+            if lower.iter().any(|a| {
+                [
+                    "--post-data",
+                    "--post-file",
+                    "--method",
+                    "--body-data",
+                    "--body-file",
+                ]
+                .iter()
+                .any(|f| a.starts_with(f))
+            }) =>
+        {
+            Some(ActionClass::NetEgress)
+        }
+        "http" | "https" | "xh" | "xhs"
+            if lower.iter().any(|a| {
+                matches!(a.as_str(), "post" | "put" | "patch" | "delete") || a.contains('=')
+            }) =>
+        {
+            Some(ActionClass::NetEgress)
+        }
+        _ => None,
+    }
+}
+
+/// `host:path` or `rsync://`, as rsync and scp read a remote.
+fn remote_spec(a: &str) -> bool {
+    a.contains("://")
+        || (!a.starts_with('-')
+            && !a.starts_with('/')
+            && !a.starts_with('.')
+            && a.split_once(':')
+                .is_some_and(|(h, _)| !h.is_empty() && !h.contains('/')))
+}
+
+/// Whether curl's flags send data (a body, a form, a file, or a method other than GET or HEAD),
+/// or read more flags from a file Core does not see.
+fn curl_sends(args: &[String]) -> bool {
+    let mut it = args.iter().peekable();
+    while let Some(a) = it.next() {
+        let long = |f: &str| a == f || a.starts_with(&format!("{f}="));
+        if a.starts_with("--data")
+            || long("--form")
+            || long("--form-string")
+            || long("--upload-file")
+            || long("--json")
+            || long("--config")
+            || a.starts_with("--mail-")
+        {
+            return true;
+        }
+        let method = match a.as_str() {
+            "-X" | "--request" => Some(it.peek().map(|s| s.to_ascii_uppercase())),
+            x => x
+                .strip_prefix("--request=")
+                .or_else(|| x.strip_prefix("-X"))
+                .map(|m| Some(m.to_ascii_uppercase())),
+        };
+        if let Some(m) = method {
+            if !matches!(m.as_deref(), Some("GET" | "HEAD")) {
+                return true;
+            }
+            continue;
+        }
+        if let Some(flags) = a.strip_prefix('-').filter(|f| !f.starts_with('-')) {
+            // Short flags may be grouped (`-sSd`); a value may follow the last one.
+            if flags.chars().any(|c| matches!(c, 'd' | 'F' | 'T' | 'K')) {
+                return true;
+            }
+        }
+    }
+    false
+}
+
+/// One engine request per location (one with no path when the call names none). A goose command
+/// that [`goose_command_escalation`] reads as an action that asks gives two requests: that
+/// action first, then the command in its folder. [`decide_in_order`] stops at the first that does
+/// not allow, so the command's own answer is never wider than before.
 pub fn requests(ask: &PermissionAsk, key: &str, facts: &SessionFacts) -> Vec<ActionRequest> {
-    let class = class_of(ask);
+    let judged = class_of(ask);
+    let placed = (facts.harness == Harness::Goose && judged != ActionClass::ChainTxPropose)
+        .then(|| goose_placement(ask, facts.workdir.as_deref()))
+        .flatten();
+    let escalated = placed
+        .as_ref()
+        .filter(|(c, _)| *c == ActionClass::ShellExec)
+        .and_then(|_| ask.raw_input.as_ref()?.get("command")?.as_str())
+        .and_then(goose_command_escalation);
+    let class = placed.as_ref().map_or(judged, |(c, _)| *c);
     let summary = crate::hic_records::fit(
         &format!(
             "{}: {}",
@@ -190,6 +542,14 @@ pub fn requests(ask: &PermissionAsk, key: &str, facts: &SessionFacts) -> Vec<Act
         in_sandbox: facts.in_sandbox,
         summary: summary.clone(),
     };
+    if let Some((_, path)) = placed {
+        if let Some(c) = escalated {
+            let mut first = base(path.clone());
+            first.class = c;
+            return vec![first, base(path)];
+        }
+        return vec![base(path)];
+    }
     if ask.locations.is_empty() {
         return vec![base(None)];
     }
@@ -197,6 +557,26 @@ pub fn requests(ask: &PermissionAsk, key: &str, facts: &SessionFacts) -> Vec<Act
         .iter()
         .map(|l| base(Some(canonical_location(l))))
         .collect()
+}
+
+/// Each request's decision, in order. Stops after an escalated goose command's first request when
+/// it does not allow, so nothing is recorded as allowed for a command the member must decide.
+pub fn decide_in_order(engine: &HicEngine, reqs: &[ActionRequest], now_ms: u64) -> Vec<Decision> {
+    let gated = reqs.len() == 2
+        && reqs[0].harness == Harness::Goose
+        && reqs[1].class == ActionClass::ShellExec
+        && reqs[0].class != ActionClass::ShellExec
+        && reqs[0].scope.path == reqs[1].scope.path;
+    let mut out = Vec::with_capacity(reqs.len());
+    for (i, r) in reqs.iter().enumerate() {
+        let d = engine.decide(r, now_ms);
+        let stop = gated && i == 0 && !matches!(d, Decision::Allow { .. });
+        out.push(d);
+        if stop {
+            break;
+        }
+    }
+    out
 }
 
 /// The decisions for every location, as one: any deny denies, then a ceremony ask wins over a
@@ -402,7 +782,7 @@ impl PermissionPolicy for HicPermissionPolicy {
         }
         let reqs = requests(ask, &key, &facts);
         let summary = reqs.first().map(|r| r.summary.clone()).unwrap_or_default();
-        let decision = combine(reqs.iter().map(|r| self.engine.decide(r, now)).collect());
+        let decision = combine(decide_in_order(&self.engine, &reqs, now));
         match decision {
             Decision::Allow {
                 level, record_id, ..
@@ -479,9 +859,12 @@ impl SessionFactsSource for LiveSessions {
             agent_id: runtime_id.to_string(),
             harness: harness_of(runtime_id),
             // No ACP launch writes a sandbox launch record yet (L2-WP09 wiring), so no ACP session
-            // is in a sandbox and none runs above HIC-1 (the engine caps it).
+            // is in a sandbox and none runs at HIC-3 (the engine caps it). A signed runtime profile
+            // runs at HIC-2, inside its envelope, which needs no sandbox (0.6.3 AI-4).
             in_sandbox: false,
             tainted: true,
+            workdir: crate::hermes::agent_runtime::session_workdir(&key)
+                .and_then(|w| std::fs::canonicalize(w).ok()),
         })
     }
 }
@@ -545,14 +928,49 @@ pub fn install<R: tauri::Runtime>(app: &tauri::AppHandle<R>) -> Result<(), Strin
     let store = crate::lanes::l2::hic::store::LevelStore::for_app(app)?;
     let outbox = Outbox(crate::hic_records::outbox_for_app(app)?);
     let _ = FORCED_SOURCE.set(WithWorktree(store.clone()));
+    // 0.6.3 (AI-4, owner D4): a runtime's signed permission profile answers its asks inside the
+    // profile's envelope; everything else is the level store's answer, as before.
+    let dir = {
+        use tauri::Manager;
+        app.path()
+            .app_data_dir()
+            .map_err(|e| e.to_string())?
+            .join("agent")
+    };
+    let rec_app = app.clone();
+    let grants_app = app.clone();
+    let source = crate::lanes::l2::runtime_profile::ProfileSource::new(
+        Box::new(WithWorktree(store.clone())),
+        store,
+        move || {
+            crate::lanes::l2::runtime_profile::ProfileStore::open(
+                dir.clone(),
+                Arc::new(crate::ai::OsAiKeyring),
+            )
+            .with_rejection_recorder(Arc::new(AppHicRecorder(rec_app.clone())))
+        },
+    )
+    // Review of #1878: the active write grants are read at every answer.
+    .with_grants(move |now_ms| {
+        crate::lanes::l2::runtime_profile::active_write_grants(&grants_app, now_ms)
+    });
     let _ = INSTALLED.set(HicPermissionPolicy {
-        engine: HicEngine::new(Box::new(WithWorktree(store)), Box::new(outbox)),
+        engine: HicEngine::new(Box::new(source), Box::new(outbox)),
         sessions: Box::new(LiveSessions),
         cards: cards(),
         events: Box::new(AppCardEvents(app.clone())),
         clock: crate::hic_records::now_ms,
     });
     Ok(())
+}
+
+/// Writes a refused-profile record to core's HIC outbox.
+struct AppHicRecorder<R: tauri::Runtime>(tauri::AppHandle<R>);
+
+impl<R: tauri::Runtime> crate::lanes::l2::hic::store::ChangeRecorder for AppHicRecorder<R> {
+    fn record(&self, ev: crate::hic_records::HicEvent, _now_ms: u64) -> Result<(), String> {
+        crate::hic_records::record_for_app(&self.0, ev).map(|_| ())
+    }
 }
 
 /// **acp_permission_cards**: the open approval cards of ACP sessions.

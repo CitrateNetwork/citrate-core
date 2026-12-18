@@ -521,3 +521,27 @@ fn malformed_lock_rows_are_refused_not_reshaped() {
     .expect("args and env may be absent");
     assert!(ok.args.is_empty() && ok.env.is_empty());
 }
+
+// 0.6.3 (AI-4): goose names its path only in the tool call's arguments.
+#[test]
+fn an_ask_keeps_the_tool_calls_arguments_when_they_are_a_small_object() {
+    use citrate_acp_host::permission::MAX_RAW_INPUT;
+    let with = |raw: serde_json::Value| {
+        PermissionAsk::from_request(&json!({
+            "sessionId": "s", "toolCall": {"toolCallId": "t1", "kind": "other",
+                                           "title": "developer: write", "rawInput": raw},
+            "options": []
+        }))
+        .raw_input
+    };
+    assert_eq!(
+        with(json!({"path": "/w/a.md", "content": "x"})),
+        Some(json!({"path": "/w/a.md", "content": "x"}))
+    );
+    assert_eq!(with(json!("a string")), None);
+    assert_eq!(with(json!(["/w/a.md"])), None);
+    assert_eq!(with(json!(null)), None);
+    let big = "x".repeat(MAX_RAW_INPUT);
+    assert_eq!(with(json!({"content": big})), None, "over the limit");
+    assert_eq!(ask("edit", &[]).raw_input, None, "no arguments sent");
+}

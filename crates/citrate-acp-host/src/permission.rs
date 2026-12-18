@@ -27,7 +27,15 @@ pub struct PermissionAsk {
     /// The host's id for the agent this session runs (its spec id), set by the host, never read
     /// from the agent's request.
     pub runtime_id: String,
+    /// 0.6.3 (AI-4): the tool call's arguments as the agent sent them (`toolCall.rawInput`), when
+    /// they are an object of at most [`MAX_RAW_INPUT`] bytes. goose 1.63.0 names no kind and no
+    /// location on its asks; its arguments carry the path.
+    pub raw_input: Option<Value>,
 }
+
+/// The largest `rawInput` an ask keeps (serialized bytes); a larger one is dropped, so the policy
+/// judges the ask without it.
+pub const MAX_RAW_INPUT: usize = 64 * 1024;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Verdict {
@@ -127,6 +135,11 @@ impl PermissionAsk {
                 })
                 .unwrap_or_default(),
             runtime_id: String::new(),
+            raw_input: v
+                .pointer("/toolCall/rawInput")
+                .filter(|r| r.is_object())
+                .filter(|r| serde_json::to_vec(r).is_ok_and(|b| b.len() <= MAX_RAW_INPUT))
+                .cloned(),
         }
     }
 }
