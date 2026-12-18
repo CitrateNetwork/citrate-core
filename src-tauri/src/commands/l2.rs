@@ -84,6 +84,10 @@ macro_rules! v60_commands_l2 {
             lanes::l2::runtime_profile::runtime_profile_confirm,
             lanes::l2::runtime_profile::runtime_profile_discard,
             lanes::l2::runtime_profile::runtime_profile_revoke,
+            // 0.6.3 AI-5: the autonomy modes (safe actions, an approved plan) as default envelopes.
+            lanes::l2::autonomy_modes::hic_mode_safe_prepare,
+            lanes::l2::autonomy_modes::hic_mode_plan_prepare,
+            lanes::l2::autonomy_modes::hic_mode_plan_confirm,
             // L2-WP15 part 2a: the local anvil devnet (chain 31337, loopback, no key).
             lanes::l2::devnet_process::devnet_status,
             lanes::l2::devnet_process::devnet_start,

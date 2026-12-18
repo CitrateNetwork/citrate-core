@@ -904,3 +904,22 @@ pr-1882 src/notify/inboxSlice.ts
 pr-1882 src/notify/sources/hermesCards.ts
 pr-1882 src/notify/sources/index.ts
 pr-1882 src/notify/trainTogetherSource.test.ts
+# 0.6.3 AI-5: autonomy modes (safe actions, approved plan) as default envelopes, Done without asking.
+# Keyed to #1885 (no-lane branch).
+pr-1885 src-tauri/permissions/l2-commands.toml
+pr-1885 src-tauri/src/commands/l2.rs
+pr-1885 src-tauri/src/lanes/l2/autonomy_modes.rs
+pr-1885 src-tauri/src/lanes/l2/autonomy_modes_tests.rs
+pr-1885 src-tauri/src/lanes/l2/envelope_ipc.rs
+pr-1885 src-tauri/src/lanes/l2/mod.rs
+pr-1885 src/agent/modes/AutonomyModesPanel.tsx
+pr-1885 src/agent/modes/DoneWithoutAsking.tsx
+pr-1885 src/agent/modes/autonomyModes.test.tsx
+pr-1885 src/agent/modes/autonomyModes.ts
+pr-1885 src/agent/modes/doneWithoutAsking.test.tsx
+pr-1885 src/bridge/lanes/l2.ts
+pr-1885 src/bridge/sim/l2.ts
+pr-1885 src/bridge/tauri/l2.ts
+pr-1885 src/surfaces/hermes/HermesControls.tsx
+pr-1885 src-tauri/src/lanes/l2/hic/envelope_store.rs
+pr-1885 src-tauri/src/lanes/l2/hic/envelope_store_tests.rs

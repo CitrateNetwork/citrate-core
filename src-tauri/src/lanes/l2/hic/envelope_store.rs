@@ -216,6 +216,20 @@ fn new_id() -> String {
     format!("env-{}", hex::encode(b))
 }
 
+/// A fresh envelope id, for [`EnvelopeStore::grant_as`].
+pub fn new_envelope_id() -> String {
+    new_id()
+}
+
+/// The shape [`new_id`] makes: `env-` and 24 lowercase hex digits.
+fn valid_envelope_id(id: &str) -> bool {
+    id.strip_prefix("env-").is_some_and(|h| {
+        h.len() == 24
+            && h.bytes()
+                .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+    })
+}
+
 fn event(kind: &str, decision: &str, subject: String, reason: String, done: bool) -> HicEvent {
     HicEvent {
         kind: kind.to_string(),
@@ -414,11 +428,38 @@ impl EnvelopeStore {
         now_ms: u64,
         rec: &dyn ChangeRecorder,
     ) -> Result<StoredEnvelope, String> {
+        self.grant_as(
+            &new_id(),
+            terms,
+            session,
+            grants,
+            model_daily_cap_micros,
+            now_ms,
+            rec,
+        )
+    }
+
+    /// [`EnvelopeStore::grant`] under an id from [`new_envelope_id`], chosen first so a record
+    /// written with the grant (an approved plan, 0.6.3 AI-5) can name the envelope it grants.
+    #[allow(clippy::too_many_arguments)]
+    pub fn grant_as(
+        &self,
+        id: &str,
+        terms: &EnvelopeTerms,
+        session: Option<&str>,
+        grants: &[GrantedRoot],
+        model_daily_cap_micros: u64,
+        now_ms: u64,
+        rec: &dyn ChangeRecorder,
+    ) -> Result<StoredEnvelope, String> {
+        if !valid_envelope_id(id) {
+            return Err("not a valid envelope id".into());
+        }
         if session.is_some_and(|s| !valid_session_id(s)) {
             return Err("not a valid session id".into());
         }
         let _w = write_lock();
-        let env = validate_terms(terms, grants, model_daily_cap_micros, now_ms, &new_id())?;
+        let env = validate_terms(terms, grants, model_daily_cap_micros, now_ms, id)?;
         if self.key.is_none() {
             return Err("the OS keyring is unavailable".into());
         }

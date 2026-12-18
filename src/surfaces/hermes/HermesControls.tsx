@@ -18,6 +18,9 @@ import { CONTROLS_DETAIL_SETTINGS, sectionFor } from "../../shell/places";
 import { Settings } from "../Settings";
 import { CONTROL_DETAILS, ControlsPanel } from "./ControlsPanel";
 import { ControlsRecords } from "./ControlsRecords";
+import { AutonomyModesPanel } from "../../agent/modes/AutonomyModesPanel";
+import { desktopModesIo } from "../../agent/modes/autonomyModes";
+import { DoneWithoutAsking, appDoneRecords } from "../../agent/modes/DoneWithoutAsking";
 
 const HINT: Record<string, string> = {
   "hermes/controls": "Six switches anyone can read.",
@@ -55,6 +58,9 @@ export function HermesControls({ route, store, s }: { route: string; store: Stor
           store.go(d.route);
         }}
       />
+      {/* 0.6.3 AI-5: the autonomy mode switch (Ask each time, Auto for safe actions, Approve the plan). */}
+      <AutonomyModesPanel io={desktopModesIo} />
+      <DoneWithoutAsking records={appDoneRecords} />
     </div>
   );
 }

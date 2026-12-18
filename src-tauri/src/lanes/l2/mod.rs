@@ -25,6 +25,9 @@ mod envelope_ipc_tests;
 /// Runtime permission profiles, signed per agent runtime (0.6.3 AUTONOMY-IMPL AI-2).
 pub(crate) mod runtime_profile;
 
+/// The autonomy modes' envelope terms: safe actions and an approved plan (0.6.3 AI-5).
+pub(crate) mod autonomy_modes;
+
 /// The compile and gate steps as agent tools (L2-WP14).
 pub(crate) mod node_mcp_tools_deploy;
 #[cfg(test)]

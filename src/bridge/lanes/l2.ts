@@ -22,6 +22,7 @@ import type {
   HicStopAllView,
   SettableHicLevel,
 } from "../../agent/hic";
+import type { HicPlanPrepared, HicSafePrepared } from "../../agent/modes/autonomyModes";
 
 export interface HicDomain {
   /** L2-WP04. Data source: `hic_level_get` over `<app data>/agent/hic-levels.json`. A session's
@@ -56,6 +57,16 @@ export interface HicDomain {
   /** L2-WP05 part 3. `hic_envelope_revoke`: immediate; the faucet budget it turned on goes with it.
    *  Returns the envelopes left. */
   envelopeRevoke(envelopeId: string): Promise<HicEnvelopeView[]>;
+  /** 0.6.3 AI-5. `hic_mode_safe_prepare`: "Auto for safe actions" for `hours` (1 to 24), its terms
+   *  composed by core from the member's write grants and prepared as the default envelope; confirm
+   *  with `envelopeGrantConfirm`. Data source: `<app data>/agent/agent-grants.json`, read only. */
+  modeSafePrepare(hours: number): Promise<HicSafePrepared>;
+  /** 0.6.3 AI-5. `hic_mode_plan_prepare`: the member's written plan, read by core into a plan card
+   *  and prepared as the default envelope. Data source: the plan text and the write grants. */
+  modePlanPrepare(plan: string): Promise<HicPlanPrepared>;
+  /** 0.6.3 AI-5. `hic_mode_plan_confirm`: the plan is recorded (its sha256 in core's HIC outbox),
+   *  then its envelope granted; a plan whose record fails grants nothing. */
+  modePlanConfirm(id: string): Promise<HicEnvelopeView>;
   /** L2-WP07 part 2. Data source: `hic_shell_auto_decide`, which reads the hold from the sidecar's
    *  `GET /sessions/:id/shell/pending` itself and answers it through the HIC engine. The webview
    *  sends no argv and no allow; anything but `allowed` / `declined` means the member decides. */
