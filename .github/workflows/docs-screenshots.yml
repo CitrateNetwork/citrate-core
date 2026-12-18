@@ -1,0 +1,104 @@
+# created: 2026-12-18 | branch: feat/v60-l0-wp21u-docs-screenshots-workflow | author: Larry Klosowski (Claude Opus 5.5, SHOTS lane)
+# status: active. Manual only. Captures the docs screenshots of the REAL app (e2e/screenshots/):
+# the Linux x86_64 .deb the live updater feed serves (signature-checked against the pinned updater
+# key) with, unless release_only, the app executable built from the dispatched ref in its place,
+# run on a private Xvfb display and driven by WebKitWebDriver. A hosted runner has no signed-in QA
+# profile, so only the first-run screens are captured here; the signed-in screens need a build host
+# that holds one (e2e/screenshots/README.md). The PNGs and manifest.json are uploaded as an
+# artifact; nothing is committed or deployed by this workflow.
+name: docs-screenshots
+
+on:
+  workflow_dispatch:
+    inputs:
+      release:
+        description: "Release whose sidecars the app runs with: live (what the feed serves) or X.Y.Z"
+        required: false
+        default: "live"
+      release_only:
+        description: "true = shoot the release's own app executable (no build of this ref)"
+        required: false
+        default: "false"
+
+permissions:
+  contents: read
+
+concurrency:
+  group: docs-screenshots-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  shoot:
+    name: shoot (real app, Xvfb, WebKitWebDriver)
+    runs-on: ubuntu-22.04
+    timeout-minutes: 90
+    env:
+      CARGO_NET_GIT_FETCH_WITH_CLI: "true"
+      CHAIN_TOKEN: ${{ secrets.CITRATE_CHAIN_READ_TOKEN }}
+      RELEASE: ${{ inputs.release }}
+      RELEASE_ONLY: ${{ inputs.release_only }}
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - name: System packages
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libwebkit2gtk-4.1-dev libappindicator3-dev librsvg2-dev patchelf libgtk-3-dev \
+            webkit2gtk-driver xvfb dbus-x11 gnome-keyring slirp4netns minisign || \
+          sudo apt-get install -y libwebkit2gtk-4.1-dev libappindicator3-dev librsvg2-dev patchelf libgtk-3-dev \
+            webkit2gtk-driver xvfb dbus-x11 gnome-keyring slirp4netns
+      - name: Fetch and verify the release packages
+        run: |
+          mkdir -p "$RUNNER_TEMP/shim"
+          if ! command -v minisign >/dev/null; then
+            printf '#!/bin/sh\nexec python3 -I %s "$@"\n' "$GITHUB_WORKSPACE/e2e/screenshots/lib/minisign-verify.py" >"$RUNNER_TEMP/shim/minisign"
+            chmod +x "$RUNNER_TEMP/shim/minisign"
+          fi
+          feed=https://citrate-cdn.nyc3.cdn.digitaloceanspaces.com/downloads/updater/latest.json
+          if [ "$RELEASE" != live ]; then
+            [[ "$RELEASE" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || { echo "release must be live or X.Y.Z"; exit 2; }
+            curl -fsSL -o "$RUNNER_TEMP/feed.json" "https://citrate-cdn.nyc3.cdn.digitaloceanspaces.com/downloads/updater/v$RELEASE/latest.json"
+            feed="file://$RUNNER_TEMP/feed.json"
+          fi
+          PATH="$RUNNER_TEMP/shim:$PATH" K1L_FEED_URL="$feed" \
+            bash scripts/ci/linux-native-acceptance/fetch-feed-release.sh x86_64 "$RUNNER_TEMP/rel"
+      - name: Authenticate to private federation repos (citrate-chain)
+        if: ${{ env.CHAIN_TOKEN != '' && env.RELEASE_ONLY != 'true' }}
+        run: |
+          git config --global \
+            url."https://x-access-token:${CHAIN_TOKEN}@github.com/".insteadOf \
+            "https://github.com/"
+      - uses: dtolnay/rust-toolchain@6bed0761d98439e5a578e2877258200ad565ba87 # stable
+        if: ${{ env.RELEASE_ONLY != 'true' }}
+        with:
+          toolchain: "1.99.1"
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+        if: ${{ env.RELEASE_ONLY != 'true' }}
+        with:
+          node-version: 22
+          cache: npm
+      - name: Build the app executable of this ref
+        if: ${{ env.RELEASE_ONLY != 'true' }}
+        run: |
+          npm ci --no-audit --no-fund
+          node_modules/.bin/tauri build --no-bundle -- --locked
+      - name: Shoot
+        run: |
+          exe=()
+          [ "$RELEASE_ONLY" = true ] || exe=(--app-exe "$GITHUB_WORKSPACE/target/release/citrate-core")
+          [ -x "$GITHUB_WORKSPACE/target/release/citrate-core" ] || [ "$RELEASE_ONLY" = true ] || \
+            exe=(--app-exe "$GITHUB_WORKSPACE/src-tauri/target/release/citrate-core")
+          sudo -E bash e2e/screenshots/lib/run-local.sh --deb "$RUNNER_TEMP/rel/from.deb" "${exe[@]}" \
+            --work "$RUNNER_TEMP/shots-work" --out "$RUNNER_TEMP/shots-out" --phase fresh
+          {
+            echo "ref $GITHUB_SHA"
+            echo "release $(cat "$RUNNER_TEMP/rel/from-version") (sidecars)"
+            [ "$RELEASE_ONLY" = true ] && echo "app executable: the release's" || echo "app executable: built from ref"
+          } | sudo tee "$RUNNER_TEMP/shots-out/SOURCE.txt"
+          sudo chown -R "$(id -u)" "$RUNNER_TEMP/shots-out"
+          sudo rm -rf "$RUNNER_TEMP/shots-work"
+      - name: Upload the shots
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: docs-screenshots-${{ github.sha }}
+          path: ${{ runner.temp }}/shots-out
+          retention-days: 14
