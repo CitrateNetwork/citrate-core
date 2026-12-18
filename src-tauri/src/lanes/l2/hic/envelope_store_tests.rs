@@ -721,3 +721,132 @@ fn a_grant_under_a_chosen_id_keeps_it_and_refuses_a_malformed_or_used_one() {
     assert!(again.kinds().is_empty());
     assert_eq!(s.list(NOW).expect("list").len(), 1);
 }
+
+// --- 0.6.3 #1889: the untrusted-content rule is stored and sealed with the envelope. ---
+
+fn granted_with(
+    dir: &Path,
+    kr: &Arc<MemKeyring>,
+    taint: super::envelope::TaintRule,
+) -> EnvelopeStore {
+    let s = EnvelopeStore::open(dir, kr.clone());
+    s.grant_with_taint(
+        &new_envelope_id(),
+        &terms(3),
+        taint,
+        Some("s1"),
+        &grants(),
+        0,
+        NOW,
+        &Rec::default(),
+    )
+    .expect("grant");
+    s
+}
+
+#[test]
+fn each_untrusted_content_rule_is_restored_exactly() {
+    use super::envelope::TaintRule;
+    for rule in [
+        TaintRule::Strict,
+        TaintRule::LocalUndoable {
+            shell_unsandboxed: false,
+        },
+        TaintRule::LocalUndoable {
+            shell_unsandboxed: true,
+        },
+        TaintRule::Waived,
+    ] {
+        let (dir, kr) = (tmp("env-taint"), Arc::new(MemKeyring::default()));
+        let s = granted_with(&dir, &kr, rule);
+        assert_eq!(s.envelope_for("s1", NOW + 1).expect("live").taint, rule);
+        // A store opened again (the app restarted) reads the same rule.
+        let again = EnvelopeStore::open(&dir, kr.clone());
+        assert_eq!(again.envelope_for("s1", NOW + 1).expect("live").taint, rule);
+    }
+}
+
+#[test]
+fn a_strict_envelope_is_saved_as_before_and_an_old_file_reads_strict() {
+    let (dir, kr) = (tmp("env-taint-old"), Arc::new(MemKeyring::default()));
+    let (s, _) = granted(&dir, &kr, Some("s1"), 3);
+    let raw = std::fs::read_to_string(s.file()).expect("read");
+    assert!(
+        !raw.contains("taint"),
+        "a strict envelope adds no field: {raw}"
+    );
+    assert_eq!(
+        s.envelope_for("s1", NOW + 1).expect("live").taint,
+        super::envelope::TaintRule::Strict
+    );
+}
+
+#[test]
+fn an_edited_rule_breaks_the_seal() {
+    use super::envelope::TaintRule;
+    let (dir, kr) = (tmp("env-taint-edit"), Arc::new(MemKeyring::default()));
+    let s = granted_with(
+        &dir,
+        &kr,
+        TaintRule::LocalUndoable {
+            shell_unsandboxed: false,
+        },
+    );
+    let raw = std::fs::read_to_string(s.file()).expect("read");
+    assert!(raw.contains(r#"\"taint\":\"local_undoable\""#), "{raw}");
+    std::fs::write(
+        s.file(),
+        raw.replace(r#"\"taint\":\"local_undoable\""#, r#"\"taint\":\"waived\""#),
+    )
+    .expect("edit");
+    assert!(s.envelope_for("s1", NOW + 1).is_none());
+    // Adding a rule to a strict envelope breaks it too.
+    let (dir2, kr2) = (tmp("env-taint-add"), Arc::new(MemKeyring::default()));
+    let (s2, _) = granted(&dir2, &kr2, Some("s1"), 3);
+    let raw2 = std::fs::read_to_string(s2.file()).expect("read");
+    std::fs::write(
+        s2.file(),
+        raw2.replace(
+            r#"\"faucet\":false"#,
+            r#"\"faucet\":false,\"taint\":\"waived\""#,
+        ),
+    )
+    .expect("edit");
+    assert!(s2.envelope_for("s1", NOW + 1).is_none());
+}
+
+#[test]
+fn the_engine_uses_the_stored_rule_for_a_tainted_session() {
+    use super::envelope::TaintRule;
+    let (dir, kr) = (tmp("env-taint-engine"), Arc::new(MemKeyring::default()));
+    granted_with(
+        &dir,
+        &kr,
+        TaintRule::LocalUndoable {
+            shell_unsandboxed: false,
+        },
+    );
+    let e = engine(&dir, &kr);
+    let mut write = req("s1", 1);
+    write.class = ActionClass::FsWrite;
+    write.scope.path = Some(PathBuf::from(format!("{WORK}/lemon/a.rs")));
+    write.tainted = true;
+    assert!(
+        matches!(e.decide(&write, NOW + 1), Decision::Allow { .. }),
+        "a local undoable write runs after untrusted content"
+    );
+    let mut shell = req("s1", 1);
+    shell.tainted = true;
+    assert!(
+        matches!(e.decide(&shell, NOW + 2), Decision::Ask { .. }),
+        "a command outside the sandbox asks after untrusted content"
+    );
+    // The strict rule (every envelope before #1889) asks for both.
+    let (dir2, kr2) = (
+        tmp("env-taint-engine-strict"),
+        Arc::new(MemKeyring::default()),
+    );
+    granted(&dir2, &kr2, Some("s1"), 3);
+    let e2 = engine(&dir2, &kr2);
+    assert!(matches!(e2.decide(&write, NOW + 1), Decision::Ask { .. }));
+}

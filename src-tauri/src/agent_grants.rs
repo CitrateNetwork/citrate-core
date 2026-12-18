@@ -788,10 +788,16 @@ pub async fn agent_grants_revoke(
     id: String,
 ) -> Result<GrantsChange, String> {
     crate::blocking::off_main(move || {
-        change(&app, |s, now| {
+        let out = change(&app, |s, now| {
             s.revoke(&id, now)?;
             Ok(crate::hic_records::grant_revoked(&id))
-        })
+        });
+        // 0.6.3 (#1872 follow-up): a task session working in a folder that just lost its grant
+        // ends now, not at its next ask.
+        crate::lanes::l1::acp_chat::end_tasks_without_grant(
+            crate::ai::proxy_for_app(&app).ok().as_deref(),
+        );
+        out
     })
     .await
 }
@@ -828,10 +834,15 @@ pub async fn agent_grants_full_access_confirm(
 #[tauri::command]
 pub async fn agent_grants_reset(app: tauri::AppHandle) -> Result<GrantsChange, String> {
     crate::blocking::off_main(move || {
-        change(&app, |s, now| {
+        let out = change(&app, |s, now| {
             s.reset_corrupted(now)?;
             Ok(crate::hic_records::grant_reset())
-        })
+        });
+        // 0.6.3 (#1872 follow-up): no grants left, so every task session ends.
+        crate::lanes::l1::acp_chat::end_tasks_without_grant(
+            crate::ai::proxy_for_app(&app).ok().as_deref(),
+        );
+        out
     })
     .await
 }

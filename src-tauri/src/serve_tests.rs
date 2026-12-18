@@ -765,3 +765,25 @@ fn a_select_can_carry_the_new_bases_projector() {
     assert_eq!(mgr.mmproj(), None);
     mgr.stop();
 }
+
+// core #1764 (AR-L0-WP31): the Windows bundle carries a portable llama-server and a Haswell tier;
+// the tier is chosen only when the CPU supports it AND the file is bundled.
+#[test]
+fn select_llama_server_uses_the_haswell_tier_only_when_supported_and_bundled() {
+    let dir = std::env::temp_dir().join(format!("citrate-llama-tier-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).expect("tmp dir");
+    let portable = dir.join("llama-server.exe");
+    let haswell = dir.join("llama-server-haswell.exe");
+    std::fs::write(&portable, b"p").expect("portable");
+    // No tier file (macOS, Linux, an older Windows bundle): always the portable build.
+    assert_eq!(select_llama_server(&dir, ".exe", true), portable);
+    assert_eq!(select_llama_server(&dir, ".exe", false), portable);
+    std::fs::write(&haswell, b"h").expect("tier");
+    assert_eq!(select_llama_server(&dir, ".exe", true), haswell);
+    assert_eq!(select_llama_server(&dir, ".exe", false), portable, "unsupported CPU: portable");
+    // Unix names carry no suffix, and a stray Windows tier file is never picked there.
+    assert_eq!(select_llama_server(&dir, "", true), dir.join("llama-server"));
+    let _ = std::fs::remove_dir_all(&dir);
+}
+

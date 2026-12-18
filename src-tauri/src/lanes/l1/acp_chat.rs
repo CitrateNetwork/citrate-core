@@ -462,9 +462,142 @@ pub fn task_folder(
     Ok(real)
 }
 
+/// 0.6.3 (#1872 follow-up): where a task session works, and whether it may write, kept so its
+/// grant can be checked again while it runs ([`task_grant_lost`]).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct TaskPlace {
+    pub dir: PathBuf,
+    pub write: bool,
+}
+
+static TASKS: LazyLock<Mutex<HashMap<String, TaskPlace>>> = LazyLock::new(Default::default);
+
+fn task_sessions() -> std::sync::MutexGuard<'static, HashMap<String, TaskPlace>> {
+    TASKS.lock().unwrap_or_else(|p| p.into_inner())
+}
+
+/// Records the task session `key` works in `place` (before it is reachable from the webview).
+pub(crate) fn remember_task(key: &str, place: TaskPlace) {
+    task_sessions().insert(key.to_string(), place);
+}
+
+/// The task session `key`'s place, if `key` is a task session.
+pub fn task_place(key: &str) -> Option<TaskPlace> {
+    task_sessions().get(key).cloned()
+}
+
+/// Why task session `key` may no longer work in its folder, or `None` when it may (or `key` is
+/// not a task). `st` is the member's grant document of now, `None` when it cannot be read: a
+/// task whose grant cannot be read has lost it (fail closed).
+pub fn task_grant_lost(
+    st: Option<&crate::agent_grants::GrantState>,
+    key: &str,
+    now: u64,
+) -> Option<String> {
+    let place = task_place(key)?;
+    let Some(st) = st else {
+        return Some(
+            "the folder grants cannot be read, so the task's folder is no longer granted".into(),
+        );
+    };
+    task_folder(st, &place.dir.display().to_string(), place.write, now)
+        .err()
+        .map(|e| format!("the task's folder lost its grant: {e}"))
+}
+
+/// 0.6.3 (#1872 follow-up): a writing task takes its write access from the runtime's signed
+/// profile. Default deny: with no signed profile that lets the runtime work without asking (none,
+/// "ask each time", revoked, unreadable), a writing task is refused and a read-only one offered.
+/// A profile whose folder is the session's worktree (Codex, "Coding in a repo") writes only in
+/// its own worktree, so `worktree` must be asked for; a profile with granted folders writes only
+/// inside one of them. A read-only task needs no profile.
+pub fn task_profile_check(
+    read: &crate::lanes::l2::runtime_profile::ProfileRead,
+    runtime_id: &str,
+    dir: &std::path::Path,
+    read_only: bool,
+    worktree: bool,
+) -> Result<(), String> {
+    use crate::lanes::l2::runtime_profile::{FolderKind, ProfileMode, ProfileRead};
+    if read_only {
+        return Ok(());
+    }
+    let name = if runtime_id == "codex" {
+        "Codex"
+    } else {
+        runtime_id
+    };
+    let v = match read {
+        ProfileRead::Signed(v) if v.terms.mode == ProfileMode::AutoSafe && v.revoked_at_ms.is_none() => v,
+        ProfileRead::Unreadable(e) => {
+            return Err(format!(
+                "{name}'s saved profile could not be read ({e}), so it cannot write; ask for a read-only task"
+            ))
+        }
+        _ => {
+            return Err(format!(
+                "{name} has no signed profile that lets it write. Sign its profile in Settings, Agent, Runtimes, or ask for a read-only task; nothing was started"
+            ))
+        }
+    };
+    match v.terms.folders.kind {
+        FolderKind::SessionWorktree if worktree => Ok(()),
+        FolderKind::SessionWorktree => Err(format!(
+            "{name}'s signed profile lets it write only in its own copy of the repository; ask for the task with a worktree"
+        )),
+        FolderKind::Granted
+            if v.terms.folders.roots.iter().any(|r| dir.starts_with(std::path::Path::new(r))) =>
+        {
+            Ok(())
+        }
+        FolderKind::Granted => Err(format!(
+            "{} is not a folder {name}'s signed profile names for writing; ask for a read-only task",
+            dir.display()
+        )),
+        FolderKind::None => Err(format!(
+            "{name}'s signed profile names no folder it may write in; ask for a read-only task"
+        )),
+    }
+}
+
+/// Reads the member's grant document for the permission policy (set by `acp_permission::install`).
+static GRANT_READER: std::sync::OnceLock<
+    Box<dyn Fn() -> Option<crate::agent_grants::GrantState> + Send + Sync>,
+> = std::sync::OnceLock::new();
+
+pub(crate) fn set_grant_reader(
+    f: Box<dyn Fn() -> Option<crate::agent_grants::GrantState> + Send + Sync>,
+) {
+    let _ = GRANT_READER.set(f);
+}
+
+/// Whether task session `key` lost its folder's grant now, read through the installed reader
+/// (no reader: the grants cannot be read, so a task has lost it).
+pub fn task_grant_lost_now(key: &str) -> Option<String> {
+    task_place(key)?;
+    let st = GRANT_READER.get().and_then(|f| f());
+    task_grant_lost(st.as_ref(), key, now_secs())
+}
+
+/// Ends every task session whose folder lost its grant (the member revoked or reset a grant).
+/// Returns the keys ended.
+pub fn end_tasks_without_grant(proxy: Option<&ModelProxy>) -> Vec<String> {
+    let keys: Vec<String> = task_sessions().keys().cloned().collect();
+    let mut ended = Vec::new();
+    for key in keys {
+        if task_grant_lost_now(&key).is_some() {
+            let _ = rt::end_session(&key);
+            forget(&key, proxy);
+            ended.push(key);
+        }
+    }
+    ended
+}
+
 /// Forgets `key` and revokes its route (idempotent).
 pub fn forget(key: &str, proxy: Option<&ModelProxy>) -> Option<Opened> {
     read_only_sessions().remove(key);
+    task_sessions().remove(key);
     let o = opened().remove(key);
     if let (Some(o), Some(p)) = (&o, proxy) {
         p.revoke_session(&o.route_label);
@@ -747,6 +880,23 @@ fn grant_state<R: tauri::Runtime>(
     }
 }
 
+/// The signed profile of runtime `id` now (the sealed `<app data>/agent/runtime-profiles.json`);
+/// a store that cannot be opened reads as unreadable (default deny).
+fn profile_read<R: tauri::Runtime>(
+    app: &tauri::AppHandle<R>,
+    id: &str,
+) -> crate::lanes::l2::runtime_profile::ProfileRead {
+    use tauri::Manager;
+    match app.path().app_data_dir() {
+        Ok(d) => crate::lanes::l2::runtime_profile::ProfileStore::open(
+            d.join("agent"),
+            Arc::new(crate::ai::OsAiKeyring),
+        )
+        .current(id),
+        Err(e) => crate::lanes::l2::runtime_profile::ProfileRead::Unreadable(e.to_string()),
+    }
+}
+
 fn now_secs() -> u64 {
     std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
@@ -774,6 +924,11 @@ fn open_agent<R: tauri::Runtime>(
         )?),
         None => None,
     };
+    // 0.6.3 (#1872 follow-up): a writing task's write access comes from the runtime's signed
+    // profile (default deny without one); read at start, the engine reads it again at every ask.
+    if let Some(dir) = &task_dir {
+        task_profile_check(&profile_read(app, id), id, dir, place.read_only, worktree)?;
+    }
     let b = bundled_launch(id).ok_or_else(|| {
         match check_runnable(rt::AGENTS_LOCK_JSON, id, &|_| Err("not bundled".into())) {
             Err(why) => why,
@@ -859,6 +1014,26 @@ fn open_agent<R: tauri::Runtime>(
     // Before the session is reachable from the webview: its asks are judged read-only from the first.
     if place.read_only {
         remember_read_only(&key);
+    }
+    // A writing task whose profile writes only in a worktree must have got one (a folder that is
+    // not a repository gets none): otherwise it ends here, before any prompt.
+    if task_dir.is_some()
+        && !place.read_only
+        && worktree
+        && !matches!(work, Some(WorkDir::Worktree(_)))
+    {
+        let _ = rt::end_session(&key);
+        forget(&key, Some(proxy.as_ref()));
+        return Err("the profile lets Codex write only in its own copy of a git repository, and this folder is not one; ask for a read-only task".into());
+    }
+    if let Some(dir) = &task_dir {
+        remember_task(
+            &key,
+            TaskPlace {
+                dir: dir.clone(),
+                write: !place.read_only,
+            },
+        );
     }
     // The folder was resolved once, before the start. Placing the session resolved it again: if a
     // component was swapped in between, or the grant was revoked meanwhile, the session is ended
@@ -991,6 +1166,12 @@ pub async fn agent_session_prompt(
     acp_chat_on()?;
     crate::blocking::off_main(move || {
         let o = opened_session(&session_id)?;
+        // 0.6.3 (#1872 follow-up): a task whose folder lost its grant ends before another turn.
+        if let Some(why) = task_grant_lost_now(&session_id) {
+            let _ = rt::end_session(&session_id);
+            forget(&session_id, crate::ai::proxy_for_app(&app).ok().as_deref());
+            return Err(format!("{why}; the session was ended"));
+        }
         if o.cloud {
             let route_dir = crate::chat_route::route_dir(&app)?;
             crate::chat_route::remote_chat_allowed(&route_dir)?;

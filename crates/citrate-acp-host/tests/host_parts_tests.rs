@@ -545,3 +545,17 @@ fn an_ask_keeps_the_tool_calls_arguments_when_they_are_a_small_object() {
     assert_eq!(with(json!({"content": big})), None, "over the limit");
     assert_eq!(ask("edit", &[]).raw_input, None, "no arguments sent");
 }
+
+// core #1917: an ACP agent (codex, goose) launched from the Windows-subsystem app gets no console
+// window; its stdio stays piped.
+#[test]
+fn agent_spawn_sets_create_no_window_before_spawning() {
+    let src = include_str!("../src/process.rs");
+    let flag = src
+        .find("cmd.creation_flags(CREATE_NO_WINDOW);")
+        .expect("CREATE_NO_WINDOW");
+    let spawn = src.find("    cmd.spawn()").expect("spawn");
+    assert!(flag < spawn);
+    assert!(src.contains("const CREATE_NO_WINDOW: u32 = 0x0800_0000;"));
+    assert!(src.contains(".stdout(std::process::Stdio::piped())"));
+}

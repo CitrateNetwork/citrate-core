@@ -847,4 +847,96 @@ mod codex_task {
         .unwrap_err();
         assert!(!e.contains("granted"), "{e}");
     }
+
+    // 0.6.3 (#1872 follow-up): a writing task takes its write access from the signed profile.
+
+    use crate::lanes::l2::runtime_profile::{default_terms, ProfileRead, ProfileVersion};
+
+    fn signed(rt: &str, roots: &[String]) -> ProfileRead {
+        let terms = default_terms(rt, roots);
+        ProfileRead::Signed(Box::new(ProfileVersion {
+            version: 1,
+            terms_hash: "0x".to_string() + &"a".repeat(64),
+            terms,
+            signed_at_ms: T0 * 1000,
+            signed_by: "local-member".into(),
+            device_id: "unknown-device".into(),
+            supersedes: None,
+            revoked_at_ms: None,
+            pending: false,
+        }))
+    }
+
+    #[test]
+    fn a_writing_task_without_a_signed_profile_is_refused_and_read_only_is_not() {
+        let d = Dir::new("noprofile");
+        for read in [
+            ProfileRead::None,
+            ProfileRead::Unreadable("sealed file edited".into()),
+        ] {
+            let e = task_profile_check(&read, "codex", &d.repo(), false, true).unwrap_err();
+            assert!(e.contains("read-only task"), "{e}");
+            assert!(task_profile_check(&read, "codex", &d.repo(), true, false).is_ok());
+        }
+        // "Ask each time" lets nothing run without asking: no write access from it.
+        let mut ask = signed("codex", &[]);
+        if let ProfileRead::Signed(v) = &mut ask {
+            v.terms.mode = crate::lanes::l2::runtime_profile::ProfileMode::AskEachTime;
+        }
+        assert!(task_profile_check(&ask, "codex", &d.repo(), false, true).is_err());
+        // A revoked version is no write access either.
+        let mut revoked = signed("codex", &[]);
+        if let ProfileRead::Signed(v) = &mut revoked {
+            v.revoked_at_ms = Some(T0 * 1000 + 1);
+        }
+        assert!(task_profile_check(&revoked, "codex", &d.repo(), false, true).is_err());
+    }
+
+    #[test]
+    fn codex_writes_only_in_its_worktree_as_its_profile_says() {
+        let d = Dir::new("worktree");
+        let p = signed("codex", &[]);
+        assert!(task_profile_check(&p, "codex", &d.repo(), false, true).is_ok());
+        let e = task_profile_check(&p, "codex", &d.repo(), false, false).unwrap_err();
+        assert!(e.contains("worktree"), "{e}");
+    }
+
+    #[test]
+    fn a_granted_folder_profile_writes_only_inside_its_roots() {
+        let d = Dir::new("roots");
+        let inside = d.repo().display().to_string();
+        let p = signed("goose", &[inside]);
+        assert!(task_profile_check(&p, "goose", &d.repo().join("src"), false, false).is_ok());
+        let e = task_profile_check(&p, "goose", &d.0, false, false).unwrap_err();
+        assert!(e.contains("not a folder"), "{e}");
+    }
+
+    #[test]
+    fn a_grant_revoked_mid_session_is_seen_at_once() {
+        let d = Dir::new("midsession");
+        let key = format!("codex:mid-{}", rand::random::<u32>());
+        let write = grant(&d.repo(), Access::Write);
+        let read = grant(&d.repo(), Access::Read);
+        remember_task(
+            &key,
+            TaskPlace {
+                dir: d.repo(),
+                write: true,
+            },
+        );
+        let live = state(vec![read.clone(), write.clone()]);
+        assert_eq!(task_grant_lost(Some(&live), &key, T0 + 1), None);
+        let mut gone = write;
+        gone.revoked_at = Some(T0 + 2);
+        let after = state(vec![read, gone]);
+        let why = task_grant_lost(Some(&after), &key, T0 + 3).unwrap();
+        assert!(why.contains("lost its grant"), "{why}");
+        // Grants that cannot be read count as lost (fail closed).
+        assert!(task_grant_lost(None, &key, T0 + 3).is_some());
+        // A session that is not a task is never touched.
+        assert_eq!(task_grant_lost(None, "codex:not-a-task", T0 + 3), None);
+        forget(&key, None);
+        assert_eq!(task_place(&key), None);
+        assert_eq!(task_grant_lost(None, &key, T0 + 3), None);
+    }
 }

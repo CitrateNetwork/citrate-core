@@ -782,6 +782,18 @@ impl PermissionPolicy for HicPermissionPolicy {
             return Answer::Now(Verdict::Deny("Core does not know this session".into()));
         };
         let key = format!("{}:{}", ask.runtime_id, ask.session_id);
+        // 0.6.3 (#1872 follow-up): a task whose folder lost its grant mid-session is refused
+        // every ask, reads too, and ended; nothing it asks for runs.
+        if let Some(why) = super::acp_chat::task_grant_lost_now(&key) {
+            // The task stays known until its process is gone, so every later ask is refused too;
+            // the process is ended off this thread, which may be the session's own reader.
+            let k = key.clone();
+            std::thread::spawn(move || {
+                let _ = crate::hermes::agent_runtime::end_session(&k);
+                super::acp_chat::forget(&k, None);
+            });
+            return Answer::Now(Verdict::Deny(format!("{why}; the session was ended")));
+        }
         // 0.6.3 (HERMES-CODEX): a read-only task's write asks are refused here, before the engine
         // or any card: the member chose read-only on the task's own card.
         if super::acp_chat::is_read_only_session(&key) {
@@ -948,6 +960,17 @@ pub fn install<R: tauri::Runtime>(app: &tauri::AppHandle<R>) -> Result<(), Strin
     };
     let rec_app = app.clone();
     let grants_app = app.clone();
+    // 0.6.3 (#1872 follow-up): task sessions check their folder's grant at every ask.
+    let task_grants_app = app.clone();
+    super::acp_chat::set_grant_reader(Box::new(move || {
+        match crate::agent_grants::GrantStore::for_app(&task_grants_app)
+            .ok()?
+            .load()
+        {
+            crate::agent_grants::Loaded::Ok(st) => Some(st),
+            crate::agent_grants::Loaded::Corrupted(_) => None,
+        }
+    }));
     let source = crate::lanes::l2::runtime_profile::ProfileSource::new(
         Box::new(WithWorktree(store.clone())),
         store,
