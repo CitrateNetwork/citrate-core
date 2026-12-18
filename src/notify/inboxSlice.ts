@@ -19,9 +19,10 @@ export const MAX_ITEMS = 500;
 export const MAX_STICKY_PER_SOURCE = 200;
 const KINDS: readonly InboxKind[] = ["waiting", "mention", "agent", "setup", "node", "done"];
 /** Only core-backed sources may post "waiting" (sticky) items: the approvals queue, core's open
- *  agent approval cards (0.6.3 AI-6, `agent-cards`), the ceremony queue next. An agent ping can
+ *  agent approval cards (0.6.3 AI-6, `agent-cards`), the Hermes sidecar's waiting cards per
+ *  session (`hermes-cards`), the ceremony queue next. An agent ping can
  *  never land in "Waiting on you" (lane WP14). */
-export const WAITING_SOURCES: readonly string[] = ["approvals", "agent-cards"];
+export const WAITING_SOURCES: readonly string[] = ["approvals", "agent-cards", "hermes-cards"];
 const MARKUP = /[<>]/;
 
 interface InboxState {

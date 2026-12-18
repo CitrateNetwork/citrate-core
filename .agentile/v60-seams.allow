@@ -869,3 +869,19 @@ pr-1881 src-tauri/src/hermes_auto_approve.rs
 pr-1881 src-tauri/src/hermes_auto_approve_tests.rs
 pr-1881 src/agent/grants/ProjectOptInsPanel.tsx
 pr-1881 src/agent/grants/projectOptInsPanel.test.tsx
+
+# 0.6.3 AI-6 notify half: the Hermes sidecar's waiting cards per session reach the inbox (hermes-cards
+# source, hermes_sessions_waiting). Keyed to #1882 (no-lane branch).
+pr-1882 src-tauri/permissions/l1-commands.toml
+pr-1882 src-tauri/src/commands/l1.rs
+pr-1882 src-tauri/src/lanes/l1/hermes_waiting.rs
+pr-1882 src-tauri/src/lanes/l1/hermes_waiting_tests.rs
+pr-1882 src-tauri/src/lanes/l1/mod.rs
+pr-1882 src/bridge/lanes/l1.ts
+pr-1882 src/bridge/sim/l1.ts
+pr-1882 src/bridge/tauri/l1.ts
+pr-1882 src/notify/hermesCardsSource.test.ts
+pr-1882 src/notify/inboxSlice.ts
+pr-1882 src/notify/sources/hermesCards.ts
+pr-1882 src/notify/sources/index.ts
+pr-1882 src/notify/trainTogetherSource.test.ts

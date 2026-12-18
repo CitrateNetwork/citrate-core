@@ -138,6 +138,13 @@ export interface ApprovalCardOpen {
   detail?: ApprovalCardDetail;
 }
 
+/** Mirrors Rust `hermes_waiting::HermesWaiting` (0.6.3, AI-6 notify half). */
+export interface HermesWaiting {
+  sessionId: string;
+  /** How many of the session's own approval cards wait for the member (1 to 99). */
+  waiting: number;
+}
+
 export interface AcpDomain {
   /** `agent_runtime_auth_status`. Data source: core's app data folder (metadata only). Only an
    *  agent `release/agents.lock.json` names is accepted. */
@@ -199,6 +206,11 @@ export interface AcpDomain {
    *  `detail` (the decoded call, or its raw arguments with `requiresRawAck`). Data source: core's
    *  in-memory card list. */
   permissionCards(): Promise<ApprovalCardOpen[]>;
+  /** 0.6.3 (AI-6 notify half) `hermes_sessions_waiting`: the Hermes sessions whose approval cards
+   *  (action, command and MCP cards) wait for the member. Data source: the bundled Hermes
+   *  sidecar's `GET /sessions` (`waitingForMember`, citrate-agent-runtime #166). Empty when the
+   *  sidecar is not running or is older than #166; rejects when a running sidecar errors. */
+  hermesWaiting(): Promise<HermesWaiting[]>;
   /** L1-WP26a: called when core opens an approval card (`hic://approval-requested`). Resolves
    *  with the unsubscribe. */
   onApprovalRequested(cb: () => void): Promise<() => void>;
