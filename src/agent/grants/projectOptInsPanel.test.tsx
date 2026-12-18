@@ -10,7 +10,7 @@
 import { describe, it, expect, vi } from "vitest";
 import { act } from "react";
 import { createRoot } from "react-dom/client";
-import { ProjectOptInsPanel, OPT_INS_HINT, type OptInsView } from "./ProjectOptInsPanel";
+import { ProjectOptInsPanel, OPT_INS_HINT, OPT_IN_LABELS, STALE_RULE_NOTE, type OptInsView } from "./ProjectOptInsPanel";
 import type { GrantsIo } from "./grants";
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
@@ -126,5 +126,31 @@ describe("ProjectOptInsPanel (V1)", () => {
     expect(OPT_INS_HINT).not.toMatch(/—/);
     expect(OPT_INS_HINT).toMatch(/ask you first by default/);
     expect(OPT_INS_HINT).toMatch(/a web page, a tool's output or a group message/);
+  });
+
+  // 0.6.3 (review of #1881): a saved rule the running Hermes build does not list shows as not
+  // available, is not offered to turn on, and can be removed.
+  it("a saved rule this Hermes build lacks shows as unavailable and can be removed", async () => {
+    const { io, calls } = makeIo({ saved: { projects: [{ root: PROJ, rules: ["git-commit", "git-branch"], changedAtMs: 1 }], loadError: null } });
+    const host = await mount(io);
+    const note = host.querySelector('[data-testid="opt-in-unavailable-git-branch"]');
+    expect(note?.textContent).toBe(STALE_RULE_NOTE);
+    expect(STALE_RULE_NOTE).not.toMatch(/—/);
+    expect(host.querySelector('[data-testid="opt-in-unavailable-git-commit"]')).toBeNull();
+    const stale = note?.closest("label")?.querySelector("input") as HTMLInputElement | null;
+    expect(stale?.checked).toBe(true);
+    expect(stale?.disabled).toBe(false);
+    await click(stale);
+    expect(calls.at(-1)).toEqual(["hermes_auto_approve_set", { root: PROJ, rules: ["git-commit"] }]);
+    expect(host.querySelector('[data-testid="opt-in-unavailable-git-branch"]')).toBeNull();
+  });
+
+  // 0.6.3 AI-8 (owner decision D12): the local branch rule has plain words that say push still
+  // asks, and no label offers a push.
+  it("the branch rule says it stays local and push still asks", () => {
+    expect(OPT_IN_LABELS["git-branch"]).toMatch(/local only/);
+    expect(OPT_IN_LABELS["git-branch"]).toMatch(/push still asks/);
+    expect(OPT_IN_LABELS["git-branch"]).not.toMatch(/—/);
+    expect(Object.keys(OPT_IN_LABELS).filter((k) => /push|pr\b|fetch/.test(k))).toEqual([]);
   });
 });

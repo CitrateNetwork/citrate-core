@@ -49,10 +49,14 @@ export const OPT_IN_LABELS: Record<string, string> = {
   "git-diff": "git diff",
   "git-add": "git add",
   "git-commit": "git commit",
+  "git-branch": "git branch or switch (local only, push still asks)",
 };
 
+/** Shown next to a saved rule the running Hermes build does not list. */
+export const STALE_RULE_NOTE = "Not available in this Hermes build, so it is not used. Untick to remove it.";
+
 export const OPT_INS_HINT =
-  "These ask you first by default, because they can run code the project itself defines (scripts, build files, test binaries, git filters) or make a commit. " +
+  "These ask you first by default, because they can run code the project itself defines (scripts, build files, test binaries, git filters) or make a commit or a branch. " +
   "Turn one on for a project and Hermes runs it there without asking, in the sandbox with no network, writing only that project. " +
   "It asks again once the conversation reads something from outside (a web page, a tool's output or a group message). Changes apply to new conversations.";
 
@@ -152,17 +156,22 @@ export function ProjectOptInsPanel({ io }: ProjectOptInsPanelProps) {
       {rows.map((p) => (
         <fieldset key={p.root} style={{ border: "1px solid var(--line-1)", borderRadius: "var(--r-1)", padding: "8px 12px", margin: 0 }}>
           <legend className="mono" style={{ fontSize: 11 }}>{p.root}</legend>
-          {(ids.length ? ids : p.rules).map((id) => (
-            <label key={id} style={{ display: "flex", alignItems: "center", gap: 8, fontSize: 12.5 }}>
-              <input
-                type="checkbox"
-                checked={p.rules.includes(id)}
-                disabled={busy || !ids.includes(id)}
-                onChange={(e) => void save(p.root, e.target.checked ? [...p.rules, id] : p.rules.filter((r) => r !== id))}
-              />
-              <span className="mono">{OPT_IN_LABELS[id] ?? id}</span>
-            </label>
-          ))}
+          {(ids.length ? [...ids, ...p.rules.filter((r) => !ids.includes(r))] : p.rules).map((id) => {
+            // A saved rule this Hermes build does not list is not sent to it; the member can remove it.
+            const stale = rules.kind === "ok" && !ids.includes(id);
+            return (
+              <label key={id} style={{ display: "flex", alignItems: "center", gap: 8, fontSize: 12.5 }}>
+                <input
+                  type="checkbox"
+                  checked={p.rules.includes(id)}
+                  disabled={busy || (!ids.includes(id) && !(stale && p.rules.includes(id)))}
+                  onChange={(e) => void save(p.root, e.target.checked ? [...p.rules, id] : p.rules.filter((r) => r !== id))}
+                />
+                <span className="mono">{OPT_IN_LABELS[id] ?? id}</span>
+                {stale && <span data-testid={`opt-in-unavailable-${id}`} style={{ fontSize: 11.5, color: "var(--tx-3)" }}>{STALE_RULE_NOTE}</span>}
+              </label>
+            );
+          })}
           {p.rules.length > 0 && (
             <button type="button" className="btn btn-ghost btn-sm" disabled={busy} onClick={() => void save(p.root, [])}>
               Turn all off for this project
