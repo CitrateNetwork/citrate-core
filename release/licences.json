@@ -130,7 +130,7 @@
       "gap": "The citrate-agent-runtime LICENSE file is Apache-2.0 while the federation NOTICE lists it under BUSL-1.1.",
       "third_party_notices": {
         "file": "src-tauri/licenses/THIRD-PARTY-NOTICES.txt",
-        "source": "citrate-agent-runtime@e8008c363916f81b88f046be107d53de1102bac6",
+        "source": "citrate-agent-runtime@ca91fb3a06817156ab9d83f69cc6a31e5be2e3b5",
         "packages": 534
       }
     },

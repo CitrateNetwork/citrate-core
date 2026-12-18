@@ -1237,6 +1237,28 @@ mod profiles {
         assert_eq!(e("echo push"), None);
     }
 
+    /// 0.6.3 AI-7 review (hardening): a program that drives the screen or other apps could press
+    /// Core's own confirm button, so it is judged as a change to the member's grants and asks.
+    #[test]
+    fn goose_ui_automation_asks() {
+        use ActionClass as C;
+        let e = goose_command_escalation;
+        for cmd in [
+            "osascript -e 'tell application \"System Events\" to keystroke \"x\"'",
+            "osascript script.scpt",
+            "cliclick c:10,10",
+            "xdotool type hello",
+            "ydotool key 28:1",
+            "wtype hello",
+            "powershell -c [System.Windows.Forms.SendKeys]::SendWait('x')",
+            "pwsh -c $w.SendKeys('x')",
+            "./run.sh 'tell application \"System Events\" to click'",
+        ] {
+            assert_eq!(e(cmd), Some(C::GrantChange), "{cmd}");
+        }
+        assert_eq!(e("ls -la"), None);
+    }
+
     /// The check never turns an ask into an allow: a member envelope that holds pushes but not
     /// commands still asks for a pushing command.
     #[test]
@@ -1613,5 +1635,34 @@ fn stop_closes_the_sessions_parked_cards_as_cancelled() {
         let left = f.cards.list(T0 + 1);
         assert_eq!(left.len(), 1, "case {n}");
         assert_eq!(left[0].card_id, "other-stop");
+    }
+}
+
+// --- 0.6.3 (#1872 follow-up): a task whose folder lost its grant is refused every ask. ---
+
+#[test]
+fn a_task_whose_grant_is_gone_is_refused_every_ask_even_a_read() {
+    let wt = worktree("task-grant-gone");
+    let f = fixture(HicLevel::Sandboxed, Some(wt.clone()), true);
+    // No grant reader is installed in tests, so the grants read as unreadable: a task session has
+    // lost its grant (fail closed). Each kind asks from its own task session, because a refusal
+    // hands the end to another thread, which forgets that task once its process is gone.
+    let file = wt.join("a.rs");
+    for kind in ["read", "edit", "execute"] {
+        let runtime = format!("gone-{kind}");
+        super::super::acp_chat::remember_task(
+            &format!("{runtime}:s1"),
+            super::super::acp_chat::TaskPlace {
+                dir: wt.clone(),
+                write: true,
+            },
+        );
+        let mut a = ask(kind, "work", &[&file]);
+        a.runtime_id = runtime;
+        let got = f.policy.answer(&a);
+        assert!(
+            matches!(&got, Answer::Now(Verdict::Deny(m)) if m.contains("no longer granted") && m.contains("ended")),
+            "{kind}: refused and ended"
+        );
     }
 }

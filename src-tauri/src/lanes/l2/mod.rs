@@ -27,6 +27,8 @@ pub(crate) mod runtime_profile;
 
 /// The autonomy modes' envelope terms: safe actions and an approved plan (0.6.3 AI-5).
 pub(crate) mod autonomy_modes;
+/// 0.6.3 AI-7: Full autonomy, laid over each runtime's signed profile (member-only, time-limited).
+pub(crate) mod full_autonomy;
 
 /// The compile and gate steps as agent tools (L2-WP14).
 pub(crate) mod node_mcp_tools_deploy;

@@ -19,6 +19,8 @@ import { Settings } from "../Settings";
 import { CONTROL_DETAILS, ControlsPanel } from "./ControlsPanel";
 import { ControlsRecords } from "./ControlsRecords";
 import { AutonomyModesPanel } from "../../agent/modes/AutonomyModesPanel";
+import { FullAutonomyPanel } from "../../agent/modes/FullAutonomyPanel";
+import { desktopFullAutonomyIo } from "../../agent/modes/fullAutonomy";
 import { desktopModesIo } from "../../agent/modes/autonomyModes";
 import { DoneWithoutAsking, appDoneRecords } from "../../agent/modes/DoneWithoutAsking";
 
@@ -60,6 +62,8 @@ export function HermesControls({ route, store, s }: { route: string; store: Stor
       />
       {/* 0.6.3 AI-5: the autonomy mode switch (Ask each time, Auto for safe actions, Approve the plan). */}
       <AutonomyModesPanel io={desktopModesIo} />
+      {/* 0.6.3 AI-7: Full autonomy, member-only, typed and confirmed, inside each signed profile. */}
+      <FullAutonomyPanel io={desktopFullAutonomyIo} />
       <DoneWithoutAsking records={appDoneRecords} />
     </div>
   );

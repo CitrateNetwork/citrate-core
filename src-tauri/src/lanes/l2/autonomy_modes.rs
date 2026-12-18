@@ -31,9 +31,12 @@ use serde::Serialize;
 use sha2::{Digest, Sha256};
 
 use super::envelope_ipc::{
-    discard, grant_prepare, grant_prepare_plan, take_plan, HicEnvelopeConfirmation, PlanBinding,
+    discard, grant_prepare_plan, grant_prepare_safe, take_plan, HicEnvelopeConfirmation,
+    PlanBinding,
 };
-use super::hic::envelope::{validate_terms, EnvelopeTerms, GrantedRoot, ENVELOPE_CLASSES};
+use super::hic::envelope::{
+    validate_terms, EnvelopeTerms, GrantedRoot, TaintRule, ENVELOPE_CLASSES,
+};
 use super::hic::envelope_store::{new_envelope_id, EnvelopeStore, StoredEnvelope, KIND_GRANTED};
 use super::hic::store::ChangeRecorder;
 use crate::hic_records::{fit, HicEvent, HicEvidence};
@@ -408,7 +411,7 @@ pub fn safe_prepare(
     now_ms: u64,
 ) -> Result<HicSafePrepared, String> {
     let terms = safe_terms(grants, hours, now_ms)?;
-    let confirmation = grant_prepare(envelopes, &terms, None, grants, 0, now_ms)?;
+    let confirmation = grant_prepare_safe(envelopes, &terms, grants, now_ms)?;
     Ok(HicSafePrepared {
         folders: terms.scope_roots,
         hours,
@@ -522,7 +525,16 @@ pub fn plan_confirm(
         sha: plan.sha,
         plan_written: AtomicBool::new(false),
     };
-    match envelopes.grant_as(&envelope_id, &terms, None, grants, 0, now_ms, &linked) {
+    match envelopes.grant_with_taint(
+        &envelope_id,
+        &terms,
+        TaintRule::Waived,
+        None,
+        grants,
+        0,
+        now_ms,
+        &linked,
+    ) {
         Ok(e) => Ok(e),
         Err(e) if linked.plan_written.load(Ordering::SeqCst) => {
             let note = match rec.record(plan_not_granted(&linked.plan, &e), now_ms) {
@@ -545,16 +557,31 @@ impl ChangeRecorder for AppRecorder<'_> {
     }
 }
 
+/// A mode covers Hermes's held commands; once the member revoked Hermes's profile, a mode is
+/// refused (0.6.3 AI-7 review requirement) and the engine no longer uses one for Hermes.
+pub fn mode_refusal(revoked: bool) -> Result<(), String> {
+    if revoked {
+        return Err("You revoked Hermes's profile, so it asks you each time. Sign its profile again before you pick a mode.".into());
+    }
+    Ok(())
+}
+
+fn hermes_profile_not_revoked(app: &tauri::AppHandle) -> Result<(), String> {
+    let profiles = super::runtime_profile::store_for_app(app)?;
+    mode_refusal(super::full_autonomy::profile_revoked(&profiles, "hermes"))
+}
+
 /// **hic_mode_safe_prepare**: "Auto for safe actions" for `hours`, prepared as the default
 /// envelope. Confirmed with `hic_envelope_grant_confirm`.
 /// Data source: the active folder grants (`agent_grants`), read only; the envelope store names
-/// the pending confirmation.
+/// the pending confirmation; Hermes's profile history (`runtime-profiles.json`, read only).
 #[tauri::command]
 pub async fn hic_mode_safe_prepare(
     app: tauri::AppHandle,
     hours: u32,
 ) -> Result<HicSafePrepared, String> {
     crate::blocking::off_main(move || {
+        hermes_profile_not_revoked(&app)?;
         let now = crate::hic_records::now_ms();
         let grants = super::envelope_ipc::grants_for_app(&app, now)?;
         safe_prepare(
@@ -577,6 +604,7 @@ pub async fn hic_mode_plan_prepare(
     plan: String,
 ) -> Result<HicPlanPrepared, String> {
     crate::blocking::off_main(move || {
+        hermes_profile_not_revoked(&app)?;
         let now = crate::hic_records::now_ms();
         let grants = super::envelope_ipc::grants_for_app(&app, now)?;
         let home = dirs::home_dir();
