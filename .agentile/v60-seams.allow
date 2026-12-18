@@ -29,6 +29,14 @@ l0-wp01y scripts/ci/lq/judge-staging.test.mjs
 l0-wp01y scripts/ci/lq/chain-agreement.mjs
 l0-wp01y scripts/ci/lq/chain-agreement.test.mjs
 
+# 0.6.3 #1872 follow-up: codex_task from the signed profile; a lost grant ends the task. Keyed to #1911 (no-lane branch).
+pr-1911 src-tauri/src/agent_grants.rs
+pr-1911 src-tauri/src/lanes/l1/acp_chat.rs
+pr-1911 src-tauri/src/lanes/l1/acp_chat_tests.rs
+pr-1911 src-tauri/src/lanes/l1/acp_permission.rs
+pr-1911 src-tauri/src/lanes/l1/acp_permission_tests.rs
+pr-1911 src/agent/codexTask.ts
+
 # L0-WP03 per-lane Rust command registration (lanes/L0_INTEGRATION_SEAMS.md 5, L0-WP03 step 3):
 # structural tests in other lanes' files that read the generate_handler! list from lib.rs move to
 # commands::registry_source(). Test-only edits; each migrated test keeps its mutation proof.
@@ -44,10 +52,23 @@ l0-wp03 src-tauri/src/model_delete_tests.rs
 l0-wp03 src-tauri/src/store_catalog_tests.rs
 l0-wp03 src/fl/datasetBridge.test.ts
 
+# 0.6.3 #1889: mode envelope taint rule sealed with the envelope. Keyed to #1912 (no-lane branch).
+pr-1912 src-tauri/src/lanes/l2/autonomy_modes.rs
+pr-1912 src-tauri/src/lanes/l2/autonomy_modes_tests.rs
+pr-1912 src-tauri/src/lanes/l2/envelope_faucet.rs
+pr-1912 src-tauri/src/lanes/l2/envelope_ipc.rs
+pr-1912 src-tauri/src/lanes/l2/hic/envelope_store.rs
+pr-1912 src-tauri/src/lanes/l2/hic/envelope_store_tests.rs
+pr-1912 src/agent/hic.ts
+
 # L0-WP07c store action extraction, turn engine (lanes/L0_INTEGRATION_SEAMS.md 5, L0-WP07): the L1
 # source tripwire that reads store.ts for an in-app local tool loop also reads actions/l1/turn.ts,
 # where the turn engine moved, so the moved code stays inside it. Test-only edit.
 l0-wp07c src/agent/harness.retire.test.ts
+
+# 0.6.3 #1887 (hardening): stored envelopes need the sandbox for commands. Keyed to #1913 (no-lane branch).
+pr-1913 src-tauri/src/lanes/l2/hic/envelope_store.rs
+pr-1913 src-tauri/src/lanes/l2/hic/envelope_store_tests.rs
 
 # L0-WP04 per-lane module tree and start-up hooks (lanes/L0_INTEGRATION_SEAMS.md 5, L0-WP04, and
 # section 3.2 on_exit): the quit-path characterization pins the run-event handler text, and the
@@ -101,6 +122,12 @@ l0-wp08c src/surfaces/Train.tsx
 l0-wp08c src/surfaces/groups/groupMembersHonesty.test.tsx
 l0-wp08c src/bridge/sim/l3.ts
 l0-wp08c src/setup/reducedMotion.a11y.test.ts
+# 0.6.3 #1917 (WIN-FIX): no console window for ipfs init/config, netstat and ACP agent launches on Windows. Keyed to #1920 (no-lane branch).
+pr-1920 crates/citrate-acp-host/src/process.rs
+pr-1920 crates/citrate-acp-host/tests/host_parts_tests.rs
+pr-1920 src-tauri/src/ipfs.rs
+pr-1920 src-tauri/src/node_holder.rs
+pr-1920 src-tauri/src/node_holder_tests.rs
 # L0-WP10d PQ-at-rest seal for lane L9 (L9-WP14, owner rule: comms and stores PQ at rest like chain
 # storage; L9 lead request 2026-11-30T00:31Z, was core #1202): the shared pqc_seal envelope moves to
 # lanes/l9/pqc_seal.rs, and each store that seals with it (L8 datasets, L4 groups history and media
@@ -263,6 +290,11 @@ l0-wp09h crates/citrate-acp-host/tests/session_tests.rs
 l0-wp09h crates/citrate-acp-host/tests/permission_tests.rs
 l0-wp09h crates/citrate-acp-host/tests/real_adapter_probe.rs
 l0-wp09h crates/citrate-acp-host/tests/support/test_agent.rs
+pr-1915 src-tauri/src/lanes/l1/connector_tools.rs
+pr-1915 src-tauri/src/lanes/l1/connector_tools_tests.rs
+pr-1915 src/surfaces/AgentReadSwitches.tsx
+pr-1915 src/surfaces/Settings.tsx
+pr-1915 src/surfaces/agentReadSwitches.test.tsx
 
 # L3-WP19b (#1577, #825): the session generation guard in kit's OIDC manager (L0's kit/src) that keeps a
 # refresh started before a sign-out from writing after it. Keyed to this PR.
@@ -923,6 +955,17 @@ pr-1885 src/bridge/tauri/l2.ts
 pr-1885 src/surfaces/hermes/HermesControls.tsx
 pr-1885 src-tauri/src/lanes/l2/hic/envelope_store.rs
 pr-1885 src-tauri/src/lanes/l2/hic/envelope_store_tests.rs
-# 0.6.3 #1887 (hardening): stored envelopes need the sandbox for commands. Keyed to #1913 (no-lane branch).
-pr-1913 src-tauri/src/lanes/l2/hic/envelope_store.rs
-pr-1913 src-tauri/src/lanes/l2/hic/envelope_store_tests.rs
+pr-1893 e2e/screenshots/.gitignore
+pr-1893 e2e/screenshots/README.md
+pr-1893 e2e/screenshots/lib/capture.py
+pr-1893 e2e/screenshots/lib/minisign-verify.py
+pr-1893 e2e/screenshots/lib/run-local.sh
+pr-1893 e2e/screenshots/lib/sign-in.py
+pr-1893 e2e/screenshots/lib/xshot.py
+pr-1893 e2e/screenshots/screens.json
+pr-1893 e2e/screenshots/shoot.sh
+pr-1893 e2e/screenshots/sync-docs.mjs
+pr-1893 e2e/screenshots/lib/profile_path.py
+pr-1893 e2e/screenshots/lib/test_profile_path.py
+pr-1918 src-tauri/src/knowledge_import.rs
+pr-1918 src-tauri/src/knowledge_import_tests.rs

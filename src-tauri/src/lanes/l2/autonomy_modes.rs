@@ -31,9 +31,12 @@ use serde::Serialize;
 use sha2::{Digest, Sha256};
 
 use super::envelope_ipc::{
-    discard, grant_prepare, grant_prepare_plan, take_plan, HicEnvelopeConfirmation, PlanBinding,
+    discard, grant_prepare_plan, grant_prepare_safe, take_plan, HicEnvelopeConfirmation,
+    PlanBinding,
 };
-use super::hic::envelope::{validate_terms, EnvelopeTerms, GrantedRoot, ENVELOPE_CLASSES};
+use super::hic::envelope::{
+    validate_terms, EnvelopeTerms, GrantedRoot, TaintRule, ENVELOPE_CLASSES,
+};
 use super::hic::envelope_store::{new_envelope_id, EnvelopeStore, StoredEnvelope, KIND_GRANTED};
 use super::hic::store::ChangeRecorder;
 use crate::hic_records::{fit, HicEvent, HicEvidence};
@@ -408,7 +411,7 @@ pub fn safe_prepare(
     now_ms: u64,
 ) -> Result<HicSafePrepared, String> {
     let terms = safe_terms(grants, hours, now_ms)?;
-    let confirmation = grant_prepare(envelopes, &terms, None, grants, 0, now_ms)?;
+    let confirmation = grant_prepare_safe(envelopes, &terms, grants, now_ms)?;
     Ok(HicSafePrepared {
         folders: terms.scope_roots,
         hours,
@@ -522,7 +525,16 @@ pub fn plan_confirm(
         sha: plan.sha,
         plan_written: AtomicBool::new(false),
     };
-    match envelopes.grant_as(&envelope_id, &terms, None, grants, 0, now_ms, &linked) {
+    match envelopes.grant_with_taint(
+        &envelope_id,
+        &terms,
+        TaintRule::Waived,
+        None,
+        grants,
+        0,
+        now_ms,
+        &linked,
+    ) {
         Ok(e) => Ok(e),
         Err(e) if linked.plan_written.load(Ordering::SeqCst) => {
             let note = match rec.record(plan_not_granted(&linked.plan, &e), now_ms) {

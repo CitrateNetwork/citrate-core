@@ -561,6 +561,7 @@ fn run_importer_child(
     for (k, v) in &plan.env {
         cmd.env(k, v);
     }
+    no_console_window(&mut cmd);
     let mut child = match cmd.spawn() {
         Ok(c) => c,
         Err(e) => {
@@ -819,6 +820,23 @@ pub fn memory_import_knowledge_sync<R: tauri::Runtime>(
     Ok(import_with_manager(&state.0, dir, |line| {
         let _ = app.emit(PROGRESS_EVENT, line);
     }))
+}
+
+/// Core #1917: the app is a Windows-subsystem process, so a console-subsystem child (mem-mcp) gets
+/// a new, visible console window unless it is created with CREATE_NO_WINDOW. On first run that
+/// window sat over the welcome screen for the whole knowledge import, and closing it killed the
+/// import. Its output is piped to the app either way. No effect on macOS or Linux.
+fn no_console_window(cmd: &mut Command) {
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+        cmd.creation_flags(CREATE_NO_WINDOW);
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = cmd;
+    }
 }
 
 #[cfg(test)]

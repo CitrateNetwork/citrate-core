@@ -27,8 +27,8 @@ use std::sync::{Arc, Mutex, OnceLock};
 
 use serde::Serialize;
 
-use super::envelope_faucet::{grant_envelope, revoke_envelope, FaucetLink};
-use super::hic::envelope::{validate_terms, EnvelopeTerms, GrantedRoot};
+use super::envelope_faucet::{grant_envelope_with_taint, revoke_envelope, FaucetLink};
+use super::hic::envelope::{validate_terms, EnvelopeTerms, GrantedRoot, TaintRule};
 use super::hic::envelope_store::{EnvelopeStore, StoredEnvelope};
 use super::hic::store::{valid_session_id, ChangeRecorder};
 
@@ -58,6 +58,9 @@ struct Pending {
     /// Set for an approved-plan envelope (0.6.3 AI-5): only the plan path takes this id, so no
     /// plan envelope is ever granted without its plan record.
     plan: Option<PlanBinding>,
+    /// The untrusted-content rule Core's mode code chose (#1889); `Strict` for every envelope
+    /// the webview's terms describe.
+    taint: TaintRule,
 }
 
 /// The plan a pending envelope was prepared for: its goal and the hash of its text.
@@ -135,6 +138,30 @@ pub fn grant_prepare(
         model_daily_cap_micros,
         now_ms,
         None,
+        TaintRule::Strict,
+    )
+}
+
+/// Step 1 for "Auto for safe actions" (0.6.3 AI-5, owner D2): the default envelope on the
+/// mode's terms, under the local-undoable untrusted-content rule with commands only in Core's
+/// sandbox (#1889). Nothing is granted; the id is confirmed like any other envelope.
+pub(crate) fn grant_prepare_safe(
+    envelopes: &EnvelopeStore,
+    terms: &EnvelopeTerms,
+    grants: &[GrantedRoot],
+    now_ms: u64,
+) -> Result<HicEnvelopeConfirmation, String> {
+    prepare(
+        envelopes,
+        terms,
+        None,
+        grants,
+        0,
+        now_ms,
+        None,
+        TaintRule::LocalUndoable {
+            shell_unsandboxed: false,
+        },
     )
 }
 
@@ -147,9 +174,19 @@ pub(crate) fn grant_prepare_plan(
     plan: PlanBinding,
     now_ms: u64,
 ) -> Result<HicEnvelopeConfirmation, String> {
-    prepare(envelopes, terms, None, grants, 0, now_ms, Some(plan))
+    prepare(
+        envelopes,
+        terms,
+        None,
+        grants,
+        0,
+        now_ms,
+        Some(plan),
+        TaintRule::Waived,
+    )
 }
 
+#[allow(clippy::too_many_arguments)]
 fn prepare(
     envelopes: &EnvelopeStore,
     terms: &EnvelopeTerms,
@@ -158,6 +195,7 @@ fn prepare(
     model_daily_cap_micros: u64,
     now_ms: u64,
     plan: Option<PlanBinding>,
+    taint: TaintRule,
 ) -> Result<HicEnvelopeConfirmation, String> {
     if session.is_some_and(|s| !valid_session_id(s)) {
         return Err("not a valid session id".into());
@@ -178,6 +216,7 @@ fn prepare(
         session: session.map(str::to_string),
         confirm_by_ms,
         plan,
+        taint,
     });
     Ok(HicEnvelopeConfirmation {
         id,
@@ -215,9 +254,10 @@ pub fn grant_confirm(
     if now_ms >= p.confirm_by_ms {
         return Err("the time to confirm has passed: prepare the envelope again".into());
     }
-    grant_envelope(
+    grant_envelope_with_taint(
         envelopes,
         &p.terms,
+        p.taint,
         p.session.as_deref(),
         grants,
         model_daily_cap_micros,

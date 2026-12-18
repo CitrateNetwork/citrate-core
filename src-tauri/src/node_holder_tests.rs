@@ -345,3 +345,25 @@ fn the_blocker_serializes_for_the_ui() {
     assert_eq!(v["path"], "/bin/x");
     assert!(v["message"].as_str().is_some_and(|m| m.contains("port 8545")));
 }
+
+// core #1917: bundled or system console tools spawned from the Windows-subsystem app never open a
+// console window: ipfs init/config (ipfs.rs) and netstat (here). stdio is still captured.
+#[test]
+fn windows_console_spawns_set_create_no_window() {
+    let holder = include_str!("node_holder.rs");
+    let netstat = holder
+        .find("Command::new(\"netstat\")")
+        .expect("netstat spawn");
+    let flag = holder[netstat..]
+        .find(".creation_flags(CREATE_NO_WINDOW)")
+        .expect("flag on netstat");
+    assert!(
+        holder[netstat..netstat + flag].find(".output()").is_none(),
+        "flag before output()"
+    );
+    let ipfs = include_str!("ipfs.rs");
+    assert_eq!(ipfs.matches("Command::new(&self.bin);").count(), 2, "init and config");
+    assert_eq!(ipfs.matches("no_console_window(&mut ").count(), 2, "both ipfs spawns hidden");
+    assert!(ipfs.contains("const CREATE_NO_WINDOW: u32 = 0x0800_0000;"));
+}
+

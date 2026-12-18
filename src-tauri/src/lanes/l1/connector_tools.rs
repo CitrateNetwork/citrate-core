@@ -2064,11 +2064,7 @@ impl ConnectorTools {
             if let Ok(seq) = begin(AuditVerdict::Deny) {
                 let _ = self.deps.audit.end(seq, "denied");
             }
-            return tool_err(&format!(
-                "Not run: the member has not let agents read from {} yet. They can turn that on \
-                 in Settings, Connections.",
-                ask.server
-            ));
+            return tool_err(&read_off_text(&ask.server));
         }
         // A harness other than the built-in agent asks once before its first read of a connector
         // in a session.
@@ -2204,6 +2200,16 @@ fn scrub(mut r: UpReply, bearer: &str) -> UpReply {
         }
     }
     r
+}
+
+/// What an agent's read is told while the member's "agents may read" switch for the connector is
+/// off. It names the control on screen: "Let agents read" in Settings › Connections
+/// (`src/surfaces/AgentReadSwitches.tsx`, #1891).
+pub(crate) fn read_off_text(server: &str) -> String {
+    format!(
+        "Not run: the member has not let agents read from {server} yet. They can turn on \
+         \"Let agents read\" for it in Settings › Connections."
+    )
 }
 
 #[cfg(test)]

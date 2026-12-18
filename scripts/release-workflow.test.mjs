@@ -158,6 +158,33 @@ describe("release-windows.yml unsigned updater handoff", () => {
     }
     expect(windowsWf).not.toMatch(/actions: write/);
   });
+
+  // core #1764: the shared /MT llama build crashed every GGUF load (0xC0000409); only the static
+  // tiers ship, and the installed package must load a GGUF before a candidate passes (#1766).
+  it("ships only the static llama tiers and loads a GGUF from the installed package", () => {
+    const winJobs = jobs(windowsWf);
+    expect(winJobs.llama).toContain("build-llama-windows.ps1 -Src llama.cpp -Tier portable");
+    expect(winJobs.llama).toContain("build-llama-windows.ps1 -Src llama.cpp -Tier haswell");
+    expect(winJobs.llama).not.toMatch(/BUILD_SHARED_LIBS=ON|GGML_BACKEND_DL=ON/);
+    expect(winJobs.smoke).toContain("-LlamaLoadScript");
+    expect(winJobs.smoke).toContain("scripts/ci/windows-llama-load.ps1");
+    expect(winJobs.smoke).toMatch(/-LlamaModelSha256 [0-9a-f]{64}/);
+    const pushPaths = windowsWf.slice(windowsWf.indexOf("  push:\n"), windowsWf.indexOf("\npermissions:"));
+    for (const p of ["scripts/ci/windows-llama-load.ps1", "scripts/ci/build-llama-windows.ps1", "scripts/ci/windows-update-over.ps1"]) {
+      expect(pushPaths, p).toContain(`"${p}"`);
+    }
+  });
+
+  // core #777: the update job hands over the way tauri-plugin-updater 2.10.1 does on Windows.
+  it("updates the published 0.6.2 install in place with the updater's NSIS arguments", () => {
+    const update = jobs(windowsWf).update;
+    expect(update).toMatch(/OLD_SHA256: [0-9a-f]{64}/);
+    expect(update).toContain("sha256sum -c -");
+    expect(update).toContain("scripts/ci/windows-update-over.ps1");
+    expect(update).toMatch(/^ {4}permissions:\n {6}contents: read\n {6}actions: read$/m);
+    const script = fs.readFileSync(path.join(repo, "scripts", "ci", "windows-update-over.ps1"), "utf8");
+    expect(script).toContain("-ArgumentList '/P', '/R', '/UPDATE', '/ARGS'");
+  });
 });
 
 describe("release.yml jobs", () => {
