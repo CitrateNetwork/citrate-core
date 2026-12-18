@@ -78,6 +78,12 @@ macro_rules! v60_commands_l2 {
             lanes::l2::envelope_ipc::hic_envelope_grant_prepare,
             lanes::l2::envelope_ipc::hic_envelope_grant_confirm,
             lanes::l2::envelope_ipc::hic_envelope_revoke,
+            // 0.6.3 AI-2: runtime permission profiles (sign-off, change, revoke).
+            lanes::l2::runtime_profile::runtime_profile_get,
+            lanes::l2::runtime_profile::runtime_profile_prepare,
+            lanes::l2::runtime_profile::runtime_profile_confirm,
+            lanes::l2::runtime_profile::runtime_profile_discard,
+            lanes::l2::runtime_profile::runtime_profile_revoke,
             // L2-WP15 part 2a: the local anvil devnet (chain 31337, loopback, no key).
             lanes::l2::devnet_process::devnet_status,
             lanes::l2::devnet_process::devnet_start,

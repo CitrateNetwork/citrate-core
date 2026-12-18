@@ -807,6 +807,19 @@ pr-1782 src/shell/store.ts
 pr-1782 src/surfaces/Dashboard.tsx
 pr-1782 src/agent/agentProfile.ts
 pr-1782 src/agent/agentProfile.test.ts
+pr-1874 src-tauri/permissions/l2-commands.toml
+pr-1874 src-tauri/src/commands/l2.rs
+pr-1874 src-tauri/src/lanes/l2/mod.rs
+pr-1874 src-tauri/src/lanes/l2/runtime_profile.rs
+pr-1874 src-tauri/src/lanes/l2/runtime_profile_tests.rs
+pr-1874 src/agent/hicRuntimeProfile.ts
+pr-1874 src/bridge/lanes/l2.ts
+pr-1874 src/bridge/sim/l2.ts
+pr-1874 src/bridge/tauri/l2.ts
+pr-1873 src-tauri/src/agent_runtime_ipc.rs
+pr-1873 src-tauri/src/agent_runtime_ipc_tests.rs
+pr-1873 src-tauri/src/lanes/l2/hic/harness_map.rs
+pr-1873 src-tauri/src/lanes/l2/hic/harness_map_tests.rs
 pr-1871 src/bridge/tauri/invoke.ts
 pr-1871 src/bridge/tauri/invoke.test.ts
 pr-1871 src/agent/acpProvider.test.ts
@@ -850,6 +863,12 @@ pr-1879 src-tauri/src/lanes/l1/acp_chat.rs
 pr-1879 src/agent/sessions/inboxSource.ts
 pr-1879 src/agent/sessions/inboxSource.test.ts
 pr-1879 docs/adr/ADR-2026-12-17-agent-sessions-inbox-source-superseded.md
+# pr-1881 (0.6.3, AUTONOMY-IMPL-3, branch feat/autonomy-063-git-branch-optin, no lane): AI-8, the
+# git-branch opt-in rule id core accepts (Hermes auto-approve opt-ins) and its settings label.
+pr-1881 src-tauri/src/hermes_auto_approve.rs
+pr-1881 src-tauri/src/hermes_auto_approve_tests.rs
+pr-1881 src/agent/grants/ProjectOptInsPanel.tsx
+pr-1881 src/agent/grants/projectOptInsPanel.test.tsx
 
 # 0.6.3 AI-6 notify half: the Hermes sidecar's waiting cards per session reach the inbox (hermes-cards
 # source, hermes_sessions_waiting). Keyed to #1882 (no-lane branch).
