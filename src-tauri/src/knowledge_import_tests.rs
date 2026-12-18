@@ -1055,3 +1055,18 @@ fn write_executable(path: &std::path::Path, body: impl AsRef<[u8]>) {
     let status = child.wait().expect("wait for sh");
     assert!(status.success(), "write stand-in {}", path.display());
 }
+
+// core #1917: the importer spawn never opens a console window on Windows.
+#[test]
+fn the_importer_is_spawned_without_a_console_window() {
+    let src = include_str!("knowledge_import.rs");
+    let spawn = src.find("let mut child = match cmd.spawn()").expect("importer spawn");
+    let flag = src.find("no_console_window(&mut cmd);").expect("no_console_window call");
+    assert!(flag < spawn, "CREATE_NO_WINDOW must be set before the importer spawns");
+    assert!(src.contains("const CREATE_NO_WINDOW: u32 = 0x0800_0000;"));
+    // The helper must be harmless on every platform.
+    let mut cmd = Command::new("mem-mcp");
+    no_console_window(&mut cmd);
+    assert_eq!(cmd.get_program(), "mem-mcp");
+}
+
