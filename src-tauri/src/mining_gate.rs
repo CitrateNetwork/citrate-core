@@ -278,6 +278,7 @@ pub fn gather<L: RpcTransport, P: RpcTransport>(
         .into_iter()
         .filter_map(|h| block_ref(public, Some(h)).map(|b| b.miner))
         .collect();
+    // Data source (Rule 7): the public 40204 RPC, via grant_status::read_producer_eligibility.
     ev.producer_eligible = ev.coinbase.as_deref().and_then(|c| {
         let rpc = crate::rpc::RpcClient::with_transport(Borrowed(public));
         crate::grant_status::read_producer_eligibility(&rpc, c).ok()

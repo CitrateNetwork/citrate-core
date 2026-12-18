@@ -607,6 +607,11 @@ pub fn may_produce(g: &GrantStatus, coinbase: &str) -> bool {
 /// member's bond: `Ok(false)`); that member's grant status is read and judged by [`may_produce`],
 /// which also checks the member's `bondOf` is this coinbase. Any failed read is an `Err`, which the
 /// gate treats as a hold (never a verdict either way).
+///
+/// Data source (Rule 7): `eth_call`s on the public 40204 RPC (the mining gate's `public`
+/// transport, `HttpTransport::citrate()`): `MemberBond.member()` at the coinbase, then
+/// [`read_grant_status`]'s reads for that member (MembershipStakeVault, CitrateMemberSBT,
+/// MemberBond, ValidatorRegistry, all from the 40204 address book). Read-only, no key material.
 pub fn read_producer_eligibility<T: crate::rpc::RpcTransport>(
     rpc: &crate::rpc::RpcClient<T>,
     coinbase: &str,
