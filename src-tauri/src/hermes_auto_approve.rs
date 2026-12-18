@@ -43,6 +43,8 @@ pub const OPT_IN_RULES: &[&str] = &[
     "git-diff",
     "git-add",
     "git-commit",
+    // 0.6.3 AI-8: local branches only (citrate-agent-runtime `git-branch`); push always asks (D12).
+    "git-branch",
 ];
 /// Most project folders the member may opt in (the sidecar's `MAX_OPT_INS`).
 pub const MAX_PROJECTS: usize = 64;
@@ -164,13 +166,33 @@ pub fn set(dir: &Path, root: &str, rules: &[String], now_ms: u64) -> Result<OptI
 
 /// The `autoApproveOptIns` value for a session: every saved folder that still exists, with its
 /// rules. An unreadable file sends none.
+#[cfg(test)]
 pub fn session_value(dir: &Path) -> Vec<serde_json::Value> {
+    session_value_listed(dir, None)
+}
+
+/// [`session_value`] keeping only the rules in `listed` (the running sidecar's opt-in ids) when
+/// given. 0.6.3: a saved rule this Hermes build does not list (a rollback, or a custom list) is
+/// left out, because the sidecar refuses a whole session that names one; a folder left with no
+/// rule is left out too. The saved choice is kept for a build that lists the rule again.
+pub fn session_value_listed(
+    dir: &Path,
+    listed: Option<&std::collections::BTreeSet<String>>,
+) -> Vec<serde_json::Value> {
     load(dir)
         .map(|o| {
             o.projects
                 .into_iter()
-                .filter(|p| !p.rules.is_empty() && Path::new(&p.root).is_dir())
-                .map(|p| serde_json::json!({ "root": p.root, "rules": p.rules }))
+                .filter(|p| Path::new(&p.root).is_dir())
+                .filter_map(|p| {
+                    let rules: Vec<String> = p
+                        .rules
+                        .into_iter()
+                        .filter(|r| listed.is_none_or(|l| l.contains(r)))
+                        .collect();
+                    (!rules.is_empty())
+                        .then(|| serde_json::json!({ "root": p.root, "rules": rules }))
+                })
                 .collect()
         })
         .unwrap_or_default()
@@ -178,8 +200,18 @@ pub fn session_value(dir: &Path) -> Vec<serde_json::Value> {
 
 /// Add `autoApproveOptIns` to a `POST /sessions` body when the member opted any project in. With
 /// none the body is unchanged, so a sidecar that predates the field still opens the session.
+#[cfg(test)]
 pub fn attach(body: &str, dir: &Path) -> Result<String, String> {
-    let value = session_value(dir);
+    attach_listed(body, dir, None)
+}
+
+/// [`attach`] with only the rules the running sidecar lists (see [`session_value_listed`]).
+pub fn attach_listed(
+    body: &str,
+    dir: &Path,
+    listed: Option<&std::collections::BTreeSet<String>>,
+) -> Result<String, String> {
+    let value = session_value_listed(dir, listed);
     if value.is_empty() {
         return Ok(body.to_string());
     }
@@ -203,18 +235,29 @@ pub(crate) fn hermes_dir<R: tauri::Runtime>(app: &tauri::AppHandle<R>) -> Result
 /// Whether a running sidecar's `GET /shell/auto-approve` answer lists any opt-in rule. An older
 /// sidecar (none listed, or no such route) refuses an unknown `autoApproveOptIns` key, so core
 /// sends opt-ins only to one that has them; a read error counts as no (its commands then ask).
+#[cfg(test)]
 pub fn supports_opt_ins(list_json: Option<&str>) -> bool {
+    !listed_opt_ins(list_json).is_empty()
+}
+
+/// The opt-in rule ids a running sidecar's `GET /shell/auto-approve` answer lists (empty for an
+/// older sidecar, a read error or no list).
+pub fn listed_opt_ins(list_json: Option<&str>) -> std::collections::BTreeSet<String> {
     list_json
         .and_then(|t| serde_json::from_str::<serde_json::Value>(t).ok())
         .and_then(|v| v.get("rules").and_then(|r| r.as_array()).cloned())
-        .is_some_and(|rules| {
+        .map(|rules| {
             rules
                 .iter()
-                .any(|r| r.get("opt_in") == Some(&serde_json::Value::Bool(true)))
+                .filter(|r| r.get("opt_in") == Some(&serde_json::Value::Bool(true)))
+                .filter_map(|r| r.get("id").and_then(|i| i.as_str()).map(str::to_string))
+                .collect()
         })
+        .unwrap_or_default()
 }
 
-/// [`attach`] for the app's Hermes folder, only when the running sidecar has opt-in rules.
+/// [`attach`] for the app's Hermes folder, only when the running sidecar has opt-in rules, and
+/// only with the rules it lists (a stale saved rule never blocks a session).
 pub(crate) fn attach_for_app<R: tauri::Runtime>(
     app: &tauri::AppHandle<R>,
     body: &str,
@@ -225,10 +268,11 @@ pub(crate) fn attach_for_app<R: tauri::Runtime>(
         .ok()
         .filter(|r| r.status == 200)
         .map(|r| r.body);
-    if !supports_opt_ins(list.as_deref()) {
+    let listed = listed_opt_ins(list.as_deref());
+    if listed.is_empty() {
         return Ok(body.to_string());
     }
-    attach(body, &hermes_dir(app)?)
+    attach_listed(body, &hermes_dir(app)?, Some(&listed))
 }
 
 fn now_ms() -> u64 {
