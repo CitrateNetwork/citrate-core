@@ -79,6 +79,87 @@ pub enum AutoDecision {
     },
 }
 
+/// The summary label of a held command Core read as a build, a test or local git.
+pub const BUILD_TEST_GIT_LABEL: &str = "shell_run (build, test or local git)";
+
+/// Whether `argv` (run without a shell) is a build, a test or a local git command: the rule of a
+/// "builds, tests and local git" runtime profile (0.6.3 AI-7). Conservative: anything not named
+/// here (a shell, an interpreter, a script, a network git verb, an install) is not.
+pub fn build_test_or_local_git(argv: &[String]) -> bool {
+    let Some(first) = argv.first() else {
+        return false;
+    };
+    let prog = first
+        .rsplit(['/', '\\'])
+        .next()
+        .unwrap_or_default()
+        .to_ascii_lowercase();
+    let words: Vec<String> = argv[1..]
+        .iter()
+        .filter(|a| !a.starts_with('-'))
+        .map(|a| a.to_ascii_lowercase())
+        .collect();
+    let sub = |n: usize| words.get(n).map(String::as_str);
+    match prog.as_str() {
+        "cargo" => matches!(
+            sub(0),
+            Some(
+                "build"
+                    | "b"
+                    | "test"
+                    | "t"
+                    | "check"
+                    | "c"
+                    | "clippy"
+                    | "fmt"
+                    | "nextest"
+                    | "bench"
+                    | "doc"
+            )
+        ),
+        "npm" | "pnpm" | "yarn" | "bun" => match sub(0) {
+            Some("test" | "t") => true,
+            Some("run") => matches!(
+                sub(1),
+                Some("build" | "test" | "lint" | "typecheck" | "check" | "format")
+            ),
+            _ => false,
+        },
+        "go" => matches!(sub(0), Some("build" | "test" | "vet")),
+        "forge" => matches!(sub(0), Some("build" | "test" | "fmt")),
+        "make" | "ninja" | "pytest" | "tsc" | "vitest" | "jest" => true,
+        "git" => {
+            matches!(
+                sub(0),
+                Some(
+                    "status"
+                        | "diff"
+                        | "log"
+                        | "show"
+                        | "add"
+                        | "commit"
+                        | "branch"
+                        | "checkout"
+                        | "switch"
+                        | "restore"
+                        | "stash"
+                        | "mv"
+                        | "rm"
+                        | "init"
+                        | "blame"
+                        | "grep"
+                )
+            ) && !words.iter().any(|w| {
+                matches!(
+                    w.as_str(),
+                    "push" | "fetch" | "pull" | "clone" | "remote" | "submodule"
+                )
+            })
+        }
+        _ => false,
+    }
+}
+
 struct Held {
     id: String,
     argv: Vec<String>,
@@ -162,8 +243,15 @@ pub fn decide_pending(
     // The record names the program, the argument count and the folder, never the arguments:
     // an argument may carry a secret, and records leave the app (outbox export to Hermes).
     let program = held.argv[0].rsplit(['/', '\\']).next().unwrap_or_default();
+    // The label is Core's reading of the whole argv (0.6.3 AI-7): Full autonomy runs a Hermes
+    // command its profile limits to builds, tests and local git only under this label.
+    let label = if build_test_or_local_git(&held.argv) {
+        BUILD_TEST_GIT_LABEL
+    } else {
+        "shell_run"
+    };
     let summary: String = format!(
-        "shell_run: {program} with {} arguments (in {})",
+        "{label}: {program} with {} arguments (in {})",
         held.argv.len() - 1,
         held.cwd
     )

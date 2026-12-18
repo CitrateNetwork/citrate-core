@@ -73,10 +73,14 @@ export const OFF: FullAutonomyView = { on: false, runtimes: [], messages: false,
 export const WARN_TITLE = "Let your agent work without asking?";
 export const WARN_BODY: readonly string[] = [
   "Full autonomy lets the agents you pick edit and delete files, run commands and use the internet in the folders their signed profile names, all without asking you first.",
-  "It can make mistakes, and content it reads on the web or in files can try to trick it. Changes to your files can be undone. Things it sends or uploads cannot.",
+  "It can make mistakes, and content it reads on the web or in files can try to trick it. Its changes are not undone automatically: Git or your backups are your safety net. Things it sends or uploads cannot be taken back.",
   "It still cannot spend your SALT, sign anything, touch your keys, change its own permissions, or push code and open pull requests. Those always ask you, and the agent waits for you.",
 ];
-export const MESSAGES_LABEL = "Also let it send messages as me (Slack, email, invites). These cannot be undone.";
+/** Core refuses "send messages as me" in this build (full_autonomy.rs `MESSAGES_UNAVAILABLE`). */
+export const MESSAGES_UNAVAILABLE =
+  "Sending messages as you always asks in this build: Core cannot yet tell a message from a pull request in a connector call";
+/** Text for the banner when core cannot be read: it fails visible. */
+export const STATUS_UNKNOWN = "Full autonomy status unknown. It may still be on.";
 export const confirmTitle = (hours: number) => `Confirm full autonomy for ${hours === 1 ? "1 hour" : `${hours} hours`}`;
 export const confirmBody = (endsAt: string) =>
   `Your agent will act without asking until ${endsAt}. Every action is recorded, and you can see it under Done without asking. Turn on only if you are comfortable reviewing its work afterwards.`;

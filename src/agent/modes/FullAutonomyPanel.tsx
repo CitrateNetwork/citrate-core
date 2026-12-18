@@ -1,7 +1,7 @@
 // =====================================================================
 // citrate-core: the Full autonomy panel (0.6.3 AI-7), on Agent settings, 1 · Switches, under the
 // mode switch. Screen 1: the warning, the agents (only those with a signed profile), the hours, the
-// messages box and the typed phrase. Screen 2: core's consequences and what always asks, then
+// note that sending as the member always asks, and the typed phrase. Screen 2: core's consequences and what always asks, then
 // confirm after a short guard. While on: when it ends and Stop. Nothing here decides; core checks,
 // records and enforces. Data sources (Rule 7): see ./fullAutonomy.ts.
 // =====================================================================
@@ -11,7 +11,7 @@ import {
   DEFAULT_FULL_HOURS,
   FULL_HOURS,
   FULL_RUNTIMES,
-  MESSAGES_LABEL,
+  MESSAGES_UNAVAILABLE,
   OFF,
   TYPED_PHRASE,
   WARN_BODY,
@@ -37,7 +37,6 @@ export function FullAutonomyPanel({ io }: { io: FullAutonomyIo }) {
   const [profiles, setProfiles] = useState<Record<string, RuntimeProfileView>>({});
   const [picked, setPicked] = useState<string[]>([]);
   const [hours, setHours] = useState(DEFAULT_FULL_HOURS);
-  const [messages, setMessages] = useState(false);
   const [typed, setTyped] = useState("");
   const [pending, setPending] = useState<FullAutonomyConfirmation | null>(null);
   const [busy, setBusy] = useState(false);
@@ -84,7 +83,7 @@ export function FullAutonomyPanel({ io }: { io: FullAutonomyIo }) {
       setBusy(false);
     }
   };
-  const review = () => run(async () => setPending(await io.prepare({ runtimes: picked, hours, messages, typed })));
+  const review = () => run(async () => setPending(await io.prepare({ runtimes: picked, hours, messages: false, typed })));
   const confirm = () =>
     run(async () => {
       if (!pending || io.now() < readFrom.current) return;
@@ -191,10 +190,9 @@ export function FullAutonomyPanel({ io }: { io: FullAutonomyIo }) {
             </select>
             , then it turns itself off.
           </label>
-          <label style={{ fontSize: 12.5, display: "flex", gap: 8, alignItems: "center" }}>
-            <input type="checkbox" data-testid="full-autonomy-messages" checked={messages} onChange={(e) => setMessages(e.target.checked)} />
-            {MESSAGES_LABEL}
-          </label>
+          <p style={{ margin: 0, fontSize: 12.5 }} data-testid="full-autonomy-messages-note">
+            {MESSAGES_UNAVAILABLE}
+          </p>
           <label htmlFor={`${uid}-typed`} style={{ fontSize: 12.5 }}>
             Type <strong>{TYPED_PHRASE}</strong> to show you read this
           </label>

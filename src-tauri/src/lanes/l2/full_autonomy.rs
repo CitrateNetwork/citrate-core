@@ -64,6 +64,8 @@ use crate::hic_records::{fit, HicEvent, HicEvidence};
 /// (`src/agent/modes/fullAutonomy.ts` `DEFAULT_FULL_HOURS`) must equal it; a test pins both.
 #[cfg_attr(not(test), allow(dead_code))]
 pub const DEFAULT_HOURS: u32 = 2;
+/// Why "send messages as me" cannot be ticked in this build.
+pub const MESSAGES_UNAVAILABLE: &str = "Sending messages as you always asks in this build: Core cannot yet tell a message from a pull request in a connector call";
 /// The most hours one activation runs (D3); renewing means turning it on again.
 pub const MAX_HOURS: u32 = 8;
 /// What the member types to show they read the warning (the bypass-permissions pattern).
@@ -349,6 +351,12 @@ impl FullAutonomy {
             ));
         }
         hours_ok(req.hours)?;
+        // Connector calls over ACP name no tool Core can check (the harness reports only a kind
+        // and the agent's own title), so a pull request could not be told from a message. Until a
+        // structured tool identity exists, sending as the member always asks (D1, D12).
+        if req.messages {
+            return Err(MESSAGES_UNAVAILABLE.into());
+        }
         if req.runtimes.is_empty() {
             return Err("Pick at least one agent".into());
         }
@@ -370,6 +378,7 @@ impl FullAutonomy {
                 if req.hours == 1 { "" } else { "s" }
             ),
             "It may edit and delete files there, run the commands its profile allows, and use the internet where its profile allows it, even after it reads a web page or a file that tries to trick it.".into(),
+            "Changes are not undone automatically. Git or your backups are your safety net.".into(),
             if req.messages {
                 "It may also send messages as you through your connected apps. These cannot be undone.".into()
             } else {
@@ -604,9 +613,6 @@ impl FullAutonomy {
         if t.network.kind == NetworkKind::Open {
             classes.push(C::NetEgress);
         }
-        if a.messages {
-            classes.push(C::McpWrite);
-        }
         classes.retain(|c| {
             !t.still_asks.iter().any(|n| {
                 ENVELOPE_CLASSES
@@ -694,6 +700,11 @@ impl super::hic::engine::PolicySource for HermesShellSource {
         use super::hic::level::{HicLevel, LevelRead};
         use super::hic::store::LevelSource;
         let mut p = self.inner.policy(session_id, now_ms);
+        // D5: a scheduled daemon run (a session the sidecar opened unattended) never gets Full
+        // autonomy, whatever the webview wires.
+        if is_unattended(session_id) {
+            return p;
+        }
         let Ok(profiles) = (self.profiles)() else {
             p.envelope = None;
             return p;
@@ -753,10 +764,21 @@ impl super::hic::engine::PolicySource for HermesShellSource {
             return self.inner.consume_envelope(req, envelope_id, caps, now_ms);
         }
         self.full.check_use(req, envelope_id, now_ms)?;
-        // Hermes's commands run under Full autonomy only where Core's sandbox holds them: the
-        // engine checks it here itself, not only the sidecar.
-        if req.effective_class() == super::hic::action::ActionClass::ShellExec && !req.in_sandbox {
-            return Err("a command runs under Full autonomy only in Core's sandbox".into());
+        if req.effective_class() == super::hic::action::ActionClass::ShellExec {
+            // Hermes's commands run under Full autonomy only where Core's sandbox holds them: the
+            // engine checks it here itself, not only the sidecar.
+            if !req.in_sandbox {
+                return Err("a command runs under Full autonomy only in Core's sandbox".into());
+            }
+            // And only the commands its signed profile allows (builds, tests and local git by
+            // default), read again now; a store that cannot be read allows none.
+            let commands = (self.profiles)()
+                .ok()
+                .and_then(|p| match p.current("hermes") {
+                    ProfileRead::Signed(v) => Some(v.terms.commands),
+                    _ => None,
+                });
+            hermes_command_allowed(commands, &req.summary)?;
         }
         let mut used = self.used.lock().unwrap_or_else(|e| e.into_inner());
         let n = used.entry(envelope_id.to_string()).or_insert(0);
@@ -767,6 +789,44 @@ impl super::hic::engine::PolicySource for HermesShellSource {
         *n = next;
         Ok(SESSION_MAX_OPS - next)
     }
+}
+
+/// Whether a held Hermes command may run under Full autonomy given the profile's command rule
+/// (`None`: no signed profile could be read). `summary` is the request Core built from the held
+/// argv ([`super::hic::auto_decider`]); its label says whether the command is a build, a test or
+/// local git ([`super::hic::auto_decider::BUILD_TEST_GIT_LABEL`]).
+pub fn hermes_command_allowed(commands: Option<Commands>, summary: &str) -> Result<(), String> {
+    match commands {
+        Some(Commands::AnyInFolder) => Ok(()),
+        Some(Commands::BuildTestGit)
+            if summary.starts_with(super::hic::auto_decider::BUILD_TEST_GIT_LABEL) =>
+        {
+            Ok(())
+        }
+        Some(Commands::BuildTestGit) => Err(
+            "Hermes's signed profile allows builds, tests and local git; this command asks".into(),
+        ),
+        _ => Err("Hermes's signed profile allows no command without asking".into()),
+    }
+}
+
+/// The sessions the sidecar opened for scheduled daemon runs (`hermes_session_open_unattended`).
+/// Kept for the life of the app: an id is never reused, and a marked id only ever asks more.
+fn unattended() -> std::sync::MutexGuard<'static, std::collections::HashSet<String>> {
+    static U: OnceLock<Mutex<std::collections::HashSet<String>>> = OnceLock::new();
+    U.get_or_init(Default::default)
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+}
+
+/// Marks `session_id` as a daemon run's: Full autonomy never covers it (D5).
+pub fn mark_unattended(session_id: &str) {
+    unattended().insert(session_id.to_string());
+}
+
+/// Whether `session_id` is a daemon run's.
+pub fn is_unattended(session_id: &str) -> bool {
+    unattended().contains(session_id)
 }
 
 // ---- the app's adapters ----

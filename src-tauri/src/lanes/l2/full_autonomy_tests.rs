@@ -244,12 +244,24 @@ fn only_runtimes_with_a_signed_auto_profile_can_be_picked() {
         fa.prepare(&store, &ask(&["codex"], 2, false), NOW).is_err(),
         "an ask-each-time profile gives nothing to stay inside"
     );
+    // Sending as the member cannot be ticked in this build: Core cannot tell a message from a
+    // pull request in a connector call (D1, D12).
+    assert_eq!(
+        fa.prepare(&store, &ask(&["goose"], 2, true), NOW)
+            .expect_err("messages refused"),
+        MESSAGES_UNAVAILABLE
+    );
     let c = fa
-        .prepare(&store, &ask(&["goose"], 2, true), NOW)
+        .prepare(&store, &ask(&["goose"], 2, false), NOW)
         .expect("prepared");
     assert_eq!(c.runtimes[0].runtime_id, "goose");
     assert_eq!(c.runtimes[0].version, 1);
-    assert!(c.messages);
+    assert!(!c.messages);
+    assert!(c
+        .consequences
+        .iter()
+        .any(|s| s.contains("not undone automatically")));
+    assert!(!c.consequences.iter().any(|s| s.contains("can be undone")));
     assert!(c.always_asks.iter().any(|s| s.contains("Signing")));
     assert!(c.always_asks.iter().any(|s| s.contains("pull request")));
 }
@@ -418,11 +430,13 @@ fn messages_only_when_ticked_and_still_asks_come_out() {
     t.still_asks = vec!["ShellExec".into()];
     let g = sign(&store, t);
     let fa = FullAutonomy::default();
-    let _ = turn_on(&fa, &store, &["goose"], true);
+    // Messages cannot be ticked in this build, so connector writes are never in the envelope.
+    assert!(fa.prepare(&store, &ask(&["goose"], 2, true), NOW).is_err());
+    let _ = turn_on(&fa, &store, &["goose"], false);
     let e = fa
         .envelope_for(&g, "goose:s1", vec![PathBuf::from(WORK)], false, 0, NOW)
         .expect("envelope");
-    assert!(e.action_classes.contains(&C::McpWrite));
+    assert!(!e.action_classes.contains(&C::McpWrite));
     assert!(
         !e.action_classes.contains(&C::ShellExec),
         "the member's still-asks win"
@@ -553,10 +567,16 @@ fn ticked_messages_run_but_a_pull_request_still_asks() {
     sign(&store, goose());
     let fa = Arc::new(FullAutonomy::default());
     let eng = engine(&store, &fa, "pr-levels");
-    let _ = turn_on(&fa, &store, &["goose"], true);
-    let mut slack = req("goose:s1", ActionClass::McpWrite, None);
-    slack.scope.tool = Some("slack__send_message".into());
-    assert!(is_full_allow(&eng.decide(&slack, NOW + 2)));
+    // Messages cannot be ticked in this build (no structured connector identity): every
+    // connector write asks, whatever the agent titles it, a message as much as a pull request.
+    let _ = turn_on(&fa, &store, &["goose"], false);
+    for title in ["slack__send_message", "Post the weekly update", "other"] {
+        let mut w = req("goose:s1", ActionClass::McpWrite, None);
+        w.scope.tool = Some("other".into());
+        w.summary = format!("goose: {title}");
+        let d = eng.decide(&w, NOW + 2);
+        assert!(asks(&d, ApprovalRoute::ControlDecision), "{title}: {d:?}");
+    }
     for tool in [
         "github__create_pull_request",
         "github__merge_pull_request",
@@ -776,6 +796,10 @@ fn hermes_held_commands_run_under_full_autonomy_and_stop_on_revoke() {
     );
     let mut cmd = req("hermes-s1", ActionClass::ShellExec, Some(WORK));
     cmd.in_sandbox = true;
+    cmd.summary = format!(
+        "{}: cargo with 1 arguments (in {WORK})",
+        crate::lanes::l2::hic::auto_decider::BUILD_TEST_GIT_LABEL
+    );
     let d = eng.decide(&cmd, NOW);
     assert!(asks(&d, ApprovalRoute::ControlDecision), "off: {d:?}");
     let _ = turn_on(&fa, &store, &["hermes"], false);
@@ -856,4 +880,68 @@ fn a_revoked_hermes_profile_ends_and_refuses_modes() {
     broken.inner = Box::new(WithEnvelope);
     broken.profiles = Box::new(|| Err("no app data".into()));
     assert!(broken.policy("hermes-s1", NOW + 2).envelope.is_none());
+}
+
+// ---- review round 1 (#1904) ----
+
+#[test]
+fn hermes_runs_only_the_commands_its_profile_allows() {
+    let store = profiles("hermes-cmds");
+    sign(&store, hermes());
+    let fa = Arc::new(FullAutonomy::default());
+    let eng = HicEngine::new(
+        Box::new(hermes_source(&store, &fa, "hermes-cmds-levels")),
+        Box::new(Decisions),
+    );
+    let _ = turn_on(&fa, &store, &["hermes"], false);
+    let mut build = req("hermes-s1", ActionClass::ShellExec, Some(WORK));
+    build.in_sandbox = true;
+    build.summary = format!(
+        "{}: cargo with 1 arguments (in {WORK})",
+        crate::lanes::l2::hic::auto_decider::BUILD_TEST_GIT_LABEL
+    );
+    assert!(is_full_allow(&eng.decide(&build, NOW + 2)));
+    // Any other command asks under the default "builds, tests and local git" profile, even in
+    // the sandbox.
+    let mut other = build.clone();
+    other.summary = format!("shell_run: bash with 2 arguments (in {WORK})");
+    let d = eng.decide(&other, NOW + 3);
+    assert!(asks(&d, ApprovalRoute::ControlDecision), "{d:?}");
+}
+
+#[test]
+fn hermes_command_rule_follows_the_profile() {
+    let b = format!(
+        "{}: git with 2 arguments (in /w)",
+        crate::lanes::l2::hic::auto_decider::BUILD_TEST_GIT_LABEL
+    );
+    let any = "shell_run: python3 with 1 arguments (in /w)";
+    assert!(hermes_command_allowed(Some(Commands::AnyInFolder), any).is_ok());
+    assert!(hermes_command_allowed(Some(Commands::BuildTestGit), &b).is_ok());
+    assert!(hermes_command_allowed(Some(Commands::BuildTestGit), any).is_err());
+    assert!(hermes_command_allowed(Some(Commands::None), &b).is_err());
+    assert!(
+        hermes_command_allowed(None, &b).is_err(),
+        "no readable profile"
+    );
+}
+
+#[test]
+fn a_daemon_run_never_gets_full_autonomy() {
+    let store = profiles("hermes-daemon");
+    sign(&store, hermes());
+    let fa = Arc::new(FullAutonomy::default());
+    let src = hermes_source(&store, &fa, "hermes-daemon-levels");
+    let _ = turn_on(&fa, &store, &["hermes"], false);
+    assert!(src
+        .policy("hermes-attended-1", NOW + 2)
+        .envelope
+        .is_some_and(|e| e.id.starts_with(FULL_ENVELOPE_PREFIX)));
+    mark_unattended("hermes-daemon-run-1");
+    assert!(is_unattended("hermes-daemon-run-1"));
+    assert!(!is_unattended("hermes-attended-1"));
+    assert!(src
+        .policy("hermes-daemon-run-1", NOW + 2)
+        .envelope
+        .is_none_or(|e| !e.id.starts_with(FULL_ENVELOPE_PREFIX)));
 }

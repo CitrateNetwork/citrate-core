@@ -1237,6 +1237,28 @@ mod profiles {
         assert_eq!(e("echo push"), None);
     }
 
+    /// 0.6.3 AI-7 review (hardening): a program that drives the screen or other apps could press
+    /// Core's own confirm button, so it is judged as a change to the member's grants and asks.
+    #[test]
+    fn goose_ui_automation_asks() {
+        use ActionClass as C;
+        let e = goose_command_escalation;
+        for cmd in [
+            "osascript -e 'tell application \"System Events\" to keystroke \"x\"'",
+            "osascript script.scpt",
+            "cliclick c:10,10",
+            "xdotool type hello",
+            "ydotool key 28:1",
+            "wtype hello",
+            "powershell -c [System.Windows.Forms.SendKeys]::SendWait('x')",
+            "pwsh -c $w.SendKeys('x')",
+            "./run.sh 'tell application \"System Events\" to click'",
+        ] {
+            assert_eq!(e(cmd), Some(C::GrantChange), "{cmd}");
+        }
+        assert_eq!(e("ls -la"), None);
+    }
+
     /// The check never turns an ask into an allow: a member envelope that holds pushes but not
     /// commands still asks for a pushing command.
     #[test]

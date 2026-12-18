@@ -308,6 +308,10 @@ pub fn goose_command_escalation(command: &str) -> Option<ActionClass> {
 
 /// Parts of a path that name an agent's or Core's own settings, permissions or start-up files.
 const SETTINGS_NEEDLES: &[&str] = &[
+    // UI automation by script text (AppleScript's System Events, Windows SendKeys).
+    "system events",
+    "sendkeys",
+    "sendwait",
     ".goose",
     "goose/config",
     "permission.yaml",
@@ -420,6 +424,11 @@ fn command_class(prog: &str, args: &[String]) -> Option<ActionClass> {
         {
             Some(ActionClass::ChainTxPropose)
         }
+        // 0.6.3 AI-7 (hardening): programs that drive the screen, keyboard or other apps could
+        // operate Core's own window (a confirm screen), so they are judged as a change to the
+        // member's grants and ask.
+        "osascript" | "cliclick" | "xdotool" | "ydotool" | "wtype" | "automator" | "xte"
+        | "dotool" => Some(ActionClass::GrantChange),
         "security" | "op" | "pass" | "gopass" | "secret-tool" | "keyctl" | "ssh-add"
         | "ssh-keygen" | "gpg" | "gpg2" | "bw" | "lpass" | "vault" | "age-keygen" => {
             Some(ActionClass::KeyOp)

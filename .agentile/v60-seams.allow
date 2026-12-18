@@ -941,3 +941,8 @@ pr-1904 src/bridge/tauri/l2.ts
 pr-1904 src/shell/FullAutonomyBanner.tsx
 pr-1904 src/shell/ShellHeader.tsx
 pr-1904 src/surfaces/hermes/HermesControls.tsx
+pr-1904 src-tauri/src/hermes.rs
+pr-1904 src-tauri/src/lanes/l1/acp_permission.rs
+pr-1904 src-tauri/src/lanes/l1/acp_permission_tests.rs
+pr-1904 src-tauri/src/lanes/l2/hic/auto_decider.rs
+pr-1904 src-tauri/src/lanes/l2/hic/auto_decider_tests.rs
