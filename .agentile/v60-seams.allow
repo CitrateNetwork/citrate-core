@@ -923,7 +923,6 @@ pr-1885 src/bridge/tauri/l2.ts
 pr-1885 src/surfaces/hermes/HermesControls.tsx
 pr-1885 src-tauri/src/lanes/l2/hic/envelope_store.rs
 pr-1885 src-tauri/src/lanes/l2/hic/envelope_store_tests.rs
-pr-1893 .github/workflows/docs-screenshots.yml
 pr-1893 e2e/screenshots/.gitignore
 pr-1893 e2e/screenshots/README.md
 pr-1893 e2e/screenshots/lib/capture.py

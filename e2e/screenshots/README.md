@@ -49,7 +49,7 @@ exists is replaced in place, so the pages that show it need no edit. `--rewrite-
 references to a screen's `replaces` name; without it no content file is touched. It fails if a page
 references a `/core/*.png` that does not exist.
 
-The manual workflow `.github/workflows/docs-screenshots.yml` (workflow_dispatch only) runs the same
+The manual workflow `.github/workflows/docs-screenshots.yml` (workflow_dispatch only; its own L0 PR, see #1893) runs the same
 capture on a hosted ubuntu-22.04 runner and uploads `out/` as an artifact. A hosted runner holds no
 signed-in profile, so it captures the first-run screens only.
 
