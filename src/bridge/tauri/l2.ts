@@ -11,6 +11,11 @@ import type {
   HicShellAutoDecideView,
   HicStopAllView,
 } from "../../agent/hic";
+import type {
+  ProfileConfirmation,
+  ProfileVersion,
+  RuntimeProfileView,
+} from "../../agent/hicRuntimeProfile";
 
 export const tauriHic: HicDomain = {
   levelGet(sessionId) {
@@ -51,5 +56,20 @@ export const tauriHic: HicDomain = {
   },
   shellAutoDecide(sessionId, id) {
     return invoke<HicShellAutoDecideView>("hic_shell_auto_decide", { sessionId, id });
+  },
+  runtimeProfileGet(runtimeId) {
+    return invoke<RuntimeProfileView>("runtime_profile_get", { runtimeId });
+  },
+  runtimeProfilePrepare(terms) {
+    return invoke<ProfileConfirmation>("runtime_profile_prepare", { terms });
+  },
+  runtimeProfileConfirm(id) {
+    return invoke<ProfileVersion>("runtime_profile_confirm", { id });
+  },
+  runtimeProfileDiscard(id) {
+    return invoke<void>("runtime_profile_discard", { id });
+  },
+  runtimeProfileRevoke(runtimeId) {
+    return invoke<string | null>("runtime_profile_revoke", { runtimeId });
   },
 };

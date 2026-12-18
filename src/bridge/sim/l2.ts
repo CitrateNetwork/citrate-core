@@ -24,5 +24,10 @@ export function simHic(_host: SimHost): HicDomain {
     envelopeGrantConfirm: () => none("envelopeGrantConfirm"),
     envelopeRevoke: () => none("envelopeRevoke"),
     shellAutoDecide: () => none("shellAutoDecide"),
+    runtimeProfileGet: () => none("runtimeProfileGet"),
+    runtimeProfilePrepare: () => none("runtimeProfilePrepare"),
+    runtimeProfileConfirm: () => none("runtimeProfileConfirm"),
+    runtimeProfileDiscard: () => none("runtimeProfileDiscard"),
+    runtimeProfileRevoke: () => none("runtimeProfileRevoke"),
   };
 }
