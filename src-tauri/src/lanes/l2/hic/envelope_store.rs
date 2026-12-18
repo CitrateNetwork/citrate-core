@@ -145,6 +145,7 @@ impl StoredEnvelope {
             model_spend_micro_usd: self.model_spend_micro_usd,
             model_spent_micro_usd: self.model_spent_micro_usd,
             faucet: self.faucet,
+            taint: super::envelope::TaintRule::Strict,
         })
     }
 }

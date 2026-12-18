@@ -1,7 +1,7 @@
 // L1 bridge impl, TAURI: `bridge.acp` in the desktop app (src/bridge/lanes/l1.ts). Each member
 // L1 adds here invokes one registered L1 command (src-tauri/src/commands/l1.rs) through
 // `./invoke`.
-import type { AcpDomain, ApprovalCardOpen, AcpSessionClosed, ConnectorReadSwitch, AcpSessionEvent, AcpSessionOpened, AgentHomeStatus, AgentRuntimeInfo, ServingWindow, WorkspaceStatus } from "../lanes/l1";
+import type { AcpDomain, ApprovalCardOpen, AcpSessionClosed, ConnectorReadSwitch, AcpSessionEvent, AcpSessionOpened, AgentHomeStatus, AgentRuntimeInfo, HermesWaiting, ServingWindow, WorkspaceStatus } from "../lanes/l1";
 import { listen } from "@tauri-apps/api/event";
 import { invoke } from "./invoke";
 
@@ -63,6 +63,9 @@ export const tauriAcp: AcpDomain = {
   },
   permissionCards() {
     return invoke<ApprovalCardOpen[]>("acp_permission_cards");
+  },
+  hermesWaiting() {
+    return invoke<HermesWaiting[]>("hermes_sessions_waiting");
   },
   async onApprovalRequested(cb) {
     return listen<unknown>("hic://approval-requested", () => cb());
