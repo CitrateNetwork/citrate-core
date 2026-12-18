@@ -118,7 +118,8 @@ ssh "$HOST" "mkdir -p '$D' && df -h / | tail -n1"
 scp -q "$BUNDLE" "$HOST:$D/core.bundle"
 ssh "$HOST" "git init -q '$D/core' && git -C '$D/core' fetch -q '$D/core.bundle' '$SHA' 2>/dev/null || git -C '$D/core' fetch -q '$D/core.bundle' '+refs/*:refs/bundle/*'; git -C '$D/core' checkout -q --detach '$SHA'"
 rc=0
-ssh -t "$HOST" "SHOTS_HOST_RUN=1 SHOTS_DIR='$D' REF='$SHA' RELEASE='$RELEASE' RELEASE_ONLY='$RELEASE_ONLY' PROFILE='$PROFILE' SIGN_IN='$SIGN_IN' SAVE_PROFILE='$SAVE_PROFILE' PHASE='$PHASE' bash '$D/core/e2e/screenshots/shoot.sh'" || rc=$?
+tty=(); [ -t 0 ] && tty=(-t)   # -t only for a person at a terminal (the --sign-in prompt)
+ssh "${tty[@]}" "$HOST" "SHOTS_HOST_RUN=1 SHOTS_DIR='$D' REF='$SHA' RELEASE='$RELEASE' RELEASE_ONLY='$RELEASE_ONLY' PROFILE='$PROFILE' SIGN_IN='$SIGN_IN' SAVE_PROFILE='$SAVE_PROFILE' PHASE='$PHASE' bash '$D/core/e2e/screenshots/shoot.sh'" || rc=$?
 mkdir -p "$OUT"
 scp -q "$HOST:$D/out/*" "$OUT/" 2>/dev/null || true
 if [ "$KEEP" = 1 ]; then echo "kept $HOST:$D"; else ssh "$HOST" "rm -rf -- '$D'"; fi
