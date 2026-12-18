@@ -647,8 +647,14 @@ fn code_lines(src: &str) -> String {
 #[test]
 fn the_service_arms_only_through_the_shared_gate() {
     let svc = code_lines(include_str!("svc_run.rs"));
-    assert!(!svc.contains(".arm_mining()"), "svc_run.rs calls the ungated arm");
-    assert!(svc.contains("arm_mining_if_synced()"), "svc_run.rs no longer runs the gate");
+    assert!(
+        !svc.contains(".arm_mining()"),
+        "svc_run.rs calls the ungated arm"
+    );
+    assert!(
+        svc.contains("arm_mining_if_synced()"),
+        "svc_run.rs no longer runs the gate"
+    );
     // The gated arm reads the mining gate, and the gate reads who the coinbase is.
     let node = code_lines(include_str!("../../node.rs"));
     let arm = node
@@ -656,8 +662,14 @@ fn the_service_arms_only_through_the_shared_gate() {
         .nth(1)
         .and_then(|rest| rest.split("\n    pub fn ").next())
         .unwrap_or("");
-    assert!(arm.contains("self.mining_gate()"), "the gated arm skips the gate");
-    assert!(node.contains("crate::mining_gate::gather("), "the gate is not the shared one");
+    assert!(
+        arm.contains("self.mining_gate()"),
+        "the gated arm skips the gate"
+    );
+    assert!(
+        node.contains("crate::mining_gate::gather("),
+        "the gate is not the shared one"
+    );
     let gate = code_lines(include_str!("../../mining_gate.rs"));
     let gather = gate
         .split("pub fn gather<")

@@ -172,7 +172,7 @@ enum Bond {
     /// `ME` is `MEMBER`'s bond, with neither.
     Neither,
     /// `ME` names `MEMBER`, whose bond is another address.
-    NotTheirBond,
+    Elsewhere,
 }
 
 const MEMBER: &str = "0x9858effd232b4033e47d90003d41ec34ecaeda94";
@@ -198,7 +198,7 @@ impl Bond {
             Bond::Bonded => (REQUIREMENT, 0, 0, ME),
             Bond::Granted => (0, REQUIREMENT, 1, ME),
             Bond::Neither => (0, 0, 0, ME),
-            Bond::NotTheirBond => (REQUIREMENT, REQUIREMENT, 1, FLEET_B),
+            Bond::Elsewhere => (REQUIREMENT, REQUIREMENT, 1, FLEET_B),
         };
         let pk = if bonded > 0 { 7 } else { 0 };
         Ok(if is(gs::member_selector()) {
@@ -361,7 +361,7 @@ fn gather_reads_whether_the_coinbase_may_produce() {
         (Bond::Granted, Ok(())),
         (Bond::Neither, Err(MiningHold::NotAProducer)),
         (Bond::Wallet, Err(MiningHold::NotAProducer)),
-        (Bond::NotTheirBond, Err(MiningHold::NotAProducer)),
+        (Bond::Elsewhere, Err(MiningHold::NotAProducer)),
         (Bond::Unread, Err(MiningHold::ProducerUnread)),
     ] {
         let public = FakeChain::new(2_000, rotating, 0).with_bond(bond);

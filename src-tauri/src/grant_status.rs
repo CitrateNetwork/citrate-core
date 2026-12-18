@@ -99,6 +99,9 @@ const IS_KYC_VERIFIED_SELECTOR: [u8; 4] = [0xb2, 0x0e, 0xa7, 0x04];
 const ACTIVATED_SELECTOR: [u8; 4] = [0x18, 0x66, 0x01, 0xca];
 /// `MemberBond.pubkey()` — keccak256("pubkey()")[..4].
 const BOND_PUBKEY_SELECTOR: [u8; 4] = [0x48, 0x4d, 0x59, 0xe6];
+/// `MemberBond.member()`: `keccak256("member()")[..4]`. PINNED + drift-tested. The member a bond
+/// belongs to; the producer-eligibility read starts from the coinbase with it.
+const MEMBER_SELECTOR: [u8; 4] = [0xe3, 0xf6, 0xb5, 0x44];
 
 /// 4-byte selector for `VALIDATOR_STAKE_REQUIREMENT()` (no args) —
 /// `keccak256("VALIDATOR_STAKE_REQUIREMENT()")[..4]`. PINNED + drift-tested. The
@@ -175,6 +178,11 @@ pub fn activated_selector() -> [u8; 4] {
 /// Selector for `MemberBond.pubkey()`.
 pub fn bond_pubkey_selector() -> [u8; 4] {
     BOND_PUBKEY_SELECTOR
+}
+
+/// Selector for `MemberBond.member()`.
+pub fn member_selector() -> [u8; 4] {
+    MEMBER_SELECTOR
 }
 
 /// Selector for `VALIDATOR_STAKE_REQUIREMENT()`.
@@ -562,6 +570,61 @@ pub fn read_grant_status<T: crate::rpc::RpcTransport>(
         bond_unlocked,
         stake_requirement_wei,
     })
+}
+
+/// Whether the membership grant is on chain: the member holds the SBT and their attributed stake
+/// meets `VALIDATOR_STAKE_REQUIREMENT()` as read. The same rule as the app's `isGrantOnChain`
+/// (`src/shell/grantReads.ts`): an unread, zero or unparsable value is no grant (fail closed).
+pub fn grant_on_chain(g: &GrantStatus) -> bool {
+    if !g.has_sbt {
+        return false;
+    }
+    let Ok(staked) = g.attributed_stake_wei.parse::<u128>() else {
+        return false;
+    };
+    let Some(Ok(required)) = g.stake_requirement_wei.as_deref().map(str::parse::<u128>) else {
+        return false;
+    };
+    required > 0 && staked >= required
+}
+
+/// #1892 hardening: whether a node mining to `coinbase` may produce blocks, given the grant status
+/// of the member that bond belongs to. The coinbase must be that member's deployed bond (the
+/// registry's staker, see `node::resolve_coinbase`), and the bond must have stake in the validator
+/// registry or carry the member's grant: the condition the app arms on (`src/shell/store.ts`,
+/// bonded, or `hasGrant`). Read by the mining gate, so the app and the background service decide
+/// alike.
+pub fn may_produce(g: &GrantStatus, coinbase: &str) -> bool {
+    if !g.bond_deployed || !g.bond_address.eq_ignore_ascii_case(coinbase) {
+        return false;
+    }
+    let bonded = g.bonded_stake_wei.parse::<u128>().is_ok_and(|v| v > 0);
+    bonded || grant_on_chain(g)
+}
+
+/// #1892 hardening: read whether a node mining to `coinbase` may produce blocks. `MemberBond.member()`
+/// on the coinbase names the member (a coinbase with no code, or one naming no member, is not a
+/// member's bond: `Ok(false)`); that member's grant status is read and judged by [`may_produce`],
+/// which also checks the member's `bondOf` is this coinbase. Any failed read is an `Err`, which the
+/// gate treats as a hold (never a verdict either way).
+pub fn read_producer_eligibility<T: crate::rpc::RpcTransport>(
+    rpc: &crate::rpc::RpcClient<T>,
+    coinbase: &str,
+) -> Result<bool, GrantStatusError> {
+    let coinbase = validate_address(coinbase)?;
+    let member_ret = rpc
+        .eth_call(bond_nullary_call(&coinbase, member_selector()))
+        .map_err(|e| GrantStatusError::Rpc(e.to_string()))?;
+    // Empty: no code at the coinbase (a wallet, not a bond).
+    let Some(word) = decode_word32(&member_ret) else {
+        return Ok(false);
+    };
+    if word[..12].iter().any(|b| *b != 0) || word[12..].iter().all(|b| *b == 0) {
+        return Ok(false);
+    }
+    let member = format!("0x{}", hex::encode(&word[12..32]));
+    let g = read_grant_status(rpc, &member)?;
+    Ok(may_produce(&g, &coinbase))
 }
 
 /// `membership_grant_status` command — read the member's REAL on-chain grant status
