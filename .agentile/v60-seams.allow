@@ -263,6 +263,11 @@ l0-wp09h crates/citrate-acp-host/tests/session_tests.rs
 l0-wp09h crates/citrate-acp-host/tests/permission_tests.rs
 l0-wp09h crates/citrate-acp-host/tests/real_adapter_probe.rs
 l0-wp09h crates/citrate-acp-host/tests/support/test_agent.rs
+pr-1915 src-tauri/src/lanes/l1/connector_tools.rs
+pr-1915 src-tauri/src/lanes/l1/connector_tools_tests.rs
+pr-1915 src/surfaces/AgentReadSwitches.tsx
+pr-1915 src/surfaces/Settings.tsx
+pr-1915 src/surfaces/agentReadSwitches.test.tsx
 
 # L3-WP19b (#1577, #825): the session generation guard in kit's OIDC manager (L0's kit/src) that keeps a
 # refresh started before a sign-out from writing after it. Keyed to this PR.
@@ -935,8 +940,5 @@ pr-1893 e2e/screenshots/shoot.sh
 pr-1893 e2e/screenshots/sync-docs.mjs
 pr-1893 e2e/screenshots/lib/profile_path.py
 pr-1893 e2e/screenshots/lib/test_profile_path.py
-pr-1915 src-tauri/src/lanes/l1/connector_tools.rs
-pr-1915 src-tauri/src/lanes/l1/connector_tools_tests.rs
-pr-1915 src/surfaces/AgentReadSwitches.tsx
-pr-1915 src/surfaces/Settings.tsx
-pr-1915 src/surfaces/agentReadSwitches.test.tsx
+pr-1918 src-tauri/src/knowledge_import.rs
+pr-1918 src-tauri/src/knowledge_import_tests.rs
