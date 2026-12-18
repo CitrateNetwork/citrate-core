@@ -113,6 +113,20 @@ function Listing([string]$dir, [string]$file) {
             Out-File (Join-Path $Evidence $file) -Encoding utf8
     } else { "absent: $dir" | Out-File (Join-Path $Evidence $file) -Encoding utf8 }
 }
+# core #779: a screenshot of the whole desktop (the app's own window, whatever it shows), as evidence
+# only; a failure here is logged, never a check.
+function Shot([string]$name) {
+    try {
+        Add-Type -AssemblyName System.Windows.Forms, System.Drawing
+        $b = [System.Windows.Forms.SystemInformation]::VirtualScreen
+        $bmp = New-Object System.Drawing.Bitmap $b.Width, $b.Height
+        $g = [System.Drawing.Graphics]::FromImage($bmp)
+        $g.CopyFromScreen($b.Left, $b.Top, 0, 0, $bmp.Size)
+        $bmp.Save((Join-Path $Evidence "screen-$name.png"), [System.Drawing.Imaging.ImageFormat]::Png)
+        $g.Dispose(); $bmp.Dispose()
+        Say "screenshot screen-$name.png ($($b.Width)x$($b.Height))"
+    } catch { Say "screenshot $name not taken: $($_.Exception.Message)" }
+}
 function Save-Logs([string]$tag) {
     $dst = Join-Path $Evidence "logs-$tag"
     New-Item -ItemType Directory -Force $dst | Out-Null
@@ -204,6 +218,7 @@ try {
     }
     Check 'app runs' (-not $app.HasExited) $(if ($app.HasExited) { "exited with $($app.ExitCode)" } else { "pid $($app.Id) running" }) -Req
     Check 'node sidecar started' ([bool]$node) $(if ($node) { "citrate.exe pid $($node.ProcessId) after $([int]($LaunchTimeout - ($deadline - (Get-Date)).TotalSeconds))s" } else { "no citrate.exe under the install dir after ${LaunchTimeout}s" }) -Req
+    if ($node) { Start-Sleep -Seconds 30; Shot 'first-run' }
 
     # ── 3. local RPC: chain, genesis, fingerprint ─────────────────────────────────────────────────
     $ident = $null
@@ -284,6 +299,7 @@ try {
     Say "running under the install dir: $($Facts.processes -join '; ')"
     Get-NetTCPConnection -State Listen -ErrorAction SilentlyContinue | Where-Object { $_.OwningProcess -in @($running | ForEach-Object ProcessId) } |
         ForEach-Object { "{0}:{1} pid {2}" -f $_.LocalAddress, $_.LocalPort, $_.OwningProcess } | Out-File (Join-Path $Evidence 'listeners.txt') -Encoding utf8
+    Shot 'running'
     Save-Logs 'running'
 
     # ── 5. quit ──────────────────────────────────────────────────────────────────────────────────
