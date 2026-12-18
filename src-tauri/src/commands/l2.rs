@@ -78,6 +78,12 @@ macro_rules! v60_commands_l2 {
             lanes::l2::envelope_ipc::hic_envelope_grant_prepare,
             lanes::l2::envelope_ipc::hic_envelope_grant_confirm,
             lanes::l2::envelope_ipc::hic_envelope_revoke,
+            // 0.6.3 AI-2: runtime permission profiles (sign-off, change, revoke).
+            lanes::l2::runtime_profile::runtime_profile_get,
+            lanes::l2::runtime_profile::runtime_profile_prepare,
+            lanes::l2::runtime_profile::runtime_profile_confirm,
+            lanes::l2::runtime_profile::runtime_profile_discard,
+            lanes::l2::runtime_profile::runtime_profile_revoke,
             // 0.6.3 AI-5: the autonomy modes (safe actions, an approved plan) as default envelopes.
             lanes::l2::autonomy_modes::hic_mode_safe_prepare,
             lanes::l2::autonomy_modes::hic_mode_plan_prepare,

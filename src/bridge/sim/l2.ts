@@ -27,5 +27,10 @@ export function simHic(_host: SimHost): HicDomain {
     modePlanPrepare: () => none("modePlanPrepare"),
     modePlanConfirm: () => none("modePlanConfirm"),
     shellAutoDecide: () => none("shellAutoDecide"),
+    runtimeProfileGet: () => none("runtimeProfileGet"),
+    runtimeProfilePrepare: () => none("runtimeProfilePrepare"),
+    runtimeProfileConfirm: () => none("runtimeProfileConfirm"),
+    runtimeProfileDiscard: () => none("runtimeProfileDiscard"),
+    runtimeProfileRevoke: () => none("runtimeProfileRevoke"),
   };
 }

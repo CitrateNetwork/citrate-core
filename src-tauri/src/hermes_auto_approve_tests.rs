@@ -142,9 +142,70 @@ fn the_opt_in_ids_match_the_sidecar_rule_names() {
             "git-status",
             "git-diff",
             "git-add",
-            "git-commit"
+            "git-commit",
+            "git-branch"
         ]
     );
+}
+
+/// 0.6.3 AI-8: the member can turn on local branches for a project; core saves that rule and no
+/// push rule exists to turn on (owner decision D12: push and pull requests always ask).
+#[test]
+fn a_project_can_opt_in_to_local_branches_but_never_to_push() {
+    let dir = scratch("git-branch");
+    let proj = scratch("git-branch-proj");
+    let root = proj.to_string_lossy().to_string();
+    set(&dir, &root, &rules(&["git-branch", "git-commit"]), 1).unwrap();
+    let saved = load(&dir).unwrap();
+    assert_eq!(saved.projects.len(), 1);
+    assert_eq!(
+        saved.projects[0].rules,
+        rules(&["git-branch", "git-commit"])
+    );
+    for push in ["git-push", "gh-pr", "git-fetch"] {
+        assert!(set(&dir, &root, &rules(&[push]), 2).is_err(), "{push}");
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+    let _ = std::fs::remove_dir_all(&proj);
+}
+
+/// 0.6.3 (review of #1881): a saved rule the running Hermes build does not list is left out of the
+/// session body, so the session still opens; the saved choice itself is kept.
+#[test]
+fn a_saved_rule_the_running_sidecar_lacks_is_not_sent() {
+    let dir = scratch("stale-rule");
+    let proj = scratch("stale-rule-proj");
+    let only_branch = scratch("stale-rule-only");
+    let root = proj.to_string_lossy().to_string();
+    let root2 = only_branch.to_string_lossy().to_string();
+    set(&dir, &root, &rules(&["git-branch", "git-commit"]), 1).unwrap();
+    set(&dir, &root2, &rules(&["git-branch"]), 2).unwrap();
+    let older = r#"{"enabled":true,"rules":[{"id":"ls"},{"id":"git-commit","opt_in":true}]}"#;
+    let listed = listed_opt_ins(Some(older));
+    assert_eq!(listed.iter().collect::<Vec<_>>(), vec!["git-commit"]);
+    let body = attach_listed(r#"{"model":"m"}"#, &dir, Some(&listed)).unwrap();
+    let v: serde_json::Value = serde_json::from_str(&body).unwrap();
+    assert_eq!(
+        v["autoApproveOptIns"],
+        serde_json::json!([{ "root": root, "rules": ["git-commit"] }]),
+        "the stale rule and the folder left with no rule are not sent"
+    );
+    // Nothing listed in common: the body goes unchanged.
+    let none = listed_opt_ins(Some(
+        r#"{"enabled":true,"rules":[{"id":"npm-run","opt_in":true}]}"#,
+    ));
+    assert_eq!(
+        attach_listed(r#"{"model":"m"}"#, &dir, Some(&none)).unwrap(),
+        r#"{"model":"m"}"#
+    );
+    // The saved choice is kept for a build that lists the rule again.
+    assert_eq!(
+        load(&dir).unwrap().projects[0].rules,
+        rules(&["git-branch", "git-commit"])
+    );
+    for d in [&dir, &proj, &only_branch] {
+        let _ = std::fs::remove_dir_all(d);
+    }
 }
 
 #[test]
