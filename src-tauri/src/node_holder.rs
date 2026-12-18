@@ -380,8 +380,12 @@ fn port_holder_pid(port: u16) -> Option<u32> {
     }
     #[cfg(windows)]
     {
+        use std::os::windows::process::CommandExt;
+        // Core #1917: no console window for netstat from the Windows-subsystem app.
+        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
         let out = std::process::Command::new("netstat")
             .args(["-ano", "-p", "TCP"])
+            .creation_flags(CREATE_NO_WINDOW)
             .output()
             .ok()?;
         parse_netstat_listener(&String::from_utf8_lossy(&out.stdout), port)
