@@ -263,6 +263,8 @@ describe("AutonomyModesPanel", () => {
     const revoke = [...(list?.querySelectorAll("button") ?? [])].find((b) => b.textContent === "Revoke");
     await m.click(revoke ?? null);
     expect(a.calls).toContain("envelopeRevoke:d1");
+    // Honest: revoking stops what comes next; a command already running is not stopped yet.
+    expect(m.host.querySelector("[role=status]")?.textContent).toContain("already running");
     m.root.unmount();
   });
 

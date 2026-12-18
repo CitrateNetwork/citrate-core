@@ -55,6 +55,16 @@ struct Pending {
     terms: EnvelopeTerms,
     session: Option<String>,
     confirm_by_ms: u64,
+    /// Set for an approved-plan envelope (0.6.3 AI-5): only the plan path takes this id, so no
+    /// plan envelope is ever granted without its plan record.
+    plan: Option<PlanBinding>,
+}
+
+/// The plan a pending envelope was prepared for: its goal and the hash of its text.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct PlanBinding {
+    pub goal: String,
+    pub sha: String,
 }
 
 fn pending() -> &'static Mutex<Vec<Pending>> {
@@ -117,6 +127,38 @@ pub fn grant_prepare(
     model_daily_cap_micros: u64,
     now_ms: u64,
 ) -> Result<HicEnvelopeConfirmation, String> {
+    prepare(
+        envelopes,
+        terms,
+        session,
+        grants,
+        model_daily_cap_micros,
+        now_ms,
+        None,
+    )
+}
+
+/// Step 1 for an approved plan: the default envelope on the plan's terms, bound to the plan so
+/// that only [`take_plan`] can use the id. Nothing is granted.
+pub(crate) fn grant_prepare_plan(
+    envelopes: &EnvelopeStore,
+    terms: &EnvelopeTerms,
+    grants: &[GrantedRoot],
+    plan: PlanBinding,
+    now_ms: u64,
+) -> Result<HicEnvelopeConfirmation, String> {
+    prepare(envelopes, terms, None, grants, 0, now_ms, Some(plan))
+}
+
+fn prepare(
+    envelopes: &EnvelopeStore,
+    terms: &EnvelopeTerms,
+    session: Option<&str>,
+    grants: &[GrantedRoot],
+    model_daily_cap_micros: u64,
+    now_ms: u64,
+    plan: Option<PlanBinding>,
+) -> Result<HicEnvelopeConfirmation, String> {
     if session.is_some_and(|s| !valid_session_id(s)) {
         return Err("not a valid session id".into());
     }
@@ -135,6 +177,7 @@ pub fn grant_prepare(
         terms: terms.clone(),
         session: session.map(str::to_string),
         confirm_by_ms,
+        plan,
     });
     Ok(HicEnvelopeConfirmation {
         id,
@@ -163,6 +206,12 @@ pub fn grant_confirm(
         at.map(|i| all.remove(i))
     }
     .ok_or("nothing to confirm: prepare the envelope again")?;
+    if p.plan.is_some() {
+        return Err(
+            "this is a plan's envelope: approve it on the plan screen, which records the plan with it"
+                .into(),
+        );
+    }
     if now_ms >= p.confirm_by_ms {
         return Err("the time to confirm has passed: prepare the envelope again".into());
     }
@@ -176,6 +225,29 @@ pub fn grant_confirm(
         rec,
         faucet,
     )
+}
+
+/// Step 2 for an approved plan: take `id` (used up here, valid or not) with its terms and its
+/// plan. Only an id prepared by [`grant_prepare_plan`] is taken.
+pub(crate) fn take_plan(
+    envelopes: &EnvelopeStore,
+    id: &str,
+    now_ms: u64,
+) -> Result<(EnvelopeTerms, PlanBinding), String> {
+    let file = envelopes.file();
+    let p = {
+        let mut all = pending().lock().unwrap_or_else(|e| e.into_inner());
+        let at = all.iter().position(|x| x.id == id && x.file == file);
+        at.map(|i| all.remove(i))
+    }
+    .ok_or("nothing to approve: check the plan again")?;
+    let Some(plan) = p.plan else {
+        return Err("this id is not a plan's: check the plan again".into());
+    };
+    if now_ms >= p.confirm_by_ms {
+        return Err("the time to approve has passed: check the plan again".into());
+    }
+    Ok((p.terms, plan))
 }
 
 /// Use up a confirm id without granting: an app adapter (the grants, the store, the faucet

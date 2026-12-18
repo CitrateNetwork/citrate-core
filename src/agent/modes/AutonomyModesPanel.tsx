@@ -108,7 +108,7 @@ export function AutonomyModesPanel({ io }: { io: ModesIo }) {
   const revoke = (id: string) =>
     run(async () => {
       await io.envelopeRevoke(id);
-      setDone("Revoked. Your agent asks you again.");
+      setDone("Revoked. Your agent asks you again before its next action. A command already running is not stopped; it finishes.");
       await refresh();
     });
 

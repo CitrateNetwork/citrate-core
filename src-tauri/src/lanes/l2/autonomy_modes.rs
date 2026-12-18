@@ -10,11 +10,14 @@
 //!   hours. A plan may also name actions that stay outside every envelope ([`STILL_ASKS`]); the
 //!   plan card lists them as still asking. Anything outside the plan asks.
 //!
-//! Both are granted through the frozen envelope path (`envelope_ipc::grant_prepare` and
-//! `grant_confirm`): the same validation against the member's grants, the same one-shot id inside
-//! 120 s, the same records. A plan's confirmation first records the plan (a `hic.decision`
-//! `approved` record whose evidence is the plan's sha256), then grants; a plan whose record cannot
-//! be written grants nothing.
+//! Both are prepared through the frozen envelope path (`envelope_ipc`): the same validation
+//! against the member's grants, the same one-shot id inside 120 s, the same records. A plan's id
+//! is bound to its plan, so `hic_envelope_grant_confirm` refuses it and only
+//! `hic_mode_plan_confirm` takes it. There the envelope id is chosen first and the plan record (a
+//! `hic.decision` `approved`, its evidence the plan's sha256 and `hic:envelope:<id>`) is written
+//! inside the grant, just before the grant's own record, which names the plan's sha256 back. A
+//! plan whose record cannot be written grants nothing; a grant refused before its record writes no
+//! plan record; a grant whose record fails after the plan's is followed by a `failed` record.
 //!
 //! Data sources (Rule 7): the member's active folder grants (`agent_grants`,
 //! `<app data>/agent/agent-grants.json`, read only), the member's written plan (the screen's
@@ -22,14 +25,16 @@
 //! `envelope_ipc`, and core's HIC outbox for the plan record.
 
 use std::path::{Component, Path, PathBuf};
-use std::sync::{Mutex, OnceLock};
+use std::sync::atomic::{AtomicBool, Ordering};
 
 use serde::Serialize;
 use sha2::{Digest, Sha256};
 
-use super::envelope_ipc::{discard, grant_confirm, grant_prepare, HicEnvelopeConfirmation};
+use super::envelope_ipc::{
+    discard, grant_prepare, grant_prepare_plan, take_plan, HicEnvelopeConfirmation, PlanBinding,
+};
 use super::hic::envelope::{validate_terms, EnvelopeTerms, GrantedRoot, ENVELOPE_CLASSES};
-use super::hic::envelope_store::{EnvelopeStore, StoredEnvelope};
+use super::hic::envelope_store::{new_envelope_id, EnvelopeStore, StoredEnvelope, KIND_GRANTED};
 use super::hic::store::ChangeRecorder;
 use crate::hic_records::{fit, HicEvent, HicEvidence};
 
@@ -72,8 +77,6 @@ pub const MAX_LINE_CHARS: usize = 200;
 pub const PLAN_EVIDENCE_KIND: &str = "autonomy.plan";
 
 const HOUR_MS: u64 = 3_600_000;
-/// At most this many plans wait for their confirmation at once; the oldest goes first.
-const MAX_PENDING_PLANS: usize = 16;
 
 fn hours_ok(hours: u32) -> Result<u64, String> {
     if hours == 0 || hours > MAX_MODE_HOURS {
@@ -396,18 +399,6 @@ pub struct HicSafePrepared {
     pub confirmation: HicEnvelopeConfirmation,
 }
 
-struct PendingPlan {
-    id: String,
-    sha: String,
-    goal: String,
-    confirm_by_ms: u64,
-}
-
-fn pending_plans() -> &'static Mutex<Vec<PendingPlan>> {
-    static P: OnceLock<Mutex<Vec<PendingPlan>>> = OnceLock::new();
-    P.get_or_init(|| Mutex::new(Vec::new()))
-}
-
 /// Step 1 of "Auto for safe actions": the terms from the grants, prepared as the default
 /// envelope. Nothing is granted.
 pub fn safe_prepare(
@@ -425,8 +416,8 @@ pub fn safe_prepare(
     })
 }
 
-/// Step 1 of "Approve the plan": the plan compiled and prepared as the default envelope; the
-/// plan's hash waits with the one-shot id. Nothing is granted.
+/// Step 1 of "Approve the plan": the plan compiled and prepared as the default envelope, its id
+/// bound to the plan's goal and hash. Nothing is granted.
 pub fn plan_prepare(
     envelopes: &EnvelopeStore,
     text: &str,
@@ -435,41 +426,83 @@ pub fn plan_prepare(
     now_ms: u64,
 ) -> Result<HicPlanPrepared, String> {
     let plan = compile_plan(text, grants, home, now_ms)?;
-    let confirmation = grant_prepare(envelopes, &plan.terms, None, grants, 0, now_ms)?;
-    let mut p = pending_plans().lock().unwrap_or_else(|e| e.into_inner());
-    p.retain(|x| now_ms < x.confirm_by_ms);
-    while p.len() >= MAX_PENDING_PLANS {
-        p.remove(0);
-    }
-    p.push(PendingPlan {
-        id: confirmation.id.clone(),
-        sha: plan.plan_sha256.clone(),
-        goal: plan.goal.clone(),
-        confirm_by_ms: confirmation.expires_at_ms,
-    });
+    let confirmation = grant_prepare_plan(
+        envelopes,
+        &plan.terms,
+        grants,
+        PlanBinding {
+            goal: plan.goal.clone(),
+            sha: plan.plan_sha256.clone(),
+        },
+        now_ms,
+    )?;
     Ok(HicPlanPrepared { plan, confirmation })
 }
 
-/// The record of an approved plan, written before its envelope is granted.
-pub fn plan_record(goal: &str, sha: &str) -> HicEvent {
+fn plan_evidence(sha: &str) -> HicEvidence {
+    HicEvidence {
+        kind: PLAN_EVIDENCE_KIND.into(),
+        uri: "autonomy:plan".into(),
+        digest: Some(sha.to_string()),
+    }
+}
+
+/// The record of an approved plan: its hash and the envelope it grants (`hic:envelope:<id>`).
+pub fn plan_record(goal: &str, sha: &str, envelope_id: &str) -> HicEvent {
     HicEvent {
         kind: "hic.decision".into(),
         decision: "approved".into(),
         subject: fit(&format!("plan approved: {goal}"), 300),
-        reason: "The member approved a written plan; its envelope is granted next.".into(),
+        reason: "The member approved a written plan; its envelope is granted with this record."
+            .into(),
         outcome: None,
         outcome_detail: None,
-        evidence: vec![HicEvidence {
-            kind: PLAN_EVIDENCE_KIND.into(),
-            uri: "autonomy:plan".into(),
-            digest: Some(sha.to_string()),
-        }],
+        evidence: vec![
+            plan_evidence(sha),
+            HicEvidence {
+                kind: "hic.envelope".into(),
+                uri: fit(&format!("hic:envelope:{envelope_id}"), 300),
+                digest: None,
+            },
+        ],
     }
 }
 
-/// Step 2 of "Approve the plan": the member approved `id` (used up here, valid or not). The plan
-/// is recorded first; then the envelope is granted through the frozen confirm path (checked
-/// again against the grants of now). A plan whose record fails grants nothing.
+/// What follows a plan record whose envelope was then not granted: the same plan and envelope,
+/// outcome `failed`.
+pub fn plan_not_granted(plan: &HicEvent, why: &str) -> HicEvent {
+    HicEvent {
+        subject: fit(&plan.subject.replacen("plan approved", "plan not granted", 1), 300),
+        reason: "The plan was approved but its envelope was not granted, so nothing runs without asking."
+            .into(),
+        outcome: Some("failed".into()),
+        outcome_detail: Some(fit(why, 300)),
+        ..plan.clone()
+    }
+}
+
+/// Writes the plan record just before the grant's own record, and names the plan in the grant's.
+struct PlanLinked<'a> {
+    inner: &'a dyn ChangeRecorder,
+    plan: HicEvent,
+    sha: String,
+    plan_written: AtomicBool,
+}
+
+impl ChangeRecorder for PlanLinked<'_> {
+    fn record(&self, mut ev: HicEvent, now_ms: u64) -> Result<(), String> {
+        if ev.kind == KIND_GRANTED {
+            self.inner.record(self.plan.clone(), now_ms)?;
+            self.plan_written.store(true, Ordering::SeqCst);
+            ev.evidence.push(plan_evidence(&self.sha));
+        }
+        self.inner.record(ev, now_ms)
+    }
+}
+
+/// Step 2 of "Approve the plan": the member approved `id` (used up here, valid or not). The
+/// envelope is granted on the plan's terms, checked again against the grants of now, with the
+/// plan record written inside the grant (see the module notes).
 pub fn plan_confirm(
     envelopes: &EnvelopeStore,
     id: &str,
@@ -477,30 +510,29 @@ pub fn plan_confirm(
     now_ms: u64,
     rec: &dyn ChangeRecorder,
 ) -> Result<StoredEnvelope, String> {
-    let plan = {
-        let mut all = pending_plans().lock().unwrap_or_else(|e| e.into_inner());
-        let at = all.iter().position(|x| x.id == id);
-        at.map(|i| all.remove(i))
+    let (terms, plan) = take_plan(envelopes, id, now_ms)?;
+    // The grant below does not go through the faucet link, so a plan never turns the faucet on.
+    if terms.faucet {
+        return Err("a plan never turns on spending: check the plan again".into());
+    }
+    let envelope_id = new_envelope_id();
+    let linked = PlanLinked {
+        inner: rec,
+        plan: plan_record(&plan.goal, &plan.sha, &envelope_id),
+        sha: plan.sha,
+        plan_written: AtomicBool::new(false),
     };
-    let Some(plan) = plan else {
-        discard(id);
-        return Err("nothing to approve: check the plan again".into());
-    };
-    if now_ms >= plan.confirm_by_ms {
-        discard(id);
-        return Err("the time to approve has passed: check the plan again".into());
+    match envelopes.grant_as(&envelope_id, &terms, None, grants, 0, now_ms, &linked) {
+        Ok(e) => Ok(e),
+        Err(e) if linked.plan_written.load(Ordering::SeqCst) => {
+            let note = match rec.record(plan_not_granted(&linked.plan, &e), now_ms) {
+                Ok(()) => String::new(),
+                Err(u) => format!("; that it was not granted could not be recorded ({u})"),
+            };
+            Err(format!("the plan's envelope was not granted: {e}{note}"))
+        }
+        Err(e) => Err(format!("the plan's envelope was not granted: {e}")),
     }
-    if let Err(e) = rec.record(plan_record(&plan.goal, &plan.sha), now_ms) {
-        discard(id);
-        return Err(format!(
-            "the plan could not be recorded, so nothing was granted ({e})"
-        ));
-    }
-    let r = grant_confirm(envelopes, id, grants, 0, now_ms, rec, None);
-    if r.is_err() {
-        discard(id);
-    }
-    r
 }
 
 // ---- the app's adapters ----
@@ -514,8 +546,9 @@ impl ChangeRecorder for AppRecorder<'_> {
 }
 
 /// **hic_mode_safe_prepare**: "Auto for safe actions" for `hours`, prepared as the default
-/// envelope. Data source: the active folder grants (`agent_grants`), read only; the envelope
-/// store names the pending confirmation. Confirmed with `hic_envelope_grant_confirm`.
+/// envelope. Confirmed with `hic_envelope_grant_confirm`.
+/// Data source: the active folder grants (`agent_grants`), read only; the envelope store names
+/// the pending confirmation.
 #[tauri::command]
 pub async fn hic_mode_safe_prepare(
     app: tauri::AppHandle,
@@ -535,8 +568,9 @@ pub async fn hic_mode_safe_prepare(
 }
 
 /// **hic_mode_plan_prepare**: the member's written plan, compiled and prepared as the default
-/// envelope. Data source: the plan text from the screen and the active folder grants
-/// (`agent_grants`), read only.
+/// envelope, its id bound to the plan.
+/// Data source: the plan text from the screen and the active folder grants (`agent_grants`),
+/// read only.
 #[tauri::command]
 pub async fn hic_mode_plan_prepare(
     app: tauri::AppHandle,
@@ -557,9 +591,9 @@ pub async fn hic_mode_plan_prepare(
     .await
 }
 
-/// **hic_mode_plan_confirm**: the member approved the plan; recorded, then granted. Data
-/// source: the sealed envelope store and the active folder grants of now; records to core's HIC
-/// outbox.
+/// **hic_mode_plan_confirm**: the member approved the plan; granted with the plan's record.
+/// Data source: the sealed envelope store and the active folder grants of now; records to core's
+/// HIC outbox.
 #[tauri::command]
 pub async fn hic_mode_plan_confirm(
     app: tauri::AppHandle,

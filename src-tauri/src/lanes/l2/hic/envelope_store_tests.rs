@@ -682,3 +682,42 @@ fn a_grant_whose_record_and_rollback_both_fail_is_never_in_force() {
     let e = fresh.envelope_for("s1", NOW + 2).expect("envelope");
     assert_eq!((e.id, e.max_ops), (old_id, 5));
 }
+
+#[test]
+fn a_grant_under_a_chosen_id_keeps_it_and_refuses_a_malformed_or_used_one() {
+    // 0.6.3 AI-5: an approved plan's record names its envelope before the grant.
+    let d = tmp("grant-as");
+    let kr = Arc::new(MemKeyring::default());
+    let s = EnvelopeStore::open(&d, kr);
+    let id = new_envelope_id();
+    let rec = Rec::default();
+    let e = s
+        .grant_as(&id, &terms(3), None, &grants(), 0, NOW, &rec)
+        .expect("grant");
+    assert_eq!(e.id, id);
+    assert!(rec.events.lock().expect("lock")[0].subject.contains(&id));
+    for bad in [
+        "",
+        "env-",
+        "env-0123456789abcdef0123456",
+        "env-0123456789abcdef012345678",
+        "env-0123456789ABCDEF01234567",
+        "xyz-0123456789abcdef01234567",
+        "env-0123456789abcdef0123456g",
+    ] {
+        let none = Rec::default();
+        assert!(
+            s.grant_as(bad, &terms(3), Some("s2"), &grants(), 0, NOW, &none)
+                .is_err(),
+            "{bad:?}"
+        );
+        assert!(none.kinds().is_empty(), "{bad:?}");
+    }
+    // The id in force cannot be granted again, for another session either.
+    let again = Rec::default();
+    assert!(s
+        .grant_as(&id, &terms(3), Some("s2"), &grants(), 0, NOW, &again)
+        .is_err());
+    assert!(again.kinds().is_empty());
+    assert_eq!(s.list(NOW).expect("list").len(), 1);
+}

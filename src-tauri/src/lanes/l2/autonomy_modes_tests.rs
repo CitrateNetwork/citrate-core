@@ -7,6 +7,7 @@ use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 
 use super::*;
+use crate::lanes::l2::envelope_ipc::grant_confirm;
 use crate::lanes::l2::hic::action::{ActionClass, ActionCost, ActionRequest, ActionScope, Harness};
 use crate::lanes::l2::hic::envelope::SpendCaps;
 use crate::provider_fixtures_tests::MemKeyring;
@@ -57,10 +58,13 @@ struct Rec {
     kinds: Mutex<Vec<String>>,
     events: Mutex<Vec<HicEvent>>,
     fail_decision: bool,
+    fail_kind: Option<&'static str>,
 }
 impl ChangeRecorder for Rec {
     fn record(&self, ev: HicEvent, _now_ms: u64) -> Result<(), String> {
-        if self.fail_decision && ev.kind == "hic.decision" {
+        if (self.fail_decision && ev.kind == "hic.decision")
+            || self.fail_kind.is_some_and(|k| k == ev.kind)
+        {
             return Err("outbox full".into());
         }
         crate::hic_records::validate(&ev)?;
@@ -426,7 +430,7 @@ fn a_plan_whose_record_fails_grants_nothing_and_its_id_is_used_up() {
     };
     let e =
         plan_confirm(&env, &p.confirmation.id, &grants(), NOW + 1, &failing).expect_err("refused");
-    assert!(e.contains("nothing was granted"), "{e}");
+    assert!(e.contains("not granted"), "{e}");
     assert!(env.list(NOW + 2).expect("list").is_empty());
     // The envelope path cannot take the same id afterwards.
     assert!(grant_confirm(
@@ -478,15 +482,108 @@ fn a_plan_confirm_rechecks_the_grants_of_now() {
     let env = store(&d);
     let p = plan_prepare(&env, PLAN, &grants(), None, NOW).expect("prepared");
     let revoked: Vec<GrantedRoot> = vec![];
-    assert!(plan_confirm(&env, &p.confirmation.id, &revoked, NOW + 1, &Rec::default()).is_err());
+    let rec = Rec::default();
+    assert!(plan_confirm(&env, &p.confirmation.id, &revoked, NOW + 1, &rec).is_err());
     assert!(env.list(NOW + 2).expect("list").is_empty());
+    // A grant refused before its record writes no plan record: the outbox never says a plan was
+    // approved when nothing was granted.
+    assert!(
+        rec.kinds.lock().expect("lock").is_empty(),
+        "no plan record for a refused grant"
+    );
+}
+
+#[test]
+fn the_envelope_confirm_refuses_a_plan_id_so_no_plan_envelope_lacks_its_record() {
+    let d = dir();
+    let env = store(&d);
+    let p = plan_prepare(&env, PLAN, &grants(), None, NOW).expect("prepared");
+    let rec = Rec::default();
+    let e = grant_confirm(&env, &p.confirmation.id, &grants(), 0, NOW + 1, &rec, None)
+        .expect_err("a plan id on the envelope path");
+    assert!(e.contains("plan"), "{e}");
+    assert!(env.list(NOW + 2).expect("list").is_empty());
+    assert!(rec.kinds.lock().expect("lock").is_empty());
+    // The id is used up: the plan path cannot take it afterwards either.
+    let after = Rec::default();
+    assert!(plan_confirm(&env, &p.confirmation.id, &grants(), NOW + 3, &after).is_err());
+    assert!(after.kinds.lock().expect("lock").is_empty());
+    assert!(env.list(NOW + 4).expect("list").is_empty());
+}
+
+#[test]
+fn the_plan_path_refuses_an_envelope_id() {
+    let d = dir();
+    let env = store(&d);
+    let s = safe_prepare(&env, &grants(), 2, NOW).expect("prepared");
+    let rec = Rec::default();
+    assert!(plan_confirm(&env, &s.confirmation.id, &grants(), NOW + 1, &rec).is_err());
+    assert!(env.list(NOW + 2).expect("list").is_empty());
+    assert!(rec.kinds.lock().expect("lock").is_empty());
+}
+
+#[test]
+fn the_plan_record_and_the_grant_record_name_each_other() {
+    let d = dir();
+    let env = store(&d);
+    let p = plan_prepare(&env, PLAN, &grants(), None, NOW).expect("prepared");
+    let rec = Rec::default();
+    let e = plan_confirm(&env, &p.confirmation.id, &grants(), NOW + 1, &rec).expect("granted");
+    let events = rec.events.lock().expect("lock").clone();
+    assert_eq!(events.len(), 2);
+    let sha = p.plan.plan_sha256.as_str();
+    let envelope_uri = format!("hic:envelope:{}", e.id);
+    let (plan, grant) = (&events[0], &events[1]);
+    assert_eq!(plan.kind, "hic.decision");
+    assert!(
+        plan.evidence.iter().any(|x| x.uri == envelope_uri),
+        "the plan record names its envelope: {:?}",
+        plan.evidence
+    );
+    assert!(plan
+        .evidence
+        .iter()
+        .any(|x| x.kind == PLAN_EVIDENCE_KIND && x.digest.as_deref() == Some(sha)));
+    assert_eq!(grant.kind, "hic.envelope_granted");
+    assert!(grant.subject.contains(&e.id), "{}", grant.subject);
+    assert!(
+        grant
+            .evidence
+            .iter()
+            .any(|x| x.kind == PLAN_EVIDENCE_KIND && x.digest.as_deref() == Some(sha)),
+        "the grant record names the plan: {:?}",
+        grant.evidence
+    );
+}
+
+#[test]
+fn a_plan_whose_grant_record_fails_is_recorded_as_not_granted() {
+    let d = dir();
+    let env = store(&d);
+    let p = plan_prepare(&env, PLAN, &grants(), None, NOW).expect("prepared");
+    let rec = Rec {
+        fail_kind: Some("hic.envelope_granted"),
+        ..Rec::default()
+    };
+    assert!(plan_confirm(&env, &p.confirmation.id, &grants(), NOW + 1, &rec).is_err());
+    assert!(env.list(NOW + 2).expect("list").is_empty());
+    let events = rec.events.lock().expect("lock").clone();
+    assert_eq!(events.len(), 2, "the plan, then that it was not granted");
+    assert_eq!(events[0].outcome, None);
+    assert_eq!(events[1].kind, "hic.decision");
+    assert_eq!(events[1].outcome.as_deref(), Some("failed"));
+    assert_eq!(events[1].evidence, events[0].evidence);
 }
 
 #[test]
 fn the_plan_record_passes_the_outbox_checks() {
-    let ev = plan_record(&"g".repeat(400), &format!("0x{}", "ab".repeat(32)));
+    let sha = format!("0x{}", "ab".repeat(32));
+    let ev = plan_record(&"g".repeat(400), &sha, "env-0123");
     crate::hic_records::validate(&ev).expect("valid");
     assert!(ev.subject.len() <= 300);
+    let not = plan_not_granted(&ev, "the grants changed");
+    crate::hic_records::validate(&not).expect("valid");
+    assert_eq!(not.outcome.as_deref(), Some("failed"));
 }
 
 #[test]
@@ -495,4 +592,24 @@ fn the_plan_view_is_camel_case_and_hides_the_raw_terms() {
     let v = serde_json::to_value(&p).expect("json");
     assert!(v.get("stillAsks").is_some() && v.get("planSha256").is_some());
     assert!(v.get("terms").is_none());
+}
+
+#[test]
+fn a_plan_id_whose_terms_turn_the_faucet_on_is_refused_and_records_nothing() {
+    let d = dir();
+    let env = store(&d);
+    let plan = compile_plan(PLAN, &grants(), None, NOW).expect("plan");
+    let mut terms = plan.terms.clone();
+    terms.faucet = true;
+    terms.action_classes.push("FaucetRequest".into());
+    let bind = PlanBinding {
+        goal: plan.goal.clone(),
+        sha: plan.plan_sha256.clone(),
+    };
+    let c = grant_prepare_plan(&env, &terms, &grants(), bind, NOW).expect("prepared");
+    let rec = Rec::default();
+    let e = plan_confirm(&env, &c.id, &grants(), NOW + 1, &rec).expect_err("faucet");
+    assert!(e.contains("spending"), "{e}");
+    assert!(rec.kinds.lock().expect("lock").is_empty());
+    assert!(env.list(NOW + 2).expect("list").is_empty());
 }
