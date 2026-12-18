@@ -92,6 +92,8 @@ export interface HicEnvelopeView {
   modelSpentMicroUsd: number;
   faucet: boolean;
   grantedAtMs: number;
+  /** The untrusted-content rule sealed with the envelope (0.6.3 #1889); absent is strict. */
+  taint?: "local_undoable" | "local_undoable_shell_unsandboxed" | "waived";
 }
 
 /** `hic_envelope_grant_prepare`: what the grant changes and its one-shot id; confirm before

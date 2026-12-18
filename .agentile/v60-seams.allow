@@ -52,6 +52,15 @@ l0-wp03 src-tauri/src/model_delete_tests.rs
 l0-wp03 src-tauri/src/store_catalog_tests.rs
 l0-wp03 src/fl/datasetBridge.test.ts
 
+# 0.6.3 #1889: mode envelope taint rule sealed with the envelope. Keyed to #1912 (no-lane branch).
+pr-1912 src-tauri/src/lanes/l2/autonomy_modes.rs
+pr-1912 src-tauri/src/lanes/l2/autonomy_modes_tests.rs
+pr-1912 src-tauri/src/lanes/l2/envelope_faucet.rs
+pr-1912 src-tauri/src/lanes/l2/envelope_ipc.rs
+pr-1912 src-tauri/src/lanes/l2/hic/envelope_store.rs
+pr-1912 src-tauri/src/lanes/l2/hic/envelope_store_tests.rs
+pr-1912 src/agent/hic.ts
+
 # L0-WP07c store action extraction, turn engine (lanes/L0_INTEGRATION_SEAMS.md 5, L0-WP07): the L1
 # source tripwire that reads store.ts for an in-app local tool loop also reads actions/l1/turn.ts,
 # where the turn engine moved, so the moved code stays inside it. Test-only edit.

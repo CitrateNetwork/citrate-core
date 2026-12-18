@@ -35,7 +35,7 @@
 #![cfg_attr(not(test), allow(dead_code))]
 
 use crate::faucet::{self, DecisionSink, FaucetStore};
-use crate::lanes::l2::hic::envelope::{EnvelopeTerms, GrantedRoot};
+use crate::lanes::l2::hic::envelope::{EnvelopeTerms, GrantedRoot, TaintRule};
 use crate::lanes::l2::hic::envelope_store::{EnvelopeStore, StoredEnvelope};
 use crate::lanes::l2::hic::store::ChangeRecorder;
 
@@ -53,6 +53,32 @@ pub(crate) struct FaucetLink<'a> {
 pub(crate) fn grant_envelope(
     envelopes: &EnvelopeStore,
     terms: &EnvelopeTerms,
+    session: Option<&str>,
+    grants: &[GrantedRoot],
+    model_daily_cap_micros: u64,
+    now_ms: u64,
+    rec: &dyn ChangeRecorder,
+    faucet: Option<FaucetLink<'_>>,
+) -> Result<StoredEnvelope, String> {
+    grant_envelope_with_taint(
+        envelopes,
+        terms,
+        TaintRule::Strict,
+        session,
+        grants,
+        model_daily_cap_micros,
+        now_ms,
+        rec,
+        faucet,
+    )
+}
+
+/// [`grant_envelope`] with the untrusted-content rule Core's mode code compiled (#1889).
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn grant_envelope_with_taint(
+    envelopes: &EnvelopeStore,
+    terms: &EnvelopeTerms,
+    taint: TaintRule,
     session: Option<&str>,
     grants: &[GrantedRoot],
     model_daily_cap_micros: u64,
@@ -82,7 +108,17 @@ pub(crate) fn grant_envelope(
             turned_on = Some(link);
         }
     }
-    match envelopes.grant(terms, session, grants, model_daily_cap_micros, now_ms, rec) {
+    let id = crate::lanes::l2::hic::envelope_store::new_envelope_id();
+    match envelopes.grant_with_taint(
+        &id,
+        terms,
+        taint,
+        session,
+        grants,
+        model_daily_cap_micros,
+        now_ms,
+        rec,
+    ) {
         Ok(e) => Ok(e),
         Err(e) => {
             let Some(link) = turned_on else {
