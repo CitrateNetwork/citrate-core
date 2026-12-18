@@ -36,7 +36,14 @@ param(
     [int]$PeerTimeout = 420,
     [int]$QuitTimeout = 90,
     # The memory daemon starts after the first-run knowledge import finishes.
-    [int]$MemoryTimeout = 1800
+    [int]$MemoryTimeout = 1800,
+    # core #1764/#1766: local inference from the INSTALLED package. With -LlamaLoadScript, every
+    # bundled llama-server tier loads -LlamaModel (digest -LlamaModelSha256) and serves a completion,
+    # and the portable tier serves an embedding from the installed BGE GGUF (-BgeSha256).
+    [string]$LlamaLoadScript = '',
+    [string]$LlamaModel = '',
+    [string]$LlamaModelSha256 = '',
+    [string]$BgeSha256 = ''
 )
 
 $ErrorActionPreference = 'Stop'
@@ -105,6 +112,20 @@ function Listing([string]$dir, [string]$file) {
             ForEach-Object { "{0,14}  {1}" -f $(if ($_.PSIsContainer) { '<dir>' } else { $_.Length }), $_.FullName.Substring($dir.Length) } |
             Out-File (Join-Path $Evidence $file) -Encoding utf8
     } else { "absent: $dir" | Out-File (Join-Path $Evidence $file) -Encoding utf8 }
+}
+# core #779: a screenshot of the whole desktop (the app's own window, whatever it shows), as evidence
+# only; a failure here is logged, never a check.
+function Shot([string]$name) {
+    try {
+        Add-Type -AssemblyName System.Windows.Forms, System.Drawing
+        $b = [System.Windows.Forms.SystemInformation]::VirtualScreen
+        $bmp = New-Object System.Drawing.Bitmap $b.Width, $b.Height
+        $g = [System.Drawing.Graphics]::FromImage($bmp)
+        $g.CopyFromScreen($b.Left, $b.Top, 0, 0, $bmp.Size)
+        $bmp.Save((Join-Path $Evidence "screen-$name.png"), [System.Drawing.Imaging.ImageFormat]::Png)
+        $g.Dispose(); $bmp.Dispose()
+        Say "screenshot screen-$name.png ($($b.Width)x$($b.Height))"
+    } catch { Say "screenshot $name not taken: $($_.Exception.Message)" }
 }
 function Save-Logs([string]$tag) {
     $dst = Join-Path $Evidence "logs-$tag"
@@ -197,6 +218,7 @@ try {
     }
     Check 'app runs' (-not $app.HasExited) $(if ($app.HasExited) { "exited with $($app.ExitCode)" } else { "pid $($app.Id) running" }) -Req
     Check 'node sidecar started' ([bool]$node) $(if ($node) { "citrate.exe pid $($node.ProcessId) after $([int]($LaunchTimeout - ($deadline - (Get-Date)).TotalSeconds))s" } else { "no citrate.exe under the install dir after ${LaunchTimeout}s" }) -Req
+    if ($node) { Start-Sleep -Seconds 30; Shot 'first-run' }
 
     # ── 3. local RPC: chain, genesis, fingerprint ─────────────────────────────────────────────────
     $ident = $null
@@ -277,6 +299,7 @@ try {
     Say "running under the install dir: $($Facts.processes -join '; ')"
     Get-NetTCPConnection -State Listen -ErrorAction SilentlyContinue | Where-Object { $_.OwningProcess -in @($running | ForEach-Object ProcessId) } |
         ForEach-Object { "{0}:{1} pid {2}" -f $_.LocalAddress, $_.LocalPort, $_.OwningProcess } | Out-File (Join-Path $Evidence 'listeners.txt') -Encoding utf8
+    Shot 'running'
     Save-Logs 'running'
 
     # ── 5. quit ──────────────────────────────────────────────────────────────────────────────────
@@ -308,6 +331,35 @@ try {
         Check 'same consensus as the base rev (recomputed fingerprint)' $fpOk "scripts/ci/consensus-fingerprint.py --base-sha $($BaseRev.Substring(0,12)) --want ${WantFingerprint}: $(($fpOut -replace '\s+', ' ').Trim())" -Req
     } else {
         Check 'same consensus as the base rev (recomputed fingerprint)' $false "no rendered node.toml under %APPDATA%\$AppId, so consensus --json could not run" -Req
+    }
+
+    # ── 5b. local inference from the installed package (core #1764, #1766) ───────────────────────
+    if ($LlamaLoadScript) {
+        $llamaDir = Join-Path $InstallDir 'llama'
+        $tiers = @(Get-ChildItem $llamaDir -File -Filter 'llama-server*.exe' -ErrorAction SilentlyContinue | Sort-Object Name)
+        Check 'installed llama-server tiers' ($tiers.Count -ge 1 -and ($tiers.Name -contains 'llama-server.exe')) "in ${llamaDir}: $(if ($tiers) { $tiers.Name -join ', ' } else { 'none' })" -Req
+        $dlls = @(Get-ChildItem $llamaDir -File -Filter '*.dll' -ErrorAction SilentlyContinue)
+        Check 'installed llama runtime has no companion DLL' ($dlls.Count -eq 0) "DLLs in llama\: $(if ($dlls) { $dlls.Name -join ', ' } else { 'none' })" -Req
+        $loadDir = Join-Path $Evidence 'llama-load'
+        $port = 18089
+        foreach ($t in $tiers) {
+            $label = "installed-$($t.BaseName)-completion"
+            & pwsh -NoProfile -File $LlamaLoadScript -Server $t.FullName -Model $LlamaModel -Sha256 $LlamaModelSha256 -Label $label -LogDir $loadDir -Port $port -ReadyTimeoutSec 600 *>&1 | ForEach-Object { Say "  $_" }
+            $ok = ($LASTEXITCODE -eq 0)
+            $j = Join-Path $loadDir "llama-load-$label.json"
+            $detail = if (Test-Path $j) { (Get-Content $j -Raw | ConvertFrom-Json).detail } else { 'no result file' }
+            Check "installed $($t.Name) loads a GGUF and serves a completion" $ok $detail -Req
+            $port++
+        }
+        $bge = Join-Path $InstallDir 'models\bge-base-en-v1.5-gguf\bge-base-en-v1.5-f16.gguf'
+        if ($BgeSha256) {
+            $label = 'installed-llama-server-embedding'
+            & pwsh -NoProfile -File $LlamaLoadScript -Server (Join-Path $llamaDir 'llama-server.exe') -Model $bge -Sha256 $BgeSha256 -Label $label -LogDir $loadDir -Port $port -ReadyTimeoutSec 600 -Embedding *>&1 | ForEach-Object { Say "  $_" }
+            $ok = ($LASTEXITCODE -eq 0)
+            $j = Join-Path $loadDir "llama-load-$label.json"
+            $detail = if (Test-Path $j) { (Get-Content $j -Raw | ConvertFrom-Json).detail } else { 'no result file' }
+            Check 'installed llama-server.exe serves an embedding from the bundled BGE GGUF' $ok $detail -Req
+        }
     }
 
     # ── 6. uninstall ─────────────────────────────────────────────────────────────────────────────
