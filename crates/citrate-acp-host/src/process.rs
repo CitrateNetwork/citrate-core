@@ -129,6 +129,14 @@ pub(crate) fn spawn(
         use std::os::unix::process::CommandExt as _;
         cmd.process_group(0);
     }
+    // Core #1917: Citrate Core is a Windows-subsystem app, so a console agent (codex, goose) would
+    // get a new, visible console window. stdio stays piped to the host.
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt as _;
+        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+        cmd.creation_flags(CREATE_NO_WINDOW);
+    }
     let mut cmd = tokio::process::Command::from(cmd);
     cmd.stdin(std::process::Stdio::piped())
         .stdout(std::process::Stdio::piped())
