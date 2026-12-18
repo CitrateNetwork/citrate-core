@@ -613,3 +613,43 @@ fn a_plan_id_whose_terms_turn_the_faucet_on_is_refused_and_records_nothing() {
     assert!(rec.kinds.lock().expect("lock").is_empty());
     assert!(env.list(NOW + 2).expect("list").is_empty());
 }
+
+// --- 0.6.3 #1889: each mode's untrusted-content rule (owner D2) is sealed with its envelope. ---
+
+#[test]
+fn each_mode_envelope_keeps_its_untrusted_content_rule_and_a_card_grant_stays_strict() {
+    use crate::lanes::l2::hic::envelope::TaintRule;
+    use crate::lanes::l2::hic::envelope_store::StoredTaint;
+    let d = dir();
+    let env = store(&d);
+    let rec = Rec::default();
+    // "Auto for safe actions": local undoable effects, commands only in Core's sandbox.
+    let s = safe_prepare(&env, &grants(), 2, NOW).expect("prepared");
+    let e = grant_confirm(&env, &s.confirmation.id, &grants(), 0, NOW + 1, &rec, None)
+        .expect("granted");
+    assert_eq!(e.taint, StoredTaint::LocalUndoable);
+    assert_eq!(
+        env.envelope_for("any", NOW + 2).expect("live").taint,
+        TaintRule::LocalUndoable {
+            shell_unsandboxed: false
+        }
+    );
+    // "Approve the plan": waived for what the plan covers.
+    let p = plan_prepare(&env, PLAN, &grants(), None, NOW + 3).expect("prepared");
+    let e = plan_confirm(&env, &p.confirmation.id, &grants(), NOW + 4, &rec).expect("granted");
+    assert_eq!(e.taint, StoredTaint::Waived);
+    assert_eq!(
+        env.envelope_for("any", NOW + 5).expect("live").taint,
+        TaintRule::Waived
+    );
+    // The envelope card's terms (the webview's) never carry a rule: strict.
+    let t = safe_terms(&grants(), 2, NOW + 6).expect("terms");
+    let c = crate::lanes::l2::envelope_ipc::grant_prepare(&env, &t, None, &grants(), 0, NOW + 6)
+        .expect("prepared");
+    let e = grant_confirm(&env, &c.id, &grants(), 0, NOW + 7, &rec, None).expect("granted");
+    assert_eq!(e.taint, StoredTaint::Strict);
+    assert_eq!(
+        env.envelope_for("any", NOW + 8).expect("live").taint,
+        TaintRule::Strict
+    );
+}
