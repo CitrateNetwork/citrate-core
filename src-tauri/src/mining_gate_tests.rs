@@ -376,3 +376,16 @@ fn gather_without_a_coinbase_reads_no_eligibility() {
     let ev = gather(&public, &public, None, NOW);
     assert_eq!(ev.producer_eligible, None);
 }
+
+/// Mutants on #1914 (pre-existing boundaries): a tip exactly MAX_TIP_AGE_SECS old and exactly
+/// MIN_PEERS peers still pass; gather keeps the clock it was given.
+#[test]
+fn the_age_and_peer_limits_are_inclusive_and_gather_keeps_the_clock() {
+    let at_age = MiningEvidence { network_tip: Some(tip(1_002, FLEET_A, MAX_TIP_AGE_SECS)), ..healthy() };
+    assert_eq!(evaluate(&at_age), Ok(()));
+    let at_peers = MiningEvidence { local_peers: Some(MIN_PEERS), ..healthy() };
+    assert_eq!(evaluate(&at_peers), Ok(()));
+    let public = FakeChain::new(2_000, rotating, 0).with_bond(Bond::Bonded);
+    let local = FakeChain::new(1_995, rotating, 3);
+    assert_eq!(gather(&local, &public, Some(ME.into()), NOW).now_secs, NOW);
+}
