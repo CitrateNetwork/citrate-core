@@ -23,6 +23,7 @@ import type {
   SettableHicLevel,
 } from "../../agent/hic";
 import type { HicPlanPrepared, HicSafePrepared } from "../../agent/modes/autonomyModes";
+import type { FullAutonomyConfirmation, FullAutonomyRequest, FullAutonomyStopped, FullAutonomyView } from "../../agent/modes/fullAutonomy";
 
 export interface HicDomain {
   /** L2-WP04. Data source: `hic_level_get` over `<app data>/agent/hic-levels.json`. A session's
@@ -67,6 +68,18 @@ export interface HicDomain {
   /** 0.6.3 AI-5. `hic_mode_plan_confirm`: the plan is recorded (its sha256 in core's HIC outbox),
    *  then its envelope granted; a plan whose record fails grants nothing. */
   modePlanConfirm(id: string): Promise<HicEnvelopeView>;
+  /** 0.6.3 AI-7. Data source: `full_autonomy_status`, core's in-memory activation checked against
+   *  the sealed `<app data>/agent/runtime-profiles.json` (an ended one is recorded and reported). */
+  fullAutonomyStatus(): Promise<FullAutonomyView>;
+  /** 0.6.3 AI-7. `full_autonomy_prepare`: the typed phrase, 1 to 8 hours, agents with a signed
+   *  profile; what changes and a one-shot id valid for 120 s. Nothing changes. */
+  fullAutonomyPrepare(request: FullAutonomyRequest): Promise<FullAutonomyConfirmation>;
+  /** 0.6.3 AI-7. `full_autonomy_confirm`: profiles read again, recorded, then on. */
+  fullAutonomyConfirm(id: string): Promise<FullAutonomyView>;
+  /** 0.6.3 AI-7. `full_autonomy_discard`: Cancel; nothing changes. */
+  fullAutonomyDiscard(id: string): Promise<void>;
+  /** 0.6.3 AI-7. `full_autonomy_stop`: off at once, never refused. */
+  fullAutonomyStop(): Promise<FullAutonomyStopped>;
   /** L2-WP07 part 2. Data source: `hic_shell_auto_decide`, which reads the hold from the sidecar's
    *  `GET /sessions/:id/shell/pending` itself and answers it through the HIC engine. The webview
    *  sends no argv and no allow; anything but `allowed` / `declined` means the member decides. */

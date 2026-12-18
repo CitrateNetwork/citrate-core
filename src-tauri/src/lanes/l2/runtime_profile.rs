@@ -1158,27 +1158,16 @@ fn profile_event(
 
 /// Envelope ids compiled from a runtime profile start with this.
 pub const PROFILE_ENVELOPE_PREFIX: &str = "profile-";
-/// Operations one session may run under its profile before every effect asks again.
-pub const SESSION_MAX_OPS: u32 = 10_000;
 
-/// The per-session envelope a signed "Auto for safe actions" profile gives an ACP session of its
-/// runtime, or `None` (ask each time). Scope: Codex the session's worktree (no worktree, no
-/// envelope); goose and Hermes the profile's folders. Classes: file writes everywhere; local git
-/// for Codex and Hermes; commands only for goose with "any command in its folder" (Codex asks
-/// for a command only to leave its own sandbox, so that ask stays with the member; owner D14 for
-/// goose). Never a delete, a push, an install, the network, a connector write or anything the
-/// engine keeps from envelopes. The member's still-asks classes are taken out. Taint (D2): these
-/// undoable local effects keep running after untrusted content; goose's commands too (D14).
-pub fn session_envelope(
+/// The folders a signed "Auto for safe actions" profile reaches now, or `None`: Codex the
+/// session's worktree (no worktree, nothing); goose and Hermes the signed folders still inside an
+/// active write grant. `None` too for "Ask each time", a revoked version, or terms this build
+/// would not sign. Full autonomy (AI-7) reaches exactly these folders and never more.
+pub fn profile_roots(
     v: &ProfileVersion,
-    session_id: &str,
     worktree: Option<&Path>,
     grants: &[GrantedRoot],
-    ops_used: u32,
-    started_ms: u64,
-) -> Option<super::hic::envelope::Envelope> {
-    use super::hic::action::ActionClass as C;
-    use super::hic::envelope::{Envelope, TaintRule, MAX_ENVELOPE_MS};
+) -> Option<Vec<PathBuf>> {
     let t = &v.terms;
     // Review of #1878: the loaded terms are checked again against what this build would sign.
     if t.mode != ProfileMode::AutoSafe || v.revoked_at_ms.is_some() || validate_shape(t).is_err() {
@@ -1204,6 +1193,31 @@ pub fn session_envelope(
     if roots.is_empty() || roots.iter().any(|r| !is_clean_absolute(r)) {
         return None;
     }
+    Some(roots)
+}
+/// Operations one session may run under its profile before every effect asks again.
+pub const SESSION_MAX_OPS: u32 = 10_000;
+
+/// The per-session envelope a signed "Auto for safe actions" profile gives an ACP session of its
+/// runtime, or `None` (ask each time). Scope: Codex the session's worktree (no worktree, no
+/// envelope); goose and Hermes the profile's folders. Classes: file writes everywhere; local git
+/// for Codex and Hermes; commands only for goose with "any command in its folder" (Codex asks
+/// for a command only to leave its own sandbox, so that ask stays with the member; owner D14 for
+/// goose). Never a delete, a push, an install, the network, a connector write or anything the
+/// engine keeps from envelopes. The member's still-asks classes are taken out. Taint (D2): these
+/// undoable local effects keep running after untrusted content; goose's commands too (D14).
+pub fn session_envelope(
+    v: &ProfileVersion,
+    session_id: &str,
+    worktree: Option<&Path>,
+    grants: &[GrantedRoot],
+    ops_used: u32,
+    started_ms: u64,
+) -> Option<super::hic::envelope::Envelope> {
+    use super::hic::action::ActionClass as C;
+    use super::hic::envelope::{Envelope, TaintRule, MAX_ENVELOPE_MS};
+    let t = &v.terms;
+    let roots = profile_roots(v, worktree, grants)?;
     let goose = t.runtime_id == "goose";
     let mut classes = vec![C::FsWrite];
     if !goose {
@@ -1269,6 +1283,8 @@ pub struct ProfileSource {
     pub grants: Box<dyn Fn(u64) -> Result<Vec<GrantedRoot>, String> + Send + Sync>,
     /// When each profile envelope was first used (ms), for its 24 h ceiling.
     pub started: Mutex<std::collections::HashMap<String, u64>>,
+    /// Full autonomy (0.6.3 AI-7), laid over a signed profile only, never wider than its folders.
+    pub full: Arc<super::full_autonomy::FullAutonomy>,
 }
 
 impl ProfileSource {
@@ -1286,7 +1302,15 @@ impl ProfileSource {
             used: Mutex::default(),
             grants: Box::new(|_| Err("no folder grants are read here".into())),
             started: Mutex::default(),
+            full: super::full_autonomy::global(),
         }
+    }
+
+    /// Reads Full autonomy from `full` instead of the app's one (tests).
+    #[cfg(test)]
+    pub fn with_full_autonomy(mut self, full: Arc<super::full_autonomy::FullAutonomy>) -> Self {
+        self.full = full;
+        self
     }
 
     /// Reads the member's active write grants with `grants` (none are read by default, so a
@@ -1346,6 +1370,22 @@ impl super::hic::engine::PolicySource for ProfileSource {
             _ => Vec::new(),
         };
         let wt = p.worktree.as_deref();
+        // 0.6.3 AI-7: Full autonomy for this runtime, bound to this exact signed version, in the
+        // profile's own folders. A revoked or changed profile gives none (`envelope_for`).
+        if let Some(roots) = profile_roots(&v, wt, &grants) {
+            let full = |used| {
+                self.full
+                    .envelope_for(&v, session_id, roots.clone(), false, used, now_ms)
+            };
+            if let Some(probe) = full(0) {
+                let used = self.used().get(&probe.id).copied().unwrap_or(0);
+                if let Some(env) = full(used) {
+                    p.level = LevelRead::Set(HicLevel::Envelope);
+                    p.envelope = Some(env);
+                    return p;
+                }
+            }
+        }
         let Some(probe) = session_envelope(&v, session_id, wt, &grants, 0, now_ms) else {
             return p;
         };
@@ -1372,6 +1412,11 @@ impl super::hic::engine::PolicySource for ProfileSource {
     ) -> Result<u32, String> {
         if !envelope_id.starts_with(PROFILE_ENVELOPE_PREFIX) {
             return self.inner.consume_envelope(req, envelope_id, caps, now_ms);
+        }
+        // AI-7: a Full autonomy envelope is used only while that same activation is on, and a
+        // push or pull request through a connected app still asks (D12).
+        if envelope_id.starts_with(super::full_autonomy::FULL_ENVELOPE_PREFIX) {
+            self.full.check_use(req, envelope_id, now_ms)?;
         }
         let mut used = self.used();
         let n = used.entry(envelope_id.to_string()).or_insert(0);
@@ -1655,14 +1700,22 @@ pub async fn runtime_profile_confirm(
 ) -> Result<ProfileVersion, String> {
     crate::blocking::off_main(move || {
         let now = crate::hic_records::now_ms();
-        confirm(
+        let v = confirm(
             &store_for_app(&app)?,
             &id,
             &grants_for_app(&app, now)?,
             &signer_for_app(&app),
             now,
             &AppRecorder(app.clone()),
-        )
+        )?;
+        // 0.6.3 AI-7: Full autonomy is bound to the version it was turned on with; a new version
+        // ends it for this runtime at once (turning it on again binds the new one).
+        let _ = super::full_autonomy::end_for_profile_change(
+            &app,
+            &v.terms.runtime_id,
+            "Its profile was signed again; turn Full autonomy on again to use the new settings.",
+        );
+        Ok(v)
     })
     .await
 }
@@ -1691,12 +1744,23 @@ pub async fn runtime_profile_revoke(
         if !valid_runtime_id(&runtime_id) {
             return Err("not a runtime id".into());
         }
-        store_for_app(&app)?.revoke(
+        let out = store_for_app(&app)?.revoke(
             &runtime_id,
             &signer_for_app(&app),
             crate::hic_records::now_ms(),
             &AppRecorder(app.clone()),
-        )
+        );
+        // 0.6.3 AI-7 (review requirement): a revoked profile ends Full autonomy for that runtime
+        // at once, whatever the revoke's own record did. The engine already gives no envelope.
+        let ended = super::full_autonomy::end_for_profile_change(
+            &app,
+            &runtime_id,
+            "Its profile was revoked, so it asks you each time again.",
+        );
+        match out {
+            Ok(None) => Ok(ended),
+            other => other,
+        }
     })
     .await
 }

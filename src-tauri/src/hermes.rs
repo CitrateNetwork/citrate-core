@@ -2834,6 +2834,9 @@ pub async fn hermes_session_open_unattended(
         }
     })
     .await
+    // 0.6.3 AI-7 (D5): a daemon run's session is marked in Core, so Full autonomy never covers
+    // it whatever the webview wires.
+    .inspect(|id| crate::lanes::l2::full_autonomy::mark_unattended(id))
 }
 
 /// **hermes_session_close** — close a sidecar session (a finished daemon run).

@@ -78,6 +78,30 @@ pr-1913 src-tauri/src/lanes/l2/hic/envelope_store_tests.rs
 l0-wp04 src/shell/actions/l3/characterization/lifecycle.characterization.test.ts
 l0-wp04 src-tauri/src/hermes_setup_tests.rs
 
+# 0.6.3 AI-7: Full autonomy inside each runtime's signed profile. Keyed to #1904 (no-lane branch).
+pr-1904 src-tauri/permissions/l2-commands.toml
+pr-1904 src-tauri/src/commands/l2.rs
+pr-1904 src-tauri/src/lanes/l2/autonomy_modes.rs
+pr-1904 src-tauri/src/lanes/l2/full_autonomy.rs
+pr-1904 src-tauri/src/lanes/l2/full_autonomy_tests.rs
+pr-1904 src-tauri/src/lanes/l2/hic/shell_auto.rs
+pr-1904 src-tauri/src/lanes/l2/mod.rs
+pr-1904 src-tauri/src/lanes/l2/runtime_profile.rs
+pr-1904 src/agent/modes/FullAutonomyPanel.tsx
+pr-1904 src/agent/modes/fullAutonomy.test.tsx
+pr-1904 src/agent/modes/fullAutonomy.ts
+pr-1904 src/bridge/lanes/l2.ts
+pr-1904 src/bridge/sim/l2.ts
+pr-1904 src/bridge/tauri/l2.ts
+pr-1904 src/shell/FullAutonomyBanner.tsx
+pr-1904 src/shell/ShellHeader.tsx
+pr-1904 src/surfaces/hermes/HermesControls.tsx
+pr-1904 src-tauri/src/hermes.rs
+pr-1904 src-tauri/src/lanes/l1/acp_permission.rs
+pr-1904 src-tauri/src/lanes/l1/acp_permission_tests.rs
+pr-1904 src-tauri/src/lanes/l2/hic/auto_decider.rs
+pr-1904 src-tauri/src/lanes/l2/hic/auto_decider_tests.rs
+
 # L0-WP10a dependency intake (lanes/L0_INTEGRATION_SEAMS.md 5, L0-WP10): the ACP SDK
 # (agent-client-protocol =5.6.1) hard-requires serde_json's preserve_order, which cargo unifies
 # across the app. Hashed or compared JSON moves to sorted-key text
