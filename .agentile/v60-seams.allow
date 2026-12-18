@@ -865,3 +865,4 @@ pr-1882 src/notify/hermesCardsSource.test.ts
 pr-1882 src/notify/inboxSlice.ts
 pr-1882 src/notify/sources/hermesCards.ts
 pr-1882 src/notify/sources/index.ts
+pr-1882 src/notify/trainTogetherSource.test.ts
