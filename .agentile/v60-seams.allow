@@ -452,6 +452,8 @@ l0-wp10r scripts/ci/lq/repro-expect.json
 # agent_auth_lock_tests::hermes_runs_over_acp_from_the_bundle_at_the_shipped_sidecar_commit holds it to
 # release/components.json, so the re-pin to agent-runtime e8008c36 moves it in the same PR.
 l0-wp10r release/agents.lock.json
+# 0.6.3 (2026-12-18, lane RELEASE-063): the same hermes row moves with the re-pin to agent-runtime ca91fb3a.
+l0-wp10s release/agents.lock.json
 
 # L0-WP10n: L7-WP12 (#1287, PQ pairing session) carried as an L0 seam with the K6 wallet-key row
 # (kit/src/wallet_tests.rs, L0's): fleet_pairing.rs .sign( 2 -> 3 must land with the third call.
