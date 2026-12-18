@@ -314,6 +314,17 @@ a8756be8e8db59104c000c43c60ad31519d574e8a32666198d75c2c1346804e9  hermes-aarch64
 # Owner-approved upload (new names only), verified by download. Smoke run owed (smoke=false).
 f278d5bfc6e936a23576ededba672757494ea941d3ca32026d72136ecc62c15f  hermes-x86_64-pc-windows-msvc-e8008c363916
 c40278690931c47a8ba0e45426ef7c179e8fcb29555fbfee55f9089a2badfe75  hermes-x86_64-pc-windows-msvc-e8008c363916.PROVENANCE.txt
+# 2026-12-18 (0.6.3, lane RELEASE-063): hermes-sidecar moves to CitrateNetwork/citrate-agent-runtime ca91fb3a (main after #165
+# opt-in local git-branch rule, #168 shell runner cancel, #166 held calls park and wait for the member; no Cargo change since
+# e8008c36). Built and fingerprinted on GitHub-hosted runners by sidecar-pins.yml run 50241515022 (workflow_dispatch on main
+# ede3ca63): macos-15 (macos15/20261215.0602.1, Xcode 16.4), ubuntu-22.04 (glibc 2.35) and ubuntu-24.04-arm; rustc 1.98.1, --locked,
+# two clean builds with the same sha256 per target. x86_64 uses the digest-suffixed name (core #1541 scheme).
+fe4d5a02b074f5f2ab77b8be70f29bf228146e609d64b88ff73d80608cc074c9  hermes-aarch64-apple-darwin-ca91fb3a0681
+5012a80a5223304db4f7dce84d0dfb2f706a01168af8ebc86828656774e9a269  hermes-aarch64-apple-darwin-ca91fb3a0681.PROVENANCE.txt
+c548589a323f3021c74e33899b31155316cb6600058ab9fb858ed5d29bd2f609  hermes-x86_64-unknown-linux-gnu-ca91fb3a0681-sha256-c548589a323f3021c74e33899b31155316cb6600058ab9fb858ed5d29bd2f609
+410aa2a5d05fd53b28fd861dc0daec07826feaca374485656582debeea0c5933  hermes-x86_64-unknown-linux-gnu-ca91fb3a0681-sha256-c548589a323f3021c74e33899b31155316cb6600058ab9fb858ed5d29bd2f609.PROVENANCE.txt
+7b5234e89747756562f4eda5e408d19f3a1643a10992554d556e9d0a125c1ad6  hermes-aarch64-unknown-linux-gnu-ca91fb3a0681
+f7c63b851fb047120f89c034abcdb725c81d47784c1be2f407e9d8794d6f5a79  hermes-aarch64-unknown-linux-gnu-ca91fb3a0681.PROVENANCE.txt
 # 2026-12-07 (L0-WP18e): node-agent moves to CitrateNetwork/citrate-node-agent 5f08a58a (P-TLS hybrid X25519MLKEM768 first, node-agent #17, plus serde_json 1.0.157 RUSTSEC-2026-0649/0650 #18; also #15 r1007 root address book, #16 fail-closed bid pricing). Built and fingerprinted on GitHub-hosted
 # runners by .github/workflows/sidecar-pins.yml run 47806282901: macOS on macos-15, Linux x86_64 on ubuntu-22.04, Linux aarch64 on
 # ubuntu-24.04-arm; rustc 1.96.0, --locked, two clean builds with the same bytes each; each PROVENANCE record is pinned next
