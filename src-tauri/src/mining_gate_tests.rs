@@ -22,6 +22,7 @@ fn healthy() -> MiningEvidence {
         network_tip: Some(tip(1_002, FLEET_A, 3)),
         branch_check: Some((992, Some("0xabc".into()), Some("0xABC".into()))),
         recent_miners: vec![FLEET_A.into(), FLEET_B.into(), FLEET_A.into()],
+        producer_eligible: Some(true),
         now_secs: NOW,
     }
 }
@@ -111,6 +112,16 @@ fn producer_addresses_are_compared_case_insensitively() {
     assert_eq!(evaluate(&ev), Err(MiningHold::TooFewProducers { others: 1 }));
 }
 
+/// #1892 hardening: a node whose coinbase is neither bonded nor granted follows, however healthy
+/// the network is; an unread eligibility holds too (fail closed).
+#[test]
+fn a_coinbase_without_bond_or_grant_holds() {
+    let ev = MiningEvidence { producer_eligible: Some(false), ..healthy() };
+    assert_eq!(evaluate(&ev), Err(MiningHold::NotAProducer));
+    let unread = MiningEvidence { producer_eligible: None, ..healthy() };
+    assert_eq!(evaluate(&unread), Err(MiningHold::ProducerUnread));
+}
+
 #[test]
 fn every_hold_names_its_reason() {
     for (hold, needle) in [
@@ -119,6 +130,8 @@ fn every_hold_names_its_reason() {
         (MiningHold::OnAnotherBranch { height: 7 }, "block 7"),
         (MiningHold::TooFewPeers { peers: 1 }, "1 peer(s)"),
         (MiningHold::TooFewProducers { others: 1 }, "1 other producer(s)"),
+        (MiningHold::NotAProducer, "no validator bond or membership grant"),
+        (MiningHold::ProducerUnread, "could not be read"),
     ] {
         let text = hold.to_string();
         assert!(text.starts_with("Block production is off"), "{text}");
@@ -141,12 +154,85 @@ fn sample_heights_span_the_window_newest_first() {
 struct FakeChain {
     blocks: HashMap<u64, (String, String, u64)>,
     peers: u64,
+    /// What `eth_call`s read: who the coinbase is on chain.
+    bond: Bond,
+}
+
+/// The on-chain standing of the coinbase `ME`, as the eligibility reads see it.
+#[derive(Clone, Copy)]
+enum Bond {
+    /// No `eth_call` answers (the reads fail).
+    Unread,
+    /// `ME` has no code: a wallet, not a member's bond.
+    Wallet,
+    /// `ME` is `MEMBER`'s bond, with stake in the registry.
+    Bonded,
+    /// `ME` is `MEMBER`'s bond, carrying the grant, not yet bonded.
+    Granted,
+    /// `ME` is `MEMBER`'s bond, with neither.
+    Neither,
+    /// `ME` names `MEMBER`, whose bond is another address.
+    NotTheirBond,
+}
+
+const MEMBER: &str = "0x9858effd232b4033e47d90003d41ec34ecaeda94";
+const REQUIREMENT: u128 = 32_000_000_000_000_000_000_000;
+
+fn word_of(n: u128) -> String {
+    format!("0x{n:064x}")
+}
+
+fn address_word(a: &str) -> String {
+    format!("0x{:0>64}", a.trim_start_matches("0x"))
+}
+
+impl Bond {
+    /// The answer to one `eth_call`, by selector (the gate reads `member()`, then the member's grant).
+    fn answer(self, data: &str) -> std::result::Result<String, RpcError> {
+        use crate::grant_status as gs;
+        let sel = |s: [u8; 4]| format!("0x{}", hex::encode(s));
+        let is = |s: [u8; 4]| data.starts_with(&sel(s));
+        let (bonded, attributed, sbt, bond_of) = match self {
+            Bond::Unread => return Err(RpcError::Transport("eth_call refused".into())),
+            Bond::Wallet => return Ok("0x".into()),
+            Bond::Bonded => (REQUIREMENT, 0, 0, ME),
+            Bond::Granted => (0, REQUIREMENT, 1, ME),
+            Bond::Neither => (0, 0, 0, ME),
+            Bond::NotTheirBond => (REQUIREMENT, REQUIREMENT, 1, FLEET_B),
+        };
+        let pk = if bonded > 0 { 7 } else { 0 };
+        Ok(if is(gs::member_selector()) {
+            address_word(MEMBER)
+        } else if is(gs::bond_of_selector()) {
+            address_word(bond_of)
+        } else if is(gs::attributed_stake_selector()) || is(gs::attributed_principal_selector()) {
+            word_of(attributed)
+        } else if is(gs::sbt_balance_of_selector()) {
+            word_of(sbt)
+        } else if is(gs::unlock_block_selector()) {
+            word_of(300_000)
+        } else if is(gs::pubkey_of_staker_selector()) || is(gs::bond_pubkey_selector()) {
+            word_of(pk)
+        } else if is(gs::stake_of_selector()) {
+            word_of(bonded)
+        } else if is(gs::activated_selector()) {
+            word_of(u128::from(bonded > 0))
+        } else if is(gs::validator_stake_requirement_selector()) {
+            word_of(REQUIREMENT)
+        } else {
+            word_of(0) // isUnlocked, isKycVerified
+        })
+    }
 }
 
 impl FakeChain {
     fn new(head: u64, miner_of: impl Fn(u64) -> String, peers: u64) -> Self {
         let blocks = (1..=head).map(|n| (n, (format!("0x{n:064x}"), miner_of(n), NOW - (head - n) * 2))).collect();
-        FakeChain { blocks, peers }
+        FakeChain { blocks, peers, bond: Bond::Unread }
+    }
+    fn with_bond(mut self, bond: Bond) -> Self {
+        self.bond = bond;
+        self
     }
     fn head(&self) -> u64 {
         self.blocks.keys().copied().max().unwrap_or(0)
@@ -177,6 +263,14 @@ impl RpcTransport for FakeChain {
                     None => Value::Null,
                 }
             }
+            "eth_call" => {
+                let data = params
+                    .get(0)
+                    .and_then(|c| c.get("data"))
+                    .and_then(Value::as_str)
+                    .unwrap_or("");
+                json!(self.bond.answer(data)?)
+            }
             other => return Err(RpcError::Node(format!("unexpected method {other}"))),
         };
         Ok(json!({ "jsonrpc": "2.0", "id": 1, "result": result }))
@@ -196,13 +290,14 @@ fn rotating(n: u64) -> String {
 
 #[test]
 fn gather_reads_a_healthy_multi_producer_network_as_ready() {
-    let public = FakeChain::new(2_000, rotating, 0);
+    let public = FakeChain::new(2_000, rotating, 0).with_bond(Bond::Bonded);
     let local = FakeChain::new(1_995, rotating, 3);
     let ev = gather(&local, &public, Some(ME.into()), NOW);
     assert_eq!(ev.local_head, Some(1_995));
     assert_eq!(ev.network_tip.as_ref().map(|t| t.number), Some(2_000));
     assert_eq!(ev.branch_check.as_ref().map(|b| b.0), Some(1_995 - BRANCH_CHECK_DEPTH));
     assert_eq!(ev.recent_miners.len() as u64, PRODUCER_SAMPLES);
+    assert_eq!(ev.producer_eligible, Some(true));
     assert_eq!(evaluate(&ev), Ok(()));
 }
 
@@ -254,4 +349,30 @@ fn gather_holds_when_either_rpc_is_down() {
 fn gather_without_a_coinbase_reads_nothing() {
     let ev = gather(&Down, &Down, None, NOW);
     assert_eq!(evaluate(&ev), Err(MiningHold::NoCoinbase));
+}
+
+/// #1892 hardening: the gate reads who the coinbase is from the public RPC, so the app's arm and
+/// the background service's tick (both through this gate) hold a node that is not bonded or granted.
+#[test]
+fn gather_reads_whether_the_coinbase_may_produce() {
+    let local = FakeChain::new(1_995, rotating, 3);
+    for (bond, verdict) in [
+        (Bond::Bonded, Ok(())),
+        (Bond::Granted, Ok(())),
+        (Bond::Neither, Err(MiningHold::NotAProducer)),
+        (Bond::Wallet, Err(MiningHold::NotAProducer)),
+        (Bond::NotTheirBond, Err(MiningHold::NotAProducer)),
+        (Bond::Unread, Err(MiningHold::ProducerUnread)),
+    ] {
+        let public = FakeChain::new(2_000, rotating, 0).with_bond(bond);
+        let ev = gather(&local, &public, Some(ME.into()), NOW);
+        assert_eq!(evaluate(&ev), verdict);
+    }
+}
+
+#[test]
+fn gather_without_a_coinbase_reads_no_eligibility() {
+    let public = FakeChain::new(2_000, rotating, 0).with_bond(Bond::Bonded);
+    let ev = gather(&public, &public, None, NOW);
+    assert_eq!(ev.producer_eligible, None);
 }

@@ -633,3 +633,39 @@ fn svc_stops_on_sigterm_and_restarts_on_request() {
     assert_eq!(status.code(), Some(EXIT_RESTART));
     let _ = std::fs::remove_dir_all(&root);
 }
+
+/// Code lines of a source file, comments dropped (so prose cannot satisfy or trip a check).
+fn code_lines(src: &str) -> String {
+    src.lines()
+        .filter(|l| !l.trim_start().starts_with("//"))
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+
+/// #1892 hardening: the service arms block production only through the node's gated arm, the same
+/// one the app's `node_arm_mining` uses; never the raw arm that skips the gate.
+#[test]
+fn the_service_arms_only_through_the_shared_gate() {
+    let svc = code_lines(include_str!("svc_run.rs"));
+    assert!(!svc.contains(".arm_mining()"), "svc_run.rs calls the ungated arm");
+    assert!(svc.contains("arm_mining_if_synced()"), "svc_run.rs no longer runs the gate");
+    // The gated arm reads the mining gate, and the gate reads who the coinbase is.
+    let node = code_lines(include_str!("../../node.rs"));
+    let arm = node
+        .split("pub fn arm_mining_if_synced(")
+        .nth(1)
+        .and_then(|rest| rest.split("\n    pub fn ").next())
+        .unwrap_or("");
+    assert!(arm.contains("self.mining_gate()"), "the gated arm skips the gate");
+    assert!(node.contains("crate::mining_gate::gather("), "the gate is not the shared one");
+    let gate = code_lines(include_str!("../../mining_gate.rs"));
+    let gather = gate
+        .split("pub fn gather<")
+        .nth(1)
+        .and_then(|rest| rest.split("\npub fn ").next())
+        .unwrap_or("");
+    assert!(
+        gather.contains("producer_eligible"),
+        "the shared gate does not read whether the coinbase may produce"
+    );
+}
