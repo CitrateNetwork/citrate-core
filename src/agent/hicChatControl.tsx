@@ -7,9 +7,12 @@
 // (Rule 1). AgentChat shows this in place of the composer's authority badge.
 // Data source (Rule 7): bridge.hic.levelGet(null), core's hic_level_get over
 // <app data>/agent/hic-levels.json (L2-WP04).
+// 0.6.3 (AI-3): the control also hosts the runtime profile first-use sign-off
+// (RuntimeProfileSignoffHost), so the screen exists wherever an agent session can start.
 // =====================================================================
 import { useEffect, useState } from "react";
 import type { HicLevel, HicLevelView } from "./hic";
+import { RuntimeProfileSignoffHost } from "./hicRuntimeProfileSignoff";
 
 /** Where the level is changed: Settings, Agent, Switches. */
 export const HIC_CHAT_CONTROL_ROUTE = "settings/agent";
@@ -42,11 +45,20 @@ export function HicChatControl({ read, go }: HicChatControlProps) {
       alive = false;
     };
   }, [read]);
-  if (v === null) return null;
+  // The sign-off host keeps one place in the tree, so it never unmounts while the level loads.
+  if (v === null)
+    return (
+      <>
+        <RuntimeProfileSignoffHost />
+        {null}
+      </>
+    );
   const level = v === "unreadable" ? null : v.level;
   const label = level === null ? "Control level could not be read" : `HIC-${level} · ${MEANS[level]}`;
   return (
-    <button
+    <>
+      <RuntimeProfileSignoffHost />
+      <button
       type="button"
       data-testid="hic-chat-control"
       data-level={level ?? ""}
@@ -57,5 +69,6 @@ export function HicChatControl({ read, go }: HicChatControlProps) {
     >
       {label}
     </button>
+    </>
   );
 }

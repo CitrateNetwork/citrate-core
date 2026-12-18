@@ -420,6 +420,49 @@ describe("ACP-061 mode lock: nothing after a violation reaches the member (REVIE
   });
 });
 
+// 0.6.3 (AUTONOMY-IMPL AI-3): a session waits for the member's first-use answer on the runtime's
+// permission profile before core starts it (spec 4.8 "First use of Codex asks for a sign-off").
+describe("AI-3 the profile sign-off gate", () => {
+  const gated = (api: AcpSessionApi, gate: (id: string) => Promise<unknown>) =>
+    createAcpProvider(api, { runtimeId: "codex", agentName: () => "Codex", systemPrompt: () => "", cloud: false, worktree: true, label: "Codex over ACP", profileGate: gate });
+
+  it("does not start the session until the gate answers", async () => {
+    const { api, calls } = rig(async () => "end_turn");
+    let open: () => void = () => undefined;
+    const asked: string[] = [];
+    const gate = (id: string) => {
+      asked.push(id);
+      return new Promise<void>((r) => (open = r));
+    };
+    const sent = gated(api, gate).send({ messages: user("hi"), callbacks: callbacks().cb });
+    await tick();
+    await tick();
+    expect(asked).toEqual(["codex"]);
+    expect(calls).toEqual([]);
+    open();
+    await sent;
+    expect(calls[0]).toBe("new");
+  });
+
+  it("a gate that fails still starts the session (core then asks each time)", async () => {
+    const { api, calls } = rig(async () => "end_turn");
+    await gated(api, () => Promise.reject(new Error("no host"))).send({ messages: user("hi"), callbacks: callbacks().cb });
+    expect(calls[0]).toBe("new");
+  });
+
+  it("a provider released while the gate waits starts nothing", async () => {
+    const { api, calls } = rig(async () => "end_turn");
+    let open: () => void = () => undefined;
+    const p = gated(api, () => new Promise<void>((r) => (open = r)));
+    const sent = p.send({ messages: user("hi"), callbacks: callbacks().cb });
+    await tick();
+    p.release?.();
+    open();
+    await expect(sent).rejects.toBeInstanceOf(TurnStopped);
+    expect(calls.filter((c) => c === "new")).toEqual([]);
+  });
+});
+
 // 0.6.2 hotfix: a turn that took more than 12 s failed with `Agent could not answer: command
 // "agent_session_prompt" timed out after 12000ms`, while core went on running it. These run the
 // provider on the app's real bridge (bridge/tauri/l1 through the timeout-wrapped invoke) against a
