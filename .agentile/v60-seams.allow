@@ -933,3 +933,5 @@ pr-1893 e2e/screenshots/lib/xshot.py
 pr-1893 e2e/screenshots/screens.json
 pr-1893 e2e/screenshots/shoot.sh
 pr-1893 e2e/screenshots/sync-docs.mjs
+pr-1893 e2e/screenshots/lib/profile_path.py
+pr-1893 e2e/screenshots/lib/test_profile_path.py

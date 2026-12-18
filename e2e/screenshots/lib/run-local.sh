@@ -50,6 +50,10 @@ if [ "${SHOTS_INNER:-}" != 1 ]; then
   [ -n "$DEB" ] && [ -f "$DEB" ] || { echo "--deb PKG.deb is required" >&2; exit 2; }
   [ -n "$WORK" ] && [ -n "$OUT" ] || { echo "--work and --out are required" >&2; exit 2; }
   [ "$SIGN_IN" = 0 ] || [ -n "$SAVE_PROFILE" ] || { echo "--sign-in needs --save-profile DIR" >&2; exit 2; }
+  # A profile folder is only ever /root/citrate-shots-profile*, made by --sign-in (its marker file);
+  # refused here, before anything starts, as sign-in.py refuses it again before it writes.
+  if [ -n "$SAVE_PROFILE" ]; then python3 -I "$HERE/profile_path.py" check-save "$SAVE_PROFILE" || exit 2; fi
+  if [ -n "$PROFILE" ]; then python3 -I "$HERE/profile_path.py" check-use "$PROFILE" || exit 2; fi
   for t in unshare Xvfb dbus-daemon WebKitWebDriver python3 dpkg-deb; do
     command -v "$t" >/dev/null || { echo "missing tool: $t (see e2e/screenshots/README.md)" >&2; exit 2; }
   done
@@ -67,6 +71,7 @@ if [ "${SHOTS_INNER:-}" != 1 ]; then
   if [ -n "$PROFILE" ]; then
     [ -d "$PROFILE/home" ] || { echo "--profile $PROFILE has no home/ (make one with --sign-in --save-profile)" >&2; exit 2; }
     cp -a "$PROFILE/home/." "$WORK/home/"
+    [ -f "$PROFILE/keyring-pass" ] && install -m 0600 "$PROFILE/keyring-pass" "$WORK/keyring-pass"
     echo "profile: copied a saved signed-in profile"
   fi
   export SHOTS_INNER=1 DEB APP_EXE WORK OUT PROFILE SIGN_IN SAVE_PROFILE PHASE HERE
@@ -118,23 +123,28 @@ mkdir -p "$XDG_CONFIG_HOME" "$XDG_DATA_HOME" "$XDG_CACHE_HOME" "$XDG_STATE_HOME"
 chmod 0700 "$XDG_RUNTIME_DIR"
 export NO_AT_BRIDGE=1 LANG=C.UTF-8 TZ=UTC
 
-# A display number nobody else uses on this host.
+# A display number nobody else uses: the lock file and socket in this run's private /tmp, and the
+# abstract socket, which is shared with the host when the run is on the host network.
 DISP=""
 for n in $(seq 90 140); do
-  [ -e "/tmp/.X11-unix/X$n" ] || [ -e "/tmp/.X$n-lock" ] || { DISP=":$n"; break; }
+  [ -e "/tmp/.X11-unix/X$n" ] || [ -e "/tmp/.X$n-lock" ] || grep -q "@/tmp/.X11-unix/X$n\$" /proc/net/unix || { DISP=":$n"; break; }
 done
 [ -n "$DISP" ] || { echo "no free X display between :90 and :140" >&2; exit 2; }
 Xvfb "$DISP" -screen 0 1920x1200x24 -nolisten tcp >"$WORK/logs/xvfb.log" 2>&1 &
 export DISPLAY="$DISP"
 for _ in $(seq 1 50); do [ -e "/tmp/.X11-unix/X${DISP#:}" ] && break; sleep 0.2; done
+[ -e "/tmp/.X11-unix/X${DISP#:}" ] || { echo "Xvfb did not come up on $DISP (logs/xvfb.log)" >&2; exit 2; }
 echo "display $DISP up"
 
 DBUS_SESSION_BUS_ADDRESS="$(dbus-daemon --session --fork --print-address=1 --nopidfile)"
 export DBUS_SESSION_BUS_ADDRESS
-# A throwaway keyring for the app's secrets, unlocked with a fixed run password (the keyring lives
-# in this run's HOME; a saved profile carries it, so the same password unlocks it next time).
+# A throwaway keyring for the app's secrets. Its password is random per run (or the saved profile's,
+# kept next to it on the host, 0600); it is never in the repository.
+if [ ! -f "$WORK/keyring-pass" ]; then
+  (umask 077; head -c 32 /dev/urandom | od -An -tx1 | tr -d ' \n' >"$WORK/keyring-pass")
+fi
 if command -v gnome-keyring-daemon >/dev/null; then
-  printf 'citrate-shots-throwaway' | gnome-keyring-daemon --unlock --components=secrets >"$WORK/logs/keyring.env" 2>"$WORK/logs/keyring.log" || true
+  gnome-keyring-daemon --unlock --components=secrets <"$WORK/keyring-pass" >"$WORK/logs/keyring.env" 2>"$WORK/logs/keyring.log" || true
   echo "keyring: gnome-keyring-daemon started (throwaway, this HOME only)"
 else
   echo "keyring: gnome-keyring-daemon missing; the app's keyring calls will fail"
@@ -158,7 +168,7 @@ echo "webdriver on 127.0.0.1:$PORT"
 
 if [ "$SIGN_IN" = 1 ]; then
   exec python3 -I -u "$HERE/sign-in.py" --driver "http://127.0.0.1:$PORT" --app "$APP" --opened "$WORK/opened-urls" \
-    --home "$HOME" --save "$SAVE_PROFILE"
+    --home "$HOME" --save "$SAVE_PROFILE" --keyring-pass-file "$WORK/keyring-pass"
 fi
 
 rc=0

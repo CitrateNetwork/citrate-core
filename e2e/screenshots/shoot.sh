@@ -50,11 +50,25 @@ while [ $# -gt 0 ]; do
 done
 [ "$LOCAL" = 1 ] || [ -n "$HOST" ] || { echo "give --host <build host> (or --local on the host itself)" >&2; exit 2; }
 [ "$SIGN_IN" = 0 ] || RELEASE_ONLY=1   # the sign-in needs only the app, not a branch build
+# Every value below ends up in a URL or a remote command line: accept only the shapes they can have.
+[[ "$RELEASE" = live || "$RELEASE" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || { echo "--release must be live or X.Y.Z" >&2; exit 2; }
+for v in "$PROFILE" "$SAVE_PROFILE"; do
+  [ -z "$v" ] || [[ "$v" =~ ^/root/citrate-shots-profile[A-Za-z0-9._-]*$ ]] ||
+    { echo "a profile folder must be /root/citrate-shots-profile* (got '$v')" >&2; exit 2; }
+done
+case "$PHASE" in fresh|signed-in|all) ;; *) echo "--phase must be fresh, signed-in or all" >&2; exit 2 ;; esac
+[ -z "$HOST" ] || [[ "$HOST" =~ ^[A-Za-z0-9._@-]+$ ]] || { echo "--host '$HOST' is not a plain ssh host name" >&2; exit 2; }
 
 # ---- the part that runs on the Linux host --------------------------------------------------------
 host_run() {
   # $1 = the run folder (holds core/ checked out at the ref)
   local D="$1"
+  # Only a folder this script made: /root/citrate-shots-XXXXXX (remote) or $TMPDIR/citrate-shots.XXXXXX.
+  case "$D" in
+    /root/citrate-shots-??????|"${TMPDIR:-/tmp}"/citrate-shots.??????|/tmp/citrate-shots.??????) ;;
+    *) echo "shoot.sh: '$D' is not a run folder this script made" >&2; return 2 ;;
+  esac
+  [ -d "$D/core" ] && [ ! -L "$D" ] || { echo "shoot.sh: '$D' holds no checkout" >&2; return 2; }
   cd "$D"
   mkdir -p shim
   if ! command -v minisign >/dev/null; then
@@ -78,7 +92,7 @@ host_run() {
       { tail -n 40 "$D/build.log"; echo "the build failed (build.log above)" >&2; return 1; }
     exe=(--app-exe "$D/target/release/citrate-core")
   fi
-  local args=(--deb rel/from.deb "${exe[@]}" --work "$D/w" --out "$D/out" --phase "$PHASE")
+  local args=(--deb rel/from.deb ${exe[@]+"${exe[@]}"} --work "$D/w" --out "$D/out" --phase "$PHASE")
   [ -z "$PROFILE" ] || args+=(--profile "$PROFILE")
   [ "$SIGN_IN" = 0 ] || args+=(--sign-in --save-profile "$SAVE_PROFILE")
   bash core/e2e/screenshots/lib/run-local.sh "${args[@]}"
@@ -108,20 +122,27 @@ fi
 
 # ---- from a workstation: ship the ref to the host, run there, bring the shots back ---------------
 SHA="$(git -C "$REPO" rev-parse "$REF")"
-STAMP="$(date -u +%Y%m%dT%H%M%S)"
-D="/root/citrate-shots-$STAMP"
 BUNDLE="$(mktemp -t citrate-shots-bundle.XXXXXX)"
-trap 'rm -f -- "$BUNDLE"' EXIT
+D=""
+cleanup() {
+  rm -f -- "$BUNDLE"
+  # D always has the literal /root/citrate-shots- prefix (checked when it was made).
+  if [ -n "$D" ] && [ "$KEEP" != 1 ]; then ssh "$HOST" "rm -rf -- '$D'" || echo "could not remove $HOST:$D" >&2; fi
+}
+trap cleanup EXIT
 git -C "$REPO" bundle create "$BUNDLE" "$SHA" "$(git -C "$REPO" symbolic-ref -q HEAD || echo HEAD)" >/dev/null 2>&1 ||
   git -C "$REPO" bundle create "$BUNDLE" --all >/dev/null
-ssh "$HOST" "mkdir -p '$D' && df -h / | tail -n1"
+# A new folder for this run only (mktemp: unique, never an existing one).
+D="$(ssh "$HOST" 'mktemp -d /root/citrate-shots-XXXXXX')"
+[[ "$D" =~ ^/root/citrate-shots-[A-Za-z0-9]{6}$ ]] || { echo "unexpected host folder '$D'" >&2; D=""; exit 1; }
+ssh "$HOST" "df -h / | tail -n1"
 scp -q "$BUNDLE" "$HOST:$D/core.bundle"
 ssh "$HOST" "git init -q '$D/core' && git -C '$D/core' fetch -q '$D/core.bundle' '$SHA' 2>/dev/null || git -C '$D/core' fetch -q '$D/core.bundle' '+refs/*:refs/bundle/*'; git -C '$D/core' checkout -q --detach '$SHA'"
 rc=0
 tty=(); [ -t 0 ] && tty=(-t)   # -t only for a person at a terminal (the --sign-in prompt)
-ssh "${tty[@]}" "$HOST" "SHOTS_HOST_RUN=1 SHOTS_DIR='$D' REF='$SHA' RELEASE='$RELEASE' RELEASE_ONLY='$RELEASE_ONLY' PROFILE='$PROFILE' SIGN_IN='$SIGN_IN' SAVE_PROFILE='$SAVE_PROFILE' PHASE='$PHASE' bash '$D/core/e2e/screenshots/shoot.sh'" || rc=$?
+ssh ${tty[@]+"${tty[@]}"} "$HOST" "SHOTS_HOST_RUN=1 SHOTS_DIR='$D' REF='$SHA' RELEASE='$RELEASE' RELEASE_ONLY='$RELEASE_ONLY' PROFILE='$PROFILE' SIGN_IN='$SIGN_IN' SAVE_PROFILE='$SAVE_PROFILE' PHASE='$PHASE' bash '$D/core/e2e/screenshots/shoot.sh'" || rc=$?
 mkdir -p "$OUT"
 scp -q "$HOST:$D/out/*" "$OUT/" 2>/dev/null || true
-if [ "$KEEP" = 1 ]; then echo "kept $HOST:$D"; else ssh "$HOST" "rm -rf -- '$D'"; fi
+[ "$KEEP" != 1 ] || echo "kept $HOST:$D"
 echo "shots in $OUT (manifest.json lists what was captured, skipped and why)"
 exit "$rc"

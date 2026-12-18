@@ -22,6 +22,7 @@ from urllib.parse import parse_qs, urlparse
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from capture import PROBE, WebDriver, run_step, wait_for  # noqa: E402
+import profile_path  # noqa: E402
 
 
 def main():
@@ -31,8 +32,15 @@ def main():
     ap.add_argument("--opened", required=True)
     ap.add_argument("--home", required=True)
     ap.add_argument("--save", required=True)
+    ap.add_argument("--keyring-pass-file", required=True)
     ap.add_argument("--wait", type=float, default=900)
     a = ap.parse_args()
+    # Refuse a save folder outside /root/citrate-shots-profile* before the app starts (and again
+    # before writing, below): nothing is chmod-ed or deleted anywhere else.
+    why = profile_path.refuse_reason(a.save, must_exist=False)
+    if why:
+        print(f"FAIL: --save-profile refused: {why}")
+        return 2
 
     wd = WebDriver(a.driver)
     if not wait_for(lambda: wd.call("GET", "/status", timeout=5) is not None, 30):
@@ -66,14 +74,27 @@ def main():
     finally:
         wd.quit()
     time.sleep(3)
-    os.makedirs(a.save, mode=0o700, exist_ok=True)
+    why = profile_path.refuse_reason(a.save, must_exist=False)
+    if why:
+        print(f"FAIL: --save-profile refused: {why}")
+        return 2
+    if not os.path.lexists(a.save):
+        os.mkdir(a.save, 0o700)
+        with open(os.path.join(a.save, profile_path.MARKER), "w") as f:
+            f.write("citrate-core e2e/screenshots QA profile (lib/sign-in.py); safe to delete\n")
     os.chmod(a.save, 0o700)
     dst = os.path.join(a.save, "home")
-    if os.path.exists(dst):
+    if os.path.lexists(dst):
         shutil.rmtree(dst)
     # The node's chain data is not part of a profile: it is large and resyncs.
     shutil.copytree(a.home, dst, symlinks=True,
                     ignore=shutil.ignore_patterns("chain", "chaindata", "db", "ipfs", "*.lock", "models"))
+    # The keyring in the saved HOME unlocks with this run's random password: kept next to it (0600),
+    # on the host only, never in the repository.
+    kp = os.path.join(a.save, "keyring-pass")
+    fd = os.open(kp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC | os.O_NOFOLLOW, 0o600)
+    with os.fdopen(fd, "wb") as f:
+        f.write(open(a.keyring_pass_file, "rb").read())
     print(f"profile saved to {a.save} (mode 0700). Keep it on this host; never commit it.")
     return 0
 

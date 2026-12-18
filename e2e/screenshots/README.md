@@ -25,7 +25,7 @@ e2e/screenshots/shoot.sh --host citrate-core-linux-build --ref origin/main
 ```
 
 It ships the ref to the host as a git bundle, makes a new folder there
-(`/root/citrate-shots-<UTC stamp>`), downloads the Linux x86_64 `.deb` the live updater feed serves
+(`mktemp -d /root/citrate-shots-XXXXXX`, removed on exit even when a step fails), downloads the Linux x86_64 `.deb` the live updater feed serves
 and checks its signature against the updater key `src-tauri/tauri.conf.json` pins
 (`scripts/ci/linux-native-acceptance/fetch-feed-release.sh`), builds the app executable of the ref
 (`npm ci`, `tauri build --no-bundle`), runs the capture, copies `out/` back to
@@ -96,7 +96,14 @@ It starts the app on the host, presses "Join the network" and "Continue in your 
 the sign-in address and an `ssh -N -L <port>:127.0.0.1:<port> <host>` line. Open the tunnel, open the
 address in your own browser, sign in. When the app reaches its first-run step it is quit and its
 HOME (session in its own throwaway keyring, no chain data) is saved to the folder, mode 0700. Keep
-it on the host; never copy it into a repository. Then:
+it on the host; never copy it into a repository.
+
+The profile folder must be `/root/citrate-shots-profile*`: a new folder, or one an earlier
+`--sign-in` made (it holds a `.citrate-shots-profile` marker). Anything else, a symlink included, is
+refused before the app starts (`lib/profile_path.py`, tests in `lib/test_profile_path.py`). The
+saved keyring unlocks with a random password made for that run and kept next to it in the folder
+(`keyring-pass`, 0600); so the QA session's refresh token is protected by the folder's 0700 mode on
+the host, which is acceptable only because the account is a throwaway QA account. Then:
 
 ```sh
 e2e/screenshots/shoot.sh --host citrate-core-linux-build --ref origin/main --profile /root/citrate-shots-profile
@@ -114,6 +121,8 @@ off shows the chat instead); the membership mint card shows the profile's real m
   or a hash; it cannot tell which), JWTs and vendor tokens are blurred on their element and listed
   in the manifest; a page that shows what looks like a recovery phrase is refused, never shot.
 - No screen in `screens.json` opens the recovery kit, a key export or a seed view.
+- The scan reads the page (DOM), but the pixels come from the X display, which also shows native
+  windows (a file dialog, a system prompt). Those are not scanned: check every image by eye.
 - Look at every image before you commit it. `sync-docs.mjs` copies only what the manifest lists.
 
 ## How it runs, and why it is safe on a shared build host
@@ -147,5 +156,6 @@ Host requirements: `unshare` (util-linux), `Xvfb`, `dbus-daemon`, `WebKitWebDriv
 | `lib/capture.py` | WebDriver steps, secret scan, shots, manifest |
 | `lib/xshot.py` | X display to PNG (standard library + libX11) |
 | `lib/sign-in.py` | owner-only: make the signed-in QA profile |
+| `lib/profile_path.py` | the guard on profile folders (`/root/citrate-shots-profile*` only); `lib/test_profile_path.py` tests it |
 | `lib/minisign-verify.py` | signature check where `minisign` is not packaged (Ubuntu 22.04) |
 | `sync-docs.mjs` | copy into citrate-docs and check references |
