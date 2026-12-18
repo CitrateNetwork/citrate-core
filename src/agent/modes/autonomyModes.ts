@@ -65,7 +65,7 @@ export const MODE_COPY: Readonly<Record<AutonomyMode, { name: string; what: stri
 
 /** What this build enforces today, said plainly on the panel (claims honesty). */
 export const MODES_TODAY =
-  "Today a mode covers Hermes's terminal commands in your granted folders. After your agent reads a web page or a command's output, it asks again. Codex and goose are not covered by a mode yet. Signing, money, keys and changes to its own permissions always ask you.";
+  "Today a mode covers Hermes's terminal commands in your granted folders. After your agent reads a web page or a command's output, Auto for safe actions keeps to changes it can undo and to commands inside Core's sandbox, and Approve the plan keeps to the steps you approved; anything else asks you. Codex and goose are not covered by a mode yet. Signing, money, keys and changes to its own permissions always ask you.";
 
 /** Mode 3 card (spec 3.6), held to what the envelope can enforce: folders and time, not sites. */
 export const PLAN_CARD_TITLE = "Approve this plan?";
