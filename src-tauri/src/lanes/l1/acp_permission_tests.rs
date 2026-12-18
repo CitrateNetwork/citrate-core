@@ -1615,3 +1615,32 @@ fn stop_closes_the_sessions_parked_cards_as_cancelled() {
         assert_eq!(left[0].card_id, "other-stop");
     }
 }
+
+// --- 0.6.3 (#1872 follow-up): a task whose folder lost its grant is refused every ask. ---
+
+#[test]
+fn a_task_whose_grant_is_gone_is_refused_every_ask_even_a_read() {
+    let wt = worktree("task-grant-gone");
+    let f = fixture(HicLevel::Sandboxed, Some(wt.clone()), true);
+    // No grant reader is installed in tests, so the grants read as unreadable: a task session has
+    // lost its grant (fail closed). Each kind asks from its own task session, because a refusal
+    // hands the end to another thread, which forgets that task once its process is gone.
+    let file = wt.join("a.rs");
+    for kind in ["read", "edit", "execute"] {
+        let runtime = format!("gone-{kind}");
+        super::super::acp_chat::remember_task(
+            &format!("{runtime}:s1"),
+            super::super::acp_chat::TaskPlace {
+                dir: wt.clone(),
+                write: true,
+            },
+        );
+        let mut a = ask(kind, "work", &[&file]);
+        a.runtime_id = runtime;
+        let got = f.policy.answer(&a);
+        assert!(
+            matches!(&got, Answer::Now(Verdict::Deny(m)) if m.contains("no longer granted") && m.contains("ended")),
+            "{kind}: refused and ended"
+        );
+    }
+}
