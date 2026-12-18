@@ -288,10 +288,11 @@
         "aarch64-unknown-linux-gnu": {
           "runtime_deps_asset": "hermes-aarch64-unknown-linux-gnu-ca91fb3a0681",
           "evidence": "GitHub-hosted ubuntu-24.04-arm (as release.yml dry run; the DGX is sold): .github/workflows/sidecar-pins.yml https://github.com/CitrateNetwork/citrate-core/actions/runs/50241515022 (workflow_dispatch on main ede3ca63, component hermes-sidecar, rev ca91fb3a, 2026-12-18, 0.6.3 lane RELEASE-063) job hermes-sidecar (aarch64-unknown-linux-gnu), runner image ubuntu24-arm64/20261213.212.1, ldd (Ubuntu GLIBC 2.39-0ubuntu8.13) 2.39, rustc 1.98.1, scripts/build-component.sh hermes-sidecar --checkout ../citrate-agent-runtime --target aarch64-unknown-linux-gnu --print-digest at CitrateNetwork/citrate-agent-runtime ca91fb3a0681 (--locked), built twice from a clean target dir with the same sha256 (7b5234e8); its PROVENANCE record is pinned in src-tauri/runtime-deps.sha256 next to it. Upload of these bytes and the record to runtime-deps under this name: owner-approved step, download-back sha256 must match the pin"
+        },
+        "x86_64-pc-windows-msvc": {
+          "runtime_deps_asset": "hermes-x86_64-pc-windows-msvc-ca91fb3a0681",
+          "evidence": "GitHub-hosted windows-2022 runner (image win22/20261213.394.1), release-windows.yml run https://github.com/CitrateNetwork/citrate-core/actions/runs/50248030475 (workflow_dispatch on the PR branch feat/v60-l0-wp10s-hermes-pin-ca91fb3a at 1c021efa, dry_run_stage=build, smoke=false, 2026-12-18, 0.6.3 lane RELEASE-063) job sidecar hermes-sidecar (x86_64-pc-windows-msvc), rustc 1.98.1, --locked, static CRT (imports are Windows system DLLs only), scripts/build-component.sh hermes-sidecar at CitrateNetwork/citrate-agent-runtime ca91fb3a0681; its record is that run's hermes.provenance, pinned in src-tauri/runtime-deps.sha256 next to it. The 0.6.3 release-windows candidate run smokes the installed build. Upload of these bytes and the record to runtime-deps under this name: owner-approved step, download-back sha256 must match the pin"
         }
-      },
-      "pending": {
-        "x86_64-pc-windows-msvc": "OWED (0.6.3, lane RELEASE-063, 2026-12-18): release-windows.yml (dry_run_stage=build) on this branch builds hermes at ca91fb3a on a GitHub-hosted windows-2022 runner; the bytes and their record are pinned here and uploaded to runtime-deps as hermes-x86_64-pc-windows-msvc-ca91fb3a0681 (owner-approved step, download-back sha256 must match)"
       }
     },
     {
