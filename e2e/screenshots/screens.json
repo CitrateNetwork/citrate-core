@@ -1,0 +1,103 @@
+{
+  "_comment": "Screens the docs screenshot harness captures from the real app. Order matters: the first-run screens need a fresh profile, the rest need a signed-in one. `needs`: fresh | signed-in. `docs`: the file name under citrate-docs public/core/ (stable; an existing name is replaced in place, so its references need no edit). `replaces`: an older docs file this one stands in for (sync-docs.mjs --rewrite-refs only). Steps are run in order; a step that cannot be done skips the screen with its reason, it never fakes it.",
+  "size": { "width": 1280, "height": 720 },
+  "screens": [
+    {
+      "id": "onboarding-welcome",
+      "title": "First run: the welcome screen",
+      "needs": "fresh",
+      "docs": "onboarding-s0-welcome.png",
+      "steps": [{ "wait_text": "Join the network" }]
+    },
+    {
+      "id": "onboarding-sign-in",
+      "title": "First run: sign in",
+      "needs": "fresh",
+      "docs": "onboarding-s1-sign-in.png",
+      "steps": [{ "click_text": "Join the network" }, { "wait_text": "Continue in your browser" }]
+    },
+    {
+      "id": "first-run-control-level",
+      "title": "First run after sign-in: how much the agent may do",
+      "needs": "signed-in",
+      "docs": "first-run-control-level.png",
+      "steps": [{ "wait_testid": "first-run-hic", "timeout": 20 }]
+    },
+    {
+      "id": "node-sync",
+      "title": "Node: status and sync",
+      "needs": "signed-in",
+      "docs": "app-node.png",
+      "steps": [{ "hash": "node/status" }, { "wait_testid": "node-sentence" }, { "sleep": 3 }]
+    },
+    {
+      "id": "wallet",
+      "title": "Node: wallet",
+      "needs": "signed-in",
+      "docs": "app-wallet.png",
+      "steps": [{ "hash": "node/wallet" }, { "wait_text": "Overview" }, { "sleep": 3 }]
+    },
+    {
+      "id": "membership-mint",
+      "title": "Wallet: the membership mint card",
+      "needs": "signed-in",
+      "docs": "wallet-membership-mint.png",
+      "steps": [{ "hash": "node/wallet" }, { "wait_testid": "stark-mint", "timeout": 30 }, { "scroll_testid": "stark-mint" }]
+    },
+    {
+      "id": "agent-chat",
+      "title": "Agent place: chat",
+      "needs": "signed-in",
+      "docs": "agent-chat.png",
+      "steps": [{ "hash": "agent/chat" }, { "sleep": 3 }]
+    },
+    {
+      "id": "agent-harnesses",
+      "title": "Agent place: Hermes, Codex and goose",
+      "needs": "signed-in",
+      "docs": "agent-harnesses.png",
+      "steps": [{ "hash": "agent/setup" }, { "wait_testid": "harness-list", "timeout": 30 }, { "scroll_testid": "harness-list" }]
+    },
+    {
+      "id": "runtime-profile-signoff",
+      "title": "Runtime profile sign-off (first use of Codex)",
+      "needs": "signed-in",
+      "docs": "agent-runtime-profile-signoff.png",
+      "steps": [
+        { "hash": "agent/setup" },
+        { "wait_testid": "harness-list", "timeout": 30 },
+        { "click_css": "[data-harness=codex] input[type=radio]:not([disabled])" },
+        { "hash": "agent/chat" },
+        { "wait_testid": "runtime-profile-signoff-dialog", "timeout": 30 }
+      ]
+    },
+    {
+      "id": "autonomy-modes",
+      "title": "Settings, Agent: the modes panel",
+      "needs": "signed-in",
+      "docs": "agent-modes.png",
+      "steps": [{ "hash": "settings/agent" }, { "wait_testid": "autonomy-modes", "timeout": 20 }, { "scroll_testid": "autonomy-modes" }]
+    },
+    {
+      "id": "done-without-asking",
+      "title": "Settings, Agent: Done without asking",
+      "needs": "signed-in",
+      "docs": "agent-done-without-asking.png",
+      "steps": [{ "hash": "settings/agent" }, { "wait_testid": "done-without-asking", "timeout": 20 }, { "scroll_testid": "done-without-asking" }]
+    },
+    {
+      "id": "inbox",
+      "title": "The inbox",
+      "needs": "signed-in",
+      "docs": "inbox.png",
+      "steps": [{ "hash": "agent/chat" }, { "click_css": "button[aria-label^='Inbox,']" }, { "sleep": 2 }]
+    },
+    {
+      "id": "settings",
+      "title": "Settings",
+      "needs": "signed-in",
+      "docs": "app-settings.png",
+      "steps": [{ "hash": "settings" }, { "sleep": 2 }]
+    }
+  ]
+}
