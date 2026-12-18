@@ -101,6 +101,11 @@ l0-wp08c src/surfaces/Train.tsx
 l0-wp08c src/surfaces/groups/groupMembersHonesty.test.tsx
 l0-wp08c src/bridge/sim/l3.ts
 l0-wp08c src/setup/reducedMotion.a11y.test.ts
+pr-1914 src-tauri/src/grant_status.rs
+pr-1914 src-tauri/src/grant_status_tests.rs
+pr-1914 src-tauri/src/lanes/l0/svc_run_tests.rs
+pr-1914 src-tauri/src/mining_gate.rs
+pr-1914 src-tauri/src/mining_gate_tests.rs
 # L0-WP10d PQ-at-rest seal for lane L9 (L9-WP14, owner rule: comms and stores PQ at rest like chain
 # storage; L9 lead request 2026-11-30T00:31Z, was core #1202): the shared pqc_seal envelope moves to
 # lanes/l9/pqc_seal.rs, and each store that seals with it (L8 datasets, L4 groups history and media
@@ -935,8 +940,5 @@ pr-1893 e2e/screenshots/shoot.sh
 pr-1893 e2e/screenshots/sync-docs.mjs
 pr-1893 e2e/screenshots/lib/profile_path.py
 pr-1893 e2e/screenshots/lib/test_profile_path.py
-pr-1914 src-tauri/src/grant_status.rs
-pr-1914 src-tauri/src/grant_status_tests.rs
-pr-1914 src-tauri/src/lanes/l0/svc_run_tests.rs
-pr-1914 src-tauri/src/mining_gate.rs
-pr-1914 src-tauri/src/mining_gate_tests.rs
+pr-1918 src-tauri/src/knowledge_import.rs
+pr-1918 src-tauri/src/knowledge_import_tests.rs
