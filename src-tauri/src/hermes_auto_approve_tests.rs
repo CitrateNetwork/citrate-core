@@ -158,7 +158,10 @@ fn a_project_can_opt_in_to_local_branches_but_never_to_push() {
     set(&dir, &root, &rules(&["git-branch", "git-commit"]), 1).unwrap();
     let saved = load(&dir).unwrap();
     assert_eq!(saved.projects.len(), 1);
-    assert_eq!(saved.projects[0].rules, rules(&["git-branch", "git-commit"]));
+    assert_eq!(
+        saved.projects[0].rules,
+        rules(&["git-branch", "git-commit"])
+    );
     for push in ["git-push", "gh-pr", "git-fetch"] {
         assert!(set(&dir, &root, &rules(&[push]), 2).is_err(), "{push}");
     }
@@ -188,10 +191,18 @@ fn a_saved_rule_the_running_sidecar_lacks_is_not_sent() {
         "the stale rule and the folder left with no rule are not sent"
     );
     // Nothing listed in common: the body goes unchanged.
-    let none = listed_opt_ins(Some(r#"{"enabled":true,"rules":[{"id":"npm-run","opt_in":true}]}"#));
-    assert_eq!(attach_listed(r#"{"model":"m"}"#, &dir, Some(&none)).unwrap(), r#"{"model":"m"}"#);
+    let none = listed_opt_ins(Some(
+        r#"{"enabled":true,"rules":[{"id":"npm-run","opt_in":true}]}"#,
+    ));
+    assert_eq!(
+        attach_listed(r#"{"model":"m"}"#, &dir, Some(&none)).unwrap(),
+        r#"{"model":"m"}"#
+    );
     // The saved choice is kept for a build that lists the rule again.
-    assert_eq!(load(&dir).unwrap().projects[0].rules, rules(&["git-branch", "git-commit"]));
+    assert_eq!(
+        load(&dir).unwrap().projects[0].rules,
+        rules(&["git-branch", "git-commit"])
+    );
     for d in [&dir, &proj, &only_branch] {
         let _ = std::fs::remove_dir_all(d);
     }

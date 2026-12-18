@@ -166,6 +166,7 @@ pub fn set(dir: &Path, root: &str, rules: &[String], now_ms: u64) -> Result<OptI
 
 /// The `autoApproveOptIns` value for a session: every saved folder that still exists, with its
 /// rules. An unreadable file sends none.
+#[cfg(test)]
 pub fn session_value(dir: &Path) -> Vec<serde_json::Value> {
     session_value_listed(dir, None)
 }
@@ -199,6 +200,7 @@ pub fn session_value_listed(
 
 /// Add `autoApproveOptIns` to a `POST /sessions` body when the member opted any project in. With
 /// none the body is unchanged, so a sidecar that predates the field still opens the session.
+#[cfg(test)]
 pub fn attach(body: &str, dir: &Path) -> Result<String, String> {
     attach_listed(body, dir, None)
 }
@@ -233,6 +235,7 @@ pub(crate) fn hermes_dir<R: tauri::Runtime>(app: &tauri::AppHandle<R>) -> Result
 /// Whether a running sidecar's `GET /shell/auto-approve` answer lists any opt-in rule. An older
 /// sidecar (none listed, or no such route) refuses an unknown `autoApproveOptIns` key, so core
 /// sends opt-ins only to one that has them; a read error counts as no (its commands then ask).
+#[cfg(test)]
 pub fn supports_opt_ins(list_json: Option<&str>) -> bool {
     !listed_opt_ins(list_json).is_empty()
 }
