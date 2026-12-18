@@ -923,3 +923,6 @@ pr-1885 src/bridge/tauri/l2.ts
 pr-1885 src/surfaces/hermes/HermesControls.tsx
 pr-1885 src-tauri/src/lanes/l2/hic/envelope_store.rs
 pr-1885 src-tauri/src/lanes/l2/hic/envelope_store_tests.rs
+# 0.6.3 #1887 (hardening): stored envelopes need the sandbox for commands. Keyed to #1913 (no-lane branch).
+pr-1913 src-tauri/src/lanes/l2/hic/envelope_store.rs
+pr-1913 src-tauri/src/lanes/l2/hic/envelope_store_tests.rs
