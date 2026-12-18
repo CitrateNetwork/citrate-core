@@ -13,6 +13,8 @@
 // sources and opens the inbox panel; mounting it starts those sources once. Later parts of L3-WP11
 // add their slots here as their sources merge: the places and the gear (L3-WP09). The HIC pill
 // (./ShellHeaderHicPill.tsx, part c) shows on the Agent place the level a new session runs at.
+// The Full autonomy banner (./FullAutonomyBanner.tsx, 0.6.3 AI-7) shows on every place while it
+// is on (core's full_autonomy_status), with Stop.
 // =====================================================================
 import { useCallback } from "react";
 import { bridge } from "../bridge";
@@ -21,6 +23,8 @@ import { useHighControl } from "./highControl";
 import { AccountMenu, type AccountMenuStore } from "./AccountMenu";
 import { SyncChip } from "./ShellHeaderSyncChip";
 import { HicPill } from "./ShellHeaderHicPill";
+import { FullAutonomyBanner } from "./FullAutonomyBanner";
+import { desktopFullAutonomyIo } from "../agent/modes/fullAutonomy";
 import { InboxBell } from "../notify/InboxBell";
 import { SetupPill } from "../setup/SetupPill";
 import { useSetupView } from "../setup/view";
@@ -40,6 +44,8 @@ export function ShellHeader({ store, s }: ShellHeaderProps) {
       data-testid="shell-header"
       style={{ display: "flex", alignItems: "center", justifyContent: "flex-end", gap: 8, padding: "6px 26px", borderBottom: "1px solid var(--line-1)", flexShrink: 0 }}
     >
+      {/* 0.6.3 AI-7: on every place while Full autonomy is on, with Stop. */}
+      <FullAutonomyBanner io={desktopFullAutonomyIo} />
       <HicPill route={s.route} read={readHic} go={go} />
       <SyncChip s={s} go={go} />
       <InboxBell go={go} />

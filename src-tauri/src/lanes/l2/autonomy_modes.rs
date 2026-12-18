@@ -545,16 +545,31 @@ impl ChangeRecorder for AppRecorder<'_> {
     }
 }
 
+/// A mode covers Hermes's held commands; once the member revoked Hermes's profile, a mode is
+/// refused (0.6.3 AI-7 review requirement) and the engine no longer uses one for Hermes.
+pub fn mode_refusal(revoked: bool) -> Result<(), String> {
+    if revoked {
+        return Err("You revoked Hermes's profile, so it asks you each time. Sign its profile again before you pick a mode.".into());
+    }
+    Ok(())
+}
+
+fn hermes_profile_not_revoked(app: &tauri::AppHandle) -> Result<(), String> {
+    let profiles = super::runtime_profile::store_for_app(app)?;
+    mode_refusal(super::full_autonomy::profile_revoked(&profiles, "hermes"))
+}
+
 /// **hic_mode_safe_prepare**: "Auto for safe actions" for `hours`, prepared as the default
 /// envelope. Confirmed with `hic_envelope_grant_confirm`.
 /// Data source: the active folder grants (`agent_grants`), read only; the envelope store names
-/// the pending confirmation.
+/// the pending confirmation; Hermes's profile history (`runtime-profiles.json`, read only).
 #[tauri::command]
 pub async fn hic_mode_safe_prepare(
     app: tauri::AppHandle,
     hours: u32,
 ) -> Result<HicSafePrepared, String> {
     crate::blocking::off_main(move || {
+        hermes_profile_not_revoked(&app)?;
         let now = crate::hic_records::now_ms();
         let grants = super::envelope_ipc::grants_for_app(&app, now)?;
         safe_prepare(
@@ -577,6 +592,7 @@ pub async fn hic_mode_plan_prepare(
     plan: String,
 ) -> Result<HicPlanPrepared, String> {
     crate::blocking::off_main(move || {
+        hermes_profile_not_revoked(&app)?;
         let now = crate::hic_records::now_ms();
         let grants = super::envelope_ipc::grants_for_app(&app, now)?;
         let home = dirs::home_dir();

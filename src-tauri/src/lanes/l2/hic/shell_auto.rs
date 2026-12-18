@@ -189,15 +189,29 @@ impl super::engine::DecisionRecorder for AppDecisions {
     }
 }
 
-/// The engine over the app's stores.
+/// The engine over the app's stores, with Full autonomy for Hermes laid over the mode envelope
+/// (0.6.3 AI-7) and a revoked Hermes profile ending any mode for Hermes.
 fn engine_for_app(app: &tauri::AppHandle) -> Result<HicEngine, String> {
+    let levels = super::store::LevelStore::for_app(app)?;
     let policy = super::envelope_store::HicPolicy {
-        levels: super::store::LevelStore::for_app(app)?,
+        levels: levels.clone(),
         envelopes: crate::lanes::l2::envelope_ipc::store_for_app(app)?,
         recorder: Box::new(AppChanges(app.clone())),
     };
+    let profiles_app = app.clone();
+    let grants_app = app.clone();
+    let source = crate::lanes::l2::full_autonomy::HermesShellSource {
+        inner: Box::new(policy),
+        levels,
+        profiles: Box::new(move || crate::lanes::l2::runtime_profile::store_for_app(&profiles_app)),
+        grants: Box::new(move |now_ms| {
+            crate::lanes::l2::runtime_profile::active_write_grants(&grants_app, now_ms)
+        }),
+        full: crate::lanes::l2::full_autonomy::global(),
+        used: std::sync::Mutex::default(),
+    };
     Ok(HicEngine::new(
-        Box::new(policy),
+        Box::new(source),
         Box::new(AppDecisions(app.clone())),
     ))
 }

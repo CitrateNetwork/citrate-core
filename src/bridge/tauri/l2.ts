@@ -17,6 +17,7 @@ import type {
   RuntimeProfileView,
 } from "../../agent/hicRuntimeProfile";
 import type { HicPlanPrepared, HicSafePrepared } from "../../agent/modes/autonomyModes";
+import type { FullAutonomyConfirmation, FullAutonomyStopped, FullAutonomyView } from "../../agent/modes/fullAutonomy";
 
 export const tauriHic: HicDomain = {
   levelGet(sessionId) {
@@ -63,6 +64,21 @@ export const tauriHic: HicDomain = {
   },
   modePlanConfirm(id) {
     return invoke<HicEnvelopeView>("hic_mode_plan_confirm", { id });
+  },
+  fullAutonomyStatus() {
+    return invoke<FullAutonomyView>("full_autonomy_status", {});
+  },
+  fullAutonomyPrepare(request) {
+    return invoke<FullAutonomyConfirmation>("full_autonomy_prepare", { request });
+  },
+  fullAutonomyConfirm(id) {
+    return invoke<FullAutonomyView>("full_autonomy_confirm", { id });
+  },
+  fullAutonomyDiscard(id) {
+    return invoke<void>("full_autonomy_discard", { id });
+  },
+  fullAutonomyStop() {
+    return invoke<FullAutonomyStopped>("full_autonomy_stop", {});
   },
   shellAutoDecide(sessionId, id) {
     return invoke<HicShellAutoDecideView>("hic_shell_auto_decide", { sessionId, id });
