@@ -87,8 +87,9 @@ pub(crate) fn read(mgr: Option<&HermesManager>) -> Result<Vec<HermesWaiting>, St
     Ok(waiting_from_list(&list))
 }
 
-/// **hermes_sessions_waiting**: the Hermes sessions whose approval cards wait for the member,
-/// read from the running sidecar (empty when it is not running). Read only.
+/// **hermes_sessions_waiting**: the Hermes sessions whose approval cards wait for the member
+/// (empty when the sidecar is not running). Read only.
+/// Data source: the running Hermes sidecar's `GET /sessions` (`waitingForMember` per session).
 #[tauri::command]
 pub async fn hermes_sessions_waiting() -> Result<Vec<HermesWaiting>, String> {
     crate::blocking::off_main(|| read(crate::hermes::running_manager())).await
