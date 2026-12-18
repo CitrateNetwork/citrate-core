@@ -760,7 +760,22 @@ impl PolicySource for HicPolicy {
         caps: &SpendCaps,
         now_ms: u64,
     ) -> Result<u32, String> {
+        // 0.6.3 (#1887, hardening): a command this source's envelopes (the member's envelope
+        // card, "Auto for safe actions", an approved plan) let run without asking runs only where
+        // Core's sandbox holds it. Checked here, before the use is counted, so the engine does
+        // not rely on the sidecar alone; outside the sandbox the command asks.
+        shell_needs_sandbox(req)?;
         self.envelopes
             .consume(req, envelope_id, caps, now_ms, self.recorder.as_ref())
     }
+}
+
+/// Refuses a command that is not inside Core's enforced sandbox (#1887).
+pub fn shell_needs_sandbox(req: &ActionRequest) -> Result<(), String> {
+    if req.effective_class() == super::action::ActionClass::ShellExec && !req.in_sandbox {
+        return Err(
+            "a command runs without asking only inside Core's sandbox, and this one is not".into(),
+        );
+    }
+    Ok(())
 }

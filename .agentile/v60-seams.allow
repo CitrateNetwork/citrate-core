@@ -66,6 +66,10 @@ pr-1912 src/agent/hic.ts
 # where the turn engine moved, so the moved code stays inside it. Test-only edit.
 l0-wp07c src/agent/harness.retire.test.ts
 
+# 0.6.3 #1887 (hardening): stored envelopes need the sandbox for commands. Keyed to #1913 (no-lane branch).
+pr-1913 src-tauri/src/lanes/l2/hic/envelope_store.rs
+pr-1913 src-tauri/src/lanes/l2/hic/envelope_store_tests.rs
+
 # L0-WP04 per-lane module tree and start-up hooks (lanes/L0_INTEGRATION_SEAMS.md 5, L0-WP04, and
 # section 3.2 on_exit): the quit-path characterization pins the run-event handler text, and the
 # Hermes setup test used the network gate as the "next step" marker. WP04 adds the lane quit hooks

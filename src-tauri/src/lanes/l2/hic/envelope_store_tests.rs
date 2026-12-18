@@ -114,7 +114,9 @@ fn req(session: &str, wall_ms: u64) -> ActionRequest {
             ..Default::default()
         },
         tainted: false,
-        in_sandbox: false,
+        // Core's sandbox holds the command: outside it a command under these envelopes asks
+        // (#1887), see `a_command_outside_the_sandbox_asks_under_every_stored_envelope`.
+        in_sandbox: true,
         summary: "cargo fmt".into(),
     }
 }
@@ -722,6 +724,57 @@ fn a_grant_under_a_chosen_id_keeps_it_and_refuses_a_malformed_or_used_one() {
     assert_eq!(s.list(NOW).expect("list").len(), 1);
 }
 
+// --- 0.6.3 #1887 (hardening): the engine's store source requires the sandbox for a command. ---
+
+#[test]
+fn a_command_outside_the_sandbox_asks_under_every_stored_envelope() {
+    let (dir, kr) = (tmp("env-shell-sandbox"), Arc::new(MemKeyring::default()));
+    let (s, _) = granted(&dir, &kr, Some("s1"), 3);
+    let eng = engine(&dir, &kr);
+    let mut bare = req("s1", 1);
+    bare.in_sandbox = false;
+    match eng.decide(&bare, NOW + 1) {
+        Decision::Ask { route, reason, .. } => {
+            assert_eq!(route, ApprovalRoute::ControlDecision);
+            assert!(reason.contains("sandbox"), "{reason}");
+        }
+        d => panic!("an unsandboxed command must ask: {d:?}"),
+    }
+    // Nothing was counted for it.
+    assert_eq!(s.envelope_for("s1", NOW + 2).expect("live").ops_used, 0);
+    // The same command inside the sandbox runs and is counted.
+    assert!(matches!(
+        eng.decide(&req("s1", 1), NOW + 3),
+        Decision::Allow { .. }
+    ));
+    assert_eq!(s.envelope_for("s1", NOW + 4).expect("live").ops_used, 1);
+    // A file write needs no sandbox (the envelope's folder bounds it).
+    let mut write = req("s1", 1);
+    write.class = ActionClass::FsWrite;
+    write.scope.path = Some(PathBuf::from(format!("{WORK}/lemon/a.rs")));
+    write.in_sandbox = false;
+    assert!(matches!(
+        eng.decide(&write, NOW + 5),
+        Decision::Allow { .. }
+    ));
+}
+
+#[test]
+fn shell_needs_sandbox_is_only_about_commands() {
+    let mut r = req("s1", 1);
+    assert!(shell_needs_sandbox(&r).is_ok());
+    r.in_sandbox = false;
+    assert!(shell_needs_sandbox(&r).is_err());
+    for class in [
+        ActionClass::FsWrite,
+        ActionClass::FsDelete,
+        ActionClass::GitLocal,
+    ] {
+        r.class = class;
+        assert!(shell_needs_sandbox(&r).is_ok(), "{class:?}");
+    }
+}
+
 // --- 0.6.3 #1889: the untrusted-content rule is stored and sealed with the envelope. ---
 
 fn granted_with(
@@ -836,6 +889,7 @@ fn the_engine_uses_the_stored_rule_for_a_tainted_session() {
         "a local undoable write runs after untrusted content"
     );
     let mut shell = req("s1", 1);
+    shell.in_sandbox = false;
     shell.tainted = true;
     assert!(
         matches!(e.decide(&shell, NOW + 2), Decision::Ask { .. }),
