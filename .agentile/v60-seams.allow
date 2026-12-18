@@ -923,5 +923,17 @@ pr-1885 src/bridge/tauri/l2.ts
 pr-1885 src/surfaces/hermes/HermesControls.tsx
 pr-1885 src-tauri/src/lanes/l2/hic/envelope_store.rs
 pr-1885 src-tauri/src/lanes/l2/hic/envelope_store_tests.rs
+pr-1893 e2e/screenshots/.gitignore
+pr-1893 e2e/screenshots/README.md
+pr-1893 e2e/screenshots/lib/capture.py
+pr-1893 e2e/screenshots/lib/minisign-verify.py
+pr-1893 e2e/screenshots/lib/run-local.sh
+pr-1893 e2e/screenshots/lib/sign-in.py
+pr-1893 e2e/screenshots/lib/xshot.py
+pr-1893 e2e/screenshots/screens.json
+pr-1893 e2e/screenshots/shoot.sh
+pr-1893 e2e/screenshots/sync-docs.mjs
+pr-1893 e2e/screenshots/lib/profile_path.py
+pr-1893 e2e/screenshots/lib/test_profile_path.py
 pr-1918 src-tauri/src/knowledge_import.rs
 pr-1918 src-tauri/src/knowledge_import_tests.rs
