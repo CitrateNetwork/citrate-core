@@ -63,6 +63,7 @@ import { TelemetryConsent } from "../privacy/TelemetryConsent";
 import { setTelemetryConsent } from "../privacy/joinFunnel";
 import { desktopPrivacyIo } from "../privacy/privacyIo";
 import { ControlsPanel } from "./hermes/ControlsPanel";
+import { AgentReadSwitches } from "./AgentReadSwitches";
 import { ModelsSettings } from "./providers/ModelsSettings";
 import { neverHeldMembership } from "../shell/actions/l3/membership";
 import { HighControlToggle } from "../shell/highControlToggle";
@@ -677,6 +678,8 @@ export function Settings({ store, s, sections, heading = "Settings" }: { store: 
                 );
               })}
             </div>
+            {/* #1891: the per-connection "Let agents read" switch core's refused read points to. */}
+            <AgentReadSwitches />
             <p style={{ fontSize: 11, lineHeight: 1.55, color: "var(--tx-3)", margin: 0 }}>
               Agent access to a connection is capability-scoped, and every write it proposes — an event, an issue, a page — queues for your approval like any other tool write.
             </p>
