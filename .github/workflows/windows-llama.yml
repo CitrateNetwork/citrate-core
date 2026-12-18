@@ -9,6 +9,8 @@
 #   qwen    Qwen2.5-0.5B-Instruct Q4_0 (Qwen/Qwen2.5-0.5B-Instruct-GGUF @ 9217f5db): a completion.
 #   gemma   gemma-4-E4B-it Q4_0, the app's default model (src-tauri/src/model.rs pin): a completion.
 #   bge     bge-base-en-v1.5 f16, the bundled embedder (runtime-deps pin): an embedding.
+# Bring-up evidence (run 50244057670): the 0.6.2 configuration (shared libraries, /MT per DLL) exits
+# -1073740791 (0xC0000409) on the Qwen load; both static tiers pass all three models on both images.
 # The installed-package version of this check runs in release-windows.yml's smoke job.
 #
 # PUBLISHES NOTHING: contents: read, no secrets, short-lived artifacts only.
@@ -54,7 +56,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        tier: [portable, haswell, control-062]
+        tier: [portable, haswell]
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
@@ -69,32 +71,10 @@ jobs:
           [ "$got" = "$LLAMA_REV" ] || { echo "::error::tag $LLAMA_TAG is $got, pinned $LLAMA_REV"; exit 1; }
           git -C llama.cpp checkout --quiet --detach "$LLAMA_REV"
       - name: Build (release tier)
-        if: matrix.tier != 'control-062'
         shell: pwsh
         run: |
           $name = if ('${{ matrix.tier }}' -eq 'portable') { 'llama-server.exe' } else { 'llama-server-${{ matrix.tier }}.exe' }
           ./scripts/ci/build-llama-windows.ps1 -Src llama.cpp -Tier '${{ matrix.tier }}' -Out out -Name $name
-      # Bring-up evidence only: the 0.6.2 configuration (shared libraries, static CRT per DLL), to
-      # show this gate fails on the #1764 defect. Not a release tier.
-      - name: Build (0.6.2 configuration, control)
-        if: matrix.tier == 'control-062'
-        shell: pwsh
-        run: |
-          $ErrorActionPreference = 'Stop'
-          $vs = & "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe" -latest -products * -property installationPath
-          & "$vs\Common7\Tools\Launch-VsDevShell.ps1" -Arch amd64 -HostArch amd64 -SkipAutomaticLocation | Out-Null
-          $src = (Resolve-Path llama.cpp).Path; $bld = Join-Path $src 'build-win'
-          cmake -S $src -B $bld -G Ninja "-DCMAKE_BUILD_TYPE=Release" "-DCMAKE_TOOLCHAIN_FILE=$src\cmake\x64-windows-llvm.cmake" `
-            "-DCMAKE_POLICY_DEFAULT_CMP0091=NEW" "-DCMAKE_MSVC_RUNTIME_LIBRARY=MultiThreaded" "-DBUILD_SHARED_LIBS=ON" `
-            "-DLLAMA_BUILD_SERVER=ON" "-DLLAMA_BUILD_TESTS=OFF" "-DLLAMA_BUILD_EXAMPLES=OFF" "-DLLAMA_BUILD_BORINGSSL=ON" `
-            "-DLLAMA_BUILD_WEBUI=OFF" "-DLLAMA_USE_PREBUILT_UI=OFF" "-DGGML_NATIVE=OFF" "-DGGML_BACKEND_DL=ON" `
-            "-DGGML_CPU_ALL_VARIANTS=ON" "-DGGML_OPENMP=OFF"
-          if ($LASTEXITCODE) { throw 'configure failed' }
-          cmake --build $bld --config Release -j $env:NUMBER_OF_PROCESSORS
-          if ($LASTEXITCODE) { throw 'build failed' }
-          New-Item -ItemType Directory -Force out | Out-Null
-          Get-ChildItem $bld -Recurse -File -Filter llama-server.exe | Copy-Item -Destination out
-          Get-ChildItem $bld -Recurse -File -Filter *.dll | Copy-Item -Destination out -Force
       - name: sha256
         shell: pwsh
         run: Get-ChildItem out -File | Get-FileHash -Algorithm SHA256 | ForEach-Object { "$($_.Hash.ToLower())  $([IO.Path]::GetFileName($_.Path))" } | Tee-Object out\SHA256SUMS-llama
@@ -115,8 +95,6 @@ jobs:
         os: [windows-2022, windows-2025]
         tier: [portable, haswell]
         model: [qwen, gemma, bge]
-        include:
-          - { os: windows-2025, tier: control-062, model: qwen }
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:

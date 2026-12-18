@@ -25,7 +25,9 @@ param(
   [Parameter(Mandatory)][string]$Src,
   [Parameter(Mandatory)][ValidateSet('portable', 'haswell')][string]$Tier,
   [Parameter(Mandatory)][string]$Out,
-  [Parameter(Mandatory)][ValidatePattern('^llama-server[a-z0-9-]*\.exe$')][string]$Name
+  [Parameter(Mandatory)][ValidatePattern('^llama-server[a-z0-9-]*\.exe$')][string]$Name,
+  # Appended with this executable's imports (default: llama-imports.txt in -Out).
+  [string]$Report = ''
 )
 
 $ErrorActionPreference = 'Stop'
@@ -88,6 +90,7 @@ $dumpbin = Get-ChildItem "$vs\VC\Tools\MSVC\*\bin\Hostx64\x64\dumpbin.exe" | Sel
 $imp = @(& $dumpbin.FullName /nologo /dependents (Join-Path $Out $Name) | Where-Object { $_ -match '^\s+\S+\.dll\s*$' } | ForEach-Object { $_.Trim() })
 $inbox = '^(?i)(kernel32|user32|advapi32|shell32|ws2_32|crypt32|bcrypt|ole32|oleaut32|shlwapi|secur32|ntdll|api-ms-win-core-[a-z0-9-]+)\.dll$'
 $bad = @($imp | Where-Object { $_ -notmatch $inbox })
-"${Name}: $($imp -join ', ')" | Add-Content (Join-Path $Out 'llama-imports.txt') -Encoding utf8
+if (-not $Report) { $Report = Join-Path $Out 'llama-imports.txt' }
+"${Name}: $($imp -join ', ')" | Add-Content $Report -Encoding utf8
 Write-Host "${Name} ($Tier) imports: $($imp -join ', ')"
 if ($bad.Count) { throw "$Name imports $($bad -join ', '), which is not part of Windows" }

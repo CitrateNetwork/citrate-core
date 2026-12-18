@@ -85,7 +85,7 @@ try {
     if ($p.HasExited) {
       $code = $p.ExitCode
       $result.exitCode = $code
-      Finish $false ("llama-server exited during load with {0} (0x{1:X8})" -f $code, ([uint32]([int64]$code -band 0xFFFFFFFF)))
+      Finish $false ("llama-server exited during load with {0} (0x{1:X8})" -f $code, [int]$code)
     }
     try {
       $h = Invoke-WebRequest -UseBasicParsing -TimeoutSec 5 "http://127.0.0.1:$Port/health"
