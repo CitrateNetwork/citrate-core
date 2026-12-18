@@ -923,3 +923,8 @@ pr-1885 src/bridge/tauri/l2.ts
 pr-1885 src/surfaces/hermes/HermesControls.tsx
 pr-1885 src-tauri/src/lanes/l2/hic/envelope_store.rs
 pr-1885 src-tauri/src/lanes/l2/hic/envelope_store_tests.rs
+pr-1914 src-tauri/src/grant_status.rs
+pr-1914 src-tauri/src/grant_status_tests.rs
+pr-1914 src-tauri/src/lanes/l0/svc_run_tests.rs
+pr-1914 src-tauri/src/mining_gate.rs
+pr-1914 src-tauri/src/mining_gate_tests.rs
