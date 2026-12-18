@@ -264,6 +264,9 @@ fn only_runtimes_with_a_signed_auto_profile_can_be_picked() {
     assert!(!c.consequences.iter().any(|s| s.contains("can be undone")));
     assert!(c.always_asks.iter().any(|s| s.contains("Signing")));
     assert!(c.always_asks.iter().any(|s| s.contains("pull request")));
+    // The box is gone (review round 1): the list says messages always ask, nothing about ticking.
+    assert!(c.always_asks.iter().any(|s| *s == "Sending messages as you"));
+    assert!(!c.always_asks.iter().any(|s| s.contains("tick")));
 }
 
 #[test]

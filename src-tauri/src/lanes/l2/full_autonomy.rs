@@ -22,10 +22,11 @@
 //! **What it never does (D1, D12).** Signing, money and keys go to the SignatureCeremony and
 //! changes to grants or levels to a control decision: the engine never allows those classes at
 //! any level, and none is envelope-eligible. A push has no envelope class. A connector write
-//! (`McpWrite`, where messages to people go) is in the envelope only when the member ticked
-//! "Also let it send messages as me" for this activation; even then a call naming a push, a pull
-//! request or a merge asks ([`push_or_pull_request`]). Daemon and scheduled runs never get it
-//! (D5): only ACP runtime sessions and Hermes's held commands consult it.
+//! (`McpWrite`, where messages to people go) is never in the envelope in this build: prepare
+//! refuses "send messages as me" ([`MESSAGES_UNAVAILABLE`], #1916), and a call naming a push, a
+//! pull request or a merge asks at use as well ([`push_or_pull_request`]). Daemon and scheduled
+//! runs never get it (D5): Core marks them ([`mark_unattended`]), and only ACP runtime sessions
+//! and Hermes's held commands consult it.
 //!
 //! **Taint (D2).** Full autonomy waives the untrusted-content rule for what its envelope covers.
 //!
@@ -82,7 +83,7 @@ pub const ALWAYS_ASKS: [&str; 6] = [
     "Changing its own permissions, folders or control level",
     "Pushing code or opening a pull request",
     "Anything outside the folders its signed profile names",
-    "Sending messages as you, unless you tick the box below",
+    "Sending messages as you",
 ];
 /// How long a prepared activation can be confirmed.
 pub const CONFIRM_WINDOW_MS: u64 = super::runtime_profile::CONFIRM_WINDOW_MS;
@@ -575,9 +576,9 @@ impl FullAutonomy {
     /// now) must name a folder. Classes: file writes and deletes; local git (not goose, whose git
     /// runs as a command); commands for goose when its profile allows any command in its folder
     /// (D14) and, with `sandboxed_shell` (Hermes's held commands, which run in its sandbox), when
-    /// the profile allows commands; the internet when the profile's network is open; connector
-    /// writes only when the member ticked messages. The profile's still-asks classes are taken
-    /// out. Taint is waived (D2).
+    /// the profile allows commands (and only the profile's command set, checked at use); the
+    /// internet when the profile's network is open; never connector writes. The profile's
+    /// still-asks classes are taken out. Taint is waived (D2).
     pub fn envelope_for(
         &self,
         v: &ProfileVersion,
