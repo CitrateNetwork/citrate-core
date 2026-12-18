@@ -935,3 +935,8 @@ pr-1893 e2e/screenshots/shoot.sh
 pr-1893 e2e/screenshots/sync-docs.mjs
 pr-1893 e2e/screenshots/lib/profile_path.py
 pr-1893 e2e/screenshots/lib/test_profile_path.py
+pr-1920 crates/citrate-acp-host/src/process.rs
+pr-1920 crates/citrate-acp-host/tests/host_parts_tests.rs
+pr-1920 src-tauri/src/ipfs.rs
+pr-1920 src-tauri/src/node_holder.rs
+pr-1920 src-tauri/src/node_holder_tests.rs
