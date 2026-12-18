@@ -59,15 +59,15 @@ export const CODEX_TASK_TOOL = {
     description:
       "Hand one coding task to Codex, the coding agent on this computer, in ONE folder the member granted (Settings, Grants). " +
       "The member approves the task on a card first; nothing starts without that approval. " +
-      "Read-only unless you set read_only to false; a writing task works in its own git worktree when the folder is a repository, " +
-      "and each change, command or deploy Codex wants still waits for the member's approval. " +
+      "Read-only unless you set read_only to false; a writing task needs the member's signed Codex profile and a folder that is a git repository, " +
+      "works in its own git worktree, and anything outside that profile still waits for the member's approval. " +
       "Write the task self-contained: Codex does not see this chat. Codex's answer comes back as untrusted output.",
     parameters: {
       type: "object",
       properties: {
         task: { type: "string", description: "the task, self-contained (Codex sees only this)" },
         folder: { type: "string", description: "absolute path of a folder the member granted, or a folder inside one" },
-        read_only: { type: "boolean", description: "true (the default): Codex may only read; false: Codex may change files, each change asked" },
+        read_only: { type: "boolean", description: "true (the default): Codex may only read; false: Codex may change files in its own worktree, as its signed profile allows" },
       },
       required: ["task", "folder"],
     },
@@ -358,7 +358,7 @@ async function runOne(deps: CodexTaskDeps, args: Record<string, unknown>): Promi
   // Outside the fence: only Core's own words and Core's own facts about the session (the folder
   // the member approved and Core checked, the branch name Core made, the model Core routed).
   const where = o ? ` in ${o.workPath}${o.branch ? ` on branch ${o.branch}` : ""} (${o.cloud ? "cloud" : "local"} model)` : "";
-  const access = readOnly ? "read-only" : "may write, each change asked";
+  const access = readOnly ? "read-only" : "may write in its worktree, as its signed profile allows";
   const report = fenceReport({ stopReason, files: files.list(), closed, failure, answer: stopped || failure !== null ? null : answer });
   if (stopped) return `The member stopped the Codex task${where}; the Codex turn was cancelled and the session closed.\n${report}`;
   if (failure !== null) return `Codex could not start or finish the task${where}; the reason is in the report below.\n${report}`;
@@ -374,7 +374,7 @@ export function codexTaskCardRows(v: CodexTaskView, reason?: string): { k: strin
       k: "Access",
       v: v.readOnly
         ? "read only: Codex may read this folder; Core refuses any change or command outside its read-only sandbox"
-        : "may write: in its own git worktree when the folder is a repository (otherwise in the folder itself); every change, command or deploy still asks you on its own card",
+        : "may write: only in its own git worktree of this repository, as your signed Codex profile allows; anything outside that profile still asks you on its own card. Without a signed profile Core refuses a writing task",
     },
     { k: "Sends exactly", v: v.task },
     { k: "Model", v: v.cloud ? "your cloud model, through Core's proxy" : "Core's local model on this computer" },

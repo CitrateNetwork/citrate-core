@@ -2366,6 +2366,26 @@ fn the_built_in_agent_reads_on_the_policys_word_with_no_first_read_card() {
     assert_eq!(w.approver.cards.load(Ordering::SeqCst), 1);
 }
 
+/// #1891: the refusal names the control the member can actually use: the "Let agents read" switch
+/// in Settings › Connections (src/surfaces/AgentReadSwitches.tsx), and the server it is about.
+#[test]
+fn the_read_refusal_names_the_switch_on_screen() {
+    let text = read_off_text("GitHub");
+    assert!(text.starts_with("Not run: "), "{text}");
+    assert!(text.contains("from GitHub"), "{text}");
+    assert!(text.contains("\"Let agents read\""), "{text}");
+    assert!(text.contains("Settings › Connections"), "{text}");
+    let ui = include_str!("../../../../src/surfaces/AgentReadSwitches.tsx");
+    assert!(
+        ui.contains("export const LET_AGENTS_READ = \"Let agents read\";"),
+        "the screen's label changed: change this text with it"
+    );
+    let w = world(Policy::AllowReads, |_| Ok(reply(200, r#"{"items":[]}"#)));
+    w.reads.off.lock().unwrap().push("native:github".into());
+    let out = search(&w, &BUILT_IN, "github__search_issues");
+    assert!(text_of(&out).contains("\"Let agents read\""), "{out}");
+}
+
 #[test]
 fn with_the_members_read_switch_off_no_agent_reads_that_connector() {
     let w = world(Policy::AllowReads, |_| Ok(reply(200, r#"{"items":[]}"#)));

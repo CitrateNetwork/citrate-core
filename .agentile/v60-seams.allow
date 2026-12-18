@@ -29,6 +29,14 @@ l0-wp01y scripts/ci/lq/judge-staging.test.mjs
 l0-wp01y scripts/ci/lq/chain-agreement.mjs
 l0-wp01y scripts/ci/lq/chain-agreement.test.mjs
 
+# 0.6.3 #1872 follow-up: codex_task from the signed profile; a lost grant ends the task. Keyed to #1911 (no-lane branch).
+pr-1911 src-tauri/src/agent_grants.rs
+pr-1911 src-tauri/src/lanes/l1/acp_chat.rs
+pr-1911 src-tauri/src/lanes/l1/acp_chat_tests.rs
+pr-1911 src-tauri/src/lanes/l1/acp_permission.rs
+pr-1911 src-tauri/src/lanes/l1/acp_permission_tests.rs
+pr-1911 src/agent/codexTask.ts
+
 # L0-WP03 per-lane Rust command registration (lanes/L0_INTEGRATION_SEAMS.md 5, L0-WP03 step 3):
 # structural tests in other lanes' files that read the generate_handler! list from lib.rs move to
 # commands::registry_source(). Test-only edits; each migrated test keeps its mutation proof.
@@ -43,6 +51,15 @@ l0-wp03 src-tauri/src/hermes_terminal_tests.rs
 l0-wp03 src-tauri/src/model_delete_tests.rs
 l0-wp03 src-tauri/src/store_catalog_tests.rs
 l0-wp03 src/fl/datasetBridge.test.ts
+
+# 0.6.3 #1889: mode envelope taint rule sealed with the envelope. Keyed to #1912 (no-lane branch).
+pr-1912 src-tauri/src/lanes/l2/autonomy_modes.rs
+pr-1912 src-tauri/src/lanes/l2/autonomy_modes_tests.rs
+pr-1912 src-tauri/src/lanes/l2/envelope_faucet.rs
+pr-1912 src-tauri/src/lanes/l2/envelope_ipc.rs
+pr-1912 src-tauri/src/lanes/l2/hic/envelope_store.rs
+pr-1912 src-tauri/src/lanes/l2/hic/envelope_store_tests.rs
+pr-1912 src/agent/hic.ts
 
 # L0-WP07c store action extraction, turn engine (lanes/L0_INTEGRATION_SEAMS.md 5, L0-WP07): the L1
 # source tripwire that reads store.ts for an in-app local tool loop also reads actions/l1/turn.ts,
@@ -101,11 +118,12 @@ l0-wp08c src/surfaces/Train.tsx
 l0-wp08c src/surfaces/groups/groupMembersHonesty.test.tsx
 l0-wp08c src/bridge/sim/l3.ts
 l0-wp08c src/setup/reducedMotion.a11y.test.ts
-pr-1914 src-tauri/src/grant_status.rs
-pr-1914 src-tauri/src/grant_status_tests.rs
-pr-1914 src-tauri/src/lanes/l0/svc_run_tests.rs
-pr-1914 src-tauri/src/mining_gate.rs
-pr-1914 src-tauri/src/mining_gate_tests.rs
+# 0.6.3 #1917 (WIN-FIX): no console window for ipfs init/config, netstat and ACP agent launches on Windows. Keyed to #1920 (no-lane branch).
+pr-1920 crates/citrate-acp-host/src/process.rs
+pr-1920 crates/citrate-acp-host/tests/host_parts_tests.rs
+pr-1920 src-tauri/src/ipfs.rs
+pr-1920 src-tauri/src/node_holder.rs
+pr-1920 src-tauri/src/node_holder_tests.rs
 # L0-WP10d PQ-at-rest seal for lane L9 (L9-WP14, owner rule: comms and stores PQ at rest like chain
 # storage; L9 lead request 2026-11-30T00:31Z, was core #1202): the shared pqc_seal envelope moves to
 # lanes/l9/pqc_seal.rs, and each store that seals with it (L8 datasets, L4 groups history and media
@@ -156,6 +174,11 @@ l0-wp05v src-tauri/src/invite_seal_hybrid_tests.rs
 l0-wp05w src-tauri/src/lanes/l9/mod.rs
 l0-wp05w src-tauri/src/lanes/l9/ipfs_seal.rs
 l0-wp05w src-tauri/src/lanes/l9/ipfs_seal_tests.rs
+pr-1914 src-tauri/src/grant_status.rs
+pr-1914 src-tauri/src/grant_status_tests.rs
+pr-1914 src-tauri/src/lanes/l0/svc_run_tests.rs
+pr-1914 src-tauri/src/mining_gate.rs
+pr-1914 src-tauri/src/mining_gate_tests.rs
 # L0-WP10h PQ-at-rest seal, part 3 for lane L9 (L9-WP14 3/4, was core #1259 / #1262; owner PQ-parity
 # rule): the L8 FL work-settings store (fl_work.rs, which also holds L8-WP05's sealed worker key)
 # seals through lanes/l9/pqc_seal.rs; new writes are CPE-1 (X-Wing) and its v1 files still open.
@@ -268,6 +291,11 @@ l0-wp09h crates/citrate-acp-host/tests/session_tests.rs
 l0-wp09h crates/citrate-acp-host/tests/permission_tests.rs
 l0-wp09h crates/citrate-acp-host/tests/real_adapter_probe.rs
 l0-wp09h crates/citrate-acp-host/tests/support/test_agent.rs
+pr-1915 src-tauri/src/lanes/l1/connector_tools.rs
+pr-1915 src-tauri/src/lanes/l1/connector_tools_tests.rs
+pr-1915 src/surfaces/AgentReadSwitches.tsx
+pr-1915 src/surfaces/Settings.tsx
+pr-1915 src/surfaces/agentReadSwitches.test.tsx
 
 # L3-WP19b (#1577, #825): the session generation guard in kit's OIDC manager (L0's kit/src) that keeps a
 # refresh started before a sign-out from writing after it. Keyed to this PR.
