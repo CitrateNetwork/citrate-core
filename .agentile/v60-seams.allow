@@ -174,6 +174,11 @@ l0-wp05v src-tauri/src/invite_seal_hybrid_tests.rs
 l0-wp05w src-tauri/src/lanes/l9/mod.rs
 l0-wp05w src-tauri/src/lanes/l9/ipfs_seal.rs
 l0-wp05w src-tauri/src/lanes/l9/ipfs_seal_tests.rs
+pr-1914 src-tauri/src/grant_status.rs
+pr-1914 src-tauri/src/grant_status_tests.rs
+pr-1914 src-tauri/src/lanes/l0/svc_run_tests.rs
+pr-1914 src-tauri/src/mining_gate.rs
+pr-1914 src-tauri/src/mining_gate_tests.rs
 # L0-WP10h PQ-at-rest seal, part 3 for lane L9 (L9-WP14 3/4, was core #1259 / #1262; owner PQ-parity
 # rule): the L8 FL work-settings store (fl_work.rs, which also holds L8-WP05's sealed worker key)
 # seals through lanes/l9/pqc_seal.rs; new writes are CPE-1 (X-Wing) and its v1 files still open.
