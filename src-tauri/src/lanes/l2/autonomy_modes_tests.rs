@@ -448,17 +448,22 @@ fn a_plan_id_is_one_shot_and_expires() {
     let rec = Rec::default();
     let p = plan_prepare(&env, PLAN, &grants(), None, NOW).expect("prepared");
     plan_confirm(&env, &p.confirmation.id, &grants(), NOW + 1, &rec).expect("granted");
-    assert!(plan_confirm(&env, &p.confirmation.id, &grants(), NOW + 2, &rec).is_err());
+    // A used id and a late id write no plan record: nothing says a plan was approved again.
+    let again = Rec::default();
+    assert!(plan_confirm(&env, &p.confirmation.id, &grants(), NOW + 2, &again).is_err());
+    assert!(again.kinds.lock().expect("lock").is_empty(), "no record for a used id");
     let late = plan_prepare(&env, PLAN, &grants(), None, NOW).expect("prepared");
+    let after = Rec::default();
     let e = plan_confirm(
         &env,
         &late.confirmation.id,
         &grants(),
         late.confirmation.expires_at_ms,
-        &rec,
+        &after,
     )
     .expect_err("late");
     assert!(e.contains("passed"), "{e}");
+    assert!(after.kinds.lock().expect("lock").is_empty(), "no record for a late id");
 }
 
 #[test]
