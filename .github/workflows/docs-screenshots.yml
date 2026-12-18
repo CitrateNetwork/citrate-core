@@ -82,12 +82,17 @@ jobs:
           npm ci --no-audit --no-fund
           node_modules/.bin/tauri build --no-bundle -- --locked
       - name: Shoot
+        env:
+          CHAIN_TOKEN: ""
         run: |
           exe=()
           [ "$RELEASE_ONLY" = true ] || exe=(--app-exe "$GITHUB_WORKSPACE/target/release/citrate-core")
           [ -x "$GITHUB_WORKSPACE/target/release/citrate-core" ] || [ "$RELEASE_ONLY" = true ] || \
             exe=(--app-exe "$GITHUB_WORKSPACE/src-tauri/target/release/citrate-core")
-          sudo -E bash e2e/screenshots/lib/run-local.sh --deb "$RUNNER_TEMP/rel/from.deb" "${exe[@]}" \
+          # Only what the run needs crosses sudo (no CHAIN_TOKEN or other job env reaches the app,
+          # its sidecars or the live-network node).
+          sudo env -i PATH="$PATH" HOME=/root LANG=C.UTF-8 \
+            bash e2e/screenshots/lib/run-local.sh --deb "$RUNNER_TEMP/rel/from.deb" "${exe[@]}" \
             --work "$RUNNER_TEMP/shots-work" --out "$RUNNER_TEMP/shots-out" --phase fresh
           {
             echo "ref $GITHUB_SHA"
@@ -95,7 +100,7 @@ jobs:
             [ "$RELEASE_ONLY" = true ] && echo "app executable: the release's" || echo "app executable: built from ref"
           } | sudo tee "$RUNNER_TEMP/shots-out/SOURCE.txt"
           sudo chown -R "$(id -u)" "$RUNNER_TEMP/shots-out"
-          sudo rm -rf "$RUNNER_TEMP/shots-work"
+          sudo rm -rf "${RUNNER_TEMP:?}/shots-work"
       - name: Upload the shots
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
