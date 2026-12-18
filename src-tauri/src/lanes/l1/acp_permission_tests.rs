@@ -768,8 +768,9 @@ mod profiles {
         a
     }
 
+    /// A card opened: since AI-6 (#1879) the run is parked on it (owner D6).
     fn is_card(a: &Answer) -> bool {
-        matches!(a, Answer::Later { .. })
+        matches!(a, Answer::Parked { .. } | Answer::Later { .. })
     }
 
     fn profile_allows(f: &Fx) -> usize {
