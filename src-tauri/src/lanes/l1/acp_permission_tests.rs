@@ -871,6 +871,8 @@ mod profiles {
             assert!(is_card(&a), "{kind}: still asks under the profile");
             waiting.push(a);
         }
+        // One session holds at most MAX_CARDS_PER_SESSION waiting cards (#1879): these four end.
+        drop(waiting);
         let outside = worktree("ai4-cx-out").join("a.rs");
         let a = f.policy.answer(&ask("edit", "edit", &[&outside]));
         assert!(is_card(&a), "outside the worktree");
