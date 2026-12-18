@@ -101,6 +101,12 @@ l0-wp08c src/surfaces/Train.tsx
 l0-wp08c src/surfaces/groups/groupMembersHonesty.test.tsx
 l0-wp08c src/bridge/sim/l3.ts
 l0-wp08c src/setup/reducedMotion.a11y.test.ts
+# 0.6.3 #1917 (WIN-FIX): no console window for ipfs init/config, netstat and ACP agent launches on Windows. Keyed to #1920 (no-lane branch).
+pr-1920 crates/citrate-acp-host/src/process.rs
+pr-1920 crates/citrate-acp-host/tests/host_parts_tests.rs
+pr-1920 src-tauri/src/ipfs.rs
+pr-1920 src-tauri/src/node_holder.rs
+pr-1920 src-tauri/src/node_holder_tests.rs
 # L0-WP10d PQ-at-rest seal for lane L9 (L9-WP14, owner rule: comms and stores PQ at rest like chain
 # storage; L9 lead request 2026-11-30T00:31Z, was core #1202): the shared pqc_seal envelope moves to
 # lanes/l9/pqc_seal.rs, and each store that seals with it (L8 datasets, L4 groups history and media
@@ -935,8 +941,5 @@ pr-1893 e2e/screenshots/shoot.sh
 pr-1893 e2e/screenshots/sync-docs.mjs
 pr-1893 e2e/screenshots/lib/profile_path.py
 pr-1893 e2e/screenshots/lib/test_profile_path.py
-pr-1920 crates/citrate-acp-host/src/process.rs
-pr-1920 crates/citrate-acp-host/tests/host_parts_tests.rs
-pr-1920 src-tauri/src/ipfs.rs
-pr-1920 src-tauri/src/node_holder.rs
-pr-1920 src-tauri/src/node_holder_tests.rs
+pr-1918 src-tauri/src/knowledge_import.rs
+pr-1918 src-tauri/src/knowledge_import_tests.rs
