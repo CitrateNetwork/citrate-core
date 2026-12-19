@@ -7,8 +7,8 @@
 //     per interval, and a failure is quiet (the mode then ends at its time, visibly).
 //   Given an ACP card, when the member picks "Allow for this session", then core prepares the
 //     session's envelope from the card itself and the envelope is confirmed before the level.
-//   "Allow for this session" is offered only for local edits and reads, never for commands,
-//     deletes, the network, signing or unknown tools.
+//   "Allow for this session" is offered for local edits, reads and commands (core reads and
+//     checks each command, ADR-2026-12-19), never for deletes, the network, signing or unknown tools.
 // Data sources (Rule 7): core's workspace_default_status / workspace_default_grant,
 // hic_mode_safe_prepare (one folder), hic_envelope_grant_confirm, hic_default_set_prepare/confirm,
 // hic_mode_safe_renew, hic_session_allow_prepare and hic_level_lower_confirm, faked in their shapes.

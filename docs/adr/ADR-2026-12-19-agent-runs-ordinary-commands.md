@@ -117,7 +117,7 @@ and messages, grant and level changes, and the STILL_ASKS list always ask, at ev
 | `the_default_safe_envelope_does_not_cover_acp_sessions` | `the_default_safe_envelope_covers_an_acp_session_whose_folder_is_inside_it` | C1 |
 | Codex launch tests expecting read-only at HIC-2 | expect workspace-write at HIC-2 only | B1 |
 | Safe-mode tests expecting the stored `local_undoable` rule | expect `safe_commands`; a renewal keeps the granted rule | A1 |
-| `offersSessionAllow` pinned `execute` to false | `execute` offers it | A1 |
+| `is offered only for local reads and edits` (`offersSessionAllow` pinned `execute` to false; from #1931) | `is offered for local reads, edits and commands`: `execute` offers it, deletes, the network, unknown tools and signing still do not | A1: Core reads and checks each command, so a session allow covers ordinary commands too |
 | `commands_deletes_the_network_unknown_tools_and_signing_never_offer_it` (ACP card) | `deletes_the_network_unknown_tools_and_signing_never_offer_it`, plus a command card that offers it | A1 |
 
 ## Consequences
