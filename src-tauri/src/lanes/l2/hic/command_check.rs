@@ -51,8 +51,45 @@ pub enum CommandReading {
         opaque: bool,
         /// It downloads or reads from the network: the session counts as tainted from now on.
         reads_network: bool,
+        /// The files whose contents decide what it runs (a script, `package.json`, a Makefile,
+        /// the build scripts under a folder). A command whose file changed since the session
+        /// began is never `command_checked` ([`super::edits`]).
+        runs: Vec<Runs>,
     },
 }
+
+/// A file, or files under a folder, whose contents decide what a command runs.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Runs {
+    /// This file.
+    File(PathBuf),
+    /// Any file with one of these names anywhere under this folder (`build.rs` for `cargo`).
+    Tree(PathBuf, &'static [&'static str]),
+}
+
+/// What `cargo` runs besides the member's own source: build scripts and manifests in the tree.
+const CARGO_TREE: &[&str] = &["build.rs", "Cargo.toml"];
+/// What `pytest` runs besides the tests: `conftest.py` files in the tree.
+const PYTEST_TREE: &[&str] = &["conftest.py"];
+/// Interpreters that run a file named as their first word.
+const INTERPRETERS: &[&str] = &[
+    "python",
+    "python3",
+    "node",
+    "deno",
+    "bun",
+    "perl",
+    "ruby",
+    "php",
+    "lua",
+    "tsx",
+    "ts-node",
+    "rscript",
+    "julia",
+    "osascript",
+    "pwsh",
+    "powershell",
+];
 
 impl CommandReading {
     /// Whether the command reads from the network (only an ordinary one is said to; one that
@@ -207,9 +244,24 @@ struct Acc {
     targets: Vec<PathBuf>,
     opaque: bool,
     reads_network: bool,
+    runs: Vec<Runs>,
 }
 
 impl Acc {
+    /// `arg` is a file the command runs.
+    fn run(&mut self, arg: &str, cwd: &Path) {
+        match place(arg, cwd) {
+            Ok(Some(p)) => self.runs.push(Runs::File(p)),
+            Ok(None) => {}
+            Err(()) => self.opaque = true,
+        }
+    }
+
+    /// The files under `dir` named in `names` decide what runs.
+    fn run_tree(&mut self, dir: PathBuf, names: &'static [&'static str]) {
+        self.runs.push(Runs::Tree(dir, names));
+    }
+
     fn add(&mut self, arg: &str, cwd: &Path) {
         match place(arg, cwd) {
             Ok(Some(p)) => self.targets.push(p),
@@ -256,6 +308,11 @@ fn read_simple(words: &[String], cwd: &Path, acc: &mut Acc, depth: u8) {
         .iter()
         .map(|a| trim(a).to_string())
         .collect();
+    // A program named by its path (`./build.sh`, `scripts/gen`, `./gradlew`) runs that file.
+    let named = trim(&plain[pi]);
+    if named.contains('/') || named.contains('\\') {
+        acc.run(named, cwd);
+    }
     if SHELLS.contains(&prog.as_str()) {
         if let Some(ci) = args
             .iter()
@@ -264,6 +321,13 @@ fn read_simple(words: &[String], cwd: &Path, acc: &mut Acc, depth: u8) {
             match args.get(ci + 1) {
                 Some(script) if depth < 4 => read_line(script, cwd, acc, depth + 1),
                 _ => acc.opaque = true,
+            }
+        } else {
+            // `bash build.sh` runs the file; a shell with no file reads its script from input,
+            // which Core does not see.
+            match args.iter().find(|a| !a.starts_with('-')) {
+                Some(f) => acc.run(f, cwd),
+                None => acc.opaque = true,
             }
         }
         return;
@@ -288,6 +352,7 @@ fn read_simple(words: &[String], cwd: &Path, acc: &mut Acc, depth: u8) {
         acc.opaque = true;
         return;
     }
+    read_runs(&prog, &args, cwd, acc, depth);
     match prog.as_str() {
         "cd" | "pushd" => {
             if let Some(d) = args.iter().find(|a| !a.starts_with('-')) {
@@ -401,7 +466,11 @@ fn read_simple(words: &[String], cwd: &Path, acc: &mut Acc, depth: u8) {
 /// simple commands, each read by [`read_simple`]. A `cd` moves nothing Core places: relative
 /// paths after it are placed from `cwd`, and the `cd` target itself must be inside the envelope.
 fn read_line(line: &str, cwd: &Path, acc: &mut Acc, depth: u8) {
-    let spaced = line.replace('>', " > ").replace('<', " < ");
+    // `>|` writes like `>` (it only overrides noclobber).
+    let spaced = line
+        .replace(">|", ">")
+        .replace('>', " > ")
+        .replace('<', " < ");
     for segment in spaced.split(|c: char| {
         matches!(
             c,
@@ -413,9 +482,168 @@ fn read_line(line: &str, cwd: &Path, acc: &mut Acc, depth: u8) {
             .map(str::to_string)
             .filter(|w| !trim(w).is_empty() || w == ">" || w == "<")
             .collect();
-        if !words.is_empty() {
-            read_simple(&words, cwd, acc, depth);
+        if words.is_empty() {
+            continue;
         }
+        // Anything after a network read in the same line may run what was just fetched, before
+        // the read marks the session: the whole line is never checked.
+        if acc.reads_network {
+            acc.opaque = true;
+        }
+        read_simple(&words, cwd, acc, depth);
+    }
+}
+
+/// The files whose contents decide what `prog args` runs (lead decision 1a): a script given to
+/// an interpreter, `package.json` and the scripts it names for a package manager, a Makefile,
+/// the build scripts under the folder for `cargo`.
+fn read_runs(prog: &str, args: &[String], cwd: &Path, acc: &mut Acc, depth: u8) {
+    // `-C dir` / `--prefix dir` / `--manifest-path f`: where the tool works.
+    let mut dir = cwd.to_path_buf();
+    let mut file_flag: Option<String> = None;
+    let mut it = args.iter();
+    while let Some(a) = it.next() {
+        let value = match a.as_str() {
+            "-C" | "--directory" | "--prefix" | "--manifest-path" | "-f" | "--file"
+            | "--makefile" => it.next().cloned(),
+            _ => None,
+        };
+        let value = value.or_else(|| {
+            a.strip_prefix("--directory=")
+                .or_else(|| a.strip_prefix("--prefix="))
+                .or_else(|| a.strip_prefix("--manifest-path="))
+                .or_else(|| a.strip_prefix("--file="))
+                .or_else(|| a.strip_prefix("--makefile="))
+                .map(str::to_string)
+        });
+        let Some(v) = value else { continue };
+        match place(&v, cwd) {
+            Ok(Some(p))
+                if matches!(a.as_str(), "-f" | "--file" | "--makefile")
+                    || a.starts_with("--file=")
+                    || a.starts_with("--makefile=") =>
+            {
+                file_flag = Some(p.to_string_lossy().into_owned())
+            }
+            Ok(Some(p)) if a == "--manifest-path" || a.starts_with("--manifest-path=") => {
+                dir = p.parent().map_or(p.clone(), Path::to_path_buf)
+            }
+            Ok(Some(p)) => dir = p,
+            Ok(None) => {}
+            Err(()) => acc.opaque = true,
+        }
+    }
+    let first = args.iter().find(|a| !a.starts_with('-'));
+    match prog {
+        "npm" | "pnpm" | "yarn" | "npx" | "bun" | "pnpx" => {
+            let pkg = dir.join("package.json");
+            acc.runs.push(Runs::File(pkg.clone()));
+            // The script a run names, read as a command line from the member's package.json.
+            let sub = first.map(String::as_str);
+            let name = match sub {
+                Some("run" | "run-script" | "exec") => args
+                    .iter()
+                    .filter(|a| !a.starts_with('-'))
+                    .nth(1)
+                    .map(String::as_str),
+                Some("test" | "t" | "start" | "stop" | "restart") => sub,
+                Some(other) if prog == "yarn" || prog == "pnpm" || prog == "bun" => Some(other),
+                _ => None,
+            };
+            if let Some(name) = name {
+                let scripts = std::fs::read_to_string(&pkg)
+                    .ok()
+                    .and_then(|t| serde_json::from_str::<serde_json::Value>(&t).ok())
+                    .and_then(|v| v.get("scripts").cloned());
+                if let Some(scripts) = scripts {
+                    let name = if name == "t" { "test" } else { name };
+                    for n in [
+                        format!("pre{name}"),
+                        name.to_string(),
+                        format!("post{name}"),
+                    ] {
+                        if let Some(line) = scripts.get(&n).and_then(|v| v.as_str()) {
+                            if depth < 4 {
+                                read_line(line, &dir, acc, depth + 1);
+                            } else {
+                                acc.opaque = true;
+                            }
+                        }
+                    }
+                }
+            }
+            if prog == "bun" {
+                if let Some(f) = first.filter(|f| f.contains('.')) {
+                    acc.run(f, cwd);
+                }
+            }
+        }
+        "make" | "gmake" | "bmake" => match file_flag {
+            Some(f) => acc.runs.push(Runs::File(PathBuf::from(f))),
+            None => {
+                for n in ["GNUmakefile", "makefile", "Makefile"] {
+                    acc.runs.push(Runs::File(dir.join(n)));
+                }
+            }
+        },
+        "cargo" => {
+            acc.run_tree(dir.clone(), CARGO_TREE);
+            acc.runs.push(Runs::File(dir.join(".cargo/config.toml")));
+            acc.runs.push(Runs::File(dir.join(".cargo/config")));
+        }
+        "just" => {
+            for n in ["justfile", "Justfile", ".justfile"] {
+                acc.runs.push(Runs::File(dir.join(n)));
+            }
+        }
+        "rake" => acc.runs.push(Runs::File(dir.join("Rakefile"))),
+        "gradle" | "gradlew" => {
+            for n in [
+                "build.gradle",
+                "build.gradle.kts",
+                "settings.gradle",
+                "settings.gradle.kts",
+            ] {
+                acc.runs.push(Runs::File(dir.join(n)));
+            }
+        }
+        "cmake" => acc.runs.push(Runs::File(dir.join("CMakeLists.txt"))),
+        "tox" => acc.runs.push(Runs::File(dir.join("tox.ini"))),
+        "nox" => acc.runs.push(Runs::File(dir.join("noxfile.py"))),
+        "pytest" | "py.test" => acc.run_tree(dir.clone(), PYTEST_TREE),
+        "source" | "." => match first {
+            Some(f) => acc.run(f, cwd),
+            None => acc.opaque = true,
+        },
+        p if INTERPRETERS.contains(&p) => {
+            // `python -m mod` runs a module that may be in the folder; `deno run f`, `deno test`.
+            let mut i = 0;
+            while i < args.len() {
+                let a = args[i].as_str();
+                if a == "-m" {
+                    if let Some(m) = args.get(i + 1) {
+                        if m == "pytest" {
+                            acc.run_tree(dir.clone(), PYTEST_TREE);
+                        }
+                        let rel = m.replace('.', "/");
+                        acc.run(&format!("{rel}.py"), cwd);
+                        acc.run(&format!("{rel}/__main__.py"), cwd);
+                    }
+                    break;
+                }
+                if a.starts_with('-') {
+                    i += 1;
+                    continue;
+                }
+                if matches!(a, "run" | "test" | "x") && matches!(p, "deno" | "bun") {
+                    i += 1;
+                    continue;
+                }
+                acc.run(a, cwd);
+                break;
+            }
+        }
+        _ => {}
     }
 }
 
@@ -457,6 +685,7 @@ fn ordinary(acc: Acc) -> CommandReading {
         targets: acc.targets,
         opaque: acc.opaque,
         reads_network: acc.reads_network,
+        runs: acc.runs,
     }
 }
 
@@ -526,12 +755,18 @@ pub fn checked(
     now_ms: u64,
 ) -> bool {
     let CommandReading::Ordinary {
-        targets, opaque, ..
+        targets,
+        opaque,
+        runs,
+        ..
     } = reading
     else {
         return false;
     };
     if *opaque || base.class != ActionClass::ShellExec {
+        return false;
+    }
+    if !runs_unchanged(&base.session_id, runs, targets) {
         return false;
     }
     targets.iter().all(|t| {
@@ -540,6 +775,32 @@ pub fn checked(
         w.scope.path = Some(t.clone());
         w.command_checked = false;
         matches!(engine.verdict(&w, now_ms), Verdict::Allow { .. })
+    })
+}
+
+/// Whether every file in `runs` is as it was before session `session` began (lead decision 1a),
+/// and none is written by the same command. With no known start, only a command that runs no
+/// file passes.
+fn runs_unchanged(session: &str, runs: &[Runs], targets: &[PathBuf]) -> bool {
+    if runs.is_empty() {
+        return true;
+    }
+    let written = |p: &Path| targets.iter().any(|t| t == p);
+    let in_tree = |d: &Path, names: &[&str]| {
+        targets.iter().any(|t| {
+            t.starts_with(d)
+                && t.file_name()
+                    .is_some_and(|n| names.contains(&n.to_string_lossy().as_ref()))
+        })
+    };
+    let Some(began) = super::edits::began(session) else {
+        return false;
+    };
+    runs.iter().all(|r| match r {
+        Runs::File(p) => !written(p) && !super::edits::changed_since(p, began),
+        Runs::Tree(d, names) => {
+            !in_tree(d, names) && !super::edits::tree_changed_since(d, names, began)
+        }
     })
 }
 

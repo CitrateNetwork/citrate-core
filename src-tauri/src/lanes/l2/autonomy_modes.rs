@@ -879,6 +879,13 @@ pub fn held_folder(pending: &serde_json::Value, id: &str) -> Result<PathBuf, Str
     Ok(p)
 }
 
+/// [`held_folder`] where it really is (links resolved), as the ACP path takes a session's
+/// folder, so a link inside a granted folder that points elsewhere is judged where it points.
+pub fn held_folder_real(pending: &serde_json::Value, id: &str) -> Result<PathBuf, String> {
+    let p = held_folder(pending, id)?;
+    std::fs::canonicalize(&p).map_err(|_| "the waiting command's folder could not be found".into())
+}
+
 /// **hic_hermes_session_allow_prepare**: 0.6.4 (owner A1), "Allow for this session" on Hermes's
 /// card for the held command `id` in Hermes session `session_id`. Core reads the hold from the
 /// sidecar itself and takes its folder; the webview sends no folder and no terms. Confirmed with
@@ -896,7 +903,7 @@ pub async fn hic_hermes_session_allow_prepare(
         hermes_profile_not_revoked(&app)?;
         let m = crate::hermes::manager(&app)?;
         let pending = crate::hermes::shell::shell_pending(m, &session_id)?;
-        let folder = held_folder(&pending, &id)?;
+        let folder = held_folder_real(&pending, &id)?;
         let now = crate::hic_records::now_ms();
         let grants = super::envelope_ipc::grants_for_app(&app, now)?;
         session_allow_prepare(

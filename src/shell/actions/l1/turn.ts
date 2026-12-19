@@ -643,7 +643,9 @@ export async function sendChat(store: Store, text: string, opts: { attachments?:
           }
         },
         // HUP-S2.2: every held shell_run is decided by the member on its card.
-        onCommandApproval: (p, sid) => (stopped() ? Promise.resolve(false) : store.approveShellRun(p, sid)),
+        // 0.6.4: with the Hermes session id the card offers "Allow for this session"; the Store's
+        // own method keeps its shape (the store seam pins it).
+        onCommandApproval: (p, sid) => (stopped() ? Promise.resolve(false) : sid === undefined ? store.approveShellRun(p) : approveShellRun(store, p, sid)),
         onMcpApproval: (p) => (stopped() ? Promise.resolve(false) : store.approveMcpRequest(p)),
         // L1-WP09: an ACP agent's permission request that core's HIC engine put on a card.
         // 0.6.3 (AI-6): with the turn's signal, Stop withdraws the card, so Approve after Stop

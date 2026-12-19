@@ -1154,5 +1154,8 @@ fn the_hermes_held_folder_is_judged_where_it_really_is() {
     ]);
     let got = held_folder_real(&pending, "sh-1").expect("folder");
     assert_eq!(got, std::fs::canonicalize(&real).expect("canonical"));
-    assert!(held_folder_real(&pending, "sh-2").is_err(), "a folder that does not exist is refused");
+    assert!(
+        held_folder_real(&pending, "sh-2").is_err(),
+        "a folder that does not exist is refused"
+    );
 }

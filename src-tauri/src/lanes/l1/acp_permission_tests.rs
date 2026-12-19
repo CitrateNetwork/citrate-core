@@ -1718,6 +1718,9 @@ mod session_allow {
     }
 
     fn fx_tainted(tag: &str, tainted: bool) -> Fx {
+        // Every session here is `codex:s1`, opened before the test's files (lead decision 1a:
+        // a command that runs a file asks when the session's start is not known).
+        crate::lanes::l2::hic::edits::begin("codex:s1", crate::lanes::l2::hic::edits::now_ms());
         let root = worktree(&format!("064-{tag}-root"));
         let data = worktree(&format!("064-{tag}-data"));
         let levels = LevelStore::new(data.join("levels"));

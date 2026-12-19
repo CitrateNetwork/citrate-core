@@ -3829,9 +3829,8 @@ export class Store {
   }
 
   /** HUP-S2.2 (US-2.2 AC2): put a held shell_run command on the approval card (actions/l1/turn.ts). */
-  approveShellRun(p: ShellPendingView, sessionId?: string): Promise<boolean> {
-    // 0.6.4: the Hermes session id lets the card offer "Allow for this session".
-    return sessionId === undefined ? l1Turn.approveShellRun(this, p) : l1Turn.approveShellRun(this, p, sessionId);
+  approveShellRun(p: ShellPendingView): Promise<boolean> {
+    return l1Turn.approveShellRun(this, p);
   }
 
   /** 0.5.4 WP-H4: the envelope in core: fl_envelope.rs status, fl_work.rs approve and off (actions/l1/turn.ts). */

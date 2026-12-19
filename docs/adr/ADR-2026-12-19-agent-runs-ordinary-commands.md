@@ -79,6 +79,26 @@ and messages, grant and level changes, and the STILL_ASKS list always ask, at ev
 7. **Hermes's command card offers "Allow for this session"**, prepared by Core from the held
    command in Hermes's own list (`hic_hermes_session_allow_prepare`); the webview sends only ids.
 
+## Follow-up decisions (lead, 2026-12-19, on the lane's questions)
+
+8. **A command that runs a file changed during the session asks (1a).** Core records when it
+   opens each session (`hic::edits`). A command that runs a script, a package manager's
+   `package.json` and the scripts it names, a Makefile, the `build.rs` and `Cargo.toml` files
+   under the folder for `cargo`, and similar build definitions, is checked only while each of
+   those files is older than the session's start and is not written by the same command. When
+   the session's start is not known, such a command asks. Changes by the member during the
+   session also count, which only ever asks more. Not covered: source files a build compiles
+   and a test run executes; those are the member's project, and the owner's A1 keeps builds and
+   tests running.
+9. **Codex starts with its plugins feature off (2a).** Core's Codex config carries
+   `[features] plugins = false` at every level, so a launch no longer downloads Codex's curated
+   plugins at start-up. Checked on build host 2 with the pinned Codex 0.177.3: with the feature on
+   its home gained about 120 MB under `.tmp/plugins`; with it off, nothing.
+10. **Acceptance on macOS and non-root Linux before release (3a)**, on a hosted GitHub macOS
+    runner and as a non-root user on a build host. Evidence goes in the lane handover.
+11. **Hardening of the command reading and the Hermes session folder**, from review. The details
+    are kept privately with the security team.
+
 ## Tests renamed or changed on purpose (ratchet-adr)
 
 | Before | After | Why |

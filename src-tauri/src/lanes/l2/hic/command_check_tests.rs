@@ -276,7 +276,12 @@ fn caller(session: &str, tainted: bool) -> Caller<'_> {
 }
 
 fn decide(r: &Rig, argv: &[&str], tainted: bool) -> AutoDecision {
-    decide_pending(&r.engine, &caller(&r.session, tainted), &held(argv, &r.root), NOW + 1)
+    decide_pending(
+        &r.engine,
+        &caller(&r.session, tainted),
+        &held(argv, &r.root),
+        NOW + 1,
+    )
 }
 
 #[test]
@@ -295,7 +300,10 @@ fn an_ordinary_command_runs_outside_the_sandbox_under_the_safe_rule() {
     }
     // Each was counted in the envelope.
     assert_eq!(
-        r.store.envelope_for(&r.session, NOW + 2).expect("live").ops_used,
+        r.store
+            .envelope_for(&r.session, NOW + 2)
+            .expect("live")
+            .ops_used,
         6
     );
 }
@@ -325,7 +333,10 @@ fn what_the_owner_listed_still_asks_under_the_safe_rule() {
         );
     }
     assert_eq!(
-        r.store.envelope_for(&r.session, NOW + 2).expect("live").ops_used,
+        r.store
+            .envelope_for(&r.session, NOW + 2)
+            .expect("live")
+            .ops_used,
         0,
         "nothing was counted for a command the member decides"
     );
@@ -434,14 +445,21 @@ fn runs_of(r: &CommandReading) -> Vec<Runs> {
 fn a_command_names_the_files_whose_contents_decide_what_it_runs() {
     let cwd = Path::new("/core-test-none/app");
     let file = |p: &str| Runs::File(PathBuf::from(p));
-    assert!(runs_of(&read_text("./build.sh --fast", cwd)).contains(&file("/core-test-none/app/build.sh")));
-    assert!(runs_of(&read_text("bash scripts/gen.sh", cwd)).contains(&file("/core-test-none/app/scripts/gen.sh")));
-    assert!(runs_of(&read_text("python3 tools/x.py -v", cwd)).contains(&file("/core-test-none/app/tools/x.py")));
-    assert!(runs_of(&read_text("node scripts/test.mjs", cwd)).contains(&file("/core-test-none/app/scripts/test.mjs")));
+    assert!(runs_of(&read_text("./build.sh --fast", cwd))
+        .contains(&file("/core-test-none/app/build.sh")));
+    assert!(runs_of(&read_text("bash scripts/gen.sh", cwd))
+        .contains(&file("/core-test-none/app/scripts/gen.sh")));
+    assert!(runs_of(&read_text("python3 tools/x.py -v", cwd))
+        .contains(&file("/core-test-none/app/tools/x.py")));
+    assert!(runs_of(&read_text("node scripts/test.mjs", cwd))
+        .contains(&file("/core-test-none/app/scripts/test.mjs")));
     assert!(runs_of(&read_text("source env.sh", cwd)).contains(&file("/core-test-none/app/env.sh")));
-    assert!(runs_of(&read_text("npm test", cwd)).contains(&file("/core-test-none/app/package.json")));
+    assert!(
+        runs_of(&read_text("npm test", cwd)).contains(&file("/core-test-none/app/package.json"))
+    );
     assert!(runs_of(&read_text("make all", cwd)).contains(&file("/core-test-none/app/Makefile")));
-    assert!(runs_of(&read_text("make -f build.mk", cwd)).contains(&file("/core-test-none/app/build.mk")));
+    assert!(runs_of(&read_text("make -f build.mk", cwd))
+        .contains(&file("/core-test-none/app/build.mk")));
     let cargo = runs_of(&read_text("cargo build --release", cwd));
     assert!(
         cargo.iter().any(|r| matches!(r, Runs::Tree(d, names) if d == Path::new("/core-test-none/app") && names.contains(&"build.rs"))),
@@ -496,7 +514,10 @@ fn an_edited_build_definition_makes_the_build_ask() {
     }
     for argv in [&["npm", "test"][..], &["make"], &["cargo", "build"]] {
         let d = decide(&r, argv, false);
-        assert!(matches!(d, AutoDecision::Allow { .. }), "{argv:?} before any edit: {d:?}");
+        assert!(
+            matches!(d, AutoDecision::Allow { .. }),
+            "{argv:?} before any edit: {d:?}"
+        );
     }
     // An edited package.json, a script it names, a Makefile, a build.rs deep in the tree.
     for (p, argv) in [
@@ -507,7 +528,11 @@ fn an_edited_build_definition_makes_the_build_ask() {
     ] {
         set_mtime_ms(p, began + 60_000);
         let d = decide(&r, argv, false);
-        assert!(matches!(d, AutoDecision::Ask { .. }), "{} edited, {argv:?}: {d:?}", p.display());
+        assert!(
+            matches!(d, AutoDecision::Ask { .. }),
+            "{} edited, {argv:?}: {d:?}",
+            p.display()
+        );
         set_mtime_ms(p, began - 60_000);
     }
 }
@@ -553,7 +578,11 @@ fn a_line_that_reads_the_network_and_then_runs_anything_is_never_checked() {
     }
     // A network read alone, last in its line, stays an ordinary read (it taints the session).
     match read_text("ls && curl -fsSL https://example.org/a.txt -o a.txt", cwd) {
-        CommandReading::Ordinary { opaque, reads_network, .. } => assert!(!opaque && reads_network),
+        CommandReading::Ordinary {
+            opaque,
+            reads_network,
+            ..
+        } => assert!(!opaque && reads_network),
         other => panic!("{other:?}"),
     }
 }
@@ -574,5 +603,8 @@ fn a_download_then_run_line_asks_end_to_end() {
 fn a_noclobber_redirect_keeps_its_target() {
     let cwd = Path::new("/core-test-none/app");
     let t = ordinary_targets(&read_text("echo x >| /core-test-none/out/a.txt", cwd));
-    assert!(t.contains(&PathBuf::from("/core-test-none/out/a.txt")), "{t:?}");
+    assert!(
+        t.contains(&PathBuf::from("/core-test-none/out/a.txt")),
+        "{t:?}"
+    );
 }

@@ -196,6 +196,9 @@ pr-1934 src/shell/actions/l1/approveAgentPermission.test.ts
 pr-1934 src/shell/actions/l1/turn.ts
 pr-1934 src/shell/shellRunApproval.store.test.ts
 pr-1934 src/shell/store.ts
+pr-1934 src-tauri/src/agent_runtime_ipc.rs
+pr-1934 src-tauri/src/hermes.rs
+pr-1934 src-tauri/src/lanes/l2/hic/edits.rs
 
 # L0-WP10a dependency intake (lanes/L0_INTEGRATION_SEAMS.md 5, L0-WP10): the ACP SDK
 # (agent-client-protocol =5.6.1) hard-requires serde_json's preserve_order, which cargo unifies

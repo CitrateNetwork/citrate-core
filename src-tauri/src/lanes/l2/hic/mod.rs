@@ -21,6 +21,7 @@
 pub(crate) mod action;
 pub(crate) mod auto_decider;
 pub(crate) mod command_check;
+pub(crate) mod edits;
 pub(crate) mod engine;
 pub(crate) mod envelope;
 pub(crate) mod envelope_store;

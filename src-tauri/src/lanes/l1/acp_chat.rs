@@ -599,6 +599,7 @@ pub fn forget(key: &str, proxy: Option<&ModelProxy>) -> Option<Opened> {
     read_only_sessions().remove(key);
     // 0.6.4 (owner C1): the session's untrusted-content mark ends with it.
     crate::lanes::l2::hic::taint::forget(key);
+    crate::lanes::l2::hic::edits::forget(key);
     task_sessions().remove(key);
     let o = opened().remove(key);
     if let (Some(o), Some(p)) = (&o, proxy) {
@@ -1065,6 +1066,9 @@ fn open_agent<R: tauri::Runtime>(
             ));
         }
     }
+    // 0.6.4 (lead decision 1a): when the session began, so a command that runs a file changed
+    // since then asks (`hic::edits`).
+    crate::lanes::l2::hic::edits::begin(&key, crate::lanes::l2::hic::edits::now_ms());
     opened().insert(
         key.clone(),
         Opened {
