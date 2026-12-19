@@ -355,6 +355,7 @@ pr-1932 src-tauri/src/hermes_web_tests.rs
 pr-1932 src-tauri/src/lib.rs
 pr-1932 src-tauri/src/searxng_setup.rs
 pr-1932 src-tauri/src/searxng_setup_tests.rs
+pr-1932 src-tauri/tests/fixtures/seams/lib-mods.a826e441.txt
 pr-1932 src/agent/webSearch.ts
 pr-1932 src/bridge/domains/components.ts
 pr-1932 src/components/ComponentUpdates.tsx

@@ -144,6 +144,7 @@ mod providers_ipc;
 mod provisioning;
 mod recovery_kit;
 mod sbt_art;
+mod searxng_setup;
 mod secret_shapes;
 mod serve;
 mod serve_plan;
