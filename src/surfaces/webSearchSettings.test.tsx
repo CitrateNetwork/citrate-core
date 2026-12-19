@@ -232,4 +232,28 @@ describe("WebSearchSettings", () => {
     expect(host.textContent ?? "").not.toContain("—");
     act(() => root.unmount());
   });
+
+  it("0.6.4: while core sets SearXNG up, the card says so and offers Retry after a failure", async () => {
+    const installing = status({
+      settings: { ...DEFAULT_WEB_SETTINGS, searchEnabled: true },
+      searxngSetup: { schema: 1, state: "installing", stage: "downloading", doneBytes: 30_000_000, totalBytes: 75_000_000, detail: "Setting up web search on this computer, about a minute.", attempt: 1, updatedAt: 1 },
+    });
+    const a = tauriIo(installing);
+    const one = await mount(a.io);
+    expect(q(one.host, "searxng-state")?.textContent).toBe("Setting up web search on this computer: downloading 30 of 75 MB from the upstream projects.");
+    expect(q(one.host, "searxng-retry")).toBeNull();
+    act(() => one.root.unmount());
+
+    const sentence = "Web search could not be set up yet: a download did not finish (no internet connection, or the server did not answer). Core tries again in a minute, or press Retry in Settings, Web search.";
+    const failed = status({
+      settings: { ...DEFAULT_WEB_SETTINGS, searchEnabled: true },
+      searxngSetup: { schema: 1, state: "failed", doneBytes: 0, totalBytes: 75_000_000, detail: sentence, attempt: 1, updatedAt: 1, nextRetryAt: 61 },
+    });
+    const b = tauriIo(failed);
+    const two = await mount(b.io);
+    expect(q(two.host, "searxng-state")?.textContent).toBe(sentence);
+    await click(q(two.host, "searxng-retry"));
+    expect(b.calls.some((c) => c.cmd === "components_update" && c.args?.name === "searxng")).toBe(true);
+    act(() => two.root.unmount());
+  });
 });

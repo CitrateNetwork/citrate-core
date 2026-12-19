@@ -314,6 +314,18 @@ describe("Hermes › Controls, first depth (K2)", () => {
     expect((set?.args as { settings: HermesWebStatus["settings"] }).settings.searchEnabled).toBe(false);
   });
 
+  it("0.6.4 web search: while Core sets SearXNG up, the row says so instead of 'no SearXNG program is set'", async () => {
+    const h = harness({
+      web: {
+        ...webStatus({ searchEnabled: true }),
+        searxngSetup: { schema: 1, state: "installing", stage: "installing", doneBytes: 75_000_000, totalBytes: 75_000_000, detail: "Setting up web search on this computer, about a minute.", attempt: 1, updatedAt: 1 },
+      },
+    });
+    await mount(h);
+    expect($("reason-web-search")?.textContent).toBe("Setting up web search on this computer, about a minute.");
+    expect($("reason-web-search")?.textContent).not.toContain("no SearXNG program");
+  });
+
   it("web search: in the web preview it is disabled and reads nothing", async () => {
     const h = harness({ webMode: "sim" });
     await mount(h);

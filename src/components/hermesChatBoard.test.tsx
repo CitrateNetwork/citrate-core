@@ -8,6 +8,7 @@ import { store } from "../shell/store";
 import { freshState, type ChatMsg } from "../shell/state";
 import { newRun, runEnd, runThink, runToolEnd, runToolStart, runDraft, runSteered } from "../agent/runTimeline";
 import { setEnvelopeForAuthority } from "../fl/authority";
+import { UNKNOWN_GLYPH } from "../fl/primitives";
 import * as agentSlice from "../shell/slices/agent";
 
 (globalThis as unknown as { IS_REACT_ACT_ENVIRONMENT: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
@@ -227,8 +228,31 @@ describe("board 01 Hermes chat", () => {
     render();
     act(() => q("run-toggle")!.click());
     const d = qa("run-step-duration")[0];
-    expect(d.textContent).toContain("—");
-    expect(d.textContent).toContain("start and end arrived together");
+    expect(d.textContent).toBe(UNKNOWN_GLYPH);
+    // 0.6.4: the reason is the dash's tooltip and accessible name, not a visible "unknown" label.
+    expect(d.querySelector("[title]")?.getAttribute("title")).toContain("start and end arrived together");
+  });
+
+  it("0.6.4: a tool step that started and finished between two updates is not labelled unknown", () => {
+    let r = runToolStart(newRun(0), "w", "web_search", 7, "events");
+    r = runEnd(runToolEnd(r, "w", "web_search", "error", "Setting up web search on this computer, about a minute.", 7), "answered", 9);
+    store.setState({ chatMsgs: [agent({ text: "x", run: r })] });
+    render();
+    act(() => q("run-toggle")!.click());
+    const step = qa("run-step")[0];
+    expect(step.textContent).not.toContain("unknown");
+    expect(step.textContent).not.toContain("start and end arrived together");
+    expect(step.querySelector('[data-unknown="true"]')).toBeNull();
+  });
+
+  it("0.6.4: a tool step whose start was never seen still says unknown, with why", () => {
+    const orphan = runEnd(runToolEnd(newRun(0), "z", "groups_list", "ok", "[]", 5), "answered", 6);
+    store.setState({ chatMsgs: [agent({ text: "y", run: orphan })] });
+    render();
+    act(() => q("run-toggle")!.click());
+    const d = qa("run-step-duration")[0];
+    expect(d.textContent).toContain("its start was not seen");
+    expect(d.querySelector('[data-unknown="true"]')).not.toBeNull();
   });
 
   it("Failure: a refused tool step says refused with core's reason", () => {
