@@ -16,10 +16,34 @@ fn every_release_platform_has_pinned_parts() {
         Platform::LinuxArm64,
         Platform::WindowsX64,
     ] {
-        let plan = plan_for(Some(p)).unwrap_or_else(|e| panic!("{p}: {e}"));
+        // The pins stay for every release platform (Windows too, for when it is proven); the
+        // app only uses the ones that passed the on-device workflow (on_device_available).
+        let plan = Plan::for_platform(crate::components::BUNDLE_JSON, p)
+            .unwrap_or_else(|e| panic!("{p}: {e}"));
         assert_eq!(plan.platform, p);
     }
     assert!(plan_for(None).is_err());
+}
+
+// Lead decision 3 (2026-12-19): the searxng-on-device workflow failed on windows-latest (pip could
+// not install the pinned packages), so web search is not set up on Windows until it passes there.
+#[test]
+fn windows_is_not_set_up_until_the_on_device_workflow_passes_there() {
+    for p in [Platform::MacosArm64, Platform::LinuxX64, Platform::LinuxArm64] {
+        assert!(on_device_available(Some(p)), "{p}");
+        assert!(plan_for(Some(p)).is_ok(), "{p}");
+    }
+    assert!(!on_device_available(Some(Platform::WindowsX64)));
+    assert!(!on_device_available(Some(Platform::MacosX64)));
+    assert!(!on_device_available(None));
+    let e = plan_for(Some(Platform::WindowsX64)).expect_err("windows refused");
+    assert_eq!(e, NOT_ON_THIS_COMPUTER);
+    assert!(e.contains("Windows"), "{e}");
+    let root = tmp("windows");
+    assert!(matches!(
+        program(&root, Some(Platform::WindowsX64)),
+        Program::Unavailable(_)
+    ));
 }
 
 #[test]

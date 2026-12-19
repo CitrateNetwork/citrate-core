@@ -809,3 +809,49 @@ fn the_status_says_search_is_being_set_up_instead_of_not_installed() {
             .is_none()
     );
 }
+
+// Lead decision 3 (2026-12-19): on a computer where Core cannot set SearXNG up (Windows until the
+// on-device workflow passes there), web search is off for a new member and hidden: Hermes is not
+// offered web_search unless the member names their own SearXNG or a signed component exists.
+#[test]
+fn where_core_cannot_set_searxng_up_web_search_is_off_and_hidden() {
+    use citrate_components::platform::Platform;
+    assert!(HermesWebSettings::first_run_for(Some(Platform::LinuxX64)).search_enabled);
+    assert!(HermesWebSettings::first_run_for(Some(Platform::MacosArm64)).search_enabled);
+    let win = HermesWebSettings::first_run_for(Some(Platform::WindowsX64));
+    assert!(!win.search_enabled);
+    assert_eq!(win, HermesWebSettings::default());
+
+    let on = HermesWebSettings {
+        search_enabled: true,
+        ..HermesWebSettings::default()
+    };
+    let why = search_hidden(&on, None, Some(Platform::WindowsX64)).expect("hidden on windows");
+    assert!(why.contains("Windows"), "{why}");
+    assert_eq!(search_hidden(&on, None, Some(Platform::LinuxX64)), None);
+    // A signed SearXNG component, or the member's own program, still works on Windows.
+    assert_eq!(
+        search_hidden(&on, Some(Path::new("C:/c/searxng-run.cmd")), Some(Platform::WindowsX64)),
+        None
+    );
+    let mine = HermesWebSettings {
+        searxng_path: Some("C:/sx/searxng-run.exe".into()),
+        ..on.clone()
+    };
+    assert_eq!(search_hidden(&mine, None, Some(Platform::WindowsX64)), None);
+
+    // A saved "on" from before reaches Hermes as off while hidden, so no broken tool is offered.
+    let start = for_start(on.clone(), None, Some(Platform::WindowsX64));
+    assert!(!start.search_enabled);
+    let env = env_map(&sidecar_env(&start, Path::new("/d")));
+    assert!(!env.contains_key("CITRATE_HERMES_SEARCH"));
+    assert!(for_start(on.clone(), None, Some(Platform::LinuxX64)).search_enabled);
+    assert!(for_start(mine, None, Some(Platform::WindowsX64)).search_enabled);
+
+    // The status says why, for Settings and the Controls row.
+    let st = with_search_unavailable(status_with(on, None, None), why);
+    assert_eq!(st.search_unavailable.as_deref(), Some(why));
+    let json = serde_json::to_value(&st).expect("json");
+    assert_eq!(json["searchUnavailable"], why);
+}
+

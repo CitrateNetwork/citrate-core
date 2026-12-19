@@ -256,4 +256,14 @@ describe("WebSearchSettings", () => {
     expect(b.calls.some((c) => c.cmd === "components_update" && c.args?.name === "searxng")).toBe(true);
     act(() => two.root.unmount());
   });
+
+  it("lead decision 3: where Core cannot set SearXNG up (Windows), the search switch is hidden and says why", async () => {
+    const why = "Web search is not available on Windows yet: its private search program has not passed its checks there. You can still point to a SearXNG program of your own below.";
+    const a = tauriIo(status({ searchUnavailable: why }));
+    const { host, root } = await mount(a.io);
+    expect(q(host, "web-search-toggle")).toBeNull();
+    expect(q(host, "web-search-unavailable")?.textContent).toBe(why);
+    expect(q(host, "searxng-path")).toBeTruthy();
+    act(() => root.unmount());
+  });
 });
