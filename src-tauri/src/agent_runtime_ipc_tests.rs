@@ -1990,3 +1990,56 @@ fn a_read_only_task_never_launches_wider_than_hic1() {
         }
     }
 }
+
+// 0.6.4 (lead decision (a) on APPROVE-ENGINE-064): where Linux will not let Codex start its own
+// sandbox (unprivileged user namespaces restricted, as on a stock Ubuntu 24.04), Codex starts in
+// its HIC-1 cell, read-only, and the member is told why in one plain line.
+#[test]
+fn codex_at_hic2_starts_read_only_where_linux_will_not_let_it_sandbox() {
+    let (p, note) = harness_policy_on("codex", HicLevel::Envelope, false).unwrap();
+    let p = p.unwrap();
+    assert_eq!(p.acp_mode.as_deref(), Some("read-only"));
+    assert_eq!(p.level, HicLevel::ApproveEach);
+    assert_eq!(note, Some(CODEX_NO_SANDBOX_NOTICE));
+    let (p, note) = harness_policy_on("codex", HicLevel::Envelope, true).unwrap();
+    assert_eq!(p.unwrap().acp_mode.as_deref(), Some("workspace-write"));
+    assert_eq!(note, None);
+    // Levels that already start read-only say nothing; goose is not affected.
+    for level in [HicLevel::Observe, HicLevel::ApproveEach, HicLevel::Sandboxed] {
+        let (p, note) = harness_policy_on("codex", level, false).unwrap();
+        assert_eq!(p.unwrap().acp_mode.as_deref(), Some("read-only"), "{level:?}");
+        assert_eq!(note, None, "{level:?}");
+    }
+    let with = harness_policy_on("goose", HicLevel::Envelope, true).unwrap();
+    let without = harness_policy_on("goose", HicLevel::Envelope, false).unwrap();
+    assert_eq!(format!("{with:?}"), format!("{without:?}"));
+    assert!(CODEX_NO_SANDBOX_NOTICE.contains("sandbox") && CODEX_NO_SANDBOX_NOTICE.contains("read-only"));
+    assert!(!CODEX_NO_SANDBOX_NOTICE.contains('\n') && !CODEX_NO_SANDBOX_NOTICE.contains('\u{2014}'));
+}
+
+#[test]
+fn the_user_namespace_settings_are_read_as_restricted_or_not() {
+    assert!(userns_restricted(Some("1\n"), None, None), "AppArmor restricts unprivileged namespaces");
+    assert!(userns_restricted(None, Some("0"), None), "unprivileged clone off");
+    assert!(userns_restricted(None, None, Some("0\n")), "no user namespaces at all");
+    assert!(!userns_restricted(Some("0"), Some("1"), Some("128220")));
+    assert!(!userns_restricted(None, None, None), "a kernel without these settings");
+}
+
+#[test]
+fn a_codex_launch_without_a_usable_sandbox_carries_the_notice() {
+    with_codex_sandbox(false, || {
+        let fx = Fx::new();
+        let (inst, _a) = bundled_codex(&fx);
+        let lock = lock_bundling_externals(sha_of(CODEX_ENTRY));
+        let l = prepare_launch_at(&fx.homes(), "codex", &inst, &lock, inherited().into_iter(), None, HicLevel::Envelope).unwrap();
+        assert_eq!(l.acp_mode(), Some("read-only"));
+        assert_eq!(l.notice(), Some(CODEX_NO_SANDBOX_NOTICE));
+    });
+    let fx = Fx::new();
+    let (inst, _a) = bundled_codex(&fx);
+    let lock = lock_bundling_externals(sha_of(CODEX_ENTRY));
+    let l = prepare_launch_at(&fx.homes(), "codex", &inst, &lock, inherited().into_iter(), None, HicLevel::Envelope).unwrap();
+    assert_eq!(l.acp_mode(), Some("workspace-write"));
+    assert_eq!(l.notice(), None);
+}

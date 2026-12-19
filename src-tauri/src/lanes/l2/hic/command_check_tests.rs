@@ -608,3 +608,20 @@ fn a_noclobber_redirect_keeps_its_target() {
         "{t:?}"
     );
 }
+
+/// 0.6.4 review hardening: a file's modification time can be set back by whoever writes it; on
+/// unix the change time cannot, so a file changed during the session counts as changed whatever
+/// its modification time says.
+#[cfg(unix)]
+#[test]
+fn a_file_whose_modification_time_was_set_back_still_counts_as_changed() {
+    use super::super::edits;
+    let dir = tmp("cc-ctime");
+    std::fs::create_dir_all(&dir).expect("dir");
+    let began = edits::now_ms();
+    let f = dir.join("build.sh");
+    std::fs::write(&f, "true\n").expect("write");
+    set_mtime_ms(&f, began - HOUR);
+    assert!(edits::changed_since(&f, began));
+    let _ = std::fs::remove_dir_all(&dir);
+}
