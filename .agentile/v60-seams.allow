@@ -676,6 +676,19 @@ pr-1604 src/shell/flags.gen.ts
 pr-1604 src/shell/session/sensitiveData.test.ts
 pr-1604 src/shell/session/sensitiveData.ts
 
+# 0.6.4 WP-064 window and scroll (owner test feedback on 0.6.3): the page never scrolls past the app;
+# the main window starts at 1440x960, fitted to smaller screens by the L3 setup hook. Keyed to #1927 (no-lane branch).
+pr-1927 scripts/ci/window-fit-scroll.test.mjs
+pr-1927 src-tauri/src/lanes/l3/hooks.rs
+pr-1927 src-tauri/src/lanes/l3/mod.rs
+pr-1927 src-tauri/src/lanes/l3/window_fit.rs
+pr-1927 src-tauri/src/lanes/l3/window_fit_tests.rs
+pr-1927 src-tauri/tauri.conf.json
+pr-1927 src-tauri/tauri.devnet.conf.json
+pr-1927 src/App.tsx
+pr-1927 src/styles/index.css
+pr-1927 src/styles/tokens.css
+
 # L0-WP09r the 0.6.0 TOK1B network cut, app-crate half (lead decision 2026-12-10: AR-L0-WP09r,
 # branch feat/v60-l0-wp09r-network-cut; supersedes core#1650). The in-app STARK membership prover
 # (B21) seals the member seed under its own L9 seal domain (MEMBER_SEED, CITRMSD, its own HKDF
