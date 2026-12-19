@@ -20,12 +20,16 @@
 # 2a50afd4c96d...; key id 8EC382DD107F08C5; sigs/v0.6.2/ decode from the live feed's signature fields and equal
 # the .sig files staged for 0.6.2). "from" = 0.6.1, the release members updated over (sigs/v0.6.1/, rows
 # unchanged from when they were "to"). Before this, "from" was 0.6.0.
+# 2026-12-18 (0.6.4 prep, lane PINS-063): "to" = 0.6.3, live since 2026-12-18 (feed latest.json sha256
+# d7c6164a7961...; key id 8EC382DD107F08C5; sigs/v0.6.3/ decode from the live feed's signature fields and equal
+# the .sig files staged for 0.6.3). "from" = 0.6.2, the release members updated over (sigs/v0.6.2/, rows
+# unchanged from when they were "to"). Before this, "from" was 0.6.1.
 # role version arch kind sha256 url
-to   0.6.2 aarch64 deb      639f1b4f52116f1b484d306c8945c98743995dd6e68c1924efaaf63c86b892d5 https://citrate-cdn.nyc3.cdn.digitaloceanspaces.com/downloads/updater/v0.6.2/Citrate-Core-linux-aarch64.deb
-to   0.6.2 aarch64 AppImage 3baca6ed7d04f618fa4bcf5b9291a5354a80af4a3917cf28a113207d3041aefd https://citrate-cdn.nyc3.cdn.digitaloceanspaces.com/downloads/updater/v0.6.2/Citrate-Core-linux-aarch64.AppImage
-from 0.6.1 aarch64 deb      efce01c540b83dfecd30965924982bc3352d571c24e07e51d454011e984b0194 https://citrate-cdn.nyc3.cdn.digitaloceanspaces.com/downloads/updater/v0.6.1/Citrate-Core-linux-aarch64.deb
-from 0.6.1 aarch64 AppImage f9af67592f79439963d42234139412b45f445219dde23520a4c2a7c6a6813644 https://citrate-cdn.nyc3.cdn.digitaloceanspaces.com/downloads/updater/v0.6.1/Citrate-Core-linux-aarch64.AppImage
-to   0.6.2 x86_64  deb      115423a7c2518091cc8f453ed22d8c7f484a74c25e1efa36fa708c4f38a22e8c https://citrate-cdn.nyc3.cdn.digitaloceanspaces.com/downloads/updater/v0.6.2/Citrate-Core-linux-x86_64.deb
-to   0.6.2 x86_64  AppImage fed986843910069d344ba20d47bf027f5da660bdf5011c5102820a055a794775 https://citrate-cdn.nyc3.cdn.digitaloceanspaces.com/downloads/updater/v0.6.2/Citrate-Core-linux-x86_64.AppImage
-from 0.6.1 x86_64  deb      f1565dc6e9059afcde57a9e42961aacc8fe39ac77bb4796e1ccc819991113fcd https://citrate-cdn.nyc3.cdn.digitaloceanspaces.com/downloads/updater/v0.6.1/Citrate-Core-linux-x86_64.deb
-from 0.6.1 x86_64  AppImage cc5c6a5cf27e40c19a769461cfa7bd1f720c1f62b0df54b519532d9a15f6076d https://citrate-cdn.nyc3.cdn.digitaloceanspaces.com/downloads/updater/v0.6.1/Citrate-Core-linux-x86_64.AppImage
+to   0.6.3 aarch64 deb      780b047583dfdf913c4b161b973b6643f7a7c8a1595b7d1c89a407057f15c196 https://citrate-cdn.nyc3.cdn.digitaloceanspaces.com/downloads/updater/v0.6.3/Citrate-Core-linux-aarch64.deb
+to   0.6.3 aarch64 AppImage 4b2e10e9c81b615372f8bb93a819ae2abd12f161458bfbdbc32591b0e3bf4bf0 https://citrate-cdn.nyc3.cdn.digitaloceanspaces.com/downloads/updater/v0.6.3/Citrate-Core-linux-aarch64.AppImage
+from 0.6.2 aarch64 deb      639f1b4f52116f1b484d306c8945c98743995dd6e68c1924efaaf63c86b892d5 https://citrate-cdn.nyc3.cdn.digitaloceanspaces.com/downloads/updater/v0.6.2/Citrate-Core-linux-aarch64.deb
+from 0.6.2 aarch64 AppImage 3baca6ed7d04f618fa4bcf5b9291a5354a80af4a3917cf28a113207d3041aefd https://citrate-cdn.nyc3.cdn.digitaloceanspaces.com/downloads/updater/v0.6.2/Citrate-Core-linux-aarch64.AppImage
+to   0.6.3 x86_64  deb      ca7e17f851267b095254544ce90a33b08231d08c6e1e57cb40574683f0ee6a8e https://citrate-cdn.nyc3.cdn.digitaloceanspaces.com/downloads/updater/v0.6.3/Citrate-Core-linux-x86_64.deb
+to   0.6.3 x86_64  AppImage 6cc3c50fc777c9ecf3c8d00c09f141402870d36aec723eaace7d9bc090ff3738 https://citrate-cdn.nyc3.cdn.digitaloceanspaces.com/downloads/updater/v0.6.3/Citrate-Core-linux-x86_64.AppImage
+from 0.6.2 x86_64  deb      115423a7c2518091cc8f453ed22d8c7f484a74c25e1efa36fa708c4f38a22e8c https://citrate-cdn.nyc3.cdn.digitaloceanspaces.com/downloads/updater/v0.6.2/Citrate-Core-linux-x86_64.deb
+from 0.6.2 x86_64  AppImage fed986843910069d344ba20d47bf027f5da660bdf5011c5102820a055a794775 https://citrate-cdn.nyc3.cdn.digitaloceanspaces.com/downloads/updater/v0.6.2/Citrate-Core-linux-x86_64.AppImage
