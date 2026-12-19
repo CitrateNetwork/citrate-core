@@ -167,6 +167,11 @@ pub enum TaintRule {
     /// sandbox holds the session or, with `shell_unsandboxed`, without it (goose until Core's
     /// sandbox lands, D14). Anything that leaves the computer asks.
     LocalUndoable { shell_unsandboxed: bool },
+    /// 0.6.4 "Auto for safe actions" and "Allow for this session" (owner A1, 2026-12-18): after
+    /// untrusted content, as `LocalUndoable { shell_unsandboxed: false }`. Before it, a command
+    /// Core read and checked ([`ActionRequest::command_checked`]) also runs outside Core's sandbox
+    /// inside the envelope's folders; [`TaintRule::runs_unsandboxed`] says when.
+    SafeCommands,
     /// "Approve the plan" and "Full autonomy" (D2): everything the envelope covers.
     Waived,
 }
@@ -182,8 +187,20 @@ impl TaintRule {
                 ActionClass::ShellExec => in_sandbox || shell_unsandboxed,
                 _ => false,
             },
+            TaintRule::SafeCommands => TaintRule::LocalUndoable {
+                shell_unsandboxed: false,
+            }
+            .runs_tainted(class, in_sandbox),
             TaintRule::Waived => true,
         }
+    }
+
+    /// Whether a command outside Core's sandbox may run under an envelope with this rule (the
+    /// envelope must also cover it). Only the safe-commands rule, only for a session that has not
+    /// read untrusted content, and only for a command Core read and checked (owner A1). Every
+    /// other rule keeps #1887: outside the sandbox a command asks.
+    pub fn runs_unsandboxed(self, req: &ActionRequest) -> bool {
+        self == TaintRule::SafeCommands && req.command_checked && !req.tainted
     }
 }
 

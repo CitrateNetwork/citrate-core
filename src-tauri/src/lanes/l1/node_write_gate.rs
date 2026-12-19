@@ -130,6 +130,7 @@ pub(crate) fn request_for(
         tainted: caller.tainted,
         // The node MCP caller runs outside the L2 sandbox.
         in_sandbox: false,
+        command_checked: false,
         summary: format!("node tool {name}"),
     })
 }

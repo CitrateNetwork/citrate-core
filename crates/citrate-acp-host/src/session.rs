@@ -868,6 +868,11 @@ impl Session {
     pub fn events(&self, after: u64, wait: Duration) -> (Vec<AgentEvent>, u64) {
         self.events.after(after, wait)
     }
+    /// 0.6.4: whether the agent read content Core cannot vouch for in this session so far (a web
+    /// fetch, an MCP or connector tool's output; [`crate::events::update_reads_untrusted`]).
+    pub fn read_untrusted(&self) -> bool {
+        self.events.read_untrusted()
+    }
     /// ACP-061 (A61-3b): an event Core adds to this session's log, read by the webview with the
     /// agent's own (`agent_session_events`). Only `core_*` kinds ([`core_event_kind_ok`]), so Core
     /// can never forge an agent update or a host record (`permission`, `stopped`, `exited`, ...).

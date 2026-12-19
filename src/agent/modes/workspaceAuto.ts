@@ -27,11 +27,11 @@ import { DEFAULT_SAFE_HOURS, type HicSafePrepared, type HicSessionAllowPrepared 
 
 /** What the setup card says "Auto for safe actions" covers, held to what this build enforces. */
 export const WORKSPACE_AUTO_COVERS =
-  "Your agent reads, edits and uses local git in this folder without asking, for 8 hours at a time, and it renews while you use Core. Commands run without asking only inside Core's sandbox. Anything that leaves this computer, deletes, installs, money, keys, publishing and changes to its own permissions still ask you.";
+  "Your agent reads, edits, uses local git and runs ordinary commands in this folder without asking, for 8 hours at a time, and it renews while you use Core. After it reads a web page, commands ask again. Pushing, sending data out, installing, sudo, deletes or writes outside this folder, screen control, money, keys, publishing and changes to its own permissions still ask you.";
 
 /** The one line under "Allow for this session" on an ACP card. */
 export const SESSION_ALLOW_COVERS =
-  "Covers reads, edits and local git in this session's folder until the session ends or 8 hours pass; commands outside Core's sandbox, deletes, the internet, money, keys and publishing still ask you.";
+  "Covers reads, edits, local git and ordinary commands in this session's folder until the session ends or 8 hours pass; pushing, sending data out, installs, sudo, deletes, money, keys and publishing still ask you, and commands ask again after it reads a web page.";
 
 export interface WorkspaceAutoIo {
   workspaceStatus(): Promise<WorkspaceStatus>;
@@ -130,6 +130,31 @@ export const desktopSessionAllowIo: SessionAllowIo = {
   levelLowerConfirm: (id) => bridge.hic.levelLowerConfirm(id),
 };
 
+/** 0.6.4 (owner A1): "Allow for this session" on Hermes's command card. Core reads the held
+ *  command from Hermes's own list and takes its folder; the webview sends only the ids. */
+export interface HermesSessionAllowIo {
+  hermesSessionAllowPrepare(sessionId: string, id: string): Promise<HicSessionAllowPrepared>;
+  envelopeGrantConfirm(id: string): Promise<HicEnvelopeView>;
+  levelLowerConfirm(id: string): Promise<unknown>;
+}
+
+/** The desktop app's io for "Allow for this session" on Hermes's command card. */
+export const desktopHermesSessionAllowIo: HermesSessionAllowIo = {
+  hermesSessionAllowPrepare: (sessionId, id) => bridge.hic.hermesSessionAllowPrepare(sessionId, id),
+  envelopeGrantConfirm: (id) => bridge.hic.envelopeGrantConfirm(id),
+  levelLowerConfirm: (id) => bridge.hic.levelLowerConfirm(id),
+};
+
+/** Hermes's "Allow for this session": prepared by core from the held command, then the session's
+ *  envelope is confirmed, then HIC-2 for the session when core prepared it. */
+export async function allowHermesForSession(io: HermesSessionAllowIo, sessionId: string, id: string): Promise<HicSessionAllowPrepared> {
+  const p = await io.hermesSessionAllowPrepare(sessionId, id);
+  if (!p || !confirmationOk(p.confirmation) || !Array.isArray(p.folders)) throw new Error("its reply could not be read");
+  await io.envelopeGrantConfirm(p.confirmation.id);
+  if (p.level) await io.levelLowerConfirm(p.level.id);
+  return p;
+}
+
 /** "Allow for this session": core prepares from the open card, then the session's envelope is
  *  confirmed, then HIC-2 for the session when core prepared it. A refused envelope changes no level. */
 export async function allowForSession(io: SessionAllowIo, cardId: string): Promise<HicSessionAllowPrepared> {
@@ -144,10 +169,11 @@ export async function allowForSession(io: SessionAllowIo, cardId: string): Promi
  *  (core refuses those cards too; this keeps the button off them). */
 const SIGNING_WORDS = ["sign", "send", "transaction", "tx", "faucet", "deploy", "propose", "stake", "transfer"];
 
-/** Whether the ACP card offers "Allow for this session": local reads and edits only. Commands,
- *  deletes, the network, thinking and unknown tools never do (they would keep asking anyway). */
+/** Whether the ACP card offers "Allow for this session": local reads, edits and (0.6.4, owner A1)
+ *  commands, which core then reads and checks one by one. Deletes, the network, thinking and
+ *  unknown tools never do (they would keep asking anyway). */
 export function offersSessionAllow(toolKind: string, title: string): boolean {
-  if (!["edit", "move", "read", "search"].includes(toolKind)) return false;
+  if (!["edit", "move", "read", "search", "execute"].includes(toolKind)) return false;
   const words = title.toLowerCase().split(/[^a-z0-9]+/).filter(Boolean);
   return !words.some((w) => SIGNING_WORDS.some((s) => w === s || w.startsWith(s + "_") || w.endsWith("_" + s) || w.includes(s + "transaction")));
 }

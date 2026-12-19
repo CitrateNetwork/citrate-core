@@ -42,7 +42,7 @@ import { type FlNetworkState, type PayoutsGateStatus, readFlNetworkState } from 
 import { type MarketView, machineFrom, readMarket } from "../../../fl/market";
 import { type OpenBinding, type RoundDraft, loadRoundDraft } from "../../../fl/roundDraft";
 import { RUN_USAGE, parseRunCommand } from "../../../agent/trackWorkflows";
-import { SESSION_ALLOW_COVERS, type SessionAllowIo, allowForSession, desktopSessionAllowIo, offersSessionAllow, renewWhileInUse } from "../../../agent/modes/workspaceAuto";
+import { SESSION_ALLOW_COVERS, type HermesSessionAllowIo, type SessionAllowIo, allowForSession, allowHermesForSession, desktopHermesSessionAllowIo, desktopSessionAllowIo, offersSessionAllow, renewWhileInUse } from "../../../agent/modes/workspaceAuto";
 import { type RunOutcome, type RunRecord, newRun, runDraft, runEnd, runModelTime, runSteered, runThink, runToolEnd, runToolStart } from "../../../agent/runTimeline";
 import type { TokenMeter } from "../../../daemons/tokenMeter";
 import { WIDGET_QUERIES, isWidgetQuery } from "../../../widgets/catalog";
@@ -643,7 +643,7 @@ export async function sendChat(store: Store, text: string, opts: { attachments?:
           }
         },
         // HUP-S2.2: every held shell_run is decided by the member on its card.
-        onCommandApproval: (p) => (stopped() ? Promise.resolve(false) : store.approveShellRun(p)),
+        onCommandApproval: (p, sid) => (stopped() ? Promise.resolve(false) : store.approveShellRun(p, sid)),
         onMcpApproval: (p) => (stopped() ? Promise.resolve(false) : store.approveMcpRequest(p)),
         // L1-WP09: an ACP agent's permission request that core's HIC engine put on a card.
         // 0.6.3 (AI-6): with the turn's signal, Stop withdraws the card, so Approve after Stop
@@ -1042,7 +1042,12 @@ export function scrollChat(store: Store): void {
  * card (exact argv, folder, program, timeout, OS sandbox) with the HIC banner. True only when the
  * member pressed Approve; the caller sends that decision bound to this command's id.
  */
-export async function approveShellRun(store: Store, p: ShellPendingView): Promise<boolean> {
+export async function approveShellRun(store: Store, p: ShellPendingView, sessionId?: string, sessionIo: HermesSessionAllowIo = desktopHermesSessionAllowIo): Promise<boolean> {
+  // 0.6.4 (owner A1; ADR-2026-12-19-agent-runs-ordinary-commands): Hermes's command card offers
+  // "Allow for this session" too, when the card knows its Hermes session. Core reads the held
+  // command and its folder itself, and composes and records the session's envelope.
+  let allowSession = false;
+  const sessionAllow = sessionId ? { covers: SESSION_ALLOW_COVERS, onPick: () => (allowSession = true) } : undefined;
   const r = await store.requestSig({
     origin: "chat agent",
     requester: "Hermes · tool " + p.tool,
@@ -1054,7 +1059,17 @@ export async function approveShellRun(store: Store, p: ShellPendingView): Promis
     sponsorColor: "var(--tx-3)",
     card: shellRunCard(p),
     hic: { reason: SHELL_RUN_HIC_REASON },
+    ...(sessionAllow ? { sessionAllow } : {}),
   });
+  if (r === "approved" && allowSession && sessionId) {
+    // The command still waits in Hermes until this returns, so core finds it and its folder.
+    try {
+      const a = await allowHermesForSession(sessionIo, sessionId, p.id);
+      store.toast(`Allowed for this session: reads, edits, local git and ordinary commands in ${a.folders.join(", ")}. Revoke it in Agent settings.`);
+    } catch (e) {
+      store.toast(`Allowed this one command only. Core did not allow the session: ${e instanceof Error ? e.message : String(e)}`);
+    }
+  }
   return r === "approved";
 }
 
@@ -1196,7 +1211,7 @@ export async function approveAgentPermission(store: Store, a: AgentPermissionAsk
     // The card is still open in core until this returns, so core finds its session from it.
     try {
       const p = await allowForSession(sessionIo, a.cardId);
-      store.toast(`Allowed for this session: reads, edits and local git in ${p.folders.join(", ")}. Revoke it in Agent settings.`);
+      store.toast(`Allowed for this session: reads, edits, local git and ordinary commands in ${p.folders.join(", ")}. Revoke it in Agent settings.`);
     } catch (e) {
       store.toast(`Allowed this one call only. Core did not allow the session: ${e instanceof Error ? e.message : String(e)}`);
     }

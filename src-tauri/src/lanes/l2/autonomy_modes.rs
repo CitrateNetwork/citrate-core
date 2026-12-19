@@ -27,6 +27,10 @@
 //!   loses its write grant.
 //! - "Allow for this session" on an ACP card grants that one session the same terms in its own
 //!   folder ([`session_allow_prepare`]), and HIC-2 for that session when it ran below it.
+//! - Owner decisions A1 and C1 (2026-12-18, ADR-2026-12-19-agent-runs-ordinary-commands): both
+//!   grant under the safe-commands rule (`TaintRule::SafeCommands`): a command Core read and
+//!   checked runs outside Core's sandbox until the session reads untrusted content. Hermes's
+//!   command card offers "Allow for this session" too ([`hic_hermes_session_allow_prepare`]).
 //!
 //! Data sources (Rule 7): the member's active folder grants (`agent_grants`,
 //! `<app data>/agent/agent-grants.json`, read only), the member's written plan (the screen's
@@ -162,11 +166,15 @@ pub fn safe_terms_in(
 }
 
 /// Whether `e` is the default envelope of "Auto for safe actions" as [`safe_prepare_in`] grants
-/// it: no session, exactly [`SAFE_CLASSES`], the local-undoable rule with commands only in the
-/// sandbox, [`MODE_MAX_OPS`], no spend and no faucet. Only such an envelope is renewed.
+/// it: no session, exactly [`SAFE_CLASSES`], the safe-commands rule (0.6.4) or the local-undoable
+/// rule with commands only in the sandbox (granted before 0.6.4), [`MODE_MAX_OPS`], no spend and
+/// no faucet. Only such an envelope is renewed.
 pub fn is_safe_mode(e: &StoredEnvelope) -> bool {
     e.session_id.is_none()
-        && e.taint == StoredTaint::LocalUndoable
+        && matches!(
+            e.taint,
+            StoredTaint::LocalUndoable | StoredTaint::SafeCommands
+        )
         && !e.faucet
         && e.model_spend_micro_usd == 0
         && e.max_ops == MODE_MAX_OPS
@@ -209,13 +217,13 @@ pub fn safe_renew(
         model_spend_micro_usd: 0,
         faucet: false,
     };
+    // The rule it was granted with, kept: a renewal never widens what the member confirmed (one
+    // granted before 0.6.4 keeps commands in the sandbox until the member picks the mode again).
     envelopes
         .grant_with_taint(
             &new_envelope_id(),
             &terms,
-            TaintRule::LocalUndoable {
-                shell_unsandboxed: false,
-            },
+            cur.taint.rule(),
             None,
             grants,
             0,
@@ -830,6 +838,73 @@ pub async fn hic_session_allow_prepare(
             &grants,
             &session,
             workdir.as_deref(),
+            now,
+        )
+    })
+    .await
+}
+
+/// 0.6.4 (owner A1): the folder of the command `id` Hermes holds, from the sidecar's own list
+/// (`pending`): the held command must be there exactly once, a well-formed `shell_run` hold, with a
+/// clean absolute folder. That folder is the one "Allow for this session" on Hermes's card covers.
+pub fn held_folder(pending: &serde_json::Value, id: &str) -> Result<PathBuf, String> {
+    let list = pending
+        .as_array()
+        .ok_or("Hermes's waiting commands could not be read")?;
+    let mut held = list
+        .iter()
+        .filter(|p| p.get("id").and_then(|v| v.as_str()) == Some(id));
+    let item = match (held.next(), held.next()) {
+        (Some(item), None) => item,
+        _ => return Err("that command is no longer waiting, so nothing was allowed".into()),
+    };
+    if item.get("tool").and_then(|t| t.as_str()) != Some("shell_run") {
+        return Err("only a waiting command can be allowed for its session".into());
+    }
+    let cwd = item
+        .get("cwd")
+        .and_then(|c| c.as_str())
+        .ok_or("the waiting command names no folder")?;
+    let p = PathBuf::from(cwd);
+    let clean = p.is_absolute()
+        && p.components().all(|c| {
+            matches!(
+                c,
+                Component::RootDir | Component::Prefix(_) | Component::Normal(_)
+            )
+        });
+    if !clean {
+        return Err("the waiting command's folder is not a full folder path".into());
+    }
+    Ok(p)
+}
+
+/// **hic_hermes_session_allow_prepare**: 0.6.4 (owner A1), "Allow for this session" on Hermes's
+/// card for the held command `id` in Hermes session `session_id`. Core reads the hold from the
+/// sidecar itself and takes its folder; the webview sends no folder and no terms. Confirmed with
+/// `hic_envelope_grant_confirm`, then `hic_level_lower_confirm` when a level change was prepared.
+/// Data source: the sidecar's `GET /sessions/:id/shell/pending` (read by core), the level store,
+/// the active folder grants and the envelope store.
+#[tauri::command]
+pub async fn hic_hermes_session_allow_prepare(
+    app: tauri::AppHandle,
+    session_id: String,
+    id: String,
+) -> Result<HicSessionAllowPrepared, String> {
+    crate::blocking::off_main(move || {
+        crate::hermes::shell::valid_approval_id(&id)?;
+        hermes_profile_not_revoked(&app)?;
+        let m = crate::hermes::manager(&app)?;
+        let pending = crate::hermes::shell::shell_pending(m, &session_id)?;
+        let folder = held_folder(&pending, &id)?;
+        let now = crate::hic_records::now_ms();
+        let grants = super::envelope_ipc::grants_for_app(&app, now)?;
+        session_allow_prepare(
+            &super::envelope_ipc::store_for_app(&app)?,
+            &LevelStore::for_app(&app)?,
+            &grants,
+            &session_id,
+            Some(&folder),
             now,
         )
     })

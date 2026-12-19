@@ -74,6 +74,11 @@ export interface HicDomain {
    *  the session. Confirm with `envelopeGrantConfirm`, then `levelLowerConfirm`. Data source: the
    *  open ACP cards, the runtime's worktree table, the level store and the write grants. */
   sessionAllowPrepare(cardId: string): Promise<HicSessionAllowPrepared>;
+  /** 0.6.4 (owner A1). `hic_hermes_session_allow_prepare`: "Allow for this session" on Hermes's card
+   *  for the held command `id` in Hermes session `sessionId`. Core reads the hold from the sidecar and
+   *  takes its folder. Confirm with `envelopeGrantConfirm`, then `levelLowerConfirm`. Data source: the
+   *  sidecar's waiting commands (read by core), the level store, the write grants, the envelope store. */
+  hermesSessionAllowPrepare(sessionId: string, id: string): Promise<HicSessionAllowPrepared>;
   /** 0.6.3 AI-5. `hic_mode_plan_prepare`: the member's written plan, read by core into a plan card
    *  and prepared as the default envelope. Data source: the plan text and the write grants. */
   modePlanPrepare(plan: string): Promise<HicPlanPrepared>;
