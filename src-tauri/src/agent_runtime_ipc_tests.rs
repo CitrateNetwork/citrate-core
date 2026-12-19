@@ -1878,6 +1878,21 @@ fn codex_config_carries_the_hic_policy_and_analytics_off_at_every_level() {
     assert!(codex_config_at(HicLevel::Quarantined, true).unwrap_err().contains("quarantined"));
 }
 
+// 0.6.4 (lead decision on APPROVE-ENGINE-064, 2a): Codex 0.177.3 clones its curated plugins
+// repository over the network at start-up (`CODEX_HOME/.tmp/plugins`, about 120 MB). Core's
+// config turns its plugins feature off at every level, with or without a route, so a launch reads
+// nothing from the network that Core does not route.
+#[test]
+fn codex_config_turns_the_plugins_feature_off_at_every_level() {
+    for level in [HicLevel::Observe, HicLevel::ApproveEach, HicLevel::Envelope, HicLevel::Sandboxed] {
+        for route in [true, false] {
+            let cfg = codex_config_at(level, route).unwrap();
+            let t: toml::Value = toml::from_str(&cfg).unwrap_or_else(|e| panic!("{level:?}: {e}\n{cfg}"));
+            assert_eq!(t["features"]["plugins"].as_bool(), Some(false), "{level:?} route {route}\n{cfg}");
+        }
+    }
+}
+
 #[test]
 fn a_lock_row_cannot_point_codex_at_another_config() {
     let fx = Fx::new();
