@@ -2,7 +2,7 @@
 //!
 //! The bundle is the unsigned, reviewed source list: upstream URL, format, and for each
 //! platform either a measured SHA-256 and size or an honest status (`to_be_measured`,
-//! `to_be_built`, `upstream_unavailable`). [`check_bundle`] enforces that honesty and that the
+//! `to_be_built`, `upstream_unavailable`, `assembled_on_device`). [`check_bundle`] enforces that honesty and that the
 //! library pins come from `templates/deps.lock.json` (one source of truth). The release step
 //! calls [`manifest_from_bundle`] to produce the manifest the component key then signs.
 use std::collections::BTreeMap;
@@ -33,6 +33,11 @@ pub enum ArtifactStatus {
     ToBeBuilt,
     /// Upstream publishes nothing for this platform.
     UpstreamUnavailable,
+    /// 0.6.4 (SEARCH-064): never a Citrate artifact. The app assembles it on the member's
+    /// computer from upstream parts pinned by URL and SHA-256: the tool's `upstream` source, the
+    /// measured `python` runtime and the wheel lock named by `build_from`
+    /// (`crate::searxng_local`). No url, hash or size at this level.
+    AssembledOnDevice,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -299,6 +304,16 @@ fn check_artifact(w: &str, a: &BundleArtifact, repo_root: &Path, p: &mut Vec<Str
             }
             if https == Some(false) {
                 p.push(format!("{w}: url must be https"));
+            }
+        }
+        ArtifactStatus::AssembledOnDevice => {
+            if a.url.is_some() || a.sha256.is_some() || a.size.is_some() {
+                p.push(format!(
+                    "{w}: an on-device entry has no url, hash or size of its own"
+                ));
+            }
+            if a.build_from.is_none() {
+                p.push(format!("{w}: an on-device entry needs its build_from lock"));
             }
         }
         ArtifactStatus::UpstreamUnavailable => {

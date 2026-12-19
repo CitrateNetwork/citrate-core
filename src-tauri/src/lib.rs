@@ -228,6 +228,9 @@ mod hermes_headless;
 mod hermes_learn;
 mod hermes_web;
 mod owned_browser;
+// 0.6.4 (SEARCH-064): web search with no setup: SearXNG installed on this computer from pinned
+// upstream parts.
+mod searxng_setup;
 // Hermes terminal commands: the member's switch for the sidecar's shell_run (on by default).
 mod hermes_auto_approve;
 mod hermes_terminal;

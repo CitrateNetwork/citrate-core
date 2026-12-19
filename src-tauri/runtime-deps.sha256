@@ -390,3 +390,18 @@ cf81835316891d1afe060b8b6ae3d45dad66c36f76ce501207c762707a89184a  citrate-aarch6
 # go-day D4), with its PROVENANCE record; uploaded with no --clobber and verified by download (B17).
 304bf21552cb948db33bec25d340596c64883bf198c23b37ce177166a8a8f75f  citrate-x86_64-pc-windows-msvc-db6981ac668b
 bef7fd0a1fb4875cb94c2de13e12aa7915db9a2c523577056e5fdf969d3d1e76  citrate-x86_64-pc-windows-msvc-db6981ac668b.PROVENANCE.txt
+# 2026-12-19 (0.6.4, lane RELEASE-064, WP-064-8): hermes-sidecar moves to CitrateNetwork/citrate-agent-runtime 6d2b5c7a (main after #171
+# wasmtime 50.0.5, a patched release, and #170 SearXNG setup support; Cargo.lock moves only #171's 32 wasmtime-family crates).
+# Built and fingerprinted on GitHub-hosted runners by sidecar-pins.yml run 50451666582 (workflow_dispatch on main 709c31a9):
+# macos-15 (Xcode 16.4), ubuntu-22.04 (glibc 2.35) and ubuntu-24.04-arm; rustc 1.98.1, --locked, two clean builds with the same
+# sha256 per target. x86_64 uses the digest-suffixed name (core #1541 scheme).
+891263acd52fad161608e3dd69424f442dba7420d34a077aaaeb9d61640c6c65  hermes-aarch64-apple-darwin-6d2b5c7afa92
+5f9e1e32aa144335496506a80d2927fed5759453db06727a82114de89cec90db  hermes-aarch64-apple-darwin-6d2b5c7afa92.PROVENANCE.txt
+ae838268d6800987fd5a996c710acb40d4cd24ea8411c0533df916b4d4ff0dae  hermes-x86_64-unknown-linux-gnu-6d2b5c7afa92-sha256-ae838268d6800987fd5a996c710acb40d4cd24ea8411c0533df916b4d4ff0dae
+2031f55c1bd69ecfab261355d108bf436afb6057031470c9645fa377faf7f616  hermes-x86_64-unknown-linux-gnu-6d2b5c7afa92-sha256-ae838268d6800987fd5a996c710acb40d4cd24ea8411c0533df916b4d4ff0dae.PROVENANCE.txt
+c304af061a87e610f6df45ede25ccb13b135ac9abbdd3ac3c6491d0420acf2a6  hermes-aarch64-unknown-linux-gnu-6d2b5c7afa92
+1556c3ff7de21fb167a11e832e94511f15cdb1e78c84b4a8c7923ae5816df5d7  hermes-aarch64-unknown-linux-gnu-6d2b5c7afa92.PROVENANCE.txt
+# Windows: release-windows.yml run 50455323842 (dry_run_stage=build on feat/v60-l0-wp06a-hermes-pin-6d2b5c7a at 31f09feb),
+# windows-2022 win22/20261213.394.1, rustc 1.98.1, static CRT; record = that run's hermes.provenance.
+6a4969a2ae0d1a2517076b03eb4e3704de27e9e49e6cbf174fc8f24b4fcd328f  hermes-x86_64-pc-windows-msvc-6d2b5c7afa92
+2416b38afd5cce527e7b1302036154ddebf9689f15eaf75ae3ff610edf650bd3  hermes-x86_64-pc-windows-msvc-6d2b5c7afa92.PROVENANCE.txt

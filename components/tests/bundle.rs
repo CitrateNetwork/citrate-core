@@ -56,9 +56,15 @@ fn macos_arm64_is_measured_for_every_binary_tool() {
             .artifacts
             .get("macos-arm64")
             .unwrap_or_else(|| panic!("{} has no macos-arm64 entry", t.name));
-        if t.name == "slither" || t.name == "searxng" {
-            // Python environments the release step packs from a hash lock.
+        if t.name == "slither" {
+            // A Python environment the release step packs from a hash lock.
             assert_eq!(a.status, ArtifactStatus::ToBeBuilt);
+            assert!(a.build_from.is_some(), "{}: no lock", t.name);
+            continue;
+        }
+        if t.name == "searxng" {
+            // 0.6.4: assembled on the member's computer from pinned upstream parts, never packed.
+            assert_eq!(a.status, ArtifactStatus::AssembledOnDevice);
             assert!(a.build_from.is_some(), "{}: no lock", t.name);
             continue;
         }
@@ -284,8 +290,8 @@ fn repo_root() -> std::path::PathBuf {
 
 #[test]
 fn every_build_from_lock_pins_each_requirement_by_hash() {
-    // scripts/pack-searxng.sh (and the slither packing to come) installs with
-    // pip --require-hashes from these locks: every requirement must be exact and hashed.
+    // The slither packing to come and the on-device SearXNG install use pip --require-hashes
+    // with these locks: every requirement must be exact and hashed.
     let (b, _) = load();
     let mut locks = 0;
     for t in &b.tools {
@@ -293,6 +299,18 @@ fn every_build_from_lock_pins_each_requirement_by_hash() {
             let Some(f) = &a.build_from else { continue };
             locks += 1;
             let text = std::fs::read_to_string(repo_root().join(f)).unwrap();
+            if f.ends_with(".json") {
+                // 0.6.4: the on-device SearXNG locks pin each wheel by URL, size and SHA-256;
+                // components/tests/searxng_local.rs checks them field by field.
+                let lock: citrate_components::searxng_local::WheelLock =
+                    serde_json::from_str(&text).unwrap_or_else(|e| panic!("{f}: {e}"));
+                assert!(!lock.wheels.is_empty(), "{} {plat}: {f} is empty", t.name);
+                assert!(
+                    lock.wheels.iter().all(|w| w.sha256.len() == 64),
+                    "{f}: every wheel is hashed"
+                );
+                continue;
+            }
             let reqs: Vec<&str> = text
                 .lines()
                 .map(str::trim)
