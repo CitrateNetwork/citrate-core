@@ -98,6 +98,15 @@ and messages, grant and level changes, and the STILL_ASKS list always ask, at ev
     runner and as a non-root user on a build host. Evidence goes in the lane handover.
 11. **Hardening of the command reading and the Hermes session folder**, from review. The details
     are kept privately with the security team.
+12. **Codex on Linux without its sandbox starts read-only (lead decision (a), after 3a).** The
+    non-root acceptance run on Ubuntu 24.04 showed that Codex's own sandbox cannot start for an
+    ordinary user when unprivileged user namespaces are restricted (the stock setting there). It
+    failed closed. Core now reads those kernel settings and, when they restrict, probes the
+    system's bubblewrap once per run; if Codex cannot sandbox, its HIC-2 launch falls back to the
+    HIC-1 cell (read-only) and the opened line says why in one plain sentence. macOS passed all
+    scenarios on a hosted runner.
+13. **A file's change time counts too (review).** On unix the changed-file rule in item 8 uses the
+    later of the file's modification and change times.
 
 ## Tests renamed or changed on purpose (ratchet-adr)
 

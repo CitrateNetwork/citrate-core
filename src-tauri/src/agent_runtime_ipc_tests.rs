@@ -664,6 +664,7 @@ fn test_agent_launch(id: &str, root: &Path, env: Vec<(String, String)>) -> Launc
         chat_tools: None,
 
         acp_mode: None,
+        notice: None,
     }
 }
 

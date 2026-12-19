@@ -110,7 +110,9 @@ const say = (id: string, text: string) =>
  *  the session's title names it). */
 export function openedLine(title: string, o: AcpOpened): string {
   const where = o.branch ? `its own worktree on ${o.branch}` : o.workReason ? `${o.workPath} (${o.workReason})` : o.workPath;
-  return `${title} runs on the ${o.cloud ? "cloud" : "local"} model ${o.model} and works in ${where}.`;
+  const line = `${title} runs on the ${o.cloud ? "cloud" : "local"} model ${o.model} and works in ${where}.`;
+  // 0.6.4: core's line on why the agent starts read-only, shown as-is.
+  return o.notice ? `${line} ${o.notice}` : line;
 }
 
 /** One activity event as a transcript line, or null for events that are not shown. */

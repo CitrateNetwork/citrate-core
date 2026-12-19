@@ -70,13 +70,28 @@ pub fn changed_since(path: &Path, began_ms: u64) -> bool {
                     .duration_since(std::time::UNIX_EPOCH)
                     .map(|d| d.as_millis() as u64)
                     .unwrap_or(0);
-                ms >= began_ms.saturating_sub(SLACK_MS)
+                ms.max(change_ms(&m)) >= began_ms.saturating_sub(SLACK_MS)
             }
             Err(_) => true,
         },
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => false,
         Err(_) => true,
     }
+}
+
+/// When the file's inode last changed (unix `st_ctime`): a writer can set the modification time
+/// back, but not this. 0 where there is none.
+#[cfg(unix)]
+fn change_ms(m: &std::fs::Metadata) -> u64 {
+    use std::os::unix::fs::MetadataExt;
+    let s = u64::try_from(m.ctime()).unwrap_or(0);
+    let ns = u64::try_from(m.ctime_nsec()).unwrap_or(0);
+    s.saturating_mul(1000).saturating_add(ns / 1_000_000)
+}
+
+#[cfg(not(unix))]
+fn change_ms(_: &std::fs::Metadata) -> u64 {
+    0
 }
 
 /// Folders a tree search never enters (build output, dependencies, version control).

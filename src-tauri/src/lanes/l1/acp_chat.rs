@@ -638,6 +638,9 @@ pub struct SessionOpened {
     pub branch: Option<String>,
     /// Why the session has no worktree, when it has none.
     pub work_reason: Option<String>,
+    /// 0.6.4: one plain line about how the agent was started, when it differs from the member's
+    /// level (Codex read-only where Linux will not let it sandbox). Data source: the launch.
+    pub notice: Option<String>,
 }
 
 /// The work description of a session from where it was placed (`None`: the agent's home).
@@ -990,6 +993,7 @@ fn open_agent<R: tauri::Runtime>(
         Some(t) => launch.with_chat_tools(t),
         None => launch,
     };
+    let notice = launch.notice().map(str::to_string);
     drop(grant);
     let home = homes.home(&AgentId::parse(id).map_err(|e| e.to_string())?);
     // A task's granted folder (a worktree in it when asked and it is a repository), else the
@@ -1085,6 +1089,7 @@ fn open_agent<R: tauri::Runtime>(
         work_path,
         branch,
         work_reason,
+        notice,
     })
 }
 

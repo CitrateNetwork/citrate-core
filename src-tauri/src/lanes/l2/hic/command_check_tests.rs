@@ -17,7 +17,9 @@ use super::super::store_tests::{tmp, Rec};
 use super::*;
 use crate::provider_fixtures_tests::MemKeyring;
 
-const NOW: u64 = 1_800_000_000_000;
+// The rig's clock is far ahead of the real one: files a test writes have real change times, which
+// the changed-file rule reads on unix, so a session that "began" at `NOW - HOUR` began after them.
+const NOW: u64 = 4_000_000_000_000;
 const HOUR: u64 = 3_600_000;
 
 fn words(v: &[&str]) -> Vec<String> {
