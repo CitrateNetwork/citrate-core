@@ -635,9 +635,9 @@
       "covers": ["toolchain:searxng"],
       "copyleft": "network",
       "licence_texts": [],
-      "source_offer": "Corresponding source: the unmodified upstream archive pinned by URL and sha256 in components/toolchain-bundle.json. Offer text to be added to docs/LICENCE_REVIEW.md.",
+      "source_offer": "Corresponding source: the unmodified upstream archive at commit d48c4b555421e824342c51d68482dd0898e54d0f, which Citrate Core itself fetches from api.github.com by URL and sha256 (components/toolchain-bundle.json) and installs unmodified; the offer at https://citrate.ai/source-offer (docs/LICENCE_REVIEW.md 9.5) names that commit, and the installed tree carries LICENSES/SearXNG-AGPL-3.0-or-later.txt and LICENSES/SOURCE.txt.",
       "review": "owner",
-      "gap": "A first-run component (Python source plus a hash-locked wheelhouse, not built or signed yet). Hermes runs it unmodified on 127.0.0.1 only, so no network users are served; a distributed bundle still carries the AGPL text and the source offer, and any modification would have to be published under the AGPL. The distribution approach is pending owner sign-off."
+      "gap": "0.6.4 (SEARCH-064): installed on the member's computer, not shipped in the installer and never hosted or built by Citrate: Core assembles it from the upstream SearXNG source, the python-build-standalone runtime and PyPI wheels, each fetched by exact URL and checked against its pinned sha256 (components/src/searxng_local.rs, docs/SEARXNG_ON_DEVICE_INSTALL.md). Hermes runs it unmodified on 127.0.0.1 only, so no network users are served. Closes LICENCE_REVIEW 9.3 f for SearXNG (upstream fetch, no re-host, the owner's 2026-10-04 option A); the owner signature on the review is still open."
     }
   ]
 }

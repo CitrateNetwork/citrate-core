@@ -22,6 +22,20 @@ export interface HermesWebSettings {
   jevNonWeb: boolean;
 }
 
+/** 0.6.4 (SEARCH-064): what the on-device SearXNG setup is doing (Rust `SetupStatus`,
+ *  `<components>/searxng-local/status.json`). */
+export interface SearxngSetupStatus {
+  schema: number;
+  state: "installing" | "failed" | "ready" | "unsupported";
+  stage?: "downloading" | "installing" | "checking";
+  doneBytes: number;
+  totalBytes: number;
+  detail: string;
+  attempt: number;
+  updatedAt: number;
+  nextRetryAt?: number;
+}
+
 export interface HermesWebStatus {
   settings: HermesWebSettings;
   /** The managed Chromium's executable when the signed component is installed; null = not installed. */
@@ -32,6 +46,22 @@ export interface HermesWebStatus {
   notices: string[];
   appliesOnRestart: boolean;
   loadError?: string;
+  /** 0.6.4: present while web search uses the SearXNG Core installs on this computer. */
+  searxngSetup?: SearxngSetupStatus;
+}
+
+/** The plain line the Settings card shows about SearXNG. */
+export function searxngLine(st: HermesWebStatus | null): string {
+  if (st?.searxngFound) return "Ready. Hermes starts it on this computer (127.0.0.1 only) the first time it searches.";
+  const setup = st?.searxngSetup;
+  if (setup?.state === "installing") {
+    const mb = (n: number) => Math.round(n / 1_000_000);
+    if (setup.stage === "downloading" && setup.totalBytes > 0) return `Setting up web search on this computer: downloading ${mb(setup.doneBytes)} of ${mb(setup.totalBytes)} MB from the upstream projects.`;
+    if (setup.stage === "checking") return "Setting up web search on this computer: starting it once to check it works.";
+    return "Setting up web search on this computer, about a minute.";
+  }
+  if (setup && (setup.state === "failed" || setup.state === "unsupported")) return setup.detail;
+  return "Not found. Web search reports that it is not installed until SearXNG is set up or you point to an installed searxng-run. Reading a known URL still works.";
 }
 
 export const DEFAULT_WEB_SETTINGS: HermesWebSettings = {

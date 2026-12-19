@@ -27,7 +27,7 @@ import { BRIDGE_MODE } from "../../bridge/mode";
 import { invoke } from "../../bridge/tauri/invoke";
 import { bridge } from "../../bridge";
 import type { EscalationBudget, EscalationDomain, FlRoundsDomain, FlTrajectoryStatus } from "../../bridge/domains";
-import { loadWebSettings, type HermesWebStatus, type WebSettingsIo } from "../../agent/webSearch";
+import { loadWebSettings, searxngLine, type HermesWebStatus, type WebSettingsIo } from "../../agent/webSearch";
 import { formatMicros } from "../../agent/escalation";
 import { daemonsSlice } from "../../daemons/slice";
 import { restartHermesConfirmed, type HermesRestartResult } from "../../shell/slices/agent";
@@ -310,7 +310,13 @@ export function ControlsPanel({ store, s, io: ioProp, onDetails }: { store: Cont
     ? "Web search needs the desktop app. This preview cannot change it."
     : held
       ? HELD_DURING_START
-      : webErr ?? (web?.searxngFound === false && webOn ? "Search is on, but no SearXNG program is set yet (set it in Settings › Agent › Details › Web search & decisions)." : null);
+      : webErr ??
+        (web?.searxngFound === false && webOn
+          ? // 0.6.4: while Core sets SearXNG up on this computer, say that, not "not set".
+            web.searxngSetup
+            ? searxngLine(web)
+            : "Search is on, but no SearXNG program is set yet (set it in Settings › Agent › Details › Web search & decisions)."
+          : null);
 
   const webPending =
     web && web.appliesOnRestart && webStarted !== null && web.settings.searchEnabled !== webStarted
