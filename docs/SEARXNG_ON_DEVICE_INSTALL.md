@@ -2,7 +2,7 @@
 created: 2026-12-18
 branch: feat/064-search-autoinstall
 author: Larry Klosowski + Claude Opus 5.5
-status: implemented and unit-tested on all four release platforms; runtime-proven on Linux x86_64 only (see "What is proven")
+status: implemented; runtime-proven on macOS arm64, Linux x86_64 and Linux aarch64; off and hidden on Windows until proven (lead decision 3, see "What is proven")
 wp: WP-064 SEARCH-064
 ---
 
@@ -184,18 +184,16 @@ release cadence (owner question 2).
 
 | Platform | Unit tests (pins, plan, download checks, commit, licence, launchers) | Runtime |
 |---|---|---|
-| Linux x86_64 | run, green, on build host 2 | **Proven**: shell smoke (33/33 wheels, healthz in 3 s, only the 5 engines, a real query returned 20 results, listening on 127.0.0.1 only) and the Rust live test `live_the_pinned_upstream_parts_install_and_answer_on_loopback` (installed and answered `/healthz` in 25 s) |
-| macOS arm64 | run on Linux | Not run by this lane. The same wheel set ran on a Mac on 2026-10-04 with the Citrate pack script. Proof: the `searxng-on-device` workflow on a hosted macos runner |
-| Linux aarch64 | run on Linux | Not run. Proof: the workflow on `ubuntu-24.04-arm` |
-| Windows x86_64 | run on Linux | Not run; SearXNG upstream does not test on Windows. Proof: the workflow on `windows-latest`. If it fails there, Windows needs a decision (owner question 3) |
+| Linux x86_64 | run, green, on build host 2 | **Proven** (also on ubuntu-24.04 in the workflow): shell smoke (33/33 wheels, healthz in 3 s, only the 5 engines, a real query returned 20 results, listening on 127.0.0.1 only) and the Rust live test `live_the_pinned_upstream_parts_install_and_answer_on_loopback` (installed and answered `/healthz` in 25 s) |
+| macOS arm64 | run on Linux and on macos-15 | **Proven**: `searxng-on-device` on macos-15, 2026-12-19 (`LIVE OK platform=macos-arm64 pin=76b371135290e83f`) |
+| Linux aarch64 | run on Linux and on ubuntu-24.04-arm | **Proven**: `searxng-on-device` on ubuntu-24.04-arm, 2026-12-19 (`LIVE OK platform=linux-arm64 pin=6dd07aa227f64295`) |
+| Windows x86_64 | run on Linux and on windows-latest | **Failed**: on windows-latest, 2026-12-19, the offline pip install of the pinned packages failed. Per lead decision 3, Core does not set SearXNG up on Windows: web search is off for a new Windows member, the Settings switch is replaced by one sentence saying why, the Controls row is off and disabled, and a saved "on" reaches Hermes as off, so no broken web_search is offered. A SearXNG of the member's own (or a signed component) still works. The Windows pins stay in the bundle; making it pass is follow-up work |
 
-## Owner questions
+## Decisions (lead, 2026-12-19)
 
-1. AC2 reading: (a) local SearXNG on by default, Jina and Jev opt-in (recommended, implemented);
-   (b) install in the background but leave the switch off with a "ready, turn it on" notice.
-2. D-21 "signed first-run component with a CVE SLA": (a) pins compiled into the signed app count
-   as signed, and the SLA is the Core release cadence (recommended, implemented); (b) also publish
-   SearXNG pins in the signed component manifest once the component key exists.
-3. Windows, if the on-device workflow fails: (a) ship it with web search showing the failure
-   sentence on Windows and fix forward (recommended only if the workflow passes); (b) hide web
-   search on Windows until proven.
+1. AC2 reading: the local SearXNG is on by default; Jina and Jev stay opt-in (as built).
+2. D-21: pins compiled into the signed app count as signed; the CVE response time for SearXNG is
+   the Core release cadence (as built).
+3. Windows ships web search only if the `searxng-on-device` workflow passes there; otherwise web
+   search is hidden on Windows until proven. The first run failed, so it is hidden
+   (`searxng_setup::on_device_available`, `hermes_web::search_hidden`).

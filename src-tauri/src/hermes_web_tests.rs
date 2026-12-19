@@ -831,7 +831,11 @@ fn where_core_cannot_set_searxng_up_web_search_is_off_and_hidden() {
     assert_eq!(search_hidden(&on, None, Some(Platform::LinuxX64)), None);
     // A signed SearXNG component, or the member's own program, still works on Windows.
     assert_eq!(
-        search_hidden(&on, Some(Path::new("C:/c/searxng-run.cmd")), Some(Platform::WindowsX64)),
+        search_hidden(
+            &on,
+            Some(Path::new("C:/c/searxng-run.cmd")),
+            Some(Platform::WindowsX64)
+        ),
         None
     );
     let mine = HermesWebSettings {
@@ -854,4 +858,3 @@ fn where_core_cannot_set_searxng_up_web_search_is_off_and_hidden() {
     let json = serde_json::to_value(&st).expect("json");
     assert_eq!(json["searchUnavailable"], why);
 }
-

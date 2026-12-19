@@ -43,10 +43,27 @@ pub(crate) fn local_dir(components_root: &Path) -> PathBuf {
     components_root.join(LOCAL_DIR)
 }
 
+/// Lead decision 3 (2026-12-19): what a Windows member reads while the on-device SearXNG has not
+/// passed the `searxng-on-device` workflow on Windows (its first run failed in pip).
+pub(crate) const NOT_ON_THIS_COMPUTER: &str = "Web search is not available on Windows yet: its private search program has not passed its checks there. You can still point to a SearXNG program of your own below.";
+
+/// Whether Core sets SearXNG up on this kind of computer: only the platforms whose live install
+/// passed the `searxng-on-device` workflow (macOS arm64, Linux x86_64 and aarch64, 2026-12-19).
+/// The Windows pins stay in the bundle for when it passes there.
+pub(crate) fn on_device_available(platform: Option<Platform>) -> bool {
+    matches!(
+        platform,
+        Some(Platform::MacosArm64 | Platform::LinuxX64 | Platform::LinuxArm64)
+    )
+}
+
 /// This platform's plan from the compiled-in pins.
 pub(crate) fn plan_for(platform: Option<Platform>) -> Result<Plan, String> {
     let p = platform
         .ok_or_else(|| "web search cannot be set up on this kind of computer yet".to_string())?;
+    if p == Platform::WindowsX64 {
+        return Err(NOT_ON_THIS_COMPUTER.to_string());
+    }
     Plan::for_platform(crate::components::BUNDLE_JSON, p)
 }
 

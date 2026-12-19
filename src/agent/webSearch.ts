@@ -48,6 +48,8 @@ export interface HermesWebStatus {
   loadError?: string;
   /** 0.6.4: present while web search uses the SearXNG Core installs on this computer. */
   searxngSetup?: SearxngSetupStatus;
+  /** Lead decision 3: web search is hidden on this computer (Windows until proven), and why. */
+  searchUnavailable?: string;
 }
 
 /** The plain line the Settings card shows about SearXNG. */

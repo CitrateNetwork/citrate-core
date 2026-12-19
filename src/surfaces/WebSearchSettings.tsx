@@ -218,10 +218,17 @@ export function WebSearchSettings({ io = defaultIo, localOnly = false }: { io?: 
       {/* ---------- search + reading ---------- */}
       <div className="surface" style={{ padding: 18, display: "flex", flexDirection: "column", gap: 10 }}>
         <span className="eyebrow">Web search & page reading</span>
-        <label style={{ display: "flex", gap: 8, alignItems: "center", ...label }}>
-          <input type="checkbox" data-testid="web-search-toggle" checked={draft.searchEnabled} disabled={disabled} onChange={(e) => set({ searchEnabled: e.target.checked })} />
-          Let Hermes search the web and read pages
-        </label>
+        {status?.searchUnavailable && !draft.searxngPath ? (
+          // Lead decision 3: hidden where Core cannot set SearXNG up (Windows until proven).
+          <span style={label} data-testid="web-search-unavailable">
+            {status.searchUnavailable}
+          </span>
+        ) : (
+          <label style={{ display: "flex", gap: 8, alignItems: "center", ...label }}>
+            <input type="checkbox" data-testid="web-search-toggle" checked={draft.searchEnabled} disabled={disabled} onChange={(e) => set({ searchEnabled: e.target.checked })} />
+            Let Hermes search the web and read pages
+          </label>
+        )}
         <span style={hint}>
           On for new installs. Search runs on a private search program (SearXNG) on this computer, which Citrate Core sets up for you from its upstream sources (about 75 MB of downloads, about 220 MB on disk). It forwards each query to the search engines it is configured for. Whatever Hermes reads on the web is treated as untrusted: after it, every action needs your approval.
         </span>

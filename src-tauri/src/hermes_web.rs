@@ -101,11 +101,52 @@ impl HermesWebSettings {
     /// 0.6.4 (SEARCH-064): the settings of a member who has never saved any: web search on, with
     /// the SearXNG Core installs on this computer and local page reading. Everything else off.
     pub fn first_run() -> Self {
+        Self::first_run_for(citrate_components::platform::Platform::current())
+    }
+
+    /// [`Self::first_run`] for a given kind of computer: web search is on only where Core can set
+    /// SearXNG up (lead decision 3: not on Windows until the on-device workflow passes there).
+    pub fn first_run_for(platform: Option<citrate_components::platform::Platform>) -> Self {
         HermesWebSettings {
-            search_enabled: true,
+            search_enabled: crate::searxng_setup::on_device_available(platform),
             ..HermesWebSettings::default()
         }
     }
+}
+
+/// Lead decision 3: why web search is hidden on this computer, if it is: Windows (until the
+/// on-device workflow passes there) with no SearXNG of the member's own and none installed.
+pub fn search_hidden(
+    s: &HermesWebSettings,
+    installed_searxng: Option<&Path>,
+    platform: Option<citrate_components::platform::Platform>,
+) -> Option<&'static str> {
+    let windows = platform == Some(citrate_components::platform::Platform::WindowsX64);
+    (windows && s.searxng_path.is_none() && installed_searxng.is_none())
+        .then_some(crate::searxng_setup::NOT_ON_THIS_COMPUTER)
+}
+
+/// The settings a Hermes start uses: a saved "on" stays off while web search is hidden, so Hermes
+/// is never offered a web_search that cannot work.
+pub fn for_start(
+    mut s: HermesWebSettings,
+    installed_searxng: Option<&Path>,
+    platform: Option<citrate_components::platform::Platform>,
+) -> HermesWebSettings {
+    if search_hidden(&s, installed_searxng, platform).is_some() {
+        s.search_enabled = false;
+    }
+    s
+}
+
+/// The status with web search hidden for `why`: the search notices give way to that one sentence.
+pub fn with_search_unavailable(mut st: HermesWebStatus, why: &str) -> HermesWebStatus {
+    st.notices
+        .retain(|n| !n.starts_with("Web search") && !n.contains("SearXNG"));
+    st.notices.push(why.to_string());
+    st.search_unavailable = Some(why.to_string());
+    st.searxng_setup = None;
+    st
 }
 
 /// What the Settings card shows.
@@ -131,6 +172,9 @@ pub struct HermesWebStatus {
     /// when web search uses it.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub searxng_setup: Option<citrate_components::searxng_local::SetupStatus>,
+    /// Lead decision 3: set when web search is hidden on this computer, with the reason.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub search_unavailable: Option<String>,
 }
 
 fn clean_path(p: Option<String>, what: &str) -> Result<Option<String>, String> {
@@ -455,6 +499,7 @@ pub fn status_full(
         applies_on_restart: true,
         load_error,
         searxng_setup: setup,
+        search_unavailable: None,
         settings: s,
     }
 }
@@ -473,6 +518,14 @@ pub fn env_source_from(
 pub fn file_env_source(hermes_dir: PathBuf, components_root: Option<PathBuf>) -> EnvSource {
     Arc::new(move || {
         let s = load(&hermes_dir).unwrap_or_default();
+        let signed = components_root
+            .as_deref()
+            .and_then(crate::components::managed_searxng);
+        let s = for_start(
+            s,
+            signed.as_deref(),
+            citrate_components::platform::Platform::current(),
+        );
         let managed = match (&components_root, s.browser_enabled) {
             (Some(root), true) => crate::components::managed_browser_now(root),
             _ => None,
@@ -556,6 +609,18 @@ fn managed_now(app: &tauri::AppHandle) -> ManagedNow {
     }
 }
 
+/// Lead decision 3, applied to what Settings and the Controls row show on this computer.
+fn hidden_where_needed(st: HermesWebStatus, installed_searxng: Option<&Path>) -> HermesWebStatus {
+    match search_hidden(
+        &st.settings,
+        installed_searxng,
+        citrate_components::platform::Platform::current(),
+    ) {
+        Some(why) => with_search_unavailable(st, why),
+        None => st,
+    }
+}
+
 fn hermes_dir<R: tauri::Runtime>(app: &tauri::AppHandle<R>) -> Result<PathBuf, String> {
     use tauri::Manager;
     app.path()
@@ -573,10 +638,11 @@ pub async fn hermes_web_settings_get(app: tauri::AppHandle) -> Result<HermesWebS
         let exe = managed.as_ref().map(|m| m.exe.as_path());
         let open = managed.as_ref().map(|m| m.may_open_web).unwrap_or(true);
         let x = searxng.as_deref();
-        Ok(match load(&dir) {
+        let st = match load(&dir) {
             Ok(s) => status_full(s, None, exe, open, x, setup),
             Err(e) => status_full(HermesWebSettings::default(), Some(e), exe, open, x, setup),
-        })
+        };
+        Ok(hidden_where_needed(st, x))
     })
     .await
 }
@@ -594,7 +660,11 @@ pub async fn hermes_web_settings_set(
         save(&dir, &s)?;
         // 0.6.4: turning web search on (with no SearXNG of the member's own) starts the on-device
         // setup now, so it is usually ready before Hermes next starts.
-        if s.search_enabled && s.searxng_path.is_none() {
+        let platform = citrate_components::platform::Platform::current();
+        if s.search_enabled
+            && s.searxng_path.is_none()
+            && crate::searxng_setup::on_device_available(platform)
+        {
             if let Ok(root) = crate::components::components_root(&app) {
                 if crate::components::managed_searxng(&root).is_none() {
                     crate::searxng_setup::ensure_started(&root);
@@ -602,14 +672,15 @@ pub async fn hermes_web_settings_set(
             }
         }
         let (managed, searxng, setup) = managed_now(&app);
-        Ok(status_full(
+        let st = status_full(
             s,
             None,
             managed.as_ref().map(|m| m.exe.as_path()),
             managed.as_ref().map(|m| m.may_open_web).unwrap_or(true),
             searxng.as_deref(),
             setup,
-        ))
+        );
+        Ok(hidden_where_needed(st, searxng.as_deref()))
     })
     .await
 }

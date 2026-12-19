@@ -17,7 +17,7 @@ This page covers what citrate-core owns: the member's choices and how they reach
 
 | Choice | Default | Effect when on | Leaves the machine |
 |---|---|---|---|
-| Let Hermes search the web and read pages | **on** for a member who never saved these settings (0.6.4); a saved choice is kept | sessions get `web_search` and `read_url` (untrusted output: the session is tainted after a call) | the page fetch; SearXNG forwards queries to its engines |
+| Let Hermes search the web and read pages | **on** for a member who never saved these settings (0.6.4; off and hidden on Windows until proven); a saved choice is kept | sessions get `web_search` and `read_url` (untrusted output: the session is tainted after a call) | the page fetch; SearXNG forwards queries to its engines |
 | SearXNG program | the one Core installs on this computer (0.6.4, docs/SEARXNG_ON_DEVICE_INSTALL.md); a path the member sets wins | the supervisor starts it on loopback on first search | (as above), plus the one-time install downloads from GitHub and PyPI |
 | How pages are read | on this machine | Jina Reader: the URL goes to r.jina.ai | with Jina, every URL read |
 | Use TypeSafe Jev on listed sites | off | `decide()` may use Jev for those https origins, never with a session cookie or in attach mode | the question, options and page snapshot for those sites |
@@ -49,8 +49,9 @@ Conservative placeholders; the defaults change nothing for members:
 
 - 0.6.4: Core installs SearXNG on the member's computer from pinned upstream parts when Hermes
   starts with search on, or when the member turns search on (docs/SEARXNG_ON_DEVICE_INSTALL.md).
-  Runtime proof so far: Linux x86_64 only; macOS arm64, Linux arm64 and Windows x86_64 have their
-  pins and unit tests, and their on-device proof is the `searxng-on-device` workflow.
+  Runtime-proven on macOS arm64, Linux x86_64 and Linux aarch64 (`searxng-on-device`, 2026-12-19).
+  On Windows the workflow failed, so web search is off and hidden there until it passes (lead
+  decision 3); a SearXNG path the member sets still works.
 - US-5.2 AC2: SearXNG loads only a named list of engines (`agent-search/README.md` in the
   runtime: five general web engines by default, pending owner sign-off), never its own default
   list. AC2's "no third-party search without opt-in" is read as the third-party services (Jina

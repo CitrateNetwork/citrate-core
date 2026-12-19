@@ -289,7 +289,9 @@ export function ControlsPanel({ store, s, io: ioProp, onDetails }: { store: Cont
   };
 
   // ---------- web search ----------
-  const webOn = web?.settings.searchEnabled === true;
+  // Lead decision 3: hidden (off, disabled, with why) where Core cannot set SearXNG up.
+  const webHidden = web?.searchUnavailable ?? null;
+  const webOn = web?.settings.searchEnabled === true && !webHidden;
   const setWebSearch = (on: boolean) =>
     run("web-search", async () => {
       if (!web || hermesStarting()) return;
@@ -310,7 +312,7 @@ export function ControlsPanel({ store, s, io: ioProp, onDetails }: { store: Cont
     ? "Web search needs the desktop app. This preview cannot change it."
     : held
       ? HELD_DURING_START
-      : webErr ??
+      : (webHidden ?? webErr) ??
         (web?.searxngFound === false && webOn
           ? // 0.6.4: while Core sets SearXNG up on this computer, say that, not "not set".
             web.searxngSetup
@@ -433,7 +435,7 @@ export function ControlsPanel({ store, s, io: ioProp, onDetails }: { store: Cont
         }
       />
 
-      <Row row={rows["web-search"]} onDetails={det("web-search")} checked={webOn} disabled={!webDesktop || web === null || busy === "web-search" || held} onChange={(on) => void setWebSearch(on)} reason={webReason} pending={webPending} onRestart={onRestart} restarting={restarting} restartError={restartError} />
+      <Row row={rows["web-search"]} onDetails={det("web-search")} checked={webOn} disabled={!webDesktop || web === null || busy === "web-search" || held || webHidden !== null} onChange={(on) => void setWebSearch(on)} reason={webReason} pending={webPending} onRestart={onRestart} restarting={restarting} restartError={restartError} />
 
       <Row row={rows.terminal} onDetails={det("terminal")} checked={!!s.hermesTerminal} disabled={busy === "terminal"} onChange={(on) => void run("terminal", () => store.setHermesTerminal(on))} />
 

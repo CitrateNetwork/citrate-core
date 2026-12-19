@@ -29,7 +29,11 @@ fn every_release_platform_has_pinned_parts() {
 // not install the pinned packages), so web search is not set up on Windows until it passes there.
 #[test]
 fn windows_is_not_set_up_until_the_on_device_workflow_passes_there() {
-    for p in [Platform::MacosArm64, Platform::LinuxX64, Platform::LinuxArm64] {
+    for p in [
+        Platform::MacosArm64,
+        Platform::LinuxX64,
+        Platform::LinuxArm64,
+    ] {
         assert!(on_device_available(Some(p)), "{p}");
         assert!(plan_for(Some(p)).is_ok(), "{p}");
     }
