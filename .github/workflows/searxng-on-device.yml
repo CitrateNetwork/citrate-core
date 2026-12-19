@@ -40,8 +40,10 @@ jobs:
             platform: linux-arm64
           - os: macos-15
             platform: macos-arm64
-          - os: windows-latest
-            platform: windows-x64
+          # windows-latest removed 2026-12-19 (REV-064 on #1932): its first run (50456634481) failed
+          # at the offline pip install, and web search is hidden on Windows until it passes (lead
+          # decision 3). Re-add `os: windows-latest` / `platform: windows-x64` with the fix for
+          # issue #1938.
     env:
       CARGO_NET_GIT_FETCH_WITH_CLI: "true"
     steps:
