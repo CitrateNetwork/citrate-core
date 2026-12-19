@@ -1530,3 +1530,59 @@ mod envelope {
         assert_eq!(store.load().expect("load").budget, Some(before));
     }
 }
+
+// ------------------------------------------------------------------ FAUCET-064: retired
+
+#[test]
+fn the_classic_faucet_is_retired_unless_an_operator_names_one() {
+    assert_eq!(classic_faucet_base(None), None);
+    assert_eq!(classic_faucet_base(Some("")), None);
+    assert_eq!(classic_faucet_base(Some("   ")), None);
+    // A value the override would refuse does not bring the default back either.
+    assert_eq!(classic_faucet_base(Some("ftp://faucet.example")), None);
+    assert_eq!(classic_faucet_base(Some("http://faucet.example")), None);
+    assert_eq!(
+        classic_faucet_base(Some("https://faucet.rehearsal.invalid/")).as_deref(),
+        Some("https://faucet.rehearsal.invalid")
+    );
+    assert_eq!(
+        classic_faucet_base(Some("http://127.0.0.1:8090")).as_deref(),
+        Some("http://127.0.0.1:8090")
+    );
+}
+
+#[test]
+fn a_retired_request_sends_nothing_and_points_to_daily_salt_in_the_wallet() {
+    let r = retired_result();
+    assert_eq!(r.state, "retired");
+    assert_eq!(r.gate, Gate::Disabled);
+    assert_eq!(r.outcome, None);
+    assert_eq!(r.tx_hash, None);
+    assert_eq!(r.faucet_page, "");
+    assert_eq!(r.message, CLASSIC_FAUCET_RETIRED);
+    assert!(CLASSIC_FAUCET_RETIRED.contains("nothing was sent"));
+    assert!(CLASSIC_FAUCET_RETIRED.contains("Daily SALT"));
+    assert!(CLASSIC_FAUCET_RETIRED.contains("Wallet"));
+    assert!(!CLASSIC_FAUCET_RETIRED.contains("HTTP"));
+    assert!(!CLASSIC_FAUCET_RETIRED.contains('\u{2014}'));
+}
+
+#[test]
+fn a_retired_status_asks_no_faucet_and_keeps_the_members_history() {
+    let (_d, store) = temp_store();
+    granted(&store);
+    let st = retired_status(&store, Ok(WALLET.to_string()), 5_000);
+    assert!(st.retired);
+    assert!(!st.enabled, "a retired faucet is never shown as on");
+    assert!(!st.health.reachable);
+    assert_eq!(st.health.ready, None);
+    assert_eq!(st.health.detail, CLASSIC_FAUCET_RETIRED);
+    assert_eq!(st.faucet_url, "");
+    assert_eq!(st.faucet_page, "");
+    assert!(!st.faucet_eligibility_known);
+    assert_eq!(st.wallet.as_deref(), Some(WALLET));
+    assert!(st.budget.is_some(), "the member's earlier grant is still shown as history");
+    // The live status still says it is not retired.
+    let live = status(&store, &Script::default(), BASE, Ok(WALLET.to_string()), 5_000);
+    assert!(!live.retired);
+}

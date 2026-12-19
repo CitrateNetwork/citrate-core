@@ -850,6 +850,7 @@ fn a_profile_envelope_stops_at_its_operation_limit() {
         cost: ActionCost::default(),
         tainted: true,
         in_sandbox: false,
+        command_checked: false,
         summary: "write".into(),
     };
     let id = "profile-goose-v1-000000000000";

@@ -34,6 +34,16 @@ export interface HicSafePrepared {
   confirmation: HicEnvelopeConfirmation;
 }
 
+/** `hic_session_allow_prepare` (0.6.4): "Allow for this session" on an ACP card, prepared by core
+ *  from the card itself. `level` is HIC-2 for the session when it ran below it. */
+export interface HicSessionAllowPrepared {
+  sessionId: string;
+  folders: string[];
+  hours: number;
+  confirmation: HicEnvelopeConfirmation;
+  level: HicLevelConfirmation | null;
+}
+
 /** A written plan as core read it (`CompiledPlan`). */
 export interface CompiledPlanView {
   goal: string;
@@ -55,7 +65,7 @@ export const MODE_COPY: Readonly<Record<AutonomyMode, { name: string; what: stri
   ask: { name: "Ask each time", what: "Your agent asks you before each action that changes something." },
   safe: {
     name: "Auto for safe actions",
-    what: "Your agent edits and runs project commands in your granted folders without asking. Anything that leaves this computer still asks.",
+    what: "Your agent edits and runs ordinary commands in your granted folders without asking. Pushing, sending data out, installing, sudo and anything outside those folders still ask.",
   },
   plan: {
     name: "Approve the plan",
@@ -65,7 +75,7 @@ export const MODE_COPY: Readonly<Record<AutonomyMode, { name: string; what: stri
 
 /** What this build enforces today, said plainly on the panel (claims honesty). */
 export const MODES_TODAY =
-  "Today a mode covers Hermes's terminal commands in your granted folders. After your agent reads a web page or a command's output, Auto for safe actions keeps to changes it can undo and to commands inside Core's sandbox, and Approve the plan keeps to the steps you approved; anything else asks you. Codex and goose are not covered by a mode yet. Signing, money, keys and changes to its own permissions always ask you.";
+  "Today Auto for safe actions covers Hermes, and Codex or goose sessions started in your granted folders: edits, local git and ordinary commands run without asking. Core reads each command first; pushing, sending data out, installing, sudo, screen control, and deletes or writes outside your folders still ask. After your agent reads a web page or a connected app, commands ask again, and Approve the plan keeps to the steps you approved. On a card, Allow for this session does the same for that one session in its own folder. Signing, money, keys, publishing and changes to its own permissions always ask you.";
 
 /** Mode 3 card (spec 3.6), held to what the envelope can enforce: folders and time, not sites. */
 export const PLAN_CARD_TITLE = "Approve this plan?";

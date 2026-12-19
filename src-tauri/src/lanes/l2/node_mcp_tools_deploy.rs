@@ -131,6 +131,7 @@ pub(crate) fn hic_request(
         },
         tainted: caller.tainted,
         in_sandbox: caller.in_sandbox,
+        command_checked: false,
         summary: format!("{tool} in {}", project.display()),
     })
 }

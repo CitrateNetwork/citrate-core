@@ -12,7 +12,8 @@
 //!   it must be safe to run twice.
 //!
 //! L3-WP16: `plugins` adds the tray plugin (the close-to-tray rule on the main window, the macOS
-//! dock click); `setup` manages the tray state and makes the menu-bar icon. L3-WP13 part b:
+//! dock click); `setup` manages the tray state and makes the menu-bar icon. WP-064: `setup` fits
+//! the main window to a smaller screen (`window_fit`). L3-WP13 part b:
 //! `plugins` adds the notification plugin.
 
 use tauri::{App, AppHandle, Builder, Runtime};
@@ -44,6 +45,9 @@ pub(crate) fn setup<R: Runtime>(app: &App<R>) -> Result<(), Box<dyn std::error::
             "[tray] no menu-bar icon this run (the desktop's tray library is missing), so closing the window quits"
         ),
     }
+    // WP-064: on a screen too small for the configured 1440x960, shrink the main window to 90% of
+    // the work area and centre it (best effort; failure keeps the configured size).
+    super::window_fit::fit_main_window(handle);
     // L3-WP08 part b: the data-hygiene sweep (flag SENSITIVE_GC), off the main thread, under the
     // app's own runtime only (a mock runtime has no app folders to sweep).
     if let Some(wry) = (handle as &dyn std::any::Any).downcast_ref::<tauri::AppHandle>() {

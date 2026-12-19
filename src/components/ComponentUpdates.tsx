@@ -19,6 +19,8 @@ export function platformStateLabel(state: string): string {
       return "package not built yet";
     case "upstream_unavailable":
       return "no upstream build for this machine";
+    case "assembled_on_device":
+      return "set up on this computer from upstream sources";
     default:
       return "not listed for this machine";
   }

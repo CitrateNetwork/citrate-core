@@ -17,7 +17,7 @@ export interface ComponentsBundleTool {
   license: string;
   /** Platforms with a measured hash. */
   measuredPlatforms: string[];
-  /** This machine's entry: measured | to_be_measured | to_be_built | upstream_unavailable | none. */
+  /** This machine's entry: measured | to_be_measured | to_be_built | upstream_unavailable | assembled_on_device | none. */
   thisPlatform: string;
 }
 

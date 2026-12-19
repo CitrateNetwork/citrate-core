@@ -143,8 +143,10 @@ pub fn grant_prepare(
 }
 
 /// Step 1 for "Auto for safe actions" (0.6.3 AI-5, owner D2): the default envelope on the
-/// mode's terms, under the local-undoable untrusted-content rule with commands only in Core's
-/// sandbox (#1889). Nothing is granted; the id is confirmed like any other envelope.
+/// mode's terms. 0.6.4 (owner A1, 2026-12-18): under the safe-commands rule: a command Core read
+/// and checked runs outside Core's sandbox until the session reads untrusted content, then the
+/// local-undoable rule with commands only in the sandbox (#1889). Nothing is granted; the id is
+/// confirmed like any other envelope.
 pub(crate) fn grant_prepare_safe(
     envelopes: &EnvelopeStore,
     terms: &EnvelopeTerms,
@@ -159,9 +161,29 @@ pub(crate) fn grant_prepare_safe(
         0,
         now_ms,
         None,
-        TaintRule::LocalUndoable {
-            shell_unsandboxed: false,
-        },
+        TaintRule::SafeCommands,
+    )
+}
+
+/// Step 1 for "Allow for this session" (0.6.4): one session's envelope on the safe mode's terms
+/// in that session's folder, under the same rule as "Auto for safe actions" (the safe-commands
+/// rule, owner A1). Nothing is granted; the id is confirmed like any other.
+pub(crate) fn grant_prepare_safe_session(
+    envelopes: &EnvelopeStore,
+    terms: &EnvelopeTerms,
+    session: &str,
+    grants: &[GrantedRoot],
+    now_ms: u64,
+) -> Result<HicEnvelopeConfirmation, String> {
+    prepare(
+        envelopes,
+        terms,
+        Some(session),
+        grants,
+        0,
+        now_ms,
+        None,
+        TaintRule::SafeCommands,
     )
 }
 

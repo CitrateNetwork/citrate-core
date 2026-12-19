@@ -597,6 +597,9 @@ pub fn end_tasks_without_grant(proxy: Option<&ModelProxy>) -> Vec<String> {
 /// Forgets `key` and revokes its route (idempotent).
 pub fn forget(key: &str, proxy: Option<&ModelProxy>) -> Option<Opened> {
     read_only_sessions().remove(key);
+    // 0.6.4 (owner C1): the session's untrusted-content mark ends with it.
+    crate::lanes::l2::hic::taint::forget(key);
+    crate::lanes::l2::hic::edits::forget(key);
     task_sessions().remove(key);
     let o = opened().remove(key);
     if let (Some(o), Some(p)) = (&o, proxy) {
@@ -635,6 +638,9 @@ pub struct SessionOpened {
     pub branch: Option<String>,
     /// Why the session has no worktree, when it has none.
     pub work_reason: Option<String>,
+    /// 0.6.4: one plain line about how the agent was started, when it differs from the member's
+    /// level (Codex read-only where Linux will not let it sandbox). Data source: the launch.
+    pub notice: Option<String>,
 }
 
 /// The work description of a session from where it was placed (`None`: the agent's home).
@@ -987,6 +993,7 @@ fn open_agent<R: tauri::Runtime>(
         Some(t) => launch.with_chat_tools(t),
         None => launch,
     };
+    let notice = launch.notice().map(str::to_string);
     drop(grant);
     let home = homes.home(&AgentId::parse(id).map_err(|e| e.to_string())?);
     // A task's granted folder (a worktree in it when asked and it is a repository), else the
@@ -1063,6 +1070,9 @@ fn open_agent<R: tauri::Runtime>(
             ));
         }
     }
+    // 0.6.4 (lead decision 1a): when the session began, so a command that runs a file changed
+    // since then asks (`hic::edits`).
+    crate::lanes::l2::hic::edits::begin(&key, crate::lanes::l2::hic::edits::now_ms());
     opened().insert(
         key.clone(),
         Opened {
@@ -1079,6 +1089,7 @@ fn open_agent<R: tauri::Runtime>(
         work_path,
         branch,
         work_reason,
+        notice,
     })
 }
 

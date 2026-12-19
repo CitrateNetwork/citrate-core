@@ -273,4 +273,25 @@ describe("the first-use gate", () => {
     expect(answer).toBe("ask_each_time");
     expect(q("runtime-profile-signoff-dialog")).toBeNull();
   });
+
+  // 0.6.4 (UX-DECLUTTER-064): the HIC control, and with it this host, sits in the chat's "⋯" menu,
+  // which is hidden while closed. The dialog still shows: it renders into document.body.
+  it("the dialog shows even when the host sits inside a hidden menu", async () => {
+    vi.spyOn(bridge.hic, "runtimeProfileGet").mockResolvedValue(view("codex"));
+    await mount(
+      <div hidden data-testid="closed-menu">
+        <RuntimeProfileSignoffHost />
+      </div>,
+    );
+    await act(async () => {
+      void runtimeProfileGate("codex");
+      await new Promise((r) => setTimeout(r, 5));
+    });
+    const dialog = q("runtime-profile-signoff-dialog");
+    expect(dialog).not.toBeNull();
+    expect(dialog?.closest("[hidden]")).toBeNull();
+    expect(q("closed-menu")?.contains(dialog)).toBe(false);
+    expect(dialog?.parentElement).toBe(document.body);
+    await click(button("Ask me each time instead"));
+  });
 });

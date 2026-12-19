@@ -110,7 +110,9 @@ const say = (id: string, text: string) =>
  *  the session's title names it). */
 export function openedLine(title: string, o: AcpOpened): string {
   const where = o.branch ? `its own worktree on ${o.branch}` : o.workReason ? `${o.workPath} (${o.workReason})` : o.workPath;
-  return `${title} runs on the ${o.cloud ? "cloud" : "local"} model ${o.model} and works in ${where}.`;
+  const line = `${title} runs on the ${o.cloud ? "cloud" : "local"} model ${o.model} and works in ${where}.`;
+  // 0.6.4: core's line on why the agent starts read-only, shown as-is.
+  return o.notice ? `${line} ${o.notice}` : line;
 }
 
 /** One activity event as a transcript line, or null for events that are not shown. */
@@ -131,6 +133,23 @@ export function activityLine(ev: TurnActivityEvent): string | null {
       return ev.steps.length ? `Plan: ${ev.steps.join("; ")}` : null;
     default:
       return null;
+  }
+}
+
+/** Whether an activity event's line only narrates a routine step, hidden in the chat's Simple view
+ *  (0.6.4). A refused or failed tool, a declined or unrecorded approval and a notice always show. */
+export function activityRoutine(ev: TurnActivityEvent): boolean {
+  switch (ev.kind) {
+    case "tool_start":
+      return ev.host !== "refused";
+    case "plan":
+      return true;
+    case "tool_output":
+      return ev.status !== "failed";
+    case "approval":
+      return ev.state === "pending" || ev.state === "approved";
+    default:
+      return false;
   }
 }
 
@@ -200,10 +219,10 @@ export async function sendInSession(id: string, text: string): Promise<boolean> 
   patch(id, (x) => ({ ...x, working: true, error: null, msgs: x.msgs.concat(sent) }));
   const reply = (f: (m: SessionMsg) => SessionMsg) => patch(id, (x) => ({ ...x, msgs: x.msgs.map((m) => (m.id === replyId ? f(m) : m)) }));
   /** Activity lines read in order: each goes above the reply still being written. */
-  const line = (t: string) =>
+  const line = (t: string, routine: boolean) =>
     patch(id, (x) => {
       const at = x.msgs.findIndex((m) => m.id === replyId);
-      const row: SessionMsg = { id: `m${++msgSeq}`, role: "activity", text: t };
+      const row: SessionMsg = { id: `m${++msgSeq}`, role: "activity", text: t, ...(routine ? { routine: true } : {}) };
       return { ...x, msgs: at < 0 ? x.msgs.concat([row]) : [...x.msgs.slice(0, at), row, ...x.msgs.slice(at)] };
     });
   const onAgentPermission = async (ask: AgentPermissionAsk): Promise<boolean> => {
@@ -236,7 +255,7 @@ export async function sendInSession(id: string, text: string): Promise<boolean> 
         onToolCall: async () => "declined: this session has no chat tools",
         onActivity: (ev) => {
           const t = activityLine(ev);
-          if (t) line(t);
+          if (t) line(t, activityRoutine(ev));
         },
         onAgentPermission,
       },

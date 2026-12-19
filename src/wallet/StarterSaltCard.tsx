@@ -8,6 +8,9 @@
 // is shown beside the state the card already has. The card names the account that is paid and
 // says so when it is not the member account this Wallet shows. Nothing here signs: the payment
 // is Citrate's, to the member account identity has on record.
+// Daily SALT (FAUCET-064): when identity runs its daily mode the card is headed "Daily SALT",
+// says "Come back at <local time>" after a payment, and reads again once that time has passed so
+// the button returns without the member doing anything.
 // =====================================================================
 import { useCallback, useEffect, useRef, useState } from "react";
 import { scanTxUrl } from "../data/links";
@@ -21,8 +24,11 @@ import {
   shouldPoll,
   showsStarterCard,
   starterAccountNote,
+  starterClaimLabel,
+  starterComeBack,
   starterErrorText,
   starterHeading,
+  starterReopenInMs,
   type StarterCardState,
   type StarterIo,
   type StarterView,
@@ -31,6 +37,8 @@ import {
 /** How often a claim on its way is asked about, and how many times before the card stops asking. */
 export const STARTER_POLL_MS = 30_000;
 export const STARTER_POLL_TRIES = 20;
+/** The longest wait a browser timer holds (about 24.8 days). */
+const MAX_TIMER_MS = 2_147_483_000;
 
 export interface StarterSaltViewProps {
   view: StarterView | null;
@@ -44,6 +52,8 @@ export interface StarterSaltViewProps {
   onClaim: () => void;
   onCheck: () => void;
   onOpenTx: () => void;
+  /** The time the "Come back at" line is measured from (tests); now by default. */
+  nowMs?: number;
 }
 
 export function StarterSaltView(p: StarterSaltViewProps) {
@@ -51,6 +61,7 @@ export function StarterSaltView(p: StarterSaltViewProps) {
   const v = p.view !== null && showsStarterCard(p.view) ? p.view : null;
   if (v === null) return null;
   const note = starterAccountNote(v, p.memberAccount);
+  const comeBack = starterComeBack(v, p.nowMs ?? Date.now());
   return (
     <div className="surface" style={{ padding: 18, display: "flex", flexDirection: "column", gap: 10 }} data-testid="starter-salt">
       <span style={{ fontSize: 14, fontWeight: 500 }}>{starterHeading(v, note?.where ?? "unknown")}</span>
@@ -83,6 +94,11 @@ export function StarterSaltView(p: StarterSaltViewProps) {
           )}
         </span>
       )}
+      {comeBack && (
+        <p style={{ fontSize: 12.5, lineHeight: 1.5, color: "var(--tx-2)", margin: 0 }} data-testid="starter-salt-next">
+          {comeBack}
+        </p>
+      )}
       {p.error && (
         <p style={{ fontSize: 12, lineHeight: 1.5, color: "var(--warn)", margin: 0 }} role="alert" data-testid="starter-salt-error">
           {p.error}
@@ -91,7 +107,7 @@ export function StarterSaltView(p: StarterSaltViewProps) {
       <span style={{ display: "flex", alignItems: "center", gap: 10 }}>
         {v.canClaim && (
           <button className="btn btn-secondary" disabled={p.busy} onClick={p.onClaim} data-testid="starter-salt-claim">
-            Get starter SALT
+            {starterClaimLabel(v)}
           </button>
         )}
         {(p.error !== null || p.stalled || (!v.canClaim && v.state !== "sent")) && (
@@ -126,7 +142,8 @@ export function StarterSaltCard({ account, onPaid, onOpen, io }: StarterSaltCard
   const [busy, setBusy] = useState(false);
   const [tries, setTries] = useState(0);
   const alive = useRef(true);
-  const paid = useRef(false);
+  // The payment last reported to the Wallet (daily SALT pays again on later days).
+  const paid = useRef<string | null>(null);
   const offered = useRef(false);
   const paidCb = useRef(onPaid);
   paidCb.current = onPaid;
@@ -135,8 +152,8 @@ export function StarterSaltCard({ account, onPaid, onOpen, io }: StarterSaltCard
     if (!alive.current) return;
     offered.current = showsStarterCard(v);
     setCard((c) => afterStarterAnswer(c, v));
-    if (v?.state === "sent" && !paid.current) {
-      paid.current = true;
+    if (v?.state === "sent" && paid.current !== (v.txHash ?? "")) {
+      paid.current = v.txHash ?? "";
       paidCb.current?.();
     }
   }, []);
@@ -177,6 +194,15 @@ export function StarterSaltCard({ account, onPaid, onOpen, io }: StarterSaltCard
     }, STARTER_POLL_MS);
     return () => clearTimeout(t);
   }, [polling, tries, run]);
+
+  // Daily SALT: read again once the next claim opens, so the button comes back on its own.
+  useEffect(() => {
+    if (view === null) return;
+    const wait = starterReopenInMs(view, Date.now());
+    if (wait === null) return;
+    const t = setTimeout(() => void run(false), Math.min(wait, MAX_TIMER_MS));
+    return () => clearTimeout(t);
+  }, [view, run]);
 
   const txUrl = onOpen && view?.txHash ? scanTxUrl(view.txHash) : null;
   return (

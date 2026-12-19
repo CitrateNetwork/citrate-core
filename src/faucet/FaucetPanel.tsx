@@ -5,6 +5,10 @@
 // wallet, once per 24 hours, only when a deploy the member started is short of gas. The member
 // can turn it off at any time. Hermes has no route to the switch. The values are placeholders
 // pending owner sign-off, listed at the bottom.
+//
+// FAUCET-064: on a TOK1B network the classic faucet is retired. Core then asks no faucet and the
+// panel shows core's one sentence (where SALT comes from now) with a way to the Wallet, and no
+// switch, faucet page or service health.
 import { useCallback, useEffect, useState } from "react";
 import {
   FAUCET_UNAVAILABLE_OUTSIDE_DESKTOP,
@@ -25,10 +29,13 @@ const muted = { fontSize: 11.5, color: "var(--tx-3)" } as const;
 export function FaucetPanel({
   initial,
   api: apiProp,
+  onOpenWallet,
 }: {
   /** Pre-loaded status (tests / static render). `undefined` loads from core on mount. */
   initial?: FaucetStatus | null;
   api?: FaucetApi | null;
+  /** Opens the Wallet (its Daily SALT card), shown while the classic faucet is retired. */
+  onOpenWallet?: () => void;
 }) {
   const api = apiProp === undefined ? faucetApi() : apiProp;
   const [st, setSt] = useState<FaucetStatus | null>(initial ?? null);
@@ -79,6 +86,24 @@ export function FaucetPanel({
         <p style={{ ...muted, marginTop: 8 }}>
           {err ? "Could not read the faucet settings: " + err : "Loading the faucet settings…"}
         </p>
+      </div>
+    );
+  }
+
+  if (st.retired) {
+    return (
+      <div className="surface" data-testid="faucet-panel" style={{ padding: 18, display: "flex", flexDirection: "column", gap: 8 }}>
+        <span className="eyebrow">Faucet for deploy gas</span>
+        <p style={{ fontSize: 13, margin: 0 }} data-testid="faucet-retired">
+          {st.health.detail}
+        </p>
+        {onOpenWallet && (
+          <span>
+            <button className="btn btn-secondary btn-sm" onClick={onOpenWallet} data-testid="faucet-open-wallet">
+              Open Wallet
+            </button>
+          </span>
+        )}
       </div>
     );
   }
@@ -214,19 +239,47 @@ export function FaucetPanel({
  * HUP-S6.5: shown under a READY deploy in the signing review: ask core for a deploy-gas top-up
  * for exactly this deploy. Renders nothing outside the desktop app. Core decides whether a
  * request is sent (switch on, balance short, budget not used); the answer is shown as it is.
+ * FAUCET-064: while the classic faucet is retired the button is replaced by core's sentence,
+ * which points to the Wallet's Daily SALT card.
  */
 export function FaucetTopUp({
   initcodeHash,
   api: apiProp,
+  initial,
 }: {
   initcodeHash: string;
   api?: FaucetApi | null;
+  /** Pre-loaded status (tests / static render). `undefined` reads it from core on mount. */
+  initial?: FaucetStatus | null;
 }) {
   const api = apiProp === undefined ? faucetApi() : apiProp;
   const [busy, setBusy] = useState(false);
   const [res, setRes] = useState<FaucetResult | null>(null);
   const [err, setErr] = useState<string | null>(null);
+  const [retired, setRetired] = useState<string | null>(initial?.retired ? initial.health.detail : null);
+  useEffect(() => {
+    if (!api || initial !== undefined) return;
+    let live = true;
+    api
+      .status()
+      .then((st) => {
+        if (live) setRetired(st.retired ? st.health.detail : null);
+      })
+      .catch(() => {
+        // The button stays; a request then answers for itself.
+      });
+    return () => {
+      live = false;
+    };
+  }, [api, initial]);
   if (!api) return null;
+  if (retired !== null) {
+    return (
+      <span data-testid="faucet-topup-retired" role="status" style={{ fontSize: 12, color: "var(--tx-2)" }}>
+        Short of gas? {retired}
+      </span>
+    );
+  }
   const ask = async () => {
     setBusy(true);
     try {

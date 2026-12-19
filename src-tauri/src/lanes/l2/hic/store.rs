@@ -47,8 +47,11 @@ pub const LEVELS_VERSION: u32 = 1;
 pub const CONFIRM_WINDOW_SECS: u64 = crate::agent_grants::CONFIRM_WINDOW_SECS;
 /// The rollback flag (default on).
 pub const FLAG: &str = "CITRATE_HIC_LEVELS";
-/// The level setup preselects (owner L2-Q1: HIC-3 in the workspace, one tap to tighten).
-pub const SETUP_PRESELECT: HicLevel = HicLevel::Sandboxed;
+/// The level setup preselects. 0.6.4 (owner, ADR-2026-12-18-fewer-prompts): HIC-2 with "Auto
+/// for safe actions" over the workspace folder, one tap to tighten. It was HIC-3 (owner L2-Q1),
+/// which needs Core's sandbox and so behaved as HIC-1 on macOS and Linux. A preselect is never an
+/// answer: until the member confirms, every session runs at HIC-1 (H-10).
+pub const SETUP_PRESELECT: HicLevel = HicLevel::Envelope;
 /// At most this many sessions are kept. Past it an entry is dropped only when its session loses
 /// no control by falling back to the setup default (HIC-1 with no answer); see
 /// [`LevelStore::evict`]. When no entry may be dropped the change is refused.

@@ -61,6 +61,22 @@ pr-1912 src-tauri/src/lanes/l2/hic/envelope_store.rs
 pr-1912 src-tauri/src/lanes/l2/hic/envelope_store_tests.rs
 pr-1912 src/agent/hic.ts
 
+# 0.6.4 FAUCET-064: Daily SALT in the Starter SALT card; the classic faucet paths retired. Keyed to #1929 (no-lane branch).
+pr-1929 src-tauri/src/faucet.rs
+pr-1929 src-tauri/src/faucet_tests.rs
+pr-1929 src-tauri/src/hermes_mcp.rs
+pr-1929 src-tauri/src/lanes/l0/starter_salt.rs
+pr-1929 src-tauri/src/lanes/l0/starter_salt_tests.rs
+pr-1929 src-tauri/src/node_mcp_tools.rs
+pr-1929 src/faucet/FaucetPanel.tsx
+pr-1929 src/faucet/faucet.ts
+pr-1929 src/faucet/faucetPanel.render.test.tsx
+pr-1929 src/shell/Chrome.tsx
+pr-1929 src/surfaces/Settings.tsx
+pr-1929 src/wallet/StarterSaltCard.tsx
+pr-1929 src/wallet/starterSalt.test.tsx
+pr-1929 src/wallet/starterSalt.ts
+
 # L0-WP07c store action extraction, turn engine (lanes/L0_INTEGRATION_SEAMS.md 5, L0-WP07): the L1
 # source tripwire that reads store.ts for an in-app local tool loop also reads actions/l1/turn.ts,
 # where the turn engine moved, so the moved code stays inside it. Test-only edit.
@@ -101,6 +117,109 @@ pr-1904 src-tauri/src/lanes/l1/acp_permission.rs
 pr-1904 src-tauri/src/lanes/l1/acp_permission_tests.rs
 pr-1904 src-tauri/src/lanes/l2/hic/auto_decider.rs
 pr-1904 src-tauri/src/lanes/l2/hic/auto_decider_tests.rs
+
+# 0.6.4 WP-064 approvals quick wins (fewer prompts, ADR-2026-12-18-fewer-prompts): setup preselects
+# HIC-2 over the workspace, the safe mode renews while in use, Allow for this session on ACP cards,
+# no card for local memory and journal writes at HIC-2. Keyed to #1931 (no-lane branch).
+pr-1931 docs/adr/ADR-2026-12-18-fewer-prompts.md
+pr-1931 src-tauri/permissions/l1-commands.toml
+pr-1931 src-tauri/permissions/l2-commands.toml
+pr-1931 src-tauri/src/commands/l1.rs
+pr-1931 src-tauri/src/commands/l2.rs
+pr-1931 src-tauri/src/lanes/l1/acp_permission.rs
+pr-1931 src-tauri/src/lanes/l1/acp_permission_tests.rs
+pr-1931 src-tauri/src/lanes/l1/workspace_status.rs
+pr-1931 src-tauri/src/lanes/l2/autonomy_modes.rs
+pr-1931 src-tauri/src/lanes/l2/autonomy_modes_tests.rs
+pr-1931 src-tauri/src/lanes/l2/envelope_ipc.rs
+pr-1931 src-tauri/src/lanes/l2/hic/envelope_store.rs
+pr-1931 src-tauri/src/lanes/l2/hic/ipc_tests.rs
+pr-1931 src-tauri/src/lanes/l2/hic/store.rs
+pr-1931 src-tauri/src/lanes/l2/hic/store_tests.rs
+pr-1931 src/agent/modes/AutonomyModesPanel.tsx
+pr-1931 src/agent/modes/autonomyModes.test.tsx
+pr-1931 src/agent/modes/autonomyModes.ts
+pr-1931 src/agent/modes/workspaceAuto.test.ts
+pr-1931 src/agent/modes/workspaceAuto.ts
+pr-1931 src/bridge/lanes/l1.ts
+pr-1931 src/bridge/lanes/l2.ts
+pr-1931 src/bridge/sim/l1.ts
+pr-1931 src/bridge/sim/l2.ts
+pr-1931 src/bridge/tauri/l1.ts
+pr-1931 src/bridge/tauri/l2.ts
+pr-1931 src/onboarding/firstRun.test.tsx
+pr-1931 src/setup/cards/autoSafe.test.tsx
+pr-1931 src/setup/cards/autoSafe.tsx
+pr-1931 src/setup/cards/controlLevel.test.tsx
+pr-1931 src/setup/cards/controlLevel.tsx
+pr-1931 src/setup/cards/index.ts
+pr-1931 src/shell/Chrome.tsx
+pr-1931 src/shell/actions/l1/approveAgentPermission.test.ts
+pr-1931 src/shell/actions/l1/turn.ts
+pr-1931 src/shell/localWritesAtHic2.test.ts
+pr-1931 src/shell/sessionAllowButton.test.tsx
+pr-1931 src/shell/state.ts
+
+# 0.6.4 WP-064 approvals engine (fewer prompts, ADR-2026-12-19-agent-runs-ordinary-commands): under
+# Auto for safe actions ordinary commands run in the granted folders, Codex workspace-write at HIC-2,
+# real taint tracking for ACP sessions, Allow for this session on Hermes cards. Keyed to #1934
+# (no-lane branch; #1931 merged first).
+pr-1934 crates/citrate-acp-host/src/events.rs
+pr-1934 crates/citrate-acp-host/src/session.rs
+pr-1934 crates/citrate-acp-host/tests/host_parts_tests.rs
+pr-1934 docs/adr/ADR-2026-12-19-agent-runs-ordinary-commands.md
+pr-1934 src-tauri/permissions/l2-commands.toml
+pr-1934 src-tauri/src/agent_runtime_ipc_tests.rs
+pr-1934 src-tauri/src/commands/l2.rs
+pr-1934 src-tauri/src/lanes/l1/acp_chat.rs
+pr-1934 src-tauri/src/lanes/l1/acp_permission.rs
+pr-1934 src-tauri/src/lanes/l1/acp_permission_tests.rs
+pr-1934 src-tauri/src/lanes/l1/connector_app.rs
+pr-1934 src-tauri/src/lanes/l1/node_write_gate.rs
+pr-1934 src-tauri/src/lanes/l2/autonomy_modes.rs
+pr-1934 src-tauri/src/lanes/l2/autonomy_modes_tests.rs
+pr-1934 src-tauri/src/lanes/l2/deploy_publish.rs
+pr-1934 src-tauri/src/lanes/l2/devnet_tools.rs
+pr-1934 src-tauri/src/lanes/l2/envelope_ipc.rs
+pr-1934 src-tauri/src/lanes/l2/full_autonomy_tests.rs
+pr-1934 src-tauri/src/lanes/l2/hic/action.rs
+pr-1934 src-tauri/src/lanes/l2/hic/auto_decider.rs
+pr-1934 src-tauri/src/lanes/l2/hic/command_check.rs
+pr-1934 src-tauri/src/lanes/l2/hic/command_check_tests.rs
+pr-1934 src-tauri/src/lanes/l2/hic/engine.rs
+pr-1934 src-tauri/src/lanes/l2/hic/engine_tests.rs
+pr-1934 src-tauri/src/lanes/l2/hic/envelope.rs
+pr-1934 src-tauri/src/lanes/l2/hic/envelope_store.rs
+pr-1934 src-tauri/src/lanes/l2/hic/envelope_store_tests.rs
+pr-1934 src-tauri/src/lanes/l2/hic/harness_map.rs
+pr-1934 src-tauri/src/lanes/l2/hic/harness_map_tests.rs
+pr-1934 src-tauri/src/lanes/l2/hic/mod.rs
+pr-1934 src-tauri/src/lanes/l2/hic/shell_auto.rs
+pr-1934 src-tauri/src/lanes/l2/hic/store_tests.rs
+pr-1934 src-tauri/src/lanes/l2/hic/taint.rs
+pr-1934 src-tauri/src/lanes/l2/node_mcp_tools_deploy.rs
+pr-1934 src-tauri/src/lanes/l2/runtime_profile_tests.rs
+pr-1934 src/agent/harness.ts
+pr-1934 src/agent/modes/autonomyModes.test.tsx
+pr-1934 src/agent/modes/autonomyModes.ts
+pr-1934 src/agent/modes/workspaceAuto.test.ts
+pr-1934 src/agent/modes/workspaceAuto.ts
+pr-1934 src/agent/sidecarProvider.ts
+pr-1934 src/bridge/lanes/l2.ts
+pr-1934 src/bridge/sim/l2.ts
+pr-1934 src/bridge/tauri/l2.ts
+pr-1934 src/shell/actions/l1/approveAgentPermission.test.ts
+pr-1934 src/shell/actions/l1/turn.ts
+pr-1934 src/shell/shellRunApproval.store.test.ts
+pr-1934 src/shell/store.ts
+pr-1934 src-tauri/src/agent_runtime_ipc.rs
+pr-1934 src-tauri/src/hermes.rs
+pr-1934 src-tauri/src/lanes/l2/hic/edits.rs
+pr-1934 src/agent/acpProvider.ts
+pr-1934 src/agent/sessions/sessionsRuntime.ts
+pr-1934 src/bridge/lanes/l1.ts
+pr-1934 src/shell/actions/l1/acpChat.test.ts
+pr-1934 src/shell/actions/l1/acpChat.ts
 
 # L0-WP10a dependency intake (lanes/L0_INTEGRATION_SEAMS.md 5, L0-WP10): the ACP SDK
 # (agent-client-protocol =5.6.1) hard-requires serde_json's preserve_order, which cargo unifies
@@ -325,6 +444,46 @@ pr-1915 src/surfaces/AgentReadSwitches.tsx
 pr-1915 src/surfaces/Settings.tsx
 pr-1915 src/surfaces/agentReadSwitches.test.tsx
 
+# 0.6.4 SEARCH-064 (WP-064, feat/064-search-autoinstall): web search with no setup; Core installs
+# SearXNG on the member's computer from pinned upstream parts, plus the Hermes tool card fix. Keyed to this PR.
+pr-1932 components/README.md
+pr-1932 components/locks/searxng-2026.10.4-linux-arm64-cp312.json
+pr-1932 components/locks/searxng-2026.10.4-linux-x64-cp312.json
+pr-1932 components/locks/searxng-2026.10.4-macos-arm64-cp312.json
+pr-1932 components/locks/searxng-2026.10.4-macos-arm64-cp312.txt
+pr-1932 components/locks/searxng-2026.10.4-windows-x64-cp312.json
+pr-1932 components/locks/searxng-constraints.txt
+pr-1932 components/src/bundle.rs
+pr-1932 components/src/lib.rs
+pr-1932 components/src/searxng_local.rs
+pr-1932 components/tests/bundle.rs
+pr-1932 components/tests/searxng_local.rs
+pr-1932 components/toolchain-bundle.json
+pr-1932 docs/COMPONENT_UPDATER.md
+pr-1932 docs/HERMES_WEB_SEARCH_AND_DECIDE.md
+pr-1932 docs/LICENCE_REVIEW.md
+pr-1932 docs/SEARXNG_ON_DEVICE_INSTALL.md
+pr-1932 release/licences.json
+pr-1932 scripts/pack-searxng.sh
+pr-1932 scripts/searxng-wheel-lock.py
+pr-1932 src-tauri/src/components.rs
+pr-1932 src-tauri/src/components_tests.rs
+pr-1932 src-tauri/src/hermes_web.rs
+pr-1932 src-tauri/src/hermes_web_tests.rs
+pr-1932 src-tauri/src/lib.rs
+pr-1932 src-tauri/src/searxng_setup.rs
+pr-1932 src-tauri/src/searxng_setup_tests.rs
+pr-1932 src-tauri/tests/fixtures/seams/lib-mods.a826e441.txt
+pr-1932 src/agent/webSearch.ts
+pr-1932 src/bridge/domains/components.ts
+pr-1932 src/components/ComponentUpdates.tsx
+pr-1932 src/components/RunTimeline.tsx
+pr-1932 src/components/hermesChatBoard.test.tsx
+pr-1932 src/surfaces/WebSearchSettings.tsx
+pr-1932 src/surfaces/hermes/ControlsPanel.tsx
+pr-1932 src/surfaces/hermes/controlsPanel.test.tsx
+pr-1932 src/surfaces/webSearchSettings.test.tsx
+
 # L3-WP19b (#1577, #825): the session generation guard in kit's OIDC manager (L0's kit/src) that keeps a
 # refresh started before a sign-out from writing after it. Keyed to this PR.
 
@@ -515,6 +674,9 @@ l0-wp10r scripts/ci/lq/repro-expect.json
 l0-wp10r release/agents.lock.json
 # 0.6.3 (2026-12-18, lane RELEASE-063): the same hermes row moves with the re-pin to agent-runtime ca91fb3a.
 l0-wp10s release/agents.lock.json
+# 0.6.4 (2026-12-19, lane RELEASE-064, WP-064-8): the same hermes row moves with the re-pin to agent-runtime 6d2b5c7a
+# (l0-wp10 letters are all used, so this seam is l0-wp06a).
+l0-wp06a release/agents.lock.json
 
 # L0-WP10n: L7-WP12 (#1287, PQ pairing session) carried as an L0 seam with the K6 wallet-key row
 # (kit/src/wallet_tests.rs, L0's): fleet_pairing.rs .sign( 2 -> 3 must land with the third call.
@@ -660,6 +822,19 @@ pr-1604 src/shell/flags.gen.ts
 pr-1604 src/shell/session/sensitiveData.test.ts
 pr-1604 src/shell/session/sensitiveData.ts
 
+# 0.6.4 WP-064 window and scroll (owner test feedback on 0.6.3): the page never scrolls past the app;
+# the main window starts at 1440x960, fitted to smaller screens by the L3 setup hook. Keyed to #1927 (no-lane branch).
+pr-1927 scripts/ci/window-fit-scroll.test.mjs
+pr-1927 src-tauri/src/lanes/l3/hooks.rs
+pr-1927 src-tauri/src/lanes/l3/mod.rs
+pr-1927 src-tauri/src/lanes/l3/window_fit.rs
+pr-1927 src-tauri/src/lanes/l3/window_fit_tests.rs
+pr-1927 src-tauri/tauri.conf.json
+pr-1927 src-tauri/tauri.devnet.conf.json
+pr-1927 src/App.tsx
+pr-1927 src/styles/index.css
+pr-1927 src/styles/tokens.css
+
 # L0-WP09r the 0.6.0 TOK1B network cut, app-crate half (lead decision 2026-12-10: AR-L0-WP09r,
 # branch feat/v60-l0-wp09r-network-cut; supersedes core#1650). The in-app STARK membership prover
 # (B21) seals the member seed under its own L9 seal domain (MEMBER_SEED, CITRMSD, its own HKDF
@@ -738,6 +913,35 @@ pr-1758 src/surfaces/groups/groups.css
 pr-1758 src/surfaces/groupsHonesty.test.tsx
 pr-1758 src/surfaces/journalChatFollow.test.tsx
 pr-1758 docs/adr/ADR-2026-12-14-chat-newest-at-bottom-test-renames.md
+# pr-1928 (0.6.4, lane UX-DECLUTTER-064, owner ask 2026-12-18): one "⋯" chat menu, a Simple/Advanced
+# chat view (slice l4.chatView), one browser chip, sync chip and setup pill in the account menu, HIC pill removed.
+pr-1928 ci/characterization.d/l4.json
+pr-1928 docs/adr/ADR-2026-12-18-header-declutter-hic-pill-removed.md
+pr-1928 src/agent/hicRuntimeProfileSignoff.test.tsx
+pr-1928 src/agent/hicRuntimeProfileSignoff.tsx
+pr-1928 src/agent/sessions/AgentSessionPane.tsx
+pr-1928 src/agent/sessions/sessionsModel.ts
+pr-1928 src/agent/sessions/sessionsRuntime.test.ts
+pr-1928 src/agent/sessions/sessionsRuntime.ts
+pr-1928 src/components/AgentChat.tsx
+pr-1928 src/components/BrowserControls.test.tsx
+pr-1928 src/components/BrowserControls.tsx
+pr-1928 src/components/ChatHeaderMenu.tsx
+pr-1928 src/components/RunTimeline.tsx
+pr-1928 src/components/agentChat.a11y.test.tsx
+pr-1928 src/components/agentChatActions.test.tsx
+pr-1928 src/components/agentChatCharacterize.test.tsx
+pr-1928 src/components/chatHeaderMenu.test.tsx
+pr-1928 src/components/chatView.test.tsx
+pr-1928 src/components/chatView.ts
+pr-1928 src/components/hermesChatBoard.test.tsx
+pr-1928 src/shell/AccountMenu.test.tsx
+pr-1928 src/shell/AccountMenu.tsx
+pr-1928 src/shell/ShellHeader.test.tsx
+pr-1928 src/shell/ShellHeader.tsx
+pr-1928 src/shell/ShellHeaderHicPill.test.tsx
+pr-1928 src/shell/ShellHeaderHicPill.tsx
+pr-1928 src/shell/session/sensitiveData.ts
 
 # L0-WP09i (LASTWORK-REVIEW F-22, SCOPE-INVENTORY F-17; replaces #1408): the release/flags.json rows
 # HERMES_ACP_PARITY (L1, sign-off required), MARKETPLACE_INSTALL (L6-WP10) and WEBHOOKS (L6-WP17d)
@@ -796,6 +1000,15 @@ pr-1816 src-tauri/src/model_proxy_responses.rs
 pr-1816 src-tauri/src/model_proxy_responses_tests.rs
 pr-1816 src-tauri/src/serve.rs
 pr-1816 src-tauri/src/serve_tests.rs
+
+# pr-1930 (0.6.4 prep, lane PINS-063): acceptance pins move to the live 0.6.3 ("to" = 0.6.3,
+# "from" = 0.6.2, sigs/v0.6.3/ = the live feed's updater signatures). No app code, no test change,
+# no workflow change (the Windows update-in-place bump is its own L0 PR).
+pr-1930 scripts/ci/linux-native-acceptance/pins.txt
+pr-1930 scripts/ci/linux-native-acceptance/sigs/v0.6.3/Citrate-Core-linux-aarch64.AppImage.minisig
+pr-1930 scripts/ci/linux-native-acceptance/sigs/v0.6.3/Citrate-Core-linux-aarch64.deb.minisig
+pr-1930 scripts/ci/linux-native-acceptance/sigs/v0.6.3/Citrate-Core-linux-x86_64.AppImage.minisig
+pr-1930 scripts/ci/linux-native-acceptance/sigs/v0.6.3/Citrate-Core-linux-x86_64.deb.minisig
 
 # pr-1845 (0.6.2, test-only): the ACP host tests locate acp-test-agent where cargo built it, in any
 # build-dir layout. One test file, no production code.

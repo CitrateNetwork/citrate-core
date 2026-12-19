@@ -64,9 +64,9 @@ pub struct SessionFacts {
     pub harness: Harness,
     /// From the session's sandbox launch record; false when none exists.
     pub in_sandbox: bool,
-    /// Whether the session's context may hold untrusted content. Core does not track this for
-    /// ACP sessions yet, so production says true (a signed runtime profile still runs its
-    /// undoable local effects, owner D2).
+    /// Whether the session's context may hold untrusted content. 0.6.4 (owner C1): tracked for
+    /// real: the ACP host's record of a web fetch or of a tool whose output Core cannot vouch for,
+    /// and Core's own marks ([`crate::lanes::l2::hic::taint`]).
     pub tainted: bool,
     /// 0.6.3 (AI-4): the folder the session works in (its worktree or workspace folder,
     /// canonical), for an ask that names no path.
@@ -75,6 +75,10 @@ pub struct SessionFacts {
 
 pub trait SessionFactsSource: Send + Sync {
     fn facts(&self, runtime_id: &str, acp_session_id: &str) -> Option<SessionFacts>;
+    /// 0.6.4 (owner C1): Core saw session `key` read untrusted content (`why`); its later asks
+    /// count as tainted. The app's source keeps the mark ([`crate::lanes::l2::hic::taint`]);
+    /// a source that tracks nothing ignores it.
+    fn mark_tainted(&self, _key: &str, _why: &'static str) {}
 }
 
 /// Where an opened card is announced (the webview in production).
@@ -258,17 +262,7 @@ pub fn goose_placement(
 /// folder. It only ever turns an allow into an ask ([`requests`] keeps the command's own request
 /// too), never the reverse. The sandbox (AI-5) is the boundary that holds.
 pub fn goose_command_escalation(command: &str) -> Option<ActionClass> {
-    let mut found: Vec<ActionClass> = Vec::new();
-    let lower = command.to_ascii_lowercase();
-    if names_signing_call(command) {
-        found.push(ActionClass::ChainTxPropose);
-    }
-    if SETTINGS_NEEDLES.iter().any(|n| lower.contains(n)) {
-        found.push(ActionClass::GrantChange);
-    }
-    if KEY_NEEDLES.iter().any(|n| lower.contains(n)) {
-        found.push(ActionClass::KeyOp);
-    }
+    let mut found: Vec<ActionClass> = needle_classes(command);
     for segment in command.split(|c: char| {
         matches!(
             c,
@@ -294,7 +288,11 @@ pub fn goose_command_escalation(command: &str) -> Option<ActionClass> {
             }
         }
     }
-    // The strongest: a chain effect or key use, then a change to settings, then the rest.
+    strongest(&found)
+}
+
+/// The strongest of `found`: a chain effect or key use, then a change to settings, then the rest.
+fn strongest(found: &[ActionClass]) -> Option<ActionClass> {
     const ORDER: [ActionClass; 6] = [
         ActionClass::ChainTxPropose,
         ActionClass::KeyOp,
@@ -304,6 +302,29 @@ pub fn goose_command_escalation(command: &str) -> Option<ActionClass> {
         ActionClass::PackageInstall,
     ];
     ORDER.into_iter().find(|c| found.contains(c))
+}
+
+/// What the text of a command names wherever it stands: a signing call, an agent's or Core's own
+/// settings, keys or where they are kept.
+fn needle_classes(text: &str) -> Vec<ActionClass> {
+    let mut found = Vec::new();
+    let lower = text.to_ascii_lowercase();
+    if names_signing_call(text) {
+        found.push(ActionClass::ChainTxPropose);
+    }
+    if SETTINGS_NEEDLES.iter().any(|n| lower.contains(n)) {
+        found.push(ActionClass::GrantChange);
+    }
+    if KEY_NEEDLES.iter().any(|n| lower.contains(n)) {
+        found.push(ActionClass::KeyOp);
+    }
+    found
+}
+
+/// 0.6.4: [`needle_classes`]' strongest, for a command Core reads as a program and its arguments
+/// (`hic::command_check::read_argv`).
+pub(crate) fn needle_class(text: &str) -> Option<ActionClass> {
+    strongest(&needle_classes(text))
 }
 
 /// Parts of a path that name an agent's or Core's own settings, permissions or start-up files.
@@ -359,7 +380,7 @@ const KEY_NEEDLES: &[&str] = &[
 ];
 
 /// The class of one program and the words after it, when it is one that always asks.
-fn command_class(prog: &str, args: &[String]) -> Option<ActionClass> {
+pub(crate) fn command_class(prog: &str, args: &[String]) -> Option<ActionClass> {
     let lower: Vec<String> = args.iter().map(|a| a.to_ascii_lowercase()).collect();
     let has = |w: &str| lower.iter().any(|a| a == w);
     let sub = |n: usize| {
@@ -429,6 +450,13 @@ fn command_class(prog: &str, args: &[String]) -> Option<ActionClass> {
         // member's grants and ask.
         "osascript" | "cliclick" | "xdotool" | "ydotool" | "wtype" | "automator" | "xte"
         | "dotool" => Some(ActionClass::GrantChange),
+        // 0.6.4 (owner A1): screen capture, opening another app by name, and Shortcuts drive or
+        // read other apps; a program run as another user (`sudo` and its kin) goes beyond what
+        // the member granted. Each asks as a change to the member's grants.
+        "screencapture" | "shortcuts" | "sudo" | "doas" | "su" | "pkexec" | "runas" | "gsudo" => {
+            Some(ActionClass::GrantChange)
+        }
+        "open" if has("-a") || has("-b") => Some(ActionClass::GrantChange),
         "security" | "op" | "pass" | "gopass" | "secret-tool" | "keyctl" | "ssh-add"
         | "ssh-keygen" | "gpg" | "gpg2" | "bw" | "lpass" | "vault" | "age-keygen" => {
             Some(ActionClass::KeyOp)
@@ -520,12 +548,18 @@ pub fn requests(ask: &PermissionAsk, key: &str, facts: &SessionFacts) -> Vec<Act
     let judged = class_of(ask);
     let placed = (facts.harness == Harness::Goose && judged != ActionClass::ChainTxPropose)
         .then(|| goose_placement(ask, facts.workdir.as_deref()))
-        .flatten();
+        .flatten()
+        .or_else(|| command_placement(ask, judged, facts.workdir.as_deref()));
+    // 0.6.4 (owner A1): every harness's command is read the same way (goose's words since #1878,
+    // plus downloads run as installs, `sudo`, screen and app control).
     let escalated = placed
         .as_ref()
         .filter(|(c, _)| *c == ActionClass::ShellExec)
-        .and_then(|_| ask.raw_input.as_ref()?.get("command")?.as_str())
-        .and_then(goose_command_escalation);
+        .and_then(|(_, p)| command_reading(ask, p.as_deref()?))
+        .and_then(|r| match r {
+            crate::lanes::l2::hic::command_check::CommandReading::Asks(c) => Some(c),
+            _ => None,
+        });
     let class = placed.as_ref().map_or(judged, |(c, _)| *c);
     let summary = crate::hic_records::fit(
         &format!(
@@ -549,6 +583,7 @@ pub fn requests(ask: &PermissionAsk, key: &str, facts: &SessionFacts) -> Vec<Act
         cost: ActionCost::default(),
         tainted: facts.tainted,
         in_sandbox: facts.in_sandbox,
+        command_checked: false,
         summary: summary.clone(),
     };
     if let Some((_, path)) = placed {
@@ -568,14 +603,54 @@ pub fn requests(ask: &PermissionAsk, key: &str, facts: &SessionFacts) -> Vec<Act
         .collect()
 }
 
-/// Each request's decision, in order. Stops after an escalated goose command's first request when
-/// it does not allow, so nothing is recorded as allowed for a command the member must decide.
+/// 0.6.4: where a command another harness asks to run (kind `execute`, no location) lands: the
+/// absolute folder its arguments name (`rawInput.cwd`, links resolved), else the session's folder.
+/// `None` when Core knows neither; the command then asks as before.
+pub fn command_placement(
+    ask: &PermissionAsk,
+    judged: ActionClass,
+    workdir: Option<&std::path::Path>,
+) -> Option<(ActionClass, Option<PathBuf>)> {
+    if judged != ActionClass::ShellExec || !ask.locations.is_empty() {
+        return None;
+    }
+    let named = ask
+        .raw_input
+        .as_ref()
+        .and_then(|r| r.get("cwd")?.as_str().map(str::to_string))
+        .filter(|c| std::path::Path::new(c).is_absolute())
+        .map(|c| canonical_location(&c));
+    let path = named.or_else(|| workdir.map(std::path::Path::to_path_buf))?;
+    Some((ActionClass::ShellExec, Some(path)))
+}
+
+/// 0.6.4 (owner A1): Core's reading of the command an ask runs (`rawInput.command`, a line of
+/// text or a program and its arguments) in folder `cwd`. `None` when the ask carries no command
+/// Core can read; such a command is never checked, so outside Core's sandbox it asks.
+pub fn command_reading(
+    ask: &PermissionAsk,
+    cwd: &std::path::Path,
+) -> Option<crate::lanes::l2::hic::command_check::CommandReading> {
+    use crate::lanes::l2::hic::command_check::{read_argv, read_text};
+    match ask.raw_input.as_ref()?.get("command")? {
+        serde_json::Value::String(line) if !line.trim().is_empty() => Some(read_text(line, cwd)),
+        serde_json::Value::Array(words) => {
+            let argv: Vec<String> = words
+                .iter()
+                .map(|w| w.as_str().map(str::to_string))
+                .collect::<Option<_>>()?;
+            (!argv.is_empty()).then(|| read_argv(&argv, cwd))
+        }
+        _ => None,
+    }
+}
+
+/// Each request's decision, in order. Stops after an escalated command's first request when it
+/// does not allow, so nothing is recorded as allowed for a command the member must decide.
 pub fn decide_in_order(engine: &HicEngine, reqs: &[ActionRequest], now_ms: u64) -> Vec<Decision> {
-    let gated = reqs.len() == 2
-        && reqs[0].harness == Harness::Goose
-        && reqs[1].class == ActionClass::ShellExec
+    let gated = reqs.len() >= 2
         && reqs[0].class != ActionClass::ShellExec
-        && reqs[0].scope.path == reqs[1].scope.path;
+        && reqs[1..].iter().all(|r| r.class == ActionClass::ShellExec);
     let mut out = Vec::with_capacity(reqs.len());
     for (i, r) in reqs.iter().enumerate() {
         let d = engine.decide(r, now_ms);
@@ -748,6 +823,17 @@ impl Cards {
             .map_err(|_| "this card has expired".to_string())
     }
 
+    /// 0.6.4: the session of the open card `card_id` when it is an ACP permission card the member
+    /// decides (route `control`, no decoded connector call). `None` for a card that is decided,
+    /// expired, unknown, a signature's, or a connector tool's: "Allow for this session" is never
+    /// offered there.
+    pub fn control_session_of(&self, card_id: &str, now_ms: u64) -> Option<String> {
+        let mut open = self.lock();
+        Self::sweep(&mut open, now_ms);
+        let p = open.get(card_id)?;
+        (p.view.route == "control" && p.view.detail.is_none()).then(|| p.view.session_id.clone())
+    }
+
     pub fn list(&self, now_ms: u64) -> Vec<CardView> {
         let mut open = self.lock();
         Self::sweep(&mut open, now_ms);
@@ -801,9 +887,35 @@ impl PermissionPolicy for HicPermissionPolicy {
                 return Answer::Now(Verdict::Deny(why));
             }
         }
-        let reqs = requests(ask, &key, &facts);
+        let mut reqs = requests(ask, &key, &facts);
+        // 0.6.4 (owner A1): a command Core read whole, with nothing in it that always asks and
+        // every file it writes inside the session's envelope, is marked checked; only then may
+        // the safe-commands rule run it outside Core's sandbox.
+        let reading = reqs
+            .last()
+            .filter(|r| r.class == ActionClass::ShellExec)
+            .and_then(|r| command_reading(ask, r.scope.path.as_deref()?));
+        if let Some(rd) = &reading {
+            for r in reqs
+                .iter_mut()
+                .filter(|r| r.class == ActionClass::ShellExec)
+            {
+                r.command_checked =
+                    crate::lanes::l2::hic::command_check::checked(&self.engine, r, rd, now);
+            }
+        }
         let summary = reqs.first().map(|r| r.summary.clone()).unwrap_or_default();
         let decision = combine(decide_in_order(&self.engine, &reqs, now));
+        // 0.6.4 (owner C1): what the session reads from now on is untrusted. Marked whatever the
+        // answer (the safe direction): a fetch, or a command that reads from the network.
+        if class_of(ask) == ActionClass::NetEgress {
+            self.sessions
+                .mark_tainted(&key, "the agent fetched from the web");
+        }
+        if reading.as_ref().is_some_and(|r| r.reads_network()) {
+            self.sessions
+                .mark_tainted(&key, "the agent ran a command that reads from the network");
+        }
         match decision {
             Decision::Allow {
                 level, record_id, ..
@@ -875,7 +987,7 @@ struct LiveSessions;
 impl SessionFactsSource for LiveSessions {
     fn facts(&self, runtime_id: &str, acp_session_id: &str) -> Option<SessionFacts> {
         let key = format!("{runtime_id}:{acp_session_id}");
-        crate::hermes::agent_runtime::session(&key)?;
+        let session = crate::hermes::agent_runtime::session(&key)?;
         Some(SessionFacts {
             agent_id: runtime_id.to_string(),
             harness: harness_of(runtime_id),
@@ -883,10 +995,16 @@ impl SessionFactsSource for LiveSessions {
             // is in a sandbox and none runs at HIC-3 (the engine caps it). A signed runtime profile
             // runs at HIC-2, inside its envelope, which needs no sandbox (0.6.3 AI-4).
             in_sandbox: false,
-            tainted: true,
+            // 0.6.4 (owner C1): tracked for real, no longer always true.
+            tainted: session.read_untrusted()
+                || crate::lanes::l2::hic::taint::tainted(&key).is_some(),
             workdir: crate::hermes::agent_runtime::session_workdir(&key)
                 .and_then(|w| std::fs::canonicalize(w).ok()),
         })
+    }
+
+    fn mark_tainted(&self, key: &str, why: &'static str) {
+        crate::lanes::l2::hic::taint::mark(key, why);
     }
 }
 
@@ -901,8 +1019,46 @@ impl<R: tauri::Runtime> CardEvents for AppCardEvents<R> {
     }
 }
 
-/// A policy source that adds the session's worktree to the level store's answer.
-struct WithWorktree(crate::lanes::l2::hic::store::LevelStore);
+/// A policy source that adds the session's worktree to the level store's answer, and (0.6.4)
+/// the envelope the member granted for that session itself from its card ("Allow for this
+/// session"), else (owner C1) the default envelope when the session's folder lies inside one of
+/// its folders ("Auto for safe actions" over the workspace).
+struct WithWorktree {
+    levels: crate::lanes::l2::hic::store::LevelStore,
+    /// The sealed envelope store for session envelopes; `None` for forced cards, which always
+    /// ask.
+    own: Option<OwnEnvelopes>,
+}
+
+/// Where a session's own envelope is read and its uses recorded.
+struct OwnEnvelopes {
+    /// Opens the sealed envelope store (its key is read from the OS keyring, off the main
+    /// thread, at the ask).
+    open: Box<
+        dyn Fn() -> Result<crate::lanes::l2::hic::envelope_store::EnvelopeStore, String>
+            + Send
+            + Sync,
+    >,
+    recorder: Box<dyn crate::lanes::l2::hic::store::ChangeRecorder + Send + Sync>,
+    /// The folder a session works in (the agent runtime's registry in the app), for the default
+    /// envelope's coverage (owner C1).
+    workdir: WorkdirOf,
+}
+
+/// Looks up the folder a session works in.
+type WorkdirOf = Box<dyn Fn(&str) -> Option<PathBuf> + Send + Sync>;
+
+/// The app's source for [`OwnEnvelopes::workdir`]: the agent runtime's session folder, canonical.
+fn registered_workdir(session_id: &str) -> Option<PathBuf> {
+    crate::hermes::agent_runtime::session_workdir(session_id)
+        .and_then(|w| std::fs::canonicalize(w).ok())
+}
+
+impl WithWorktree {
+    fn levels_only(levels: crate::lanes::l2::hic::store::LevelStore) -> Self {
+        WithWorktree { levels, own: None }
+    }
+}
 
 impl crate::lanes::l2::hic::engine::PolicySource for WithWorktree {
     fn policy(
@@ -910,14 +1066,22 @@ impl crate::lanes::l2::hic::engine::PolicySource for WithWorktree {
         session_id: &str,
         now_ms: u64,
     ) -> crate::lanes::l2::hic::engine::SessionPolicy {
-        let mut p = self.0.policy(session_id, now_ms);
+        let mut p = self.levels.policy(session_id, now_ms);
         p.worktree = crate::hermes::agent_runtime::session_worktree(session_id)
             .and_then(|w| std::fs::canonicalize(w).ok());
+        if let Some(own) = &self.own {
+            let workdir = (own.workdir)(session_id);
+            p.envelope = (own.open)()
+                .ok()
+                .and_then(|s| s.envelope_for_workdir(session_id, workdir.as_deref(), now_ms));
+        }
         p
     }
 
-    /// The level store's envelope use (L2-WP05), unchanged: the worktree is only added to the
-    /// policy, never to an envelope.
+    /// A session envelope's use, write-ahead in the sealed store, with the same check as every
+    /// stored envelope, made by the store under its lock: a command runs without asking only
+    /// inside Core's sandbox (#1887), or under the safe-commands rule when Core checked it in an
+    /// untainted session (0.6.4, owner A1). Without a store this refuses, as the level store does.
     fn consume_envelope(
         &self,
         req: &crate::lanes::l2::hic::action::ActionRequest,
@@ -925,7 +1089,10 @@ impl crate::lanes::l2::hic::engine::PolicySource for WithWorktree {
         caps: &crate::lanes::l2::hic::envelope::SpendCaps,
         now_ms: u64,
     ) -> Result<u32, String> {
-        self.0.consume_envelope(req, envelope_id, caps, now_ms)
+        let Some(own) = &self.own else {
+            return self.levels.consume_envelope(req, envelope_id, caps, now_ms);
+        };
+        (own.open)()?.consume(req, envelope_id, caps, now_ms, own.recorder.as_ref())
     }
 }
 
@@ -948,7 +1115,7 @@ impl crate::lanes::l2::hic::engine::DecisionRecorder for Outbox {
 pub fn install<R: tauri::Runtime>(app: &tauri::AppHandle<R>) -> Result<(), String> {
     let store = crate::lanes::l2::hic::store::LevelStore::for_app(app)?;
     let outbox = Outbox(crate::hic_records::outbox_for_app(app)?);
-    let _ = FORCED_SOURCE.set(WithWorktree(store.clone()));
+    let _ = FORCED_SOURCE.set(WithWorktree::levels_only(store.clone()));
     // 0.6.3 (AI-4, owner D4): a runtime's signed permission profile answers its asks inside the
     // profile's envelope; everything else is the level store's answer, as before.
     let dir = {
@@ -971,8 +1138,30 @@ pub fn install<R: tauri::Runtime>(app: &tauri::AppHandle<R>) -> Result<(), Strin
             crate::agent_grants::Loaded::Corrupted(_) => None,
         }
     }));
+    let envelopes_app = app.clone();
+    let own = OwnEnvelopes {
+        open: Box::new(move || {
+            let dir = {
+                use tauri::Manager;
+                envelopes_app
+                    .path()
+                    .app_data_dir()
+                    .map_err(|e| e.to_string())?
+                    .join("agent")
+            };
+            Ok(crate::lanes::l2::hic::envelope_store::EnvelopeStore::open(
+                dir,
+                Arc::new(crate::ai::OsAiKeyring),
+            ))
+        }),
+        recorder: Box::new(AppHicRecorder(app.clone())),
+        workdir: Box::new(registered_workdir),
+    };
     let source = crate::lanes::l2::runtime_profile::ProfileSource::new(
-        Box::new(WithWorktree(store.clone())),
+        Box::new(WithWorktree {
+            levels: store.clone(),
+            own: Some(own),
+        }),
         store,
         move || {
             crate::lanes::l2::runtime_profile::ProfileStore::open(
@@ -1093,6 +1282,9 @@ pub(crate) fn decide_tool(
     let Some(p) = INSTALLED.get() else {
         return ToolPre::Deny("no HIC policy is installed, so no connector tool runs".into());
     };
+    // 0.6.4 (owner C1): a connected app's tool result is content Core cannot vouch for; the
+    // session counts as tainted from this call on, whatever the answer (the safe direction).
+    crate::lanes::l2::hic::taint::mark(&req.session_id, "the agent used a connected app's tool");
     let now = (p.clock)();
     let (approval_id, route, reason) = if force_card {
         let Some(source) = FORCED_SOURCE.get() else {

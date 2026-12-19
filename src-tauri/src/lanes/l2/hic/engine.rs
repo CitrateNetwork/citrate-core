@@ -168,6 +168,13 @@ impl HicEngine {
         HicEngine { source, recorder }
     }
 
+    /// The matrix's answer for `req` with the session's policy of now, and nothing else: no
+    /// envelope use, no record. 0.6.4: Core asks this about each file a command names for writing
+    /// or deleting before it marks the command checked ([`super::command_check`]).
+    pub fn verdict(&self, req: &ActionRequest, now_ms: u64) -> Verdict {
+        evaluate(&self.source.policy(&req.session_id, now_ms), req, now_ms)
+    }
+
     /// Decide one request. An `Allow` is returned only after its record is written.
     pub fn decide(&self, req: &ActionRequest, now_ms: u64) -> Decision {
         let policy = self.source.policy(&req.session_id, now_ms);

@@ -19,6 +19,19 @@
 //! plan whose record cannot be written grants nothing; a grant refused before its record writes no
 //! plan record; a grant whose record fails after the plan's is followed by a `failed` record.
 //!
+//! 0.6.4 (owner: fewer prompts, ADR-2026-12-18-fewer-prompts), with the engine's rules unchanged:
+//! - Setup confirms HIC-2 with "Auto for safe actions" over one folder, the workspace
+//!   ([`safe_terms_in`]).
+//! - "Auto for safe actions" renews while the member uses Core ([`safe_renew`]) instead of
+//!   silently ending; it still ends after its hours with no use, on Revoke, and when its folder
+//!   loses its write grant.
+//! - "Allow for this session" on an ACP card grants that one session the same terms in its own
+//!   folder ([`session_allow_prepare`]), and HIC-2 for that session when it ran below it.
+//! - Owner decisions A1 and C1 (2026-12-18, ADR-2026-12-19-agent-runs-ordinary-commands): both
+//!   grant under the safe-commands rule (`TaintRule::SafeCommands`): a command Core read and
+//!   checked runs outside Core's sandbox until the session reads untrusted content. Hermes's
+//!   command card offers "Allow for this session" too ([`hic_hermes_session_allow_prepare`]).
+//!
 //! Data sources (Rule 7): the member's active folder grants (`agent_grants`,
 //! `<app data>/agent/agent-grants.json`, read only), the member's written plan (the screen's
 //! text), the sealed envelope store (`<app data>/agent/hic-envelopes.json`) through
@@ -31,14 +44,17 @@ use serde::Serialize;
 use sha2::{Digest, Sha256};
 
 use super::envelope_ipc::{
-    discard, grant_prepare_plan, grant_prepare_safe, take_plan, HicEnvelopeConfirmation,
-    PlanBinding,
+    discard, grant_prepare_plan, grant_prepare_safe, grant_prepare_safe_session, take_plan,
+    HicEnvelopeConfirmation, PlanBinding,
 };
 use super::hic::envelope::{
     validate_terms, EnvelopeTerms, GrantedRoot, TaintRule, ENVELOPE_CLASSES,
 };
-use super::hic::envelope_store::{new_envelope_id, EnvelopeStore, StoredEnvelope, KIND_GRANTED};
-use super::hic::store::ChangeRecorder;
+use super::hic::envelope_store::{
+    new_envelope_id, EnvelopeStore, StoredEnvelope, StoredTaint, KIND_GRANTED,
+};
+use super::hic::level::HicLevel;
+use super::hic::store::{valid_session_id, ChangeRecorder, HicLevelConfirmation, LevelStore};
 use crate::hic_records::{fit, HicEvent, HicEvidence};
 
 /// The classes "Auto for safe actions" covers (spec 3.3 column 2): reads, edits inside a write
@@ -114,6 +130,168 @@ pub fn safe_terms(
         expires_at_ms: now_ms.saturating_add(span),
         model_spend_micro_usd: 0,
         faucet: false,
+    })
+}
+
+/// [`safe_terms`] over one folder only (0.6.4: the setup default grants the workspace, not every
+/// write grant). `None` is every write grant. The folder must be a full, clean path inside a
+/// folder the member granted for writing.
+pub fn safe_terms_in(
+    grants: &[GrantedRoot],
+    only: Option<&str>,
+    hours: u32,
+    now_ms: u64,
+) -> Result<EnvelopeTerms, String> {
+    let mut t = safe_terms(grants, hours, now_ms)?;
+    if let Some(f) = only {
+        let p = Path::new(f);
+        let clean = p.is_absolute()
+            && p.components().all(|c| {
+                matches!(
+                    c,
+                    Component::RootDir | Component::Prefix(_) | Component::Normal(_)
+                )
+            });
+        if !clean {
+            return Err(format!("{f} is not a full folder path"));
+        }
+        if !grants.iter().any(|g| g.write && p.starts_with(&g.root)) {
+            return Err(format!(
+                "{f} is not inside a folder you granted for writing"
+            ));
+        }
+        t.scope_roots = vec![f.to_string()];
+    }
+    Ok(t)
+}
+
+/// Whether `e` is the default envelope of "Auto for safe actions" as [`safe_prepare_in`] grants
+/// it: no session, exactly [`SAFE_CLASSES`], the safe-commands rule (0.6.4) or the local-undoable
+/// rule with commands only in the sandbox (granted before 0.6.4), [`MODE_MAX_OPS`], no spend and
+/// no faucet. Only such an envelope is renewed.
+pub fn is_safe_mode(e: &StoredEnvelope) -> bool {
+    e.session_id.is_none()
+        && matches!(
+            e.taint,
+            StoredTaint::LocalUndoable | StoredTaint::SafeCommands
+        )
+        && !e.faucet
+        && e.model_spend_micro_usd == 0
+        && e.max_ops == MODE_MAX_OPS
+        && e.action_classes.len() == SAFE_CLASSES.len()
+        && SAFE_CLASSES
+            .iter()
+            .all(|c| e.action_classes.iter().any(|x| x == c))
+}
+
+/// 0.6.4: "Auto for safe actions" renews while the member uses Core. The live default envelope,
+/// when it is the safe mode's ([`is_safe_mode`]) and less than half its hours are left, is granted
+/// again from `now_ms` for the same hours on the same folders and classes, checked against the
+/// write grants of now; it replaces the old one in one recorded grant. Nothing happens when the
+/// default level is not HIC-2, when the envelope ended or was revoked (an ended mode is shown as
+/// ended, never revived), or for a plan's, a card's or a session's envelope. A refused renewal
+/// (a folder lost its grant) leaves the envelope in force as it was, to end at its time.
+pub fn safe_renew(
+    envelopes: &EnvelopeStore,
+    grants: &[GrantedRoot],
+    default_level: HicLevel,
+    now_ms: u64,
+    rec: &dyn ChangeRecorder,
+) -> Result<Option<StoredEnvelope>, String> {
+    if default_level != HicLevel::Envelope {
+        return Ok(None);
+    }
+    let live = envelopes.list(now_ms)?;
+    let Some(cur) = live.iter().find(|e| e.session_id.is_none()) else {
+        return Ok(None);
+    };
+    if !is_safe_mode(cur) || cur.expires_at_ms.saturating_sub(now_ms) > cur.max_wall_ms / 2 {
+        return Ok(None);
+    }
+    let terms = EnvelopeTerms {
+        action_classes: cur.action_classes.clone(),
+        scope_roots: cur.scope_roots.clone(),
+        max_ops: MODE_MAX_OPS,
+        max_wall_ms: cur.max_wall_ms,
+        expires_at_ms: now_ms.saturating_add(cur.max_wall_ms),
+        model_spend_micro_usd: 0,
+        faucet: false,
+    };
+    // The rule it was granted with, kept: a renewal never widens what the member confirmed (one
+    // granted before 0.6.4 keeps commands in the sandbox until the member picks the mode again).
+    envelopes
+        .grant_with_taint(
+            &new_envelope_id(),
+            &terms,
+            cur.taint.rule(),
+            None,
+            grants,
+            0,
+            now_ms,
+            rec,
+        )
+        .map(Some)
+}
+
+/// Hours "Allow for this session" lasts at most; the session usually ends first.
+pub const SESSION_ALLOW_HOURS: u32 = 8;
+
+/// What the ACP card's "Allow for this session" prepared: the session's envelope (and HIC-2 for
+/// that session when it ran below it). The webview confirms the envelope, then the level.
+#[derive(Serialize, Clone, Debug, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct HicSessionAllowPrepared {
+    pub session_id: String,
+    pub folders: Vec<String>,
+    pub hours: u32,
+    pub confirmation: HicEnvelopeConfirmation,
+    pub level: Option<HicLevelConfirmation>,
+}
+
+/// Step 1 of "Allow for this session" (0.6.4): [`SAFE_CLASSES`] in the session's own folder for
+/// [`SESSION_ALLOW_HOURS`], under the safe mode's untrusted-content rule, as that session's
+/// envelope; plus HIC-2 for the session when it runs below it. Refused when Core knows no folder
+/// for the session, when the folder is not inside a write grant, or for a quarantined session.
+/// Nothing is granted until the member's card confirms both ids.
+pub fn session_allow_prepare(
+    envelopes: &EnvelopeStore,
+    levels: &LevelStore,
+    grants: &[GrantedRoot],
+    session_id: &str,
+    workdir: Option<&Path>,
+    now_ms: u64,
+) -> Result<HicSessionAllowPrepared, String> {
+    if !valid_session_id(session_id) {
+        return Err("not a valid session id".into());
+    }
+    let Some(w) = workdir else {
+        return Err("Core knows no folder for this session, so its actions keep asking you".into());
+    };
+    let folder = w.to_string_lossy().into_owned();
+    let terms = safe_terms_in(grants, Some(&folder), SESSION_ALLOW_HOURS, now_ms)?;
+    // Only a session that asks before each step (HIC-1, also no answer or an unreadable store) is
+    // raised to HIC-2. HIC-2 and HIC-3 keep their level; HIC-0 and a stopped session are refused.
+    let level = match levels.read(Some(session_id)).0.in_force() {
+        HicLevel::Envelope | HicLevel::Sandboxed => None,
+        HicLevel::Observe => {
+            return Err("this session only observes (HIC-0), so nothing would run; change its level in Agent settings first".into())
+        }
+        HicLevel::Quarantined => {
+            return Err("this session is stopped; release it before you allow anything".into())
+        }
+        HicLevel::ApproveEach => Some(
+            levels
+                .lower_prepare(session_id, HicLevel::Envelope.as_str(), now_ms)
+                .map_err(|e| e.to_string())?,
+        ),
+    };
+    let confirmation = grant_prepare_safe_session(envelopes, &terms, session_id, grants, now_ms)?;
+    Ok(HicSessionAllowPrepared {
+        session_id: session_id.to_string(),
+        folders: terms.scope_roots,
+        hours: SESSION_ALLOW_HOURS,
+        confirmation,
+        level,
     })
 }
 
@@ -403,14 +581,27 @@ pub struct HicSafePrepared {
 }
 
 /// Step 1 of "Auto for safe actions": the terms from the grants, prepared as the default
-/// envelope. Nothing is granted.
+/// envelope. Nothing is granted. The command calls [`safe_prepare_in`] (0.6.4: optional folder);
+/// this every-write-grant form stays for the tests that pin it.
+#[cfg(test)]
 pub fn safe_prepare(
     envelopes: &EnvelopeStore,
     grants: &[GrantedRoot],
     hours: u32,
     now_ms: u64,
 ) -> Result<HicSafePrepared, String> {
-    let terms = safe_terms(grants, hours, now_ms)?;
+    safe_prepare_in(envelopes, grants, None, hours, now_ms)
+}
+
+/// [`safe_prepare`] over one folder (`None`: every write grant), the setup default's form.
+pub fn safe_prepare_in(
+    envelopes: &EnvelopeStore,
+    grants: &[GrantedRoot],
+    only: Option<&str>,
+    hours: u32,
+    now_ms: u64,
+) -> Result<HicSafePrepared, String> {
+    let terms = safe_terms_in(grants, only, hours, now_ms)?;
     let confirmation = grant_prepare_safe(envelopes, &terms, grants, now_ms)?;
     Ok(HicSafePrepared {
         folders: terms.scope_roots,
@@ -572,22 +763,160 @@ fn hermes_profile_not_revoked(app: &tauri::AppHandle) -> Result<(), String> {
 }
 
 /// **hic_mode_safe_prepare**: "Auto for safe actions" for `hours`, prepared as the default
-/// envelope. Confirmed with `hic_envelope_grant_confirm`.
+/// envelope, over every write grant or (0.6.4, the setup default) only `folder`. Confirmed with
+/// `hic_envelope_grant_confirm`.
 /// Data source: the active folder grants (`agent_grants`), read only; the envelope store names
 /// the pending confirmation; Hermes's profile history (`runtime-profiles.json`, read only).
 #[tauri::command]
 pub async fn hic_mode_safe_prepare(
     app: tauri::AppHandle,
     hours: u32,
+    folder: Option<String>,
 ) -> Result<HicSafePrepared, String> {
     crate::blocking::off_main(move || {
         hermes_profile_not_revoked(&app)?;
         let now = crate::hic_records::now_ms();
         let grants = super::envelope_ipc::grants_for_app(&app, now)?;
-        safe_prepare(
+        safe_prepare_in(
             &super::envelope_ipc::store_for_app(&app)?,
             &grants,
+            folder.as_deref(),
             hours,
+            now,
+        )
+    })
+    .await
+}
+
+/// **hic_mode_safe_renew**: 0.6.4, called while the member uses Core (a chat turn, the mode
+/// panel). Renews "Auto for safe actions" past half its hours ([`safe_renew`]); `None` when
+/// nothing was due. Never turns a mode on, and never revives one that ended or was revoked.
+/// Data source: the setup answer (`<app data>/agent/hic-levels.json`), the sealed envelope store,
+/// the active folder grants of now; records to core's HIC outbox.
+#[tauri::command]
+pub async fn hic_mode_safe_renew(app: tauri::AppHandle) -> Result<Option<StoredEnvelope>, String> {
+    crate::blocking::off_main(move || {
+        let now = crate::hic_records::now_ms();
+        let levels = LevelStore::for_app(&app)?;
+        let default_level = levels.read(None).0.in_force();
+        if default_level != HicLevel::Envelope {
+            return Ok(None);
+        }
+        // A revoked Hermes profile ends every mode for Hermes; do not extend one then.
+        if hermes_profile_not_revoked(&app).is_err() {
+            return Ok(None);
+        }
+        let grants = super::envelope_ipc::grants_for_app(&app, now)?;
+        safe_renew(
+            &super::envelope_ipc::store_for_app(&app)?,
+            &grants,
+            default_level,
+            now,
+            &AppRecorder(&app),
+        )
+    })
+    .await
+}
+
+/// **hic_session_allow_prepare**: 0.6.4, "Allow for this session" on the open ACP card `card_id`.
+/// Core finds the card's session and that session's folder itself; the webview sends no folder
+/// and no terms. Confirmed with `hic_envelope_grant_confirm`, then `hic_level_lower_confirm` when
+/// a level change was prepared. Refused for a card that is not open or that a signature decides.
+/// Data source: the open ACP cards (`acp_permission::cards`), the session's working folder (the
+/// runtime's worktree table), the level store, the active folder grants and the envelope store.
+#[tauri::command]
+pub async fn hic_session_allow_prepare(
+    app: tauri::AppHandle,
+    card_id: String,
+) -> Result<HicSessionAllowPrepared, String> {
+    crate::blocking::off_main(move || {
+        let now = crate::hic_records::now_ms();
+        let session = crate::lanes::l1::acp_permission::cards()
+            .control_session_of(&card_id, now)
+            .ok_or("this card is no longer open, or a signature decides it")?;
+        let workdir = crate::hermes::agent_runtime::session_workdir(&session)
+            .and_then(|w| std::fs::canonicalize(w).ok());
+        let grants = super::envelope_ipc::grants_for_app(&app, now)?;
+        session_allow_prepare(
+            &super::envelope_ipc::store_for_app(&app)?,
+            &LevelStore::for_app(&app)?,
+            &grants,
+            &session,
+            workdir.as_deref(),
+            now,
+        )
+    })
+    .await
+}
+
+/// 0.6.4 (owner A1): the folder of the command `id` Hermes holds, from the sidecar's own list
+/// (`pending`): the held command must be there exactly once, a well-formed `shell_run` hold, with a
+/// clean absolute folder. That folder is the one "Allow for this session" on Hermes's card covers.
+pub fn held_folder(pending: &serde_json::Value, id: &str) -> Result<PathBuf, String> {
+    let list = pending
+        .as_array()
+        .ok_or("Hermes's waiting commands could not be read")?;
+    let mut held = list
+        .iter()
+        .filter(|p| p.get("id").and_then(|v| v.as_str()) == Some(id));
+    let item = match (held.next(), held.next()) {
+        (Some(item), None) => item,
+        _ => return Err("that command is no longer waiting, so nothing was allowed".into()),
+    };
+    if item.get("tool").and_then(|t| t.as_str()) != Some("shell_run") {
+        return Err("only a waiting command can be allowed for its session".into());
+    }
+    let cwd = item
+        .get("cwd")
+        .and_then(|c| c.as_str())
+        .ok_or("the waiting command names no folder")?;
+    let p = PathBuf::from(cwd);
+    let clean = p.is_absolute()
+        && p.components().all(|c| {
+            matches!(
+                c,
+                Component::RootDir | Component::Prefix(_) | Component::Normal(_)
+            )
+        });
+    if !clean {
+        return Err("the waiting command's folder is not a full folder path".into());
+    }
+    Ok(p)
+}
+
+/// [`held_folder`] where it really is (links resolved), as the ACP path takes a session's
+/// folder, so a link inside a granted folder that points elsewhere is judged where it points.
+pub fn held_folder_real(pending: &serde_json::Value, id: &str) -> Result<PathBuf, String> {
+    let p = held_folder(pending, id)?;
+    std::fs::canonicalize(&p).map_err(|_| "the waiting command's folder could not be found".into())
+}
+
+/// **hic_hermes_session_allow_prepare**: 0.6.4 (owner A1), "Allow for this session" on Hermes's
+/// card for the held command `id` in Hermes session `session_id`. Core reads the hold from the
+/// sidecar itself and takes its folder; the webview sends no folder and no terms. Confirmed with
+/// `hic_envelope_grant_confirm`, then `hic_level_lower_confirm` when a level change was prepared.
+/// Data source: the sidecar's `GET /sessions/:id/shell/pending` (read by core), the level store,
+/// the active folder grants and the envelope store.
+#[tauri::command]
+pub async fn hic_hermes_session_allow_prepare(
+    app: tauri::AppHandle,
+    session_id: String,
+    id: String,
+) -> Result<HicSessionAllowPrepared, String> {
+    crate::blocking::off_main(move || {
+        crate::hermes::shell::valid_approval_id(&id)?;
+        hermes_profile_not_revoked(&app)?;
+        let m = crate::hermes::manager(&app)?;
+        let pending = crate::hermes::shell::shell_pending(m, &session_id)?;
+        let folder = held_folder_real(&pending, &id)?;
+        let now = crate::hic_records::now_ms();
+        let grants = super::envelope_ipc::grants_for_app(&app, now)?;
+        session_allow_prepare(
+            &super::envelope_ipc::store_for_app(&app)?,
+            &LevelStore::for_app(&app)?,
+            &grants,
+            &session_id,
+            Some(&folder),
             now,
         )
     })

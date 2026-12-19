@@ -7,7 +7,7 @@ use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 
 use super::*;
-use crate::lanes::l2::envelope_ipc::grant_confirm;
+use crate::lanes::l2::envelope_ipc::{discard, grant_confirm};
 use crate::lanes::l2::hic::action::{ActionClass, ActionCost, ActionRequest, ActionScope, Harness};
 use crate::lanes::l2::hic::envelope::SpendCaps;
 use crate::provider_fixtures_tests::MemKeyring;
@@ -100,6 +100,7 @@ fn req(class: ActionClass, path: &str) -> ActionRequest {
         },
         tainted: false,
         in_sandbox: false,
+        command_checked: false,
         summary: "test".into(),
     }
 }
@@ -623,16 +624,15 @@ fn each_mode_envelope_keeps_its_untrusted_content_rule_and_a_card_grant_stays_st
     let d = dir();
     let env = store(&d);
     let rec = Rec::default();
-    // "Auto for safe actions": local undoable effects, commands only in Core's sandbox.
+    // "Auto for safe actions": 0.6.4 (owner A1) the safe-commands rule: checked commands outside
+    // Core's sandbox before untrusted content, local undoable effects only after it.
     let s = safe_prepare(&env, &grants(), 2, NOW).expect("prepared");
     let e = grant_confirm(&env, &s.confirmation.id, &grants(), 0, NOW + 1, &rec, None)
         .expect("granted");
-    assert_eq!(e.taint, StoredTaint::LocalUndoable);
+    assert_eq!(e.taint, StoredTaint::SafeCommands);
     assert_eq!(
         env.envelope_for("any", NOW + 2).expect("live").taint,
-        TaintRule::LocalUndoable {
-            shell_unsandboxed: false
-        }
+        TaintRule::SafeCommands
     );
     // "Approve the plan": waived for what the plan covers.
     let p = plan_prepare(&env, PLAN, &grants(), None, NOW + 3).expect("prepared");
@@ -651,5 +651,561 @@ fn each_mode_envelope_keeps_its_untrusted_content_rule_and_a_card_grant_stays_st
     assert_eq!(
         env.envelope_for("any", NOW + 8).expect("live").taint,
         TaintRule::Strict
+    );
+}
+
+// --- 0.6.4 (owner: fewer prompts): the setup default, renewal while in use, and "Allow for this
+// session". The engine's rules are unchanged; these compose envelopes it already understands. ---
+
+use crate::lanes::l2::hic::envelope_store::StoredTaint;
+use crate::lanes::l2::hic::level::HicLevel;
+use crate::lanes::l2::hic::store::LevelStore;
+
+fn two_write_grants() -> Vec<GrantedRoot> {
+    let mut g = grants();
+    g.push(GrantedRoot {
+        root: PathBuf::from("/home/m/other"),
+        write: true,
+    });
+    g
+}
+
+fn grant_safe(env: &EnvelopeStore, hours: u32, at: u64, rec: &Rec) -> StoredEnvelope {
+    let p = safe_prepare_in(env, &grants(), Some(WORK), hours, at).expect("prepared");
+    grant_confirm(env, &p.confirmation.id, &grants(), 0, at + 1, rec, None).expect("granted")
+}
+
+#[test]
+fn setup_safe_terms_cover_only_the_named_folder() {
+    let t = safe_terms_in(&two_write_grants(), Some(WORK), 8, NOW).expect("terms");
+    assert_eq!(t.scope_roots, vec![WORK.to_string()]);
+    assert_eq!(t.action_classes, SAFE_CLASSES.map(str::to_string).to_vec());
+    // A folder inside a write grant is its own scope.
+    let inner = safe_terms_in(&grants(), Some("/home/m/work/app"), 8, NOW).expect("inner");
+    assert_eq!(inner.scope_roots, vec!["/home/m/work/app".to_string()]);
+    // None keeps every write grant (the mode panel's answer).
+    let all = safe_terms_in(&two_write_grants(), None, 8, NOW).expect("all");
+    assert_eq!(all.scope_roots.len(), 2);
+}
+
+#[test]
+fn setup_safe_terms_refuse_a_folder_outside_the_write_grants() {
+    for bad in [
+        READS,
+        "/home/m/elsewhere",
+        "relative/work",
+        "/home/m/work/../docs",
+    ] {
+        let e = safe_terms_in(&grants(), Some(bad), 8, NOW).expect_err(bad);
+        assert!(
+            e.contains("granted for writing") || e.contains("full folder path"),
+            "{bad}: {e}"
+        );
+    }
+}
+
+#[test]
+fn the_setup_envelope_is_the_safe_mode_over_the_workspace_only() {
+    let d = dir();
+    let env = store(&d);
+    let p = safe_prepare_in(&env, &two_write_grants(), Some(WORK), 8, NOW).expect("prepared");
+    assert_eq!(p.folders, vec![WORK.to_string()]);
+    let e = grant_confirm(
+        &env,
+        &p.confirmation.id,
+        &two_write_grants(),
+        0,
+        NOW + 1,
+        &Rec::default(),
+        None,
+    )
+    .expect("granted");
+    assert_eq!(e.scope_roots, vec![WORK.to_string()]);
+    assert_eq!(e.taint, StoredTaint::SafeCommands);
+    assert!(is_safe_mode(&e));
+}
+
+#[test]
+fn a_live_safe_envelope_renews_while_in_use_and_keeps_its_terms() {
+    let d = dir();
+    let env = store(&d);
+    let rec = Rec::default();
+    let first = grant_safe(&env, 8, NOW, &rec);
+    // Early in its window nothing changes.
+    let early = safe_renew(&env, &grants(), HicLevel::Envelope, NOW + HOUR_MS, &rec).expect("ok");
+    assert!(early.is_none());
+    // Past half its window it is granted again from now, on the same terms, and replaces itself.
+    let at = NOW + 5 * HOUR_MS;
+    let renewed = safe_renew(&env, &grants(), HicLevel::Envelope, at, &rec)
+        .expect("ok")
+        .expect("renewed");
+    assert_ne!(renewed.id, first.id);
+    assert_eq!(renewed.expires_at_ms, at + 8 * HOUR_MS);
+    assert_eq!(renewed.scope_roots, first.scope_roots);
+    assert_eq!(renewed.action_classes, first.action_classes);
+    assert_eq!(
+        renewed.taint, first.taint,
+        "a renewal keeps the rule it was granted with"
+    );
+    assert_eq!(renewed.session_id, None);
+    let live = env.list(at + 1).expect("list");
+    assert_eq!(
+        live.len(),
+        1,
+        "the old envelope is replaced, not kept beside it"
+    );
+    assert_eq!(live[0].id, renewed.id);
+    // The renewal is one grant record that names the envelope it replaces.
+    let events = rec.events.lock().expect("events");
+    let last = events.last().expect("record");
+    assert_eq!(last.kind, KIND_GRANTED);
+    assert!(
+        last.reason.contains(&format!("replaces {}", first.id)),
+        "{}",
+        last.reason
+    );
+}
+
+#[test]
+fn renewal_never_revives_an_ended_or_revoked_envelope() {
+    let d = dir();
+    let env = store(&d);
+    let rec = Rec::default();
+    grant_safe(&env, 1, NOW, &rec);
+    let after = NOW + 2 * HOUR_MS;
+    assert!(safe_renew(&env, &grants(), HicLevel::Envelope, after, &rec)
+        .expect("ok")
+        .is_none());
+    assert!(env.list(after).expect("list").is_empty());
+    // Granted straight through the store: a prepare at `after` would expire every other test's
+    // pending confirmation in the process-wide list (they were prepared at NOW).
+    let terms = safe_terms_in(&grants(), Some(WORK), 2, after).expect("terms");
+    let e = env
+        .grant_with_taint(
+            "env-00000000000000000000abcd",
+            &terms,
+            crate::lanes::l2::hic::envelope::TaintRule::LocalUndoable {
+                shell_unsandboxed: false,
+            },
+            None,
+            &grants(),
+            0,
+            after,
+            &rec,
+        )
+        .expect("granted");
+    env.revoke(&e.id, after + 2, &rec).expect("revoked");
+    assert!(safe_renew(
+        &env,
+        &grants(),
+        HicLevel::Envelope,
+        after + 90 * 60_000,
+        &rec
+    )
+    .expect("ok")
+    .is_none());
+}
+
+#[test]
+fn renewal_leaves_a_plan_a_card_envelope_and_a_session_envelope_alone() {
+    let d = dir();
+    let env = store(&d);
+    let rec = Rec::default();
+    // The plan runs 2 hours: 90 minutes in, less than half is left, so only its kind stops it.
+    let late = NOW + 90 * 60_000;
+    // A plan's envelope (waived rule) is never renewed.
+    let p = plan_prepare(&env, PLAN, &grants(), None, NOW).expect("plan");
+    plan_confirm(&env, &p.confirmation.id, &grants(), NOW + 1, &rec).expect("granted");
+    assert_eq!(
+        env.list(late).expect("list").len(),
+        1,
+        "the plan is still live"
+    );
+    assert!(safe_renew(&env, &grants(), HicLevel::Envelope, late, &rec)
+        .expect("ok")
+        .is_none());
+    // An envelope card's terms (strict rule), even with the safe classes, are never renewed.
+    let t = safe_terms(&grants(), 2, NOW).expect("terms");
+    let c = crate::lanes::l2::envelope_ipc::grant_prepare(&env, &t, None, &grants(), 0, NOW)
+        .expect("p");
+    grant_confirm(&env, &c.id, &grants(), 0, NOW + 1, &rec, None).expect("granted");
+    assert!(
+        safe_renew(&env, &grants(), HicLevel::Envelope, NOW + 90 * 60_000, &rec)
+            .expect("ok")
+            .is_none()
+    );
+}
+
+#[test]
+fn renewal_needs_the_default_level_at_hic2() {
+    let d = dir();
+    let env = store(&d);
+    let rec = Rec::default();
+    grant_safe(&env, 2, NOW, &rec);
+    for level in [
+        HicLevel::ApproveEach,
+        HicLevel::Observe,
+        HicLevel::Sandboxed,
+        HicLevel::Quarantined,
+    ] {
+        assert!(safe_renew(&env, &grants(), level, NOW + 90 * 60_000, &rec)
+            .expect("ok")
+            .is_none());
+    }
+}
+
+#[test]
+fn renewal_checks_the_write_grants_of_now_and_keeps_the_old_envelope_when_refused() {
+    let d = dir();
+    let env = store(&d);
+    let rec = Rec::default();
+    let first = grant_safe(&env, 2, NOW, &rec);
+    let only_reads = vec![GrantedRoot {
+        root: PathBuf::from(READS),
+        write: false,
+    }];
+    let at = NOW + 90 * 60_000;
+    assert!(safe_renew(&env, &only_reads, HicLevel::Envelope, at, &rec).is_err());
+    let live = env.list(at).expect("list");
+    assert_eq!(live.len(), 1);
+    assert_eq!(live[0].id, first.id, "the envelope in force is untouched");
+}
+
+const SESSION: &str = "codex:s1";
+
+#[test]
+fn session_allow_covers_safe_classes_in_the_session_folder_only() {
+    let d = dir();
+    let env = store(&d);
+    let levels = LevelStore::new(d.0.join("levels"));
+    let rec = Rec::default();
+    let p = session_allow_prepare(
+        &env,
+        &levels,
+        &grants(),
+        SESSION,
+        Some(Path::new("/home/m/work/app")),
+        NOW,
+    )
+    .expect("prepared");
+    assert_eq!(p.session_id, SESSION);
+    assert_eq!(p.folders, vec!["/home/m/work/app".to_string()]);
+    assert_eq!(p.hours, SESSION_ALLOW_HOURS);
+    assert_eq!(p.confirmation.session_id.as_deref(), Some(SESSION));
+    assert!(
+        env.list(NOW).expect("list").is_empty(),
+        "nothing before the confirm"
+    );
+    let e = grant_confirm(&env, &p.confirmation.id, &grants(), 0, NOW + 1, &rec, None)
+        .expect("granted");
+    assert_eq!(e.session_id.as_deref(), Some(SESSION));
+    assert_eq!(e.taint, StoredTaint::SafeCommands);
+    assert_eq!(e.action_classes, SAFE_CLASSES.map(str::to_string).to_vec());
+    assert!(
+        !is_safe_mode(&e),
+        "a session envelope is not the default mode and is never renewed"
+    );
+    let own = env
+        .own_envelope_for(SESSION, NOW + 2)
+        .expect("own envelope");
+    let caps = SpendCaps::default();
+    let mut edit = req(ActionClass::FsWrite, "/home/m/work/app/a.ts");
+    edit.session_id = SESSION.into();
+    assert!(own
+        .covers(&edit, ActionClass::FsWrite, &caps, NOW + 2)
+        .is_some());
+    let mut beside = req(ActionClass::FsWrite, "/home/m/work/other.ts");
+    beside.session_id = SESSION.into();
+    assert!(own
+        .covers(&beside, ActionClass::FsWrite, &caps, NOW + 2)
+        .is_none());
+    // Another session gets nothing from it.
+    assert!(env.own_envelope_for("codex:s2", NOW + 2).is_none());
+}
+
+#[test]
+fn session_allow_never_names_chain_key_money_publish_or_control() {
+    let d = dir();
+    let env = store(&d);
+    let levels = LevelStore::new(d.0.join("levels"));
+    let p = session_allow_prepare(
+        &env,
+        &levels,
+        &grants(),
+        SESSION,
+        Some(Path::new(WORK)),
+        NOW,
+    )
+    .expect("prepared");
+    let all = p.confirmation.consequences.join(" ");
+    for out in [
+        "ChainTx",
+        "KeyOp",
+        "ModelSpend",
+        "FaucetRequest",
+        "NetEgress",
+        "McpWrite",
+        "PackageInstall",
+        "FsDelete",
+        "Grant",
+    ] {
+        assert!(!all.contains(out), "{out} must still ask: {all}");
+    }
+    // The pending list is shared by every test in the process (16 slots): leave nothing in it.
+    discard(&p.confirmation.id);
+}
+
+#[test]
+fn session_allow_refuses_a_session_without_a_granted_folder() {
+    let d = dir();
+    let env = store(&d);
+    let levels = LevelStore::new(d.0.join("levels"));
+    let none =
+        session_allow_prepare(&env, &levels, &grants(), SESSION, None, NOW).expect_err("no folder");
+    assert!(none.contains("no folder"), "{none}");
+    let outside = session_allow_prepare(
+        &env,
+        &levels,
+        &grants(),
+        SESSION,
+        Some(Path::new("/tmp/agent-home")),
+        NOW,
+    )
+    .expect_err("outside");
+    assert!(outside.contains("granted for writing"), "{outside}");
+    let bad = session_allow_prepare(
+        &env,
+        &levels,
+        &grants(),
+        "bad id!",
+        Some(Path::new(WORK)),
+        NOW,
+    )
+    .expect_err("bad id");
+    assert!(bad.contains("session id"), "{bad}");
+}
+
+#[test]
+fn session_allow_prepares_the_session_level_only_when_it_is_below_hic2() {
+    let d = dir();
+    let env = store(&d);
+    let levels = LevelStore::new(d.0.join("levels"));
+    let rec = Rec::default();
+    // No setup answer: the session runs at HIC-1, so HIC-2 for this session is prepared too.
+    let p = session_allow_prepare(
+        &env,
+        &levels,
+        &grants(),
+        SESSION,
+        Some(Path::new(WORK)),
+        NOW,
+    )
+    .expect("prepared");
+    let level = p.level.expect("a level change");
+    assert_eq!(level.from, HicLevel::ApproveEach);
+    assert_eq!(level.to, HicLevel::Envelope);
+    // Setup answered HIC-2: nothing to change for the session.
+    let c = levels.default_set_prepare("2", NOW).expect("prepare");
+    levels
+        .default_set_confirm(&c.id, NOW + 1, &rec)
+        .expect("confirm");
+    let p = session_allow_prepare(
+        &env,
+        &levels,
+        &grants(),
+        SESSION,
+        Some(Path::new(WORK)),
+        NOW + 2,
+    )
+    .expect("prepared");
+    assert!(p.level.is_none());
+    discard(&p.confirmation.id);
+}
+
+#[test]
+fn session_allow_view_is_camel_case() {
+    let d = dir();
+    let env = store(&d);
+    let levels = LevelStore::new(d.0.join("levels"));
+    let p = session_allow_prepare(
+        &env,
+        &levels,
+        &grants(),
+        SESSION,
+        Some(Path::new(WORK)),
+        NOW,
+    )
+    .expect("prepared");
+    let v = serde_json::to_value(&p).expect("json");
+    for k in ["sessionId", "folders", "hours", "confirmation", "level"] {
+        assert!(v.get(k).is_some(), "{k}");
+    }
+    discard(&p.confirmation.id);
+}
+
+#[test]
+fn a_sessions_own_envelope_never_falls_back_to_the_default() {
+    let d = dir();
+    let env = store(&d);
+    let rec = Rec::default();
+    grant_safe(&env, 8, NOW, &rec);
+    assert!(
+        env.envelope_for(SESSION, NOW + 2).is_some(),
+        "the default covers every session"
+    );
+    assert!(
+        env.own_envelope_for(SESSION, NOW + 2).is_none(),
+        "only an envelope granted for this session is its own"
+    );
+}
+
+// ---- 0.6.4 owner A1 (ADR-2026-12-19-agent-runs-ordinary-commands) ------------------------------
+
+/// An "Auto for safe actions" granted before 0.6.4 (local-undoable, commands only in the sandbox)
+/// is still the safe mode and renews, but keeps its rule: a renewal never widens what the member
+/// confirmed.
+#[test]
+fn a_safe_mode_granted_before_0_6_4_renews_with_its_own_rule() {
+    let d = dir();
+    let env = store(&d);
+    let rec = Rec::default();
+    let terms = safe_terms_in(&grants(), Some(WORK), 8, NOW).expect("terms");
+    let old = env
+        .grant_with_taint(
+            "env-00000000000000000000beef",
+            &terms,
+            crate::lanes::l2::hic::envelope::TaintRule::LocalUndoable {
+                shell_unsandboxed: false,
+            },
+            None,
+            &grants(),
+            0,
+            NOW,
+            &rec,
+        )
+        .expect("granted");
+    assert!(is_safe_mode(&old));
+    let at = NOW + 5 * HOUR_MS;
+    let renewed = safe_renew(&env, &grants(), HicLevel::Envelope, at, &rec)
+        .expect("ok")
+        .expect("renewed");
+    assert_eq!(renewed.taint, StoredTaint::LocalUndoable);
+}
+
+#[test]
+fn hermes_session_allow_takes_the_held_commands_folder_from_hermes_list() {
+    let pending = serde_json::json!([
+        {"id": "sh-1", "tool": "shell_run", "argv": ["cargo", "test"], "cwd": "/home/m/work/app"},
+        {"id": "sh-2", "tool": "shell_run", "argv": ["ls"], "cwd": "relative/dir"},
+        {"id": "sh-3", "tool": "other", "cwd": "/home/m/work"},
+        {"id": "sh-4", "tool": "shell_run", "argv": ["ls"], "cwd": "/home/m/../etc"},
+        {"id": "sh-5", "tool": "shell_run", "argv": ["ls"], "cwd": "/a"},
+        {"id": "sh-5", "tool": "shell_run", "argv": ["ls"], "cwd": "/b"},
+    ]);
+    assert_eq!(
+        held_folder(&pending, "sh-1").expect("folder"),
+        std::path::PathBuf::from("/home/m/work/app")
+    );
+    for bad in ["sh-2", "sh-3", "sh-4", "sh-5", "sh-9"] {
+        assert!(held_folder(&pending, bad).is_err(), "{bad}");
+    }
+    assert!(held_folder(&serde_json::json!({}), "sh-1").is_err());
+}
+
+#[test]
+fn a_hermes_session_allowance_is_the_safe_rule_in_the_held_folder() {
+    use crate::lanes::l2::hic::envelope_store::StoredTaint;
+    let d = dir();
+    let env = store(&d);
+    let levels = LevelStore::new(d.0.join("levels"));
+    let folder = std::path::PathBuf::from("/home/m/work/app");
+    let p = session_allow_prepare(&env, &levels, &grants(), "hermes-s1", Some(&folder), NOW)
+        .expect("prepared");
+    assert_eq!(p.folders, vec!["/home/m/work/app".to_string()]);
+    let e = grant_confirm(
+        &env,
+        &p.confirmation.id,
+        &grants(),
+        0,
+        NOW + 1,
+        &Rec::default(),
+        None,
+    )
+    .expect("granted");
+    assert_eq!(e.taint, StoredTaint::SafeCommands);
+    assert_eq!(e.session_id.as_deref(), Some("hermes-s1"));
+}
+
+/// 0.6.4 review hardening: the Hermes allowance takes the held folder where it really is, as the
+/// ACP path does (a link inside a grant that points elsewhere is judged where it points).
+#[test]
+fn the_hermes_held_folder_is_judged_where_it_really_is() {
+    let d = dir();
+    let real = d.0.join("elsewhere");
+    std::fs::create_dir_all(&real).expect("real");
+    let link = d.0.join("link");
+    #[cfg(unix)]
+    std::os::unix::fs::symlink(&real, &link).expect("link");
+    #[cfg(not(unix))]
+    std::fs::create_dir_all(&link).expect("dir");
+    let pending = serde_json::json!([
+        {"id": "sh-1", "tool": "shell_run", "argv": ["ls"], "cwd": link.to_string_lossy()},
+        {"id": "sh-2", "tool": "shell_run", "argv": ["ls"], "cwd": d.0.join("missing").to_string_lossy()},
+    ]);
+    let got = held_folder_real(&pending, "sh-1").expect("folder");
+    assert_eq!(got, std::fs::canonicalize(&real).expect("canonical"));
+    assert!(
+        held_folder_real(&pending, "sh-2").is_err(),
+        "a folder that does not exist is refused"
+    );
+}
+
+// Review note on #1931: the allowance only RAISES a session that asks before each step (HIC-1) to
+// HIC-2. A session the member set to HIC-3 keeps HIC-3 (no change prepared), and a session at HIC-0
+// (observe only) is refused: nothing runs at HIC-0, so an allowance there would grant nothing.
+#[test]
+fn session_allow_keeps_a_hic3_session_at_hic3() {
+    let d = dir();
+    let env = store(&d);
+    let levels = LevelStore::new(d.0.join("levels"));
+    let rec = Rec::default();
+    let c = levels.lower_prepare(SESSION, "3", NOW).expect("prepare");
+    levels.lower_confirm(&c.id, NOW + 1, &rec).expect("confirm");
+    let p = session_allow_prepare(
+        &env,
+        &levels,
+        &grants(),
+        SESSION,
+        Some(Path::new(WORK)),
+        NOW + 2,
+    )
+    .expect("prepared");
+    assert!(p.level.is_none(), "HIC-3 is never moved to HIC-2");
+    discard(&p.confirmation.id);
+}
+
+#[test]
+fn session_allow_refuses_a_hic0_session_and_never_moves_it() {
+    let d = dir();
+    let env = store(&d);
+    let levels = LevelStore::new(d.0.join("levels"));
+    let rec = Rec::default();
+    levels
+        .raise_control(SESSION, "0", NOW, &rec)
+        .expect("observe only");
+    let e = session_allow_prepare(
+        &env,
+        &levels,
+        &grants(),
+        SESSION,
+        Some(Path::new(WORK)),
+        NOW + 1,
+    )
+    .expect_err("HIC-0 is refused");
+    assert!(e.contains("HIC-0"), "{e}");
+    assert_eq!(
+        levels.read(Some(SESSION)).0.in_force(),
+        HicLevel::Observe,
+        "the level is untouched"
     );
 }

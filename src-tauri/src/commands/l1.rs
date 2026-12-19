@@ -80,6 +80,8 @@ macro_rules! v60_commands_l1 {
             hermes::agent_auth::agent_runtime_remove,
             // L1-WP21c: the default workspace's status (terminal default, upgrade card), read only.
             lanes::l1::workspace_status::workspace_default_status,
+            // 0.6.4: the member's setup answer grants the workspace for Auto for safe actions.
+            lanes::l1::workspace_status::workspace_default_grant,
             // L1-WP06 (v060) — approval cards for ACP agents' permission requests.
             lanes::l1::acp_permission::acp_permission_cards,
             lanes::l1::acp_permission::acp_permission_decide,

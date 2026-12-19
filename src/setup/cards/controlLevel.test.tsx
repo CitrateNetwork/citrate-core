@@ -179,3 +179,119 @@ describe("control-level card", () => {
     act(() => root.unmount());
   });
 });
+
+// 0.6.4 (owner: fewer prompts; ADR-2026-12-18-fewer-prompts): setup preselects HIC-2 with Auto for
+// safe actions over the workspace folder, which the card names. Core decides every step.
+describe("control-level card: Auto for safe actions in the workspace (0.6.4)", () => {
+  const WS = "/home/m/Citrate Workspace";
+  const safe = { folders: [WS], hours: 8, confirmation: { id: "safe-c", sessionId: null, expiresAtMs: Date.now() + 120_000, consequences: [`Only inside: ${WS}.`] } };
+  const toTwo: HicLevelConfirmation = { id: "c2", from: "1", to: "2", expiresAtMs: Date.now() + 120_000, consequences: ["Work inside an envelope you grant runs without asking you each time."] };
+  const envView = { id: "env-1", sessionId: null, actionClasses: ["FsRead", "FsWrite", "ShellExec", "GitLocal"], scopeRoots: [WS], maxOps: 1000, opsUsed: 0, maxWallMs: 1, wallUsedMs: 0, expiresAtMs: Date.now() + 1, modelSpendMicroUsd: 0, modelSpentMicroUsd: 0, faucet: false, grantedAtMs: 1 };
+
+  async function open() {
+    if (controlLevelCard.action.kind !== "modal") throw new Error("modal expected");
+    const Body = controlLevelCard.action.body;
+    const onClose = vi.fn();
+    const host = document.createElement("div");
+    document.body.appendChild(host);
+    const root = createRoot(host);
+    await act(async () => root.render(<Body onClose={onClose} />));
+    const click = async (label: RegExp) => act(async () => [...host.querySelectorAll("button")].find((b) => label.test(b.textContent ?? ""))?.click());
+    return { host, root, onClose, click };
+  }
+
+  it("level_two_is_auto_for_safe_actions_and_money_keys_publishing_still_ask", async () => {
+    vi.spyOn(bridge.hic, "defaultGet").mockResolvedValue(view({ preselect: "2" }));
+    const { host, root } = await open();
+    const radio = [...host.querySelectorAll<HTMLInputElement>('input[type="radio"]')].find((r) => r.checked);
+    expect(radio?.value).toBe("2");
+    expect(host.textContent).toContain("Auto for safe actions");
+    expect(controlLevelCard.teach.changes).toMatch(/money/);
+    expect(controlLevelCard.teach.changes).toMatch(/publishing/);
+    act(() => root.unmount());
+  });
+
+  it("review_names_the_workspace_folder_and_confirm_grants_the_envelope_then_the_level", async () => {
+    vi.spyOn(bridge.hic, "defaultGet").mockResolvedValue(view({ preselect: "2" }));
+    const status = vi.spyOn(bridge.acp, "workspaceStatus").mockResolvedValue({ path: WS, granted: true, freshDefault: true });
+    const grant = vi.spyOn(bridge.acp, "workspaceGrant");
+    const safePrep = vi.spyOn(bridge.hic, "modeSafePrepare").mockResolvedValue(safe);
+    const prepare = vi.spyOn(bridge.hic, "defaultSetPrepare").mockResolvedValue(toTwo);
+    const order: string[] = [];
+    const envConfirm = vi.spyOn(bridge.hic, "envelopeGrantConfirm").mockImplementation(async () => {
+      order.push("envelope");
+      return envView;
+    });
+    const confirm = vi.spyOn(bridge.hic, "defaultSetConfirm").mockImplementation(async () => {
+      order.push("level");
+      return view({ level: "2", answered: true, answeredAtMs: 3, preselect: "2" });
+    });
+    const { host, root, onClose, click } = await open();
+    await click(/Review/);
+    expect(status).toHaveBeenCalled();
+    expect(safePrep).toHaveBeenCalledWith(8, WS);
+    expect(prepare).toHaveBeenCalledWith("2");
+    expect(host.textContent).toContain(WS);
+    expect(host.textContent).toContain(`Only inside: ${WS}.`);
+    expect(host.textContent).toMatch(/still ask you/);
+    expect(envConfirm).not.toHaveBeenCalled();
+    vi.spyOn(Date, "now").mockReturnValue(Date.now() + 1_000);
+    await click(/Confirm/);
+    expect(grant).not.toHaveBeenCalled();
+    expect(envConfirm).toHaveBeenCalledWith("safe-c");
+    expect(confirm).toHaveBeenCalledWith("c2");
+    expect(order).toEqual(["envelope", "level"]);
+    expect(onClose).toHaveBeenCalled();
+    expect(controlLevelSlice.get().view?.level).toBe("2");
+    act(() => root.unmount());
+  });
+
+  it("an_ungranted_workspace_is_granted_on_confirm_never_on_review", async () => {
+    vi.spyOn(bridge.hic, "defaultGet").mockResolvedValue(view({ preselect: "2" }));
+    vi.spyOn(bridge.acp, "workspaceStatus").mockResolvedValue({ path: WS, granted: false, freshDefault: false });
+    const grant = vi.spyOn(bridge.acp, "workspaceGrant").mockResolvedValue({ path: WS, granted: true, freshDefault: false });
+    const safePrep = vi.spyOn(bridge.hic, "modeSafePrepare").mockResolvedValue(safe);
+    vi.spyOn(bridge.hic, "defaultSetPrepare").mockResolvedValue(toTwo);
+    vi.spyOn(bridge.hic, "envelopeGrantConfirm").mockResolvedValue(envView);
+    vi.spyOn(bridge.hic, "defaultSetConfirm").mockResolvedValue(view({ level: "2", answered: true, answeredAtMs: 3, preselect: "2" }));
+    const { host, root, onClose, click } = await open();
+    await click(/Review/);
+    expect(grant).not.toHaveBeenCalled();
+    expect(safePrep).not.toHaveBeenCalled();
+    expect(host.textContent).toContain(WS);
+    expect(host.textContent).toMatch(/creates this folder if it is missing/);
+    vi.spyOn(Date, "now").mockReturnValue(Date.now() + 1_000);
+    await click(/Confirm/);
+    expect(grant).toHaveBeenCalledTimes(1);
+    expect(safePrep).toHaveBeenCalledWith(8, WS);
+    expect(onClose).toHaveBeenCalled();
+    act(() => root.unmount());
+  });
+
+  it("a_refused_workspace_keeps_the_chooser_open_and_sets_no_level", async () => {
+    vi.spyOn(bridge.hic, "defaultGet").mockResolvedValue(view({ preselect: "2" }));
+    vi.spyOn(bridge.acp, "workspaceStatus").mockResolvedValue({ path: WS, granted: false, freshDefault: false });
+    vi.spyOn(bridge.acp, "workspaceGrant").mockRejectedValue(new Error("other users can write to it"));
+    vi.spyOn(bridge.hic, "defaultSetPrepare").mockResolvedValue(toTwo);
+    const confirm = vi.spyOn(bridge.hic, "defaultSetConfirm");
+    const { host, root, onClose, click } = await open();
+    await click(/Review/);
+    vi.spyOn(Date, "now").mockReturnValue(Date.now() + 1_000);
+    await click(/Confirm/);
+    expect(host.querySelector('[role="alert"]')?.textContent).toMatch(/other users can write to it/);
+    expect(confirm).not.toHaveBeenCalled();
+    expect(onClose).not.toHaveBeenCalled();
+    act(() => root.unmount());
+  });
+
+  it("other_levels_never_touch_the_workspace", async () => {
+    vi.spyOn(bridge.hic, "defaultGet").mockResolvedValue(view({ preselect: "2" }));
+    const status = vi.spyOn(bridge.acp, "workspaceStatus");
+    vi.spyOn(bridge.hic, "defaultSetPrepare").mockResolvedValue({ ...toTwo, to: "1" });
+    const { host, root, click } = await open();
+    await act(async () => host.querySelectorAll<HTMLInputElement>('input[type="radio"]')[1].click());
+    await click(/Review/);
+    expect(status).not.toHaveBeenCalled();
+    act(() => root.unmount());
+  });
+});

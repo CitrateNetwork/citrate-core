@@ -75,6 +75,14 @@ describe("L1-WP09 provider choice", () => {
     expect(openedNotice("Juniper", base)).toBe("Juniper (hermes over ACP, local model qwen.gguf) works in its own worktree on agent/hermes/1.");
     expect(openedNotice("Juniper", { ...base, branch: null, workPath: "/home/agent", workReason: "no granted workspace" })).toContain("/home/agent (no granted workspace)");
   });
+
+  // 0.6.4 (lead decision (a)): core's one plain line on why Codex starts read-only is shown as-is.
+  it("the opened notice carries core's line on why the agent starts read-only", () => {
+    const base = { sessionId: "codex:1", runtimeId: "codex", model: "m", cloud: false, workPath: "/w", branch: null, workReason: null };
+    const why = "Codex starts read-only on this computer: Linux here does not let it start its own sandbox, so each change it wants to make comes to Core first.";
+    expect(openedNotice("Juniper", { ...base, notice: why })).toBe(`Juniper (codex over ACP, local model m) works in /w. ${why}`);
+    expect(openedNotice("Juniper", { ...base, notice: null })).toBe("Juniper (codex over ACP, local model m) works in /w.");
+  });
 });
 
 describe("ACP-061 chat tools for Hermes over ACP", () => {

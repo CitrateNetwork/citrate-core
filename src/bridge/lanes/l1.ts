@@ -92,6 +92,8 @@ export interface AcpSessionOpened {
   workPath: string;
   branch: string | null;
   workReason: string | null;
+  /** 0.6.4: core's one plain line on how the agent was started, when it differs from the level. */
+  notice?: string | null;
 }
 
 /** One ACP session event (Rust `citrate_acp_host::events::AgentEvent`): `kind` is message_chunk,
@@ -171,6 +173,12 @@ export interface AcpDomain {
    *  (`<app data>/agent/agent-grants.json`), the member's home folder and the first-run marker of
    *  the Hermes data folder. Read by the terminal default and the upgrade checklist card. */
   workspaceStatus(): Promise<WorkspaceStatus>;
+  /** 0.6.4 `workspace_default_grant`: the member confirmed Auto for safe actions on a card that
+   *  names the workspace; core creates `~/Citrate Workspace` when missing and grants it for reading
+   *  and writing through first run's own path (same checks, recorded). Refused with the reason
+   *  (on Windows always: grant a folder in Settings). Resolves with the status after the grant.
+   *  Data source: the member's home folder, the folder on disk and the grant document. */
+  workspaceGrant(): Promise<WorkspaceStatus>;
   /** L1-WP17b `hermes_serving_window`. Data source: the running llama-server's plan in core
    *  (`ServeState::ctx_size`), the same window `hermes_session_open` sends as `contextTokens`. */
   servingWindow(): Promise<ServingWindow>;

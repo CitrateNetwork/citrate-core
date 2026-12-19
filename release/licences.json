@@ -20,7 +20,7 @@
     "note": "The app is source-available under BUSL-1.1. Copyleft tools are separate programs it runs as subprocesses or downloads on request; none is linked into the app.",
     "third_party_notices": {
       "file": "src-tauri/licenses/THIRD-PARTY-NOTICES.txt",
-      "source": "citrate-core@e69ef9b31a71cd83cb09e6fba533754b1bfdfd7b",
+      "source": "citrate-core@969b255ec8ec8bdab47a3219b387038ef0e87ed6",
       "packages": 588,
       "lock": "sha256:8228aaaeb54dbc89163a932a8ddd04fedf1b11493d3b8e22772ae0a896281f34"
     }
@@ -130,7 +130,7 @@
       "gap": "The citrate-agent-runtime LICENSE file is Apache-2.0 while the federation NOTICE lists it under BUSL-1.1.",
       "third_party_notices": {
         "file": "src-tauri/licenses/THIRD-PARTY-NOTICES.txt",
-        "source": "citrate-agent-runtime@ca91fb3a06817156ab9d83f69cc6a31e5be2e3b5",
+        "source": "citrate-agent-runtime@6d2b5c7afa9278ffa1d47f1ccc3c16fc2d6feb07",
         "packages": 534
       }
     },
@@ -213,7 +213,7 @@
       "note": "Added 2026-10-06 (v0.5.0 gate prep): the webview carries the npm packages it imports (React, viem, wagmi, TanStack Query, jose, the Tauri JS API and plugins) and the @fontsource font files (OFL-1.1, unmodified). Their notices are generated from the actual Vite output by scripts/third-party-notices.mjs (release/notices.json npm). MPL-2.0 and proprietary packages in node_modules (for example the MetaMask SDK pulled in by wagmi's connectors) are not in the output, which the generator checks on every run.",
       "third_party_notices": {
         "file": "src-tauri/licenses/THIRD-PARTY-NOTICES.txt",
-        "source": "citrate-core@e69ef9b31a71cd83cb09e6fba533754b1bfdfd7b",
+        "source": "citrate-core@969b255ec8ec8bdab47a3219b387038ef0e87ed6",
         "packages": 23,
         "lock": "sha256:95d0bdbe3b8e913e763cb378fb0f127ebfd580c7e4270589a4d94cea76d29474"
       }
@@ -635,9 +635,9 @@
       "covers": ["toolchain:searxng"],
       "copyleft": "network",
       "licence_texts": [],
-      "source_offer": "Corresponding source: the unmodified upstream archive pinned by URL and sha256 in components/toolchain-bundle.json. Offer text to be added to docs/LICENCE_REVIEW.md.",
+      "source_offer": "Corresponding source: the unmodified upstream archive at commit d48c4b555421e824342c51d68482dd0898e54d0f, which Citrate Core itself fetches from api.github.com by URL and sha256 (components/toolchain-bundle.json) and installs unmodified; the offer at https://citrate.ai/source-offer (docs/LICENCE_REVIEW.md 9.5) names that commit, and the installed tree carries LICENSES/SearXNG-AGPL-3.0-or-later.txt and LICENSES/SOURCE.txt.",
       "review": "owner",
-      "gap": "A first-run component (Python source plus a hash-locked wheelhouse, not built or signed yet). Hermes runs it unmodified on 127.0.0.1 only, so no network users are served; a distributed bundle still carries the AGPL text and the source offer, and any modification would have to be published under the AGPL. The distribution approach is pending owner sign-off."
+      "gap": "0.6.4 (SEARCH-064): installed on the member's computer, not shipped in the installer and never hosted or built by Citrate: Core assembles it from the upstream SearXNG source, the python-build-standalone runtime and PyPI wheels, each fetched by exact URL and checked against its pinned sha256 (components/src/searxng_local.rs, docs/SEARXNG_ON_DEVICE_INSTALL.md). Hermes runs it unmodified on 127.0.0.1 only, so no network users are served. Closes LICENCE_REVIEW 9.3 f for SearXNG (upstream fetch, no re-host, the owner's 2026-10-04 option A); the owner signature on the review is still open."
     }
   ]
 }

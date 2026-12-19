@@ -103,10 +103,21 @@ export function SignatureCeremony({ store, s }: { store: Store; s: AppState }) {
               <button className="btn btn-ghost" data-autofocus onClick={() => { store.finishCer("declined"); store.toast("Declined. Nothing was signed."); }}>
                 Decline
               </button>
+              {head.sessionAllow && (
+                <button className="btn btn-ghost" data-testid="session-allow" onClick={() => { head.sessionAllow?.onPick(); store.approveCer(); }}>
+                  Allow for this session
+                </button>
+              )}
               <button className="btn btn-primary" onClick={() => store.approveCer()}>
                 Approve &amp; sign
               </button>
             </div>
+            {/* 0.6.4: what "Allow for this session" covers, in one line (the spec's own words). */}
+            {head.sessionAllow && (
+              <div data-testid="session-allow-covers" style={{ fontSize: 11, lineHeight: 1.45, color: "var(--tx-3)", textAlign: "right" }}>
+                {head.sessionAllow.covers}
+              </div>
+            )}
             {s.queue.length > 1 && (
               <div className="mono" role="status" style={{ fontSize: 10, color: "var(--tx-3)", textAlign: "right" }}>
                 {s.queue.length - 1} more request{s.queue.length > 2 ? "s" : ""} waiting
@@ -241,7 +252,7 @@ export function WalletReviewModal({ store, s }: { store: Store; s: AppState }) {
           {r.card && <ApprovalCardView card={r.card} showRows={false} />}
           {/* HUP-S6.4: a contract deploy shows the D-4 gate verdict and the exact bytecode hash. */}
           {r.deployGate && <DeployGateCard record={r.deployGate} initcodeHash={r.deployGate.initcodeHash} />}
-          {/* HUP-S6.5: a READY deploy can ask the faucet for gas (core decides; off by default). */}
+          {/* HUP-S6.5: a READY deploy can ask the faucet for gas (core decides; off by default). FAUCET-064: while the classic faucet is retired this shows core's pointer to Daily SALT in the Wallet instead. */}
           {r.deployGate?.verdict === "READY" && <FaucetTopUp initcodeHash={r.deployGate.initcodeHash} />}
 
           {raw ? (

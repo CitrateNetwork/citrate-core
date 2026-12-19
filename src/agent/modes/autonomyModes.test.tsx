@@ -192,6 +192,33 @@ describe("AutonomyModesPanel", () => {
     m.root.unmount();
   });
 
+  // 0.6.4 (ADR-2026-12-18-fewer-prompts): the safe mode renews while the member uses Core, and the
+  // panel says so beside its end time and Revoke; a plan does not renew and says nothing of it.
+  it("the_safe_mode_says_it_renews_while_in_use_and_a_plan_does_not", async () => {
+    const a = fakeIo({ level: "2", envs: [env()] });
+    const m = await mount(a.io);
+    expect(m.q("[data-testid=autonomy-mode-now]")?.textContent).toContain("renews while you use Core");
+    expect(MODES_TODAY).toContain("Allow for this session");
+    m.root.unmount();
+    const p = fakeIo({ level: "2", envs: [env({ actionClasses: ["FsRead", "FsWrite"] })] });
+    const pm = await mount(p.io);
+    expect(pm.q("[data-testid=autonomy-mode-now]")?.textContent).not.toContain("renews");
+    pm.root.unmount();
+  });
+
+  // 0.6.4 (owner A1, B1, C1; ADR-2026-12-19-agent-runs-ordinary-commands): the copy says what
+  // the engine now does: ordinary commands run, the owner's list still asks, Codex and goose are
+  // covered, and what always asked still asks.
+  it("what_a_mode_covers_today_names_what_runs_and_what_still_asks", () => {
+    for (const w of ["ordinary commands", "Codex", "goose", "pushing", "sending data out", "installing", "sudo", "screen control", "outside your folders", "web page", "Signing", "money", "keys", "publishing"]) {
+      expect(MODES_TODAY, w).toContain(w);
+    }
+    expect(MODES_TODAY).not.toContain("not covered by a mode yet");
+    expect(MODE_COPY.safe.what).toContain("ordinary commands");
+    expect(MODE_COPY.safe.what).toContain("still ask");
+    for (const t of [MODES_TODAY, MODE_COPY.safe.what]) expect(t).not.toMatch(/—/);
+  });
+
   it("auto_for_safe_actions_changes_nothing_until_confirmed_after_the_guard", async () => {
     const a = fakeIo({ level: "1" });
     const m = await mount(a.io);

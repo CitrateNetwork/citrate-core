@@ -8,7 +8,9 @@ import { store } from "../shell/store";
 import { freshState, type ChatMsg } from "../shell/state";
 import { newRun, runEnd, runThink, runToolEnd, runToolStart, runDraft, runSteered } from "../agent/runTimeline";
 import { setEnvelopeForAuthority } from "../fl/authority";
+import { UNKNOWN_GLYPH } from "../fl/primitives";
 import * as agentSlice from "../shell/slices/agent";
+import { setChatView } from "./chatView";
 
 (globalThis as unknown as { IS_REACT_ACT_ENVIRONMENT: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 
@@ -42,6 +44,7 @@ describe("board 01 Hermes chat", () => {
     act(() => root.unmount());
     host.remove();
     setEnvelopeForAuthority(null);
+    setChatView("simple");
     vi.restoreAllMocks();
   });
   const render = () => act(() => root.render(<AgentChat store={store} s={store.state} />));
@@ -178,6 +181,8 @@ describe("board 01 Hermes chat", () => {
   });
 
   it("Success: a finished run collapses, and receipts list what it read with the block", () => {
+    // 0.6.4: a finished run's steps and Sources show in the Advanced view (chatView.test.tsx pins Simple).
+    setChatView("advanced");
     store.setState({ chatMsgs: [you("Network status"), agent({ text: "Your node is synced.", run: doneRun(), model: "Local 8B" })] });
     render();
     expect(q("run-timeline")?.textContent).toContain("Worked for 6.0 s");
@@ -196,6 +201,8 @@ describe("board 01 Hermes chat", () => {
   });
 
   it("L4-WP16: a refused step stays visible while the finished run is collapsed", () => {
+    // 0.6.4: the collapsed card is the Advanced view (chatView.test.tsx pins Simple's refused step).
+    setChatView("advanced");
     let r = liveRun();
     r = runToolEnd(r, "c1", "fl_round_plan", "denied", "declined: not allowed here", 3300);
     store.setState({ chatMsgs: [you("Plan a round"), agent({ text: "I could not plan it.", run: runEnd(r, "answered", 6000) })] });
@@ -207,6 +214,8 @@ describe("board 01 Hermes chat", () => {
   });
 
   it("Unavailable: a chain read that does not report its block shows a dash with the reason, never 0", () => {
+    // 0.6.4: a finished run's steps and Sources show in the Advanced view (chatView.test.tsx pins Simple).
+    setChatView("advanced");
     let r = runToolStart(newRun(0), "c", "staking_status", 1, "core");
     r = runEnd(runToolEnd(r, "c", "staking_status", "ok", "{}", 2), "answered", 3);
     store.setState({ height: 1204311, chatMsgs: [agent({ text: "x", run: r })] });
@@ -221,14 +230,43 @@ describe("board 01 Hermes chat", () => {
   });
 
   it("Unavailable: an unknown duration shows a dash with its reason", () => {
+    // 0.6.4: a finished run's steps and Sources show in the Advanced view (chatView.test.tsx pins Simple).
+    setChatView("advanced");
     let r = runToolStart(newRun(0), "c", "mcp__fs__read", 5, "events");
     r = runEnd(runToolEnd(r, "c", "mcp__fs__read", "ok", "x", 5), "answered", 9);
     store.setState({ chatMsgs: [agent({ text: "x", run: r })] });
     render();
     act(() => q("run-toggle")!.click());
     const d = qa("run-step-duration")[0];
-    expect(d.textContent).toContain("—");
-    expect(d.textContent).toContain("start and end arrived together");
+    expect(d.textContent).toBe(UNKNOWN_GLYPH);
+    // 0.6.4: the reason is the dash's tooltip and accessible name, not a visible "unknown" label.
+    expect(d.querySelector("[title]")?.getAttribute("title")).toContain("start and end arrived together");
+  });
+
+  it("0.6.4: a tool step that started and finished between two updates is not labelled unknown", () => {
+    // A finished run's steps show in the Advanced view (chatView.test.tsx pins Simple).
+    setChatView("advanced");
+    let r = runToolStart(newRun(0), "w", "web_search", 7, "events");
+    r = runEnd(runToolEnd(r, "w", "web_search", "error", "Setting up web search on this computer, about a minute.", 7), "answered", 9);
+    store.setState({ chatMsgs: [agent({ text: "x", run: r })] });
+    render();
+    act(() => q("run-toggle")!.click());
+    const step = qa("run-step")[0];
+    expect(step.textContent).not.toContain("unknown");
+    expect(step.textContent).not.toContain("start and end arrived together");
+    expect(step.querySelector('[data-unknown="true"]')).toBeNull();
+  });
+
+  it("0.6.4: a tool step whose start was never seen still says unknown, with why", () => {
+    // A finished run's steps show in the Advanced view (chatView.test.tsx pins Simple).
+    setChatView("advanced");
+    const orphan = runEnd(runToolEnd(newRun(0), "z", "groups_list", "ok", "[]", 5), "answered", 6);
+    store.setState({ chatMsgs: [agent({ text: "y", run: orphan })] });
+    render();
+    act(() => q("run-toggle")!.click());
+    const d = qa("run-step-duration")[0];
+    expect(d.textContent).toContain("its start was not seen");
+    expect(d.querySelector('[data-unknown="true"]')).not.toBeNull();
   });
 
   it("Failure: a refused tool step says refused with core's reason", () => {

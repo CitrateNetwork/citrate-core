@@ -11,10 +11,13 @@
 // detail is its own card (<details>, the detail rendered through Markdown, so code shows in a code
 // block). A refused or failed step is never hidden: while the run is collapsed it shows outside
 // the fold.
+// 0.6.4 (UX-DECLUTTER-064): in the chat's Simple view (src/components/chatView.ts) a finished run
+// shows only its refused or failed steps, and nothing when there are none; a live run is the same
+// card with Stop in both views.
 // =====================================================================
 import { useEffect, useRef, useState } from "react";
 import { Markdown } from "./Markdown";
-import { Unknown } from "../fl/primitives";
+import { Unknown, UNKNOWN_GLYPH } from "../fl/primitives";
 import { durationReason, formatDuration, receiptsOf, runSummary, stepLabel, STATE_WORD, type RunRecord, type RunStep } from "../agent/runTimeline";
 
 const RING: Record<RunStep["state"], string> = {
@@ -30,6 +33,10 @@ function StepRow({ st }: { st: RunStep }) {
   const filled = st.state === "done" || st.state === "refused" || st.state === "failed";
   const dur = formatDuration(st.durationMs);
   const why = durationReason(st);
+  // 0.6.4: a step that started and finished between two updates (a fast or refused tool call)
+  // ran normally; it only has no measured time. A plain dash with the reason as its tooltip, not
+  // a visible "unknown" label that reads like a fault.
+  const together = st.timing === "events" && st.state !== "stopped" && st.state !== "running";
   const durTitle = st.timing === "model" ? "model time, reported by the model server" : st.timing === "core" ? "timed by Citrate Core" : "time between the events as this app received them";
   const label = (
     <>
@@ -71,7 +78,7 @@ function StepRow({ st }: { st: RunStep }) {
         )}
       </span>
       <span className="mono" data-testid="run-step-duration" title={dur ? durTitle : why ?? undefined} style={{ fontSize: 10.5, color: "var(--tx-3)", whiteSpace: "nowrap" }}>
-        {dur ? dur : why ? <Unknown reason={why} /> : null}
+        {dur ? dur : together && why ? <span title={why} aria-label={"no duration: " + why}>{UNKNOWN_GLYPH}</span> : why ? <Unknown reason={why} /> : null}
       </span>
     </li>
   );
@@ -85,7 +92,7 @@ export function stepsLine(run: RunRecord): string {
 }
 
 /** The run card above a reply: live steps while it runs, collapsible once it has ended. */
-export function RunTimeline({ run, onStop }: { run: RunRecord; onStop?: () => void }) {
+export function RunTimeline({ run, onStop, simple = false }: { run: RunRecord; onStop?: () => void; simple?: boolean }) {
   const live = run.outcome === null;
   const [open, setOpen] = useState(live);
   // A run that ends while on screen folds into its quiet line.
@@ -96,6 +103,20 @@ export function RunTimeline({ run, onStop }: { run: RunRecord; onStop?: () => vo
   }, [live]);
   const { title, meta } = runSummary(run);
   if (run.steps.length === 0 && !live) return null;
+  if (simple && !live) {
+    // Simple view: a finished run is not shown, except the steps that were refused or failed.
+    const bad = run.steps.filter((st) => st.state === "refused" || st.state === "failed");
+    if (bad.length === 0) return null;
+    return (
+      <section data-testid="run-timeline" data-view="simple" aria-label="Steps that were refused or failed" style={{ border: "1px solid var(--line-1)", borderRadius: 8, background: "var(--srf-1)" }}>
+        <ul data-testid="run-problems" style={{ listStyle: "none", margin: 0, padding: "4px 0" }}>
+          {bad.map((st) => (
+            <StepRow key={st.id} st={st} />
+          ))}
+        </ul>
+      </section>
+    );
+  }
   const shown = live || open;
   const problems = shown ? [] : run.steps.filter((st) => st.state === "refused" || st.state === "failed");
   return (
