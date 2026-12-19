@@ -1042,8 +1042,11 @@ struct OwnEnvelopes {
     recorder: Box<dyn crate::lanes::l2::hic::store::ChangeRecorder + Send + Sync>,
     /// The folder a session works in (the agent runtime's registry in the app), for the default
     /// envelope's coverage (owner C1).
-    workdir: Box<dyn Fn(&str) -> Option<PathBuf> + Send + Sync>,
+    workdir: WorkdirOf,
 }
+
+/// Looks up the folder a session works in.
+type WorkdirOf = Box<dyn Fn(&str) -> Option<PathBuf> + Send + Sync>;
 
 /// The app's source for [`OwnEnvelopes::workdir`]: the agent runtime's session folder, canonical.
 fn registered_workdir(session_id: &str) -> Option<PathBuf> {
