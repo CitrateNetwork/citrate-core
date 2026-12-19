@@ -42,6 +42,7 @@ import { type FlNetworkState, type PayoutsGateStatus, readFlNetworkState } from 
 import { type MarketView, machineFrom, readMarket } from "../../../fl/market";
 import { type OpenBinding, type RoundDraft, loadRoundDraft } from "../../../fl/roundDraft";
 import { RUN_USAGE, parseRunCommand } from "../../../agent/trackWorkflows";
+import { SESSION_ALLOW_COVERS, type SessionAllowIo, allowForSession, desktopSessionAllowIo, offersSessionAllow, renewWhileInUse } from "../../../agent/modes/workspaceAuto";
 import { type RunOutcome, type RunRecord, newRun, runDraft, runEnd, runModelTime, runSteered, runThink, runToolEnd, runToolStart } from "../../../agent/runTimeline";
 import type { TokenMeter } from "../../../daemons/tokenMeter";
 import { WIDGET_QUERIES, isWidgetQuery } from "../../../widgets/catalog";
@@ -502,6 +503,9 @@ export async function sendChat(store: Store, text: string, opts: { attachments?:
   const userMsg: ChatMsg = { id: "m" + ++internals.mid, who: "You", text, chips: [], streaming: false, ...(attachments.length ? { attachments } : {}), ...(media.length ? { media } : {}) };
   store.setState((s) => ({ chatMsgs: s.chatMsgs.concat([userMsg]), chatStatus: "thinking" }));
   if (store.chatInputEl) store.chatInputEl.value = "";
+  // 0.6.4 (ADR-2026-12-18-fewer-prompts): the member is using Core, so core renews Auto for safe
+  // actions past half its hours (never turns it on, never revives an ended one). Not awaited.
+  if (BRIDGE_MODE === "tauri") void renewWhileInUse(() => bridge.hic.modeSafeRenew());
   // 0.5.4: never send on the "Hermes is down" fallback from a stale read.
   if (internals.sidecarDown) provider = await internals.recheckSidecarBeforeSend(provider);
   // SCL-S7.5a (D-16 extended): the local model is configured but its server is not running.
@@ -1154,9 +1158,14 @@ export const AGENT_PARKED_ROW = "the agent's run is paused and waits for your an
  * it is shown as such and clipped. True only when the member pressed Approve; core then answers the
  * agent `allow_once` (never a standing grant).
  */
-export async function approveAgentPermission(store: Store, a: AgentPermissionAsk, signal?: AbortSignal): Promise<boolean> {
+export async function approveAgentPermission(store: Store, a: AgentPermissionAsk, signal?: AbortSignal, sessionIo: SessionAllowIo = desktopSessionAllowIo): Promise<boolean> {
   const title = a.title.length > ACP_TITLE_MAX ? a.title.slice(0, ACP_TITLE_MAX) + " …" : a.title;
   const verb = ACP_KIND_VERB[a.toolKind] ?? "act";
+  // 0.6.4 (owner: fewer prompts; ADR-2026-12-18-fewer-prompts): a local edit or read may be allowed
+  // for the rest of the session. Core composes and records it; it covers only the safe classes in
+  // the session's own folder, so signing, money, keys, publishing and control still ask.
+  let allowSession = false;
+  const sessionAllow = offersSessionAllow(a.toolKind, a.title) ? { covers: SESSION_ALLOW_COVERS, onPick: () => (allowSession = true) } : undefined;
   const r = await store.requestSig({
     origin: "chat agent",
     requester: `${a.agent} · ${a.harness} over ACP`,
@@ -1180,8 +1189,18 @@ export async function approveAgentPermission(store: Store, a: AgentPermissionAsk
       ],
     },
     hic: { reason: "Core's HIC policy asks you before this agent acts" },
+    ...(sessionAllow ? { sessionAllow } : {}),
     // 0.6.2 (A-04): a session that closes withdraws its card, which answers "expired" (a refusal).
   }, signal);
+  if (r === "approved" && allowSession) {
+    // The card is still open in core until this returns, so core finds its session from it.
+    try {
+      const p = await allowForSession(sessionIo, a.cardId);
+      store.toast(`Allowed for this session: reads, edits and local git in ${p.folders.join(", ")}. Revoke it in Agent settings.`);
+    } catch (e) {
+      store.toast(`Allowed this one call only. Core did not allow the session: ${e instanceof Error ? e.message : String(e)}`);
+    }
+  }
   return r === "approved";
 }
 
@@ -1195,6 +1214,25 @@ export function answerAgentPermission(store: Store, a: AgentPermissionAsk, signa
   if (signal.aborted) return Promise.resolve(false);
   return approveAgentPermission(store, a, signal);
 }
+
+/**
+ * 0.6.4 (owner: fewer prompts; ADR-2026-12-18-fewer-prompts): whether a local, undoable write of
+ * Hermes's own (memory_assert, journal_append) runs without its card. Only at HIC-2 or above (the
+ * level a session without its own runs at, core's hic_level_get), and never after the session read
+ * untrusted content (`hic`). A level that cannot be read asks (fail closed).
+ */
+export async function localWriteSkipsCard(hic: HicRequirement | undefined): Promise<boolean> {
+  if (hic) return false;
+  try {
+    const v = await bridge.hic.levelGet(null);
+    return v?.level === "2" || v?.level === "3";
+  } catch {
+    return false;
+  }
+}
+
+/** What a local write that ran without its card tells the agent (and the member, in the result). */
+const WITHOUT_ASKING = "without asking: at the member's level (HIC-2 or above) a local change that can be undone runs on its own";
 
 export async function handleTool(store: Store, call: ToolCall, asstId: string, ensure: () => void, meta?: ToolCallMeta, signal?: AbortSignal): Promise<string> {
   const internals = storeInternals(store);
@@ -1368,7 +1406,9 @@ export async function handleTool(store: Store, call: ToolCall, asstId: string, e
     // durable write into the personal tenant of the bundled memory daemon (mem-mcp).
     const fact = (args.fact || "").trim();
     const daemonUp = store.state.memDaemon === "running";
-    const r = await ask({
+    // 0.6.4: at HIC-2 or above, with no untrusted content in the session, no card.
+    const auto = await localWriteSkipsCard(hic);
+    const r = auto ? "approved" : await ask({
       origin: "chat agent",
       requester: "dashboard agent · tool memory_assert",
       title: "Remember this in your memory",
@@ -1388,7 +1428,7 @@ export async function handleTool(store: Store, call: ToolCall, asstId: string, e
     } else {
       try {
         const saved = await bridge.memory.assert(fact);
-        result = "Saved to the member's " + saved.tenant + " memory" + (saved.nodeId ? " as node " + saved.nodeId : "") + ", with the member's approval.";
+        result = "Saved to the member's " + saved.tenant + " memory" + (saved.nodeId ? " as node " + saved.nodeId : "") + (auto ? ", " + WITHOUT_ASKING + "." : ", with the member's approval.");
       } catch (e) {
         result = "The member approved, but the memory write failed, so nothing was saved: " + (e instanceof Error ? e.message : String(e));
       }
@@ -1399,7 +1439,9 @@ export async function handleTool(store: Store, call: ToolCall, asstId: string, e
     const page = (store.state.jPages || []).find((p) => p.id === "d-" + today);
     const before = page ? page.blocks.join("\n") : "";
     const after = (before ? before + "\n" : "") + "@agent " + entry;
-    const r = await ask({
+    // 0.6.4: at HIC-2 or above, with no untrusted content in the session, no card.
+    const auto = await localWriteSkipsCard(hic);
+    const r = auto ? "approved" : await ask({
       origin: "chat agent",
       requester: "dashboard agent · tool journal_append",
       title: "Write to your journal",

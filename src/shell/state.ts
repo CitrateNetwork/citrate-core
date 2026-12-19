@@ -248,6 +248,10 @@ export interface CerSpec {
   card?: ApprovalCard;
   /** HUP-S2.4 — set when the sidecar marked the call hic:"required": explicit decision only. */
   hic?: HicRequirement;
+  /** 0.6.4: the card offers "Allow for this session" (an ACP card for a local edit or read). `covers`
+   *  is the one line shown under it; `onPick` runs before the approval when the member picks it, and
+   *  the caller then asks core to grant the session. Never set on a signing or money card. */
+  sessionAllow?: { covers: string; onPick: () => void };
 }
 
 /**

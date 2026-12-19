@@ -4,6 +4,7 @@ import { describe, it, expect } from "vitest";
 import { answerAgentPermission, approveAgentPermission, AGENT_PARKED_ROW } from "./turn";
 import type { Store } from "../../store";
 import type { CerSpec } from "../../state";
+import { SESSION_ALLOW_COVERS, type SessionAllowIo } from "../../../agent/modes/workspaceAuto";
 
 function fakeStore(answer: string) {
   const specs: CerSpec[] = [];
@@ -89,3 +90,88 @@ describe("Stop ends the agent's permission card (AI-6)", () => {
   });
 });
 
+
+// 0.6.4 (owner: fewer prompts; ADR-2026-12-18-fewer-prompts): "Allow for this session" on the ACP
+// card. Data source (Rule 7): core's hic_session_allow_prepare, hic_envelope_grant_confirm and
+// hic_level_lower_confirm, faked here through SessionAllowIo.
+
+describe("Allow for this session on the ACP card (0.6.4)", () => {
+  function store(answer: string, pick: boolean) {
+    const specs: CerSpec[] = [];
+    const toasts: string[] = [];
+    const s = {
+      requestSig: async (spec: CerSpec) => {
+        specs.push(spec);
+        if (pick) spec.sessionAllow?.onPick();
+        return answer;
+      },
+      toast: (t: string) => toasts.push(t),
+    } as unknown as Store;
+    return { store: s, specs, toasts };
+  }
+  function io(fail?: string) {
+    const calls: string[] = [];
+    const sessionIo: SessionAllowIo = {
+      sessionAllowPrepare: async (cardId) => {
+        calls.push(`prep:${cardId}`);
+        if (fail) throw new Error(fail);
+        return { sessionId: "codex:s1", folders: ["/home/m/Citrate Workspace/app"], hours: 8, confirmation: { id: "sess-c", sessionId: "codex:s1", expiresAtMs: 1, consequences: [] }, level: null };
+      },
+      envelopeGrantConfirm: async (id) => {
+        calls.push(`env:${id}`);
+        return {} as never;
+      },
+      levelLowerConfirm: async (id) => {
+        calls.push(`lvl:${id}`);
+      },
+    };
+    return { sessionIo, calls };
+  }
+
+  it("an_edit_card_offers_it_with_one_line_on_what_it_covers", async () => {
+    const { store: s, specs } = store("approved", false);
+    const { sessionIo, calls } = io();
+    expect(await approveAgentPermission(s, ask, undefined, sessionIo)).toBe(true);
+    expect(specs[0].sessionAllow?.covers).toBe(SESSION_ALLOW_COVERS);
+    // Approve alone answers this one call and grants nothing for the session.
+    expect(calls).toEqual([]);
+  });
+
+  it("commands_deletes_the_network_unknown_tools_and_signing_never_offer_it", async () => {
+    for (const a of [
+      { ...ask, toolKind: "execute" },
+      { ...ask, toolKind: "delete" },
+      { ...ask, toolKind: "fetch" },
+      { ...ask, toolKind: "other" },
+      { ...ask, title: "eth_sendTransaction to 0xabc" },
+    ]) {
+      const { store: s, specs } = store("approved", false);
+      await approveAgentPermission(s, a, undefined, io().sessionIo);
+      expect(specs[0].sessionAllow, `${a.toolKind} ${a.title}`).toBeUndefined();
+    }
+  });
+
+  it("picking_it_grants_the_session_through_core_then_answers_this_call", async () => {
+    const { store: s, toasts } = store("approved", true);
+    const { sessionIo, calls } = io();
+    expect(await approveAgentPermission(s, ask, undefined, sessionIo)).toBe(true);
+    expect(calls).toEqual(["prep:c1", "env:sess-c"]);
+    expect(toasts.join(" ")).toContain("/home/m/Citrate Workspace/app");
+  });
+
+  it("a_refused_session_allowance_still_allows_this_one_call_and_says_why", async () => {
+    const { store: s, toasts } = store("approved", true);
+    const { sessionIo, calls } = io("not inside a folder you granted for writing");
+    expect(await approveAgentPermission(s, ask, undefined, sessionIo)).toBe(true);
+    expect(calls).toEqual(["prep:c1"]);
+    expect(toasts.join(" ")).toMatch(/granted for writing/);
+    expect(toasts.join(" ")).toMatch(/this one call/);
+  });
+
+  it("a_declined_card_never_grants_the_session", async () => {
+    const { store: s } = store("declined", true);
+    const { sessionIo, calls } = io();
+    expect(await approveAgentPermission(s, ask, undefined, sessionIo)).toBe(false);
+    expect(calls).toEqual([]);
+  });
+});
