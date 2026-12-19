@@ -3,6 +3,9 @@
 // control is on (useHighControl), a route action opens through store.go, and with no card
 // registered the header shows only the account menu (L3-WP10). App.tsx mounts the header above the
 // entitlement banner, which keeps its place above PlaceView (lane L3, L3-WP11 step 3).
+// 0.6.4 (lane UX-DECLUTTER-064, owner: the header crowds the window): the header row keeps the Full
+// autonomy banner, the inbox bell and the account menu; the sync chip and the setup pill open from
+// the account menu, and the HIC pill left the header (the chat's "⋯" menu has the one HIC control).
 import { act } from "react";
 import { readFileSync } from "node:fs";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -19,6 +22,8 @@ const identity = { name: "Dana Okafor", initials: "DO", email: "dana@example.org
 const store = { go, identity: () => identity, authLogout: async () => {}, setState: () => {}, save: () => {} };
 
 const button = (name: string) => [...document.querySelectorAll<HTMLButtonElement>("button")].find((b) => b.textContent?.trim() === name);
+/** Open the account menu, where the sync chip and the setup pill live since 0.6.4. */
+const openAccount = (host: HTMLElement) => act(() => host.querySelector<HTMLButtonElement>('button[aria-label="Account: Dana Okafor"]')?.click());
 
 beforeEach(() => {
   localStorage.clear();
@@ -40,15 +45,36 @@ async function load() {
 
 describe("ShellHeader", () => {
   it("renders_nothing_without_cards", async () => {
-    // The setup pill slot renders nothing while no card is registered: the header's children are
-    // the sync chip (L3-WP11b), the inbox bell (L3-WP15b) and the account menu (L3-WP10 made the
-    // menu permanent, so the header itself now always mounts).
+    // The setup pill renders nothing while no card is registered. 0.6.4: the header row's children
+    // are the inbox bell (L3-WP15b) and the account menu (L3-WP10 made the menu permanent); the
+    // Full autonomy banner renders nothing while it is off, and the sync chip is in the menu.
     const { ShellHeader } = await load();
     const m = mount(<ShellHeader store={store} s={s} />);
     const header = m.host.querySelector("header");
-    expect(header?.children.length).toBe(3);
+    expect(header?.children.length).toBe(2);
+    expect(header?.querySelector('button[aria-label^="Node: "]')).toBeNull();
+    openAccount(m.host);
     expect(header?.querySelector('button[aria-label^="Node: "]')).not.toBeNull();
     expect(m.host.textContent).not.toMatch(/Setup \d/);
+  });
+
+  it("header_row_keeps_only_the_bell_and_the_account_menu", async () => {
+    const { ShellHeader, registerSetupCard, card } = await load();
+    registerSetupCard(card("node-synced", { order: 1, progress: () => p("done", "Synced.", "local node RPC") }));
+    const m = mount(<ShellHeader store={store} s={{ ...s, route: "agent/chat", node: "synced", height: 12 }} />);
+    const header = m.host.querySelector("header")!;
+    // Closed menu: no sync chip, no setup pill, no HIC pill anywhere in the header.
+    expect(header.querySelector('button[aria-label^="Node: "]')).toBeNull();
+    expect(button("Setup 1/1")).toBeUndefined();
+    expect(header.querySelector('[data-testid="hic-pill"]')).toBeNull();
+    expect(header.querySelector('button[aria-label^="Inbox, "]')).not.toBeNull();
+    // Both open from the account menu, under the member's name.
+    openAccount(m.host);
+    const status = header.querySelector('[data-testid="account-menu-status"]')!;
+    expect(status.querySelector('button[aria-label^="Node: "]')?.textContent).toBe("synced · 12");
+    expect(status.contains(button("Setup 1/1")!)).toBe(true);
+    expect(header.querySelector('[data-testid="hic-pill"]')).toBeNull();
+    expect(await axeFindings(m.host)).toEqual([]);
   });
 
   it("without_cards_shows_only_the_account_menu", async () => {
@@ -61,9 +87,10 @@ describe("ShellHeader", () => {
     expect(await axeFindings(m.host)).toEqual([]);
   });
 
-  it("header_shows_the_sync_chip_opening_node_status", async () => {
+  it("account_menu_shows_the_sync_chip_opening_node_status", async () => {
     const { ShellHeader } = await load();
     const m = mount(<ShellHeader store={store} s={{ ...s, node: "synced", height: 12 }} />);
+    openAccount(m.host);
     const chip = m.host.querySelector<HTMLButtonElement>('button[aria-label^="Node: "]');
     expect(chip?.textContent).toBe("synced · 12");
     act(() => chip?.click());
@@ -96,6 +123,7 @@ describe("ShellHeader", () => {
     const m = mount(<ShellHeader store={store} s={s} />);
     const header = m.host.querySelector("header");
     expect(header).not.toBeNull();
+    openAccount(m.host);
     expect(button("Setup 1/3")).toBeDefined();
     expect(await axeFindings(m.host)).toEqual([]);
   });
@@ -104,7 +132,8 @@ describe("ShellHeader", () => {
     const { ShellHeader, registerSetupCard, card, setHighControl } = await load();
     registerSetupCard(card("node-synced", { order: 1, progress: () => p("done", "Synced.", "local node RPC") }));
     registerSetupCard(card("validator-tuning", { order: 2, highControlOnly: true, progress: () => p("todo", "Not set.", "node config") }));
-    mount(<ShellHeader store={store} s={s} />);
+    const m = mount(<ShellHeader store={store} s={s} />);
+    openAccount(m.host);
     expect(button("Setup 1/1")).toBeDefined();
     act(() => setHighControl(true));
     expect(button("Setup 1/2")).toBeDefined();
@@ -120,7 +149,8 @@ describe("ShellHeader", () => {
         progress: () => p("todo", "No group yet.", "comms roster"),
       }),
     );
-    mount(<ShellHeader store={store} s={s} />);
+    const m = mount(<ShellHeader store={store} s={s} />);
+    openAccount(m.host);
     act(() => button("Setup 0/1")?.click());
     expect(document.querySelector('[role="dialog"]')).not.toBeNull();
     act(() => button("Open groups")?.click());

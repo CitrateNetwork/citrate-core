@@ -2,6 +2,8 @@
 // default), so nothing changes for members. When it is on: decide on the action that is waiting,
 // consent to an origin (a banking, email or health site needs a separate, explicit include),
 // attach to your own Chrome only after ticking consent for this session, detach, Stop and resume.
+// 0.6.4 (UX-DECLUTTER-064): the bar is one "Browser on" chip with Stop; Watch, attach and the
+// allowed-site list open from "Browser options"; decisions stay inline.
 import { describe, it, expect, afterEach, vi } from "vitest";
 import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
@@ -93,6 +95,7 @@ describe("HUP-S5.1 browser controls", () => {
   it("attach needs the consent box, then sends the port with consent", async () => {
     const a = api(ON);
     const el = await render(<BrowserControls api={a} onOpen={() => undefined} />);
+    await click(q(el, "browser-options"));
     const attach = q(el, "browser-attach") as HTMLButtonElement;
     expect(attach.disabled).toBe(true);
     await click(q(el, "browser-attach-consent"));
@@ -103,6 +106,7 @@ describe("HUP-S5.1 browser controls", () => {
   it("an attached Chrome lists consented origins with revoke, and can detach", async () => {
     const a = api({ ...ON, mode: "attached", attachPort: 9333, consentedOrigins: ["https://docs.example.org"] });
     const el = await render(<BrowserControls api={a} onOpen={() => undefined} />);
+    await click(q(el, "browser-options"));
     expect(q(el, "browser-attach")).toBeNull();
     await click(q(el, "browser-revoke-0"));
     expect(a.calls).toContain('origin("https://docs.example.org",false,false)');
@@ -127,8 +131,53 @@ describe("HUP-S5.1 browser controls", () => {
     const onOpen = vi.fn();
     const el = await render(<BrowserControls api={api({ ...ON, mode: "off", chromium: { state: "not_installed", searched: ["/a"] } })} onOpen={onOpen} />);
     expect(el.textContent).toMatch(/No Chromium is installed/);
+    await click(q(el, "browser-options"));
     await click(q(el, "browser-open"));
     expect(onOpen).toHaveBeenCalled();
+  });
+});
+
+describe("0.6.4 declutter: one browser chip, options behind one button", () => {
+  it("the bar is one chip with Stop; Watch, attach and sites are behind Browser options", async () => {
+    const el = await render(<BrowserControls api={api(ON)} onOpen={() => undefined} />);
+    expect(q(el, "browser-chip")?.textContent).toBe("Browser on · managed browser");
+    expect(q(el, "browser-stop-main")).not.toBeNull();
+    const opts = q(el, "browser-options") as HTMLButtonElement;
+    expect(opts.getAttribute("aria-expanded")).toBe("false");
+    for (const id of ["browser-open", "browser-attach", "browser-attach-port", "browser-attach-consent"]) expect(q(el, id), id).toBeNull();
+    expect(el.textContent).not.toContain("Use my own Chrome instead");
+    await click(opts);
+    expect(opts.getAttribute("aria-expanded")).toBe("true");
+    expect(q(el, "browser-options-panel")?.id).toBe(opts.getAttribute("aria-controls"));
+    expect(q(el, "browser-open")).not.toBeNull();
+    expect(q(el, "browser-attach-port")).not.toBeNull();
+  });
+
+  it("Escape closes the options and focus goes back to the button", async () => {
+    const el = await render(<BrowserControls api={api(ON)} onOpen={() => undefined} />);
+    await click(q(el, "browser-options"));
+    const watch = q(el, "browser-open")!;
+    watch.focus();
+    await act(async () => {
+      watch.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true }));
+    });
+    expect(q(el, "browser-options-panel")).toBeNull();
+    expect(document.activeElement).toBe(q(el, "browser-options"));
+  });
+
+  it("a waiting action and a site consent stay inline with the options closed", async () => {
+    const a = api({ ...ON, mode: "attached", attachPort: 9222, pendingAction: { id: "b1", tool: "browser_act", summary: "Click Buy", reason: "" }, consentNeeded: { origin: "https://docs.example.org", category: null } });
+    const el = await render(<BrowserControls api={a} onOpen={() => undefined} />);
+    expect(q(el, "browser-options")?.getAttribute("aria-expanded")).toBe("false");
+    expect(q(el, "browser-allow")).not.toBeNull();
+    expect(q(el, "browser-allow-origin")).not.toBeNull();
+    expect(q(el, "browser-detach")).toBeNull();
+  });
+
+  it("a stopped browser says so on the chip and offers Resume", async () => {
+    const el = await render(<BrowserControls api={api({ ...ON, stopped: true })} onOpen={() => undefined} />);
+    expect(q(el, "browser-chip")?.textContent).toBe("Browser stopped");
+    expect(q(el, "browser-resume")).not.toBeNull();
   });
 });
 
