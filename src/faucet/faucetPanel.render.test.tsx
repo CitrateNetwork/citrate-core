@@ -150,3 +150,36 @@ describe("Feature: the top-up button under a READY deploy", () => {
     expect(html).toMatch(/Short of gas\? Ask the faucet/);
   });
 });
+
+describe("Feature: the classic faucet is retired (FAUCET-064)", () => {
+  const RETIRED =
+    "The deploy-gas faucet is retired on this network, so Core no longer asks it for SALT and nothing was sent. Get SALT from the Daily SALT card in the Wallet.";
+  const retired = () =>
+    status({
+      retired: true,
+      health: { reachable: false, ready: null, detail: RETIRED },
+      faucetUrl: "",
+      faucetPage: "",
+      faucetEligibilityKnown: false,
+    });
+
+  it("Budgets shows one honest line and the way to the Wallet: no switch, no faucet page, no HTTP error", () => {
+    const html = renderToStaticMarkup(<FaucetPanel initial={retired()} api={noopApi} onOpenWallet={() => {}} />);
+    expect(html).toContain(RETIRED);
+    expect(html).toContain('data-testid="faucet-open-wallet"');
+    expect(html).not.toMatch(/Turn on/);
+    expect(html).not.toMatch(/Open the faucet page/);
+    expect(html).not.toMatch(/Faucet unreachable/);
+    expect(html).not.toMatch(/HTTP/);
+    expect(html).not.toMatch(/—/);
+    // Without a way to open the Wallet the line still says where to go.
+    expect(renderToStaticMarkup(<FaucetPanel initial={retired()} api={noopApi} />)).not.toContain("faucet-open-wallet");
+  });
+
+  it("under a READY deploy the button is replaced by a pointer to Daily SALT", () => {
+    const html = renderToStaticMarkup(<FaucetTopUp initcodeHash={"0x" + "ab".repeat(32)} api={noopApi} initial={retired()} />);
+    expect(html).not.toMatch(/Ask the faucet/);
+    expect(html).toContain('data-testid="faucet-topup-retired"');
+    expect(html).toMatch(/Daily SALT card in the Wallet/);
+  });
+});

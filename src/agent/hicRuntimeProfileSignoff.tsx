@@ -16,6 +16,7 @@
 // `runtime_profile_*` commands over the sealed `<app data>/agent/runtime-profiles.json`.
 // =====================================================================
 import { useEffect, useId, useRef, useState, useSyncExternalStore } from "react";
+import { createPortal } from "react-dom";
 import { bridge } from "../bridge";
 import type { ProfileConfirmation, ProfileTerms, RuntimeProfileView } from "./hicRuntimeProfile";
 import { currentSignoff, finishSignoff, registerSignoffHost, subscribeSignoff, type SignoffOutcome } from "./hicRuntimeProfileGate";
@@ -258,12 +259,15 @@ export function RuntimeProfileSignoff({ runtimeId, onDone }: RuntimeProfileSigno
 }
 
 /** Shows the first-use sign-off a starting session waits for (src/agent/hicRuntimeProfileGate.ts).
- *  Mounted with the chat's HIC control, so it exists wherever an agent session can start. */
+ *  Mounted with the chat's HIC control, so it exists wherever an agent session can start. 0.6.4: the
+ *  control sits in the chat's "⋯" menu, which is hidden while closed, so the dialog renders into
+ *  document.body: a hidden ancestor never hides it. */
 export function RuntimeProfileSignoffHost() {
   useEffect(() => registerSignoffHost(), []);
   const req = useSyncExternalStore(subscribeSignoff, currentSignoff, currentSignoff);
   if (!req) return null;
-  return (
+  if (typeof document === "undefined") return null;
+  return createPortal(
     <div
       role="dialog"
       aria-modal="true"
@@ -274,6 +278,7 @@ export function RuntimeProfileSignoffHost() {
       <div style={{ background: "var(--bg-1, #fff)", border: "1px solid var(--line-1)", borderRadius: 10, padding: 18 }}>
         <RuntimeProfileSignoff key={req.runtimeId} runtimeId={req.runtimeId} onDone={(o) => finishSignoff(req.runtimeId, o)} />
       </div>
-    </div>
+    </div>,
+    document.body,
   );
 }

@@ -25,14 +25,17 @@
 @import "./tokens.css";
 @import "./fl.css";
 
-/* App root fills the Tauri webview; the design drives its own backgrounds
+/* App root fills the Tauri webview (WP-064: 100% of body, not the viewport unit, so it can
+   never be taller than the page that holds it); the design drives its own backgrounds
    per surface via data-register, so the root stays neutral. */
 #root {
-  height: 100vh;
+  height: 100%;
   overflow: hidden;
+  overscroll-behavior: none;
 }
 /* rc.5 FIX 4: a pop-out window scrolls its own content (the main window's surfaces scroll
    inside the Shell, so its root stays clipped). */
 #root.popout-root {
   overflow: auto;
+  overscroll-behavior: contain;
 }

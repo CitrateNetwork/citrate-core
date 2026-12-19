@@ -5,8 +5,10 @@
 // signed in), the high-control toggle (./highControlToggle.tsx) and Log out (L3-WP02
 // LogoutButton, data source store.authLogout). A disclosure, not an ARIA menu: the button says
 // whether the panel is open; Escape or a click outside closes it and focus goes back to the button.
+// 0.6.4 (lane UX-DECLUTTER-064): the shell header passes the node sync chip and the setup pill as
+// children; they show under the member's name, so the header itself stays quiet.
 // =====================================================================
-import { useEffect, useId, useRef, useState } from "react";
+import { useEffect, useId, useRef, useState, type ReactNode } from "react";
 import type { AppState } from "./state";
 import type { Store } from "./store";
 import { HighControlToggle } from "./highControlToggle";
@@ -18,7 +20,7 @@ export const HEADER_PANEL_Z = 40;
 
 export type AccountMenuStore = Pick<Store, "identity" | "authLogout" | "setState" | "save">;
 
-export function AccountMenu({ store, s }: { store: AccountMenuStore; s: AppState }) {
+export function AccountMenu({ store, s, children }: { store: AccountMenuStore; s: AppState; children?: ReactNode }) {
   const [open, setOpen] = useState(false);
   const id = useId();
   const trigger = useRef<HTMLButtonElement | null>(null);
@@ -70,6 +72,11 @@ export function AccountMenu({ store, s }: { store: AccountMenuStore; s: AppState
             <span style={{ fontSize: 13, fontWeight: 500 }}>{P.name}</span>
             {P.email && <span style={{ fontSize: 12, color: "var(--tx-2)" }}>{P.email}</span>}
           </div>
+          {children && (
+            <div data-testid="account-menu-status" style={{ display: "flex", flexWrap: "wrap", alignItems: "center", gap: 6 }}>
+              {children}
+            </div>
+          )}
           <HighControlToggle compact />
           <LogoutButton store={store} s={s} placement="app" />
         </div>

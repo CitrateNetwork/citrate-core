@@ -1666,3 +1666,226 @@ fn a_task_whose_grant_is_gone_is_refused_every_ask_even_a_read() {
         );
     }
 }
+
+// ---------------------------------------------------------------------------------------------
+// 0.6.4 (owner: fewer prompts): "Allow for this session" on an ACP card. The session's own
+// envelope, granted by the member from that session's card, is read by the app's policy source
+// (`WithWorktree`); the default envelope still does not cover ACP sessions, and signing, keys,
+// money, the network, deletes and commands outside the sandbox keep asking.
+// ---------------------------------------------------------------------------------------------
+
+mod session_allow {
+    use super::*;
+    use crate::lanes::l2::autonomy_modes::{safe_prepare_in, session_allow_prepare};
+    use crate::lanes::l2::envelope_ipc::grant_confirm;
+    use crate::lanes::l2::hic::envelope::GrantedRoot;
+    use crate::lanes::l2::hic::envelope_store::EnvelopeStore;
+    use crate::lanes::l2::hic::store::{ChangeRecorder, LevelStore};
+    use crate::provider_fixtures_tests::MemKeyring;
+
+    struct NoRec;
+    impl ChangeRecorder for NoRec {
+        fn record(&self, _: crate::hic_records::HicEvent, _: u64) -> Result<(), String> {
+            Ok(())
+        }
+    }
+
+    struct At(PathBuf);
+    impl SessionFactsSource for At {
+        fn facts(&self, runtime_id: &str, acp_session_id: &str) -> Option<SessionFacts> {
+            (acp_session_id == "s1").then(|| SessionFacts {
+                agent_id: runtime_id.to_string(),
+                harness: harness_of(runtime_id),
+                in_sandbox: false,
+                tainted: true,
+                workdir: Some(self.0.clone()),
+            })
+        }
+    }
+
+    struct Fx {
+        policy: HicPermissionPolicy,
+        envelopes: EnvelopeStore,
+        levels: LevelStore,
+        root: PathBuf,
+        grants: Vec<GrantedRoot>,
+    }
+
+    fn fx(tag: &str) -> Fx {
+        let root = worktree(&format!("064-{tag}-root"));
+        let data = worktree(&format!("064-{tag}-data"));
+        let levels = LevelStore::new(data.join("levels"));
+        let keyring = Arc::new(MemKeyring::default());
+        let dir = data.join("agent");
+        let envelopes = EnvelopeStore::open(dir.clone(), keyring.clone());
+        let source = WithWorktree {
+            levels: levels.clone(),
+            own: Some(OwnEnvelopes {
+                open: Box::new(move || Ok(EnvelopeStore::open(dir.clone(), keyring.clone()))),
+                recorder: Box::new(NoRec),
+            }),
+        };
+        let policy = HicPermissionPolicy {
+            engine: HicEngine::new(Box::new(source), Box::new(Records::default())),
+            sessions: Box::new(At(root.clone())),
+            cards: Arc::new(Cards::default()),
+            events: Box::new(Opened::default()),
+            clock,
+        };
+        let grants = vec![GrantedRoot {
+            root: root.clone(),
+            write: true,
+        }];
+        Fx {
+            policy,
+            envelopes,
+            levels,
+            root,
+            grants,
+        }
+    }
+
+    fn allow_session(f: &Fx) {
+        let p = session_allow_prepare(
+            &f.envelopes,
+            &f.levels,
+            &f.grants,
+            "codex:s1",
+            Some(&f.root),
+            T0,
+        )
+        .expect("prepared");
+        grant_confirm(
+            &f.envelopes,
+            &p.confirmation.id,
+            &f.grants,
+            0,
+            T0,
+            &NoRec,
+            None,
+        )
+        .expect("granted");
+        let level = p.level.expect("the session runs at HIC-1 until now");
+        f.levels
+            .lower_confirm(&level.id, T0, &NoRec)
+            .expect("level");
+    }
+
+    fn is_card(a: &Answer) -> bool {
+        matches!(a, Answer::Parked { .. } | Answer::Later { .. })
+    }
+
+    #[test]
+    fn an_edit_asks_until_the_member_allows_the_session_then_runs_in_its_folder() {
+        let f = fx("edit");
+        let file = f.root.join("src.rs");
+        let before = f.policy.answer(&ask("edit", "edit src.rs", &[&file]));
+        assert!(is_card(&before), "HIC-1 and no envelope: a card");
+        drop(before);
+        allow_session(&f);
+        let a = f.policy.answer(&ask("edit", "edit src.rs", &[&file]));
+        assert!(
+            is_now_allow(&a),
+            "inside the session's folder, after Allow for this session"
+        );
+    }
+
+    #[test]
+    fn allow_for_this_session_still_asks_for_the_rest() {
+        let f = fx("rest");
+        allow_session(&f);
+        let inside = f.root.join("x");
+        let mut waiting = Vec::new();
+        // Commands outside Core's sandbox, the network, deletes and unknown tools keep asking.
+        for kind in ["execute", "fetch", "delete", "other"] {
+            let a = f.policy.answer(&ask(kind, "work", &[&inside]));
+            assert!(is_card(&a), "{kind}: still asks");
+            waiting.push(a);
+        }
+        drop(waiting);
+        let outside = worktree("064-rest-out").join("a.rs");
+        let a = f.policy.answer(&ask("edit", "edit", &[&outside]));
+        assert!(is_card(&a), "outside the session's folder");
+    }
+
+    #[test]
+    fn allow_for_this_session_never_covers_signing() {
+        let f = fx("sign");
+        allow_session(&f);
+        for title in [
+            "eth_sendTransaction",
+            "personal_sign the login",
+            "node__tx_propose",
+        ] {
+            let a = f.policy.answer(&ask("edit", title, &[&f.root.join("f")]));
+            assert!(!is_now_allow(&a), "{title}: never policy-allowed");
+            if let Answer::Parked { card_id, .. } = &a {
+                let card = f
+                    .policy
+                    .cards
+                    .list(T0)
+                    .into_iter()
+                    .find(|c| &c.card_id == card_id)
+                    .expect("listed");
+                assert_eq!(card.route, "ceremony", "{title}");
+            }
+        }
+    }
+
+    #[test]
+    fn the_default_safe_envelope_does_not_cover_acp_sessions() {
+        let f = fx("default");
+        let p = safe_prepare_in(&f.envelopes, &f.grants, None, 8, T0).expect("prepared");
+        grant_confirm(
+            &f.envelopes,
+            &p.confirmation.id,
+            &f.grants,
+            0,
+            T0,
+            &NoRec,
+            None,
+        )
+        .expect("granted");
+        let c = f.levels.default_set_prepare("2", T0).expect("prepare");
+        f.levels
+            .default_set_confirm(&c.id, T0, &NoRec)
+            .expect("confirm");
+        let a = f
+            .policy
+            .answer(&ask("edit", "edit", &[&f.root.join("src.rs")]));
+        assert!(
+            is_card(&a),
+            "Codex and goose are not covered by a mode yet (owner sign-off)"
+        );
+    }
+
+    #[test]
+    fn the_session_allow_card_finds_only_an_open_control_card() {
+        let f = fx("lookup");
+        let a = f
+            .policy
+            .answer(&ask("edit", "edit", &[&f.root.join("src.rs")]));
+        let Answer::Parked { card_id, .. } = &a else {
+            panic!("a card");
+        };
+        assert_eq!(
+            f.policy.cards.control_session_of(card_id, T0).as_deref(),
+            Some("codex:s1")
+        );
+        assert!(f.policy.cards.control_session_of("nope", T0).is_none());
+        let s = f
+            .policy
+            .answer(&ask("edit", "eth_sendTransaction", &[&f.root.join("f")]));
+        if let Answer::Parked { card_id, .. } = &s {
+            assert!(
+                f.policy.cards.control_session_of(card_id, T0).is_none(),
+                "a signing card never offers a session allowance"
+            );
+        }
+        f.policy.cards.decide(card_id, true, T0).expect("decided");
+        assert!(
+            f.policy.cards.control_session_of(card_id, T0).is_none(),
+            "decided cards are gone"
+        );
+    }
+}

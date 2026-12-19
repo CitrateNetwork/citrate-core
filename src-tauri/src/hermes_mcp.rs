@@ -501,7 +501,7 @@ pub fn build_view(
                 available: node_available,
                 detail: if node_available {
                     if HERMES_NODE_WRITE_TOOLS {
-                        "Your node's MCP server: chain, wallet and cluster reads answer at once. A transaction, a deploy, a faucet top-up, a pin, a cluster or invite change waits for your approval in the app, and a transaction or deploy is signed only through the signature ceremony. An approved faucet top-up is sent only if you turned the faucet on in Settings. Hermes gets its own connect token, renewed at each start.".into()
+                        "Your node's MCP server: chain, wallet and cluster reads answer at once. A transaction, a deploy, a faucet top-up, a pin, a cluster or invite change waits for your approval in the app, and a transaction or deploy is signed only through the signature ceremony. The deploy-gas faucet is retired on this network, so a faucet top-up sends nothing; SALT comes from the Daily SALT card in the Wallet. Hermes gets its own connect token, renewed at each start.".into()
                     } else {
                         "Read-only tools from your node's MCP server: chain and DAG status, contract reads, precompiles, your devices, groups and clusters. Hermes gets its own read-only connect token, renewed at each start.".into()
                     }

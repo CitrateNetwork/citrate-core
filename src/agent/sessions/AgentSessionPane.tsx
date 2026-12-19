@@ -9,6 +9,9 @@
 //
 // Data source (Rule 7): the session's transcript in sessionsRuntime.ts, written from core's
 // per-session event log. The agent's text is shown through Markdown, as in the main chat.
+// 0.6.4 (UX-DECLUTTER-064): the chat's Simple view (src/components/chatView.ts, the default) hides
+// routine activity rows (a tool started or finished, an approval asked or given, a plan); a failure,
+// a refusal, a notice and the session's own lines always show. Advanced shows every row.
 // =====================================================================
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef } from "react";
 import { Markdown } from "../../components/Markdown";
@@ -18,6 +21,7 @@ import "../../components/chatBubbles.css";
 import { EXTERNAL_AGENT_SAFETY } from "../harnessAvailability";
 import { STATUS_LABEL, captureScroll, restoreScroll, statusOf, type AgentSession } from "./sessionsModel";
 import { draftOf, scrollOf, sendInSession, setDraft, setScroll, stopSession } from "./sessionsRuntime";
+import { useChatView } from "../../components/chatView";
 
 export const paneIdOf = (id: string) => `agent-session-panel-${id}`;
 export const tabIdOf = (id: string) => `agent-session-tab-${id}`;
@@ -29,6 +33,7 @@ export function AgentSessionPane({ session, active }: { session: AgentSession; a
   const shown = useRef(active);
   shown.current = active;
   const height = useFitToViewport(paneRef);
+  const simple = useChatView() === "simple";
   const ids = useMemo(() => session.msgs.map((m) => m.id), [session.msgs]);
   const own = useMemo(() => new Set(session.msgs.filter((m) => m.role === "user").map((m) => m.id)), [session.msgs]);
   const stick = useStickToBottom({ conversation: session.id, ids, isOwn: (id) => own.has(id), focusAfterJump: () => inputRef.current });
@@ -105,7 +110,7 @@ export function AgentSessionPane({ session, active }: { session: AgentSession; a
             <p style={{ margin: 0 }}>{EXTERNAL_AGENT_SAFETY}</p>
           </div>
         ) : null}
-        {session.msgs.map((m) =>
+        {session.msgs.filter((m) => !(simple && m.role === "activity" && m.routine)).map((m) =>
           m.role === "user" ? (
             <div key={m.id} className="chat-msg-you" style={{ display: "flex", flexDirection: "column" }}>
               <div className="chat-bubble-you">

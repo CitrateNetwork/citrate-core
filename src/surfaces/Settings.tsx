@@ -1020,7 +1020,7 @@ export function Settings({ store, s, sections, heading = "Settings" }: { store: 
           <div style={{ display: "flex", flexDirection: "column", gap: 12 }}>
             <BudgetsPanel />
             {/* HUP-S6.5: deploy-gas top-ups from the faucet, off by default. */}
-            <FaucetPanel />
+            <FaucetPanel onOpenWallet={() => store.go("wallet")} />
           </div>
         )}
 
