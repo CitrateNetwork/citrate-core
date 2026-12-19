@@ -668,6 +668,7 @@ pr-1927 src-tauri/src/lanes/l3/mod.rs
 pr-1927 src-tauri/src/lanes/l3/window_fit.rs
 pr-1927 src-tauri/src/lanes/l3/window_fit_tests.rs
 pr-1927 src-tauri/tauri.conf.json
+pr-1927 src-tauri/tauri.devnet.conf.json
 pr-1927 src/App.tsx
 pr-1927 src/styles/index.css
 pr-1927 src/styles/tokens.css

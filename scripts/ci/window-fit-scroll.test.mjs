@@ -84,6 +84,11 @@ describe("the main window starts large, centred, with a minimum size", () => {
     expect(main.center).toBe(true);
   });
 
+  it("the devnet overlay's window (an overlay array replaces the base one) carries the same size", () => {
+    const dev = JSON.parse(read("src-tauri/tauri.devnet.conf.json")).app.windows[0];
+    for (const k of ["width", "height", "minWidth", "minHeight", "center"]) expect(dev[k], k).toBe(main[k]);
+  });
+
   it("the L3 setup hook fits the main window to the screen it opens on", () => {
     const hooks = read("src-tauri/src/lanes/l3/hooks.rs");
     const mod = read("src-tauri/src/lanes/l3/mod.rs");
