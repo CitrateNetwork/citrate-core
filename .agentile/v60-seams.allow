@@ -61,6 +61,22 @@ pr-1912 src-tauri/src/lanes/l2/hic/envelope_store.rs
 pr-1912 src-tauri/src/lanes/l2/hic/envelope_store_tests.rs
 pr-1912 src/agent/hic.ts
 
+# 0.6.4 FAUCET-064: Daily SALT in the Starter SALT card; the classic faucet paths retired. Keyed to #1929 (no-lane branch).
+pr-1929 src-tauri/src/faucet.rs
+pr-1929 src-tauri/src/faucet_tests.rs
+pr-1929 src-tauri/src/hermes_mcp.rs
+pr-1929 src-tauri/src/lanes/l0/starter_salt.rs
+pr-1929 src-tauri/src/lanes/l0/starter_salt_tests.rs
+pr-1929 src-tauri/src/node_mcp_tools.rs
+pr-1929 src/faucet/FaucetPanel.tsx
+pr-1929 src/faucet/faucet.ts
+pr-1929 src/faucet/faucetPanel.render.test.tsx
+pr-1929 src/shell/Chrome.tsx
+pr-1929 src/surfaces/Settings.tsx
+pr-1929 src/wallet/StarterSaltCard.tsx
+pr-1929 src/wallet/starterSalt.test.tsx
+pr-1929 src/wallet/starterSalt.ts
+
 # L0-WP07c store action extraction, turn engine (lanes/L0_INTEGRATION_SEAMS.md 5, L0-WP07): the L1
 # source tripwire that reads store.ts for an in-app local tool loop also reads actions/l1/turn.ts,
 # where the turn engine moved, so the moved code stays inside it. Test-only edit.
@@ -147,7 +163,7 @@ pr-1931 src/shell/state.ts
 # 0.6.4 WP-064 approvals engine (fewer prompts, ADR-2026-12-19-agent-runs-ordinary-commands): under
 # Auto for safe actions ordinary commands run in the granted folders, Codex workspace-write at HIC-2,
 # real taint tracking for ACP sessions, Allow for this session on Hermes cards. Keyed to #1934
-# (no-lane branch, stacked on #1931).
+# (no-lane branch; #1931 merged first).
 pr-1934 crates/citrate-acp-host/src/events.rs
 pr-1934 crates/citrate-acp-host/src/session.rs
 pr-1934 crates/citrate-acp-host/tests/host_parts_tests.rs
@@ -763,6 +779,19 @@ pr-1604 src/shell/flags.gen.ts
 pr-1604 src/shell/session/sensitiveData.test.ts
 pr-1604 src/shell/session/sensitiveData.ts
 
+# 0.6.4 WP-064 window and scroll (owner test feedback on 0.6.3): the page never scrolls past the app;
+# the main window starts at 1440x960, fitted to smaller screens by the L3 setup hook. Keyed to #1927 (no-lane branch).
+pr-1927 scripts/ci/window-fit-scroll.test.mjs
+pr-1927 src-tauri/src/lanes/l3/hooks.rs
+pr-1927 src-tauri/src/lanes/l3/mod.rs
+pr-1927 src-tauri/src/lanes/l3/window_fit.rs
+pr-1927 src-tauri/src/lanes/l3/window_fit_tests.rs
+pr-1927 src-tauri/tauri.conf.json
+pr-1927 src-tauri/tauri.devnet.conf.json
+pr-1927 src/App.tsx
+pr-1927 src/styles/index.css
+pr-1927 src/styles/tokens.css
+
 # L0-WP09r the 0.6.0 TOK1B network cut, app-crate half (lead decision 2026-12-10: AR-L0-WP09r,
 # branch feat/v60-l0-wp09r-network-cut; supersedes core#1650). The in-app STARK membership prover
 # (B21) seals the member seed under its own L9 seal domain (MEMBER_SEED, CITRMSD, its own HKDF
@@ -841,6 +870,35 @@ pr-1758 src/surfaces/groups/groups.css
 pr-1758 src/surfaces/groupsHonesty.test.tsx
 pr-1758 src/surfaces/journalChatFollow.test.tsx
 pr-1758 docs/adr/ADR-2026-12-14-chat-newest-at-bottom-test-renames.md
+# pr-1928 (0.6.4, lane UX-DECLUTTER-064, owner ask 2026-12-18): one "⋯" chat menu, a Simple/Advanced
+# chat view (slice l4.chatView), one browser chip, sync chip and setup pill in the account menu, HIC pill removed.
+pr-1928 ci/characterization.d/l4.json
+pr-1928 docs/adr/ADR-2026-12-18-header-declutter-hic-pill-removed.md
+pr-1928 src/agent/hicRuntimeProfileSignoff.test.tsx
+pr-1928 src/agent/hicRuntimeProfileSignoff.tsx
+pr-1928 src/agent/sessions/AgentSessionPane.tsx
+pr-1928 src/agent/sessions/sessionsModel.ts
+pr-1928 src/agent/sessions/sessionsRuntime.test.ts
+pr-1928 src/agent/sessions/sessionsRuntime.ts
+pr-1928 src/components/AgentChat.tsx
+pr-1928 src/components/BrowserControls.test.tsx
+pr-1928 src/components/BrowserControls.tsx
+pr-1928 src/components/ChatHeaderMenu.tsx
+pr-1928 src/components/RunTimeline.tsx
+pr-1928 src/components/agentChat.a11y.test.tsx
+pr-1928 src/components/agentChatActions.test.tsx
+pr-1928 src/components/agentChatCharacterize.test.tsx
+pr-1928 src/components/chatHeaderMenu.test.tsx
+pr-1928 src/components/chatView.test.tsx
+pr-1928 src/components/chatView.ts
+pr-1928 src/components/hermesChatBoard.test.tsx
+pr-1928 src/shell/AccountMenu.test.tsx
+pr-1928 src/shell/AccountMenu.tsx
+pr-1928 src/shell/ShellHeader.test.tsx
+pr-1928 src/shell/ShellHeader.tsx
+pr-1928 src/shell/ShellHeaderHicPill.test.tsx
+pr-1928 src/shell/ShellHeaderHicPill.tsx
+pr-1928 src/shell/session/sensitiveData.ts
 
 # L0-WP09i (LASTWORK-REVIEW F-22, SCOPE-INVENTORY F-17; replaces #1408): the release/flags.json rows
 # HERMES_ACP_PARITY (L1, sign-off required), MARKETPLACE_INSTALL (L6-WP10) and WEBHOOKS (L6-WP17d)

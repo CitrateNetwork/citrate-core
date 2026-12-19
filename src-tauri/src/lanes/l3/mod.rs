@@ -18,3 +18,7 @@ pub(crate) mod presence;
 pub(crate) mod tray;
 #[cfg(test)]
 mod tray_tests;
+/// WP-064: the main window's first size, fitted to a smaller screen at start-up.
+pub(crate) mod window_fit;
+#[cfg(test)]
+mod window_fit_tests;

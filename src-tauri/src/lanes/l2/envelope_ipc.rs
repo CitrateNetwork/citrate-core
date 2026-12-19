@@ -187,6 +187,30 @@ pub(crate) fn grant_prepare_safe_session(
     )
 }
 
+/// Step 1 for "Allow for this session" (0.6.4): one session's envelope on the safe mode's terms
+/// in that session's folder, under the same untrusted-content rule as "Auto for safe actions"
+/// (commands only in Core's sandbox). Nothing is granted; the id is confirmed like any other.
+pub(crate) fn grant_prepare_safe_session(
+    envelopes: &EnvelopeStore,
+    terms: &EnvelopeTerms,
+    session: &str,
+    grants: &[GrantedRoot],
+    now_ms: u64,
+) -> Result<HicEnvelopeConfirmation, String> {
+    prepare(
+        envelopes,
+        terms,
+        Some(session),
+        grants,
+        0,
+        now_ms,
+        None,
+        TaintRule::LocalUndoable {
+            shell_unsandboxed: false,
+        },
+    )
+}
+
 /// Step 1 for an approved plan: the default envelope on the plan's terms, bound to the plan so
 /// that only [`take_plan`] can use the id. Nothing is granted.
 pub(crate) fn grant_prepare_plan(

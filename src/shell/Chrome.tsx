@@ -252,7 +252,7 @@ export function WalletReviewModal({ store, s }: { store: Store; s: AppState }) {
           {r.card && <ApprovalCardView card={r.card} showRows={false} />}
           {/* HUP-S6.4: a contract deploy shows the D-4 gate verdict and the exact bytecode hash. */}
           {r.deployGate && <DeployGateCard record={r.deployGate} initcodeHash={r.deployGate.initcodeHash} />}
-          {/* HUP-S6.5: a READY deploy can ask the faucet for gas (core decides; off by default). */}
+          {/* HUP-S6.5: a READY deploy can ask the faucet for gas (core decides; off by default). FAUCET-064: while the classic faucet is retired this shows core's pointer to Daily SALT in the Wallet instead. */}
           {r.deployGate?.verdict === "READY" && <FaucetTopUp initcodeHash={r.deployGate.initcodeHash} />}
 
           {raw ? (

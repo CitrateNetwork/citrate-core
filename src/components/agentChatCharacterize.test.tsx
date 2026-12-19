@@ -21,6 +21,7 @@ import { store } from "../shell/store";
 import { freshState, type ChatMsg } from "../shell/state";
 import { newRun, runDraft, runEnd, runThink, runToolEnd, runToolStart } from "../agent/runTimeline";
 import { setEnvelopeForAuthority } from "../fl/authority";
+import { setChatView } from "./chatView";
 
 (globalThis as unknown as { IS_REACT_ACT_ENVIRONMENT: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 
@@ -49,6 +50,7 @@ describe("L4 characterization: the Hermes chat pane", () => {
     act(() => root.unmount());
     host.remove();
     setEnvelopeForAuthority(null);
+    setChatView("simple");
     vi.restoreAllMocks();
   });
   const render = () => act(() => root.render(<AgentChat store={store} s={store.state} />));
@@ -160,8 +162,15 @@ describe("L4 characterization: the Hermes chat pane", () => {
   // L4-WP16 replaced this pin with a stricter one (AR-E6.3): a finished run now starts collapsed to
   // its quiet line, and opening it shows every step; the name is kept as the test id
   // (ci/characterization.d/l4.json "replaced").
+  // 0.6.4 (UX-DECLUTTER-064) made it stricter again: in the Simple view (the default) a finished run
+  // with no refused or failed step shows nothing; the Advanced view keeps every assertion above.
   it("char_run_timeline_open_by_default_after_end", () => {
     store.setState({ chatMsgs: [you("Network status"), agent({ text: "Your node is synced.", run: doneRun() })] });
+    render();
+    expect(q("run-timeline")).toBeNull();
+    expect(q("run-toggle")).toBeNull();
+    expect(qa("run-step")).toHaveLength(0);
+    act(() => setChatView("advanced"));
     render();
     const toggle = q("run-toggle")!;
     expect(toggle.getAttribute("aria-expanded")).toBe("false");

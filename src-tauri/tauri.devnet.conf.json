@@ -6,8 +6,11 @@
     "windows": [
       {
         "title": "Citrate Core (DEVNET, test build)",
-        "width": 1100,
-        "height": 720
+        "width": 1440,
+        "height": 960,
+        "minWidth": 1024,
+        "minHeight": 700,
+        "center": true
       }
     ],
     "security": {

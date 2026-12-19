@@ -11,18 +11,19 @@
 // The sync chip (./ShellHeaderSyncChip.tsx) shows the sidebar's node line. The inbox bell
 // (src/notify/InboxBell.tsx, L3-WP15b) counts unread and waiting items from the registered inbox
 // sources and opens the inbox panel; mounting it starts those sources once. Later parts of L3-WP11
-// add their slots here as their sources merge: the places and the gear (L3-WP09). The HIC pill
-// (./ShellHeaderHicPill.tsx, part c) shows on the Agent place the level a new session runs at.
-// The Full autonomy banner (./FullAutonomyBanner.tsx, 0.6.3 AI-7) shows on every place while it
+// add their slots here as their sources merge: the places and the gear (L3-WP09). (L3-WP11 part c's
+// HIC pill was removed in 0.6.4, below.) The Full autonomy banner (./FullAutonomyBanner.tsx, 0.6.3 AI-7) shows on every place while it
 // is on (core's full_autonomy_status), with Stop.
+// 0.6.4 (lane UX-DECLUTTER-064, owner: the header crowds the window): the header keeps the Full
+// autonomy banner, the inbox bell and the account menu. The sync chip and the setup pill open from
+// the account menu. The HIC pill is gone from the header: the chat's "⋯" menu holds the one HIC
+// control (src/agent/hicChatControl.tsx), so the level is no longer shown twice.
 // =====================================================================
 import { useCallback } from "react";
-import { bridge } from "../bridge";
 import type { AppState } from "./state";
 import { useHighControl } from "./highControl";
 import { AccountMenu, type AccountMenuStore } from "./AccountMenu";
 import { SyncChip } from "./ShellHeaderSyncChip";
-import { HicPill } from "./ShellHeaderHicPill";
 import { FullAutonomyBanner } from "./FullAutonomyBanner";
 import { desktopFullAutonomyIo } from "../agent/modes/fullAutonomy";
 import { InboxBell } from "../notify/InboxBell";
@@ -38,7 +39,6 @@ export function ShellHeader({ store, s }: ShellHeaderProps) {
   const highControl = useHighControl();
   const view = useSetupView(s, highControl);
   const go = useCallback((route: string) => store.go(route), [store]);
-  const readHic = useCallback(() => bridge.hic.levelGet(null), []);
   return (
     <header
       data-testid="shell-header"
@@ -46,11 +46,11 @@ export function ShellHeader({ store, s }: ShellHeaderProps) {
     >
       {/* 0.6.3 AI-7: on every place while Full autonomy is on, with Stop. */}
       <FullAutonomyBanner io={desktopFullAutonomyIo} />
-      <HicPill route={s.route} read={readHic} go={go} />
-      <SyncChip s={s} go={go} />
       <InboxBell go={go} />
-      {view.count.total > 0 && <SetupPill s={s} highControl={highControl} go={go} />}
-      <AccountMenu store={store} s={s} />
+      <AccountMenu store={store} s={s}>
+        <SyncChip s={s} go={go} />
+        {view.count.total > 0 && <SetupPill s={s} highControl={highControl} go={go} />}
+      </AccountMenu>
     </header>
   );
 }

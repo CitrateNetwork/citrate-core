@@ -24,8 +24,9 @@
 //   - citrate-core-netarchive-v1        previous networks' values; chain reads, re-made after a
 //                                       switch (netScope.ts NET_READS), and its `.damaged-<at>` copies
 //   - device UI choices with no account data: high-control mode, setup cards dismissed or snoozed,
-//     the first-run HIC step seen, the default agent voice kept, the agent runtime chosen
-//     (citrate-core.v60.l3.highcontrol, .l3.setup, .l3.first-run, .l3.agentvoice, .l1.hermes-intent)
+//     the first-run HIC step seen, the default agent voice kept, the agent runtime chosen, the
+//     chat's Simple or Advanced view (citrate-core.v60.l3.highcontrol, .l3.setup, .l3.first-run,
+//     .l3.agentvoice, .l1.hermes-intent, .l4.chatview)
 //
 // Every key the webview source persists must be in one of these lists; sensitiveData.test.ts scans
 // the source for them, so a new or renamed key fails the test until it is classified here.
@@ -57,6 +58,7 @@ export const KEPT_ACROSS_SIGN_OUT: readonly string[] = [
   "citrate-core.v60.l3.first-run",
   "citrate-core.v60.l3.agentvoice",
   HERMES_INTENT_STORAGE_KEY,
+  "citrate-core.v60.l4.chatview",
 ];
 
 /** Kept by prefix: the network archive's damaged copies (netScope.ts). */
