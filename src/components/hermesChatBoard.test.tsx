@@ -244,6 +244,8 @@ describe("board 01 Hermes chat", () => {
   });
 
   it("0.6.4: a tool step that started and finished between two updates is not labelled unknown", () => {
+    // A finished run's steps show in the Advanced view (chatView.test.tsx pins Simple).
+    setChatView("advanced");
     let r = runToolStart(newRun(0), "w", "web_search", 7, "events");
     r = runEnd(runToolEnd(r, "w", "web_search", "error", "Setting up web search on this computer, about a minute.", 7), "answered", 9);
     store.setState({ chatMsgs: [agent({ text: "x", run: r })] });
@@ -256,6 +258,8 @@ describe("board 01 Hermes chat", () => {
   });
 
   it("0.6.4: a tool step whose start was never seen still says unknown, with why", () => {
+    // A finished run's steps show in the Advanced view (chatView.test.tsx pins Simple).
+    setChatView("advanced");
     const orphan = runEnd(runToolEnd(newRun(0), "z", "groups_list", "ok", "[]", 5), "answered", 6);
     store.setState({ chatMsgs: [agent({ text: "y", run: orphan })] });
     render();
