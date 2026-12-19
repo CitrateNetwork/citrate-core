@@ -93,6 +93,47 @@ pub async fn workspace_default_status(app: tauri::AppHandle) -> Result<Workspace
     Ok(status(&home, &store, install, choice))
 }
 
+/// **workspace_default_grant**: 0.6.4, the member confirmed "Auto for safe actions" on the setup
+/// card (or its suggestion card), which names this folder: create `~/Citrate Workspace` when it
+/// is missing and grant it for reading and writing, through first run's own path
+/// (`workspace_default::ensure_workspace`, the same checks: a real folder in the home, owned by
+/// the home's owner, not writable by other users; recorded in the HIC outbox, sent to open
+/// sessions). Refused, with the reason, when the folder cannot be granted; on Windows, where
+/// first run grants nothing, it is refused and the member grants a folder in Settings.
+/// Data source: the member's home folder from the path resolver, the folder on disk and the grant
+/// document (`<app data>/agent/agent-grants.json`).
+#[tauri::command]
+pub async fn workspace_default_grant(app: tauri::AppHandle) -> Result<WorkspaceStatus, String> {
+    let for_grant = app.clone();
+    crate::blocking::off_main(move || grant_for_app(&for_grant)).await?;
+    workspace_default_status(app).await
+}
+
+#[cfg(unix)]
+fn grant_for_app(app: &tauri::AppHandle) -> Result<(), String> {
+    use super::workspace_default::{ensure_workspace, Install, WorkspaceOutcome};
+    use tauri::Manager;
+    let home = app.path().home_dir().map_err(|e| e.to_string())?;
+    let store = GrantStore::for_app(app)?;
+    match ensure_workspace(
+        &home,
+        &store,
+        Install::Fresh,
+        |ev| crate::hic_records::record_for_app(app, ev).map(|_| ()),
+        crate::hermes::push_grants_to_sessions,
+    )? {
+        WorkspaceOutcome::Granted(_) => Ok(()),
+        WorkspaceOutcome::Offered => Err(format!(
+            "other users can write to ~/{WORKSPACE_DIR_NAME}, so it is not granted; grant a folder for writing in Settings, Grants"
+        )),
+    }
+}
+
+#[cfg(not(unix))]
+fn grant_for_app(_app: &tauri::AppHandle) -> Result<(), String> {
+    Err("on this system Core does not create the workspace folder; grant a folder for writing in Settings, Grants".into())
+}
+
 #[cfg(test)]
 #[path = "workspace_status_tests.rs"]
 mod tests;
