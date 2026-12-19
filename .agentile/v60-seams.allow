@@ -199,6 +199,11 @@ pr-1934 src/shell/store.ts
 pr-1934 src-tauri/src/agent_runtime_ipc.rs
 pr-1934 src-tauri/src/hermes.rs
 pr-1934 src-tauri/src/lanes/l2/hic/edits.rs
+pr-1934 src/agent/acpProvider.ts
+pr-1934 src/agent/sessions/sessionsRuntime.ts
+pr-1934 src/bridge/lanes/l1.ts
+pr-1934 src/shell/actions/l1/acpChat.test.ts
+pr-1934 src/shell/actions/l1/acpChat.ts
 
 # L0-WP10a dependency intake (lanes/L0_INTEGRATION_SEAMS.md 5, L0-WP10): the ACP SDK
 # (agent-client-protocol =5.6.1) hard-requires serde_json's preserve_order, which cargo unifies
