@@ -198,9 +198,10 @@ fn validation_normalizes_and_refuses_bad_values() {
 #[test]
 fn settings_round_trip_and_a_missing_file_is_the_default() {
     let dir = tmp("rt");
+    // 0.6.4 (SEARCH-064): a member who never saved these settings gets web search on.
     assert_eq!(
         load(&dir).expect("missing ok"),
-        HermesWebSettings::default()
+        HermesWebSettings::first_run()
     );
     let s = HermesWebSettings {
         search_enabled: true,
@@ -335,7 +336,12 @@ fn the_browser_switch_passes_only_its_own_variables() {
     ));
     assert!(!env.contains_key("CITRATE_BROWSER_CHROMIUM"));
     // With the switch off, an installed managed Chromium changes nothing.
-    assert!(sidecar_env_with(&HermesWebSettings::default(), Path::new("/d"), Some(managed)).is_empty());
+    assert!(sidecar_env_with(
+        &HermesWebSettings::default(),
+        Path::new("/d"),
+        Some(managed)
+    )
+    .is_empty());
 }
 
 #[test]
@@ -370,8 +376,13 @@ fn the_status_says_where_the_browser_comes_from() {
         .any(|n| n.contains("untrusted") && n.contains("each session")));
     let st = status_with(on, None, Some(Path::new("/c/chrome")));
     assert_eq!(st.managed_chromium.as_deref(), Some("/c/chrome"));
-    assert!(st.notices.iter().any(|n| n.contains("managed Chromium with a fresh")));
-    assert!(status_for(HermesWebSettings::default(), None).notices.is_empty());
+    assert!(st
+        .notices
+        .iter()
+        .any(|n| n.contains("managed Chromium with a fresh")));
+    assert!(status_for(HermesWebSettings::default(), None)
+        .notices
+        .is_empty());
 }
 
 #[test]
@@ -379,7 +390,16 @@ fn the_file_env_source_reads_the_browser_switch_at_each_start() {
     let dir = tmp("file-src");
     let components = tmp("file-src-components");
     let src = file_env_source(dir.clone(), Some(components.clone()));
-    assert!(src().is_empty(), "no settings file: nothing is passed");
+    // 0.6.4 (SEARCH-064): no settings file is a first run, with web search on and nothing else.
+    let first = env_map(&src());
+    assert_eq!(
+        first.get("CITRATE_HERMES_SEARCH").map(String::as_str),
+        Some("1")
+    );
+    assert!(
+        !first.contains_key("CITRATE_HERMES_BROWSER"),
+        "the browser stays off"
+    );
     save(
         &dir,
         &HermesWebSettings {
@@ -407,22 +427,59 @@ fn an_expired_manifest_keeps_the_managed_browser_off_the_open_web() {
         ..HermesWebSettings::default()
     };
     let managed = Path::new("/data/components/chromium/154/chrome");
-    let env = env_map(&sidecar_env_managed(&on, Path::new("/d"), Some(managed), false, None));
+    let env = env_map(&sidecar_env_managed(
+        &on,
+        Path::new("/d"),
+        Some(managed),
+        false,
+        None,
+    ));
     assert_eq!(env["CITRATE_BROWSER_OPEN_WEB"], "0");
-    assert_eq!(env["CITRATE_BROWSER_CHROMIUM"], "/data/components/chromium/154/chrome");
-    assert!(SIDECAR_ENV_KEYS.contains(&"CITRATE_BROWSER_OPEN_WEB"), "the manager passes it");
+    assert_eq!(
+        env["CITRATE_BROWSER_CHROMIUM"],
+        "/data/components/chromium/154/chrome"
+    );
+    assert!(
+        SIDECAR_ENV_KEYS.contains(&"CITRATE_BROWSER_OPEN_WEB"),
+        "the manager passes it"
+    );
     // Current updates: nothing extra, the sidecar's default (open) applies.
-    let env = env_map(&sidecar_env_managed(&on, Path::new("/d"), Some(managed), true, None));
+    let env = env_map(&sidecar_env_managed(
+        &on,
+        Path::new("/d"),
+        Some(managed),
+        true,
+        None,
+    ));
     assert!(!env.contains_key("CITRATE_BROWSER_OPEN_WEB"));
     // The rule follows the managed Chromium only: a system Chrome (no managed one installed,
     // every machine while the component key slot is empty) is not affected.
-    let env = env_map(&sidecar_env_managed(&on, Path::new("/d"), None, false, None));
+    let env = env_map(&sidecar_env_managed(
+        &on,
+        Path::new("/d"),
+        None,
+        false,
+        None,
+    ));
     assert!(!env.contains_key("CITRATE_BROWSER_OPEN_WEB"));
     // A relative path is never passed, and neither is the rule without it.
-    let env = env_map(&sidecar_env_managed(&on, Path::new("/d"), Some(Path::new("chrome")), false, None));
+    let env = env_map(&sidecar_env_managed(
+        &on,
+        Path::new("/d"),
+        Some(Path::new("chrome")),
+        false,
+        None,
+    ));
     assert!(!env.contains_key("CITRATE_BROWSER_OPEN_WEB"));
     // With the switch off, nothing at all.
-    assert!(sidecar_env_managed(&HermesWebSettings::default(), Path::new("/d"), Some(managed), false, None).is_empty());
+    assert!(sidecar_env_managed(
+        &HermesWebSettings::default(),
+        Path::new("/d"),
+        Some(managed),
+        false,
+        None
+    )
+    .is_empty());
 }
 
 #[test]
@@ -437,26 +494,48 @@ fn the_status_says_when_the_managed_browser_is_kept_off_the_open_web() {
     let st = status_managed(on.clone(), None, Some(Path::new("/c/chrome")), true, None);
     assert!(!st.notices.iter().any(off_web));
     let st = status_managed(on, None, None, false, None);
-    assert!(!st.notices.iter().any(off_web), "no managed Chromium: nothing is held back");
+    assert!(
+        !st.notices.iter().any(off_web),
+        "no managed Chromium: nothing is held back"
+    );
 }
 
 #[test]
 fn the_installed_searxng_component_is_used_only_with_search_on_and_no_path_of_the_members() {
     let managed = Path::new("/data/components/searxng/2026.10.4-ab/bin/searxng-run");
     // Search off (the default): an installed component changes nothing.
-    assert!(sidecar_env_managed(&HermesWebSettings::default(), Path::new("/d"), None, true, Some(managed)).is_empty());
+    assert!(sidecar_env_managed(
+        &HermesWebSettings::default(),
+        Path::new("/d"),
+        None,
+        true,
+        Some(managed)
+    )
+    .is_empty());
     let on = HermesWebSettings {
         search_enabled: true,
         ..HermesWebSettings::default()
     };
-    let env = env_map(&sidecar_env_managed(&on, Path::new("/d"), None, true, Some(managed)));
+    let env = env_map(&sidecar_env_managed(
+        &on,
+        Path::new("/d"),
+        None,
+        true,
+        Some(managed),
+    ));
     assert_eq!(env["CITRATE_HERMES_SEARCH"], "1");
     assert_eq!(env["CITRATE_HERMES_SEARXNG"], managed.to_string_lossy());
     // Not installed: search is on but reports "not installed", as before.
     let env = env_map(&sidecar_env_managed(&on, Path::new("/d"), None, true, None));
     assert!(!env.contains_key("CITRATE_HERMES_SEARXNG"));
     // A relative path is never passed.
-    let env = env_map(&sidecar_env_managed(&on, Path::new("/d"), None, true, Some(Path::new("bin/searxng-run"))));
+    let env = env_map(&sidecar_env_managed(
+        &on,
+        Path::new("/d"),
+        None,
+        true,
+        Some(Path::new("bin/searxng-run")),
+    ));
     assert!(!env.contains_key("CITRATE_HERMES_SEARXNG"));
     // The member's own SearXNG wins over the component.
     let mine = HermesWebSettings {
@@ -464,7 +543,13 @@ fn the_installed_searxng_component_is_used_only_with_search_on_and_no_path_of_th
         searxng_path: Some("/opt/searxng".into()),
         ..HermesWebSettings::default()
     };
-    let env = env_map(&sidecar_env_managed(&mine, Path::new("/d"), None, true, Some(managed)));
+    let env = env_map(&sidecar_env_managed(
+        &mine,
+        Path::new("/d"),
+        None,
+        true,
+        Some(managed),
+    ));
     assert_eq!(env["CITRATE_HERMES_SEARXNG"], "/opt/searxng");
 }
 
@@ -476,14 +561,20 @@ fn the_status_says_when_search_uses_the_installed_component() {
     };
     let st = status_managed(on.clone(), None, None, true, None);
     assert!(!st.searxng_found);
-    assert!(st.notices.iter().any(|n| n.contains("no SearXNG program was found")));
+    assert!(st
+        .notices
+        .iter()
+        .any(|n| n.contains("no SearXNG program was found")));
     let st = status_managed(on, None, None, true, Some(Path::new("/c/searxng-run")));
     assert!(st.searxng_found);
     assert!(st
         .notices
         .iter()
         .any(|n| n.contains("installed private search component")));
-    assert!(st.notices.iter().all(|n| !n.contains("no SearXNG program was found")));
+    assert!(st
+        .notices
+        .iter()
+        .all(|n| !n.contains("no SearXNG program was found")));
 }
 
 #[test]
@@ -522,6 +613,7 @@ fn the_file_env_source_finds_the_installed_searxng_component() {
     )
     .expect("state");
     let src = file_env_source(dir.clone(), Some(components.clone()));
+    save(&dir, &HermesWebSettings::default()).expect("save off");
     assert!(src().is_empty(), "search off: nothing is passed");
     save(
         &dir,
@@ -536,4 +628,233 @@ fn the_file_env_source_finds_the_installed_searxng_component() {
     assert_eq!(env["CITRATE_HERMES_SEARXNG"], exe.to_string_lossy());
     let _ = std::fs::remove_dir_all(dir);
     let _ = std::fs::remove_dir_all(components);
+}
+
+// ---- 0.6.4 (SEARCH-064): web search works with no setup
+
+#[test]
+fn a_first_run_has_web_search_on_and_everything_else_off() {
+    let f = HermesWebSettings::first_run();
+    assert!(f.search_enabled);
+    assert_eq!(
+        f,
+        HermesWebSettings {
+            search_enabled: true,
+            ..HermesWebSettings::default()
+        }
+    );
+    assert_eq!(
+        f.reader,
+        ReaderChoice::Local,
+        "no third-party reader by default"
+    );
+    assert!(!f.jev_enabled && !f.browser_enabled);
+}
+
+#[test]
+fn a_saved_off_stays_off() {
+    let dir = tmp("saved-off");
+    save(&dir, &HermesWebSettings::default()).expect("save");
+    assert!(!load(&dir).expect("load").search_enabled);
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[test]
+fn the_setup_status_file_reaches_hermes_only_with_the_managed_path() {
+    let on = HermesWebSettings::first_run();
+    let exe = Path::new("/c/searxng-local/0123456789ab/bin/searxng-run");
+    let status = Path::new("/c/searxng-local/status.json");
+    let env = env_map(&sidecar_env_full(
+        &on,
+        Path::new("/d"),
+        None,
+        true,
+        Some(exe),
+        Some(status),
+    ));
+    assert_eq!(env["CITRATE_HERMES_SEARXNG"], exe.to_string_lossy());
+    assert_eq!(
+        env["CITRATE_HERMES_SEARXNG_SETUP"],
+        status.to_string_lossy()
+    );
+    for k in env.keys() {
+        assert!(
+            SIDECAR_ENV_KEYS.contains(&k.as_str()),
+            "{k} is not on the allowlist"
+        );
+    }
+    // The member's own SearXNG wins, and no setup status goes with it.
+    let theirs = HermesWebSettings {
+        searxng_path: Some("/opt/searxng/bin/searxng-run".into()),
+        ..HermesWebSettings::first_run()
+    };
+    let env = env_map(&sidecar_env_full(
+        &theirs,
+        Path::new("/d"),
+        None,
+        true,
+        Some(exe),
+        Some(status),
+    ));
+    assert_eq!(
+        env["CITRATE_HERMES_SEARXNG"],
+        "/opt/searxng/bin/searxng-run"
+    );
+    assert!(!env.contains_key("CITRATE_HERMES_SEARXNG_SETUP"));
+    // Search off: nothing about SearXNG at all.
+    assert!(sidecar_env_full(
+        &HermesWebSettings::default(),
+        Path::new("/d"),
+        None,
+        true,
+        Some(exe),
+        Some(status)
+    )
+    .is_empty());
+}
+
+#[test]
+fn the_first_start_starts_setup_and_tells_hermes_where_search_will_be() {
+    let Some(platform) = citrate_components::platform::Platform::current() else {
+        return;
+    };
+    let dir = tmp("first-start");
+    let components = tmp("first-start-components");
+    let before = crate::searxng_setup::TEST_STARTS.load(std::sync::atomic::Ordering::SeqCst);
+    let env = env_map(&file_env_source(dir.clone(), Some(components.clone()))());
+    match crate::searxng_setup::plan_for(Some(platform)) {
+        Ok(plan) => {
+            let expected = components
+                .join("searxng-local")
+                .join(plan.dir_name())
+                .join(plan.entrypoint_rel());
+            assert_eq!(env["CITRATE_HERMES_SEARXNG"], expected.to_string_lossy());
+            assert_eq!(
+                env["CITRATE_HERMES_SEARXNG_SETUP"],
+                components
+                    .join("searxng-local")
+                    .join("status.json")
+                    .to_string_lossy()
+            );
+            assert!(
+                crate::searxng_setup::TEST_STARTS.load(std::sync::atomic::Ordering::SeqCst)
+                    > before,
+                "setup was started"
+            );
+        }
+        Err(_) => assert!(!env.contains_key("CITRATE_HERMES_SEARXNG")),
+    }
+    let _ = std::fs::remove_dir_all(dir);
+    let _ = std::fs::remove_dir_all(components);
+}
+
+#[test]
+fn the_status_says_search_is_being_set_up_instead_of_not_installed() {
+    use citrate_components::searxng_local::{SetupState, SetupStatus};
+    let installing = SetupStatus::new(
+        SetupState::Installing,
+        crate::searxng_setup::SETTING_UP,
+        1,
+        1,
+    );
+    let st = status_full(
+        HermesWebSettings::first_run(),
+        None,
+        None,
+        true,
+        None,
+        Some(installing.clone()),
+    );
+    assert!(!st.searxng_found);
+    assert!(
+        st.notices
+            .iter()
+            .any(|n| n.starts_with("Web search is being set up")),
+        "{:?}",
+        st.notices
+    );
+    assert!(
+        !st.notices.iter().any(|n| n.contains("not installed")),
+        "{:?}",
+        st.notices
+    );
+    assert_eq!(
+        st.searxng_setup.as_ref().map(|s| s.state),
+        Some(SetupState::Installing)
+    );
+    let failed = SetupStatus::new(SetupState::Failed, "Web search could not be set up yet: x. Core tries again in a minute, or press Retry in Settings, Web search.", 1, 1);
+    let st = status_full(
+        HermesWebSettings::first_run(),
+        None,
+        None,
+        true,
+        None,
+        Some(failed),
+    );
+    assert!(
+        st.notices.iter().any(|n| n.contains("press Retry")),
+        "{:?}",
+        st.notices
+    );
+    let json = serde_json::to_value(&st).expect("json");
+    assert_eq!(json["searxngSetup"]["state"], "failed");
+    // With the member's own SearXNG, the on-device setup is not shown.
+    let theirs = HermesWebSettings {
+        searxng_path: Some("/opt/s".into()),
+        ..HermesWebSettings::first_run()
+    };
+    assert!(
+        status_full(theirs, None, None, true, None, Some(installing))
+            .searxng_setup
+            .is_none()
+    );
+}
+
+// Lead decision 3 (2026-12-19): on a computer where Core cannot set SearXNG up (Windows until the
+// on-device workflow passes there), web search is off for a new member and hidden: Hermes is not
+// offered web_search unless the member names their own SearXNG or a signed component exists.
+#[test]
+fn where_core_cannot_set_searxng_up_web_search_is_off_and_hidden() {
+    use citrate_components::platform::Platform;
+    assert!(HermesWebSettings::first_run_for(Some(Platform::LinuxX64)).search_enabled);
+    assert!(HermesWebSettings::first_run_for(Some(Platform::MacosArm64)).search_enabled);
+    let win = HermesWebSettings::first_run_for(Some(Platform::WindowsX64));
+    assert!(!win.search_enabled);
+    assert_eq!(win, HermesWebSettings::default());
+
+    let on = HermesWebSettings {
+        search_enabled: true,
+        ..HermesWebSettings::default()
+    };
+    let why = search_hidden(&on, None, Some(Platform::WindowsX64)).expect("hidden on windows");
+    assert!(why.contains("Windows"), "{why}");
+    assert_eq!(search_hidden(&on, None, Some(Platform::LinuxX64)), None);
+    // A signed SearXNG component, or the member's own program, still works on Windows.
+    assert_eq!(
+        search_hidden(
+            &on,
+            Some(Path::new("C:/c/searxng-run.cmd")),
+            Some(Platform::WindowsX64)
+        ),
+        None
+    );
+    let mine = HermesWebSettings {
+        searxng_path: Some("C:/sx/searxng-run.exe".into()),
+        ..on.clone()
+    };
+    assert_eq!(search_hidden(&mine, None, Some(Platform::WindowsX64)), None);
+
+    // A saved "on" from before reaches Hermes as off while hidden, so no broken tool is offered.
+    let start = for_start(on.clone(), None, Some(Platform::WindowsX64));
+    assert!(!start.search_enabled);
+    let env = env_map(&sidecar_env(&start, Path::new("/d")));
+    assert!(!env.contains_key("CITRATE_HERMES_SEARCH"));
+    assert!(for_start(on.clone(), None, Some(Platform::LinuxX64)).search_enabled);
+    assert!(for_start(mine, None, Some(Platform::WindowsX64)).search_enabled);
+
+    // The status says why, for Settings and the Controls row.
+    let st = with_search_unavailable(status_with(on, None, None), why);
+    assert_eq!(st.search_unavailable.as_deref(), Some(why));
+    let json = serde_json::to_value(&st).expect("json");
+    assert_eq!(json["searchUnavailable"], why);
 }

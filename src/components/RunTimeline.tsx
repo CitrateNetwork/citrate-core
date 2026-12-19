@@ -17,7 +17,7 @@
 // =====================================================================
 import { useEffect, useRef, useState } from "react";
 import { Markdown } from "./Markdown";
-import { Unknown } from "../fl/primitives";
+import { Unknown, UNKNOWN_GLYPH } from "../fl/primitives";
 import { durationReason, formatDuration, receiptsOf, runSummary, stepLabel, STATE_WORD, type RunRecord, type RunStep } from "../agent/runTimeline";
 
 const RING: Record<RunStep["state"], string> = {
@@ -33,6 +33,10 @@ function StepRow({ st }: { st: RunStep }) {
   const filled = st.state === "done" || st.state === "refused" || st.state === "failed";
   const dur = formatDuration(st.durationMs);
   const why = durationReason(st);
+  // 0.6.4: a step that started and finished between two updates (a fast or refused tool call)
+  // ran normally; it only has no measured time. A plain dash with the reason as its tooltip, not
+  // a visible "unknown" label that reads like a fault.
+  const together = st.timing === "events" && st.state !== "stopped" && st.state !== "running";
   const durTitle = st.timing === "model" ? "model time, reported by the model server" : st.timing === "core" ? "timed by Citrate Core" : "time between the events as this app received them";
   const label = (
     <>
@@ -74,7 +78,7 @@ function StepRow({ st }: { st: RunStep }) {
         )}
       </span>
       <span className="mono" data-testid="run-step-duration" title={dur ? durTitle : why ?? undefined} style={{ fontSize: 10.5, color: "var(--tx-3)", whiteSpace: "nowrap" }}>
-        {dur ? dur : why ? <Unknown reason={why} /> : null}
+        {dur ? dur : together && why ? <span title={why} aria-label={"no duration: " + why}>{UNKNOWN_GLYPH}</span> : why ? <Unknown reason={why} /> : null}
       </span>
     </li>
   );

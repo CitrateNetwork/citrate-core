@@ -15,6 +15,8 @@
 //! - [`policy`]: the client side of the CVE SLA (stale and expired manifests).
 //! - [`bundle`]: the toolchain bundle definitions and the manifest the release step signs.
 //! - [`offer`]: the one-step install offer for the contract toolchain (L2-WP19).
+//! - [`searxng_local`]: private web search assembled on this computer from pinned upstream parts
+//!   (0.6.4, SEARCH-064).
 //!
 //! Rule 3: nothing here holds a private key or signs. Signing happens offline at the release
 //! ceremony with the minisign tool.
@@ -33,3 +35,4 @@ pub mod mcp_subregistry;
 pub mod offer;
 pub mod platform;
 pub mod policy;
+pub mod searxng_local;
