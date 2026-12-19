@@ -407,7 +407,9 @@ pub fn harness_policy(
 
 /// Codex's `CODEX_HOME/config.toml`: its HIC policy keys (`approval_policy`, `sandbox_mode`), its
 /// hosted web search tool off (Core's proxy carries function tools only and refuses a request
-/// that holds a hosted one), its analytics off (VET-AGT-2026-12-12-codex), and, with a route, the
+/// that holds a hosted one), its analytics off (VET-AGT-2026-12-12-codex), its plugins feature off
+/// (0.6.4: `[features] plugins = false` stops Codex 0.177.3 cloning its curated plugins repository
+/// into `CODEX_HOME/.tmp/plugins` at start-up; checked on build host 2), and, with a route, the
 /// Core proxy as its model provider (the route token named by `env_key`, never written).
 ///
 /// 0.6.3 (HERMES-CODEX): with a route on Core's local model, `context_window` is the running
@@ -439,6 +441,7 @@ fn codex_config(
     }
     out.push_str("web_search = \"disabled\"\n");
     out.push_str("\n[analytics]\nenabled = false\n");
+    out.push_str("\n[features]\nplugins = false\n");
     if let Some(r) = route {
         out.push_str(&format!(
             "\n[model_providers.citrate]\nname = \"Citrate Core\"\nbase_url = {}\nenv_key = \"{ROUTE_TOKEN_ENV}\"\nwire_api = \"responses\"\n",
