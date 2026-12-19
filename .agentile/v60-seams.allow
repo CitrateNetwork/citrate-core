@@ -738,6 +738,35 @@ pr-1758 src/surfaces/groups/groups.css
 pr-1758 src/surfaces/groupsHonesty.test.tsx
 pr-1758 src/surfaces/journalChatFollow.test.tsx
 pr-1758 docs/adr/ADR-2026-12-14-chat-newest-at-bottom-test-renames.md
+# pr-1928 (0.6.4, lane UX-DECLUTTER-064, owner ask 2026-12-18): one "⋯" chat menu, a Simple/Advanced
+# chat view (slice l4.chatView), one browser chip, sync chip and setup pill in the account menu, HIC pill removed.
+pr-1928 ci/characterization.d/l4.json
+pr-1928 docs/adr/ADR-2026-12-18-header-declutter-hic-pill-removed.md
+pr-1928 src/agent/hicRuntimeProfileSignoff.test.tsx
+pr-1928 src/agent/hicRuntimeProfileSignoff.tsx
+pr-1928 src/agent/sessions/AgentSessionPane.tsx
+pr-1928 src/agent/sessions/sessionsModel.ts
+pr-1928 src/agent/sessions/sessionsRuntime.test.ts
+pr-1928 src/agent/sessions/sessionsRuntime.ts
+pr-1928 src/components/AgentChat.tsx
+pr-1928 src/components/BrowserControls.test.tsx
+pr-1928 src/components/BrowserControls.tsx
+pr-1928 src/components/ChatHeaderMenu.tsx
+pr-1928 src/components/RunTimeline.tsx
+pr-1928 src/components/agentChat.a11y.test.tsx
+pr-1928 src/components/agentChatActions.test.tsx
+pr-1928 src/components/agentChatCharacterize.test.tsx
+pr-1928 src/components/chatHeaderMenu.test.tsx
+pr-1928 src/components/chatView.test.tsx
+pr-1928 src/components/chatView.ts
+pr-1928 src/components/hermesChatBoard.test.tsx
+pr-1928 src/shell/AccountMenu.test.tsx
+pr-1928 src/shell/AccountMenu.tsx
+pr-1928 src/shell/ShellHeader.test.tsx
+pr-1928 src/shell/ShellHeader.tsx
+pr-1928 src/shell/ShellHeaderHicPill.test.tsx
+pr-1928 src/shell/ShellHeaderHicPill.tsx
+pr-1928 src/shell/session/sensitiveData.ts
 
 # L0-WP09i (LASTWORK-REVIEW F-22, SCOPE-INVENTORY F-17; replaces #1408): the release/flags.json rows
 # HERMES_ACP_PARITY (L1, sign-off required), MARKETPLACE_INSTALL (L6-WP10) and WEBHOOKS (L6-WP17d)
