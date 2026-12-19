@@ -134,6 +134,23 @@ export function activityLine(ev: TurnActivityEvent): string | null {
   }
 }
 
+/** Whether an activity event's line only narrates a routine step, hidden in the chat's Simple view
+ *  (0.6.4). A refused or failed tool, a declined or unrecorded approval and a notice always show. */
+export function activityRoutine(ev: TurnActivityEvent): boolean {
+  switch (ev.kind) {
+    case "tool_start":
+      return ev.host !== "refused";
+    case "plan":
+      return true;
+    case "tool_output":
+      return ev.status !== "failed";
+    case "approval":
+      return ev.state === "pending" || ev.state === "approved";
+    default:
+      return false;
+  }
+}
+
 /**
  * Open a session with `row` (a row of core's agent_runtimes_list) and show it. Returns its id, or
  * the reason it was not opened: the bound, a harness core does not run in this build, or Hermes
@@ -200,10 +217,10 @@ export async function sendInSession(id: string, text: string): Promise<boolean> 
   patch(id, (x) => ({ ...x, working: true, error: null, msgs: x.msgs.concat(sent) }));
   const reply = (f: (m: SessionMsg) => SessionMsg) => patch(id, (x) => ({ ...x, msgs: x.msgs.map((m) => (m.id === replyId ? f(m) : m)) }));
   /** Activity lines read in order: each goes above the reply still being written. */
-  const line = (t: string) =>
+  const line = (t: string, routine: boolean) =>
     patch(id, (x) => {
       const at = x.msgs.findIndex((m) => m.id === replyId);
-      const row: SessionMsg = { id: `m${++msgSeq}`, role: "activity", text: t };
+      const row: SessionMsg = { id: `m${++msgSeq}`, role: "activity", text: t, ...(routine ? { routine: true } : {}) };
       return { ...x, msgs: at < 0 ? x.msgs.concat([row]) : [...x.msgs.slice(0, at), row, ...x.msgs.slice(at)] };
     });
   const onAgentPermission = async (ask: AgentPermissionAsk): Promise<boolean> => {
@@ -236,7 +253,7 @@ export async function sendInSession(id: string, text: string): Promise<boolean> 
         onToolCall: async () => "declined: this session has no chat tools",
         onActivity: (ev) => {
           const t = activityLine(ev);
-          if (t) line(t);
+          if (t) line(t, activityRoutine(ev));
         },
         onAgentPermission,
       },

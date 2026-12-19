@@ -7,6 +7,7 @@ import { AcpReplay } from "./fixtures/acpSessionReplay";
 import { MAIN_SESSION_ID, MAX_AGENT_SESSIONS, SESSION_BOUND_REASON, statusOf } from "./sessionsModel";
 import {
   activityLine,
+  activityRoutine,
   agentSessions,
   closeAgentSession,
   closeAllAgentSessions,
@@ -374,5 +375,20 @@ describe("agent sessions runtime (A-04)", () => {
     expect(activityLine({ kind: "approval", callId: "c", tool: "edit", state: "approved" })).toBe("You approved: edit");
     expect(activityLine({ kind: "plan", steps: [] })).toBeNull();
     expect(activityLine({ kind: "page", at: 1 })).toBeNull();
+  });
+
+  // 0.6.4 (UX-DECLUTTER-064): the chat's Simple view hides routine rows only; anything that went
+  // wrong, was refused or is a notice is never routine.
+  it("marks only routine activity as routine: failures, refusals and notices always show", () => {
+    expect(activityRoutine({ kind: "tool_start", callId: "c", tool: "read file", host: "sidecar" })).toBe(true);
+    expect(activityRoutine({ kind: "tool_start", callId: "c", tool: "shell", host: "refused" })).toBe(false);
+    expect(activityRoutine({ kind: "tool_output", callId: "c", tool: "read file", status: "ok", content: "" })).toBe(true);
+    expect(activityRoutine({ kind: "tool_output", callId: "c", tool: "read file", status: "failed", content: "" })).toBe(false);
+    expect(activityRoutine({ kind: "approval", callId: "c", tool: "edit", state: "pending" })).toBe(true);
+    expect(activityRoutine({ kind: "approval", callId: "c", tool: "edit", state: "approved" })).toBe(true);
+    expect(activityRoutine({ kind: "approval", callId: "c", tool: "edit", state: "declined" })).toBe(false);
+    expect(activityRoutine({ kind: "approval", callId: "c", tool: "edit", state: "failed" })).toBe(false);
+    expect(activityRoutine({ kind: "plan", steps: ["a"] })).toBe(true);
+    expect(activityRoutine({ kind: "notice", text: "The agent restarted." })).toBe(false);
   });
 });
