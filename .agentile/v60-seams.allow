@@ -813,6 +813,15 @@ pr-1816 src-tauri/src/model_proxy_responses_tests.rs
 pr-1816 src-tauri/src/serve.rs
 pr-1816 src-tauri/src/serve_tests.rs
 
+# pr-1930 (0.6.4 prep, lane PINS-063): acceptance pins move to the live 0.6.3 ("to" = 0.6.3,
+# "from" = 0.6.2, sigs/v0.6.3/ = the live feed's updater signatures). No app code, no test change,
+# no workflow change (the Windows update-in-place bump is its own L0 PR).
+pr-1930 scripts/ci/linux-native-acceptance/pins.txt
+pr-1930 scripts/ci/linux-native-acceptance/sigs/v0.6.3/Citrate-Core-linux-aarch64.AppImage.minisig
+pr-1930 scripts/ci/linux-native-acceptance/sigs/v0.6.3/Citrate-Core-linux-aarch64.deb.minisig
+pr-1930 scripts/ci/linux-native-acceptance/sigs/v0.6.3/Citrate-Core-linux-x86_64.AppImage.minisig
+pr-1930 scripts/ci/linux-native-acceptance/sigs/v0.6.3/Citrate-Core-linux-x86_64.deb.minisig
+
 # pr-1845 (0.6.2, test-only): the ACP host tests locate acp-test-agent where cargo built it, in any
 # build-dir layout. One test file, no production code.
 pr-1845 src-tauri/src/agent_runtime_ipc_tests.rs
