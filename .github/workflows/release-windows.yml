@@ -727,11 +727,11 @@ jobs:
           done
           exit $fail
 
-  # core #777 (the installer half): the PUBLISHED 0.6.2 installer, installed and running, is updated
+  # core #777 (the installer half): the PUBLISHED 0.6.3 installer, installed and running, is updated
   # in place by this run's installer exactly as tauri-plugin-updater hands over on Windows
   # (scripts/ci/windows-update-over.ps1). The feed fetch and signature check are not in scope here.
   update:
-    name: update in place from 0.6.2 (${{ matrix.image }})
+    name: update in place from 0.6.3 (${{ matrix.image }})
     needs: [plan, bundle, network]
     if: ${{ !cancelled() && needs.network.result == 'success' && (needs.bundle.result == 'success' || (needs.bundle.result == 'skipped' && needs.plan.outputs.reuse_bundle != '')) && (github.event_name == 'push' || inputs.smoke) }}
     runs-on: ${{ matrix.image }}
@@ -744,9 +744,9 @@ jobs:
       matrix:
         image: [windows-2022, windows-2025]
     env:
-      # The live 0.6.2 updater copy (latest.json windows-x86_64) and its published sha256.
-      OLD_URL: https://citrate-cdn.nyc3.cdn.digitaloceanspaces.com/downloads/updater/v0.6.2/Citrate-Core-windows-x86_64-setup.exe
-      OLD_SHA256: 991c14d82cd37a16c24b1781ee6fb845259a8faad0db4f8678a014abc1b1f8b7
+      # The live 0.6.3 updater copy (latest.json windows-x86_64) and its published sha256.
+      OLD_URL: https://citrate-cdn.nyc3.cdn.digitaloceanspaces.com/downloads/updater/v0.6.3/Citrate-Core-windows-x86_64-setup.exe
+      OLD_SHA256: deda7fa725a3dcd22c79358ef7bc8849b92800725d0238754df124906036ff40
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
@@ -760,14 +760,14 @@ jobs:
           path: ${{ runner.temp }}/pkg
           run-id: ${{ needs.plan.outputs.reuse_bundle || github.run_id }}
           github-token: ${{ secrets.GITHUB_TOKEN }}
-      - name: Fetch the published 0.6.2 installer
+      - name: Fetch the published 0.6.3 installer
         shell: bash
         run: |
           set -euo pipefail
           D="$(cygpath -u "$RUNNER_TEMP")/old"; mkdir -p "$D"
           curl -fsSL --retry 3 -o "$D/Citrate-Core-windows-x86_64-setup.exe" "$OLD_URL"
           echo "$OLD_SHA256  $D/Citrate-Core-windows-x86_64-setup.exe" | sha256sum -c -
-      - name: Update 0.6.2 in place with this run's installer
+      - name: Update 0.6.3 in place with this run's installer
         shell: pwsh
         run: |
           $pkg = Join-Path $env:RUNNER_TEMP 'pkg'
