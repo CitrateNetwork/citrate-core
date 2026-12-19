@@ -4,10 +4,15 @@
 # long-running processes, then checks that only this installation's own sidecars are stopped:
 #
 #   stopped:  <install>\hermes.exe, <install>\citrate.exe          (exact listed paths)
+#             <install>\llama\llama-server.exe,
+#             <install>\llama\llama-server-haswell.exe              (directly in a listed folder)
 #   left:     <decoy>\hermes.exe                                    (same name, other folder)
 #             <install>\sub\hermes.exe                              (inside, but not exact)
 #             <install>-other\hermes.exe                            (prefix of the install path)
 #             <install>\unlisted.exe                                (in the folder, not a sidecar)
+#             <install>\llama\sub\llama-server.exe                 (below a listed folder)
+#             <install>\llama-other\llama-server.exe               (prefix of a listed folder)
+#             <decoy>\llama\llama-server-haswell.exe               (a listed folder name elsewhere)
 #
 # Twice: calling stop-own-sidecars.ps1 directly, and through the NSIS hook compiled into
 # hook-harness.nsi (when -MakeNsis is given). Then (#305) the hook built with a stop script that
@@ -26,13 +31,18 @@ $script = Join-Path (Split-Path -Parent $here) 'stop-own-sidecars.ps1'
 $hooks = Join-Path (Split-Path -Parent $here) 'installer-hooks.nsh'
 $harnessSrc = Join-Path $here 'hook-harness.nsi'
 $names = 'citrate,node-agent,mem-mcp,llama-server,ipfs,comms-member-daemon,cluster-daemon,hermes'
+$dirs = 'llama'
 
 $base = Join-Path ([System.IO.Path]::GetTempPath()) ("citrate-s07-" + [guid]::NewGuid().ToString('N'))
 $install = Join-Path $base 'Citrate Core'
 $decoy = Join-Path $base 'Somewhere Else'
 $nested = Join-Path $install 'sub'
 $sibling = Join-Path $base 'Citrate Core-other'
-foreach ($d in @($install, $decoy, $nested, $sibling)) { New-Item -ItemType Directory -Path $d | Out-Null }
+$llama = Join-Path $install 'llama'
+$llamaNested = Join-Path $llama 'sub'
+$llamaSibling = Join-Path $install 'llama-other'
+$decoyLlama = Join-Path $decoy 'llama'
+foreach ($d in @($install, $decoy, $nested, $sibling, $llama, $llamaNested, $llamaSibling, $decoyLlama)) { New-Item -ItemType Directory -Path $d | Out-Null }
 
 $failures = New-Object 'System.Collections.Generic.List[string]'
 $started = New-Object 'System.Collections.Generic.List[int]'
@@ -56,6 +66,11 @@ $layout = [ordered]@{
     nested       = Join-Path $nested 'hermes.exe'
     sibling      = Join-Path $sibling 'hermes.exe'
     unlisted     = Join-Path $install 'unlisted.exe'
+    own_llama    = Join-Path $llama 'llama-server.exe'
+    own_haswell  = Join-Path $llama 'llama-server-haswell.exe'
+    llama_nested = Join-Path $llamaNested 'llama-server.exe'
+    llama_sibling = Join-Path $llamaSibling 'llama-server.exe'
+    decoy_llama  = Join-Path $decoyLlama 'llama-server-haswell.exe'
 }
 foreach ($p in $layout.Values) { Copy-Item $sleeper $p }
 
@@ -87,6 +102,11 @@ function Assert-Outcome($Pids, [string]$Via) {
     Check (Is-Alive $Pids.nested) "$Via leaves <install>\sub\hermes.exe running"
     Check (Is-Alive $Pids.sibling) "$Via leaves <install>-other\hermes.exe running"
     Check (Is-Alive $Pids.unlisted) "$Via leaves a non-sidecar exe in the install folder running"
+    Check (-not (Is-Alive $Pids.own_llama)) "$Via stops <install>\llama\llama-server.exe"
+    Check (-not (Is-Alive $Pids.own_haswell)) "$Via stops <install>\llama\llama-server-haswell.exe"
+    Check (Is-Alive $Pids.llama_nested) "$Via leaves <install>\llama\sub\llama-server.exe running"
+    Check (Is-Alive $Pids.llama_sibling) "$Via leaves <install>\llama-other\llama-server.exe running"
+    Check (Is-Alive $Pids.decoy_llama) "$Via leaves llama\llama-server-haswell.exe in another folder running"
 }
 
 function Invoke-Script([string[]]$ScriptArgs) {
@@ -102,7 +122,7 @@ function Invoke-Script([string[]]$ScriptArgs) {
 try {
     # 1. Direct call.
     $pids = Start-All
-    $code = Invoke-Script @('-InstallDir', $install, '-Names', $names, '-GraceSeconds', '1')
+    $code = Invoke-Script @('-InstallDir', $install, '-Names', $names, '-Dirs', $dirs, '-GraceSeconds', '1')
     Check ($code -eq 0) "script exits 0 when every own sidecar is gone (got $code)"
     Assert-Outcome $pids 'script'
     Stop-All
@@ -111,7 +131,7 @@ try {
     $pids = Start-All
     # Two backslashes: the argument is quoted (it has a space), and a single trailing backslash
     # would escape the closing quote in Windows argv parsing. The script then sees exactly one.
-    $code = Invoke-Script @('-InstallDir', ($install.ToUpperInvariant() + '\\'), '-Names', $names, '-GraceSeconds', '1')
+    $code = Invoke-Script @('-InstallDir', ($install.ToUpperInvariant() + '\\'), '-Names', $names, '-Dirs', $dirs.ToUpperInvariant(), '-GraceSeconds', '1')
     Check ($code -eq 0) "script accepts a trailing separator and other case (got $code)"
     Assert-Outcome $pids 'script (case, trailing \)'
     Stop-All
@@ -129,6 +149,24 @@ try {
     $code = Invoke-Script @('-InstallDir', $install, '-Names', 'hermes,..\Somewhere Else\hermes')
     Check ($code -eq 2) "script refuses a name with a path in it (got $code)"
     Check (Is-Alive $pids.own_hermes) 'a refused call signals nothing'
+    Stop-All
+
+    # 4b. So is a folder that is not a plain folder name (a path, a parent step, a wildcard).
+    foreach ($bad in @('llama\sub', '..\Somewhere Else\llama', 'lla*')) {
+        $pids = Start-All
+        $code = Invoke-Script @('-InstallDir', $install, '-Names', $names, '-Dirs', "llama,$bad")
+        Check ($code -eq 2) "script refuses the folder '$bad' (got $code)"
+        Check ((Is-Alive $pids.own_hermes) -and (Is-Alive $pids.own_haswell)) "a refused folder '$bad' signals nothing"
+        Stop-All
+    }
+
+    # 4c. Without -Dirs only the exact names are stopped: the llama folder's tiers keep running
+    # (what the 0.6.3 installer did; the hook now always passes its folders).
+    $pids = Start-All
+    $code = Invoke-Script @('-InstallDir', $install, '-Names', $names, '-GraceSeconds', '1')
+    Check ($code -eq 0) "script without folders exits 0 (got $code)"
+    Check (-not (Is-Alive $pids.own_hermes)) 'script without folders still stops <install>\hermes.exe'
+    Check ((Is-Alive $pids.own_llama) -and (Is-Alive $pids.own_haswell)) 'script without folders leaves <install>\llama\* running'
     Stop-All
 
     # 5. Through the NSIS hook, compiled into a minimal installer.

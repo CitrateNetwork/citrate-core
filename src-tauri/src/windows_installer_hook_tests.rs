@@ -69,6 +69,65 @@ fn the_hook_stops_exactly_the_sidecars_the_windows_bundle_ships() {
     }
 }
 
+/// The sidecar folders the hook passes to the stop script.
+fn hook_sidecar_dirs() -> Vec<String> {
+    let line = HOOKS
+        .lines()
+        .find(|l| l.starts_with("!define CITRATE_SIDECAR_DIRS "))
+        .expect("installer-hooks.nsh defines CITRATE_SIDECAR_DIRS");
+    let quoted = line
+        .split('"')
+        .nth(1)
+        .expect("CITRATE_SIDECAR_DIRS is a quoted list");
+    quoted.split(',').map(|s| s.trim().to_string()).collect()
+}
+
+#[test]
+fn the_hook_also_stops_the_llama_tiers_the_windows_bundle_ships_in_a_folder() {
+    // 0.6.4 RC (release-windows 50509669040): 0.6.3 runs llama\llama-server-haswell.exe, which no
+    // CITRATE_SIDECARS name covers, and the update in place from 0.6.3 did not finish.
+    let conf = windows_conf();
+    let resources: Vec<&str> = conf["bundle"]["resources"]
+        .as_array()
+        .expect("resources")
+        .iter()
+        .map(|v| v.as_str().expect("resources entries are strings"))
+        .collect();
+    let dirs = hook_sidecar_dirs();
+    assert!(
+        dirs.iter().any(|d| d == "llama"),
+        "the llama-server tier folder is a sidecar folder: {dirs:?}"
+    );
+    for d in &dirs {
+        assert!(
+            !d.is_empty()
+                && d.chars()
+                    .all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.'))
+                && !d.contains(".."),
+            "a plain folder name: {d:?}"
+        );
+        // Bundled as a flat resources folder, so its executables sit directly in <install>\<d>.
+        let flat = format!("{d}/*");
+        assert!(
+            resources.contains(&flat.as_str()),
+            "{d} is a non-recursive bundle.resources folder ({flat})"
+        );
+    }
+    assert!(HOOKS.contains("-Dirs \"${CITRATE_SIDECAR_DIRS}\""));
+    // The folder rule is exact parent-folder equality, never a prefix or a recursive match.
+    assert!(STOP_SCRIPT.contains("[string]$Dirs = ''"));
+    assert!(STOP_SCRIPT.contains("[void]$dirTargets.Add([System.IO.Path]::Combine($root, $dir))"));
+    assert!(STOP_SCRIPT.contains("$parent = [System.IO.Path]::GetDirectoryName($Full)"));
+    assert!(STOP_SCRIPT.contains("$dirTargets.Contains($parent)"));
+    let lower = STOP_SCRIPT.to_ascii_lowercase();
+    for banned in ["startswith(", "-like ", "-recurse", "executablepath like"] {
+        assert!(
+            !lower.contains(banned),
+            "stop script must not match by {banned:?}"
+        );
+    }
+}
+
 #[test]
 fn the_stop_step_matches_exact_paths_and_never_bare_names() {
     let lower = STOP_SCRIPT.to_ascii_lowercase();
@@ -87,7 +146,8 @@ fn the_stop_step_matches_exact_paths_and_never_bare_names() {
     }
     // The decision is exact full-path equality against <InstallDir>\<name>.exe.
     assert!(STOP_SCRIPT.contains("[System.IO.Path]::Combine($root, \"$name.exe\")"));
-    assert!(STOP_SCRIPT.contains("$targets.Contains($full)"));
+    assert!(STOP_SCRIPT.contains("$targets.Contains($Full)"));
+    assert!(STOP_SCRIPT.contains("if (Test-Own $full)"));
     assert!(STOP_SCRIPT.contains("OrdinalIgnoreCase"));
     // Graceful step first, then terminate, each by pid.
     let graceful = STOP_SCRIPT

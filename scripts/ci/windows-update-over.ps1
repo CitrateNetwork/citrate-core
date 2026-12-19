@@ -117,6 +117,11 @@ try {
   $done = $inst.WaitForExit($InstallTimeout * 1000)
   $Facts.updateSeconds = [int]((Get-Date) - $t0).TotalSeconds
   Check 'installer finishes' ($done -and $inst.ExitCode -eq 0) "exited: $done; code $(if ($done) { $inst.ExitCode }); $($Facts.updateSeconds)s"
+  # Evidence only (no check): what runs from the install dir at this point. After a hang it
+  # names what was still running, the likely holder of a locked file (0.6.4 rc.1 did not record it);
+  # after a pass it may list the app the installer restarted (/R) and its sidecars.
+  $Facts.runningAfterInstaller = @(Under $InstallDir | ForEach-Object { "$($_.ExecutablePath.Substring($InstallDir.Length).TrimStart('\')) $($_.ProcessId)" })
+  Say "running from the install dir after the installer: $(if ($Facts.runningAfterInstaller) { $Facts.runningAfterInstaller -join ', ' } else { 'none' })"
 
   # ── 4. the result ────────────────────────────────────────────────────────────────────────────
   $e2 = Entry
