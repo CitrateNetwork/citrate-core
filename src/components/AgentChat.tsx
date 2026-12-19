@@ -46,6 +46,8 @@ import { useAuthority } from "../fl/authority";
 import { HicBadge } from "../fl/primitives";
 import { startRuntime } from "../shell/slices/agent";
 import { isMacPlatform } from "../shell/layoutShortcuts";
+import { ChatHeaderMenu, ChatMenuItem } from "./ChatHeaderMenu";
+import { setChatView, useChatView } from "./chatView";
 
 /** FL design board 01: the new-chat starters. Each names what Hermes really does with it. Never
  *  "earn" (owner Q7): the GPU starter is about rounds and the member's terms. */
@@ -60,6 +62,8 @@ export const STARTERS: { t: string; d: string }[] = [
 // backend answers (local llama-server or the gateway), amber for the built-in demo. The label text
 // comes straight from the active provider — honest about what actually replies (Rule 1).
 const DOT_FOR_KIND: Record<string, string> = { local: "#37d67a", real: "#37d67a", demo: "#ffbd10" };
+/** The header's small pill buttons. */
+const CHIP: React.CSSProperties = { fontSize: 10, letterSpacing: ".06em", textTransform: "uppercase", color: "var(--tx-2)", background: "transparent", border: "1px solid var(--line-1)", borderRadius: 999, padding: "3px 9px", cursor: "pointer" };
 
 /** Renders `render()` as its own component, so a throw inside it reaches the MessageBoundary
  *  around it (L4-WP19), not the whole pane. */
@@ -149,6 +153,9 @@ export function turnModelOf(msgs: readonly ChatMsg[], i: number): string | undef
 export function AgentChat({ store, s, identitySlot, hicSlot }: { store: Store; s: AppState } & AgentChatSlots) {
   const models = modelsSlice.use();
   const undo = agentUndo.use();
+  // 0.6.4: Simple (the default) hides each reply's supporting detail; Advanced shows it all.
+  const view = useChatView();
+  const advanced = view === "advanced";
   // HUP-S2.3: sign-in requests from the managed browser go to core by id (stable handler).
   const signInHandler = useCallback((id: string) => void store.handleWebSignIn(id), [store]);
   // SCL-S7.5a: a message held for the local model shows its question instead of a spinner.
@@ -488,15 +495,16 @@ export function AgentChat({ store, s, identitySlot, hicSlot }: { store: Store; s
       data-testid="agent-chat"
       style={{ display: "flex", flexDirection: "column", minHeight: 0, overflow: "hidden", flex: "none", height: paneHeight }}
     >
-      <div style={{ display: "flex", alignItems: "center", flexWrap: "wrap", gap: 10, rowGap: 6, padding: "12px 16px", borderBottom: "1px solid var(--line-1)", flexShrink: 0 }}>
-        <span style={{ fontSize: 14, fontWeight: 500 }}>Agent</span>
-        {identitySlot && <span data-testid="chat-identity-slot" style={{ display: "inline-flex" }}>{identitySlot}</span>}
-        {hicSlot && <span data-testid="chat-hic-slot" style={{ display: "inline-flex" }}>{hicSlot}</span>}
+      {/* 0.6.4 (UX-DECLUTTER-064, owner: the header crowds the chat): the header keeps the agent
+          chip, the model chip, New chat, the local model's progress only while it downloads, and
+          one "⋯" menu (ChatHeaderMenu) for everything else. */}
+      <div data-testid="chat-header" style={{ display: "flex", alignItems: "center", flexWrap: "wrap", gap: 10, rowGap: 6, padding: "10px 16px", borderBottom: "1px solid var(--line-1)", flexShrink: 0 }}>
+        {identitySlot ? (
+          <span data-testid="chat-identity-slot" style={{ display: "inline-flex" }}>{identitySlot}</span>
+        ) : (
+          <span style={{ fontSize: 14, fontWeight: 500 }}>Agent</span>
+        )}
         <span style={{ flex: 1 }}></span>
-        <span className="mono" style={{ fontSize: 10, letterSpacing: ".08em", color: "var(--tx-3)", display: "inline-flex", alignItems: "center", gap: 6 }}>
-          <span style={{ width: 6, height: 6, borderRadius: 999, background: DOT_FOR_KIND[s.chatProviderKind] ?? "#ffbd10" }}></span>
-          {s.chatProviderLabel}
-        </span>
         {modelDownloading && (
           <span className="mono" style={{ fontSize: 10, letterSpacing: ".08em", color: "var(--accent-text)", display: "inline-flex", alignItems: "center", gap: 5 }} data-testid="dash-model-dl">
             <span style={{ width: 6, height: 6, borderRadius: 999, background: "var(--accent)" }}></span>
@@ -509,74 +517,6 @@ export function AgentChat({ store, s, identitySlot, hicSlot }: { store: Store; s
                   : `local model · ${modelPct}%`}
           </span>
         )}
-        <button
-          type="button"
-          className="mono"
-          data-testid="open-command-bar"
-          aria-haspopup="dialog"
-          aria-expanded={barOpen}
-          aria-keyshortcuts={isMacPlatform() ? "Meta+K" : "Control+K"}
-          onClick={() => setBarOpen(true)}
-          title="Commands for this chat"
-          style={{ fontSize: 10, letterSpacing: ".06em", textTransform: "uppercase", color: "var(--tx-2)", background: "transparent", border: "1px solid var(--line-1)", borderRadius: 999, padding: "3px 9px", cursor: "pointer" }}
-        >
-          {isMacPlatform() ? "⌘K" : "Ctrl K"}
-        </button>
-        <button
-          type="button"
-          className="mono"
-          data-testid="open-context"
-          aria-expanded={contextOpen}
-          aria-controls="hermes-context"
-          onClick={() => {
-            setContextOpen((v) => !v);
-            setHistoryOpen(false);
-            setPickerOpen(false);
-          }}
-          title="What Hermes can see in this chat"
-          style={{ fontSize: 10, letterSpacing: ".06em", textTransform: "uppercase", color: "var(--tx-2)", background: contextOpen ? "var(--srf-2)" : "transparent", border: "1px solid var(--line-1)", borderRadius: 999, padding: "3px 9px", cursor: "pointer" }}
-        >
-          Can see
-        </button>
-        {/* 0.5.4: the way back to earlier conversations and projects, and a fresh conversation. */}
-        <button
-          type="button"
-          className="mono"
-          data-testid="open-chat-history"
-          aria-expanded={historyOpen}
-          aria-controls="chat-history"
-          onClick={() => {
-            setHistoryOpen((v) => !v);
-            setPickerOpen(false);
-          }}
-          title="Earlier conversations and projects on this device"
-          style={{ fontSize: 10, letterSpacing: ".06em", textTransform: "uppercase", color: "var(--tx-2)", background: historyOpen ? "var(--srf-2)" : "transparent", border: "1px solid var(--line-1)", borderRadius: 999, padding: "3px 9px", cursor: "pointer" }}
-        >
-          History
-        </button>
-        <button
-          type="button"
-          className="mono"
-          data-testid="new-chat"
-          disabled={chatBusy}
-          onClick={() => {
-            if (store.newChat()) setHistoryOpen(false);
-          }}
-          title="Start a new conversation (this one stays in History)"
-          style={{ fontSize: 10, letterSpacing: ".06em", textTransform: "uppercase", color: "var(--tx-2)", background: "transparent", border: "1px solid var(--line-1)", borderRadius: 999, padding: "3px 9px", cursor: chatBusy ? "not-allowed" : "pointer" }}
-        >
-          New chat
-        </button>
-        {/* HUP-S7.6: the Activity monitor pop-out ("why am I waiting", Stop). */}
-        <button
-          className="mono"
-          data-testid="open-activity-monitor"
-          onClick={() => void openPopout("monitor")}
-          title="Open the Activity monitor in its own window"
-          style={{ fontSize: 10, letterSpacing: ".06em", textTransform: "uppercase", color: "var(--tx-2)", background: "transparent", border: "1px solid var(--line-1)", borderRadius: 999, padding: "3px 9px", cursor: "pointer" }}
-        >
-          Monitor
-        </button>
         <button
           className="mono"
           data-testid="model-chip"
@@ -591,6 +531,111 @@ export function AgentChat({ store, s, identitySlot, hicSlot }: { store: Store; s
           {activeModel.label}
           <span aria-hidden style={{ color: "var(--tx-3)" }}>{pickerOpen ? "▴" : "▾"}</span>
         </button>
+        {/* 0.5.4: a fresh conversation (this one stays in History). */}
+        <button
+          type="button"
+          className="mono"
+          data-testid="new-chat"
+          disabled={chatBusy}
+          onClick={() => {
+            if (store.newChat()) setHistoryOpen(false);
+          }}
+          title="Start a new conversation (this one stays in History)"
+          style={{ ...CHIP, cursor: chatBusy ? "not-allowed" : "pointer" }}
+        >
+          New chat
+        </button>
+        <ChatHeaderMenu label="Chat options">
+          {(close) => (
+            <>
+              <ChatMenuItem
+                data-testid="open-command-bar"
+                aria-haspopup="dialog"
+                aria-expanded={barOpen}
+                aria-keyshortcuts={isMacPlatform() ? "Meta+K" : "Control+K"}
+                hint={isMacPlatform() ? "⌘K" : "Ctrl K"}
+                title="Commands for this chat"
+                onClick={() => {
+                  close(true);
+                  setBarOpen(true);
+                }}
+              >
+                Commands
+              </ChatMenuItem>
+              <ChatMenuItem
+                data-testid="open-context"
+                aria-expanded={contextOpen}
+                aria-controls="hermes-context"
+                title="What Hermes can see in this chat"
+                onClick={() => {
+                  close(true);
+                  setContextOpen((v) => !v);
+                  setHistoryOpen(false);
+                  setPickerOpen(false);
+                }}
+              >
+                Can see
+              </ChatMenuItem>
+              {/* 0.5.4: the way back to earlier conversations and projects. */}
+              <ChatMenuItem
+                data-testid="open-chat-history"
+                aria-expanded={historyOpen}
+                aria-controls="chat-history"
+                title="Earlier conversations and projects on this device"
+                onClick={() => {
+                  close(true);
+                  setHistoryOpen((v) => !v);
+                  setPickerOpen(false);
+                }}
+              >
+                History
+              </ChatMenuItem>
+              {/* HUP-S7.6: the Activity monitor pop-out ("why am I waiting", Stop). */}
+              <ChatMenuItem
+                data-testid="open-activity-monitor"
+                title="Open the Activity monitor in its own window"
+                onClick={() => {
+                  close(true);
+                  void openPopout("monitor");
+                }}
+              >
+                Monitor
+              </ChatMenuItem>
+              <div style={{ borderTop: "1px solid var(--line-1)", margin: "2px 0" }}></div>
+              {/* What actually answers: the live provider's own label (Rule 1). */}
+              <span data-testid="chat-provider" className="mono" style={{ fontSize: 10, letterSpacing: ".08em", color: "var(--tx-3)", display: "inline-flex", alignItems: "center", gap: 6, padding: "0 8px" }}>
+                <span style={{ width: 6, height: 6, borderRadius: 999, background: DOT_FOR_KIND[s.chatProviderKind] ?? "#ffbd10" }}></span>
+                {s.chatProviderLabel}
+              </span>
+              {/* L4-WP15: L2's HIC control (the only HIC control in the header since 0.6.4). */}
+              {hicSlot && <span data-testid="chat-hic-slot" style={{ display: "inline-flex", padding: "0 4px" }}>{hicSlot}</span>}
+              <div style={{ borderTop: "1px solid var(--line-1)", margin: "2px 0" }}></div>
+              {/* 0.6.4: the Simple and Advanced views of this window (src/components/chatView.ts). */}
+              <label style={{ display: "flex", alignItems: "flex-start", gap: 10, padding: "2px 8px", cursor: "pointer" }}>
+                <button
+                  type="button"
+                  role="switch"
+                  data-testid="chat-view-switch"
+                  aria-checked={view === "advanced"}
+                  aria-labelledby="chat-view-label"
+                  aria-describedby="chat-view-hint"
+                  onClick={() => setChatView(view === "advanced" ? "simple" : "advanced")}
+                  style={{ flexShrink: 0, width: 30, height: 17, marginTop: 1, borderRadius: 999, border: "1px solid var(--line-2)", background: view === "advanced" ? "var(--ok)" : "var(--srf-2)", position: "relative", cursor: "pointer", padding: 0 }}
+                >
+                  <span aria-hidden style={{ position: "absolute", top: 1, left: view === "advanced" ? 14 : 1, width: 13, height: 13, borderRadius: 999, background: "var(--bg-1, #fff)" }}></span>
+                </button>
+                <span style={{ display: "flex", flexDirection: "column", gap: 2 }}>
+                  <span id="chat-view-label" style={{ fontSize: 12.5 }}>Advanced view</span>
+                  <span id="chat-view-hint" style={{ fontSize: 11, color: "var(--tx-3)", lineHeight: 1.4 }}>
+                    {view === "advanced"
+                      ? "Each reply shows its model, steps, sources and status."
+                      : "Simple view: replies only. A live run, refused steps and anything waiting for you always show."}
+                  </span>
+                </span>
+              </label>
+            </>
+          )}
+        </ChatHeaderMenu>
       </div>
       {/* HUP-S5.1 + S5.6: Hermes's browser controls. Render nothing while the browser is off (the default). */}
       {BRIDGE_MODE === "tauri" && (
@@ -716,9 +761,9 @@ export function AgentChat({ store, s, identitySlot, hicSlot }: { store: Store; s
                   {m.steer === "taken" ? " · steer, taken mid-run" : " · steer, waiting for the next step"}
                 </span>
               )}
-              {m.model && m.who !== "You" && <span style={{ color: "var(--tx-3)", letterSpacing: ".04em", textTransform: "none" }}> · {m.model}</span>}
+              {advanced && m.model && m.who !== "You" && <span style={{ color: "var(--tx-3)", letterSpacing: ".04em", textTransform: "none" }}> · {m.model}</span>}
             </span>
-            {m.run && <RunTimeline run={m.run} onStop={m.run.outcome === null ? () => store.stopAgentTurn() : undefined} />}
+            {m.run && <RunTimeline run={m.run} simple={!advanced} onStop={m.run.outcome === null ? () => store.stopAgentTurn() : undefined} />}
             {!(m.run && m.streaming && m.text === "") && <div
               data-testid={m.brief ? "brief-card" : undefined}
               // 0.6.2 L4-WP13b: the reply sits in its own bubble too, while streaming and when final.
@@ -815,7 +860,7 @@ export function AgentChat({ store, s, identitySlot, hicSlot }: { store: Store; s
                 )}
               </ul>
             )}
-            {m.who !== "You" && !m.streaming && <RunReceipts run={m.run} />}
+            {advanced && m.who !== "You" && !m.streaming && <RunReceipts run={m.run} />}
             {/* SCL-S7.5a: the local model is not running; ask before this message goes anywhere. */}
             {s.chatRouteHold && s.chatRouteHold.msgId === m.id && (
               <LocalModelAsk phase={s.chatRouteHold.phase} options={s.chatRouteHold.options} onChoose={(c) => store.answerLocalModelAsk(c)} />
@@ -845,7 +890,7 @@ export function AgentChat({ store, s, identitySlot, hicSlot }: { store: Store; s
                 </button>
               </span>
             )}
-            {m.chips && m.chips.length > 0 && (
+            {advanced && m.chips && m.chips.length > 0 && (
               <span style={{ display: "flex", gap: 6, flexWrap: "wrap", marginTop: 2 }}>
                 {m.chips.map((c, i) => {
                   const bd = c.status === "declined" ? "var(--danger)" : c.status === "approved" ? "var(--ok)" : "var(--line-2)";
