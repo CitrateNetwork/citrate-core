@@ -325,6 +325,46 @@ pr-1915 src/surfaces/AgentReadSwitches.tsx
 pr-1915 src/surfaces/Settings.tsx
 pr-1915 src/surfaces/agentReadSwitches.test.tsx
 
+# 0.6.4 SEARCH-064 (WP-064, feat/064-search-autoinstall): web search with no setup; Core installs
+# SearXNG on the member's computer from pinned upstream parts, plus the Hermes tool card fix. Keyed to this PR.
+pr-1932 .github/workflows/searxng-on-device.yml
+pr-1932 components/README.md
+pr-1932 components/locks/searxng-2026.10.4-linux-arm64-cp312.json
+pr-1932 components/locks/searxng-2026.10.4-linux-x64-cp312.json
+pr-1932 components/locks/searxng-2026.10.4-macos-arm64-cp312.json
+pr-1932 components/locks/searxng-2026.10.4-macos-arm64-cp312.txt
+pr-1932 components/locks/searxng-2026.10.4-windows-x64-cp312.json
+pr-1932 components/locks/searxng-constraints.txt
+pr-1932 components/src/bundle.rs
+pr-1932 components/src/lib.rs
+pr-1932 components/src/searxng_local.rs
+pr-1932 components/tests/bundle.rs
+pr-1932 components/tests/searxng_local.rs
+pr-1932 components/toolchain-bundle.json
+pr-1932 docs/COMPONENT_UPDATER.md
+pr-1932 docs/HERMES_WEB_SEARCH_AND_DECIDE.md
+pr-1932 docs/LICENCE_REVIEW.md
+pr-1932 docs/SEARXNG_ON_DEVICE_INSTALL.md
+pr-1932 release/licences.json
+pr-1932 scripts/pack-searxng.sh
+pr-1932 scripts/searxng-wheel-lock.py
+pr-1932 src-tauri/src/components.rs
+pr-1932 src-tauri/src/components_tests.rs
+pr-1932 src-tauri/src/hermes_web.rs
+pr-1932 src-tauri/src/hermes_web_tests.rs
+pr-1932 src-tauri/src/lib.rs
+pr-1932 src-tauri/src/searxng_setup.rs
+pr-1932 src-tauri/src/searxng_setup_tests.rs
+pr-1932 src/agent/webSearch.ts
+pr-1932 src/bridge/domains/components.ts
+pr-1932 src/components/ComponentUpdates.tsx
+pr-1932 src/components/RunTimeline.tsx
+pr-1932 src/components/hermesChatBoard.test.tsx
+pr-1932 src/surfaces/WebSearchSettings.tsx
+pr-1932 src/surfaces/hermes/ControlsPanel.tsx
+pr-1932 src/surfaces/hermes/controlsPanel.test.tsx
+pr-1932 src/surfaces/webSearchSettings.test.tsx
+
 # L3-WP19b (#1577, #825): the session generation guard in kit's OIDC manager (L0's kit/src) that keeps a
 # refresh started before a sign-out from writing after it. Keyed to this PR.
 
