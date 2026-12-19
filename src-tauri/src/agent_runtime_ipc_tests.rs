@@ -1857,7 +1857,8 @@ fn codex_config_carries_the_hic_policy_and_analytics_off_at_every_level() {
     for (level, sandbox) in [
         (HicLevel::Observe, "read-only"),
         (HicLevel::ApproveEach, "read-only"),
-        (HicLevel::Envelope, "read-only"),
+        // 0.6.4 (owner B1): the HIC-2 cell is verified, so Codex starts workspace-write.
+        (HicLevel::Envelope, "workspace-write"),
         (HicLevel::Sandboxed, "read-only"),
     ] {
         let cfg = codex_config_at(level, true).unwrap();
@@ -1910,7 +1911,10 @@ fn codex_launches_carry_the_levels_acp_mode_and_other_agents_none() {
         let (inst, _a) = bundled_codex(&fx);
         let lock = lock_bundling_externals(sha_of(CODEX_ENTRY));
         let l = prepare_launch_at(&fx.homes(), "codex", &inst, &lock, inherited().into_iter(), None, level).unwrap();
-        assert_eq!(l.acp_mode(), Some("read-only"), "{level:?}: no Core sandbox, so HIC-1 at most");
+        // 0.6.4 (owner B1): HIC-2 is verified (workspace-write in the session folder); with no
+        // Core sandbox every other level is HIC-1 at most.
+        let want = if level == HicLevel::Envelope { "workspace-write" } else { "read-only" };
+        assert_eq!(l.acp_mode(), Some(want), "{level:?}");
     }
     let fx = Fx::new();
     let g = goose_launch(&fx, &lock_with_goose_env(json!({})), inherited(), HicLevel::ApproveEach).unwrap();

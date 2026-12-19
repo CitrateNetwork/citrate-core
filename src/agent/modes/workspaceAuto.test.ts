@@ -20,10 +20,12 @@ import {
   SESSION_ALLOW_COVERS,
   WORKSPACE_AUTO_COVERS,
   allowForSession,
+  allowHermesForSession,
   confirmWorkspaceAuto,
   offersSessionAllow,
   prepareWorkspaceAuto,
   renewWhileInUse,
+  type HermesSessionAllowIo,
   type SessionAllowIo,
   type WorkspaceAutoIo,
 } from "./workspaceAuto";
@@ -214,13 +216,39 @@ describe("Allow for this session", () => {
     expect(calls).toEqual([]);
   });
 
-  it("is offered only for local reads and edits", () => {
-    for (const k of ["edit", "move", "read", "search"]) expect(offersSessionAllow(k, "edit a file"), k).toBe(true);
-    for (const k of ["execute", "delete", "fetch", "think", "other", ""]) expect(offersSessionAllow(k, "work"), k).toBe(false);
+  // 0.6.4 (owner A1; ADR-2026-12-19-agent-runs-ordinary-commands): renamed from "is offered only
+  // for local reads and edits"; commands offer it too (core reads and checks each one).
+  it("is offered for local reads, edits and commands", () => {
+    for (const k of ["edit", "move", "read", "search", "execute"]) expect(offersSessionAllow(k, "edit a file"), k).toBe(true);
+    for (const k of ["delete", "fetch", "think", "other", ""]) expect(offersSessionAllow(k, "work"), k).toBe(false);
     // A title that names a signing call is the signature ceremony's, never a session allowance.
     for (const t of ["eth_sendTransaction", "personal_sign the login", "node__tx_propose", "Call faucet_request for gas"]) {
       expect(offersSessionAllow("edit", t), t).toBe(false);
     }
+  });
+
+  it("hermes_session_allow_sends_only_ids_and_confirms_what_core_prepared", async () => {
+    const calls: string[] = [];
+    const hio: HermesSessionAllowIo = {
+      hermesSessionAllowPrepare: async (sid, id) => {
+        calls.push(`prep:${sid}:${id}`);
+        return { sessionId: sid, folders: ["/home/m/work/app"], hours: 8, confirmation: { id: "h-c", sessionId: sid, expiresAtMs: 1, consequences: [] }, level: { id: "h-l", from: "1", to: "2", expiresAtMs: 1, consequences: [] } };
+      },
+      envelopeGrantConfirm: async (id) => {
+        calls.push(`env:${id}`);
+        return {} as never;
+      },
+      levelLowerConfirm: async (id) => {
+        calls.push(`lvl:${id}`);
+      },
+    };
+    const p = await allowHermesForSession(hio, "hermes-s1", "sh-7");
+    expect(p.folders).toEqual(["/home/m/work/app"]);
+    expect(calls).toEqual(["prep:hermes-s1:sh-7", "env:h-c", "lvl:h-l"]);
+    const broken: HermesSessionAllowIo = { ...hio, hermesSessionAllowPrepare: async () => ({}) as never };
+    calls.length = 0;
+    await expect(allowHermesForSession(broken, "hermes-s1", "sh-7")).rejects.toThrow(/could not be read/);
+    expect(calls).toEqual([]);
   });
 
   it("says in one line what it covers and what still asks", () => {

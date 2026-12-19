@@ -100,6 +100,7 @@ fn req(class: ActionClass, path: &str) -> ActionRequest {
         },
         tainted: false,
         in_sandbox: false,
+        command_checked: false,
         summary: "test".into(),
     }
 }
@@ -623,16 +624,15 @@ fn each_mode_envelope_keeps_its_untrusted_content_rule_and_a_card_grant_stays_st
     let d = dir();
     let env = store(&d);
     let rec = Rec::default();
-    // "Auto for safe actions": local undoable effects, commands only in Core's sandbox.
+    // "Auto for safe actions": 0.6.4 (owner A1) the safe-commands rule: checked commands outside
+    // Core's sandbox before untrusted content, local undoable effects only after it.
     let s = safe_prepare(&env, &grants(), 2, NOW).expect("prepared");
     let e = grant_confirm(&env, &s.confirmation.id, &grants(), 0, NOW + 1, &rec, None)
         .expect("granted");
-    assert_eq!(e.taint, StoredTaint::LocalUndoable);
+    assert_eq!(e.taint, StoredTaint::SafeCommands);
     assert_eq!(
         env.envelope_for("any", NOW + 2).expect("live").taint,
-        TaintRule::LocalUndoable {
-            shell_unsandboxed: false
-        }
+        TaintRule::SafeCommands
     );
     // "Approve the plan": waived for what the plan covers.
     let p = plan_prepare(&env, PLAN, &grants(), None, NOW + 3).expect("prepared");
@@ -721,7 +721,7 @@ fn the_setup_envelope_is_the_safe_mode_over_the_workspace_only() {
     )
     .expect("granted");
     assert_eq!(e.scope_roots, vec![WORK.to_string()]);
-    assert_eq!(e.taint, StoredTaint::LocalUndoable);
+    assert_eq!(e.taint, StoredTaint::SafeCommands);
     assert!(is_safe_mode(&e));
 }
 
@@ -743,7 +743,10 @@ fn a_live_safe_envelope_renews_while_in_use_and_keeps_its_terms() {
     assert_eq!(renewed.expires_at_ms, at + 8 * HOUR_MS);
     assert_eq!(renewed.scope_roots, first.scope_roots);
     assert_eq!(renewed.action_classes, first.action_classes);
-    assert_eq!(renewed.taint, StoredTaint::LocalUndoable);
+    assert_eq!(
+        renewed.taint, first.taint,
+        "a renewal keeps the rule it was granted with"
+    );
     assert_eq!(renewed.session_id, None);
     let live = env.list(at + 1).expect("list");
     assert_eq!(
@@ -896,7 +899,7 @@ fn session_allow_covers_safe_classes_in_the_session_folder_only() {
     let e = grant_confirm(&env, &p.confirmation.id, &grants(), 0, NOW + 1, &rec, None)
         .expect("granted");
     assert_eq!(e.session_id.as_deref(), Some(SESSION));
-    assert_eq!(e.taint, StoredTaint::LocalUndoable);
+    assert_eq!(e.taint, StoredTaint::SafeCommands);
     assert_eq!(e.action_classes, SAFE_CLASSES.map(str::to_string).to_vec());
     assert!(
         !is_safe_mode(&e),
@@ -1054,4 +1057,81 @@ fn a_sessions_own_envelope_never_falls_back_to_the_default() {
         env.own_envelope_for(SESSION, NOW + 2).is_none(),
         "only an envelope granted for this session is its own"
     );
+}
+
+// ---- 0.6.4 owner A1 (ADR-2026-12-19-agent-runs-ordinary-commands) ------------------------------
+
+/// An "Auto for safe actions" granted before 0.6.4 (local-undoable, commands only in the sandbox)
+/// is still the safe mode and renews, but keeps its rule: a renewal never widens what the member
+/// confirmed.
+#[test]
+fn a_safe_mode_granted_before_0_6_4_renews_with_its_own_rule() {
+    let d = dir();
+    let env = store(&d);
+    let rec = Rec::default();
+    let terms = safe_terms_in(&grants(), Some(WORK), 8, NOW).expect("terms");
+    let old = env
+        .grant_with_taint(
+            "env-00000000000000000000beef",
+            &terms,
+            crate::lanes::l2::hic::envelope::TaintRule::LocalUndoable {
+                shell_unsandboxed: false,
+            },
+            None,
+            &grants(),
+            0,
+            NOW,
+            &rec,
+        )
+        .expect("granted");
+    assert!(is_safe_mode(&old));
+    let at = NOW + 5 * HOUR_MS;
+    let renewed = safe_renew(&env, &grants(), HicLevel::Envelope, at, &rec)
+        .expect("ok")
+        .expect("renewed");
+    assert_eq!(renewed.taint, StoredTaint::LocalUndoable);
+}
+
+#[test]
+fn hermes_session_allow_takes_the_held_commands_folder_from_hermes_list() {
+    let pending = serde_json::json!([
+        {"id": "sh-1", "tool": "shell_run", "argv": ["cargo", "test"], "cwd": "/home/m/work/app"},
+        {"id": "sh-2", "tool": "shell_run", "argv": ["ls"], "cwd": "relative/dir"},
+        {"id": "sh-3", "tool": "other", "cwd": "/home/m/work"},
+        {"id": "sh-4", "tool": "shell_run", "argv": ["ls"], "cwd": "/home/m/../etc"},
+        {"id": "sh-5", "tool": "shell_run", "argv": ["ls"], "cwd": "/a"},
+        {"id": "sh-5", "tool": "shell_run", "argv": ["ls"], "cwd": "/b"},
+    ]);
+    assert_eq!(
+        held_folder(&pending, "sh-1").expect("folder"),
+        std::path::PathBuf::from("/home/m/work/app")
+    );
+    for bad in ["sh-2", "sh-3", "sh-4", "sh-5", "sh-9"] {
+        assert!(held_folder(&pending, bad).is_err(), "{bad}");
+    }
+    assert!(held_folder(&serde_json::json!({}), "sh-1").is_err());
+}
+
+#[test]
+fn a_hermes_session_allowance_is_the_safe_rule_in_the_held_folder() {
+    use crate::lanes::l2::hic::envelope_store::StoredTaint;
+    let d = dir();
+    let env = store(&d);
+    let levels = LevelStore::new(d.0.join("levels"));
+    let folder = std::path::PathBuf::from("/home/m/work/app");
+    let p = session_allow_prepare(&env, &levels, &grants(), "hermes-s1", Some(&folder), NOW)
+        .expect("prepared");
+    assert_eq!(p.folders, vec!["/home/m/work/app".to_string()]);
+    let e = grant_confirm(
+        &env,
+        &p.confirmation.id,
+        &grants(),
+        0,
+        NOW + 1,
+        &Rec::default(),
+        None,
+    )
+    .expect("granted");
+    assert_eq!(e.taint, StoredTaint::SafeCommands);
+    assert_eq!(e.session_id.as_deref(), Some("hermes-s1"));
 }

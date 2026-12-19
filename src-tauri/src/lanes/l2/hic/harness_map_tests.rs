@@ -277,13 +277,18 @@ fn hermes_at_hic1_is_todays_launch() {
     assert!(p.args.is_empty() && p.env.is_empty() && p.config_overrides.is_empty());
 }
 
-/// Only today's Hermes launch is verified; every other cell waits for the WP08 spike against the
-/// pinned harness versions, and so runs at HIC-1 at most.
+/// Today's Hermes launch is verified, and (0.6.4, owner B1, after one acceptance run of the pinned
+/// Codex through Core's ACP host, evidence sha256 85aac656...) Codex at HIC-2; every other cell
+/// waits for the WP08 spike against the pinned harness versions, and so runs at HIC-1 at most.
+/// Renamed from `only_hermes_at_hic1_is_verified_until_the_spike` (ADR-2026-12-19).
 #[test]
-fn only_hermes_at_hic1_is_verified_until_the_spike() {
+fn hermes_at_hic1_and_codex_at_hic2_are_the_verified_cells() {
     assert_eq!(
         verified_cells(),
-        vec![(Harness::Hermes, HicLevel::ApproveEach)]
+        vec![
+            (Harness::Hermes, HicLevel::ApproveEach),
+            (Harness::Codex, HicLevel::Envelope)
+        ]
     );
 }
 
@@ -309,11 +314,20 @@ fn codex_cells_are_on_request_with_the_levels_sandbox_and_session_mode() {
         assert!(t.contains(&format!("sandbox_mode={mode}")), "{l:?}: {t}");
         assert_eq!(p.acp_mode.as_deref(), Some(mode), "{l:?}");
     }
-    // Outside Core's sandbox every level launches at HIC-1 at most: read-only.
+    // Outside Core's sandbox: HIC-2 is verified (0.6.4, owner B1), so Codex starts in
+    // workspace-write in its session folder; every other level launches at HIC-1 at most.
     for l in LEVELS {
         let p = launch_policy(&Harness::Codex, l, false).expect("launchable");
-        assert_eq!(p.acp_mode.as_deref(), Some("read-only"), "{l:?}");
+        let want = if l == Envelope {
+            "workspace-write"
+        } else {
+            "read-only"
+        };
+        assert_eq!(p.acp_mode.as_deref(), Some(want), "{l:?}");
     }
+    // HIC-3 still needs Core's sandbox: without it, read-only.
+    let p = launch_policy(&Harness::Codex, Sandboxed, false).expect("launchable");
+    assert!(!p.verified);
 }
 
 #[test]
