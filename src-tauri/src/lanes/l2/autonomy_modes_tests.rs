@@ -1135,3 +1135,24 @@ fn a_hermes_session_allowance_is_the_safe_rule_in_the_held_folder() {
     assert_eq!(e.taint, StoredTaint::SafeCommands);
     assert_eq!(e.session_id.as_deref(), Some("hermes-s1"));
 }
+
+/// 0.6.4 review hardening: the Hermes allowance takes the held folder where it really is, as the
+/// ACP path does (a link inside a grant that points elsewhere is judged where it points).
+#[test]
+fn the_hermes_held_folder_is_judged_where_it_really_is() {
+    let d = dir();
+    let real = d.0.join("elsewhere");
+    std::fs::create_dir_all(&real).expect("real");
+    let link = d.0.join("link");
+    #[cfg(unix)]
+    std::os::unix::fs::symlink(&real, &link).expect("link");
+    #[cfg(not(unix))]
+    std::fs::create_dir_all(&link).expect("dir");
+    let pending = serde_json::json!([
+        {"id": "sh-1", "tool": "shell_run", "argv": ["ls"], "cwd": link.to_string_lossy()},
+        {"id": "sh-2", "tool": "shell_run", "argv": ["ls"], "cwd": d.0.join("missing").to_string_lossy()},
+    ]);
+    let got = held_folder_real(&pending, "sh-1").expect("folder");
+    assert_eq!(got, std::fs::canonicalize(&real).expect("canonical"));
+    assert!(held_folder_real(&pending, "sh-2").is_err(), "a folder that does not exist is refused");
+}
