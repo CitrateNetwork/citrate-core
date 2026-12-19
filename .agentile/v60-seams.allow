@@ -573,6 +573,9 @@ l0-wp10r scripts/ci/lq/repro-expect.json
 l0-wp10r release/agents.lock.json
 # 0.6.3 (2026-12-18, lane RELEASE-063): the same hermes row moves with the re-pin to agent-runtime ca91fb3a.
 l0-wp10s release/agents.lock.json
+# 0.6.4 (2026-12-19, lane RELEASE-064, WP-064-8): the same hermes row moves with the re-pin to agent-runtime 6d2b5c7a
+# (l0-wp10 letters are all used, so this seam is l0-wp06a).
+l0-wp06a release/agents.lock.json
 
 # L0-WP10n: L7-WP12 (#1287, PQ pairing session) carried as an L0 seam with the K6 wallet-key row
 # (kit/src/wallet_tests.rs, L0's): fleet_pairing.rs .sign( 2 -> 3 must land with the third call.
