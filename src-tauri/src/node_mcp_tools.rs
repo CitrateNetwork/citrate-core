@@ -291,7 +291,7 @@ pub const TOOLS: &[ToolDef] = &[
     ToolDef { name: "invite_revoke", title: "Revoke an invite", kind: ToolKind::Action, input_schema: invite_revoke_schema,
         description: "Ask to revoke an outstanding invite. Runs only after the member approves it in Citrate Core." },
     ToolDef { name: "faucet_request", title: "Faucet top-up for deploy gas", kind: ToolKind::Budgeted, input_schema: faucet_schema,
-        description: "Ask the Citrate faucet for SALT to pay the gas of a deploy the member started (the deploy gate must be READY for this init code). Always for the member's own wallet; only when the balance is short; at most once per 24 hours; only if the member turned the in-app faucet on in Settings. The answer says plainly what happened, including when nothing was sent." },
+        description: "Ask the Citrate faucet for SALT to pay the gas of a deploy the member started (the deploy gate must be READY for this init code). Always for the member's own wallet; only when the balance is short; at most once per 24 hours; only if the member turned the in-app faucet on in Settings. On a TOK1B network this faucet is retired: the answer says nothing was sent and points the member to the Daily SALT card in the Wallet. The answer says plainly what happened, including when nothing was sent." },
 ];
 
 /// Look a tool up by name.
