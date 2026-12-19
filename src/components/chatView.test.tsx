@@ -13,7 +13,7 @@ import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { AgentChat } from "./AgentChat";
 import { AgentSessionPane } from "../agent/sessions/AgentSessionPane";
-import { setChatView } from "./chatView";
+import { chipShownInSimple, setChatView } from "./chatView";
 import { store } from "../shell/store";
 import { freshState, type ChatMsg, type ChatProposal } from "../shell/state";
 import { newRun, runDraft, runEnd, runThink, runToolEnd, runToolStart } from "../agent/runTimeline";
@@ -141,6 +141,30 @@ describe("0.6.4 Simple view always keeps what needs the member", () => {
     expect(q("proposal-confirm")).not.toBeNull();
     expect(q("file-change-card")).not.toBeNull();
     expect(q("file-change-undo")).not.toBeNull();
+  });
+
+  it("a_declined_chip_and_a_brief_chip_stay_while_confirmations_hide", async () => {
+    store.setState({
+      chatMsgs: [
+        you("Deploy it"),
+        agent({ text: "Deployed.", chips: [{ label: "fs.read ✓", status: "ok" }, { label: "contract.deploy · declined", status: "declined" }, { label: "check: build", status: "approved" }] }),
+      ],
+    });
+    await renderChat();
+    const chips = q("msg-chips")?.textContent ?? "";
+    expect(chips).toContain("contract.deploy · declined");
+    expect(chips).not.toContain("fs.read");
+    expect(chips).not.toContain("check: build");
+  });
+
+  it("chip_rule_keeps_problems_and_brief_guidance", () => {
+    expect(chipShownInSimple({ status: "declined" }, false)).toBe(true);
+    expect(chipShownInSimple({ status: "expired" }, false)).toBe(true);
+    expect(chipShownInSimple({ status: "failed" }, false)).toBe(true);
+    expect(chipShownInSimple({ status: "error" }, false)).toBe(true);
+    expect(chipShownInSimple({ status: "approved" }, false)).toBe(false);
+    expect(chipShownInSimple({ status: "ok" }, false)).toBe(false);
+    expect(chipShownInSimple({ status: "approved" }, true)).toBe(true);
   });
 
   it("a_failed_turn_still_says_what_failed", async () => {

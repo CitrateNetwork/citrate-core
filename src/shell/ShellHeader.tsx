@@ -11,9 +11,8 @@
 // The sync chip (./ShellHeaderSyncChip.tsx) shows the sidebar's node line. The inbox bell
 // (src/notify/InboxBell.tsx, L3-WP15b) counts unread and waiting items from the registered inbox
 // sources and opens the inbox panel; mounting it starts those sources once. Later parts of L3-WP11
-// add their slots here as their sources merge: the places and the gear (L3-WP09). The HIC pill
-// (./ShellHeaderHicPill.tsx, part c) shows on the Agent place the level a new session runs at.
-// The Full autonomy banner (./FullAutonomyBanner.tsx, 0.6.3 AI-7) shows on every place while it
+// add their slots here as their sources merge: the places and the gear (L3-WP09). (L3-WP11 part c's
+// HIC pill was removed in 0.6.4, below.) The Full autonomy banner (./FullAutonomyBanner.tsx, 0.6.3 AI-7) shows on every place while it
 // is on (core's full_autonomy_status), with Stop.
 // 0.6.4 (lane UX-DECLUTTER-064, owner: the header crowds the window): the header keeps the Full
 // autonomy banner, the inbox bell and the account menu. The sync chip and the setup pill open from

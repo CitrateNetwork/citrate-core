@@ -200,6 +200,8 @@ describe("board 01 Hermes chat", () => {
   });
 
   it("L4-WP16: a refused step stays visible while the finished run is collapsed", () => {
+    // 0.6.4: the collapsed card is the Advanced view (chatView.test.tsx pins Simple's refused step).
+    setChatView("advanced");
     let r = liveRun();
     r = runToolEnd(r, "c1", "fl_round_plan", "denied", "declined: not allowed here", 3300);
     store.setState({ chatMsgs: [you("Plan a round"), agent({ text: "I could not plan it.", run: runEnd(r, "answered", 6000) })] });

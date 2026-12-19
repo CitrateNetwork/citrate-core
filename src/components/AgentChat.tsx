@@ -47,7 +47,7 @@ import { HicBadge } from "../fl/primitives";
 import { startRuntime } from "../shell/slices/agent";
 import { isMacPlatform } from "../shell/layoutShortcuts";
 import { ChatHeaderMenu, ChatMenuItem } from "./ChatHeaderMenu";
-import { setChatView, useChatView } from "./chatView";
+import { chipShownInSimple, setChatView, useChatView } from "./chatView";
 
 /** FL design board 01: the new-chat starters. Each names what Hermes really does with it. Never
  *  "earn" (owner Q7): the GPU starter is about rounds and the member's terms. */
@@ -890,9 +890,12 @@ export function AgentChat({ store, s, identitySlot, hicSlot }: { store: Store; s
                 </button>
               </span>
             )}
-            {advanced && m.chips && m.chips.length > 0 && (
-              <span style={{ display: "flex", gap: 6, flexWrap: "wrap", marginTop: 2 }}>
-                {m.chips.map((c, i) => {
+            {(() => {
+              // 0.6.4: Simple keeps problem chips and a brief's guidance; Advanced shows every chip.
+              const chips = advanced ? m.chips ?? [] : (m.chips ?? []).filter((c) => chipShownInSimple(c, !!m.brief));
+              return chips.length > 0 && (
+              <span data-testid="msg-chips" style={{ display: "flex", gap: 6, flexWrap: "wrap", marginTop: 2 }}>
+                {chips.map((c, i) => {
                   const bd = c.status === "declined" ? "var(--danger)" : c.status === "approved" ? "var(--ok)" : "var(--line-2)";
                   const fg = c.status === "declined" ? "var(--danger)" : c.status === "approved" ? "var(--ok)" : "var(--tx-2)";
                   return (
@@ -902,7 +905,8 @@ export function AgentChat({ store, s, identitySlot, hicSlot }: { store: Store; s
                   );
                 })}
               </span>
-            )}
+              );
+            })()}
           </div>
           )} /></MessageBoundary>
         ))}
