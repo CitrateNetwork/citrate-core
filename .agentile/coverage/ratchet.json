@@ -1,14 +1,14 @@
 {
   "version": 1,
-  "rev": "ed81502d324aad053f05970392a73c9f23d7fa5e",
-  "measured": "2026-12-15T20:51:32Z",
+  "rev": "ad4240708cd29d3acea8b2713aa0e3250e6a0d2f",
+  "measured": "2026-12-19T16:46:44Z",
   "tests": {
     "rust": {
-      "passed": 6721,
-      "ignored": 33
+      "passed": 7323,
+      "ignored": 34
     },
     "vitest": {
-      "passed": 9703,
+      "passed": 10346,
       "skipped": 45
     }
   },
@@ -18,10 +18,10 @@
   },
   "tripwires": {
     "registered": 887,
-    "ci_steps": 23
+    "ci_steps": 24
   },
   "frontmatter": {
-    "docs": 297,
-    "with": 297
+    "docs": 310,
+    "with": 310
   }
 }
