@@ -196,7 +196,9 @@
 /* ---------------------------------------------------------------------
    Base reset (page-level)
    -------------------------------------------------------------------- */
-html, body { margin: 0; padding: 0; height: 100%; background: #f4f1ea; }
+/* WP-064: the page itself never scrolls or rubber-bands past the app (each surface scrolls inside
+   the shell), and whatever edge might show is the surface colour, not a blank page. */
+html, body { margin: 0; padding: 0; height: 100%; overflow: hidden; overscroll-behavior: none; background: var(--srf-0); }
 /* The kit's page class asks for antialiased text and the site applies it; the app never used
    that class, so the same fonts drew heavier here on macOS. */
 html { -webkit-font-smoothing: antialiased; -moz-osx-font-smoothing: grayscale; }
