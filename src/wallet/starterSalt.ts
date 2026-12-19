@@ -200,11 +200,18 @@ export function starterComeBack(v: StarterView, nowMs: number, fmt: (ms: number)
   return t !== null && t > nowMs ? `Come back ${fmt(t)}.` : null;
 }
 
+/** The shortest wait before the card reads again for the next daily claim: the card's own poll
+ *  interval (StarterSaltCard STARTER_POLL_MS). A device clock that runs ahead of identity's sees
+ *  the next time as already past; without this floor the card would ask identity every second
+ *  until the clocks agree. */
+export const STARTER_REOPEN_FLOOR_MS = 30_000;
+
 /** How long until the card should read again because the next daily claim opens (a second after
- *  it does), or null when there is nothing to wait for. */
+ *  it does, and never sooner than {@link STARTER_REOPEN_FLOOR_MS}), or null when there is nothing
+ *  to wait for. */
 export function starterReopenInMs(v: StarterView, nowMs: number): number | null {
   const t = nextOpensAt(v);
-  return t === null ? null : Math.max(0, t - nowMs) + 1_000;
+  return t === null ? null : Math.max(STARTER_REOPEN_FLOOR_MS, t - nowMs + 1_000);
 }
 
 /** The sentence for a failed call. Core's own sentences pass through; the bridge's deadline (a slow

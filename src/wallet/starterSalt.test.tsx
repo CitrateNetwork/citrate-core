@@ -386,7 +386,9 @@ describe("daily SALT (identity's daily mode)", () => {
   it("the card reads again once the next claim opens", () => {
     const v = daily("sent", { txHash: TX, nextEligibleAt: LATER });
     expect(starterReopenInMs(v, NOW)).toBe(Date.parse(LATER) - NOW + 1_000);
-    expect(starterReopenInMs(v, Date.parse(LATER) + 5)).toBe(1_000);
+    // Already past on this device (its clock runs ahead of identity's): wait the poll floor, never 1 s.
+    expect(starterReopenInMs(v, Date.parse(LATER) + 5)).toBe(30_000);
+    expect(starterReopenInMs(v, Date.parse(LATER) - 10_000)).toBe(30_000);
     expect(starterReopenInMs(daily("sent", { txHash: TX }), NOW)).toBeNull();
     expect(starterReopenInMs(view("sent", { txHash: TX, nextEligibleAt: LATER }), NOW)).toBeNull();
     expect(starterReopenInMs(daily("pending", { nextEligibleAt: LATER }), NOW)).toBeNull();
@@ -420,6 +422,46 @@ describe("daily SALT (identity's daily mode)", () => {
       await act(async () => {});
       expect(calls).toEqual(["starter_salt_status", "starter_salt_status"]);
       expect(el.querySelector('[data-testid="starter-salt-claim"]')?.textContent).toBe("Get daily SALT");
+      act(() => root.unmount());
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+});
+
+describe("daily SALT with a device clock ahead of identity's", () => {
+  it("the card does not ask identity again every second while identity still says come back later", async () => {
+    (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
+    const LATER = "2026-12-19T09:30:00.000Z";
+    // The device is two minutes ahead: identity's next time already looks past here.
+    vi.useFakeTimers({ now: Date.parse(LATER) + 120_000, toFake: ["setTimeout", "clearTimeout", "Date"] });
+    try {
+      const answer = view("sent", { txHash: TX, daily: true, nextEligibleAt: LATER });
+      const calls: string[] = [];
+      const x: StarterIo = {
+        mode: "tauri",
+        invoke: async <T,>(cmd: string) => {
+          calls.push(cmd);
+          return answer as T;
+        },
+      };
+      const el = document.createElement("div");
+      const root = createRoot(el);
+      await act(async () => {
+        root.render(<StarterSaltCard io={x} account={ON_RECORD} />);
+      });
+      await act(async () => {});
+      for (let i = 0; i < 29; i++) {
+        await act(async () => {
+          vi.advanceTimersByTime(1_000);
+        });
+      }
+      expect(calls).toHaveLength(1);
+      await act(async () => {
+        vi.advanceTimersByTime(1_000);
+      });
+      await act(async () => {});
+      expect(calls).toHaveLength(2);
       act(() => root.unmount());
     } finally {
       vi.useRealTimers();
