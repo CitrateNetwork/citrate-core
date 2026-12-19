@@ -2,13 +2,16 @@
 // citrate-core: starter SALT for testing the network (FAUCET, owner decision D1, 2026-12-14)
 //
 // A new member's account starts with nothing it can send. Citrate's identity service sends a
-// small fixed amount once per verified member to the member account it has on record. Core only
+// small fixed amount once per verified member to the member account it has on record, or, when
+// identity runs its daily mode (FAUCET-064), once per verified member per rolling 24 hours: the
+// card then reads "Daily SALT", says when to come back in local time, and reads again then. Core only
 // asks (src-tauri/src/lanes/l0/starter_salt.rs): it names no recipient and no amount, signs
 // nothing and holds no faucet key. The state and its sentence are core's; this file holds the
 // wire type and thin calls.
 //
 // Data sources (Rule 7): starter_salt_status (identity API, GET /faucet/starter, the signed-in
-// member's session), starter_salt_claim (identity API, POST /faucet/starter). The balance the
+// member's session), starter_salt_claim (identity API, POST /faucet/starter); `daily` and
+// `nextEligibleAt` come from the same answers (identity's `period` and `nextEligibleAt`). The balance the
 // Wallet shows stays the Wallet's own chain read.
 // =====================================================================
 
@@ -34,6 +37,10 @@ export interface StarterView {
   reason: string | null;
   canClaim: boolean;
   message: string;
+  /** identity offers the claim once a day (daily SALT), not once per member. */
+  daily?: boolean;
+  /** Daily SALT: when the next claim opens (ISO 8601, UTC), after a paid or closed claim. */
+  nextEligibleAt?: string | null;
 }
 
 export interface StarterIo {
@@ -124,6 +131,24 @@ export function starterAccountNote(v: StarterView, walletAccount: string | null)
 /** The short heading for a state. A payment reads as received only when it went to the member
  *  account this Wallet shows. */
 export function starterHeading(v: StarterView, where: StarterWhere = "here"): string {
+  if (v.daily) {
+    switch (v.state) {
+      case "eligible":
+        return "Daily SALT";
+      case "pending":
+        return "Daily SALT requested";
+      case "sent":
+        return where === "here" ? "Daily SALT received" : "Daily SALT sent";
+      case "paused":
+        return "Daily SALT is paused";
+      case "empty":
+        return "The faucet is empty";
+      case "refused":
+        return "Daily SALT not sent";
+      default:
+        return "Daily SALT";
+    }
+  }
   switch (v.state) {
     case "eligible":
       return "Get starter SALT";
@@ -142,6 +167,44 @@ export function starterHeading(v: StarterView, where: StarterWhere = "here"): st
     default:
       return "Starter SALT";
   }
+}
+
+/** The claim button's words. */
+export function starterClaimLabel(v: StarterView): string {
+  return v.daily ? "Get daily SALT" : "Get starter SALT";
+}
+
+/** When the next daily claim opens, in milliseconds, or null when there is none to wait for. */
+function nextOpensAt(v: StarterView): number | null {
+  if (!v.daily || !v.nextEligibleAt || (v.state !== "sent" && v.state !== "refused")) return null;
+  const t = Date.parse(v.nextEligibleAt);
+  return Number.isFinite(t) ? t : null;
+}
+
+/** "at 9:30 AM", with "tomorrow" or the weekday when it is not today, in the member's own time. */
+export function localWhen(ms: number, nowMs: number = Date.now()): string {
+  const at = new Date(ms);
+  const now = new Date(nowMs);
+  const time = at.toLocaleTimeString([], { hour: "numeric", minute: "2-digit" });
+  const day = (d: Date) => new Date(d.getFullYear(), d.getMonth(), d.getDate()).getTime();
+  const days = Math.round((day(at) - day(now)) / 86_400_000);
+  if (days <= 0) return `at ${time}`;
+  if (days === 1) return `at ${time} tomorrow`;
+  return `at ${time} on ${at.toLocaleDateString([], { weekday: "long" })}`;
+}
+
+/** Daily SALT, after a payment: "Come back at …", or null when the member may already ask (or
+ *  identity runs the once-per-member mode). */
+export function starterComeBack(v: StarterView, nowMs: number, fmt: (ms: number) => string = (ms) => localWhen(ms, nowMs)): string | null {
+  const t = nextOpensAt(v);
+  return t !== null && t > nowMs ? `Come back ${fmt(t)}.` : null;
+}
+
+/** How long until the card should read again because the next daily claim opens (a second after
+ *  it does), or null when there is nothing to wait for. */
+export function starterReopenInMs(v: StarterView, nowMs: number): number | null {
+  const t = nextOpensAt(v);
+  return t === null ? null : Math.max(0, t - nowMs) + 1_000;
 }
 
 /** The sentence for a failed call. Core's own sentences pass through; the bridge's deadline (a slow

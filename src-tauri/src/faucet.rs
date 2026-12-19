@@ -34,6 +34,15 @@
 //!   `faucet.topup` (`approved` when the member asked from the app, `auto_within_budget` (HIC-2)
 //!   when Hermes or an MCP client asked inside the member's budget).
 //!
+//! ## Retired on TOK1B networks (FAUCET-064)
+//! The classic faucet (`faucet.citrate.ai`) pays an ordinary wallet address from an ordinary key.
+//! On a TOK1B network SALT is held by the member's PQAccount, so that faucet was switched off at
+//! the 0.6.0 cutover and answers with an error. Core therefore treats it as retired: unless an
+//! operator names a faucet with `CITRATE_FAUCET_URL` (a rehearsal or local network), every app,
+//! Hermes and MCP path here asks no faucet, sends nothing, and says so in one plain sentence
+//! ([`CLASSIC_FAUCET_RETIRED`]) that points to the Wallet's Daily SALT card (identity's starter
+//! claim, `crate::lanes::l0::starter_salt`). The member's earlier grant and history stay readable.
+//!
 //! ## Honest states
 //! Disabled, wallet changed since the grant, no deploy started, balance already enough, waiting
 //! for the next eligible time, the faucet wants a CAPTCHA (the member solves it in an in-app
@@ -48,6 +57,8 @@ use serde_json::{json, Value};
 
 /// The faucet the app talks to when nothing overrides it.
 pub const DEFAULT_FAUCET_URL: &str = "https://faucet.citrate.ai";
+/// What every faucet path says while the classic faucet is retired (no `CITRATE_FAUCET_URL`).
+pub const CLASSIC_FAUCET_RETIRED: &str = "The deploy-gas faucet is retired on this network, so Core no longer asks it for SALT and nothing was sent. Get SALT from the Daily SALT card in the Wallet.";
 /// Developer/operator override (an https URL, or http on loopback only).
 pub const FAUCET_URL_ENV: &str = "CITRATE_FAUCET_URL";
 /// The member's budget and request history, in the app data dir.
@@ -257,6 +268,16 @@ pub fn faucet_base_url(env: Option<&str>) -> String {
         Some(u) if is_allowed_base(u) => u.trim_end_matches('/').to_string(),
         _ => DEFAULT_FAUCET_URL.to_string(),
     }
+}
+
+/// The classic faucet Core may ask, or `None` while it is retired: only a faucet an operator
+/// names with `CITRATE_FAUCET_URL` (https, or http on loopback). The default address is never
+/// used on its own any more, and a value the override would refuse does not bring it back.
+pub fn classic_faucet_base(env: Option<&str>) -> Option<String> {
+    let named = env
+        .map(str::trim)
+        .is_some_and(|u| !u.is_empty() && is_allowed_base(u));
+    named.then(|| faucet_base_url(env))
 }
 
 fn is_allowed_base(u: &str) -> bool {
@@ -1091,6 +1112,8 @@ pub fn revoke(store: &FaucetStore, decisions: &dyn DecisionSink) -> Result<(), S
 #[serde(rename_all = "camelCase")]
 pub struct FaucetStatus {
     pub enabled: bool,
+    /// The classic faucet is retired ([`CLASSIC_FAUCET_RETIRED`]): nothing here asks it.
+    pub retired: bool,
     pub budget: Option<FaucetBudget>,
     pub wallet: Option<String>,
     pub wallet_error: Option<String>,
@@ -1146,6 +1169,7 @@ pub fn status(
     ledger.truncate(20);
     FaucetStatus {
         enabled: book.budget.as_ref().is_some_and(|b| budget_live(b, now_ms)),
+        retired: false,
         budget: book.budget.clone(),
         faucet_page: match &wallet {
             Some(w) => format!("{base}/?address={w}"),
@@ -1173,6 +1197,55 @@ pub fn status(
     }
 }
 
+/// An HTTP seam that reaches nothing: the retired status asks no faucet.
+struct NoFaucet;
+
+impl FaucetHttp for NoFaucet {
+    fn get(&self, _url: &str) -> Result<(u16, String), String> {
+        Err(CLASSIC_FAUCET_RETIRED.to_string())
+    }
+    fn post_json(&self, _url: &str, _body: &Value) -> Result<(u16, String), String> {
+        Err(CLASSIC_FAUCET_RETIRED.to_string())
+    }
+}
+
+/// The status while the classic faucet is retired: the member's grant and history as recorded,
+/// never shown as on, and no faucet asked.
+pub fn retired_status(
+    store: &FaucetStore,
+    wallet: Result<String, String>,
+    now_ms: u64,
+) -> FaucetStatus {
+    let mut st = status(store, &NoFaucet, "", wallet, now_ms);
+    st.retired = true;
+    st.enabled = false;
+    st.health = FaucetHealth {
+        reachable: false,
+        ready: None,
+        detail: CLASSIC_FAUCET_RETIRED.to_string(),
+    };
+    st.faucet_url = String::new();
+    st.faucet_page = String::new();
+    st.faucet_next_eligible_at_ms = None;
+    st.faucet_eligibility_known = false;
+    st
+}
+
+/// The answer to any request while the classic faucet is retired: nothing asked, nothing sent.
+pub fn retired_result() -> FaucetResult {
+    FaucetResult {
+        state: "retired".to_string(),
+        gate: Gate::Disabled,
+        outcome: None,
+        tx_hash: None,
+        next_eligible_at_ms: None,
+        balance_wei: None,
+        need_wei: None,
+        message: CLASSIC_FAUCET_RETIRED.to_string(),
+        faucet_page: String::new(),
+    }
+}
+
 // ---------------------------------------------------------------------------------------------
 // app glue
 
@@ -1195,8 +1268,9 @@ impl DecisionSink for AppDecisions<'_> {
     }
 }
 
-fn base_url() -> String {
-    faucet_base_url(std::env::var(FAUCET_URL_ENV).ok().as_deref())
+/// The classic faucet to ask, or `None` while it is retired ([`classic_faucet_base`]).
+fn base_url() -> Option<String> {
+    classic_faucet_base(std::env::var(FAUCET_URL_ENV).ok().as_deref())
 }
 
 pub(crate) fn wallet_of(app: &tauri::AppHandle) -> Result<String, String> {
@@ -1222,6 +1296,9 @@ pub fn request_for_app(
     initcode_hash: &str,
     origin: &str,
 ) -> Result<FaucetResult, String> {
+    let Some(base) = base_url() else {
+        return Ok(retired_result());
+    };
     let st = tauri::Manager::try_state::<FaucetState>(app)
         .ok_or("internal: faucet state unavailable")?;
     let wallet = wallet_of(app)?;
@@ -1230,7 +1307,7 @@ pub fn request_for_app(
         origin,
         initcode_hash,
         deploy_ready: deploy_ready(app, initcode_hash),
-        base: &base_url(),
+        base: &base,
         now_ms: now_ms(),
     };
     request(&st.0, &AppDecisions(app), &UreqFaucet, &RpcChainReads, &ctx)
@@ -1240,13 +1317,10 @@ pub fn request_for_app(
 pub fn faucet_status_sync(app: tauri::AppHandle) -> Result<FaucetStatus, String> {
     let st = tauri::Manager::try_state::<FaucetState>(&app)
         .ok_or("internal: faucet state unavailable")?;
-    Ok(status(
-        &st.0,
-        &UreqFaucet,
-        &base_url(),
-        wallet_of(&app),
-        now_ms(),
-    ))
+    Ok(match base_url() {
+        Some(base) => status(&st.0, &UreqFaucet, &base, wallet_of(&app), now_ms()),
+        None => retired_status(&st.0, wallet_of(&app), now_ms()),
+    })
 }
 
 /// **Command.** The faucet section of Settings → Budgets.
@@ -1257,6 +1331,10 @@ pub async fn faucet_status(app: tauri::AppHandle) -> Result<FaucetStatus, String
 
 /// Blocking body of [`faucet_grant`].
 pub fn faucet_grant_sync(app: tauri::AppHandle) -> Result<FaucetBudget, String> {
+    // A retired faucet is never turned on.
+    if base_url().is_none() {
+        return Err(CLASSIC_FAUCET_RETIRED.to_string());
+    }
     let st = tauri::Manager::try_state::<FaucetState>(&app)
         .ok_or("internal: faucet state unavailable")?;
     let wallet = wallet_of(&app)?;
@@ -1323,12 +1401,14 @@ pub fn challenge_window_may_load(url: &url::Url, base: &str) -> bool {
 /// the page cannot reach any app command, and it cannot navigate off the faucet's origin.
 #[tauri::command]
 pub async fn faucet_open_challenge(app: tauri::AppHandle) -> Result<String, String> {
+    let Some(base) = base_url() else {
+        return Err(CLASSIC_FAUCET_RETIRED.to_string());
+    };
     let wallet = {
         let app = app.clone();
         crate::blocking::off_main(move || wallet_of(&app).and_then(|w| normalize_address(&w)))
             .await?
     };
-    let base = base_url();
     let page = format!("{base}/?address={wallet}");
     let url =
         url::Url::parse(&page).map_err(|e| format!("the faucet address is not valid ({e})"))?;

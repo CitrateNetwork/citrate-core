@@ -399,3 +399,116 @@ fn the_sentences_name_the_account_on_record_not_this_screen() {
         assert_eq!(v.account.as_deref(), Some(ACCOUNT));
     }
 }
+
+// ---- FAUCET-064: daily mode (identity FAUCET_STARTER_PERIOD=daily) ----
+
+const NEXT: &str = "2026-12-19T09:30:00.000Z";
+
+#[test]
+fn a_daily_answer_is_read_as_daily_and_the_once_answer_stays_as_it_was() {
+    let once = read_view(&body("eligible", "")).expect("once");
+    assert!(!once.daily);
+    assert_eq!(once.next_eligible_at, None);
+    let daily = read_view(&body("eligible", r#","period":"daily""#)).expect("daily");
+    assert!(daily.daily);
+    assert!(daily.can_claim);
+    assert!(daily.message.contains("25 SALT"));
+    assert!(daily.message.contains("once a day"));
+    assert!(!daily.message.contains("once per verified member"));
+    // "once" said out loud is the default mode.
+    assert!(
+        !read_view(&body("eligible", r#","period":"once""#))
+            .expect("o")
+            .daily
+    );
+}
+
+#[test]
+fn a_daily_payment_names_when_the_next_claim_opens() {
+    let v = read_view(&body(
+        "sent",
+        &format!(r#","txHash":"{TX}","period":"daily","nextEligibleAt":"{NEXT}""#),
+    ))
+    .expect("sent");
+    assert!(v.daily);
+    assert_eq!(v.next_eligible_at.as_deref(), Some(NEXT));
+    assert!(!v.can_claim);
+    assert!(v.message.contains("once a day"));
+    assert!(!v.message.contains("once per verified member"));
+    let j = serde_json::to_value(&v).expect("json");
+    assert_eq!(j["daily"], true);
+    assert_eq!(j["nextEligibleAt"], NEXT);
+}
+
+#[test]
+fn the_next_time_is_normalised_to_utc_and_a_malformed_one_is_an_error() {
+    let v = read_view(&body(
+        "sent",
+        &format!(
+            r#","txHash":"{TX}","period":"daily","nextEligibleAt":"2026-12-19T10:30:00+01:00""#
+        ),
+    ))
+    .expect("offset");
+    assert_eq!(v.next_eligible_at.as_deref(), Some(NEXT));
+    for bad in [
+        r#","period":"weekly""#,
+        r#","period":1"#,
+        r#","period":"daily","nextEligibleAt":"tomorrow""#,
+        r#","period":"daily","nextEligibleAt":1734600000000"#,
+    ] {
+        let e = read_view(&body("sent", &format!(r#","txHash":"{TX}"{bad}"#))).expect_err(bad);
+        assert!(e.contains("does not understand"), "{bad}: {e}");
+    }
+}
+
+#[test]
+fn daily_sentences_name_daily_salt_and_promise_nothing() {
+    let mut all = String::new();
+    for s in [
+        "eligible",
+        "not_verified",
+        "no_account",
+        "account_not_active",
+        "not_member",
+        "pending",
+        "refused",
+        "paused",
+        "empty",
+    ] {
+        all.push_str(
+            &read_view(&body(s, r#","period":"daily""#))
+                .expect(s)
+                .message,
+        );
+    }
+    let pending = read_view(&body("pending", r#","period":"daily""#)).expect("p");
+    assert!(
+        pending.message.contains("daily SALT"),
+        "{}",
+        pending.message
+    );
+    let other = read_view(&body(
+        "refused",
+        r#","period":"daily","reason":"person_has_other_account""#,
+    ))
+    .expect("r");
+    assert!(
+        !other.message.contains("once per verified member"),
+        "{}",
+        other.message
+    );
+    let lower = all.to_lowercase();
+    for word in [
+        "reward",
+        "earn",
+        "worth",
+        "price",
+        "value",
+        "free money",
+        "airdrop",
+        "profit",
+        "\u{2014}",
+    ] {
+        assert!(!lower.contains(word), "copy must not say {word:?}");
+    }
+}
