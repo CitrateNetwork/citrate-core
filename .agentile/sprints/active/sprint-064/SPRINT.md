@@ -51,6 +51,7 @@ messages, grant and level changes.
 | WP-064-7 | On-device web search: Core sets up SearXNG from pinned sources the first time Hermes needs it | core #1932, citrate-agent-runtime #170 | open, approved |
 | WP-064-8 | Agent runtime re-pin: hermes-sidecar built from citrate-agent-runtime main after #171 (wasmtime 50.0.5) and #170 (SearXNG setup support); federation manifest first (Rule 12) | citrate-agent-runtime #171 (merged, c02ac6a5); core pin PR TBD | waits on runtime #170 |
 | WP-064-9 | Version 0.6.4 and the notes draft (lands last) | this PR | draft |
+| WP-064-10 | Windows update in place from a running 0.6.3: the installer also stops the llama-server CPU tiers running from `llama\` (rc.1 release-windows 50509669040 failed both update jobs) | core PR from lane WIN-STOP-064 | open |
 
 ## Method
 
@@ -86,3 +87,6 @@ GUI `src/` or in `src-tauri/src` outside tests. HIC names only.
 
 - 2026-12-19: sprint file opened with the version PR. WP-064-1, 2, 3, 4, 5 and 7 have PRs open and
   approved; citrate-agent-runtime #171 merged (c02ac6a5); citrate-identity #121 merged.
+- 2026-12-19: rc.1 Windows update in place from 0.6.3 failed (run 50509669040, both images): the
+  installer did not finish while 0.6.3's `llama\llama-server-haswell.exe` ran. WP-064-10 opened
+  (lane WIN-STOP-064); cause inferred from the run's process list and the hook's stop list.
