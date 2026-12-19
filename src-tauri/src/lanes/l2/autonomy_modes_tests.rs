@@ -1055,3 +1055,53 @@ fn a_sessions_own_envelope_never_falls_back_to_the_default() {
         "only an envelope granted for this session is its own"
     );
 }
+
+// Review note on #1931: the allowance only RAISES a session that asks before each step (HIC-1) to
+// HIC-2. A session the member set to HIC-3 keeps HIC-3 (no change prepared), and a session at HIC-0
+// (observe only) is refused: nothing runs at HIC-0, so an allowance there would grant nothing.
+#[test]
+fn session_allow_keeps_a_hic3_session_at_hic3() {
+    let d = dir();
+    let env = store(&d);
+    let levels = LevelStore::new(d.0.join("levels"));
+    let rec = Rec::default();
+    let c = levels.lower_prepare(SESSION, "3", NOW).expect("prepare");
+    levels.lower_confirm(&c.id, NOW + 1, &rec).expect("confirm");
+    let p = session_allow_prepare(
+        &env,
+        &levels,
+        &grants(),
+        SESSION,
+        Some(Path::new(WORK)),
+        NOW + 2,
+    )
+    .expect("prepared");
+    assert!(p.level.is_none(), "HIC-3 is never moved to HIC-2");
+    discard(&p.confirmation.id);
+}
+
+#[test]
+fn session_allow_refuses_a_hic0_session_and_never_moves_it() {
+    let d = dir();
+    let env = store(&d);
+    let levels = LevelStore::new(d.0.join("levels"));
+    let rec = Rec::default();
+    levels
+        .raise_control(SESSION, "0", NOW, &rec)
+        .expect("observe only");
+    let e = session_allow_prepare(
+        &env,
+        &levels,
+        &grants(),
+        SESSION,
+        Some(Path::new(WORK)),
+        NOW + 1,
+    )
+    .expect_err("HIC-0 is refused");
+    assert!(e.contains("HIC-0"), "{e}");
+    assert_eq!(
+        levels.read(Some(SESSION)).0.in_force(),
+        HicLevel::Observe,
+        "the level is untouched"
+    );
+}

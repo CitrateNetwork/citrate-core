@@ -109,13 +109,13 @@ describe("Allow for this session on the ACP card (0.6.4)", () => {
     } as unknown as Store;
     return { store: s, specs, toasts };
   }
-  function io(fail?: string) {
+  function io(fail?: string, level: { id: string } | null = null) {
     const calls: string[] = [];
     const sessionIo: SessionAllowIo = {
       sessionAllowPrepare: async (cardId) => {
         calls.push(`prep:${cardId}`);
         if (fail) throw new Error(fail);
-        return { sessionId: "codex:s1", folders: ["/home/m/Citrate Workspace/app"], hours: 8, confirmation: { id: "sess-c", sessionId: "codex:s1", expiresAtMs: 1, consequences: [] }, level: null };
+        return { sessionId: "codex:s1", folders: ["/home/m/Citrate Workspace/app"], hours: 8, confirmation: { id: "sess-c", sessionId: "codex:s1", expiresAtMs: 1, consequences: [] }, level: level as never };
       },
       envelopeGrantConfirm: async (id) => {
         calls.push(`env:${id}`);
@@ -166,6 +166,24 @@ describe("Allow for this session on the ACP card (0.6.4)", () => {
     expect(calls).toEqual(["prep:c1"]);
     expect(toasts.join(" ")).toMatch(/granted for writing/);
     expect(toasts.join(" ")).toMatch(/this one call/);
+  });
+
+  // Review note on #1931: the card says the click may change the session's level, and the result
+  // says whether it did.
+  it("the_card_line_says_a_hic1_session_moves_to_hic2", async () => {
+    expect(SESSION_ALLOW_COVERS).toMatch(/HIC-1.*HIC-2/);
+    expect(SESSION_ALLOW_COVERS).not.toContain("\n");
+  });
+
+  it("the_result_says_when_the_session_moved_to_hic2_and_only_then", async () => {
+    const raised = store("approved", true);
+    const r = io(undefined, { id: "lvl-c" });
+    await approveAgentPermission(raised.store, ask, undefined, r.sessionIo);
+    expect(r.calls).toEqual(["prep:c1", "env:sess-c", "lvl:lvl-c"]);
+    expect(raised.toasts.join(" ")).toContain("moved this session to HIC-2");
+    const kept = store("approved", true);
+    await approveAgentPermission(kept.store, ask, undefined, io().sessionIo);
+    expect(kept.toasts.join(" ")).not.toContain("HIC-2");
   });
 
   it("a_declined_card_never_grants_the_session", async () => {

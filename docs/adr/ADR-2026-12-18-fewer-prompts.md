@@ -52,7 +52,8 @@ HIC outbox, visible with an end time, and revocable at once.
 4. **"Allow for this session" on the ACP card.** Offered only for a local edit or read. Core finds
    the card's session and that session's folder itself (the webview sends no terms and no folder)
    and prepares that session's own envelope: `SAFE_CLASSES` in the folder, the safe mode's
-   untrusted-content rule, at most 8 hours, and HIC-2 for that session when it ran below it. The
+   untrusted-content rule, at most 8 hours, and HIC-2 for that session only when it was at HIC-1
+   (the card line says so). A HIC-2 or HIC-3 session keeps its level; a HIC-0 session is refused. The
    app's ACP policy source now reads a session's **own** envelope (never the default one). Commands
    outside Core's sandbox, deletes, the network and unknown tools still ask; a card a signature
    decides never offers it and core refuses it.

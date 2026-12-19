@@ -1196,7 +1196,8 @@ export async function approveAgentPermission(store: Store, a: AgentPermissionAsk
     // The card is still open in core until this returns, so core finds its session from it.
     try {
       const p = await allowForSession(sessionIo, a.cardId);
-      store.toast(`Allowed for this session: reads, edits and local git in ${p.folders.join(", ")}. Revoke it in Agent settings.`);
+      const moved = p.level ? " and moved this session to HIC-2" : "";
+      store.toast(`Allowed for this session${moved}: reads, edits and local git in ${p.folders.join(", ")}. Revoke it in Agent settings.`);
     } catch (e) {
       store.toast(`Allowed this one call only. Core did not allow the session: ${e instanceof Error ? e.message : String(e)}`);
     }

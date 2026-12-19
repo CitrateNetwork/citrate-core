@@ -261,12 +261,17 @@ pub fn session_allow_prepare(
     };
     let folder = w.to_string_lossy().into_owned();
     let terms = safe_terms_in(grants, Some(&folder), SESSION_ALLOW_HOURS, now_ms)?;
+    // Only a session that asks before each step (HIC-1, also no answer or an unreadable store) is
+    // raised to HIC-2. HIC-2 and HIC-3 keep their level; HIC-0 and a stopped session are refused.
     let level = match levels.read(Some(session_id)).0.in_force() {
-        HicLevel::Envelope => None,
+        HicLevel::Envelope | HicLevel::Sandboxed => None,
+        HicLevel::Observe => {
+            return Err("this session only observes (HIC-0), so nothing would run; change its level in Agent settings first".into())
+        }
         HicLevel::Quarantined => {
             return Err("this session is stopped; release it before you allow anything".into())
         }
-        _ => Some(
+        HicLevel::ApproveEach => Some(
             levels
                 .lower_prepare(session_id, HicLevel::Envelope.as_str(), now_ms)
                 .map_err(|e| e.to_string())?,
