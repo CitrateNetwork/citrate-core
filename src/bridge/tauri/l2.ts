@@ -16,7 +16,7 @@ import type {
   ProfileVersion,
   RuntimeProfileView,
 } from "../../agent/hicRuntimeProfile";
-import type { HicPlanPrepared, HicSafePrepared } from "../../agent/modes/autonomyModes";
+import type { HicPlanPrepared, HicSafePrepared, HicSessionAllowPrepared } from "../../agent/modes/autonomyModes";
 import type { FullAutonomyConfirmation, FullAutonomyStopped, FullAutonomyView } from "../../agent/modes/fullAutonomy";
 
 export const tauriHic: HicDomain = {
@@ -56,8 +56,14 @@ export const tauriHic: HicDomain = {
   envelopeRevoke(envelopeId) {
     return invoke<HicEnvelopeView[]>("hic_envelope_revoke", { envelopeId });
   },
-  modeSafePrepare(hours) {
-    return invoke<HicSafePrepared>("hic_mode_safe_prepare", { hours });
+  modeSafePrepare(hours, folder) {
+    return invoke<HicSafePrepared>("hic_mode_safe_prepare", folder === undefined ? { hours } : { hours, folder });
+  },
+  modeSafeRenew() {
+    return invoke<HicEnvelopeView | null>("hic_mode_safe_renew", {});
+  },
+  sessionAllowPrepare(cardId) {
+    return invoke<HicSessionAllowPrepared>("hic_session_allow_prepare", { cardId });
   },
   modePlanPrepare(plan) {
     return invoke<HicPlanPrepared>("hic_mode_plan_prepare", { plan });

@@ -477,6 +477,15 @@ impl EnvelopeStore {
         pick(&live, session_id)?.to_envelope()
     }
 
+    /// The envelope granted for `session_id` itself, never the default (0.6.4: "Allow for this
+    /// session" on an ACP card). `None` when there is none or the store does not verify.
+    pub fn own_envelope_for(&self, session_id: &str, now_ms: u64) -> Option<Envelope> {
+        let live = self.list(now_ms).ok()?;
+        live.iter()
+            .find(|e| e.session_id.as_deref() == Some(session_id))?
+            .to_envelope()
+    }
+
     /// Grant an envelope on terms the member confirmed. The terms are checked against the active
     /// folder grants and the escalation cap (`validate_terms`). It replaces the session's (or the
     /// default) envelope. Two-phase: the envelope is saved as pending (never in force), recorded,

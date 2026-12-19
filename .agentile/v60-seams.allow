@@ -118,6 +118,48 @@ pr-1904 src-tauri/src/lanes/l1/acp_permission_tests.rs
 pr-1904 src-tauri/src/lanes/l2/hic/auto_decider.rs
 pr-1904 src-tauri/src/lanes/l2/hic/auto_decider_tests.rs
 
+# 0.6.4 WP-064 approvals quick wins (fewer prompts, ADR-2026-12-18-fewer-prompts): setup preselects
+# HIC-2 over the workspace, the safe mode renews while in use, Allow for this session on ACP cards,
+# no card for local memory and journal writes at HIC-2. Keyed to #1931 (no-lane branch).
+pr-1931 docs/adr/ADR-2026-12-18-fewer-prompts.md
+pr-1931 src-tauri/permissions/l1-commands.toml
+pr-1931 src-tauri/permissions/l2-commands.toml
+pr-1931 src-tauri/src/commands/l1.rs
+pr-1931 src-tauri/src/commands/l2.rs
+pr-1931 src-tauri/src/lanes/l1/acp_permission.rs
+pr-1931 src-tauri/src/lanes/l1/acp_permission_tests.rs
+pr-1931 src-tauri/src/lanes/l1/workspace_status.rs
+pr-1931 src-tauri/src/lanes/l2/autonomy_modes.rs
+pr-1931 src-tauri/src/lanes/l2/autonomy_modes_tests.rs
+pr-1931 src-tauri/src/lanes/l2/envelope_ipc.rs
+pr-1931 src-tauri/src/lanes/l2/hic/envelope_store.rs
+pr-1931 src-tauri/src/lanes/l2/hic/ipc_tests.rs
+pr-1931 src-tauri/src/lanes/l2/hic/store.rs
+pr-1931 src-tauri/src/lanes/l2/hic/store_tests.rs
+pr-1931 src/agent/modes/AutonomyModesPanel.tsx
+pr-1931 src/agent/modes/autonomyModes.test.tsx
+pr-1931 src/agent/modes/autonomyModes.ts
+pr-1931 src/agent/modes/workspaceAuto.test.ts
+pr-1931 src/agent/modes/workspaceAuto.ts
+pr-1931 src/bridge/lanes/l1.ts
+pr-1931 src/bridge/lanes/l2.ts
+pr-1931 src/bridge/sim/l1.ts
+pr-1931 src/bridge/sim/l2.ts
+pr-1931 src/bridge/tauri/l1.ts
+pr-1931 src/bridge/tauri/l2.ts
+pr-1931 src/onboarding/firstRun.test.tsx
+pr-1931 src/setup/cards/autoSafe.test.tsx
+pr-1931 src/setup/cards/autoSafe.tsx
+pr-1931 src/setup/cards/controlLevel.test.tsx
+pr-1931 src/setup/cards/controlLevel.tsx
+pr-1931 src/setup/cards/index.ts
+pr-1931 src/shell/Chrome.tsx
+pr-1931 src/shell/actions/l1/approveAgentPermission.test.ts
+pr-1931 src/shell/actions/l1/turn.ts
+pr-1931 src/shell/localWritesAtHic2.test.ts
+pr-1931 src/shell/sessionAllowButton.test.tsx
+pr-1931 src/shell/state.ts
+
 # L0-WP10a dependency intake (lanes/L0_INTEGRATION_SEAMS.md 5, L0-WP10): the ACP SDK
 # (agent-client-protocol =5.6.1) hard-requires serde_json's preserve_order, which cargo unifies
 # across the app. Hashed or compared JSON moves to sorted-key text

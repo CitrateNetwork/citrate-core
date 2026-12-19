@@ -22,7 +22,7 @@ import type {
   HicStopAllView,
   SettableHicLevel,
 } from "../../agent/hic";
-import type { HicPlanPrepared, HicSafePrepared } from "../../agent/modes/autonomyModes";
+import type { HicPlanPrepared, HicSafePrepared, HicSessionAllowPrepared } from "../../agent/modes/autonomyModes";
 import type { FullAutonomyConfirmation, FullAutonomyRequest, FullAutonomyStopped, FullAutonomyView } from "../../agent/modes/fullAutonomy";
 
 export interface HicDomain {
@@ -60,8 +60,20 @@ export interface HicDomain {
   envelopeRevoke(envelopeId: string): Promise<HicEnvelopeView[]>;
   /** 0.6.3 AI-5. `hic_mode_safe_prepare`: "Auto for safe actions" for `hours` (1 to 24), its terms
    *  composed by core from the member's write grants and prepared as the default envelope; confirm
-   *  with `envelopeGrantConfirm`. Data source: `<app data>/agent/agent-grants.json`, read only. */
-  modeSafePrepare(hours: number): Promise<HicSafePrepared>;
+   *  with `envelopeGrantConfirm`. Data source: `<app data>/agent/agent-grants.json`, read only.
+   *  0.6.4: with `folder`, over that one folder only (the setup default: the workspace). */
+  modeSafePrepare(hours: number, folder?: string): Promise<HicSafePrepared>;
+  /** 0.6.4. `hic_mode_safe_renew`: while the member uses Core, "Auto for safe actions" past half its
+   *  hours is granted again on the same terms (recorded); null when nothing was due. Never turns a
+   *  mode on or revives one that ended. Data source: the setup answer, the sealed envelope store
+   *  and the write grants of now. */
+  modeSafeRenew(): Promise<HicEnvelopeView | null>;
+  /** 0.6.4. `hic_session_allow_prepare`: "Allow for this session" on the open ACP card `cardId`.
+   *  Core finds the card's session and folder itself and prepares that session's envelope (reads,
+   *  edits, local git and sandboxed commands in its folder) and, when it ran below HIC-2, HIC-2 for
+   *  the session. Confirm with `envelopeGrantConfirm`, then `levelLowerConfirm`. Data source: the
+   *  open ACP cards, the runtime's worktree table, the level store and the write grants. */
+  sessionAllowPrepare(cardId: string): Promise<HicSessionAllowPrepared>;
   /** 0.6.3 AI-5. `hic_mode_plan_prepare`: the member's written plan, read by core into a plan card
    *  and prepared as the default envelope. Data source: the plan text and the write grants. */
   modePlanPrepare(plan: string): Promise<HicPlanPrepared>;

@@ -748,6 +748,17 @@ impl Cards {
             .map_err(|_| "this card has expired".to_string())
     }
 
+    /// 0.6.4: the session of the open card `card_id` when it is an ACP permission card the member
+    /// decides (route `control`, no decoded connector call). `None` for a card that is decided,
+    /// expired, unknown, a signature's, or a connector tool's: "Allow for this session" is never
+    /// offered there.
+    pub fn control_session_of(&self, card_id: &str, now_ms: u64) -> Option<String> {
+        let mut open = self.lock();
+        Self::sweep(&mut open, now_ms);
+        let p = open.get(card_id)?;
+        (p.view.route == "control" && p.view.detail.is_none()).then(|| p.view.session_id.clone())
+    }
+
     pub fn list(&self, now_ms: u64) -> Vec<CardView> {
         let mut open = self.lock();
         Self::sweep(&mut open, now_ms);
@@ -901,8 +912,33 @@ impl<R: tauri::Runtime> CardEvents for AppCardEvents<R> {
     }
 }
 
-/// A policy source that adds the session's worktree to the level store's answer.
-struct WithWorktree(crate::lanes::l2::hic::store::LevelStore);
+/// A policy source that adds the session's worktree to the level store's answer, and (0.6.4)
+/// the envelope the member granted for that session itself from its card ("Allow for this
+/// session"). The default envelope is never read here: modes do not cover ACP sessions yet.
+struct WithWorktree {
+    levels: crate::lanes::l2::hic::store::LevelStore,
+    /// The sealed envelope store for session envelopes; `None` for forced cards, which always
+    /// ask.
+    own: Option<OwnEnvelopes>,
+}
+
+/// Where a session's own envelope is read and its uses recorded.
+struct OwnEnvelopes {
+    /// Opens the sealed envelope store (its key is read from the OS keyring, off the main
+    /// thread, at the ask).
+    open: Box<
+        dyn Fn() -> Result<crate::lanes::l2::hic::envelope_store::EnvelopeStore, String>
+            + Send
+            + Sync,
+    >,
+    recorder: Box<dyn crate::lanes::l2::hic::store::ChangeRecorder + Send + Sync>,
+}
+
+impl WithWorktree {
+    fn levels_only(levels: crate::lanes::l2::hic::store::LevelStore) -> Self {
+        WithWorktree { levels, own: None }
+    }
+}
 
 impl crate::lanes::l2::hic::engine::PolicySource for WithWorktree {
     fn policy(
@@ -910,14 +946,20 @@ impl crate::lanes::l2::hic::engine::PolicySource for WithWorktree {
         session_id: &str,
         now_ms: u64,
     ) -> crate::lanes::l2::hic::engine::SessionPolicy {
-        let mut p = self.0.policy(session_id, now_ms);
+        let mut p = self.levels.policy(session_id, now_ms);
         p.worktree = crate::hermes::agent_runtime::session_worktree(session_id)
             .and_then(|w| std::fs::canonicalize(w).ok());
+        if let Some(own) = &self.own {
+            p.envelope = (own.open)()
+                .ok()
+                .and_then(|s| s.own_envelope_for(session_id, now_ms));
+        }
         p
     }
 
-    /// The level store's envelope use (L2-WP05), unchanged: the worktree is only added to the
-    /// policy, never to an envelope.
+    /// A session envelope's use, write-ahead in the sealed store, with the same check as every
+    /// stored envelope: a command runs without asking only inside Core's sandbox (#1887). Without
+    /// a store this refuses, as the level store does.
     fn consume_envelope(
         &self,
         req: &crate::lanes::l2::hic::action::ActionRequest,
@@ -925,7 +967,11 @@ impl crate::lanes::l2::hic::engine::PolicySource for WithWorktree {
         caps: &crate::lanes::l2::hic::envelope::SpendCaps,
         now_ms: u64,
     ) -> Result<u32, String> {
-        self.0.consume_envelope(req, envelope_id, caps, now_ms)
+        let Some(own) = &self.own else {
+            return self.levels.consume_envelope(req, envelope_id, caps, now_ms);
+        };
+        crate::lanes::l2::hic::envelope_store::shell_needs_sandbox(req)?;
+        (own.open)()?.consume(req, envelope_id, caps, now_ms, own.recorder.as_ref())
     }
 }
 
@@ -948,7 +994,7 @@ impl crate::lanes::l2::hic::engine::DecisionRecorder for Outbox {
 pub fn install<R: tauri::Runtime>(app: &tauri::AppHandle<R>) -> Result<(), String> {
     let store = crate::lanes::l2::hic::store::LevelStore::for_app(app)?;
     let outbox = Outbox(crate::hic_records::outbox_for_app(app)?);
-    let _ = FORCED_SOURCE.set(WithWorktree(store.clone()));
+    let _ = FORCED_SOURCE.set(WithWorktree::levels_only(store.clone()));
     // 0.6.3 (AI-4, owner D4): a runtime's signed permission profile answers its asks inside the
     // profile's envelope; everything else is the level store's answer, as before.
     let dir = {
@@ -971,8 +1017,29 @@ pub fn install<R: tauri::Runtime>(app: &tauri::AppHandle<R>) -> Result<(), Strin
             crate::agent_grants::Loaded::Corrupted(_) => None,
         }
     }));
+    let envelopes_app = app.clone();
+    let own = OwnEnvelopes {
+        open: Box::new(move || {
+            let dir = {
+                use tauri::Manager;
+                envelopes_app
+                    .path()
+                    .app_data_dir()
+                    .map_err(|e| e.to_string())?
+                    .join("agent")
+            };
+            Ok(crate::lanes::l2::hic::envelope_store::EnvelopeStore::open(
+                dir,
+                Arc::new(crate::ai::OsAiKeyring),
+            ))
+        }),
+        recorder: Box::new(AppHicRecorder(app.clone())),
+    };
     let source = crate::lanes::l2::runtime_profile::ProfileSource::new(
-        Box::new(WithWorktree(store.clone())),
+        Box::new(WithWorktree {
+            levels: store.clone(),
+            own: Some(own),
+        }),
         store,
         move || {
             crate::lanes::l2::runtime_profile::ProfileStore::open(

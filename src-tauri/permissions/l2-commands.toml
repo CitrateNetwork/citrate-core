@@ -69,6 +69,8 @@ commands.allow = [
   "hic_mode_safe_prepare",
   "hic_mode_plan_prepare",
   "hic_mode_plan_confirm",
+  "hic_mode_safe_renew",
+  "hic_session_allow_prepare",
   "full_autonomy_status",
   "full_autonomy_prepare",
   "full_autonomy_confirm",
