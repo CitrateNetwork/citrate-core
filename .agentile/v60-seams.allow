@@ -385,7 +385,6 @@ pr-1915 src/surfaces/agentReadSwitches.test.tsx
 
 # 0.6.4 SEARCH-064 (WP-064, feat/064-search-autoinstall): web search with no setup; Core installs
 # SearXNG on the member's computer from pinned upstream parts, plus the Hermes tool card fix. Keyed to this PR.
-pr-1932 .github/workflows/searxng-on-device.yml
 pr-1932 components/README.md
 pr-1932 components/locks/searxng-2026.10.4-linux-arm64-cp312.json
 pr-1932 components/locks/searxng-2026.10.4-linux-x64-cp312.json

@@ -456,7 +456,7 @@ fn the_licence_comes_from_the_source_archive_and_must_be_the_agpl() {
 // ---- live: the real upstream parts on this machine (hosted runners, build hosts)
 
 #[test]
-#[ignore = "downloads about 90 MB from upstream and starts SearXNG; set CITRATE_SEARXNG_LIVE=1"]
+#[ignore = "downloads about 90 MB from upstream and starts SearXNG; runs in the searxng-on-device workflow, #1941; set CITRATE_SEARXNG_LIVE=1"]
 fn live_the_pinned_upstream_parts_install_and_answer_on_loopback() {
     if std::env::var("CITRATE_SEARXNG_LIVE").as_deref() != Ok("1") {
         eprintln!("skipped: CITRATE_SEARXNG_LIVE is not 1");
