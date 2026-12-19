@@ -49,6 +49,8 @@ export interface AcpOpened {
   workPath: string;
   branch: string | null;
   workReason: string | null;
+  /** 0.6.4: core's one plain line on how the agent was started, when it differs from the level. */
+  notice?: string | null;
 }
 
 /** The session API the provider runs on (bridge.acp in the app). */

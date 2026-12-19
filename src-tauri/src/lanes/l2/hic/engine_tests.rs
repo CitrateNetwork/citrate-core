@@ -92,6 +92,7 @@ fn gen_request(r: &mut Rng) -> ActionRequest {
         },
         tainted: r.coin(),
         in_sandbox: r.coin(),
+        command_checked: false,
         summary: "a request".into(),
     }
 }
@@ -175,6 +176,7 @@ fn request(class: ActionClass) -> ActionRequest {
         cost: ActionCost::default(),
         tainted: false,
         in_sandbox: true,
+        command_checked: false,
         summary: "a request".into(),
     }
 }
@@ -1190,12 +1192,41 @@ fn every_rule_agrees_with_strict_on_an_untainted_request() {
             TaintRule::LocalUndoable {
                 shell_unsandboxed: true,
             },
+            TaintRule::SafeCommands,
             TaintRule::Waived,
         ] {
             assert_eq!(
                 evaluate(&taint_session(rule), &request_at(class), NOW),
                 strict,
                 "{class:?}"
+            );
+        }
+    }
+}
+
+/// 0.6.4 (owner A1, C1): after untrusted content the safe-commands rule is exactly the
+/// local-undoable rule with commands only in Core's sandbox.
+#[test]
+fn the_safe_commands_rule_is_local_undoable_once_tainted() {
+    use super::envelope::TaintRule;
+    let local = TaintRule::LocalUndoable {
+        shell_unsandboxed: false,
+    };
+    for class in ActionClass::ALL {
+        for sb in [true, false] {
+            assert_eq!(
+                TaintRule::SafeCommands.runs_tainted(class, sb),
+                local.runs_tainted(class, sb),
+                "{class:?} sandbox {sb}"
+            );
+            assert_eq!(
+                evaluate(
+                    &taint_session(TaintRule::SafeCommands),
+                    &tainted_at(class, sb),
+                    NOW
+                ),
+                evaluate(&taint_session(local), &tainted_at(class, sb), NOW),
+                "{class:?} sandbox {sb}"
             );
         }
     }

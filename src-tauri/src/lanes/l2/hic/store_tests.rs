@@ -573,6 +573,7 @@ fn the_engine_reads_the_level_from_the_store() {
         },
         tainted: false,
         in_sandbox: false,
+        command_checked: false,
         summary: "write".into(),
     };
     s.raise_control("s0", "0", NOW, &rec).expect("s0");

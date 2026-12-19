@@ -2,7 +2,7 @@
 //! (cleared environment, process group, bounded stderr, scanned and tapped stdio), the event log and
 //! the permission answers.
 
-use citrate_acp_host::events::{EventLog, EVENT_CAP};
+use citrate_acp_host::events::{update_reads_untrusted, EventLog, EVENT_CAP};
 use citrate_acp_host::permission::{
     outcome, DenyByDefault, PermissionAsk, PermissionPolicy, Verdict,
 };
@@ -558,4 +558,59 @@ fn agent_spawn_sets_create_no_window_before_spawning() {
     assert!(flag < spawn);
     assert!(src.contains("const CREATE_NO_WINDOW: u32 = 0x0800_0000;"));
     assert!(src.contains(".stdout(std::process::Stdio::piped())"));
+}
+
+// 0.6.4 (owner C1, ADR-2026-12-19-agent-runs-ordinary-commands): a session is marked once it reads
+// content Core cannot vouch for, and the mark never clears.
+
+#[test]
+fn a_fetch_or_an_outside_tool_marks_the_session_and_local_work_does_not() {
+    for kind in [
+        "read",
+        "edit",
+        "delete",
+        "move",
+        "search",
+        "execute",
+        "think",
+        "switch_mode",
+    ] {
+        let u =
+            json!({"sessionUpdate": "tool_call", "toolCallId": "t", "kind": kind, "title": "x"});
+        assert!(!update_reads_untrusted(&u), "{kind}");
+    }
+    for u in [
+        json!({"sessionUpdate": "tool_call", "kind": "fetch", "title": "GET https://x"}),
+        json!({"sessionUpdate": "tool_call", "kind": "other", "title": "github: list_issues"}),
+        json!({"sessionUpdate": "tool_call", "title": "slack: read_channel"}),
+        json!({"sessionUpdate": "tool_call", "kind": "brand-new-kind", "title": "x"}),
+        json!({"sessionUpdate": "tool_call_update", "kind": "fetch"}),
+    ] {
+        assert!(update_reads_untrusted(&u), "{u}");
+    }
+    // goose's own developer tools carry no kind and are local.
+    assert!(!update_reads_untrusted(
+        &json!({"sessionUpdate": "tool_call", "title": "developer: shell"})
+    ));
+    // Updates without a kind, messages and plans never mark.
+    for u in [
+        json!({"sessionUpdate": "tool_call_update", "status": "completed"}),
+        json!({"sessionUpdate": "agent_message_chunk", "content": {"text": "kind fetch"}}),
+        json!({"sessionUpdate": "plan", "entries": []}),
+    ] {
+        assert!(!update_reads_untrusted(&u), "{u}");
+    }
+}
+
+#[test]
+fn the_untrusted_mark_sticks_after_the_event_falls_off_the_ring() {
+    let log = EventLog::default();
+    log.push_update(json!({"sessionUpdate": "tool_call", "kind": "read", "title": "a"}));
+    assert!(!log.read_untrusted());
+    log.push_update(json!({"sessionUpdate": "tool_call", "kind": "fetch", "title": "b"}));
+    assert!(log.read_untrusted());
+    for _ in 0..(EVENT_CAP + 1) {
+        log.push_update(json!({"sessionUpdate": "tool_call", "kind": "edit", "title": "c"}));
+    }
+    assert!(log.read_untrusted(), "never cleared");
 }
