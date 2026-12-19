@@ -1067,7 +1067,8 @@ export async function approveShellRun(store: Store, p: ShellPendingView, session
     // The command still waits in Hermes until this returns, so core finds it and its folder.
     try {
       const a = await allowHermesForSession(sessionIo, sessionId, p.id);
-      store.toast(`Allowed for this session: reads, edits, local git and ordinary commands in ${a.folders.join(", ")}. Revoke it in Agent settings.`);
+      const moved = a.level ? " and moved this session to HIC-2" : "";
+      store.toast(`Allowed for this session${moved}: reads, edits, local git and ordinary commands in ${a.folders.join(", ")}. Revoke it in Agent settings.`);
     } catch (e) {
       store.toast(`Allowed this one command only. Core did not allow the session: ${e instanceof Error ? e.message : String(e)}`);
     }
@@ -1213,7 +1214,8 @@ export async function approveAgentPermission(store: Store, a: AgentPermissionAsk
     // The card is still open in core until this returns, so core finds its session from it.
     try {
       const p = await allowForSession(sessionIo, a.cardId);
-      store.toast(`Allowed for this session: reads, edits, local git and ordinary commands in ${p.folders.join(", ")}. Revoke it in Agent settings.`);
+      const moved = p.level ? " and moved this session to HIC-2" : "";
+      store.toast(`Allowed for this session${moved}: reads, edits, local git and ordinary commands in ${p.folders.join(", ")}. Revoke it in Agent settings.`);
     } catch (e) {
       store.toast(`Allowed this one call only. Core did not allow the session: ${e instanceof Error ? e.message : String(e)}`);
     }

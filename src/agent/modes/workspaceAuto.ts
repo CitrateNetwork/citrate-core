@@ -31,7 +31,7 @@ export const WORKSPACE_AUTO_COVERS =
 
 /** The one line under "Allow for this session" on an ACP card. */
 export const SESSION_ALLOW_COVERS =
-  "Covers reads, edits, local git and ordinary commands in this session's folder until the session ends or 8 hours pass; pushing, sending data out, installs, sudo, deletes, money, keys and publishing still ask you, and commands ask again after it reads a web page.";
+  "Covers reads, edits, local git and ordinary commands in this session's folder until the session ends or 8 hours pass, and moves the session from HIC-1 to HIC-2 if it is at HIC-1; pushing, sending data out, installs, sudo, deletes, money, keys and publishing still ask you, and commands ask again after it reads a web page.";
 
 export interface WorkspaceAutoIo {
   workspaceStatus(): Promise<WorkspaceStatus>;
