@@ -80,14 +80,18 @@ describe("L4-WP15: quiet message actions and header slots", () => {
     render({ identitySlot: <span data-testid="l1-identity">Hermes · v3</span>, hicSlot: <span data-testid="l2-hic">HIC-2 · 3 left</span> });
     const id = q("l1-identity")!;
     const hic = q("l2-hic")!;
-    // First in the header, identity then HIC, before every supporting pill.
-    const header = q("agent-chat")!.firstElementChild as HTMLElement;
-    expect(header.contains(id)).toBe(true);
-    expect(header.contains(hic)).toBe(true);
+    // 0.6.4 (UX-DECLUTTER-064): the identity chip is first in the header row; the HIC control sits
+    // in the "⋯" menu, before the view switch.
+    const header = q("chat-header")!;
+    const menu = q("chat-menu-panel")!;
+    expect(header.firstElementChild?.contains(id)).toBe(true);
+    expect(menu.contains(id)).toBe(false);
+    expect(menu.contains(hic)).toBe(true);
     expect(id.compareDocumentPosition(hic) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
-    expect(hic.compareDocumentPosition(q("open-command-bar")!) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    expect(hic.compareDocumentPosition(q("chat-view-switch")!) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
     render();
     expect(q("l1-identity")).toBeNull();
+    expect(q("l2-hic")).toBeNull();
   });
 
   it("authority_badge_stays_in_composer_until_hic_slot_given", () => {

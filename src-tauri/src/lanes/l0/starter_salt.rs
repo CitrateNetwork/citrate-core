@@ -20,6 +20,12 @@
 //! **Failures.** A failed call is one plain sentence; a status or an internal reason goes to
 //! the log line only.
 //!
+//! **Daily mode** (FAUCET-064). identity may offer the same claim once per rolling 24 hours
+//! (`FAUCET_STARTER_PERIOD=daily`). Its answers then carry `period: "daily"` and, after a paid or
+//! closed claim, `nextEligibleAt` (ISO 8601). Core reads both strictly, words the sentences for
+//! daily SALT, and passes the time on (normalised to UTC) so the card can say when to come back in
+//! local time. An answer without `period` is the once-per-member mode, worded as before.
+//!
 //! The balance the Wallet shows stays the Wallet's own chain read of the member account; a
 //! `sent` here is identity's record of the payment, with the transaction hash to look up.
 //!
@@ -78,6 +84,10 @@ pub struct StarterView {
     pub reason: Option<String>,
     /// The claim button is offered only in this state.
     pub can_claim: bool,
+    /// identity offers the claim once per rolling 24 hours (daily SALT), not once per member.
+    pub daily: bool,
+    /// Daily SALT: when the next claim opens (RFC 3339, UTC), after a paid or closed claim.
+    pub next_eligible_at: Option<String>,
     /// One plain sentence for the member.
     pub message: String,
 }
@@ -162,7 +172,17 @@ fn member_side(reason: &str) -> Option<StarterState> {
     }
 }
 
-fn sentence(state: StarterState, reason: Option<&str>, amount: Option<&str>) -> String {
+fn sentence(
+    state: StarterState,
+    reason: Option<&str>,
+    amount: Option<&str>,
+    daily: bool,
+) -> String {
+    if daily {
+        if let Some(s) = daily_sentence(state, reason, amount) {
+            return s;
+        }
+    }
     let amt = amount
         .map(|a| format!("{} SALT", salt_text(a)))
         .unwrap_or_else(|| "starter SALT".to_string());
@@ -191,7 +211,7 @@ fn sentence(state: StarterState, reason: Option<&str>, amount: Option<&str>) -> 
         StarterState::Refused => match reason {
             // Closed for something the member can put right: say what, as the open state does.
             Some(r) if member_side(r).is_some() => member_side(r)
-                .map(|side| sentence(side, reason, amount))
+                .map(|side| sentence(side, reason, amount, daily))
                 .unwrap_or_default(),
             Some("person_has_other_account") => "Starter SALT was already requested for your verified identity from another Citrate sign-in or member account. It is sent once per verified member.".to_string(),
             _ => "Your starter SALT request was stopped for a manual check and will not be sent automatically. Contact support.".to_string(),
@@ -202,6 +222,43 @@ fn sentence(state: StarterState, reason: Option<&str>, amount: Option<&str>) -> 
     }
 }
 
+/// The daily SALT wording, where it differs from the once-per-member one (`None`: the same words).
+fn daily_sentence(
+    state: StarterState,
+    reason: Option<&str>,
+    amount: Option<&str>,
+) -> Option<String> {
+    let amt = amount
+        .map(|a| format!("{} SALT", salt_text(a)))
+        .unwrap_or_else(|| "daily SALT".to_string());
+    Some(match state {
+        StarterState::Eligible => format!(
+            "You can get {amt} of daily SALT for testing the network. Verified members can ask once a day; it is sent to the member account Citrate has on record for you."
+        ),
+        StarterState::NotVerified => kyc_sentence(reason.unwrap_or("")).replace("Starter SALT", "Daily SALT"),
+        StarterState::NoAccount => format!(
+            "Daily SALT is sent to your member account, and Citrate has none on record for you yet. {MINT_FIRST}"
+        ),
+        StarterState::NotMember => format!("Daily SALT is for members. {MINT_FIRST}"),
+        StarterState::Pending => match reason {
+            Some("daily_limit") => "Your request is recorded. Today's daily SALT has all been sent; yours is in the queue and is sent when the next window opens. There is nothing more to do.".to_string(),
+            Some("paused") => "Your request is recorded. Daily SALT is paused right now; yours is sent when it resumes.".to_string(),
+            Some("faucet_empty") | Some("sponsor_busy") => return None,
+            _ => format!("Your daily SALT ({amt}) is on its way to the member account Citrate has on record for you. This can take a few minutes."),
+        },
+        StarterState::Sent => format!(
+            "Citrate sent {amt} of daily SALT for testing the network to the member account it has on record for you. You can ask once a day."
+        ),
+        StarterState::Refused => match reason {
+            Some("person_has_other_account") => "Daily SALT was already requested for your verified identity from another Citrate sign-in or member account.".to_string(),
+            Some(r) if member_side(r).is_some() => return None,
+            _ => "Your daily SALT request was stopped for a manual check and will not be sent automatically. Contact support.".to_string(),
+        },
+        StarterState::Paused => "Daily SALT is paused right now. Try again later.".to_string(),
+        _ => return None,
+    })
+}
+
 fn unavailable() -> StarterView {
     StarterView {
         state: StarterState::Unavailable,
@@ -210,7 +267,9 @@ fn unavailable() -> StarterView {
         tx_hash: None,
         reason: None,
         can_claim: false,
-        message: sentence(StarterState::Unavailable, None, None),
+        daily: false,
+        next_eligible_at: None,
+        message: sentence(StarterState::Unavailable, None, None, false),
     }
 }
 
@@ -255,14 +314,34 @@ pub fn read_view(body: &str) -> Result<StarterView, String> {
         .as_str()
         .filter(|r| REASONS.contains(r))
         .map(str::to_string);
+    // Daily mode: `period` is "daily" (absent or "once": the once-per-member mode).
+    let daily = match &v["period"] {
+        Value::Null => false,
+        Value::String(p) if p == "once" => false,
+        Value::String(p) if p == "daily" => true,
+        _ => return Err(bad()),
+    };
+    // When the next daily claim opens: an RFC 3339 time, passed on in UTC.
+    let next_eligible_at = match &v["nextEligibleAt"] {
+        Value::Null => None,
+        Value::String(t) => Some(
+            chrono::DateTime::parse_from_rfc3339(t)
+                .map_err(|_| bad())?
+                .with_timezone(&chrono::Utc)
+                .to_rfc3339_opts(chrono::SecondsFormat::Millis, true),
+        ),
+        _ => return Err(bad()),
+    };
     Ok(StarterView {
         state,
-        message: sentence(state, reason.as_deref(), Some(amount_wei)),
+        message: sentence(state, reason.as_deref(), Some(amount_wei), daily),
         amount_wei: Some(amount_wei.to_string()),
         account,
         tx_hash,
         reason,
         can_claim: state == StarterState::Eligible,
+        daily,
+        next_eligible_at,
     })
 }
 

@@ -158,7 +158,8 @@ fn the_level_view_has_the_frozen_shape() {
     let d = serde_json::to_value(default_view(&s)).expect("json");
     assert_eq!(d["answered"], false);
     assert_eq!(d["level"], "1");
-    assert_eq!(d["preselect"], "3");
+    // 0.6.4: setup preselects HIC-2 with Auto for safe actions in the workspace.
+    assert_eq!(d["preselect"], "2");
 }
 
 #[test]

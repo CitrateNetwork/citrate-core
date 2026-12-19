@@ -7,7 +7,9 @@
 import { registerSetupCard } from "../registry";
 import { agentSetupCheckCard } from "./agentSetupCheck";
 import { agentVoiceCard } from "./agentVoice";
-import { controlLevelCard, refreshControlLevel } from "./controlLevel";
+// 0.6.4: the one-time suggestion of Auto for safe actions to members who answered before it.
+import { autoSafeCard, refreshAutoSafe } from "./autoSafe";
+import { controlLevelCard, controlLevelSlice, refreshControlLevel } from "./controlLevel";
 import { joinGroupCard } from "./joinGroup";
 import { linkMachineCard, refreshLinkMachine } from "./linkMachine";
 import { localModelCard } from "./localModel";
@@ -16,7 +18,7 @@ import { nodeSyncedCard } from "./nodeSynced";
 import "./money";
 import { refreshTrainTogetherCard, trainTogetherCard } from "../../fl/trainTogetherCard";
 
-export const L3_CARDS_A = [controlLevelCard, nodeSyncedCard, localModelCard, agentVoiceCard, agentSetupCheckCard, linkMachineCard, joinGroupCard];
+export const L3_CARDS_A = [controlLevelCard, autoSafeCard, nodeSyncedCard, localModelCard, agentVoiceCard, agentSetupCheckCard, linkMachineCard, joinGroupCard];
 
 for (const def of L3_CARDS_A) registerSetupCard(def);
 registerSetupCard(trainTogetherCard);
@@ -24,7 +26,14 @@ registerSetupCard(trainTogetherCard);
 /** Read the card sources that live outside AppState into their slices (App.tsx, when the shell
  *  mounts). The store already polls the others (node status, model status, groups). */
 export function refreshCardSources(): void {
-  void refreshControlLevel();
+  // 0.6.4: the Auto for safe actions card reads the default level the control level card just read.
+  void refreshControlLevel().then(() =>
+    refreshAutoSafe(Date.now(), async () => {
+      const v = controlLevelSlice.get().view;
+      if (!v) throw new Error("the control level could not be read");
+      return v;
+    }),
+  );
   void refreshLinkMachine();
   void refreshTrainTogetherCard();
 }

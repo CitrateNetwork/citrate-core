@@ -24,6 +24,8 @@ export function simHic(_host: SimHost): HicDomain {
     envelopeGrantConfirm: () => none("envelopeGrantConfirm"),
     envelopeRevoke: () => none("envelopeRevoke"),
     modeSafePrepare: () => none("modeSafePrepare"),
+    modeSafeRenew: () => none("modeSafeRenew"),
+    sessionAllowPrepare: () => none("sessionAllowPrepare"),
     modePlanPrepare: () => none("modePlanPrepare"),
     modePlanConfirm: () => none("modePlanConfirm"),
     fullAutonomyStatus: () => none("fullAutonomyStatus"),

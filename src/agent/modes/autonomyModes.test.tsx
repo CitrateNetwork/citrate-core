@@ -192,6 +192,20 @@ describe("AutonomyModesPanel", () => {
     m.root.unmount();
   });
 
+  // 0.6.4 (ADR-2026-12-18-fewer-prompts): the safe mode renews while the member uses Core, and the
+  // panel says so beside its end time and Revoke; a plan does not renew and says nothing of it.
+  it("the_safe_mode_says_it_renews_while_in_use_and_a_plan_does_not", async () => {
+    const a = fakeIo({ level: "2", envs: [env()] });
+    const m = await mount(a.io);
+    expect(m.q("[data-testid=autonomy-mode-now]")?.textContent).toContain("renews while you use Core");
+    expect(MODES_TODAY).toContain("Allow for this session");
+    m.root.unmount();
+    const p = fakeIo({ level: "2", envs: [env({ actionClasses: ["FsRead", "FsWrite"] })] });
+    const pm = await mount(p.io);
+    expect(pm.q("[data-testid=autonomy-mode-now]")?.textContent).not.toContain("renews");
+    pm.root.unmount();
+  });
+
   it("auto_for_safe_actions_changes_nothing_until_confirmed_after_the_guard", async () => {
     const a = fakeIo({ level: "1" });
     const m = await mount(a.io);

@@ -127,6 +127,8 @@ export function AutonomyModesPanel({ io }: { io: ModesIo }) {
           Now: <strong>{MODE_COPY[current.mode].name}</strong>
           {current.envelope ? `, ${endsText(current.envelope.expiresAtMs, now)}` : ""}
           {def?.level === "2" && !current.envelope ? ". Your limits have ended, so your agent asks each time." : "."}
+          {/* 0.6.4: core renews the safe mode while the member uses Core (hic_mode_safe_renew). */}
+          {current.mode === "safe" ? " It renews while you use Core; Revoke below ends it at once." : ""}
         </p>
       )}
 

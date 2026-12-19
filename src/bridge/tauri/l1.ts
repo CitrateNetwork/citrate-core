@@ -26,6 +26,9 @@ export const tauriAcp: AcpDomain = {
   workspaceStatus() {
     return invoke<WorkspaceStatus>("workspace_default_status");
   },
+  workspaceGrant() {
+    return invoke<WorkspaceStatus>("workspace_default_grant");
+  },
   servingWindow() {
     return invoke<ServingWindow>("hermes_serving_window");
   },

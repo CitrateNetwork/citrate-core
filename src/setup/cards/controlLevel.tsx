@@ -9,11 +9,18 @@
 // core's consequences, and confirms the one-shot id (L2 lane file 3.2; L3 renders 3.2 to 3.4).
 // Until the member answers, a session runs at HIC-1 (H-10); an unreadable store also means HIC-1
 // (H-9). A preselected level is a suggestion, never an answer.
+// 0.6.4 (owner: fewer prompts; ADR-2026-12-18-fewer-prompts): core preselects HIC-2, shown as "Auto
+// for safe actions". Choosing it also turns on core's safe envelope over the workspace folder the
+// card names (./../../agent/modes/workspaceAuto.ts): granted first when it is not yet, then the
+// envelope, then the level. Data sources added: `workspace_default_status` / `_grant` and
+// `hic_mode_safe_prepare` with that folder, `hic_envelope_grant_confirm`.
 // =====================================================================
 import { useEffect, useId, useRef, useState } from "react";
 import { bridge, isUnavailable } from "../../bridge";
 import { isHicLevel, type HicDefaultView, type HicLevel, type HicLevelConfirmation, type SettableHicLevel } from "../../agent/hic";
+import { WORKSPACE_AUTO_COVERS, confirmWorkspaceAuto, desktopWorkspaceAutoIo, prepareWorkspaceAuto, type WorkspaceAutoPrepared } from "../../agent/modes/workspaceAuto";
 import { createSlice } from "../../shell/slices/createSlice";
+import { refreshAutoSafe } from "./autoSafe";
 import { registerSlice } from "../../shell/slices/registry";
 import type { CardProgress, SetupCardDef } from "../types";
 
@@ -41,7 +48,7 @@ const LEVELS: readonly SettableHicLevel[] = ["0", "1", "2", "3"];
 const LEVEL_COPY: Readonly<Record<SettableHicLevel, { name: string; what: string }>> = {
   "0": { name: "HIC-0, observe", what: "Your agent reads only. It proposes and changes nothing." },
   "1": { name: "HIC-1, ask each time", what: "Your agent proposes actions, and each one waits for your approval." },
-  "2": { name: "HIC-2, within your limits", what: "Once you sign limits (which actions, which folders, a budget and an end date), your agent acts inside them. Until then it asks each time." },
+  "2": { name: "HIC-2, Auto for safe actions", what: "Your agent reads, edits and uses local git in your workspace folder without asking. Anything that leaves this computer, money, keys and publishing still ask you. Recommended." },
   "3": { name: "HIC-3, sandboxed", what: "Your agent works without asking inside a sandbox and its own work folder. Nothing leaves it until you review it. If this computer cannot enforce the sandbox, your agent asks each time (HIC-1)." },
 };
 
@@ -86,6 +93,8 @@ export function ControlLevelBody({ onClose }: { onClose: () => void }) {
   const st = controlLevelSlice.use();
   const [choice, setChoice] = useState<SettableHicLevel | null>(null);
   const [pending, setPending] = useState<HicLevelConfirmation | null>(null);
+  // 0.6.4: for HIC-2, the workspace envelope core prepared beside the level (null for other levels).
+  const [auto, setAuto] = useState<WorkspaceAutoPrepared | null>(null);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   // The confirm step is read before it can be confirmed: focus moves to core's consequences, and a
@@ -115,19 +124,27 @@ export function ControlLevelBody({ onClose }: { onClose: () => void }) {
   };
   const review = () =>
     run(async () => {
+      // The workspace envelope first (it reads the folder and prepares nothing that changes), so a
+      // refusal there shows before a level is prepared.
+      const a = picked === "2" ? await prepareWorkspaceAuto(desktopWorkspaceAutoIo, null, { level: false }) : null;
       const c = await bridge.hic.defaultSetPrepare(picked);
       if (!c || typeof c.id !== "string" || !Array.isArray(c.consequences) || !c.consequences.every((x) => typeof x === "string")) {
         throw new Error("its reply could not be read");
       }
+      setAuto(a);
       setPending(c);
     });
   const confirm = () =>
     run(async () => {
       if (!pending || Date.now() < readFrom.current) return;
+      // HIC-2: the folder (when it needs a grant) and the envelope first; a refusal there leaves
+      // the level unanswered and the chooser open with the reason.
+      if (auto) await confirmWorkspaceAuto(desktopWorkspaceAutoIo, auto);
       const raw = await bridge.hic.defaultSetConfirm(pending.id);
       // A reply this build cannot read keeps the chooser open with the reason, never "done".
       if (!parseHicDefaultView(raw)) throw new Error("its reply could not be read");
       store(raw, Date.now());
+      if (auto) void refreshAutoSafe();
       onClose();
     });
   return (
@@ -141,7 +158,17 @@ export function ControlLevelBody({ onClose }: { onClose: () => void }) {
             {pending.consequences.map((c, i) => (
               <li key={i}>{c}</li>
             ))}
+            {auto?.safe?.confirmation.consequences.map((c, i) => <li key={`e${i}`}>{c}</li>)}
           </ul>
+          {auto && (
+            <div data-testid="workspace-auto" style={{ border: "1px solid var(--line-1)", borderRadius: 8, padding: 10, display: "flex", flexDirection: "column", gap: 6, fontSize: 12.5 }}>
+              <span>
+                <strong>Folder:</strong> {auto.folder}
+              </span>
+              {auto.needsGrant && <span>Confirm also creates this folder if it is missing and lets your agent read and write it.</span>}
+              <span>{WORKSPACE_AUTO_COVERS}</span>
+            </div>
+          )}
         </>
       ) : (
         <fieldset style={{ border: "none", margin: 0, padding: 0, display: "flex", flexDirection: "column", gap: 8 }}>
@@ -164,7 +191,7 @@ export function ControlLevelBody({ onClose }: { onClose: () => void }) {
       <div style={{ display: "flex", justifyContent: "flex-end", gap: 8 }}>
         {pending ? (
           <>
-            <button key="back" className="btn btn-ghost btn-sm" disabled={busy} onClick={() => setPending(null)}>
+            <button key="back" className="btn btn-ghost btn-sm" disabled={busy} onClick={() => { setPending(null); setAuto(null); }}>
               Back
             </button>
             <button key="confirm" className="btn btn-primary btn-sm" disabled={busy} onClick={() => void confirm()}>
@@ -193,7 +220,7 @@ export const controlLevelCard: SetupCardDef = {
   eyebrow: "Agent",
   title: "Choose your control level",
   why: "You decide how much your agent may do before it asks you.",
-  teach: { changes: "Sets the level for every agent session on this computer that has no level of its own, including ones running now. Signing and key operations always ask you. You can change it here any time." },
+  teach: { changes: "Sets the level for every agent session on this computer that has no level of its own, including ones running now. Signing, key operations, money, publishing and changes to your agent's own permissions always ask you, at every level. You can change it here any time." },
   order: 5,
   agentOfferable: true,
   progress: ({ slices }) => {

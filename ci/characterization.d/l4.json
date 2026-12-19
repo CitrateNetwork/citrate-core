@@ -119,7 +119,8 @@
         "L4-WP14",
         "L4-WP15",
         "L4-WP16",
-        "0.6.2-CHAT-SCROLL"
+        "0.6.2-CHAT-SCROLL",
+        "0.6.4-UX-DECLUTTER"
       ],
       "replaced": [
         {
@@ -140,7 +141,7 @@
         {
           "test": "char_run_timeline_open_by_default_after_end",
           "wp": "L4-WP16",
-          "why": "AR-E6.3: a finished run starts collapsed; the assertion is replaced by a stricter one (collapsed with the quiet steps line, no stop button, and opening shows every step with the toggle state); the name is kept as the test id"
+          "why": "AR-E6.3: a finished run starts collapsed; the assertion is replaced by a stricter one (collapsed with the quiet steps line, no stop button, and opening shows every step with the toggle state); the name is kept as the test id. 0.6.4 UX-DECLUTTER-064 made it stricter again: in the chat's Simple view (the default) a finished run with no refused or failed step shows nothing, and the Advanced view keeps every assertion above"
         },
         {
           "test": "char_actions_always_visible_for_finished_reply",

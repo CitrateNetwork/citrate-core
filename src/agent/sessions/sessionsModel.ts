@@ -46,6 +46,10 @@ export interface SessionMsg {
   text: string;
   /** An agent message still being written. */
   streaming?: boolean;
+  /** An activity row that only narrates a routine step (a tool started or finished, an approval
+   *  asked or given, a plan). The chat's Simple view hides these (0.6.4, src/components/chatView.ts);
+   *  a failure, a refusal, a notice and the session's own lines are never routine. */
+  routine?: boolean;
 }
 
 export interface AgentSession {

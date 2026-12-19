@@ -34,6 +34,16 @@ export interface HicSafePrepared {
   confirmation: HicEnvelopeConfirmation;
 }
 
+/** `hic_session_allow_prepare` (0.6.4): "Allow for this session" on an ACP card, prepared by core
+ *  from the card itself. `level` is HIC-2 for the session when it ran below it. */
+export interface HicSessionAllowPrepared {
+  sessionId: string;
+  folders: string[];
+  hours: number;
+  confirmation: HicEnvelopeConfirmation;
+  level: HicLevelConfirmation | null;
+}
+
 /** A written plan as core read it (`CompiledPlan`). */
 export interface CompiledPlanView {
   goal: string;
@@ -65,7 +75,7 @@ export const MODE_COPY: Readonly<Record<AutonomyMode, { name: string; what: stri
 
 /** What this build enforces today, said plainly on the panel (claims honesty). */
 export const MODES_TODAY =
-  "Today a mode covers Hermes's terminal commands in your granted folders. After your agent reads a web page or a command's output, Auto for safe actions keeps to changes it can undo and to commands inside Core's sandbox, and Approve the plan keeps to the steps you approved; anything else asks you. Codex and goose are not covered by a mode yet. Signing, money, keys and changes to its own permissions always ask you.";
+  "Today a mode covers Hermes's terminal commands in your granted folders. After your agent reads a web page or a command's output, Auto for safe actions keeps to changes it can undo and to commands inside Core's sandbox, and Approve the plan keeps to the steps you approved; anything else asks you. Codex and goose are not covered by a mode yet; on their card, Allow for this session lets that one session edit in its own folder without asking. Signing, money, keys and changes to its own permissions always ask you.";
 
 /** Mode 3 card (spec 3.6), held to what the envelope can enforce: folders and time, not sites. */
 export const PLAN_CARD_TITLE = "Approve this plan?";

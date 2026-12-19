@@ -19,6 +19,9 @@ import {
   starterAccountNote,
   starterErrorText,
   starterHeading,
+  starterComeBack,
+  starterReopenInMs,
+  starterClaimLabel,
   type StarterIo,
   type StarterState,
   type StarterView,
@@ -342,5 +345,126 @@ describe("plain words", () => {
   it("the card's own source carries no status number and no raw code in a sentence", () => {
     const src = readFileSync("src/wallet/StarterSaltCard.tsx", "utf8") + readFileSync("src/wallet/starterSalt.ts", "utf8");
     for (const raw of ["answered ", "HTTP ", "auth:", "404", "503"]) expect(src, raw).not.toContain(raw);
+  });
+});
+
+describe("daily SALT (identity's daily mode)", () => {
+  const NOW = Date.parse("2026-12-18T12:00:00.000Z");
+  const LATER = "2026-12-19T09:30:00.000Z";
+  const daily = (state: StarterState, extra: Partial<StarterView> = {}) => view(state, { daily: true, nextEligibleAt: null, ...extra });
+
+  it("the heading and the button say Daily SALT; the once-per-member card keeps its words", () => {
+    expect(starterHeading(daily("eligible"))).toBe("Daily SALT");
+    expect(starterHeading(daily("pending"))).toBe("Daily SALT requested");
+    expect(starterHeading(daily("sent", { txHash: TX }))).toBe("Daily SALT received");
+    expect(starterHeading(daily("sent", { txHash: TX }), "elsewhere")).toBe("Daily SALT sent");
+    expect(starterHeading(daily("paused"))).toBe("Daily SALT is paused");
+    expect(starterHeading(daily("refused"))).toBe("Daily SALT not sent");
+    expect(starterHeading(daily("notMember"))).toBe("Daily SALT");
+    expect(starterHeading(daily("empty"))).toBe("The faucet is empty");
+    expect(starterClaimLabel(daily("eligible"))).toBe("Get daily SALT");
+    expect(starterHeading(view("eligible"))).toBe("Get starter SALT");
+    expect(starterClaimLabel(view("eligible"))).toBe("Get starter SALT");
+    expect(html({ view: daily("eligible") })).toContain("Get daily SALT");
+  });
+
+  it("after a payment the card says when to come back, in local time", () => {
+    const fmt = (ms: number) => `at ${new Date(ms).toISOString()}`;
+    const v = daily("sent", { txHash: TX, nextEligibleAt: LATER });
+    expect(starterComeBack(v, NOW, fmt)).toBe(`Come back ${fmt(Date.parse(LATER))}.`);
+    // Nothing to say once the time has passed, without a time, or in the once-per-member mode.
+    expect(starterComeBack(v, Date.parse(LATER), fmt)).toBeNull();
+    expect(starterComeBack(daily("sent", { txHash: TX }), NOW, fmt)).toBeNull();
+    expect(starterComeBack(view("sent", { txHash: TX, nextEligibleAt: LATER }), NOW, fmt)).toBeNull();
+    expect(starterComeBack(daily("sent", { txHash: TX, nextEligibleAt: "soon" }), NOW, fmt)).toBeNull();
+    const h = html({ view: v, nowMs: NOW });
+    expect(h).toContain('data-testid="starter-salt-next"');
+    expect(h).toContain("Come back at ");
+    expect(h).not.toContain('data-testid="starter-salt-claim"');
+  });
+
+  it("the card reads again once the next claim opens", () => {
+    const v = daily("sent", { txHash: TX, nextEligibleAt: LATER });
+    expect(starterReopenInMs(v, NOW)).toBe(Date.parse(LATER) - NOW + 1_000);
+    // Already past on this device (its clock runs ahead of identity's): wait the poll floor, never 1 s.
+    expect(starterReopenInMs(v, Date.parse(LATER) + 5)).toBe(30_000);
+    expect(starterReopenInMs(v, Date.parse(LATER) - 10_000)).toBe(30_000);
+    expect(starterReopenInMs(daily("sent", { txHash: TX }), NOW)).toBeNull();
+    expect(starterReopenInMs(view("sent", { txHash: TX, nextEligibleAt: LATER }), NOW)).toBeNull();
+    expect(starterReopenInMs(daily("pending", { nextEligibleAt: LATER }), NOW)).toBeNull();
+  });
+
+  it("mounted: paid today, then the button comes back on its own after the next time", async () => {
+    (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
+    vi.useFakeTimers({ now: NOW, toFake: ["setTimeout", "clearTimeout", "Date"] });
+    try {
+      let answer: StarterView = daily("sent", { txHash: TX, nextEligibleAt: LATER });
+      const calls: string[] = [];
+      const x: StarterIo = {
+        mode: "tauri",
+        invoke: async <T,>(cmd: string) => {
+          calls.push(cmd);
+          return answer as T;
+        },
+      };
+      const el = document.createElement("div");
+      const root = createRoot(el);
+      await act(async () => {
+        root.render(<StarterSaltCard io={x} account={ON_RECORD} />);
+      });
+      await act(async () => {});
+      expect(el.querySelector('[data-testid="starter-salt-claim"]')).toBeNull();
+      expect(el.textContent).toContain("Come back at");
+      answer = daily("eligible");
+      await act(async () => {
+        vi.advanceTimersByTime(Date.parse(LATER) - NOW + 1_000);
+      });
+      await act(async () => {});
+      expect(calls).toEqual(["starter_salt_status", "starter_salt_status"]);
+      expect(el.querySelector('[data-testid="starter-salt-claim"]')?.textContent).toBe("Get daily SALT");
+      act(() => root.unmount());
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+});
+
+describe("daily SALT with a device clock ahead of identity's", () => {
+  it("the card does not ask identity again every second while identity still says come back later", async () => {
+    (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
+    const LATER = "2026-12-19T09:30:00.000Z";
+    // The device is two minutes ahead: identity's next time already looks past here.
+    vi.useFakeTimers({ now: Date.parse(LATER) + 120_000, toFake: ["setTimeout", "clearTimeout", "Date"] });
+    try {
+      const answer = view("sent", { txHash: TX, daily: true, nextEligibleAt: LATER });
+      const calls: string[] = [];
+      const x: StarterIo = {
+        mode: "tauri",
+        invoke: async <T,>(cmd: string) => {
+          calls.push(cmd);
+          return answer as T;
+        },
+      };
+      const el = document.createElement("div");
+      const root = createRoot(el);
+      await act(async () => {
+        root.render(<StarterSaltCard io={x} account={ON_RECORD} />);
+      });
+      await act(async () => {});
+      for (let i = 0; i < 29; i++) {
+        await act(async () => {
+          vi.advanceTimersByTime(1_000);
+        });
+      }
+      expect(calls).toHaveLength(1);
+      await act(async () => {
+        vi.advanceTimersByTime(1_000);
+      });
+      await act(async () => {});
+      expect(calls).toHaveLength(2);
+      act(() => root.unmount());
+    } finally {
+      vi.useRealTimers();
+    }
   });
 });

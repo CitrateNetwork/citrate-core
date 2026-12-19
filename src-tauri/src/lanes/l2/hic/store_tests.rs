@@ -399,8 +399,9 @@ fn upgrade_from_059_starts_at_hic1() {
         assert_eq!(level(&s, session), HicLevel::ApproveEach);
     }
     assert!(!crate::hermes_terminal::enabled(&hermes));
-    // The setup question preselects HIC-3 but nothing applies until it is answered.
-    assert_eq!(SETUP_PRESELECT, HicLevel::Sandboxed);
+    // The setup question preselects HIC-2 (0.6.4: Auto for safe actions in the workspace) but
+    // nothing applies until it is answered.
+    assert_eq!(SETUP_PRESELECT, HicLevel::Envelope);
     let rec = Rec::default();
     answer(&s, "3", &rec);
     assert_eq!(level(&s, "hermes-1"), HicLevel::Sandboxed);
