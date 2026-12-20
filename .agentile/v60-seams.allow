@@ -1214,6 +1214,34 @@ pr-1893 e2e/screenshots/lib/test_profile_path.py
 pr-1918 src-tauri/src/knowledge_import.rs
 pr-1918 src-tauri/src/knowledge_import_tests.rs
 
+# pr-1957 (CORE-ONBOARD-064, branch with no lane): onboarding progress card, KYC optional, stale
+# pending fix (TIER-064), closed-checkout read (R10), node-bond settle (R6).
+pr-1957 src-tauri/src/membership_health.rs
+pr-1957 src-tauri/src/membership_health_tests.rs
+pr-1957 src/bridge/domains/membership.ts
+pr-1957 src/onboarding/NodeVerifyCard.tsx
+pr-1957 src/onboarding/OnboardingProgress.test.tsx
+pr-1957 src/onboarding/OnboardingProgress.tsx
+pr-1957 src/onboarding/checkoutOpen.test.ts
+pr-1957 src/onboarding/checkoutOpen.ts
+pr-1957 src/onboarding/kycLater.ts
+pr-1957 src/onboarding/nodeBondSettle.ts
+pr-1957 src/onboarding/onboardingHooks.ts
+pr-1957 src/onboarding/onboardingSteps.test.ts
+pr-1957 src/onboarding/onboardingSteps.ts
+pr-1957 src/shell/actions/l3/auth.ts
+pr-1957 src/shell/actions/l3/kycInFlight.ts
+pr-1957 src/shell/actions/l3/kycStaleClaim.test.ts
+pr-1957 src/shell/actions/l3/onboarding.ts
+pr-1957 src/shell/session/sensitiveData.ts
+pr-1957 src/shell/store.ts
+pr-1957 src/surfaces/Dashboard.tsx
+pr-1957 src/surfaces/Node.tsx
+pr-1957 src/surfaces/Wallet.tsx
+pr-1957 src/main.tsx
+pr-1957 src/onboarding/laneHooks.ts
+pr-1957 src/onboarding/laneHooks.test.ts
+
 # 0.6.4 TUTORIAL-LINKS-064: tutorial and SDK docs links open real Almanac pages; allow-list from the live sitemap. Keyed to #1954 (no-lane branch).
 pr-1954 scripts/docs-routes.mjs
 pr-1954 src/agent/harness.ts

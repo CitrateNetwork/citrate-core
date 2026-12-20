@@ -31,6 +31,8 @@ import { isGrantOnChain } from "../../grantReads";
 import type { AppState } from "../../state";
 import type { Store } from "../../store";
 import { storeInternals } from "../../storeInternals";
+import { clearKycStarted, kycStartInFlight } from "./kycInFlight";
+import { startHookIfIdle } from "../../../onboarding/onboardingHooks";
 import { readLiveClaim, resetSessionRecovery } from "./membership";
 import { classifyRefreshFailure, settleResume, type ResumeEnd } from "../../session/resume";
 import { signOutOwed, type SignOutOwed } from "../../session/signOut";
@@ -225,6 +227,43 @@ export async function resumeSession(store: Store): Promise<void> {
   await internals.reconcileOnboardingFromChain();
 }
 
+/**
+ * CORE-ONBOARD-064 (TIER-064 finding): the S2 state for identity's `kyc_status` claim.
+ *
+ * identity answers `verified`, `pending` (an engine decision held for review), `revoked`,
+ * `expired`, or `none` (no claim: never decided, or the claim is gone). A missing claim
+ * (`null`: a login result that carries only id_token claims) says nothing and keeps the local
+ * state. Before, only verified/pending/failed/review were mapped, so a member whose verification
+ * was withdrawn, had expired, or was never recorded kept a stale local "pending" (or "verified")
+ * for good.
+ *  - `revoked` / `expired`: the member must verify again, whatever the app showed: "none".
+ *  - `none`: clears a local "pending" or "verified", except the "pending" of a verification this
+ *    session started within the poll's bound (`inFlight`): identity writes no claim until the case
+ *    is decided, so that "pending" is still true.
+ * Pure; `failed` / `review` stay as they were mapped.
+ */
+export function s2FromKycClaim(kycStatus: string | null | undefined, current: AppState["s2"], inFlight: boolean): AppState["s2"] {
+  switch (kycStatus) {
+    case "verified":
+      return "verified";
+    case "pending":
+      return "pending";
+    case "failed":
+      return "failed";
+    case "review":
+      return "review";
+    case "revoked":
+    case "expired":
+      return "none";
+    case "none":
+      if (current === "verified") return "none";
+      if (current === "pending" && !inFlight) return "none";
+      return current;
+    default:
+      return current;
+  }
+}
+
 /** Fold a claim-derived AuthStatus into AppState (the entitlement engine). */
 export function applyAuthStatus(
   store: Store,
@@ -309,10 +348,8 @@ export function applyAuthStatus(
   // citrate_role minted by the authority, never tier-derived. Gates the ALF surface.
   patch.alfMember = patch.citrateRole === "alf_member";
   // KYC claim → the S2 seam's five states (none/pending/verified/failed/review).
-  if (st.kycStatus === "verified") patch.s2 = "verified";
-  else if (st.kycStatus === "pending") patch.s2 = "pending";
-  else if (st.kycStatus === "failed") patch.s2 = "failed";
-  else if (st.kycStatus === "review") patch.s2 = "review";
+  const s2 = s2FromKycClaim(st.kycStatus, store.state.s2, kycStartInFlight(store));
+  if (s2 !== store.state.s2) patch.s2 = s2;
   store.setState(patch);
 }
 
@@ -357,6 +394,9 @@ export async function authLogin(store: Store): Promise<void> {
   // L3-WP19c: the S2 identity poll stops with the session. A member who signs back in while their
   // identity check is still pending gets it back (one poll, bounded; a no-op outside Tauri).
   if (store.state.s2 === "pending") internals.pollKyc();
+  // CORE-ONBOARD-064: start the member token step (MEMBER-TOKEN-064's hook, onboarding/onboardingHooks)
+  // at sign-in; it waits for ID verification by itself and never blocks sign-in. A no-op without the hook.
+  if (store.state.signedIn) void startHookIfIdle("member-token");
   store.save();
 }
 
@@ -626,6 +666,7 @@ export async function recheckEntitlementOnFocus(store: Store): Promise<void> {
 export async function authLogout(store: Store): Promise<void> {
   const internals = storeInternals(store);
   store.stopEntitlementPoll();
+  clearKycStarted(store); // CORE-ONBOARD-064: the next member starts with no verification in flight
   // L3-WP19: a claim read or session refresh still in flight must not sign the member back in.
   internals.claimSession.epoch++;
   // core#584: a Billing checkout attempt still checking for a held grant opens nothing after sign-out.

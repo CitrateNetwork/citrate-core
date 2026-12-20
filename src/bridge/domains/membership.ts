@@ -85,6 +85,12 @@ export interface EnterpriseLeadInput {
 export interface MembershipSignerHealth {
   signerReady: boolean | null;
   signerState: string | null;
+  /**
+   * CORE-ONBOARD-064 (R10): whether core-membership takes new memberships now (its health route's
+   * `checkout` field, core-membership#100): true "open", false "closed (...)", null when an older
+   * deploy does not say. The app opens no checkout that would only be refused.
+   */
+  checkoutOpen: boolean | null;
 }
 
 export interface MembershipDomain {

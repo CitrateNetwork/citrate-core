@@ -92,6 +92,8 @@ import { buildRoleNavigator } from "../surfaces/groupsNavigator";
 import { parseClaimLink } from "../onboarding/claimLink";
 import { isInviteLink } from "../surfaces/inviteLink";
 import { isAccessLink } from "../onboarding/accessLink";
+import { CHECKOUT_CLOSED_TEXT, checkoutClosed } from "../onboarding/checkoutOpen";
+import { readHeldNodeBond, settlesOnNodeBond } from "../onboarding/nodeBondSettle";
 import { groupsSlice } from "./slices/groups";
 import { runHermesSelfCheck, setupNotice } from "./slices/hermesSetup";
 import type { TokenMeter } from "../daemons/tokenMeter";
@@ -2766,6 +2768,11 @@ export class Store {
 
   /** Open the core-membership checkout in the browser and watch for the new entitlement. */
   private async openMembershipCheckout(): Promise<void> {
+    // CORE-ONBOARD-064 (R10): no checkout core-membership would only refuse (onboarding/checkoutOpen.ts).
+    if (await checkoutClosed()) {
+      this.toast(CHECKOUT_CLOSED_TEXT);
+      return;
+    }
     try {
       // Pass the signed-in email as login_hint so the browser checkout targets THIS account.
       await bridge.membership.checkout(this.state.authEmail ?? undefined);
@@ -2801,8 +2808,15 @@ export class Store {
     const attempt = ++this.billingAttempt;
     this.setState({ billingChecking: true });
     const held = await this.readHeldGrant();
+    // CORE-ONBOARD-064 (R6): on TOK1B a held membership is the node bond (onboarding/nodeBondSettle.ts).
+    const bond = !held && settlesOnNodeBond() ? await readHeldNodeBond(this.state.pqAddr) : null;
     if (attempt !== this.billingAttempt) return;
     this.setState({ billingChecking: false });
+    if (bond) {
+      this.toast("This account already holds a membership with a node bond, so there is nothing to check out.");
+      this.startEntitlementPoll();
+      return;
+    }
     if (held) {
       this.setState({ hasGrant: true, hasSbt: held.hasSbt });
       this.save();

@@ -26,6 +26,23 @@ pub struct MembershipSignerHealth {
     pub signer_ready: Option<bool>,
     /// The state as reported, when it is one this app knows.
     pub signer_state: Option<String>,
+    /// CORE-ONBOARD-064 (R10): whether core-membership takes new memberships right now, from the
+    /// route's `checkout` field (core-membership#100): `Some(true)` for "open", `Some(false)` for
+    /// "closed (...)", `None` when the field is absent (an older deploy) or not one of those.
+    /// The app opens no checkout that would only be refused.
+    pub checkout_open: Option<bool>,
+}
+
+/// `checkout` as core-membership#100 writes it: "open", or "closed (<why>)".
+fn checkout_open(v: &serde_json::Value) -> Option<bool> {
+    let c = v.get("checkout")?.as_str()?.trim();
+    if c == "open" {
+        Some(true)
+    } else if c == "closed" || c.starts_with("closed ") || c.starts_with("closed(") {
+        Some(false)
+    } else {
+        None
+    }
 }
 
 /// The not-ready states core-membership#86 names (`SignerReadinessState` minus `ready` and the
@@ -53,18 +70,22 @@ pub fn parse_signer_health(status: u16, body: &[u8]) -> Result<MembershipSignerH
         .get("chain")
         .and_then(|c| c.get("signerReadiness"))
         .and_then(|s| s.as_str());
+    let checkout_open = checkout_open(&v);
     Ok(match state {
         Some("ready") => MembershipSignerHealth {
             signer_ready: Some(true),
             signer_state: Some("ready".to_string()),
+            checkout_open,
         },
         Some(s) if NOT_READY.contains(&s) => MembershipSignerHealth {
             signer_ready: Some(false),
             signer_state: Some(s.to_string()),
+            checkout_open,
         },
         _ => MembershipSignerHealth {
             signer_ready: None,
             signer_state: None,
+            checkout_open,
         },
     })
 }
