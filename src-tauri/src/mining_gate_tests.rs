@@ -379,13 +379,34 @@ fn gather_without_a_coinbase_reads_nothing() {
 /// book and no TOK1B membership token in the profile) holds production before any network read;
 /// an r1007 book or a TOK1B network does not.
 #[test]
-fn a_network_without_a_producer_path_holds_production() {
+fn a_network_without_the_v1_registry_holds_production() {
     assert_eq!(network_hold("", None), Some(MiningHold::NoProducerPathOnNetwork));
     assert_eq!(network_hold("0xf511327ef586908bc34990621e3624d5de4131cd", None), None);
     assert_eq!(network_hold("", Some("0xb35848ea81b1070849641d382b6052b486c7ad3c")), None);
     let text = MiningHold::NoProducerPathOnNetwork.to_string();
     assert!(text.starts_with("Block production is off"), "{text}");
     assert!(!text.contains('\u{2014}'), "no em-dash in member copy");
+}
+
+/// The shipped book has no v1 registry. Without a TOK1B membership token in the profile (the
+/// L0-WP28a case) `gather` still reads nothing (both transports here refuse every call) and the
+/// verdict is the network hold, even on a healthy-looking node and before a missing coinbase.
+/// With the token (the shipped profile) the enrollment gate runs instead, pinned below.
+#[test]
+fn on_the_shipped_book_gather_reads_nothing_and_holds() {
+    let book_registry = crate::addresses::validator_registry();
+    assert_eq!(book_registry, "");
+    assert_eq!(network_hold(book_registry, None), Some(MiningHold::NoProducerPathOnNetwork));
+    let public = FakeChain::new(2_000, rotating, 0);
+    let local = FakeChain::new(1_995, rotating, 3);
+    let ev = gather_on(book_registry, None, &local, &public, Some(ME.into()), None, NOW);
+    assert!(ev.no_producer_path);
+    assert_eq!(ev.local_head, None, "nothing is read");
+    assert_eq!(ev.network_tip, None, "nothing is read");
+    assert_eq!(evaluate(&ev), Err(MiningHold::NoProducerPathOnNetwork));
+    // The hold comes before every other verdict, including a missing coinbase.
+    let ev = gather_on(book_registry, None, &Down, &Down, None, None, NOW);
+    assert_eq!(evaluate(&ev), Err(MiningHold::NoProducerPathOnNetwork));
 }
 
 /// L0-WP36 replaces #1762's hold on TOK1B: the shipped network (no v1 registry, the profile names

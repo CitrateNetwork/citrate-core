@@ -296,6 +296,29 @@ pub fn gather<L: RpcTransport, P: RpcTransport>(
     node_key: Option<String>,
     now_secs: u64,
 ) -> MiningEvidence {
+    let tok1b_token = crate::lanes::l0::node_enroll::tok1b_member_sbt();
+    gather_on(
+        crate::addresses::validator_registry(),
+        tok1b_token.as_deref(),
+        local,
+        public,
+        coinbase,
+        node_key,
+        now_secs,
+    )
+}
+
+/// [`gather`] for a network given by its two producer-path inputs: the book's v1 registry (empty
+/// when it has none) and the profile's TOK1B membership token (`None` when it names none).
+fn gather_on<L: RpcTransport, P: RpcTransport>(
+    v1_registry: &str,
+    tok1b_token: Option<&str>,
+    local: &L,
+    public: &P,
+    coinbase: Option<String>,
+    node_key: Option<String>,
+    now_secs: u64,
+) -> MiningEvidence {
     let mut ev = MiningEvidence {
         coinbase,
         now_secs,
@@ -305,12 +328,7 @@ pub fn gather<L: RpcTransport, P: RpcTransport>(
     // comes from (`NodeManager::mining_gate`: the app, `node_arm_mining`, the background service).
     // L0-WP36: a TOK1B network has a producer path (enrollment), so only a network with neither
     // path holds here; the TOK1B conditions are read below.
-    if network_hold(
-        crate::addresses::validator_registry(),
-        crate::lanes::l0::node_enroll::tok1b_member_sbt().as_deref(),
-    )
-    .is_some()
-    {
+    if network_hold(v1_registry, tok1b_token).is_some() {
         ev.no_producer_path = true;
         return ev;
     }
@@ -341,7 +359,7 @@ pub fn gather<L: RpcTransport, P: RpcTransport>(
     // L0-WP36: on a TOK1B network the coinbase must be the member account holding a live token
     // whose live key set is this node's key (the consensus payout's rule). Data source (Rule 7):
     // the public RPC, via node_enroll (MemberSBTv2 from the profile, its slasher() registry).
-    if crate::lanes::l0::node_enroll::tok1b_member_sbt().is_some() {
+    if tok1b_token.is_some() {
         let rpc = crate::rpc::RpcClient::with_transport(Borrowed(public));
         ev.tok1b_enrollment = ev
             .coinbase
