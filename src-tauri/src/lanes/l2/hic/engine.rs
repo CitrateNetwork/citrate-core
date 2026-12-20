@@ -15,7 +15,9 @@
 //! - Chain effects (a transaction, a 40204 publish, a key operation, anything naming a chain other
 //!   than the local devnet) ask through the SignatureCeremony at HIC-1 to HIC-3; nothing allows them.
 //! - Grant and level changes ask as a control decision at HIC-1 to HIC-3.
-//! - HIC-2: an effect the session's envelope covers, untainted, is allowed; others ask.
+//! - HIC-2: an effect the session's envelope covers, untainted, is allowed; others ask. A tainted
+//!   session runs only what the envelope's [`TaintRule`](super::envelope::TaintRule) lets through
+//!   (none by default, HGW-1; undoable local effects for a runtime profile, owner D2).
 //! - HIC-3: an effect that stays inside the sandbox and the session worktree is allowed, tainted
 //!   or not (owner L2-Q2). Every promotion (push, an install or write outside the worktree) and
 //!   every effect outside the sandbox asks (ADR decision 4). A session whose launch record shows
@@ -164,6 +166,13 @@ pub struct HicEngine {
 impl HicEngine {
     pub fn new(source: Box<dyn PolicySource>, recorder: Box<dyn DecisionRecorder>) -> Self {
         HicEngine { source, recorder }
+    }
+
+    /// The matrix's answer for `req` with the session's policy of now, and nothing else: no
+    /// envelope use, no record. 0.6.4: Core asks this about each file a command names for writing
+    /// or deleting before it marks the command checked ([`super::command_check`]).
+    pub fn verdict(&self, req: &ActionRequest, now_ms: u64) -> Verdict {
+        evaluate(&self.source.policy(&req.session_id, now_ms), req, now_ms)
     }
 
     /// Decide one request. An `Allow` is returned only after its record is written.
@@ -315,24 +324,31 @@ pub fn evaluate(policy: &SessionPolicy, req: &ActionRequest, now_ms: u64) -> Ver
         );
     }
     match level {
-        HicLevel::Envelope if !req.tainted => {
+        HicLevel::Envelope => {
+            // D2 (0.6.3): a tainted session keeps running only what the envelope's taint rule
+            // lets through; the default rule (HGW-1) lets nothing through.
             if let Some(env) = policy.envelope.as_ref() {
-                if let Some(remaining) = env.covers(req, class, &policy.caps, now_ms) {
-                    return Verdict::Allow {
-                        level,
-                        basis: AllowBasis::Envelope {
-                            id: env.id.clone(),
-                            remaining,
-                        },
-                    };
+                if !req.tainted || env.taint.runs_tainted(class, req.in_sandbox) {
+                    if let Some(remaining) = env.covers(req, class, &policy.caps, now_ms) {
+                        return Verdict::Allow {
+                            level,
+                            basis: AllowBasis::Envelope {
+                                id: env.id.clone(),
+                                remaining,
+                            },
+                        };
+                    }
                 }
             }
-            ask(ControlDecision, "this is outside the session's envelope")
+            if req.tainted {
+                ask(
+                    ControlDecision,
+                    "the agent read untrusted content, so each effect needs the member's decision",
+                )
+            } else {
+                ask(ControlDecision, "this is outside the session's envelope")
+            }
         }
-        HicLevel::Envelope => ask(
-            ControlDecision,
-            "the agent read untrusted content, so each effect needs the member's decision",
-        ),
         HicLevel::Sandboxed if sandbox_covers(policy, req, class) => Verdict::Allow {
             level,
             basis: AllowBasis::Sandbox,

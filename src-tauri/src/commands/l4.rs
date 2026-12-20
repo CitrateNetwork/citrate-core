@@ -38,6 +38,11 @@ macro_rules! v60_commands_l4 {
             lanes::l4::media_intake::media_intake_put,
             lanes::l4::media_intake::media_intake_get,
             lanes::l4::media_intake::media_intake_delete,
+            // L4-WP18i: the 5 GB cap, pins and Delete all media.
+            lanes::l4::media_intake::media_intake_usage,
+            lanes::l4::media_intake::media_intake_pinned,
+            lanes::l4::media_intake::media_intake_pin,
+            lanes::l4::media_intake::media_intake_erase_all,
             // L4-WP18d: the OS file picker, from Rust.
             lanes::l4::media_paths::media_pick,
             // L4-WP08a: the group identity link (AR-E5.3).
@@ -54,6 +59,8 @@ macro_rules! v60_commands_l4 {
             lanes::l4::comms_link::comms_unlink_approve,
             lanes::l4::comms_link::comms_unlink_export,
             lanes::l4::comms_link::comms_unlink_ingest,
+            // L4-WP08e: the notice that a sign-out erase failed.
+            lanes::l4::comms_link::comms_link_erase_notice,
             // L4-WP09a: a peer link's AnchorRegistry state (flag default off).
             lanes::l4::comms_link_anchor::comms_link_anchor_status,
             // L4-WP09b: open the member's anchor transaction as a pending ceremony (flag default off).

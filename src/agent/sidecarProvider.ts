@@ -435,7 +435,8 @@ export function createSidecarProvider(
       callbacks.onActivity?.({ kind: "approval", callId, tool: pending.tool, state: "pending" });
       if (callbacks.onCommandApproval) {
         try {
-          allow = (await untilStopped(callbacks.onCommandApproval(pending), signal)) === true;
+          // 0.6.4: with the Hermes session id, so the card can offer "Allow for this session".
+          allow = (await untilStopped(callbacks.onCommandApproval(pending, id), signal)) === true;
         } catch (e) {
           if (e instanceof TurnStopped) stopOnce();
           allow = false;

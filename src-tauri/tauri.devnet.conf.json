@@ -6,12 +6,15 @@
     "windows": [
       {
         "title": "Citrate Core (DEVNET, test build)",
-        "width": 1100,
-        "height": 720
+        "width": 1440,
+        "height": 960,
+        "minWidth": 1024,
+        "minHeight": 700,
+        "center": true
       }
     ],
     "security": {
-      "csp": "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: asset: https://asset.localhost; font-src 'self' data:; connect-src 'self' ipc: http://ipc.localhost https://auth.citrate.ai http://127.0.0.1:18545 https://infer.citrate.ai; frame-src citrate-widget: http://citrate-widget.localhost https://citrate-widget.localhost; frame-ancestors 'none'; object-src 'none'; base-uri 'self'"
+      "csp": "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: asset: https://asset.localhost blob:; media-src 'self' blob:; font-src 'self' data:; connect-src 'self' ipc: http://ipc.localhost https://auth.citrate.ai http://127.0.0.1:18545 https://infer.citrate.ai; frame-src citrate-widget: http://citrate-widget.localhost https://citrate-widget.localhost; frame-ancestors 'none'; object-src 'none'; base-uri 'self'"
     }
   },
   "plugins": {

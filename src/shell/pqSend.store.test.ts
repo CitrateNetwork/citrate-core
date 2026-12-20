@@ -3,6 +3,7 @@
 // member's post-quantum account (pq_call_*), approved at the Signature Ceremony; nothing reaches
 // signing.broadcast. A network without the account stack keeps the wallet transaction path.
 import { describe, it, expect, vi, afterEach, beforeEach } from "vitest";
+import { toFunctionSelector } from "viem";
 import { store } from "./store";
 import { bridge } from "../bridge";
 import { NO_MEMBER_ACCOUNT, type PqCallIo, type PqCallReady } from "../wallet/pqCall";
@@ -26,6 +27,8 @@ function ready(to: string, valueWei: string, data: string): PqCallReady {
     maxCostWei: "1000",
     userOpHash: HASH,
     expiresInSecs: 540,
+    // Core's decode of the call (these fixtures are calls core understands).
+    review: { action: data === "0x" ? `Send ${valueWei} wei to ${to}` : `Call ${data.slice(0, 10)} on ${to}`, destination: to, valueWei, selector: data === "0x" ? null : data.slice(0, 10), data, requiresRawAck: false, origin: "local-user" },
   };
 }
 
@@ -782,5 +785,53 @@ describe("Feature (SEND-FIX2 S4): a webview deadline never reaches the Send card
     expect(n?.text).toContain("could not read your member account in time");
     expect(n?.text).not.toMatch(/pq_call_account|75000|timed out after/);
     expect(n?.detail).toContain("pq_call_account");
+  });
+});
+
+// 0.6.2 hardening: a member-account contract call is reviewed decoded, or raw with the
+// acknowledgement; the review names who asked.
+describe("Feature: a member-account contract call is reviewed decoded, or raw with the acknowledgement", () => {
+  // A function core's decoder does not know; the label's selector matches the calldata.
+  const RAW = toFunctionSelector("run()") + "ab".repeat(8);
+  const rawReady = (a?: Record<string, unknown>): PqCallReady => ({
+    ...ready(String(a?.to), String(a?.valueWei), String(a?.data)),
+    review: { action: "Unrecognized", destination: String(a?.to), valueWei: String(a?.valueWei), selector: String(a?.data).slice(0, 10), data: String(a?.data), requiresRawAck: true, origin: typeof a?.origin === "string" ? a.origin : "local-user" },
+  });
+
+  it("Given core could not decode the call, then Approve does nothing until the raw acknowledgement is given", async () => {
+    const f = scripted({
+      pq_call_account: () => account(),
+      pq_call_prepare: (a) => rawReady(a),
+      sign_approve: () => ({ sigHex: "0x" + "11".repeat(65) }),
+      pq_call_submit: () => ({ userOpHash: HASH }),
+      // The store follows the sent call to its outcome.
+      pq_call_status: () => ({ state: "included", success: true, transactionHash: "0x" + "cd".repeat(32), blockNumber: "42" }),
+    });
+    store.pqIo = async () => f.io;
+    vi.spyOn(store, "refreshWallet").mockResolvedValue();
+    vi.spyOn(store, "refreshActivity").mockResolvedValue();
+    await store.proposeContractCall({ address: MARKET, calldata: RAW, valueWei: "0", label: "run()", origin: "agent:hermes" });
+    const r = store.state.walletReview;
+    expect(r?.view.requiresRawAck).toBe(true);
+    expect(r?.view.origin).toBe("agent:hermes");
+    expect(r?.spendSummary).toMatch(/cannot decode this call/i);
+    expect(r?.spendSummary).toContain(RAW);
+    expect(f.calls.find((c) => c.cmd === "pq_call_prepare")?.args).toEqual({ to: MARKET, valueWei: "0", data: RAW, origin: "agent:hermes" });
+    // No acknowledgement: nothing is signed, nothing is submitted, the review stays open.
+    await store.approveWalletReview();
+    expect(count(f, "sign_approve")).toBe(0);
+    expect(count(f, "pq_call_submit")).toBe(0);
+    expect(store.state.walletReview).not.toBeNull();
+    // With it, core's submit receives the acknowledgement.
+    await store.approveWalletReview(true);
+    expect(f.calls.find((c) => c.cmd === "pq_call_submit")?.args).toEqual({ ceremonyId: "cer-pq-1", sigHex: "0x" + "11".repeat(65), rawAck: true });
+  });
+
+  it("Given a call from the member's own button, then no origin is named to core (core reads it as the member)", async () => {
+    const f = scripted({ pq_call_account: () => account(), pq_call_prepare: (a) => rawReady(a) });
+    store.pqIo = async () => f.io;
+    await store.proposeContractCall({ address: MARKET, calldata: RAW, valueWei: "0", label: "run()" });
+    expect(f.calls.find((c) => c.cmd === "pq_call_prepare")?.args).toEqual({ to: MARKET, valueWei: "0", data: RAW });
+    expect(store.state.walletReview?.view.origin).toBe("local-user");
   });
 });

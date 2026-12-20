@@ -8,7 +8,7 @@ use super::install::{approve, stage, McpInstallStaged, Stages};
 use super::{subregistry, McpCatalogEntry, TrustBadge};
 use crate::mcp_servers::{
     apply_enable, apply_save, review_blocked, review_token, sign_in_for, MemSecrets, ProbeReport,
-    Registry, ReviewGate, ServerInput, GATEWAY_CHECK_NEEDED, MAX_SERVERS,
+    Registry, ReviewGate, ServerInput, MAX_SERVERS, SIGN_IN_THEN_REVIEW,
 };
 use crate::store_catalog::STAGE_TTL_SECS;
 
@@ -79,7 +79,7 @@ fn install_saves_disabled() {
     let staged = install(&mut reg, &secrets, &linear).expect("install");
     assert_eq!(staged.server_name, "linear");
     assert_eq!(staged.connector_id.as_deref(), Some("linear"));
-    assert_eq!(staged.review_note.as_deref(), Some(GATEWAY_CHECK_NEEDED));
+    assert_eq!(staged.review_note.as_deref(), Some(SIGN_IN_THEN_REVIEW));
     assert_eq!(staged.expires_at, NOW + STAGE_TTL_SECS);
     let s = &reg.servers[0];
     assert_eq!(s.name, "linear");
@@ -92,8 +92,9 @@ fn install_saves_disabled() {
     );
     assert!(!s.enabled && s.reviewed.is_none() && !s.allow_write_tools);
     assert!(crate::mcp_servers::views(&reg)[0].needs_review);
-    // A server that signs in stays "needs review": a clean probe does not let it be enabled.
-    assert_eq!(review_blocked(s), Some(GATEWAY_CHECK_NEEDED));
+    // A server that signs in stays "needs review": a clean sidecar probe does not let it be
+    // enabled (only the agent gateway's check with the sign-in does).
+    assert_eq!(review_blocked(s), None);
     let mut gate = ReviewGate::default();
     gate.record(&reg.servers[0], &probe("linear", "untrusted"));
     let token = review_token(&gate, &reg.servers[0]);

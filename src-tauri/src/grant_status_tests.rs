@@ -1055,3 +1055,182 @@ fn a_failed_or_zero_requirement_read_is_unread_and_the_rest_stands() {
         assert_eq!(status.attributed_stake_wei, REQUIREMENT_WEI.to_string());
     }
 }
+
+// ===========================================================================
+// #1892 hardening: who may produce blocks. One check, read in the mining gate, so the app's arm
+// and the background service's tick decide alike: the coinbase is a member's bond, and that bond
+// has stake in the validator registry or carries the member's grant (the app's rule in
+// src/shell/store.ts: bonded, or hasGrant).
+// ===========================================================================
+
+/// A grant status for the bond at `bond`, with the given registry stake, attributed stake, SBT
+/// and requirement as read.
+fn producer_status(
+    bond: &str,
+    bonded: u128,
+    attributed: u128,
+    sbt: bool,
+    requirement: Option<u128>,
+) -> GrantStatus {
+    GrantStatus {
+        attributed_stake_wei: attributed.to_string(),
+        attributed_principal_wei: attributed.to_string(),
+        bond_address: bond.to_string(),
+        bond_deployed: true,
+        unlock_block: Some(300_000),
+        is_unlocked: false,
+        is_kyc_verified: false,
+        has_sbt: sbt,
+        bonded_stake_wei: bonded.to_string(),
+        has_validator: bonded > 0,
+        bond_activated: Some(bonded > 0),
+        bond_pubkey: None,
+        bond_unlocked: Some(false),
+        stake_requirement_wei: requirement.map(|r| r.to_string()),
+    }
+}
+
+#[test]
+fn member_selector_is_keccak_of_signature() {
+    assert_eq!(member_selector(), derive_selector("member()"));
+}
+
+#[test]
+fn a_bond_with_registry_stake_may_produce() {
+    let g = producer_status(BOND_ADDR, REQUIREMENT_WEI, 0, false, None);
+    assert!(may_produce(&g, BOND_ADDR));
+    let one_wei = producer_status(BOND_ADDR, 1, 0, false, None);
+    assert!(may_produce(&one_wei, BOND_ADDR), "any stake in the registry is bonded");
+}
+
+#[test]
+fn a_bond_carrying_the_grant_may_produce() {
+    let g = producer_status(BOND_ADDR, 0, REQUIREMENT_WEI, true, Some(REQUIREMENT_WEI));
+    assert!(grant_on_chain(&g));
+    assert!(may_produce(&g, BOND_ADDR));
+}
+
+#[test]
+fn a_bond_with_neither_stake_nor_grant_may_not_produce() {
+    let g = producer_status(BOND_ADDR, 0, 0, false, Some(REQUIREMENT_WEI));
+    assert!(!grant_on_chain(&g));
+    assert!(!may_produce(&g, BOND_ADDR));
+}
+
+#[test]
+fn a_coinbase_that_is_not_the_members_bond_may_not_produce() {
+    let bonded = producer_status(BOND_ADDR, REQUIREMENT_WEI, REQUIREMENT_WEI, true, Some(REQUIREMENT_WEI));
+    assert!(!may_produce(&bonded, "0x0000000000000000000000000000000000000bad"));
+    assert!(
+        may_produce(&bonded, &BOND_ADDR.to_ascii_uppercase().replace("0X", "0x")),
+        "addresses compare without case"
+    );
+    let undeployed = GrantStatus { bond_deployed: false, ..bonded };
+    assert!(!may_produce(&undeployed, BOND_ADDR), "a bond that does not exist yet");
+}
+
+#[test]
+fn the_grant_needs_the_sbt_and_a_read_requirement_it_meets() {
+    let at = |attributed: u128, sbt: bool, req: Option<u128>| {
+        grant_on_chain(&producer_status(BOND_ADDR, 0, attributed, sbt, req))
+    };
+    assert!(at(REQUIREMENT_WEI, true, Some(REQUIREMENT_WEI)), "exactly the requirement");
+    assert!(at(REQUIREMENT_WEI + 1, true, Some(REQUIREMENT_WEI)));
+    assert!(!at(REQUIREMENT_WEI - 1, true, Some(REQUIREMENT_WEI)), "one wei short");
+    assert!(!at(REQUIREMENT_WEI, false, Some(REQUIREMENT_WEI)), "no SBT");
+    assert!(!at(REQUIREMENT_WEI, true, None), "requirement unread");
+    assert!(!at(REQUIREMENT_WEI, true, Some(0)), "a zero requirement is a failed read");
+    let unparsable = GrantStatus {
+        attributed_stake_wei: "lots".into(),
+        ..producer_status(BOND_ADDR, 0, 0, true, Some(REQUIREMENT_WEI))
+    };
+    assert!(!grant_on_chain(&unparsable));
+    let bad_req = GrantStatus {
+        stake_requirement_wei: Some("x".into()),
+        ..producer_status(BOND_ADDR, 0, REQUIREMENT_WEI, true, None)
+    };
+    assert!(!grant_on_chain(&bad_req));
+    let bad_bonded = GrantStatus {
+        bonded_stake_wei: "x".into(),
+        ..producer_status(BOND_ADDR, 0, 0, false, None)
+    };
+    assert!(!may_produce(&bad_bonded, BOND_ADDR), "an unparsable stake is not a stake");
+}
+
+/// `member()` on the coinbase as an ABI word naming `MEMBER_ADDR`.
+fn member_word() -> JsonValue {
+    ok(JsonValue::String(format!(
+        "0x000000000000000000000000{}",
+        MEMBER_ADDR.trim_start_matches("0x")
+    )))
+}
+
+#[test]
+fn eligibility_reads_the_bonds_member_then_that_members_grant() {
+    let _book = R1007Book::set();
+    let mut responses = vec![member_word()];
+    responses.extend(granted_reads_at(REQUIREMENT_WEI));
+    let rpc = RpcClient::with_transport(MockRpc::new(responses));
+    assert_eq!(read_producer_eligibility(&rpc, BOND_ADDR), Ok(true));
+    let reqs = rpc.transport().requests();
+    assert_eq!(reqs[0]["method"], "eth_call");
+    assert_eq!(reqs[0]["params"][0]["to"], BOND_ADDR);
+    assert_eq!(
+        reqs[0]["params"][0]["data"],
+        format!("0x{}", hex::encode(member_selector()))
+    );
+    let second = reqs[1]["params"][0]["data"].as_str().unwrap_or("").to_string();
+    assert!(
+        second.ends_with(MEMBER_ADDR.trim_start_matches("0x")),
+        "the grant is read for the bond's member: {second}"
+    );
+}
+
+#[test]
+fn an_eoa_coinbase_is_not_a_producer() {
+    // eth_call to an address with no code returns empty.
+    let rpc = RpcClient::with_transport(MockRpc::new(vec![ok(JsonValue::String("0x".into()))]));
+    assert_eq!(read_producer_eligibility(&rpc, MEMBER_ADDR), Ok(false));
+    assert_eq!(rpc.transport().requests().len(), 1, "nothing else is read");
+}
+
+#[test]
+fn a_bond_that_names_no_member_is_not_a_producer() {
+    let zero = ok(JsonValue::String(uint256_hex(0)));
+    let rpc = RpcClient::with_transport(MockRpc::new(vec![zero]));
+    assert_eq!(read_producer_eligibility(&rpc, BOND_ADDR), Ok(false));
+    let not_an_address = ok(JsonValue::String(format!("0x{}", "ff".repeat(32))));
+    let rpc = RpcClient::with_transport(MockRpc::new(vec![not_an_address]));
+    assert_eq!(read_producer_eligibility(&rpc, BOND_ADDR), Ok(false));
+}
+
+#[test]
+fn a_contract_naming_a_member_whose_bond_is_elsewhere_is_not_a_producer() {
+    let _book = R1007Book::set();
+    let mut responses = vec![member_word()];
+    responses.extend(granted_reads_at(REQUIREMENT_WEI)); // bondOf(member) == BOND_ADDR
+    let rpc = RpcClient::with_transport(MockRpc::new(responses));
+    assert_eq!(
+        read_producer_eligibility(&rpc, "0x0000000000000000000000000000000000000bad"),
+        Ok(false)
+    );
+}
+
+#[test]
+fn a_failed_eligibility_read_is_an_error_not_a_verdict() {
+    let _book = R1007Book::set();
+    let rpc = RpcClient::with_transport(MockRpc::new(vec![]));
+    assert!(read_producer_eligibility(&rpc, BOND_ADDR).is_err());
+    let rpc = RpcClient::with_transport(MockRpc::new(vec![member_word()]));
+    assert!(read_producer_eligibility(&rpc, BOND_ADDR).is_err(), "the grant read failed");
+}
+
+#[test]
+fn a_malformed_coinbase_is_refused_before_any_read() {
+    let rpc = RpcClient::with_transport(MockRpc::new(vec![member_word()]));
+    assert!(matches!(
+        read_producer_eligibility(&rpc, "0x1234"),
+        Err(GrantStatusError::BadAddress(_))
+    ));
+    assert!(rpc.transport().requests().is_empty());
+}

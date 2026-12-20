@@ -18,6 +18,9 @@ export function simAcp(_host: SimHost): AcpDomain {
     // #691: no sidecar in the preview, so no running turn to steer (the chat sends it next).
     sessionSteer: no("sessionSteer"),
     sessionOpenBranch: no("sessionOpenBranch"),
+    // L1-WP21c: the preview has no home folder or grant document, so no workspace to report.
+    workspaceStatus: no("workspaceStatus"),
+    workspaceGrant: no("workspaceGrant"),
     // L1-WP17b: the preview runs no local model server, so it has no serving window.
     servingWindow: no("servingWindow"),
     // L1-WP20c: avatar files live in the desktop app's data folder; the preview keeps none.
@@ -32,6 +35,17 @@ export function simAcp(_host: SimHost): AcpDomain {
     sessionEvents: no("sessionEvents"),
     sessionClose: no("sessionClose"),
     permissionDecide: no("permissionDecide"),
+    // L1-WP26a: the preview has no gateway and no connector tokens, so no card opens and no
+    // connector tool runs.
+    permissionCards: async () => [],
+    // No Hermes sidecar runs in the preview, so no Hermes card can wait.
+    hermesWaiting: async () => [],
+    onApprovalRequested: async () => () => {},
+    connectorTools: no("connectorTools"),
+    connectorCall: no("connectorCall"),
+    // No core in the browser preview: no connector is served, so there is no switch to show.
+    connectorReads: async () => [],
+    setConnectorRead: no("setConnectorRead"),
     sessionToolResult: no("sessionToolResult"),
   };
 }

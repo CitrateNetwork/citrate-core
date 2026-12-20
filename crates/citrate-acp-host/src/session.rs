@@ -667,53 +667,61 @@ async fn drive<O, I>(
                     }
                     (out, body)
                 };
-                match policy.answer(&ask) {
+                // 0.6.3 (AI-6, owner D6): a parked card has no deadline (`None`).
+                let (card_id, decided, expires_in) = match policy.answer(&ask) {
                     Answer::Now(verdict) => {
                         let (out, body) = answered(&verdict, None, &ask.options);
                         ev_perm.push("permission", r_perm.value(body));
-                        responder.respond(cast::<RequestPermissionResponse>(json!({"outcome": out}))?)
+                        return responder.respond(cast::<RequestPermissionResponse>(json!({"outcome": out}))?);
                     }
                     Answer::Later {
                         card_id,
                         decided,
                         expires_in,
-                    } => {
-                        // The card is open: say so now, and wait for the member off this loop so
-                        // the session's updates keep flowing (the SDK runs handlers one at a time).
-                        let mut pending = base_pending(&ask, &card_id);
-                        pending = r_perm.value(pending);
-                        ev_perm.push("permission", pending);
-                        let (ev, r) = (ev_perm.clone(), r_perm.clone());
-                        let (gone, gone_now) = (violation_r.clone(), violated_r.clone());
-                        cx.spawn(async move {
-                            // Created before the flag is read, so a violation that lands between
-                            // the read and the wait still wakes it (tokio's Notify guarantee).
-                            let ended = gone.notified();
-                            if gone_now.load(SeqCst) {
-                                return responder.respond(cast::<RequestPermissionResponse>(json!({"outcome": {"outcome": "cancelled"}}))?);
-                            }
-                            let wait = tokio::time::timeout(expires_in, decided);
-                            let verdict = tokio::select! {
-                                w = wait => match w {
-                                    Ok(Ok(v)) => v,
-                                    Ok(Err(_)) => Verdict::Cancelled(
-                                        "the approval card closed without an answer".into(),
-                                    ),
-                                    Err(_) => Verdict::Cancelled("the approval card expired".into()),
-                                },
-                                _ = ended => Verdict::Cancelled("the session was ended (mode violation)".into()),
-                            };
-                            if gone_now.load(SeqCst) {
-                                // A card still open when the agent broke its mode: answered
-                                // cancelled, never an allow, and not recorded after the violation.
-                                return responder.respond(cast::<RequestPermissionResponse>(json!({"outcome": {"outcome": "cancelled"}}))?);
-                            }
-                            let (out, body) = answered(&verdict, Some(&card_id), &ask.options);
-                            ev.push("permission", r.value(body));
-                            responder.respond(cast::<RequestPermissionResponse>(json!({"outcome": out}))?)
-                        })
+                    } => (card_id, decided, Some(expires_in)),
+                    Answer::Parked { card_id, decided } => (card_id, decided, None),
+                };
+                // The card is open: say so now, and wait for the member off this loop so
+                // the session's updates keep flowing (the SDK runs handlers one at a time).
+                let mut pending = base_pending(&ask, &card_id);
+                pending = r_perm.value(pending);
+                ev_perm.push("permission", pending);
+                let (ev, r) = (ev_perm.clone(), r_perm.clone());
+                let (gone, gone_now) = (violation_r.clone(), violated_r.clone());
+                cx.spawn(async move {
+                    // Created before the flag is read, so a violation that lands between
+                    // the read and the wait still wakes it (tokio's Notify guarantee).
+                    let ended = gone.notified();
+                    if gone_now.load(SeqCst) {
+                        return responder.respond(cast::<RequestPermissionResponse>(json!({"outcome": {"outcome": "cancelled"}}))?);
                     }
-                }
+                    // `None` from the wait: the card's deadline passed. A parked card has
+                    // none, so only the member's answer or the card's close ends it.
+                    let wait = async move {
+                        match expires_in {
+                            Some(d) => tokio::time::timeout(d, decided).await.ok(),
+                            None => Some(decided.await),
+                        }
+                    };
+                    let verdict = tokio::select! {
+                        w = wait => match w {
+                            Some(Ok(v)) => v,
+                            Some(Err(_)) => Verdict::Cancelled(
+                                "the approval card closed without an answer".into(),
+                            ),
+                            None => Verdict::Cancelled("the approval card expired".into()),
+                        },
+                        _ = ended => Verdict::Cancelled("the session was ended (mode violation)".into()),
+                    };
+                    if gone_now.load(SeqCst) {
+                        // A card still open when the agent broke its mode: answered
+                        // cancelled, never an allow, and not recorded after the violation.
+                        return responder.respond(cast::<RequestPermissionResponse>(json!({"outcome": {"outcome": "cancelled"}}))?);
+                    }
+                    let (out, body) = answered(&verdict, Some(&card_id), &ask.options);
+                    ev.push("permission", r.value(body));
+                    responder.respond(cast::<RequestPermissionResponse>(json!({"outcome": out}))?)
+                })
             },
             agent_client_protocol::on_receive_request!(),
         )
@@ -859,6 +867,11 @@ impl Session {
     }
     pub fn events(&self, after: u64, wait: Duration) -> (Vec<AgentEvent>, u64) {
         self.events.after(after, wait)
+    }
+    /// 0.6.4: whether the agent read content Core cannot vouch for in this session so far (a web
+    /// fetch, an MCP or connector tool's output; [`crate::events::update_reads_untrusted`]).
+    pub fn read_untrusted(&self) -> bool {
+        self.events.read_untrusted()
     }
     /// ACP-061 (A61-3b): an event Core adds to this session's log, read by the webview with the
     /// agent's own (`agent_session_events`). Only `core_*` kinds ([`core_event_kind_ok`]), so Core

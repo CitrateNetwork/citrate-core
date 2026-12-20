@@ -97,14 +97,14 @@ release.yml does for the macOS node. Do not rebuild the node on the release host
 pin to match. Until the digests are posted, the node's Linux targets stay under `pending` in
 `release/components.json`.
 
-**Exception (0.6.0, hermes e8008c36): hermes x86_64 is a fixed uploaded asset too.** Its pin was
-built on a GitHub-hosted ubuntu-22.04 runner (sidecar-pins.yml run 48721283334, rustc 1.98.1; owner decision
+**Exception (0.6.0 to 0.6.4, hermes 6d2b5c7a): hermes x86_64 is a fixed uploaded asset too.** Its pin was
+built on a GitHub-hosted ubuntu-22.04 runner (sidecar-pins.yml run 50451666582, rustc 1.98.1; owner decision
 2026-11-29), and the bytes embed that runner's build root, so `build-hermes.sh` on this host does not
 reproduce them and stops. Stage the uploaded bytes instead of building (the pin is the
 `runtime_deps_asset` line in `src-tauri/runtime-deps.sha256`; fail closed on any mismatch):
 
 ```bash
-A=hermes-x86_64-unknown-linux-gnu-e8008c363916-sha256-4ca9d6e0cef00787a7263c2bd429dd41cda9c3f9511ce5fe50cb4aa79a67f72f
+A=hermes-x86_64-unknown-linux-gnu-6d2b5c7afa92-sha256-ae838268d6800987fd5a996c710acb40d4cd24ea8411c0533df916b4d4ff0dae
 gh release download runtime-deps --repo CitrateNetwork/citrate-core --pattern "$A" --dir /tmp/rd
 grep -E "  $A\$" src-tauri/runtime-deps.sha256 | (cd /tmp/rd && shasum -a 256 -c --strict)
 install -m 755 "/tmp/rd/$A" src-tauri/binaries/hermes-x86_64-unknown-linux-gnu
@@ -285,8 +285,13 @@ node scripts/check-staged-corpus.mjs --pins src-tauri/runtime-deps.sha256   # fa
 # 0.5.4 release gate: every externalBin and resources glob of the Linux overlay is staged
 # (non-README files, pinned digests where pins exist, skills-bundle/ against skills.lock).
 node scripts/check-bundle.mjs staged --overlay src-tauri/tauri.bundle-linux.conf.json --target "$TRIPLE"
+export XDG_CACHE_HOME="${XDG_CACHE_HOME:-$HOME/.cache/citrate-release}"
+scripts/ci/pin-appimage-tools.sh prepare "${TRIPLE%%-*}" "$XDG_CACHE_HOME"
 npx tauri build --config src-tauri/tauri.bundle-linux.conf.json
 ```
+
+The AppImage helper preseed verifies pinned SHA-256 values and ELF or shell content before Tauri
+can use its cache. An XML error response, changed upstream asset or missing helper stops the build.
 
 The `.deb` depends on `libayatana-appindicator3-1` (L0-WP10f): close-to-tray is on by default in
 0.6.0 (owner 2026-11-30, L3-WP16), and the tray loads that library at run time. The overlay names it
@@ -385,7 +390,8 @@ reviewed PR.
    (`<bin>-aarch64-unknown-linux-gnu-<rev12>`) and `llama-server-aarch64-unknown-linux-gnu-b9438`.
    It stages Kubo through `build-component.sh kubo`. Their pins are `runtime_deps_asset` lines, as
    the macOS ones are. `component-pins.mjs check` fails CI if release.yml stops staging one of them.
-3. `npx tauri build --target aarch64-unknown-linux-gnu --config src-tauri/tauri.bundle-linux.conf.json`.
+3. The workflow runs `pin-appimage-tools.sh prepare aarch64` with a private runner cache before
+   `npx tauri build --target aarch64-unknown-linux-gnu --config src-tauri/tauri.bundle-linux.conf.json`.
    The outputs are renamed to the contract names `Citrate-Core-linux-aarch64.AppImage` and `.deb`,
    with `SHA256SUMS-linux-aarch64`.
 4. Release run only: `tauri signer sign` signs both with the updater key (repo secret). Then

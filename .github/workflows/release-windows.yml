@@ -28,11 +28,14 @@
 # Jobs:
 #   sidecar  (matrix, one runner each, in parallel): clone the source repo, build at the pin with
 #            --print-digest, report its DLL imports (a member's PC has no Visual C++ runtime).
-#   llama    llama.cpp b10909 from source with the web UI off (docs/RELEASE_WINDOWS.md step 2).
+#   llama    llama.cpp b10909 from source with the web UI off (docs/RELEASE_WINDOWS.md step 2), as two
+#            static executables (portable, haswell; core #1764, scripts/ci/build-llama-windows.ps1).
 #   bundle   network release gates (K6, network cut), stage every input, notices, NSIS bundle.
 #   smoke    on a fresh runner per image (Server 2022 = the Windows 10 21H2 code base, Server 2025 =
 #            Windows 11 24H2): silent per-user install, launch, sidecars up, the node reaches the
-#            release network's boot peers and reports its genesis over local RPC, quit, uninstall.
+#            release network's boot peers and reports its genesis over local RPC, quit; then every
+#            INSTALLED llama-server tier loads a digest-pinned GGUF and serves a completion, and the
+#            installed BGE GGUF serves an embedding (core #1764, #1766); uninstall.
 #
 # Bring-up triggers: a manual run, and a push to the bring-up branch that changes this file.
 # (workflow_dispatch only lists a workflow that is on the default branch.)
@@ -66,6 +69,9 @@ on:
     paths:
       - ".github/workflows/release-windows.yml"
       - "scripts/ci/windows-smoke.ps1"
+      - "scripts/ci/windows-llama-load.ps1"
+      - "scripts/ci/windows-update-over.ps1"
+      - "scripts/ci/build-llama-windows.ps1"
       - "scripts/ci/test-windows-installer-provenance.ps1"
       - "scripts/ci/consensus-fingerprint.py"
       - "scripts/ci/pq-release-keys.mjs"
@@ -316,7 +322,7 @@ jobs:
           retention-days: 7
 
   llama:
-    name: llama-server b10909 (x86_64-pc-windows-msvc, web UI off)
+    name: llama-server b10909 (x86_64-pc-windows-msvc, web UI off, static tiers)
     needs: plan
     if: ${{ needs.plan.outputs.reuse == '' }}
     runs-on: windows-2022
@@ -327,6 +333,13 @@ jobs:
       - name: Git for a byte-exact checkout
         shell: pwsh
         run: git config --global core.autocrlf false
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+          path: citrate-core
+          sparse-checkout: |
+            scripts/ci/build-llama-windows.ps1
+          sparse-checkout-cone-mode: false
       - name: Clone llama.cpp at the pinned tag
         shell: bash
         run: |
@@ -338,61 +351,25 @@ jobs:
           # The web UI must not be in the tree (docs/LICENCE_REVIEW.md 9.3 a).
           [ ! -d llama.cpp/tools/ui/dist ] || { echo "::error::tools/ui/dist is in the tree"; exit 1; }
 
-      # upstream's windows-cpu x64 build at this tag (clang toolchain file, BoringSSL, GGML_NATIVE
-      # off, CPU variants loaded at run time) with the web UI off, as RELEASE_WINDOWS.md step 2
-      # says. The C runtime is linked statically, and OpenMP is off (as on macOS, whose build has no
-      # OpenMP): either one would otherwise need a DLL a member's PC does not have
-      # (vcruntime140.dll, libomp140.x86_64.dll). The import check below enforces it.
-      - name: Configure and build llama-server
+      # core #1764 (AR-L0-WP31): one STATIC llama-server.exe per CPU tier, built by
+      # scripts/ci/build-llama-windows.ps1 (upstream's clang toolchain, BoringSSL, web UI off, /MT,
+      # BUILD_SHARED_LIBS=OFF, GGML_BACKEND_DL=OFF, OpenMP off). The 0.6.2 shared build gave each DLL
+      # its own static C runtime, and a FILE* opened in ggml-base.dll was resolved in llama.dll's:
+      # 0xC0000409 on every GGUF load. One executable has one C runtime and imports only Windows
+      # DLLs (the script fails on anything else). The app picks the tier at run time
+      # (src-tauri/src/serve.rs select_llama_server): llama-server.exe is the portable x86-64 build,
+      # llama-server-haswell.exe needs SSE4.2 AVX AVX2 BMI2 FMA F16C.
+      - name: Build llama-server (portable and haswell tiers)
         shell: pwsh
         run: |
           $ErrorActionPreference = 'Stop'
-          $PSNativeCommandUseErrorActionPreference = $true
-          $vs = & "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe" -latest -products * -property installationPath
-          & "$vs\Common7\Tools\Launch-VsDevShell.ps1" -Arch amd64 -HostArch amd64 -SkipAutomaticLocation | Out-Null
-          $src = (Resolve-Path llama.cpp).Path
-          $bld = Join-Path $src 'build-win'
-          $cfg = @(cmake -S $src -B $bld -G Ninja `
-            "-DCMAKE_BUILD_TYPE=Release" `
-            "-DCMAKE_TOOLCHAIN_FILE=$src\cmake\x64-windows-llvm.cmake" `
-            "-DCMAKE_POLICY_DEFAULT_CMP0091=NEW" `
-            "-DCMAKE_MSVC_RUNTIME_LIBRARY=MultiThreaded" `
-            "-DBUILD_SHARED_LIBS=ON" `
-            "-DLLAMA_BUILD_SERVER=ON" "-DLLAMA_BUILD_TESTS=OFF" "-DLLAMA_BUILD_EXAMPLES=OFF" `
-            "-DLLAMA_BUILD_BORINGSSL=ON" `
-            "-DLLAMA_BUILD_WEBUI=OFF" "-DLLAMA_USE_PREBUILT_UI=OFF" `
-            "-DGGML_NATIVE=OFF" "-DGGML_BACKEND_DL=ON" "-DGGML_CPU_ALL_VARIANTS=ON" `
-            "-DGGML_OPENMP=OFF" 2>&1)
-          $cfg | ForEach-Object { Write-Host $_ }
-          # scripts/ui-assets.cmake runs at build time and prints "UI: embedded <n> assets".
-          $bout = @(cmake --build $bld --config Release --target llama-server -j $env:NUMBER_OF_PROCESSORS 2>&1)
-          $bout | ForEach-Object { Write-Host $_ }
-          if ($LASTEXITCODE -ne 0) { throw "build failed" }
-          $ui = ((($cfg + $bout) -join "`n") | Select-String -Pattern 'UI:\s*embedded\s+(\d+)\s+assets' -AllMatches).Matches
-          if (-not $ui -or @($ui | Where-Object { $_.Groups[1].Value -ne '0' }).Count) { throw 'the build log does not prove "UI: embedded 0 assets"' }
-          # GGML_BACKEND_DL: the CPU variants are separate targets the server loads at run time.
-          cmake --build $bld --config Release -j $env:NUMBER_OF_PROCESSORS
-          if ($LASTEXITCODE -ne 0) { throw "build (backends) failed" }
-          $out = 'out\llama'; New-Item -ItemType Directory -Force $out | Out-Null
-          $srv = @(Get-ChildItem $bld -Recurse -File -Filter llama-server.exe)
-          if ($srv.Count -ne 1) { throw "expected one llama-server.exe, found $($srv.Count)" }
-          Copy-Item $srv[0].FullName $out
-          Get-ChildItem $bld -Recurse -File -Filter *.dll | ForEach-Object { Copy-Item $_.FullName $out -Force }
-          $web = @(Get-ChildItem $out -Recurse -File | Where-Object { $_.Extension -in '.html','.js','.css','.wasm' })
+          ./citrate-core/scripts/ci/build-llama-windows.ps1 -Src llama.cpp -Tier portable -Out out\llama -Name llama-server.exe -Report out\llama-imports.txt
+          ./citrate-core/scripts/ci/build-llama-windows.ps1 -Src llama.cpp -Tier haswell -Out out\llama -Name llama-server-haswell.exe -Report out\llama-imports.txt
+          $web = @(Get-ChildItem out\llama -Recurse -File | Where-Object { $_.Extension -in '.html','.js','.css','.wasm' })
           if ($web.Count) { throw "web UI assets in the output: $($web.Name -join ', ')" }
-          $dumpbin = Get-ChildItem "$vs\VC\Tools\MSVC\*\bin\Hostx64\x64\dumpbin.exe" | Select-Object -First 1
-          $own = @(Get-ChildItem $out -File | ForEach-Object Name)
-          $report = foreach ($f in Get-ChildItem $out -File) {
-            $imp = & $dumpbin.FullName /nologo /dependents $f.FullName | Where-Object { $_ -match '^\s+\S+\.dll\s*$' } | ForEach-Object { $_.Trim() }
-            "$($f.Name): $($imp -join ', ')"
-            foreach ($i in $imp) {
-              if ($own -contains $i) { continue }
-              if ($i -match '^(vcruntime|msvcp|concrt|vccorlib|libomp)') { throw "$($f.Name) imports $i, which a member PC does not have" }
-            }
-          }
-          $report | Out-File out\llama-imports.txt -Encoding utf8
-          $report | Write-Host
-          Get-ChildItem $out -File | Get-FileHash -Algorithm SHA256 | ForEach-Object { "$($_.Hash.ToLower())  $([IO.Path]::GetFileName($_.Path))" } | Out-File out\SHA256SUMS-llama -Encoding ascii
+          $files = @(Get-ChildItem out\llama -File | ForEach-Object Name)
+          if (@(Compare-Object $files @('llama-server.exe', 'llama-server-haswell.exe')).Count) { throw "unexpected llama output: $($files -join ', ')" }
+          Get-ChildItem out\llama -File | Get-FileHash -Algorithm SHA256 | ForEach-Object { "$($_.Hash.ToLower())  $([IO.Path]::GetFileName($_.Path))" } | Out-File out\SHA256SUMS-llama -Encoding ascii
           Get-Content out\SHA256SUMS-llama | Write-Host
 
       - name: Upload llama-server
@@ -717,7 +694,7 @@ jobs:
             "sidecars (built on GitHub-hosted Windows runners from the pins in release/components.json):"
           )
           foreach ($p in Get-ChildItem "$env:RUNNER_TEMP\in\sidecar-*\*.provenance") { $prov += "  " + (Get-Content $p -Raw).Trim() }
-          $prov += "llama-server: ggml-org/llama.cpp $env:LLAMA_TAG ($env:LLAMA_REV), web UI off, static CRT, OpenMP off"
+          $prov += "llama-server: ggml-org/llama.cpp $env:LLAMA_TAG ($env:LLAMA_REV), web UI off, static executables (portable + haswell tiers, one CRT each, no DLL), OpenMP off"
           $prov += "kubo: " + (Get-Content src-tauri\binaries\ipfs-x86_64-pc-windows-msvc.exe.provenance -Raw).Trim()
           $prov += "app imports: $($imports -join ', ')"
           $prov | Out-File out\PROVENANCE-windows.txt -Encoding utf8
@@ -750,6 +727,66 @@ jobs:
           done
           exit $fail
 
+  # core #777 (the installer half): the PUBLISHED 0.6.3 installer, installed and running, is updated
+  # in place by this run's installer exactly as tauri-plugin-updater hands over on Windows
+  # (scripts/ci/windows-update-over.ps1). The feed fetch and signature check are not in scope here.
+  update:
+    name: update in place from 0.6.3 (${{ matrix.image }})
+    needs: [plan, bundle, network]
+    if: ${{ !cancelled() && needs.network.result == 'success' && (needs.bundle.result == 'success' || (needs.bundle.result == 'skipped' && needs.plan.outputs.reuse_bundle != '')) && (github.event_name == 'push' || inputs.smoke) }}
+    runs-on: ${{ matrix.image }}
+    timeout-minutes: 45
+    permissions:
+      contents: read
+      actions: read
+    strategy:
+      fail-fast: false
+      matrix:
+        image: [windows-2022, windows-2025]
+    env:
+      # The live 0.6.3 updater copy (latest.json windows-x86_64) and its published sha256.
+      OLD_URL: https://citrate-cdn.nyc3.cdn.digitaloceanspaces.com/downloads/updater/v0.6.3/Citrate-Core-windows-x86_64-setup.exe
+      OLD_SHA256: deda7fa725a3dcd22c79358ef7bc8849b92800725d0238754df124906036ff40
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+          sparse-checkout: |
+            scripts/ci/windows-update-over.ps1
+          sparse-checkout-cone-mode: false
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        with:
+          name: citrate-core-windows-x64-${{ env.LABEL }}
+          path: ${{ runner.temp }}/pkg
+          run-id: ${{ needs.plan.outputs.reuse_bundle || github.run_id }}
+          github-token: ${{ secrets.GITHUB_TOKEN }}
+      - name: Fetch the published 0.6.3 installer
+        shell: bash
+        run: |
+          set -euo pipefail
+          D="$(cygpath -u "$RUNNER_TEMP")/old"; mkdir -p "$D"
+          curl -fsSL --retry 3 -o "$D/Citrate-Core-windows-x86_64-setup.exe" "$OLD_URL"
+          echo "$OLD_SHA256  $D/Citrate-Core-windows-x86_64-setup.exe" | sha256sum -c -
+      - name: Update 0.6.3 in place with this run's installer
+        shell: pwsh
+        run: |
+          $pkg = Join-Path $env:RUNNER_TEMP 'pkg'
+          $name = 'Citrate-Core-windows-x86_64-setup.exe'
+          $manifest = Get-Content (Join-Path $pkg "$name.provenance.json") -Raw | ConvertFrom-Json
+          $new = Join-Path $pkg $name
+          if ((Get-FileHash $new -Algorithm SHA256).Hash.ToLower() -cne $manifest.sha256) { throw 'installer digest does not match provenance' }
+          ./scripts/ci/windows-update-over.ps1 -OldInstaller "$env:RUNNER_TEMP\old\$name" -OldSha256 $env:OLD_SHA256 `
+            -NewInstaller $new -NewVersion $manifest.version -Evidence "$env:GITHUB_WORKSPACE\update-evidence"
+          exit $LASTEXITCODE
+      - name: Upload the evidence
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: update-${{ matrix.image }}-${{ env.LABEL }}
+          path: update-evidence
+          if-no-files-found: warn
+          retention-days: 7
+
   smoke:
     name: smoke test (${{ matrix.image }})
     needs: [plan, bundle, network]
@@ -775,6 +812,8 @@ jobs:
           persist-credentials: false
           sparse-checkout: |
             scripts/ci/windows-smoke.ps1
+            scripts/ci/windows-llama-load.ps1
+            src-tauri/runtime-deps.sha256
             scripts/ci/test-windows-installer-provenance.ps1
             scripts/ci/consensus-fingerprint.py
             .github/workflows/release-windows.yml
@@ -843,14 +882,30 @@ jobs:
             }
           }
 
+      # core #1766: the installed package must load a real GGUF. The fixture is digest-pinned:
+      # Qwen2.5-0.5B-Instruct Q4_0 (Apache-2.0) at Qwen/Qwen2.5-0.5B-Instruct-GGUF revision 9217f5db.
+      - name: Fetch the GGUF fixture (digest-pinned)
+        shell: bash
+        run: |
+          set -euo pipefail
+          D="$(cygpath -u "$RUNNER_TEMP")/gguf"; mkdir -p "$D"
+          curl -fsSL --retry 3 -o "$D/qwen2.5-0.5b-instruct-q4_0.gguf" \
+            https://huggingface.co/Qwen/Qwen2.5-0.5B-Instruct-GGUF/resolve/9217f5db79a29953eb74d5343926648285ec7e67/qwen2.5-0.5b-instruct-q4_0.gguf
+          echo "7671c0c304e6ce5a7fc577bcb12aba01e2c155cc2efd29b2213c95b18edaf6ed  $D/qwen2.5-0.5b-instruct-q4_0.gguf" | sha256sum -c -
+
       - name: Install, launch, check the node, quit, uninstall
         shell: pwsh
         run: |
           $setup = Join-Path "$env:RUNNER_TEMP\pkg" "Citrate-Core-windows-x86_64-setup.exe"
           if (-not (Test-Path -LiteralPath $setup -PathType Leaf)) { throw "canonical Windows installer is missing: $setup" }
           $base = ((Get-Content release\components.json -Raw | ConvertFrom-Json).components | Where-Object { $_.id -eq 'citrate-node' }).source.rev
+          $bgeSha = ((Get-Content src-tauri\runtime-deps.sha256) -match '\sbge-base-en-v1\.5-f16\.gguf$' | Select-Object -First 1) -split '\s+' | Select-Object -First 1
+          if ($bgeSha -notmatch '^[0-9a-f]{64}$') { throw 'no BGE GGUF pin in src-tauri/runtime-deps.sha256' }
           & .\scripts\ci\windows-smoke.ps1 -Installer $setup -Evidence "$env:GITHUB_WORKSPACE\smoke-evidence" -NetworkCut release\network-cut.json `
-            -NetworkProfile $env:NETWORK_PROFILE -BaseRev $base -FingerprintScript scripts\ci\consensus-fingerprint.py
+            -NetworkProfile $env:NETWORK_PROFILE -BaseRev $base -FingerprintScript scripts\ci\consensus-fingerprint.py `
+            -LlamaLoadScript (Resolve-Path scripts\ci\windows-llama-load.ps1).Path `
+            -LlamaModel "$env:RUNNER_TEMP\gguf\qwen2.5-0.5b-instruct-q4_0.gguf" `
+            -LlamaModelSha256 7671c0c304e6ce5a7fc577bcb12aba01e2c155cc2efd29b2213c95b18edaf6ed -BgeSha256 $bgeSha
           exit $LASTEXITCODE
 
       - name: Upload the evidence

@@ -74,19 +74,24 @@ export function CodeBlock({ lang, code }: { lang: string; code: string }): React
   });
 
   return (
-    <div style={{ position: "relative", margin: "2px 0" }} data-testid="code-block">
-      <pre className="mono" style={{ background: "var(--srf-2)", border: "1px solid var(--line-1)", borderRadius: 8, padding: "10px 12px", paddingRight: 64, overflowX: "auto", fontSize: 12.5, lineHeight: 1.5, margin: 0 }}>
+    // 0.6.2 L4-WP12b: the Copy button sits in its own bar under the code, not floated over it, so
+    // a long line scrolls under nothing and no character is hidden. Bar and code share one card;
+    // the code comes first, as it always has (reading order and the L4 characterization suite).
+    <div style={{ margin: "2px 0", background: "var(--srf-2)", border: "1px solid var(--line-1)", borderRadius: 8, minWidth: 0 }} data-testid="code-block">
+      <pre className="mono" style={{ border: "none", borderRadius: "8px 8px 0 0", padding: "10px 12px 4px", overflowX: "auto", fontSize: 12.5, lineHeight: 1.5, margin: 0 }}>
         <code data-lang={known ?? undefined}>{runs}</code>
       </pre>
-      <button
-        type="button"
-        data-testid="code-copy"
-        aria-label={state === "idle" ? "Copy code" : LABEL[state]}
-        onClick={copy}
-        style={{ position: "absolute", top: 6, right: 6, fontSize: 11, lineHeight: 1.4, padding: "1px 7px", borderRadius: 6, border: "1px solid var(--line-1)", background: "var(--srf-1)", color: "var(--tx-2)", cursor: "pointer" }}
-      >
-        <span aria-live="polite">{LABEL[state]}</span>
-      </button>
+      <div style={{ display: "flex", justifyContent: "flex-end", padding: "0 6px 6px" }}>
+        <button
+          type="button"
+          data-testid="code-copy"
+          aria-label={state === "idle" ? "Copy code" : LABEL[state]}
+          onClick={copy}
+          style={{ fontSize: 11, lineHeight: 1.4, padding: "1px 7px", borderRadius: 6, border: "1px solid var(--line-1)", background: "var(--srf-1)", color: "var(--tx-2)", cursor: "pointer" }}
+        >
+          <span aria-live="polite">{LABEL[state]}</span>
+        </button>
+      </div>
     </div>
   );
 }

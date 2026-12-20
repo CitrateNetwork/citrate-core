@@ -14,8 +14,8 @@
 //!
 //! Data source (Rule 7): the harnesses' documented permission modes (Codex `approval_policy` and
 //! `sandbox_mode`, Claude Agent permission modes, Gemini CLI `--approval-mode`, goose `GOOSE_MODE`)
-//! as the planset lists them. None is verified against a pinned binary yet (the WP08 spike), so
-//! only Hermes at HIC-1 (today's launch, no flags) is marked verified.
+//! as the planset lists them. Hermes at HIC-1 (today's launch, no flags) is marked verified, and
+//! (0.6.4, owner B1) Codex at HIC-2 after its acceptance run; the rest wait for the WP08 spike.
 
 use super::action::Harness;
 use super::level::HicLevel;
@@ -39,6 +39,48 @@ pub struct HarnessLaunchPolicy {
     /// detected as potentially unsafe", which overrides `approval_policy`). Always one of
     /// [`acp_modes_allowed`]; `None` for a harness Core does not set a mode for.
     pub acp_mode: Option<String>,
+    /// 0.6.3 (AUTONOMY-IMPL AI-1): goose's `permission.yaml` (its `user` map), rewritten by Core at
+    /// every launch so no tool is pre-allowed by goose itself: goose asks and Core's engine
+    /// decides. `None` for every other harness.
+    pub goose_permissions: Option<GoosePermissions>,
+}
+
+/// goose 1.63.0 `PermissionConfig` for the `user` key of `permission.yaml`
+/// (`goose/src/config/permission.rs`): tool names as `<extension>__<tool>`.
+#[derive(Clone, Debug, PartialEq, Eq, Default)]
+pub struct GoosePermissions {
+    pub always_allow: Vec<String>,
+    pub ask_before: Vec<String>,
+    pub never_allow: Vec<String>,
+}
+
+/// The goose developer extension's tools that change files or run commands
+/// (`platform_extensions/developer/mod.rs` in goose 1.63.0).
+pub const GOOSE_EFFECT_TOOLS: [&str; 3] =
+    ["developer__write", "developer__edit", "developer__shell"];
+
+impl GoosePermissions {
+    /// The file's text. Only names from [`GOOSE_EFFECT_TOOLS`]-shaped ids (`[a-z0-9_]`) are
+    /// written, so the YAML needs no quoting.
+    pub fn to_yaml(&self) -> Result<String, String> {
+        let list = |v: &[String]| -> Result<String, String> {
+            if let Some(bad) = v.iter().find(|t| {
+                t.is_empty()
+                    || !t
+                        .bytes()
+                        .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'_')
+            }) {
+                return Err(format!("{bad:?} is not a goose tool name Core writes"));
+            }
+            Ok(format!("[{}]", v.join(", ")))
+        };
+        Ok(format!(
+            "# Written by Citrate Core at every launch. goose asks; Core decides.\nuser:\n  always_allow: {}\n  ask_before: {}\n  never_allow: {}\n",
+            list(&self.always_allow)?,
+            list(&self.ask_before)?,
+            list(&self.never_allow)?
+        ))
+    }
 }
 
 /// ACP-061: the ACP session modes Core may set for `harness`. codex-acp 2.14.1 offers read-only,
@@ -95,6 +137,7 @@ fn mk(
             config_overrides: kv(overrides),
             verified,
             acp_mode: None,
+            goose_permissions: None,
         },
         needs_sandbox: level == HicLevel::Sandboxed,
         verified,
@@ -102,16 +145,48 @@ fn mk(
 }
 
 /// A Codex cell: `approval_policy = on-request`, the sandbox and the ACP session mode from the
-/// level (`mode` is both).
+/// level (`mode` is both). 0.6.3 (AI-1): `approvals_reviewer = "user"`, so an escalation reaches
+/// Core (Codex 0.177.3 defaults eligible sessions to `auto_review`, an AI reviewer), and
+/// `INITIAL_AGENT_MODE` names the same mode, so codex-acp 2.14.1 never starts a session in its own
+/// `agent` mode before Core's `session/set_mode` lands (`AgentMode.getInitialAgentMode`).
 fn codex(level: HicLevel, mode: &str) -> Cell {
     let mut c = mk(
         level,
         &[],
-        &[],
-        &[("sandbox_mode", mode), ("approval_policy", "on-request")],
+        &[(CODEX_INITIAL_MODE_ENV, mode)],
+        &[
+            ("sandbox_mode", mode),
+            ("approval_policy", "on-request"),
+            ("approvals_reviewer", "user"),
+        ],
         false,
     );
     c.policy.acp_mode = Some(mode.to_string());
+    c
+}
+
+/// codex-acp's variable for the mode a new session starts in.
+pub const CODEX_INITIAL_MODE_ENV: &str = "INITIAL_AGENT_MODE";
+
+/// A goose cell. Every level runs `GOOSE_MODE=approve` ("ask before every tool call"): `chat` is a
+/// retired alias that goose 1.63.0 loads as `approve` (`goose_mode.rs`), `smart_approve` lets an
+/// LLM classifier decide (not a member decision) and `auto` allows everything (owner D4: never a
+/// harness's own full-access mode). What differs by level is Core's engine, and at HIC-0 the
+/// permission file, which never allows write, edit or shell.
+fn goose(level: HicLevel) -> Cell {
+    let mut c = mk(level, &[], &[("GOOSE_MODE", "approve")], &[], false);
+    let effects = GOOSE_EFFECT_TOOLS.iter().map(|t| t.to_string()).collect();
+    c.policy.goose_permissions = Some(if level == HicLevel::Observe {
+        GoosePermissions {
+            never_allow: effects,
+            ..GoosePermissions::default()
+        }
+    } else {
+        GoosePermissions {
+            ask_before: effects,
+            ..GoosePermissions::default()
+        }
+    });
     c
 }
 
@@ -129,7 +204,17 @@ pub fn cell(harness: &Harness, level: HicLevel) -> Option<Cell> {
         // read-only mode blocks the write and the escalation asks (session/request_permission).
         (Harness::Codex, L0) => codex(L0, "read-only"),
         (Harness::Codex, L1) => codex(L1, "read-only"),
-        (Harness::Codex, L2) => codex(L2, "workspace-write"),
+        // 0.6.4 (owner B1, 2026-12-18; ADR-2026-12-19-agent-runs-ordinary-commands): verified by
+        // one acceptance run of the pinned Codex 0.177.3 / codex-acp 2.14.1 through Core's ACP
+        // host on build host 2, 2026-12-19 (evidence sha256 85aac656...): the mode is set and
+        // kept, a write inside the session folder runs without a request, and a write outside it
+        // or a network call is blocked unless Codex asks, and each such ask reaches Core.
+        (Harness::Codex, L2) => {
+            let mut c = codex(L2, "workspace-write");
+            c.verified = true;
+            c.policy.verified = true;
+            c
+        }
         // Core's OS sandbox is the boundary; the inner sandbox_mode that works nested is the spike.
         (Harness::Codex, L3) => codex(L3, "workspace-write"),
         (Harness::ClaudeAgent, L0) => mk(L0, &["--permission-mode", "plan"], &[], &[], false),
@@ -159,10 +244,7 @@ pub fn cell(harness: &Harness, level: HicLevel) -> Option<Cell> {
         (Harness::GeminiCli, L1) => mk(L1, &["--approval-mode", "default"], &[], &[], false),
         (Harness::GeminiCli, L2) => mk(L2, &["--approval-mode", "auto_edit"], &[], &[], false),
         (Harness::GeminiCli, L3) => mk(L3, &["--approval-mode", "yolo"], &[], &[], false),
-        (Harness::Goose, L0) => mk(L0, &[], &[("GOOSE_MODE", "chat")], &[], false),
-        (Harness::Goose, L1) => mk(L1, &[], &[("GOOSE_MODE", "approve")], &[], false),
-        (Harness::Goose, L2) => mk(L2, &[], &[("GOOSE_MODE", "smart_approve")], &[], false),
-        (Harness::Goose, L3) => mk(L3, &[], &[("GOOSE_MODE", "auto")], &[], false),
+        (Harness::Goose, l @ (L0 | L1 | L2 | L3)) => goose(l),
         _ => return None,
     };
     Some(c)

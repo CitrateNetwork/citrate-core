@@ -55,7 +55,7 @@ function Shell({ s }: { s: AppState }) {
   if (needsHicStep(controlLevel, firstRun)) return <HicStep onDone={() => finishHicStep(store)} />;
 
   return (
-    <div style={{ height: "100vh", display: "grid", gridTemplateColumns: sideW + "px 1fr", overflow: "hidden", transition: "grid-template-columns var(--dur-fast) var(--ease-standard)" }}>
+    <div style={{ height: "100%", display: "grid", gridTemplateColumns: sideW + "px 1fr", overflow: "hidden", transition: "grid-template-columns var(--dur-fast) var(--ease-standard)" }}>
       <Sidebar store={store} s={s} />
       <main style={{ minWidth: 0, minHeight: 0, display: "flex", flexDirection: "column", background: "var(--srf-0)", color: "var(--tx-1)" }} data-register={reg}>
         {/* L3-WP11: the shell header (setup pill), above the entitlement banner. */}
@@ -157,7 +157,7 @@ function Root() {
   );
 
   return (
-    <div style={{ fontFamily: "var(--font-sans)", color: "var(--tx-1)", height: "100vh", overflow: "hidden", background: "var(--srf-0)" }} data-register="charter">
+    <div style={{ fontFamily: "var(--font-sans)", color: "var(--tx-1)", height: "100%", overflow: "hidden", background: "var(--srf-0)" }} data-register="charter">
       {/* 0.5.4 (#678 review P1): below a verified minimum version none of the app is rendered,
           only the update gate, so nothing behind it can be focused, clicked or reached by a
           shortcut. */}

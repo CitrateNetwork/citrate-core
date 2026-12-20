@@ -55,7 +55,9 @@ export interface AcpChoice {
 /** The notice for a session that just opened: where the agent works (and on which branch). */
 export function openedNotice(agent: string, o: AcpOpened): string {
   const where = o.branch ? `its own worktree on ${o.branch}` : o.workReason ? `${o.workPath} (${o.workReason})` : o.workPath;
-  return `${agent} (${o.runtimeId} over ACP, ${o.cloud ? "cloud" : "local"} model ${o.model}) works in ${where}.`;
+  const line = `${agent} (${o.runtimeId} over ACP, ${o.cloud ? "cloud" : "local"} model ${o.model}) works in ${where}.`;
+  // 0.6.4: core's line on why the agent starts read-only, shown as-is.
+  return o.notice ? `${line} ${o.notice}` : line;
 }
 
 export async function chooseAcpProvider(d: AcpChoiceDeps): Promise<AcpChoice | null> {

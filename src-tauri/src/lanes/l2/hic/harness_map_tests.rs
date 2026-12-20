@@ -122,7 +122,7 @@ fn hic0_never_enables_write_tools() {
             "acceptEdits",
             "auto_edit",
             "smart_approve",
-            "GOOSE_MODE=approve",
+            "GOOSE_MODE=auto",
         ] {
             assert!(!t.contains(w), "{h:?} at HIC-0: {t}");
         }
@@ -132,8 +132,121 @@ fn hic0_never_enables_write_tools() {
     let claude =
         text(&launch_policy(&Harness::ClaudeAgent, HicLevel::Observe, true).expect("claude"));
     assert!(claude.contains("plan"), "{claude}");
-    let goose = text(&launch_policy(&Harness::Goose, HicLevel::Observe, true).expect("goose"));
-    assert!(goose.contains("GOOSE_MODE=chat"), "{goose}");
+    // 0.6.3 (AI-1): goose 1.63.0 loads `chat` as `approve`, so HIC-0 says `approve` plainly and
+    // its permission file never allows a tool that writes, edits or runs a command.
+    let gp = launch_policy(&Harness::Goose, HicLevel::Observe, true).expect("goose");
+    let goose = text(&gp);
+    assert!(goose.contains("GOOSE_MODE=approve"), "{goose}");
+    assert!(!goose.contains("GOOSE_MODE=chat"), "{goose}");
+    let perms = gp
+        .goose_permissions
+        .expect("HIC-0 goose writes its permission file");
+    assert!(perms.always_allow.is_empty(), "{perms:?}");
+    for t in GOOSE_EFFECT_TOOLS {
+        assert!(
+            perms.never_allow.iter().any(|x| x == t),
+            "{t} at HIC-0: {perms:?}"
+        );
+    }
+}
+
+// 0.6.3 (AUTONOMY-IMPL AI-1, owner D4): goose runs `approve` at every level, so goose asks and
+// Core's engine decides. `chat` is a retired alias, `smart_approve` lets an LLM classifier decide
+// and `auto` allows everything; no cell names any of them.
+#[test]
+fn every_goose_cell_is_approve_and_never_a_goose_decided_mode() {
+    for l in LEVELS {
+        let c = cell(&Harness::Goose, l).expect("cell");
+        let modes: Vec<&str> = c
+            .policy
+            .env
+            .iter()
+            .filter(|(k, _)| k == "GOOSE_MODE")
+            .map(|(_, v)| v.as_str())
+            .collect();
+        assert_eq!(modes, ["approve"], "{l:?}");
+        for in_sandbox in [false, true] {
+            let p = launch_policy(&Harness::Goose, l, in_sandbox).expect("launchable");
+            let t = text(&p);
+            for w in [
+                "GOOSE_MODE=chat",
+                "GOOSE_MODE=smart_approve",
+                "GOOSE_MODE=auto",
+            ] {
+                assert!(!t.contains(w), "{l:?} sandbox {in_sandbox}: {t}");
+            }
+        }
+    }
+}
+
+// 0.6.3 (AI-1): goose's own permission file never pre-allows a tool that changes anything, at any
+// level; above HIC-0 those tools ask, so each one reaches Core as session/request_permission.
+#[test]
+fn goose_permission_file_never_pre_allows_an_effect() {
+    for l in LEVELS {
+        let p = cell(&Harness::Goose, l)
+            .expect("cell")
+            .policy
+            .goose_permissions
+            .expect("every goose cell writes its permission file");
+        assert!(p.always_allow.is_empty(), "{l:?}: {p:?}");
+        let listed = if l == HicLevel::Observe {
+            &p.never_allow
+        } else {
+            &p.ask_before
+        };
+        for t in GOOSE_EFFECT_TOOLS {
+            assert!(listed.iter().any(|x| x == t), "{l:?}: {t} in {p:?}");
+        }
+        let y = p.to_yaml().expect("yaml");
+        assert!(y.contains("\nuser:\n  always_allow: []\n"), "{l:?}: {y}");
+    }
+    for h in [
+        Harness::Hermes,
+        Harness::Codex,
+        Harness::ClaudeAgent,
+        Harness::GeminiCli,
+    ] {
+        for l in LEVELS {
+            let c = cell(&h, l).expect("cell");
+            assert!(c.policy.goose_permissions.is_none(), "{h:?} {l:?}");
+        }
+    }
+}
+
+#[test]
+fn goose_permission_yaml_refuses_a_name_it_would_have_to_quote() {
+    for bad in ["", "developer__shell: x", "a\nb", "Developer__Write", "x]"] {
+        let p = GoosePermissions {
+            always_allow: vec![bad.to_string()],
+            ..GoosePermissions::default()
+        };
+        assert!(p.to_yaml().is_err(), "{bad:?}");
+    }
+}
+
+// 0.6.3 (AI-1): every Codex cell sends its escalations to the member (`approvals_reviewer =
+// "user"`, not Codex's AI reviewer) and starts codex-acp in the cell's own mode
+// (`INITIAL_AGENT_MODE`), so no session runs in codex-acp's `agent` mode before set_mode lands.
+#[test]
+fn every_codex_cell_asks_the_member_and_starts_in_cores_mode() {
+    for l in LEVELS {
+        let p = cell(&Harness::Codex, l).expect("cell").policy;
+        assert!(
+            p.config_overrides
+                .iter()
+                .any(|(k, v)| k == "approvals_reviewer" && v == "user"),
+            "{l:?}: {:?}",
+            p.config_overrides
+        );
+        let mode = p.acp_mode.clone().expect("a Codex cell names its mode");
+        assert_eq!(
+            p.env,
+            vec![(CODEX_INITIAL_MODE_ENV.to_string(), mode)],
+            "{l:?}"
+        );
+        assert!(!text(&p).contains("auto_review"), "{l:?}");
+    }
 }
 
 #[test]
@@ -164,13 +277,18 @@ fn hermes_at_hic1_is_todays_launch() {
     assert!(p.args.is_empty() && p.env.is_empty() && p.config_overrides.is_empty());
 }
 
-/// Only today's Hermes launch is verified; every other cell waits for the WP08 spike against the
-/// pinned harness versions, and so runs at HIC-1 at most.
+/// Today's Hermes launch is verified, and (0.6.4, owner B1, after one acceptance run of the pinned
+/// Codex through Core's ACP host, evidence sha256 85aac656...) Codex at HIC-2; every other cell
+/// waits for the WP08 spike against the pinned harness versions, and so runs at HIC-1 at most.
+/// Renamed from `only_hermes_at_hic1_is_verified_until_the_spike` (ADR-2026-12-19).
 #[test]
-fn only_hermes_at_hic1_is_verified_until_the_spike() {
+fn hermes_at_hic1_and_codex_at_hic2_are_the_verified_cells() {
     assert_eq!(
         verified_cells(),
-        vec![(Harness::Hermes, HicLevel::ApproveEach)]
+        vec![
+            (Harness::Hermes, HicLevel::ApproveEach),
+            (Harness::Codex, HicLevel::Envelope)
+        ]
     );
 }
 
@@ -196,11 +314,20 @@ fn codex_cells_are_on_request_with_the_levels_sandbox_and_session_mode() {
         assert!(t.contains(&format!("sandbox_mode={mode}")), "{l:?}: {t}");
         assert_eq!(p.acp_mode.as_deref(), Some(mode), "{l:?}");
     }
-    // Outside Core's sandbox every level launches at HIC-1 at most: read-only.
+    // Outside Core's sandbox: HIC-2 is verified (0.6.4, owner B1), so Codex starts in
+    // workspace-write in its session folder; every other level launches at HIC-1 at most.
     for l in LEVELS {
         let p = launch_policy(&Harness::Codex, l, false).expect("launchable");
-        assert_eq!(p.acp_mode.as_deref(), Some("read-only"), "{l:?}");
+        let want = if l == Envelope {
+            "workspace-write"
+        } else {
+            "read-only"
+        };
+        assert_eq!(p.acp_mode.as_deref(), Some(want), "{l:?}");
     }
+    // HIC-3 still needs Core's sandbox: without it, read-only.
+    let p = launch_policy(&Harness::Codex, Sandboxed, false).expect("launchable");
+    assert!(!p.verified);
 }
 
 #[test]

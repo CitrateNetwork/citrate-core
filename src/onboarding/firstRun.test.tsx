@@ -117,6 +117,12 @@ describe("L3-WP01a first run", () => {
     vi.spyOn(bridge.hic, "defaultGet").mockResolvedValue(view());
     const prepare = vi.spyOn(bridge.hic, "defaultSetPrepare").mockResolvedValue({ id: "c1", from: "1", to: "2", consequences: ["Your agent acts inside signed limits."] } as never);
     const confirm = vi.spyOn(bridge.hic, "defaultSetConfirm").mockResolvedValue(view({ answered: true, level: "2", answeredAtMs: 5 }));
+    // 0.6.4 (ADR-2026-12-18-fewer-prompts): HIC-2 also turns on Auto for safe actions over the
+    // workspace folder, which the step names; the envelope is confirmed before the level.
+    vi.spyOn(bridge.acp, "workspaceStatus").mockResolvedValue({ path: "/home/m/Citrate Workspace", granted: true, freshDefault: true });
+    vi.spyOn(bridge.hic, "modeSafePrepare").mockResolvedValue({ folders: ["/home/m/Citrate Workspace"], hours: 8, confirmation: { id: "e1", sessionId: null, expiresAtMs: Date.now() + 120_000, consequences: ["Your agent edits in /home/m/Citrate Workspace."] } } as never);
+    const envConfirm = vi.spyOn(bridge.hic, "envelopeGrantConfirm").mockResolvedValue({} as never);
+    vi.spyOn(bridge.hic, "envelopeList").mockResolvedValue([]);
     const onDone = vi.fn();
     const m = mount(<HicStep onDone={onDone} />);
     const radio = m.host.querySelector<HTMLInputElement>('input[type="radio"][value="2"]');
@@ -125,6 +131,7 @@ describe("L3-WP01a first run", () => {
     expect(prepare).toHaveBeenCalledWith("2");
     vi.spyOn(Date, "now").mockReturnValue(Number.MAX_SAFE_INTEGER);
     await act(async () => button(m.host, /Confirm this level/)?.click());
+    expect(envConfirm).toHaveBeenCalledWith("e1");
     expect(confirm).toHaveBeenCalledWith("c1");
     expect(onDone).toHaveBeenCalledTimes(1);
     m.unmount();

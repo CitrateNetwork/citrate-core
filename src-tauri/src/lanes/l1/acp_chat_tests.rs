@@ -181,8 +181,9 @@ fn a_failed_start_names_the_reason_and_a_bounded_redacted_tail() {
 // --- REVIEWER-T on #1636 (review 6271742367), non-blocking notes done in #1642. ---
 
 /// The six commands the webview can reach, by name.
-const COMMANDS: [&str; 7] = [
+const COMMANDS: [&str; 8] = [
     "agent_runtimes_list",
+    "agent_session_list",
     "agent_session_new",
     "agent_session_prompt",
     "agent_session_cancel",
@@ -606,4 +607,336 @@ fn the_parity_gates_are_wired_into_the_session_start_and_the_gateway_registratio
         at < reg.find(".register(").expect("registers"),
         "checked before registering"
     );
+}
+
+#[test]
+fn the_switcher_rows_name_each_live_session_and_its_agent() {
+    let rows = live_session_rows(vec!["codex:acp-2".into(), "goose:acp-1:x".into()]);
+    assert_eq!(
+        rows,
+        vec![
+            LiveSession {
+                session_id: "codex:acp-2".into(),
+                runtime_id: "codex".into()
+            },
+            LiveSession {
+                session_id: "goose:acp-1:x".into(),
+                runtime_id: "goose".into()
+            },
+        ]
+    );
+    // No host yet (a test process): no live session, and no panic.
+    assert!(crate::hermes::agent_runtime::live_session_keys()
+        .iter()
+        .all(|k| k.contains(':')));
+}
+
+// ---------------------------------------------------------------------------------------------
+// 0.6.3 (HERMES-CODEX): Hermes's `codex_task`. The folder a task works in must be one the member
+// granted; it must be named by its real path. Unix only: Codex does not run on Windows in this
+// build, and the tests make symlinks.
+
+#[cfg(unix)]
+mod codex_task {
+    use super::*;
+    use crate::agent_grants::{Access, Grant, GrantKind, GrantState};
+
+    const T0: u64 = 1_800_000_000;
+
+    struct Dir(PathBuf);
+    impl Dir {
+        fn new(tag: &str) -> Dir {
+            let p = std::env::temp_dir().join(format!(
+                "core-codex-task-{tag}-{}-{}",
+                std::process::id(),
+                rand::random::<u32>()
+            ));
+            let _ = std::fs::remove_dir_all(&p);
+            std::fs::create_dir_all(p.join("repo/src")).unwrap();
+            Dir(p.canonicalize().unwrap())
+        }
+        fn repo(&self) -> PathBuf {
+            self.0.join("repo")
+        }
+    }
+    impl Drop for Dir {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
+
+    fn grant(root: &std::path::Path, access: Access) -> Grant {
+        Grant {
+            id: format!("g-{}", rand::random::<u32>()),
+            kind: GrantKind::Folder,
+            root: root.display().to_string(),
+            access,
+            scope: "subtree".into(),
+            granted_at: T0,
+            expires_at: None,
+            granted_by: "member".into(),
+            reason: "Granted in Settings".into(),
+            revoked_at: None,
+        }
+    }
+
+    fn state(grants: Vec<Grant>) -> GrantState {
+        GrantState {
+            grants,
+            ..GrantState::default()
+        }
+    }
+
+    #[test]
+    fn a_folder_the_member_never_granted_is_refused() {
+        let d = Dir::new("ungranted");
+        let e = task_folder(
+            &state(vec![]),
+            &d.repo().display().to_string(),
+            false,
+            T0 + 1,
+        )
+        .unwrap_err();
+        assert!(
+            e.contains("not inside a folder you granted for reading"),
+            "{e}"
+        );
+    }
+
+    #[test]
+    fn a_read_grant_allows_a_read_only_task_in_the_folder_and_below_it() {
+        let d = Dir::new("read");
+        let st = state(vec![grant(&d.repo(), Access::Read)]);
+        for p in [d.repo(), d.repo().join("src")] {
+            let got = task_folder(&st, &p.display().to_string(), false, T0 + 1).unwrap();
+            assert_eq!(got, p.canonicalize().unwrap());
+        }
+        // The folder above the grant is not covered.
+        let e = task_folder(&st, &d.0.display().to_string(), false, T0 + 1).unwrap_err();
+        assert!(e.contains("granted for reading"), "{e}");
+    }
+
+    #[test]
+    fn a_writing_task_needs_the_write_grant_too() {
+        let d = Dir::new("write");
+        let st = state(vec![grant(&d.repo(), Access::Read)]);
+        let e = task_folder(&st, &d.repo().display().to_string(), true, T0 + 1).unwrap_err();
+        assert!(e.contains("granted for writing"), "{e}");
+        let st = state(vec![
+            grant(&d.repo(), Access::Read),
+            grant(&d.repo(), Access::Write),
+        ]);
+        assert!(task_folder(&st, &d.repo().display().to_string(), true, T0 + 1).is_ok());
+    }
+
+    #[test]
+    fn revoked_expired_future_and_full_access_grants_do_not_count() {
+        let d = Dir::new("dead");
+        let p = d.repo().display().to_string();
+        let mut revoked = grant(&d.repo(), Access::Read);
+        revoked.revoked_at = Some(T0 + 1);
+        let mut expired = grant(&d.repo(), Access::Read);
+        expired.expires_at = Some(T0 + 5);
+        let mut later = grant(&d.repo(), Access::Read);
+        later.granted_at = T0 + 100;
+        let mut full = grant(&d.0, Access::Read);
+        full.kind = GrantKind::FullAccess;
+        for (what, g) in [
+            ("revoked", revoked),
+            ("expired", expired),
+            ("not yet", later),
+            ("full access", full),
+        ] {
+            assert!(
+                task_folder(&state(vec![g]), &p, false, T0 + 10).is_err(),
+                "{what}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_relative_or_missing_path_is_refused_and_a_link_is_judged_where_it_leads() {
+        let d = Dir::new("paths");
+        let st = state(vec![grant(&d.repo(), Access::Read)]);
+        for p in ["", "repo", "./repo"] {
+            let e = task_folder(&st, p, false, T0 + 1).unwrap_err();
+            assert!(e.contains("not an absolute folder path"), "{p:?}: {e}");
+        }
+        let gone = d.0.join("gone").display().to_string();
+        assert!(task_folder(&st, &gone, false, T0 + 1)
+            .unwrap_err()
+            .contains("cannot be opened"));
+        // A link inside the grant that leads outside it is refused (the link is followed first).
+        let outside = d.0.join("outside");
+        std::fs::create_dir_all(&outside).unwrap();
+        let link = d.repo().join("escape");
+        std::os::unix::fs::symlink(&outside, &link).unwrap();
+        let e = task_folder(&st, &link.display().to_string(), false, T0 + 1).unwrap_err();
+        assert!(
+            e.contains("granted for reading") || e.contains("real path"),
+            "{e}"
+        );
+    }
+
+    #[test]
+    fn a_closed_session_is_no_longer_read_only() {
+        let key = format!("codex:ro-{}", rand::random::<u32>());
+        read_only_sessions().insert(key.clone());
+        assert!(is_read_only_session(&key));
+        forget(&key, None);
+        assert!(!is_read_only_session(&key));
+    }
+
+    #[test]
+    fn a_path_that_is_not_the_folders_real_path_is_refused_so_the_card_names_where_codex_runs() {
+        let d = Dir::new("canon");
+        let st = state(vec![grant(&d.repo(), Access::Read)]);
+        let real = d.repo().display().to_string();
+        assert!(task_folder(&st, &real, false, T0 + 1).is_ok());
+        assert!(
+            task_folder(&st, &format!("{real}/"), false, T0 + 1).is_ok(),
+            "a trailing / is the same folder"
+        );
+        for p in [
+            format!("{real}/src/.."),
+            format!("{real}//src"),
+            format!("{real}/./src"),
+        ] {
+            let e = task_folder(&st, &p, false, T0 + 1).unwrap_err();
+            assert!(e.contains("not the folder's real path"), "{p}: {e}");
+        }
+        // A link that stays inside the grant is refused too: the card would name the link.
+        let link = d.repo().join("alias");
+        std::os::unix::fs::symlink(d.repo().join("src"), &link).unwrap();
+        let e = task_folder(&st, &link.display().to_string(), false, T0 + 1).unwrap_err();
+        assert!(e.contains("not the folder's real path"), "{e}");
+    }
+
+    // Behaviour (replaces a source-order check): an ungranted folder is refused by the grant check
+    // itself, before the launch table, a route or an agent is touched. In a mock app Codex's
+    // bundled files are absent, so any later step would answer with a different error.
+    #[test]
+    fn open_agent_refuses_an_ungranted_folder_before_anything_starts() {
+        let d = Dir::new("open");
+        let app = tauri::test::mock_app();
+        let before = crate::hermes::agent_runtime::live_session_keys();
+        let place = Placement {
+            folder: Some(d.repo().display().to_string()),
+            read_only: true,
+        };
+        let e = open_agent(app.handle(), "codex", "x", false, false, None, &place).unwrap_err();
+        assert!(
+            e.contains("not inside a folder you granted for reading"),
+            "{e}"
+        );
+        assert_eq!(
+            crate::hermes::agent_runtime::live_session_keys(),
+            before,
+            "nothing started"
+        );
+        // Without a folder the same call goes on to the launch checks (and fails there instead).
+        let e = open_agent(
+            app.handle(),
+            "codex",
+            "x",
+            false,
+            false,
+            None,
+            &Placement::default(),
+        )
+        .unwrap_err();
+        assert!(!e.contains("granted"), "{e}");
+    }
+
+    // 0.6.3 (#1872 follow-up): a writing task takes its write access from the signed profile.
+
+    use crate::lanes::l2::runtime_profile::{default_terms, ProfileRead, ProfileVersion};
+
+    fn signed(rt: &str, roots: &[String]) -> ProfileRead {
+        let terms = default_terms(rt, roots);
+        ProfileRead::Signed(Box::new(ProfileVersion {
+            version: 1,
+            terms_hash: "0x".to_string() + &"a".repeat(64),
+            terms,
+            signed_at_ms: T0 * 1000,
+            signed_by: "local-member".into(),
+            device_id: "unknown-device".into(),
+            supersedes: None,
+            revoked_at_ms: None,
+            pending: false,
+        }))
+    }
+
+    #[test]
+    fn a_writing_task_without_a_signed_profile_is_refused_and_read_only_is_not() {
+        let d = Dir::new("noprofile");
+        for read in [
+            ProfileRead::None,
+            ProfileRead::Unreadable("sealed file edited".into()),
+        ] {
+            let e = task_profile_check(&read, "codex", &d.repo(), false, true).unwrap_err();
+            assert!(e.contains("read-only task"), "{e}");
+            assert!(task_profile_check(&read, "codex", &d.repo(), true, false).is_ok());
+        }
+        // "Ask each time" lets nothing run without asking: no write access from it.
+        let mut ask = signed("codex", &[]);
+        if let ProfileRead::Signed(v) = &mut ask {
+            v.terms.mode = crate::lanes::l2::runtime_profile::ProfileMode::AskEachTime;
+        }
+        assert!(task_profile_check(&ask, "codex", &d.repo(), false, true).is_err());
+        // A revoked version is no write access either.
+        let mut revoked = signed("codex", &[]);
+        if let ProfileRead::Signed(v) = &mut revoked {
+            v.revoked_at_ms = Some(T0 * 1000 + 1);
+        }
+        assert!(task_profile_check(&revoked, "codex", &d.repo(), false, true).is_err());
+    }
+
+    #[test]
+    fn codex_writes_only_in_its_worktree_as_its_profile_says() {
+        let d = Dir::new("worktree");
+        let p = signed("codex", &[]);
+        assert!(task_profile_check(&p, "codex", &d.repo(), false, true).is_ok());
+        let e = task_profile_check(&p, "codex", &d.repo(), false, false).unwrap_err();
+        assert!(e.contains("worktree"), "{e}");
+    }
+
+    #[test]
+    fn a_granted_folder_profile_writes_only_inside_its_roots() {
+        let d = Dir::new("roots");
+        let inside = d.repo().display().to_string();
+        let p = signed("goose", &[inside]);
+        assert!(task_profile_check(&p, "goose", &d.repo().join("src"), false, false).is_ok());
+        let e = task_profile_check(&p, "goose", &d.0, false, false).unwrap_err();
+        assert!(e.contains("not a folder"), "{e}");
+    }
+
+    #[test]
+    fn a_grant_revoked_mid_session_is_seen_at_once() {
+        let d = Dir::new("midsession");
+        let key = format!("codex:mid-{}", rand::random::<u32>());
+        let write = grant(&d.repo(), Access::Write);
+        let read = grant(&d.repo(), Access::Read);
+        remember_task(
+            &key,
+            TaskPlace {
+                dir: d.repo(),
+                write: true,
+            },
+        );
+        let live = state(vec![read.clone(), write.clone()]);
+        assert_eq!(task_grant_lost(Some(&live), &key, T0 + 1), None);
+        let mut gone = write;
+        gone.revoked_at = Some(T0 + 2);
+        let after = state(vec![read, gone]);
+        let why = task_grant_lost(Some(&after), &key, T0 + 3).unwrap();
+        assert!(why.contains("lost its grant"), "{why}");
+        // Grants that cannot be read count as lost (fail closed).
+        assert!(task_grant_lost(None, &key, T0 + 3).is_some());
+        // A session that is not a task is never touched.
+        assert_eq!(task_grant_lost(None, "codex:not-a-task", T0 + 3), None);
+        forget(&key, None);
+        assert_eq!(task_place(&key), None);
+        assert_eq!(task_grant_lost(None, &key, T0 + 3), None);
+    }
 }

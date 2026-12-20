@@ -151,7 +151,57 @@ pub fn validate_terms(
         model_spend_micro_usd: t.model_spend_micro_usd,
         model_spent_micro_usd: 0,
         faucet: t.faucet,
+        taint: TaintRule::Strict,
     })
+}
+
+/// How an envelope treats a session whose context holds untrusted content (owner D2, 0.6.3).
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
+pub enum TaintRule {
+    /// HGW-1 as decided 2026-10-15: after untrusted content every effect asks. Every envelope the
+    /// member grants through `hic_envelope_grant_*` keeps this rule.
+    #[default]
+    Strict,
+    /// "Auto for safe actions" (D2): effects that stay on this computer and can be undone keep
+    /// running inside the envelope: file writes and deletes, local git, and a command when Core's
+    /// sandbox holds the session or, with `shell_unsandboxed`, without it (goose until Core's
+    /// sandbox lands, D14). Anything that leaves the computer asks.
+    LocalUndoable { shell_unsandboxed: bool },
+    /// 0.6.4 "Auto for safe actions" and "Allow for this session" (owner A1, 2026-12-18): after
+    /// untrusted content, as `LocalUndoable { shell_unsandboxed: false }`. Before it, a command
+    /// Core read and checked ([`ActionRequest::command_checked`]) also runs outside Core's sandbox
+    /// inside the envelope's folders; [`TaintRule::runs_unsandboxed`] says when.
+    SafeCommands,
+    /// "Approve the plan" and "Full autonomy" (D2): everything the envelope covers.
+    Waived,
+}
+
+impl TaintRule {
+    /// Whether a tainted session may still run `class` under this rule (the envelope must also
+    /// cover it).
+    pub fn runs_tainted(self, class: ActionClass, in_sandbox: bool) -> bool {
+        match self {
+            TaintRule::Strict => false,
+            TaintRule::LocalUndoable { shell_unsandboxed } => match class {
+                ActionClass::FsWrite | ActionClass::FsDelete | ActionClass::GitLocal => true,
+                ActionClass::ShellExec => in_sandbox || shell_unsandboxed,
+                _ => false,
+            },
+            TaintRule::SafeCommands => TaintRule::LocalUndoable {
+                shell_unsandboxed: false,
+            }
+            .runs_tainted(class, in_sandbox),
+            TaintRule::Waived => true,
+        }
+    }
+
+    /// Whether a command outside Core's sandbox may run under an envelope with this rule (the
+    /// envelope must also cover it). Only the safe-commands rule, only for a session that has not
+    /// read untrusted content, and only for a command Core read and checked (owner A1). Every
+    /// other rule keeps #1887: outside the sandbox a command asks.
+    pub fn runs_unsandboxed(self, req: &ActionRequest) -> bool {
+        self == TaintRule::SafeCommands && req.command_checked && !req.tainted
+    }
 }
 
 /// One granted envelope and its use so far.
@@ -168,6 +218,8 @@ pub struct Envelope {
     pub model_spend_micro_usd: u64,
     pub model_spent_micro_usd: u64,
     pub faucet: bool,
+    /// What still runs after the session read untrusted content (D2).
+    pub taint: TaintRule,
 }
 
 /// Spend caps that exist outside the HIC engine and that no level can exceed (H-7): the

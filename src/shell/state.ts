@@ -248,6 +248,10 @@ export interface CerSpec {
   card?: ApprovalCard;
   /** HUP-S2.4 — set when the sidecar marked the call hic:"required": explicit decision only. */
   hic?: HicRequirement;
+  /** 0.6.4: the card offers "Allow for this session" (an ACP card for a local edit or read). `covers`
+   *  is the one line shown under it; `onPick` runs before the approval when the member picks it, and
+   *  the caller then asks core to grant the session. Never set on a signing or money card. */
+  sessionAllow?: { covers: string; onPick: () => void };
 }
 
 /**
@@ -587,6 +591,17 @@ const LEGACY_GATEWAY_KEYS = ["gwKey", "gwKeyFull"] as const;
  *    Node place's tabs are routes, and the last crash record is read from node_last_crash.
  *  - D-11 (P-9d): the gateway key display (`LEGACY_GATEWAY_KEYS`). */
 export const RETIRED_KEYS: readonly string[] = ["selfStake", "earnVal", "earnPin", "earnComp", "earnToday", "nTab", "crashes", ...LEGACY_GATEWAY_KEYS];
+
+/** Whether the saved state holds `key` (L0-WP10y: the terminal's first-launch default applies
+ *  only when it does not). An unreadable save holds nothing. */
+export function storedHas(key: keyof AppState): boolean {
+  try {
+    const saved: unknown = JSON.parse(localStorage.getItem(STORAGE_KEY) || "null");
+    return !!saved && typeof saved === "object" && !Array.isArray(saved) && key in saved;
+  } catch {
+    return false;
+  }
+}
 
 export function loadState(netKey: string = currentNetKey()): AppState {
   let saved: Partial<AppState> | null = null;

@@ -76,7 +76,9 @@ impl IpfsManager {
         }
         std::fs::create_dir_all(&self.repo_dir)
             .map_err(|e| IpfsError::Init(format!("mkdir repo: {e}")))?;
-        let out = Command::new(&self.bin)
+        let mut init = Command::new(&self.bin);
+        no_console_window(&mut init);
+        let out = init
             .env(IPFS_PATH_ENV, &self.repo_dir)
             .args(["init", "--profile", "lowpower"])
             .output()
@@ -89,7 +91,9 @@ impl IpfsManager {
         // Best-effort: move the gateway off the common :8080 (the node only needs
         // the API on :5001). A failure here is non-fatal — the daemon still serves
         // the API; we just risk an :8080 clash.
-        let _ = Command::new(&self.bin)
+        let mut config = Command::new(&self.bin);
+        no_console_window(&mut config);
+        let _ = config
             .env(IPFS_PATH_ENV, &self.repo_dir)
             .args(["config", "Addresses.Gateway", GATEWAY_MULTIADDR])
             .output();
@@ -215,5 +219,21 @@ pub fn ipfs_start_sync(state: tauri::State<'_, IpfsState>) -> std::result::Resul
     match state.0.start() {
         Ok(()) | Err(IpfsError::AlreadyRunning) => Ok(()),
         Err(e) => Err(e.to_string()),
+    }
+}
+
+/// Core #1917: the app is a Windows-subsystem process, so a console child (ipfs.exe) gets a new,
+/// visible console window unless it is created with CREATE_NO_WINDOW. stdio is unchanged
+/// (`output()` still captures it). No effect on macOS or Linux.
+fn no_console_window(cmd: &mut Command) {
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+        cmd.creation_flags(CREATE_NO_WINDOW);
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = cmd;
     }
 }

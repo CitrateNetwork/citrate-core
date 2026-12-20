@@ -5,8 +5,9 @@
 // private search over a local SearXNG, page reading
 // (local by default, the Jina Reader only by explicit choice), and the TypeSafe Jev backend for
 // fast decisions on listed sites. Core stores them (hermes_web.rs) and passes them to the Hermes
-// sidecar when it starts. Everything is off or local until the member changes it, and every choice
-// that sends data to a third party says so on the card.
+// sidecar when it starts. Everything is off or local until the member changes it, except web search,
+// which core turns on for a member who never saved these settings (0.6.4, SearXNG set up on this
+// computer); every choice that sends data to a third party says so on the card.
 //
 // Save writes only what the member changed in this form: it re-reads the saved settings, applies the
 // fields that differ from what the form loaded, and writes that. Another writer (Hermes › Controls,
@@ -25,6 +26,7 @@ import {
   isAbsolutePath,
   loadWebSettings,
   parseOrigins,
+  searxngLine,
   sendsToThirdParty,
   type HermesWebSettings,
   type HermesWebStatus,
@@ -137,6 +139,21 @@ export function WebSearchSettings({ io = defaultIo, localOnly = false }: { io?: 
     };
   }, [desktop, io]);
 
+  // 0.6.4: Retry the on-device SearXNG setup (components_update routes "searxng" to it), then
+  // re-read what core reports.
+  const [retrying, setRetrying] = useState(false);
+  const retrySetup = async () => {
+    setRetrying(true);
+    try {
+      await io.invoke<string>("components_update", { name: "searxng" });
+      setStatus(await loadWebSettings(io));
+    } catch (e) {
+      setError(String(e));
+    } finally {
+      setRetrying(false);
+    }
+  };
+
   const parsed = parseOrigins(originsText);
   const tooMany = parsed.origins.length > MAX_JEV_ORIGINS;
   const set = (patch: Partial<HermesWebSettings>) => setDraft((d) => ({ ...d, ...patch }));
@@ -201,20 +218,30 @@ export function WebSearchSettings({ io = defaultIo, localOnly = false }: { io?: 
       {/* ---------- search + reading ---------- */}
       <div className="surface" style={{ padding: 18, display: "flex", flexDirection: "column", gap: 10 }}>
         <span className="eyebrow">Web search & page reading</span>
-        <label style={{ display: "flex", gap: 8, alignItems: "center", ...label }}>
-          <input type="checkbox" data-testid="web-search-toggle" checked={draft.searchEnabled} disabled={disabled} onChange={(e) => set({ searchEnabled: e.target.checked })} />
-          Let Hermes search the web and read pages
-        </label>
+        {status?.searchUnavailable && !draft.searxngPath ? (
+          // Lead decision 3: hidden where Core cannot set SearXNG up (Windows until proven).
+          <span style={label} data-testid="web-search-unavailable">
+            {status.searchUnavailable}
+          </span>
+        ) : (
+          <label style={{ display: "flex", gap: 8, alignItems: "center", ...label }}>
+            <input type="checkbox" data-testid="web-search-toggle" checked={draft.searchEnabled} disabled={disabled} onChange={(e) => set({ searchEnabled: e.target.checked })} />
+            Let Hermes search the web and read pages
+          </label>
+        )}
         <span style={hint}>
-          Off by default. Search runs on a SearXNG instance on this machine, which forwards each query to the search engines it is configured for. Whatever Hermes reads on the web is treated as untrusted: after it, every action needs your approval.
+          On for new installs. Search runs on a private search program (SearXNG) on this computer, which Citrate Core sets up for you from its upstream sources (about 75 MB of downloads, about 220 MB on disk). It forwards each query to the search engines it is configured for. Whatever Hermes reads on the web is treated as untrusted: after it, every action needs your approval.
         </span>
-        <span style={label}>SearXNG program</span>
-        <PathField id="searxng-path" value={draft.searxngPath} placeholder="/path/to/searxng-run" disabled={disabled} onChange={(v) => set({ searxngPath: v })} />
         <span style={hint} data-testid="searxng-state">
-          {status?.searxngFound
-            ? "Found. Hermes starts it on loopback the first time it searches."
-            : "Not found. Search is not bundled yet, so web search reports that it is not installed until you point to an installed searxng-run. Reading a known URL still works."}
+          {searxngLine(status)}
         </span>
+        {desktop && status?.searxngSetup?.state === "failed" && !status.searxngFound && (
+          <button type="button" className="btn btn-sm" data-testid="searxng-retry" disabled={retrying} onClick={() => void retrySetup()}>
+            {retrying ? "Trying again" : "Retry"}
+          </button>
+        )}
+        <span style={label}>Your own SearXNG program (optional)</span>
+        <PathField id="searxng-path" value={draft.searxngPath} placeholder="/path/to/searxng-run" disabled={disabled} onChange={(v) => set({ searxngPath: v })} />
         <span style={label}>How pages are read</span>
         <label style={{ display: "flex", gap: 8, alignItems: "center", ...label }}>
           <input type="radio" name="reader" data-testid="reader-local" checked={draft.reader === "local"} disabled={disabled} onChange={() => set({ reader: "local" })} />

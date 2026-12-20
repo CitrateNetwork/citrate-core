@@ -12,11 +12,11 @@
 //! every session, with a bearer of its own revoked on every way the session closes
 //! (`lanes::l1::gateway_sessions`).
 //!
-//! Not wired to a Tauri command yet: an agent is runnable only once the component updater installs
-//! it (WP13; "not installable in this build" until the signing ceremony), so the `agent_session_*`
-//! commands land with the install path. Sign-out and removal already stop the agent's sessions.
-//! Until then only sign-out and removal call into this module outside its tests, hence the
-//! dead-code allowance below (the same one `agent_auth.rs` carries for the same reason).
+//! Reached from the `agent_session_*` commands (`lanes::l1::acp_chat`, L1-WP09) for the agents
+//! Core ships in its own bundle (Hermes, goose, Codex), and from sign-out and removal, which stop
+//! an agent's sessions. The install-folder launch (`Installed::Native`, `Installed::FromLock`) has
+//! no caller outside its tests until the component updater installs a signed agent (L1-WP13),
+//! hence the dead-code allowance below (the same one `agent_auth.rs` carries for the same reason).
 #![cfg_attr(not(test), allow(dead_code))]
 
 use crate::hermes::agent_auth::{self, AgentHomes, AgentId, ROUTE_TOKEN_ENV};
@@ -89,6 +89,8 @@ const PROMPT_FILE: &str = "acp-system-prompt.md";
 /// state live under it), and the id of the provider Core writes there.
 pub const GOOSE_ROOT_DIR: &str = ".goose";
 pub const GOOSE_PROVIDER_ID: &str = "citrate";
+/// goose 1.63.0's permission map inside its config folder (`config/permission.rs`).
+pub const GOOSE_PERMISSION_FILE: &str = "permission.yaml";
 /// The lock row's `delivery` for `id` (`bundled`, `signed_component`, ...).
 pub fn lock_delivery(lock_json: &str, id: &str) -> Result<String, String> {
     let lock: Value =
@@ -124,6 +126,9 @@ pub struct Launch {
     /// ACP-061: the ACP session mode Core sets right after `session/new` (the HIC cell's,
     /// `harness_map::check_acp_mode`-checked; Codex only). The start is refused if it cannot be set.
     acp_mode: Option<String>,
+    /// 0.6.4: one plain line for the member when the launch differs from their level's
+    /// ([`CODEX_NO_SANDBOX_NOTICE`]).
+    notice: Option<String>,
 }
 
 /// The install-folder check of one launch, kept so it runs again at start.
@@ -377,13 +382,53 @@ pub fn harness_policy(
     id: &str,
     level: crate::lanes::l2::hic::level::HicLevel,
 ) -> Result<Option<crate::lanes::l2::hic::harness_map::HarnessLaunchPolicy>, String> {
+    Ok(harness_policy_on(id, level, codex_sandbox_usable())?.0)
+}
+
+/// 0.6.4 (lead decision (a)): the line a member sees when Codex starts read-only because this
+/// computer's Linux does not let it start its own sandbox.
+pub const CODEX_NO_SANDBOX_NOTICE: &str = "Codex starts read-only on this computer: Linux here does not let it start its own sandbox, so each change it wants to make comes to Core first.";
+
+/// [`harness_policy`] given whether Codex can start its own sandbox here (`codex_sandbox`), and
+/// the line to show when that changed the launch. Codex's workspace-write cell (HIC-2) relies on
+/// Codex's own sandbox to keep its writes in the session folder and its commands off the network;
+/// without it, Codex starts in its HIC-1 cell, read-only, so each change it makes asks.
+pub fn harness_policy_on(
+    id: &str,
+    level: crate::lanes::l2::hic::level::HicLevel,
+    codex_sandbox: bool,
+) -> Result<
+    (
+        Option<crate::lanes::l2::hic::harness_map::HarnessLaunchPolicy>,
+        Option<&'static str>,
+    ),
+    String,
+> {
     if !matches!(id, "codex" | "goose") {
-        return Ok(None);
+        return Ok((None, None));
     }
     let harness = crate::lanes::l1::acp_permission::harness_of(id);
-    let p = crate::lanes::l2::hic::harness_map::launch_policy(&harness, level, false)?;
+    let mut p = crate::lanes::l2::hic::harness_map::launch_policy(&harness, level, false)?;
+    let mut notice = None;
+    if id == "codex" && !codex_sandbox && p.acp_mode.as_deref() == Some("workspace-write") {
+        p = crate::lanes::l2::hic::harness_map::launch_policy(
+            &harness,
+            crate::lanes::l2::hic::level::HicLevel::ApproveEach,
+            false,
+        )?;
+        notice = Some(CODEX_NO_SANDBOX_NOTICE);
+    }
+    // 0.6.3 (AI-1): Codex's only variable is codex-acp's starting mode, and it must be the mode
+    // Core sets; goose's only file is its permission map.
+    use crate::lanes::l2::hic::harness_map::CODEX_INITIAL_MODE_ENV;
     let supported = match id {
-        "codex" => p.args.is_empty() && p.env.is_empty(),
+        "codex" => {
+            p.args.is_empty()
+                && p.goose_permissions.is_none()
+                && p.env.iter().all(|(k, v)| {
+                    k == CODEX_INITIAL_MODE_ENV && p.acp_mode.as_deref() == Some(v.as_str())
+                })
+        }
         _ => p.args.is_empty() && p.config_overrides.is_empty(),
     };
     if !supported {
@@ -391,15 +436,120 @@ pub fn harness_policy(
             "{id}: Core cannot apply this HIC launch policy ({p:?}); not started"
         ));
     }
-    Ok(Some(p))
+    Ok((Some(p), notice))
+}
+
+/// Whether the Linux settings read say unprivileged user namespaces are restricted
+/// (`/proc/sys/kernel/apparmor_restrict_unprivileged_userns`,
+/// `/proc/sys/kernel/unprivileged_userns_clone`, `/proc/sys/user/max_user_namespaces`). Codex's
+/// Linux sandbox (bubblewrap) needs them for an ordinary user.
+pub fn userns_restricted(apparmor: Option<&str>, clone: Option<&str>, max: Option<&str>) -> bool {
+    apparmor.map(str::trim) == Some("1")
+        || clone.map(str::trim) == Some("0")
+        || max.map(str::trim) == Some("0")
+}
+
+/// Whether Codex can start its own sandbox on this computer. Not Linux: yes (macOS Seatbelt).
+/// Linux: yes when the user namespace settings do not restrict it; when they do, only if a probe
+/// of the system's bubblewrap (what Codex 0.177.3 uses) succeeds. Read once per run of Core.
+/// Data source (Rule 7): the kernel settings above and the probe's exit status.
+#[cfg(not(test))]
+fn codex_sandbox_usable() -> bool {
+    static USABLE: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *USABLE.get_or_init(probe_codex_sandbox)
+}
+
+#[cfg(test)]
+thread_local! {
+    static CODEX_SANDBOX_FOR_TEST: std::cell::Cell<bool> = const { std::cell::Cell::new(true) };
+}
+
+/// Tests: what [`codex_sandbox_usable`] answers on this thread (yes unless set).
+#[cfg(test)]
+fn codex_sandbox_usable() -> bool {
+    CODEX_SANDBOX_FOR_TEST.with(|c| c.get())
+}
+
+/// Tests: run `f` with [`codex_sandbox_usable`] answering `usable` on this thread.
+#[cfg(test)]
+pub(crate) fn with_codex_sandbox<T>(usable: bool, f: impl FnOnce() -> T) -> T {
+    let before = CODEX_SANDBOX_FOR_TEST.with(|c| c.replace(usable));
+    let out = f();
+    CODEX_SANDBOX_FOR_TEST.with(|c| c.set(before));
+    out
+}
+
+#[cfg(all(target_os = "linux", not(test)))]
+fn probe_codex_sandbox() -> bool {
+    let read = |p: &str| std::fs::read_to_string(p).ok();
+    let restricted = userns_restricted(
+        read("/proc/sys/kernel/apparmor_restrict_unprivileged_userns").as_deref(),
+        read("/proc/sys/kernel/unprivileged_userns_clone").as_deref(),
+        read("/proc/sys/user/max_user_namespaces").as_deref(),
+    );
+    if !restricted {
+        return true;
+    }
+    let Some(bwrap) = ["/usr/bin/bwrap", "/bin/bwrap", "/usr/local/bin/bwrap"]
+        .into_iter()
+        .map(std::path::Path::new)
+        .find(|p| p.is_file())
+    else {
+        return false;
+    };
+    let child = std::process::Command::new(bwrap)
+        .args([
+            "--unshare-user",
+            "--unshare-net",
+            "--ro-bind",
+            "/",
+            "/",
+            "true",
+        ])
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .spawn();
+    let Ok(mut child) = child else { return false };
+    let end = std::time::Instant::now() + std::time::Duration::from_secs(5);
+    loop {
+        match child.try_wait() {
+            Ok(Some(status)) => return status.success(),
+            Ok(None) if std::time::Instant::now() < end => {
+                std::thread::sleep(std::time::Duration::from_millis(25))
+            }
+            _ => {
+                let _ = child.kill();
+                let _ = child.wait();
+                return false;
+            }
+        }
+    }
+}
+
+#[cfg(all(not(target_os = "linux"), not(test)))]
+fn probe_codex_sandbox() -> bool {
+    true
 }
 
 /// Codex's `CODEX_HOME/config.toml`: its HIC policy keys (`approval_policy`, `sandbox_mode`), its
-/// analytics off (VET-AGT-2026-12-12-codex), and, with a route, the Core proxy as its model
-/// provider (the route token named by `env_key`, never written).
+/// hosted web search tool off (Core's proxy carries function tools only and refuses a request
+/// that holds a hosted one), its analytics off (VET-AGT-2026-12-12-codex), its plugins feature off
+/// (0.6.4: `[features] plugins = false` stops Codex 0.177.3 cloning its curated plugins repository
+/// into `CODEX_HOME/.tmp/plugins` at start-up; checked on build host 2), and, with a route, the
+/// Core proxy as its model provider (the route token named by `env_key`, never written).
+///
+/// 0.6.3 (HERMES-CODEX): with a route on Core's local model, `context_window` is the running
+/// llama-server's `--ctx-size` (`serve::ServeState::ctx_size`), written as Codex's
+/// `model_context_window` (a top-level `ConfigToml` key in codex-rs 0.177.3,
+/// `config/src/config_toml.rs`; applied by `models-manager` `with_config_overrides`), so Codex
+/// plans and compacts for the window the server really has instead of its 272k fallback. Codex
+/// 0.177.3 has no max-output key, and this key does not change its "Model metadata ... not found"
+/// warning (that one depends only on the slug being in Codex's own catalog).
 fn codex_config(
     route: Option<&Route<'_>>,
     policy: &crate::lanes::l2::hic::harness_map::HarnessLaunchPolicy,
+    context_window: Option<u32>,
 ) -> String {
     let mut out = String::from(
         "# Written by Citrate Core at every launch: Codex's HIC policy and its model route.\n",
@@ -409,11 +559,16 @@ fn codex_config(
             "model = {}\nmodel_provider = \"citrate\"\n",
             toml_str(r.model)
         ));
+        if let Some(n) = context_window.filter(|n| *n > 0) {
+            out.push_str(&format!("model_context_window = {n}\n"));
+        }
     }
     for (k, v) in &policy.config_overrides {
         out.push_str(&format!("{k} = {}\n", toml_str(v)));
     }
+    out.push_str("web_search = \"disabled\"\n");
     out.push_str("\n[analytics]\nenabled = false\n");
+    out.push_str("\n[features]\nplugins = false\n");
     if let Some(r) = route {
         out.push_str(&format!(
             "\n[model_providers.citrate]\nname = \"Citrate Core\"\nbase_url = {}\nenv_key = \"{ROUTE_TOKEN_ENV}\"\nwire_api = \"responses\"\n",
@@ -435,9 +590,17 @@ fn route_path(id: &str) -> Option<&'static str> {
     }
 }
 
-/// The paths the in-process proxy serves today (`model_proxy_http`): Chat Completions and, since
-/// L1-WP10, Responses. `/v1/messages` (L1-WP12) joins this list when it lands.
+/// The paths the in-process proxy serves (`model_proxy_http::serve_one`): Chat Completions,
+/// Responses (L1-WP10) and Messages (L1-WP12).
 const PROXY_SERVES: &[&str] = &[
+    crate::model_proxy_http::CHAT_PATH,
+    crate::model_proxy_http::RESPONSES_PATH,
+    crate::model_proxy_http::MESSAGES_PATH,
+];
+
+/// The paths a local model route serves (`lanes::l1::local_forward`): Chat Completions, and
+/// Responses answered from the local server's chat wire. Not Messages.
+const LOCAL_ROUTE_SERVES: &[&str] = &[
     crate::model_proxy_http::CHAT_PATH,
     crate::model_proxy_http::RESPONSES_PATH,
 ];
@@ -450,6 +613,20 @@ pub(crate) fn check_route_served(id: &str) -> Result<(), String> {
         Some(p) if PROXY_SERVES.contains(&p) => Ok(()),
         Some(p) => Err(format!(
             "{id} reaches its model at {p}, which the Core proxy does not serve yet; it can use only its own sign-in"
+        )),
+        None => Err(format!(
+            "{id} has no proxy wiring yet; it can use only its own sign-in"
+        )),
+    }
+}
+
+/// [`check_route_served`] for a session on the local model: refuses an agent whose wire a local
+/// model route does not serve, before a route is minted or an agent started.
+pub(crate) fn check_local_route_served(id: &str) -> Result<(), String> {
+    match route_path(id) {
+        Some(p) if LOCAL_ROUTE_SERVES.contains(&p) => Ok(()),
+        Some(p) => Err(format!(
+            "{id} reaches its model at {p}, which Core does not serve for the local model yet; it can use a cloud model or its own sign-in"
         )),
         None => Err(format!(
             "{id} has no proxy wiring yet; it can use only its own sign-in"
@@ -493,10 +670,49 @@ pub fn prepare_launch_at(
     route: Option<Route<'_>>,
     level: crate::lanes::l2::hic::level::HicLevel,
 ) -> Result<Launch, String> {
+    prepare_launch_tuned(
+        homes, id, installed, lock_json, inherited, route, level, None,
+    )
+}
+
+/// 0.6.3 (HERMES-CODEX): a read-only task never launches wider than HIC-1 (Codex's read-only
+/// cell). Observe stays Observe and a quarantined level stays refused; only a wider level narrows.
+pub fn read_only_level(
+    level: crate::lanes::l2::hic::level::HicLevel,
+) -> crate::lanes::l2::hic::level::HicLevel {
+    use crate::lanes::l2::hic::level::HicLevel;
+    match level {
+        HicLevel::Envelope | HicLevel::Sandboxed => HicLevel::ApproveEach,
+        other => other,
+    }
+}
+
+/// [`prepare_launch_at`] with Codex's real context window on Core's local model
+/// (`codex_context_window`, [`codex_config`]); `None` writes no window.
+#[allow(clippy::too_many_arguments)]
+pub fn prepare_launch_tuned(
+    homes: &AgentHomes,
+    id: &str,
+    installed: &Installed,
+    lock_json: &str,
+    inherited: impl Iterator<Item = (String, String)>,
+    route: Option<Route<'_>>,
+    level: crate::lanes::l2::hic::level::HicLevel,
+    codex_context_window: Option<u32>,
+) -> Result<Launch, String> {
     if route.is_some() {
         check_route_served(id)?;
     }
-    prepare_launch_unchecked_at(homes, id, installed, lock_json, inherited, route, level)
+    prepare_launch_unchecked_at(
+        homes,
+        id,
+        installed,
+        lock_json,
+        inherited,
+        route,
+        level,
+        codex_context_window,
+    )
 }
 
 /// [`prepare_launch`] without the served-path check: the wiring itself, for its tests and the
@@ -517,9 +733,11 @@ fn prepare_launch_unchecked(
         inherited,
         route,
         crate::lanes::l2::hic::level::HicLevel::ApproveEach,
+        None,
     )
 }
 
+#[allow(clippy::too_many_arguments)]
 fn prepare_launch_unchecked_at(
     homes: &AgentHomes,
     id: &str,
@@ -528,9 +746,10 @@ fn prepare_launch_unchecked_at(
     inherited: impl Iterator<Item = (String, String)>,
     route: Option<Route<'_>>,
     level: crate::lanes::l2::hic::level::HicLevel,
+    codex_context_window: Option<u32>,
 ) -> Result<Launch, String> {
     // Before anything is written: a quarantined session or a policy Core cannot apply is refused.
-    let policy = harness_policy(id, level)?;
+    let (policy, notice) = harness_policy_on(id, level, codex_sandbox_usable())?;
     let row = locked_launch(lock_json, id)?;
     let agent = AgentId::parse(id).map_err(|e| e.to_string())?;
     let home = homes.home(&agent);
@@ -737,6 +956,7 @@ fn prepare_launch_unchecked_at(
         chat_tools: None,
 
         acp_mode: None,
+        notice: notice.map(str::to_string),
     };
     launch.check_confined()?;
     let mut env = homes
@@ -757,7 +977,7 @@ fn prepare_launch_unchecked_at(
     // ACP-061: the HIC policy last, so neither the lock row's env nor the route can weaken it.
     if let Some(p) = &policy {
         if id == "codex" {
-            let cfg = codex_config(route.as_ref(), p);
+            let cfg = codex_config(route.as_ref(), p, codex_context_window);
             homes
                 .write_in_home(&agent, &[".codex"], "config.toml", cfg.as_bytes())
                 .map_err(|e| e.to_string())?;
@@ -765,6 +985,19 @@ fn prepare_launch_unchecked_at(
         for (k, v) in &p.env {
             set(k.clone(), v.clone());
         }
+    }
+    // 0.6.3 (AI-1): goose's permission map is Core's at every launch, so nothing goose was told to
+    // always allow earlier survives (goose reads `<GOOSE_PATH_ROOT>/config/permission.yaml`).
+    if let Some(perms) = policy.as_ref().and_then(|p| p.goose_permissions.as_ref()) {
+        let text = perms.to_yaml()?;
+        homes
+            .write_in_home(
+                &agent,
+                &[GOOSE_ROOT_DIR, "config"],
+                GOOSE_PERMISSION_FILE,
+                text.as_bytes(),
+            )
+            .map_err(|e| e.to_string())?;
     }
     if let Some((var, path)) = tool_env {
         env.retain(|(n, _)| !n.eq_ignore_ascii_case(&var));
@@ -1017,6 +1250,13 @@ pub fn start_session(l: Launch) -> Result<String, Box<StartFailure>> {
                 }),
             )
         } else {
+            // 0.6.3 (AI-6, owner D6): the session's approval cards wait with no deadline, so
+            // they close when its agent exits (on its own, at end_session or at stop-all): the
+            // agent's waiting request is answered cancelled and the card leaves the app's list.
+            let closing = key.clone();
+            started.on_exit(Box::new(move || {
+                crate::lanes::l1::acp_permission::cards().close_session(&closing);
+            }));
             lock(&reg.live).insert(key.clone(), Arc::new(started));
             gateway_sessions::keep(&key, lease);
             drop(st);
@@ -1060,6 +1300,12 @@ pub fn session_worktree(key: &str) -> Option<PathBuf> {
         w @ WorkDir::Worktree(_) => Some(w.path().to_path_buf()),
         WorkDir::Folder { .. } => None,
     }
+}
+
+/// 0.6.3 (AI-4): the folder session `key` works in, worktree or workspace folder (its agent's
+/// working directory), for placing a permission ask that names no path (a goose shell command).
+pub fn session_workdir(key: &str) -> Option<PathBuf> {
+    Some(lock(&WORK).get(key)?.work.path().to_path_buf())
 }
 
 /// What closing one session's worktree did, for the member (#1018): a sign-out, a removal or a
@@ -1194,6 +1440,11 @@ impl Launch {
     pub fn acp_mode(&self) -> Option<&str> {
         self.acp_mode.as_deref()
     }
+
+    /// 0.6.4: the line the member is shown about this launch, if any.
+    pub fn notice(&self) -> Option<&str> {
+        self.notice.as_deref()
+    }
 }
 
 /// Moves a prepared launch from the agent's home into the member's workspace (L1-WP04): with
@@ -1327,6 +1578,16 @@ fn wait_not_closing(key: &str) {
     {
         std::thread::sleep(Duration::from_millis(20));
     }
+}
+
+/// The keys (`<agent id>:<ACP session id>`) of every live session, sorted. For the app's session
+/// switcher: core holds many sessions at once.
+pub fn live_session_keys() -> Vec<String> {
+    let mut keys: Vec<String> = live()
+        .map(|m| lock(m).keys().cloned().collect())
+        .unwrap_or_default();
+    keys.sort();
+    keys
 }
 
 pub fn session(key: &str) -> Option<Arc<Session>> {

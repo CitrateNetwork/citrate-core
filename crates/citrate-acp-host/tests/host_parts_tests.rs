@@ -2,7 +2,7 @@
 //! (cleared environment, process group, bounded stderr, scanned and tapped stdio), the event log and
 //! the permission answers.
 
-use citrate_acp_host::events::{EventLog, EVENT_CAP};
+use citrate_acp_host::events::{update_reads_untrusted, EventLog, EVENT_CAP};
 use citrate_acp_host::permission::{
     outcome, DenyByDefault, PermissionAsk, PermissionPolicy, Verdict,
 };
@@ -520,4 +520,97 @@ fn malformed_lock_rows_are_refused_not_reshaped() {
     )
     .expect("args and env may be absent");
     assert!(ok.args.is_empty() && ok.env.is_empty());
+}
+
+// 0.6.3 (AI-4): goose names its path only in the tool call's arguments.
+#[test]
+fn an_ask_keeps_the_tool_calls_arguments_when_they_are_a_small_object() {
+    use citrate_acp_host::permission::MAX_RAW_INPUT;
+    let with = |raw: serde_json::Value| {
+        PermissionAsk::from_request(&json!({
+            "sessionId": "s", "toolCall": {"toolCallId": "t1", "kind": "other",
+                                           "title": "developer: write", "rawInput": raw},
+            "options": []
+        }))
+        .raw_input
+    };
+    assert_eq!(
+        with(json!({"path": "/w/a.md", "content": "x"})),
+        Some(json!({"path": "/w/a.md", "content": "x"}))
+    );
+    assert_eq!(with(json!("a string")), None);
+    assert_eq!(with(json!(["/w/a.md"])), None);
+    assert_eq!(with(json!(null)), None);
+    let big = "x".repeat(MAX_RAW_INPUT);
+    assert_eq!(with(json!({"content": big})), None, "over the limit");
+    assert_eq!(ask("edit", &[]).raw_input, None, "no arguments sent");
+}
+
+// core #1917: an ACP agent (codex, goose) launched from the Windows-subsystem app gets no console
+// window; its stdio stays piped.
+#[test]
+fn agent_spawn_sets_create_no_window_before_spawning() {
+    let src = include_str!("../src/process.rs");
+    let flag = src
+        .find("cmd.creation_flags(CREATE_NO_WINDOW);")
+        .expect("CREATE_NO_WINDOW");
+    let spawn = src.find("    cmd.spawn()").expect("spawn");
+    assert!(flag < spawn);
+    assert!(src.contains("const CREATE_NO_WINDOW: u32 = 0x0800_0000;"));
+    assert!(src.contains(".stdout(std::process::Stdio::piped())"));
+}
+
+// 0.6.4 (owner C1, ADR-2026-12-19-agent-runs-ordinary-commands): a session is marked once it reads
+// content Core cannot vouch for, and the mark never clears.
+
+#[test]
+fn a_fetch_or_an_outside_tool_marks_the_session_and_local_work_does_not() {
+    for kind in [
+        "read",
+        "edit",
+        "delete",
+        "move",
+        "search",
+        "execute",
+        "think",
+        "switch_mode",
+    ] {
+        let u =
+            json!({"sessionUpdate": "tool_call", "toolCallId": "t", "kind": kind, "title": "x"});
+        assert!(!update_reads_untrusted(&u), "{kind}");
+    }
+    for u in [
+        json!({"sessionUpdate": "tool_call", "kind": "fetch", "title": "GET https://x"}),
+        json!({"sessionUpdate": "tool_call", "kind": "other", "title": "github: list_issues"}),
+        json!({"sessionUpdate": "tool_call", "title": "slack: read_channel"}),
+        json!({"sessionUpdate": "tool_call", "kind": "brand-new-kind", "title": "x"}),
+        json!({"sessionUpdate": "tool_call_update", "kind": "fetch"}),
+    ] {
+        assert!(update_reads_untrusted(&u), "{u}");
+    }
+    // goose's own developer tools carry no kind and are local.
+    assert!(!update_reads_untrusted(
+        &json!({"sessionUpdate": "tool_call", "title": "developer: shell"})
+    ));
+    // Updates without a kind, messages and plans never mark.
+    for u in [
+        json!({"sessionUpdate": "tool_call_update", "status": "completed"}),
+        json!({"sessionUpdate": "agent_message_chunk", "content": {"text": "kind fetch"}}),
+        json!({"sessionUpdate": "plan", "entries": []}),
+    ] {
+        assert!(!update_reads_untrusted(&u), "{u}");
+    }
+}
+
+#[test]
+fn the_untrusted_mark_sticks_after_the_event_falls_off_the_ring() {
+    let log = EventLog::default();
+    log.push_update(json!({"sessionUpdate": "tool_call", "kind": "read", "title": "a"}));
+    assert!(!log.read_untrusted());
+    log.push_update(json!({"sessionUpdate": "tool_call", "kind": "fetch", "title": "b"}));
+    assert!(log.read_untrusted());
+    for _ in 0..(EVENT_CAP + 1) {
+        log.push_update(json!({"sessionUpdate": "tool_call", "kind": "edit", "title": "c"}));
+    }
+    assert!(log.read_untrusted(), "never cleared");
 }

@@ -106,6 +106,54 @@ pub fn auto_decide_held<F>(
 where
     F: FnOnce(&str, bool, &[String], &str) -> Result<(), String>,
 {
+    auto_decide_held_with(
+        false, enabled, engine, session_id, pending, id, now_ms, post,
+    )
+}
+
+/// 0.6.4 (owner C1): whether Core marked Hermes session `session_id` as having read untrusted
+/// content (a command that read from the network, a connected app's tool), under its own id or
+/// the gateway's `hermes:<id>` key.
+pub fn core_taint(session_id: &str) -> bool {
+    super::taint::tainted(session_id).is_some()
+        || super::taint::tainted(&format!("hermes:{session_id}")).is_some()
+}
+
+/// Whether the held command `id` in `pending` reads from the network (Core's reading,
+/// [`super::command_check`]): the session counts as tainted after it.
+pub fn held_reads_network(pending: &serde_json::Value, id: &str) -> bool {
+    let Some(item) = pending.as_array().and_then(|l| {
+        l.iter()
+            .find(|p| p.get("id").and_then(|v| v.as_str()) == Some(id))
+    }) else {
+        return false;
+    };
+    let argv: Option<Vec<String>> = item
+        .get("argv")
+        .and_then(|a| a.as_array())
+        .and_then(|a| a.iter().map(|w| w.as_str().map(str::to_string)).collect());
+    let cwd = item.get("cwd").and_then(|c| c.as_str()).unwrap_or("/");
+    argv.is_some_and(|a| {
+        super::command_check::read_argv(&a, std::path::Path::new(cwd)).reads_network()
+    })
+}
+
+/// [`auto_decide_held`] with Core's own record of the session's taint (`core_tainted`) added to
+/// the sidecar's: either one makes the session tainted.
+#[allow(clippy::too_many_arguments)]
+pub fn auto_decide_held_with<F>(
+    core_tainted: bool,
+    enabled: bool,
+    engine: &HicEngine,
+    session_id: &str,
+    pending: &serde_json::Value,
+    id: &str,
+    now_ms: u64,
+    post: F,
+) -> AutoDecideView
+where
+    F: FnOnce(&str, bool, &[String], &str) -> Result<(), String>,
+{
     if !enabled {
         return off();
     }
@@ -123,7 +171,7 @@ where
         session_id,
         agent_id: "hermes",
         harness: Harness::Hermes,
-        tainted: held_taint(item),
+        tainted: core_tainted || held_taint(item),
     };
     match decide_pending(engine, &caller, item, now_ms) {
         AutoDecision::Allow {
@@ -189,15 +237,29 @@ impl super::engine::DecisionRecorder for AppDecisions {
     }
 }
 
-/// The engine over the app's stores.
+/// The engine over the app's stores, with Full autonomy for Hermes laid over the mode envelope
+/// (0.6.3 AI-7) and a revoked Hermes profile ending any mode for Hermes.
 fn engine_for_app(app: &tauri::AppHandle) -> Result<HicEngine, String> {
+    let levels = super::store::LevelStore::for_app(app)?;
     let policy = super::envelope_store::HicPolicy {
-        levels: super::store::LevelStore::for_app(app)?,
+        levels: levels.clone(),
         envelopes: crate::lanes::l2::envelope_ipc::store_for_app(app)?,
         recorder: Box::new(AppChanges(app.clone())),
     };
+    let profiles_app = app.clone();
+    let grants_app = app.clone();
+    let source = crate::lanes::l2::full_autonomy::HermesShellSource {
+        inner: Box::new(policy),
+        levels,
+        profiles: Box::new(move || crate::lanes::l2::runtime_profile::store_for_app(&profiles_app)),
+        grants: Box::new(move |now_ms| {
+            crate::lanes::l2::runtime_profile::active_write_grants(&grants_app, now_ms)
+        }),
+        full: crate::lanes::l2::full_autonomy::global(),
+        used: std::sync::Mutex::default(),
+    };
     Ok(HicEngine::new(
-        Box::new(policy),
+        Box::new(source),
         Box::new(AppDecisions(app.clone())),
     ))
 }
@@ -221,7 +283,10 @@ pub async fn hic_shell_auto_decide(
         let m = crate::hermes::manager(&app)?;
         let pending = crate::hermes::shell::shell_pending(m, &session_id)?;
         let engine = engine_for_app(&app)?;
-        Ok(auto_decide_held(
+        let core_tainted = core_taint(&session_id);
+        let reads_network = held_reads_network(&pending, &id);
+        let view = auto_decide_held_with(
+            core_tainted,
             true,
             &engine,
             &session_id,
@@ -231,7 +296,16 @@ pub async fn hic_shell_auto_decide(
             |i, allow, argv, cwd| {
                 crate::hermes::shell::shell_decide(m, &session_id, i, allow, argv, cwd)
             },
-        ))
+        );
+        // 0.6.4 (owner C1): what it reads from the network is untrusted for every later command
+        // (marked whatever the answer: the member may still approve it on the card).
+        if reads_network {
+            super::taint::mark(
+                &session_id,
+                "Hermes ran a command that reads from the network",
+            );
+        }
+        Ok(view)
     })
     .await
 }

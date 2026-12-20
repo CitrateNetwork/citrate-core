@@ -29,6 +29,9 @@ pub(crate) mod pq_call;
 pub(crate) mod pq_member_account;
 // FAUCET (owner decision D1, 2026-12-14): starter SALT for testing the network, asked from identity.
 pub(crate) mod starter_salt;
+// L0-WP29 (owner decision D4): the member's own membership standing, read from identity with
+// the member's session, and the one mapping from a standing to plain copy.
+pub(crate) mod membership_standing;
 // L0-WP10x: the platform presence crates for L3-WP03 (compile tests only; no call site).
 pub(crate) mod presence_deps;
 // L0-WP28a: the TOK1B node grant read (MemberSBTv2.memberOf, NodeGrantPool.bondOf).

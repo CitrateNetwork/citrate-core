@@ -48,7 +48,7 @@ use zeroize::Zeroizing;
 use super::action::ActionRequest;
 use super::engine::{PolicySource, SessionPolicy};
 use super::envelope::{
-    validate_terms, Envelope, EnvelopeTerms, GrantedRoot, SpendCaps, ENVELOPE_CLASSES,
+    validate_terms, Envelope, EnvelopeTerms, GrantedRoot, SpendCaps, TaintRule, ENVELOPE_CLASSES,
 };
 use super::store::{valid_session_id, ChangeRecorder, LevelStore};
 use crate::ai::AiKeyring;
@@ -90,6 +90,75 @@ pub struct StoredEnvelope {
     /// Saved but not yet recorded (the first phase of a grant): never in force, never listed.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub pending: bool,
+    /// The envelope's untrusted-content rule (owner D2, 0.6.3 #1889), sealed with it. Absent (an
+    /// envelope saved before this field, or one the member granted on the envelope card) is the
+    /// strict rule: after untrusted content every effect asks.
+    #[serde(default, skip_serializing_if = "StoredTaint::is_strict")]
+    pub taint: StoredTaint,
+}
+
+/// [`TaintRule`] as stored (`hic-envelopes.json`, inside the seal).
+#[derive(Serialize, Deserialize, Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum StoredTaint {
+    #[default]
+    Strict,
+    LocalUndoable,
+    LocalUndoableShellUnsandboxed,
+    /// 0.6.4 (owner A1): [`TaintRule::SafeCommands`].
+    SafeCommands,
+    Waived,
+}
+
+impl StoredTaint {
+    fn is_strict(&self) -> bool {
+        *self == StoredTaint::Strict
+    }
+
+    pub fn of(t: TaintRule) -> Self {
+        match t {
+            TaintRule::Strict => StoredTaint::Strict,
+            TaintRule::LocalUndoable {
+                shell_unsandboxed: false,
+            } => StoredTaint::LocalUndoable,
+            TaintRule::LocalUndoable {
+                shell_unsandboxed: true,
+            } => StoredTaint::LocalUndoableShellUnsandboxed,
+            TaintRule::SafeCommands => StoredTaint::SafeCommands,
+            TaintRule::Waived => StoredTaint::Waived,
+        }
+    }
+
+    pub fn rule(self) -> TaintRule {
+        match self {
+            StoredTaint::Strict => TaintRule::Strict,
+            StoredTaint::LocalUndoable => TaintRule::LocalUndoable {
+                shell_unsandboxed: false,
+            },
+            StoredTaint::LocalUndoableShellUnsandboxed => TaintRule::LocalUndoable {
+                shell_unsandboxed: true,
+            },
+            StoredTaint::SafeCommands => TaintRule::SafeCommands,
+            StoredTaint::Waived => TaintRule::Waived,
+        }
+    }
+
+    /// The rule in the grant's record.
+    pub fn words(self) -> &'static str {
+        match self {
+            StoredTaint::Strict => "after untrusted content every effect asks",
+            StoredTaint::LocalUndoable => {
+                "after untrusted content local undoable effects run, commands only in the sandbox"
+            }
+            StoredTaint::LocalUndoableShellUnsandboxed => {
+                "after untrusted content local undoable effects and commands run"
+            }
+            StoredTaint::SafeCommands => {
+                "commands Core read and checked run outside the sandbox; after untrusted content local undoable effects run, commands only in the sandbox"
+            }
+            StoredTaint::Waived => "untrusted content does not change what it covers",
+        }
+    }
 }
 
 impl StoredEnvelope {
@@ -124,6 +193,7 @@ impl StoredEnvelope {
             faucet: e.faucet,
             granted_at_ms: now_ms,
             pending: false,
+            taint: StoredTaint::of(e.taint),
         }
     }
 
@@ -145,6 +215,7 @@ impl StoredEnvelope {
             model_spend_micro_usd: self.model_spend_micro_usd,
             model_spent_micro_usd: self.model_spent_micro_usd,
             faucet: self.faucet,
+            taint: self.taint.rule(),
         })
     }
 }
@@ -213,6 +284,20 @@ fn new_id() -> String {
     let mut b = [0u8; 12];
     rand::rngs::OsRng.fill_bytes(&mut b);
     format!("env-{}", hex::encode(b))
+}
+
+/// A fresh envelope id, for [`EnvelopeStore::grant_as`].
+pub fn new_envelope_id() -> String {
+    new_id()
+}
+
+/// The shape [`new_id`] makes: `env-` and 24 lowercase hex digits.
+fn valid_envelope_id(id: &str) -> bool {
+    id.strip_prefix("env-").is_some_and(|h| {
+        h.len() == 24
+            && h.bytes()
+                .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+    })
 }
 
 fn event(kind: &str, decision: &str, subject: String, reason: String, done: bool) -> HicEvent {
@@ -399,6 +484,42 @@ impl EnvelopeStore {
         pick(&live, session_id)?.to_envelope()
     }
 
+    /// The envelope granted for `session_id` itself, never the default (0.6.4: "Allow for this
+    /// session" on an ACP card). `None` when there is none or the store does not verify.
+    pub fn own_envelope_for(&self, session_id: &str, now_ms: u64) -> Option<Envelope> {
+        let live = self.list(now_ms).ok()?;
+        live.iter()
+            .find(|e| e.session_id.as_deref() == Some(session_id))?
+            .to_envelope()
+    }
+
+    /// 0.6.4 (owner C1, 2026-12-18): the envelope in force for an ACP session that works in
+    /// `workdir` (canonical): its own envelope, else the live default when `workdir` lies inside
+    /// one of the default's folders ("Auto for safe actions" over the workspace covers an agent
+    /// session started there). A session with no known folder, or one outside the default's
+    /// folders, gets only its own. `None` when there is none or the store does not verify.
+    pub fn envelope_for_workdir(
+        &self,
+        session_id: &str,
+        workdir: Option<&Path>,
+        now_ms: u64,
+    ) -> Option<Envelope> {
+        let live = self.list(now_ms).ok()?;
+        if let Some(own) = live
+            .iter()
+            .find(|e| e.session_id.as_deref() == Some(session_id))
+        {
+            return own.to_envelope();
+        }
+        let w = workdir?;
+        let def = live.iter().find(|e| e.session_id.is_none())?;
+        def.scope_roots
+            .iter()
+            .any(|r| super::action::is_inside(Path::new(r), w, false))
+            .then(|| def.to_envelope())
+            .flatten()
+    }
+
     /// Grant an envelope on terms the member confirmed. The terms are checked against the active
     /// folder grants and the escalation cap (`validate_terms`). It replaces the session's (or the
     /// default) envelope. Two-phase: the envelope is saved as pending (never in force), recorded,
@@ -413,11 +534,66 @@ impl EnvelopeStore {
         now_ms: u64,
         rec: &dyn ChangeRecorder,
     ) -> Result<StoredEnvelope, String> {
+        self.grant_as(
+            &new_id(),
+            terms,
+            session,
+            grants,
+            model_daily_cap_micros,
+            now_ms,
+            rec,
+        )
+    }
+
+    /// [`EnvelopeStore::grant`] under an id from [`new_envelope_id`], chosen first so a record
+    /// written with the grant (an approved plan, 0.6.3 AI-5) can name the envelope it grants.
+    #[allow(clippy::too_many_arguments)]
+    pub fn grant_as(
+        &self,
+        id: &str,
+        terms: &EnvelopeTerms,
+        session: Option<&str>,
+        grants: &[GrantedRoot],
+        model_daily_cap_micros: u64,
+        now_ms: u64,
+        rec: &dyn ChangeRecorder,
+    ) -> Result<StoredEnvelope, String> {
+        self.grant_with_taint(
+            id,
+            terms,
+            TaintRule::Strict,
+            session,
+            grants,
+            model_daily_cap_micros,
+            now_ms,
+            rec,
+        )
+    }
+
+    /// [`EnvelopeStore::grant_as`] with the untrusted-content rule a mode compiled (owner D2,
+    /// #1889): stored and sealed with the envelope, restored exactly. Only Core's mode code picks
+    /// a rule other than [`TaintRule::Strict`]; the webview's terms never carry one.
+    #[allow(clippy::too_many_arguments)]
+    pub fn grant_with_taint(
+        &self,
+        id: &str,
+        terms: &EnvelopeTerms,
+        taint: TaintRule,
+        session: Option<&str>,
+        grants: &[GrantedRoot],
+        model_daily_cap_micros: u64,
+        now_ms: u64,
+        rec: &dyn ChangeRecorder,
+    ) -> Result<StoredEnvelope, String> {
+        if !valid_envelope_id(id) {
+            return Err("not a valid envelope id".into());
+        }
         if session.is_some_and(|s| !valid_session_id(s)) {
             return Err("not a valid session id".into());
         }
         let _w = write_lock();
-        let env = validate_terms(terms, grants, model_daily_cap_micros, now_ms, &new_id())?;
+        let mut env = validate_terms(terms, grants, model_daily_cap_micros, now_ms, id)?;
+        env.taint = taint;
         if self.key.is_none() {
             return Err("the OS keyring is unavailable".into());
         }
@@ -451,7 +627,7 @@ impl EnvelopeStore {
         // One decision, one record: a replaced envelope is named in the grant's record, so the
         // outbox never says one thing happened while the other was put back.
         let reason = format!(
-            "{}{} in {}; {} operations, {} ms, {} micro-USD, faucet {}, until {} ms",
+            "{}{} in {}; {} operations, {} ms, {} micro-USD, faucet {}, until {} ms; {}",
             if replaced.is_empty() {
                 String::new()
             } else {
@@ -467,7 +643,8 @@ impl EnvelopeStore {
             stored.max_wall_ms,
             stored.model_spend_micro_usd,
             stored.faucet,
-            stored.expires_at_ms
+            stored.expires_at_ms,
+            stored.taint.words()
         );
         let ev = event(KIND_GRANTED, "approved", whose(&stored), reason, true);
         if let Err(e) = rec.record(ev, now_ms) {
@@ -544,9 +721,15 @@ impl EnvelopeStore {
             .iter_mut()
             .find(|e| e.id == envelope_id)
             .ok_or("no such envelope")?;
-        let remaining = slot
+        let env = slot
             .to_envelope()
-            .and_then(|e| e.covers(req, req.effective_class(), caps, now_ms))
+            .ok_or("the envelope does not cover this (used up, expired or outside its terms)")?;
+        // #1887 and 0.6.4 (owner A1): a command outside Core's sandbox runs without asking only
+        // under the safe-commands rule, checked by Core, untainted. Checked here, under the lock
+        // and before the use is counted, for every caller of the store.
+        shell_needs_sandbox(req, env.taint)?;
+        let remaining = env
+            .covers(req, req.effective_class(), caps, now_ms)
             .ok_or("the envelope does not cover this (used up, expired or outside its terms)")?;
         slot.ops_used += req.cost.ops.max(1);
         slot.wall_used_ms += req.cost.wall_ms;
@@ -626,7 +809,25 @@ impl PolicySource for HicPolicy {
         caps: &SpendCaps,
         now_ms: u64,
     ) -> Result<u32, String> {
+        // 0.6.3 (#1887, hardening) and 0.6.4 (owner A1): the store's `consume` refuses a command
+        // outside Core's sandbox unless the envelope's rule and Core's check let it run
+        // ([`shell_needs_sandbox`]), before the use is counted; outside that the command asks.
         self.envelopes
             .consume(req, envelope_id, caps, now_ms, self.recorder.as_ref())
     }
+}
+
+/// Refuses a command that is not inside Core's enforced sandbox (#1887), unless the envelope's
+/// rule is the safe-commands rule and Core read and checked the command in a session that has not
+/// read untrusted content (0.6.4, owner A1: [`TaintRule::runs_unsandboxed`]).
+pub fn shell_needs_sandbox(req: &ActionRequest, rule: TaintRule) -> Result<(), String> {
+    if req.effective_class() == super::action::ActionClass::ShellExec
+        && !req.in_sandbox
+        && !rule.runs_unsandboxed(req)
+    {
+        return Err(
+            "a command outside Core's sandbox runs without asking only when Core read the whole command, found nothing that always asks, and it stays in your granted folders; this one needs your decision".into(),
+        );
+    }
+    Ok(())
 }

@@ -151,17 +151,29 @@ describe("an LQ workflow never pipes into a reader that stops at the first match
       /^--(?:quiet|silent|files-with-matches|max-count)(?:=|$)/.test(w) || (/^-[A-Za-z0-9]+$/.test(w) && /[qlm]/.test(w.slice(1).replace(/[0-9]+$/, ""))),
     );
   };
+  // Quoted text is blanked to one token first (L0-WP01y, review 6361285661), so a `|` inside a
+  // quoted pattern does not split a stage and a flag after it is still read. A quote left open on
+  // the line stays as it is (read as before).
+  const unquote = (l) => l.replace(/'[^']*'|"[^"]*"/g, "Q");
   const pipesEarly = (text) =>
     text
       .split("\n")
       .map((l, i) => [i + 1, l])
-      .filter(([, l]) => !/^\s*#/.test(l) && l.split("||").some((part) => part.split("|").slice(1).some(earlyGrep)));
+      .filter(([, l]) => !/^\s*#/.test(l) && unquote(l).split("||").some((part) => part.split("|").slice(1).some(earlyGrep)));
   // No exceptions: the agreement-guard check in lq-chain-agreement.yml reads the whole list since
   // LQ-WP22d (#1826), so it is held to this rule like every other LQ workflow line.
   it("no lq-*.yml line pipes into grep -q, -l or -m", () => {
     const hits = workflows()
       .filter(([f]) => f.startsWith("lq-"))
       .flatMap(([f, text]) => pipesEarly(text).map(([n, l]) => [f, n, l.trim()]));
+    expect(hits.map(([f, n, l]) => `${f}:${n}: ${l}`)).toEqual([]);
+  });
+  // L0-WP01y: the same rule for every workflow, not only the LQ ones. Under `set -o pipefail` an
+  // early-exit reader can end the pipe before the writer is done, the writer then fails on the closed
+  // pipe and the step's condition depends on timing (lane-guard.yml's seam candidate, release.yml's
+  // aarch64 check were the last two).
+  it("no workflow line pipes into grep -q, -l or -m", () => {
+    const hits = workflows().flatMap(([f, text]) => pipesEarly(text).map(([n, l]) => [f, n, l.trim()]));
     expect(hits.map(([f, n, l]) => `${f}:${n}: ${l}`)).toEqual([]);
   });
   it("the reader sees the early-exit spellings and passes the full-read ones", () => {
@@ -173,6 +185,9 @@ describe("an LQ workflow never pipes into a reader that stops at the first match
       "x | grep -l y",
       "x | grep -m1 y",
       "x | grep --max-count=1 y",
+      // L0-WP01y (REV-POOL 6361285661): a flag after a quoted pattern that holds `|` is still seen.
+      "x | grep -E 'a|b' -q",
+      "x | grep \"a|b\" -l",
     ]) expect(pipesEarly(l).length, l).toBe(1);
     for (const l of [
       "if git show \"$base:x\" | grep '^export' >/dev/null; then",

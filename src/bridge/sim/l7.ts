@@ -10,6 +10,7 @@ export function simNet(_host: SimHost): NetDomain {
     status: () => Promise.reject(new Unavailable("net", "status", "the browser preview reads no network")),
     chooseLink: () => Promise.reject(new Unavailable("net", "chooseLink", "the browser preview saves no network choice")),
     machines: () => Promise.reject(new Unavailable("net", "machines", "the browser preview has no paired machines")),
+    firewallHints: () => Promise.reject(new Unavailable("net", "firewallHints", "the browser preview reads no firewall")),
     // No core in the preview, so the reading never changes: nothing is ever called back.
     onStatusChanged: async () => () => {},
   };

@@ -10,20 +10,39 @@
 // login, userinfo, cancelLogin, logout: the Rust OIDC session and the refresh token sealed in the
 // custody vault), the live /userinfo re-check (readLiveClaim, actions/l3/membership.ts), and the
 // on-chain grant (bridge.membership.grantStatus, chain 40204). Unchanged.
+//
+// L3-WP19c (core#1754): every read of the live claim goes through liveClaim, so a session the
+// authority no longer accepts is renewed once, then waited on, then given up (endSession): signed
+// out here, and the sign-in prompt says why. The sealed session is erased in core only when the
+// token endpoint refused it; a session that merely could not be renewed stays sealed, as on the
+// launch path. Data sources: the same bridge.auth calls, plus bridge.custody.ensureUnlocked (the
+// device-bound vault unlock launch already uses) at a sign-in. A refresh needs no unlock from this
+// side: core opens a locked vault for the refresh alone and locks it again (kit auth_refresh).
 
 import type { GrantStatus } from "../../../bridge/domains";
+import type { AuthStatus } from "../../../bridge/types";
 import { BRIDGE_MODE } from "../../../bridge/mode";
 import { bridge } from "../../../bridge";
-import { clearInbox, inboxSlice, scopeInboxToIdentity } from "../../../notify/inboxSlice";
+import { InvokeTimeout } from "../../../bridge/tauri/invoke";
+import { clearInbox, inboxSlice, pushItems, scopeInboxToIdentity } from "../../../notify/inboxSlice";
 import { invalidateGroupActivitySession } from "../../../surfaces/groups/groupActivity";
-import { clearGroupSessionView } from "../../slices/groups";
+import { clearGroupSessionView, clearThreadsAtSignOut } from "../../slices/groups";
 import { isGrantOnChain } from "../../grantReads";
 import type { AppState } from "../../state";
 import type { Store } from "../../store";
 import { storeInternals } from "../../storeInternals";
-import { readLiveClaim } from "./membership";
-import { classifyRefreshFailure, settleResume } from "../../session/resume";
+import { readLiveClaim, resetSessionRecovery } from "./membership";
+import { classifyRefreshFailure, settleResume, type ResumeEnd } from "../../session/resume";
+import { signOutOwed, type SignOutOwed } from "../../session/signOut";
 import { clearSignOutKeys, resetMemberSlices } from "../../session/sensitiveData";
+import {
+  beginSignOutGroupHistoryRemoval,
+  cancelSignOutGroupHistoryRemoval,
+  claimGroupHistoryAtSignIn,
+  eraseGroupHistoryAtSignOut,
+  groupHistoryNotRemoved,
+  settleOwedGroupHistoryRemoval,
+} from "../../session/groupHistoryErase";
 
 /**
  * A3-03 — is an entitlement `expiresAt` claim in the past (or anomalous)?
@@ -172,9 +191,14 @@ export async function refreshAuth(store: Store): Promise<void> {
  */
 export async function resumeSession(store: Store): Promise<void> {
   const internals = storeInternals(store);
+  // L3-WP08c: a group history removal owed from an earlier sign-out is finished before the sealed
+  // session is read, so no history can open first. The sign-in screen says what happened.
+  await settleOwedGroupHistoryRemoval();
   let refreshed = false;
   try {
     const st = await bridge.auth.refresh();
+    // L3-WP19c: a session renewed at launch starts with no failed rounds behind it.
+    resetSessionRecovery(internals.claimSession);
     internals.applyAuthStatus(st);
     refreshed = true;
     // L3-WP02: the gate leaves "Unlocking your session" as soon as the refresh settles.
@@ -217,6 +241,10 @@ export function applyAuthStatus(
   },
 ): void {
   if (!st.signedIn) return;
+  // L3-WP08c: sealed group history belongs to the member who was signed in. Closed here, before
+  // the signed-in state renders, unless it is already open for this member; the claim removes a
+  // different member's history before the board opens and keeps the same member's.
+  claimGroupHistoryAtSignIn(st.sub ?? null, (text) => store.toast(text));
   // Inbox read IDs and previews belong to one authority identity. An absent identity cannot
   // inherit another account's saved state; a changed claim clears it before the new UI renders.
   // The authority subject is opaque. Without it, discard Inbox read state instead of
@@ -288,14 +316,35 @@ export function applyAuthStatus(
   store.setState(patch);
 }
 
+/** L3-WP19c: how many times each Store's sign-in was cancelled (authLogin, cancelSignIn). */
+const signInCancels = new WeakMap<Store, number>();
+
 /** Run the real loopback-PKCE sign-in (Tauri), then fold in the claim. */
 export async function authLogin(store: Store): Promise<void> {
   const internals = storeInternals(store);
+  // L3-WP19c: an ended session is still being wiped in core (endSession). Wait, so that wipe
+  // cannot land on the session this sign-in is about to create. Only then: every other sign-in
+  // still reaches core in the same tick, so Cancel always has a wait to cancel (rc.5 FIX 2). A
+  // Cancel pressed during this wait ends the sign-in here, before core is asked.
+  if (internals.claimSession.recovery.wiping) {
+    const cancels = signInCancels.get(store) ?? 0;
+    await internals.claimSession.recovery.wiping;
+    if ((signInCancels.get(store) ?? 0) !== cancels) throw new Error("auth: sign-in cancelled");
+  }
+  // L3-WP19c: the sign-in seals its refresh token in the custody vault, which locks itself after
+  // the auto-lock window. Start the device-bound unlock (the one launch uses) alongside: core needs
+  // the vault only after the member comes back from the browser, and without this a sign-in on an
+  // app left open finishes in the browser and is then refused. Not awaited (see above); it never
+  // throws, and a vault that cannot unlock leaves the sign-in to fail closed in core, as before.
+  void store.custodyEnsureUnlocked();
   const st = await bridge.auth.login();
   // #825: a refresh from before the last sign-out must not log this new session out.
   internals.claimSession.signIns++;
+  // L3-WP19c: a new session has no failed rounds; the live claim may be read again.
+  resetSessionRecovery(internals.claimSession);
   internals.applyAuthStatus(st);
   settleResume(store.state.signedIn);
+  if (store.state.signedIn) await showLinkEraseNotice(store);
   // The login result may carry only id_token claims (no email/wallet). Fold
   // the live /userinfo immediately so the real identity (email/wallet/tier)
   // is complete on the first render — never a persona fallback for a signed-in
@@ -305,7 +354,28 @@ export async function authLogin(store: Store): Promise<void> {
   } catch {
     /* honest no-op — the login-folded claim stands */
   }
+  // L3-WP19c: the S2 identity poll stops with the session. A member who signs back in while their
+  // identity check is still pending gets it back (one poll, bounded; a no-op outside Tauri).
+  if (store.state.s2 === "pending") internals.pollKyc();
   store.save();
+}
+
+/** L3-WP08b: when the last sign-out could not erase the group identity link files (Rust retried
+ *  once and logged it), say so now: a toast, and an inbox item that stays. Shown once (the read
+ *  takes the record). A failed read never blocks sign-in. */
+async function showLinkEraseNotice(store: Store): Promise<void> {
+  let notice: string | null = null;
+  try {
+    notice = await bridge.conversations.commsLinkEraseNotice();
+  } catch {
+    return;
+  }
+  if (!notice) return;
+  store.toast(notice);
+  const at = Date.now();
+  pushItems("node", [
+    { id: `node:link-erase-failed:${at}`, kind: "node", title: "Group identity links were not erased", detail: notice.slice(0, 180), at, route: "groups/chat", sourceId: "node", sticky: false, read: false },
+  ]);
 }
 
 /**
@@ -313,7 +383,9 @@ export async function authLogin(store: Store): Promise<void> {
  * browser"). The pending `authLogin` then rejects with "sign-in cancelled". Never
  * throws: a failed cancel leaves the 300 s callback timeout as the backstop.
  */
-export async function cancelSignIn(_store: Store): Promise<void> {
+export async function cancelSignIn(store: Store): Promise<void> {
+  // L3-WP19c: a sign-in still waiting for an ended session's wipe sees this and stops.
+  signInCancels.set(store, (signInCancels.get(store) ?? 0) + 1);
   try {
     await bridge.auth.cancelLogin();
   } catch {
@@ -321,10 +393,102 @@ export async function cancelSignIn(_store: Store): Promise<void> {
   }
 }
 
-/** Live /userinfo entitlement re-check, folded into the entitlement engine. */
+/** The state a member without a session is in: free, no membership, no identity (Rule 1). */
+function signedOutState(): Partial<AppState> {
+  return {
+    tier: "free",
+    // Coherent free/no-membership state. It matches the expired-claim path
+    // (tier:free + entitlement:lapsed); leaving a prior "active" would render a
+    // false membership badge on a signed-out/free account (Rule 1).
+    entitlement: "lapsed",
+    citrateRole: "member",
+    membershipActivating: false,
+    membershipCheckoutAt: null,
+    alfMember: false, // clear the ALF flag on sign-out: a signed-out account is not an ALF member (Rule 1)
+    org: null,
+    signedIn: false,
+    authSub: null,
+    authEmail: null,
+    authName: null,
+    authInitials: null,
+    walletFromClaim: false,
+  };
+}
+
+/**
+ * L3-WP19c (core#1754): the session was given up (readLiveClaim marked it ended). Put the member
+ * in the signed-out state and on the sign-in prompt, which says why: "ended" (the token endpoint
+ * refused the session) or "notUnlocked" (it could not be renewed from this computer). Runs once
+ * per given-up session; a sign-in clears it.
+ *
+ * Unlike a deliberate sign-out (authLogout) this erases none of the member's local data (inbox,
+ * group links, lane slices): the member did not ask to leave, and the same member is expected
+ * back. A different member signing in is handled where it always was (applyAuthStatus).
+ *
+ * Only a refused session ("ended") is wiped in core (bridge.auth.logout: it clears the in-memory
+ * access token and the sealed refresh token, and revokes it when it can), best effort and at most
+ * once. A session that could not be renewed ("notUnlocked") is NOT wiped: nothing says the
+ * authority gave it up, so the sealed session stays where it is, exactly as when a launch resume
+ * cannot reach the authority (resumeSession), and the next launch can resume it.
+ * Nothing is logged, and no token reaches this side of the bridge.
+ */
+export function endSession(store: Store, reason: Exclude<ResumeEnd, null>): void {
+  const internals = storeInternals(store);
+  const session = internals.claimSession;
+  if (session.recovery.prompted) return;
+  session.recovery.prompted = true;
+  if (reason === "ended") {
+    session.recovery.wiping = bridge.auth.logout().catch(() => {
+      /* best effort: the signed-out state below stands without it */
+    });
+  }
+  store.stopEntitlementPoll();
+  // A claim read still in flight must fold nothing (as on sign-out).
+  session.epoch++;
+  // core#584: a Billing checkout attempt still checking for a held grant opens nothing now.
+  internals.billingAttempt++;
+  store.setState({ ...signedOutState(), billingChecking: false });
+  settleResume(false, reason);
+  store.save();
+}
+
+/**
+ * L3-WP19c (core#1754): the one way this module reads the live claim. readLiveClaim renews an
+ * expired session once and refuses locally while a failed round is waited out or after the
+ * session is given up; when it is given up, the member is signed out and prompted (endSession).
+ * The refresh token is a custody slot and the vault locks itself after the auto-lock window (30
+ * minutes by default) while the access token lasts an hour, so on an app left open the refresh
+ * meets a locked vault. Core handles that inside the refresh (kit auth_refresh, L0-WP29): it opens
+ * a locked vault with the device-bound unlock for the refresh alone and locks it again, so a
+ * refresh from a timer does not leave the vault open behind it. Nothing is unlocked from this side,
+ * and a vault that cannot be opened is a failed round like any other.
+ */
+async function liveClaim(store: Store): Promise<AuthStatus> {
+  const session = storeInternals(store).claimSession;
+  try {
+    return await readLiveClaim(
+      {
+        userinfo: () => bridge.auth.userinfo(),
+        refresh: () => bridge.auth.refresh(),
+        logout: () => bridge.auth.logout(),
+      },
+      session,
+    );
+  } catch (err) {
+    const ended = session.recovery.ended;
+    if (ended) endSession(store, ended);
+    throw err;
+  }
+}
+
+/**
+ * Live /userinfo entitlement re-check, folded into the entitlement engine. L3-WP19c: through
+ * liveClaim, so the onboarding polls and the payout check renew an expired session once and can
+ * never read a dead one without end.
+ */
 export async function authUserinfo(store: Store): Promise<void> {
   const internals = storeInternals(store);
-  const st = await bridge.auth.userinfo();
+  const st = await liveClaim(store);
   internals.applyAuthStatus(st);
 }
 
@@ -342,7 +506,8 @@ export async function refreshEntitlement(store: Store): Promise<void> {
   const internals = storeInternals(store);
   // L3-WP19: a 401 (the hour-long access token expired on a node left open) renews the session
   // from the vaulted refresh token and reads again, instead of failing every poll until restart.
-  const st = await readLiveClaim(bridge.auth, internals.claimSession);
+  // L3-WP19c: and a session that cannot be renewed is ended, not read again every tick.
+  const st = await liveClaim(store);
   let grant: GrantStatus | null = null;
   const member = st.walletAddr || store.state.walletAddr;
   const claimActive = !!st.tier && !isExpiredClaim(st.expiresAt);
@@ -451,7 +616,13 @@ export async function recheckEntitlementOnFocus(store: Store): Promise<void> {
   }
 }
 
-/** Sign out: revoke + clear the vault slot + wipe the session, then reset. */
+/**
+ * Sign out: revoke + clear the vault slot + wipe the session, then reset.
+ *
+ * L3-WP19d: core wipes its in-memory session first and can then fail to erase the sealed one. The
+ * app holds no session then, so the reset below runs all the same; what is still owed is said on
+ * the sign-in step (session/signOut.ts) and this resolves. Any other failure rejects as before.
+ */
 export async function authLogout(store: Store): Promise<void> {
   const internals = storeInternals(store);
   store.stopEntitlementPoll();
@@ -460,9 +631,54 @@ export async function authLogout(store: Store): Promise<void> {
   // core#584: a Billing checkout attempt still checking for a held grant opens nothing after sign-out.
   internals.billingAttempt++;
   if (store.state.billingChecking) store.setState({ billingChecking: false });
-  await bridge.auth.logout();
+  // L3-WP08b: the group thread held in memory goes first, so nothing held there is handed to link
+  // ingest once the session ends (Rust refuses link ingest while signed out as well).
+  clearThreadsAtSignOut();
+  // L3-WP08c: before the session is ended, the group history is closed (a relay read still on its
+  // way seals nothing) and its removal is recorded on disk, so a removal that fails below, or an
+  // app that stops between here and there, is finished at the next start before history can open.
+  const member = store.state.authSub ?? null;
+  await beginSignOutGroupHistoryRemoval();
+  let owed: SignOutOwed | null = null;
+  try {
+    await bridge.auth.logout();
+  } catch (e) {
+    // L3-WP19d: core's own answer that it ended the session and owes only the erase of the saved
+    // sign-in is a completed sign-out. It goes on below like any other (signed-out state, group
+    // history removal that stays owed if it fails, never called off) and the prompt says what is owed.
+    owed = signOutOwed(e);
+    if (owed === null) {
+      if (e instanceof InvokeTimeout) {
+        // The webview stopped waiting, and the work in core goes on: whether the session ends is not
+        // known yet, and a status read now can be stale. The removal stays owed and nothing is called
+        // off; the next start or the next claim finishes it.
+        throw e;
+      }
+      // A session end that is reported as failed is not proof that the session is still live (the
+      // call can time out here while it finishes in Rust, and it can fail after the session was
+      // ended on this device). So the status is read before anything is called off.
+      let live: boolean | null;
+      try {
+        live = (await bridge.auth.status()).signedIn === true;
+      } catch {
+        live = null;
+      }
+      if (live === true) {
+        // Still signed in: this sign-out owes nothing, and the member's claim opens the history
+        // again (a removal owed since an earlier sign-out stays owed).
+        await cancelSignOutGroupHistoryRemoval(member, (text) => store.toast(text));
+      } else if (live === false) {
+        // The session is over: the removal runs now, and stays owed on disk if it fails.
+        const left = await eraseGroupHistoryAtSignOut();
+        if (left !== null) store.toast(groupHistoryNotRemoved(left));
+      }
+      // Not known: the removal stays owed; the next start or the next claim finishes it.
+      throw e;
+    }
+  }
   // L4-WP08c (review S4): the group identity links this device holds say which wallets were seen in
-  // the member's groups; they go with the session. Best effort: a failure leaves sign-out intact.
+  // the member's groups; they go with the session. Rust retries a failed erase once, logs it and
+  // leaves a notice for the next sign-in (showLinkEraseNotice); sign-out stands either way.
   try {
     await bridge.conversations.commsLinkErase();
   } catch {
@@ -471,31 +687,21 @@ export async function authLogout(store: Store): Promise<void> {
   invalidateGroupActivitySession();
   clearGroupSessionView();
   clearInbox();
-  store.setState({
-    tier: "free",
-    // Coherent free/no-membership state — matches the expired-claim path
-    // (tier:free + entitlement:lapsed); leaving a prior "active" would render a
-    // false membership badge on a signed-out/free account (Rule 1).
-    entitlement: "lapsed",
-    citrateRole: "member",
-    membershipActivating: false,
-    membershipCheckoutAt: null,
-    alfMember: false, // clear the ALF flag on sign-out — a signed-out account is not an ALF member (Rule 1)
-    org: null,
-    signedIn: false,
-    authSub: null,
-    authEmail: null,
-    authName: null,
-    authInitials: null,
-    walletFromClaim: false,
-  });
+  store.setState(signedOutState());
   // L3-WP02: a deliberate logout lands on the plain sign-in prompt, with no "session ended" notice.
-  settleResume(false);
+  // L3-WP19d: unless the erase of the saved sign-in is still owed, which the prompt then says.
+  settleResume(false, owed);
   store.save();
-  // L3-WP08: the webview keys tied to the member go with the session (sensitiveData.ts). Only after
-  // the revoke above succeeded: a failed sign-out leaves the member signed in with their state.
+  // L3-WP08: the webview keys tied to the member go with the session (sensitiveData.ts). Only once
+  // core holds no session: a sign-out that did not run threw above and left the member's state.
   resetMemberSlices();
   clearSignOutKeys();
+  // L3-WP08c: the sealed group chat history kept on this device goes with the session (its key
+  // first, then the files). Last, so the app already shows the signed-out state. A removal that
+  // failed twice is said here and on the sign-in screen (SignOutEraseNotice), where the member can
+  // try it again; it stays owed on disk until it is done. Sign-out stands either way.
+  const notRemoved = await eraseGroupHistoryAtSignOut();
+  if (notRemoved !== null) store.toast(groupHistoryNotRemoved(notRemoved));
 }
 
 /** Open KYC in the browser; S2 status then arrives via userinfo polling. */

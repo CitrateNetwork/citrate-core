@@ -1181,6 +1181,9 @@ impl HermesManager {
     /// `POST /sessions` with a body from [`build_session_body`]; returns the session id.
     pub fn session_open(&self, body: &str) -> Result<String> {
         cloud::ensure_keyless("session", body).map_err(HermesError::Refused)?;
+        // 0.6.4 (lead decision 1a): taken before the session exists, so nothing it changes is
+        // older than its recorded start (`hic::edits`).
+        let began = crate::lanes::l2::hic::edits::now_ms();
         let bearer = self.bearer()?;
         let resp = Self::check(self.control.post(
             &format!("{}/sessions", self.control_url()),
@@ -1204,6 +1207,7 @@ impl HermesManager {
                 .unwrap_or_else(|e| e.into_inner())
                 .insert(id.clone());
         }
+        crate::lanes::l2::hic::edits::begin(&id, began);
         Ok(id)
     }
 
@@ -1213,6 +1217,7 @@ impl HermesManager {
     /// fails open, so its session is closed and the run refused.
     pub fn session_open_store(&self, body: &str, sent_sets: &[String]) -> Result<String> {
         cloud::ensure_keyless("session", body).map_err(HermesError::Refused)?;
+        let began = crate::lanes::l2::hic::edits::now_ms();
         let bearer = self.bearer()?;
         let resp = Self::check(self.control.post(
             &format!("{}/sessions", self.control_url()),
@@ -1231,6 +1236,7 @@ impl HermesManager {
             let _ = self.session_close(&id);
             return Err(HermesError::Decode(why));
         }
+        crate::lanes::l2::hic::edits::begin(&id, began);
         Ok(id)
     }
 
@@ -2834,6 +2840,9 @@ pub async fn hermes_session_open_unattended(
         }
     })
     .await
+    // 0.6.3 AI-7 (D5): a daemon run's session is marked in Core, so Full autonomy never covers
+    // it whatever the webview wires.
+    .inspect(|id| crate::lanes::l2::full_autonomy::mark_unattended(id))
 }
 
 /// **hermes_session_close** — close a sidecar session (a finished daemon run).

@@ -6,7 +6,9 @@
 //! binds provider and model; a body may only repeat the route's model. The proxy is stateless:
 //! `previous_response_id`, `conversation` and `store: true` are refused, so an agent sends its full
 //! input each turn. `reasoning` input items (a vendor's opaque state) are dropped for the same
-//! reason. Only `function` tools and text content are carried. Tool selection is honoured or
+//! reason. Only `function` tools and text content are carried; function tools grouped under a
+//! tool namespace (Codex) are carried too, each under one flat name ([`ToolNames`]), and a call of
+//! one goes back with its namespace. A hosted tool is refused. Tool selection is honoured or
 //! refused, never dropped: `tool_choice: "none"` sends no tools upstream, `"auto"` is the default,
 //! and any other choice (or a `strict: true` schema) is a 400. `parallel_tool_calls: false` keeps
 //! only the model's first call.
@@ -14,6 +16,10 @@
 //! Which path reaches the vendor: always this translation. For OpenAI the adapter then calls the
 //! vendor's own Responses endpoint on its pinned host (`provider_openai.rs`); every other vendor
 //! gets its own wire from its adapter.
+//!
+//! A local model route (`RouteScope::LocalAgent`) is answered by the same translation
+//! ([`serve_with`]): `lanes::l1::local_forward` makes the call on the chat-completions wire every
+//! local server speaks, with no spend guard and no usage record (nothing leaves the device).
 //!
 //! A streamed answer is server-sent events typed as the Responses API types them; the final
 //! `response.completed` is written only after the call's usage end record is.
@@ -63,11 +69,16 @@ fn input_item(messages: &mut Vec<ChatMessage>, item: &Value) -> Result<(), Strin
             tool_call_id: None,
         }),
         "function_call" => {
+            let name = s("name").ok_or("a function_call needs a name")?;
             let call = ToolCall {
                 id: s("call_id")
                     .ok_or("a function_call needs a call_id")?
                     .to_string(),
-                name: s("name").ok_or("a function_call needs a name")?.to_string(),
+                // A call of a namespaced tool is replayed under the name the model saw.
+                name: match s("namespace") {
+                    Some(ns) => flat_name(ns, name),
+                    None => name.to_string(),
+                },
                 arguments: s("arguments").unwrap_or("{}").to_string(),
             };
             match messages.last_mut() {
@@ -96,6 +107,85 @@ fn input_item(messages: &mut Vec<ChatMessage>, item: &Value) -> Result<(), Strin
         other => return Err(format!("input items of type {other} are not supported")),
     }
     Ok(())
+}
+
+/// The one name a namespaced function tool has for the model: `<namespace>__<name>`.
+fn flat_name(namespace: &str, name: &str) -> String {
+    if namespace.ends_with("__") {
+        format!("{namespace}{name}")
+    } else {
+        format!("{namespace}__{name}")
+    }
+}
+
+/// The namespaced function tools of one request: the flat name each has for the model, with the
+/// namespace and name the agent knows it by. A model's call is matched against this list only, so
+/// a plain function whose name happens to hold `__` is never split.
+#[derive(Debug, Default, Clone, PartialEq, Eq)]
+pub struct ToolNames(Vec<(String, String, String)>);
+
+impl ToolNames {
+    /// The namespaced tools of a Responses body (none for a body without tool namespaces).
+    pub fn of(v: &Value) -> ToolNames {
+        let mut out = Vec::new();
+        for t in v
+            .get("tools")
+            .and_then(Value::as_array)
+            .into_iter()
+            .flatten()
+        {
+            let s = |x: &Value, k: &str| x.get(k).and_then(Value::as_str).map(str::to_string);
+            if s(t, "type").as_deref() != Some("namespace") {
+                continue;
+            }
+            let Some(ns) = s(t, "name") else { continue };
+            for inner in t
+                .get("tools")
+                .and_then(Value::as_array)
+                .into_iter()
+                .flatten()
+            {
+                if let Some(name) = s(inner, "name") {
+                    out.push((flat_name(&ns, &name), ns.clone(), name));
+                }
+            }
+        }
+        ToolNames(out)
+    }
+
+    /// The namespace (if any) and name the agent knows the model's tool `flat` by.
+    fn agent_name<'a>(&'a self, flat: &'a str) -> (Option<&'a str>, &'a str) {
+        match self.0.iter().find(|(f, _, _)| f == flat) {
+            Some((_, ns, name)) => (Some(ns.as_str()), name.as_str()),
+            None => (None, flat),
+        }
+    }
+}
+
+/// One function tool of a Responses body, under `namespace` when it sits in one.
+fn function_tool(t: &Value, namespace: Option<&str>) -> Result<ToolDef, String> {
+    if t.get("strict") == Some(&json!(true)) {
+        return Err("strict function schemas are not supported: send strict false".into());
+    }
+    let name = t
+        .get("name")
+        .and_then(Value::as_str)
+        .ok_or("a tool needs a name")?;
+    Ok(ToolDef {
+        name: match namespace {
+            Some(ns) => flat_name(ns, name),
+            None => name.to_string(),
+        },
+        description: t
+            .get("description")
+            .and_then(Value::as_str)
+            .unwrap_or("")
+            .to_string(),
+        parameters: t
+            .get("parameters")
+            .cloned()
+            .unwrap_or_else(|| json!({"type": "object"})),
+    })
 }
 
 /// Whether the body's `tool_choice` lets the model call tools: `auto` (or absent) yes, `none` no.
@@ -197,28 +287,39 @@ pub fn from_responses_body(v: &Value) -> Result<ChatRequest, String> {
             return Err("strict function schemas are not supported: send strict false".into());
         }
         match t.get("type").and_then(Value::as_str) {
-            Some("function") => tools.push(ToolDef {
-                name: t
+            Some("function") => tools.push(function_tool(t, None)?),
+            // A group of function tools (Codex): each reaches the model under one flat name.
+            Some("namespace") => {
+                let ns = t
                     .get("name")
                     .and_then(Value::as_str)
-                    .ok_or("a tool needs a name")?
-                    .to_string(),
-                description: t
-                    .get("description")
-                    .and_then(Value::as_str)
-                    .unwrap_or("")
-                    .to_string(),
-                parameters: t
-                    .get("parameters")
-                    .cloned()
-                    .unwrap_or_else(|| json!({"type": "object"})),
-            }),
+                    .filter(|n| !n.is_empty())
+                    .ok_or("a tool namespace needs a name")?;
+                for inner in t
+                    .get("tools")
+                    .and_then(Value::as_array)
+                    .into_iter()
+                    .flatten()
+                {
+                    if inner.get("type").and_then(Value::as_str) != Some("function") {
+                        return Err(format!(
+                            "only function tools are supported inside the tool namespace {ns}"
+                        ));
+                    }
+                    tools.push(function_tool(inner, Some(ns))?);
+                }
+            }
             other => {
                 return Err(format!(
                     "only function tools are supported, not {}",
                     other.unwrap_or("untyped")
                 ))
             }
+        }
+    }
+    for (i, t) in tools.iter().enumerate() {
+        if tools[..i].iter().any(|u| u.name == t.name) {
+            return Err(format!("two tools share the name {}", t.name));
         }
     }
     Ok(ChatRequest {
@@ -239,9 +340,14 @@ fn message_item(text: &str, status: &str) -> Value {
            "content": [{"type": "output_text", "text": text, "annotations": []}]})
 }
 
-fn call_item(i: usize, c: &ToolCall, status: &str, arguments: &str) -> Value {
-    json!({"type": "function_call", "id": format!("fc_{i}"), "call_id": c.id, "name": c.name,
-           "arguments": arguments, "status": status})
+fn call_item(i: usize, c: &ToolCall, status: &str, arguments: &str, names: &ToolNames) -> Value {
+    let (namespace, name) = names.agent_name(&c.name);
+    let mut item = json!({"type": "function_call", "id": format!("fc_{i}"), "call_id": c.id,
+                          "name": name, "arguments": arguments, "status": status});
+    if let Some(ns) = namespace {
+        item["namespace"] = json!(ns);
+    }
+    item
 }
 
 /// Why the answer stopped short (a token limit or a content filter), if it did.
@@ -268,14 +374,20 @@ fn has_message(r: &ChatResponse) -> bool {
 }
 
 /// The whole answer as a Responses API `response` object.
+#[cfg(test)]
 pub fn response_json(id: &str, model: &str, r: &ChatResponse) -> Value {
+    response_json_with(id, model, r, &ToolNames::default())
+}
+
+/// [`response_json`] for a request with namespaced tools: a call of one names its namespace.
+pub fn response_json_with(id: &str, model: &str, r: &ChatResponse, names: &ToolNames) -> Value {
     let mut output = Vec::new();
     let status = item_status(r);
     if has_message(r) {
         output.push(message_item(&r.content, status));
     }
     for (i, c) in r.tool_calls.iter().enumerate() {
-        output.push(call_item(i, c, status, &c.arguments));
+        output.push(call_item(i, c, status, &c.arguments, names));
     }
     let incomplete = incomplete_reason(r);
     let created = std::time::SystemTime::now()
@@ -363,12 +475,25 @@ fn text_delta(out: &mut dyn Write, st: &mut StreamState, t: &str) -> std::io::Re
 /// terminal event is `response.completed`, or `response.incomplete` when a token limit or a
 /// content filter cut the answer short; the caller writes it only once the usage end record
 /// exists. The items streamed here are exactly the final response's output, at the same indexes.
+#[cfg(test)]
 pub fn write_stream_tail(
     out: &mut dyn Write,
     st: &mut StreamState,
     id: &str,
     model: &str,
     r: &ChatResponse,
+) -> std::io::Result<()> {
+    write_stream_tail_with(out, st, id, model, r, &ToolNames::default())
+}
+
+/// [`write_stream_tail`] for a request with namespaced tools ([`response_json_with`]).
+pub fn write_stream_tail_with(
+    out: &mut dyn Write,
+    st: &mut StreamState,
+    id: &str,
+    model: &str,
+    r: &ChatResponse,
+    names: &ToolNames,
 ) -> std::io::Result<()> {
     let mut fin = r.clone();
     // The text clients assemble from the deltas is the text of the done events and the terminal
@@ -413,7 +538,7 @@ pub fn write_stream_tail(
             out,
             st,
             "response.output_item.added",
-            json!({"output_index": oi, "item": call_item(i, c, "in_progress", "")}),
+            json!({"output_index": oi, "item": call_item(i, c, "in_progress", "", names)}),
         )?;
         event(
             out,
@@ -428,7 +553,7 @@ pub fn write_stream_tail(
                 out,
                 st,
                 "response.function_call_arguments.done",
-                json!({"item_id": item_id, "output_index": oi, "name": c.name,
+                json!({"item_id": item_id, "output_index": oi, "name": names.agent_name(&c.name).1,
                        "arguments": c.arguments}),
             )?;
         }
@@ -436,7 +561,7 @@ pub fn write_stream_tail(
             out,
             st,
             "response.output_item.done",
-            json!({"output_index": oi, "item": call_item(i, c, status, &c.arguments)}),
+            json!({"output_index": oi, "item": call_item(i, c, status, &c.arguments, names)}),
         )?;
     }
     let terminal = if status == "completed" {
@@ -448,7 +573,7 @@ pub fn write_stream_tail(
         out,
         st,
         terminal,
-        json!({"response": response_json(id, model, &fin)}),
+        json!({"response": response_json_with(id, model, &fin, names)}),
     )
 }
 
@@ -465,18 +590,40 @@ pub fn serve(
         Ok(r) => r,
         Err(m) => return write_json(out, 400, &error_body(&ProxyError::BadRequest(m))),
     };
+    serve_with(model, body, req, out, &mut |req: ChatRequest,
+                                            gone: Arc<AtomicBool>,
+                                            on_text: &mut dyn FnMut(
+        &str,
+    )| {
+        proxy.call_routed_until(token, req, conversation.clone(), gone, on_text)
+    })
+}
+
+/// One model call for [`serve_with`]: the translated request, the flag the server sets when the
+/// agent's socket breaks, and where text goes as it arrives.
+pub(crate) type ModelCall<'a> = &'a mut dyn FnMut(
+    ChatRequest,
+    Arc<AtomicBool>,
+    &mut dyn FnMut(&str),
+) -> Result<ChatResponse, ProxyError>;
+
+/// Answer one translated `/v1/responses` request (`req`, from [`from_responses_body`] of `body`)
+/// in the Responses shape, whoever makes the model call: the proxy's routed vendor call
+/// ([`serve`]) or a local model server (`lanes::l1::local_forward`).
+pub(crate) fn serve_with(
+    model: &str,
+    body: &Value,
+    req: ChatRequest,
+    out: &mut dyn Write,
+    call: ModelCall<'_>,
+) {
     let id = format!("resp_{:016x}", rand::random::<u64>());
+    let names = ToolNames::of(body);
     if !req.stream {
-        match proxy.call_routed_until(
-            token,
-            req,
-            conversation,
-            Arc::new(AtomicBool::new(false)),
-            &mut |_| {},
-        ) {
+        match call(req, Arc::new(AtomicBool::new(false)), &mut |_| {}) {
             Ok(mut r) => {
                 enforce_tool_policy(body, &mut r);
-                write_json(out, 200, &response_json(&id, model, &r))
+                write_json(out, 200, &response_json_with(&id, model, &r, &names))
             }
             Err(e) => write_json(out, e.http().0, &error_body(&e)),
         }
@@ -485,7 +632,7 @@ pub fn serve(
     let mut st = StreamState::default();
     let (mut started, mut broken) = (false, false);
     let gone = Arc::new(AtomicBool::new(false));
-    let result = proxy.call_routed_until(token, req, conversation, gone.clone(), &mut |t| {
+    let result = call(req, gone.clone(), &mut |t| {
         if broken {
             return;
         }
@@ -532,7 +679,7 @@ pub fn serve(
             if !started {
                 let _ = stream_head(out, &mut st, &id, model);
             }
-            let _ = write_stream_tail(out, &mut st, &id, model, &r);
+            let _ = write_stream_tail_with(out, &mut st, &id, model, &r, &names);
         }
     }
 }

@@ -244,6 +244,13 @@ impl LlamaServerManager {
         self.api_key.clone()
     }
 
+    /// The running server's loopback port and its per-session key, for the model proxy's local
+    /// route (`lanes::l1::local_forward`); `None` unless this manager's server is Running, so the
+    /// key is only ever sent to a server Core started and still supervises.
+    pub(crate) fn live_key(&self) -> Option<(u16, Zeroizing<String>)> {
+        self.is_running().then(|| (self.port, self.api_key.clone()))
+    }
+
     /// Test hook: override the `/health` probe cadence. Used by the spawn-wiring
     /// test to disable the 5s race that made it flaky (F-2). The health-driven
     /// restart path has its own dedicated coverage and is unaffected.
@@ -775,11 +782,47 @@ pub(crate) fn bundled_llama_bin<R: tauri::Runtime>(
     Ok(bundled_llama_path(&resources))
 }
 
-/// Where the bundled `llama-server` sits under a resource dir: `llama/llama-server[.exe]`.
+/// Where the bundled `llama-server` sits under a resource dir: `llama/llama-server[.exe]`, or on a
+/// CPU with the Haswell feature set, `llama/llama-server-haswell[.exe]` when that tier is bundled.
 pub(crate) fn bundled_llama_path(resources: &std::path::Path) -> PathBuf {
-    resources
-        .join("llama")
-        .join(llama_server_file_name(std::env::consts::EXE_SUFFIX))
+    select_llama_server(
+        &resources.join("llama"),
+        std::env::consts::EXE_SUFFIX,
+        cpu_runs_haswell_tier(),
+    )
+}
+
+/// Core #1764 (AR-L0-WP31): the Windows runtime is one static `llama-server` per CPU tier, because
+/// run-time CPU-variant loading (GGML_BACKEND_DL) needs shared libraries, and the shared build's
+/// per-DLL C runtimes crashed every GGUF load. `llama-server[.exe]` is the portable x86-64 build
+/// and runs everywhere; `llama-server-haswell[.exe]` needs SSE4.2, AVX, AVX2, BMI2, FMA and F16C.
+/// The tier is used only when the CPU (and the OS, for the AVX state) reports every feature AND
+/// the file is bundled; anything else falls back to the portable build. macOS and Linux bundle no
+/// tier file, so their path is unchanged.
+fn select_llama_server(dir: &std::path::Path, exe_suffix: &str, haswell: bool) -> PathBuf {
+    let tier = dir.join(format!("llama-server-haswell{exe_suffix}"));
+    if haswell && tier.is_file() {
+        return tier;
+    }
+    dir.join(llama_server_file_name(exe_suffix))
+}
+
+/// Every feature the `haswell` llama-server tier is compiled for (scripts/ci/build-llama-windows.ps1).
+/// `is_x86_feature_detected!` also checks that the OS saves the AVX register state.
+fn cpu_runs_haswell_tier() -> bool {
+    #[cfg(target_arch = "x86_64")]
+    {
+        std::arch::is_x86_feature_detected!("sse4.2")
+            && std::arch::is_x86_feature_detected!("avx")
+            && std::arch::is_x86_feature_detected!("avx2")
+            && std::arch::is_x86_feature_detected!("bmi2")
+            && std::arch::is_x86_feature_detected!("fma")
+            && std::arch::is_x86_feature_detected!("f16c")
+    }
+    #[cfg(not(target_arch = "x86_64"))]
+    {
+        false
+    }
 }
 
 /// The bundled llama-server's file name inside `llama/` for a platform `exe_suffix`
@@ -831,6 +874,11 @@ pub async fn model_serve_start(app_h: tauri::AppHandle) -> std::result::Result<(
             .ok_or_else(|| "internal: managed state unavailable".to_string())?;
         let st1 = tauri::Manager::try_state::<crate::model::ModelState>(&app_h)
             .ok_or_else(|| "internal: managed state unavailable".to_string())?;
+        // L5-WP08m: the selected model outlives a restart, so the start checks it too: an adapter,
+        // projector, image or video model is refused here instead of crash-looping llama-server.
+        let current = st0.0.current_model_path();
+        crate::model_catalog::refuse_non_base(&current)?;
+        crate::model_catalog::refuse_non_chat(&current)?;
         // HUP-S9.4: put back the LoRA adapter the member loaded before a restart, if the eval
         // gate still allows it on this base (never fails the start).
         crate::fl_rounds::reapply_before_start(&app_h);

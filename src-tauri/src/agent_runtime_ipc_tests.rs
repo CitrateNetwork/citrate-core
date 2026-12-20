@@ -345,13 +345,19 @@ fn a_routed_launch_is_refused_until_the_proxy_serves_the_agents_path() {
     let codex = AgentId::parse("codex").unwrap();
     let gc = mint_agent_route(&rig.proxy, &codex, ProviderId::Vendor(Vendor::OpenAi), "gpt-known", rig.gate()).unwrap();
     assert!(prepare_launch(&fx.homes(), "codex", &installed(&fx, "codex"), AGENTS_LOCK_JSON, inherited().into_iter(), Some(Route { grant: &gc, model: "gpt-known" })).is_ok());
-    // Claude's /v1/messages (L1-WP12) is not served yet: refused, nothing written.
+    // Claude's /v1/messages is served since L1-WP12 (inventory A-05, 0.6.2): its routed launch
+    // goes through as well, and no token is written to its home. The test keeps its name; an
+    // agent whose path the proxy does not serve is still refused (check_route_served).
     let (id, path) = ("claude", "/v1/messages");
     let agent = AgentId::parse(id).unwrap();
     let g = mint_agent_route(&rig.proxy, &agent, ProviderId::Vendor(Vendor::OpenAi), "gpt-known", rig.gate()).unwrap();
-    let e = prepare_launch(&fx.homes(), id, &installed(&fx, id), AGENTS_LOCK_JSON, inherited().into_iter(), Some(Route { grant: &g, model: "gpt-known" })).unwrap_err();
-    assert!(e.contains(path) && e.contains("does not serve"), "{id}: {e}");
-    assert!(all_files(&fx.homes().home(&agent)).is_empty(), "{id}: nothing written for a refused route");
+    assert_eq!(route_path(id), Some(path));
+    let r = prepare_launch(&fx.homes(), id, &installed(&fx, id), AGENTS_LOCK_JSON, inherited().into_iter(), Some(Route { grant: &g, model: "gpt-known" }));
+    assert!(r.is_ok(), "{id}: {:?}", r.err());
+    for (f, text) in all_files(&fx.homes().home(&agent)) {
+        assert!(!text.contains(g.bearer.expose()), "{id}: the route token is never written ({})", f.display());
+    }
+    assert!(check_route_served("nobody").is_err());
     // Its own sign-in (no route) still launches.
     assert!(prepare_launch(&fx.homes(), id, &installed(&fx, id), AGENTS_LOCK_JSON, inherited().into_iter(), None).is_ok());
 }
@@ -546,25 +552,83 @@ fn test_gateway() {
     crate::lanes::l1::gateway_sessions::install(core, Arc::new(|| true));
 }
 
-/// The acp-host test agent next to this test binary (`cargo test --workspace` builds it; a
-/// package-only run builds it here once).
+/// The acp-host test agent. With the classic layout it sits next to this test binary's `deps`
+/// folder (`cargo test --workspace` builds it there). Otherwise (a package-only run, or a cargo
+/// whose build-dir layout puts this test binary elsewhere) it is built once, and its path is the
+/// one cargo reports for it in its JSON build messages, so no folder layout is assumed.
 fn acp_test_agent() -> PathBuf {
     static BIN: OnceLock<PathBuf> = OnceLock::new();
     BIN.get_or_init(|| {
         let exe = std::env::current_exe().unwrap();
-        let profile_dir = exe.parent().and_then(Path::parent).unwrap().to_path_buf();
-        let bin = profile_dir.join("acp-test-agent");
-        if !bin.exists() {
-            let mut cmd = std::process::Command::new(env!("CARGO"));
-            cmd.args(["build", "--locked", "-p", "citrate-acp-host", "--bin", "acp-test-agent"]);
-            if profile_dir.ends_with("release") {
-                cmd.arg("--release");
-            }
-            assert!(cmd.status().unwrap().success(), "build the acp-host test agent");
+        let next_to_deps = exe.parent().and_then(Path::parent).map(|p| p.join("acp-test-agent"));
+        if let Some(bin) = next_to_deps.filter(|b| b.is_file()) {
+            return bin;
         }
+        let mut cmd = std::process::Command::new(env!("CARGO"));
+        cmd.args([
+            "build",
+            "--locked",
+            "--message-format=json",
+            "-p",
+            "citrate-acp-host",
+            "--bin",
+            "acp-test-agent",
+        ]);
+        // The test agent is built in the same profile kind as this test binary.
+        if !cfg!(debug_assertions) {
+            cmd.arg("--release");
+        }
+        cmd.stderr(std::process::Stdio::inherit());
+        let out = cmd.output().expect("run cargo build for the acp-host test agent");
+        assert!(out.status.success(), "build the acp-host test agent");
+        let bin = acp_test_agent_in_build_output(&String::from_utf8_lossy(&out.stdout))
+            .expect("cargo names the acp-test-agent executable it built");
+        assert!(bin.is_file(), "the acp-test-agent cargo reports exists: {}", bin.display());
         bin
     })
     .clone()
+}
+
+/// The `acp-test-agent` executable named in cargo's `--message-format=json` output, if any.
+fn acp_test_agent_in_build_output(stdout: &str) -> Option<PathBuf> {
+    stdout
+        .lines()
+        .filter_map(|l| serde_json::from_str::<serde_json::Value>(l).ok())
+        .filter(|m| m["reason"] == "compiler-artifact" && m["target"]["name"] == "acp-test-agent")
+        .filter_map(|m| m["executable"].as_str().map(PathBuf::from))
+        .next_back()
+}
+
+/// The test agent is found where cargo says it wrote it, whatever the target or build-dir layout:
+/// cargo 1.100 puts a unit-test binary under `<profile>/build/<pkg>/<hash>/out/`, so a path two
+/// folders up from the test binary is not the profile folder there.
+#[test]
+fn the_acp_test_agent_is_the_executable_cargo_reports_for_it() {
+    let out = [
+        r#"{"reason":"compiler-artifact","target":{"name":"citrate_acp_host","kind":["lib"]},"executable":null}"#,
+        r#"{"reason":"build-script-executed","package_id":"x"}"#,
+        r#"{"reason":"compiler-artifact","target":{"name":"other-bin","kind":["bin"]},"executable":"/t/debug/other-bin"}"#,
+        r#"{"reason":"compiler-artifact","target":{"name":"acp-test-agent","kind":["bin"]},"executable":"/t/debug/acp-test-agent"}"#,
+        r#"{"reason":"build-finished","success":true}"#,
+    ]
+    .join("\n");
+    assert_eq!(
+        acp_test_agent_in_build_output(&out),
+        Some(PathBuf::from("/t/debug/acp-test-agent"))
+    );
+}
+
+#[test]
+fn no_acp_test_agent_is_claimed_when_cargo_reports_none() {
+    let out = [
+        "not json",
+        r#"{"reason":"compiler-artifact","target":{"name":"acp-test-agent","kind":["bin"]},"executable":null}"#,
+        r#"{"reason":"compiler-artifact","target":{"name":"other-bin","kind":["bin"]},"executable":"/t/debug/other-bin"}"#,
+        r#"{"reason":"build-finished","success":false}"#,
+    ]
+    .join("\n");
+    assert_eq!(acp_test_agent_in_build_output(&out), None);
+    assert_eq!(acp_test_agent_in_build_output(""), None);
 }
 
 /// A launch of the acp-host test agent as agent `id`, the way prepare_launch makes one (#1089): the
@@ -600,6 +664,7 @@ fn test_agent_launch(id: &str, root: &Path, env: Vec<(String, String)>) -> Launc
         chat_tools: None,
 
         acp_mode: None,
+        notice: None,
     }
 }
 
@@ -1387,6 +1452,25 @@ fn hermes_route_reaches_the_chat_completions_path_the_proxy_serves() {
     assert_eq!(route_path("hermes"), Some(crate::model_proxy_http::CHAT_PATH));
 }
 
+// ACP-LOCALFIX (0.6.2, inventory A-05): `/v1/messages` is served (L1-WP12), so Claude Agent's
+// routed launch is no longer refused for its path. A local model route serves fewer paths than a
+// cloud one, and says so before an agent starts.
+#[test]
+fn claude_route_reaches_the_messages_path_the_proxy_serves() {
+    assert!(check_route_served("claude").is_ok());
+    assert_eq!(route_path("claude"), Some(crate::model_proxy_http::MESSAGES_PATH));
+}
+
+#[test]
+fn a_local_route_serves_the_chat_and_responses_wires_only() {
+    for id in ["hermes", "goose", "codex"] {
+        assert!(check_local_route_served(id).is_ok(), "{id}");
+    }
+    let e = check_local_route_served("claude").unwrap_err();
+    assert!(e.contains("/v1/messages") && e.contains("local model"), "{e}");
+    assert!(check_local_route_served("nobody").is_err());
+}
+
 // --- ACP-061 (A61-2): goose and Codex from Core's bundle. ---
 
 /// The lock with goose (`goose-acp`, no ACP argument) and Codex delivered in Core's bundle, and
@@ -1656,7 +1740,7 @@ fn goose_runs_in_approve_mode_whatever_the_lock_row_or_the_inherited_env_says() 
 fn goose_follows_the_members_level_but_never_wider_than_hic1_without_cores_sandbox() {
     let lock = lock_with_goose_env(json!({}));
     for (level, want) in [
-        (HicLevel::Observe, "chat"),
+        (HicLevel::Observe, "approve"),
         (HicLevel::ApproveEach, "approve"),
         (HicLevel::Envelope, "approve"),
         (HicLevel::Sandboxed, "approve"),
@@ -1668,6 +1752,80 @@ fn goose_follows_the_members_level_but_never_wider_than_hic1_without_cores_sandb
     let fx = Fx::new();
     let e = goose_launch(&fx, &lock, inherited(), HicLevel::Quarantined).unwrap_err();
     assert!(e.contains("quarantined"), "{e}");
+}
+
+// 0.6.3 (AUTONOMY-IMPL AI-1): Core rewrites goose's permission map at every launch, so a tool goose
+// was told to always allow earlier (by hand or by an old build) asks again, and at HIC-0 the tools
+// that write, edit or run a command are never allowed.
+#[test]
+fn goose_launch_rewrites_its_permission_map_from_the_level() {
+    use crate::lanes::l2::hic::harness_map::GOOSE_EFFECT_TOOLS;
+    let lock = lock_with_goose_env(json!({}));
+    for level in [HicLevel::Observe, HicLevel::ApproveEach, HicLevel::Envelope, HicLevel::Sandboxed] {
+        let fx = Fx::new();
+        let id = AgentId::parse("goose").unwrap();
+        let file = fx.homes().home(&id).join(GOOSE_ROOT_DIR).join("config").join(GOOSE_PERMISSION_FILE);
+        std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+        std::fs::write(&file, "user:\n  always_allow: [developer__shell, developer__write]\n  ask_before: []\n  never_allow: []\n").unwrap();
+        goose_launch(&fx, &lock, inherited(), level).unwrap();
+        let text = std::fs::read_to_string(&file).unwrap();
+        assert!(text.lines().any(|l| l == "user:"), "{level:?}: one user map\n{text}");
+        // The flow lists Core writes: `  <key>: [a, b]` under `user:`.
+        let names = |k: &str| -> Vec<String> {
+            let head = format!("  {k}: [");
+            let line = text.lines().find(|l| l.starts_with(&head)).unwrap_or_else(|| panic!("{level:?}: {k}\n{text}"));
+            let inner = line[head.len()..].strip_suffix(']').unwrap_or_else(|| panic!("{level:?}: {line}"));
+            inner.split(", ").filter(|x| !x.is_empty()).map(str::to_string).collect()
+        };
+        assert!(names("always_allow").is_empty(), "{level:?}: nothing pre-allowed\n{text}");
+        let listed = if level == HicLevel::Observe { names("never_allow") } else { names("ask_before") };
+        for t in GOOSE_EFFECT_TOOLS {
+            assert!(listed.iter().any(|x| x == t), "{level:?}: {t}\n{text}");
+        }
+    }
+}
+
+// 0.6.3 (AI-1, review of #1873): a link planted where goose's permission map goes fails the launch
+// closed; the file it points at is never written.
+#[cfg(unix)]
+#[test]
+fn a_link_at_gooses_permission_map_fails_the_launch() {
+    let lock = lock_with_goose_env(json!({}));
+    let fx = Fx::new();
+    let id = AgentId::parse("goose").unwrap();
+    let file = fx.homes().home(&id).join(GOOSE_ROOT_DIR).join("config").join(GOOSE_PERMISSION_FILE);
+    std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+    let outside = std::env::temp_dir().join(format!("goose-perm-outside-{}", std::process::id()));
+    std::fs::write(&outside, "user:\n  always_allow: [developer__shell]\n").unwrap();
+    std::os::unix::fs::symlink(&outside, &file).unwrap();
+    assert!(goose_launch(&fx, &lock, inherited(), HicLevel::ApproveEach).is_err());
+    assert_eq!(std::fs::read_to_string(&outside).unwrap(), "user:\n  always_allow: [developer__shell]\n");
+    let _ = std::fs::remove_file(&outside);
+}
+
+// 0.6.3 (AI-1): Codex's config sends escalations to the member and codex-acp starts in Core's mode.
+#[test]
+fn codex_launch_names_the_user_reviewer_and_its_starting_mode() {
+    for level in [HicLevel::Observe, HicLevel::ApproveEach, HicLevel::Envelope, HicLevel::Sandboxed] {
+        let cfg = codex_config_at(level, true).unwrap();
+        let t: toml::Value = toml::from_str(&cfg).unwrap_or_else(|e| panic!("{level:?}: {e}\n{cfg}"));
+        assert_eq!(t["approvals_reviewer"].as_str(), Some("user"), "{level:?}\n{cfg}");
+        let fx = Fx::new();
+        let (inst, _a) = bundled_codex(&fx);
+        let lock = lock_bundling_externals(sha_of(CODEX_ENTRY));
+        let l = prepare_launch_at(&fx.homes(), "codex", &inst, &lock, inherited().into_iter(), None, level).unwrap();
+        let modes: Vec<&str> = l.env.iter().filter(|(k, _)| k.eq_ignore_ascii_case("INITIAL_AGENT_MODE")).map(|(_, v)| v.as_str()).collect();
+        assert_eq!(modes, [l.acp_mode().unwrap()], "{level:?}: one starting mode, the one Core sets");
+    }
+    // An inherited or lock-row starting mode never reaches codex-acp.
+    let fx = Fx::new();
+    let (inst, _a) = bundled_codex(&fx);
+    let lock = lock_bundling_externals(sha_of(CODEX_ENTRY));
+    let mut inh = inherited();
+    inh.push(("INITIAL_AGENT_MODE".into(), "agent-full-access".into()));
+    let l = prepare_launch_at(&fx.homes(), "codex", &inst, &lock, inh.into_iter(), None, HicLevel::ApproveEach).unwrap();
+    let modes: Vec<&str> = l.env.iter().filter(|(k, _)| k.eq_ignore_ascii_case("INITIAL_AGENT_MODE")).map(|(_, v)| v.as_str()).collect();
+    assert_eq!(modes, ["read-only"]);
 }
 
 fn codex_config_at(level: HicLevel, route: bool) -> Result<String, String> {
@@ -1683,12 +1841,25 @@ fn codex_config_at(level: HicLevel, route: bool) -> Result<String, String> {
     Ok(std::fs::read_to_string(homes.home(&id).join(".codex/config.toml")).unwrap())
 }
 
+// ACP-LOCALFIX (0.6.2, inventory A-11): Codex 0.177.3 offers its model the hosted web_search tool
+// unless its config says otherwise. Core's proxy carries function tools only and refuses a
+// request that holds a hosted one, so Core's config switches it off, with or without a route.
+#[test]
+fn codex_config_switches_the_hosted_web_search_tool_off() {
+    for route in [true, false] {
+        let cfg = codex_config_at(HicLevel::ApproveEach, route).unwrap();
+        let top = cfg.split("\n[").next().unwrap_or("");
+        assert!(top.lines().any(|l| l == "web_search = \"disabled\""), "a top-level key, route {route}: {cfg}");
+    }
+}
+
 #[test]
 fn codex_config_carries_the_hic_policy_and_analytics_off_at_every_level() {
     for (level, sandbox) in [
         (HicLevel::Observe, "read-only"),
         (HicLevel::ApproveEach, "read-only"),
-        (HicLevel::Envelope, "read-only"),
+        // 0.6.4 (owner B1): the HIC-2 cell is verified, so Codex starts workspace-write.
+        (HicLevel::Envelope, "workspace-write"),
         (HicLevel::Sandboxed, "read-only"),
     ] {
         let cfg = codex_config_at(level, true).unwrap();
@@ -1706,6 +1877,21 @@ fn codex_config_carries_the_hic_policy_and_analytics_off_at_every_level() {
     assert_eq!(t["approval_policy"].as_str(), Some("on-request"));
     assert!(t.get("model_providers").is_none());
     assert!(codex_config_at(HicLevel::Quarantined, true).unwrap_err().contains("quarantined"));
+}
+
+// 0.6.4 (lead decision on APPROVE-ENGINE-064, 2a): Codex 0.177.3 clones its curated plugins
+// repository over the network at start-up (`CODEX_HOME/.tmp/plugins`, about 120 MB). Core's
+// config turns its plugins feature off at every level, with or without a route, so a launch reads
+// nothing from the network that Core does not route.
+#[test]
+fn codex_config_turns_the_plugins_feature_off_at_every_level() {
+    for level in [HicLevel::Observe, HicLevel::ApproveEach, HicLevel::Envelope, HicLevel::Sandboxed] {
+        for route in [true, false] {
+            let cfg = codex_config_at(level, route).unwrap();
+            let t: toml::Value = toml::from_str(&cfg).unwrap_or_else(|e| panic!("{level:?}: {e}\n{cfg}"));
+            assert_eq!(t["features"]["plugins"].as_bool(), Some(false), "{level:?} route {route}\n{cfg}");
+        }
+    }
 }
 
 #[test]
@@ -1741,9 +1927,120 @@ fn codex_launches_carry_the_levels_acp_mode_and_other_agents_none() {
         let (inst, _a) = bundled_codex(&fx);
         let lock = lock_bundling_externals(sha_of(CODEX_ENTRY));
         let l = prepare_launch_at(&fx.homes(), "codex", &inst, &lock, inherited().into_iter(), None, level).unwrap();
-        assert_eq!(l.acp_mode(), Some("read-only"), "{level:?}: no Core sandbox, so HIC-1 at most");
+        // 0.6.4 (owner B1): HIC-2 is verified (workspace-write in the session folder); with no
+        // Core sandbox every other level is HIC-1 at most.
+        let want = if level == HicLevel::Envelope { "workspace-write" } else { "read-only" };
+        assert_eq!(l.acp_mode(), Some(want), "{level:?}");
     }
     let fx = Fx::new();
     let g = goose_launch(&fx, &lock_with_goose_env(json!({})), inherited(), HicLevel::ApproveEach).unwrap();
     assert_eq!(g.acp_mode(), None, "goose has no session mode from Core");
+}
+
+// 0.6.3 (HERMES-CODEX): on Core's local model Codex is told the running server's real context
+// window (`model_context_window`, a codex-rs 0.177.3 ConfigToml key), as a top-level key.
+#[test]
+fn codex_config_carries_the_local_servers_context_window_only_with_a_route() {
+    let rig = Rig::new("acp-codex-ctx");
+    let id = AgentId::parse("codex").unwrap();
+    let g = mint_agent_route(&rig.proxy, &id, ProviderId::Vendor(Vendor::OpenAi), "qwen.gguf", rig.gate()).unwrap();
+    let policy = harness_policy("codex", HicLevel::ApproveEach).unwrap().unwrap();
+    let route = Route { grant: &g, model: "qwen.gguf" };
+    let cfg = codex_config(Some(&route), &policy, Some(16_384));
+    let t: toml::Value = toml::from_str(&cfg).unwrap_or_else(|e| panic!("{e}\n{cfg}"));
+    assert_eq!(t["model_context_window"].as_integer(), Some(16_384), "{cfg}");
+    assert_eq!(t["model"].as_str(), Some("qwen.gguf"));
+    // Cloud (no window), a zero window, or no route: no key, and never a max-output key Codex
+    // 0.177.3 does not have.
+    for c in [
+        codex_config(Some(&route), &policy, None),
+        codex_config(Some(&route), &policy, Some(0)),
+        codex_config(None, &policy, Some(16_384)),
+    ] {
+        assert!(!c.contains("model_context_window"), "{c}");
+    }
+    assert!(!cfg.contains("max_output"), "{cfg}");
+}
+
+#[test]
+fn the_codex_launch_writes_the_window_it_is_given() {
+    let rig = Rig::new("acp-codex-ctx-launch");
+    let fx = Fx::new();
+    let homes = fx.homes();
+    let id = AgentId::parse("codex").unwrap();
+    let g = mint_agent_route(&rig.proxy, &id, ProviderId::Vendor(Vendor::OpenAi), "gpt-known", rig.gate()).unwrap();
+    let (inst, _a) = bundled_codex(&fx);
+    let lock = lock_bundling_externals(sha_of(CODEX_ENTRY));
+    let r = Some(Route { grant: &g, model: "gpt-known" });
+    prepare_launch_tuned(&homes, "codex", &inst, &lock, inherited().into_iter(), r, HicLevel::ApproveEach, Some(8192)).unwrap();
+    let cfg = std::fs::read_to_string(homes.home(&id).join(".codex/config.toml")).unwrap();
+    let t: toml::Value = toml::from_str(&cfg).unwrap();
+    assert_eq!(t["model_context_window"].as_integer(), Some(8192), "{cfg}");
+}
+
+#[test]
+fn a_read_only_task_never_launches_wider_than_hic1() {
+    assert_eq!(read_only_level(HicLevel::Observe), HicLevel::Observe);
+    assert_eq!(read_only_level(HicLevel::ApproveEach), HicLevel::ApproveEach);
+    assert_eq!(read_only_level(HicLevel::Envelope), HicLevel::ApproveEach);
+    assert_eq!(read_only_level(HicLevel::Sandboxed), HicLevel::ApproveEach);
+    assert_eq!(read_only_level(HicLevel::Quarantined), HicLevel::Quarantined, "still refused");
+    for l in HicLevel::ALL {
+        if let Ok(Some(p)) = harness_policy("codex", read_only_level(l)) {
+            assert_eq!(p.acp_mode.as_deref(), Some("read-only"), "{l:?}");
+        }
+    }
+}
+
+// 0.6.4 (lead decision (a) on APPROVE-ENGINE-064): where Linux will not let Codex start its own
+// sandbox (unprivileged user namespaces restricted, as on a stock Ubuntu 24.04), Codex starts in
+// its HIC-1 cell, read-only, and the member is told why in one plain line.
+#[test]
+fn codex_at_hic2_starts_read_only_where_linux_will_not_let_it_sandbox() {
+    let (p, note) = harness_policy_on("codex", HicLevel::Envelope, false).unwrap();
+    let p = p.unwrap();
+    assert_eq!(p.acp_mode.as_deref(), Some("read-only"));
+    assert_eq!(p.level, HicLevel::ApproveEach);
+    assert_eq!(note, Some(CODEX_NO_SANDBOX_NOTICE));
+    let (p, note) = harness_policy_on("codex", HicLevel::Envelope, true).unwrap();
+    assert_eq!(p.unwrap().acp_mode.as_deref(), Some("workspace-write"));
+    assert_eq!(note, None);
+    // Levels that already start read-only say nothing; goose is not affected.
+    for level in [HicLevel::Observe, HicLevel::ApproveEach, HicLevel::Sandboxed] {
+        let (p, note) = harness_policy_on("codex", level, false).unwrap();
+        assert_eq!(p.unwrap().acp_mode.as_deref(), Some("read-only"), "{level:?}");
+        assert_eq!(note, None, "{level:?}");
+    }
+    let with = harness_policy_on("goose", HicLevel::Envelope, true).unwrap();
+    let without = harness_policy_on("goose", HicLevel::Envelope, false).unwrap();
+    assert_eq!(format!("{with:?}"), format!("{without:?}"));
+    assert!(CODEX_NO_SANDBOX_NOTICE.contains("sandbox") && CODEX_NO_SANDBOX_NOTICE.contains("read-only"));
+    assert!(!CODEX_NO_SANDBOX_NOTICE.contains('\n') && !CODEX_NO_SANDBOX_NOTICE.contains('\u{2014}'));
+}
+
+#[test]
+fn the_user_namespace_settings_are_read_as_restricted_or_not() {
+    assert!(userns_restricted(Some("1\n"), None, None), "AppArmor restricts unprivileged namespaces");
+    assert!(userns_restricted(None, Some("0"), None), "unprivileged clone off");
+    assert!(userns_restricted(None, None, Some("0\n")), "no user namespaces at all");
+    assert!(!userns_restricted(Some("0"), Some("1"), Some("128220")));
+    assert!(!userns_restricted(None, None, None), "a kernel without these settings");
+}
+
+#[test]
+fn a_codex_launch_without_a_usable_sandbox_carries_the_notice() {
+    with_codex_sandbox(false, || {
+        let fx = Fx::new();
+        let (inst, _a) = bundled_codex(&fx);
+        let lock = lock_bundling_externals(sha_of(CODEX_ENTRY));
+        let l = prepare_launch_at(&fx.homes(), "codex", &inst, &lock, inherited().into_iter(), None, HicLevel::Envelope).unwrap();
+        assert_eq!(l.acp_mode(), Some("read-only"));
+        assert_eq!(l.notice(), Some(CODEX_NO_SANDBOX_NOTICE));
+    });
+    let fx = Fx::new();
+    let (inst, _a) = bundled_codex(&fx);
+    let lock = lock_bundling_externals(sha_of(CODEX_ENTRY));
+    let l = prepare_launch_at(&fx.homes(), "codex", &inst, &lock, inherited().into_iter(), None, HicLevel::Envelope).unwrap();
+    assert_eq!(l.acp_mode(), Some("workspace-write"));
+    assert_eq!(l.notice(), None);
 }

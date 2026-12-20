@@ -26,6 +26,9 @@ import { followIfPinned } from "../../../components/chatLayout";
 import type { Claim } from "../../../daemons/api";
 import { DEFAULT_PROPOSAL, approveAndStartRound, formatPlanForAgent, proposalFromToolArgs } from "../../../fl/flRounds";
 import { DELEGATE_TOOL_NAME, DELEGATION_STATUS_TOOL_NAME, delegationApproval, isDelegationDeclined, runDelegationStatusTool, runDelegationTool } from "../../../agent/cognition";
+import { CODEX_TASK_TOOL, CODEX_TASK_TOOL_NAME, codexTaskCardRows, isCodexTaskDeclined, runCodexTask } from "../../../agent/codexTask";
+import type { GrantsView } from "../../../agent/grants/grants";
+import { flag } from "../../flags";
 import { DEPLOY_CLAIM_CHIP, type DeployEvidence, type DeployLedger, type TurnToolOutput, checkDeployClaims, collectDeployEvidence, newDeployLedger, sidecarToolOrigin } from "../../../agent/deployClaims";
 import { ENVELOPE_NEEDS_DESKTOP, approveEnvelope, envelopeOff } from "../../../fl/authority";
 import { ESCALATE_TOOL_NAME, escalationApproval, isEscalationDeclined, runEscalationTool } from "../../../agent/escalation";
@@ -39,12 +42,13 @@ import { type FlNetworkState, type PayoutsGateStatus, readFlNetworkState } from 
 import { type MarketView, machineFrom, readMarket } from "../../../fl/market";
 import { type OpenBinding, type RoundDraft, loadRoundDraft } from "../../../fl/roundDraft";
 import { RUN_USAGE, parseRunCommand } from "../../../agent/trackWorkflows";
+import { SESSION_ALLOW_COVERS, type HermesSessionAllowIo, type SessionAllowIo, allowForSession, allowHermesForSession, desktopHermesSessionAllowIo, desktopSessionAllowIo, offersSessionAllow, renewWhileInUse } from "../../../agent/modes/workspaceAuto";
 import { type RunOutcome, type RunRecord, newRun, runDraft, runEnd, runModelTime, runSteered, runThink, runToolEnd, runToolStart } from "../../../agent/runTimeline";
 import type { TokenMeter } from "../../../daemons/tokenMeter";
 import { WIDGET_QUERIES, isWidgetQuery } from "../../../widgets/catalog";
 import { type WorkerTerms, loadWorkerTerms } from "../../../fl/workerTerms";
 import { annotationFor, LANE_TOOLS } from "../../../agent/toolAnnotations";
-import { runLaneTool } from "./laneTools";
+import { appendReplyMedia, runLaneTool } from "./laneTools";
 import { approvalNoted, beginTurn, commandRan, endTurn, markStopping, notePhase, noteStep, planReported, toolFinished, toolStarted, usageReported, verifierReported } from "../../slices/turnActivity";
 import { belnapCodecTool } from "../../../agent/belnap";
 import { bridge } from "../../../bridge";
@@ -80,7 +84,7 @@ import type { FlAttestation } from "../../../fl/collect";
 import { storeInternals } from "../../storeInternals";
 
 /** Tools whose handler asks on its own one ceremony (a hic reason rides that card). Exported for the gate tripwires. */
-export const SELF_GATED_TOOLS: ReadonlySet<string> = new Set(["memory_assert", "journal_append", "group_create", "group_invite", "skill_write", "contract_deploy", "fl_round_start", ESCALATE_TOOL_NAME, DELEGATE_TOOL_NAME, "widget_create", "gsheets_append", "schedule_add", "fl_adapter_load_propose", "fl_dataset_create", "fl_dataset_clean_propose", "fl_envelope_propose", "fl_join_propose", "fl_withdraw_propose", "fl_round_open_propose", "fl_collect_plan", "fl_dataset_publish_propose", "group_join_propose", "group_role_propose", "cluster_mesh_propose"]);
+export const SELF_GATED_TOOLS: ReadonlySet<string> = new Set(["memory_assert", "journal_append", "group_create", "group_invite", "skill_write", "contract_deploy", "fl_round_start", ESCALATE_TOOL_NAME, DELEGATE_TOOL_NAME, CODEX_TASK_TOOL_NAME, "widget_create", "gsheets_append", "schedule_add", "fl_adapter_load_propose", "fl_dataset_create", "fl_dataset_clean_propose", "fl_envelope_propose", "fl_join_propose", "fl_withdraw_propose", "fl_round_open_propose", "fl_collect_plan", "fl_dataset_publish_propose", "group_join_propose", "group_role_propose", "cluster_mesh_propose"]);
 
 /**
  * SCL-S7.5a — how long a held chat message waits for the app's own startup start of the local
@@ -499,6 +503,9 @@ export async function sendChat(store: Store, text: string, opts: { attachments?:
   const userMsg: ChatMsg = { id: "m" + ++internals.mid, who: "You", text, chips: [], streaming: false, ...(attachments.length ? { attachments } : {}), ...(media.length ? { media } : {}) };
   store.setState((s) => ({ chatMsgs: s.chatMsgs.concat([userMsg]), chatStatus: "thinking" }));
   if (store.chatInputEl) store.chatInputEl.value = "";
+  // 0.6.4 (ADR-2026-12-18-fewer-prompts): the member is using Core, so core renews Auto for safe
+  // actions past half its hours (never turns it on, never revives an ended one). Not awaited.
+  if (BRIDGE_MODE === "tauri") void renewWhileInUse(() => bridge.hic.modeSafeRenew());
   // 0.5.4: never send on the "Hermes is down" fallback from a stale read.
   if (internals.sidecarDown) provider = await internals.recheckSidecarBeforeSend(provider);
   // SCL-S7.5a (D-16 extended): the local model is configured but its server is not running.
@@ -636,10 +643,14 @@ export async function sendChat(store: Store, text: string, opts: { attachments?:
           }
         },
         // HUP-S2.2: every held shell_run is decided by the member on its card.
-        onCommandApproval: (p) => (stopped() ? Promise.resolve(false) : store.approveShellRun(p)),
+        // 0.6.4: with the Hermes session id the card offers "Allow for this session"; the Store's
+        // own method keeps its shape (the store seam pins it).
+        onCommandApproval: (p, sid) => (stopped() ? Promise.resolve(false) : sid === undefined ? store.approveShellRun(p) : approveShellRun(store, p, sid)),
         onMcpApproval: (p) => (stopped() ? Promise.resolve(false) : store.approveMcpRequest(p)),
         // L1-WP09: an ACP agent's permission request that core's HIC engine put on a card.
-        onAgentPermission: (a) => (stopped() ? Promise.resolve(false) : approveAgentPermission(store, a)),
+        // 0.6.3 (AI-6): with the turn's signal, Stop withdraws the card, so Approve after Stop
+        // never reaches the stopped run.
+        onAgentPermission: (a) => answerAgentPermission(store, a, ac.signal),
         onActivity: (ev) => {
           // Board 01: the run timeline, from the provider's own reports.
           if (ev.kind === "page") {
@@ -1033,7 +1044,12 @@ export function scrollChat(store: Store): void {
  * card (exact argv, folder, program, timeout, OS sandbox) with the HIC banner. True only when the
  * member pressed Approve; the caller sends that decision bound to this command's id.
  */
-export async function approveShellRun(store: Store, p: ShellPendingView): Promise<boolean> {
+export async function approveShellRun(store: Store, p: ShellPendingView, sessionId?: string, sessionIo: HermesSessionAllowIo = desktopHermesSessionAllowIo): Promise<boolean> {
+  // 0.6.4 (owner A1; ADR-2026-12-19-agent-runs-ordinary-commands): Hermes's command card offers
+  // "Allow for this session" too, when the card knows its Hermes session. Core reads the held
+  // command and its folder itself, and composes and records the session's envelope.
+  let allowSession = false;
+  const sessionAllow = sessionId ? { covers: SESSION_ALLOW_COVERS, onPick: () => (allowSession = true) } : undefined;
   const r = await store.requestSig({
     origin: "chat agent",
     requester: "Hermes · tool " + p.tool,
@@ -1045,7 +1061,18 @@ export async function approveShellRun(store: Store, p: ShellPendingView): Promis
     sponsorColor: "var(--tx-3)",
     card: shellRunCard(p),
     hic: { reason: SHELL_RUN_HIC_REASON },
+    ...(sessionAllow ? { sessionAllow } : {}),
   });
+  if (r === "approved" && allowSession && sessionId) {
+    // The command still waits in Hermes until this returns, so core finds it and its folder.
+    try {
+      const a = await allowHermesForSession(sessionIo, sessionId, p.id);
+      const moved = a.level ? " and moved this session to HIC-2" : "";
+      store.toast(`Allowed for this session${moved}: reads, edits, local git and ordinary commands in ${a.folders.join(", ")}. Revoke it in Agent settings.`);
+    } catch (e) {
+      store.toast(`Allowed this one command only. Core did not allow the session: ${e instanceof Error ? e.message : String(e)}`);
+    }
+  }
   return r === "approved";
 }
 
@@ -1138,15 +1165,25 @@ const ACP_KIND_VERB: Record<string, string> = {
 /** The longest agent-written title shown on a card (the agent's own text, untrusted). */
 const ACP_TITLE_MAX = 300;
 
+/** 0.6.3 (AI-6, owner D6): what an ACP agent does while its card is open. Core keeps the request
+ *  open with no deadline (`acp_permission.rs`, `Answer::Parked`) until the member answers or the
+ *  session ends. */
+export const AGENT_PARKED_ROW = "the agent's run is paused and waits for your answer, however long you take; nothing runs until you answer";
+
 /**
  * L1-WP09 (L1-WP06 card): put an ACP agent's permission request in front of the member on the
  * Signature Ceremony's chainless card with the HIC banner. The title is the agent's own words, so
  * it is shown as such and clipped. True only when the member pressed Approve; core then answers the
  * agent `allow_once` (never a standing grant).
  */
-export async function approveAgentPermission(store: Store, a: AgentPermissionAsk): Promise<boolean> {
+export async function approveAgentPermission(store: Store, a: AgentPermissionAsk, signal?: AbortSignal, sessionIo: SessionAllowIo = desktopSessionAllowIo): Promise<boolean> {
   const title = a.title.length > ACP_TITLE_MAX ? a.title.slice(0, ACP_TITLE_MAX) + " …" : a.title;
   const verb = ACP_KIND_VERB[a.toolKind] ?? "act";
+  // 0.6.4 (owner: fewer prompts; ADR-2026-12-18-fewer-prompts): a local edit or read may be allowed
+  // for the rest of the session. Core composes and records it; it covers only the safe classes in
+  // the session's own folder, so signing, money, keys, publishing and control still ask.
+  let allowSession = false;
+  const sessionAllow = offersSessionAllow(a.toolKind, a.title) ? { covers: SESSION_ALLOW_COVERS, onPick: () => (allowSession = true) } : undefined;
   const r = await store.requestSig({
     origin: "chat agent",
     requester: `${a.agent} · ${a.harness} over ACP`,
@@ -1165,12 +1202,56 @@ export async function approveAgentPermission(store: Store, a: AgentPermissionAsk
         { k: "Kind", v: a.toolKind },
         { k: "The agent describes it as", v: title },
         { k: "Allows", v: "this one call only" },
+        // 0.6.3 (AI-6, owner D6): core parks the agent's run on this card with no deadline.
+        { k: "While you decide", v: AGENT_PARKED_ROW },
       ],
     },
     hic: { reason: "Core's HIC policy asks you before this agent acts" },
-  });
+    ...(sessionAllow ? { sessionAllow } : {}),
+    // 0.6.2 (A-04): a session that closes withdraws its card, which answers "expired" (a refusal).
+  }, signal);
+  if (r === "approved" && allowSession) {
+    // The card is still open in core until this returns, so core finds its session from it.
+    try {
+      const p = await allowForSession(sessionIo, a.cardId);
+      const moved = p.level ? " and moved this session to HIC-2" : "";
+      store.toast(`Allowed for this session${moved}: reads, edits, local git and ordinary commands in ${p.folders.join(", ")}. Revoke it in Agent settings.`);
+    } catch (e) {
+      store.toast(`Allowed this one call only. Core did not allow the session: ${e instanceof Error ? e.message : String(e)}`);
+    }
+  }
   return r === "approved";
 }
+
+/**
+ * 0.6.3 (AI-6): the chat's answer to an ACP agent's permission ask. Core parks the agent's run on
+ * the card with no deadline, so the card must end with the turn: `signal` is the turn's abort
+ * signal. A turn already stopped answers false without a card; Stop while the card is open
+ * withdraws it ("expired", a refusal), so a later Approve cannot reach the stopped run.
+ */
+export function answerAgentPermission(store: Store, a: AgentPermissionAsk, signal: AbortSignal): Promise<boolean> {
+  if (signal.aborted) return Promise.resolve(false);
+  return approveAgentPermission(store, a, signal);
+}
+
+/**
+ * 0.6.4 (owner: fewer prompts; ADR-2026-12-18-fewer-prompts): whether a local, undoable write of
+ * Hermes's own (memory_assert, journal_append) runs without its card. Only at HIC-2 or above (the
+ * level a session without its own runs at, core's hic_level_get), and never after the session read
+ * untrusted content (`hic`). A level that cannot be read asks (fail closed).
+ */
+export async function localWriteSkipsCard(hic: HicRequirement | undefined): Promise<boolean> {
+  if (hic) return false;
+  try {
+    const v = await bridge.hic.levelGet(null);
+    return v?.level === "2" || v?.level === "3";
+  } catch {
+    return false;
+  }
+}
+
+/** What a local write that ran without its card tells the agent (and the member, in the result). */
+const WITHOUT_ASKING = "without asking: at the member's level (HIC-2 or above) a local change that can be undone runs on its own";
 
 export async function handleTool(store: Store, call: ToolCall, asstId: string, ensure: () => void, meta?: ToolCallMeta, signal?: AbortSignal): Promise<string> {
   const internals = storeInternals(store);
@@ -1295,12 +1376,58 @@ export async function handleTool(store: Store, call: ToolCall, asstId: string, e
     status = isDelegationDeclined(result) ? "declined" : "ok";
   } else if (call.name === DELEGATION_STATUS_TOOL_NAME) {
     result = await runDelegationStatusTool({ status: (id) => bridge.delegation.status(id) }, args as Record<string, unknown>);
+  } else if (call.name === CODEX_TASK_TOOL_NAME) {
+    // 0.6.3 (HERMES-CODEX): one card for the task (folder, exact text, read-only or write) before
+    // any Codex session opens; Codex's own actions keep their ACP cards. The member's Stop for this
+    // chat turn (or a daemon run's) cancels the Codex turn.
+    const stop = signal ?? internals.turnAbort?.signal;
+    const tag = (id: string) => "codex:" + id;
+    result = await runCodexTask(
+      {
+        enabled: flag("ACP_CHAT") && BRIDGE_MODE === "tauri",
+        cloud: store.chatCloudRoute,
+        runtimesList: () => bridge.acp.runtimesList(),
+        grantsView: () => invoke<GrantsView>("agent_grants_view", {}),
+        api: bridge.acp,
+        confirm: (v) =>
+          ask(
+            {
+              origin: "chat agent",
+              requester: "dashboard agent · tool " + CODEX_TASK_TOOL_NAME,
+              title: v.readOnly ? "Let Codex read a folder for a task" : "Let Codex work on a task in a folder",
+              chainless: true,
+              rows: codexTaskCardRows(v, hic?.reason),
+              cost: v.cloud ? "model usage on your cloud provider, billed by them; no chain transaction" : "none, it runs on this computer; no chain transaction",
+              sponsor: "explicit decision required",
+              sponsorColor: "var(--tx-3)",
+            },
+            fieldsCard(
+              CODEX_TASK_TOOL_NAME,
+              CODEX_TASK_TOOL.annotations,
+              { folder: v.folder, access: v.readOnly ? "read only" : "may write, each change asked", task: v.task },
+              v.readOnly ? `let Codex read ${v.folder} for this task` : `let Codex work in ${v.folder} on this task`,
+            ),
+          ),
+        approvePermission: (a) => approveAgentPermission(store, a, stop),
+        activity: (ev) => {
+          if (ev.kind === "tool_start") toolStarted(tag(ev.callId), "codex · " + ev.tool);
+          else if (ev.kind === "tool_output") toolFinished(tag(ev.callId), ev.status === "completed");
+          else if (ev.kind === "approval") approvalNoted(tag(ev.callId), "codex · " + ev.tool, ev.state);
+          else if (ev.kind === "notice") store.toast(ev.text);
+        },
+        ...(stop ? { signal: stop } : {}),
+      },
+      args as Record<string, unknown>,
+    );
+    status = isCodexTaskDeclined(result) ? "declined" : "ok";
   } else if (call.name === "memory_assert") {
     // Hermes "remember this fact": the card is the HIC-1 gate; on approve the fact is a
     // durable write into the personal tenant of the bundled memory daemon (mem-mcp).
     const fact = (args.fact || "").trim();
     const daemonUp = store.state.memDaemon === "running";
-    const r = await ask({
+    // 0.6.4: at HIC-2 or above, with no untrusted content in the session, no card.
+    const auto = await localWriteSkipsCard(hic);
+    const r = auto ? "approved" : await ask({
       origin: "chat agent",
       requester: "dashboard agent · tool memory_assert",
       title: "Remember this in your memory",
@@ -1320,7 +1447,7 @@ export async function handleTool(store: Store, call: ToolCall, asstId: string, e
     } else {
       try {
         const saved = await bridge.memory.assert(fact);
-        result = "Saved to the member's " + saved.tenant + " memory" + (saved.nodeId ? " as node " + saved.nodeId : "") + ", with the member's approval.";
+        result = "Saved to the member's " + saved.tenant + " memory" + (saved.nodeId ? " as node " + saved.nodeId : "") + (auto ? ", " + WITHOUT_ASKING + "." : ", with the member's approval.");
       } catch (e) {
         result = "The member approved, but the memory write failed, so nothing was saved: " + (e instanceof Error ? e.message : String(e));
       }
@@ -1331,7 +1458,9 @@ export async function handleTool(store: Store, call: ToolCall, asstId: string, e
     const page = (store.state.jPages || []).find((p) => p.id === "d-" + today);
     const before = page ? page.blocks.join("\n") : "";
     const after = (before ? before + "\n" : "") + "@agent " + entry;
-    const r = await ask({
+    // 0.6.4: at HIC-2 or above, with no untrusted content in the session, no card.
+    const auto = await localWriteSkipsCard(hic);
+    const r = auto ? "approved" : await ask({
       origin: "chat agent",
       requester: "dashboard agent · tool journal_append",
       title: "Write to your journal",
@@ -1839,7 +1968,7 @@ export async function handleTool(store: Store, call: ToolCall, asstId: string, e
       book: flAddressBook,
       reads: { codeSize: (a) => bridge.contracts.codeSize("citrate", a), viewCall: (a, d) => bridge.contracts.viewCall("citrate", a, d) },
       publisher: () => store.state.custodyAddr,
-      propose: (i) => store.proposeContractCall(i),
+      propose: (i) => store.proposeContractCall({ ...i, origin: "agent:hermes" }),
     });
     status = out.status;
     result = out.result;
@@ -1883,7 +2012,7 @@ export async function handleTool(store: Store, call: ToolCall, asstId: string, e
         return g?.members.find((m) => m.address.toLowerCase() === self)?.role ?? null;
       },
       binding: () => store.flRoundBinding(),
-      propose: (intent) => store.proposeContractCall(intent),
+      propose: (intent) => store.proposeContractCall({ ...intent, origin: "agent:hermes" }),
     });
     status = out.status;
     result = out.result;
@@ -1896,7 +2025,7 @@ export async function handleTool(store: Store, call: ToolCall, asstId: string, e
       wallet: () => store.state.walletAddr,
       call: (address, data) => bridge.contracts.viewCall("citrate", address, data),
       chainNow: () => latestBlockTime(),
-      propose: (intent) => store.proposeContractCall(intent),
+      propose: (intent) => store.proposeContractCall({ ...intent, origin: "agent:hermes" }),
     });
     status = out.status;
     result = out.result;
@@ -1908,7 +2037,7 @@ export async function handleTool(store: Store, call: ToolCall, asstId: string, e
       readMarket: () => store.flMarketOffers(),
       terms: () => loadWorkerTerms(),
       machine: async () => machineFrom((await bridge.tier.recommend())?.facts),
-      propose: (intent) => store.proposeContractCall(intent),
+      propose: (intent) => store.proposeContractCall({ ...intent, origin: "agent:hermes" }),
     });
     status = out.status;
     result = out.result;
@@ -1949,6 +2078,9 @@ export async function handleTool(store: Store, call: ToolCall, asstId: string, e
           },
           cardForCall(call.name, ann, args as Record<string, unknown>),
         ),
+      // L1-WP28a: sealed media a lane tool made goes on this turn's reply.
+      attachMedia: (m) =>
+        store.setState((s) => ({ chatMsgs: appendReplyMedia(s.chatMsgs, asstId, m) })),
     });
     if (out) {
       status = out.status;

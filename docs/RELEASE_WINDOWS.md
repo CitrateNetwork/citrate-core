@@ -131,14 +131,17 @@ Copy-Item target\$TRIPLE\release\citrate-agent-sidecar.exe "..\citrate-core\src-
 Third-party binaries — fetch the Windows x64 builds and copy them in:
 
 ```powershell
-# llama-server — llama.cpp Windows x64, built FROM SOURCE at the tag bundled on Mac (b10909 for
-# v0.5.0-rc.4) with the web UI off: upstream's windows-cpu x64 options (.github/workflows/release.yml
-# at that tag: clang toolchain cmake/x64-windows-llvm.cmake, LLAMA_BUILD_BORINGSSL=ON,
-# GGML_NATIVE=OFF, GGML_BACKEND_DL=ON, GGML_CPU_ALL_VARIANTS=ON, GGML_OPENMP=ON) plus
-# -DLLAMA_BUILD_WEBUI=OFF -DLLAMA_USE_PREBUILT_UI=OFF, and no tools/ui/dist in the tree. The
-# configure/build log must say "UI: embedded 0 assets". Do not use the upstream
+# llama-server — llama.cpp Windows x64, built FROM SOURCE at the pinned tag (b10909) with the web UI
+# off, as two STATIC executables (core #1764): scripts/ci/build-llama-windows.ps1 -Tier portable and
+# -Tier haswell (/MT, BUILD_SHARED_LIBS=OFF, GGML_BACKEND_DL=OFF, OpenMP off; imports only Windows
+# DLLs). Never the shared build: each DLL got its own static C runtime and every GGUF load crashed
+# with 0xC0000409. The configure/build log must say "UI: embedded 0 assets". Do not use the upstream
 # llama-*-bin-win-cpu-x64.zip: it embeds the web UI (docs/LICENCE_REVIEW.md 9.3 a).
-Copy-Item path\to\llama-server.exe "citrate-core\src-tauri\binaries\llama-server-$TRIPLE.exe"
+# The app picks llama-server-haswell.exe on a CPU with SSE4.2 AVX AVX2 BMI2 FMA F16C, else the
+# portable llama-server.exe (src-tauri/src/serve.rs select_llama_server).
+New-Item -ItemType Directory -Force "citrate-core\src-tauri\llama" | Out-Null
+Copy-Item out\llama\llama-server.exe, out\llama\llama-server-haswell.exe "citrate-core\src-tauri\llama\"
+Copy-Item out\llama\llama-server.exe "citrate-core\src-tauri\binaries\llama-server-$TRIPLE.exe"
 
 # ipfs — kubo for windows-amd64 (https://dist.ipfs.tech/kubo). Same major as the
 # Mac bundle.

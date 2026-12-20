@@ -13,7 +13,7 @@ pub(crate) mod gateway_sessions;
 pub(crate) mod local_endpoints;
 // L1-WP06: ACP permission requests decided by L2's HIC engine, with approval cards.
 pub(crate) mod acp_permission;
-// L1-WP11 part 2b: the proxy forwards a local route to its local model server, with no key.
+// L1-WP11 part 2b: the proxy forwards a local route to its local model server (no stored key).
 pub(crate) mod local_forward;
 // L1-WP17 part b: the local server's serving window, for the compact Hermes prompt.
 pub(crate) mod serving_window;
@@ -22,6 +22,10 @@ pub(crate) mod agent_avatar;
 // L1-WP21: the default workspace folder (`~/Citrate Workspace`) and its grant on a fresh install.
 #[cfg(unix)]
 pub(crate) mod workspace_default;
+// L1-WP21 part c: the workspace's status for the terminal default and the upgrade card (read only).
+pub(crate) mod workspace_status;
+// 0.6.3 (AI-6 notify half): the Hermes sessions whose approval cards wait for the member.
+pub(crate) mod hermes_waiting;
 // L1-WP18a: the HIC engine gate in front of every Hermes node MCP write tool (owner sign-off).
 pub(crate) mod node_write_gate;
 #[cfg(test)]
@@ -31,3 +35,8 @@ pub(crate) mod mcp_audit;
 // L1-WP09: chat over ACP (the agent_session_* commands and the harness picker's list).
 pub(crate) mod acp_chat;
 pub(crate) mod chat_tools;
+// L1-WP26a: connector tools on the gateway (the member's connectors and remote MCP servers).
+pub(crate) mod connector_app;
+pub(crate) mod connector_reads;
+pub(crate) mod connector_tools;
+pub(crate) mod connector_upstream;

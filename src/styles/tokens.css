@@ -45,7 +45,21 @@
   --on-highlight: #0e0f0c;     /* on --citrate-yellow                   */
   --on-danger: #ffffff;        /* on --danger (deep red here)           */
 
-  --focus-ring: 0 0 0 3px rgba(142,204,9,.35);
+  /* 0.6.2 AR-L0-WP26 (design review 2026-12-14). The app layer over the kit, per register
+     (appTokens.test.ts). Focus is a surface gap plus a solid ring. The old 35% lime halo was
+     about 1.2 to 1 on paper. The deep green is 4.0 to 1 on paper and 4.5 to 1 on white. */
+  --focus-color: var(--accent-deep);
+  --focus-ring: 0 0 0 2px var(--srf-0), 0 0 0 4px var(--focus-color);
+  /* Native checkboxes, radios, ranges and progress bars take this instead of the browser blue. */
+  --control-accent: var(--accent-deep);
+  /* The fill a quiet control shows on hover. A wash of the ink, so it works on every surface. */
+  --hover-fill: rgba(14,15,12,.05);
+  /* Elevation. 1 is a resting card, 2 a popover or floating control, 3 a dialog. */
+  --elev-1: 0 1px 2px rgba(14,15,12,.05);
+  --elev-2: 0 6px 16px -8px rgba(14,15,12,.16), 0 1px 2px rgba(14,15,12,.06);
+  --elev-3: 0 20px 44px -20px rgba(14,15,12,.30), 0 2px 6px rgba(14,15,12,.07);
+  /* Native widgets (selects, scrollbars, date fields) draw for a light page here. */
+  color-scheme: light;
 
   /* V60 UX-0: FL round ring, lease dots, escrow bar and cluster map (planset v060 03 §2).
      Declared in BOTH register blocks: a var() in a custom property resolves where it is
@@ -97,7 +111,18 @@
   --on-highlight: #0e0f0c;
   --on-danger: #0e0f0c;        /* --danger is a light coral on dark (white was 3.2:1) */
 
-  --focus-ring: 0 0 0 3px rgba(142,204,9,.4);
+  /* 0.6.2 AR-L0-WP26, instrument values (see the charter block). The lime is 9.2 to 1 on the
+     field. Elevation on dark is a deeper drop plus a faint top highlight. The kit shadows end
+     in a light stone hairline, which is wrong here, so these name no kit shadow. */
+  --focus-color: var(--accent);
+  --focus-ring: 0 0 0 2px var(--srf-0), 0 0 0 4px var(--focus-color);
+  --control-accent: var(--accent);
+  --hover-fill: rgba(233,239,231,.07);
+  --elev-1: inset 0 1px 0 rgba(233,239,231,.05);
+  --elev-2: 0 8px 20px -10px rgba(0,0,0,.60), inset 0 1px 0 rgba(233,239,231,.06);
+  --elev-3: 0 22px 48px -18px rgba(0,0,0,.72), inset 0 1px 0 rgba(233,239,231,.07);
+  /* Native widgets draw for a dark page inside this register. */
+  color-scheme: dark;
 
   /* foundation.css design tokens, remapped to this register. foundation.css colours p, code,
      .t-body and friends with --fg-* (light-paper ink by default); without these, chat paragraphs
@@ -146,16 +171,51 @@
   --z-silver: #b9c6bd;
 }
 
+/* 0.6.2 AR-L0-WP26: app type roles (both registers). The kit scale in foundation.css is a
+   document scale (11 to 112 px); the app's screens need a short named set. Every size is 11 px
+   or more, and every weight is one the app ships a font file for (index.css), so nothing snaps
+   to a neighbouring weight. Checked by appTokens.test.ts. */
+:root {
+  --fs-micro: 11px;       /* the floor: timestamps, table heads   */
+  --fs-caption: 12px;     /* captions, small buttons, chips       */
+  --fs-body: 13px;        /* body and controls                    */
+  --fs-body-lg: 14px;     /* inputs, large buttons, reading text  */
+  --fs-title: 16px;       /* card and section titles              */
+  --fs-h3: 18px;
+  --fs-h2: 20px;
+  --fs-h1: 24px;          /* page title                           */
+  --fw-regular: 400;
+  --fw-medium: 500;
+  --fw-semibold: 600;
+  --measure: 68ch;        /* the longest comfortable line of text */
+}
+
+/* The sidebar is the deep evergreen in every register, so its focus ring is the lime. */
+#app-sidebar { --focus-color: var(--citrate-green); }
+
 /* ---------------------------------------------------------------------
    Base reset (page-level)
    -------------------------------------------------------------------- */
-html, body { margin: 0; padding: 0; height: 100%; background: #f4f1ea; }
+/* WP-064: the page itself never scrolls or rubber-bands past the app (each surface scrolls inside
+   the shell), and whatever edge might show is the surface colour, not a blank page. */
+html, body { margin: 0; padding: 0; height: 100%; overflow: hidden; overscroll-behavior: none; background: var(--srf-0); }
+/* The kit's page class asks for antialiased text and the site applies it; the app never used
+   that class, so the same fonts drew heavier here on macOS. */
+html { -webkit-font-smoothing: antialiased; -moz-osx-font-smoothing: grayscale; }
 * { box-sizing: border-box; }
 a { color: var(--accent-text, #5a8205); text-decoration: none; }
 a:hover { color: var(--accent-deep, #5a8205); text-decoration: underline; }
 button { font: inherit; }
 
-::selection { background: #ffbd10; color: #0e0f0c; }
+::selection { background: var(--citrate-yellow); color: var(--on-highlight); }
+
+/* Keyboard focus for everything focusable. :where() keeps this at zero specificity, so .btn,
+   .input and any rule or inline style that sets its own focus look still win. */
+:where(a, button, summary, select, [role="button"], [role="tab"], [role="switch"], [role="menuitem"], [tabindex]:not([tabindex="-1"])):focus-visible {
+  outline: 2px solid var(--focus-color);
+  outline-offset: 2px;
+}
+input[type="checkbox"], input[type="radio"], input[type="range"], progress { accent-color: var(--control-accent); }
 
 *::-webkit-scrollbar { width: 10px; height: 10px; }
 *::-webkit-scrollbar-thumb { background: var(--line-2); border-radius: 999px; border: 3px solid transparent; background-clip: content-box; }
@@ -169,7 +229,7 @@ button { font: inherit; }
   display: inline-flex; align-items: center; justify-content: center; gap: 8px;
   height: 34px; padding: 0 14px;
   border-radius: var(--r-1);
-  font-family: var(--font-sans); font-weight: 500; font-size: 13px;
+  font-family: var(--font-sans); font-weight: var(--fw-medium); font-size: var(--fs-body);
   white-space: nowrap; cursor: pointer; border: 1px solid transparent;
   /* rc.5 FIX 3: a bare .btn is legible in both registers. Without these the UA's
      buttonface/buttontext (light grey + black) applied, whatever the register. */
@@ -179,19 +239,24 @@ button { font: inherit; }
               border-color var(--dur-fast) var(--ease-standard),
               transform var(--dur-fast) var(--ease-standard);
 }
+/* A bare .btn (no variant) had no hover at all. The wash is a background image, so it lies over
+   whatever fill the button has (a floating pill with its own class keeps its opaque fill). Same
+   specificity as the variants' hover rules below, which come later, and whose background
+   shorthand clears the image, so they keep their own fills. */
+.btn:hover:where(:not([disabled])) { background-image: linear-gradient(var(--hover-fill), var(--hover-fill)); }
 .btn:active { transform: translateY(1px); }
 .btn:focus-visible { outline: none; box-shadow: var(--focus-ring); }
 .btn[disabled] { opacity: .45; cursor: not-allowed; }
 .btn-primary { background: var(--accent); color: var(--on-accent); border-color: var(--accent); }
 .btn-primary:hover { background: var(--accent-deep); color: var(--on-accent-deep); border-color: var(--accent-deep); }
 .btn-secondary { background: var(--tx-1); color: var(--srf-0); border-color: var(--tx-1); }
-.btn-secondary:hover { opacity: .88; }
+.btn-secondary:hover { background: var(--tx-1); opacity: .88; }
 .btn-ghost { background: transparent; color: var(--tx-1); border-color: var(--line-2); }
 .btn-ghost:hover { background: var(--srf-1); border-color: var(--tx-1); }
 .btn-danger { background: transparent; color: var(--danger); border-color: var(--danger); }
 .btn-danger:hover { background: var(--danger-bg); }
-.btn-sm { height: 28px; padding: 0 10px; font-size: 12px; }
-.btn-lg { height: 42px; padding: 0 18px; font-size: 14px; }
+.btn-sm { height: 28px; padding: 0 10px; font-size: var(--fs-caption); }
+.btn-lg { height: 42px; padding: 0 18px; font-size: var(--fs-body-lg); }
 /* 0.5.4: a compact square icon button. Its label is `aria-label`; `data-tip` shows the same text
    as a tooltip on hover and on keyboard focus (anchored to the button's left edge, so a button at
    the pane's edge is never clipped). */
@@ -209,12 +274,13 @@ button { font: inherit; }
 textarea.input { height: auto; resize: none; line-height: 1.45; display: block; box-sizing: border-box; }
 
 .input {
-  font-family: var(--font-sans); font-size: 14px;
+  font-family: var(--font-sans); font-size: var(--fs-body-lg);
   padding: 8px 12px; height: 36px;
   border: 1px solid var(--line-2); background: var(--srf-2); color: var(--tx-1);
   border-radius: var(--r-1); width: 100%; outline: none;
   transition: border-color var(--dur-fast) var(--ease-standard), box-shadow var(--dur-fast) var(--ease-standard);
 }
+.input:hover:where(:not(:focus)):where(:not([disabled])) { border-color: var(--tx-3); }
 .input:focus { border-color: var(--tx-1); box-shadow: var(--focus-ring); }
 .input::placeholder { color: var(--tx-3); }
 
@@ -227,7 +293,7 @@ textarea.input { height: auto; resize: none; line-height: 1.45; display: block; 
   font-family: var(--font-mono); font-size: 11px; font-weight: 500;
   letter-spacing: .14em; text-transform: uppercase; color: var(--tx-3);
 }
-.surface { background: var(--srf-2); border: 1px solid var(--line-1); border-radius: var(--r-2); }
+.surface { background: var(--srf-2); border: 1px solid var(--line-1); border-radius: var(--r-2); box-shadow: var(--elev-1); }
 .mono { font-family: var(--font-mono); font-feature-settings: "tnum","lnum"; }
 .tabular { font-variant-numeric: tabular-nums lining-nums; font-feature-settings: "tnum","lnum"; }
 

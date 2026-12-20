@@ -376,6 +376,9 @@ macro_rules! v60_commands_l0 {
             lanes::l0::membership_pq_mint::membership_pq_mint_submit,
             lanes::l0::membership_pq_mint::membership_pq_mint_cancel,
             lanes::l0::membership_pq_mint::membership_pq_mint_status,
+            // L0-WP29 (owner decision D4): the member's own membership standing, read from identity
+            // with the member's session, in plain words with the next step. A pure read.
+            lanes::l0::membership_standing::membership_standing,
             // PQ-SEND PS-1 (0.6.1): value sends and contract calls from the member PQAccount
             // (TOK1B refuses EOA value). Prepare signs nothing; submit signs only over an
             // approved co-signature.

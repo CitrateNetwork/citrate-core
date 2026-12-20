@@ -2,8 +2,20 @@
 // a local model turn (bounded Rust-side at AI_REQUEST_TIMEOUT = 300 s) and a catalog model
 // download (drives its own progress) were rejected in the UI while Rust kept working, so replies
 // were lost and a retry corrupted the download's .part file.
-import { describe, it, expect } from "vitest";
-import { deadlineFor, INVOKE_TIMEOUT_MS } from "./invoke";
+import { describe, it, expect, vi } from "vitest";
+import { readFileSync } from "node:fs";
+
+const { invokeMock } = vi.hoisted(() => ({ invokeMock: vi.fn() }));
+vi.mock("@tauri-apps/api/core", () => ({ invoke: invokeMock }));
+import {
+  AUTH_LOGOUT_DEADLINE_MS,
+  AUTH_LOGOUT_HTTP_CALLS,
+  AUTH_LOGOUT_VAULT_ALLOWANCE_MS,
+  deadlineFor,
+  invoke,
+  INVOKE_TIMEOUT_MS,
+  OIDC_HTTP_TIMEOUT_MS,
+} from "./invoke";
 
 describe("HUP-S0.2 invoke deadlines", () => {
   it("chat turns get a deadline ABOVE the Rust-side 300 s request bound", () => {
@@ -54,6 +66,118 @@ describe("HUP-S0.1b deadlines for the newly-async signing and stop commands", ()
   it("stop commands outlive their 10 s graceful-shutdown wait", () => {
     for (const c of ["node_stop", "memory_stop", "model_serve_stop", "agent_stop"]) {
       expect(deadlineFor(c)).toBeGreaterThan(10_000);
+    }
+  });
+});
+
+// AR-L0-WP29b: a sign-out revokes at the authority before it returns. Core bounds each HTTP call it
+// makes (kit oidc.rs OIDC_HTTP_TIMEOUT) and may first open the vault through the system keychain.
+// Under the 12 s backstop a slow authority made the app report a failed sign-out while core went on
+// and signed out. The deadline is derived from the kit's own bounds, read here from its source.
+describe("AR-L0-WP29b the sign-out deadline covers core's worst case", () => {
+  const KIT = readFileSync("kit/src/oidc.rs", "utf8");
+
+  /** The text of the kit function `name`, from its signature to its closing brace. */
+  function kitFn(name: string): string | null {
+    const start = KIT.indexOf("fn " + name + "(");
+    if (start < 0) return null;
+    let depth = 0;
+    for (let i = KIT.indexOf("{", start); i >= 0 && i < KIT.length; i++) {
+      if (KIT[i] === "{") depth++;
+      else if (KIT[i] === "}" && --depth === 0) return KIT.slice(start, i + 1);
+    }
+    return null;
+  }
+  const count = (text: string | null, needle: string) => (text ? text.split(needle).length - 1 : 0);
+
+  /** HTTP calls one sign-out can make: its own, those of the erase helper it calls when the kit
+   *  has one, and one discovery fetch per `self.discover()`. */
+  function kitSignOutHttpCalls(): number {
+    const bodies = [kitFn("logout"), kitFn("erase_sealed_session")];
+    const perDiscover = count(kitFn("discover"), "self.http.");
+    let calls = 0;
+    for (const b of bodies) calls += count(b, "self.http.") + count(b, "self.discover()") * perDiscover;
+    return calls;
+  }
+
+  it("the_http_bound_is_the_kits", () => {
+    const m = /const OIDC_HTTP_TIMEOUT: Duration = Duration::from_secs\((\d+)\);/.exec(KIT);
+    expect(m, "kit oidc.rs declares OIDC_HTTP_TIMEOUT in whole seconds").not.toBeNull();
+    expect(OIDC_HTTP_TIMEOUT_MS).toBe(Number(m![1]) * 1000);
+  });
+
+  it("the_call_count_is_the_kits", () => {
+    expect(kitFn("logout"), "kit oidc.rs has AuthManager::logout").not.toBeNull();
+    expect(count(kitFn("discover"), "self.http.")).toBeGreaterThan(0);
+    expect(kitSignOutHttpCalls()).toBe(AUTH_LOGOUT_HTTP_CALLS);
+  });
+
+  it("auth_logout_outlives_every_bounded_call_plus_the_vault_allowance", () => {
+    const network = kitSignOutHttpCalls() * OIDC_HTTP_TIMEOUT_MS;
+    expect(AUTH_LOGOUT_VAULT_ALLOWANCE_MS).toBeGreaterThanOrEqual(30_000);
+    expect(AUTH_LOGOUT_DEADLINE_MS).toBe(network + AUTH_LOGOUT_VAULT_ALLOWANCE_MS);
+    expect(deadlineFor("auth_logout")).toBe(AUTH_LOGOUT_DEADLINE_MS);
+    expect(deadlineFor("auth_logout")).toBeGreaterThan(network);
+    expect(deadlineFor("auth_logout")).toBeGreaterThan(INVOKE_TIMEOUT_MS);
+    // Bounded all the same: a sign-out that never answers must not hold the button busy for good.
+    expect(Number.isFinite(deadlineFor("auth_logout"))).toBe(true);
+  });
+});
+
+// 0.6.2 hotfix: every ACP agent turn past 12 s failed with `command "agent_session_prompt" timed
+// out after 12000ms` while core went on running it. The bounds below are read from core's source.
+describe("ACP session commands are not cut off before core's own bounds", () => {
+  const HOST = readFileSync("src-tauri/src/agent_runtime_ipc.rs", "utf8");
+  const ACP_CHAT = readFileSync("src-tauri/src/lanes/l1/acp_chat.rs", "utf8");
+  const secs = (field: string) => {
+    const m = new RegExp(`${field}: Duration::from_secs\\((\\d+)\\)`).exec(HOST);
+    expect(m, `agent_runtime_ipc.rs host_config sets ${field} in whole seconds`).not.toBeNull();
+    return Number(m![1]) * 1000;
+  };
+
+  it("an agent turn is never pre-empted: Stop, the agent's exit and close end it", () => {
+    expect(deadlineFor("agent_session_prompt")).toBe(Infinity);
+  });
+
+  it("the invoke of agent_session_prompt is still pending after 12 s", async () => {
+    vi.useFakeTimers();
+    try {
+      invokeMock.mockReset();
+      invokeMock.mockImplementation(() => new Promise((r) => setTimeout(() => r({ stopReason: "end_turn" }), 60_000)));
+      let settled: unknown = "pending";
+      const p = invoke("agent_session_prompt", { sessionId: "codex:s1", text: "a long task" }).then(
+        (v) => (settled = v),
+        (e: unknown) => (settled = e),
+      );
+      await vi.advanceTimersByTimeAsync(INVOKE_TIMEOUT_MS + 1_000);
+      expect(settled).toBe("pending");
+      await vi.advanceTimersByTimeAsync(60_000);
+      await p;
+      expect(settled).toEqual({ stopReason: "end_turn" });
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("starting an agent outlives the host's init timeout, and stays bounded", () => {
+    expect(deadlineFor("agent_session_new")).toBeGreaterThan(secs("init_timeout"));
+    expect(Number.isFinite(deadlineFor("agent_session_new"))).toBe(true);
+  });
+
+  it("the events long-poll outlives its Rust cap", () => {
+    const m = /pub const MAX_EVENTS_WAIT_MS: u64 = ([\d_]+);/.exec(ACP_CHAT);
+    expect(m, "acp_chat.rs declares MAX_EVENTS_WAIT_MS").not.toBeNull();
+    expect(deadlineFor("agent_session_events")).toBeGreaterThan(Number(m![1].replace(/_/g, "")));
+  });
+
+  it("Stop answers within the cancel grace, under the backstop", () => {
+    expect(secs("cancel_grace")).toBeLessThan(INVOKE_TIMEOUT_MS);
+    expect(deadlineFor("agent_session_cancel")).toBe(INVOKE_TIMEOUT_MS);
+  });
+
+  it("the Hermes daemon open and close outlive the 30 s loopback control bound", () => {
+    for (const c of ["hermes_session_open_unattended", "hermes_session_close"]) {
+      expect(deadlineFor(c)).toBeGreaterThan(30_000);
     }
   });
 });

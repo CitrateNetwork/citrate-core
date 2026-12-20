@@ -210,6 +210,13 @@ export interface ChatImageResult {
   host: string;
   costLine: string;
   usage: Record<string, unknown> | null;
+  /** L5-WP08n: the sealed copy in the media store (read with `media_intake_get`), absent when
+   *  none was kept. */
+  blobId?: string;
+  sha256?: string;
+  bytes?: number;
+  /** Why no sealed copy was kept (the image was still saved in the folder). */
+  keptError?: string;
 }
 
 /** L5-WP06: the frozen v1 capability record (Rust `lanes::l5::model_caps::ModelCapabilities`). */

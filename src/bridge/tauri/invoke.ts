@@ -46,11 +46,33 @@ const UNBOUNDED = new Set<string>([
   "media_intake_put", // L4-WP18: hashes a picked file of any size, seals a copy up to 512 MB
   "media_intake_get", // L4-WP18: opens a sealed blob of up to 512 MB
   "media_pick", // L4-WP18e: the OS file picker opened from Rust waits on the member
+  // L1-WP09: one ACP agent turn (Codex, goose, Hermes over ACP) answers at its stop reason, which a
+  // real task reaches in minutes. It is bounded by Stop (agent_session_cancel: session/cancel, then
+  // the agent's group is killed after the 5 s grace), by the agent's exit (the host ends the turn
+  // within ~1 s) and by agent_session_close. Under the 12 s backstop the chat said "could not
+  // answer" while the turn ran on, and the next send met "a turn is already running".
+  "agent_session_prompt",
 ]);
+
+/** The kit's bound on each HTTP call to the authority (kit oidc.rs `OIDC_HTTP_TIMEOUT`, 15 s). */
+export const OIDC_HTTP_TIMEOUT_MS = 15_000;
+/** HTTP calls one sign-out can make (kit oidc.rs `AuthManager::logout`): the discovery fetch that
+ *  names the revocation endpoint, then the revoke. */
+export const AUTH_LOGOUT_HTTP_CALLS = 2;
+/** What a sign-out may spend outside those calls: opening the vault (the system keychain can ask
+ *  the member first) and erasing the sealed session. Not bounded by the kit; a keychain prompt left
+ *  unanswered for longer than this still ends here as an `InvokeTimeout`. */
+export const AUTH_LOGOUT_VAULT_ALLOWANCE_MS = 60_000;
+/** AR-L0-WP29b: the deadline of `auth_logout`. Under the 12 s backstop a slow authority made the
+ *  app report a failed sign-out while core went on and signed out. invoke.test.ts reads the two
+ *  kit figures from kit/src/oidc.rs, so a change there fails the test until this follows. */
+export const AUTH_LOGOUT_DEADLINE_MS = AUTH_LOGOUT_HTTP_CALLS * OIDC_HTTP_TIMEOUT_MS + AUTH_LOGOUT_VAULT_ALLOWANCE_MS;
 
 /** HUP-S0.2 — commands that are long but BOUNDED Rust-side get a deadline just above that bound, so
  *  the Rust error (with its real cause) always arrives first and the UI never abandons a live turn. */
 const LONG: Record<string, number> = {
+  // AR-L0-WP29b: a sign-out revokes at the authority before it returns (see above).
+  auth_logout: AUTH_LOGOUT_DEADLINE_MS,
   // D-12 invites: each group-daemon call is bounded at 5 s Rust-side (plus a ≤ 3 s connect).
   // Create reads the group name; revoke and decline read the inbox, then answer each requester;
   // approve adds, then (after an error) reads the roster; requests and my-requests make one or
@@ -86,6 +108,16 @@ const LONG: Record<string, number> = {
   // HUP-S1.1c: session calls; events is a long-poll capped at 20 s Rust-side.
   hermes_session_open: 45_000,
   hermes_session_open_cloud: 45_000,
+  // The scheduled-daemon open and the close are the same loopback control calls (30 s bound).
+  hermes_session_open_unattended: 45_000,
+  hermes_session_close: 45_000,
+  // L1-WP09: starting an ACP agent blocks until it answers initialize and session/new, bounded
+  // Rust-side at host_config().init_timeout (90 s), after its worktree is placed. A first start
+  // (Codex: the bundled agent-node runs its entry script) can pass 12 s; a session that opens after
+  // the UI gave up is never closed.
+  agent_session_new: 120_000,
+  // L1-WP09: the ACP events long-poll is capped Rust-side at acp_chat::MAX_EVENTS_WAIT_MS (25 s).
+  agent_session_events: 30_000,
   // D-11 (P-8): two calls to Devin's API through the proxy (GET /self then POST /sessions; the
   // session then its messages), each bounded at provider_egress::CALL_TIMEOUT (600 s).
   delegation_approve: 1_230_000,
@@ -152,12 +184,18 @@ const LONG: Record<string, number> = {
   membership_pq_mint_prepare: 630_000, // STARK proof, then the same sponsor and bundler calls
   membership_pq_mint_submit: 90_000,
   membership_pq_mint_status: 20_000,
+  // L0-WP29: two identity reads (the member's session) and two chain reads, each bounded in Rust.
+  membership_standing: 45_000,
   // Join-8: the send half of sign_prepare + sign_send_prepared polls the same 60 s receipt budget.
   sign_send_prepared: 75_000,
   // Join-8: the activation read is bounded Rust-side by READ_BUDGET (30 s) plus one RPC (6 s).
   validator_activation_status: 45_000,
   // K4: three sequential eth_calls (BOND, REWARD, ROUNDS), each bounded by the RPC timeout.
   storage_pin_params: 25_000,
+  // MINT-062 follow-up: one identity call each, bounded Rust-side at OIDC_HTTP_TIMEOUT (15 s). The
+  // 12 s backstop would cut a slow registration off while it may still be recorded.
+  membership_stark_register: 20_000,
+  membership_stark_registration: 20_000,
   // HUP-S0.1b: supervised daemons get a ~10 s graceful shutdown before SIGKILL.
   node_stop: 20_000,
   // V60 SVC-1: a follower restart of an armed node (stop, then start) in the app or the service.

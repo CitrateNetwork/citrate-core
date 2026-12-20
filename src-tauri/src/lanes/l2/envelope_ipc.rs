@@ -27,8 +27,8 @@ use std::sync::{Arc, Mutex, OnceLock};
 
 use serde::Serialize;
 
-use super::envelope_faucet::{grant_envelope, revoke_envelope, FaucetLink};
-use super::hic::envelope::{validate_terms, EnvelopeTerms, GrantedRoot};
+use super::envelope_faucet::{grant_envelope_with_taint, revoke_envelope, FaucetLink};
+use super::hic::envelope::{validate_terms, EnvelopeTerms, GrantedRoot, TaintRule};
 use super::hic::envelope_store::{EnvelopeStore, StoredEnvelope};
 use super::hic::store::{valid_session_id, ChangeRecorder};
 
@@ -55,6 +55,19 @@ struct Pending {
     terms: EnvelopeTerms,
     session: Option<String>,
     confirm_by_ms: u64,
+    /// Set for an approved-plan envelope (0.6.3 AI-5): only the plan path takes this id, so no
+    /// plan envelope is ever granted without its plan record.
+    plan: Option<PlanBinding>,
+    /// The untrusted-content rule Core's mode code chose (#1889); `Strict` for every envelope
+    /// the webview's terms describe.
+    taint: TaintRule,
+}
+
+/// The plan a pending envelope was prepared for: its goal and the hash of its text.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct PlanBinding {
+    pub goal: String,
+    pub sha: String,
 }
 
 fn pending() -> &'static Mutex<Vec<Pending>> {
@@ -117,6 +130,95 @@ pub fn grant_prepare(
     model_daily_cap_micros: u64,
     now_ms: u64,
 ) -> Result<HicEnvelopeConfirmation, String> {
+    prepare(
+        envelopes,
+        terms,
+        session,
+        grants,
+        model_daily_cap_micros,
+        now_ms,
+        None,
+        TaintRule::Strict,
+    )
+}
+
+/// Step 1 for "Auto for safe actions" (0.6.3 AI-5, owner D2): the default envelope on the
+/// mode's terms. 0.6.4 (owner A1, 2026-12-18): under the safe-commands rule: a command Core read
+/// and checked runs outside Core's sandbox until the session reads untrusted content, then the
+/// local-undoable rule with commands only in the sandbox (#1889). Nothing is granted; the id is
+/// confirmed like any other envelope.
+pub(crate) fn grant_prepare_safe(
+    envelopes: &EnvelopeStore,
+    terms: &EnvelopeTerms,
+    grants: &[GrantedRoot],
+    now_ms: u64,
+) -> Result<HicEnvelopeConfirmation, String> {
+    prepare(
+        envelopes,
+        terms,
+        None,
+        grants,
+        0,
+        now_ms,
+        None,
+        TaintRule::SafeCommands,
+    )
+}
+
+/// Step 1 for "Allow for this session" (0.6.4): one session's envelope on the safe mode's terms
+/// in that session's folder, under the same rule as "Auto for safe actions" (the safe-commands
+/// rule, owner A1). Nothing is granted; the id is confirmed like any other.
+pub(crate) fn grant_prepare_safe_session(
+    envelopes: &EnvelopeStore,
+    terms: &EnvelopeTerms,
+    session: &str,
+    grants: &[GrantedRoot],
+    now_ms: u64,
+) -> Result<HicEnvelopeConfirmation, String> {
+    prepare(
+        envelopes,
+        terms,
+        Some(session),
+        grants,
+        0,
+        now_ms,
+        None,
+        TaintRule::SafeCommands,
+    )
+}
+
+/// Step 1 for an approved plan: the default envelope on the plan's terms, bound to the plan so
+/// that only [`take_plan`] can use the id. Nothing is granted.
+pub(crate) fn grant_prepare_plan(
+    envelopes: &EnvelopeStore,
+    terms: &EnvelopeTerms,
+    grants: &[GrantedRoot],
+    plan: PlanBinding,
+    now_ms: u64,
+) -> Result<HicEnvelopeConfirmation, String> {
+    prepare(
+        envelopes,
+        terms,
+        None,
+        grants,
+        0,
+        now_ms,
+        Some(plan),
+        TaintRule::Waived,
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+fn prepare(
+    envelopes: &EnvelopeStore,
+    terms: &EnvelopeTerms,
+    session: Option<&str>,
+    grants: &[GrantedRoot],
+    model_daily_cap_micros: u64,
+    now_ms: u64,
+    plan: Option<PlanBinding>,
+    taint: TaintRule,
+) -> Result<HicEnvelopeConfirmation, String> {
     if session.is_some_and(|s| !valid_session_id(s)) {
         return Err("not a valid session id".into());
     }
@@ -135,6 +237,8 @@ pub fn grant_prepare(
         terms: terms.clone(),
         session: session.map(str::to_string),
         confirm_by_ms,
+        plan,
+        taint,
     });
     Ok(HicEnvelopeConfirmation {
         id,
@@ -163,12 +267,19 @@ pub fn grant_confirm(
         at.map(|i| all.remove(i))
     }
     .ok_or("nothing to confirm: prepare the envelope again")?;
+    if p.plan.is_some() {
+        return Err(
+            "this is a plan's envelope: approve it on the plan screen, which records the plan with it"
+                .into(),
+        );
+    }
     if now_ms >= p.confirm_by_ms {
         return Err("the time to confirm has passed: prepare the envelope again".into());
     }
-    grant_envelope(
+    grant_envelope_with_taint(
         envelopes,
         &p.terms,
+        p.taint,
         p.session.as_deref(),
         grants,
         model_daily_cap_micros,
@@ -176,6 +287,29 @@ pub fn grant_confirm(
         rec,
         faucet,
     )
+}
+
+/// Step 2 for an approved plan: take `id` (used up here, valid or not) with its terms and its
+/// plan. Only an id prepared by [`grant_prepare_plan`] is taken.
+pub(crate) fn take_plan(
+    envelopes: &EnvelopeStore,
+    id: &str,
+    now_ms: u64,
+) -> Result<(EnvelopeTerms, PlanBinding), String> {
+    let file = envelopes.file();
+    let p = {
+        let mut all = pending().lock().unwrap_or_else(|e| e.into_inner());
+        let at = all.iter().position(|x| x.id == id && x.file == file);
+        at.map(|i| all.remove(i))
+    }
+    .ok_or("nothing to approve: check the plan again")?;
+    let Some(plan) = p.plan else {
+        return Err("this id is not a plan's: check the plan again".into());
+    };
+    if now_ms >= p.confirm_by_ms {
+        return Err("the time to approve has passed: check the plan again".into());
+    }
+    Ok((p.terms, plan))
 }
 
 /// Use up a confirm id without granting: an app adapter (the grants, the store, the faucet
@@ -229,7 +363,10 @@ pub(crate) fn store_for_app(app: &tauri::AppHandle) -> Result<EnvelopeStore, Str
 }
 
 /// The member's active folder grants now. An unreadable grants file grants nothing (fail closed).
-fn grants_for_app(app: &tauri::AppHandle, now_ms: u64) -> Result<Vec<GrantedRoot>, String> {
+pub(crate) fn grants_for_app(
+    app: &tauri::AppHandle,
+    now_ms: u64,
+) -> Result<Vec<GrantedRoot>, String> {
     match crate::agent_grants::GrantStore::for_app(app)?.load() {
         crate::agent_grants::Loaded::Ok(st) => {
             Ok(super::hic::envelope::active_roots(&st, now_ms / 1000))

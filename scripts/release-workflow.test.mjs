@@ -158,6 +158,33 @@ describe("release-windows.yml unsigned updater handoff", () => {
     }
     expect(windowsWf).not.toMatch(/actions: write/);
   });
+
+  // core #1764: the shared /MT llama build crashed every GGUF load (0xC0000409); only the static
+  // tiers ship, and the installed package must load a GGUF before a candidate passes (#1766).
+  it("ships only the static llama tiers and loads a GGUF from the installed package", () => {
+    const winJobs = jobs(windowsWf);
+    expect(winJobs.llama).toContain("build-llama-windows.ps1 -Src llama.cpp -Tier portable");
+    expect(winJobs.llama).toContain("build-llama-windows.ps1 -Src llama.cpp -Tier haswell");
+    expect(winJobs.llama).not.toMatch(/BUILD_SHARED_LIBS=ON|GGML_BACKEND_DL=ON/);
+    expect(winJobs.smoke).toContain("-LlamaLoadScript");
+    expect(winJobs.smoke).toContain("scripts/ci/windows-llama-load.ps1");
+    expect(winJobs.smoke).toMatch(/-LlamaModelSha256 [0-9a-f]{64}/);
+    const pushPaths = windowsWf.slice(windowsWf.indexOf("  push:\n"), windowsWf.indexOf("\npermissions:"));
+    for (const p of ["scripts/ci/windows-llama-load.ps1", "scripts/ci/build-llama-windows.ps1", "scripts/ci/windows-update-over.ps1"]) {
+      expect(pushPaths, p).toContain(`"${p}"`);
+    }
+  });
+
+  // core #777: the update job hands over the way tauri-plugin-updater 2.10.1 does on Windows.
+  it("updates the published 0.6.2 install in place with the updater's NSIS arguments", () => {
+    const update = jobs(windowsWf).update;
+    expect(update).toMatch(/OLD_SHA256: [0-9a-f]{64}/);
+    expect(update).toContain("sha256sum -c -");
+    expect(update).toContain("scripts/ci/windows-update-over.ps1");
+    expect(update).toMatch(/^ {4}permissions:\n {6}contents: read\n {6}actions: read$/m);
+    const script = fs.readFileSync(path.join(repo, "scripts", "ci", "windows-update-over.ps1"), "utf8");
+    expect(script).toContain("-ArgumentList '/P', '/R', '/UPDATE', '/ARGS'");
+  });
 });
 
 describe("release.yml jobs", () => {
@@ -425,6 +452,20 @@ describe("acceptance-linux-aarch64: packaged acceptance on this run's own Linux 
     expect(harness).toMatch(/rpc_probe "\$kind" fresh\n/);
     expect(harness).toMatch(/rpc_probe "\$kind" update\n/);
     expect(harness).toMatch(/"\$\{CONFINE\[@\]\}" python3 -I "\$HERE\/node-rpc-probe\.py"/);
+  });
+
+  // PG-1 (0.6.0 pre-go): the probe checks the genesis of release/network-cut.json, whichever
+  // network that is. The pass line named a retired network by hand ("the r1007 genesis") while the
+  // cut was already the 2026-12 genesis.
+  it("the rpc probe's pass line names the network cut's genesis, not a network by name", () => {
+    const harness = fs.readFileSync(path.join(repo, "scripts", "ci", "linux-native-acceptance.sh"), "utf8");
+    const at = harness.indexOf('pass "$kind rpc [$label]: ');
+    expect(at).toBeGreaterThan(0);
+    const line = harness.slice(at, harness.indexOf("\n", at));
+    expect(line).toContain("with chain 40204 and the genesis of release/network-cut.json (");
+    expect(line).not.toContain("r1007");
+    // The value it checked is the cut's: the probe gets --genesis "$K1L_WANT_GENESIS".
+    expect(harness).toContain('--genesis "$K1L_WANT_GENESIS"');
   });
 });
 

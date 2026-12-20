@@ -8,6 +8,11 @@
 //! cap needs a price for the model (the adapter's published price, or the member's own entry); a
 //! call to an unpriced model under a currency cap is refused rather than counted as free.
 //!
+//! **Images.** An image post has no token count to price, so each image is counted at
+//! [`IMAGE_ESTIMATE_MICROS`] against the daily and monthly currency caps before it is sent
+//! ([`GuardBook::admit_image`]), and that amount stays counted in the usage log. The provider bills
+//! the key its own price; the estimate is what the caps count.
+//!
 //! **Anomaly halt (P-7b).** A provider is paused (every call refused until the member resumes it)
 //! when it sees:
 //! - a **burst**: more than [`BURST_MAX_CALLS`] calls within [`BURST_WINDOW_MS`];
@@ -42,6 +47,11 @@ pub const MAX_TOKEN_CAP: u64 = 10_000_000_000;
 pub const MAX_MICROS_CAP: u64 = 10_000_000_000; // 10,000 USD
 /// The highest price per million tokens a member may enter (1,000 USD).
 pub const MAX_PRICE_MICROS_PER_MTOK: u64 = 1_000_000_000;
+
+/// What one image counts toward the daily and monthly currency caps (micro-USD): an estimate set
+/// at or above the list price of one image from the image models the app sends to (lead decision,
+/// 2026-12). The provider bills the key its own price.
+pub const IMAGE_ESTIMATE_MICROS: u64 = 250_000;
 
 pub const BURST_WINDOW_MS: u64 = 60_000;
 pub const BURST_MAX_CALLS: usize = 30;
@@ -280,6 +290,14 @@ pub enum Refusal {
         cap: u64,
     },
     PriceUnknown,
+    /// An image post would pass a currency cap, counting each image at [`IMAGE_ESTIMATE_MICROS`].
+    ImageCapExceeded {
+        which: &'static str,
+        used: u64,
+        images: u64,
+        call: u64,
+        cap: u64,
+    },
 }
 
 impl std::fmt::Display for Refusal {
@@ -309,6 +327,24 @@ impl std::fmt::Display for Refusal {
             }
             Refusal::PriceUnknown => f.write_str(
                 "a spending cap is set but this model has no price; enter its price in Settings or remove the spending cap",
+            ),
+            Refusal::ImageCapExceeded {
+                which,
+                used,
+                images,
+                call,
+                cap,
+            } => write!(
+                f,
+                "the {which} cap would be passed: {} used, {} counted at an estimated {} (the provider bills your key its own price), the cap is {}",
+                crate::escalation::fmt_usd(*used),
+                if *images == 1 {
+                    "this image is".to_string()
+                } else {
+                    format!("these {images} images are")
+                },
+                crate::escalation::fmt_usd(*call),
+                crate::escalation::fmt_usd(*cap)
             ),
         }
     }
@@ -408,18 +444,70 @@ impl GuardBook {
             .or(adapter)
     }
 
-    /// The pre-call check for a call core cannot price in tokens: a remote image, or a step of a
-    /// Cognition delegation (Devin bills its own usage units, which core cannot see beforehand).
-    /// The halt, the unknown-model check and the burst window apply; the token and currency caps
-    /// cannot, so they are not checked (an unknown cost is never counted as zero). The usage log
-    /// still records every such call.
+    /// The pre-call check for a call core cannot price at all: a step of a Cognition delegation
+    /// (Devin bills its own usage units, which core cannot see beforehand). The halt, the
+    /// unknown-model check and the burst window apply; the token and currency caps cannot, so they
+    /// are not checked (an unknown cost is never counted as zero). The usage log still records
+    /// every such call. An image post uses [`Self::admit_image`] instead.
     pub fn admit_unmetered(
         &mut self,
         plan: &CallPlan,
         adapter_models: &[String],
         now_ms: u64,
     ) -> Result<(), Refusal> {
-        if let Some(h) = self.get(&plan.provider).halt {
+        self.halt_and_model_check(plan, adapter_models, now_ms)?;
+        self.burst_check(&plan.provider, now_ms)?;
+        self.entry(&plan.provider).recent_calls.push_back(now_ms);
+        Ok(())
+    }
+
+    /// The pre-call check for an image post of `images` images: the halt, the unknown-model check
+    /// and the burst window, then the daily and monthly currency caps with each image counted at
+    /// [`IMAGE_ESTIMATE_MICROS`]. `today` / `month` are what the usage log holds for this provider.
+    /// Returns the amount this post counts toward the caps (the caller records it).
+    pub fn admit_image(
+        &mut self,
+        plan: &CallPlan,
+        adapter_models: &[String],
+        images: u64,
+        today: PeriodUse,
+        month: PeriodUse,
+        now_ms: u64,
+    ) -> Result<u64, Refusal> {
+        let caps = self.halt_and_model_check(plan, adapter_models, now_ms)?;
+        self.burst_check(&plan.provider, now_ms)?;
+        let images = images.max(1);
+        let call = IMAGE_ESTIMATE_MICROS.saturating_mul(images);
+        for (which, used, cap) in [
+            ("daily spend", today.micros, caps.daily_micros),
+            ("monthly spend", month.micros, caps.monthly_micros),
+        ] {
+            if let Some(cap) = cap {
+                if used.saturating_add(call) > cap {
+                    return Err(Refusal::ImageCapExceeded {
+                        which,
+                        used,
+                        images,
+                        call,
+                        cap,
+                    });
+                }
+            }
+        }
+        self.entry(&plan.provider).recent_calls.push_back(now_ms);
+        Ok(call)
+    }
+
+    /// Refuse while the provider is halted; halt (and refuse) on an unknown model. Returns the
+    /// provider's caps.
+    fn halt_and_model_check(
+        &mut self,
+        plan: &CallPlan,
+        adapter_models: &[String],
+        now_ms: u64,
+    ) -> Result<Caps, Refusal> {
+        let g = self.get(&plan.provider);
+        if let Some(h) = g.halt {
             return Err(Refusal::Halted(h));
         }
         if !self.model_known(&plan.provider, &plan.model, adapter_models) {
@@ -432,9 +520,7 @@ impl GuardBook {
             );
             return Err(Refusal::Halted(h));
         }
-        self.burst_check(&plan.provider, now_ms)?;
-        self.entry(&plan.provider).recent_calls.push_back(now_ms);
-        Ok(())
+        Ok(g.caps)
     }
 
     /// **The pre-call check.** Refuses (and halts, for an anomaly) before anything is sent.

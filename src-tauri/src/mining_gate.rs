@@ -10,7 +10,11 @@
 //! 3. this node's own chain (synced from its peers) has the SAME block hash as the public RPC at
 //!    a common height, so two sources agree on the branch, not just the height;
 //! 4. this node has at least [`MIN_PEERS`] peers;
-//! 5. at least [`MIN_OTHER_PRODUCERS`] producers other than this node sealed blocks recently.
+//! 5. at least [`MIN_OTHER_PRODUCERS`] producers other than this node sealed blocks recently;
+//! 6. the coinbase may produce at all: it is a member's bond with stake in the validator registry
+//!    or carrying the member's grant ([`crate::grant_status::may_produce`], #1892 hardening). This
+//!    is the app's own arming condition, read here so the app's arm and the background service's
+//!    tick, which both run this gate, decide alike.
 //!
 //! Every input is read from a real RPC (Rule 1); any read that fails holds production.
 
@@ -63,6 +67,8 @@ pub struct MiningEvidence {
     pub branch_check: Option<(u64, Option<String>, Option<String>)>,
     /// Miners of the sampled recent public blocks (empty when the reads failed).
     pub recent_miners: Vec<String>,
+    /// Whether the coinbase may produce ([`crate::grant_status::read_producer_eligibility`]).
+    pub producer_eligible: Option<bool>,
     /// Wall clock, unix seconds.
     pub now_secs: u64,
     /// L0-WP28a: this build has no producer path for the active network ([`network_hold`]).
@@ -94,6 +100,10 @@ pub enum MiningHold {
     TooFewProducers {
         others: usize,
     },
+    /// The coinbase has no validator bond or membership grant on chain.
+    NotAProducer,
+    /// Whether the coinbase may produce could not be read.
+    ProducerUnread,
 }
 
 impl std::fmt::Display for MiningHold {
@@ -127,6 +137,14 @@ impl std::fmt::Display for MiningHold {
             MiningHold::TooFewProducers { others } => write!(
                 f,
                 "Block production is off: {others} other producer(s) are live, at least {MIN_OTHER_PRODUCERS} are needed first."
+            ),
+            MiningHold::NotAProducer => write!(
+                f,
+                "Block production is off: this wallet has no validator bond or membership grant on chain."
+            ),
+            MiningHold::ProducerUnread => write!(
+                f,
+                "Block production is off: this wallet's validator bond and membership grant could not be read."
             ),
         }
     }
@@ -198,7 +216,11 @@ pub fn evaluate(ev: &MiningEvidence) -> Result<(), MiningHold> {
             others: others.len(),
         });
     }
-    Ok(())
+    match ev.producer_eligible {
+        Some(true) => Ok(()),
+        Some(false) => Err(MiningHold::NotAProducer),
+        None => Err(MiningHold::ProducerUnread),
+    }
 }
 
 /// The heights the producer count reads: `PRODUCER_SAMPLES` heights `PRODUCER_STEP` apart,
@@ -290,7 +312,21 @@ pub fn gather<L: RpcTransport, P: RpcTransport>(
         .into_iter()
         .filter_map(|h| block_ref(public, Some(h)).map(|b| b.miner))
         .collect();
+    // Data source (Rule 7): the public 40204 RPC, via grant_status::read_producer_eligibility.
+    ev.producer_eligible = ev.coinbase.as_deref().and_then(|c| {
+        let rpc = crate::rpc::RpcClient::with_transport(Borrowed(public));
+        crate::grant_status::read_producer_eligibility(&rpc, c).ok()
+    });
     ev
+}
+
+/// A borrowed transport, so [`gather`] can read through an `RpcClient` over its `public` RPC.
+struct Borrowed<'a, P>(&'a P);
+
+impl<P: RpcTransport> RpcTransport for Borrowed<'_, P> {
+    fn call(&self, body: Value) -> Result<Value, crate::rpc::RpcError> {
+        self.0.call(body)
+    }
 }
 
 /// Unix seconds now (0 if the clock is before 1970, which then reads as a stalled network).

@@ -5,6 +5,9 @@
 // the member's HIC-1 grant of an HIC-2 budget: one top-up per 24 hours, for their own wallet,
 // only when a deploy they started is short of gas. Core owns every decision and the request
 // itself; this file only reads state and calls core's commands. Nothing here signs anything.
+//
+// FAUCET-064: on a TOK1B network the classic faucet is retired (core `CLASSIC_FAUCET_RETIRED`):
+// core asks no faucet, `retired` is true, and the panels point to the Wallet's Daily SALT card.
 import { BRIDGE_MODE } from "../bridge/mode";
 import { invoke } from "../bridge/tauri/invoke";
 
@@ -22,7 +25,8 @@ export type FaucetGateState =
   | "no_pending_deploy"
   | "not_needed"
   | "waiting"
-  | "requested";
+  | "requested"
+  | "retired";
 
 export interface FaucetBudget {
   wallet: string;
@@ -52,6 +56,8 @@ export interface FaucetHealth {
 
 export interface FaucetStatus {
   enabled: boolean;
+  /** The classic faucet is retired on this network: core asks no faucet; `health.detail` says where SALT comes from. */
+  retired?: boolean;
   budget: FaucetBudget | null;
   wallet: string | null;
   walletError: string | null;

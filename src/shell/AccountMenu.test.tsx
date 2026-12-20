@@ -52,6 +52,10 @@ describe("AccountMenu", () => {
     const logout = m.host.querySelector<HTMLButtonElement>('[data-logout="app"]');
     expect(logout?.textContent).toBe("Log out");
     await act(async () => logout?.click());
+    // L3-WP08c: Log out asks first (it says what signing out removes); the member confirms.
+    expect(store.authLogout).not.toHaveBeenCalled();
+    const confirm = Array.from(m.host.querySelectorAll<HTMLButtonElement>('[role="dialog"] button')).find((b) => (b.textContent ?? "").trim() === "Log out and remove");
+    await act(async () => confirm?.click());
     expect(store.authLogout).toHaveBeenCalledTimes(1);
   });
 
@@ -88,5 +92,31 @@ describe("AccountMenu", () => {
   it("no_axe_violations_open", async () => {
     const { m } = await open();
     expect(await axeFindings(m.host)).toEqual([]);
+  });
+
+  // 0.6.4 (UX-DECLUTTER-064): the shell header hands the sync chip and the setup pill to the menu.
+  it("status_children_show_under_the_name_only_while_open", async () => {
+    const { AccountMenu } = await import("./AccountMenu");
+    const m = mount(
+      <AccountMenu store={store} s={s}>
+        <button type="button" data-testid="child-chip">
+          synced · 12
+        </button>
+      </AccountMenu>,
+    );
+    expect(m.host.querySelector('[data-testid="child-chip"]')).toBeNull();
+    act(() => m.host.querySelector<HTMLButtonElement>("button[aria-expanded]")?.click());
+    const status = m.host.querySelector('[data-testid="account-menu-status"]');
+    expect(status?.querySelector('[data-testid="child-chip"]')?.textContent).toBe("synced · 12");
+    // Under the name and email, above the high-control toggle.
+    const name = [...m.host.querySelectorAll("span")].find((e) => e.textContent === "Dana Okafor")!;
+    expect(name.compareDocumentPosition(status!) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    expect(status!.compareDocumentPosition(m.host.querySelector('[role="switch"]')!) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    expect(await axeFindings(m.host)).toEqual([]);
+  });
+
+  it("without_children_no_status_row", async () => {
+    const { m } = await open();
+    expect(m.host.querySelector('[data-testid="account-menu-status"]')).toBeNull();
   });
 });

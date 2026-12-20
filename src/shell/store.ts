@@ -37,11 +37,12 @@ import { type ChatAttachment } from "../agent/chatAttachments";
 import type { MediaAttachment } from "../components/mediaIntake";
 import { useSyncExternalStore } from "react";
 import { toFunctionSelector } from "viem";
-import { Activity, AppState, CerSpec, ChatMsg, ChatProposal, ChatRoundDraft, LogLine, Persona, PERSONAS, PERSIST_KEYS, RANK, STORAGE_KEY, loadState, makeHash, WalletReview } from "./state";
+import { Activity, AppState, CerSpec, ChatMsg, ChatProposal, ChatRoundDraft, LogLine, Persona, PERSONAS, PERSIST_KEYS, RANK, STORAGE_KEY, loadState, makeHash, storedHas, WalletReview } from "./state";
+import { applyFirstLaunchTerminal } from "./terminalFirstLaunch";
 import { NET_STAMP_FIELD, type NetRead } from "./netScope";
 import type { CeremonyView } from "../bridge/types";
 import { SignedTxExpired } from "../bridge/types";
-import { NO_MEMBER_ACCOUNT, approvePqCall, callStatusLine, callSummary, cancelPqCall, defaultPqCallIo, loadPqCallAccount, pqCallStatus, pqRouteOf, preparePqCall, saltFromWei, saltText, toPqCallError, unconfirmedLine, type PqCallAccount, type PqCallIo, type PqCallReady } from "../wallet/pqCall";
+import { NO_MEMBER_ACCOUNT, approvePqCall, callStatusLine, callSummary, reviewView, cancelPqCall, defaultPqCallIo, loadPqCallAccount, pqCallStatus, pqRouteOf, preparePqCall, saltFromWei, saltText, toPqCallError, unconfirmedLine, type CallOrigin, type PqCallAccount, type PqCallIo, type PqCallReady } from "../wallet/pqCall";
 import { PQ_HOLD_LONGEST_MS, holdHere, holdInScope } from "../wallet/pqHold";
 import { recordUiError } from "./errorRing";
 import { agentEffectKey, broadcastFailure } from "./broadcastOutcome";
@@ -69,11 +70,13 @@ import { type ModelChoice } from "../agent/modelRouter";
 import { formatMemoryHits } from "../agent/knowledgeSearch";
 import { escalationOffered, withEscalationTool } from "../agent/escalation";
 import { cognitionConnected, delegationOffered, withDelegationTools } from "../agent/cognition";
+import { codexTaskOffered, withCodexTaskTool } from "../agent/codexTask";
 import { validateNewSkill, runPrompt, migrateLegacyUserSkills } from "../agent/userSkills";
 import { actionableWorkflowError, hostOs, isToolchainRefusal } from "../agent/toolchainGuidance";
 import { type DeployEvidence, type DeployLedger, type TurnToolOutput } from "../agent/deployClaims";
 import { personaChoice, sidecarLoopNeeded, verifierChip, workflowRefusal, workflowSummary } from "../agent/trackWorkflows";
-import { browserSpeech, speakReply, type SpeechEngine } from "../agent/speech";
+import { speakReply, type SpeechEngine } from "../agent/speech";
+import { appVoiceOut } from "../voice/voiceOut";
 import type { Brief, GrantStatus, GroupRole, HermesPersona, SessionPersonaChoice, ShellPendingView, McpPendingView } from "../bridge/domains";
 import { bindSimHost, bridge } from "../bridge";
 import { sidecarAlertText } from "./sidecarAlert";
@@ -714,6 +717,9 @@ export class Store {
   // FIX 1b: when the last focus/visibility re-check ran (throttle).
   private lastFocusRecheckAt = Number.NEGATIVE_INFINITY;
   provider: ChatProvider | null = null;
+  /** 0.6.2 (A-04): the last provider choice put chat on the member's cloud model through core's
+   *  proxy. An agent session opened beside the main chat uses the same route. */
+  chatCloudRoute = false;
   /** #756 review: what the current Hermes provider's session was opened with (null = the provider
    *  is not a Hermes one). A held message reuses that provider while this is unchanged. */
   private sidecarKey: string | null = null;
@@ -912,6 +918,8 @@ export class Store {
       readSignerHealth: (...a: Parameters<Store["readSignerHealth"]>) => self.readSignerHealth(...a),
       updateGrantDelayed: (...a: Parameters<Store["updateGrantDelayed"]>) => self.updateGrantDelayed(...a),
     });
+    // L0-WP10y: read before anything saves, so a first launch is told apart from a stored choice.
+    this.terminalFirstLaunchPending = !storedHas("hermesTerminal");
     this.state = loadState();
     this.snap = this.state;
     this.provider = createDemoProvider(() => this.snapshot());
@@ -1386,6 +1394,7 @@ export class Store {
       // D-11 (ADR P-5): the cloud model the member chose for Hermes, through the core proxy. Never
       // under Local model only (core refuses it there too); it needs the sidecar loop.
       const cloudChoice = cloudModelFor(preferred, route, this.state.hermesSidecarLoop, BRIDGE_MODE);
+      this.chatCloudRoute = !!cloudChoice;
       // L1-WP09 (seam): chat over ACP first, when the ACP_CHAT flag is on and core lists the
       // member's harness as runnable (src/shell/actions/l1/acpChat.ts). Null keeps the order below
       // unchanged: the HTTP sidecar loop, then the existing fallbacks.
@@ -1436,7 +1445,15 @@ export class Store {
         // HUP-S1.1 (US-1.1 AC3): the session is saved so a reloaded view picks it back up. Only the
         // first sidecar provider of this app load does that; a later rebuild (persona or provider
         // change) means a fresh session, so the saved one is let go.
-        const sessionTools = withDelegationTools(withEscalationTool(annotatedAgentTools(), escalationReady), delegationReady);
+        // 0.6.3 (HERMES-CODEX): codex_task only while core lists Codex as ready; a failed read offers none.
+        const codexReady = flag("ACP_CHAT") && (await (async () => {
+          try {
+            return codexTaskOffered(await bridge.acp.runtimesList(), true);
+          } catch {
+            return false;
+          }
+        })());
+        const sessionTools = withCodexTaskTool(withDelegationTools(withEscalationTool(annotatedAgentTools(), escalationReady), delegationReady), codexReady);
         const sidecarKey = JSON.stringify({ cloud: cloudChoice, cloudName, persona: this.sidecarPersonaChoice(), tools: sessionTools });
         if (opts.keepSession && this.provider && this.sidecarKey === sidecarKey) {
           this.reflectProvider();
@@ -2399,7 +2416,7 @@ export class Store {
 
   /** Open the wallet review for a prepared member-account call (HIC-1); nothing is signed. */
   private openPqReview(kind: WalletReview["kind"], label: string, ready: PqCallReady): void {
-    this.openWalletReview(kind, label, ready.ceremony, callSummary(ready, label).join(" "));
+    this.openWalletReview(kind, label, reviewView(ready), callSummary(ready, label).join(" "));
     if (this.state.walletReview) this.setState({ walletReview: { ...this.state.walletReview, pq: ready } });
   }
 
@@ -3423,7 +3440,7 @@ export class Store {
   /** HUP-S3.7 — speak a finished answer with the persona's voice when reading aloud is on. */
   private readAloud(text: string): void {
     if (!this.state.hermesReadAloud) return;
-    if (!this.speech) this.speech = browserSpeech();
+    if (!this.speech) this.speech = appVoiceOut();
     speakReply(this.speech, text, this.state.hermesPersona?.tts_voice ?? null);
   }
 
@@ -3572,9 +3589,22 @@ export class Store {
     }
   }
 
+  /** L0-WP10y: the saved state held no terminal choice when this Store started, and the
+   *  first-launch default (L1-WP21 part b2) has not been applied yet. Cleared after the first try. */
+  private terminalFirstLaunchPending: boolean;
+
   /** Launch: core spawns Hermes from its own copy of the setting, so send it the member's choice
    *  (what Settings shows is what applies). Quiet: nothing to report when they already agree. */
   private async syncHermesTerminal(): Promise<void> {
+    // L1-WP21 part b2: on a new install's first launch with the workspace grant, the switch starts
+    // on before it is first sent (once per Store; a later start keeps the member's choice).
+    if (this.terminalFirstLaunchPending) {
+      this.terminalFirstLaunchPending = false;
+      await applyFirstLaunchTerminal(
+        () => bridge.acp.workspaceStatus(),
+        (on) => this.setState({ hermesTerminal: on }),
+      );
+    }
     try {
       const st = await withHermesStart(async (snapshot) => {
         const r = await syncTerminalAccess(this.terminalIo(), this.state.hermesTerminal);
@@ -4538,7 +4568,7 @@ export class Store {
    * and approves or rejects it. Nothing signs here (Rule 3). A refusal (the estimate failed, no
    * wallet) is thrown back to the reader as the honest reason; no review opens.
    */
-  async proposeContractCall(input: { address: string; calldata: string; valueWei: string; label: string }): Promise<{ proposed: true }> {
+  async proposeContractCall(input: { address: string; calldata: string; valueWei: string; label: string; origin?: CallOrigin }): Promise<{ proposed: true }> {
     if (this.state.walletReview) throw new Error("another approval is already waiting in the main window; finish it first");
     // FL G-SEC PAY-15: one proposal at a time. A second call while core is still opening the
     // first ceremony (before walletReview is set) is refused, so a double press signs nothing twice.
@@ -4553,7 +4583,7 @@ export class Store {
 
   private contractCallInFlight = false;
 
-  private async proposeContractCallOnce(input: { address: string; calldata: string; valueWei: string; label: string }): Promise<{ proposed: true }> {
+  private async proposeContractCallOnce(input: { address: string; calldata: string; valueWei: string; label: string; origin?: CallOrigin }): Promise<{ proposed: true }> {
     // The label becomes the review's title, so the main window checks it against the calldata
     // instead of trusting the pop-out: its selector must equal the call's first 4 bytes.
     let selector = "";
@@ -4573,7 +4603,7 @@ export class Store {
       // LASTWORK F-11: an earlier call with no known outcome holds this one back.
       const held = await this.pqEarlierBlocks(route.io);
       if (held) throw new Error(held);
-      const ready = await preparePqCall(route.io, input.address, input.valueWei || "0", input.calldata);
+      const ready = await preparePqCall(route.io, input.address, input.valueWei || "0", input.calldata, input.origin);
       this.openPqReview("contract-call", "Contract call · " + input.label, ready);
       return { proposed: true };
     }

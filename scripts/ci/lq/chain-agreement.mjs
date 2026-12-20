@@ -13,7 +13,8 @@
 // via scripts/component-pins.mjs digest) and release/network-cut.json (consensus fingerprint).
 //
 //   node scripts/ci/lq/chain-agreement.mjs plan --root <dir> --arch x86_64|aarch64 --reference <base profiles.json>
-//       refuses a head whose reference rpcUrl, bootnodes or active profile differ from the base branch's,
+//       refuses a head whose reference rpcUrl, bootnodes, active profile, genesisProfile or that genesis
+//       profile's nodeGenesisProfiles compiledActivations differ from the base branch's,
 //       or whose node.rs launch constants are not shaped like the app's, then prints asset=, sha256=, rev=, fingerprint= lines (shape-checked) for $GITHUB_OUTPUT
 //   node scripts/ci/lq/chain-agreement.mjs wrong-genesis --root <dir> --profiles <file> [--name <p>] --out <dir>
 //       writes wrong-profile.json and wrong-book.json (the profile with its genesis flipped)
@@ -149,6 +150,16 @@ export function checkReference(head, trusted) {
   const norm = (b) => (Array.isArray(b) ? b.map(String) : []).sort();
   const hb = norm(p.bootnodes), tb = norm(t.bootnodes);
   if (!tb.length || hb.length !== tb.length || hb.some((b, i) => b !== tb[i])) refuse(`the head's ${name} bootnodes differ from the base branch's: change them in their own PR`);
+  // L0-WP01y (LQ-FU round 5): the base's cold-sync.py reads the head's genesisProfile and its
+  // nodeGenesisProfiles entry to decide where the node's validator activations come from (compiled
+  // into the genesis, or a ValidatorRegistry from the book). Both are the base branch's here.
+  const gp = t.genesisProfile;
+  if (typeof gp !== "string" || !gp) refuse(`the base branch's ${name} has no genesisProfile (fail closed)`);
+  if (p.genesisProfile !== gp) refuse(`the head's ${name} genesisProfile ${String(p.genesisProfile)} is not the base branch's ${gp}: change it in its own PR`);
+  const base = trusted.nodeGenesisProfiles?.[gp]?.compiledActivations;
+  if (typeof base !== "boolean") refuse(`the base branch's nodeGenesisProfiles.${gp}.compiledActivations is not true or false (fail closed)`);
+  const own = head.nodeGenesisProfiles?.[gp]?.compiledActivations;
+  if (own !== base) refuse(`the head's nodeGenesisProfiles.${gp}.compiledActivations ${String(own)} is not the base branch's ${base}: change it in its own PR`);
 }
 
 /** The same profile and address book with another genesis (last hex digit flipped). */

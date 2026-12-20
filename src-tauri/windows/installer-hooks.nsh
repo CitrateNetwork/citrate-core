@@ -11,8 +11,10 @@
 ;      runs it again right after this hook as a no-op), so the old app's supervisors cannot start
 ;      a sidecar again while we stop them.
 ;   2. stop-own-sidecars.ps1 stops only processes whose executable path is exactly
-;      $INSTDIR\<sidecar>.exe for the sidecars below: never by bare name, never by prefix, never
-;      a process from another location. Graceful step first, then terminate.
+;      $INSTDIR\<sidecar>.exe for the sidecars below, or whose executable sits directly in
+;      $INSTDIR\<folder> for the sidecar folders below (the llama-server CPU tiers in llama\):
+;      never by bare name, never by prefix, never a process from another location. Graceful step
+;      first, then terminate.
 ; A non-zero result is logged and the install continues; a file that is still locked then gets
 ; NSIS's own retry prompt.
 ;
@@ -36,6 +38,13 @@
 ; tauri.bundle-windows.conf.json. A unit test (src-tauri/src/windows_installer_hook_tests.rs)
 ; keeps the two lists equal.
 !define CITRATE_SIDECARS "citrate,node-agent,mem-mcp,llama-server,ipfs,comms-member-daemon,cluster-daemon,hermes"
+
+; Folders of this installation whose executables the app runs: bundle.resources folders (llama/*:
+; llama-server.exe and llama-server-haswell.exe, one per CPU tier, core #1764). 0.6.3 runs
+; llama\llama-server-haswell.exe on most CPUs; with only the names above stopped, an update in
+; place from 0.6.3 found it still running and the installer did not finish (release-windows run
+; 50509669040). The same unit test keeps each folder a non-recursive resources entry.
+!define CITRATE_SIDECAR_DIRS "llama"
 
 ; Outer bound for the whole stop step, PowerShell start-up included: 60 s. The script's own
 ; worst case is about 10 s (5 s graceful wait + 5 s after terminate) plus the process-list reads,
@@ -77,7 +86,7 @@
   File "/oname=$PLUGINSDIR\citrate-stop-own-sidecars.ps1" "${CITRATE_STOP_SCRIPT_SRC}"
   Delete "$PLUGINSDIR\citrate-stop-own-sidecars.log"
   DetailPrint "Stopping this installation's own background services in $INSTDIR"
-  StrCpy $1 '"$SYSDIR\WindowsPowerShell\v1.0\powershell.exe" -NoLogo -NoProfile -NonInteractive -ExecutionPolicy Bypass -File "$PLUGINSDIR\citrate-stop-own-sidecars.ps1" -InstallDir "$INSTDIR" -Names "${CITRATE_SIDECARS}" -LogPath "$PLUGINSDIR\citrate-stop-own-sidecars.log"'
+  StrCpy $1 '"$SYSDIR\WindowsPowerShell\v1.0\powershell.exe" -NoLogo -NoProfile -NonInteractive -ExecutionPolicy Bypass -File "$PLUGINSDIR\citrate-stop-own-sidecars.ps1" -InstallDir "$INSTDIR" -Names "${CITRATE_SIDECARS}" -Dirs "${CITRATE_SIDECAR_DIRS}" -LogPath "$PLUGINSDIR\citrate-stop-own-sidecars.log"'
   ; $8 = the result: the script's exit code, "timeout", or "error" (PowerShell did not start).
   StrCpy $8 "error"
   ; $9 = a job object for the PowerShell this step starts ("0" when one could not be made).

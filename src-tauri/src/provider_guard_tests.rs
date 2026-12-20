@@ -396,3 +396,130 @@ fn installed_kr() -> Arc<MemKeyring> {
     crate::provider_usage_log::fresh_install_anchor(kr.as_ref()).unwrap();
     kr
 }
+
+// Hardening: spend caps for image requests. An image post is checked against the daily and
+// monthly currency caps, each image counted at its estimate.
+
+fn image_plan(model: &str) -> CallPlan {
+    CallPlan {
+        provider: "openai".into(),
+        model: model.into(),
+        reserve_in: 0,
+        reserve_out: 0,
+        price: None,
+    }
+}
+
+#[test]
+fn an_image_is_counted_at_its_estimate_against_the_daily_spend_cap() {
+    assert_eq!(IMAGE_ESTIMATE_MICROS, 250_000, "a change to the estimate is a lead decision");
+    let mut g = GuardBook::default();
+    let p = image_plan("gpt-known");
+    // The default $5 daily cap: fits exactly, then one micro-USD over.
+    let fits = 5_000_000 - IMAGE_ESTIMATE_MICROS;
+    assert_eq!(g.admit_image(&p, &known(), 1, used(0, fits), used(0, fits), T0), Ok(IMAGE_ESTIMATE_MICROS));
+    let r = g.admit_image(&p, &known(), 1, used(0, fits + 1), used(0, fits + 1), T0);
+    assert_eq!(
+        r,
+        Err(Refusal::ImageCapExceeded {
+            which: "daily spend",
+            used: fits + 1,
+            images: 1,
+            call: IMAGE_ESTIMATE_MICROS,
+            cap: 5_000_000,
+        })
+    );
+}
+
+#[test]
+fn an_image_is_counted_at_its_estimate_against_the_monthly_spend_cap() {
+    let mut g = GuardBook::default();
+    let p = image_plan("gpt-known");
+    let fits = 50_000_000 - IMAGE_ESTIMATE_MICROS;
+    assert!(g.admit_image(&p, &known(), 1, used(0, 0), used(0, fits), T0).is_ok());
+    let r = g.admit_image(&p, &known(), 1, used(0, 0), used(0, fits + 1), T0);
+    assert!(
+        matches!(r, Err(Refusal::ImageCapExceeded { which: "monthly spend", cap: 50_000_000, .. })),
+        "{r:?}"
+    );
+}
+
+#[test]
+fn every_image_of_a_post_is_counted_and_a_huge_count_is_refused() {
+    let mut g = GuardBook::default();
+    let p = image_plan("gpt-known");
+    assert_eq!(g.admit_image(&p, &known(), 3, used(0, 0), used(0, 0), T0), Ok(3 * IMAGE_ESTIMATE_MICROS));
+    // No count is one image, never zero.
+    assert_eq!(g.admit_image(&p, &known(), 0, used(0, 0), used(0, 0), T0), Ok(IMAGE_ESTIMATE_MICROS));
+    // 21 images ($5.25) pass the $5 day on their own.
+    let r = g.admit_image(&p, &known(), 21, used(0, 0), used(0, 0), T0);
+    assert!(matches!(r, Err(Refusal::ImageCapExceeded { images: 21, .. })), "{r:?}");
+    let r = g.admit_image(&p, &known(), u64::MAX, used(0, 0), used(0, 0), T0);
+    assert!(matches!(r, Err(Refusal::ImageCapExceeded { call: u64::MAX, .. })), "{r:?}");
+}
+
+#[test]
+fn without_spend_caps_an_image_is_admitted_and_still_counted() {
+    let mut g = GuardBook::default();
+    g.set_caps(
+        "openai",
+        Caps {
+            daily_tokens: Some(1),
+            monthly_tokens: Some(1),
+            daily_micros: None,
+            monthly_micros: None,
+        },
+    )
+    .unwrap();
+    let p = image_plan("gpt-known");
+    // Token caps do not apply to an image (it reserves no tokens); no spend cap is set.
+    let r = g.admit_image(&p, &known(), 1, used(5, u64::MAX), used(5, u64::MAX), T0);
+    assert_eq!(r, Ok(IMAGE_ESTIMATE_MICROS));
+}
+
+#[test]
+fn an_image_refusal_names_the_cap_and_says_the_cost_is_an_estimate() {
+    let one = Refusal::ImageCapExceeded {
+        which: "daily spend",
+        used: 4_900_000,
+        images: 1,
+        call: 250_000,
+        cap: 5_000_000,
+    };
+    assert_eq!(
+        one.to_string(),
+        "the daily spend cap would be passed: $4.90 used, this image is counted at an estimated $0.25 (the provider bills your key its own price), the cap is $5.00"
+    );
+    let two = Refusal::ImageCapExceeded {
+        which: "monthly spend",
+        used: 49_600_000,
+        images: 2,
+        call: 500_000,
+        cap: 50_000_000,
+    };
+    assert_eq!(
+        two.to_string(),
+        "the monthly spend cap would be passed: $49.60 used, these 2 images are counted at an estimated $0.50 (the provider bills your key its own price), the cap is $50.00"
+    );
+}
+
+#[test]
+fn an_image_post_keeps_the_halt_unknown_model_and_burst_checks() {
+    let mut g = GuardBook::default();
+    let p = image_plan("gpt-known");
+    // An unknown model halts the provider.
+    let r = g.admit_image(&image_plan("img-surprise"), &known(), 1, used(0, 0), used(0, 0), T0);
+    assert!(matches!(r, Err(Refusal::Halted(Halt { reason: HaltReason::UnknownModel { .. }, .. }))), "{r:?}");
+    assert!(matches!(g.admit_image(&p, &known(), 1, used(0, 0), used(0, 0), T0), Err(Refusal::Halted(_))));
+    g.member_resume("openai").unwrap();
+    // Each admitted image post counts toward the burst window; a refused one does not.
+    let over = used(0, 5_000_000);
+    for _ in 0..BURST_MAX_CALLS {
+        assert!(g.admit_image(&p, &known(), 1, over, over, T0).is_err());
+    }
+    for i in 0..BURST_MAX_CALLS {
+        assert!(g.admit_image(&p, &known(), 1, used(0, 0), used(0, 0), T0 + i as u64).is_ok());
+    }
+    let r = g.admit_image(&p, &known(), 1, used(0, 0), used(0, 0), T0 + 100);
+    assert!(matches!(r, Err(Refusal::Halted(Halt { reason: HaltReason::Burst { .. }, .. }))), "{r:?}");
+}

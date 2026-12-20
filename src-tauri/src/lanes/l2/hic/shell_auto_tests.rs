@@ -69,6 +69,7 @@ fn envelope() -> Envelope {
         model_spend_micro_usd: 0,
         model_spent_micro_usd: 0,
         faucet: false,
+        taint: crate::lanes::l2::hic::envelope::TaintRule::Strict,
     }
 }
 

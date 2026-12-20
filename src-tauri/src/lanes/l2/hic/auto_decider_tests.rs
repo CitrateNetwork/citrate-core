@@ -284,3 +284,42 @@ fn the_record_names_a_windows_program_by_its_basename() {
     );
     assert!(!r.summary.contains("Users\\m"), "{}", r.summary);
 }
+
+// --- 0.6.3 AI-7 review: Core reads the whole argv for a "builds, tests and local git" profile. ---
+
+#[test]
+fn build_test_or_local_git_reads_the_whole_argv() {
+    let v = |s: &str| s.split_whitespace().map(String::from).collect::<Vec<_>>();
+    for yes in [
+        "cargo test",
+        "/usr/bin/cargo build --release",
+        "npm test",
+        "pnpm run build",
+        "go vet ./...",
+        "forge test",
+        "make",
+        "pytest -q",
+        "git status",
+        "git commit -m fix",
+    ] {
+        assert!(build_test_or_local_git(&v(yes)), "{yes}");
+    }
+    for no in [
+        "",
+        "bash -c make",
+        "sh build.sh",
+        "python3 setup.py",
+        "cargo install x",
+        "cargo run",
+        "npm install",
+        "npm run deploy",
+        "git push",
+        "git status push",
+        "git fetch",
+        "git -c core.sshCommand=x status",
+        "curl https://x",
+        "forge script Deploy",
+    ] {
+        assert!(!build_test_or_local_git(&v(no)), "{no}");
+    }
+}
