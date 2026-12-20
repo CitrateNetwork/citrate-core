@@ -43,6 +43,7 @@ function facts(over: Partial<ProgressFacts> = {}): ProgressFacts {
     s3: "idle",
     checkoutOpenedAt: null,
     checkoutOpen: true,
+    order: null,
     bond: { kind: "no-account" },
     tokenHook: null,
     enrollHook: null,
@@ -139,6 +140,27 @@ describe("paid is claimed only from chain truth", () => {
 
   it("an unread checkout state still offers checkout (core-membership's own gate decides)", () => {
     expect(at(facts({ checkoutOpen: null }), "paid")).toMatchObject({ state: "action", action: "checkout" });
+  });
+
+  it("core-membership's order says paid right after payment, before any bond (core-membership#104)", () => {
+    const order = (orderState: string, issuanceState: string | null = null) => ({ kind: "order" as const, orderState, issuanceState, detail: null });
+    for (const state of ["paid", "granting", "granted", "active", "renewed"]) {
+      const st = at(facts({ order: order(state, "waiting_for_kyc") }), "paid");
+      expect(st.state, state).toBe("done");
+      expect(st.text).toBe("Paid. Verify your ID to start producing and earning.");
+    }
+    expect(at(facts({ order: order("paid"), s2: "verified" }), "paid").text).toBe("Your membership is paid.");
+    // Even while checkout is closed now, a paid order is paid.
+    expect(at(facts({ order: order("active"), checkoutOpen: false }), "paid").state).toBe("done");
+  });
+
+  it("a lapsed order offers renewal; no order, an unread order or a draft fall back to the other sources", () => {
+    const lapsed = at(facts({ order: { kind: "order", orderState: "lapsed", issuanceState: null, detail: null } }), "paid");
+    expect(lapsed).toMatchObject({ state: "action", action: "checkout" });
+    expect(lapsed.text).toContain("lapsed");
+    expect(at(facts({ order: { kind: "none", orderState: null, issuanceState: null, detail: null } }), "paid")).toMatchObject({ state: "action", action: "checkout" });
+    expect(at(facts({ order: { kind: "order", orderState: "draft", issuanceState: null, detail: null } }), "paid").state).toBe("action");
+    expect(at(facts({ order: null, s3: "paying", checkoutOpenedAt: 1 }), "paid").state).toBe("running");
   });
 });
 

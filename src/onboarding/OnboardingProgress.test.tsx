@@ -47,7 +47,7 @@ function fakeStore() {
   return { store, calls, st };
 }
 
-const READS: ProgressReads = { standing: null, bond: { kind: "no-account" }, checkoutOpen: true, tokenHook: null, enrollHook: null };
+const READS: ProgressReads = { standing: null, bond: { kind: "no-account" }, checkoutOpen: true, order: null, tokenHook: null, enrollHook: null };
 
 function io(reads: Partial<ProgressReads> = {}): ProgressIo & { runs: string[]; reads: number } {
   const o = {

@@ -6,12 +6,12 @@
 //   -> producing.
 // Each step's state comes from its own data source, never a placeholder (Rule 1, Rule 7):
 //   - signed in:     identity /userinfo, folded into AppState (`signedIn`);
-//   - paid:          what this device can see of the order: the node bond (only a paid
-//                    membership is bonded), S3 settled (the same chain read), a checkout this app
-//                    opened (`membershipCheckoutAt` / `s3: "paying"`), and core-membership's public
-//                    health `checkout` field (open / closed). Core cannot read the order itself:
-//                    core-membership's `/api/orders/current` accepts only its own client's tokens
-//                    (grantDelay.ts), so "paid" is never claimed from the checkout alone;
+//   - paid:          the member's order from core-membership (`membership_order_current`,
+//                    core-membership#104: paid / granting / granted / active / renewed), the node
+//                    bond (only a paid membership is bonded), S3 settled (the same chain read), a
+//                    checkout this app opened (`membershipCheckoutAt` / `s3: "paying"`), and
+//                    core-membership's public health `checkout` field (open / closed). "Paid" is
+//                    never claimed from the checkout alone;
 //   - ID verified:   identity `/membership/standing` (`kyc`), else the `/userinfo` kyc_status
 //                    folded into `s2`. Optional (owner decision 2026-12-20): "Later" never blocks
 //                    a non-KYC step; the steps that need it say so and start once verified;
@@ -29,6 +29,7 @@ import type { NodeGrantRead } from "../wallet/nodeGrant";
 import { nodeGrantLine } from "../wallet/nodeGrant";
 import type { StandingView } from "../wallet/membershipStanding";
 import type { HookState } from "./onboardingHooks";
+import { orderLapsed, orderPaid, type MembershipOrder } from "./membershipOrder";
 
 export type StepId = "signed-in" | "paid" | "id-verified" | "member-token" | "node-enrolled" | "node-bond" | "producing";
 
@@ -72,6 +73,8 @@ export interface ProgressFacts {
   checkoutOpenedAt: number | null;
   /** core-membership health `checkout`: true open, false closed, null not said / not read. */
   checkoutOpen: boolean | null;
+  /** The member's order from core-membership (`membership_order_current`), or null when not read. */
+  order: MembershipOrder | null;
   /** The node bond read (#1762). */
   bond: NodeGrantRead;
   /** The registered hooks' reads, or null when no hook is registered for the step. */
@@ -158,11 +161,14 @@ export function onboardingSteps(f: ProgressFacts): ProgressStep[] {
   const bonded = bondHeld(f.bond);
   const minted = f.tokenHook ? f.tokenHook.phase === "done" : (f.standing?.facts.minted ?? null);
 
-  // 2. Paid. Bonded or settled is proof (only a paid membership is bonded); a checkout opened is not.
-  if (bonded === true || f.s3 === "settled") {
+  // 2. Paid. The order, bonded or settled is proof (only a paid membership is bonded); a checkout
+  // opened is not.
+  if (orderPaid(f.order) || bonded === true || f.s3 === "settled") {
     steps.push(step("paid", "Membership paid", "done", verified ? "Your membership is paid." : "Paid. Verify your ID to start producing and earning."));
   } else if (!f.signedIn) {
     steps.push(step("paid", "Membership paid", "waiting", "After you sign in."));
+  } else if (orderLapsed(f.order) && f.checkoutOpen !== false) {
+    steps.push(step("paid", "Membership paid", "action", "Your membership has lapsed. Renew it to continue.", "checkout"));
   } else if (f.checkoutOpen === false) {
     steps.push(step("paid", "Membership paid", "blocked", "Membership checkout is not open right now. Your node runs as a full node meanwhile, and checkout opens here once Citrate is issuing memberships."));
   } else if (f.s3 === "paying" || f.checkoutOpenedAt !== null) {

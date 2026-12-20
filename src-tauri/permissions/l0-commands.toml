@@ -249,6 +249,7 @@ commands.allow = [
   "pq_call_cancel",
   "pq_call_status",
   "membership_node_grant_status",
+  "membership_order_current",
   "starter_salt_status",
   "starter_salt_claim",
   "ipfs_start",
