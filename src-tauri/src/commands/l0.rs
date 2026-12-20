@@ -387,6 +387,13 @@ macro_rules! v60_commands_l0 {
             lanes::l0::pq_call::pq_call_submit,
             lanes::l0::pq_call::pq_call_cancel,
             lanes::l0::pq_call::pq_call_status,
+            // GUARDIANS-064 (0.6.4): recovery guardians on the member PQAccount. Status and check
+            // are reads; prepare builds rotate / cancelRecovery on the member's own account and
+            // opens its ceremony (pq_call_submit sends it after approval). No command takes a key.
+            lanes::l0::pq_guardians::pq_guardians_status,
+            lanes::l0::pq_guardians::pq_guardians_check,
+            lanes::l0::pq_guardians::pq_guardians_prepare,
+            lanes::l0::pq_guardians::pq_guardians_stop_recovery_prepare,
             // FAUCET (owner decision D1, 2026-12-14): starter SALT for testing the network. Core
             // asks identity with the member's session; no command names a recipient or an amount.
             lanes::l0::starter_salt::starter_salt_status,

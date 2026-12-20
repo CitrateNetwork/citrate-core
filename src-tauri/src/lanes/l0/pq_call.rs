@@ -359,7 +359,64 @@ pub fn prepare_call<T: RpcTransport, P: JsonRpcPost>(
     public_key: &[u8; PUBLIC_KEY_LEN],
     req: &CallRequest,
 ) -> Result<PreparedOp, CallRefusal> {
-    recipient_refusal(rpc, stack, &account.address, req)?;
+    prepare_call_to(
+        CallTarget::Member,
+        rpc,
+        sponsor,
+        bundler,
+        stack,
+        account,
+        public_key,
+        req,
+    )
+}
+
+/// Who a prepared call may go to.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CallTarget {
+    /// A call the webview asked for: never the member's own account ([`recipient_refusal`]).
+    Member,
+    /// GUARDIANS-064: an account-setup call Core built itself (`rotate` or `cancelRecovery` on the
+    /// member's own account, no value). Only `lanes::l0::pq_guardians` builds these; the webview
+    /// cannot name one (`pq_call_prepare` always uses [`CallTarget::Member`]).
+    AccountSetup,
+}
+
+/// The selectors an [`CallTarget::AccountSetup`] call may carry: the ones citrate-bundler's
+/// `account-setup` sponsor rule allows on the sender itself (`rotate(Config)` 0x7353a2b1,
+/// `cancelRecovery()` 0x0ba234d6).
+pub const ACCOUNT_SETUP_SELECTORS: [[u8; 4]; 2] =
+    [[0x73, 0x53, 0xa2, 0xb1], [0x0b, 0xa2, 0x34, 0xd6]];
+
+/// An account-setup call goes to the sender itself, carries no value and one of
+/// [`ACCOUNT_SETUP_SELECTORS`].
+pub fn account_setup_refusal(sender: &[u8; 20], req: &CallRequest) -> Result<(), CallRefusal> {
+    let selector_ok = req
+        .data
+        .get(..4)
+        .is_some_and(|s| ACCOUNT_SETUP_SELECTORS.iter().any(|a| a == s));
+    if req.to != *sender || req.value != 0 || !selector_ok {
+        return Err("internal: an account-setup call must be rotate or cancelRecovery on your own member account, with no value; nothing was signed or sent".into());
+    }
+    Ok(())
+}
+
+/// [`prepare_call`] for `target`.
+#[allow(clippy::too_many_arguments)]
+pub fn prepare_call_to<T: RpcTransport, P: JsonRpcPost>(
+    target: CallTarget,
+    rpc: &RpcClient<T>,
+    sponsor: &AaClient<P>,
+    bundler: &AaClient<P>,
+    stack: &AaStack,
+    account: &MemberAccount,
+    public_key: &[u8; PUBLIC_KEY_LEN],
+    req: &CallRequest,
+) -> Result<PreparedOp, CallRefusal> {
+    match target {
+        CallTarget::Member => recipient_refusal(rpc, stack, &account.address, req)?,
+        CallTarget::AccountSetup => account_setup_refusal(&account.address, req)?,
+    }
     funds_refusal(rpc, stack, &account.address, req.value)?;
     bundler
         .require_entry_point(&stack.entry_point)
@@ -1406,7 +1463,35 @@ pub fn prepare_replacing_checked<T: RpcTransport, P: JsonRpcPost>(
     req: &CallRequest,
     device_now_secs: u64,
 ) -> Result<(PreparedOp, u64), CallRefusal> {
-    let prepared = prepare_call(rpc, sponsor, bundler, stack, account, public_key, req)?;
+    prepare_replacing_checked_to(
+        CallTarget::Member,
+        replaced,
+        rpc,
+        sponsor,
+        bundler,
+        stack,
+        account,
+        public_key,
+        req,
+        device_now_secs,
+    )
+}
+
+/// [`prepare_replacing_checked`] for `target`.
+#[allow(clippy::too_many_arguments)]
+pub fn prepare_replacing_checked_to<T: RpcTransport, P: JsonRpcPost>(
+    target: CallTarget,
+    replaced: &[Replaced],
+    rpc: &RpcClient<T>,
+    sponsor: &AaClient<P>,
+    bundler: &AaClient<P>,
+    stack: &AaStack,
+    account: &MemberAccount,
+    public_key: &[u8; PUBLIC_KEY_LEN],
+    req: &CallRequest,
+    device_now_secs: u64,
+) -> Result<(PreparedOp, u64), CallRefusal> {
+    let prepared = prepare_call_to(target, rpc, sponsor, bundler, stack, account, public_key, req)?;
     nonce_still_free(&prepared.op.nonce, replaced)?;
     let network_now = chain_now_secs(rpc);
     sponsor_end_refusal(&prepared.op, network_now, device_now_secs)?;
@@ -1902,7 +1987,7 @@ pub struct PqCallSent {
 // ------------------------------------------------------------------------------ helpers
 
 /// The active network profile's AA stack and the profile (its checked RPC).
-fn stack_profile() -> Result<(AaStack, &'static crate::network_profile::NetworkProfile), String> {
+pub(super) fn stack_profile() -> Result<(AaStack, &'static crate::network_profile::NetworkProfile), String> {
     let profile = crate::network_profile::active().map_err(|e| e.to_string())?;
     let stack = AaStack::from_profile(profile.pq_accounts.as_ref(), profile.chain_id)?;
     Ok((stack, profile))
@@ -1933,7 +2018,7 @@ where
         .map_err(CallRefusal::from)?
 }
 
-fn ceremony_state(
+pub(super) fn ceremony_state(
     app: &tauri::AppHandle,
 ) -> Result<tauri::State<'_, crate::ceremony::CeremonyState>, String> {
     tauri::Manager::try_state::<crate::ceremony::CeremonyState>(app)
@@ -1943,6 +2028,98 @@ fn ceremony_state(
 /// SEND-FIX B1: the refusal when this device has no member account key (also what the wallet
 /// form says before it asks Core).
 pub const NO_MEMBER_ACCOUNT: &str = "This device has no member account yet, and on this network SALT is sent from a member account. Mint your membership first (Wallet, Identity): the mint creates your member account. Nothing was signed or sent.";
+
+/// Build, sponsor and hold one call from the member's account under a new `personal_sign`
+/// ceremony (signs nothing): the shared tail of [`pq_call_prepare`] and of the guardian setup
+/// (`pq_guardians`, [`CallTarget::AccountSetup`]). Earlier unresolved calls bind its nonce.
+pub(super) fn prepare_held(
+    app: &tauri::AppHandle,
+    target: CallTarget,
+    req: CallRequest,
+    review: CallReview,
+    stack: AaStack,
+    profile: &crate::network_profile::NetworkProfile,
+    ceremony: &crate::ceremony::CeremonyState,
+) -> Result<PqCallReady, CallRefusal> {
+    let app = app.clone();
+    let rpc = super::membership_stark::chain_rpc(profile)?;
+    let wallet = wallet_address(&app)?;
+    let key = with_keys(&app, |s| s.open())?.ok_or_else(|| NO_MEMBER_ACCOUNT.to_string())?;
+    let account = member_account(&stack, key.public_key_hash(), wallet)?;
+    let public_key = *key.public_key();
+    drop(key);
+
+    let sponsor = AaClient::sponsor(UreqPost, &stack);
+    let bundler = AaClient::bundler(UreqPost, &stack);
+    // LASTWORK F-11: no new call while an earlier one may still be included. The ended
+    // ones this call replaces bind its nonce (SEND-FIX2 S3), and their records stay until
+    // this call is sent.
+    let replaced = settle_earlier_bound(
+        &rpc,
+        &bundler,
+        &stack,
+        &account.address,
+        &unresolved_store(&app)?,
+        now_secs(),
+    )?;
+    let (prepared, checked_at_secs) = prepare_replacing_checked_to(
+        target,
+        &replaced,
+        &rpc,
+        &sponsor,
+        &bundler,
+        &stack,
+        &account,
+        &public_key,
+        &req,
+        now_secs(),
+    )
+    // L0-WP29 (D4): a sponsor kyc_refused is told as the member's own standing.
+    .map_err(|r| super::membership_standing::call_refusal(&app, &account.address, r))?;
+
+    let view = ceremony.0.request(crate::ceremony::SignatureIntent {
+        origin: review.origin.clone(),
+        kind: crate::ceremony::IntentKind::PersonalSign,
+        chain_id: stack.chain_id,
+        raw: hex0x(&prepared.hash),
+    });
+    let paymaster = prepared
+        .op
+        .paymaster
+        .as_ref()
+        .map(|p| hex0x(&p.address))
+        .unwrap_or_default();
+    let ready = PqCallReady {
+        ceremony: view.clone(),
+        account: hex0x(&account.address),
+        to: hex0x(&req.to),
+        value_wei: req.value.to_string(),
+        data: hex0x(&req.data),
+        deploying: prepared.deploying,
+        paymaster,
+        max_cost_wei: prepared.max_cost_wei.to_string(),
+        user_op_hash: hex0x(&prepared.hash),
+        expires_in_secs: PENDING_TTL.as_secs(),
+        review: review.clone(),
+    };
+    hold(
+        view.id,
+        PendingCall {
+            op: prepared.op,
+            hash: prepared.hash,
+            account,
+            stack,
+            created: Instant::now(),
+            to: hex0x(&req.to),
+            value_wei: req.value.to_string(),
+            transfer: req.is_transfer(),
+            replaced: replaced.into_iter().map(|r| r.record).collect(),
+            checked_at_secs,
+            requires_raw_ack: review.requires_raw_ack,
+        },
+    )?;
+    Ok(ready)
+}
 
 // ------------------------------------------------------------------------------ commands
 
@@ -2059,81 +2236,7 @@ pub async fn pq_call_prepare(
             &req.data,
         )
         .map_err(|e| format!("{e}; nothing was signed or sent"))?;
-        let wallet = wallet_address(&app)?;
-        let key = with_keys(&app, |s| s.open())?.ok_or_else(|| NO_MEMBER_ACCOUNT.to_string())?;
-        let account = member_account(&stack, key.public_key_hash(), wallet)?;
-        let public_key = *key.public_key();
-        drop(key);
-
-        let sponsor = AaClient::sponsor(UreqPost, &stack);
-        let bundler = AaClient::bundler(UreqPost, &stack);
-        // LASTWORK F-11: no new call while an earlier one may still be included. The ended
-        // ones this call replaces bind its nonce (SEND-FIX2 S3), and their records stay until
-        // this call is sent.
-        let replaced = settle_earlier_bound(
-            &rpc,
-            &bundler,
-            &stack,
-            &account.address,
-            &unresolved_store(&app)?,
-            now_secs(),
-        )?;
-        let (prepared, checked_at_secs) = prepare_replacing_checked(
-            &replaced,
-            &rpc,
-            &sponsor,
-            &bundler,
-            &stack,
-            &account,
-            &public_key,
-            &req,
-            now_secs(),
-        )
-        // L0-WP29 (D4): a sponsor kyc_refused is told as the member's own standing.
-        .map_err(|r| super::membership_standing::call_refusal(&app, &account.address, r))?;
-
-        let view = ceremony.0.request(crate::ceremony::SignatureIntent {
-            origin: review.origin.clone(),
-            kind: crate::ceremony::IntentKind::PersonalSign,
-            chain_id: stack.chain_id,
-            raw: hex0x(&prepared.hash),
-        });
-        let paymaster = prepared
-            .op
-            .paymaster
-            .as_ref()
-            .map(|p| hex0x(&p.address))
-            .unwrap_or_default();
-        let ready = PqCallReady {
-            ceremony: view.clone(),
-            account: hex0x(&account.address),
-            to: hex0x(&req.to),
-            value_wei: req.value.to_string(),
-            data: hex0x(&req.data),
-            deploying: prepared.deploying,
-            paymaster,
-            max_cost_wei: prepared.max_cost_wei.to_string(),
-            user_op_hash: hex0x(&prepared.hash),
-            expires_in_secs: PENDING_TTL.as_secs(),
-            review: review.clone(),
-        };
-        hold(
-            view.id,
-            PendingCall {
-                op: prepared.op,
-                hash: prepared.hash,
-                account,
-                stack,
-                created: Instant::now(),
-                to: hex0x(&req.to),
-                value_wei: req.value.to_string(),
-                transfer: req.is_transfer(),
-                replaced: replaced.into_iter().map(|r| r.record).collect(),
-                checked_at_secs,
-                requires_raw_ack: review.requires_raw_ack,
-            },
-        )?;
-        Ok(ready)
+        prepare_held(&app, CallTarget::Member, req, review, stack, profile, &ceremony)
     })
     .await
 }

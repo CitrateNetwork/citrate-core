@@ -22,6 +22,7 @@ import { OnChainSbtEmblem } from "../identity/SbtEmblem";
 import { BRIDGE_MODE } from "../bridge/mode";
 import { RegisteredAgents } from "../onboarding/AgentIdentityStep";
 import { StarkMembershipCard } from "../identity/StarkMembershipCard";
+import { GuardiansCard } from "../wallet/GuardiansCard";
 import { StarterSaltCard } from "../wallet/StarterSaltCard";
 import { readStakeSalt, readsValidatorRewards, saltFromWei, STAKE_NOT_READ, validatorDash } from "../shell/chainTruth";
 import { memberKeyRuleKey } from "../shell/store";
@@ -633,6 +634,8 @@ export function Wallet({ store, s }: SurfaceProps) {
 
           {/* TOK1B B21: the membership identity and STARK mint (core proves on this device). */}
           {BRIDGE_MODE === "tauri" && s.signedIn && <StarkMembershipCard />}
+          {/* GUARDIANS-064: optional recovery guardians for the member account (never in onboarding). */}
+          {BRIDGE_MODE === "tauri" && s.signedIn && <GuardiansCard />}
 
           <div className="surface" style={{ display: "flex", flexDirection: "column" }}>
             <div style={{ padding: "12px 16px", borderBottom: "1px solid var(--line-1)", fontSize: 13.5, fontWeight: 500 }}>Registered agents</div>
