@@ -4,6 +4,14 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 const read = vi.fn(async () => ({ phase: "running" as const, text: "Making your member token." }));
 const run = vi.fn(async () => undefined);
 vi.mock("../identity/memberTokenAuto", () => ({ memberTokenHook: { read, run } }));
+const enroll = {
+  hook: {
+    read: vi.fn(async () => ({ phase: "idle" as const, text: "Ready to enroll your node." })),
+    run: vi.fn(async () => undefined),
+  },
+};
+let active: typeof enroll | null = null;
+vi.mock("../shell/nodeEnroll", () => ({ nodeEnrollment: () => active }));
 
 afterEach(() => {
   read.mockClear();
@@ -30,6 +38,21 @@ describe("registerLaneHooks", () => {
     read.mockResolvedValueOnce({ phase: "idle" as never, text: "Not started." });
     expect(await startHookIfIdle("member-token")).toBe(true);
     expect(run).toHaveBeenCalledTimes(1);
-    expect(onboardingHook("producer-enrollment")).toBeNull();
+  });
+
+  it("registers producer-enrollment over the Store's enrollment driver, unavailable before it exists", async () => {
+    const { readHook, startHookIfIdle } = await import("./onboardingHooks");
+    const { registerLaneHooks } = await import("./laneHooks");
+    registerLaneHooks();
+    active = null;
+    expect(await readHook("producer-enrollment")).toEqual({
+      phase: "unavailable",
+      text: "Producer enrollment is not available in this window.",
+    });
+    expect(await startHookIfIdle("producer-enrollment")).toBe(false);
+    active = enroll;
+    expect(await readHook("producer-enrollment")).toEqual({ phase: "idle", text: "Ready to enroll your node." });
+    expect(await startHookIfIdle("producer-enrollment")).toBe(true);
+    expect(enroll.hook.run).toHaveBeenCalledTimes(1);
   });
 });
