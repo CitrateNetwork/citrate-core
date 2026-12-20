@@ -63,7 +63,7 @@ die() { echo "ERROR: $*" >&2; exit 1; }
 # does not know the r1006 genesis. `component-pins.mjs
 # check` (CI) fails unless the citrate-node pin, this floor and the app's citrate-chain crates in
 # src-tauri/Cargo.toml are the same rev.
-MIN_CHAIN_REV="7f046f172e7d3de071fa349e466b6318a313bd47"
+MIN_CHAIN_REV="bcffc3854fae10b282088898933dc57961a3b53d"
 
 [ -d "$CHAIN_DIR" ] || die "citrate-chain not found at $CHAIN_DIR (use --chain <path>)"
 PINS=(node "$REPO_ROOT/scripts/component-pins.mjs")

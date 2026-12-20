@@ -405,10 +405,10 @@ c304af061a87e610f6df45ede25ccb13b135ac9abbdd3ac3c6491d0420acf2a6  hermes-aarch64
 # windows-2022 win22/20261213.394.1, rustc 1.98.1, static CRT; record = that run's hermes.provenance.
 6a4969a2ae0d1a2517076b03eb4e3704de27e9e49e6cbf174fc8f24b4fcd328f  hermes-x86_64-pc-windows-msvc-6d2b5c7afa92
 2416b38afd5cce527e7b1302036154ddebf9689f15eaf75ae3ff610edf650bd3  hermes-x86_64-pc-windows-msvc-6d2b5c7afa92.PROVENANCE.txt
-# 2026-12-20 rc.3 node (lane CHAIN-REPROVE-064): citrate is citrate-chain 7f046f172e7d (#663, TOK1B wrapped membership re-proof rule from height 2,400,000), MIN_CHAIN_REV; each build's PROVENANCE ships next to its bytes;
+# 2026-12-20 rc.4 node (lane CHAIN-REPROVE-064): citrate is citrate-chain bcffc3854fae (#663 + #664, TOK1B wrapped membership re-proof rule from height 870,000), MIN_CHAIN_REV; each build's PROVENANCE ships next to its bytes;
 # uploaded to runtime-deps with no --clobber and verified by download-back (b17_node_assets_reprove.sh).
-56ba7dd00f4ae9c5684843b85795503df33fdb3d9d98250906e5bd62691b32b5  citrate-aarch64-unknown-linux-gnu-7f046f172e7d
-18cd5567f76af90965f8b6e211c2aac8ff1162ca0562334575e4cd218f7daaf7  citrate-aarch64-unknown-linux-gnu-7f046f172e7d.PROVENANCE.txt
-f6e12ee56392286b6ac0046f8c59ca70400dfc873fba8471f3ae8f6e4ec47aff  citrate-x86_64-pc-windows-msvc-7f046f172e7d
-2ca2358b475e6f17c48114912f91cf8fece16a8a7387b015e5cc53f22fb169dd  citrate-x86_64-pc-windows-msvc-7f046f172e7d.PROVENANCE.txt
-fc4c56def0912cc069dc39ff18f508c33a9b9f8e190f1deca6a4db870d92b59c  citrate-x86_64-unknown-linux-gnu-7f046f172e7d.PROVENANCE.txt
+e2e9ace0f0bd2ded54aa84a111eda638333e235fcfb198b8fd61c164a0ea40c5  citrate-aarch64-unknown-linux-gnu-bcffc3854fae
+070f3a2943deacc32aa90fd14a734350fecd17b27e76f07ad521630d60ee7235  citrate-aarch64-unknown-linux-gnu-bcffc3854fae.PROVENANCE.txt
+f584c656649f98674ae1166b4492cb96880b4bca4094c4122f4f3d1586fda4d0  citrate-x86_64-pc-windows-msvc-bcffc3854fae
+b41e7799b436521d73baa631e2f973099a7e18ad54a5697e9e46a159d7500e5f  citrate-x86_64-pc-windows-msvc-bcffc3854fae.PROVENANCE.txt
+1176dd4156254bd4b0083f6707abe5829a6d63557947f3ac124cd1c979e10e28  citrate-x86_64-unknown-linux-gnu-bcffc3854fae.PROVENANCE.txt

@@ -33,29 +33,29 @@
     "noise_6ee549718d522c9ccc122585dfedef72aea8df24f4a2bb0264e7658a91118b4a@rpc.citrate.ai:30303"
   ],
   "addressBookSha256": "1496cef3522f169b6cd517f1ca7e0b8d5286bd2c34e22c7eec079a6337a20655",
-  "chainRev": "7f046f172e7d3de071fa349e466b6318a313bd47",
-  "consensusFingerprint": "0x24bc071c31e25fc629969547768e7deb",
+  "chainRev": "bcffc3854fae10b282088898933dc57961a3b53d",
+  "consensusFingerprint": "0xac5f5382aa8edc1f408e3d9bd7484628",
   "node": {
     "aarch64-apple-darwin": null,
     "x86_64-unknown-linux-gnu": {
-      "sha256": "31e4072b44d73775e16a7b541fff0e0f76848f9dd9685f9d4511fb1d8f509752",
-      "evidence": "citrate-core-linux-build (Ubuntu 22.04, glibc 2.35), 2026-12-20, lane CHAIN-REPROVE-064 (d2_build.sh): scripts/build-sidecar.sh --target x86_64-unknown-linux-gnu --print-digest at citrate-chain 7f046f172e7d (main with #663, the TOK1B wrapped membership re-proof rule from height 2,400,000), rustc 1.96.0; highest symbol GLIBC_2.34; consensus --json fingerprint 0x24bc071c31e25fc629969547768e7deb (git_sha 7f046f172e7d, git_dirty false), equal to the citrate-core-linux-build-2 build of the same rev (glibc 2.39; the bytes differ, the accepted non-reproducible node build, chain#427); these bytes are also the fleet rollout bytes for this rev; uploaded to runtime-deps as citrate-x86_64-unknown-linux-gnu-7f046f172e7d with its PROVENANCE, no --clobber, download-back sha256 matches.",
+      "sha256": "35a2f8fd194a0f90d5815ce9329ad8ac1f96743a9287d7774c10da7e03512cee",
+      "evidence": "citrate-core-linux-build (Ubuntu 22.04, glibc 2.35), 2026-12-20, lane CHAIN-REPROVE-064 (d2_build.sh): scripts/build-sidecar.sh --target x86_64-unknown-linux-gnu --print-digest at citrate-chain bcffc3854fae (main with #663 + #664, the TOK1B wrapped membership re-proof rule from height 870,000), rustc 1.96.0; highest symbol GLIBC_2.34; consensus --json fingerprint 0xac5f5382aa8edc1f408e3d9bd7484628 (git_sha bcffc3854fae, git_dirty false), equal to the citrate-core-linux-build-2 build of the same rev (glibc 2.39; the bytes differ, the accepted non-reproducible node build, chain#427); these bytes are also the fleet rollout bytes for this rev; uploaded to runtime-deps as citrate-x86_64-unknown-linux-gnu-bcffc3854fae with its PROVENANCE, no --clobber, download-back sha256 matches.",
       "provenance": {
-        "asset": "citrate-x86_64-unknown-linux-gnu-7f046f172e7d.PROVENANCE.txt",
-        "sha256": "fc4c56def0912cc069dc39ff18f508c33a9b9f8e190f1deca6a4db870d92b59c"
+        "asset": "citrate-x86_64-unknown-linux-gnu-bcffc3854fae.PROVENANCE.txt",
+        "sha256": "1176dd4156254bd4b0083f6707abe5829a6d63557947f3ac124cd1c979e10e28"
       }
     },
     "aarch64-unknown-linux-gnu": {
-      "runtime_deps_asset": "citrate-aarch64-unknown-linux-gnu-7f046f172e7d",
-      "sha256": "56ba7dd00f4ae9c5684843b85795503df33fdb3d9d98250906e5bd62691b32b5",
-      "evidence": "sidecar-pins.yml run 50619082598 (workflow_dispatch on the never-merged scratch branch go/node-bytes-7f046f172e7d, single build) on the GitHub-hosted runner ubuntu-24.04-arm (image ubuntu24-arm64/20261213.212.1, glibc 2.39), 2026-12-20: scripts/build-sidecar.sh --target aarch64-unknown-linux-gnu --print-digest at citrate-chain 7f046f172e7d (main with #663), rustc 1.96.0; a single build, not built twice; bytes from the run's artifact, uploaded to runtime-deps as this asset with its PROVENANCE (no --clobber), download-back sha256 matches. No consensus --json run is recorded for these bytes; the RC aarch64 acceptance runs them.",
+      "runtime_deps_asset": "citrate-aarch64-unknown-linux-gnu-bcffc3854fae",
+      "sha256": "e2e9ace0f0bd2ded54aa84a111eda638333e235fcfb198b8fd61c164a0ea40c5",
+      "evidence": "sidecar-pins.yml run 50672444762 (workflow_dispatch on the never-merged scratch branch go/node-bytes-bcffc3854fae, single build) on the GitHub-hosted runner ubuntu-24.04-arm (image ubuntu24-arm64/20261213.212.1, glibc 2.39), 2026-12-20: scripts/build-sidecar.sh --target aarch64-unknown-linux-gnu --print-digest at citrate-chain bcffc3854fae (main with #663 + #664), rustc 1.96.0; a single build, not built twice; bytes from the run's artifact, uploaded to runtime-deps as this asset with its PROVENANCE (no --clobber), download-back sha256 matches. No consensus --json run is recorded for these bytes; the RC aarch64 acceptance runs them.",
       "provenance": {
-        "asset": "citrate-aarch64-unknown-linux-gnu-7f046f172e7d.PROVENANCE.txt",
-        "sha256": "18cd5567f76af90965f8b6e211c2aac8ff1162ca0562334575e4cd218f7daaf7"
+        "asset": "citrate-aarch64-unknown-linux-gnu-bcffc3854fae.PROVENANCE.txt",
+        "sha256": "070f3a2943deacc32aa90fd14a734350fecd17b27e76f07ad521630d60ee7235"
       }
     }
   },
   "pending": {
-    "node.aarch64-apple-darwin": "built on the release Mac at the owner sitting (d3_mac_build.sh 7f046f172e7d, owner 2026-12-11 rule: macOS node bytes from the release Mac only); the lane adds it with its runtime-deps pin"
+    "node.aarch64-apple-darwin": "built on the release Mac at the owner sitting (d3_mac_build.sh bcffc3854fae, owner 2026-12-11 rule: macOS node bytes from the release Mac only); the lane adds it with its runtime-deps pin"
   }
 }
