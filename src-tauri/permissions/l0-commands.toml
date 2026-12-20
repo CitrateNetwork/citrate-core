@@ -254,6 +254,8 @@ commands.allow = [
   "pq_guardians_prepare",
   "pq_guardians_stop_recovery_prepare",
   "membership_node_grant_status",
+  "node_enroll_status",
+  "node_enroll_next_call",
   "membership_order_current",
   "starter_salt_status",
   "starter_salt_claim",

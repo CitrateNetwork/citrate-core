@@ -40,6 +40,7 @@ fn healthy() -> MiningEvidence {
         branch_check: Some((992, Some("0xabc".into()), Some("0xABC".into()))),
         recent_miners: vec![FLEET_A.into(), FLEET_B.into(), FLEET_A.into()],
         producer_eligible: Some(true),
+        tok1b_enrollment: None,
         now_secs: NOW,
         no_producer_path: false,
     }
@@ -311,7 +312,7 @@ fn gather_reads_a_healthy_multi_producer_network_as_ready() {
     let _book = R1007Book::set();
     let public = FakeChain::new(2_000, rotating, 0).with_bond(Bond::Bonded);
     let local = FakeChain::new(1_995, rotating, 3);
-    let ev = gather(&local, &public, Some(ME.into()), NOW);
+    let ev = gather(&local, &public, Some(ME.into()), None, NOW);
     assert_eq!(ev.local_head, Some(1_995));
     assert_eq!(ev.network_tip.as_ref().map(|t| t.number), Some(2_000));
     assert_eq!(ev.branch_check.as_ref().map(|b| b.0), Some(1_995 - BRANCH_CHECK_DEPTH));
@@ -340,7 +341,7 @@ fn gather_holds_next_to_a_single_fleet_producer() {
     let _book = R1007Book::set();
     let public = FakeChain::new(2_000, |_| FLEET_A.to_string(), 0);
     let local = FakeChain::new(2_000, |_| FLEET_A.to_string(), 3);
-    let ev = gather(&local, &public, Some(ME.into()), NOW);
+    let ev = gather(&local, &public, Some(ME.into()), None, NOW);
     assert_eq!(evaluate(&ev), Err(MiningHold::TooFewProducers { others: 1 }));
 }
 
@@ -354,7 +355,7 @@ fn gather_detects_a_local_node_on_another_branch() {
             b.0 = format!("0xfork{n}");
         }
     }
-    let ev = gather(&local, &public, Some(ME.into()), NOW);
+    let ev = gather(&local, &public, Some(ME.into()), None, NOW);
     assert_eq!(evaluate(&ev), Err(MiningHold::OnAnotherBranch { height: 2_000 - BRANCH_CHECK_DEPTH }));
 }
 
@@ -363,46 +364,66 @@ fn gather_holds_when_either_rpc_is_down() {
     let _book = R1007Book::set();
     let public = FakeChain::new(2_000, rotating, 0);
     let local = FakeChain::new(2_000, rotating, 3);
-    assert_eq!(evaluate(&gather(&Down, &public, Some(ME.into()), NOW)), Err(MiningHold::NodeRpcDown));
-    assert_eq!(evaluate(&gather(&local, &Down, Some(ME.into()), NOW)), Err(MiningHold::NetworkUnreachable));
+    assert_eq!(evaluate(&gather(&Down, &public, Some(ME.into()), None, NOW)), Err(MiningHold::NodeRpcDown));
+    assert_eq!(evaluate(&gather(&local, &Down, Some(ME.into()), None, NOW)), Err(MiningHold::NetworkUnreachable));
 }
 
 #[test]
 fn gather_without_a_coinbase_reads_nothing() {
     let _book = R1007Book::set();
-    let ev = gather(&Down, &Down, None, NOW);
+    let ev = gather(&Down, &Down, None, None, NOW);
     assert_eq!(evaluate(&ev), Err(MiningHold::NoCoinbase));
 }
 
-/// L0-WP28a: a network whose book has no r1007 ValidatorRegistry (TOK1B) holds production before
-/// any network read; an r1007 book does not.
+/// L0-WP28a + L0-WP36: a network with neither producer path (no r1007 ValidatorRegistry in the
+/// book and no TOK1B membership token in the profile) holds production before any network read;
+/// an r1007 book or a TOK1B network does not.
 #[test]
 fn a_network_without_the_v1_registry_holds_production() {
-    assert_eq!(network_hold(""), Some(MiningHold::NoProducerPathOnNetwork));
-    assert_eq!(network_hold("0xf511327ef586908bc34990621e3624d5de4131cd"), None);
+    assert_eq!(network_hold("", None), Some(MiningHold::NoProducerPathOnNetwork));
+    assert_eq!(network_hold("0xf511327ef586908bc34990621e3624d5de4131cd", None), None);
+    assert_eq!(network_hold("", Some("0xb35848ea81b1070849641d382b6052b486c7ad3c")), None);
     let text = MiningHold::NoProducerPathOnNetwork.to_string();
     assert!(text.starts_with("Block production is off"), "{text}");
     assert!(!text.contains('\u{2014}'), "no em-dash in member copy");
 }
 
-/// The shipped book is TOK1B: it has no v1 registry, so `gather` reads nothing (both transports
-/// here refuse every call) and the verdict is the network hold, even on a healthy-looking node.
+/// The shipped book has no v1 registry. Without a TOK1B membership token in the profile (the
+/// L0-WP28a case) `gather` still reads nothing (both transports here refuse every call) and the
+/// verdict is the network hold, even on a healthy-looking node and before a missing coinbase.
+/// With the token (the shipped profile) the enrollment gate runs instead, pinned below.
 #[test]
 fn on_the_shipped_book_gather_reads_nothing_and_holds() {
-    assert_eq!(
-        network_hold(crate::addresses::validator_registry()),
-        Some(MiningHold::NoProducerPathOnNetwork)
-    );
+    let book_registry = crate::addresses::validator_registry();
+    assert_eq!(book_registry, "");
+    assert_eq!(network_hold(book_registry, None), Some(MiningHold::NoProducerPathOnNetwork));
     let public = FakeChain::new(2_000, rotating, 0);
     let local = FakeChain::new(1_995, rotating, 3);
-    let ev = gather(&local, &public, Some(ME.into()), NOW);
+    let ev = gather_on(book_registry, None, &local, &public, Some(ME.into()), None, NOW);
     assert!(ev.no_producer_path);
     assert_eq!(ev.local_head, None, "nothing is read");
     assert_eq!(ev.network_tip, None, "nothing is read");
     assert_eq!(evaluate(&ev), Err(MiningHold::NoProducerPathOnNetwork));
     // The hold comes before every other verdict, including a missing coinbase.
-    let ev = gather(&Down, &Down, None, NOW);
+    let ev = gather_on(book_registry, None, &Down, &Down, None, None, NOW);
     assert_eq!(evaluate(&ev), Err(MiningHold::NoProducerPathOnNetwork));
+}
+
+/// L0-WP36 replaces #1762's hold on TOK1B: the shipped network (no v1 registry, the profile names
+/// MemberSBTv2) is not held as "no producer path"; its gate is the enrollment read.
+#[test]
+fn on_the_shipped_tok1b_network_the_enrollment_gate_runs_instead_of_the_hold() {
+    assert_eq!(crate::addresses::validator_registry(), "");
+    assert_eq!(
+        network_hold(
+            crate::addresses::validator_registry(),
+            ne::tok1b_member_sbt().as_deref()
+        ),
+        None
+    );
+    let ev = gather(&Down, &Down, None, None, NOW);
+    assert!(!ev.no_producer_path);
+    assert_eq!(evaluate(&ev), Err(MiningHold::NoCoinbase));
 }
 
 /// #1892 hardening: the gate reads who the coinbase is from the public RPC, so the app's arm and
@@ -420,7 +441,7 @@ fn gather_reads_whether_the_coinbase_may_produce() {
         (Bond::Unread, Err(MiningHold::ProducerUnread)),
     ] {
         let public = FakeChain::new(2_000, rotating, 0).with_bond(bond);
-        let ev = gather(&local, &public, Some(ME.into()), NOW);
+        let ev = gather(&local, &public, Some(ME.into()), None, NOW);
         assert_eq!(evaluate(&ev), verdict);
     }
 }
@@ -429,7 +450,7 @@ fn gather_reads_whether_the_coinbase_may_produce() {
 fn gather_without_a_coinbase_reads_no_eligibility() {
     let _book = R1007Book::set();
     let public = FakeChain::new(2_000, rotating, 0).with_bond(Bond::Bonded);
-    let ev = gather(&public, &public, None, NOW);
+    let ev = gather(&public, &public, None, None, NOW);
     assert_eq!(ev.producer_eligible, None);
 }
 
@@ -444,5 +465,131 @@ fn the_age_and_peer_limits_are_inclusive_and_gather_keeps_the_clock() {
     assert_eq!(evaluate(&at_peers), Ok(()));
     let public = FakeChain::new(2_000, rotating, 0).with_bond(Bond::Bonded);
     let local = FakeChain::new(1_995, rotating, 3);
-    assert_eq!(gather(&local, &public, Some(ME.into()), NOW).now_secs, NOW);
+    assert_eq!(gather(&local, &public, Some(ME.into()), None, NOW).now_secs, NOW);
+}
+
+// ------------------------------------------------------------------------------ L0-WP36: TOK1B
+
+use crate::lanes::l0::node_enroll::{self as ne, EnrollState};
+
+/// A TOK1B public chain: blocks from [`FakeChain`], `MemberSBTv2` / `ValidatorRegistryV2` reads by
+/// selector. `token` 0 = the coinbase holds none.
+struct Tok1bChain {
+    blocks: FakeChain,
+    token: u64,
+    live: bool,
+    /// The token's live key set is this ed key on this node id.
+    key_set: Option<([u8; 32], [u8; 32])>,
+    node_registered: bool,
+    verifier: bool,
+}
+
+fn w(v: u64) -> String {
+    format!("{v:064x}")
+}
+
+impl RpcTransport for Tok1bChain {
+    fn call(&self, body: Value) -> std::result::Result<Value, RpcError> {
+        let method = body.get("method").and_then(Value::as_str).unwrap_or("");
+        let result = match method {
+            "eth_getCode" => json!(if self.verifier { "0x6000" } else { "0x" }),
+            "eth_call" => {
+                let data = body["params"][0]["data"].as_str().unwrap_or("").to_string();
+                let sel = &data[2..10];
+                let out = match sel {
+                    "3b4c9891" => format!("0x{}{}{}", w(self.token), w(1), w(0)),
+                    "27507458" => format!("0x{}", w(u64::from(self.live))),
+                    "d86e697d" => {
+                        if self.node_registered {
+                            format!("0x{}{}{}{}", w(self.token), w(0), w(0), w(1))
+                        } else {
+                            format!("0x{}", w(0).repeat(4))
+                        }
+                    }
+                    "227f4e1b" => match self.key_set {
+                        Some((ed, node)) => format!(
+                            "0x{}{}{}{}{}{}{}",
+                            hex::encode(node),
+                            hex::encode(ed),
+                            w(1),
+                            w(2),
+                            w(1),
+                            w(1),
+                            w(3)
+                        ),
+                        None => format!("0x{}", w(0).repeat(7)),
+                    },
+                    "2ac55094" => format!("0x{}", w(0)),
+                    // MemberSBTv2.slasher(): the registry.
+                    "b1344271" => format!("0x{}{}", "00".repeat(12), "00076bab33b52ea8423d14074c5e26e9cf3c80b4"),
+                    other => return Err(RpcError::Node(format!("unexpected selector {other}"))),
+                };
+                json!(out)
+            }
+            _ => return self.blocks.call(body),
+        };
+        Ok(json!({ "jsonrpc": "2.0", "id": 1, "result": result }))
+    }
+}
+
+fn node_key() -> [u8; 32] {
+    ne::node_keys_from_seed(&[9u8; 32]).expect("keys").ed_key
+}
+
+fn tok1b(token: u64, live: bool, key_set: Option<([u8; 32], [u8; 32])>, registered: bool) -> Tok1bChain {
+    Tok1bChain {
+        blocks: FakeChain::new(2_000, rotating, 0),
+        token,
+        live,
+        key_set,
+        node_registered: registered,
+        verifier: true,
+    }
+}
+
+/// L0-WP36: on the shipped TOK1B book the gate arms only a node whose key is the coinbase
+/// token's live validator key; every other standing holds with the node card's sentence.
+#[test]
+fn tok1b_gate_arms_only_the_enrolled_node_and_names_every_other_standing() {
+    assert!(ne::tok1b_member_sbt().is_some(), "the shipped network is TOK1B");
+    let local = FakeChain::new(1_995, rotating, 3);
+    let k = node_key();
+    let key_hex = Some(format!("0x{}", hex::encode(k)));
+    let mine = (k, ne::node_id_of(&k));
+    let other = ([7u8; 32], ne::node_id_of(&[7u8; 32]));
+    for (chain, key, verdict) in [
+        (tok1b(5, true, Some(mine), true), key_hex.clone(), Ok(())),
+        (tok1b(0, false, None, false), key_hex.clone(), Err(MiningHold::NotEnrolled(EnrollState::NoMemberToken))),
+        (tok1b(5, false, Some(mine), true), key_hex.clone(), Err(MiningHold::NotEnrolled(EnrollState::TokenNotLive))),
+        (tok1b(5, true, None, false), None, Err(MiningHold::NotEnrolled(EnrollState::NodeKeyMissing))),
+        (tok1b(5, true, None, false), key_hex.clone(), Err(MiningHold::NotEnrolled(EnrollState::RegisterNode))),
+        (tok1b(5, true, None, true), key_hex.clone(), Err(MiningHold::NotEnrolled(EnrollState::BindKeys))),
+        (tok1b(5, true, Some(other), true), key_hex.clone(), Err(MiningHold::NotEnrolled(EnrollState::KeysOnAnotherNode))),
+    ] {
+        let ev = gather(&local, &chain, Some(ME.into()), key, NOW);
+        assert_eq!(evaluate(&ev), verdict);
+    }
+}
+
+#[test]
+fn tok1b_gate_holds_until_the_network_accepts_key_bindings() {
+    let local = FakeChain::new(1_995, rotating, 3);
+    let mut chain = tok1b(5, true, None, false);
+    chain.verifier = false;
+    let ev = gather(&local, &chain, Some(ME.into()), Some(format!("0x{}", hex::encode(node_key()))), NOW);
+    assert_eq!(evaluate(&ev), Err(MiningHold::NotEnrolled(EnrollState::NetworkNotOpen)));
+    assert_eq!(
+        MiningHold::NotEnrolled(EnrollState::NoMemberToken).to_string(),
+        "Not producing: verify your ID to start producing and earning."
+    );
+}
+
+#[test]
+fn tok1b_gate_with_an_unreadable_registry_holds_as_unread() {
+    let local = FakeChain::new(1_995, rotating, 3);
+    // FakeChain answers no MemberSBTv2 selector: the read fails, nothing is guessed.
+    let public = FakeChain::new(2_000, rotating, 0);
+    let ev = gather(&local, &public, Some(ME.into()), None, NOW);
+    assert_eq!(ev.tok1b_enrollment, None);
+    assert_eq!(evaluate(&ev), Err(MiningHold::ProducerUnread));
 }

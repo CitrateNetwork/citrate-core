@@ -758,7 +758,8 @@ impl<R: tauri::Runtime> LocalNodes for AppNodes<'_, R> {
         use tauri::Manager;
         self.0
             .try_state::<crate::custody::CustodyState>()
-            .and_then(|c| crate::node::resolve_coinbase(&c.0))
+            // L0-WP36: on TOK1B the member's PQAccount (the token holder and payee).
+            .and_then(|c| crate::lanes::l0::node_enroll::coinbase_for(self.0, &c.0))
     }
 }
 

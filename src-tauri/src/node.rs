@@ -1005,6 +1005,8 @@ impl NodeManager {
             &HttpTransport::new(self.rpc_url.clone()),
             &HttpTransport::citrate(),
             self.coinbase(),
+            // L0-WP36: the TOK1B gate checks this node's key is the coinbase token's live key.
+            self.proposer_pubkey().ok(),
             crate::mining_gate::now_secs(),
         );
         let verdict = crate::mining_gate::evaluate(&ev);
@@ -1961,7 +1963,8 @@ pub async fn node_start(
     if let Ok(cfg) = crate::config::config_read_sync(app_h.clone()) {
         state.0.set_cpu_cap(cfg.cpu_cap);
     }
-    let coinbase = resolve_coinbase(&custody.0);
+    // L0-WP36: on TOK1B the member PQAccount (token holder and payee), else as before.
+    let coinbase = crate::lanes::l0::node_enroll::coinbase_for(&app_h, &custody.0);
     // V60 SVC-1: while the background service runs, it starts the node; the app hands it the
     // coinbase (a public address) and never starts a second node beside it.
     if let Some(client) = crate::lanes::l0::svc::attached_client(&app_h) {

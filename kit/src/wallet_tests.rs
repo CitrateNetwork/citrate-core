@@ -1358,6 +1358,18 @@ fn wallet_key_material_is_reachable_only_through_the_key_module() {
         // hash or the identity binding's ERC-1271 digest), and only after the wallet's approved
         // ceremony signature over the same 32 bytes recovers to the account's co-signer.
         ("src-tauri/src/lanes/l0/pq_member_account.rs", "sign_digest", 1),
+        // lanes/l0/node_enroll.rs (L0-WP36, PRODUCE-EARN-064, #1956): the node's own
+        // `proposer.key` seed (the block proposer key validator.rs already signs with, read from
+        // the node data dir through `with_proposer_seed` and wiped after use), never the wallet
+        // key: the wallet entropy is not reachable from this file. One `SigningKey::from` and one
+        // `.sign(` in `ed_sign` (the ed25519 node key) and one `SigningKey::from` and one
+        // `sign_prehash(` in `vrf_sign` (the ECVRF-P256 key citrate-chain derives from the same
+        // seed). Both sign only the ValidatorRegistryV2 registerNode / bindKeys digests Core
+        // computed itself (`register_node_digest`, `bind_keys_digest`), which the registry checks
+        // against the node keys; the member's PQAccount sends the calls through its own ceremony.
+        ("src-tauri/src/lanes/l0/node_enroll.rs", "SigningKey::from", 2),
+        ("src-tauri/src/lanes/l0/node_enroll.rs", ".sign(", 1),
+        ("src-tauri/src/lanes/l0/node_enroll.rs", "sign_prehash(", 1),
         // recovery_kit.rs: renders the node storage keys as words; not the wallet entropy.
         ("src-tauri/src/recovery_kit.rs", "from_entropy(", 1),
         // supervisor.rs: the two reviewed libc `kill` calls (SAFETY notes inline).
