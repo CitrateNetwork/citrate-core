@@ -22,6 +22,7 @@ import { OnChainSbtEmblem } from "../identity/SbtEmblem";
 import { BRIDGE_MODE } from "../bridge/mode";
 import { RegisteredAgents } from "../onboarding/AgentIdentityStep";
 import { StarkMembershipCard } from "../identity/StarkMembershipCard";
+import { GuardiansCard } from "../wallet/GuardiansCard";
 import { StarterSaltCard } from "../wallet/StarterSaltCard";
 import { readStakeSalt, readsValidatorRewards, saltFromWei, STAKE_NOT_READ, validatorDash } from "../shell/chainTruth";
 import { memberKeyRuleKey } from "../shell/store";
@@ -32,7 +33,7 @@ import { NodeGrantNote, NodeGrantRow, useNodeGrant } from "../wallet/NodeGrantRo
 import { holdLine } from "../wallet/pqHold";
 import { usePqHold } from "../wallet/usePqHold";
 import { payerBalance, receiveView, routeShown, sendBlocker, sendHint } from "../wallet/pqCall";
-import { MembershipStandingLine } from "../wallet/MembershipStandingLine";
+import { OnboardingProgress } from "../onboarding/OnboardingProgress";
 
 const fmtI = (n: number) => Math.round(n).toLocaleString("en-US");
 const fmt2 = (n: number) => n.toLocaleString("en-US", { minimumFractionDigits: 2, maximumFractionDigits: 2 });
@@ -287,8 +288,10 @@ export function Wallet({ store, s }: SurfaceProps) {
           source · {src}
         </span>
       </div>
-      {/* L0-WP29 (D4): where the member stands on the way to a membership, asked from identity. */}
-      {BRIDGE_MODE === "tauri" && s.signedIn && <MembershipStandingLine onVerify={() => void store.kycStart()} />}
+      {/* CORE-ONBOARD-064: the membership setup steps (signed in, paid, ID verified, member token, node
+          enrolled, node bond, producing), each from its data source; it runs the next step by itself.
+          It carries the L0-WP29 standing (identity's own sentence for the member) in its token step. */}
+      <OnboardingProgress store={store} s={s} />
 
       {/* ---------------- Overview ---------------- */}
       {s.wTab === "overview" && (
@@ -648,6 +651,8 @@ export function Wallet({ store, s }: SurfaceProps) {
 
           {/* TOK1B B21: the membership identity and STARK mint (core proves on this device). */}
           {BRIDGE_MODE === "tauri" && s.signedIn && <StarkMembershipCard />}
+          {/* GUARDIANS-064: optional recovery guardians for the member account (never in onboarding). */}
+          {BRIDGE_MODE === "tauri" && s.signedIn && <GuardiansCard />}
 
           <div className="surface" style={{ display: "flex", flexDirection: "column" }}>
             <div style={{ padding: "12px 16px", borderBottom: "1px solid var(--line-1)", fontSize: 13.5, fontWeight: 500 }}>Registered agents</div>

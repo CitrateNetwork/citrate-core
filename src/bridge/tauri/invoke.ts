@@ -177,6 +177,13 @@ const LONG: Record<string, number> = {
   pq_call_prepare: 360_000, // about 280 s of Rust bounds, 80 s of headroom
   pq_call_submit: 90_000, // eth_sendUserOperation (60)
   pq_call_status: 20_000, // one receipt read (10)
+  // GUARDIANS-064: status and check read the account (code + ten views) and each guardian's account
+  // (code + four views), at most 36 sequential chain reads, each one round trip to the checked RPC.
+  // Prepare adds the same guardian reads to the pq_call_prepare bounds (about 280 s).
+  pq_guardians_status: 120_000,
+  pq_guardians_check: 120_000,
+  pq_guardians_prepare: 480_000,
+  pq_guardians_stop_recovery_prepare: 360_000,
   // The membership mint and the account binding use the same services; the mint also proves.
   membership_pq_account: 30_000,
   membership_pq_bind_prepare: 60_000,
@@ -190,6 +197,9 @@ const LONG: Record<string, number> = {
   membership_pq_mint_status: 20_000,
   // L0-WP29: two identity reads (the member's session) and two chain reads, each bounded in Rust.
   membership_standing: 45_000,
+  // MEMBER-TOKEN-064: one automatic step; the longest is a STARK proof plus identity's relay
+  // answer (OIDC_HTTP_TIMEOUT 15 s) after the same reads as the mint prepare.
+  membership_auto_step: 660_000,
   // Join-8: the send half of sign_prepare + sign_send_prepared polls the same 60 s receipt budget.
   sign_send_prepared: 75_000,
   // Join-8: the activation read is bounded Rust-side by READ_BUDGET (30 s) plus one RPC (6 s).

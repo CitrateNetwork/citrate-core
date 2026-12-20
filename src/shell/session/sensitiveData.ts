@@ -38,6 +38,7 @@ import { LEGACY_PLAINTEXT_KEY } from "../slices/chatHistory";
 import { AGENT_PROFILE_STORAGE_KEY } from "../../agent/agentProfile";
 import { HERMES_INTENT_STORAGE_KEY } from "../slices/agentRuntimeIntent";
 import { inboxSlice } from "../../notify/inboxSlice";
+import { KYC_LATER_STORAGE_KEY } from "../../onboarding/kycLater";
 
 export const SIGN_OUT_CLEARED_KEYS: readonly string[] = [
   "citrate.hermes.sidecarSession.v1",
@@ -48,6 +49,7 @@ export const SIGN_OUT_CLEARED_KEYS: readonly string[] = [
   JOIN_FUNNEL_STORAGE_KEY,
   "citrate-core.v60.l3.inbox",
   AGENT_PROFILE_STORAGE_KEY,
+  KYC_LATER_STORAGE_KEY,
 ];
 
 export const KEPT_ACROSS_SIGN_OUT: readonly string[] = [

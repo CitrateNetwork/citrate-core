@@ -40,6 +40,7 @@ import { NodeGrantNote, useNodeGrant } from "../wallet/NodeGrantRow";
 import { activateValidatorLabel } from "../onboarding/activateValidator";
 import { ActivationTxPanel, hasActivationTxStatus } from "../onboarding/ActivationTxPanel";
 import { SurfaceProps } from "./shared";
+import { NodeVerifyCard } from "../onboarding/NodeVerifyCard";
 import { hostOs } from "../agent/toolchainGuidance";
 import { FRESH_MS, TONE_COLOR, activationOffer, bondFlags, directPeers, headFresh, heightLine, nodeWord, statusSentence } from "./node/nodeWords";
 import { PAGE, Panel, Row, StateCard, errText } from "./node/parts";
@@ -233,6 +234,8 @@ export function NodeStatusView({ store, s, publicHead, publicHeadAgeMs, publicHe
   return (
     <div data-node-tab="status" style={{ ...PAGE, display: "grid", gridTemplateColumns: "minmax(0,1fr) 300px", alignItems: "start" }}>
       <div style={{ display: "flex", flexDirection: "column", gap: 16, minWidth: 0 }}>
+        {/* CORE-ONBOARD-064: an unverified member's node runs as a full node; say why it does not produce. */}
+        <NodeVerifyCard store={store} s={s} mode={mode} />
         {netNotice && (
           <div
             role="status"

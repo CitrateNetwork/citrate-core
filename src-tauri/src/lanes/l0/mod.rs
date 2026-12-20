@@ -26,6 +26,8 @@ pub(crate) mod membership_pq_mint;
 pub(crate) mod pq_account_binding;
 // PQ-SEND PS-1 (0.6.1): one call (value send or contract call) from the member PQAccount.
 pub(crate) mod pq_call;
+// GUARDIANS-064 (0.6.4): recovery guardians on the member PQAccount, set by one sponsored rotate.
+pub(crate) mod pq_guardians;
 pub(crate) mod pq_member_account;
 // FAUCET (owner decision D1, 2026-12-14): starter SALT for testing the network, asked from identity.
 pub(crate) mod starter_salt;
@@ -35,6 +37,9 @@ pub(crate) mod node_enroll;
 // L0-WP29 (owner decision D4): the member's own membership standing, read from identity with
 // the member's session, and the one mapping from a standing to plain copy.
 pub(crate) mod membership_standing;
+// MEMBER-TOKEN-064 (0.6.4 rc.3): the member token made and kept current with no member action
+// once identity reports the member verified (one call, `membership_auto_step`).
+pub(crate) mod member_token_auto;
 // L0-WP10x: the platform presence crates for L3-WP03 (compile tests only; no call site).
 pub(crate) mod presence_deps;
 // L0-WP28a: the TOK1B node grant read (MemberSBTv2.memberOf, NodeGrantPool.bondOf).

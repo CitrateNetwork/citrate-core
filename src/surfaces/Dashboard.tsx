@@ -22,6 +22,7 @@ import { shortcutLabel, useLayoutShortcut } from "../shell/layoutShortcuts";
 import { ChevronGlyph } from "../shell/Sidebar";
 import { useHighControl } from "../shell/highControl";
 import { SetupRailCard } from "../setup/SetupRailCard";
+import { OnboardingProgress } from "../onboarding/OnboardingProgress";
 
 /** 0.5.4: the right column's width, open and collapsed to its toggle strip. */
 export const RAIL_WIDTH = 316;
@@ -248,6 +249,9 @@ export function Dashboard({ store, s }: { store: Store; s: AppState }) {
           </div>
         ))}
       </div>
+
+      {/* CORE-ONBOARD-064: membership setup until it is complete (nothing once it is, or when signed out). */}
+      <OnboardingProgress store={store} s={s} hideWhenComplete />
 
       {/* rc.5 FIX 4: items align to the start, so the chat sizes itself to the window instead of
           stretching to the right rail's height (which pushed the composer below the fold). */}

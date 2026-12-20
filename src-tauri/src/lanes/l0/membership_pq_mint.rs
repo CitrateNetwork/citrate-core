@@ -187,7 +187,7 @@ fn stack_and_net() -> Result<(AaStack, crate::network_profile::StarkMembership),
 
 /// The active network profile's AA stack and STARK membership section, plus the profile itself
 /// (its checked RPC is the one the mint reads the chain through, [`membership_stark::chain_rpc`]).
-fn stack_net_profile() -> Result<
+pub(super) fn stack_net_profile() -> Result<
     (
         AaStack,
         crate::network_profile::StarkMembership,
@@ -416,7 +416,8 @@ fn auth_manager(
 }
 
 /// identity's binding state for `account` (the signed-in member's bearer, the pinned issuer).
-fn binding_state(
+/// Also used by `member_token_auto`.
+pub(super) fn binding_state(
     app: &tauri::AppHandle,
     account: &MemberAccount,
     chain_id: u64,
