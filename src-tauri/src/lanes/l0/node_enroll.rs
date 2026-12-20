@@ -142,7 +142,8 @@ fn vrf_scalar(seed: &[u8; 32]) -> Result<p256::NonZeroScalar, String> {
     let hash = h.finalize();
     // citrate-chain `secret_to_scalar`: `Scalar::reduce_nonzero_bytes` of the SHA-256.
     let s = p256::Scalar::reduce_nonzero_bytes(p256::FieldBytes::from_slice(&hash));
-    Option::from(p256::NonZeroScalar::new(s)).ok_or_else(|| "the VRF key derived to zero".to_string())
+    Option::from(p256::NonZeroScalar::new(s))
+        .ok_or_else(|| "the VRF key derived to zero".to_string())
 }
 
 /// The node's public keys from its 32-byte `proposer.key` seed, derived exactly as citrate-chain
@@ -159,7 +160,11 @@ pub fn node_keys_from_seed(seed: &[u8; 32]) -> Result<NodeKeys, String> {
     let mut vrf_y = [0u8; 32];
     vrf_x.copy_from_slice(x);
     vrf_y.copy_from_slice(y);
-    Ok(NodeKeys { ed_key, vrf_x, vrf_y })
+    Ok(NodeKeys {
+        ed_key,
+        vrf_x,
+        vrf_y,
+    })
 }
 
 /// ed25519 signature of the node key over a 32-byte digest (the registry verifies the digest bytes
@@ -189,9 +194,12 @@ pub fn with_proposer_seed<T>(
     data_dir: &std::path::Path,
     f: impl FnOnce(&[u8; 32]) -> T,
 ) -> Result<T, String> {
-    let bytes = Zeroizing::new(std::fs::read(data_dir.join(PROPOSER_KEY_FILE)).map_err(|_| {
-        "the node has not created its producer key yet; it does so on its first start".to_string()
-    })?);
+    let bytes = Zeroizing::new(
+        std::fs::read(data_dir.join(PROPOSER_KEY_FILE)).map_err(|_| {
+            "the node has not created its producer key yet; it does so on its first start"
+                .to_string()
+        })?,
+    );
     if bytes.len() != 32 {
         return Err(format!(
             "the node's producer key file is {} bytes, expected 32",
@@ -625,7 +633,12 @@ pub fn build_register_node(
         NODE_CLASS_HOME_DEVICE,
     );
     let sig = ed_sign(seed, &digest);
-    Ok(register_node_calldata(&keys.ed_key, &sig, token, NODE_CLASS_HOME_DEVICE))
+    Ok(register_node_calldata(
+        &keys.ed_key,
+        &sig,
+        token,
+        NODE_CLASS_HOME_DEVICE,
+    ))
 }
 
 /// The `bindKeys` call for `token` from the node's seed and the node binary's ML-DSA output.
@@ -816,9 +829,9 @@ pub async fn node_enroll_next_call(
         })?;
         let dir = node_data_dir(&app)?;
         let data = match step {
-            "registerNode" => {
-                with_proposer_seed(&dir, |s| build_register_node(s, chain_id, &registry, &token))??
-            }
+            "registerNode" => with_proposer_seed(&dir, |s| {
+                build_register_node(s, chain_id, &registry, &token)
+            })??,
             _ => {
                 let rpc = super::membership_stark::chain_rpc(profile)?;
                 let holder = parse_addr(st.holder.as_deref().unwrap_or(""))?;
@@ -828,7 +841,15 @@ pub async fn node_enroll_next_call(
                 let node_id = node_id_of(&keys.ed_key);
                 // The node writes its config on first start; pq-keygen reads the chain id there.
                 let cfg = Some(dir.join("node.toml")).filter(|c| c.exists());
-                let out = run_pq_keygen(&bin, cfg.as_deref(), &dir, registry_s, &token, &node_id, nonce)?;
+                let out = run_pq_keygen(
+                    &bin,
+                    cfg.as_deref(),
+                    &dir,
+                    registry_s,
+                    &token,
+                    &node_id,
+                    nonce,
+                )?;
                 let pq = check_pq_keygen(&out, &keys, |pk_hash| {
                     bind_keys_digest(
                         chain_id,
@@ -898,10 +919,17 @@ fn run_pq_keygen(
     nonce: u64,
 ) -> Result<String, String> {
     let out = std::process::Command::new(bin)
-        .args(pq_keygen_args(cfg, data_dir, registry, token, node_id, nonce))
+        .args(pq_keygen_args(
+            cfg, data_dir, registry, token, node_id, nonce,
+        ))
         .env("NO_COLOR", "1")
         .output()
-        .map_err(|e| format!("the node could not be asked for its ML-DSA-65 key ({})", e.kind()))?;
+        .map_err(|e| {
+            format!(
+                "the node could not be asked for its ML-DSA-65 key ({})",
+                e.kind()
+            )
+        })?;
     if !out.status.success() {
         return Err(
             "the node could not make its ML-DSA-65 producer key; nothing was signed".into(),
