@@ -407,3 +407,75 @@ fn identitys_not_paid_refusal_waits_for_payment() {
     );
     assert!(p.message.contains("does not need ID verification"));
 }
+
+#[test]
+fn the_standing_registration_word_is_read_and_anything_else_is_unknown() {
+    assert_eq!(
+        read_registration(r#"{"registration":"none"}"#),
+        Registration::None
+    );
+    assert_eq!(
+        read_registration(r#"{"registration":"active"}"#),
+        Registration::Active
+    );
+    assert_eq!(
+        read_registration(r#"{"registration":"revoked"}"#),
+        Registration::Revoked
+    );
+    assert_eq!(
+        read_registration(r#"{"registration":"unknown"}"#),
+        Registration::Unknown
+    );
+    assert_eq!(
+        read_registration(r#"{"kyc":"verified","payment":"paid"}"#),
+        Registration::Unknown,
+        "an older identity says nothing"
+    );
+    assert_eq!(read_registration("not json"), Registration::Unknown);
+}
+
+/// Owner 2026-12-20, option 1(a): money returned revokes the leaf for good (Core stops re-proving
+/// and says so); cancellation or expiry only pauses the token until the member pays again.
+#[test]
+fn a_revoked_registration_stops_reproofs_and_an_unpaid_member_waits_for_payment() {
+    for lapsed in [false, true] {
+        for pay in [Payment::Paid, Payment::NotPaid, Payment::Unknown] {
+            let p = reprove_gate(Registration::Revoked, pay, lapsed).expect("revoked stops");
+            assert_eq!(p.phase, Phase::Revoked);
+            assert_eq!(p.next_check_secs, REVOKED_RECHECK_SECS);
+            assert!(p.message.contains("cannot be renewed"));
+            assert!(p.message.contains("stopped trying"));
+        }
+    }
+    const { assert!(REVOKED_RECHECK_SECS > REPROVE_RETRY_SECS) };
+
+    let lapsed = reprove_gate(Registration::Active, Payment::NotPaid, true).expect("unpaid waits");
+    assert_eq!(lapsed.phase, Phase::Lapsed);
+    assert!(lapsed.message.contains("not paid"));
+    let due = reprove_gate(Registration::Unknown, Payment::NotPaid, false).expect("unpaid waits");
+    assert_eq!(due.phase, Phase::WaitingForPayment);
+    assert!(due.message.contains("paid membership"));
+
+    for reg in [
+        Registration::Active,
+        Registration::None,
+        Registration::Unknown,
+    ] {
+        for pay in [Payment::Paid, Payment::Unknown] {
+            assert_eq!(
+                reprove_gate(reg, pay, true),
+                None,
+                "{reg:?} {pay:?} re-proves"
+            );
+        }
+    }
+}
+
+#[test]
+fn the_reproof_reads_the_standing_before_any_proof() {
+    let src = include_str!("member_token_auto.rs");
+    let body = &src[src.find("fn reprove<").expect("reprove")..];
+    let gate = body.find("reprove_gate(").expect("gate");
+    let prove = body.find("prove_reproof_with_app").expect("prove");
+    assert!(gate < prove, "the gate runs before the minutes-long proof");
+}

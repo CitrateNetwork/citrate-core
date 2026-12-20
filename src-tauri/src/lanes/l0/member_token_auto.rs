@@ -429,6 +429,64 @@ pub fn read_payment(body: &str) -> Payment {
     }
 }
 
+/// The member token registration as identity's standing says it (`registration`, MEMBER-TOKEN-064).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Registration {
+    None,
+    Active,
+    /// Removed: the money was returned (refund, chargeback, SLA refund) or the verified person
+    /// was revoked. A revoked leaf never comes back for this member account, so no re-proof can
+    /// restore the token.
+    Revoked,
+    /// Not said (an older identity, or its store could not be read).
+    Unknown,
+}
+
+pub fn read_registration(body: &str) -> Registration {
+    let v: Value = serde_json::from_str(body).unwrap_or(Value::Null);
+    match v["registration"].as_str() {
+        Some("none") => Registration::None,
+        Some("active") => Registration::Active,
+        Some("revoked") => Registration::Revoked,
+        _ => Registration::Unknown,
+    }
+}
+
+/// How long Core waits before looking again at a token whose registration was revoked: a
+/// re-proof cannot succeed, so Core stops trying and only looks in case support restores it.
+pub const REVOKED_RECHECK_SECS: u64 = 7 * 86_400;
+
+/// Before a re-proof (owner 2026-12-20, option 1(a)): a revoked registration ends the token on
+/// this account (stop retrying, say so plainly); an unpaid member's token pauses until they pay
+/// (identity and the sponsor refuse the re-proof anyway, so no proof is made). Otherwise `None`.
+pub fn reprove_gate(
+    registration: Registration,
+    payment: Payment,
+    lapsed: bool,
+) -> Option<MemberTokenProgress> {
+    if registration == Registration::Revoked {
+        return Some(MemberTokenProgress::new(
+            Phase::Revoked,
+            "Your member token has ended and cannot be renewed on this member account, because your membership payment was returned or your verified ID record changed. Core has stopped trying. Contact support for the next step.",
+            REVOKED_RECHECK_SECS,
+        ));
+    }
+    if payment == Payment::NotPaid {
+        let mut p = waiting_for_payment();
+        p.message = if lapsed {
+            "Your member token paused because your membership is not paid. Renew your membership and Core renews your token for you.".into()
+        } else {
+            "Your member token needs its monthly renewal, which needs a paid membership. Renew your membership and Core renews your token for you.".into()
+        };
+        if lapsed {
+            p.phase = Phase::Lapsed;
+        }
+        p.next_check_secs = 300;
+        return Some(p);
+    }
+    None
+}
+
 fn waiting_for_payment() -> MemberTokenProgress {
     MemberTokenProgress::new(
         Phase::WaitingForPayment,
@@ -872,9 +930,19 @@ fn reprove<T: RpcTransport>(
     lapsed: bool,
     now: u64,
 ) -> Result<MemberTokenProgress, String> {
-    let (signed_in, kyc, _) = read_standing(auth.0.get_json_from_authority(&standing_path(None)));
+    let got = auth.0.get_json_from_authority(&standing_path(None));
+    let registration = got
+        .as_deref()
+        .map(read_registration)
+        .unwrap_or(Registration::Unknown);
+    let payment = got.as_deref().map(read_payment).unwrap_or(Payment::Unknown);
+    let (signed_in, kyc, _) = read_standing(got);
     if !signed_in {
         return Ok(signed_out());
+    }
+    if let Some(mut p) = reprove_gate(registration, payment, lapsed) {
+        p.kyc = Some(kyc_word(kyc).into());
+        return Ok(p);
     }
     if kyc != Kyc::Verified {
         let mut p = waiting_for_kyc(kyc);
