@@ -190,6 +190,10 @@ const LONG: Record<string, number> = {
   membership_pq_bind_submit: 90_000,
   membership_pq_mint_prepare: 630_000, // STARK proof, then the same sponsor and bundler calls
   membership_pq_mint_submit: 90_000,
+  // L0-WP36: enrollment status reads about six chain values (6 s each) and opens the member key;
+  // the next call adds the node binary's ML-DSA key and proof (a one-shot process, seconds).
+  node_enroll_status: 60_000,
+  node_enroll_next_call: 120_000,
   membership_pq_mint_status: 20_000,
   // L0-WP29: two identity reads (the member's session) and two chain reads, each bounded in Rust.
   membership_standing: 45_000,

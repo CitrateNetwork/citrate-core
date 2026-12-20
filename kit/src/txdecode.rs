@@ -143,6 +143,16 @@ const KNOWN_CALL_SIGNATURES: &[(&str, &str)] = &[
     // Reroll 2026-10-05: the member's own AgentSBT mint (core `agent_sbt`), approved by the
     // member (HIC-1). The owner-only `mintAgent` is deliberately absent: core never builds it.
     ("mintAgentAsMember(bytes32,bytes32)", "mintAgentAsMember"),
+    // L0-WP36: TOK1B producer enrollment from the member's PQAccount (core `node_enroll`): the
+    // node's own key registers the node and binds its key set. Neither carries value.
+    (
+        "registerNode(bytes32,bytes,uint256,bytes32,uint8)",
+        "registerNode",
+    ),
+    (
+        "bindKeys(uint256,bytes32,bytes32,bytes,uint256[4],bytes,bytes)",
+        "bindKeys",
+    ),
 ];
 
 /// The 4-byte selector for a canonical function signature: `keccak256(sig)[..4]`.

@@ -286,3 +286,18 @@ fn retired_pool_calls_are_not_known_calls() {
         );
     }
 }
+
+// L0-WP36: the two TOK1B producer-enrollment calls core builds (node_enroll) read as known calls in
+// the member's review, so approving them does not need the raw acknowledgement.
+#[test]
+fn producer_enrollment_calls_are_known_calls() {
+    for (sig, name) in [
+        ("registerNode(bytes32,bytes,uint256,bytes32,uint8)", "registerNode"),
+        ("bindKeys(uint256,bytes32,bytes32,bytes,uint256[4],bytes,bytes)", "bindKeys"),
+    ] {
+        let mut data = selector_of(sig).to_vec();
+        data.extend_from_slice(&[0u8; 160]);
+        let (_, d) = decode_transaction(&router_tx(&data, 0)).unwrap_or_else(|| panic!("decodes"));
+        assert!(d.action.starts_with(&format!("Call {name}()")), "{}", d.action);
+    }
+}

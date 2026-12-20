@@ -400,6 +400,10 @@ macro_rules! v60_commands_l0 {
             lanes::l0::pq_guardians::pq_guardians_stop_recovery_prepare,
             // L0-WP28a: the node grant of the member account on a NodeGrantPool network. Read only.
             lanes::l0::node_grant::membership_node_grant_status,
+            // L0-WP36: TOK1B producer enrollment. Status is read only; next_call builds a registry
+            // call the member approves through pq_call_prepare (HIC-1).
+            lanes::l0::node_enroll::node_enroll_status,
+            lanes::l0::node_enroll::node_enroll_next_call,
             // FAUCET (owner decision D1, 2026-12-14): starter SALT for testing the network. Core
             // asks identity with the member's session; no command names a recipient or an amount.
             // CORE-ONBOARD-064: the member's current order from core-membership (read only; the

@@ -31,6 +31,9 @@ pub(crate) mod pq_guardians;
 pub(crate) mod pq_member_account;
 // FAUCET (owner decision D1, 2026-12-14): starter SALT for testing the network, asked from identity.
 pub(crate) mod starter_salt;
+// L0-WP36: TOK1B producer enrollment (ValidatorRegistryV2 registerNode + bindKeys from the
+// member PQAccount with the node's own keys) and the TOK1B mining-gate read.
+pub(crate) mod node_enroll;
 // L0-WP29 (owner decision D4): the member's own membership standing, read from identity with
 // the member's session, and the one mapping from a standing to plain copy.
 pub(crate) mod membership_standing;

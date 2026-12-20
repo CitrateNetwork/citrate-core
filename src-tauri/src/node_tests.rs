@@ -419,8 +419,10 @@ fn spawn_is_follower_until_armed_then_mines() {
 
 /// The mining gate drives the armed state: a hold never arms and is reported in the status;
 /// `Ok` arms; a later hold DISARMS an armed producer, and the next spawn is a follower again.
-/// L0-WP28a: on the shipped TOK1B book the arm path holds before any network read, records why,
-/// and does not arm. This is the path the app, `node_arm_mining` and the background service share.
+/// L0-WP28a, then L0-WP36: on the shipped TOK1B network the arm path runs the TOK1B gate (the
+/// "no producer path" hold no longer applies there), records why it holds, and does not arm. This
+/// is the path the app, `node_arm_mining` and the background service share. The stub node answers
+/// no RPC, so the gate stops at its first read and nothing reaches the public network.
 #[test]
 fn the_arm_path_holds_on_a_network_with_no_producer_path() {
     let (mgr, _fake, _data) = stub_manager("gate-network-hold");
@@ -429,11 +431,9 @@ fn the_arm_path_holds_on_a_network_with_no_producer_path() {
     assert!(!mgr.arm_mining_if_synced());
     assert!(!mgr.is_mining_armed());
     let st = mgr.status();
-    assert!(
-        st.mining_hold.as_deref().unwrap_or("").contains("cannot register a desktop node as a block producer"),
-        "{:?}",
-        st.mining_hold
-    );
+    let hold = st.mining_hold.as_deref().unwrap_or("");
+    assert!(hold.starts_with("Block production is off"), "{hold}");
+    assert!(!hold.contains("cannot register a desktop node as a block producer"), "{hold}");
 }
 
 #[test]
