@@ -78,11 +78,16 @@ pub struct MiningEvidence {
     pub tok1b_enrollment: Option<crate::lanes::l0::node_enroll::EnrollState>,
     /// Wall clock, unix seconds.
     pub now_secs: u64,
+    /// L0-WP28a: this build has no producer path for the active network ([`network_hold`]).
+    /// Set by [`gather`] before any read; then nothing else is read.
+    pub no_producer_path: bool,
 }
 
 /// Why production is held. The text is shown to the member as is.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum MiningHold {
+    /// L0-WP28a: this build has no producer path for the active network (see [`network_hold`]).
+    NoProducerPathOnNetwork,
     NoCoinbase,
     NodeRpcDown,
     NetworkUnreachable,
@@ -113,6 +118,10 @@ pub enum MiningHold {
 impl std::fmt::Display for MiningHold {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
+            MiningHold::NoProducerPathOnNetwork => write!(
+                f,
+                "Block production is off: this version cannot register a desktop node as a block producer on this network."
+            ),
             MiningHold::NoCoinbase => write!(f, "Block production is off: no wallet address yet."),
             MiningHold::NodeRpcDown => write!(f, "Block production is off: the node is not answering yet."),
             MiningHold::NetworkUnreachable => {
@@ -151,8 +160,28 @@ impl std::fmt::Display for MiningHold {
     }
 }
 
+/// L0-WP28a: the hold that comes before every network read. This build's r1007 producer path
+/// (grant read, bond activation, coinbase) is written against the r1007 `ValidatorRegistry`; the
+/// TOK1B producer path (L0-WP36, `lanes::l0::node_enroll`: ValidatorRegistryV2 enrollment, the
+/// member PQAccount as coinbase) is written against the membership token the profile names. A
+/// network with neither is one where a desktop node here is not a registered producer and must not
+/// produce blocks, whatever the network conditions are and whichever path asks (the app, a
+/// command, the background service). `v1_registry` is `crate::addresses::validator_registry()`
+/// (empty when the book has none); `tok1b_token` is `node_enroll::tok1b_member_sbt()`.
+/// [`gather`] applies it.
+pub fn network_hold(v1_registry: &str, tok1b_token: Option<&str>) -> Option<MiningHold> {
+    if v1_registry.is_empty() && tok1b_token.is_none() {
+        Some(MiningHold::NoProducerPathOnNetwork)
+    } else {
+        None
+    }
+}
+
 /// The decision. Pure: every input is in `ev`.
 pub fn evaluate(ev: &MiningEvidence) -> Result<(), MiningHold> {
+    if ev.no_producer_path {
+        return Err(MiningHold::NoProducerPathOnNetwork);
+    }
     let Some(coinbase) = ev.coinbase.as_deref() else {
         return Err(MiningHold::NoCoinbase);
     };
@@ -272,6 +301,19 @@ pub fn gather<L: RpcTransport, P: RpcTransport>(
         now_secs,
         ..MiningEvidence::default()
     };
+    // L0-WP28a: first, and before any read. `gather` is the one place every arm path's evidence
+    // comes from (`NodeManager::mining_gate`: the app, `node_arm_mining`, the background service).
+    // L0-WP36: a TOK1B network has a producer path (enrollment), so only a network with neither
+    // path holds here; the TOK1B conditions are read below.
+    if network_hold(
+        crate::addresses::validator_registry(),
+        crate::lanes::l0::node_enroll::tok1b_member_sbt().as_deref(),
+    )
+    .is_some()
+    {
+        ev.no_producer_path = true;
+        return ev;
+    }
     if ev.coinbase.is_none() {
         return ev;
     }

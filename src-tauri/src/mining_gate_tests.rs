@@ -13,22 +13,24 @@ fn tip(number: u64, miner: &str, age: u64) -> BlockRef {
     BlockRef { number, hash: format!("0xh{number}"), miner: miner.into(), timestamp: NOW - age }
 }
 
-/// The r1007-shaped gate (bond / grant reads) runs on an r1007 book: these tests read it through
-/// the r1007 book fixture on this thread (the shipped book is TOK1B, L0-WP36).
-fn gather_r1007<L: RpcTransport, P: RpcTransport>(
-    local: &L,
-    public: &P,
-    coinbase: Option<String>,
-    now: u64,
-) -> MiningEvidence {
-    crate::addresses::set_thread_test_book(include_str!("../../src/fl/fixtures/r1007-book.json"))
-        .expect("the r1007 book fixture loads");
-    let ev = gather(local, public, coinbase, None, now);
-    crate::addresses::clear_thread_test_book();
-    ev
+/// Evidence where every condition holds.
+/// The r1007 book as 0.5.x embedded it. `gather` holds on a book with no v1 ValidatorRegistry (the
+/// shipped TOK1B book, L0-WP28a), so the network-condition tests below gather under the r1007 book
+/// on this thread. Dropping the guard restores the shipped book.
+struct R1007Book;
+impl R1007Book {
+    fn set() -> Self {
+        crate::addresses::set_thread_test_book(include_str!("../../src/fl/fixtures/r1007-book.json"))
+            .expect("the r1007 book fixture loads");
+        R1007Book
+    }
+}
+impl Drop for R1007Book {
+    fn drop(&mut self) {
+        crate::addresses::clear_thread_test_book();
+    }
 }
 
-/// Evidence where every condition holds.
 fn healthy() -> MiningEvidence {
     MiningEvidence {
         coinbase: Some(ME.into()),
@@ -40,6 +42,7 @@ fn healthy() -> MiningEvidence {
         producer_eligible: Some(true),
         tok1b_enrollment: None,
         now_secs: NOW,
+        no_producer_path: false,
     }
 }
 
@@ -306,9 +309,10 @@ fn rotating(n: u64) -> String {
 
 #[test]
 fn gather_reads_a_healthy_multi_producer_network_as_ready() {
+    let _book = R1007Book::set();
     let public = FakeChain::new(2_000, rotating, 0).with_bond(Bond::Bonded);
     let local = FakeChain::new(1_995, rotating, 3);
-    let ev = gather_r1007(&local, &public, Some(ME.into()), NOW);
+    let ev = gather(&local, &public, Some(ME.into()), None, NOW);
     assert_eq!(ev.local_head, Some(1_995));
     assert_eq!(ev.network_tip.as_ref().map(|t| t.number), Some(2_000));
     assert_eq!(ev.branch_check.as_ref().map(|b| b.0), Some(1_995 - BRANCH_CHECK_DEPTH));
@@ -334,14 +338,16 @@ fn sampling_sees_producers_in_short_rotations() {
 
 #[test]
 fn gather_holds_next_to_a_single_fleet_producer() {
+    let _book = R1007Book::set();
     let public = FakeChain::new(2_000, |_| FLEET_A.to_string(), 0);
     let local = FakeChain::new(2_000, |_| FLEET_A.to_string(), 3);
-    let ev = gather_r1007(&local, &public, Some(ME.into()), NOW);
+    let ev = gather(&local, &public, Some(ME.into()), None, NOW);
     assert_eq!(evaluate(&ev), Err(MiningHold::TooFewProducers { others: 1 }));
 }
 
 #[test]
 fn gather_detects_a_local_node_on_another_branch() {
+    let _book = R1007Book::set();
     let public = FakeChain::new(2_000, rotating, 0);
     let mut local = FakeChain::new(2_000, rotating, 3);
     for (n, b) in local.blocks.iter_mut() {
@@ -349,21 +355,53 @@ fn gather_detects_a_local_node_on_another_branch() {
             b.0 = format!("0xfork{n}");
         }
     }
-    let ev = gather_r1007(&local, &public, Some(ME.into()), NOW);
+    let ev = gather(&local, &public, Some(ME.into()), None, NOW);
     assert_eq!(evaluate(&ev), Err(MiningHold::OnAnotherBranch { height: 2_000 - BRANCH_CHECK_DEPTH }));
 }
 
 #[test]
 fn gather_holds_when_either_rpc_is_down() {
+    let _book = R1007Book::set();
     let public = FakeChain::new(2_000, rotating, 0);
     let local = FakeChain::new(2_000, rotating, 3);
-    assert_eq!(evaluate(&gather_r1007(&Down, &public, Some(ME.into()), NOW)), Err(MiningHold::NodeRpcDown));
-    assert_eq!(evaluate(&gather_r1007(&local, &Down, Some(ME.into()), NOW)), Err(MiningHold::NetworkUnreachable));
+    assert_eq!(evaluate(&gather(&Down, &public, Some(ME.into()), None, NOW)), Err(MiningHold::NodeRpcDown));
+    assert_eq!(evaluate(&gather(&local, &Down, Some(ME.into()), None, NOW)), Err(MiningHold::NetworkUnreachable));
 }
 
 #[test]
 fn gather_without_a_coinbase_reads_nothing() {
-    let ev = gather_r1007(&Down, &Down, None, NOW);
+    let _book = R1007Book::set();
+    let ev = gather(&Down, &Down, None, None, NOW);
+    assert_eq!(evaluate(&ev), Err(MiningHold::NoCoinbase));
+}
+
+/// L0-WP28a + L0-WP36: a network with neither producer path (no r1007 ValidatorRegistry in the
+/// book and no TOK1B membership token in the profile) holds production before any network read;
+/// an r1007 book or a TOK1B network does not.
+#[test]
+fn a_network_without_a_producer_path_holds_production() {
+    assert_eq!(network_hold("", None), Some(MiningHold::NoProducerPathOnNetwork));
+    assert_eq!(network_hold("0xf511327ef586908bc34990621e3624d5de4131cd", None), None);
+    assert_eq!(network_hold("", Some("0xb35848ea81b1070849641d382b6052b486c7ad3c")), None);
+    let text = MiningHold::NoProducerPathOnNetwork.to_string();
+    assert!(text.starts_with("Block production is off"), "{text}");
+    assert!(!text.contains('\u{2014}'), "no em-dash in member copy");
+}
+
+/// L0-WP36 replaces #1762's hold on TOK1B: the shipped network (no v1 registry, the profile names
+/// MemberSBTv2) is not held as "no producer path"; its gate is the enrollment read.
+#[test]
+fn on_the_shipped_tok1b_network_the_enrollment_gate_runs_instead_of_the_hold() {
+    assert_eq!(crate::addresses::validator_registry(), "");
+    assert_eq!(
+        network_hold(
+            crate::addresses::validator_registry(),
+            ne::tok1b_member_sbt().as_deref()
+        ),
+        None
+    );
+    let ev = gather(&Down, &Down, None, None, NOW);
+    assert!(!ev.no_producer_path);
     assert_eq!(evaluate(&ev), Err(MiningHold::NoCoinbase));
 }
 
@@ -371,6 +409,7 @@ fn gather_without_a_coinbase_reads_nothing() {
 /// the background service's tick (both through this gate) hold a node that is not bonded or granted.
 #[test]
 fn gather_reads_whether_the_coinbase_may_produce() {
+    let _book = R1007Book::set();
     let local = FakeChain::new(1_995, rotating, 3);
     for (bond, verdict) in [
         (Bond::Bonded, Ok(())),
@@ -381,15 +420,16 @@ fn gather_reads_whether_the_coinbase_may_produce() {
         (Bond::Unread, Err(MiningHold::ProducerUnread)),
     ] {
         let public = FakeChain::new(2_000, rotating, 0).with_bond(bond);
-        let ev = gather_r1007(&local, &public, Some(ME.into()), NOW);
+        let ev = gather(&local, &public, Some(ME.into()), None, NOW);
         assert_eq!(evaluate(&ev), verdict);
     }
 }
 
 #[test]
 fn gather_without_a_coinbase_reads_no_eligibility() {
+    let _book = R1007Book::set();
     let public = FakeChain::new(2_000, rotating, 0).with_bond(Bond::Bonded);
-    let ev = gather_r1007(&public, &public, None, NOW);
+    let ev = gather(&public, &public, None, None, NOW);
     assert_eq!(ev.producer_eligible, None);
 }
 
@@ -397,13 +437,14 @@ fn gather_without_a_coinbase_reads_no_eligibility() {
 /// MIN_PEERS peers still pass; gather keeps the clock it was given.
 #[test]
 fn the_age_and_peer_limits_are_inclusive_and_gather_keeps_the_clock() {
+    let _book = R1007Book::set();
     let at_age = MiningEvidence { network_tip: Some(tip(1_002, FLEET_A, MAX_TIP_AGE_SECS)), ..healthy() };
     assert_eq!(evaluate(&at_age), Ok(()));
     let at_peers = MiningEvidence { local_peers: Some(MIN_PEERS), ..healthy() };
     assert_eq!(evaluate(&at_peers), Ok(()));
     let public = FakeChain::new(2_000, rotating, 0).with_bond(Bond::Bonded);
     let local = FakeChain::new(1_995, rotating, 3);
-    assert_eq!(gather_r1007(&local, &public, Some(ME.into()), NOW).now_secs, NOW);
+    assert_eq!(gather(&local, &public, Some(ME.into()), None, NOW).now_secs, NOW);
 }
 
 // ------------------------------------------------------------------------------ L0-WP36: TOK1B

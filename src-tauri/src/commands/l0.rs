@@ -387,6 +387,8 @@ macro_rules! v60_commands_l0 {
             lanes::l0::pq_call::pq_call_submit,
             lanes::l0::pq_call::pq_call_cancel,
             lanes::l0::pq_call::pq_call_status,
+            // L0-WP28a: the node grant of the member account on a NodeGrantPool network. Read only.
+            lanes::l0::node_grant::membership_node_grant_status,
             // L0-WP36: TOK1B producer enrollment. Status is read only; next_call builds a registry
             // call the member approves through pq_call_prepare (HIC-1).
             lanes::l0::node_enroll::node_enroll_status,

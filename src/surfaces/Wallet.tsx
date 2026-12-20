@@ -27,6 +27,8 @@ import { readStakeSalt, readsValidatorRewards, saltFromWei, STAKE_NOT_READ, vali
 import { memberKeyRuleKey } from "../shell/store";
 import { rpcHost, CHAIN_ID_TEXT } from "../network/profile";
 import { grantExplanation } from "../data/grantCopy";
+import { nodeGrantNetwork } from "../wallet/nodeGrant";
+import { NodeGrantNote, NodeGrantRow, useNodeGrant } from "../wallet/NodeGrantRow";
 import { holdLine } from "../wallet/pqHold";
 import { usePqHold } from "../wallet/usePqHold";
 import { payerBalance, receiveView, routeShown, sendBlocker, sendHint } from "../wallet/pqCall";
@@ -63,6 +65,11 @@ export function Wallet({ store, s }: SurfaceProps) {
   // Unknown is not zero (rule 2): null until a stakeOf read returns this session.
   const stakeRead = readStakeSalt(s);
   const staked = s.bondedStake;
+  // L0-WP28a: on a network whose grant is a NodeGrantPool bond (no MembershipStakeVault in the
+  // book) the grant rows read that pool for the member account. Display only: it is not folded
+  // into hasGrant / bondedStake.
+  const nodeGrantRows = nodeGrantNetwork();
+  const nodeGrant = useNodeGrant(nodeGrantRows ? s.pqAddr : "");
   // #348 review: the bond-locked word needs MemberBond.activated() = false; otherwise the one
   // validator state gives the word or "— · <reason>".
   const validatorStateText = validatorDash(staked, s.validatorActivation, s.hasGrant, s.bondActivated, s.bondUnlocked);
@@ -444,12 +451,16 @@ export function Wallet({ store, s }: SurfaceProps) {
               </span>
             </div>
             <div style={{ display: "flex", flexDirection: "column", gap: 8, borderTop: "1px solid var(--line-1)", paddingTop: 12 }}>
-              <div style={{ display: "flex", justifyContent: "space-between" }}>
-                <span style={{ fontSize: 13, color: "var(--tx-2)" }}>Membership grant · locked in your bond</span>
-                <span className="mono tabular" style={{ fontSize: 13 }}>
-                  {grantStr}
-                </span>
-              </div>
+              {nodeGrantRows ? (
+                <NodeGrantRow read={nodeGrant} />
+              ) : (
+                <div style={{ display: "flex", justifyContent: "space-between" }}>
+                  <span style={{ fontSize: 13, color: "var(--tx-2)" }}>Membership grant · locked in your bond</span>
+                  <span className="mono tabular" style={{ fontSize: 13 }}>
+                    {grantStr}
+                  </span>
+                </div>
+              )}
               <div style={{ display: "flex", justifyContent: "space-between" }}>
                 <span style={{ fontSize: 13, color: "var(--tx-2)" }}>Validator stake · ValidatorRegistry.stakeOf</span>
                 <span className="mono tabular" style={{ fontSize: 13 }}>
@@ -463,12 +474,16 @@ export function Wallet({ store, s }: SurfaceProps) {
                 </span>
               </div>
             </div>
-            <p style={{ fontSize: 11.5, lineHeight: 1.55, color: "var(--tx-3)", margin: 0 }}>
-              {/* C1-V V5: the one grant-custody explanation (UI truth contract §5.4). */}
-              {s.hasGrant
-                ? grantExplanation({ amountSalt: grantSaltStr, unlockBlock: s.s5UnlockBlock, staked: s.bondedStake > 0, granted: true, activated: s.bondActivated })
-                : "No membership grant on this wallet."}
-            </p>
+            {nodeGrantRows ? (
+              <NodeGrantNote read={nodeGrant} />
+            ) : (
+              <p style={{ fontSize: 11.5, lineHeight: 1.55, color: "var(--tx-3)", margin: 0 }}>
+                {/* C1-V V5: the one grant-custody explanation (UI truth contract §5.4). */}
+                {s.hasGrant
+                  ? grantExplanation({ amountSalt: grantSaltStr, unlockBlock: s.s5UnlockBlock, staked: s.bondedStake > 0, granted: true, activated: s.bondActivated })
+                  : "No membership grant on this wallet."}
+              </p>
+            )}
           </div>
           {/* D-9: the liquid staking pool is retired. There is no self-stake to add or withdraw;
               the only stake that makes a validator is the registry bond (truth contract §1). */}
