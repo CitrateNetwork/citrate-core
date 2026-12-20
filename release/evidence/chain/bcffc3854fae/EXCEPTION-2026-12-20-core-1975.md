@@ -2,7 +2,7 @@
 created: 2026-12-20
 branch: feat/v60-lq-wp22f-bcffc385-evidence-1975
 author: Larry Klosowski
-status: active, owner exception requested (applied by the owner at the merge of citrate-core#1975)
+status: active
 ---
 
 # Chain evidence exception, 2026-12-20: citrate-core#1975 on citrate-chain bcffc385
@@ -11,12 +11,13 @@ citrate-core#1975 (AR-L0-WP09l; it replaces #1974, which had the same commits) m
 node to citrate-chain `bcffc3854fae10b282088898933dc57961a3b53d`. That rev is chain#663 (the TOK1B
 wrapped membership re-proof rule) plus chain#664 (activation height 870,000, owner decision
 2026-12-20). `lq / chain-touch` requires five records in this directory. Two are present. The other
-three get the same chain-touch exception as #1654, #1741 and #1956 (`../db6981ac668b/EXCEPTION.md`
+three are covered by the owner's exception below, the same one given to #1654, #1741 and #1956 (`../db6981ac668b/EXCEPTION.md`
 and `EXCEPTION-2026-12-20-core-1956.md`; follow-up to fix the tools: issue #1695). Neither file is
 edited.
 
-**Owner decision:** requested by the 0.6.4 lead for #1975. The owner applies it when he merges #1975
-on GitHub. This note does not record a decision the owner has not taken.
+**Owner decision, 2026-12-20** (in chat to the 0.6.4 lead): #1975 gets the same chain-touch
+exception as #1654, #1741 and #1956 for the records today's tools cannot produce. The lead lifts the
+chain-touch, ci and lane-guard requirements for the merge of #1975, restores them, and logs it.
 
 | Required record | State for #1975 | Substitute or source |
 |---|---|---|
