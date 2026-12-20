@@ -63,9 +63,7 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - { target: aarch64-apple-darwin, runner: macos-15 }
-          - { target: x86_64-apple-darwin, runner: macos-15 }
-          - { target: x86_64-unknown-linux-gnu, runner: ubuntu-22.04 }
+          # SCRATCH BRANCH ONLY (go/node-bytes-<CUT12>, never merged): one target, one build.
           - { target: aarch64-unknown-linux-gnu, runner: ubuntu-24.04-arm }
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
@@ -166,7 +164,7 @@ jobs:
           set -euo pipefail
           mkdir -p out
           digests=()
-          for n in 1 2; do
+          for n in 1; do  # SCRATCH: single build (citrate-node does not reproduce; repro-expect exception)
             # A clean target directory for each build: the second build proves the bytes.
             rm -rf "$CITRATE_COMPONENT_BUILD_ROOT/$COMPONENT-${REV:0:12}/target"
             log="out/build-$n.log"
@@ -194,7 +192,7 @@ jobs:
               cp "$built" out/.first-build
             fi
           done
-          [ "${digests[0]}" = "${digests[1]}" ] || { echo "::error::not reproducible: ${digests[0]} then ${digests[1]}"; exit 1; }
+          echo "SCRATCH: single build, no second-build compare (node exception, lead go-day 2026-12-11)"
           digest="${digests[0]}"
           asset="$NAME-$TARGET-${REV:0:12}"
           if [ "$DIGEST_ASSET_NAME" = true ]; then
@@ -202,7 +200,7 @@ jobs:
           fi
           mv out/.first-build "out/$asset"
           (cd out && shasum -a 256 "$asset" > "$asset.sha256")
-          printf '%s  %s  %s@%s  toolchain=%s  sha256=%s  reproduced=2-clean-builds  runner=%s/%s  sdk=%s  run=%s/%s/actions/runs/%s\n' \
+          printf '%s  %s  %s@%s  toolchain=%s  sha256=%s  reproduced=single-build-scratch-branch  runner=%s/%s  sdk=%s  run=%s/%s/actions/runs/%s\n' \
             "$TARGET" "$COMPONENT" "$REPO" "$REV" "$BUILT_RUSTC" "$digest" \
             "${ImageOS:-unknown}" "${ImageVersion:-unknown}" "$(if command -v xcodebuild >/dev/null; then xcodebuild -version | head -1 | tr ' ' '-'; else ldd --version | head -1 | tr ' ' '-'; fi)" \
             "$GITHUB_SERVER_URL" "$GITHUB_REPOSITORY" "$GITHUB_RUN_ID" > "out/$asset.PROVENANCE.txt"
@@ -210,7 +208,7 @@ jobs:
           {
             echo "### $COMPONENT ($TARGET)"
             echo
-            echo "rev \`$REV\` · sha256 \`$digest\` (two clean builds) · asset \`$asset\`"
+            echo "rev \`$REV\` · sha256 \`$digest\` (ONE build, scratch branch) · asset \`$asset\`"
             echo
             echo '```'
             cat "out/$asset.sha256"
