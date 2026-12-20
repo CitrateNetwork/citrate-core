@@ -1269,3 +1269,7 @@ pr-1960 src/onboarding/membershipOrder.test.ts
 pr-1960 src/onboarding/membershipOrder.ts
 pr-1960 src/onboarding/onboardingSteps.test.ts
 pr-1960 src/onboarding/onboardingSteps.ts
+
+# pr-1969 (CORE-ONBOARD-064, branch with no lane): producer-enrollment hook registration (#1956 driver).
+pr-1969 src/onboarding/laneHooks.ts
+pr-1969 src/onboarding/laneHooks.test.ts
