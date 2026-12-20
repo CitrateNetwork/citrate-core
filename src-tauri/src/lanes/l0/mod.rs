@@ -37,6 +37,9 @@ pub(crate) mod membership_standing;
 // MEMBER-TOKEN-064 (0.6.4 rc.3): the member token made and kept current with no member action
 // once identity reports the member verified (one call, `membership_auto_step`).
 pub(crate) mod member_token_auto;
+// CORE-ONBOARD-064 (branch with no lane, seam rows pr-<n>): the member's current order from
+// core-membership, read with the member's identity token (core-membership#104).
+pub(crate) mod membership_order;
 // L0-WP10x: the platform presence crates for L3-WP03 (compile tests only; no call site).
 pub(crate) mod presence_deps;
 // L0-WP28a: the TOK1B node grant read (MemberSBTv2.memberOf, NodeGrantPool.bondOf).

@@ -402,6 +402,9 @@ macro_rules! v60_commands_l0 {
             lanes::l0::node_grant::membership_node_grant_status,
             // FAUCET (owner decision D1, 2026-12-14): starter SALT for testing the network. Core
             // asks identity with the member's session; no command names a recipient or an amount.
+            // CORE-ONBOARD-064: the member's current order from core-membership (read only; the
+            // identity token goes only to the pinned membership host, kit oidc.rs).
+            lanes::l0::membership_order::membership_order_current,
             lanes::l0::starter_salt::starter_salt_status,
             lanes::l0::starter_salt::starter_salt_claim,
             // IPFS — the bundled kubo daemon (artifact/model pin/add on 127.0.0.1:5001). Started
