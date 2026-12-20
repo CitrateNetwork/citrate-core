@@ -13,7 +13,7 @@ import type { Store } from "../shell/store";
 import { OnboardingProgress, OnboardingProgressView, factsOf, type ProgressIo, type ProgressReads } from "./OnboardingProgress";
 import { NodeVerifyCard, verifyStatusLine } from "./NodeVerifyCard";
 import { kycLater, setKycLater } from "./kycLater";
-import { onboardingSteps } from "./onboardingProgress";
+import { onboardingSteps } from "./onboardingSteps";
 import { registerOnboardingHook, readHook, onboardingHook, startHookIfIdle } from "./onboardingHooks";
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
