@@ -26,6 +26,8 @@ pub(crate) mod membership_pq_mint;
 pub(crate) mod pq_account_binding;
 // PQ-SEND PS-1 (0.6.1): one call (value send or contract call) from the member PQAccount.
 pub(crate) mod pq_call;
+// GUARDIANS-064 (0.6.4): recovery guardians on the member PQAccount, set by one sponsored rotate.
+pub(crate) mod pq_guardians;
 pub(crate) mod pq_member_account;
 // FAUCET (owner decision D1, 2026-12-14): starter SALT for testing the network, asked from identity.
 pub(crate) mod starter_salt;
