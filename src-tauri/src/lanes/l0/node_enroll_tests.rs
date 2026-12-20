@@ -74,7 +74,8 @@ fn bind_keys_digest_matches_the_chain_fixture() {
 #[test]
 fn calldata_matches_cast() {
     let reg = register_node_calldata(&K, &[0xab; 64], &token7(), 0);
-    assert_eq!(reg.len(), 4 + 7 * 32);
+    // Head of 5 words, then the 64-byte sig as length + 2 words.
+    assert_eq!(reg.len(), 4 + 5 * 32 + 32 + 64);
     assert_eq!(
         keccak(&reg),
         h32("0x24e119e8772116c6d24bc559aab82947c57ac48fe0ca6ff87466ec930941f8f3")
@@ -88,7 +89,9 @@ fn calldata_matches_cast() {
         mldsa_pk: vec![0x01; MLDSA_PK_LEN],
         mldsa_pop: vec![0x02; MLDSA_SIG_LEN],
     });
-    assert_eq!(bind.len(), (11531 - 3) / 2, "cast's calldata, 0x and newline removed");
+    // Head 10 words; tails: sig 32+64, pk 32+1952 (61 words, no pad), pop 32+3309
+    // padded to 3328. Matches cast's calldata (11531 chars with 0x and newline).
+    assert_eq!(bind.len(), 4 + 320 + 96 + 1984 + 3360);
     assert_eq!(
         keccak(&bind),
         h32("0x8c8c3cfdf79e0aec1042d2ae91ba04b20fa4de6fdddf58cb7d12e0e95a56f845")

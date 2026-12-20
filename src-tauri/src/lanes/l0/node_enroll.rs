@@ -811,7 +811,9 @@ pub async fn node_enroll_next_call(
         let registry = parse_addr(registry_s)?;
         let token = parse_word(st.token_id.as_deref().unwrap_or(""))?;
         let profile = crate::network_profile::active().map_err(|e| e.to_string())?;
-        let chain_id = profile.chain_id;
+        let chain_id = profile.chain_id.ok_or_else(|| {
+            "the network profile names no chain id; nothing was signed".to_string()
+        })?;
         let dir = node_data_dir(&app)?;
         let data = match step {
             "registerNode" => {
