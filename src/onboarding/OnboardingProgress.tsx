@@ -25,6 +25,7 @@ import type { Store } from "../shell/store";
 import type { AppState } from "../shell/state";
 import { defaultStandingIo, loadMembershipStanding, type StandingView } from "../wallet/membershipStanding";
 import { defaultNodeGrantIo, readNodeGrant, type NodeGrantRead } from "../wallet/nodeGrant";
+import { setKycLater, useKycLater } from "./kycLater";
 import { onboardingHook, onOnboardingHooksChanged, readHook, type HookId, type HookState } from "./onboardingHooks";
 import { hookToRun, onboardingComplete, onboardingSteps, type ProgressFacts, type ProgressStep, type StepAction, type StepState } from "./onboardingProgress";
 
@@ -68,11 +69,11 @@ export const desktopProgressIo: ProgressIo = {
   },
 };
 
-export function factsOf(s: AppState, r: ProgressReads | null): ProgressFacts {
+export function factsOf(s: AppState, r: ProgressReads | null, later = false): ProgressFacts {
   return {
     signedIn: s.signedIn,
     s2: s.s2,
-    kycLater: s.kycLater,
+    kycLater: later,
     standing: r?.standing ?? null,
     s3: s.s3,
     checkoutOpenedAt: s.membershipCheckoutAt,
@@ -215,7 +216,8 @@ export function OnboardingProgress({ store, s, io = desktopProgressIo, mode = BR
     }
   }, [io, pqAddr]);
 
-  const facts = factsOf(s, reads);
+  const later = useKycLater();
+  const facts = factsOf(s, reads, later);
   const steps = onboardingSteps(facts);
   const complete = onboardingComplete(steps);
   const active = mode === "tauri" && s.signedIn;
@@ -259,7 +261,7 @@ export function OnboardingProgress({ store, s, io = desktopProgressIo, mode = BR
         void store.becomeMember();
         return;
       case "verify":
-        if (s.kycLater) store.setState({ kycLater: false });
+        setKycLater(false);
         store.onS2Start();
         store.save();
         return;
@@ -292,10 +294,7 @@ export function OnboardingProgress({ store, s, io = desktopProgressIo, mode = BR
       hideWhenComplete={hideWhenComplete}
       busy={busy}
       onAction={onAction}
-      onLater={() => {
-        store.setState({ kycLater: true });
-        store.save();
-      }}
+      onLater={() => setKycLater(true)}
       onRefresh={() => void read()}
     />
   );

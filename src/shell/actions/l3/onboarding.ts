@@ -16,13 +16,14 @@ import { bridge } from "../../../bridge";
 import type { GrantStatus } from "../../../bridge/domains";
 import { BRIDGE_MODE } from "../../../bridge/mode";
 import { isGrantDelayed } from "../../../onboarding/grantDelay";
-import { checkoutClosed } from "../../../onboarding/checkoutOpen";
+import { CHECKOUT_CLOSED_TEXT, checkoutClosed } from "../../../onboarding/checkoutOpen";
 import { readHeldNodeBond, settlesOnNodeBond } from "../../../onboarding/nodeBondSettle";
 import { describeBond, grantedSalt, isGrantOnChain } from "../../grantReads";
 import { freshState, greeting, STORAGE_KEY } from "../../state";
 import type { Store } from "../../store";
 import { storeInternals } from "../../storeInternals";
 import { markKycStarted } from "./kycInFlight";
+import { setKycLater } from "../../../onboarding/kycLater";
 
 export function onJoin(store: Store): void {
   store.setState({ stage: "s1" });
@@ -111,7 +112,8 @@ export function onS1Cancel(store: Store): void {
 export function onS2Start(store: Store): void {
   const internals = storeInternals(store);
   markKycStarted(store); // CORE-ONBOARD-064: a "none" from identity does not clear this "pending" yet
-  store.setState({ s2: "pending", kycLater: false });
+  setKycLater(false);
+  store.setState({ s2: "pending" });
   // Tauri: open the REAL KYC flow in the browser, then poll /userinfo for the
   // kyc_status claim change (none→pending→verified/failed/review). The S2 UI
   // drives entirely off the real claim.
@@ -237,8 +239,12 @@ export function onS3Pay(store: Store): void {
       // membership. Ask first and say so here, instead of opening a checkout that only refuses.
       const closed = await checkoutClosed();
       if (attempt !== internals.s3Attempt) return;
-      store.setState({ s3Checking: false, s3CheckoutClosed: closed });
-      if (closed || store.state.stage !== stage) return;
+      store.setState({ s3Checking: false });
+      if (closed) {
+        store.toast(CHECKOUT_CLOSED_TEXT);
+        return;
+      }
+      if (store.state.stage !== stage) return;
       internals.s3PayingSince = Date.now();
       store.setState({ s3: "paying", s3GrantDelayed: false, s3SignerReady: null, membershipCheckoutAt: internals.s3PayingSince });
       // login_hint = the signed-in email → the browser checkout binds to THIS account.

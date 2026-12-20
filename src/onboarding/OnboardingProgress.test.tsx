@@ -12,6 +12,7 @@ import { freshState, type AppState } from "../shell/state";
 import type { Store } from "../shell/store";
 import { OnboardingProgress, OnboardingProgressView, factsOf, type ProgressIo, type ProgressReads } from "./OnboardingProgress";
 import { NodeVerifyCard, verifyStatusLine } from "./NodeVerifyCard";
+import { kycLater, setKycLater } from "./kycLater";
 import { onboardingSteps } from "./onboardingProgress";
 import { registerOnboardingHook, readHook, onboardingHook, startHookIfIdle } from "./onboardingHooks";
 
@@ -66,6 +67,7 @@ function io(reads: Partial<ProgressReads> = {}): ProgressIo & { runs: string[]; 
 let root: Root | null = null;
 let host: HTMLElement | null = null;
 afterEach(() => {
+  setKycLater(false);
   act(() => root?.unmount());
   host?.remove();
   root = null;
@@ -108,13 +110,14 @@ describe("OnboardingProgress", () => {
   });
 
   it("Later stores the choice; Verify now starts the verification and clears it", async () => {
-    const { store, calls, st } = fakeStore();
-    const el = await mount(<OnboardingProgress store={store} s={state({ kycLater: true })} io={io()} mode="tauri" />);
+    const { store, calls } = fakeStore();
+    setKycLater(true);
+    const el = await mount(<OnboardingProgress store={store} s={state()} io={io()} mode="tauri" />);
     expect(el.querySelector('li[data-step="id-verified"]')?.getAttribute("data-state")).toBe("later");
     await act(async () => {
       (el.querySelector('[data-testid="onboarding-action-verify"]') as HTMLButtonElement).click();
     });
-    expect(st.patches).toContainEqual({ kycLater: false });
+    expect(kycLater()).toBe(false);
     expect(calls).toContain("onS2Start");
 
     const two = fakeStore();
@@ -123,8 +126,8 @@ describe("OnboardingProgress", () => {
     await act(async () => {
       (el2.querySelector('[data-testid="onboarding-kyc-later"]') as HTMLButtonElement).click();
     });
-    expect(two.st.patches).toContainEqual({ kycLater: true });
-    expect(two.calls).toContain("save");
+    expect(kycLater()).toBe(true);
+    expect(el2.querySelector('li[data-step="id-verified"]')?.getAttribute("data-state")).toBe("later");
   });
 
   it("runs the member token hook once, by itself, after verification", async () => {
@@ -137,7 +140,8 @@ describe("OnboardingProgress", () => {
   it("never starts enrollment for an unverified member", async () => {
     const { store } = fakeStore();
     const o = io({ tokenHook: { phase: "done", text: "" }, enrollHook: { phase: "idle", text: "" } });
-    await mount(<OnboardingProgress store={store} s={state({ kycLater: true })} io={o} mode="tauri" />);
+    setKycLater(true);
+    await mount(<OnboardingProgress store={store} s={state()} io={o} mode="tauri" />);
     expect(o.runs).toEqual([]);
   });
 
@@ -220,7 +224,7 @@ describe("NodeVerifyCard", () => {
     const { store } = fakeStore();
     const html = renderToStaticMarkup(<NodeVerifyCard store={store} s={state()} mode="tauri" />);
     expect(html).toContain("Production and earnings start after ID verification");
-    expect(html).toContain("We can't make your node a producer and earning node until you verify your ID.");
+    expect(html).toContain("We can&#x27;t make your node a producer and earning node until you verify your ID.");
     expect(html).toContain('data-testid="node-verify-button"');
     expect(html).toContain("Status: Not verified yet.");
   });

@@ -71,12 +71,6 @@ export interface L3State {
   stage: "s0" | "s1" | "s2" | "s3" | "s4" | "s5" | "s6" | "s7" | "done";
   s1: "idle" | "waiting" | "attest" | "done";
   s2: "none" | "pending" | "verified" | "failed" | "review";
-  /**
-   * CORE-ONBOARD-064 (owner decision 2026-12-20, KYC optional): the member chose "Later" for ID
-   * verification in the onboarding progress card. Only changes what the card offers; nothing is
-   * gated on it. Cleared when the member starts a verification. Persisted on this device.
-   */
-  kycLater: boolean;
   s3: "idle" | "paying" | "settled";
   /**
    * The bounded S3 grant poll ran out of budget while still "paying".
@@ -109,12 +103,6 @@ export interface L3State {
    * time: Pay and "Continue free" are disabled until it ends, and Back ends it. Not persisted.
    */
   s3Checking: boolean;
-  /**
-   * CORE-ONBOARD-064 (R10): the last Pay found core-membership's checkout closed
-   * (onboarding/checkoutOpen.ts), so no checkout was opened and S3 says why. Cleared by the next
-   * Pay. Session only, never persisted.
-   */
-  s3CheckoutClosed: boolean;
   /**
    * core#584: Settings › Billing "Become a member" is checking chain 40204 for a grant this account
    * already holds, before any checkout. One attempt at a time; the button is disabled meanwhile.
@@ -230,13 +218,11 @@ export function freshL3(pid: string): L3State {
     stage: P.fresh ? "s0" : "done",
     s1: "idle",
     s2: "none",
-    kycLater: false,
     s3: "idle",
     s3PollExhausted: false,
     s3GrantDelayed: false,
     s3SignerReady: null,
     s3Checking: false,
-    s3CheckoutClosed: false,
     billingChecking: false,
     membershipActivating: false,
     membershipCheckoutAt: null,
@@ -268,7 +254,7 @@ export function freshL3(pid: string): L3State {
 const D = "device" as const;
 const N = "network" as const;
 export const L3_PERSIST_SCOPE = {
-  tier: D, org: D, citrateRole: D, entitlement: D, stage: D, s2: D, kycLater: D, s3: D,
+  tier: D, org: D, citrateRole: D, entitlement: D, stage: D, s2: D, s3: D,
   // The grant and the SBT are chain reads (reconciledGrantPatch), so they are the network's.
   s5: N, s5n: N, hasGrant: N, hasSbt: N,
   // NOTE: the real-identity fields (signedIn/authSub/authEmail/authName/
