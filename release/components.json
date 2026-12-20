@@ -20,7 +20,7 @@
       "source": {
         "repo": "CitrateNetwork/citrate-chain",
         "checkout": "citrate-chain",
-        "rev": "db6981ac668b3235fa982be22d0b082db23b617d"
+        "rev": "bcffc3854fae10b282088898933dc57961a3b53d"
       },
       "federation": {
         "rev": "db6981ac668b3235fa982be22d0b082db23b617d",
