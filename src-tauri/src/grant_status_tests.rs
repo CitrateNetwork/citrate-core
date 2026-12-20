@@ -72,6 +72,40 @@ fn derive_selector(sig: &str) -> [u8; 4] {
     [h[0], h[1], h[2], h[3]]
 }
 
+/// The r1007 book as 0.5.x embedded it (src/fl/fixtures/r1007-book.json). The shipped TOK1B book
+/// pins no MembershipStakeVault, and `read_grant_status` refuses to read on such a book
+/// (L0-WP28a), so the r1007 reads below run on this thread under the r1007 book. Dropping the
+/// guard restores the shipped book.
+struct R1007Book;
+impl R1007Book {
+    fn set() -> Self {
+        crate::addresses::set_thread_test_book(include_str!("../../src/fl/fixtures/r1007-book.json"))
+            .expect("the r1007 book fixture loads");
+        R1007Book
+    }
+}
+impl Drop for R1007Book {
+    fn drop(&mut self) {
+        crate::addresses::clear_thread_test_book();
+    }
+}
+
+/// L0-WP28a: on a book with no MembershipStakeVault (the shipped TOK1B book) the r1007 grant
+/// read sends nothing and says the grant is not on this network. Before, it sent `eth_call` with
+/// `"to": ""` and surfaced the node's "Invalid 'to' address".
+#[test]
+fn on_a_book_without_the_vault_the_r1007_read_sends_nothing_and_says_so() {
+    assert_eq!(membership_stake_vault(), "", "the shipped book is TOK1B");
+    let rpc = RpcClient::with_transport(MockRpc::new(vec![]));
+    let err = read_grant_status(&rpc, MEMBER_ADDR).expect_err("refused");
+    assert_eq!(err, GrantStatusError::NotOnNetwork);
+    assert_eq!(
+        err.to_string(),
+        "grant-status: this network has no membership stake vault; its node grant is read from the node grant pool"
+    );
+    assert!(rpc.transport().requests().is_empty(), "no call may be sent to an empty address");
+}
+
 const MEMBER_ADDR: &str = "0x9858effd232b4033e47d90003d41ec34ecaeda94";
 
 /// What the mocked `VALIDATOR_STAKE_REQUIREMENT()` read returns in these fixtures, and so the
@@ -254,6 +288,7 @@ fn sbt_balance_of_call_targets_the_sbt_contract() {
 
 #[test]
 fn read_grant_status_granted_member_reads_real_stake_and_sbt() {
+    let _book = R1007Book::set();
     // M-2 call order: attributedStake, attributedPrincipal, balanceOf(SBT),
     // bondOf, unlockBlock, isUnlocked, isKycVerified, pubkeyOfStaker(BOND).
     let responses = vec![
@@ -313,6 +348,7 @@ fn read_grant_status_granted_member_reads_real_stake_and_sbt() {
 
 #[test]
 fn read_grant_status_fresh_member_honestly_reads_zero_and_no_sbt() {
+    let _book = R1007Book::set();
     // A never-granted member: 0 stake, 0 principal, no SBT, and a bond address that
     // RESOLVES (CREATE2 is deterministic) but has no code — so the bond getters
     // return empty and every downstream field reports fail-closed.
@@ -350,6 +386,7 @@ fn read_grant_status_fresh_member_honestly_reads_zero_and_no_sbt() {
 
 #[test]
 fn read_grant_status_rejects_a_malformed_address_before_any_rpc() {
+    let _book = R1007Book::set();
     let rpc = RpcClient::with_transport(MockRpc::new(vec![]));
     assert!(read_grant_status(&rpc, "0xnope").is_err());
     assert!(
@@ -360,6 +397,7 @@ fn read_grant_status_rejects_a_malformed_address_before_any_rpc() {
 
 #[test]
 fn read_grant_status_refuses_to_truncate_a_value_beyond_u128() {
+    let _book = R1007Book::set();
     // A stake return whose high 16 bytes are non-zero → refuse to truncate (Rule 1),
     // rather than silently report a wrong (truncated) attributedStake.
     let mut overflow = [0u8; 32];
@@ -440,6 +478,7 @@ fn stake_of_selector_is_keccak_of_signature() {
 /// honest zero, so we must not dress it up as one.
 #[test]
 fn no_bond_skips_both_registry_reads_entirely() {
+    let _book = R1007Book::set();
     // No escrow at all (never granted). `pubkeyOfStaker` on a codeless address is
     // meaningless rather than an honest zero, and so is `stakeOf(0x00…)` — neither
     // may be dressed up as a real read.
@@ -502,6 +541,7 @@ fn no_bond_skips_both_registry_reads_entirely() {
 /// is no window where a working validator reads as ungranted.
 #[test]
 fn activated_member_reads_the_registry_stake_via_the_bond() {
+    let _book = R1007Book::set();
     let pubkey_word = format!("0x{}", hex::encode([0x11u8; 32]));
     let responses = vec![
         ok(JsonValue::String(uint256_hex(REQUIREMENT_WEI))), // attributedStake
@@ -539,6 +579,7 @@ fn activated_member_reads_the_registry_stake_via_the_bond() {
 /// Attribution is what carries this window now.
 #[test]
 fn granted_but_unactivated_member_settles_on_attribution() {
+    let _book = R1007Book::set();
     let responses = vec![
         ok(JsonValue::String(uint256_hex(REQUIREMENT_WEI))), // attributedStake
         ok(JsonValue::String(uint256_hex(REQUIREMENT_WEI))), // attributedPrincipal
@@ -588,6 +629,7 @@ fn bond_member_reads(pubkey_word: &str) -> Vec<JsonValue> {
 
 #[test]
 fn an_exited_member_reads_bond_activated_with_no_registry_binding() {
+    let _book = R1007Book::set();
     let mut responses = bond_member_reads(&uint256_hex(0)); // pubkeyOfStaker cleared by the exit
     responses.push(ok(JsonValue::String(uint256_hex(1)))); // MemberBond.activated() == true
     let rpc = RpcClient::with_transport(MockRpc::new(responses));
@@ -605,6 +647,7 @@ fn an_exited_member_reads_bond_activated_with_no_registry_binding() {
 
 #[test]
 fn a_granted_but_unactivated_bond_reads_bond_activated_false() {
+    let _book = R1007Book::set();
     let mut responses = bond_member_reads(&uint256_hex(0));
     responses.push(ok(JsonValue::String(uint256_hex(0)))); // activated() == false
     let rpc = RpcClient::with_transport(MockRpc::new(responses));
@@ -681,6 +724,7 @@ fn bond_activated_and_pubkey_selectors_are_keccak_of_signatures() {
 
 #[test]
 fn an_activated_bond_reports_its_pubkey_even_after_exit() {
+    let _book = R1007Book::set();
     let key = format!("0x{}", "11".repeat(32));
     let mut r = bond_member_reads(&uint256_hex(0)); // pubkeyOfStaker(bond) == 0: cleared on exit
     r.push(ok(JsonValue::String(uint256_hex(1)))); // activated() == true
@@ -698,6 +742,7 @@ fn an_activated_bond_reports_its_pubkey_even_after_exit() {
 
 #[test]
 fn a_bond_not_yet_activated_has_no_pubkey() {
+    let _book = R1007Book::set();
     let mut r = bond_member_reads(&uint256_hex(0));
     r.push(ok(JsonValue::String(uint256_hex(0)))); // activated() == false
     r.push(ok(JsonValue::String(uint256_hex(0)))); // pubkey() == 0
@@ -709,6 +754,7 @@ fn a_bond_not_yet_activated_has_no_pubkey() {
 
 #[test]
 fn a_failed_activated_read_is_unread_and_the_other_reads_stand() {
+    let _book = R1007Book::set();
     // activated() and pubkey() have no scripted answer: the transport fails.
     let rpc = RpcClient::with_transport(MockRpc::new(bond_member_reads(&uint256_hex(0))));
     let s = read_grant_status(&rpc, MEMBER_ADDR).expect("the rest of the read still lands");
@@ -719,6 +765,7 @@ fn a_failed_activated_read_is_unread_and_the_other_reads_stand() {
 
 #[test]
 fn no_bond_has_no_activated_read() {
+    let _book = R1007Book::set();
     let r = vec![
         ok(JsonValue::String(uint256_hex(0))),
         ok(JsonValue::String(uint256_hex(0))),
@@ -738,6 +785,7 @@ fn no_bond_has_no_activated_read() {
 // decode is unread, never "locked", so activation is not offered on it.
 #[test]
 fn the_bond_unlocked_flag_is_carried_as_read() {
+    let _book = R1007Book::set();
     for (word, want) in [(1u128, Some(true)), (0u128, Some(false))] {
         let mut responses = vec![
             ok(JsonValue::String(uint256_hex(REQUIREMENT_WEI))), // attributedStake
@@ -758,6 +806,7 @@ fn the_bond_unlocked_flag_is_carried_as_read() {
 
 #[test]
 fn an_undecodable_unlocked_value_is_unread_not_locked() {
+    let _book = R1007Book::set();
     let responses = vec![
         ok(JsonValue::String(uint256_hex(REQUIREMENT_WEI))),
         ok(JsonValue::String(uint256_hex(REQUIREMENT_WEI))),
@@ -775,6 +824,7 @@ fn an_undecodable_unlocked_value_is_unread_not_locked() {
 
 #[test]
 fn no_bond_has_no_unlocked_reading() {
+    let _book = R1007Book::set();
     let responses = vec![
         ok(JsonValue::String(uint256_hex(0))),
         ok(JsonValue::String(uint256_hex(0))),
@@ -920,10 +970,14 @@ fn r1005_member_rewards_are_read_for_the_bond_key_and_match_the_claim_body() {
 
 #[test]
 fn r1005_replay_refuses_a_read_it_did_not_record() {
-    let (_, t) = R1005Replay::load();
-    let rpc = RpcClient::with_transport(t);
-    // The bond's own address is not a member: bondOf(bond) was never recorded, so it can't answer.
-    assert!(read_grant_status(&rpc, R1005_BOND).is_err());
+    with_r1005_book(|| {
+        let (_, t) = R1005Replay::load();
+        let rpc = RpcClient::with_transport(t);
+        // The bond's own address is not a member: bondOf(bond) was never recorded, so it can't
+        // answer. Under the r1005 book, so the refusal is the replay's, not the book's.
+        let err = read_grant_status(&rpc, R1005_BOND).expect_err("unrecorded read");
+        assert_ne!(err, GrantStatusError::NotOnNetwork);
+    });
 }
 
 // ===========================================================================
@@ -951,6 +1005,7 @@ fn granted_reads_at(requirement: u128) -> Vec<JsonValue> {
 
 #[test]
 fn the_requirement_is_read_from_the_vault_and_returned() {
+    let _book = R1007Book::set();
     let rpc = RpcClient::with_transport(MockRpc::new(granted_reads_at(REQUIREMENT_WEI)));
     let status = read_grant_status(&rpc, MEMBER_ADDR).expect("grant status read");
     assert_eq!(status.stake_requirement_wei, Some(REQUIREMENT_WEI.to_string()));
@@ -971,6 +1026,7 @@ fn the_requirement_is_read_from_the_vault_and_returned() {
 
 #[test]
 fn a_one_thousandth_scale_vault_reports_its_own_requirement_exactly() {
+    let _book = R1007Book::set();
     let small = requirement_wei(1_000);
     assert_eq!(small * 1_000, REQUIREMENT_WEI, "exactly 1/1000, no rounding");
     assert!(small > 0, "the smallest live amount never rounds to zero");
@@ -984,6 +1040,7 @@ fn a_one_thousandth_scale_vault_reports_its_own_requirement_exactly() {
 
 #[test]
 fn a_failed_or_zero_requirement_read_is_unread_and_the_rest_stands() {
+    let _book = R1007Book::set();
     let mut zero = granted_reads_at(REQUIREMENT_WEI);
     *zero.last_mut().unwrap() = ok(JsonValue::String(uint256_hex(0)));
     let mut short = granted_reads_at(REQUIREMENT_WEI);
@@ -1110,6 +1167,7 @@ fn member_word() -> JsonValue {
 
 #[test]
 fn eligibility_reads_the_bonds_member_then_that_members_grant() {
+    let _book = R1007Book::set();
     let mut responses = vec![member_word()];
     responses.extend(granted_reads_at(REQUIREMENT_WEI));
     let rpc = RpcClient::with_transport(MockRpc::new(responses));
@@ -1148,6 +1206,7 @@ fn a_bond_that_names_no_member_is_not_a_producer() {
 
 #[test]
 fn a_contract_naming_a_member_whose_bond_is_elsewhere_is_not_a_producer() {
+    let _book = R1007Book::set();
     let mut responses = vec![member_word()];
     responses.extend(granted_reads_at(REQUIREMENT_WEI)); // bondOf(member) == BOND_ADDR
     let rpc = RpcClient::with_transport(MockRpc::new(responses));
@@ -1159,6 +1218,7 @@ fn a_contract_naming_a_member_whose_bond_is_elsewhere_is_not_a_producer() {
 
 #[test]
 fn a_failed_eligibility_read_is_an_error_not_a_verdict() {
+    let _book = R1007Book::set();
     let rpc = RpcClient::with_transport(MockRpc::new(vec![]));
     assert!(read_producer_eligibility(&rpc, BOND_ADDR).is_err());
     let rpc = RpcClient::with_transport(MockRpc::new(vec![member_word()]));

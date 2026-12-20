@@ -35,6 +35,8 @@ import { useNetworkCompat, type NetworkCompat } from "../shell/networkCompat";
 import { shortNet } from "../shell/netScope";
 import { CONSENSUS_LAG_NOTE, UNACTIVATED_WITHDRAW_NOTE, producerShortfall, producerWindowLabel, producingWord, readStakeSalt, validatorDash, validatorWord } from "../shell/chainTruth";
 import { grantExplanation } from "../data/grantCopy";
+import { nodeGrantNetwork } from "../wallet/nodeGrant";
+import { NodeGrantNote, useNodeGrant } from "../wallet/NodeGrantRow";
 import { activateValidatorLabel } from "../onboarding/activateValidator";
 import { ActivationTxPanel, hasActivationTxStatus } from "../onboarding/ActivationTxPanel";
 import { SurfaceProps } from "./shared";
@@ -484,7 +486,13 @@ function noticeFor(word: string, store: Store): { title: string; body: string; r
 function ValidatorCard({ store, s, pageWord }: { store: Store; s: AppState; pageWord: string }) {
   const offer = activationOffer(pageWord, s);
   const bond = bondFlags(s);
-  const grant = s.hasGrant ? (
+  // L0-WP28a: on a NodeGrantPool network the card tells the node grant as that pool reports it for
+  // the member account. Display only; block production stays held on such a network in this build.
+  const nodeGrantRows = nodeGrantNetwork();
+  const nodeGrant = useNodeGrant(nodeGrantRows ? s.pqAddr : "");
+  const grant = nodeGrantRows ? (
+    <NodeGrantNote read={nodeGrant} testId="node-grant-story" />
+  ) : s.hasGrant ? (
     <p data-testid="grant-story" style={{ fontSize: 11.5, color: "var(--tx-3)", margin: 0, lineHeight: 1.5 }}>
       {grantExplanation({ amountSalt: fmtSaltFromWei(s.s5StakeWei), unlockBlock: s.s5UnlockBlock, staked: s.bondedStake > 0, granted: s.hasGrant, activated: bond.activated })}
     </p>
