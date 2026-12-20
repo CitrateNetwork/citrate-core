@@ -22,6 +22,7 @@ export type MemberTokenPhase =
   | "signed_out"
   | "wallet_locked"
   | "needs_bind_approval"
+  | "waiting_for_payment"
   | "waiting_for_kyc"
   | "registering"
   | "waiting_for_network"

@@ -363,3 +363,47 @@ fn the_step_is_registered_and_permitted() {
     assert!(registry.contains("member_token_auto::membership_auto_step"));
     assert!(acl.contains("\"membership_auto_step\""));
 }
+
+// ------------------------------------------------------------------------------ payment
+
+/// MEMBER-TOKEN-064 (owner 2026-12-20): paid and verified members only.
+#[test]
+fn the_standing_payment_word_is_read_and_anything_else_is_unknown() {
+    assert_eq!(
+        read_payment(r#"{"kyc":"verified","payment":"paid"}"#),
+        Payment::Paid
+    );
+    assert_eq!(
+        read_payment(r#"{"kyc":"pending","payment":"not_paid"}"#),
+        Payment::NotPaid
+    );
+    assert_eq!(
+        read_payment(r#"{"kyc":"verified","payment":"unknown"}"#),
+        Payment::Unknown
+    );
+    assert_eq!(
+        read_payment(r#"{"kyc":"verified"}"#),
+        Payment::Unknown,
+        "an older identity says nothing"
+    );
+    assert_eq!(read_payment("not json"), Payment::Unknown);
+}
+
+#[test]
+fn identitys_not_paid_refusal_waits_for_payment() {
+    assert_eq!(
+        read_relay(coded(403, "membership_not_paid")),
+        RelayOutcome::NotPaid
+    );
+    assert_eq!(
+        read_relay(coded(503, "payment_status_unavailable")),
+        RelayOutcome::Refused("payment_status_unavailable".into())
+    );
+    let p = waiting_for_payment();
+    assert_eq!(p.phase, Phase::WaitingForPayment);
+    assert_eq!(
+        serde_json::to_value(p.phase).expect("j"),
+        "waiting_for_payment"
+    );
+    assert!(p.message.contains("does not need ID verification"));
+}

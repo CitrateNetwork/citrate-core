@@ -143,7 +143,7 @@ describe("the onboarding hook", () => {
     for (const ph of ["needs_bind_approval", "needs_mint_approval", "wallet_locked"] as const) {
       expect(hookStateOf(P(ph), true).phase).toBe("needs-approval");
     }
-    for (const ph of ["waiting_for_kyc", "registering", "waiting_for_network", "proving", "minting", "reproving"] as const) {
+    for (const ph of ["waiting_for_payment", "waiting_for_kyc", "registering", "waiting_for_network", "proving", "minting", "reproving"] as const) {
       expect(hookStateOf(P(ph), true).phase).toBe("running");
     }
     for (const ph of ["lapsed", "revoked", "error"] as const) {

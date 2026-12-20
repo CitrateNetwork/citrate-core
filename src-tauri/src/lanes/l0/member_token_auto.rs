@@ -1,6 +1,8 @@
 //! MEMBER-TOKEN-064 (0.6.4 rc.3; owner 2026-12-20): the member token is made and kept current
-//! with no member action once identity reports the member verified. KYC stays optional in
-//! onboarding: this runs in the background and never holds the rest of onboarding.
+//! with no member action once identity reports the member verified and paid (owner 2026-12-20:
+//! paid and verified members only; identity gates the registration and the mint relay on a paid
+//! core-membership order). KYC stays optional in onboarding and for buying: this runs in the
+//! background and never holds the rest of onboarding.
 //!
 //! **One call.** [`membership_auto_step`] (no arguments, idempotent) reads where the member stands
 //! and takes at most ONE step, then answers a [`MemberTokenProgress`] with the phase, one plain
@@ -85,6 +87,9 @@ pub enum Phase {
     WalletLocked,
     /// The one member approval: register the member account with the identity (no KYC needed).
     NeedsBindApproval,
+    /// Waiting for a paid membership order (owner 2026-12-20: paid and verified members only;
+    /// identity checks core-membership). Background only, like the KYC wait.
+    WaitingForPayment,
     /// Waiting for identity to report the member verified (KYC is optional; this only waits).
     WaitingForKyc,
     /// Registering the membership commitment with identity.
@@ -289,6 +294,8 @@ pub enum RelayOutcome {
     Starting,
     /// identity's KYC gate refused (the code).
     NotVerified(String),
+    /// identity found no paid membership order for the member.
+    NotPaid,
     /// identity holds no binding for this account.
     NotBound,
     /// identity or the chain refused this call (the code); asking again later may help.
@@ -337,6 +344,7 @@ pub fn read_relay(got: CodedResult<String>) -> RelayOutcome {
                     RelayOutcome::NotVerified(c)
                 }
                 AuthError::Rejected(409) if c == "account_not_bound" => RelayOutcome::NotBound,
+                AuthError::Rejected(403) if c == "membership_not_paid" => RelayOutcome::NotPaid,
                 AuthError::Rejected(s) => {
                     RelayOutcome::Refused(if c.is_empty() { format!("http_{s}") } else { c })
                 }
@@ -401,6 +409,32 @@ fn waiting_for_kyc(k: Kyc) -> MemberTokenProgress {
     let mut p = MemberTokenProgress::new(Phase::WaitingForKyc, msg, next);
     p.kyc = Some(kyc_word(k).into());
     p
+}
+
+/// The member's payment as identity's standing says it (`payment`, MEMBER-TOKEN-064).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Payment {
+    Paid,
+    NotPaid,
+    /// Not said (an older identity, core-membership did not answer): identity's own gates decide.
+    Unknown,
+}
+
+pub fn read_payment(body: &str) -> Payment {
+    let v: Value = serde_json::from_str(body).unwrap_or(Value::Null);
+    match v["payment"].as_str() {
+        Some("paid") => Payment::Paid,
+        Some("not_paid") => Payment::NotPaid,
+        _ => Payment::Unknown,
+    }
+}
+
+fn waiting_for_payment() -> MemberTokenProgress {
+    MemberTokenProgress::new(
+        Phase::WaitingForPayment,
+        "Your member token is made once your membership is paid. Buying does not need ID verification.",
+        60,
+    )
 }
 
 /// The step after identity's registration answer, for a member with no token yet.
@@ -634,12 +668,19 @@ fn step(app: &tauri::AppHandle) -> Result<MemberTokenProgress, String> {
             20,
         )));
     }
-    let (signed_in, kyc, _) = read_standing(
-        auth.0
-            .get_json_from_authority(&standing_path(Some(&account.address))),
-    );
+    let got = auth
+        .0
+        .get_json_from_authority(&standing_path(Some(&account.address)));
+    let payment = got.as_deref().map(read_payment).unwrap_or(Payment::Unknown);
+    let (signed_in, kyc, _) = read_standing(got);
     if !signed_in {
         return Ok(signed_out());
+    }
+    // Paid and verified only (owner 2026-12-20). Payment first: buying needs no KYC.
+    if payment == Payment::NotPaid {
+        let mut p = with_account(waiting_for_payment());
+        p.kyc = Some(kyc_word(kyc).into());
+        return Ok(p);
     }
     if kyc != Kyc::Verified {
         return Ok(with_account(waiting_for_kyc(kyc)));
@@ -781,6 +822,7 @@ fn after_relay(
             )
             .detail(c),
         ),
+        RelayOutcome::NotPaid => hold(now + 120, waiting_for_payment()),
         RelayOutcome::Starting => Ok(MemberTokenProgress::new(
             flying_phase,
             "Citrate's service is starting. Core tries again in a couple of minutes.",
