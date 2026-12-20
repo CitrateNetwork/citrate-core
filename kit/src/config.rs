@@ -195,6 +195,12 @@ impl AppConfig {
         format!("{}/api/health", self.membership_base())
     }
 
+    /// CORE-ONBOARD-064: the pinned membership base (`https://<pinned host>`), for the order read
+    /// (`oidc::AuthManager::get_membership_order`, which pins it again). Same base as checkout.
+    pub fn membership_origin(&self) -> String {
+        self.membership_base()
+    }
+
     /// The membership base every membership URL is built from (trailing slash trimmed). It is
     /// pinned again here, so a value that reached the struct any other way is never used.
     fn membership_base(&self) -> String {

@@ -1253,3 +1253,19 @@ pr-1954 src/data/seed.ts
 
 # 0.6.4 TUTORIAL-LINKS-064: Almanac allow-list refresh after the citrate-atlas redeploy. Keyed to #1961 (no-lane branch).
 pr-1961 src/data/docsRoutes.ts
+# pr-1960 (CORE-ONBOARD-064, branch with no lane): the member's order from core-membership read
+# with the member's identity token (core-membership#104).
+pr-1960 kit/src/config.rs
+pr-1960 kit/src/oidc.rs
+pr-1960 kit/src/oidc_tests.rs
+pr-1960 src-tauri/permissions/l0-commands.toml
+pr-1960 src-tauri/src/commands/l0.rs
+pr-1960 src-tauri/src/lanes/l0/membership_order.rs
+pr-1960 src-tauri/src/lanes/l0/membership_order_tests.rs
+pr-1960 src-tauri/src/lanes/l0/mod.rs
+pr-1960 src/onboarding/OnboardingProgress.test.tsx
+pr-1960 src/onboarding/OnboardingProgress.tsx
+pr-1960 src/onboarding/membershipOrder.test.ts
+pr-1960 src/onboarding/membershipOrder.ts
+pr-1960 src/onboarding/onboardingSteps.test.ts
+pr-1960 src/onboarding/onboardingSteps.ts

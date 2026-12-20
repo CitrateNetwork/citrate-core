@@ -26,6 +26,7 @@ import type { AppState } from "../shell/state";
 import { defaultStandingIo, loadMembershipStanding, type StandingView } from "../wallet/membershipStanding";
 import { defaultNodeGrantIo, readNodeGrant, type NodeGrantRead } from "../wallet/nodeGrant";
 import { setKycLater, useKycLater } from "./kycLater";
+import { readMembershipOrder, type MembershipOrder } from "./membershipOrder";
 import { onboardingHook, onOnboardingHooksChanged, readHook, type HookId, type HookState } from "./onboardingHooks";
 import { hookToRun, onboardingComplete, onboardingSteps, type ProgressFacts, type ProgressStep, type StepAction, type StepState } from "./onboardingSteps";
 
@@ -37,6 +38,7 @@ export interface ProgressReads {
   standing: StandingView | null;
   bond: NodeGrantRead;
   checkoutOpen: boolean | null;
+  order: MembershipOrder | null;
   tokenHook: HookState | null;
   enrollHook: HookState | null;
 }
@@ -49,7 +51,7 @@ export interface ProgressIo {
 /** The desktop reads. Each one fails on its own into "not read". */
 export const desktopProgressIo: ProgressIo = {
   async read(pqAddr) {
-    const [standing, bond, checkoutOpen, tokenHook, enrollHook] = await Promise.all([
+    const [standing, bond, checkoutOpen, order, tokenHook, enrollHook] = await Promise.all([
       defaultStandingIo().then(loadMembershipStanding).catch(() => null),
       defaultNodeGrantIo()
         .then((io) => readNodeGrant(io, pqAddr))
@@ -58,10 +60,11 @@ export const desktopProgressIo: ProgressIo = {
         .signerHealth()
         .then((h) => h.checkoutOpen ?? null)
         .catch(() => null),
+      readMembershipOrder(),
       readHook("member-token"),
       readHook("producer-enrollment"),
     ]);
-    return { standing, bond, checkoutOpen, tokenHook, enrollHook };
+    return { standing, bond, checkoutOpen, order, tokenHook, enrollHook };
   },
   async run(id) {
     const h = onboardingHook(id);
@@ -78,6 +81,7 @@ export function factsOf(s: AppState, r: ProgressReads | null, later = false): Pr
     s3: s.s3,
     checkoutOpenedAt: s.membershipCheckoutAt,
     checkoutOpen: r?.checkoutOpen ?? null,
+    order: r?.order ?? null,
     bond: r?.bond ?? (s.pqAddr ? { kind: "reading" } : { kind: "no-account" }),
     tokenHook: r?.tokenHook ?? null,
     enrollHook: r?.enrollHook ?? null,
