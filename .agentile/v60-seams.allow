@@ -1213,3 +1213,12 @@ pr-1893 e2e/screenshots/lib/profile_path.py
 pr-1893 e2e/screenshots/lib/test_profile_path.py
 pr-1918 src-tauri/src/knowledge_import.rs
 pr-1918 src-tauri/src/knowledge_import_tests.rs
+
+# 0.6.4 TUTORIAL-LINKS-064: tutorial and SDK docs links open real Almanac pages; allow-list from the live sitemap. Keyed to #1954 (no-lane branch).
+pr-1954 scripts/docs-routes.mjs
+pr-1954 src/agent/harness.ts
+pr-1954 src/data/docsLinks.test.ts
+pr-1954 src/data/docsRoutes.ts
+pr-1954 src/data/links.test.ts
+pr-1954 src/data/links.ts
+pr-1954 src/data/seed.ts
