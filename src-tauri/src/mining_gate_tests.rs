@@ -458,6 +458,8 @@ impl RpcTransport for Tok1bChain {
                         None => format!("0x{}", w(0).repeat(7)),
                     },
                     "2ac55094" => format!("0x{}", w(0)),
+                    // MemberSBTv2.slasher(): the registry.
+                    "b1344271" => format!("0x{}{}", "00".repeat(12), "00076bab33b52ea8423d14074c5e26e9cf3c80b4"),
                     other => return Err(RpcError::Node(format!("unexpected selector {other}"))),
                 };
                 json!(out)
@@ -487,7 +489,7 @@ fn tok1b(token: u64, live: bool, key_set: Option<([u8; 32], [u8; 32])>, register
 /// token's live validator key; every other standing holds with the node card's sentence.
 #[test]
 fn tok1b_gate_arms_only_the_enrolled_node_and_names_every_other_standing() {
-    assert!(crate::addresses::is_tok1b_book(), "the shipped book is TOK1B");
+    assert!(ne::tok1b_member_sbt().is_some(), "the shipped network is TOK1B");
     let local = FakeChain::new(1_995, rotating, 3);
     let k = node_key();
     let key_hex = Some(format!("0x{}", hex::encode(k)));

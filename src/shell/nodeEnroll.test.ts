@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { enrollOfferKey, enrollProgress, enrollReviewLabel, mayArm, nextEnrollCall, readEnrollStatus, type EnrollStatus } from "./nodeEnroll";
+import { createNodeEnrollment, enrollOfferKey, enrollProgress, enrollReviewLabel, hookPhaseOf, mayArm, nextEnrollCall, readEnrollStatus, type EnrollHost, type EnrollStatus } from "./nodeEnroll";
 
 const base: EnrollStatus = {
   state: "register-node",
@@ -56,5 +56,101 @@ describe("L0-WP36 node enrollment (app side)", () => {
       ["node_enroll_next_call", undefined],
     ]);
     expect(call.valueWei).toBe("0");
+  });
+});
+
+
+function host(status: EnrollStatus, over: Partial<EnrollHost> = {}) {
+  const log: string[] = [];
+  let reviewOpen = false;
+  let armed = false;
+  let clock = 0;
+  const io = {
+    invoke: async <T,>(cmd: string): Promise<T> => {
+      log.push(cmd);
+      return (cmd === "node_enroll_status" ? status : { step: status.step ?? "", to: "0xreg", valueWei: "0", data: "0xb8cdbcfe" }) as T;
+    },
+  };
+  const h: EnrollHost = {
+    pqIo: async () => io,
+    earlierBlocks: async () => null,
+    prepare: async (_io, call) => {
+      log.push("prepare:" + call.data.slice(0, 10));
+      return { ready: true };
+    },
+    openReview: (label) => {
+      log.push("review:" + label);
+      reviewOpen = true;
+    },
+    reviewOpen: () => reviewOpen,
+    armed: () => armed,
+    arm: async () => {
+      log.push("arm");
+      armed = true;
+      return true;
+    },
+    now: () => clock,
+    ...over,
+  };
+  return { h, log, close: () => (reviewOpen = false), advance: (ms: number) => (clock += ms) };
+}
+
+describe("L0-WP36 enrollment driver", () => {
+  it("opens the registerNode review once in auto mode and again on a direct call", async () => {
+    const t = host(base);
+    const e = createNodeEnrollment(t.h);
+    await e.tick();
+    expect(t.log).toEqual(["node_enroll_status", "node_enroll_next_call", "prepare:0xb8cdbcfe", "review:Producer enrollment · register this node (1 of 2)"]);
+    t.close();
+    t.advance(60_000);
+    await e.tick();
+    expect(t.log.filter((l) => l.startsWith("review")).length).toBe(1);
+    await e.enrollNodeIfReady();
+    expect(t.log.filter((l) => l.startsWith("review")).length).toBe(2);
+  });
+
+  it("never opens a review over another one, and waits for an earlier call", async () => {
+    const t = host(base, { reviewOpen: () => true });
+    await createNodeEnrollment(t.h).tick();
+    expect(t.log).toEqual(["node_enroll_status"]);
+    const u = host(base, { earlierBlocks: async () => "an earlier call is pending" });
+    await createNodeEnrollment(u.h).enrollNodeIfReady();
+    expect(u.log).toEqual(["node_enroll_status"]);
+  });
+
+  it("arms an enrolled node and asks nothing", async () => {
+    const t = host({ ...base, state: "enrolled", step: null });
+    await createNodeEnrollment(t.h).enrollNodeIfReady({ auto: true });
+    expect(t.log).toEqual(["node_enroll_status", "arm"]);
+  });
+
+  it("does nothing off a member-account network", async () => {
+    const t = host(base, { pqIo: async () => null });
+    const e = createNodeEnrollment(t.h);
+    expect(await e.enrollNodeIfReady()).toBeNull();
+    expect((await e.hook.read()).phase).toBe("unavailable");
+    expect(t.log).toEqual([]);
+  });
+
+  it("the onboarding hook reads idle, then needs-approval while its review is open, then done", async () => {
+    let status: EnrollStatus = base;
+    const t = host(base, {});
+    t.h.pqIo = async () => ({
+      invoke: async <T,>(cmd: string): Promise<T> => (cmd === "node_enroll_status" ? status : { step: "registerNode", to: "0xreg", valueWei: "0", data: "0xb8cdbcfe" }) as T,
+    });
+    const e = createNodeEnrollment(t.h);
+    expect((await e.hook.read()).phase).toBe("idle");
+    await e.hook.run();
+    expect(await e.hook.read()).toEqual({ phase: "needs-approval", text: base.sentence });
+    status = { ...base, state: "enrolled", step: null, sentence: "Enrolled" };
+    expect((await e.hook.read()).phase).toBe("done");
+  });
+
+  it("maps every state to a hook phase", () => {
+    expect(hookPhaseOf({ ...base, state: "no-member-token" }, false)).toBe("idle");
+    expect(hookPhaseOf({ ...base, state: "network-not-open" }, false)).toBe("running");
+    expect(hookPhaseOf({ ...base, state: "not-this-network" }, false)).toBe("unavailable");
+    expect(hookPhaseOf({ ...base, state: "keys-on-another-node" }, false)).toBe("failed");
+    expect(hookPhaseOf({ ...base, state: "bind-keys" }, true)).toBe("needs-approval");
   });
 });

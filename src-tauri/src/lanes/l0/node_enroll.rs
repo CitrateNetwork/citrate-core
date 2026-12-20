@@ -31,8 +31,15 @@
 //! fails and every `bindKeys` reverts, so Core does not ask for approvals until it exists
 //! ([`EnrollState::NetworkNotOpen`]).
 //!
-//! **Data sources (Rule 7).** `MemberSBTv2.memberOf/isLive` and `ValidatorRegistryV2.nodes/
-//! keySetOf/bindNonce` (addresses from the embedded book, [`crate::addresses`]) and `eth_getCode` of
+//! **Which contracts.** The only pinned address is the membership token the active network profile
+//! already names (`starkMembership.mintContract`, `MemberSBTv2`), as in `node_grant`. The registry
+//! is found through the chain's own sealed wiring: `MemberSBTv2.slasher()` is the
+//! `ValidatorRegistryV2` (immutable in the token). A TOK1B network is one whose embedded book has
+//! no r1007 `ValidatorRegistry` (the condition `mining_gate::network_hold` uses) and whose profile
+//! names the membership token.
+//!
+//! **Data sources (Rule 7).** `MemberSBTv2.slasher/memberOf/isLive` and `ValidatorRegistryV2.nodes/
+//! keySetOf/bindNonce` and `eth_getCode` of
 //! the verifier, through the active profile's checked RPC; the node's `proposer.key` (read, never
 //! returned, wiped after use); the node binary's `validator pq-keygen` public output.
 
@@ -83,6 +90,8 @@ pub const NODES: [u8; 4] = [0xd8, 0x6e, 0x69, 0x7d];
 pub const KEY_SET_OF: [u8; 4] = [0x22, 0x7f, 0x4e, 0x1b];
 /// `ValidatorRegistryV2.bindNonce(uint256)`.
 pub const BIND_NONCE: [u8; 4] = [0x2a, 0xc5, 0x50, 0x94];
+/// `MemberSBTv2.slasher()`: the `ValidatorRegistryV2`.
+pub const SLASHER: [u8; 4] = [0xb1, 0x34, 0x42, 0x71];
 
 fn keccak(b: &[u8]) -> [u8; 32] {
     Keccak256::digest(b).into()
@@ -364,10 +373,13 @@ pub fn check_pq_keygen(
     keys: &NodeKeys,
     expected_digest_without_pk: impl Fn(&[u8; 32]) -> [u8; 32],
 ) -> Result<PqKeygenOut, String> {
-    // The node may log before the JSON; the output is the last top-level object.
+    // The node may log before the JSON. The key output is the pretty-printed object that starts on
+    // its own line (a line that is exactly `{`) and runs to the end of stdout; anything after it
+    // makes the parse fail (fails closed).
     let start = stdout
-        .find("{\n")
-        .or_else(|| stdout.find('{'))
+        .find("\n{\n")
+        .map(|i| i + 1)
+        .or_else(|| stdout.starts_with("{\n").then_some(0))
         .ok_or_else(|| "the node printed no key output".to_string())?;
     let v: Value = serde_json::from_str(stdout[start..].trim())
         .map_err(|_| "the node's key output is not JSON".to_string())?;
@@ -519,6 +531,39 @@ pub fn read_standing<T: RpcTransport>(
         bind_nonce,
         verifier_deployed,
     })
+}
+
+/// The TOK1B membership token the active profile names, when this is a TOK1B network (no r1007
+/// `ValidatorRegistry` in the book, and the profile names `starkMembership.mintContract`).
+pub fn tok1b_member_sbt() -> Option<String> {
+    if !crate::addresses::validator_registry().is_empty() {
+        return None;
+    }
+    let profile = crate::network_profile::active().ok()?;
+    let sbt = profile.stark_membership.as_ref()?.mint_contract.trim();
+    parse_addr(sbt).ok().map(|a| hex0x(&a))
+}
+
+/// `MemberSBTv2.slasher()`, the `ValidatorRegistryV2` (lowercase `0x`). A zero or short answer is
+/// an error, never a default.
+pub fn registry_of<T: RpcTransport>(rpc: &RpcClient<T>, sbt: &str) -> Result<String, String> {
+    let ret = call(rpc, sbt, SLASHER.to_vec())?;
+    let w = word(&ret, 0)?;
+    if w[..12].iter().any(|b| *b != 0) || w[12..].iter().all(|b| *b == 0) {
+        return Err("the membership token names no producer registry".into());
+    }
+    Ok(hex0x(&w[12..]))
+}
+
+/// The TOK1B `(MemberSBTv2, ValidatorRegistryV2)` pair, `Ok(None)` off a TOK1B network.
+pub fn tok1b_contracts<T: RpcTransport>(
+    rpc: &RpcClient<T>,
+) -> Result<Option<(String, String)>, String> {
+    let Some(sbt) = tok1b_member_sbt() else {
+        return Ok(None);
+    };
+    let registry = registry_of(rpc, &sbt)?;
+    Ok(Some((sbt, registry)))
 }
 
 // ------------------------------------------------------------------------------ the decision
@@ -693,6 +738,8 @@ pub struct EnrollStatus {
     pub ed_key: Option<String>,
     pub node_id: Option<String>,
     pub verifier_deployed: Option<bool>,
+    /// The `ValidatorRegistryV2` read from the token (`slasher()`).
+    pub registry: Option<String>,
 }
 
 impl EnrollStatus {
@@ -706,6 +753,7 @@ impl EnrollStatus {
             ed_key: None,
             node_id: None,
             verifier_deployed: None,
+            registry: None,
         }
     }
 }
@@ -724,9 +772,7 @@ pub struct EnrollCall {
 /// The member's PQAccount on a TOK1B network, from the sealed member key's public key hash and
 /// the unlocked wallet. `None`: not a TOK1B book, no account stack, no member key, or no wallet.
 pub fn tok1b_member_account(app: &tauri::AppHandle) -> Option<[u8; 20]> {
-    if !crate::addresses::is_tok1b_book() {
-        return None;
-    }
+    tok1b_member_sbt()?;
     let profile = crate::network_profile::active().ok()?;
     let stack =
         super::aa_client::AaStack::from_profile(profile.pq_accounts.as_ref(), profile.chain_id)
@@ -747,6 +793,29 @@ pub fn tok1b_member_account_of<R: tauri::Runtime>(app: &tauri::AppHandle<R>) -> 
         .and_then(tok1b_member_account)
 }
 
+/// The coinbase the node mines to. On a TOK1B network it is the member's PQAccount, the token
+/// holder the consensus payout requires as coinbase (lead decision D1: the PQAccount is holder and
+/// payee everywhere; a custody-EOA coinbase has no code, so the node refuses to produce and every
+/// share is forfeited). Elsewhere, or with no member account on this device yet,
+/// `crate::node::resolve_coinbase` as before. `None` (locked wallet) starts a plain follower.
+/// Data source: the sealed member key's public key hash, the unlocked wallet and the active
+/// profile's account stack ([`tok1b_member_account`]).
+pub fn coinbase_for<R: tauri::Runtime>(
+    app: &tauri::AppHandle<R>,
+    custody: &crate::custody::CustodyVault,
+) -> Option<String> {
+    let eoa = crate::node::resolve_coinbase(custody)?;
+    Some(tok1b_coinbase(tok1b_member_account_of(app), eoa))
+}
+
+/// The member account when there is one, else the wallet coinbase (pure).
+pub fn tok1b_coinbase(member_account: Option<[u8; 20]>, fallback: String) -> String {
+    match member_account {
+        Some(a) => hex0x(&a),
+        None => fallback,
+    }
+}
+
 fn node_data_dir(app: &tauri::AppHandle) -> Result<std::path::PathBuf, String> {
     use tauri::Manager;
     Ok(app
@@ -764,13 +833,7 @@ fn node_key(data_dir: &std::path::Path) -> Option<[u8; 32]> {
 }
 
 fn status_for(app: &tauri::AppHandle) -> Result<EnrollStatus, String> {
-    let (Some(sbt), Some(registry)) = (
-        crate::addresses::member_sbt_v2(),
-        crate::addresses::validator_registry_v2(),
-    ) else {
-        return Ok(EnrollStatus::of(EnrollState::NotThisNetwork));
-    };
-    if !crate::addresses::is_tok1b_book() {
+    if tok1b_member_sbt().is_none() {
         return Ok(EnrollStatus::of(EnrollState::NotThisNetwork));
     }
     let Some(holder) = tok1b_member_account(app) else {
@@ -778,8 +841,11 @@ fn status_for(app: &tauri::AppHandle) -> Result<EnrollStatus, String> {
     };
     let profile = crate::network_profile::active().map_err(|e| e.to_string())?;
     let rpc = super::membership_stark::chain_rpc(profile)?;
+    let Some((sbt, registry)) = tok1b_contracts(&rpc)? else {
+        return Ok(EnrollStatus::of(EnrollState::NotThisNetwork));
+    };
     let key = node_key(&node_data_dir(app)?);
-    let standing = read_standing(&rpc, sbt, registry, &holder, key.as_ref())?;
+    let standing = read_standing(&rpc, &sbt, &registry, &holder, key.as_ref())?;
     let state = decide(&standing, key.as_ref());
     let mut st = EnrollStatus::of(state);
     st.holder = Some(hex0x(&holder));
@@ -787,6 +853,7 @@ fn status_for(app: &tauri::AppHandle) -> Result<EnrollStatus, String> {
     st.ed_key = key.map(|k| hex0x(&k));
     st.node_id = key.map(|k| hex0x(&node_id_of(&k)));
     st.verifier_deployed = Some(standing.verifier_deployed);
+    st.registry = Some(registry);
     Ok(st)
 }
 
@@ -808,19 +875,18 @@ pub async fn node_enroll_status(app: tauri::AppHandle) -> Result<EnrollStatus, S
 /// checks that output against its own digest before using it.
 /// Data source: as [`node_enroll_status`], plus the node binary's `validator pq-keygen` output.
 #[tauri::command]
-pub async fn node_enroll_next_call(
-    app: tauri::AppHandle,
-    node: tauri::State<'_, crate::node::NodeState>,
-) -> Result<EnrollCall, String> {
-    let bin = node.0.bin_path();
+pub async fn node_enroll_next_call(app: tauri::AppHandle) -> Result<EnrollCall, String> {
     crate::blocking::off_main(move || {
         let st = status_for(&app)?;
         let step = st
             .state
             .step()
             .ok_or_else(|| format!("{} Nothing to approve now.", st.state.sentence()))?;
-        let registry_s = crate::addresses::validator_registry_v2()
+        let registry_s = st
+            .registry
+            .clone()
             .ok_or_else(|| "this network has no producer registry".to_string())?;
+        let registry_s = registry_s.as_str();
         let registry = parse_addr(registry_s)?;
         let token = parse_word(st.token_id.as_deref().unwrap_or(""))?;
         let profile = crate::network_profile::active().map_err(|e| e.to_string())?;
@@ -835,12 +901,14 @@ pub async fn node_enroll_next_call(
             _ => {
                 let rpc = super::membership_stark::chain_rpc(profile)?;
                 let holder = parse_addr(st.holder.as_deref().unwrap_or(""))?;
-                let sbt = crate::addresses::member_sbt_v2().unwrap_or_default();
-                let nonce = read_standing(&rpc, sbt, registry_s, &holder, None)?.bind_nonce;
+                let sbt = tok1b_member_sbt()
+                    .ok_or_else(|| "this network has no membership token".to_string())?;
+                let nonce = read_standing(&rpc, &sbt, registry_s, &holder, None)?.bind_nonce;
                 let keys = with_proposer_seed(&dir, node_keys_from_seed)??;
                 let node_id = node_id_of(&keys.ed_key);
                 // The node writes its config on first start; pq-keygen reads the chain id there.
                 let cfg = Some(dir.join("node.toml")).filter(|c| c.exists());
+                let bin = crate::node::resolve_node_bin(&app)?;
                 let out = run_pq_keygen(
                     &bin,
                     cfg.as_deref(),

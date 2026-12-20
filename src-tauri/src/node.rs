@@ -1014,11 +1014,6 @@ impl NodeManager {
         verdict
     }
 
-    /// L0-WP36: the node binary, for its one-shot `validator pq-keygen` (TOK1B producer enrollment).
-    pub fn bin_path(&self) -> PathBuf {
-        self.bin.clone()
-    }
-
     /// W1.1 (WP-11) — the node's ed25519 proposer pubkey, read from the secret
     /// `proposer.key` the node minted in its data dir. Honest error until the node
     /// has started once (the key is minted on first run). This is the registered
@@ -1968,7 +1963,8 @@ pub async fn node_start(
     if let Ok(cfg) = crate::config::config_read_sync(app_h.clone()) {
         state.0.set_cpu_cap(cfg.cpu_cap);
     }
-    let coinbase = resolve_coinbase_for(&app_h, &custody.0);
+    // L0-WP36: on TOK1B the member PQAccount (token holder and payee), else as before.
+    let coinbase = crate::lanes::l0::node_enroll::coinbase_for(&app_h, &custody.0);
     // V60 SVC-1: while the background service runs, it starts the node; the app hands it the
     // coinbase (a public address) and never starts a second node beside it.
     if let Some(client) = crate::lanes::l0::svc::attached_client(&app_h) {
@@ -1981,31 +1977,6 @@ pub async fn node_start(
         state.0.set_coinbase(cb);
     }
     state.0.start().map_err(|e| e.to_string())
-}
-
-/// L0-WP36: the coinbase on a TOK1B network is the member's PQAccount, the token holder the
-/// consensus payout requires as coinbase (D1, lead decision 2026-12-20: the PQAccount is holder and
-/// payee everywhere; a custody-EOA coinbase has no code, so the node would refuse to produce and
-/// every share would be forfeited). Elsewhere, or with no member account on this device yet,
-/// [`resolve_coinbase`] as before. Data source: the sealed member key's public key hash, the
-/// unlocked wallet and the active profile's account stack (`node_enroll::tok1b_member_account`).
-pub(crate) fn resolve_coinbase_for<R: Runtime>(
-    app: &AppHandle<R>,
-    custody: &crate::custody::CustodyVault,
-) -> Option<String> {
-    let eoa = resolve_coinbase(custody)?;
-    Some(tok1b_coinbase(
-        crate::lanes::l0::node_enroll::tok1b_member_account_of(app),
-        eoa,
-    ))
-}
-
-/// The member account when there is one, else the wallet coinbase (pure).
-pub(crate) fn tok1b_coinbase(member_account: Option<[u8; 20]>, fallback: String) -> String {
-    match member_account {
-        Some(a) => format!("0x{}", hex::encode(a)),
-        None => fallback,
-    }
 }
 
 /// W1.5: the coinbase to mine to, when the vault is unlocked; `None` starts a plain follower.

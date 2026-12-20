@@ -296,10 +296,10 @@ pub fn gather<L: RpcTransport, P: RpcTransport>(
         .into_iter()
         .filter_map(|h| block_ref(public, Some(h)).map(|b| b.miner))
         .collect();
-    // L0-WP36: on a TOK1B book the coinbase must be the member account holding a live token
+    // L0-WP36: on a TOK1B network the coinbase must be the member account holding a live token
     // whose live key set is this node's key (the consensus payout's rule). Data source (Rule 7):
-    // the public RPC, via node_enroll::read_standing (MemberSBTv2, ValidatorRegistryV2).
-    if crate::addresses::is_tok1b_book() {
+    // the public RPC, via node_enroll (MemberSBTv2 from the profile, its slasher() registry).
+    if crate::lanes::l0::node_enroll::tok1b_member_sbt().is_some() {
         let rpc = crate::rpc::RpcClient::with_transport(Borrowed(public));
         ev.tok1b_enrollment = ev
             .coinbase
@@ -318,22 +318,21 @@ pub fn gather<L: RpcTransport, P: RpcTransport>(
     ev
 }
 
-/// L0-WP36: this node's enrollment for `coinbase` on the book's TOK1B registry. `None` when the
-/// book names no registry or a read fails (the gate then holds as unread).
+/// L0-WP36: this node's enrollment for `coinbase` on the TOK1B registry. `None` off a TOK1B network
+/// or when a read fails (the gate then holds as unread).
 pub fn tok1b_enrollment<T: RpcTransport>(
     rpc: &crate::rpc::RpcClient<T>,
     coinbase: &str,
     node_key: Option<&str>,
 ) -> Option<crate::lanes::l0::node_enroll::EnrollState> {
     use crate::lanes::l0::node_enroll as ne;
-    let sbt = crate::addresses::member_sbt_v2()?;
-    let registry = crate::addresses::validator_registry_v2()?;
+    let (sbt, registry) = ne::tok1b_contracts(rpc).ok()??;
     let holder = ne::parse_addr(coinbase).ok()?;
     let key = match node_key {
         Some(k) => Some(ne::parse_word(k).ok()?),
         None => None,
     };
-    let standing = ne::read_standing(rpc, sbt, registry, &holder, key.as_ref()).ok()?;
+    let standing = ne::read_standing(rpc, &sbt, &registry, &holder, key.as_ref()).ok()?;
     Some(ne::decide(&standing, key.as_ref()))
 }
 

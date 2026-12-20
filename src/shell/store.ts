@@ -42,7 +42,7 @@ import { applyFirstLaunchTerminal } from "./terminalFirstLaunch";
 import { NET_STAMP_FIELD, type NetRead } from "./netScope";
 import type { CeremonyView } from "../bridge/types";
 import { SignedTxExpired } from "../bridge/types";
-import { enrollOfferKey, enrollReviewLabel, mayArm, nextEnrollCall, readEnrollStatus, type EnrollStatus } from "./nodeEnroll";
+import { activateNodeEnrollment, type NodeEnrollment } from "./nodeEnroll";
 import { NO_MEMBER_ACCOUNT, approvePqCall, callStatusLine, callSummary, reviewView, cancelPqCall, defaultPqCallIo, loadPqCallAccount, pqCallStatus, pqRouteOf, preparePqCall, saltFromWei, saltText, toPqCallError, unconfirmedLine, type CallOrigin, type PqCallAccount, type PqCallIo, type PqCallReady } from "../wallet/pqCall";
 import { PQ_HOLD_LONGEST_MS, holdHere, holdInScope } from "../wallet/pqHold";
 import { recordUiError } from "./errorRing";
@@ -2062,7 +2062,7 @@ export class Store {
       if (this.validatorArmed && !st.miningArmed && st.miningHold) this.validatorArmed = false;
       // L0-WP36: on TOK1B, read producer enrollment (throttled), arm an enrolled node, and offer
       // the next registry approval once per step. Never blocks the poll.
-      if (st.state === "running") void this.tickNodeEnrollment();
+      if (st.state === "running") void this.nodeEnroll.tick();
       if (st.blocked && st.state === "stopped") nextNode = "error";
       if (!this.nodeStarting) patch.node = nextNode;
       // Q-A.2/Q-B.2 — fold the REAL streamed node log tail. Best-effort: a failed
@@ -2418,64 +2418,33 @@ export class Store {
     return waiting;
   }
 
-  /** Open the wallet review for a prepared member-account call (HIC-1); nothing is signed. */
-  // ---------- L0-WP36 · TOK1B producer enrollment ----------
-
-  private enrollReadAt = 0;
-  private enrollBusy = false;
-  private readonly enrollOffered = new Set<string>();
-
-  /** The poll's throttled enrollment pass (once a minute): see [`enrollNodeIfReady`]. */
-  private async tickNodeEnrollment(): Promise<void> {
-    if (this.enrollBusy || Date.now() - this.enrollReadAt < 60_000) return;
-    this.enrollReadAt = Date.now();
-    await this.enrollNodeIfReady({ auto: true }).catch(() => null);
-  }
-
-  /**
-   * L0-WP36 — the single call for onboarding and the node card. Reads where this node's TOK1B
-   * producer enrollment stands (node_enroll_status) and returns it. When the node is enrolled it
-   * arms the producer (still behind the backend mining gate). When an approval is due
-   * (registerNode, then bindKeys) it builds the call with the node's own keys
-   * (node_enroll_next_call) and opens the wallet review for the member's PQAccount
-   * (pq_call_prepare, HIC-1: nothing is signed before the member approves). `auto` (the poll)
-   * offers each approval once per app session and never over another open review; a direct call
-   * (onboarding right after the mint, or the card's button) offers it again.
-   * Returns null off a TOK1B member-account network.
-   */
-  async enrollNodeIfReady(opts: { auto?: boolean } = {}): Promise<EnrollStatus | null> {
-    if (BRIDGE_MODE !== "tauri" || this.enrollBusy) return null;
-    this.enrollBusy = true;
-    try {
+  // L0-WP36 · TOK1B producer enrollment (src/shell/nodeEnroll.ts). An instance field, not a Store
+  // method (SEAM-STORE): the closures reach the Store's member-account path, and the module keeps
+  // the active instance for the onboarding "producer-enrollment" hook.
+  private readonly nodeEnroll: NodeEnrollment = activateNodeEnrollment({
+    pqIo: async () => {
+      if (BRIDGE_MODE !== "tauri") return null;
       const route = await this.sendRoute();
-      if (route.kind !== "pq") return null;
-      const status = await readEnrollStatus(route.io);
-      if (mayArm(status)) {
-        if (!this.validatorArmed) {
-          // arm_mining_if_synced re-runs the backend gate (sync, peers, this enrollment).
-          const armed = await bridge.node.armMining().catch(() => false);
-          if (armed) {
-            this.validatorArmed = true;
-            this.toast("Block production armed: this node now produces for your member account.");
-          }
-        }
-        return status;
+      return route.kind === "pq" ? route.io : null;
+    },
+    earlierBlocks: (io) => this.pqEarlierBlocks(io as PqCallIo),
+    prepare: (io, call) => preparePqCall(io as PqCallIo, call.to, call.valueWei, call.data),
+    openReview: (label, ready) => this.openPqReview("contract-call", label, ready as PqCallReady),
+    reviewOpen: () => this.state.walletReview !== null,
+    armed: () => this.validatorArmed,
+    arm: async () => {
+      // arm_mining_if_synced re-runs the backend gate (sync, peers, this enrollment).
+      const armed = await bridge.node.armMining().catch(() => false);
+      if (armed) {
+        this.validatorArmed = true;
+        this.toast("Block production armed: this node now produces for your member account.");
       }
-      const key = enrollOfferKey(status);
-      if (!key) return status;
-      if (opts.auto && (this.enrollOffered.has(key) || this.state.walletReview)) return status;
-      const held = await this.pqEarlierBlocks(route.io);
-      if (held) return status;
-      this.enrollOffered.add(key);
-      const call = await nextEnrollCall(route.io);
-      const ready = await preparePqCall(route.io, call.to, call.valueWei, call.data);
-      this.openPqReview("contract-call", enrollReviewLabel(call.step), ready);
-      return status;
-    } finally {
-      this.enrollBusy = false;
-    }
-  }
+      return armed;
+    },
+    now: () => Date.now(),
+  });
 
+  /** Open the wallet review for a prepared member-account call (HIC-1); nothing is signed. */
   private openPqReview(kind: WalletReview["kind"], label: string, ready: PqCallReady): void {
     this.openWalletReview(kind, label, reviewView(ready), callSummary(ready, label).join(" "));
     if (this.state.walletReview) this.setState({ walletReview: { ...this.state.walletReview, pq: ready } });

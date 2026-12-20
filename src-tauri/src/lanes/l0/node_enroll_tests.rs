@@ -383,21 +383,77 @@ fn a_holder_without_a_token_reads_no_token_and_a_failed_read_is_an_error() {
 #[test]
 fn the_tok1b_coinbase_is_the_member_account_when_there_is_one() {
     assert_eq!(
-        crate::node::tok1b_coinbase(Some([0xa1; 20]), "0xeoa".into()),
+        tok1b_coinbase(Some([0xa1; 20]), "0xeoa".into()),
         format!("0x{}", "a1".repeat(20))
     );
-    assert_eq!(crate::node::tok1b_coinbase(None, "0xeoa".into()), "0xeoa");
+    assert_eq!(tok1b_coinbase(None, "0xeoa".into()), "0xeoa");
 }
 
 #[test]
-fn the_shipped_book_names_the_tok1b_registry_and_token() {
-    assert!(crate::addresses::is_tok1b_book());
+fn the_shipped_network_is_tok1b_and_names_its_membership_token() {
+    // The embedded book has no r1007 ValidatorRegistry; the active profile names MemberSBTv2.
+    assert_eq!(crate::addresses::validator_registry(), "");
     assert_eq!(
-        crate::addresses::validator_registry_v2(),
-        Some("0x00076bab33b52ea8423d14074c5e26e9cf3c80b4")
-    );
-    assert_eq!(
-        crate::addresses::member_sbt_v2(),
+        tok1b_member_sbt().as_deref(),
         Some("0xb35848ea81b1070849641d382b6052b486c7ad3c")
     );
+    // An r1007 book on this thread is not a TOK1B network.
+    crate::addresses::set_thread_test_book(include_str!("../../../../src/fl/fixtures/r1007-book.json"))
+        .expect("r1007 book");
+    let r1007 = tok1b_member_sbt();
+    crate::addresses::clear_thread_test_book();
+    assert_eq!(r1007, None);
+}
+
+#[test]
+fn the_registry_is_read_from_the_token_and_a_zero_answer_is_refused() {
+    assert_eq!(SLASHER, sel("slasher()"));
+    let chain = Chain {
+        answers: vec![(
+            "0xb1344271".into(),
+            format!("0x{}{}", "00".repeat(12), "00076bab33b52ea8423d14074c5e26e9cf3c80b4"),
+        )],
+        code: "0x",
+        seen: RefCell::new(vec![]),
+    };
+    let rpc = RpcClient::with_transport(chain);
+    assert_eq!(
+        registry_of(&rpc, "0xsbt").expect("registry"),
+        "0x00076bab33b52ea8423d14074c5e26e9cf3c80b4"
+    );
+    assert_eq!(rpc.transport().seen.borrow()[0]["params"][0]["to"], "0xsbt");
+    let zero = RpcClient::with_transport(Chain {
+        answers: vec![("0xb1344271".into(), format!("0x{}", wd(0)))],
+        code: "0x",
+        seen: RefCell::new(vec![]),
+    });
+    assert!(registry_of(&zero, "0xsbt").is_err());
+    let dirty = RpcClient::with_transport(Chain {
+        answers: vec![("0xb1344271".into(), format!("0x{}", "ff".repeat(32)))],
+        code: "0x",
+        seen: RefCell::new(vec![]),
+    });
+    assert!(registry_of(&dirty, "0xsbt").is_err());
+}
+
+#[test]
+fn key_output_must_start_on_its_own_line() {
+    let keys = node_keys_from_seed(&[9u8; 32]).expect("keys");
+    let pk = vec![1u8; MLDSA_PK_LEN];
+    let expect = |pk_hash: &[u8; 32]| {
+        bind_keys_digest(40204, &R, &token7(), &[0x22; 32], &keys.ed_key, &[0; 32], pk_hash, 0)
+    };
+    let good = keygen_json(&keys, &expect(&keccak(&pk)), &pk);
+    let bare = good.trim_start_matches("2026-12-20 INFO starting\n").to_string();
+    assert!(bare.starts_with("{\n"));
+    assert!(check_pq_keygen(&bare, &keys, expect).is_ok(), "output with no log line");
+    // A log line carrying a brace before the object does not hide it: the object on its own
+    // line is the output.
+    let noisy = format!("note {{x}}\n{good}");
+    assert!(check_pq_keygen(&noisy, &keys, expect).is_ok());
+    // Text after the object: refused, never half read.
+    let trailing = format!("{good}trailing log line\n");
+    assert!(check_pq_keygen(&trailing, &keys, expect).is_err());
+    // No object on its own line: refused.
+    assert!(check_pq_keygen("{\"schema\": 1}", &keys, expect).is_err());
 }

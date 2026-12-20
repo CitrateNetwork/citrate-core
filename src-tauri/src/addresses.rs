@@ -124,12 +124,6 @@ struct Addresses {
     /// L5-WP17: optional. The adapter library reads "not in this build's address book" without it.
     #[serde(rename = "LoRAFactory", default)]
     lora_factory: String,
-    /// L0-WP36: the TOK1B membership token (`MemberSBTv2`). Absent in an r1007 book.
-    #[serde(rename = "MemberSBTv2", default)]
-    member_sbt_v2: String,
-    /// L0-WP36: the TOK1B producer registry (`ValidatorRegistryV2`). Absent in an r1007 book.
-    #[serde(rename = "ValidatorRegistryV2", default)]
-    validator_registry_v2: String,
 }
 
 fn book() -> &'static Book {
@@ -170,8 +164,6 @@ fn normalized(mut b: Book) -> Book {
     b.addresses.lora_factory = b.addresses.lora_factory.to_ascii_lowercase();
     b.addresses.agent_sbt = b.addresses.agent_sbt.to_ascii_lowercase();
     b.addresses.organization_sbt = b.addresses.organization_sbt.to_ascii_lowercase();
-    b.addresses.member_sbt_v2 = b.addresses.member_sbt_v2.to_ascii_lowercase();
-    b.addresses.validator_registry_v2 = b.addresses.validator_registry_v2.to_ascii_lowercase();
     b.genesis_hash = b.genesis_hash.to_ascii_lowercase();
     b
 }
@@ -287,23 +279,6 @@ pub fn patronage_ledger() -> &'static str {
 #[allow(dead_code)]
 pub fn model_cooperative() -> &'static str {
     &book().addresses.model_cooperative
-}
-
-/// L0-WP36: the book is a TOK1B block-0 book (`bookKind: "tok1b"`): producers enroll with
-/// `ValidatorRegistryV2` from the member's PQAccount, never with the r1007 `ValidatorRegistry`.
-pub fn is_tok1b_book() -> bool {
-    book().book_kind.as_deref() == Some("tok1b")
-}
-
-/// `MemberSBTv2` — the TOK1B membership token (L0-WP36 producer enrollment). `None` in an r1007 book.
-pub fn member_sbt_v2() -> Option<&'static str> {
-    optional(&book().addresses.member_sbt_v2)
-}
-
-/// `ValidatorRegistryV2` — the TOK1B producer registry (L0-WP36: `registerNode`, `bindKeys`, and the
-/// key set the consensus payout resolves). `None` in an r1007 book.
-pub fn validator_registry_v2() -> Option<&'static str> {
-    optional(&book().addresses.validator_registry_v2)
 }
 
 /// The embedded book is the only book a build ever reads.

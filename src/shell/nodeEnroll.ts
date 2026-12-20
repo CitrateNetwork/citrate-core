@@ -42,6 +42,8 @@ export interface EnrollStatus {
   edKey: string | null;
   nodeId: string | null;
   verifierDeployed: boolean | null;
+  /** The ValidatorRegistryV2 read from the token (`slasher()`). */
+  registry?: string | null;
 }
 
 /** Mirrors Rust `EnrollCall`: the input of pq_call_prepare. */
@@ -103,4 +105,137 @@ export function enrollProgress(s: EnrollStatus | null): "unknown" | "no-token" |
     default:
       return "blocked";
   }
+}
+
+// ---------------------------------------------------------------------------------------------
+// The enrollment driver. The Store supplies its member-account path through `EnrollHost` (an
+// instance field there, so the Store's method surface does not change; SEAM-STORE).
+
+/** What the driver needs from the Store. Nothing here signs: `prepare` builds the operation and
+ *  `openReview` shows it for the member's approval (HIC-1). */
+export interface EnrollHost {
+  /** The member-account call path, or null when this network sends from the wallet key (no
+   *  member account route) or this is not the desktop app. */
+  pqIo(): Promise<EnrollIo | null>;
+  /** Why a new member-account call must wait for an earlier one, or null. */
+  earlierBlocks(io: EnrollIo): Promise<string | null>;
+  /** pq_call_prepare for the call. */
+  prepare(io: EnrollIo, call: EnrollCall): Promise<unknown>;
+  /** Open the wallet review for the prepared call. */
+  openReview(label: string, ready: unknown): void;
+  /** A wallet review is open (the poll never opens a second one over it). */
+  reviewOpen(): boolean;
+  armed(): boolean;
+  /** Arm the producer (the backend gate decides). */
+  arm(): Promise<boolean>;
+  now(): number;
+}
+
+/** Mirrors the onboarding hook contract (src/onboarding/onboardingHooks.ts, CORE-ONBOARD-064). */
+export type EnrollHookPhase = "idle" | "running" | "needs-approval" | "done" | "failed" | "unavailable";
+export interface EnrollHookState {
+  phase: EnrollHookPhase;
+  text: string;
+  detail?: string | null;
+}
+
+export interface NodeEnrollment {
+  /** The node poll's pass, at most once a minute (auto mode). */
+  tick(): Promise<void>;
+  /** Read, arm when enrolled, else open the next approval. Null off a member-account network. */
+  enrollNodeIfReady(opts?: { auto?: boolean }): Promise<EnrollStatus | null>;
+  /** The onboarding "producer-enrollment" hook: read() and run(). */
+  hook: { read(): Promise<EnrollHookState>; run(): Promise<void> };
+}
+
+/** The onboarding phase for an enrollment status. `pendingReview`: this step's review is open. */
+export function hookPhaseOf(s: EnrollStatus, pendingReview: boolean): EnrollHookPhase {
+  switch (s.state) {
+    case "enrolled":
+      return "done";
+    case "register-node":
+    case "bind-keys":
+      return pendingReview ? "needs-approval" : "idle";
+    case "no-member-token":
+      // The progress surface waits for the token itself; run() then has nothing to do.
+      return "idle";
+    case "node-key-missing":
+    case "network-not-open":
+      return "running";
+    case "not-this-network":
+      return "unavailable";
+    default:
+      return "failed";
+  }
+}
+
+const TICK_MS = 60_000;
+
+export function createNodeEnrollment(host: EnrollHost): NodeEnrollment {
+  let readAt = -Infinity;
+  let busy = false;
+  const offered = new Set<string>();
+  let openKey: string | null = null;
+
+  async function enrollNodeIfReady(opts: { auto?: boolean } = {}): Promise<EnrollStatus | null> {
+    if (busy) return null;
+    busy = true;
+    try {
+      const io = await host.pqIo();
+      if (!io) return null;
+      const status = await readEnrollStatus(io);
+      if (mayArm(status)) {
+        openKey = null;
+        if (!host.armed()) await host.arm().catch(() => false);
+        return status;
+      }
+      const key = enrollOfferKey(status);
+      if (!key) return status;
+      if (opts.auto && (offered.has(key) || host.reviewOpen())) return status;
+      if (await host.earlierBlocks(io)) return status;
+      offered.add(key);
+      const call = await nextEnrollCall(io);
+      const ready = await host.prepare(io, call);
+      host.openReview(enrollReviewLabel(call.step), ready);
+      openKey = key;
+      return status;
+    } finally {
+      busy = false;
+    }
+  }
+
+  return {
+    async tick() {
+      if (busy || host.now() - readAt < TICK_MS) return;
+      readAt = host.now();
+      await enrollNodeIfReady({ auto: true }).catch(() => null);
+    },
+    enrollNodeIfReady,
+    hook: {
+      async read() {
+        const io = await host.pqIo();
+        if (!io) return { phase: "unavailable", text: "This network or device has no member account for producer enrollment." };
+        const s = await readEnrollStatus(io);
+        const pending = openKey !== null && openKey === enrollOfferKey(s) && host.reviewOpen();
+        return { phase: hookPhaseOf(s, pending), text: s.sentence };
+      },
+      async run() {
+        await enrollNodeIfReady();
+      },
+    },
+  };
+}
+
+let active: NodeEnrollment | null = null;
+
+/** Create the driver for the app's Store and keep it as the active one (for the onboarding hook). */
+export function activateNodeEnrollment(host: EnrollHost): NodeEnrollment {
+  active = createNodeEnrollment(host);
+  return active;
+}
+
+/** The active driver (the Store's), or null before the Store exists. CORE-ONBOARD registers its
+ *  "producer-enrollment" hook as `{ read: () => nodeEnrollment()!.hook.read(), run: ... }`. */
+export function nodeEnrollment(): NodeEnrollment | null {
+  return active;
 }
