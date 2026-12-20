@@ -77,3 +77,21 @@ export async function readHook(id: HookId): Promise<HookState | null> {
     return { phase: "failed", text: "This step's status could not be read just now.", detail: e instanceof Error ? e.message : String(e) };
   }
 }
+
+/**
+ * Start a registered hook if it reads "idle" (registered, not started). Never throws. Sign-in calls
+ * this for "member-token" (MEMBER-TOKEN-064: its loop starts at sign-in and waits for KYC itself),
+ * so the token step runs even before the member opens a page that shows the progress card.
+ */
+export async function startHookIfIdle(id: HookId): Promise<boolean> {
+  const h = hooks.get(id);
+  if (!h) return false;
+  try {
+    const st = await h.read();
+    if (st.phase !== "idle") return false;
+    await h.run();
+    return true;
+  } catch {
+    return false;
+  }
+}

@@ -32,6 +32,7 @@ import type { AppState } from "../../state";
 import type { Store } from "../../store";
 import { storeInternals } from "../../storeInternals";
 import { clearKycStarted, kycStartInFlight } from "./kycInFlight";
+import { startHookIfIdle } from "../../../onboarding/onboardingHooks";
 import { readLiveClaim, resetSessionRecovery } from "./membership";
 import { classifyRefreshFailure, settleResume, type ResumeEnd } from "../../session/resume";
 import { signOutOwed, type SignOutOwed } from "../../session/signOut";
@@ -393,6 +394,9 @@ export async function authLogin(store: Store): Promise<void> {
   // L3-WP19c: the S2 identity poll stops with the session. A member who signs back in while their
   // identity check is still pending gets it back (one poll, bounded; a no-op outside Tauri).
   if (store.state.s2 === "pending") internals.pollKyc();
+  // CORE-ONBOARD-064: start the member token step (MEMBER-TOKEN-064's hook, onboarding/onboardingHooks)
+  // at sign-in; it waits for ID verification by itself and never blocks sign-in. A no-op without the hook.
+  if (store.state.signedIn) void startHookIfIdle("member-token");
   store.save();
 }
 

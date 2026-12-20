@@ -13,7 +13,7 @@ import type { Store } from "../shell/store";
 import { OnboardingProgress, OnboardingProgressView, factsOf, type ProgressIo, type ProgressReads } from "./OnboardingProgress";
 import { NodeVerifyCard, verifyStatusLine } from "./NodeVerifyCard";
 import { onboardingSteps } from "./onboardingProgress";
-import { registerOnboardingHook, readHook, onboardingHook } from "./onboardingHooks";
+import { registerOnboardingHook, readHook, onboardingHook, startHookIfIdle } from "./onboardingHooks";
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 
@@ -134,11 +134,18 @@ describe("OnboardingProgress", () => {
     expect(o.runs).toEqual(["member-token"]);
   });
 
-  it("never runs a hook for an unverified member", async () => {
+  it("never starts enrollment for an unverified member", async () => {
     const { store } = fakeStore();
-    const o = io({ tokenHook: { phase: "idle", text: "" } });
+    const o = io({ tokenHook: { phase: "done", text: "" }, enrollHook: { phase: "idle", text: "" } });
     await mount(<OnboardingProgress store={store} s={state({ kycLater: true })} io={o} mode="tauri" />);
     expect(o.runs).toEqual([]);
+  });
+
+  it("starts enrollment once the token is minted and the member is verified", async () => {
+    const { store } = fakeStore();
+    const o = io({ tokenHook: { phase: "done", text: "" }, enrollHook: { phase: "idle", text: "" } });
+    await mount(<OnboardingProgress store={store} s={state({ s2: "verified" })} io={o} mode="tauri" />);
+    expect(o.runs).toEqual(["producer-enrollment"]);
   });
 
   it("the checkout action goes through the guarded becomeMember; sign-in and start-node use the store", () => {
@@ -180,6 +187,31 @@ describe("onboarding hooks registry", () => {
     off();
     expect(onboardingHook("producer-enrollment")).toBeNull();
     expect(await readHook("producer-enrollment")).toBeNull();
+  });
+
+  it("startHookIfIdle runs only an idle hook and never throws", async () => {
+    expect(await startHookIfIdle("member-token")).toBe(false);
+    const runs: string[] = [];
+    let phase: "idle" | "running" = "idle";
+    const off = registerOnboardingHook("member-token", {
+      read: async () => ({ phase, text: "" }),
+      run: async () => {
+        runs.push("run");
+        phase = "running";
+      },
+    });
+    expect(await startHookIfIdle("member-token")).toBe(true);
+    expect(await startHookIfIdle("member-token")).toBe(false);
+    expect(runs).toEqual(["run"]);
+    off();
+    const off2 = registerOnboardingHook("member-token", {
+      read: async () => ({ phase: "idle", text: "" }),
+      run: async () => {
+        throw new Error("locked");
+      },
+    });
+    expect(await startHookIfIdle("member-token")).toBe(false);
+    off2();
   });
 });
 

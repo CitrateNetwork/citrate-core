@@ -213,13 +213,15 @@ export function onboardingSteps(f: ProgressFacts): ProgressStep[] {
     );
   }
 
-  // 4. Member token: needs ID verification, then runs by itself (MEMBER-TOKEN-064 hook).
+  // 4. Member token: runs by itself (MEMBER-TOKEN-064 hook). Its loop starts at sign-in (the
+  //    post-quantum account binding needs no KYC) and waits for verification by itself, so the
+  //    hook's own read is shown whenever a hook is registered.
   if (minted === true) {
     steps.push(step("member-token", "Member token", "done", "Your membership token is minted to your member account."));
+  } else if (f.tokenHook && f.signedIn) {
+    steps.push(hookStep("member-token", "Member token", f.tokenHook));
   } else if (!verified) {
     steps.push(step("member-token", "Member token", "waiting", "Starts by itself after your ID is verified."));
-  } else if (f.tokenHook) {
-    steps.push(hookStep("member-token", "Member token", f.tokenHook));
   } else if (f.standing?.copy && !f.standing.copy.ok) {
     steps.push(step("member-token", "Member token", "action", f.standing.copy.text + (f.standing.copy.next ? " " + f.standing.copy.next : ""), "member-token"));
   } else if (minted === false) {
@@ -273,11 +275,19 @@ export function onboardingComplete(steps: ProgressStep[]): boolean {
   return steps.every((s) => s.state === "done");
 }
 
-/** Which hook the surface should run now, if any: the first KYC-dependent step that is ready for it. */
+/**
+ * Which hook the surface should start now, if any.
+ *  - member-token: as soon as the member is signed in. Its loop (MEMBER-TOKEN-064) asks for the
+ *    one approval that needs no KYC (binding the post-quantum account) and then waits for
+ *    verification by itself; nothing KYC-dependent happens before identity says verified.
+ *  - producer-enrollment: once the token is minted and the member is verified (the token is live).
+ * Only a hook that reads "idle" (registered, not started) is started.
+ */
 export function hookToRun(f: ProgressFacts): "member-token" | "producer-enrollment" | null {
-  if (!f.signedIn || foldKyc(f) !== "verified") return null;
+  if (!f.signedIn) return null;
   const minted = f.tokenHook ? f.tokenHook.phase === "done" : (f.standing?.facts.minted ?? null);
   if (minted !== true) return f.tokenHook && f.tokenHook.phase === "idle" ? "member-token" : null;
+  if (foldKyc(f) !== "verified") return null;
   if (f.enrollHook && f.enrollHook.phase === "idle") return "producer-enrollment";
   return null;
 }

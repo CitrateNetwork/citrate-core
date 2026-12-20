@@ -163,9 +163,19 @@ describe("member token, enrollment and bond", () => {
     expect(hookToRun(f2)).toBeNull();
   });
 
-  it("the token hook is never run before verification", () => {
-    expect(hookToRun(facts({ tokenHook: { phase: "idle", text: "" } }))).toBeNull();
-    expect(hookToRun(facts({ kycLater: true, tokenHook: { phase: "idle", text: "" } }))).toBeNull();
+  it("the token hook starts at sign-in (its loop waits for KYC itself) and shows its own read", () => {
+    expect(hookToRun(facts({ tokenHook: { phase: "idle", text: "" } }))).toBe("member-token");
+    expect(hookToRun(facts({ signedIn: false, tokenHook: { phase: "idle", text: "" } }))).toBeNull();
+    const waiting = facts({ kycLater: true, tokenHook: { phase: "running", text: "Waiting for your ID verification." } });
+    expect(hookToRun(waiting)).toBeNull();
+    expect(at(waiting, "member-token")).toMatchObject({ state: "running", text: "Waiting for your ID verification." });
+    const bind = facts({ tokenHook: { phase: "needs-approval", text: "Approve linking your member account." } });
+    expect(at(bind, "member-token")).toMatchObject({ state: "action", action: "member-token" });
+  });
+
+  it("enrollment is never started for an unverified member, even with a token", () => {
+    const f = facts({ s2: "none", standing: standing("revoked", true), enrollHook: { phase: "idle", text: "" } });
+    expect(hookToRun(f)).toBeNull();
   });
 
   it("enrollment waits for the token, then the PRODUCE-EARN hook runs (no bond needed)", () => {
