@@ -36,7 +36,15 @@
   "chainRev": "bcffc3854fae10b282088898933dc57961a3b53d",
   "consensusFingerprint": "0xac5f5382aa8edc1f408e3d9bd7484628",
   "node": {
-    "aarch64-apple-darwin": null,
+    "aarch64-apple-darwin": {
+      "runtime_deps_asset": "citrate-aarch64-apple-darwin-bcffc3854fae",
+      "sha256": "2e138dd3f140c4288dfaa0fa5b0dccf02e6606fc9771e7461472b9a8d0769930",
+      "evidence": "the release Mac (macOS 15.6.1, SDK 15.2), owner sitting after 2026-12-20 (owner rule 2026-12-11: macOS node bytes from the release Mac only): ~/citrate-swarm/go/d3_mac_build.sh, i.e. scripts/build-sidecar.sh --target aarch64-apple-darwin --print-digest at citrate-chain bcffc3854fae (main with #663 + #664, the TOK1B wrapped membership re-proof rule from height 870,000), rustc 1.96.0; links only /System and /usr/lib; bytes and PROVENANCE uploaded to runtime-deps as this asset with no --clobber, download-back sha256 matches (b17_node_assets_reprove.sh SET=mac). No consensus --json run is recorded for these bytes (the binary is never launched on the Mac); the RC macOS acceptance runs them.",
+      "provenance": {
+        "asset": "citrate-aarch64-apple-darwin-bcffc3854fae.PROVENANCE.txt",
+        "sha256": "624789323627bea465ce223b8d18cdc098b577b8cc2894ca5bb9a955267fc341"
+      }
+    },
     "x86_64-unknown-linux-gnu": {
       "sha256": "35a2f8fd194a0f90d5815ce9329ad8ac1f96743a9287d7774c10da7e03512cee",
       "evidence": "citrate-core-linux-build (Ubuntu 22.04, glibc 2.35), 2026-12-20, lane CHAIN-REPROVE-064 (d2_build.sh): scripts/build-sidecar.sh --target x86_64-unknown-linux-gnu --print-digest at citrate-chain bcffc3854fae (main with #663 + #664, the TOK1B wrapped membership re-proof rule from height 870,000), rustc 1.96.0; highest symbol GLIBC_2.34; consensus --json fingerprint 0xac5f5382aa8edc1f408e3d9bd7484628 (git_sha bcffc3854fae, git_dirty false), equal to the citrate-core-linux-build-2 build of the same rev (glibc 2.39; the bytes differ, the accepted non-reproducible node build, chain#427); these bytes are also the fleet rollout bytes for this rev; uploaded to runtime-deps as citrate-x86_64-unknown-linux-gnu-bcffc3854fae with its PROVENANCE, no --clobber, download-back sha256 matches.",
@@ -55,7 +63,5 @@
       }
     }
   },
-  "pending": {
-    "node.aarch64-apple-darwin": "built on the release Mac at the owner sitting (d3_mac_build.sh bcffc3854fae, owner 2026-12-11 rule: macOS node bytes from the release Mac only); the lane adds it with its runtime-deps pin"
-  }
+  "pending": {}
 }
