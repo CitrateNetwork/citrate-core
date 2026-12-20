@@ -3,40 +3,38 @@
 //
 // Only changes what the card offers ("Verify now" stays on offer, the step reads "later"); nothing
 // is gated on it. Cleared when a verification starts, and at sign-out (it is one member's choice:
-// sensitiveData.ts SIGN_OUT_CLEARED_KEYS). Kept in its own key, outside AppState.
+// sensitiveData.ts SIGN_OUT_CLEARED_KEYS). Kept in its own slice, outside AppState.
 //
-// Data source (Rule 7): this device's localStorage key below, written only by the card's buttons.
-
-import { useSyncExternalStore } from "react";
+// Data source (Rule 7): the member's own choice on this device, kept in the L0 slice registry
+// under citrate-core.v60.l3.kyclater. Fail closed: anything other than a saved `true` reads as
+// "not chosen", so the card offers verification as the next step.
+import { createSlice } from "../shell/slices/createSlice";
+import { registerSlice } from "../shell/slices/registry";
 
 export const KYC_LATER_STORAGE_KEY = "citrate-core.v60.l3.kyclater" as const;
 
-const listeners = new Set<() => void>();
+export interface KycLaterState {
+  later: boolean;
+}
+
+export const kycLaterSlice = registerSlice({
+  id: "l3.kycLater",
+  lane: "L3",
+  slice: createSlice<KycLaterState>({ later: false }),
+  persist: { scope: "device", keys: ["later"], storageKey: KYC_LATER_STORAGE_KEY },
+});
+
+if (kycLaterSlice.get().later !== true) kycLaterSlice.set({ later: false });
 
 export function kycLater(): boolean {
-  try {
-    return localStorage.getItem(KYC_LATER_STORAGE_KEY) === "1";
-  } catch {
-    return false;
-  }
+  return kycLaterSlice.get().later === true;
 }
 
 export function setKycLater(later: boolean): void {
-  try {
-    if (later) localStorage.setItem(KYC_LATER_STORAGE_KEY, "1");
-    else localStorage.removeItem(KYC_LATER_STORAGE_KEY);
-  } catch {
-    /* no storage, or it refused: the choice lasts this session's render only */
-  }
-  listeners.forEach((l) => l());
-}
-
-function subscribe(l: () => void): () => void {
-  listeners.add(l);
-  return () => listeners.delete(l);
+  kycLaterSlice.set({ later: later === true });
 }
 
 /** The choice, re-rendered when it changes. */
 export function useKycLater(): boolean {
-  return useSyncExternalStore(subscribe, kycLater, () => false);
+  return kycLaterSlice.use().later === true;
 }
