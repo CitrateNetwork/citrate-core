@@ -1238,6 +1238,9 @@ pr-1957 src/shell/store.ts
 pr-1957 src/surfaces/Dashboard.tsx
 pr-1957 src/surfaces/Node.tsx
 pr-1957 src/surfaces/Wallet.tsx
+pr-1957 src/main.tsx
+pr-1957 src/onboarding/laneHooks.ts
+pr-1957 src/onboarding/laneHooks.test.ts
 
 # 0.6.4 TUTORIAL-LINKS-064: tutorial and SDK docs links open real Almanac pages; allow-list from the live sitemap. Keyed to #1954 (no-lane branch).
 pr-1954 scripts/docs-routes.mjs
