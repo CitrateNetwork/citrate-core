@@ -405,3 +405,12 @@ c304af061a87e610f6df45ede25ccb13b135ac9abbdd3ac3c6491d0420acf2a6  hermes-aarch64
 # windows-2022 win22/20261213.394.1, rustc 1.98.1, static CRT; record = that run's hermes.provenance.
 6a4969a2ae0d1a2517076b03eb4e3704de27e9e49e6cbf174fc8f24b4fcd328f  hermes-x86_64-pc-windows-msvc-6d2b5c7afa92
 2416b38afd5cce527e7b1302036154ddebf9689f15eaf75ae3ff610edf650bd3  hermes-x86_64-pc-windows-msvc-6d2b5c7afa92.PROVENANCE.txt
+# 2026-12-20 rc.4 node (lane CHAIN-REPROVE-064): citrate is citrate-chain bcffc3854fae (#663 + #664, TOK1B wrapped membership re-proof rule from height 870,000), MIN_CHAIN_REV; each build's PROVENANCE ships next to its bytes;
+# uploaded to runtime-deps with no --clobber and verified by download-back (b17_node_assets_reprove.sh).
+e2e9ace0f0bd2ded54aa84a111eda638333e235fcfb198b8fd61c164a0ea40c5  citrate-aarch64-unknown-linux-gnu-bcffc3854fae
+070f3a2943deacc32aa90fd14a734350fecd17b27e76f07ad521630d60ee7235  citrate-aarch64-unknown-linux-gnu-bcffc3854fae.PROVENANCE.txt
+f584c656649f98674ae1166b4492cb96880b4bca4094c4122f4f3d1586fda4d0  citrate-x86_64-pc-windows-msvc-bcffc3854fae
+b41e7799b436521d73baa631e2f973099a7e18ad54a5697e9e46a159d7500e5f  citrate-x86_64-pc-windows-msvc-bcffc3854fae.PROVENANCE.txt
+1176dd4156254bd4b0083f6707abe5829a6d63557947f3ac124cd1c979e10e28  citrate-x86_64-unknown-linux-gnu-bcffc3854fae.PROVENANCE.txt
+2e138dd3f140c4288dfaa0fa5b0dccf02e6606fc9771e7461472b9a8d0769930  citrate-aarch64-apple-darwin-bcffc3854fae
+624789323627bea465ce223b8d18cdc098b577b8cc2894ca5bb9a955267fc341  citrate-aarch64-apple-darwin-bcffc3854fae.PROVENANCE.txt

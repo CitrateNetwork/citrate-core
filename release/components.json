@@ -20,12 +20,12 @@
       "source": {
         "repo": "CitrateNetwork/citrate-chain",
         "checkout": "citrate-chain",
-        "rev": "db6981ac668b3235fa982be22d0b082db23b617d"
+        "rev": "bcffc3854fae10b282088898933dc57961a3b53d"
       },
       "federation": {
-        "rev": "db6981ac668b3235fa982be22d0b082db23b617d",
+        "rev": "bcffc3854fae10b282088898933dc57961a3b53d",
         "status": "match",
-        "note": "Set by scripts/network-cut.py apply from release/network-cut.json (citrate-chain db6981ac668b, the node rev for the genesis-2026-12 network, genesis 0xe369690404). The same cut moves citrate-federation manifest.toml [repos.citrate-chain] and the citrate-core [[drift]] rows to this rev (Rule 12; docs/release/053-NETWORK.md)."
+        "note": "citrate-chain bcffc3854fae (#663 + #664, the TOK1B membership re-proof rule from height 870,000) on the genesis-2026-12 network, genesis 0xe369690404. The citrate-federation PR that moves [repos.citrate-chain] and the citrate-core [[drift]] rows to this rev follows the release (Rule 12)."
       },
       "build": {
         "kind": "cargo",
@@ -42,20 +42,20 @@
       },
       "artifacts": {
         "aarch64-apple-darwin": {
-          "runtime_deps_asset": "citrate-aarch64-apple-darwin-db6981ac668b",
-          "evidence": "the release Mac (macOS 15.6.1, SDK 15.2), 2026-12-11, go-day D3 (owner override of the no-Mac-build rule for this build only): scripts/build-sidecar.sh --target aarch64-apple-darwin --print-digest at citrate-chain db6981ac668b (main with #653, the TOK1B network cut), rustc 1.96.0; bytes and PROVENANCE uploaded to runtime-deps as this asset with no --clobber, download-back sha256 matches (B17). No consensus --json run is recorded for these bytes; the RC canary (G3) runs them on the soak network."
+          "runtime_deps_asset": "citrate-aarch64-apple-darwin-bcffc3854fae",
+          "evidence": "the release Mac (macOS 15.6.1, SDK 15.2), owner sitting after 2026-12-20 (owner rule 2026-12-11: macOS node bytes from the release Mac only): ~/citrate-swarm/go/d3_mac_build.sh, i.e. scripts/build-sidecar.sh --target aarch64-apple-darwin --print-digest at citrate-chain bcffc3854fae (main with #663 + #664, the TOK1B wrapped membership re-proof rule from height 870,000), rustc 1.96.0; links only /System and /usr/lib; bytes and PROVENANCE uploaded to runtime-deps as this asset with no --clobber, download-back sha256 matches (b17_node_assets_reprove.sh SET=mac). No consensus --json run is recorded for these bytes (the binary is never launched on the Mac); the RC macOS acceptance runs them."
         },
         "x86_64-unknown-linux-gnu": {
-          "sha256": "aa0fc50d717d6ba09bb70f978270eb9ff8d11b672554621bd5547085b9493ddc",
-          "evidence": "citrate-core-linux-build (Ubuntu 22.04, glibc 2.35), 2026-12-11, go-day D2: scripts/build-sidecar.sh --target x86_64-unknown-linux-gnu --print-digest at citrate-chain db6981ac668b (main with #653, the TOK1B network cut), rustc 1.96.0; highest symbol GLIBC_2.34; consensus --json fingerprint 0x0f70712e2d86452ffa71f2668c99c07b (git_sha db6981ac668b, git_dirty false), equal to the citrate-core-linux-build-2 build of the same rev (glibc 2.39; the bytes differ, the accepted non-reproducible node build, chain#427); these exact bytes are the TOK1B soak fleet's node (sha256 checked on citrate-prod-1); uploaded to runtime-deps as citrate-x86_64-unknown-linux-gnu-db6981ac668b with its PROVENANCE, download-back sha256 matches (B17)."
+          "sha256": "35a2f8fd194a0f90d5815ce9329ad8ac1f96743a9287d7774c10da7e03512cee",
+          "evidence": "citrate-core-linux-build (Ubuntu 22.04, glibc 2.35), 2026-12-20, lane CHAIN-REPROVE-064 (d2_build.sh): scripts/build-sidecar.sh --target x86_64-unknown-linux-gnu --print-digest at citrate-chain bcffc3854fae (main with #663 + #664, the TOK1B wrapped membership re-proof rule from height 870,000), rustc 1.96.0; highest symbol GLIBC_2.34; consensus --json fingerprint 0xac5f5382aa8edc1f408e3d9bd7484628 (git_sha bcffc3854fae, git_dirty false), equal to the citrate-core-linux-build-2 build of the same rev (glibc 2.39; the bytes differ, the accepted non-reproducible node build, chain#427); these bytes are also the fleet rollout bytes for this rev; uploaded to runtime-deps as citrate-x86_64-unknown-linux-gnu-bcffc3854fae with its PROVENANCE, no --clobber, download-back sha256 matches."
         },
         "aarch64-unknown-linux-gnu": {
-          "runtime_deps_asset": "citrate-aarch64-unknown-linux-gnu-db6981ac668b",
-          "evidence": "sidecar-pins.yml run 48859570144 (workflow_dispatch on the never-merged scratch branch go/node-bytes-db6981ac668b, go-day D4) on the GitHub-hosted runner ubuntu-24.04-arm (image ubuntu24-arm64/20261207.207.1, glibc 2.39), 2026-12-11: scripts/build-sidecar.sh --target aarch64-unknown-linux-gnu --print-digest at citrate-chain db6981ac668b (main with #653, the TOK1B network cut), rustc 1.96.0; a single build, not built twice; bytes from the run's artifact, uploaded to runtime-deps as this asset with its PROVENANCE (no --clobber), download-back sha256 matches (B17). No consensus --json run is recorded for these bytes; the RC aarch64 acceptance (F5) runs them."
+          "runtime_deps_asset": "citrate-aarch64-unknown-linux-gnu-bcffc3854fae",
+          "evidence": "sidecar-pins.yml run 50672444762 (workflow_dispatch on the never-merged scratch branch go/node-bytes-bcffc3854fae, single build) on the GitHub-hosted runner ubuntu-24.04-arm (image ubuntu24-arm64/20261213.212.1, glibc 2.39), 2026-12-20: scripts/build-sidecar.sh --target aarch64-unknown-linux-gnu --print-digest at citrate-chain bcffc3854fae (main with #663 + #664), rustc 1.96.0; a single build, not built twice; bytes from the run's artifact, uploaded to runtime-deps as this asset with its PROVENANCE (no --clobber), download-back sha256 matches. No consensus --json run is recorded for these bytes; the RC aarch64 acceptance runs them."
         },
         "x86_64-pc-windows-msvc": {
-          "runtime_deps_asset": "citrate-x86_64-pc-windows-msvc-db6981ac668b",
-          "evidence": "GitHub-hosted windows-2022 runner (image win22/20261207.389.1), https://github.com/CitrateNetwork/citrate-core/actions/runs/48855607446 job \"sidecar citrate-node\" (release-windows.yml, workflow_dispatch on the never-merged scratch branch go/node-bytes-db6981ac668b, go-day D4), 2026-12-11: scripts/build-sidecar.sh --target x86_64-pc-windows-msvc --print-digest at CitrateNetwork/citrate-chain db6981ac668b (main with #653, the TOK1B network cut; it compiles for Windows, so no per-target rev), rustc 1.96.0, --locked, static C runtime (build.env); imports only Windows system DLLs; record citrate-x86_64-pc-windows-msvc-db6981ac668b.PROVENANCE.txt (sha256 bef7fd0a1fb4875cb94c2de13e12aa7915db9a2c523577056e5fdf969d3d1e76), uploaded to runtime-deps with no --clobber and verified by download (B17). That run's installer job did not pass on the scratch branch (no network cut applied there), so these bytes have no installer smoke yet: the RC release-windows run (F5) builds and smoke-tests the installer against the soak network. Node bytes do not reproduce run to run on Windows (chain#427), so the pin is this run's bytes."
+          "runtime_deps_asset": "citrate-x86_64-pc-windows-msvc-bcffc3854fae",
+          "evidence": "GitHub-hosted windows-2022 runner (image win22/20261213.394.1), https://github.com/CitrateNetwork/citrate-core/actions/runs/50672463818 job \"sidecar citrate-node\" (release-windows.yml, workflow_dispatch on the never-merged scratch branch go/node-bytes-bcffc3854fae), 2026-12-20: scripts/build-sidecar.sh --target x86_64-pc-windows-msvc --print-digest at CitrateNetwork/citrate-chain bcffc3854fae (main with #663 + #664), rustc 1.96.0, --locked, static C runtime (build.env); imports only Windows system DLLs; record citrate-x86_64-pc-windows-msvc-bcffc3854fae.PROVENANCE.txt (sha256 b41e7799b436521d73baa631e2f973099a7e18ad54a5697e9e46a159d7500e5f), uploaded to runtime-deps with no --clobber and verified by download. That run's installer job did not pass on the scratch branch (no network cut applied there): the RC release-windows run builds and smoke-tests the installer. Node bytes do not reproduce run to run on Windows (chain#427), so the pin is this run's bytes."
         }
       }
     },
