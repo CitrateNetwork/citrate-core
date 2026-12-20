@@ -312,6 +312,17 @@ impl RpcTransport for Chain {
             }
             "eth_call" if s == sel("mintMessage(address,address)") => w32([0x3a; 32]),
             "eth_call" if s == sel("sbtScope()") => w32([0x5c; 32]),
+            // MEMBER-TOKEN-064 (R9): the token's nonce, then the message bound to (token, nonce).
+            "eth_call" if s == sel("reproofNonce(uint256)") => w32(n(2)),
+            "eth_call" if s == sel("reproofMessage(address,uint256,uint256)") => {
+                // the message is only for token 7 at nonce 2
+                let args = &data[10..];
+                assert!(
+                    args.ends_with(&format!("{:064x}{:064x}", 7, 2)),
+                    "message read for token 7 at nonce 2"
+                );
+                w32([0x4b; 32])
+            }
             _ => json!({"error": {"message": format!("unscripted {method} {s}")}}),
         })
     }
@@ -357,6 +368,46 @@ fn a_mint_proves_against_the_registry_and_builds_the_0x0131_checked_mint_calldat
     assert!(
         calldata.len() < (1 << 20),
         "mint calldata is under the 1 MiB rule"
+    );
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// MEMBER-TOKEN-064 (R9): a re-proof proves against the same checked tree with the message the
+/// verifier binds to (token, nonce), and builds `reprove(tokenId, p)` with the same tuple.
+#[test]
+fn a_reproof_proves_with_the_token_and_nonce_message_and_builds_reprove_calldata() {
+    let dir = tmp("reproof");
+    let kr = MemKeyring::default();
+    let s = SeedStore::new(&dir, &kr);
+    s.create().expect("create");
+    let c = s.open().expect("open").expect("seed").commitment();
+    let rpc = RpcClient::with_transport(Chain::new(c, 1));
+    let mut id = [0u8; 32];
+    id[31] = 7;
+    let mut stages = vec![];
+    let (calldata, proof) =
+        prove_reproof_for(&rpc, &net(), &s, &[0u8; 20], &id, &mut |st| stages.push(st))
+            .expect("re-proof made");
+    assert_eq!(
+        stages,
+        vec![
+            Stage::ReadingChain,
+            Stage::TreeChecked,
+            Stage::Proving,
+            Stage::SelfChecked
+        ]
+    );
+    m::verify_precompile_input(&mint::precompile_input(&proof)).expect("0x0131 accepts");
+    assert_eq!(&calldata[..4], &mint::reprove_selector()[..]);
+    assert_eq!(&calldata[4..36], &id[..]);
+    // the same member, same tree: only the message differs from a mint proof's
+    let (_, mint_proof) =
+        prove_for(&rpc, &net(), &s, &[0u8; 20], &[0x11; 20], &mut |_| {}).expect("mint proof");
+    assert_eq!(proof.statement.root, mint_proof.statement.root);
+    assert_eq!(proof.statement.nullifier, mint_proof.statement.nullifier);
+    assert_ne!(
+        proof.statement.message, mint_proof.statement.message,
+        "the proof carries the re-proof message, not the mint message"
     );
     let _ = std::fs::remove_dir_all(&dir);
 }
