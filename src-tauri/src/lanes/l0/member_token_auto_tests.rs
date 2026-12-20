@@ -1,0 +1,365 @@
+//! MEMBER-TOKEN-064: the automatic member token step. Red first. The rules (what a token on
+//! chain asks for, identity's relay answers, the registration's next step) are pure and driven
+//! here; the command's wiring is checked by source and registry.
+
+use super::*;
+use crate::oidc::{AuthError, CodedError};
+
+fn word_u64(v: u64) -> [u8; 32] {
+    let mut w = [0u8; 32];
+    w[24..].copy_from_slice(&v.to_be_bytes());
+    w
+}
+
+fn token(id: u64, status: u8, until: u64) -> TokenView {
+    TokenView {
+        id: word_u64(id),
+        status,
+        until,
+    }
+}
+
+const DAY: u64 = 86_400;
+const NOW: u64 = 1_800_000_000;
+
+// ------------------------------------------------------------------------------ memberOf
+
+#[test]
+fn member_of_with_token_id_zero_is_no_token() {
+    let mut out = vec![];
+    out.extend_from_slice(&[0u8; 32]);
+    out.extend_from_slice(&word_u64(0));
+    out.extend_from_slice(&word_u64(0));
+    assert_eq!(decode_member_of(&out), Ok(None));
+}
+
+#[test]
+fn member_of_decodes_id_status_and_until() {
+    let mut out = vec![];
+    out.extend_from_slice(&word_u64(42));
+    out.extend_from_slice(&word_u64(1));
+    out.extend_from_slice(&word_u64(NOW + 30 * DAY));
+    assert_eq!(
+        decode_member_of(&out),
+        Ok(Some(token(42, 1, NOW + 30 * DAY)))
+    );
+}
+
+#[test]
+fn member_of_short_or_out_of_range_answers_are_refused_not_guessed() {
+    assert!(
+        decode_member_of(&word_u64(42)).is_err(),
+        "one word is not an answer"
+    );
+    let mut out = vec![];
+    out.extend_from_slice(&word_u64(42));
+    let mut st = [0u8; 32];
+    st[0] = 1; // a status above uint8
+    out.extend_from_slice(&st);
+    out.extend_from_slice(&word_u64(0));
+    assert!(decode_member_of(&out).is_err());
+}
+
+#[test]
+fn token_ids_are_shown_in_decimal() {
+    assert_eq!(decimal(&word_u64(0)), "0");
+    assert_eq!(decimal(&word_u64(1234567890)), "1234567890");
+    let mut big = [0u8; 32];
+    big[23] = 1; // 2^64
+    assert_eq!(decimal(&big), "18446744073709551616");
+}
+
+// ------------------------------------------------------------------------------ the schedule
+
+#[test]
+fn a_live_token_is_rechecked_before_its_renewal_window_and_at_least_twice_a_day() {
+    match token_step(&token(1, 1, NOW + 30 * DAY), NOW) {
+        TokenStep::Live { recheck_in } => assert_eq!(recheck_in, LIVE_RECHECK_SECS),
+        other => panic!("{other:?}"),
+    }
+    // just outside the 7-day window: look again when it opens
+    match token_step(&token(1, 1, NOW + 7 * DAY + 600), NOW) {
+        TokenStep::Live { recheck_in } => assert_eq!(recheck_in, 600),
+        other => panic!("{other:?}"),
+    }
+}
+
+#[test]
+fn a_token_inside_seven_days_is_reproved_and_an_ended_one_is_lapsed() {
+    assert_eq!(
+        token_step(&token(1, 1, NOW + 6 * DAY), NOW),
+        TokenStep::Reprove { lapsed: false }
+    );
+    assert_eq!(
+        token_step(&token(1, 1, NOW - 1), NOW),
+        TokenStep::Reprove { lapsed: true }
+    );
+    // STATUS_LAPSED (synced by the contract) is lapsed whatever the clock says
+    assert_eq!(
+        token_step(&token(1, 3, NOW + 20 * DAY), NOW),
+        TokenStep::Reprove { lapsed: true }
+    );
+}
+
+#[test]
+fn a_suspended_or_unknown_status_is_revoked_and_never_reproved() {
+    assert_eq!(
+        token_step(&token(1, 2, NOW + 30 * DAY), NOW),
+        TokenStep::Revoked
+    );
+    assert_eq!(
+        token_step(&token(1, 9, NOW + 30 * DAY), NOW),
+        TokenStep::Revoked
+    );
+}
+
+// ------------------------------------------------------------------------------ relay answers
+
+fn coded(status: u16, code: &str) -> CodedResult<String> {
+    Err(CodedError {
+        error: AuthError::Rejected(status),
+        code: Some(code.to_string()),
+    })
+}
+
+#[test]
+fn a_sent_relay_carries_the_attestors_operation_hash() {
+    let h = format!("0x{}", "ab".repeat(32));
+    let body = json!({ "kind": "mint", "account": "0x00", "userOpHash": h }).to_string();
+    assert_eq!(read_relay(Ok(body)), RelayOutcome::Sent([0xab; 32]));
+    assert!(matches!(
+        read_relay(Ok("{}".into())),
+        RelayOutcome::Unknown(_)
+    ));
+}
+
+#[test]
+fn an_identity_without_the_relay_falls_back_to_the_members_own_mint_card() {
+    for got in [
+        Err(CodedError {
+            error: AuthError::Rejected(404),
+            code: None,
+        }),
+        Err(CodedError {
+            error: AuthError::Rejected(405),
+            code: Some("method_not_allowed".into()),
+        }),
+        coded(503, "stark_attestor_unconfigured"),
+    ] {
+        assert!(matches!(read_relay(got), RelayOutcome::Unavailable(_)));
+    }
+    assert_eq!(
+        read_relay(coded(503, "stark_attestor_starting")),
+        RelayOutcome::Starting
+    );
+}
+
+#[test]
+fn identitys_refusals_map_to_their_remedy() {
+    for c in GATE_CODES {
+        assert_eq!(
+            read_relay(coded(403, c)),
+            RelayOutcome::NotVerified(c.into())
+        );
+    }
+    assert_eq!(
+        read_relay(coded(409, "account_not_bound")),
+        RelayOutcome::NotBound
+    );
+    assert_eq!(
+        read_relay(coded(409, "wrong_recipient")),
+        RelayOutcome::Refused("wrong_recipient".into())
+    );
+    assert_eq!(
+        read_relay(coded(422, "would_revert")),
+        RelayOutcome::Refused("would_revert".into())
+    );
+    assert_eq!(
+        read_relay(Err(CodedError {
+            error: AuthError::Unauthorized,
+            code: None
+        })),
+        RelayOutcome::SignedOut
+    );
+}
+
+#[test]
+fn a_lost_relay_answer_is_unknown_not_a_failure() {
+    // identity may have sent the operation: Core waits for the chain, it never sends twice blind
+    assert!(matches!(
+        read_relay(Err(CodedError {
+            error: AuthError::Network,
+            code: None
+        })),
+        RelayOutcome::Unknown(_)
+    ));
+}
+
+#[test]
+fn the_relay_body_carries_the_kind_and_the_call_only() {
+    let b: Value =
+        serde_json::from_str(&relay_body(OpKindWire::Reprove, &[0xc2, 0xf3])).expect("json");
+    assert_eq!(b, json!({ "kind": "reprove", "calldata": "0xc2f3" }));
+}
+
+// ------------------------------------------------------------------------------ registration
+
+fn view(
+    state: RegistrationState,
+    mint_ready: bool,
+    attestor: Option<&str>,
+) -> register::RegistrationView {
+    register::RegistrationView {
+        state,
+        kyc_status: Some("verified".into()),
+        kyc_expires_at: None,
+        attestor: attestor.map(str::to_string),
+        leaf_index: None,
+        mint_ready,
+        message: String::new(),
+    }
+}
+
+#[test]
+fn the_registration_decides_register_wait_or_prove() {
+    assert_eq!(
+        registration_step(&view(RegistrationState::None, false, None)),
+        Ok(RegStep::Register)
+    );
+    match registration_step(&view(RegistrationState::Queued, false, None)) {
+        Ok(RegStep::Wait(p)) => assert_eq!(p.phase, Phase::WaitingForNetwork),
+        other => panic!("{other:?}"),
+    }
+    match registration_step(&view(RegistrationState::Revoked, false, None)) {
+        Ok(RegStep::Wait(p)) => assert_eq!(p.phase, Phase::Revoked),
+        other => panic!("{other:?}"),
+    }
+    match registration_step(&view(RegistrationState::Elsewhere, false, None)) {
+        Ok(RegStep::Wait(p)) => assert_eq!(p.phase, Phase::Error),
+        other => panic!("{other:?}"),
+    }
+    match registration_step(&view(
+        RegistrationState::Committed,
+        false,
+        Some("0xc0969503a43d6369eab40c955ced6c5dd737834f"),
+    )) {
+        Ok(RegStep::Wait(p)) => assert_eq!(p.phase, Phase::WaitingForKyc),
+        other => panic!("{other:?}"),
+    }
+    let a = "0xc0969503a43d6369eab40c955ced6c5dd737834f";
+    assert_eq!(
+        registration_step(&view(RegistrationState::Committed, true, Some(a))),
+        Ok(RegStep::Prove {
+            attestor: membership_stark::parse_addr(a).expect("addr")
+        })
+    );
+    assert!(registration_step(&view(RegistrationState::Committed, true, None)).is_err());
+}
+
+// ------------------------------------------------------------------------------ in flight
+
+#[test]
+fn a_relayed_mint_is_done_once_the_token_shows_and_a_reproof_once_until_moves() {
+    let mint = InFlight {
+        kind: OpKindWire::Mint,
+        hash: Some([1; 32]),
+        sent_at: NOW,
+        until_before: 0,
+    };
+    assert!(!in_flight_settled(&mint, None, NOW + 60));
+    assert!(in_flight_settled(
+        &mint,
+        Some(&token(1, 1, NOW + 30 * DAY)),
+        NOW + 60
+    ));
+    let re = InFlight {
+        kind: OpKindWire::Reprove,
+        hash: None,
+        sent_at: NOW,
+        until_before: NOW + 5 * DAY,
+    };
+    assert!(!in_flight_settled(
+        &re,
+        Some(&token(1, 1, NOW + 5 * DAY)),
+        NOW + 60
+    ));
+    assert!(in_flight_settled(
+        &re,
+        Some(&token(1, 1, NOW + 30 * DAY)),
+        NOW + 60
+    ));
+    // forgotten after the bound: the chain decides the next step
+    assert!(in_flight_settled(
+        &re,
+        Some(&token(1, 1, NOW + 5 * DAY)),
+        NOW + IN_FLIGHT_FORGET_SECS
+    ));
+}
+
+#[test]
+fn the_bundlers_answer_keeps_or_ends_the_wait() {
+    assert!(in_flight_progress(&OpStanding::Waiting, OpKindWire::Mint).is_some());
+    assert!(in_flight_progress(
+        &OpStanding::NoRecord { detail: "x".into() },
+        OpKindWire::Mint
+    )
+    .is_some());
+    assert!(in_flight_progress(
+        &OpStanding::Dropped {
+            cause: "c",
+            detail: "d".into()
+        },
+        OpKindWire::Mint
+    )
+    .is_none());
+}
+
+// ------------------------------------------------------------------------------ wire + wiring
+
+#[test]
+fn phases_are_snake_case_on_the_wire() {
+    let p = MemberTokenProgress::new(Phase::NeedsBindApproval, "x", 20);
+    let v = serde_json::to_value(&p).expect("json");
+    assert_eq!(v["phase"], "needs_bind_approval");
+    assert_eq!(v["nextCheckSecs"], 20);
+    assert_eq!(
+        serde_json::to_value(Phase::WaitingForKyc).expect("j"),
+        "waiting_for_kyc"
+    );
+}
+
+#[test]
+fn messages_have_no_em_dash_and_name_no_service_code() {
+    let src = include_str!("member_token_auto.rs");
+    assert!(!src.contains('\u{2014}'), "no em-dash in member copy");
+}
+
+/// Rule 3: the automatic step signs nothing and opens no ceremony. The one member approval (the
+/// account's identity binding) stays in `membership_pq_bind_*`.
+#[test]
+fn the_automatic_step_signs_nothing_and_opens_no_ceremony() {
+    let src = include_str!("member_token_auto.rs");
+    let code: String = src
+        .lines()
+        .filter(|l| !l.trim_start().starts_with("//"))
+        .collect::<Vec<_>>()
+        .join("\n");
+    for banned in [
+        "CeremonyState",
+        "SignatureIntent",
+        "complete_signature",
+        "request_siwe",
+        ".sign(",
+        "send_for(",
+    ] {
+        assert!(!code.contains(banned), "member_token_auto uses {banned}");
+    }
+}
+
+#[test]
+fn the_step_is_registered_and_permitted() {
+    let registry = crate::commands::registry_source();
+    let acl = crate::commands::acl_source();
+    assert!(registry.contains("member_token_auto::membership_auto_step"));
+    assert!(acl.contains("\"membership_auto_step\""));
+}

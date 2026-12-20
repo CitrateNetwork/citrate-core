@@ -379,6 +379,10 @@ macro_rules! v60_commands_l0 {
             // L0-WP29 (owner decision D4): the member's own membership standing, read from identity
             // with the member's session, in plain words with the next step. A pure read.
             lanes::l0::membership_standing::membership_standing,
+            // MEMBER-TOKEN-064: one idempotent step toward a live member token on the member's
+            // PQAccount (register, prove on device, identity relays; re-proof monthly). Signs
+            // nothing and opens no ceremony.
+            lanes::l0::member_token_auto::membership_auto_step,
             // PQ-SEND PS-1 (0.6.1): value sends and contract calls from the member PQAccount
             // (TOK1B refuses EOA value). Prepare signs nothing; submit signs only over an
             // approved co-signature.
