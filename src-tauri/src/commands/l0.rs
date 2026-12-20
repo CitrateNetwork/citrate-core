@@ -387,6 +387,10 @@ macro_rules! v60_commands_l0 {
             lanes::l0::pq_call::pq_call_submit,
             lanes::l0::pq_call::pq_call_cancel,
             lanes::l0::pq_call::pq_call_status,
+            // L0-WP36: TOK1B producer enrollment. Status is read only; next_call builds a registry
+            // call the member approves through pq_call_prepare (HIC-1).
+            lanes::l0::node_enroll::node_enroll_status,
+            lanes::l0::node_enroll::node_enroll_next_call,
             // FAUCET (owner decision D1, 2026-12-14): starter SALT for testing the network. Core
             // asks identity with the member's session; no command names a recipient or an amount.
             lanes::l0::starter_salt::starter_salt_status,

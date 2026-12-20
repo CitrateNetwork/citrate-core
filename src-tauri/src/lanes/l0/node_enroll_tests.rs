@@ -1,0 +1,400 @@
+// Tests for L0-WP36 TOK1B producer enrollment. Included into `node_enroll::tests`.
+//
+// Golden values were computed independently of this Rust code:
+// - digests, node id and calldata with foundry `cast keccak` / `cast abi-encode` / `cast calldata`
+//   over the contract's type strings (ValidatorRegistryV2 @ citrate-chain e604d67a), 2026-12-20;
+// - the bindKeys digest and VRF key hash vector is citrate-chain's own
+//   `core/consensus/tests/fixtures/vr2_bind_digest_vectors.json` (vector 0);
+// - the VRF public keys with a plain-Python P-256 implementation of
+//   `k = (SHA256("ECVRF-P256-KEY-DERIVATION" || seed) mod (n - 1)) + 1`, `K = k * G`.
+
+use super::*;
+use std::cell::RefCell;
+
+fn h32(s: &str) -> [u8; 32] {
+    parse_word(s).expect("word")
+}
+
+fn sel(sig: &str) -> [u8; 4] {
+    let k = keccak(sig.as_bytes());
+    [k[0], k[1], k[2], k[3]]
+}
+
+const R: [u8; 20] = [0x11; 20];
+const K: [u8; 32] = [0x33; 32];
+
+fn token7() -> [u8; 32] {
+    h32("0x07")
+}
+
+#[test]
+fn selectors_match_their_signatures() {
+    assert_eq!(REGISTER_NODE, sel("registerNode(bytes32,bytes,uint256,bytes32,uint8)"));
+    assert_eq!(BIND_KEYS, sel("bindKeys(uint256,bytes32,bytes32,bytes,uint256[4],bytes,bytes)"));
+    assert_eq!(MEMBER_OF, sel("memberOf(address)"));
+    assert_eq!(IS_LIVE, sel("isLive(uint256)"));
+    assert_eq!(NODES, sel("nodes(bytes32)"));
+    assert_eq!(KEY_SET_OF, sel("keySetOf(uint256)"));
+    assert_eq!(BIND_NONCE, sel("bindNonce(uint256)"));
+}
+
+#[test]
+fn register_node_digest_and_node_id_match_the_contract() {
+    assert_eq!(
+        keccak(REGISTER_NODE_TYPE.as_bytes()),
+        h32("0x6bf01f1d7ea84b4e0d5a8cb79904967faef8b18deba3e61db928d1f464832ebf")
+    );
+    assert_eq!(
+        register_node_digest(40204, &R, &token7(), &[0u8; 32], &K, 0),
+        h32("0xff01ee22e258ec27f538bea3af0d41983d312e01257c4bbbc243ad8cda55f06f")
+    );
+    // The class is bound: a Server registration has another digest.
+    assert_eq!(
+        register_node_digest(40204, &R, &token7(), &[0u8; 32], &K, 1),
+        h32("0x595096d5de1e29c21f0b9b77b4a8f1e021a0ce638b6ce9f6b6001c28abb858b7")
+    );
+    assert_eq!(
+        node_id_of(&K),
+        h32("0x98fcccd123d4bdc79ce652505d0e7a449daf5fcbf333bf853efb521a40eb3897")
+    );
+}
+
+#[test]
+fn bind_keys_digest_matches_the_chain_fixture() {
+    let x = [0x44; 32];
+    let y = [0x55; 32];
+    let vh = vrf_key_hash(&x, &y);
+    assert_eq!(vh, h32("0x60c25b70d66af589f985b3cf4732585b8f7ecea5df88cb12368650edfe7e6f50"));
+    assert_eq!(
+        bind_keys_digest(40204, &R, &token7(), &[0x22; 32], &[0x33; 32], &vh, &[0x66; 32], 0),
+        h32("0xd07e577db0174d02ac2728b7f9ed6129c79665b16decaf559abe45f7f2505d67")
+    );
+}
+
+#[test]
+fn calldata_matches_cast() {
+    let reg = register_node_calldata(&K, &[0xab; 64], &token7(), 0);
+    assert_eq!(reg.len(), 4 + 7 * 32);
+    assert_eq!(
+        keccak(&reg),
+        h32("0x24e119e8772116c6d24bc559aab82947c57ac48fe0ca6ff87466ec930941f8f3")
+    );
+    let bind = bind_keys_calldata(&BindArgs {
+        token_id: token7(),
+        node_id: [0x22; 32],
+        ed_key: K,
+        ed_sig: [0xcd; 64],
+        vrf: [[0x44; 32], [0x55; 32], [0x66; 32], [0x77; 32]],
+        mldsa_pk: vec![0x01; MLDSA_PK_LEN],
+        mldsa_pop: vec![0x02; MLDSA_SIG_LEN],
+    });
+    assert_eq!(bind.len(), (11531 - 3) / 2, "cast's calldata, 0x and newline removed");
+    assert_eq!(
+        keccak(&bind),
+        h32("0x8c8c3cfdf79e0aec1042d2ae91ba04b20fa4de6fdddf58cb7d12e0e95a56f845")
+    );
+}
+
+#[test]
+fn vrf_key_is_derived_as_the_node_derives_it() {
+    for (seed, x, y) in [
+        (
+            [9u8; 32],
+            "0xd14a05a9a3247df7e148185e9f52bf55b33462776776f0ba530c02af98dabd40",
+            "0x84ef987e59c5a8dc583293892e2009fc132355103d85d460390e9ca087888f8f",
+        ),
+        (
+            [42u8; 32],
+            "0xc1a8bc31457accde0c3a61f15f37465304f45999e3352eeb575f1c341ba42ca3",
+            "0xf5826f5ab72fde0a776dac9f14cd3476dd4044148ccc99ab07dc9b6f66126509",
+        ),
+    ] {
+        let k = node_keys_from_seed(&seed).expect("keys");
+        assert_eq!(k.vrf_x, h32(x));
+        assert_eq!(k.vrf_y, h32(y));
+        assert_eq!(k.ed_key, SigningKey::from_bytes(&seed).verifying_key().to_bytes());
+    }
+}
+
+#[test]
+fn signatures_verify_as_the_registry_checks_them() {
+    use ed25519_dalek::Verifier as _;
+    use p256::ecdsa::signature::hazmat::PrehashVerifier as _;
+    let seed = [9u8; 32];
+    let keys = node_keys_from_seed(&seed).expect("keys");
+    for digest in [[0u8; 32], [0x5a; 32], keccak(b"citrate")] {
+        let sig = ed_sign(&seed, &digest);
+        ed25519_dalek::VerifyingKey::from_bytes(&keys.ed_key)
+            .expect("ed key")
+            .verify(&digest, &ed25519_dalek::Signature::from_bytes(&sig))
+            .expect("ed25519 verifies over the digest bytes");
+        let (r, s) = vrf_sign(&seed, &digest).expect("vrf sig");
+        // Low s: P256.verifySignature refuses s > n/2.
+        let half = h32("0x7fffffff800000007fffffffffffffffde737d56d38bcf4279dce5617e3192a8");
+        assert!(s <= half, "s is low");
+        let mut sec1 = vec![4u8];
+        sec1.extend_from_slice(&keys.vrf_x);
+        sec1.extend_from_slice(&keys.vrf_y);
+        let vk = p256::ecdsa::VerifyingKey::from_sec1_bytes(&sec1).expect("vrf key");
+        let mut rs = [0u8; 64];
+        rs[..32].copy_from_slice(&r);
+        rs[32..].copy_from_slice(&s);
+        let sig = p256::ecdsa::Signature::from_slice(&rs).expect("sig");
+        vk.verify_prehash(&digest, &sig).expect("P-256 verifies over the digest as the hash");
+    }
+}
+
+#[test]
+fn built_calls_carry_the_nodes_own_signatures() {
+    let seed = [9u8; 32];
+    let keys = node_keys_from_seed(&seed).expect("keys");
+    let reg = build_register_node(&seed, 40204, &R, &token7()).expect("reg");
+    assert_eq!(&reg[..4], &REGISTER_NODE);
+    assert_eq!(&reg[4..36], &keys.ed_key, "nodeKey is the proposer key");
+    let pq = PqKeygenOut {
+        mldsa_pk: vec![1; MLDSA_PK_LEN],
+        mldsa_pop: vec![2; MLDSA_SIG_LEN],
+    };
+    let bind = build_bind_keys(&seed, 40204, &R, &token7(), 3, &pq).expect("bind");
+    assert_eq!(&bind[..4], &BIND_KEYS);
+    assert_eq!(&bind[36..68], &node_id_of(&keys.ed_key));
+    assert_eq!(&bind[68..100], &keys.ed_key);
+    assert_eq!(&bind[132..164], &keys.vrf_x);
+    assert_eq!(&bind[164..196], &keys.vrf_y);
+}
+
+fn keygen_json(keys: &NodeKeys, digest: &[u8; 32], pk: &[u8]) -> String {
+    format!(
+        "2026-12-20 INFO starting\n{{\n  \"schema\": \"citrate-validator-pq-key/1\",\n  \"ed_key\": \"{}\",\n  \"vrf_x\": \"{}\",\n  \"vrf_y\": \"{}\",\n  \"mldsa_pk\": \"{}\",\n  \"mldsa_pop\": \"{}\",\n  \"bind_digest\": \"{}\"\n}}\n",
+        hex0x(&keys.ed_key),
+        hex0x(&keys.vrf_x),
+        hex0x(&keys.vrf_y),
+        hex0x(pk),
+        hex0x(&[2u8; MLDSA_SIG_LEN]),
+        hex0x(digest)
+    )
+}
+
+#[test]
+fn pq_keygen_output_is_used_only_when_it_matches_cores_own_keys_and_digest() {
+    let keys = node_keys_from_seed(&[9u8; 32]).expect("keys");
+    let pk = vec![1u8; MLDSA_PK_LEN];
+    let expect = |pk_hash: &[u8; 32]| {
+        bind_keys_digest(40204, &R, &token7(), &[0x22; 32], &keys.ed_key, &[0; 32], pk_hash, 0)
+    };
+    let good = expect(&keccak(&pk));
+    let out = check_pq_keygen(&keygen_json(&keys, &good, &pk), &keys, expect).expect("accepted");
+    assert_eq!(out.mldsa_pk, pk);
+    // Another digest (another nonce or token at the node): refused.
+    assert!(check_pq_keygen(&keygen_json(&keys, &[7u8; 32], &pk), &keys, expect).is_err());
+    // Other node keys: refused.
+    let other = node_keys_from_seed(&[42u8; 32]).expect("keys");
+    assert!(check_pq_keygen(&keygen_json(&other, &good, &pk), &keys, expect).is_err());
+    // A short key: refused.
+    assert!(check_pq_keygen(&keygen_json(&keys, &good, &[1u8; 32]), &keys, expect).is_err());
+    assert!(check_pq_keygen("no json here", &keys, expect).is_err());
+}
+
+#[test]
+fn pq_keygen_argv_names_the_registry_token_node_nonce_and_mints() {
+    let a = pq_keygen_args(
+        Some(std::path::Path::new("/d/node.toml")),
+        std::path::Path::new("/d"),
+        "0x00076bab33b52ea8423d14074c5e26e9cf3c80b4",
+        &token7(),
+        &[0x22; 32],
+        4,
+    );
+    let s = a.join(" ");
+    assert!(s.starts_with("--config /d/node.toml --data-dir /d validator pq-keygen --registry 0x00076bab"));
+    assert!(s.contains(&format!("--token-id 0x{}07", "00".repeat(31))));
+    assert!(s.contains(&format!("--node-id 0x{}", "22".repeat(32))));
+    assert!(s.ends_with("--nonce 4 --mint"));
+}
+
+// ------------------------------------------------------------------------------ decide
+
+fn standing() -> Standing {
+    Standing {
+        token_id: Some(token7()),
+        token_live: true,
+        node: None,
+        key_set: None,
+        bind_nonce: 0,
+        verifier_deployed: true,
+    }
+}
+
+#[test]
+fn decide_walks_the_member_from_no_token_to_enrolled() {
+    let k = K;
+    let mine = KeySetRow { node_id: node_id_of(&k), ed_key: k, live: true };
+    let s = Standing { token_id: None, ..standing() };
+    assert_eq!(decide(&s, Some(&k)), EnrollState::NoMemberToken);
+    let s = Standing { token_live: false, ..standing() };
+    assert_eq!(decide(&s, Some(&k)), EnrollState::TokenNotLive);
+    assert_eq!(decide(&standing(), None), EnrollState::NodeKeyMissing);
+    let s = Standing { verifier_deployed: false, ..standing() };
+    assert_eq!(decide(&s, Some(&k)), EnrollState::NetworkNotOpen);
+    assert_eq!(decide(&standing(), Some(&k)), EnrollState::RegisterNode);
+    let reg = Standing { node: Some(NodeRow { token_id: token7(), live: true }), ..standing() };
+    assert_eq!(decide(&reg, Some(&k)), EnrollState::BindKeys);
+    let done = Standing { key_set: Some(mine.clone()), ..reg.clone() };
+    assert_eq!(decide(&done, Some(&k)), EnrollState::Enrolled);
+    // Enrolled stays enrolled even if the verifier later reads absent (nothing left to bind).
+    let done2 = Standing { verifier_deployed: false, ..done };
+    assert_eq!(decide(&done2, Some(&k)), EnrollState::Enrolled);
+}
+
+#[test]
+fn decide_refuses_what_the_registry_would_refuse() {
+    let k = K;
+    let other_keys = KeySetRow { node_id: [1; 32], ed_key: [2; 32], live: true };
+    let s = Standing { key_set: Some(other_keys), ..standing() };
+    assert_eq!(decide(&s, Some(&k)), EnrollState::KeysOnAnotherNode);
+    let s = Standing { node: Some(NodeRow { token_id: h32("0x08"), live: true }), ..standing() };
+    assert_eq!(decide(&s, Some(&k)), EnrollState::NodeOfAnotherToken);
+    // A removed node's key never registers again (nodeIdUsed).
+    let s = Standing { node: Some(NodeRow { token_id: token7(), live: false }), ..standing() };
+    assert_eq!(decide(&s, Some(&k)), EnrollState::NodeOfAnotherToken);
+    // A retired key set (live false) is bound again from the live node.
+    let retired = KeySetRow { node_id: node_id_of(&k), ed_key: k, live: false };
+    let s = Standing {
+        key_set: Some(retired),
+        node: Some(NodeRow { token_id: token7(), live: true }),
+        ..standing()
+    };
+    assert_eq!(decide(&s, Some(&k)), EnrollState::BindKeys);
+}
+
+#[test]
+fn only_the_two_ready_states_have_a_step_and_the_unverified_sentence_is_the_owners() {
+    for s in [
+        EnrollState::NotThisNetwork,
+        EnrollState::NoMemberToken,
+        EnrollState::TokenNotLive,
+        EnrollState::NodeKeyMissing,
+        EnrollState::NetworkNotOpen,
+        EnrollState::NodeOfAnotherToken,
+        EnrollState::KeysOnAnotherNode,
+        EnrollState::Enrolled,
+    ] {
+        assert_eq!(s.step(), None, "{s:?}");
+        assert!(!s.sentence().contains('\u{2014}'), "no em-dash");
+    }
+    assert_eq!(EnrollState::RegisterNode.step(), Some("registerNode"));
+    assert_eq!(EnrollState::BindKeys.step(), Some("bindKeys"));
+    assert_eq!(
+        EnrollState::NoMemberToken.sentence(),
+        "Not producing: verify your ID to start producing and earning."
+    );
+    assert_eq!(
+        serde_json::to_value(EnrollState::RegisterNode).expect("json"),
+        serde_json::json!("register-node")
+    );
+}
+
+// ------------------------------------------------------------------------------ the chain read
+
+struct Chain {
+    answers: Vec<(String, String)>,
+    code: &'static str,
+    seen: RefCell<Vec<Value>>,
+}
+
+impl RpcTransport for Chain {
+    fn call(&self, body: Value) -> Result<Value, crate::rpc::RpcError> {
+        self.seen.borrow_mut().push(body.clone());
+        let result = match body["method"].as_str() {
+            Some("eth_getCode") => json!(self.code),
+            Some("eth_call") => {
+                let data = body["params"][0]["data"].as_str().unwrap_or("");
+                match self.answers.iter().find(|(p, _)| data.starts_with(p.as_str())) {
+                    Some((_, a)) => json!(a),
+                    None => return Err(crate::rpc::RpcError::Transport("no answer".into())),
+                }
+            }
+            _ => return Err(crate::rpc::RpcError::Transport("method".into())),
+        };
+        Ok(json!({ "jsonrpc": "2.0", "id": body["id"], "result": result }))
+    }
+}
+
+fn wd(v: u64) -> String {
+    format!("{v:064x}")
+}
+
+#[test]
+fn read_standing_reads_token_node_keys_nonce_and_the_verifier() {
+    let holder = [0xa1u8; 20];
+    let k = K;
+    let chain = Chain {
+        answers: vec![
+            ("0x3b4c9891".into(), format!("0x{}{}{}", wd(7), wd(1), wd(99))),
+            ("0x27507458".into(), format!("0x{}", wd(1))),
+            ("0xd86e697d".into(), format!("0x{}{}{}{}", wd(7), wd(0), wd(0), wd(1))),
+            (
+                "0x227f4e1b".into(),
+                format!("0x{}{}{}{}{}{}{}", hex::encode(node_id_of(&k)), hex::encode(k), wd(1), wd(2), wd(9), wd(1), wd(3)),
+            ),
+            ("0x2ac55094".into(), format!("0x{}", wd(1))),
+        ],
+        code: "0x6000",
+        seen: RefCell::new(vec![]),
+    };
+    let rpc = RpcClient::with_transport(chain);
+    let s = read_standing(&rpc, "0xsbt", "0xreg", &holder, Some(&k)).expect("read");
+    assert_eq!(s.token_id, Some(token7()));
+    assert!(s.token_live);
+    assert_eq!(s.node, Some(NodeRow { token_id: token7(), live: true }));
+    assert_eq!(s.key_set, Some(KeySetRow { node_id: node_id_of(&k), ed_key: k, live: true }));
+    assert_eq!(s.bind_nonce, 1);
+    assert!(s.verifier_deployed);
+    assert_eq!(decide(&s, Some(&k)), EnrollState::Enrolled);
+    let seen = rpc.transport().seen.borrow().clone();
+    assert_eq!(seen[0]["params"][0]["to"], "0xsbt");
+    assert_eq!(
+        seen[0]["params"][0]["data"],
+        format!("0x3b4c9891{}{}", "00".repeat(12), "a1".repeat(20))
+    );
+    assert!(seen.iter().any(|b| b["method"] == "eth_getCode"
+        && b["params"][0] == "0xc2b78104907f722dabac4c69f826a522b2754de4"));
+}
+
+#[test]
+fn a_holder_without_a_token_reads_no_token_and_a_failed_read_is_an_error() {
+    let chain = Chain {
+        answers: vec![("0x3b4c9891".into(), format!("0x{}", wd(0).repeat(3)))],
+        code: "0x",
+        seen: RefCell::new(vec![]),
+    };
+    let rpc = RpcClient::with_transport(chain);
+    let s = read_standing(&rpc, "0xsbt", "0xreg", &[1; 20], Some(&K)).expect("read");
+    assert_eq!(s.token_id, None);
+    assert!(!s.verifier_deployed);
+    assert_eq!(decide(&s, Some(&K)), EnrollState::NoMemberToken);
+    let down = RpcClient::with_transport(Chain { answers: vec![], code: "0x", seen: RefCell::new(vec![]) });
+    assert!(read_standing(&down, "0xsbt", "0xreg", &[1; 20], Some(&K)).is_err());
+}
+
+#[test]
+fn the_tok1b_coinbase_is_the_member_account_when_there_is_one() {
+    assert_eq!(
+        crate::node::tok1b_coinbase(Some([0xa1; 20]), "0xeoa".into()),
+        format!("0x{}", "a1".repeat(20))
+    );
+    assert_eq!(crate::node::tok1b_coinbase(None, "0xeoa".into()), "0xeoa");
+}
+
+#[test]
+fn the_shipped_book_names_the_tok1b_registry_and_token() {
+    assert!(crate::addresses::is_tok1b_book());
+    assert_eq!(
+        crate::addresses::validator_registry_v2(),
+        Some("0x00076bab33b52ea8423d14074c5e26e9cf3c80b4")
+    );
+    assert_eq!(
+        crate::addresses::member_sbt_v2(),
+        Some("0xb35848ea81b1070849641d382b6052b486c7ad3c")
+    );
+}

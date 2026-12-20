@@ -14,7 +14,11 @@
 //! 6. the coinbase may produce at all: it is a member's bond with stake in the validator registry
 //!    or carrying the member's grant ([`crate::grant_status::may_produce`], #1892 hardening). This
 //!    is the app's own arming condition, read here so the app's arm and the background service's
-//!    tick, which both run this gate, decide alike.
+//!    tick, which both run this gate, decide alike. On a TOK1B book (L0-WP36) the condition is
+//!    instead the consensus payout's own: the coinbase holds a live member token whose live
+//!    validator key set in `ValidatorRegistryV2` is THIS node's proposer key
+//!    ([`crate::lanes::l0::node_enroll`]). A node that is not enrolled stays a full node that
+//!    does not produce, and the hold names why (owner decision 2026-12-20).
 //!
 //! Every input is read from a real RPC (Rule 1); any read that fails holds production.
 
@@ -69,6 +73,9 @@ pub struct MiningEvidence {
     pub recent_miners: Vec<String>,
     /// Whether the coinbase may produce ([`crate::grant_status::read_producer_eligibility`]).
     pub producer_eligible: Option<bool>,
+    /// L0-WP36: on a TOK1B book, where this node's producer enrollment stands for the coinbase
+    /// (`None` on an r1007 book, or when it could not be read).
+    pub tok1b_enrollment: Option<crate::lanes::l0::node_enroll::EnrollState>,
     /// Wall clock, unix seconds.
     pub now_secs: u64,
 }
@@ -99,6 +106,8 @@ pub enum MiningHold {
     NotAProducer,
     /// Whether the coinbase may produce could not be read.
     ProducerUnread,
+    /// L0-WP36: on TOK1B this node is not (yet) the coinbase's enrolled producer.
+    NotEnrolled(crate::lanes::l0::node_enroll::EnrollState),
 }
 
 impl std::fmt::Display for MiningHold {
@@ -137,6 +146,7 @@ impl std::fmt::Display for MiningHold {
                 f,
                 "Block production is off: this wallet's validator bond and membership grant could not be read."
             ),
+            MiningHold::NotEnrolled(s) => write!(f, "{}", s.sentence()),
         }
     }
 }
@@ -187,6 +197,11 @@ pub fn evaluate(ev: &MiningEvidence) -> Result<(), MiningHold> {
         return Err(MiningHold::TooFewProducers {
             others: others.len(),
         });
+    }
+    if let Some(s) = ev.tok1b_enrollment {
+        if s != crate::lanes::l0::node_enroll::EnrollState::Enrolled {
+            return Err(MiningHold::NotEnrolled(s));
+        }
     }
     match ev.producer_eligible {
         Some(true) => Ok(()),
@@ -243,10 +258,13 @@ pub fn block_ref<T: RpcTransport>(t: &T, number: Option<u64>) -> Option<BlockRef
 
 /// Read every input of [`evaluate`] from this node's RPC (`local`) and the public RPC
 /// (`public`). Stops reading at the first failed prerequisite; [`evaluate`] then names it.
+/// `node_key` is this node's proposer key (`0x` + 64 hex), read by the caller from the node's
+/// `proposer.key`; `None` before the node minted it.
 pub fn gather<L: RpcTransport, P: RpcTransport>(
     local: &L,
     public: &P,
     coinbase: Option<String>,
+    node_key: Option<String>,
     now_secs: u64,
 ) -> MiningEvidence {
     let mut ev = MiningEvidence {
@@ -278,12 +296,45 @@ pub fn gather<L: RpcTransport, P: RpcTransport>(
         .into_iter()
         .filter_map(|h| block_ref(public, Some(h)).map(|b| b.miner))
         .collect();
+    // L0-WP36: on a TOK1B book the coinbase must be the member account holding a live token
+    // whose live key set is this node's key (the consensus payout's rule). Data source (Rule 7):
+    // the public RPC, via node_enroll::read_standing (MemberSBTv2, ValidatorRegistryV2).
+    if crate::addresses::is_tok1b_book() {
+        let rpc = crate::rpc::RpcClient::with_transport(Borrowed(public));
+        ev.tok1b_enrollment = ev
+            .coinbase
+            .as_deref()
+            .and_then(|c| tok1b_enrollment(&rpc, c, node_key.as_deref()));
+        ev.producer_eligible = ev
+            .tok1b_enrollment
+            .map(|s| s == crate::lanes::l0::node_enroll::EnrollState::Enrolled);
+        return ev;
+    }
     // Data source (Rule 7): the public 40204 RPC, via grant_status::read_producer_eligibility.
     ev.producer_eligible = ev.coinbase.as_deref().and_then(|c| {
         let rpc = crate::rpc::RpcClient::with_transport(Borrowed(public));
         crate::grant_status::read_producer_eligibility(&rpc, c).ok()
     });
     ev
+}
+
+/// L0-WP36: this node's enrollment for `coinbase` on the book's TOK1B registry. `None` when the
+/// book names no registry or a read fails (the gate then holds as unread).
+pub fn tok1b_enrollment<T: RpcTransport>(
+    rpc: &crate::rpc::RpcClient<T>,
+    coinbase: &str,
+    node_key: Option<&str>,
+) -> Option<crate::lanes::l0::node_enroll::EnrollState> {
+    use crate::lanes::l0::node_enroll as ne;
+    let sbt = crate::addresses::member_sbt_v2()?;
+    let registry = crate::addresses::validator_registry_v2()?;
+    let holder = ne::parse_addr(coinbase).ok()?;
+    let key = match node_key {
+        Some(k) => Some(ne::parse_word(k).ok()?),
+        None => None,
+    };
+    let standing = ne::read_standing(rpc, sbt, registry, &holder, key.as_ref()).ok()?;
+    Some(ne::decide(&standing, key.as_ref()))
 }
 
 /// A borrowed transport, so [`gather`] can read through an `RpcClient` over its `public` RPC.
