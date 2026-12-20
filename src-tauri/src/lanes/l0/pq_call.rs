@@ -1493,7 +1493,9 @@ pub fn prepare_replacing_checked_to<T: RpcTransport, P: JsonRpcPost>(
     req: &CallRequest,
     device_now_secs: u64,
 ) -> Result<(PreparedOp, u64), CallRefusal> {
-    let prepared = prepare_call_to(target, rpc, sponsor, bundler, stack, account, public_key, req)?;
+    let prepared = prepare_call_to(
+        target, rpc, sponsor, bundler, stack, account, public_key, req,
+    )?;
     nonce_still_free(&prepared.op.nonce, replaced)?;
     let network_now = chain_now_secs(rpc);
     sponsor_end_refusal(&prepared.op, network_now, device_now_secs)?;
@@ -1989,7 +1991,8 @@ pub struct PqCallSent {
 // ------------------------------------------------------------------------------ helpers
 
 /// The active network profile's AA stack and the profile (its checked RPC).
-pub(super) fn stack_profile() -> Result<(AaStack, &'static crate::network_profile::NetworkProfile), String> {
+pub(super) fn stack_profile(
+) -> Result<(AaStack, &'static crate::network_profile::NetworkProfile), String> {
     let profile = crate::network_profile::active().map_err(|e| e.to_string())?;
     let stack = AaStack::from_profile(profile.pq_accounts.as_ref(), profile.chain_id)?;
     Ok((stack, profile))
@@ -2238,7 +2241,15 @@ pub async fn pq_call_prepare(
             &req.data,
         )
         .map_err(|e| format!("{e}; nothing was signed or sent"))?;
-        prepare_held(&app, CallTarget::Member, req, review, stack, profile, &ceremony)
+        prepare_held(
+            &app,
+            CallTarget::Member,
+            req,
+            review,
+            stack,
+            profile,
+            &ceremony,
+        )
     })
     .await
 }

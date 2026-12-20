@@ -59,14 +59,23 @@ fn acct(on: &OnChainAccount) -> Acct {
     views.insert(selector(THRESHOLD), w(u64::from(on.threshold)));
     views.insert(selector(MODE), w(u64::from(on.mode)));
     views.insert(selector(GUARDIANS), enc_b32(&on.guardians));
-    views.insert(selector(GUARDIAN_COSIGNERS), enc_addr(&on.guardian_cosigners));
-    views.insert(selector(GUARDIAN_THRESHOLD), w(u64::from(on.guardian_threshold)));
+    views.insert(
+        selector(GUARDIAN_COSIGNERS),
+        enc_addr(&on.guardian_cosigners),
+    );
+    views.insert(
+        selector(GUARDIAN_THRESHOLD),
+        w(u64::from(on.guardian_threshold)),
+    );
     views.insert(selector(RECOVERY_DELAY), w(u64::from(on.recovery_delay)));
     views.insert(
         selector(PENDING_RECOVERY_HASH),
         on.pending_recovery.unwrap_or([0u8; 32]).to_vec(),
     );
-    views.insert(selector(RECOVERY_EXECUTE_AFTER), w(on.recovery_execute_after));
+    views.insert(
+        selector(RECOVERY_EXECUTE_AFTER),
+        w(on.recovery_execute_after),
+    );
     Acct {
         code: clone_runtime_code(&IMPL),
         views,
@@ -90,15 +99,28 @@ impl RpcTransport for Chain {
         let method = body["method"].as_str().unwrap_or_default();
         let result = match method {
             "eth_getCode" => {
-                let at = body["params"][0].as_str().unwrap_or_default().to_lowercase();
-                let code = self.accounts.get(&at).map(|x| x.code.clone()).unwrap_or_default();
+                let at = body["params"][0]
+                    .as_str()
+                    .unwrap_or_default()
+                    .to_lowercase();
+                let code = self
+                    .accounts
+                    .get(&at)
+                    .map(|x| x.code.clone())
+                    .unwrap_or_default();
                 json!(format!("0x{}", hex::encode(code)))
             }
             "eth_call" => {
-                let at = body["params"][0]["to"].as_str().unwrap_or_default().to_lowercase();
+                let at = body["params"][0]["to"]
+                    .as_str()
+                    .unwrap_or_default()
+                    .to_lowercase();
                 let data = body["params"][0]["data"].as_str().unwrap_or_default();
                 let raw = hex::decode(data.trim_start_matches("0x")).unwrap_or_default();
-                let sel: [u8; 4] = raw.get(..4).and_then(|s| s.try_into().ok()).unwrap_or_default();
+                let sel: [u8; 4] = raw
+                    .get(..4)
+                    .and_then(|s| s.try_into().ok())
+                    .unwrap_or_default();
                 let out = self
                     .accounts
                     .get(&at)
@@ -163,7 +185,10 @@ fn setup_selectors_are_the_sponsor_rules() {
     assert_eq!(hex0x(&selector(ROTATE_SIGNATURE)), "0x7353a2b1");
     assert_eq!(hex0x(&cancel_recovery_calldata()), "0x0ba234d6");
     assert_eq!(ACCOUNT_SETUP_SELECTORS[0], selector(ROTATE_SIGNATURE));
-    assert_eq!(ACCOUNT_SETUP_SELECTORS[1], selector(CANCEL_RECOVERY_SIGNATURE));
+    assert_eq!(
+        ACCOUNT_SETUP_SELECTORS[1],
+        selector(CANCEL_RECOVERY_SIGNATURE)
+    );
 }
 
 #[test]
@@ -218,14 +243,17 @@ fn default_threshold_is_two_of_three_and_a_majority_above() {
 
 #[test]
 fn two_of_three_keeps_the_signer_sorts_guardians_and_waits_14_days() {
-    let cfg = guardian_config(&me(), &[g(0x33, 0xcc), g(0x22, 0xbb), g(0x44, 0xdd)], 2)
-        .expect("valid");
+    let cfg =
+        guardian_config(&me(), &[g(0x33, 0xcc), g(0x22, 0xbb), g(0x44, 0xdd)], 2).expect("valid");
     assert_eq!(cfg.signers, me().signers);
     assert_eq!(cfg.signer_cosigners, me().signer_cosigners);
     assert_eq!(cfg.threshold, 1);
     // Sorted by key hash, each co-signer moved with its key.
     assert_eq!(cfg.guardians, vec![[0x22; 32], [0x33; 32], [0x44; 32]]);
-    assert_eq!(cfg.guardian_cosigners, vec![[0xbb; 20], [0xcc; 20], [0xdd; 20]]);
+    assert_eq!(
+        cfg.guardian_cosigners,
+        vec![[0xbb; 20], [0xcc; 20], [0xdd; 20]]
+    );
     assert_eq!(cfg.guardian_threshold, 2);
     assert_eq!(cfg.recovery_delay, 14 * 86_400);
     cfg.validate().expect("the contract's rules hold");
@@ -260,7 +288,10 @@ fn refusals_before_anything_is_built() {
     let own_key = guardian_config(&me(), &[g(0x11, 0xbb), g(0x33, 0xcc)], 2).unwrap_err();
     assert!(own_key.contains("your own member account"), "{own_key}");
     let own_wallet = guardian_config(&me(), &[g(0x22, 0xaa), g(0x33, 0xcc)], 2).unwrap_err();
-    assert!(own_wallet.contains("your own member account"), "{own_wallet}");
+    assert!(
+        own_wallet.contains("your own member account"),
+        "{own_wallet}"
+    );
     // The same person twice (same key, or same wallet key).
     let twice = guardian_config(&me(), &[g(0x22, 0xbb), g(0x22, 0xbb)], 2).unwrap_err();
     assert!(twice.contains("listed twice"), "{twice}");
@@ -274,8 +305,14 @@ fn arrays_decode_and_malformed_answers_are_refused() {
     let keys = [[0x22; 32], [0x33; 32]];
     assert_eq!(decode_b32_array(&enc_b32(&keys)).unwrap(), keys.to_vec());
     let addrs = [[0xbb; 20], [0xcc; 20]];
-    assert_eq!(decode_addr_array(&enc_addr(&addrs)).unwrap(), addrs.to_vec());
-    assert_eq!(decode_b32_array(&enc_b32(&[])).unwrap(), Vec::<[u8; 32]>::new());
+    assert_eq!(
+        decode_addr_array(&enc_addr(&addrs)).unwrap(),
+        addrs.to_vec()
+    );
+    assert_eq!(
+        decode_b32_array(&enc_b32(&[])).unwrap(),
+        Vec::<[u8; 32]>::new()
+    );
     // Empty answer (no contract), short answer, a non-address word, an absurd length.
     assert!(decode_b32_array(&[]).is_err());
     let mut short = enc_b32(&keys);
@@ -316,7 +353,9 @@ fn foreign_code_and_other_account_shapes_are_refused() {
     multi.signers.push([0x23; 32]);
     multi.signer_cosigners.push([0xbc; 20]);
     let r = rpc(Chain::default().with(&x, acct(&multi)));
-    assert!(resolve_guardian(&r, &stack(), &x).unwrap_err().contains("one-person member account"));
+    assert!(resolve_guardian(&r, &stack(), &x)
+        .unwrap_err()
+        .contains("one-person member account"));
 
     let mut pq_only = member(0x22, 0xbb);
     pq_only.mode = 0;
@@ -382,9 +421,14 @@ fn the_card_names_guardians_and_flags_changed_keys() {
             name: String::new(),
         },
     ];
-    let s = status_of(&[0x42; 20], Some(&on), &labels, |addr, _| Some(addr != a(&[0xa2; 20])));
+    let s = status_of(&[0x42; 20], Some(&on), &labels, |addr, _| {
+        Some(addr != a(&[0xa2; 20]))
+    });
     assert_eq!(s.summary, "2 of 3 guardians set.");
-    assert_eq!(s.my_guardian_address.as_deref(), Some(a(&[0x42; 20]).as_str()));
+    assert_eq!(
+        s.my_guardian_address.as_deref(),
+        Some(a(&[0x42; 20]).as_str())
+    );
     assert_eq!(s.guardians[0].name.as_deref(), Some("Ana"));
     assert_eq!(s.guardians[0].still_matches, Some(true));
     assert_eq!(s.guardians[1].name, None); // an empty name is no name
@@ -414,15 +458,26 @@ fn a_pending_recovery_leads_the_card() {
 fn the_plan_is_plain_and_honest() {
     let names = vec!["Ana".to_string(), "Ben".to_string(), "Cy".to_string()];
     let p = plan_sentence(2, &names);
-    assert!(p.contains("Any 2 of your 3 guardians (Ana, Ben, Cy)"), "{p}");
+    assert!(
+        p.contains("Any 2 of your 3 guardians (Ana, Ben, Cy)"),
+        "{p}"
+    );
     assert!(p.contains("14 days"), "{p}");
     assert!(p.contains("this device can stop it"), "{p}");
     assert!(p.contains("cannot spend"), "{p}");
     assert!(plan_sentence(2, &names[..2]).contains("All 2 of your guardians"));
     assert!(plan_sentence(0, &[]).contains("Remove all recovery guardians"));
     // The wallet-copy rules (contractDeltas tripwire): no "UserOp", no "guardian recovery".
-    for s in [p, plan_sentence(0, &[]), status_summary(3, 2, false), status_summary(0, 0, false)] {
-        assert!(!s.contains("UserOp") && !s.to_lowercase().contains("guardian recovery"), "{s}");
+    for s in [
+        p,
+        plan_sentence(0, &[]),
+        status_summary(3, 2, false),
+        status_summary(0, 0, false),
+    ] {
+        assert!(
+            !s.contains("UserOp") && !s.to_lowercase().contains("guardian recovery"),
+            "{s}"
+        );
     }
 }
 

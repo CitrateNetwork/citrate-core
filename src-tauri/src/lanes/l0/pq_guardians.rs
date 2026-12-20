@@ -187,7 +187,9 @@ fn array_words(out: &[u8]) -> Result<Vec<[u8; 32]>, String> {
     let len = usize::try_from(small_uint(&word_at(out, off)?)?)
         .map_err(|_| "the account's answer has an impossible length".to_string())?;
     if len > MAX_ARRAY {
-        return Err(format!("the account's answer lists {len} keys, more than the contract allows"));
+        return Err(format!(
+            "the account's answer lists {len} keys, more than the contract allows"
+        ));
     }
     (0..len).map(|i| word_at(out, off + 32 + i * 32)).collect()
 }
@@ -214,7 +216,12 @@ pub fn decode_addr_array(out: &[u8]) -> Result<Vec<[u8; 20]>, String> {
 
 fn view<T: RpcTransport>(rpc: &RpcClient<T>, at: &[u8; 20], sig: &str) -> Result<Vec<u8>, String> {
     rpc.eth_call(json!({ "to": hex0x(at), "data": hex0x(&selector(sig)) }))
-        .map_err(|e| format!("could not read {sig} of {} from the network: {e}", hex0x(at)))
+        .map_err(|e| {
+            format!(
+                "could not read {sig} of {} from the network: {e}",
+                hex0x(at)
+            )
+        })
 }
 
 fn view_uint<T: RpcTransport>(rpc: &RpcClient<T>, at: &[u8; 20], sig: &str) -> Result<u64, String> {
@@ -256,7 +263,10 @@ pub fn read_account<T: RpcTransport>(
         mode: narrow(view_uint(rpc, at, MODE)?, "mode")?,
         guardians: decode_b32_array(&view(rpc, at, GUARDIANS)?)?,
         guardian_cosigners: decode_addr_array(&view(rpc, at, GUARDIAN_COSIGNERS)?)?,
-        guardian_threshold: narrow(view_uint(rpc, at, GUARDIAN_THRESHOLD)?, "guardian threshold")?,
+        guardian_threshold: narrow(
+            view_uint(rpc, at, GUARDIAN_THRESHOLD)?,
+            "guardian threshold",
+        )?,
         recovery_delay: narrow(view_uint(rpc, at, RECOVERY_DELAY)?, "recovery delay")?,
         pending_recovery: (pending != [0u8; 32]).then_some(pending),
         recovery_execute_after: view_uint(rpc, at, RECOVERY_EXECUTE_AFTER)?,
@@ -389,13 +399,18 @@ pub fn guardian_config(
     }
     for (i, g) in guardians.iter().enumerate() {
         if current.signers.contains(&g.key_hash) || current.signer_cosigners.contains(&g.cosigner) {
-            return Err("one of the addresses is your own member account; a guardian must be someone else".into());
+            return Err(
+                "one of the addresses is your own member account; a guardian must be someone else"
+                    .into(),
+            );
         }
         if guardians[..i]
             .iter()
             .any(|h| h.key_hash == g.key_hash || h.cosigner == g.cosigner)
         {
-            return Err("the same person is listed twice; each guardian must be a different member".into());
+            return Err(
+                "the same person is listed twice; each guardian must be a different member".into(),
+            );
         }
     }
     let mut cfg = current.clone();
@@ -497,7 +512,8 @@ impl LabelStore {
         let keep = all.len().saturating_sub(32);
         all.drain(..keep);
         if let Some(parent) = self.file.parent() {
-            std::fs::create_dir_all(parent).map_err(|e| format!("could not keep guardian names: {e}"))?;
+            std::fs::create_dir_all(parent)
+                .map_err(|e| format!("could not keep guardian names: {e}"))?;
         }
         let body = serde_json::to_vec_pretty(&all).map_err(|e| e.to_string())?;
         let tmp = self.file.with_extension("json.tmp");
@@ -601,7 +617,9 @@ pub fn status_of(
     });
     for (k, c) in acc.guardians.iter().zip(acc.guardian_cosigners.iter()) {
         let key_hash = hex0x(k);
-        let label = labels.iter().find(|l| l.key_hash.eq_ignore_ascii_case(&key_hash));
+        let label = labels
+            .iter()
+            .find(|l| l.key_hash.eq_ignore_ascii_case(&key_hash));
         let key = GuardianKey {
             key_hash: *k,
             cosigner: *c,
@@ -636,7 +654,13 @@ fn member_and_current<T: RpcTransport>(
     app: &tauri::AppHandle,
     rpc: &RpcClient<T>,
     stack: &AaStack,
-) -> Result<(super::pq_member_account::MemberAccount, Option<OnChainAccount>), String> {
+) -> Result<
+    (
+        super::pq_member_account::MemberAccount,
+        Option<OnChainAccount>,
+    ),
+    String,
+> {
     let wallet = wallet_address(app)?;
     let key = with_keys(app, |s| s.open())?.ok_or_else(|| NO_MEMBER_ACCOUNT.to_string())?;
     let account = member_account(stack, key.public_key_hash(), wallet)?;
