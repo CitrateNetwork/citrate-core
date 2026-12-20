@@ -16,10 +16,13 @@ import { bridge } from "../../../bridge";
 import type { GrantStatus } from "../../../bridge/domains";
 import { BRIDGE_MODE } from "../../../bridge/mode";
 import { isGrantDelayed } from "../../../onboarding/grantDelay";
+import { checkoutClosed } from "../../../onboarding/checkoutOpen";
+import { readHeldNodeBond, settlesOnNodeBond } from "../../../onboarding/nodeBondSettle";
 import { describeBond, grantedSalt, isGrantOnChain } from "../../grantReads";
 import { freshState, greeting, STORAGE_KEY } from "../../state";
 import type { Store } from "../../store";
 import { storeInternals } from "../../storeInternals";
+import { markKycStarted } from "./kycInFlight";
 
 export function onJoin(store: Store): void {
   store.setState({ stage: "s1" });
@@ -107,7 +110,8 @@ export function onS1Cancel(store: Store): void {
 
 export function onS2Start(store: Store): void {
   const internals = storeInternals(store);
-  store.setState({ s2: "pending" });
+  markKycStarted(store); // CORE-ONBOARD-064: a "none" from identity does not clear this "pending" yet
+  store.setState({ s2: "pending", kycLater: false });
   // Tauri: open the REAL KYC flow in the browser, then poll /userinfo for the
   // kyc_status claim change (none→pending→verified/failed/review). The S2 UI
   // drives entirely off the real claim.
@@ -225,8 +229,16 @@ export function onS3Pay(store: Store): void {
         return;
       }
       if (attempt !== internals.s3Attempt) return; // ended by Back / Continue free; ignore the result
-      store.setState({ s3Checking: false });
-      if (settled || store.state.stage !== stage) return;
+      if (settled || store.state.stage !== stage) {
+        store.setState({ s3Checking: false });
+        return;
+      }
+      // CORE-ONBOARD-064 (R10): core-membership refuses every checkout while it cannot issue a
+      // membership. Ask first and say so here, instead of opening a checkout that only refuses.
+      const closed = await checkoutClosed();
+      if (attempt !== internals.s3Attempt) return;
+      store.setState({ s3Checking: false, s3CheckoutClosed: closed });
+      if (closed || store.state.stage !== stage) return;
       internals.s3PayingSince = Date.now();
       store.setState({ s3: "paying", s3GrantDelayed: false, s3SignerReady: null, membershipCheckoutAt: internals.s3PayingSince });
       // login_hint = the signed-in email → the browser checkout binds to THIS account.
@@ -324,12 +336,22 @@ export function pollMembership(store: Store, attempt = 0, gen = storeInternals(s
     // the two are read independently. A claim read that fails, or is refused locally while a
     // failed session round is waited out (actions/l3/auth.ts liveClaim), must not drop the chain
     // read beside it: the grant alone settles S3.
-    void Promise.all([bridge.membership.grantStatus(member), claimReadForDisplay(store)])
-      .then(([grant]) => {
+    //
+    // CORE-ONBOARD-064 (R6): on a NodeGrantPool network (TOK1B) the r1007 grant read has nothing
+    // to read and is refused; the provisioned membership is the node bond held by the member's
+    // post-quantum account (onboarding/nodeBondSettle.ts). Both are read; either settles. A failed
+    // r1007 read is then the same as "not granted yet" (it was before too: retry within the cap).
+    const onNodeBond = settlesOnNodeBond();
+    const grantRead: Promise<GrantStatus | null> = onNodeBond
+      ? bridge.membership.grantStatus(member).catch(() => null)
+      : bridge.membership.grantStatus(member);
+    const bondRead = onNodeBond ? readHeldNodeBond(store.state.pqAddr) : Promise.resolve(null);
+    void Promise.all([grantRead, bondRead, claimReadForDisplay(store)])
+      .then(([grant, bond]) => {
         if (store.state.s3 !== "paying" || gen !== internals.s3PollGen) return;
-        // ONLY the genuine on-chain grant settles S3 — never the pre-payment
-        // KYC entitlement (Rule 1).
-        if (isGrantOnChain(grant) && grant.hasSbt) {
+        // ONLY the genuine on-chain grant (or, on TOK1B, the node bond) settles S3 — never the
+        // pre-payment KYC entitlement (Rule 1).
+        if ((grant && isGrantOnChain(grant) && grant.hasSbt) || bond) {
           store.setState({ s3: "settled", s3PollExhausted: false, s3GrantDelayed: false });
           store.save();
           return;
@@ -418,7 +440,13 @@ export async function settleS3IfAlreadyGranted(store: Store): Promise<boolean> {
   if (BRIDGE_MODE !== "tauri") return false;
   if (store.state.s3 === "settled") return true;
   const grant = await internals.readHeldGrant();
-  if (!grant) return false;
+  if (!grant) {
+    // CORE-ONBOARD-064 (R6): on TOK1B the provisioned membership is the node bond (nodeBondSettle.ts).
+    if (!settlesOnNodeBond() || !(await readHeldNodeBond(store.state.pqAddr))) return false;
+    store.setState({ s3: "settled", s3PollExhausted: false, s3GrantDelayed: false });
+    store.save();
+    return true;
+  }
   store.setState({
     s3: "settled",
     s3PollExhausted: false,

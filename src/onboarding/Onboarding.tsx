@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState, type CSSProperties } from "react";
+import { CHECKOUT_CLOSED_TEXT } from "./checkoutOpen";
 import marqueeBlack from "../assets/brand/citrate_marquee_black.svg";
 import { LoaderMark } from "../components/LoaderMark";
 import { TierPanel } from "./TierPanel";
@@ -769,6 +770,12 @@ export function MembershipCheckout({ store, s, onBack }: { store: Store; s: AppS
               {s.s3Checking && (
                 <p className="mono" style={{ fontSize: 11, color: "var(--tx-3)", margin: "8px 0 0" }}>
                   Checking chain {CHAIN_ID_TEXT} for a membership this account already holds…
+                </p>
+              )}
+              {/* CORE-ONBOARD-064 (R10): core-membership reports its checkout closed, so none was opened. */}
+              {!s.s3Checking && s.s3CheckoutClosed && (
+                <p role="status" data-testid="s3-checkout-closed" style={{ fontSize: 12, lineHeight: 1.5, color: "var(--tx-2)", margin: "8px 0 0" }}>
+                  {CHECKOUT_CLOSED_TEXT}
                 </p>
               )}
             </>

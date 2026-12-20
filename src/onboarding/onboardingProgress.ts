@@ -1,0 +1,283 @@
+// =====================================================================
+// citrate-core: the onboarding progress model (CORE-ONBOARD-064, 0.6.4 rc.3)
+//
+// One list, in the order the member meets the steps on TOK1B:
+//   signed in -> paid -> ID verified (optional) -> member token -> node enrolled -> node bond
+//   -> producing.
+// Each step's state comes from its own data source, never a placeholder (Rule 1, Rule 7):
+//   - signed in:     identity /userinfo, folded into AppState (`signedIn`);
+//   - paid:          what this device can see of the order: the node bond (only a paid
+//                    membership is bonded), S3 settled (the same chain read), a checkout this app
+//                    opened (`membershipCheckoutAt` / `s3: "paying"`), and core-membership's public
+//                    health `checkout` field (open / closed). Core cannot read the order itself:
+//                    core-membership's `/api/orders/current` accepts only its own client's tokens
+//                    (grantDelay.ts), so "paid" is never claimed from the checkout alone;
+//   - ID verified:   identity `/membership/standing` (`kyc`), else the `/userinfo` kyc_status
+//                    folded into `s2`. Optional (owner decision 2026-12-20): "Later" never blocks
+//                    a non-KYC step; the steps that need it say so and start once verified;
+//   - member token:  `membership_standing` (identity commitment + `MemberSBTv2.balanceOf` of the
+//                    member's post-quantum account), or the MEMBER-TOKEN-064 hook's own read;
+//   - node enrolled: the PRODUCE-EARN-064 hook's read (ValidatorRegistryV2); without the hook this
+//                    build has no enrollment and says so;
+//   - node bond:     `membership_node_grant_status` (NodeGrantPool.bondOf(memberOf(pqAccount)));
+//   - producing:     `node_status` (`node`, `miningHold`), folded into AppState.
+//
+// Pure: everything is an input. The component (OnboardingProgress.tsx) reads, polls, and runs the
+// registered hooks; this file decides what each step says.
+// =====================================================================
+import type { NodeGrantRead } from "../wallet/nodeGrant";
+import { nodeGrantLine } from "../wallet/nodeGrant";
+import type { StandingView } from "../wallet/membershipStanding";
+import type { HookState } from "./onboardingHooks";
+
+export type StepId = "signed-in" | "paid" | "id-verified" | "member-token" | "node-enrolled" | "node-bond" | "producing";
+
+/**
+ * - done:    finished, from its data source;
+ * - running: Core is doing it now, or a service is (no action needed);
+ * - action:  the member has something to do (the step's `action` says what);
+ * - waiting: it starts by itself once an earlier step is done;
+ * - later:   the member chose to verify later (ID verification only);
+ * - blocked: it cannot go on and the member should know why (a refusal, a closed checkout);
+ * - unread:  its data source did not answer: unknown, never "no".
+ */
+export type StepState = "done" | "running" | "action" | "waiting" | "later" | "blocked" | "unread";
+
+export type StepAction = "sign-in" | "checkout" | "verify" | "member-token" | "enroll" | "start-node";
+
+export interface ProgressStep {
+  id: StepId;
+  title: string;
+  state: StepState;
+  /** One sentence in the member's words. */
+  text: string;
+  /** The member's next action for this step, when there is one. */
+  action: StepAction | null;
+  /** True for a step the member may skip (ID verification). */
+  optional: boolean;
+}
+
+/** What the model reads. `null` is "not read", never "no". */
+export interface ProgressFacts {
+  signedIn: boolean;
+  /** `/userinfo` kyc_status as folded (AppState.s2). */
+  s2: "none" | "pending" | "verified" | "failed" | "review";
+  /** The member chose "Later" for ID verification (AppState.kycLater). */
+  kycLater: boolean;
+  /** `membership_standing`, or null when it did not answer / does not apply. */
+  standing: StandingView | null;
+  /** S3 as persisted: a checkout opened ("paying") or settled on chain ("settled"). */
+  s3: "idle" | "paying" | "settled";
+  /** When this session opened a checkout (ms), or null. */
+  checkoutOpenedAt: number | null;
+  /** core-membership health `checkout`: true open, false closed, null not said / not read. */
+  checkoutOpen: boolean | null;
+  /** The node bond read (#1762). */
+  bond: NodeGrantRead;
+  /** The registered hooks' reads, or null when no hook is registered for the step. */
+  tokenHook: HookState | null;
+  enrollHook: HookState | null;
+  /** `node_status`. */
+  node: "off" | "prov" | "syncing" | "synced" | "paused" | "validating" | "stalled" | "error";
+  /** Why production is held (`node_status.miningHold`), or null. */
+  miningHold: string | null;
+}
+
+/** The sentence every KYC-dependent step carries while the member is not verified. */
+export const VERIFY_TO_PRODUCE = "We can't make your node a producer and earning node until you verify your ID.";
+
+/** The member's KYC standing, folded from the two sources (identity standing first). */
+export type KycFold = "verified" | "pending" | "review" | "started" | "not_started" | "refused" | "unread";
+
+export function foldKyc(f: Pick<ProgressFacts, "s2" | "standing">): KycFold {
+  const k = f.standing?.facts.kyc;
+  switch (k) {
+    case "verified":
+      return "verified";
+    case "pending":
+      return "pending";
+    case "needs_review":
+      return "review";
+    case "started":
+      return "started";
+    case "not_started":
+      return "not_started";
+    case "rejected":
+    case "revoked":
+    case "expired":
+    case "not_adult":
+    case "no_person":
+    case "person_revoked":
+      return "refused";
+    default:
+      break;
+  }
+  switch (f.s2) {
+    case "verified":
+      return "verified";
+    case "pending":
+      return "pending";
+    case "review":
+      return "review";
+    case "failed":
+      return "refused";
+    case "none":
+      return "not_started";
+  }
+}
+
+function bondHeld(read: NodeGrantRead): boolean | null {
+  if (read.kind !== "read") return null;
+  if (!read.status.available) return null;
+  return nodeGrantLine(read).bonded;
+}
+
+function step(id: StepId, title: string, state: StepState, text: string, action: StepAction | null = null, optional = false): ProgressStep {
+  return { id, title, state, text, action, optional };
+}
+
+function hookStep(id: StepId, title: string, h: HookState): ProgressStep {
+  const state: StepState =
+    h.phase === "done" ? "done" : h.phase === "running" ? "running" : h.phase === "needs-approval" ? "action" : h.phase === "failed" ? "blocked" : h.phase === "unavailable" ? "blocked" : "waiting";
+  return step(id, title, state, h.text, h.phase === "needs-approval" || h.phase === "failed" ? (id === "member-token" ? "member-token" : "enroll") : null);
+}
+
+/** The whole list. Pure. */
+export function onboardingSteps(f: ProgressFacts): ProgressStep[] {
+  const steps: ProgressStep[] = [];
+
+  // 1. Signed in.
+  if (!f.signedIn) {
+    steps.push(step("signed-in", "Signed in", "action", "Sign in with your Citrate identity to start.", "sign-in"));
+  } else {
+    steps.push(step("signed-in", "Signed in", "done", "You are signed in with your Citrate identity."));
+  }
+
+  const kyc = foldKyc(f);
+  const verified = kyc === "verified";
+  const bonded = bondHeld(f.bond);
+  const minted = f.tokenHook ? f.tokenHook.phase === "done" : (f.standing?.facts.minted ?? null);
+
+  // 2. Paid. Bonded or settled is proof (only a paid membership is bonded); a checkout opened is not.
+  if (bonded === true || f.s3 === "settled") {
+    steps.push(step("paid", "Membership paid", "done", verified ? "Your membership is paid." : "Paid. Verify your ID to start producing and earning."));
+  } else if (!f.signedIn) {
+    steps.push(step("paid", "Membership paid", "waiting", "After you sign in."));
+  } else if (f.checkoutOpen === false) {
+    steps.push(step("paid", "Membership paid", "blocked", "Membership checkout is not open right now. Your node runs as a full node meanwhile, and checkout opens here once Citrate is issuing memberships."));
+  } else if (f.s3 === "paying" || f.checkoutOpenedAt !== null) {
+    steps.push(
+      step(
+        "paid",
+        "Membership paid",
+        "running",
+        verified
+          ? "Checkout was opened. Once the payment is confirmed, Citrate issues your node bond; this list updates by itself."
+          : "Checkout was opened. If you paid, verify your ID next: producing and earning start after that.",
+      ),
+    );
+  } else {
+    steps.push(step("paid", "Membership paid", "action", "Buy a membership to get a node bond. Your node runs as a full node without one.", "checkout"));
+  }
+
+  // 3. ID verified (optional).
+  if (!f.signedIn) {
+    steps.push(step("id-verified", "ID verified", "waiting", "After you sign in.", null, true));
+  } else if (verified) {
+    steps.push(step("id-verified", "ID verified", "done", "Your identity is verified.", null, true));
+  } else if (kyc === "pending" || kyc === "review") {
+    steps.push(
+      step(
+        "id-verified",
+        "ID verified",
+        "running",
+        kyc === "review" ? "Your verification is in review: a person at Citrate is checking it. You do not need to do anything now." : "Your verification is being checked. This usually finishes on its own in a few minutes.",
+        null,
+        true,
+      ),
+    );
+  } else if (kyc === "refused") {
+    steps.push(step("id-verified", "ID verified", "action", (f.standing?.copy?.text ?? "Your identity verification was not accepted.") + " " + VERIFY_TO_PRODUCE, "verify", true));
+  } else if (f.kycLater) {
+    steps.push(step("id-verified", "ID verified", "later", "You chose to verify later. " + VERIFY_TO_PRODUCE, "verify", true));
+  } else {
+    steps.push(
+      step(
+        "id-verified",
+        "ID verified",
+        "action",
+        (kyc === "started" ? "You started a verification and did not finish it. " : "Optional now, needed to produce and earn. ") + VERIFY_TO_PRODUCE,
+        "verify",
+        true,
+      ),
+    );
+  }
+
+  // 4. Member token: needs ID verification, then runs by itself (MEMBER-TOKEN-064 hook).
+  if (minted === true) {
+    steps.push(step("member-token", "Member token", "done", "Your membership token is minted to your member account."));
+  } else if (!verified) {
+    steps.push(step("member-token", "Member token", "waiting", "Starts by itself after your ID is verified."));
+  } else if (f.tokenHook) {
+    steps.push(hookStep("member-token", "Member token", f.tokenHook));
+  } else if (f.standing?.copy && !f.standing.copy.ok) {
+    steps.push(step("member-token", "Member token", "action", f.standing.copy.text + (f.standing.copy.next ? " " + f.standing.copy.next : ""), "member-token"));
+  } else if (minted === false) {
+    steps.push(step("member-token", "Member token", "action", "Mint your membership token (Wallet, Identity).", "member-token"));
+  } else {
+    steps.push(step("member-token", "Member token", "unread", "Whether your membership token is minted could not be read just now."));
+  }
+
+  // 5. Node enrolled: needs the token (PRODUCE-EARN-064 hook). No bond is needed to enroll.
+  if (f.enrollHook?.phase === "done") {
+    steps.push(step("node-enrolled", "Node enrolled", "done", f.enrollHook.text));
+  } else if (minted !== true) {
+    steps.push(step("node-enrolled", "Node enrolled", "waiting", verified ? "Starts by itself after your member token is minted." : VERIFY_TO_PRODUCE));
+  } else if (f.enrollHook) {
+    steps.push(hookStep("node-enrolled", "Node enrolled", f.enrollHook));
+  } else {
+    steps.push(step("node-enrolled", "Node enrolled", "blocked", "This version cannot enroll your node as a block producer yet. Your node keeps running as a full node."));
+  }
+
+  // 6. Node bond (NodeGrantPool), issued by Citrate for a paid membership with a member token.
+  if (bonded === true) {
+    steps.push(step("node-bond", "Node bond", "done", nodeGrantLine(f.bond).value + ". " + nodeGrantLine(f.bond).note));
+  } else if (!verified) {
+    steps.push(step("node-bond", "Node bond", "waiting", VERIFY_TO_PRODUCE));
+  } else if (minted !== true) {
+    steps.push(step("node-bond", "Node bond", "waiting", "Citrate issues the bond after your member token is minted and your membership is paid."));
+  } else if (bonded === null) {
+    steps.push(step("node-bond", "Node bond", "unread", nodeGrantLine(f.bond).note));
+  } else {
+    steps.push(step("node-bond", "Node bond", "running", "Waiting for Citrate to issue your node bond for your paid membership. This list updates by itself."));
+  }
+
+  // 7. Producing.
+  const nodeUp = f.node === "synced" || f.node === "validating" || f.node === "syncing" || f.node === "prov" || f.node === "stalled";
+  if (f.node === "validating" && !f.miningHold) {
+    steps.push(step("producing", "Producing blocks", "done", "Your node is producing blocks."));
+  } else if (!nodeUp) {
+    steps.push(step("producing", "Producing blocks", "action", "Your node is not running. Start it from the Node page.", "start-node"));
+  } else if (!verified) {
+    steps.push(step("producing", "Producing blocks", "waiting", "Your node is running as a full node. " + VERIFY_TO_PRODUCE));
+  } else {
+    const why = f.miningHold ? " " + f.miningHold : "";
+    steps.push(step("producing", "Producing blocks", "waiting", (f.node === "synced" ? "Your node is running as a full node." : "Your node is running and catching up.") + why));
+  }
+
+  return steps;
+}
+
+/** True once every step is done (the card then folds to one line). */
+export function onboardingComplete(steps: ProgressStep[]): boolean {
+  return steps.every((s) => s.state === "done");
+}
+
+/** Which hook the surface should run now, if any: the first KYC-dependent step that is ready for it. */
+export function hookToRun(f: ProgressFacts): "member-token" | "producer-enrollment" | null {
+  if (!f.signedIn || foldKyc(f) !== "verified") return null;
+  const minted = f.tokenHook ? f.tokenHook.phase === "done" : (f.standing?.facts.minted ?? null);
+  if (minted !== true) return f.tokenHook && f.tokenHook.phase === "idle" ? "member-token" : null;
+  if (f.enrollHook && f.enrollHook.phase === "idle") return "producer-enrollment";
+  return null;
+}
