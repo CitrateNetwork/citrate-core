@@ -20,7 +20,10 @@ fn an_order_carries_only_its_state_and_issuance_state() {
 #[test]
 fn an_order_without_issuance_has_no_issuance_state() {
     let o = parse_order(ok(200, r#"{"orderState":"active","issuance":null}"#));
-    assert_eq!((o.kind, o.order_state.as_deref(), o.issuance_state), ("order", Some("active"), None));
+    assert_eq!(
+        (o.kind, o.order_state.as_deref(), o.issuance_state),
+        ("order", Some("active"), None)
+    );
 }
 
 #[test]
@@ -57,9 +60,15 @@ fn every_failure_is_unread_never_not_paid() {
 fn a_state_word_is_short_lowercase_and_underscores() {
     let o = parse_order(ok(
         200,
-        &format!(r#"{{"orderState":"paid","issuance":{{"state":"{}"}}}}"#, "a".repeat(41)),
+        &format!(
+            r#"{{"orderState":"paid","issuance":{{"state":"{}"}}}}"#,
+            "a".repeat(41)
+        ),
     ));
     assert_eq!(o.issuance_state, None);
-    let o = parse_order(ok(200, r#"{"orderState":"paid","issuance":{"state":"in progress"}}"#));
+    let o = parse_order(ok(
+        200,
+        r#"{"orderState":"paid","issuance":{"state":"in progress"}}"#,
+    ));
     assert_eq!(o.issuance_state, None);
 }
