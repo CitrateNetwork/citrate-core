@@ -223,7 +223,7 @@ fn standing() -> Standing {
         token_live: true,
         node: None,
         key_set: None,
-        bind_nonce: 0,
+        bind_nonce: Some(0),
         verifier_deployed: true,
     }
 }
@@ -351,7 +351,7 @@ fn read_standing_reads_token_node_keys_nonce_and_the_verifier() {
     assert!(s.token_live);
     assert_eq!(s.node, Some(NodeRow { token_id: token7(), live: true }));
     assert_eq!(s.key_set, Some(KeySetRow { node_id: node_id_of(&k), ed_key: k, live: true }));
-    assert_eq!(s.bind_nonce, 1);
+    assert_eq!(s.bind_nonce, Some(1));
     assert!(s.verifier_deployed);
     assert_eq!(decide(&s, Some(&k)), EnrollState::Enrolled);
     let seen = rpc.transport().seen.borrow().clone();
@@ -374,6 +374,7 @@ fn a_holder_without_a_token_reads_no_token_and_a_failed_read_is_an_error() {
     let rpc = RpcClient::with_transport(chain);
     let s = read_standing(&rpc, "0xsbt", "0xreg", &[1; 20], Some(&K)).expect("read");
     assert_eq!(s.token_id, None);
+    assert_eq!(s.bind_nonce, None, "no token, no bindKeys counter to sign over");
     assert!(!s.verifier_deployed);
     assert_eq!(decide(&s, Some(&K)), EnrollState::NoMemberToken);
     let down = RpcClient::with_transport(Chain { answers: vec![], code: "0x", seen: RefCell::new(vec![]) });

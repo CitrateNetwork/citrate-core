@@ -159,7 +159,7 @@ fn vrf_scalar(seed: &[u8; 32]) -> Result<p256::NonZeroScalar, String> {
 /// does (`crypto::block_signing_key_from_seed`, `ecvrf::derive_public_key`).
 pub fn node_keys_from_seed(seed: &[u8; 32]) -> Result<NodeKeys, String> {
     use p256::elliptic_curve::sec1::ToEncodedPoint as _;
-    let ed_key = SigningKey::from_bytes(seed).verifying_key().to_bytes();
+    let ed_key = crate::validator::proposer_pubkey_from_seed(seed);
     let pk = p256::PublicKey::from_secret_scalar(&vrf_scalar(seed)?);
     let pt = pk.to_encoded_point(false);
     let (Some(x), Some(y)) = (pt.x(), pt.y()) else {
@@ -437,7 +437,9 @@ pub struct Standing {
     /// This node's registry row (`None`: never registered).
     pub node: Option<NodeRow>,
     pub key_set: Option<KeySetRow>,
-    pub bind_nonce: u64,
+    /// The registry's `bindKeys` replay counter for the token (`None`: the holder has no token,
+    /// so there is nothing to bind).
+    pub bind_nonce: Option<u64>,
     /// The P-256 verifier `bindKeys` needs has code.
     pub verifier_deployed: bool,
 }
@@ -486,7 +488,7 @@ pub fn read_standing<T: RpcTransport>(
             token_live: false,
             node: None,
             key_set: None,
-            bind_nonce: 0,
+            bind_nonce: None,
             verifier_deployed,
         });
     }
@@ -528,7 +530,7 @@ pub fn read_standing<T: RpcTransport>(
         token_live,
         node,
         key_set,
-        bind_nonce,
+        bind_nonce: Some(bind_nonce),
         verifier_deployed,
     })
 }
@@ -903,7 +905,9 @@ pub async fn node_enroll_next_call(app: tauri::AppHandle) -> Result<EnrollCall, 
                 let holder = parse_addr(st.holder.as_deref().unwrap_or(""))?;
                 let sbt = tok1b_member_sbt()
                     .ok_or_else(|| "this network has no membership token".to_string())?;
-                let nonce = read_standing(&rpc, &sbt, registry_s, &holder, None)?.bind_nonce;
+                let nonce = read_standing(&rpc, &sbt, registry_s, &holder, None)?
+                    .bind_nonce
+                    .ok_or_else(|| "the member holds no token to bind keys to".to_string())?;
                 let keys = with_proposer_seed(&dir, node_keys_from_seed)??;
                 let node_id = node_id_of(&keys.ed_key);
                 // The node writes its config on first start; pq-keygen reads the chain id there.
