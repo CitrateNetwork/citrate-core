@@ -75,6 +75,7 @@ export function cardHeadline(s: GuardiansStatus | null): string {
   if (!s) return "Reading your guardians…";
   if (!s.available) return "Recovery guardians are not available on this network.";
   if (!s.account) return "Your member account is created with your membership mint. You can add guardians after that.";
+  if (!s.deployed) return "Your member account goes on the network with your membership mint. You can add guardians after that.";
   return s.summary;
 }
 

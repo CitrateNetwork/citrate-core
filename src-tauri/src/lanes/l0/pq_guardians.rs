@@ -18,6 +18,9 @@
 //! signature can never be mistaken for. An address whose account is not on the network yet, or
 //! is not a single-person member account, is refused before anything is built.
 //!
+//! **When.** Only once the member account is on the network (after the membership mint); the
+//! setup is never folded into the operation that creates the account.
+//!
 //! **Defaults.** Three guardians, any two of them (with two, both; with four or five, a
 //! majority), and the contract's shortest delay, 14 days.
 //!
@@ -640,6 +643,15 @@ pub fn status_of(
     view
 }
 
+/// The text for a member account that is not on the network yet.
+pub const ACCOUNT_NOT_ON_NETWORK: &str = "your member account is not on the network yet. It goes on the network with your membership mint; add guardians after that. Nothing was signed or sent.";
+
+/// The guardian setup needs the member account on the network (rc.3: no setup in the creating
+/// operation).
+pub fn require_deployed(onchain: Option<&OnChainAccount>) -> Result<&OnChainAccount, String> {
+    onchain.ok_or_else(|| ACCOUNT_NOT_ON_NETWORK.to_string())
+}
+
 // ------------------------------------------------------------------------------ helpers
 
 fn label_store(app: &tauri::AppHandle) -> Result<LabelStore, String> {
@@ -815,13 +827,13 @@ pub async fn pq_guardians_prepare(
         let (stack, profile) = stack_profile()?;
         let rpc = super::membership_stark::chain_rpc(profile)?;
         let (account, onchain) = member_and_current(&app, &rpc, &stack)?;
-        if onchain.as_ref().is_some_and(|a| a.pending_recovery.is_some()) {
+        // rc.3: guardians are set only on an account already on the network (never in the
+        // creating operation), so the setup is never tied to the membership mint.
+        let acc = require_deployed(onchain.as_ref())?;
+        if acc.pending_recovery.is_some() {
             return Err("a recovery of your account is waiting. Stop it first (Stop recovery), then change your guardians. Nothing was signed or sent.".into());
         }
-        let current = match &onchain {
-            Some(acc) => acc.config()?,
-            None => account.config.clone(),
-        };
+        let current = acc.config()?;
         let mut keys = Vec::with_capacity(guardians.len());
         let mut labels = Vec::with_capacity(guardians.len());
         for (i, g) in guardians.iter().enumerate() {

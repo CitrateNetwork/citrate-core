@@ -102,6 +102,12 @@ describe("Recovery guardians card", () => {
     expect(h).toMatch(/disabled[^>]*data-testid="guardians-open-setup"|data-testid="guardians-open-setup"[^>]*disabled/);
   });
 
+  it("a member account not on the network yet: says so and setup stays closed", () => {
+    const h = html({ status: status({ deployed: false, myGuardianAddress: null }) });
+    expect(h).toContain("goes on the network with your membership mint");
+    expect(h).toMatch(/disabled[^>]*data-testid="guardians-open-setup"|data-testid="guardians-open-setup"[^>]*disabled/);
+  });
+
   it("setup explains guardians in plain words, defaults to 3 rows and 2 needed, and checks the rows", () => {
     const h = html({ setupOpen: true });
     expect(h).toContain("Recovery guardians are people you trust");

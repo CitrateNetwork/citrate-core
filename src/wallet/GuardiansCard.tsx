@@ -70,7 +70,7 @@ export function GuardiansView(p: GuardiansViewProps) {
   const n = s?.guardians.length ?? 0;
   const filled = p.drafts.filter((d) => d.address.trim() !== "").length;
   const problem = draftProblem(p.drafts, s?.account ?? null);
-  const canSetUp = !!s?.available && !!s.account && !s.pendingRecovery && !p.busy && p.ready === null;
+  const canSetUp = !!s?.available && !!s.account && s.deployed && !s.pendingRecovery && !p.busy && p.ready === null;
   return (
     <div className="surface" style={{ padding: 18, display: "flex", flexDirection: "column", gap: 10 }} data-testid="guardians-card">
       <span style={eyebrow}>Recovery guardians · optional</span>

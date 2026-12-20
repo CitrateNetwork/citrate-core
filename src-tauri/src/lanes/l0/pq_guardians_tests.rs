@@ -513,3 +513,10 @@ fn names_are_kept_on_this_device_by_key_hash() {
     assert!(store.load().is_empty());
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn setup_needs_the_account_on_the_network() {
+    assert_eq!(require_deployed(None).unwrap_err(), ACCOUNT_NOT_ON_NETWORK);
+    let on = member(0x11, 0xaa);
+    assert_eq!(require_deployed(Some(&on)).unwrap(), &on);
+}
