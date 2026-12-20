@@ -436,6 +436,20 @@ pub fn message_and_scope<T: RpcTransport>(
     net: &StarkMembership,
     to: &[u8; 20],
 ) -> Result<([u8; 32], [u8; 32]), String> {
+    let verifier = membership_verifier(rpc, net)?;
+    let consumer = parse_addr(&net.mint_contract)?;
+    let mut d = selector("mintMessage(address,address)").to_vec();
+    d.extend_from_slice(&word_addr(&consumer));
+    d.extend_from_slice(&word_addr(to));
+    let message = call32(rpc, &verifier, d, "the mint message")?;
+    Ok((message, sbt_scope(rpc, &verifier)?))
+}
+
+/// `MemberSBTv2.membershipVerifier()` as `0x` + 40 hex.
+fn membership_verifier<T: RpcTransport>(
+    rpc: &RpcClient<T>,
+    net: &StarkMembership,
+) -> Result<String, String> {
     let v = call32(
         rpc,
         &net.mint_contract,
@@ -445,19 +459,37 @@ pub fn message_and_scope<T: RpcTransport>(
     if v[..12].iter().any(|&b| b != 0) || v[12..].iter().all(|&b| b == 0) {
         return Err("the mint contract names no membership verifier".to_string());
     }
-    let verifier = format!("0x{}", hex::encode(&v[12..]));
-    let consumer = parse_addr(&net.mint_contract)?;
-    let mut d = selector("mintMessage(address,address)").to_vec();
-    d.extend_from_slice(&word_addr(&consumer));
-    d.extend_from_slice(&word_addr(to));
-    let message = call32(rpc, &verifier, d, "the mint message")?;
-    let scope = call32(
+    Ok(format!("0x{}", hex::encode(&v[12..])))
+}
+
+fn sbt_scope<T: RpcTransport>(rpc: &RpcClient<T>, verifier: &str) -> Result<[u8; 32], String> {
+    call32(
         rpc,
-        &verifier,
+        verifier,
         selector("sbtScope()").to_vec(),
         "the membership scope",
-    )?;
-    Ok((message, scope))
+    )
+}
+
+/// MEMBER-TOKEN-064 (R9): a re-proof's message and scope for `token_id` (uint256 word): the
+/// token's current `reproofNonce(tokenId)` on the mint contract, then the verifier's
+/// `reproofMessage(mintContract, tokenId, nonce)` and `sbtScope()`. The app computes neither.
+pub fn reproof_message_and_scope<T: RpcTransport>(
+    rpc: &RpcClient<T>,
+    net: &StarkMembership,
+    token_id: &[u8; 32],
+) -> Result<([u8; 32], [u8; 32]), String> {
+    let mut n = selector("reproofNonce(uint256)").to_vec();
+    n.extend_from_slice(token_id);
+    let nonce = call32(rpc, &net.mint_contract, n, "the re-proof nonce")?;
+    let verifier = membership_verifier(rpc, net)?;
+    let consumer = parse_addr(&net.mint_contract)?;
+    let mut d = selector("reproofMessage(address,uint256,uint256)").to_vec();
+    d.extend_from_slice(&word_addr(&consumer));
+    d.extend_from_slice(token_id);
+    d.extend_from_slice(&nonce);
+    let message = call32(rpc, &verifier, d, "the re-proof message")?;
+    Ok((message, sbt_scope(rpc, &verifier)?))
 }
 
 // ------------------------------------------------------------------------------ the mint
@@ -475,6 +507,39 @@ pub fn prove_for<T: RpcTransport>(
     to: &[u8; 20],
     on_stage: &mut dyn FnMut(Stage),
 ) -> Result<(Vec<u8>, MintProof), String> {
+    let proof = prove_in_tree(rpc, net, store, attestor, on_stage, |rpc| {
+        message_and_scope(rpc, net, to)
+    })?;
+    Ok((mint::mint_calldata(to, &proof, attestor), proof))
+}
+
+/// MEMBER-TOKEN-064 (R9): the proof and the `reprove(tokenId, p)` calldata for the member's token,
+/// against `attestor`'s tree (the token's bound attestor, `attestorOf(tokenId)`). Same tree
+/// rebuild and checks as [`prove_for`]; only the message differs (it binds the token and its
+/// re-proof nonce).
+pub fn prove_reproof_for<T: RpcTransport>(
+    rpc: &RpcClient<T>,
+    net: &StarkMembership,
+    store: &SeedStore<'_>,
+    attestor: &[u8; 20],
+    token_id: &[u8; 32],
+    on_stage: &mut dyn FnMut(Stage),
+) -> Result<(Vec<u8>, MintProof), String> {
+    let proof = prove_in_tree(rpc, net, store, attestor, on_stage, |rpc| {
+        reproof_message_and_scope(rpc, net, token_id)
+    })?;
+    Ok((mint::reprove_calldata(token_id, &proof), proof))
+}
+
+/// Rebuild `attestor`'s tree from the chain, check it, read the message and scope, and prove.
+fn prove_in_tree<T: RpcTransport>(
+    rpc: &RpcClient<T>,
+    net: &StarkMembership,
+    store: &SeedStore<'_>,
+    attestor: &[u8; 20],
+    on_stage: &mut dyn FnMut(Stage),
+    message_and_scope: impl FnOnce(&RpcClient<T>) -> Result<([u8; 32], [u8; 32]), String>,
+) -> Result<MintProof, String> {
     on_stage(Stage::ReadingChain);
     let head = rpc
         .block_number()
@@ -483,14 +548,13 @@ pub fn prove_for<T: RpcTransport>(
     let events = registry_events(rpc, net, attestor, head)?;
     let tree = MemberTree::rebuild(&events, &state).map_err(|e| e.to_string())?;
     on_stage(Stage::TreeChecked);
-    let (message, scope) = message_and_scope(rpc, net, to)?;
+    let (message, scope) = message_and_scope(rpc)?;
     let seed = store.open()?.ok_or_else(|| "this device has no membership identity yet; create one and have your attestor register it".to_string())?;
     let path = tree
         .path_for(&seed.commitment())
         .map_err(|e| e.to_string())?;
-    let proof = mint::prove_mint(seed, &path, &tree.root(), &scope, &message, on_stage)
-        .map_err(|e| e.to_string())?;
-    Ok((mint::mint_calldata(to, &proof, attestor), proof))
+    mint::prove_mint(seed, &path, &tree.root(), &scope, &message, on_stage)
+        .map_err(|e| e.to_string())
 }
 
 /// The RPC the mint reads the chain through: the ACTIVE network profile's checked `rpcUrl`
@@ -523,6 +587,31 @@ pub fn prove_with_app<T: RpcTransport>(
     on_stage: &mut dyn FnMut(Stage),
 ) -> Result<(Vec<u8>, MintProof), String> {
     with_store(app, |s| prove_for(rpc, net, s, attestor, to, on_stage))
+}
+
+/// [`prove_reproof_for`] with the app's sealed seed (for `member_token_auto`).
+pub fn prove_reproof_with_app<T: RpcTransport>(
+    app: &tauri::AppHandle,
+    rpc: &RpcClient<T>,
+    net: &StarkMembership,
+    attestor: &[u8; 20],
+    token_id: &[u8; 32],
+    on_stage: &mut dyn FnMut(Stage),
+) -> Result<(Vec<u8>, MintProof), String> {
+    with_store(app, |s| {
+        prove_reproof_for(rpc, net, s, attestor, token_id, on_stage)
+    })
+}
+
+/// [`SeedStore::create`] with the app's store, for the automatic path (`member_token_auto`):
+/// the commitment only, never the seed.
+pub(crate) fn create_identity_with_app(app: &tauri::AppHandle) -> Result<IdentityView, String> {
+    with_store(app, |s| {
+        let c = s.create()?;
+        Ok(IdentityView {
+            commitment: Some(hex_digest(&c)),
+        })
+    })
 }
 
 /// The device's identity view (the public commitment only) for the registration with identity
