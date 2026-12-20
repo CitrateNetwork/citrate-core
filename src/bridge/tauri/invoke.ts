@@ -177,6 +177,13 @@ const LONG: Record<string, number> = {
   pq_call_prepare: 360_000, // about 280 s of Rust bounds, 80 s of headroom
   pq_call_submit: 90_000, // eth_sendUserOperation (60)
   pq_call_status: 20_000, // one receipt read (10)
+  // GUARDIANS-064: status and check read the account (code + ten views) and each guardian's account
+  // (code + four views), at most 36 sequential chain reads, each one round trip to the checked RPC.
+  // Prepare adds the same guardian reads to the pq_call_prepare bounds (about 280 s).
+  pq_guardians_status: 120_000,
+  pq_guardians_check: 120_000,
+  pq_guardians_prepare: 480_000,
+  pq_guardians_stop_recovery_prepare: 360_000,
   // The membership mint and the account binding use the same services; the mint also proves.
   membership_pq_account: 30_000,
   membership_pq_bind_prepare: 60_000,
