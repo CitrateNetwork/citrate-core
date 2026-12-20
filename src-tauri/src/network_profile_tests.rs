@@ -1195,7 +1195,7 @@ fn r1007_is_the_active_profile_after_the_genesis_cut() {
         "0xe369690404ecbcaeeeca7e9706ee0398e25c8d35e49c9752ff3fa94fdcdff82e"
     );
     assert_eq!(r.node_genesis.name, "tok1b");
-    assert_eq!(r.min_chain_rev, "db6981ac668b3235fa982be22d0b082db23b617d");
+    assert_eq!(r.min_chain_rev, "7f046f172e7d3de071fa349e466b6318a313bd47");
     assert_eq!(crate::addresses::genesis_hash(), r.genesis_hash);
     let gate = p.expected_network();
     assert_eq!(gate.chain_id, Some(40204));
