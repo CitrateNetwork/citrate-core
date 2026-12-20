@@ -451,7 +451,7 @@ fn names_are_kept_on_this_device_by_key_hash() {
         name: "Ana S".into(),
         ..ana.clone()
     };
-    store.remember(&[renamed.clone()]).unwrap();
+    store.remember(std::slice::from_ref(&renamed)).unwrap();
     assert_eq!(store.load(), vec![renamed]);
     // A broken file is no names, not an error.
     std::fs::write(dir.join("guardians").join("labels.json"), b"{not json").unwrap();

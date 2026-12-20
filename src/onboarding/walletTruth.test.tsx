@@ -123,6 +123,13 @@ describe("Wallet: Receive and the identity tab call the wallet a device key", ()
 
   it("the identity tab labels the primary wallet without calling it a smart wallet", () => {
     const html = wallet("identity", true, { walletAddr: DEVICE, custodyAddr: DEVICE });
-    expect(html).not.toMatch(NOT_IN_052);
+    // GUARDIANS-064 (0.6.4): on TOK1B the member account has optional recovery guardians on chain
+    // (PQAccount guardians, rotate), so the Recovery guardians card may say "guardian". Only that
+    // card is exempt, and only from that one word: every other claim stays forbidden in it too.
+    const card = html.match(/<div[^>]*data-testid="guardians-card"[\s\S]*?<\/details><\/div>/)?.[0] ?? "";
+    expect(card).toContain("Recovery guardians · optional");
+    expect(html.replace(card, "")).not.toMatch(NOT_IN_052);
+    expect(card.replace(/guardian/gi, "")).not.toMatch(NOT_IN_052);
+    expect(card).not.toMatch(SPONSORED);
   });
 });

@@ -349,6 +349,7 @@ pub fn funds_refusal<T: RpcTransport>(
 }
 
 /// Check the call against the chain, then build and sponsor its op (nothing signed by the member).
+#[cfg(test)] // GUARDIANS-064: production goes through the `_to` form with a CallTarget
 #[allow(clippy::too_many_arguments)]
 pub fn prepare_call<T: RpcTransport, P: JsonRpcPost>(
     rpc: &RpcClient<T>,
@@ -1451,6 +1452,7 @@ pub fn prepare_replacing<T: RpcTransport, P: JsonRpcPost>(
 
 /// [`prepare_replacing`], also answering the network's time the approval end was checked
 /// against (kept in the call's record). `device_now_secs` is this device's clock.
+#[cfg(test)] // GUARDIANS-064: production goes through the `_to` form with a CallTarget
 #[allow(clippy::too_many_arguments)]
 pub fn prepare_replacing_checked<T: RpcTransport, P: JsonRpcPost>(
     replaced: &[Replaced],
