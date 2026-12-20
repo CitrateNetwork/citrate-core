@@ -1727,7 +1727,7 @@ function routeIntent(t: string): Plan {
       // guides." The demo agent links nothing — say so honestly.
       toolCalls: [],
       compose: () =>
-        "Docs linking isn't available in demo mode — I can't add anything to the tutorials rail from here. The Almanac guides open from the tutorials rail on the Dashboard; \"Getting started with Citrate Core\" and \"Run a node from Citrate Core\" are good places to start.",
+        "Docs linking isn't available in demo mode: I can't add anything to the tutorials rail from here. The Almanac guides open from the tutorials rail on the Dashboard; \"Getting started with Citrate Core\" and \"Run a node from Citrate Core\" are good places to start.",
     };
   }
   if (has("go to", "open ", "take me", "navigate")) {
