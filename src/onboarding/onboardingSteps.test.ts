@@ -7,7 +7,7 @@
 import { describe, expect, it } from "vitest";
 import type { NodeGrantRead, NodeGrantStatus } from "../wallet/nodeGrant";
 import type { StandingView } from "../wallet/membershipStanding";
-import { foldKyc, hookToRun, onboardingComplete, onboardingSteps, VERIFY_TO_PRODUCE, type ProgressFacts, type StepId } from "./onboardingProgress";
+import { foldKyc, hookToRun, onboardingComplete, onboardingSteps, VERIFY_TO_PRODUCE, type ProgressFacts, type StepId } from "./onboardingSteps";
 
 const STATUS: NodeGrantStatus = {
   available: true,

@@ -1227,8 +1227,8 @@ pr-1957 src/onboarding/checkoutOpen.ts
 pr-1957 src/onboarding/kycLater.ts
 pr-1957 src/onboarding/nodeBondSettle.ts
 pr-1957 src/onboarding/onboardingHooks.ts
-pr-1957 src/onboarding/onboardingProgress.test.ts
-pr-1957 src/onboarding/onboardingProgress.ts
+pr-1957 src/onboarding/onboardingSteps.test.ts
+pr-1957 src/onboarding/onboardingSteps.ts
 pr-1957 src/shell/actions/l3/auth.ts
 pr-1957 src/shell/actions/l3/kycInFlight.ts
 pr-1957 src/shell/actions/l3/kycStaleClaim.test.ts

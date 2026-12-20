@@ -27,7 +27,7 @@ import { defaultStandingIo, loadMembershipStanding, type StandingView } from "..
 import { defaultNodeGrantIo, readNodeGrant, type NodeGrantRead } from "../wallet/nodeGrant";
 import { setKycLater, useKycLater } from "./kycLater";
 import { onboardingHook, onOnboardingHooksChanged, readHook, type HookId, type HookState } from "./onboardingHooks";
-import { hookToRun, onboardingComplete, onboardingSteps, type ProgressFacts, type ProgressStep, type StepAction, type StepState } from "./onboardingProgress";
+import { hookToRun, onboardingComplete, onboardingSteps, type ProgressFacts, type ProgressStep, type StepAction, type StepState } from "./onboardingSteps";
 
 /** How often the card reads again while it is shown and not complete. */
 export const PROGRESS_POLL_MS = 20_000;

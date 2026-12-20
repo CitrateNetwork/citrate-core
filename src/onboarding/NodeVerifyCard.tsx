@@ -12,7 +12,7 @@
 // =====================================================================
 import type { Store } from "../shell/store";
 import type { AppState } from "../shell/state";
-import { VERIFY_TO_PRODUCE } from "./onboardingProgress";
+import { VERIFY_TO_PRODUCE } from "./onboardingSteps";
 
 export interface NodeVerifyCardProps {
   store: Store;
