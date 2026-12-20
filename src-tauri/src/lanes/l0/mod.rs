@@ -32,6 +32,9 @@ pub(crate) mod starter_salt;
 // L0-WP29 (owner decision D4): the member's own membership standing, read from identity with
 // the member's session, and the one mapping from a standing to plain copy.
 pub(crate) mod membership_standing;
+// MEMBER-TOKEN-064 (0.6.4 rc.3): the member token made and kept current with no member action
+// once identity reports the member verified (one call, `membership_auto_step`).
+pub(crate) mod member_token_auto;
 // CORE-ONBOARD-064 (branch with no lane, seam rows pr-<n>): the member's current order from
 // core-membership, read with the member's identity token (core-membership#104).
 pub(crate) mod membership_order;

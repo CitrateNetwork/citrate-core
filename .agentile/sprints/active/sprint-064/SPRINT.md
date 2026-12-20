@@ -52,6 +52,7 @@ messages, grant and level changes.
 | WP-064-8 | Agent runtime re-pin: hermes-sidecar built from citrate-agent-runtime main after #171 (wasmtime 50.0.5) and #170 (SearXNG setup support); federation manifest first (Rule 12) | citrate-agent-runtime #171 (merged, c02ac6a5); core pin PR TBD | waits on runtime #170 |
 | WP-064-9 | Version 0.6.4 and the notes draft (lands last) | this PR | draft |
 | WP-064-10 | Windows update in place from a running 0.6.3: the installer also stops the llama-server CPU tiers running from `llama\` (rc.1 release-windows 50509669040 failed both update jobs) | core PR from lane WIN-STOP-064 | open |
+| WP-064-11 | Member token made and kept current automatically (MEMBER-TOKEN-064, owner 2026-12-20 KYC optional): `membership_auto_step` registers, proves on device and has identity's attestor relay the mint (citrate-identity #127, citrate-bundler #41); monthly re-proof scheduler (R9; the chain size rule blocks the relayed re-proof until a chain release) | this PR | open |
 
 ## Method
 

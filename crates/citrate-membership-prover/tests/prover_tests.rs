@@ -386,6 +386,47 @@ fn mint_selector_is_pinned() {
 /// citrate-chain#566 MemberSBTv2.mint (MINT ABI V2), recomputed by STARK-CHAIN 2026-12-08T16:21Z.
 const PINNED_SELECTOR: &str = "0c8e0e23";
 
+/// MEMBER-TOKEN-064 (R9): `reprove(tokenId, (root, nullifier, proof))`, the same tuple as the mint.
+#[test]
+fn reprove_calldata_layout() {
+    let p = honest(13);
+    let mut id = [0u8; 32];
+    id[31] = 7;
+    let cd = mint::reprove_calldata(&id, &p);
+    assert_eq!(&cd[..4], &mint::reprove_selector());
+    assert_eq!(&cd[4..36], &id);
+    assert_eq!(
+        cd[4 + 32 + 31],
+        0x40,
+        "the tuple starts after the two head words"
+    );
+    let t = 4 + 64;
+    let off = |i: usize| {
+        u64::from_be_bytes(cd[t + 32 * i + 24..t + 32 * i + 32].try_into().expect("8")) as usize
+    };
+    assert_eq!((off(0), off(1), off(2)), (0x60, 0xc0, 0x120));
+    let tail = |o: usize| {
+        let len = u64::from_be_bytes(cd[t + o + 24..t + o + 32].try_into().expect("8")) as usize;
+        &cd[t + o + 32..t + o + 32 + len]
+    };
+    assert_eq!(tail(0x60), &m::digest_to_bytes(&p.root())[..]);
+    assert_eq!(tail(0xc0), &m::digest_to_bytes(&p.nullifier())[..]);
+    assert_eq!(tail(0x120), &p.proof[..]);
+    assert_eq!((cd.len() - 4) % 32, 0);
+    // the tuple bytes are the mint's tuple bytes: one proof layout for both calls
+    let m_cd = mint::mint_calldata(&[0xbb; 20], &p, &[0xaa; 20]);
+    assert_eq!(&cd[t..], &m_cd[4 + 96..]);
+}
+
+#[test]
+fn reprove_selector_is_pinned() {
+    assert_eq!(
+        mint::REPROVE_SIGNATURE,
+        "reprove(uint256,(bytes,bytes,bytes))"
+    );
+    assert_eq!(hex::encode(mint::reprove_selector()), "c2f397d9");
+}
+
 // ------------------------------------------------------------------------------ seed hygiene
 
 #[test]
