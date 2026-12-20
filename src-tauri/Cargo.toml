@@ -178,6 +178,10 @@ libcrux-ml-dsa = { version = "=0.0.12", default-features = false, features = ["m
 # pin it byte-for-byte with a golden-vector drift tripwire against
 # citrate-chain core/consensus/src/crypto.rs::derive_block_signing_key.
 ed25519-dalek = "2"
+# L0-WP36: the node's ECVRF-P256 key (derived from proposer.key as citrate-chain ecvrf.rs does)
+# signs the ValidatorRegistryV2 bindKeys digest (low s). Already in the tree (dev OIDC mock,
+# 0.13.2 in Cargo.lock); no new crate.
+p256 = { version = "0.13", default-features = false, features = ["arithmetic", "ecdsa", "std"] }
 # hex: encode the (non-secret) public key for display in WalletInfo.
 hex = "0.4"
 # CX-S3.2b — validate/mint the device-sealed comms member key (Option A): a scoped secp256k1
