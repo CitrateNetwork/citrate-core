@@ -62,9 +62,9 @@ export const CATALOG = {
   // @citrate/sdk is a third party's. See core-membership `superseded.ts` — the owner
   // decision is to name the canonical three exactly and take NO registry action.
   sdks: [
-    { id: 'citrate-sdk-ts', name: 'Citrate SDK (TypeScript)', registry: 'npm', install: 'npm i @citratelabs/sdk@0.2.0', desc: 'TypeScript SDK — chain reads, UserOps, memory client.', minTier: 'free', docs: 'atlas/sdk/js' },
-    { id: 'citrate-sdk-py', name: 'Citrate SDK (Python)', registry: 'PyPI', install: 'pip install citrate-labs-sdk==0.6.2', desc: 'Python SDK — gateway inference, MCP tools, agent harness.', minTier: 'free', docs: 'atlas/sdk/python' },
-    { id: 'citrate-sdk-marketplace', name: 'Marketplace SDK', registry: 'npm', install: 'npm i @citratelabs/marketplace-sdk@0.1.0', desc: 'x402 marketplace bidding and settlement.', minTier: 'free', docs: 'atlas/sdk/marketplace' },
+    { id: 'citrate-sdk-ts', name: 'Citrate SDK (TypeScript)', registry: 'npm', install: 'npm i @citratelabs/sdk@0.2.0', desc: 'TypeScript SDK — chain reads, UserOps, memory client.', minTier: 'free', docs: 'atlas/sdks/js' },
+    { id: 'citrate-sdk-py', name: 'Citrate SDK (Python)', registry: 'PyPI', install: 'pip install citrate-labs-sdk==0.6.2', desc: 'Python SDK — gateway inference, MCP tools, agent harness.', minTier: 'free', docs: 'atlas/sdks/python' },
+    { id: 'citrate-sdk-marketplace', name: 'Marketplace SDK', registry: 'npm', install: 'npm i @citratelabs/marketplace-sdk@0.1.0', desc: 'x402 marketplace bidding and settlement.', minTier: 'free', docs: 'atlas/sdks/marketplace' },
   ],
   docs: [
     { id: 'd1', name: 'Validator operations handbook', tier: 'member', minTier: 'pilot', desc: 'Sync, validator activation, rewards and claim batching.' },
@@ -84,11 +84,16 @@ export const CATALOG = {
   ],
 };
 
+// 0.6.4 (owner report 2026-12-20): every path here must be a live Almanac route. The earlier
+// atlas/tutorials/* paths never existed (the docs site served its not-found page for each), and the
+// claims-batching tutorial had no real page at all, so it is dropped. Titles follow the page each
+// row opens; minutes are reading time at about 200 words a minute. src/data/docsLinks.test.ts
+// checks every atlas/ path against src/data/docsRoutes.ts (generated from the live sitemap).
 export const TUTORIALS = [
-  { id: 't1', title: 'Run your first validator', minutes: 8, minTier: 'free', path: 'atlas/tutorials/first-validator' },
-  { id: 't2', title: 'Point Claude at your memory graph', minutes: 5, minTier: 'pilot', path: 'atlas/tutorials/mcp-claude' },
-  { id: 't3', title: 'How claims batch — rewards mechanics', minutes: 4, minTier: 'pilot', path: 'atlas/tutorials/claims' },
-  { id: 't4', title: 'x402 marketplace primer', minutes: 12, minTier: 'pilot', path: 'atlas/tutorials/x402' },
+  { id: 't1', title: 'Getting started with Citrate Core', minutes: 5, minTier: 'free', path: 'atlas/core/getting-started' },
+  { id: 't2', title: 'Run a node from Citrate Core', minutes: 5, minTier: 'free', path: 'atlas/core/run-a-node' },
+  { id: 't3', title: 'Connect Claude or another agent to your node (MCP)', minutes: 4, minTier: 'pilot', path: 'atlas/core/node-mcp' },
+  { id: 't4', title: 'Post a marketplace job, with x402 pay-per-request', minutes: 5, minTier: 'pilot', path: 'atlas/sdks/tutorials/post-a-marketplace-job' },
 ];
 
 export const NODE_LOG_TEMPLATES = [
