@@ -36,8 +36,8 @@ export function SignatureCeremony({ store, s }: { store: Store; s: AppState }) {
   const reviewing = s.cerPhase === "review";
   const key = "cer-" + cerKey(head);
   // HERMES-TOOLS-066 (owner, 0.6.5 report): an agent's tool approval (chainless, with its approval
-  // card) is an Allow / Deny decision, not a signature. Same actions as before: Deny is finishCer
-  // ("declined") and stays the focused default; Allow is approveCer().
+  // card) is an Allow / Deny decision, not a signature. Same store actions as before: Deny is the
+  // decline and stays the focused default; Allow is the approve, from a click only.
   const agentTool = !!chainless && !!head.card;
   const denyLabel = agentTool ? "Deny" : "Decline";
   const deniedToast = agentTool ? "Denied. Nothing was run or changed." : "Declined. Nothing was signed.";
