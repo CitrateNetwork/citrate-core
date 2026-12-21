@@ -479,3 +479,48 @@ fn the_reproof_reads_the_standing_before_any_proof() {
     let prove = body.find("prove_reproof_with_app").expect("prove");
     assert!(gate < prove, "the gate runs before the minutes-long proof");
 }
+
+/// PROVE-066: when identity's path does not check out against the chain, the member reads one
+/// plain sentence (never the reason code) and Core asks again shortly; the code goes to
+/// "Details for support".
+#[test]
+fn an_unconfirmed_membership_path_is_said_plainly_and_tried_again() {
+    use citrate_membership_prover::path::PathError;
+    let all = [
+        PathError::NoPath,
+        PathError::Malformed("siblings"),
+        PathError::NotOurs,
+        PathError::IndexMismatch,
+        PathError::PathMismatch,
+        PathError::UnknownRoot,
+        PathError::StaleRoot,
+        PathError::IndexOutOfRange,
+        PathError::NotOnChain,
+        PathError::Revoked,
+    ];
+    for e in &all {
+        for (kind, lapsed, phase) in [
+            (OpKindWire::Mint, false, Phase::WaitingForNetwork),
+            (OpKindWire::Reprove, false, Phase::Reproving),
+            (OpKindWire::Reprove, true, Phase::Lapsed),
+        ] {
+            let p = not_confirmed(kind, lapsed, e);
+            assert_eq!(p.phase, phase, "{e:?}");
+            assert_eq!(p.message, membership_stark::NOT_CONFIRMED);
+            assert!(!p.message.contains(e.code()), "no reason code in the sentence");
+            assert_eq!(p.detail.as_deref(), Some(e.code()));
+            assert_eq!(p.next_check_secs, NOT_CONFIRMED_RETRY_SECS);
+        }
+    }
+    assert_eq!(
+        membership_stark::NOT_CONFIRMED,
+        "Core could not confirm your membership on the network yet; it will try again."
+    );
+    // The step and the re-proof both route a path refusal here, never into a raw error.
+    let src = include_str!("member_token_auto.rs");
+    assert!(
+        src.contains("not_confirmed(OpKindWire::Mint, false, &e)")
+            && src.contains("not_confirmed(OpKindWire::Reprove, lapsed, &e)"),
+        "the mint step and the re-proof each map a path refusal"
+    );
+}
