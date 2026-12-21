@@ -13,6 +13,7 @@
 // the journal) and the member's approvals (the Signature Ceremony, HIC cards). Unchanged.
 
 import { type AgentPermissionAsk, ChatProvider, ToolCall, ToolCallMeta, TurnStopped, createAgentProvider, stakeLabel } from "../../../agent/harness";
+import { readNodeBondStake } from "../../../wallet/nodeBondStake";
 import { chooseSidecarPrompt } from "../../../agent/compactPrompt";
 import { agentRuntime, refreshServingWindow } from "../../slices/agentRuntime";
 import type { AppState, CerSpec, ChatMsg } from "../../state";
@@ -1495,7 +1496,7 @@ export async function handleTool(store: Store, call: ToolCall, asstId: string, e
     result = "ok";
   } else if (call.name === "chain_read") {
     // HERMES-TOOLS-066: a fresh node bond stake read first on TOK1B (never throws).
-    await store.readNodeBondStake();
+    await readNodeBondStake(store.state.pqAddr);
     result = JSON.stringify(store.snapshot());
   } else if (call.name === "memory_search") {
     // W3.3 — REAL semantic search over the mem graph (docs or personal). Returns
@@ -1540,7 +1541,7 @@ export async function handleTool(store: Store, call: ToolCall, asstId: string, e
       const balances = await bridge.wallet.balances();
       // HERMES-TOOLS-066: the staked figure, named by its source (TOK1B: the node bond stake,
       // NodeGrantPool.stakeOf; r1007: ValidatorRegistry.stakeOf). null = not read, never zero.
-      await store.readNodeBondStake();
+      await readNodeBondStake(store.state.pqAddr);
       const snap = store.snapshot();
       result = JSON.stringify({ ...balances, staked: snap.staked, stakedSource: stakeLabel(snap.stakeSource) });
     } catch (e) {

@@ -5,6 +5,7 @@
 import { afterEach, describe, expect, it } from "vitest";
 import { agentStake, createDemoProvider, stakeLabel, type AgentContext, type ToolCall } from "./harness";
 import { store } from "../shell/store";
+import { nodeBondStakeSalt, readNodeBondStake } from "../wallet/nodeBondStake";
 import { nodeGrantNetwork, type NodeGrantIo, type NodeGrantStatus } from "../wallet/nodeGrant";
 
 const base: AgentContext = {
@@ -95,7 +96,7 @@ describe("the store's snapshot reads NodeGrantPool.stakeOf on TOK1B", () => {
 
   it("a stakeOf read becomes the snapshot's staked figure, named node-bond", async () => {
     store.setState({ pqAddr: "0x2222222222222222222222222222222222222222" });
-    await store.readNodeBondStake(io(status("32000000000000000000000")));
+    await readNodeBondStake(store.state.pqAddr, io(status("32000000000000000000000")));
     const snap = store.snapshot();
     expect(snap.staked).toBe(32000);
     expect(snap.stakeSource).toBe("node-bond");
@@ -104,16 +105,28 @@ describe("the store's snapshot reads NodeGrantPool.stakeOf on TOK1B", () => {
 
   it("a failed or missing stakeOf read is not read yet, never zero", async () => {
     store.setState({ pqAddr: "0x2222222222222222222222222222222222222222" });
-    await store.readNodeBondStake(io(new Error("rpc down")));
+    await readNodeBondStake(store.state.pqAddr, io(new Error("rpc down")));
     expect(store.snapshot().staked).toBeNull();
-    await store.readNodeBondStake(io(status(null)));
+    await readNodeBondStake(store.state.pqAddr, io(status(null)));
     expect(store.snapshot().staked).toBeNull();
     expect(store.snapshot().membership.validatorBonded).toBe("not read yet (node bond stake, NodeGrantPool.stakeOf)");
   });
 
   it("no member account reads nothing and leaves it unread", async () => {
     store.setState({ pqAddr: "" });
-    await store.readNodeBondStake(io(status("1")));
+    await readNodeBondStake(store.state.pqAddr, io(status("1")));
     expect(store.snapshot().staked).toBeNull();
+  });
+
+  it("a stake read for one account is not shown for another", async () => {
+    await readNodeBondStake("0x2222222222222222222222222222222222222222", io(status("32000000000000000000000")));
+    expect(nodeBondStakeSalt("0x2222222222222222222222222222222222222222")).toBe(32000);
+    expect(nodeBondStakeSalt("0x3333333333333333333333333333333333333333")).toBeNull();
+    store.setState({ pqAddr: "0x3333333333333333333333333333333333333333" });
+    expect(store.snapshot().staked).toBeNull();
+  });
+
+  it("the store's public surface is unchanged: the read lives beside it, not on it", () => {
+    expect("readNodeBondStake" in store).toBe(false);
   });
 });

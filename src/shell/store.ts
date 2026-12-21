@@ -45,7 +45,8 @@ import { SignedTxExpired } from "../bridge/types";
 import { activateNodeEnrollment, type NodeEnrollment } from "./nodeEnroll";
 import { NO_MEMBER_ACCOUNT, approvePqCall, callStatusLine, callSummary, reviewView, cancelPqCall, defaultPqCallIo, loadPqCallAccount, pqCallStatus, pqRouteOf, preparePqCall, saltFromWei, saltText, toPqCallError, unconfirmedLine, type CallOrigin, type PqCallAccount, type PqCallIo, type PqCallReady } from "../wallet/pqCall";
 import { notifyWalletRefreshed } from "../wallet/walletRefreshed";
-import { defaultNodeGrantIo, nodeGrantNetwork, readNodeGrant, tok1bStakedSalt, type NodeGrantIo } from "../wallet/nodeGrant";
+import { nodeGrantNetwork } from "../wallet/nodeGrant";
+import { nodeBondStakeSalt, readNodeBondStake } from "../wallet/nodeBondStake";
 import { PQ_HOLD_LONGEST_MS, holdHere, holdInScope } from "../wallet/pqHold";
 import { recordUiError } from "./errorRing";
 import { agentEffectKey, broadcastFailure } from "./broadcastOutcome";
@@ -641,8 +642,6 @@ export class Store {
   private subs = new Set<() => void>();
   private snap: AppState;
   private cid = 0;
-  /** HERMES-TOOLS-066: the last NodeGrantPool.stakeOf(tokenId) read in SALT (TOK1B); null = not read. */
-  private nodeBondStakeSalt: number | null = null;
   private mid = 0;
   private resolvers: Record<string, (v: string) => void> = {};
   private timer: ReturnType<typeof setInterval> | null = null;
@@ -2622,7 +2621,7 @@ export class Store {
       // UI-RECONCILE-066: reads beside the balance (the TOK1B node grant) read again now.
       notifyWalletRefreshed();
       // HERMES-TOOLS-066: the agent's staked figure on TOK1B is read with the balance.
-      void this.readNodeBondStake();
+      void readNodeBondStake(this.state.pqAddr);
     } catch {
       /* honest no-op */
     }
@@ -2968,26 +2967,6 @@ export class Store {
     }
   }
 
-  /**
-   * HERMES-TOOLS-066 (lead, Core 0.6.6): read the node bond stake, NodeGrantPool.stakeOf(tokenId),
-   * for the agent's snapshot on a NodeGrantPool network (TOK1B). Data source: the node grant read
-   * (membership_node_grant_status, src/wallet/nodeGrant.ts), the same read the Wallet shows. A
-   * failed read, or no member account, leaves it unread (null), never zero. Never throws.
-   */
-  async readNodeBondStake(io?: NodeGrantIo): Promise<void> {
-    if (!nodeGrantNetwork()) return;
-    const account = this.state.pqAddr;
-    if (!account) {
-      this.nodeBondStakeSalt = null;
-      return;
-    }
-    try {
-      this.nodeBondStakeSalt = tok1bStakedSalt(await readNodeGrant(io ?? (await defaultNodeGrantIo()), account));
-    } catch {
-      this.nodeBondStakeSalt = null;
-    }
-  }
-
   snapshot() {
     const s = this.state;
     // The membership grant is locked in the member's MemberBond (about a year) and is NOT staked until
@@ -3003,7 +2982,7 @@ export class Store {
     const stakeSalt = readStakeSalt(s);
     // HERMES-TOOLS-066: on TOK1B the one staked figure is the node bond stake (NodeGrantPool.stakeOf).
     const tok1b = nodeGrantNetwork();
-    const stake = agentStake({ nodeGrantNetwork: tok1b, nodeBondStakeSalt: this.nodeBondStakeSalt, validatorStakeSalt: stakeSalt });
+    const stake = agentStake({ nodeGrantNetwork: tok1b, nodeBondStakeSalt: nodeBondStakeSalt(s.pqAddr), validatorStakeSalt: stakeSalt });
     return {
       height: s.height,
       peers: s.peers,
