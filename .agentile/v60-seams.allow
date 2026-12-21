@@ -847,6 +847,12 @@ l0-wp09r src-tauri/src/lanes/l9/pqc_seal.rs
 # build ("ai.citrate.core") and "ai.citrate.core.devnet" only under the devnet-flavor feature.
 l0-wp05z src-tauri/src/ai.rs
 l0-wp05z src-tauri/src/mcp_servers.rs
+# SETUP-BADGE-066 (Core 0.6.6, owner ask 2026-12-21): a model download waiting for the member's approval
+# pins the licence sheet at the top of Marketplace > Models and the row reads "Awaiting your approval"
+# (presentation only; L5-WP04 preflight and acceptance unchanged). L5's Models surface and sheet.
+l0-wp06n src/surfaces/Models.tsx
+l0-wp06n src/models/licenseSheet.tsx
+l0-wp06n src/models/modelsApprovalTop.test.tsx
 # RC2 wallet-provision blocker (owner 2026-12-12; lead approved the l0/l3/l4 touches as seams), no-lane seam
 # branch fix/060-device-wallet-provision: provision the device wallet at launch, S4 and the comms identity.
 pr-1704 src-tauri/src/comms.rs
