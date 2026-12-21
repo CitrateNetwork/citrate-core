@@ -507,7 +507,10 @@ fn an_unconfirmed_membership_path_is_said_plainly_and_tried_again() {
             let p = not_confirmed(kind, lapsed, e);
             assert_eq!(p.phase, phase, "{e:?}");
             assert_eq!(p.message, membership_stark::NOT_CONFIRMED);
-            assert!(!p.message.contains(e.code()), "no reason code in the sentence");
+            assert!(
+                !p.message.contains(e.code()),
+                "no reason code in the sentence"
+            );
             assert_eq!(p.detail.as_deref(), Some(e.code()));
             assert_eq!(p.next_check_secs, NOT_CONFIRMED_RETRY_SECS);
         }

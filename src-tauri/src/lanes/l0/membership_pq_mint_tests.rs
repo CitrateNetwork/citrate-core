@@ -505,3 +505,22 @@ fn the_mint_status_command_reads_the_operations_standing() {
     assert!(src.contains(&["bundler", ".standing(&h)"].concat()));
     assert!(!src.contains(&["bundler", ".receipt(&h)"].concat()));
 }
+
+/// PROVE-066: the member's own mint card says a path refusal plainly (its code only in "Details
+/// for support"), keeps other refusals' sentences, and the prepare step reads identity's path and
+/// never scans the registry's events.
+#[test]
+fn a_path_refusal_reads_plainly_on_the_mint_card() {
+    use crate::lanes::l0::membership_stark::PathError;
+    let r = prove_refusal(ProveError::NotConfirmed(PathError::StaleRoot));
+    assert_eq!(r.message, CARD_NOT_CONFIRMED);
+    assert_eq!(r.detail.as_deref(), Some("root_superseded"));
+    assert!(!r.message.contains("root_superseded"));
+    let r = prove_refusal(ProveError::Failed("the chain did not answer".into()));
+    assert_eq!(r.message, "the chain did not answer");
+    assert_eq!(r.detail, None);
+    let src = include_str!("membership_pq_mint.rs");
+    assert!(src.contains("get_json_from_authority_coded(COMMITMENT_PATH)"));
+    assert!(src.contains("hint_from_identity(got)"));
+    assert!(!src.contains("get_logs"));
+}

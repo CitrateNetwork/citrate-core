@@ -35,6 +35,10 @@ fn tmp(tag: &str) -> PathBuf {
     d
 }
 
+fn hex32(b: &[u8; 32]) -> String {
+    format!("0x{}", hex::encode(b))
+}
+
 fn contains(hay: &[u8], needle: &[u8]) -> bool {
     hay.windows(needle.len()).any(|w| w == needle)
 }
@@ -269,7 +273,11 @@ impl Chain {
             .push(MemberSeed::from_bytes(&mut [0x7f; 32]).commitment());
     }
     fn read(&self, s: &str) -> usize {
-        self.seen.borrow().iter().filter(|x| x.as_str() == s).count()
+        self.seen
+            .borrow()
+            .iter()
+            .filter(|x| x.as_str() == s)
+            .count()
     }
 }
 
@@ -280,8 +288,7 @@ fn digest_arg(data: &str) -> m::Limbs {
     assert_eq!(&args[96..128], &n32(48)[..], "a 48-byte digest");
     assert!(args[176..].iter().all(|&b| b == 0), "right-padded");
     assert_eq!(args.len(), 192, "head, length, one padded digest");
-    m::digest_from_bytes(&<[u8; 48]>::try_from(&args[128..176]).expect("48"))
-        .expect("canonical")
+    m::digest_from_bytes(&<[u8; 48]>::try_from(&args[128..176]).expect("48")).expect("canonical")
 }
 
 impl RpcTransport for Chain {
@@ -456,11 +463,10 @@ fn a_reproof_proves_with_the_token_and_nonce_message_and_builds_reprove_calldata
     let mut id = [0u8; 32];
     id[31] = 7;
     let mut stages = vec![];
-    let (calldata, proof) =
-        prove_reproof_for(&rpc, &net(), &s, &ATTESTOR, &hint, &id, &mut |st| {
-            stages.push(st)
-        })
-        .expect("re-proof made");
+    let (calldata, proof) = prove_reproof_for(&rpc, &net(), &s, &ATTESTOR, &hint, &id, &mut |st| {
+        stages.push(st)
+    })
+    .expect("re-proof made");
     assert_eq!(
         stages,
         vec![
@@ -473,7 +479,11 @@ fn a_reproof_proves_with_the_token_and_nonce_message_and_builds_reprove_calldata
     m::verify_precompile_input(&mint::precompile_input(&proof)).expect("0x0131 accepts");
     assert_eq!(&calldata[..4], &mint::reprove_selector()[..]);
     assert_eq!(&calldata[4..36], &id[..]);
-    assert_eq!(rpc.transport().read("eth_getLogs"), 0, "no scan for a re-proof");
+    assert_eq!(
+        rpc.transport().read("eth_getLogs"),
+        0,
+        "no scan for a re-proof"
+    );
     // the same member, same path: only the message differs from a mint proof's
     let (_, mint_proof) = prove_for(&rpc, &net(), &s, &ATTESTOR, &hint, &[0x11; 20], &mut |_| {})
         .expect("mint proof");
@@ -533,7 +543,11 @@ fn a_superseded_or_unposted_root_or_a_revoked_leaf_is_refused_before_proving() {
             stages.push(st)
         })
         .expect_err("refused");
-        assert_eq!(stages, vec![Stage::ReadingChain], "stopped before the tree check");
+        assert_eq!(
+            stages,
+            vec![Stage::ReadingChain],
+            "stopped before the tree check"
+        );
         assert_eq!(e.to_string(), NOT_CONFIRMED);
         match e {
             ProveError::NotConfirmed(p) => p,

@@ -140,7 +140,11 @@ fn a_good_identity_path_checks_out_against_the_chain_and_proves() {
     path::check_chain(&h, &ATTESTOR, &chain_ok(&h)).expect("the chain agrees");
     let p = mint::prove_mint(seed(12), &mp, &root, &SCOPE, &MSG, &mut |_| {}).expect("prove");
     m::verify_precompile_input(&mint::precompile_input(&p)).expect("0x0131 accepts");
-    assert_eq!(p.root(), root, "the proof is against the chain's current root");
+    assert_eq!(
+        p.root(),
+        root,
+        "the proof is against the chain's current root"
+    );
 }
 
 // ------------------------------------------------------------------------------ refusals
@@ -293,7 +297,10 @@ fn identity_answers_without_a_usable_path_are_refused_by_name() {
     // queued, revoked, and committed with the path withheld (no current verification).
     for (status, drop) in [
         ("queued", vec!["leafIndex", "root", "siblings", "pathIndex"]),
-        ("revoked", vec!["leafIndex", "root", "siblings", "pathIndex"]),
+        (
+            "revoked",
+            vec!["leafIndex", "root", "siblings", "pathIndex"],
+        ),
         ("committed", vec!["root", "siblings", "pathIndex"]),
     ] {
         let mut a = identity_answer();
@@ -316,13 +323,17 @@ fn identity_answers_without_a_usable_path_are_refused_by_name() {
     assert!(is_malformed(malformed(&|a| {
         a["siblings"].as_array_mut().expect("siblings").pop();
     })));
-    assert!(is_malformed(malformed(&|a| a["siblings"][0] = json!("0x12"))));
+    assert!(is_malformed(malformed(
+        &|a| a["siblings"][0] = json!("0x12")
+    )));
     assert!(is_malformed(malformed(&|a| a["root"] = json!("zz"))));
     assert!(is_malformed(malformed(&|a| {
         // a limb of 0xffffffff is not a KoalaBear field element
         a["siblings"][5] = json!(format!("0x{}", "ff".repeat(48)))
     })));
-    assert!(is_malformed(malformed(&|a| a["pathIndex"] = json!(1u64 << 20))));
+    assert!(is_malformed(malformed(
+        &|a| a["pathIndex"] = json!(1u64 << 20)
+    )));
     assert!(is_malformed(malformed(&|a| a["commitment"] = json!(42))));
     assert_eq!(
         PathHint::from_identity("not json").err(),
@@ -354,13 +365,12 @@ fn every_refusal_has_its_own_code_and_says_nothing_was_proved() {
     assert_eq!(codes.len(), all.len(), "codes are distinct");
     for e in &all {
         assert!(
-            e.code().bytes().all(|b| b.is_ascii_lowercase() || b == b'_'),
+            e.code()
+                .bytes()
+                .all(|b| b.is_ascii_lowercase() || b == b'_'),
             "{}",
             e.code()
         );
-        assert!(
-            e.to_string().contains("nothing was proved"),
-            "{e}"
-        );
+        assert!(e.to_string().contains("nothing was proved"), "{e}");
     }
 }

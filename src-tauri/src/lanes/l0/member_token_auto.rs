@@ -52,7 +52,7 @@ use serde_json::{json, Value};
 use super::aa_client::{AaClient, OpStanding, UreqPost};
 use super::membership_pq_mint::{binding_state, stack_net_profile, wallet_address, with_keys};
 use super::membership_standing::{read_standing, standing_path, Kyc};
-use super::membership_stark::{self, ProgressEvent, PROGRESS_EVENT};
+use super::membership_stark::{self, PathError, ProgressEvent, ProveError, PROGRESS_EVENT};
 use super::membership_stark_register::{self as register, RegistrationState, COMMITMENT_PATH};
 use super::pq_account_binding::BindState;
 use super::pq_member_account::member_account;
@@ -452,6 +452,27 @@ pub fn read_registration(body: &str) -> Registration {
     }
 }
 
+/// PROVE-066: how soon Core asks again when identity's path did not check out against the chain
+/// (a stale root clears with identity's next read, an unposted one with the attestor's post).
+pub const NOT_CONFIRMED_RETRY_SECS: u64 = 120;
+
+/// PROVE-066: identity's path did not check out against the chain. The member reads
+/// [`membership_stark::NOT_CONFIRMED`]; the reason code goes to "Details for support". Nothing was
+/// proved or sent; the next step tries again.
+pub fn not_confirmed(kind: OpKindWire, lapsed: bool, e: &PathError) -> MemberTokenProgress {
+    let phase = match (kind, lapsed) {
+        (OpKindWire::Mint, _) => Phase::WaitingForNetwork,
+        (OpKindWire::Reprove, true) => Phase::Lapsed,
+        (OpKindWire::Reprove, false) => Phase::Reproving,
+    };
+    MemberTokenProgress::new(
+        phase,
+        membership_stark::NOT_CONFIRMED,
+        NOT_CONFIRMED_RETRY_SECS,
+    )
+    .detail(e.code())
+}
+
 /// How long Core waits before looking again at a token whose registration was revoked: a
 /// re-proof cannot succeed, so Core stops trying and only looks in case support restores it.
 pub const REVOKED_RECHECK_SECS: u64 = 7 * 86_400;
@@ -751,8 +772,15 @@ fn step(app: &tauri::AppHandle) -> Result<MemberTokenProgress, String> {
         id = membership_stark::create_identity_with_app(app)?;
     }
     let commitment = id.commitment.as_deref();
-    let view = match register::status_coded(commitment, |p| auth.0.get_json_from_authority_coded(p))
-    {
+    // PROVE-066: the same answer carries identity's path for the proof below (one read).
+    let mut answer: Option<String> = None;
+    let view = match register::status_coded(commitment, |p| {
+        let got = auth.0.get_json_from_authority_coded(p);
+        if let Ok(body) = &got {
+            answer = Some(body.clone());
+        }
+        got
+    }) {
         Ok(v) => v,
         Err(r) if r.stop == Some(register::Stop::SignIn) => return Ok(signed_out()),
         Err(r) => {
@@ -790,14 +818,31 @@ fn step(app: &tauri::AppHandle) -> Result<MemberTokenProgress, String> {
                 use tauri::Emitter;
                 let _ = emitter.emit(PROGRESS_EVENT, ProgressEvent { stage });
             };
-            let (calldata, _proof) = membership_stark::prove_with_app(
-                app,
-                &rpc,
-                &net,
-                &attestor,
-                &account.address,
-                &mut on_stage,
-            )?;
+            let hint = answer
+                .ok_or_else(|| {
+                    ProveError::Failed(
+                        "internal: identity's registration answer was not kept".into(),
+                    )
+                })
+                .and_then(|body| membership_stark::hint_from_identity(Ok(body)));
+            let proved = hint.and_then(|hint| {
+                membership_stark::prove_with_app(
+                    app,
+                    &rpc,
+                    &net,
+                    &attestor,
+                    &hint,
+                    &account.address,
+                    &mut on_stage,
+                )
+            });
+            let (calldata, _proof) = match proved {
+                Ok(x) => x,
+                Err(ProveError::NotConfirmed(e)) => {
+                    return Ok(kyc_p(not_confirmed(OpKindWire::Mint, false, &e)))
+                }
+                Err(ProveError::Failed(e)) => return Err(e),
+            };
             let outcome = read_relay(auth.0.post_json_to_authority_coded(
                 RELAY_PATH,
                 &relay_body(OpKindWire::Mint, &calldata),
@@ -964,8 +1009,27 @@ fn reprove<T: RpcTransport>(
         use tauri::Emitter;
         let _ = emitter.emit(PROGRESS_EVENT, ProgressEvent { stage });
     };
-    let (calldata, _proof) =
-        membership_stark::prove_reproof_with_app(app, rpc, net, &attestor, &t.id, &mut on_stage)?;
+    // PROVE-066: the same path as the mint: identity's, checked against the chain.
+    let proved =
+        membership_stark::hint_from_identity(auth.0.get_json_from_authority_coded(COMMITMENT_PATH))
+            .and_then(|hint| {
+                membership_stark::prove_reproof_with_app(
+                    app,
+                    rpc,
+                    net,
+                    &attestor,
+                    &hint,
+                    &t.id,
+                    &mut on_stage,
+                )
+            });
+    let (calldata, _proof) = match proved {
+        Ok(x) => x,
+        Err(ProveError::NotConfirmed(e)) => {
+            return Ok(not_confirmed(OpKindWire::Reprove, lapsed, &e))
+        }
+        Err(ProveError::Failed(e)) => return Err(e),
+    };
     let outcome = read_relay(
         auth.0
             .post_json_to_authority_coded(RELAY_PATH, &relay_body(OpKindWire::Reprove, &calldata)),

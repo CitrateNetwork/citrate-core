@@ -129,7 +129,11 @@ pub struct StarkMembership {
     pub attestor_registry: String,
     /// The registry scope (credScope) membership is proved in.
     pub cred_scope: u8,
-    /// The registry's deployment block (where the event scan starts; 0 for a block-0 contract).
+    /// The registry's deployment block. PROVE-066: no longer read; the mint proves from
+    /// identity's path checked with four registry reads instead of scanning events from here.
+    /// Kept so the bundled profile and `scripts/network-profile.py` (which writes and checks it)
+    /// stay one schema; removing it from both is a separate change.
+    #[allow(dead_code)]
     pub registry_from_block: u64,
 }
 

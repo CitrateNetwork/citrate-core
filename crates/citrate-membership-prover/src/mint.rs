@@ -32,9 +32,10 @@ pub const MINT_SIGNATURE: &str = "mint(address,(bytes,bytes,bytes),address)";
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "kebab-case")]
 pub enum Stage {
-    /// Reading the attestor's tree, the contract's message and scope.
+    /// Checking the member's path (identity's hint) with the registry (PROVE-066).
     ReadingChain,
-    /// The tree was rebuilt and matches the registry.
+    /// The path leads to the attestor's current root and the registry holds the commitment, live.
+    /// (The wire name predates PROVE-066, when the whole tree was rebuilt from events.)
     TreeChecked,
     /// The proof is being made.
     Proving,
