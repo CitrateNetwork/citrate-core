@@ -278,7 +278,16 @@ describe("SetupBadge (live reads through OnboardingProgress)", () => {
     bond: BONDED,
     enrollHook: { phase: "done", text: "Your node is enrolled." },
   };
-  const DONE_STATE = { s2: "verified" as const, s3: "settled" as const, node: "validating" as const };
+  // Complete under the producer-sample rule too (UI-RECONCILE-066): this node's key is in a full
+  // 100-block sample.
+  const KEY = "0xabc0000000000000000000000000000000000000000000000000000000000001";
+  const DONE_STATE: Partial<AppState> = {
+    s2: "verified",
+    s3: "settled",
+    node: "validating",
+    validatorPubkey: KEY,
+    producers: { head: 1000, window: 100, proposers: [KEY] },
+  };
 
   function io(first: Partial<ProgressReads>): ProgressIo & { reads: number; now: Partial<ProgressReads> } {
     const o = {
