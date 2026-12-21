@@ -147,7 +147,7 @@ export function Wallet({ store, s }: SurfaceProps) {
   // NodeGrantPool.stakeOf(tokenId) from the node grant read; the r1007 ValidatorRegistry has no
   // contract there. Unknown is not zero.
   const tok1bStake = nodeGrantRows ? tok1bStakedSalt(nodeGrant) : null;
-  const stakedStr = nodeGrantRows ? (tok1bStake == null ? "—" : fmtI(tok1bStake)) : stakeRead == null ? "—" : fmtI(stakeRead);
+  const stakedStr = nodeGrantRows ? (tok1bStake == null ? UNKNOWN_GLYPH : fmtI(tok1bStake)) : stakeRead == null ? UNKNOWN_GLYPH : fmtI(stakeRead);
   // UI truth contract rules 1 and 2: the number catalog has no wSALT entry and nothing reads a
   // wSALT balance, so the tile shows the unavailable state. Unknown is not zero.
   const wsaltStr = "—";
@@ -484,13 +484,13 @@ export function Wallet({ store, s }: SurfaceProps) {
                   <div style={{ display: "flex", justifyContent: "space-between" }} data-testid="node-stake-row">
                     <span style={{ fontSize: 13, color: "var(--tx-2)" }}>Node stake · NodeGrantPool.stakeOf</span>
                     <span className="mono tabular" style={{ fontSize: 13 }}>
-                      {tok1bStake == null ? "— · not read yet" : fmtI(tok1bStake) + " SALT"}
+                      {tok1bStake == null ? `${UNKNOWN_GLYPH} · not read yet` : fmtI(tok1bStake) + " SALT"}
                     </span>
                   </div>
                   <div style={{ display: "flex", justifyContent: "space-between" }}>
                     <span style={{ fontSize: 13, color: "var(--tx-2)" }}>Node bond size</span>
                     <span className="mono tabular" style={{ fontSize: 13 }} title="NodeGrantPool.bondRequirement()">
-                      {bondSizeSalt == null ? "— · not read yet" : fmtI(bondSizeSalt) + " SALT"}
+                      {bondSizeSalt == null ? `${UNKNOWN_GLYPH} · not read yet` : fmtI(bondSizeSalt) + " SALT"}
                     </span>
                   </div>
                 </>
@@ -505,7 +505,7 @@ export function Wallet({ store, s }: SurfaceProps) {
                   <div style={{ display: "flex", justifyContent: "space-between" }}>
                     <span style={{ fontSize: 13, color: "var(--tx-2)" }}>Validator minimum</span>
                     <span className="mono tabular" style={{ fontSize: 13 }} title="ValidatorRegistry.minStake()">
-                      {minStake == null ? "— · reading minStake" : fmtI(minStake) + " SALT"}
+                      {minStake == null ? `${UNKNOWN_GLYPH} · reading minStake` : fmtI(minStake) + " SALT"}
                     </span>
                   </div>
                 </>

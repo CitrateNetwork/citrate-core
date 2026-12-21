@@ -25,6 +25,7 @@ import { SetupRailCard } from "../setup/SetupRailCard";
 import { OnboardingProgress } from "../onboarding/OnboardingProgress";
 import { nodeGrantNetwork, tok1bStakedSalt } from "../wallet/nodeGrant";
 import { useNodeGrant } from "../wallet/NodeGrantRow";
+import { UNKNOWN_GLYPH } from "../fl/primitives";
 
 /** 0.5.4: the right column's width, open and collapsed to its toggle strip. */
 export const RAIL_WIDTH = 316;
@@ -170,7 +171,7 @@ export function Dashboard({ store, s }: { store: Store; s: AppState }) {
     nodeGrantRows
       ? {
           label: "Staked",
-          value: tok1bStake == null ? "—" : fmtI(tok1bStake),
+          value: tok1bStake == null ? UNKNOWN_GLYPH : fmtI(tok1bStake),
           sub: tok1bStake == null ? "not read yet · NodeGrantPool.stakeOf" : "SALT · NodeGrantPool.stakeOf",
           color: "var(--tx-1)",
           tip: "NodeGrantPool.stakeOf(member token): the node bond's stake (granted plus your own) while the bond is active.",
@@ -178,7 +179,7 @@ export function Dashboard({ store, s }: { store: Store; s: AppState }) {
         }
       : {
           label: "Staked",
-          value: stakeRead == null ? "—" : stakeRead > 0 ? fmtI(stakeRead) : bondLockedNotStaked ? fmtI(stakeRead) : "—",
+          value: stakeRead == null ? UNKNOWN_GLYPH : stakeRead > 0 ? fmtI(stakeRead) : bondLockedNotStaked ? fmtI(stakeRead) : UNKNOWN_GLYPH,
           sub: stakeRead == null ? (stakeUnread ? "not read yet on this network" : STAKE_NOT_READ) : stakeRead > 0 ? "SALT · stakeOf" : validatorStateText,
           color: "var(--tx-1)",
           tip: "ValidatorRegistry.stakeOf(pubkey): the only staked figure. A grant in a locked bond is not validator stake.",
