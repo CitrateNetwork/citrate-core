@@ -266,7 +266,10 @@ pub fn ensure_proposer_key(data_dir: &std::path::Path) -> Result<bool, String> {
     match linked {
         Ok(()) => Ok(true),
         Err(_) if path.exists() => Ok(false),
-        Err(e) => Err(format!("Core could not create this node's producer key ({})", e.kind())),
+        Err(e) => Err(format!(
+            "Core could not create this node's producer key ({})",
+            e.kind()
+        )),
     }
 }
 
