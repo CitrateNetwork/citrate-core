@@ -2445,7 +2445,11 @@ fn ui_reconcile_066_the_gate_makes_a_missing_producer_key() {
     use crate::mining_gate::MiningHold;
     let (_mgr, _fake, data) = stub_manager("gate-key");
     let key = data.join("proposer.key");
-    let _ = std::fs::remove_file(&key);
+    // A node that never started on this device has no data dir: Core does not invent one.
+    assert!(!make_key_if_missing(&data, &Err(MiningHold::NotEnrolled(EnrollState::NodeKeyMissing))));
+    assert!(!data.exists(), "no data dir created");
+    // The node has started once (its data dir exists) but holds no producer key.
+    std::fs::create_dir_all(&data).expect("node data dir");
     assert!(!make_key_if_missing(&data, &Err(MiningHold::NotEnrolled(EnrollState::RegisterNode))));
     assert!(!key.exists(), "only the missing-key hold makes a key");
     assert!(!make_key_if_missing(&data, &Ok(())));
