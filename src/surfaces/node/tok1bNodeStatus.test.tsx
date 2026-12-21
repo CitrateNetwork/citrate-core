@@ -61,11 +61,21 @@ describe("UI-RECONCILE-066: Node › Status on TOK1B", () => {
     expect(rowOf(html, "validator-word")).toContain("Not enrolled");
     expect(html).toContain("Ready to enroll this node.");
     expect(rowOf(html, "producing-blocks")).toBe("— · not enrolled");
+    // No r1007 validator wording anywhere on the page: not the side card, not the page notes.
     expect(html).not.toContain("Not a validator");
     expect(html).not.toContain("not a registered validator");
+    expect(html).not.toContain("Validator active");
+    expect(html).not.toContain("activate-gate");
     // The stake row agrees with the Wallet: NodeGrantPool.stakeOf, not ValidatorRegistry.stakeOf.
     expect(rowOf(html, "your-stake")).toBe("200 SALT");
     expect(html).toContain("NodeGrantPool.stakeOf");
+  });
+
+  it("the side card offers the next enrollment step, the same action as the setup card", () => {
+    memberChainSlice.set({ enroll: { status: { ...enroll("bind-keys"), step: "bindKeys" }, at: 1 } });
+    expect(renderStatus(stub, at())).toContain('data-testid="enroll-continue"');
+    memberChainSlice.set({ enroll: { status: enroll("node-key-missing"), at: 1 } });
+    expect(renderStatus(stub, at())).not.toContain('data-testid="enroll-continue"');
   });
 
   it("Enrolled, waiting to produce: enrolled but not in the producer sample", () => {
