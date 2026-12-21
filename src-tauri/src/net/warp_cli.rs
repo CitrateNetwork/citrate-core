@@ -123,13 +123,14 @@ pub(crate) fn probe(cli: Option<&Path>, timeout: Duration) -> WarpClient {
     let Some(cli) = cli else {
         return WarpClient::NotInstalled;
     };
-    let Ok(mut child) = Command::new(cli)
+    let mut command = Command::new(cli);
+    command
         .args(STATUS_ARGS)
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .spawn()
-    else {
+        .stderr(Stdio::piped());
+    crate::subprocess::no_console_window(&mut command);
+    let Ok(mut child) = command.spawn() else {
         return WarpClient::Unknown;
     };
     // Each pipe is read on its own thread, which sends what it read once the pipe closes. The probe
