@@ -45,13 +45,14 @@ import { SignedTxExpired } from "../bridge/types";
 import { activateNodeEnrollment, type NodeEnrollment } from "./nodeEnroll";
 import { NO_MEMBER_ACCOUNT, approvePqCall, callStatusLine, callSummary, reviewView, cancelPqCall, defaultPqCallIo, loadPqCallAccount, pqCallStatus, pqRouteOf, preparePqCall, saltFromWei, saltText, toPqCallError, unconfirmedLine, type CallOrigin, type PqCallAccount, type PqCallIo, type PqCallReady } from "../wallet/pqCall";
 import { notifyWalletRefreshed } from "../wallet/walletRefreshed";
+import { defaultNodeGrantIo, nodeGrantNetwork, readNodeGrant, tok1bStakedSalt, type NodeGrantIo } from "../wallet/nodeGrant";
 import { PQ_HOLD_LONGEST_MS, holdHere, holdInScope } from "../wallet/pqHold";
 import { recordUiError } from "./errorRing";
 import { agentEffectKey, broadcastFailure } from "./broadcastOutcome";
 import { neverHeldMembership, newClaimSession, walletLinked } from "./actions/l3/membership";
 export { broadcastFailure };
 import { NODE_LOG_TEMPLATES } from "../data/seed";
-import { createDemoProvider, createSidecarDownProvider, createLocalStoppedProvider, ASK_FIRST_NO_LOCAL_LABEL, LOCAL_ONLY_LABEL, ChatProvider, ToolCall, ToolCallMeta, AGENT_TOOLS, TurnStopped } from "../agent/harness";
+import { createDemoProvider, createSidecarDownProvider, createLocalStoppedProvider, ASK_FIRST_NO_LOCAL_LABEL, LOCAL_ONLY_LABEL, ChatProvider, ToolCall, ToolCallMeta, AGENT_TOOLS, TurnStopped, agentStake } from "../agent/harness";
 import { createSidecarProvider, localSessionStore } from "../agent/sidecarProvider";
 import { annotatedAgentTools } from "../agent/toolAnnotations";
 import { type EverydayInvoke } from "../agent/everydayTools";
@@ -640,6 +641,8 @@ export class Store {
   private subs = new Set<() => void>();
   private snap: AppState;
   private cid = 0;
+  /** HERMES-TOOLS-066: the last NodeGrantPool.stakeOf(tokenId) read in SALT (TOK1B); null = not read. */
+  private nodeBondStakeSalt: number | null = null;
   private mid = 0;
   private resolvers: Record<string, (v: string) => void> = {};
   private timer: ReturnType<typeof setInterval> | null = null;
@@ -2618,6 +2621,8 @@ export class Store {
       this.markNetRead("balances");
       // UI-RECONCILE-066: reads beside the balance (the TOK1B node grant) read again now.
       notifyWalletRefreshed();
+      // HERMES-TOOLS-066: the agent's staked figure on TOK1B is read with the balance.
+      void this.readNodeBondStake();
     } catch {
       /* honest no-op */
     }
@@ -2963,6 +2968,26 @@ export class Store {
     }
   }
 
+  /**
+   * HERMES-TOOLS-066 (lead, Core 0.6.6): read the node bond stake, NodeGrantPool.stakeOf(tokenId),
+   * for the agent's snapshot on a NodeGrantPool network (TOK1B). Data source: the node grant read
+   * (membership_node_grant_status, src/wallet/nodeGrant.ts), the same read the Wallet shows. A
+   * failed read, or no member account, leaves it unread (null), never zero. Never throws.
+   */
+  async readNodeBondStake(io?: NodeGrantIo): Promise<void> {
+    if (!nodeGrantNetwork()) return;
+    const account = this.state.pqAddr;
+    if (!account) {
+      this.nodeBondStakeSalt = null;
+      return;
+    }
+    try {
+      this.nodeBondStakeSalt = tok1bStakedSalt(await readNodeGrant(io ?? (await defaultNodeGrantIo()), account));
+    } catch {
+      this.nodeBondStakeSalt = null;
+    }
+  }
+
   snapshot() {
     const s = this.state;
     // The membership grant is locked in the member's MemberBond (about a year) and is NOT staked until
@@ -2976,13 +3001,17 @@ export class Store {
     const grantSalt = principalSalt ?? (s.hasGrant ? saltFromStakeWei(s.s5StakeWei) : null);
     // The stake only from a stakeOf read this session (unknown is not zero).
     const stakeSalt = readStakeSalt(s);
+    // HERMES-TOOLS-066: on TOK1B the one staked figure is the node bond stake (NodeGrantPool.stakeOf).
+    const tok1b = nodeGrantNetwork();
+    const stake = agentStake({ nodeGrantNetwork: tok1b, nodeBondStakeSalt: this.nodeBondStakeSalt, validatorStakeSalt: stakeSalt });
     return {
       height: s.height,
       peers: s.peers,
       nodeState: nodeLabelLocal(s.node),
       // C1-V V7: the ONE "staked" figure is ValidatorRegistry.stakeOf (UI truth contract §2). The
       // locked grant is reported separately under `membership`; self-stake is not validator stake.
-      staked: stakeSalt,
+      staked: stake.staked,
+      stakeSource: stake.stakeSource,
       grantSalt,
       liquid: s.liquid,
       // C1-V V8: validator rewards from rewardsOf only; null = not a validator / not read.
@@ -3001,9 +3030,15 @@ export class Store {
         grantLockedSalt, // the recoverable grant, locked (e.g. 32000)
         bondStatus: s.s5BondStatus || (s.hasGrant ? "granted" : "none"), // e.g. "Bond locked · not staked · until block N"
         // ValidatorRegistry.stakeOf, or null with "not read yet" before the read (never a default 0).
-        validatorBondedSalt: stakeSalt,
-        validatorBonded: stakeSalt == null ? "not read yet (ValidatorRegistry.stakeOf)" : "ValidatorRegistry.stakeOf",
-        locked: stakeSalt == null || grantSalt == null ? null : grantSalt > 0 && stakeSalt < grantSalt,
+        validatorBondedSalt: stake.staked,
+        validatorBonded: tok1b
+          ? stake.staked == null
+            ? "not read yet (node bond stake, NodeGrantPool.stakeOf)"
+            : "node bond stake, NodeGrantPool.stakeOf"
+          : stakeSalt == null
+            ? "not read yet (ValidatorRegistry.stakeOf)"
+            : "ValidatorRegistry.stakeOf",
+        locked: stake.staked == null || grantSalt == null ? null : grantSalt > 0 && stake.staked < grantSalt,
         // C1-V V5: the one grant-custody explanation (UI truth contract §5.4), same as every surface.
         note:
           grantExplanation({ amountSalt: grantLockedSalt > 0 ? grantLockedSalt.toLocaleString("en-US") : null, unlockBlock: s.s5UnlockBlock, staked: s.bondedStake > 0, granted: s.hasGrant, activated: s.bondActivated }) +
