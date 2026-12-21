@@ -750,8 +750,9 @@ pub async fn membership_pq_mint_submit(
         let m = take(&ceremony_id)?;
         let wallet_sig = hex::decode(sig_hex.trim_start_matches("0x"))
             .map_err(|_| "the wallet signature is not hex; nothing was sent".to_string())?;
-        let key = with_keys(&app, |s| s.open())?
-            .ok_or_else(|| "this device's member account key is gone; nothing was sent".to_string())?;
+        let key = with_keys(&app, |s| s.open())?.ok_or_else(|| {
+            "this device's member account key is gone; nothing was sent".to_string()
+        })?;
         let mut op = m.op;
         op.signature = complete_signature(&key, &m.account, &m.hash, &wallet_sig)?;
         drop(key);
