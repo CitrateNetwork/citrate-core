@@ -14,6 +14,10 @@
 // =====================================================================
 import type { EnrollStatus } from "../../shell/nodeEnroll";
 import { producerShortfall, producerWindowLabel, producingWord, type ProducerSample } from "../../shell/chainTruth";
+import { UNKNOWN_GLYPH } from "../../fl/primitives";
+
+/** The unknown glyph, then why: the glyph by name (the copy lint refuses a literal one in new copy). */
+const dash = (why: string) => `${UNKNOWN_GLYPH} · ${why}`;
 
 export type Tok1bProducerWord = "Not enrolled" | "Enrolled, waiting to produce" | "Producing blocks";
 
@@ -34,9 +38,9 @@ const unknown = (text: string) => ({ text, known: false, window: null });
  * the node's proposer key the store read.
  */
 export function tok1bProducer(enroll: EnrollStatus | null, sample: ProducerSample | null, nodeKey: string | null, sampleError: string | null): Tok1bProducer {
-  if (!enroll) return { word: null, detail: "— · enrollment not read yet", producing: unknown("— · enrollment not read yet") };
-  if (enroll.state === "not-this-network") return { word: null, detail: enroll.sentence, producing: unknown("— · " + enroll.sentence) };
-  if (enroll.state !== "enrolled") return { word: "Not enrolled", detail: enroll.sentence, producing: unknown("— · not enrolled") };
+  if (!enroll) return { word: null, detail: dash("enrollment not read yet"), producing: unknown(dash("enrollment not read yet")) };
+  if (enroll.state === "not-this-network") return { word: null, detail: enroll.sentence, producing: unknown(dash(enroll.sentence)) };
+  if (enroll.state !== "enrolled") return { word: "Not enrolled", detail: enroll.sentence, producing: unknown(dash("not enrolled")) };
   const key = enroll.edKey ?? nodeKey;
   const seen = producingWord(sample, key);
   if (seen === "Producing blocks" && sample) {
@@ -45,10 +49,10 @@ export function tok1bProducer(enroll: EnrollStatus | null, sample: ProducerSampl
   const waiting = (p: Tok1bProducer["producing"]): Tok1bProducer => ({ word: "Enrolled, waiting to produce", detail: enroll.sentence, producing: p });
   if (seen && sample) return waiting({ text: seen, known: true, window: producerWindowLabel(sample) });
   const short = sample ? producerShortfall(sample) : null;
-  if (short) return waiting(unknown("— · producer sample incomplete: " + short));
-  if (sampleError) return waiting(unknown("— · producer sample unavailable: " + sampleError));
-  if (!key) return waiting(unknown("— · producer key not read yet"));
-  return waiting(unknown("— · not sampled yet"));
+  if (short) return waiting(unknown(dash("producer sample incomplete: " + short)));
+  if (sampleError) return waiting(unknown(dash("producer sample unavailable: " + sampleError)));
+  if (!key) return waiting(unknown(dash("producer key not read yet")));
+  return waiting(unknown(dash("not sampled yet")));
 }
 
 /** The page sentence: the node word, then the producer state ("Synced, not enrolled"). */

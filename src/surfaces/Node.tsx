@@ -39,6 +39,7 @@ import { nodeGrantNetwork, tok1bStakedSalt } from "../wallet/nodeGrant";
 import { memberChainSlice } from "../wallet/memberChain";
 import { nodeEnrollment } from "../shell/nodeEnroll";
 import { tok1bProducer, tok1bSentence } from "./node/tok1bProducer";
+import { UNKNOWN_GLYPH } from "../fl/primitives";
 import { NodeGrantNote, useNodeGrant } from "../wallet/NodeGrantRow";
 import { activateValidatorLabel } from "../onboarding/activateValidator";
 import { ActivationTxPanel, hasActivationTxStatus } from "../onboarding/ActivationTxPanel";
@@ -385,7 +386,7 @@ export function NodeStatusView({ store, s, publicHead, publicHeadAgeMs, publicHe
             <Row
               k="Your stake"
               testid="your-stake"
-              v={tokStake == null ? "— · not read yet" : fmtI(tokStake) + " SALT"}
+              v={tokStake == null ? `${UNKNOWN_GLYPH} · not read yet` : fmtI(tokStake) + " SALT"}
               vColor={tokStake != null && tokStake > 0 ? undefined : "var(--tx-3)"}
               src="NodeGrantPool.stakeOf(member token): the node bond's stake (granted plus your own) while the bond is active, the same figure as the Wallet"
             />
