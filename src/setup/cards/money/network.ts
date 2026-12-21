@@ -34,3 +34,12 @@ export function bondGrantOnNetwork(addresses: AddressBook = BUILD_BOOK): boolean
 export function activationOnNetwork(addresses: AddressBook = BUILD_BOOK): boolean {
   return pinned(addresses.MembershipStakeVault) && pinned(addresses.ValidatorRegistry);
 }
+
+/**
+ * UI-RECONCILE-066: a TOK1B network: the member token contract (MemberSBTv2) and no r1007
+ * MembershipStakeVault. There the bond is the node grant (NodeGrantPool) and the producer path is
+ * enrollment in ValidatorRegistryV2, and the two money cards read those.
+ */
+export function tok1bOnNetwork(addresses: AddressBook = BUILD_BOOK): boolean {
+  return pinned(addresses.MemberSBTv2) && !pinned(addresses.MembershipStakeVault);
+}

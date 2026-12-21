@@ -1281,6 +1281,19 @@ l0-wp06h src/onboarding/onboardingSteps.ts
 l0-wp06h src/onboarding/onboardingSteps.test.ts
 l0-wp06h src/surfaces/Dashboard.tsx
 
+# L0-WP06i (UI-RECONCILE-066, 0.6.6): Core creates the TOK1B producer key itself, and the setup
+# surfaces read the producer state. The onboarding list says "Producing blocks" only for an
+# enrolled node seen in the producer sample (L3 files); on TOK1B the bond-grant and activate cards
+# read the node grant and node_enroll_status (slice l0.memberChain) instead of r1007 reads (L3).
+l0-wp06i src/onboarding/onboardingSteps.ts
+l0-wp06i src/onboarding/onboardingSteps.test.ts
+l0-wp06i src/onboarding/OnboardingProgress.tsx
+l0-wp06i src/onboarding/OnboardingProgress.test.tsx
+l0-wp06i src/setup/cards/money/account.ts
+l0-wp06i src/setup/cards/money/validator.ts
+l0-wp06i src/setup/cards/money/network.ts
+l0-wp06i src/setup/cards/money/money.test.ts
+
 # pr-1982 (WP-064-4, 0.6.4 live, branch with no lane): acceptance pins move to the live 0.6.4
 # ("to" = 0.6.4, "from" = 0.6.3, sigs/v0.6.4/ = the live feed's updater signatures).
 # No app code, test, or workflow change.

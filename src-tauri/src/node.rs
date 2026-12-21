@@ -1010,6 +1010,11 @@ impl NodeManager {
             crate::mining_gate::now_secs(),
         );
         let verdict = crate::mining_gate::evaluate(&ev);
+        // UI-RECONCILE-066: held only for want of a producer key (the member token is live): Core
+        // creates it in the node's format and the next read sees it (not cached).
+        if make_key_if_missing(&self.data_dir, &verdict) {
+            return verdict;
+        }
         *guard = Some((verdict.clone(), std::time::Instant::now()));
         verdict
     }
@@ -1977,6 +1982,23 @@ pub async fn node_start(
         state.0.set_coinbase(cb);
     }
     state.0.start().map_err(|e| e.to_string())
+}
+
+/// UI-RECONCILE-066: when the gate holds only because this node has no producer key (TOK1B, a live
+/// member token), create it in the node's data dir ([`crate::lanes::l0::node_enroll::ensure_proposer_key`]:
+/// the node's own format, never overwritten). True when a key was created. The node is never
+/// started with a coinbase and no `--mine` for this: at citrate-chain bcffc385 a coinbase alone
+/// makes `proposer.key` the checkpoint vote signer too (`node/src/main.rs`, `finality_driver::spawn`).
+pub(crate) fn make_key_if_missing(
+    data_dir: &std::path::Path,
+    verdict: &std::result::Result<(), MiningHold>,
+) -> bool {
+    matches!(
+        verdict,
+        Err(MiningHold::NotEnrolled(
+            crate::lanes::l0::node_enroll::EnrollState::NodeKeyMissing
+        ))
+    ) && crate::lanes::l0::node_enroll::ensure_proposer_key(data_dir) == Ok(true)
 }
 
 /// W1.5: the coinbase to mine to, when the vault is unlocked; `None` starts a plain follower.
