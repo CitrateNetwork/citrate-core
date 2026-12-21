@@ -11,7 +11,7 @@
 //                    grantStatus); unread after a network switch (`netUnread` has "grant").
 //                    On a TOK1B network (UI-RECONCILE-066, ./network.ts tok1bOnNetwork) the card is
 //                    the node bond: the last `membership_node_grant_status` answer (NodeGrantPool
-//                    bondOf of the member token), slice l0.memberChain. On a book with neither
+//                    bondOf of the membership), slice l0.memberChain. On a book with neither
 //                    (L3-WP06b) the card reads nothing and says the network has no such grant
 // Actions: Settings › Billing (the guarded checkout already there), or store.onS2Start plus the
 // entitlement poll, the same calls the membership banner's "Verify identity" makes.
@@ -95,7 +95,7 @@ const grant = at(GRANT_SOURCE);
 export const NO_GRANT_SOURCE = `${BOOK_SOURCE} (it lists no MembershipStakeVault)`;
 export const NO_GRANT_DETAIL = "This network has no membership bond grant, so there is nothing to read here.";
 
-export const NODE_BOND_SOURCE = "the node bond on chain 40204 (NodeGrantPool bondOf of your member token, membership_node_grant_status)";
+export const NODE_BOND_SOURCE = "the node bond on chain 40204 (NodeGrantPool bondOf of your membership, membership_node_grant_status)";
 const nodeBond = at(NODE_BOND_SOURCE);
 
 /**

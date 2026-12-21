@@ -36,7 +36,7 @@ export function activationOnNetwork(addresses: AddressBook = BUILD_BOOK): boolea
 }
 
 /**
- * UI-RECONCILE-066: a TOK1B network: the member token contract (MemberSBTv2) and no r1007
+ * UI-RECONCILE-066: a TOK1B network: the membership contract (MemberSBTv2) and no r1007
  * MembershipStakeVault. There the bond is the node grant (NodeGrantPool) and the producer path is
  * enrollment in ValidatorRegistryV2, and the two money cards read those.
  */

@@ -202,8 +202,8 @@ describe("UI-RECONCILE-066: TOK1B bond and enrollment cards", () => {
     step: state === "register-node" ? "registerNode" : state === "bind-keys" ? "bindKeys" : null,
     holder: "0x" + "85".repeat(20),
     tokenId: "0x01",
-    edKey: null,
-    nodeId: null,
+    edKey: "0x" + "33".repeat(32),
+    nodeId: "0x" + "44".repeat(32),
     verifierDeployed: true,
   });
   const chain = (c: Partial<MemberChainState>) => ({

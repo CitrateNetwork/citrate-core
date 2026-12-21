@@ -18,7 +18,7 @@ import { walletLinked } from "../../../shell/actions/l3/membership";
 import type { CardProgress, SetupCardDef } from "../../types";
 import { BOOK_SOURCE, BUILD_BOOK, activationOnNetwork, tok1bOnNetwork, type AddressBook } from "./network";
 import { memberChainOf } from "../../../wallet/memberChain";
-import { nodeEnrollment, type EnrollState } from "../../../shell/nodeEnroll";
+import { nodeEnrollment, type EnrollStatus } from "../../../shell/nodeEnroll";
 
 export const VALIDATOR_SOURCE = "MembershipStakeVault, MemberBond and ValidatorRegistry reads on chain 40204";
 
@@ -30,18 +30,19 @@ export const NO_ACTIVATION_DETAIL = "Validator activation is not available on th
 
 export const ENROLL_SOURCE = "MemberSBTv2 and ValidatorRegistryV2 reads on chain 40204 and this node's producer key (node_enroll_status)";
 
-const ENROLL_CARD_STATUS: Record<EnrollState, CardProgress["status"]> = {
-  enrolled: "done",
-  "register-node": "todo",
-  "bind-keys": "todo",
-  "node-key-missing": "running",
-  "network-not-open": "running",
-  "no-member-token": "blocked",
-  "token-not-live": "blocked",
-  "node-of-another-token": "blocked",
-  "keys-on-another-node": "blocked",
-  "not-this-network": "unavailable",
-};
+/**
+ * The card status for an enrollment state: done once enrolled, todo when an approval is next (Core
+ * names the step), running while Core or the network is still preparing, unavailable off TOK1B,
+ * and blocked for every state the member cannot clear from this card (no live membership yet, or
+ * the node or keys belong to another membership). Core's sentence says which.
+ */
+function enrollCardStatus(e: EnrollStatus): CardProgress["status"] {
+  if (e.state === "enrolled") return "done";
+  if (e.step) return "todo";
+  if (e.state === "node-key-missing" || e.state === "network-not-open") return "running";
+  if (e.state === "not-this-network") return "unavailable";
+  return "blocked";
+}
 
 /** UI-RECONCILE-066: the TOK1B card, producer enrollment from node_enroll_status. */
 function makeEnrollNodeCard(): SetupCardDef {
@@ -58,7 +59,7 @@ function makeEnrollNodeCard(): SetupCardDef {
     progress: ({ slices }) => {
       const e = memberChainOf(slices).enroll;
       if (!e) return { status: "unavailable", detail: "Your node's enrollment has not been read yet.", source: ENROLL_SOURCE, pct: null };
-      const status = ENROLL_CARD_STATUS[e.status.state] ?? "unavailable";
+      const status = enrollCardStatus(e.status);
       return { status, detail: e.status.sentence, source: ENROLL_SOURCE, pct: null };
     },
     action: {
