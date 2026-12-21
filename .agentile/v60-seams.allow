@@ -1273,3 +1273,12 @@ pr-1960 src/onboarding/onboardingSteps.ts
 # pr-1969 (CORE-ONBOARD-064, branch with no lane): producer-enrollment hook registration (#1956 driver).
 pr-1969 src/onboarding/laneHooks.ts
 pr-1969 src/onboarding/laneHooks.test.ts
+
+# pr-1982 (WP-064-4, 0.6.4 live, branch with no lane): acceptance pins move to the live 0.6.4
+# ("to" = 0.6.4, "from" = 0.6.3, sigs/v0.6.4/ = the live feed's updater signatures).
+# No app code, test, or workflow change.
+pr-1982 scripts/ci/linux-native-acceptance/pins.txt
+pr-1982 scripts/ci/linux-native-acceptance/sigs/v0.6.4/Citrate-Core-linux-aarch64.AppImage.minisig
+pr-1982 scripts/ci/linux-native-acceptance/sigs/v0.6.4/Citrate-Core-linux-aarch64.deb.minisig
+pr-1982 scripts/ci/linux-native-acceptance/sigs/v0.6.4/Citrate-Core-linux-x86_64.AppImage.minisig
+pr-1982 scripts/ci/linux-native-acceptance/sigs/v0.6.4/Citrate-Core-linux-x86_64.deb.minisig
