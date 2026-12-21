@@ -49,6 +49,7 @@ function facts(over: Partial<ProgressFacts> = {}): ProgressFacts {
     enrollHook: null,
     node: "synced",
     miningHold: null,
+    producing: null,
     ...over,
   };
 }
@@ -252,17 +253,46 @@ describe("producing", () => {
     expect(st.text).toContain("no wallet address yet");
   });
 
-  it("validating with no hold is done, and every step done is complete", () => {
+  it("an enrolled node seen producing with no hold is done, and every step done is complete", () => {
     const f = facts({
       s2: "verified",
       s3: "settled",
       standing: standing("verified", true),
       enrollHook: { phase: "done", text: "Your node is enrolled." },
       bond: BONDED,
-      node: "validating",
+      node: "synced",
+      producing: true,
     });
     expect(onboardingSteps(f).map((s) => s.state)).toEqual(["done", "done", "done", "done", "done", "done", "done"]);
     expect(onboardingComplete(onboardingSteps(f))).toBe(true);
+  });
+
+  it("UI-RECONCILE-066: 'Producing blocks' is said only for an enrolled node seen producing", () => {
+    const ready = {
+      s2: "verified" as const,
+      s3: "settled" as const,
+      standing: standing("verified", true),
+      bond: BONDED,
+    };
+    // The r1007 activation word ("validating") is not producer evidence on TOK1B.
+    for (const f of [
+      facts({ ...ready, node: "validating", enrollHook: { phase: "running", text: "Not producing yet." } }),
+      facts({ ...ready, node: "validating", enrollHook: { phase: "done", text: "Your node is enrolled." }, producing: null }),
+      facts({ ...ready, node: "synced", enrollHook: { phase: "done", text: "Your node is enrolled." }, producing: false }),
+      facts({ ...ready, node: "synced", enrollHook: { phase: "running", text: "Not producing yet." }, producing: true }),
+      facts({ ...ready, node: "synced", enrollHook: { phase: "done", text: "Your node is enrolled." }, producing: true, miningHold: "Held." }),
+    ]) {
+      const st = at(f, "producing");
+      expect(st.state).not.toBe("done");
+      expect(st.title).toBe("Block production");
+      expect(st.text).not.toContain("is producing blocks");
+      expect(onboardingComplete(onboardingSteps(f))).toBe(false);
+    }
+    const seen = at(facts({ ...ready, enrollHook: { phase: "done", text: "Your node is enrolled." }, producing: true }), "producing");
+    expect(seen).toMatchObject({ state: "done", title: "Producing blocks" });
+    // Enrolled but not seen in the producer sample: says so, from the sample.
+    const notSeen = at(facts({ ...ready, enrollHook: { phase: "done", text: "Your node is enrolled." }, producing: false }), "producing");
+    expect(notSeen.text).toContain("not seen producing");
   });
 
   it("no member copy has an em-dash", () => {

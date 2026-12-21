@@ -458,3 +458,78 @@ fn key_output_must_start_on_its_own_line() {
     // No object on its own line: refused.
     assert!(check_pq_keygen("{\"schema\": 1}", &keys, expect).is_err());
 }
+
+// ------------------------------------------------------------------ the producer key (UI-RECONCILE-066)
+
+fn key_dir(tag: &str) -> std::path::PathBuf {
+    let nanos = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_nanos())
+        .unwrap_or(0);
+    let d = std::env::temp_dir().join(format!("ui066-key-{tag}-{}-{nanos}", std::process::id()));
+    std::fs::create_dir_all(&d).expect("dir");
+    d
+}
+
+/// UI-RECONCILE-066: on TOK1B the node mints `proposer.key` only when started with a valid
+/// coinbase (citrate-chain bcffc385 node/src/main.rs, `load_or_generate_proposer_key`), and the app
+/// passes `--coinbase` only with `--mine`, which the mining gate allows only once enrolled, which
+/// needs the key: a loop. Core breaks it by creating the key itself, in the format the node loads
+/// (a 32-byte ed25519 seed, 0600, never overwritten), once the member token is live.
+#[test]
+fn ui_reconcile_066_core_creates_the_producer_key_once_in_the_nodes_format() {
+    let d = key_dir("create");
+    assert_eq!(ensure_proposer_key(&d), Ok(true), "created");
+    let bytes = std::fs::read(d.join(PROPOSER_KEY_FILE)).expect("file");
+    assert_eq!(bytes.len(), 32, "a 32-byte seed, as the node's loader requires");
+    assert_ne!(bytes, vec![0u8; 32], "random, not zero");
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let mode = std::fs::metadata(d.join(PROPOSER_KEY_FILE)).expect("meta").permissions().mode() & 0o777;
+        assert_eq!(mode, 0o600, "owner read/write only, as the node writes it");
+    }
+    // The node and Core read the same key from it.
+    let k1 = node_key(&d).expect("key reads");
+    assert_eq!(k1, crate::validator::proposer_pubkey_from_seed(&bytes.clone().try_into().expect("32")));
+    // Never overwritten: a second call keeps the first key.
+    assert_eq!(ensure_proposer_key(&d), Ok(false), "kept");
+    assert_eq!(std::fs::read(d.join(PROPOSER_KEY_FILE)).expect("file"), bytes);
+    // No temporary file is left beside it.
+    let left: Vec<_> = std::fs::read_dir(&d).expect("ls").filter_map(|e| e.ok()).map(|e| e.file_name()).collect();
+    assert_eq!(left, vec![std::ffi::OsString::from(PROPOSER_KEY_FILE)], "{left:?}");
+    let _ = std::fs::remove_dir_all(&d);
+}
+
+#[test]
+fn ui_reconcile_066_a_key_the_node_made_is_kept_and_a_missing_data_dir_is_said() {
+    let d = key_dir("kept");
+    std::fs::write(d.join(PROPOSER_KEY_FILE), [9u8; 32]).expect("node's key");
+    assert_eq!(ensure_proposer_key(&d), Ok(false));
+    assert_eq!(std::fs::read(d.join(PROPOSER_KEY_FILE)).expect("file"), vec![9u8; 32]);
+    let _ = std::fs::remove_dir_all(&d);
+    let gone = d.join("never-started");
+    let e = ensure_proposer_key(&gone).expect_err("no data dir");
+    assert!(e.contains("node"), "{e}");
+    assert!(!gone.exists(), "Core does not invent the node's data dir");
+}
+
+/// The status read creates the key exactly when it is the missing piece (the token is live), and
+/// the sentence no longer tells the member to wait for a "first start" that never comes.
+#[test]
+fn ui_reconcile_066_the_key_is_made_when_the_token_is_live_and_the_sentence_is_honest() {
+    assert!(key_needed(&standing(), None), "a live token and no key: make it");
+    assert!(!key_needed(&standing(), Some(&K)), "a key already");
+    let s = Standing { token_id: None, ..standing() };
+    assert!(!key_needed(&s, None), "no token: no key yet");
+    let s = Standing { token_live: false, ..standing() };
+    assert!(!key_needed(&s, None), "a lapsed token: no key yet");
+    let said = EnrollState::NodeKeyMissing.sentence();
+    assert!(!said.contains("first start"), "{said}");
+    assert!(!said.contains("Leave it running"), "{said}");
+    assert!(said.contains("producer key"), "{said}");
+    let src = include_str!("node_enroll.rs");
+    let body = &src[src.find("fn status_for(").expect("status_for")..];
+    let body = &body[..body.find("\n}\n").expect("end")];
+    assert!(body.contains("key_needed(") && body.contains("ensure_proposer_key("), "status_for makes the missing key");
+}
