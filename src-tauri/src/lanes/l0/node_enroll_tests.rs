@@ -533,3 +533,72 @@ fn ui_reconcile_066_the_key_is_made_when_the_token_is_live_and_the_sentence_is_h
     let body = &body[..body.find("\n}\n").expect("end")];
     assert!(body.contains("key_needed(") && body.contains("ensure_proposer_key("), "status_for makes the missing key");
 }
+
+/// REV-065 (6450309343): two callers in one process (node_enroll_status off the main thread and
+/// the mining gate) may create the key at once. Exactly one creates it; every other call sees it;
+/// the published file is always the full 32 bytes; no temp file is left. Repeated over fresh
+/// folders, with the threads released together, to give the old shared temp name its interleaving.
+#[test]
+fn ui_reconcile_066_concurrent_key_creation_in_one_process_publishes_one_full_key() {
+    use std::sync::{Arc, Barrier};
+    const THREADS: usize = 8;
+    for round in 0..25 {
+        let d = Arc::new(key_dir(&format!("race-{round}")));
+        let barrier = Arc::new(Barrier::new(THREADS));
+        let handles: Vec<_> = (0..THREADS)
+            .map(|_| {
+                let (d, barrier) = (Arc::clone(&d), Arc::clone(&barrier));
+                std::thread::spawn(move || {
+                    barrier.wait();
+                    ensure_proposer_key(&d)
+                })
+            })
+            .collect();
+        let results: Vec<Result<bool, String>> = handles
+            .into_iter()
+            .map(|h| h.join().expect("thread"))
+            .collect();
+        assert_eq!(
+            results.iter().filter(|r| **r == Ok(true)).count(),
+            1,
+            "round {round}: exactly one creates it: {results:?}"
+        );
+        assert!(
+            results.iter().all(|r| r.is_ok()),
+            "round {round}: no call fails: {results:?}"
+        );
+        let bytes = std::fs::read(d.join(PROPOSER_KEY_FILE)).expect("key");
+        assert_eq!(bytes.len(), 32, "round {round}: a full seed, never short");
+        assert!(node_key(&d).is_some(), "round {round}: the key reads");
+        let left: Vec<_> = std::fs::read_dir(&*d)
+            .expect("ls")
+            .filter_map(|e| e.ok())
+            .map(|e| e.file_name())
+            .collect();
+        assert_eq!(
+            left,
+            vec![std::ffi::OsString::from(PROPOSER_KEY_FILE)],
+            "round {round}: no temp left: {left:?}"
+        );
+        let _ = std::fs::remove_dir_all(&*d);
+    }
+}
+
+/// Each call writes its own temp name (pid plus a per-process sequence), so a stale temp from an
+/// earlier run under the same pid never blocks or truncates a later call.
+#[test]
+fn ui_reconcile_066_a_stale_temp_file_never_blocks_or_truncates_the_key() {
+    let d = key_dir("stale-tmp");
+    let stale = d.join(format!(".{PROPOSER_KEY_FILE}.{}.0.tmp", std::process::id()));
+    std::fs::write(&stale, [1u8; 5]).expect("stale temp");
+    assert_eq!(ensure_proposer_key(&d), Ok(true));
+    assert_eq!(std::fs::read(d.join(PROPOSER_KEY_FILE)).expect("key").len(), 32);
+    let src = include_str!("node_enroll.rs");
+    let body = &src[src.find("pub fn ensure_proposer_key(").expect("fn")..];
+    let body = &body[..body.find("\n}\n").expect("end")];
+    assert!(body.contains("KEY_LOCK.lock()"), "calls are serialised");
+    assert!(body.contains("TMP_SEQ.fetch_add"), "each call has its own temp name");
+    assert!(body.contains("ErrorKind::AlreadyExists => last = e"), "a stale temp name is skipped, not removed");
+    assert!(stale.exists(), "the stale temp is not this call's file and is left alone");
+    let _ = std::fs::remove_dir_all(&d);
+}

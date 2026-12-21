@@ -233,11 +233,21 @@ pub fn with_proposer_seed<T>(
 /// ed25519 seed, mode 0600). `Ok(true)` when created, `Ok(false)` when a key is already there (the
 /// node's or an earlier one: never replaced). The bytes are written to a temporary file first and
 /// linked into place, which fails if a key appeared meanwhile, so the node never reads a partial
-/// file and a key is never overwritten. The node's data dir must exist (the node has started on
-/// this device once); Core does not create it. The seed never leaves this function.
+/// file and a key is never overwritten. Calls in one process are serialised by a lock and each
+/// writes its own temp name (REV-065), so no call removes or links another's half-written file.
+/// The node's data dir must exist (the node has started on this device once); Core does not create
+/// it. The seed never leaves this function.
 pub fn ensure_proposer_key(data_dir: &std::path::Path) -> Result<bool, String> {
     use rand::RngCore as _;
     use std::io::Write as _;
+    use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+    // REV-065 (6450309343): two callers in this process (node_enroll_status off the main thread and
+    // the mining gate) may run at once. One lock serialises them, and each call writes its own temp
+    // name, so no call can remove or link another call's half-written file.
+    static KEY_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+    static TMP_SEQ: AtomicU64 = AtomicU64::new(0);
+    static ERROR_LOGGED: AtomicBool = AtomicBool::new(false);
+    let _guard = KEY_LOCK.lock().unwrap_or_else(|e| e.into_inner());
     let path = data_dir.join(PROPOSER_KEY_FILE);
     if path.exists() {
         return Ok(false);
@@ -247,9 +257,9 @@ pub fn ensure_proposer_key(data_dir: &std::path::Path) -> Result<bool, String> {
     }
     let mut seed = Zeroizing::new([0u8; 32]);
     rand::rngs::OsRng.fill_bytes(&mut seed[..]);
-    let tmp = data_dir.join(format!(".{PROPOSER_KEY_FILE}.{}.tmp", std::process::id()));
-    let _ = std::fs::remove_file(&tmp);
-    let written = (|| -> std::io::Result<()> {
+    // A temp name this call owns: created with create_new, and a name a stale file from an earlier
+    // run already holds is skipped, never removed (it is not this call's file).
+    let open_tmp = || -> std::io::Result<(std::path::PathBuf, std::fs::File)> {
         let mut options = std::fs::OpenOptions::new();
         options.write(true).create_new(true);
         #[cfg(unix)]
@@ -257,19 +267,53 @@ pub fn ensure_proposer_key(data_dir: &std::path::Path) -> Result<bool, String> {
             use std::os::unix::fs::OpenOptionsExt as _;
             options.mode(0o600);
         }
-        let mut f = options.open(&tmp)?;
-        f.write_all(&seed[..])?;
-        f.sync_all()
-    })();
-    let linked = written.and_then(|()| std::fs::hard_link(&tmp, &path));
-    let _ = std::fs::remove_file(&tmp);
+        let mut last = std::io::Error::from(std::io::ErrorKind::AlreadyExists);
+        for _ in 0..16 {
+            let seq = TMP_SEQ.fetch_add(1, Ordering::Relaxed);
+            let tmp = data_dir.join(format!(
+                ".{PROPOSER_KEY_FILE}.{}.{seq}.tmp",
+                std::process::id()
+            ));
+            match options.open(&tmp) {
+                Ok(f) => return Ok((tmp, f)),
+                Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => last = e,
+                Err(e) => return Err(e),
+            }
+        }
+        Err(last)
+    };
+    let (tmp, linked) = match open_tmp() {
+        Ok((tmp, mut f)) => {
+            let written = f.write_all(&seed[..]).and_then(|()| f.sync_all());
+            drop(f);
+            let linked = written.and_then(|()| std::fs::hard_link(&tmp, &path));
+            (Some(tmp), linked)
+        }
+        Err(e) => (None, Err(e)),
+    };
+    if let Some(tmp) = tmp {
+        let _ = std::fs::remove_file(&tmp);
+    }
     match linked {
-        Ok(()) => Ok(true),
+        Ok(()) => {
+            // The node prints the same note when it mints its own key (citrate-chain bcffc385).
+            eprintln!(
+                "[node-key] Core created this node's producer key ({PROPOSER_KEY_FILE} in the node data folder). It cannot be recovered from public data: back it up alongside noise.key."
+            );
+            Ok(true)
+        }
         Err(_) if path.exists() => Ok(false),
-        Err(e) => Err(format!(
-            "Core could not create this node's producer key ({})",
-            e.kind()
-        )),
+        Err(e) => {
+            // Logged once per run: a folder that cannot hold the key (for example no hard links on
+            // exFAT) would otherwise repeat the same answer without a trace.
+            if !ERROR_LOGGED.swap(true, Ordering::Relaxed) {
+                eprintln!("[node-key] could not create this node's producer key: {:?}", e.kind());
+            }
+            Err(format!(
+                "Core could not create this node's producer key ({})",
+                e.kind()
+            ))
+        }
     }
 }
 
