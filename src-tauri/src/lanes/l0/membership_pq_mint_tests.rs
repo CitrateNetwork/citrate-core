@@ -288,7 +288,7 @@ fn a_prepared_mint_expires_a_minute_before_the_sponsors_signature() {
 }
 
 /// After the op was handed to the bundler, a transport failure does not say nothing is on chain:
-/// the bundler may have accepted it, so the member is told to check its status by hash. A refusal
+/// the bundler may have accepted it, so Core watches for it (never asks the member to check a hash). A refusal
 /// the bundler answered (JSON-RPC error) still says nothing is on chain.
 #[test]
 fn a_lost_send_answer_never_claims_nothing_is_on_chain() {
@@ -303,7 +303,9 @@ fn a_lost_send_answer_never_claims_nothing_is_on_chain() {
         let text = send_error(e, &hash).message;
         assert!(!text.contains("Nothing is on chain"), "{text}");
         assert!(text.contains("may have been accepted"), "{text}");
-        assert!(text.contains(&hx), "{text}");
+        // UI-RECONCILE-066 (#1989): the member is never asked to check an operation hash.
+        assert!(!text.contains(&hx), "{text}");
+        assert!(!text.contains("check the status"), "{text}");
     }
     let refused = send_error(
         AaError::Rpc {
@@ -439,6 +441,8 @@ fn a_sent_mint_carries_the_sponsor_approvals_end() {
     let sent = serde_json::to_value(PqMintSent {
         user_op_hash: "0xcd".into(),
         valid_until_secs: sponsor_valid_until(&m.op),
+        outcome_unknown: false,
+        detail: None,
     })
     .expect("json");
     assert_eq!(sent["validUntilSecs"], serde_json::json!(0x6b49_d200u64));
@@ -523,4 +527,70 @@ fn a_path_refusal_reads_plainly_on_the_mint_card() {
     assert!(src.contains("get_json_from_authority_coded(COMMITMENT_PATH)"));
     assert!(src.contains("hint_from_identity(got)"));
     assert!(!src.contains("get_logs"));
+}
+
+// ------------------------------------------------------------------ unclear sends (UI-RECONCILE-066, #1989)
+
+/// An unclear send (the answer was lost, the gate lost the bundler behind it, or the gate says
+/// this exact operation was already sent) is not an error: the card is told "sent, outcome
+/// unknown" with the operation hash, and follows the receipt and the chain itself. A refusal the
+/// bundler answered is still an error that says nothing is on chain.
+#[test]
+fn ui_reconcile_066_an_unclear_send_is_sent_with_its_outcome_unknown() {
+    use crate::lanes::l0::aa_client::Service;
+    let hash = [0xcd; 32];
+    let hx = format!("0x{}", "cd".repeat(32));
+    for e in [
+        AaError::Unreachable(Service::Bundler, "timed out".into()),
+        AaError::Http(Service::Bundler, 502),
+        AaError::BadResponse(Service::Bundler, "not json".into()),
+        AaError::Rpc {
+            service: Service::Bundler,
+            code: -32003,
+            message: "upstream unreachable".into(),
+            retry_after_sec: None,
+        },
+    ] {
+        let detail = e.detail();
+        let sent = submit_outcome(Err(e), &hash, 77).expect("sent, outcome unknown");
+        assert_eq!(sent.user_op_hash, hx);
+        assert!(sent.outcome_unknown);
+        assert_eq!(sent.valid_until_secs, 77);
+        assert_eq!(sent.detail.as_deref(), Some(detail.as_str()));
+    }
+    let refused = submit_outcome(
+        Err(AaError::Rpc {
+            service: Service::Bundler,
+            code: -32602,
+            message: "invalid op".into(),
+            retry_after_sec: None,
+        }),
+        &hash,
+        77,
+    )
+    .expect_err("a refusal is an error");
+    assert!(refused.message.contains("Nothing is on chain"), "{refused}");
+
+    let clear = submit_outcome(Ok(hash), &hash, 77).expect("sent");
+    assert!(!clear.outcome_unknown);
+    assert_eq!(clear.detail, None);
+    // The bundler named another hash: Core does not know which operation it holds, so the card
+    // follows the chain (the approved hash is the one it asks about).
+    let other = submit_outcome(Ok([0xee; 32]), &hash, 77).expect("sent, outcome unknown");
+    assert!(other.outcome_unknown);
+    assert_eq!(other.user_op_hash, hx);
+    assert!(other.detail.as_deref().unwrap_or("").contains(&"ee".repeat(32)));
+
+    let json = serde_json::to_value(&other).expect("json");
+    assert_eq!(json["outcomeUnknown"], serde_json::json!(true));
+    assert_eq!(json["userOpHash"], serde_json::json!(hx));
+
+    // The submit command routes its send through this one rule.
+    let src = include_str!("membership_pq_mint.rs");
+    let body = &src[src.find("pub async fn membership_pq_mint_submit").expect("submit")..];
+    assert!(body.contains("submit_outcome("), "submit uses submit_outcome");
+    assert!(
+        !body[..body.find("pub async fn membership_pq_mint_cancel").expect("cancel")].contains("check its status"),
+        "no member is asked to check a status by hand"
+    );
 }

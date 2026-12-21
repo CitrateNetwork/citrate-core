@@ -195,6 +195,27 @@ describe("member token, enrollment and bond", () => {
     expect(at(bind, "member-token")).toMatchObject({ state: "action", action: "member-token" });
   });
 
+  it("UI-RECONCILE-066: a stale scheduler answer never hides a token the chain shows (standing balanceOf)", () => {
+    // The scheduler last said "approve the mint" (or failed) and sleeps for hours; identity's
+    // standing read MemberSBTv2.balanceOf(member account) = 1 since. The chain wins.
+    for (const phase of ["needs-approval", "failed", "running", "idle"] as const) {
+      const f = facts({ ...verified, standing: standing("verified", true), tokenHook: { phase, text: "Open Wallet, Identity to approve the mint yourself." } });
+      const token = at(f, "member-token");
+      expect(token, phase).toMatchObject({ state: "done", action: null });
+      const enroll = at(f, "node-enrolled");
+      expect(enroll.text, phase).not.toContain("after your member token is minted");
+      expect(hookToRun(f), phase).not.toBe("member-token");
+    }
+    // With the token on chain and an idle enrollment hook, enrollment starts.
+    const f = facts({ ...verified, standing: standing("verified", true), tokenHook: { phase: "needs-approval", text: "" }, enrollHook: { phase: "idle", text: "" } });
+    expect(hookToRun(f)).toBe("producer-enrollment");
+  });
+
+  it("UI-RECONCILE-066: a scheduler that says live is minted even when the standing was not read", () => {
+    const f = facts({ ...verified, standing: standing("verified", null), tokenHook: { phase: "done", text: "Your member token is live." } });
+    expect(at(f, "member-token").state).toBe("done");
+  });
+
   it("enrollment is never started for an unverified member, even with a token", () => {
     const f = facts({ s2: "none", standing: standing("revoked", true), enrollHook: { phase: "idle", text: "" } });
     expect(hookToRun(f)).toBeNull();
