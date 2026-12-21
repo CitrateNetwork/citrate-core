@@ -23,6 +23,8 @@ import { ChevronGlyph } from "../shell/Sidebar";
 import { useHighControl } from "../shell/highControl";
 import { SetupRailCard } from "../setup/SetupRailCard";
 import { OnboardingProgress } from "../onboarding/OnboardingProgress";
+import { nodeGrantNetwork, tok1bStakedSalt } from "../wallet/nodeGrant";
+import { useNodeGrant } from "../wallet/NodeGrantRow";
 
 /** 0.5.4: the right column's width, open and collapsed to its toggle strip. */
 export const RAIL_WIDTH = 316;
@@ -117,6 +119,11 @@ export function Dashboard({ store, s }: { store: Store; s: AppState }) {
   // validator state gives the word or "— · <reason>".
   const bondLockedNotStaked = s.hasGrant && !(staked > 0) && s.bondActivated === false;
   const validatorStateText = validatorDash(staked, s.validatorActivation, s.hasGrant, s.bondActivated, s.bondUnlocked);
+  // UI-RECONCILE-066: on a NodeGrantPool network (TOK1B) the staked figure is
+  // NodeGrantPool.stakeOf(tokenId) of the member account, the same read as the Wallet's.
+  const nodeGrantRows = nodeGrantNetwork();
+  const nodeGrant = useNodeGrant(nodeGrantRows ? s.pqAddr : "");
+  const tok1bStake = nodeGrantRows ? tok1bStakedSalt(nodeGrant) : null;
 
   // Height vitals value: live chain read when node is off (reads fall back to
   // the public RPC in the design), sim height when the local node drives it.
@@ -160,14 +167,23 @@ export function Dashboard({ store, s }: { store: Store; s: AppState }) {
       vsize: "21px",
     },
     { label: "Node", value: nodeLabel(s.node), sub: "supervisor", color: nodeColors[s.node], tip: "node-agent /status", vsize: "16px" },
-    {
-      label: "Staked",
-      value: stakeRead == null ? "—" : stakeRead > 0 ? fmtI(stakeRead) : bondLockedNotStaked ? fmtI(stakeRead) : "—",
-      sub: stakeRead == null ? (stakeUnread ? "not read yet on this network" : STAKE_NOT_READ) : stakeRead > 0 ? "SALT · stakeOf" : validatorStateText,
-      color: "var(--tx-1)",
-      tip: "ValidatorRegistry.stakeOf(pubkey): the only staked figure. A grant in a locked bond is not validator stake.",
-      vsize: "21px",
-    },
+    nodeGrantRows
+      ? {
+          label: "Staked",
+          value: tok1bStake == null ? "—" : fmtI(tok1bStake),
+          sub: tok1bStake == null ? "not read yet · NodeGrantPool.stakeOf" : "SALT · NodeGrantPool.stakeOf",
+          color: "var(--tx-1)",
+          tip: "NodeGrantPool.stakeOf(member token): the node bond's stake (granted plus your own) while the bond is active.",
+          vsize: "21px",
+        }
+      : {
+          label: "Staked",
+          value: stakeRead == null ? "—" : stakeRead > 0 ? fmtI(stakeRead) : bondLockedNotStaked ? fmtI(stakeRead) : "—",
+          sub: stakeRead == null ? (stakeUnread ? "not read yet on this network" : STAKE_NOT_READ) : stakeRead > 0 ? "SALT · stakeOf" : validatorStateText,
+          color: "var(--tx-1)",
+          tip: "ValidatorRegistry.stakeOf(pubkey): the only staked figure. A grant in a locked bond is not validator stake.",
+          vsize: "21px",
+        },
     // C1-V V8: the "Today" tile is gone. No contract or RPC gives a per-day reward figure
     // (UI truth contract §1 Rewards), so there is nothing to show; rewards live on Node > Earning.
   ];

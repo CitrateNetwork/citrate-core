@@ -16,7 +16,9 @@
 //                    folded into `s2`. Optional (owner decision 2026-12-20): "Later" never blocks
 //                    a non-KYC step; the steps that need it say so and start once verified;
 //   - member token:  `membership_standing` (identity commitment + `MemberSBTv2.balanceOf` of the
-//                    member's post-quantum account), or the MEMBER-TOKEN-064 hook's own read;
+//                    member's post-quantum account) or the MEMBER-TOKEN-064 hook's own read: minted
+//                    when EITHER says so (UI-RECONCILE-066: the scheduler may sleep for hours after a
+//                    refused relay; a token the chain shows is never hidden behind its last answer);
 //   - node enrolled: the PRODUCE-EARN-064 hook's read (ValidatorRegistryV2); without the hook this
 //                    build has no enrollment and says so;
 //   - node bond:     `membership_node_grant_status` (NodeGrantPool.bondOf(memberOf(pqAccount)));
@@ -135,6 +137,18 @@ function bondHeld(read: NodeGrantRead): boolean | null {
   return nodeGrantLine(read).bonded;
 }
 
+/**
+ * Whether the member token is minted (UI-RECONCILE-066, one rule for the list and `hookToRun`):
+ * true when the scheduler says live OR the chain read behind the standing (`balanceOf`) says
+ * minted; otherwise the scheduler's "not yet" when it is registered, else the standing's answer
+ * (null = not read).
+ */
+export function tokenMinted(f: Pick<ProgressFacts, "tokenHook" | "standing">): boolean | null {
+  if (f.tokenHook?.phase === "done" || f.standing?.facts.minted === true) return true;
+  if (f.tokenHook) return false;
+  return f.standing?.facts.minted ?? null;
+}
+
 function step(id: StepId, title: string, state: StepState, text: string, action: StepAction | null = null, optional = false): ProgressStep {
   return { id, title, state, text, action, optional };
 }
@@ -159,7 +173,7 @@ export function onboardingSteps(f: ProgressFacts): ProgressStep[] {
   const kyc = foldKyc(f);
   const verified = kyc === "verified";
   const bonded = bondHeld(f.bond);
-  const minted = f.tokenHook ? f.tokenHook.phase === "done" : (f.standing?.facts.minted ?? null);
+  const minted = tokenMinted(f);
 
   // 2. Paid. The order, bonded or settled is proof (only a paid membership is bonded); a checkout
   // opened is not.
@@ -291,7 +305,7 @@ export function onboardingComplete(steps: ProgressStep[]): boolean {
  */
 export function hookToRun(f: ProgressFacts): "member-token" | "producer-enrollment" | null {
   if (!f.signedIn) return null;
-  const minted = f.tokenHook ? f.tokenHook.phase === "done" : (f.standing?.facts.minted ?? null);
+  const minted = tokenMinted(f);
   if (minted !== true) return f.tokenHook && f.tokenHook.phase === "idle" ? "member-token" : null;
   if (foldKyc(f) !== "verified") return null;
   if (f.enrollHook && f.enrollHook.phase === "idle") return "producer-enrollment";

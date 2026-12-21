@@ -1274,6 +1274,13 @@ pr-1960 src/onboarding/onboardingSteps.ts
 pr-1969 src/onboarding/laneHooks.ts
 pr-1969 src/onboarding/laneHooks.test.ts
 
+# L0-WP06h (UI-RECONCILE-066, 0.6.6): membership and node surfaces read live chain state. The
+# onboarding list counts the member token minted when the chain read says so (L3 file); the
+# overview's Staked tile reads NodeGrantPool.stakeOf on TOK1B, as the Wallet does (L4 file).
+l0-wp06h src/onboarding/onboardingSteps.ts
+l0-wp06h src/onboarding/onboardingSteps.test.ts
+l0-wp06h src/surfaces/Dashboard.tsx
+
 # pr-1982 (WP-064-4, 0.6.4 live, branch with no lane): acceptance pins move to the live 0.6.4
 # ("to" = 0.6.4, "from" = 0.6.3, sigs/v0.6.4/ = the live feed's updater signatures).
 # No app code, test, or workflow change.

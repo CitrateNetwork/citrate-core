@@ -7,12 +7,15 @@
 //
 // Data source (Rule 7): membership_node_grant_status (src-tauri/src/lanes/l0/node_grant.rs):
 // MemberSBTv2.memberOf(account), NodeGrantPool.bondRequirement(), NodeGrantPool.bondOf(tokenId)
+// and (UI-RECONCILE-066) NodeGrantPool.stakeOf(tokenId), the staked figure on TOK1B,
 // on the chain RPC. The membership contract is the active network profile's; the pool is found
 // through the chain's own wiring (token, validator registry, pool). `account` is the member account
 // (pq_call_account), not the wallet key.
 //
 // This read is display only. It is deliberately not folded into `hasGrant` / `bondedStake`, which
-// the block-production paths consult: nothing here can arm a producer.
+// the block-production paths consult: nothing here can arm a producer. On a NodeGrantPool network
+// the Wallet's and the overview's "Staked" show `tok1bStakedSalt` of this read instead of the r1007
+// ValidatorRegistry.stakeOf (which has no contract to read there).
 // =====================================================================
 import book from "../../src-tauri/addresses/40204.json";
 import { saltText } from "./pqCall";
@@ -31,6 +34,8 @@ export interface NodeGrantStatus {
   unbondAt: number;
   bondOwner: string | null;
   bondRequirementWei: string;
+  /** NodeGrantPool.stakeOf(tokenId) in wei (UI-RECONCILE-066); null/absent when not read. */
+  stakeWei?: string | null;
 }
 
 export interface NodeGrantIo {
@@ -72,6 +77,17 @@ export async function readNodeGrant(io: NodeGrantIo, account: string): Promise<N
   } catch (e) {
     return { kind: "failed", message: e instanceof Error ? e.message : String(e) };
   }
+}
+
+/**
+ * UI-RECONCILE-066: the TOK1B staked figure in whole SALT, NodeGrantPool.stakeOf(tokenId) (granted
+ * plus self stake of an active bond). Null whenever it was not read: unknown is not zero.
+ */
+export function tok1bStakedSalt(read: NodeGrantRead): number | null {
+  if (read.kind !== "read" || !read.status.available) return null;
+  const w = read.status.stakeWei;
+  if (typeof w !== "string" || !/^\d+$/.test(w)) return null;
+  return Number(BigInt(w)) / 1e18;
 }
 
 /** The one row both pages show: the value on the right and the sentence under it. */

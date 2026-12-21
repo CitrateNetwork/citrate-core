@@ -154,6 +154,13 @@ pub struct PqMintSent {
     /// Unix seconds when the sponsor's approval of this operation ends (from its paymaster
     /// data): after that it can no longer be included. 0 when it could not be read.
     pub valid_until_secs: u64,
+    /// UI-RECONCILE-066 (#1989): the op was signed and handed to the bundler, but its answer was
+    /// unclear (lost, the gate lost the bundler behind it, the gate says it was already sent, or
+    /// another hash came back). Not a failure: the card follows the receipt and, when the receipt
+    /// cannot be read, the chain (`MemberSBTv2` through `membership_standing`).
+    pub outcome_unknown: bool,
+    /// The service's own code and text for an unclear send (diagnostics only, never the sentence).
+    pub detail: Option<String>,
 }
 
 /// The mint's state on chain.
@@ -292,14 +299,14 @@ fn take_in(
 /// The member's sentence for a failed `eth_sendUserOperation`, with the service's own code and
 /// text kept apart as the detail. A refusal the bundler answered means nothing is on chain. A lost
 /// or unreadable answer does not, nor does the gate saying it lost the bundler behind it or that
-/// this exact operation was already sent: the bundler may have the op, so the member checks its
-/// status by `hash` before starting again (a second mint would only fail on the nullifier).
-fn send_error(e: AaError, hash: &[u8; 32]) -> CallRefusal {
+/// this exact operation was already sent: the bundler may have the op. The submit command answers
+/// those as sent with the outcome unknown ([`submit_outcome`]) and the card watches the receipt
+/// and the chain; the member is never asked to check an operation hash (UI-RECONCILE-066, #1989).
+fn send_error(e: AaError, _hash: &[u8; 32]) -> CallRefusal {
     let message = if e.outcome_unknown_on_send() {
         format!(
-            "The mint was signed and sent, but Core has no clear answer from the bundler: {}. It may have been accepted: check the status of operation {} before starting the mint again.",
-            e.plain(),
-            hex0x(hash)
+            "The mint was signed and sent, but Core has no clear answer from the bundler: {}. It may have been accepted: Core watches the network for your member token, so do not start the mint again until it says.",
+            e.plain()
         )
     } else {
         format!(
@@ -310,6 +317,37 @@ fn send_error(e: AaError, hash: &[u8; 32]) -> CallRefusal {
     CallRefusal {
         message,
         detail: Some(e.detail()),
+    }
+}
+
+/// What the submit command answers for the bundler's reply to `eth_sendUserOperation` (pure). The
+/// approved hash back: sent. A refusal the bundler answered: an error, nothing on chain. Anything
+/// unclear (see [`AaError::outcome_unknown_on_send`], or another hash back): sent with the outcome
+/// unknown, under the approved hash, with the service's answer as the detail.
+fn submit_outcome(
+    sent: Result<[u8; 32], AaError>,
+    hash: &[u8; 32],
+    valid_until_secs: u64,
+) -> Result<PqMintSent, CallRefusal> {
+    let unknown = |detail: String| PqMintSent {
+        user_op_hash: hex0x(hash),
+        valid_until_secs,
+        outcome_unknown: true,
+        detail: Some(detail),
+    };
+    match sent {
+        Ok(accepted) if accepted == *hash => Ok(PqMintSent {
+            user_op_hash: hex0x(hash),
+            valid_until_secs,
+            outcome_unknown: false,
+            detail: None,
+        }),
+        Ok(other) => Ok(unknown(format!(
+            "bundler: accepted under another hash {}",
+            hex0x(&other)
+        ))),
+        Err(e) if e.outcome_unknown_on_send() => Ok(unknown(e.detail())),
+        Err(e) => Err(send_error(e, hash)),
     }
 }
 
@@ -699,7 +737,7 @@ pub async fn membership_pq_mint_prepare(
 /// **membership_pq_mint_submit**: finish the hybrid signature for the prepared mint under
 /// `ceremony_id` with the wallet signature that ceremony's approval returned (`sig_hex`, 65 bytes),
 /// and send it to the bundler. The ML-DSA key signs only if `sig_hex` is the account co-signer's
-/// signature over the prepared op's hash.
+/// signature over the prepared op's hash. An unclear send answers `outcomeUnknown` (not an error).
 /// Data source: the prepared mint held in memory under `ceremony_id`, the sealed member key, and
 /// the bundler's `eth_sendUserOperation` answer.
 #[tauri::command]
@@ -720,21 +758,11 @@ pub async fn membership_pq_mint_submit(
         op.check().map_err(|e| format!("{e}; nothing was sent"))?;
         let valid_until_secs = sponsor_valid_until(&op);
         let bundler = AaClient::bundler(UreqPost, &m.stack);
-        let accepted = bundler
-            .send_for(&op, &m.stack, creation_proof(&op, &m.account))
-            .map_err(|e| send_error(e, &m.hash))?;
-        if accepted != m.hash {
-            return Err(format!(
-                "the bundler accepted the mint under another hash ({}), not the one you approved ({}); check its status before trying again",
-                hex0x(&accepted),
-                hex0x(&m.hash)
-            )
-            .into());
-        }
-        Ok(PqMintSent {
-            user_op_hash: hex0x(&accepted),
+        submit_outcome(
+            bundler.send_for(&op, &m.stack, creation_proof(&op, &m.account)),
+            &m.hash,
             valid_until_secs,
-        })
+        )
     })
     .await
 }
