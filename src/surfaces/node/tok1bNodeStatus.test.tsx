@@ -1,0 +1,93 @@
+// UI-RECONCILE-066: Node › Status on the shipped TOK1B book reads the same sources as the setup
+// cards and the onboarding list: node_enroll_status (slice l0.memberChain) and the producer
+// sample. The r1007 validator words ("Not a validator", ValidatorRegistry.stakeOf) are not shown
+// there, so this page never contradicts membership setup or the Wallet.
+import { afterEach, describe, expect, it } from "vitest";
+import { freshState, type AppState } from "../../shell/state";
+import type { Store } from "../../shell/store";
+import type { EnrollState, EnrollStatus } from "../../shell/nodeEnroll";
+import { memberChainSlice } from "../../wallet/memberChain";
+import { nodeGrantNetwork } from "../../wallet/nodeGrant";
+import { renderStatus } from "./nodePage.fixture";
+
+const KEY = "0x" + "ab".repeat(32);
+const OTHER = "0x" + "cd".repeat(32);
+const stub = { go: () => {}, toast: () => {}, startNode: () => {}, stopNode: () => {}, identity: () => ({ wallet: "" }), walletIsLinked: () => true } as unknown as Store;
+const at = (patch: Partial<AppState> = {}): AppState => ({ ...freshState("p1"), stage: "done", node: "synced", ...patch });
+const enroll = (state: EnrollState, sentence = "Core's sentence."): EnrollStatus => ({
+  state,
+  sentence,
+  step: null,
+  holder: null,
+  tokenId: "0x01",
+  edKey: KEY,
+  nodeId: null,
+  verifierDeployed: true,
+});
+const sentenceOf = (html: string) => /data-testid="node-sentence"[^>]*>([^<]*)</.exec(html)?.[1] ?? null;
+const rowOf = (html: string, id: string) => {
+  const m = new RegExp(`data-testid="${id}"[^>]*>([\\s\\S]*?)</span>`).exec(html);
+  return m ? m[1].replace(/<[^>]+>/g, "") : null;
+};
+const GRANT_200 = {
+  kind: "read" as const,
+  status: {
+    available: true,
+    reason: null,
+    pool: "0x" + "06".repeat(20),
+    tokenId: "1",
+    memberStatus: 1,
+    bondStatus: "active" as const,
+    grantedWei: (200n * 10n ** 18n).toString(),
+    ownStakeWei: "0",
+    unbondAt: 0,
+    bondOwner: null,
+    bondRequirementWei: (200n * 10n ** 18n).toString(),
+    stakeWei: (200n * 10n ** 18n).toString(),
+  },
+};
+
+afterEach(() => memberChainSlice.set({ grant: null, enroll: null }));
+
+describe("UI-RECONCILE-066: Node › Status on TOK1B", () => {
+  it("the shipped book is a NodeGrantPool network (this file renders it unpinned)", () => {
+    expect(nodeGrantNetwork()).toBe(true);
+  });
+
+  it("Synced, not enrolled: the owner's state, with Core's reason and no validator word", () => {
+    memberChainSlice.set({ enroll: { status: enroll("register-node", "Ready to enroll this node."), at: 1 }, grant: { read: GRANT_200, at: 1 } });
+    const html = renderStatus(stub, at({ producers: { head: 1_000, window: 100, proposers: [OTHER] }, validatorPubkey: KEY }));
+    expect(sentenceOf(html)).toBe("Synced, not enrolled");
+    expect(rowOf(html, "validator-word")).toContain("Not enrolled");
+    expect(html).toContain("Ready to enroll this node.");
+    expect(rowOf(html, "producing-blocks")).toBe("— · not enrolled");
+    expect(html).not.toContain("Not a validator");
+    expect(html).not.toContain("not a registered validator");
+    // The stake row agrees with the Wallet: NodeGrantPool.stakeOf, not ValidatorRegistry.stakeOf.
+    expect(rowOf(html, "your-stake")).toBe("200 SALT");
+    expect(html).toContain("NodeGrantPool.stakeOf");
+  });
+
+  it("Enrolled, waiting to produce: enrolled but not in the producer sample", () => {
+    memberChainSlice.set({ enroll: { status: enroll("enrolled"), at: 1 } });
+    const html = renderStatus(stub, at({ producers: { head: 1_000, window: 100, proposers: [OTHER] }, validatorPubkey: KEY }));
+    expect(sentenceOf(html)).toBe("Synced, enrolled, waiting to produce");
+    expect(rowOf(html, "validator-word")).toContain("Enrolled, waiting to produce");
+    expect(rowOf(html, "producing-blocks")).toContain("Not seen producing in the last 100 blocks");
+  });
+
+  it("Producing blocks only when enrolled and the key is in the sample", () => {
+    memberChainSlice.set({ enroll: { status: enroll("enrolled"), at: 1 } });
+    const html = renderStatus(stub, at({ producers: { head: 1_000, window: 100, proposers: [KEY] }, validatorPubkey: KEY }));
+    expect(sentenceOf(html)).toBe("Synced, producing blocks");
+    expect(rowOf(html, "producing-blocks")).toContain("Producing blocks");
+  });
+
+  it("the r1007 'validating' word alone never says producing or enrolled", () => {
+    const html = renderStatus(stub, at({ node: "validating", bondedStake: 32_000, producers: null, validatorPubkey: KEY }));
+    // Enrollment not read yet: no word, and the stake is unknown, never 0.
+    expect(sentenceOf(html)).not.toMatch(/producing|enrolled|validator/i);
+    expect(rowOf(html, "validator-word")).toContain("enrollment not read yet");
+    expect(rowOf(html, "your-stake")).toBe("— · not read yet");
+  });
+});
