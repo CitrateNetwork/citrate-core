@@ -34,7 +34,8 @@ use serde::Serialize;
 
 use super::aa_client::{AaClient, AaError, AaStack, OpStanding, UreqPost};
 use super::aa_userop::UserOp;
-use super::membership_stark::{self, ProgressEvent, PROGRESS_EVENT};
+use super::membership_stark::{self, ProgressEvent, ProveError, PROGRESS_EVENT};
+use super::membership_stark_register::COMMITMENT_PATH;
 use super::pq_account_binding::{
     bind_body, bind_error, binding_digest, binding_hash, check_bind_answer, read_binding,
     BindState, BIND_PATH, BIND_TTL_SECS,
@@ -408,6 +409,22 @@ fn require_bound(state: Result<BindState, String>) -> Result<(), String> {
     }
 }
 
+/// PROVE-066: what the member's own mint card says when identity's path does not check out
+/// against the chain (the card has no automatic retry; the member prepares the mint again).
+pub const CARD_NOT_CONFIRMED: &str = "Core could not confirm your membership on the network yet. Try again in a few minutes; nothing was sent.";
+
+/// A proof refusal as the mint card shows it: a path refusal is one plain sentence with its code
+/// in "Details for support"; anything else keeps its own sentence.
+pub(super) fn prove_refusal(e: ProveError) -> CallRefusal {
+    match e {
+        ProveError::NotConfirmed(p) => CallRefusal {
+            message: CARD_NOT_CONFIRMED.to_string(),
+            detail: Some(p.code().to_string()),
+        },
+        ProveError::Failed(m) => CallRefusal::from(m),
+    }
+}
+
 fn auth_manager(
     app: &tauri::AppHandle,
 ) -> Result<tauri::State<'_, crate::oidc::AuthState>, String> {
@@ -573,7 +590,9 @@ pub async fn membership_pq_account(app: tauri::AppHandle) -> Result<PqAccountVie
 /// build the sponsored UserOp and open its `personal_sign` ceremony. Signs and sends nothing.
 /// Refuses first unless identity holds the account's binding ([`membership_pq_bind_prepare`]).
 /// Data source: the identity API (`GET /aa/pq-account`, the signed-in member), the active network
-/// profile's chain RPC (AttestorRegistry V2 events, the MemberSBTv2 verifier's message and scope,
+/// `GET /membership/stark/commitment` (the member's path, a hint), the active network
+/// profile's chain RPC (the AttestorRegistry's `commitmentRoot` / `rootStatus` /
+/// `commitmentCount` / `commitmentInfo` checking that path, the MemberSBTv2 verifier's message and scope,
 /// the account's code and EntryPoint nonce), the sponsor (`pm_getPaymasterStubData`,
 /// `pm_getPaymasterData`) and bundler (`eth_estimateUserOperationGas`) at the active profile's
 /// `pqAccounts` URLs, the sealed member seed and the sealed member key.
@@ -598,14 +617,23 @@ pub async fn membership_pq_mint_prepare(
             use tauri::Emitter;
             let _ = emitter.emit(PROGRESS_EVENT, ProgressEvent { stage });
         };
-        let (mint_data, proof) = membership_stark::prove_with_app(
-            &app,
-            &rpc,
-            &net,
-            &attestor,
-            &account.address,
-            &mut on_stage,
-        )?;
+        // PROVE-066: identity's path for this member, checked against the chain before proving.
+        let got = auth_manager(&app)?
+            .0
+            .get_json_from_authority_coded(COMMITMENT_PATH);
+        let (mint_data, proof) = membership_stark::hint_from_identity(got)
+            .and_then(|hint| {
+                membership_stark::prove_with_app(
+                    &app,
+                    &rpc,
+                    &net,
+                    &attestor,
+                    &hint,
+                    &account.address,
+                    &mut on_stage,
+                )
+            })
+            .map_err(prove_refusal)?;
         let mint_contract = membership_stark::parse_addr(&net.mint_contract)?;
         let call_data = execute_calldata(&mint_contract, 0, &mint_data);
 
