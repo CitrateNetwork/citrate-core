@@ -22,7 +22,7 @@
 //!   `commitmentCount` and `commitmentInfo` ([`path_chain_check`]; identity's path is checked
 //!   against them before it is proved with, and refused by name when it does not hold), and the
 //!   mint contract's `mintMessage(to)` and `sbtScope()` (the contract computes both). No
-//!   `eth_getLogs` scan: the cost of a mint or a re-proof no longer grows with the chain.
+//!   registry event-log scan: the cost of a mint or a re-proof no longer grows with the chain.
 //!
 //! **What is sent: nothing from here.** This module proves membership and returns the mint
 //! calldata for `to` ([`prove_for`]). PQ-mandatory (lead decision 2026-12-10; owner R3.1: an EOA
