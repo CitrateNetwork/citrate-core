@@ -8,6 +8,7 @@ import { AppState } from "./shell/state";
 import { bridge } from "./bridge";
 import { Onboarding } from "./onboarding/Onboarding";
 import { AccessPassGate } from "./onboarding/AccessPassGate";
+import { SetupBadge } from "./onboarding/SetupBadge";
 import { accessPassStatus } from "./onboarding/accessPass";
 import { Sidebar, ROUTES, SIDEBAR_WIDTH, SIDEBAR_COLLAPSED_WIDTH } from "./shell/Sidebar";
 import { useLayoutShortcut } from "./shell/layoutShortcuts";
@@ -78,6 +79,9 @@ function Shell({ s }: { s: AppState }) {
         )}
         {/* Five-place navigation (0.5.2): the place's tabs, then the surface for the tab. */}
         <PlaceView store={store} s={s} />
+        {/* SETUP-BADGE-066 (#1979): membership setup as a corner badge on every page, never over
+            the chat composer; gone once every step is done, back if one regresses. */}
+        <SetupBadge store={store} s={s} />
       </main>
     </div>
   );
