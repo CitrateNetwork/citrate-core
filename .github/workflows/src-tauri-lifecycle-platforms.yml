@@ -269,6 +269,34 @@ jobs:
             echo "::notice::cluster::tests: $passed passed, above the floor of $floor (raise the floor in an L0 PR to lock the new tests in)"
           fi
 
+      - name: Test no-console subprocess contract (Windows)
+        if: matrix.platform == 'Windows'
+        shell: bash
+        run: |
+          set -uo pipefail
+          log="$RUNNER_TEMP/subprocess_tests.log"
+          rm -f "$log"
+
+          set +e
+          cargo test --locked -p citrate-core --lib subprocess_tests -- --test-threads=1 --nocapture 2>&1 | tee "$log"
+          cargo_status=${PIPESTATUS[0]}
+          set -e
+
+          if (( cargo_status != 0 )); then
+            echo "subprocess_tests: cargo exited with status $cargo_status" >&2
+            exit "$cargo_status"
+          fi
+          grep -Fq "test result: ok. 3 passed; 0 failed; 0 ignored" "$log" || {
+            echo "subprocess_tests: expected 3 passed, 0 failed, 0 ignored" >&2
+            exit 1
+          }
+          for test_name in production_command_sites_are_headless_or_explicitly_excluded windows_no_console_child_probe windows_no_console_preserves_piped_output; do
+            grep -Fq "test subprocess_tests::$test_name ... " "$log" || {
+              echo "subprocess_tests: $test_name did not run" >&2
+              exit 1
+            }
+          done
+
       # 0.5.7 fd-limit lane (review P2): the macOS start-up open-file raise on a real Mac. The
       # sysctlbyname("kern.maxfilesperproc") read, the clamp to it and the OPEN_MAX fallback run
       # only here (cfg macos). Each test re-executes this test binary under `ulimit -Sn 256`.
