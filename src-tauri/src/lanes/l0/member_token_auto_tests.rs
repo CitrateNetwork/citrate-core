@@ -539,26 +539,48 @@ fn ui_reconcile_066_a_relay_hold_never_delays_the_chain_recheck() {
         let s = held_recheck_secs(now + hold, now);
         assert!((60..=120).contains(&s), "hold {hold}: recheck in {s}");
     }
-    assert_eq!(held_recheck_secs(now + 45, now), 45, "a hold ending sooner is kept");
-    assert_eq!(held_recheck_secs(now + 5, now), 30, "never faster than 30 s");
+    assert_eq!(
+        held_recheck_secs(now + 45, now),
+        45,
+        "a hold ending sooner is kept"
+    );
+    assert_eq!(
+        held_recheck_secs(now + 5, now),
+        30,
+        "never faster than 30 s"
+    );
     let held = MemberTokenProgress::new(
         Phase::NeedsMintApproval,
         "Citrate's service cannot send your member token on this network yet.",
         6 * 3_600,
     );
     let p = held_view(now + 6 * 3_600, Some(&held), now).expect("held");
-    assert_eq!(p.phase, Phase::NeedsMintApproval, "the hold's answer is kept");
+    assert_eq!(
+        p.phase,
+        Phase::NeedsMintApproval,
+        "the hold's answer is kept"
+    );
     assert!(p.next_check_secs <= 120, "but the chain is read again soon");
-    assert!(held_view(now, Some(&held), now).is_none(), "a hold that ended answers nothing");
+    assert!(
+        held_view(now, Some(&held), now).is_none(),
+        "a hold that ended answers nothing"
+    );
     assert!(held_view(now + 60, None, now).is_none());
 
     // In the step, the token read comes first and a held answer is given before any identity
     // read (binding, standing), so a held tick costs one chain read.
     let src = include_str!("member_token_auto.rs");
-    let body = &src[src.find("fn step(app").expect("step")..src.find("fn held_answer").expect("held")];
+    let body =
+        &src[src.find("fn step(app").expect("step")..src.find("fn held_answer").expect("held")];
     let token = body.find("read_token(&rpc").expect("token read");
     let no_token = body.find("// No token yet").expect("no-token path");
-    let held = no_token + body[no_token..].find("held_answer(now)").expect("held in no-token path");
+    let held = no_token
+        + body[no_token..]
+            .find("held_answer(now)")
+            .expect("held in no-token path");
     let binding = body.find("binding_state(app").expect("binding read");
-    assert!(token < held && held < binding, "memberOf, then the hold, then identity");
+    assert!(
+        token < held && held < binding,
+        "memberOf, then the hold, then identity"
+    );
 }

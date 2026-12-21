@@ -579,7 +579,11 @@ fn ui_reconcile_066_an_unclear_send_is_sent_with_its_outcome_unknown() {
     let other = submit_outcome(Ok([0xee; 32]), &hash, 77).expect("sent, outcome unknown");
     assert!(other.outcome_unknown);
     assert_eq!(other.user_op_hash, hx);
-    assert!(other.detail.as_deref().unwrap_or("").contains(&"ee".repeat(32)));
+    assert!(other
+        .detail
+        .as_deref()
+        .unwrap_or("")
+        .contains(&"ee".repeat(32)));
 
     let json = serde_json::to_value(&other).expect("json");
     assert_eq!(json["outcomeUnknown"], serde_json::json!(true));
@@ -587,10 +591,18 @@ fn ui_reconcile_066_an_unclear_send_is_sent_with_its_outcome_unknown() {
 
     // The submit command routes its send through this one rule.
     let src = include_str!("membership_pq_mint.rs");
-    let body = &src[src.find("pub async fn membership_pq_mint_submit").expect("submit")..];
-    assert!(body.contains("submit_outcome("), "submit uses submit_outcome");
+    let body = &src[src
+        .find("pub async fn membership_pq_mint_submit")
+        .expect("submit")..];
     assert!(
-        !body[..body.find("pub async fn membership_pq_mint_cancel").expect("cancel")].contains("check its status"),
+        body.contains("submit_outcome("),
+        "submit uses submit_outcome"
+    );
+    assert!(
+        !body[..body
+            .find("pub async fn membership_pq_mint_cancel")
+            .expect("cancel")]
+            .contains("check its status"),
         "no member is asked to check a status by hand"
     );
 }
