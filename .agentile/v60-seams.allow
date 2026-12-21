@@ -1282,3 +1282,17 @@ pr-1982 scripts/ci/linux-native-acceptance/sigs/v0.6.4/Citrate-Core-linux-aarch6
 pr-1982 scripts/ci/linux-native-acceptance/sigs/v0.6.4/Citrate-Core-linux-aarch64.deb.minisig
 pr-1982 scripts/ci/linux-native-acceptance/sigs/v0.6.4/Citrate-Core-linux-x86_64.AppImage.minisig
 pr-1982 scripts/ci/linux-native-acceptance/sigs/v0.6.4/Citrate-Core-linux-x86_64.deb.minisig
+
+# HERMES-TOOLS-066 (Core 0.6.6, owner report 2026-12-21): the Hermes tool loop. The sidecar's new
+# `notice` event (a tool call written as text it could not read, or a claimed change no tool made)
+# becomes a note on the reply (L1's provider, activity type and chat turn), and an agent's tool
+# approval card reads Allow / Deny instead of Decline / Approve & sign (L3's ceremony, presentation
+# only; its two label assertions in the a11y and render tests follow).
+l0-wp06p src/agent/harness.ts
+l0-wp06p src/agent/sidecarProvider.ts
+l0-wp06p src/agent/sidecarProvider.notice.test.ts
+l0-wp06p src/shell/actions/l1/turn.ts
+l0-wp06p src/shell/Chrome.tsx
+l0-wp06p src/shell/agentApprovalButtons.test.tsx
+l0-wp06p src/shell/approvalCards.render.test.tsx
+l0-wp06p src/a11y/approvalDialogs.a11y.test.tsx
