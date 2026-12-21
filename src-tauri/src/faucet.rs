@@ -59,6 +59,10 @@ use serde_json::{json, Value};
 pub const DEFAULT_FAUCET_URL: &str = "https://faucet.citrate.ai";
 /// What every faucet path says while the classic faucet is retired (no `CITRATE_FAUCET_URL`).
 pub const CLASSIC_FAUCET_RETIRED: &str = "The deploy-gas faucet is retired on this network, so Core no longer asks it for SALT and nothing was sent. Get SALT from the Daily SALT card in the Wallet.";
+/// What every faucet surface says while the faucet reports itself off at `GET {faucet}/status`
+/// (owner decision, 0.6.6 network soak). Read at run time, so it goes away once the faucet is on.
+pub const FAUCET_OFF_NOTE: &str =
+    "Faucet off during the soak. Member token, node bond and enrollment are sponsored.";
 /// Developer/operator override (an https URL, or http on loopback only).
 pub const FAUCET_URL_ENV: &str = "CITRATE_FAUCET_URL";
 /// The member's budget and request history, in the app data dir.
@@ -823,6 +827,35 @@ pub fn probe_health(http: &dyn FaucetHttp, base: &str) -> FaucetHealth {
     }
 }
 
+/// The faucet's own switch, from `GET {base}/status` (SETUP-BADGE-066): `Some(false)` when it says
+/// `"status":"off"` (the soak notice answers 503), `Some(true)` for `"on"` or `"ok"`, `None` when it
+/// was not read or answered in another shape (unknown is never "off"). An empty base is `None`.
+pub fn faucet_switch(http: &dyn FaucetHttp, base: &str) -> Option<bool> {
+    let base = base.trim().trim_end_matches('/');
+    if base.is_empty() {
+        return None;
+    }
+    let (_code, body) = http.get(&format!("{base}/status")).ok()?;
+    let v: Value = serde_json::from_str(&body).ok()?;
+    match v.get("status").and_then(Value::as_str)? {
+        "off" => Some(false),
+        "on" | "ok" => Some(true),
+        _ => None,
+    }
+}
+
+/// [`FAUCET_OFF_NOTE`] while the faucet says it is off, else `None`.
+pub fn faucet_off_note(http: &dyn FaucetHttp, base: &str) -> Option<String> {
+    (faucet_switch(http, base) == Some(false)).then(|| FAUCET_OFF_NOTE.to_string())
+}
+
+/// The network profile's faucet (`faucetUrl`), when it is an allowed base (https, or http on
+/// loopback; no path, query or credentials), without a trailing slash.
+pub fn profile_faucet_base(url: Option<&str>) -> Option<String> {
+    let u = url.map(str::trim).filter(|u| !u.is_empty())?;
+    is_allowed_base(u).then(|| u.trim_end_matches('/').to_string())
+}
+
 /// The faucet's own view of when `wallet` may ask again (`None` = unknown: older faucet or
 /// unreachable). `Some(None)` = eligible now.
 pub fn faucet_eligibility(
@@ -1134,6 +1167,8 @@ pub struct FaucetStatus {
     pub max_per_window: u32,
     pub pending_owner_sign_off: Vec<String>,
     pub now_ms: u64,
+    /// [`FAUCET_OFF_NOTE`] while the faucet's `/status` says it is off (SETUP-BADGE-066).
+    pub off_note: Option<String>,
 }
 
 /// Assemble the status (blocking: probes the faucet).
@@ -1194,6 +1229,7 @@ pub fn status(
             .map(|s| s.to_string())
             .collect(),
         now_ms,
+        off_note: faucet_off_note(http, base),
     }
 }
 
@@ -1228,6 +1264,20 @@ pub fn retired_status(
     st.faucet_page = String::new();
     st.faucet_next_eligible_at_ms = None;
     st.faucet_eligibility_known = false;
+    st
+}
+
+/// [`retired_status`] plus the faucet's own switch, read at `profile_base` (the network profile's
+/// `faucetUrl`; empty = none). Only `/status` is asked; nothing is requested or sent.
+pub fn retired_status_with(
+    store: &FaucetStore,
+    http: &dyn FaucetHttp,
+    profile_base: &str,
+    wallet: Result<String, String>,
+    now_ms: u64,
+) -> FaucetStatus {
+    let mut st = retired_status(store, wallet, now_ms);
+    st.off_note = faucet_off_note(http, profile_base);
     st
 }
 
@@ -1319,7 +1369,13 @@ pub fn faucet_status_sync(app: tauri::AppHandle) -> Result<FaucetStatus, String>
         .ok_or("internal: faucet state unavailable")?;
     Ok(match base_url() {
         Some(base) => status(&st.0, &UreqFaucet, &base, wallet_of(&app), now_ms()),
-        None => retired_status(&st.0, wallet_of(&app), now_ms()),
+        None => {
+            let profile = crate::network_profile::active()
+                .ok()
+                .and_then(|p| profile_faucet_base(p.faucet_url.as_deref()))
+                .unwrap_or_default();
+            retired_status_with(&st.0, &UreqFaucet, &profile, wallet_of(&app), now_ms())
+        }
     })
 }
 
