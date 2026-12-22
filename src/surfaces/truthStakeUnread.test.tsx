@@ -9,6 +9,13 @@ import { readFileSync, readdirSync, statSync } from "node:fs";
 import { join } from "node:path";
 import { renderToStaticMarkup } from "react-dom/server";
 
+// UI-RECONCILE-066: on the shipped (TOK1B) book the Wallet and the overview read the staked figure
+// from NodeGrantPool.stakeOf (src/wallet/nodeGrantRow.poll.test.tsx); this file pins the r1007
+// ValidatorRegistry figure, as stakingNoPool.test.tsx and walletVitalsHonesty.test.tsx do.
+vi.mock("../wallet/nodeGrant", async (orig) => ({
+  ...(await orig<typeof import("../wallet/nodeGrant")>()),
+  nodeGrantNetwork: () => false,
+}));
 vi.mock("../bridge/mode", () => ({
   BRIDGE_MODE: "tauri" as const,
   assertSimAllowed: () => {},

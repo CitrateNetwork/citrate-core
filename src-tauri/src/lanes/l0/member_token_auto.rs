@@ -69,6 +69,10 @@ pub const REPROVE_RETRY_SECS: u64 = 86_400;
 pub const LIVE_RECHECK_SECS: u64 = 12 * 3_600;
 /// A relayed operation with no receipt after this long is forgotten; the chain decides next.
 pub const IN_FLIGHT_FORGET_SECS: u64 = 30 * 60;
+/// UI-RECONCILE-066: while a relay hold lasts (up to 6 h), the step still comes back this often.
+/// Its first read is the cheap `memberOf(account)`, so a token minted meanwhile (the member's own
+/// mint card, a late relay) shows within two minutes; the relay itself waits for the hold to end.
+pub const HELD_CHAIN_RECHECK_SECS: u64 = 90;
 
 /// MemberSBTv2 status words (citrate-chain `MemberSBTv2.STATUS_*`).
 const STATUS_ACTIVE: u8 = 1;
@@ -739,7 +743,12 @@ fn step(app: &tauri::AppHandle) -> Result<MemberTokenProgress, String> {
         }
     }
 
-    // No token yet: the binding (no KYC needed), then the KYC wait, then register, prove, relay.
+    // No token yet. A relay hold answers first (UI-RECONCILE-066): the memberOf read above is all a
+    // held tick costs, and it comes back within HELD_CHAIN_RECHECK_SECS.
+    if let Some(held) = held_answer(now)? {
+        return Ok(with_account(held));
+    }
+    // The binding (no KYC needed), then the KYC wait, then register, prove, relay.
     if binding_state(app, &account, stack.chain_id)? == BindState::Unbound {
         return Ok(with_account(MemberTokenProgress::new(
             Phase::NeedsBindApproval,
@@ -763,9 +772,6 @@ fn step(app: &tauri::AppHandle) -> Result<MemberTokenProgress, String> {
     }
     if kyc != Kyc::Verified {
         return Ok(with_account(waiting_for_kyc(kyc)));
-    }
-    if let Some(held) = held_answer(now)? {
-        return Ok(with_account(held));
     }
     let mut id = membership_stark::identity_with_app(app)?;
     if id.commitment.is_none() {
@@ -852,18 +858,33 @@ fn step(app: &tauri::AppHandle) -> Result<MemberTokenProgress, String> {
     }
 }
 
+/// When the scheduler should call again during a hold ending at `hold_until`: when it ends if that
+/// is sooner, else within [`HELD_CHAIN_RECHECK_SECS`] (the chain is read again then), never faster
+/// than 30 s.
+pub fn held_recheck_secs(hold_until: u64, now: u64) -> u64 {
+    hold_until
+        .saturating_sub(now)
+        .clamp(30, HELD_CHAIN_RECHECK_SECS)
+}
+
+/// The held answer, while the hold lasts (pure).
+fn held_view(
+    hold_until: u64,
+    held: Option<&MemberTokenProgress>,
+    now: u64,
+) -> Option<MemberTokenProgress> {
+    if now >= hold_until {
+        return None;
+    }
+    held.cloned().map(|mut p| {
+        p.next_check_secs = held_recheck_secs(hold_until, now);
+        p
+    })
+}
+
 /// The hold set after a refused relay, while it lasts.
 fn held_answer(now: u64) -> Result<Option<MemberTokenProgress>, String> {
-    with_book(|b| {
-        if now < b.hold_until {
-            b.held.clone().map(|mut p| {
-                p.next_check_secs = (b.hold_until - now).max(30);
-                p
-            })
-        } else {
-            None
-        }
-    })
+    with_book(|b| held_view(b.hold_until, b.held.as_ref(), now))
 }
 
 fn hold(until: u64, p: MemberTokenProgress) -> Result<MemberTokenProgress, String> {

@@ -42,11 +42,14 @@ export interface PqMintReady {
   expiresInSecs: number;
 }
 
-/** Mirrors Rust `PqMintSent`. */
+/** Mirrors Rust `PqMintSent` (its service `detail` stays in Core's answer, never on the card). */
 export interface PqMintSent {
   userOpHash: string;
   /** Unix seconds when the sponsor's approval of the operation ends; 0 when core could not read it. */
   validUntilSecs: number;
+  /** UI-RECONCILE-066 (#1989): sent, but the bundler's answer was unclear. Not a failure: the card
+   * follows the receipt and the chain. An older Core never sets it (read as false). */
+  outcomeUnknown: boolean;
 }
 
 /** Mirrors Rust `PqMintStatus`. */
@@ -145,11 +148,15 @@ export async function preparePqMint(
 /** The member approved: the ceremony signs with the wallet key, then core finishes and sends. */
 export async function approvePqMint(io: StarkIo, r: PqMintReady): Promise<PqMintSent> {
   const sig = await io.invoke<{ sigHex: string }>("sign_approve", { id: r.ceremony.id, rawAck: false });
-  const sent = await io.invoke<{ userOpHash: string; validUntilSecs?: number }>("membership_pq_mint_submit", {
+  const sent = await io.invoke<{ userOpHash: string; validUntilSecs?: number; outcomeUnknown?: boolean }>("membership_pq_mint_submit", {
     ceremonyId: r.ceremony.id,
     sigHex: sig.sigHex,
   });
-  return { userOpHash: sent.userOpHash, validUntilSecs: typeof sent.validUntilSecs === "number" ? sent.validUntilSecs : 0 };
+  return {
+    userOpHash: sent.userOpHash,
+    validUntilSecs: typeof sent.validUntilSecs === "number" ? sent.validUntilSecs : 0,
+    outcomeUnknown: sent.outcomeUnknown === true,
+  };
 }
 
 /**
@@ -189,6 +196,61 @@ export async function pqMintStatus(io: StarkIo, userOpHash: string): Promise<PqM
   return io.invoke<PqMintStatus>("membership_pq_mint_status", { userOpHash });
 }
 
+/** UI-RECONCILE-066: the receipt is asked every 4 s; the chain (identity standing plus
+ * MemberSBTv2.balanceOf of the member account) at most this often. */
+export const RECEIPT_POLL_MS = 4000;
+export const CHAIN_POLL_MS = 12_000;
+
+/** One check of a sent mint (UI-RECONCILE-066). */
+export interface MintCheck {
+  /** The receipt's answer, or the previous one when the read failed. */
+  status: PqMintStatus | null;
+  /** The receipt read failed (Citrate's gate refuses an anonymous receipt read with -32001). */
+  receiptUnread: boolean;
+  /** That failure, for the diagnostics ring and for the line when the chain is unread too. */
+  receiptError: unknown;
+  /** The chain's answer when it was read: true minted, false not yet, null not read. */
+  minted: boolean | null;
+}
+
+/**
+ * Check a sent mint: its receipt first, then the chain when the receipt does not settle it and the
+ * send was unclear or the receipt could not be read. `readMinted` is the chain read (the card passes
+ * `membership_standing`'s `facts.minted`); a failed read is null, never "not minted".
+ */
+export async function checkSentMint(io: StarkIo, hash: string, prev: PqMintStatus | null, unknown: boolean, readMinted: () => Promise<boolean | null>): Promise<MintCheck> {
+  let status = prev;
+  let receiptUnread = false;
+  let receiptError: unknown = null;
+  try {
+    status = await pqMintStatus(io, hash);
+  } catch (e) {
+    receiptUnread = true;
+    receiptError = e;
+  }
+  let minted: boolean | null = null;
+  const settled = status !== null && (status.state === "included" || status.state === "dropped");
+  if (!settled && (unknown || receiptUnread)) {
+    minted = await readMinted().catch(() => null);
+  }
+  return { status, receiptUnread, receiptError, minted };
+}
+
+/** How long the card waits before the next check: the chain is asked on the slower clock. */
+export function mintPollMs(f: { unknown: boolean; receiptUnread: boolean }): number {
+  return f.unknown || f.receiptUnread ? CHAIN_POLL_MS : RECEIPT_POLL_MS;
+}
+
+/** What the card knows beside the receipt (UI-RECONCILE-066). */
+export interface MintFollow {
+  /** The send's answer was unclear. */
+  unknown?: boolean;
+  /** The receipt could not be read. */
+  receiptUnread?: boolean;
+  /** The chain shows the token (true), not yet (false), or was not read (null/undefined). */
+  minted?: boolean | null;
+}
+
 /** After this long without a block the card stops saying only "waiting". */
 export const LATE_AFTER_SECS = 300;
 /** Past the end of the sponsor's approval, before the card says the mint can no longer be
@@ -213,7 +275,10 @@ export function mintWait(sentAtSecs: number, validUntilSecs: number, nowSecs: nu
  * says when it has no record of the operation, when a send was refused and is tried again, and
  * when the operation was dropped, and the line says that in core's words (`reason`).
  */
-export function statusLine(s: PqMintStatus | null, hash: string, wait: MintWait = "waiting", checking = true): string {
+export function statusLine(s: PqMintStatus | null, hash: string, wait: MintWait = "waiting", checking = true, follow: MintFollow = {}): string {
+  if (follow.minted === true) {
+    return "Your member token is on the network: the membership contract shows it on your member account.";
+  }
   if (s && s.state === "included") {
     if (s.success) return `Minted in block ${s.blockNumber} (transaction ${s.transactionHash}).`;
     return `Included in block ${s.blockNumber} (transaction ${s.transactionHash}), but the mint call reverted: no membership was minted.`;
@@ -235,6 +300,10 @@ export function statusLine(s: PqMintStatus | null, hash: string, wait: MintWait 
   if (s && s.state === "unexplained") {
     return `Sent (operation ${hash}). It is not in a block, and Citrate's bundler gave a reason this version of Core does not know. ${still}`;
   }
+  if ((follow.unknown || follow.receiptUnread) && (!s || s.state === "pending")) {
+    const why = follow.unknown ? "Citrate's bundler gave no clear answer to the send, so " : "";
+    return `Sent (operation ${hash}). ${why}Core is watching the network for your member token; it shows here once the membership contract has it. ${still}`;
+  }
   if (wait === "late") {
     return `Sent (operation ${hash}), but it is not in a block after ${Math.round(LATE_AFTER_SECS / 60)} minutes. Citrate's bundler has not reported a reason. It can still be included until the sponsor's approval for it ends. ${checking ? "Core keeps checking." : "Core has stopped checking."}`;
   }
@@ -244,7 +313,8 @@ export function statusLine(s: PqMintStatus | null, hash: string, wait: MintWait 
 /** The card goes on asking for the receipt: not once the mint is in a block or was dropped, not
  * past the end of the sponsor's approval, and for at most STATUS_POLL_MAX_SECS. "No record" and
  * a refused send that is tried again are waits like any other. */
-export function keepChecking(s: PqMintStatus | null, wait: MintWait, sentAtSecs: number, nowSecs: number): boolean {
+export function keepChecking(s: PqMintStatus | null, wait: MintWait, sentAtSecs: number, nowSecs: number, minted: boolean | null = null): boolean {
+  if (minted === true) return false;
   if (s && (s.state === "included" || s.state === "dropped")) return false;
   return wait !== "lapsed" && nowSecs - sentAtSecs < STATUS_POLL_MAX_SECS;
 }

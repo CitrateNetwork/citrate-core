@@ -76,6 +76,7 @@ fn selectors_are_the_keccak_of_the_contract_signatures() {
     assert_eq!(SLASHER_SELECTOR, selector("slasher()"));
     assert_eq!(GRANT_POOL_SELECTOR, selector("grantPool()"));
     assert_eq!(ELIGIBILITY_SELECTOR, selector("eligibility()"));
+    assert_eq!(STAKE_OF_SELECTOR, selector("stakeOf(uint256)"));
 }
 
 /// A network whose profile names no membership contract (r1007): nothing is sent to the network
@@ -278,4 +279,43 @@ fn an_oversized_amount_is_refused() {
         read_node_grant(&rpc, Some(SBT), ACCOUNT),
         Err(NodeGrantError::Decode(_))
     ));
+}
+
+/// UI-RECONCILE-066: the staked figure on TOK1B is `NodeGrantPool.stakeOf(tokenId)` (granted plus
+/// self stake of an ACTIVE bond; the consensus weight's input), read after the bond. A failed
+/// stakeOf read leaves the figure unread (`None`), never zero; no token reads no stake.
+#[test]
+fn ui_reconcile_066_the_staked_figure_is_the_pools_stake_of() {
+    let rpc = RpcClient::with_transport(Scripted::new(wired(vec![
+        ok(&[word(1), word(1), word(1_900_000_000)]),
+        ok(&[word(200 * SALT)]),
+        ok(&[word(1), addr_word(ACCOUNT), word(200 * SALT), word(0), word(0)]),
+        ok(&[word(200 * SALT)]),
+    ])));
+    let got = read_node_grant(&rpc, Some(SBT), ACCOUNT).expect("reads");
+    assert_eq!(got.stake_wei.as_deref(), Some((200 * SALT).to_string().as_str()));
+    let (to, data) = sent(rpc.transport(), 6);
+    assert_eq!(to, POOL);
+    assert_eq!(data, format!("0x{}{}", hex::encode(selector("stakeOf(uint256)")), word(1)));
+    let json = serde_json::to_value(&got).expect("serializes");
+    assert_eq!(json["stakeWei"], (200 * SALT).to_string());
+
+    // stakeOf unanswered: the bond still reads, the stake is unread.
+    let rpc = RpcClient::with_transport(Scripted::new(wired(vec![
+        ok(&[word(1), word(1), word(0)]),
+        ok(&[word(200 * SALT)]),
+        ok(&[word(1), addr_word(ACCOUNT), word(200 * SALT), word(0), word(0)]),
+    ])));
+    let got = read_node_grant(&rpc, Some(SBT), ACCOUNT).expect("bond reads");
+    assert_eq!(got.bond_status, BondStatus::Active);
+    assert_eq!(got.stake_wei, None);
+
+    // No token: no bond and no stake read.
+    let rpc = RpcClient::with_transport(Scripted::new(wired(vec![
+        ok(&[word(0), word(0), word(0)]),
+        ok(&[word(200 * SALT)]),
+    ])));
+    let got = read_node_grant(&rpc, Some(SBT), ACCOUNT).expect("reads");
+    assert_eq!(got.stake_wei, None);
+    assert_eq!(rpc.transport().requests.borrow().len(), 5);
 }

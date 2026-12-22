@@ -863,6 +863,12 @@ l0-wp09r src-tauri/src/lanes/l9/pqc_seal.rs
 # build ("ai.citrate.core") and "ai.citrate.core.devnet" only under the devnet-flavor feature.
 l0-wp05z src-tauri/src/ai.rs
 l0-wp05z src-tauri/src/mcp_servers.rs
+# SETUP-BADGE-066 (Core 0.6.6, owner ask 2026-12-21): a model download waiting for the member's approval
+# pins the licence sheet at the top of Marketplace > Models and the row reads "Awaiting your approval"
+# (presentation only; L5-WP04 preflight and acceptance unchanged). L5's Models surface and sheet.
+l0-wp06n src/surfaces/Models.tsx
+l0-wp06n src/models/licenseSheet.tsx
+l0-wp06n src/models/modelsApprovalTop.test.tsx
 # RC2 wallet-provision blocker (owner 2026-12-12; lead approved the l0/l3/l4 touches as seams), no-lane seam
 # branch fix/060-device-wallet-provision: provision the device wallet at launch, S4 and the comms identity.
 pr-1704 src-tauri/src/comms.rs
@@ -1289,6 +1295,13 @@ pr-1960 src/onboarding/onboardingSteps.ts
 # pr-1969 (CORE-ONBOARD-064, branch with no lane): producer-enrollment hook registration (#1956 driver).
 pr-1969 src/onboarding/laneHooks.ts
 pr-1969 src/onboarding/laneHooks.test.ts
+
+# L0-WP06h (UI-RECONCILE-066, 0.6.6): membership and node surfaces read live chain state. The
+# onboarding list counts the member token minted when the chain read says so (L3 file); the
+# overview's Staked tile reads NodeGrantPool.stakeOf on TOK1B, as the Wallet does (L4 file).
+l0-wp06h src/onboarding/onboardingSteps.ts
+l0-wp06h src/onboarding/onboardingSteps.test.ts
+l0-wp06h src/surfaces/Dashboard.tsx
 
 # pr-1982 (WP-064-4, 0.6.4 live, branch with no lane): acceptance pins move to the live 0.6.4
 # ("to" = 0.6.4, "from" = 0.6.3, sigs/v0.6.4/ = the live feed's updater signatures).

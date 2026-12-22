@@ -193,6 +193,31 @@ describe("the onboarding hook", () => {
     startMemberTokenAuto({ io: s, clock });
     await flush();
     await memberTokenHook.run({ io: s });
-    expect(calls.map((c) => c.cmd)).toEqual(["membership_auto_step"]);
+    await flush();
+    // UI-RECONCILE-066: an already running scheduler is woken (one more step), never a signature.
+    expect(new Set(calls.map((c) => c.cmd))).toEqual(new Set(["membership_auto_step"]));
+  });
+
+  it("UI-RECONCILE-066: run() wakes a scheduler that is already running instead of waiting hours", async () => {
+    const clock = manualClock();
+    // Core held the mint for 6 h (relay unavailable); the token appeared on chain since.
+    const { io: s, calls } = io({ membership_auto_step: [P("needs_mint_approval", 6 * 3600), P("live", 3600, { tokenId: "1" })] });
+    startMemberTokenAuto({ io: s, clock });
+    await flush();
+    expect(clock.timers[0]!.ms).toBe(6 * 3600 * 1000);
+    await memberTokenHook.run({ io: s });
+    await flush();
+    expect(calls.filter((c) => c.cmd === "membership_auto_step")).toHaveLength(2);
+    expect(memberTokenProgress()?.phase).toBe("live");
+    expect(clock.timers).toHaveLength(1);
+    expect(clock.timers[0]!.ms).toBe(3600 * 1000);
+    expect(await memberTokenHook.read()).toMatchObject({ phase: "done" });
+  });
+
+  it("UI-RECONCILE-066: run() starting the scheduler the first time asks once, not twice", async () => {
+    const { io: s, calls } = io({ membership_auto_step: P("waiting_for_kyc", 60) });
+    await memberTokenHook.run({ io: s });
+    await flush();
+    expect(calls.filter((c) => c.cmd === "membership_auto_step")).toHaveLength(1);
   });
 });
