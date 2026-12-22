@@ -181,6 +181,10 @@ def run_step(wd, step):
         ok = wait_for(lambda: wd.js("return !!document.querySelector('[data-testid=\"' + arguments[0] + '\"]');", step["wait_testid"]), t)
         if not ok:
             raise Skip(f"[data-testid={step['wait_testid']}] did not appear within {t:.0f} s")
+    elif "wait_css" in step:
+        ok = wait_for(lambda: wd.js("return !!document.querySelector(arguments[0]);", step["wait_css"]), t)
+        if not ok:
+            raise Skip(f"nothing matches '{step['wait_css']}' within {t:.0f} s")
     elif "scroll_testid" in step:
         wd.js("const e = document.querySelector('[data-testid=\"' + arguments[0] + '\"]'); if (e) e.scrollIntoView({block: 'start'});", step["scroll_testid"])
         time.sleep(0.6)

@@ -61,20 +61,28 @@ The list, the order, the steps and the docs file names are in [`screens.json`](s
 |---|---|---|
 | First run: welcome | fresh profile | `onboarding-s0-welcome.png` (replaces the sim image) |
 | First run: sign in | fresh profile | `onboarding-s1-sign-in.png` (replaces the sim image) |
-| First run after sign-in: control level | signed in, first time | `first-run-control-level.png` |
+| First run after sign-in: control level | signed in, first time | `first-run-control-level-066.png` |
 | Node status and sync | signed in | `app-node.png` |
-| Node: Node bond and producer enrollment card (0.6.6) | signed in | `node-bond.png` |
-| Wallet | signed in | `app-wallet.png` |
-| Wallet: membership mint card | signed in | `wallet-membership-mint.png` |
+| Wallet, Overview | signed in | `app-wallet.png` |
+| Wallet, Staking: node bond (0.6.6) | signed in | `wallet-staking-066.png` |
+| Wallet, Identity: membership mint card | signed in | `wallet-membership-mint.png` |
+| Wallet, Identity (0.6.6) | signed in | `wallet-identity-066.png` |
+| Wallet, Identity: Recovery guardians card | signed in | `recovery-guardians-066.png` |
+| Models: download approval at the top (0.6.6, #1991) | signed in, an approval open | `models-approval-066.png` |
 | Agent place: chat | signed in | `agent-chat.png` |
+| Agent: session switcher, a session waiting | signed in, a session waiting on you | `agents-sessions-066.png` |
+| Agent action card: Allow / Deny (0.6.6, #1995) | signed in, a run waiting on an approval | `approvals-agent-card-066.png` |
+| Full autonomy banner | signed in, full autonomy on | `full-autonomy-banner-066.png` |
 | Agent place: Hermes, Codex and goose | signed in | `agent-harnesses.png` |
-| Runtime profile sign-off (#1875) | signed in | `agent-runtime-profile-signoff.png` |
-| Modes panel (#1885) | signed in | `agent-modes.png` |
+| Runtime profile sign-off (#1875) | signed in, first Codex session | `permissions-signoff-codex-066.png` |
+| Settings, Agent, 1 · Switches | signed in | `settings-agent-switches-066.png` |
+| Modes panel, How your agent asks (#1885) | signed in | `permissions-modes-066.png` |
 | Done without asking (#1885) | signed in | `agent-done-without-asking.png` |
-| Inbox (#1882) | signed in | `inbox.png` |
-| An agent's tool approval, Allow or Deny (0.6.6, #1995) | signed in, a run waiting on an approval | `approvals-agent-card.png` |
+| Inbox (#1882) | signed in | `approvals-inbox-066.png` |
 | Settings | signed in | `app-settings.png` |
-| Membership setup: corner badge and its card (0.6.6, #1990) | signed in, setup not finished | `onboarding-setup-checklist.png` |
+| Setup badge, closed (0.6.6, #1990) | signed in, a setup step open | `setup-badge-066.png` |
+| Setup badge, card open | signed in, a setup step open | `setup-badge-open-066.png` |
+| Setup checklist, last steps | signed in, a setup step open | `setup-checklist-066.png` |
 
 The app has one look per surface (the light "charter" register for onboarding and membership, the
 dark "instrument" register for the working surfaces), not a user light/dark switch, and the docs
@@ -117,8 +125,10 @@ the inbox shows Hermes cards only while a Hermes run waits on an approval; the r
 sign-off appears on the first Codex or goose session of a profile (a profile that already signed it
 off shows the chat instead); the membership mint card shows the profile's real membership state; the agent's Allow / Deny card
 shows only while an agent waits on a tool approval; the setup badge shows only while a setup step is
-open (it disappears once every step is done). The setup badge is shot last, because its card stays
-open over the page once clicked.
+open (it disappears once every step is done); the session switcher's badge, the full autonomy banner and
+the Models approval show only in those states. The setup badge screens are shot last, because its card
+stays open over the page once clicked. The harness never creates these states (no download, no agent
+run, no mode change); a profile without them skips those screens with the reason.
 
 ## No secrets in a screenshot
 
