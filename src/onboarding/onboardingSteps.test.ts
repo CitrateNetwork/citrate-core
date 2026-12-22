@@ -253,14 +253,16 @@ describe("producing", () => {
     expect(st.text).toContain("no wallet address yet");
   });
 
-  it("an enrolled node seen producing with no hold is done, and every step done is complete", () => {
+  it("validating with no hold is done, and every step done is complete", () => {
+    // UI-RECONCILE-066: "validating" alone is no longer producer evidence on TOK1B; the enrolled
+    // node is also seen in the producer sample (producing: true). Without it, see the next test.
     const f = facts({
       s2: "verified",
       s3: "settled",
       standing: standing("verified", true),
       enrollHook: { phase: "done", text: "Your node is enrolled." },
       bond: BONDED,
-      node: "synced",
+      node: "validating",
       producing: true,
     });
     expect(onboardingSteps(f).map((s) => s.state)).toEqual(["done", "done", "done", "done", "done", "done", "done"]);

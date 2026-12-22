@@ -24,11 +24,12 @@ const enroll = (state: EnrollState, sentence = "Core's sentence."): EnrollStatus
   nodeId: null,
   verifierDeployed: true,
 });
-const sentenceOf = (html: string) => /data-testid="node-sentence"[^>]*>([^<]*)</.exec(html)?.[1] ?? null;
-const rowOf = (html: string, id: string) => {
-  const m = new RegExp(`data-testid="${id}"[^>]*>([\\s\\S]*?)</span>`).exec(html);
-  return m ? m[1].replace(/<[^>]+>/g, "") : null;
-};
+// The rendered page is parsed as a document and read through textContent (jsdom), never by
+// stripping tags with a regex.
+const textOf = (html: string, id: string) =>
+  new DOMParser().parseFromString(html, "text/html").querySelector(`[data-testid="${id}"]`)?.textContent ?? null;
+const sentenceOf = (html: string) => textOf(html, "node-sentence");
+const rowOf = (html: string, id: string) => textOf(html, id);
 const GRANT_200 = {
   kind: "read" as const,
   status: {
