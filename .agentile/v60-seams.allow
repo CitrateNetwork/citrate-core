@@ -694,6 +694,11 @@ l0-wp06m src/surfaces/Dashboard.tsx
 l0-wp10n src-tauri/src/fleet.rs
 l0-wp10n src-tauri/src/fleet_pairing.rs
 l0-wp10n src-tauri/src/fleet_pairing_tests.rs
+# SETUP-BADGE-066 (Core 0.6.6, owner ask 2026-12-21): faucet off during the soak. Core reads the
+# profile faucet's own GET /status at run time; while it says off, every faucet surface shows the owner's
+# note (faucet_status.offNote). Nothing is requested or sent. L2's faucet module and its tests.
+l0-wp06o src-tauri/src/faucet.rs
+l0-wp06o src-tauri/src/faucet_tests.rs
 l0-wp10n src-tauri/src/fleet_tests.rs
 l0-wp10n src-tauri/src/net/mod.rs
 l0-wp10n src-tauri/src/net/pq_pair.rs
