@@ -425,3 +425,7 @@ c577a7bb93d5a331138583186265de6fd3ed4bb89d1a2c9cf935f74eb0a1d6b6  hermes-x86_64-
 b0025723da4b4cfefaeb10a8814eca88ea116e8e4b45dfaf39fd0dbe3d79bb92  hermes-x86_64-unknown-linux-gnu-db1a0634f4e6-sha256-c577a7bb93d5a331138583186265de6fd3ed4bb89d1a2c9cf935f74eb0a1d6b6.PROVENANCE.txt
 47238610a3fc58ffecfb20db86d3fe1a2b6ec9396f4c30ffe787b7ff5d9cb794  hermes-aarch64-unknown-linux-gnu-db1a0634f4e6
 6286a23006415e2b53d7b424e31e88ed4a1bba209996c5f07b8337081eaa4892  hermes-aarch64-unknown-linux-gnu-db1a0634f4e6.PROVENANCE.txt
+# Windows: release-windows.yml run 50952436216 (dry_run_stage=build on feat/v60-l0-wp06b-hermes-pin-db1a0634 at bcba8194),
+# windows-2022 win22/20261213.394.1, rustc 1.98.1, static CRT; record = that run's hermes.provenance.
+0a2256cffdec86f71428e5e34667056e94213afb41624ff8a7b844a308b86e0b  hermes-x86_64-pc-windows-msvc-db1a0634f4e6
+dd2c50da5e94f326a6b2c92e9da1f6cf7750fd7620dd9d2fba6d8adabdadb8e0  hermes-x86_64-pc-windows-msvc-db1a0634f4e6.PROVENANCE.txt
