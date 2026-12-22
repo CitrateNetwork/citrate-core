@@ -307,7 +307,10 @@ pub fn ensure_proposer_key(data_dir: &std::path::Path) -> Result<bool, String> {
             // Logged once per run: a folder that cannot hold the key (for example no hard links on
             // exFAT) would otherwise repeat the same answer without a trace.
             if !ERROR_LOGGED.swap(true, Ordering::Relaxed) {
-                eprintln!("[node-key] could not create this node's producer key: {:?}", e.kind());
+                eprintln!(
+                    "[node-key] could not create this node's producer key: {:?}",
+                    e.kind()
+                );
             }
             Err(format!(
                 "Core could not create this node's producer key ({})",
