@@ -34,7 +34,7 @@ also sat in front of the agent chat, and the local model's tool calls showed as 
   NodeGrantPool.stakeOf.
 - **WP-066-8** (HERMES-TOOLS-066), citrate-agent-runtime #173: local-model text tool calls run.
   Ships through core #2000 (AR-L0-WP06b, hermes-sidecar pin db1a0634; runtime-deps uploaded and verified per
-  the lead), open at 2026-12-22.
+  the lead), merged e3e655bf.
 - **WP-066-9** (AR-L0-WP24n, VERSION-066), branch feat/v60-l0-wp24n-version-066: version 0.6.6 in the
   same six places as the 0.6.5 bump (#1985); `docs/releases/v0.6.6.md`; Windows update-in-place CI
   base 0.6.3 -> published 0.6.5 (sha256 ca95bc70...); licences.json and the notices header name
