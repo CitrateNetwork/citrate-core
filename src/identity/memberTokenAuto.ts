@@ -195,16 +195,22 @@ export function hookStateOf(p: MemberTokenProgress | null, started: boolean): Ho
 
 /**
  * The onboarding hook (register with `registerOnboardingHook("member-token", memberTokenHook)`).
- * `run()` starts the scheduler; for the account binding (the one approval) the member's first
- * click shows what is signed and opens the ceremony, the next click approves it.
+ * `run()` starts the scheduler, or wakes it when it is already running (UI-RECONCILE-066: after a
+ * refused relay Core may name a check hours away; the member's click, or a token that appeared on
+ * chain, asks now). For the account binding (the one approval) the member's first click shows what
+ * is signed and opens the ceremony, the next click approves it.
  */
 export const memberTokenHook = {
   async read(): Promise<HookState> {
     return hookStateOf(current, running !== null);
   },
   async run(opts: { io?: StarkIo } = {}): Promise<void> {
+    const wasRunning = running !== null;
     startMemberTokenAuto(opts.io ? { io: opts.io } : {});
-    if (current?.phase !== "needs_bind_approval") return;
+    if (current?.phase !== "needs_bind_approval") {
+      if (wasRunning) pokeMemberTokenAuto();
+      return;
+    }
     const io = opts.io ?? (await defaultStarkIo());
     try {
       if (!pendingBind) {

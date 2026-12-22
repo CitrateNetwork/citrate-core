@@ -15,6 +15,8 @@
 // =====================================================================
 import { useEffect, useRef, useState, type CSSProperties } from "react";
 import { recordUiError } from "../shell/errorRing";
+import { defaultStandingIo, loadMembershipStanding } from "../wallet/membershipStanding";
+import { pokeMemberTokenAuto } from "./memberTokenAuto";
 import {
   createStarkIdentity,
   defaultStarkIo,
@@ -27,7 +29,9 @@ import {
 } from "./starkMembership";
 import {
   NO_GUARDIANS_WARNING,
+  checkSentMint,
   keepChecking,
+  mintPollMs,
   statusDetail,
   approvePqBind,
   approvePqMint,
@@ -39,7 +43,6 @@ import {
   mintFailureText,
   mintSummary,
   mintWait,
-  pqMintStatus,
   preparePqBind,
   preparePqMint,
   statusLine,
@@ -61,10 +64,6 @@ import {
   type RegistrationView,
 } from "./starkRegister";
 
-/** How often the card asks for the sent mint's receipt (for at most STATUS_POLL_MAX_SECS, or
- * until the sponsor's approval of the operation has ended). */
-const POLL_MS = 4000;
-
 /** A sent mint as the card follows it. */
 interface SentMint {
   hash: string;
@@ -75,6 +74,19 @@ interface SentMint {
   wait: MintWait;
   /** The card is still asking for the receipt. */
   checking: boolean;
+  /** UI-RECONCILE-066 (#1989): the send's answer was unclear; the card also reads the chain. */
+  unknown: boolean;
+  /** The last receipt read failed (the gate refuses anonymous receipt reads). */
+  receiptUnread: boolean;
+  /** The chain's answer: the token is on the member account (true), not yet (false), unread (null). */
+  minted: boolean | null;
+}
+
+/** UI-RECONCILE-066: the chain read behind the fallback: identity standing's MemberSBTv2.balanceOf
+ * of the member account (null when not read). */
+async function readMintedOnChain(): Promise<boolean | null> {
+  const v = await loadMembershipStanding(await defaultStandingIo());
+  return v ? v.facts.minted : null;
 }
 
 const nowSecs = (): number => Math.floor(Date.now() / 1000);
@@ -104,7 +116,7 @@ export interface StarkMembershipViewProps {
   /** The account's identity binding waiting for the member's approval (before the first mint). */
   binding: PqBindReady | null;
   /** The sent mint's operation hash, its last known state, and where its wait stands. */
-  sent: { hash: string; status: PqMintStatus | null; wait?: MintWait; checking?: boolean } | null;
+  sent: { hash: string; status: PqMintStatus | null; wait?: MintWait; checking?: boolean; unknown?: boolean; receiptUnread?: boolean; minted?: boolean | null } | null;
   /** Where the commitment stands with Citrate (null while it is read). */
   registration: RegistrationView | null;
   /** The poll stopped while the commitment was still waiting for the network. */
@@ -286,7 +298,11 @@ export function StarkMembershipView(p: StarkMembershipViewProps) {
       )}
       {p.sent && (
         <div style={{ ...note, wordBreak: "break-all" }} data-testid="pq-status">
-          {statusLine(p.sent.status, p.sent.hash, p.sent.wait ?? "waiting", p.sent.checking ?? true)}
+          {statusLine(p.sent.status, p.sent.hash, p.sent.wait ?? "waiting", p.sent.checking ?? true, {
+            unknown: p.sent.unknown,
+            receiptUnread: p.sent.receiptUnread,
+            minted: p.sent.minted,
+          })}
         </div>
       )}
       {p.error && (
@@ -388,36 +404,41 @@ export function StarkMembershipCard() {
   }, [pollRun]);
 
   // After sending: ask for the receipt until the mint is in a block, the sponsor's approval of
-  // the operation has ended, or STATUS_POLL_MAX_SECS have passed. Each answer (or failed read)
-  // sets `sent` again, which schedules the next read; the status line says where the wait stands.
+  // the operation has ended, or STATUS_POLL_MAX_SECS have passed. UI-RECONCILE-066 (#1989): when the
+  // send was unclear or the receipt cannot be read (Citrate's gate refuses an anonymous receipt read),
+  // the card reads the chain instead, on the slower clock; once the token shows it says so, stops,
+  // and wakes the member token scheduler. Each answer sets `sent` again, which schedules the next.
   useEffect(() => {
-    if (!sent || !sent.checking || sent.status?.state === "included" || sent.status?.state === "dropped") return;
+    if (!sent || !sent.checking || sent.minted === true || sent.status?.state === "included" || sent.status?.state === "dropped") return;
     let live = true;
     const t = setTimeout(async () => {
-      let status = sent.status;
-      try {
-        status = await pqMintStatus(await defaultStarkIo(), sent.hash);
-        statusFailure.current = null;
-      } catch (e) {
-        if (!live) return;
-        const text = mintFailureText(e);
+      const c = await checkSentMint(await defaultStarkIo(), sent.hash, sent.status, sent.unknown, readMintedOnChain);
+      if (!live) return;
+      if (c.receiptUnread) {
+        const text = mintFailureText(c.receiptError);
         if (statusFailure.current !== text) {
           statusFailure.current = text;
-          mintFailure(e);
+          mintFailure(c.receiptError);
         }
-        setError(text);
+        // Only when the chain could not be read either is there nothing better to say.
+        if (c.minted === null) setError(text);
+      } else {
+        statusFailure.current = null;
       }
-      if (!live) return;
       const now = nowSecs();
       const wait = mintWait(sent.sentAtSecs, sent.validUntilSecs, now);
-      const checking = keepChecking(status, wait, sent.sentAtSecs, now);
-      const detail = statusDetail(status);
+      const checking = keepChecking(c.status, wait, sent.sentAtSecs, now, c.minted);
+      const detail = statusDetail(c.status);
       if (detail && statusNote.current !== detail) {
         statusNote.current = detail;
         recordUiError("membership mint status: " + detail);
       }
-      setSent({ ...sent, status, wait, checking });
-    }, POLL_MS);
+      if (c.minted === true || (c.status?.state === "included" && c.status.success)) {
+        setError(null);
+        pokeMemberTokenAuto();
+      }
+      setSent({ ...sent, status: c.status, wait, checking, receiptUnread: c.receiptUnread, minted: c.minted ?? sent.minted });
+    }, mintPollMs({ unknown: sent.unknown, receiptUnread: sent.receiptUnread }));
     return () => {
       live = false;
       clearTimeout(t);
@@ -528,7 +549,17 @@ export function StarkMembershipCard() {
           const r = ready;
           setReady(null);
           const s = await approvePqMint(io, r);
-          setSent({ hash: s.userOpHash, status: null, sentAtSecs: nowSecs(), validUntilSecs: s.validUntilSecs, wait: "waiting", checking: true });
+          setSent({
+            hash: s.userOpHash,
+            status: null,
+            sentAtSecs: nowSecs(),
+            validUntilSecs: s.validUntilSecs,
+            wait: "waiting",
+            checking: true,
+            unknown: s.outcomeUnknown,
+            receiptUnread: false,
+            minted: null,
+          });
         })
       }
       onCancel={() =>

@@ -44,6 +44,7 @@ import type { CeremonyView } from "../bridge/types";
 import { SignedTxExpired } from "../bridge/types";
 import { activateNodeEnrollment, type NodeEnrollment } from "./nodeEnroll";
 import { NO_MEMBER_ACCOUNT, approvePqCall, callStatusLine, callSummary, reviewView, cancelPqCall, defaultPqCallIo, loadPqCallAccount, pqCallStatus, pqRouteOf, preparePqCall, saltFromWei, saltText, toPqCallError, unconfirmedLine, type CallOrigin, type PqCallAccount, type PqCallIo, type PqCallReady } from "../wallet/pqCall";
+import { notifyWalletRefreshed } from "../wallet/walletRefreshed";
 import { PQ_HOLD_LONGEST_MS, holdHere, holdInScope } from "../wallet/pqHold";
 import { recordUiError } from "./errorRing";
 import { agentEffectKey, broadcastFailure } from "./broadcastOutcome";
@@ -2615,6 +2616,8 @@ export class Store {
       }
       this.setState(patch);
       this.markNetRead("balances");
+      // UI-RECONCILE-066: reads beside the balance (the TOK1B node grant) read again now.
+      notifyWalletRefreshed();
     } catch {
       /* honest no-op */
     }

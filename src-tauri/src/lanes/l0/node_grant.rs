@@ -16,7 +16,10 @@
 //!   4. `MemberSBTv2.memberOf(account)` gives `(tokenId, status, until)`;
 //!   5. `NodeGrantPool.bondRequirement()` gives the grant size in wei;
 //!   6. `NodeGrantPool.bondOf(tokenId)` gives `(status, owner, granted, the owner's own stake,
-//!      unbondAt)`, read only when the account holds a token.
+//!      unbondAt)`, read only when the account holds a token;
+//!   7. `NodeGrantPool.stakeOf(tokenId)` gives the staked figure (granted plus self stake of an
+//!      ACTIVE bond, zero otherwise; the registry's weight input), read after the bond
+//!      (UI-RECONCILE-066). A failed read leaves it unread, never zero.
 //!
 //! `account` is the member's post-quantum account (`pq_call_account`), which holds the
 //! membership token: not the wallet key and not the identity's `wallet_address` claim.
@@ -38,6 +41,8 @@ const SLASHER_SELECTOR: [u8; 4] = [0xb1, 0x34, 0x42, 0x71];
 const GRANT_POOL_SELECTOR: [u8; 4] = [0x3f, 0x64, 0x0c, 0x72];
 /// `keccak256("eligibility()")[..4]` (NodeGrantPool: its membership contract). Pinned; drift-tested.
 const ELIGIBILITY_SELECTOR: [u8; 4] = [0x0d, 0xc1, 0x40, 0x00];
+/// `keccak256("stakeOf(uint256)")[..4]` (NodeGrantPool, `IValidatorStake`). Pinned; drift-tested.
+const STAKE_OF_SELECTOR: [u8; 4] = [0x24, 0xa6, 0x65, 0x39];
 
 /// Shown when the active network profile names no `MemberSBTv2` (an r1007 profile): there is no
 /// node grant pool to look for. Nothing is read.
@@ -119,6 +124,11 @@ pub struct NodeGrantStatus {
     pub bond_owner: Option<String>,
     /// `NodeGrantPool.bondRequirement()` in wei: the grant size, read, never held in the app.
     pub bond_requirement_wei: String,
+    /// UI-RECONCILE-066: `NodeGrantPool.stakeOf(tokenId)` in wei, the staked figure on TOK1B (the
+    /// Wallet and overview "Staked" read it). `None` when there is no token or the read failed:
+    /// unknown is not zero.
+    #[serde(default)]
+    pub stake_wei: Option<String>,
 }
 
 impl NodeGrantStatus {
@@ -135,6 +145,7 @@ impl NodeGrantStatus {
             unbond_at: 0,
             bond_owner: None,
             bond_requirement_wei: "0".into(),
+            stake_wei: None,
         }
     }
 }
@@ -260,6 +271,7 @@ pub(crate) fn read_node_grant<T: crate::rpc::RpcTransport>(
         unbond_at: 0,
         bond_owner: None,
         bond_requirement_wei: requirement.to_string(),
+        stake_wei: None,
     };
     // Token id 0 is "no membership token" (ids start at 1): there is no bond to look up.
     if token_id == 0 {
@@ -277,6 +289,15 @@ pub(crate) fn read_node_grant<T: crate::rpc::RpcTransport>(
     status.own_stake_wei = u128_word(b[3], "own stake")?.to_string();
     status.unbond_at = u64::try_from(u128_word(b[4], "unbond time")?)
         .map_err(|_| NodeGrantError::Decode("unbond time out of range".into()))?;
+    // The staked figure: a failed or short read leaves it unread (the bond above stands).
+    status.stake_wei = eth_call(call(&pool, STAKE_OF_SELECTOR, Some(id_word)))
+        .ok()
+        .and_then(|ret| {
+            words(&ret, 1, "NodeGrantPool.stakeOf")
+                .ok()
+                .and_then(|w| u128_word(w[0], "stake").ok())
+        })
+        .map(|v| v.to_string());
     Ok(status)
 }
 
@@ -284,7 +305,7 @@ pub(crate) fn read_node_grant<T: crate::rpc::RpcTransport>(
 /// grant is a `NodeGrantPool` bond (TOK1B).
 /// Data source: the active network profile's `starkMembership.mintContract` (`MemberSBTv2`) and
 /// the app's chain RPC (`eth_call` of `slasher`, `grantPool`, `eligibility`, `memberOf`,
-/// `bondRequirement`, `bondOf`). Read only; arms nothing.
+/// `bondRequirement`, `bondOf`, `stakeOf`). Read only; arms nothing.
 #[tauri::command]
 pub async fn membership_node_grant_status(account: String) -> Result<NodeGrantStatus, String> {
     crate::blocking::off_main(move || {

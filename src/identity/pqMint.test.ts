@@ -104,7 +104,7 @@ describe("the mint calls", () => {
       sign_approve: { sigHex: "ab".repeat(65), kind: "personal_sign" },
       membership_pq_mint_submit: { userOpHash: READY.userOpHash },
     });
-    await expect(approvePqMint(f.io, READY)).resolves.toEqual({ userOpHash: READY.userOpHash, validUntilSecs: 0 });
+    await expect(approvePqMint(f.io, READY)).resolves.toEqual({ userOpHash: READY.userOpHash, validUntilSecs: 0, outcomeUnknown: false });
     expect(f.calls).toEqual([
       { cmd: "sign_approve", args: { id: "7", rawAck: false } },
       { cmd: "membership_pq_mint_submit", args: { ceremonyId: "7", sigHex: "ab".repeat(65) } },
