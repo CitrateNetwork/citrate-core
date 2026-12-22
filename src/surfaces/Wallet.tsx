@@ -33,7 +33,6 @@ import { NodeGrantNote, NodeGrantRow, useNodeGrant } from "../wallet/NodeGrantRo
 import { holdLine } from "../wallet/pqHold";
 import { usePqHold } from "../wallet/usePqHold";
 import { payerBalance, receiveView, routeShown, sendBlocker, sendHint } from "../wallet/pqCall";
-import { OnboardingProgress } from "../onboarding/OnboardingProgress";
 
 const fmtI = (n: number) => Math.round(n).toLocaleString("en-US");
 const fmt2 = (n: number) => n.toLocaleString("en-US", { minimumFractionDigits: 2, maximumFractionDigits: 2 });
@@ -147,7 +146,7 @@ export function Wallet({ store, s }: SurfaceProps) {
   // NodeGrantPool.stakeOf(tokenId) from the node grant read; the r1007 ValidatorRegistry has no
   // contract there. Unknown is not zero.
   const tok1bStake = nodeGrantRows ? tok1bStakedSalt(nodeGrant) : null;
-  const stakedStr = nodeGrantRows ? (tok1bStake == null ? "—" : fmtI(tok1bStake)) : stakeRead == null ? "—" : fmtI(stakeRead);
+  const stakedStr = nodeGrantRows ? (tok1bStake == null ? UNKNOWN_GLYPH : fmtI(tok1bStake)) : stakeRead == null ? UNKNOWN_GLYPH : fmtI(stakeRead);
   // UI truth contract rules 1 and 2: the number catalog has no wSALT entry and nothing reads a
   // wSALT balance, so the tile shows the unavailable state. Unknown is not zero.
   const wsaltStr = "—";
@@ -303,10 +302,9 @@ export function Wallet({ store, s }: SurfaceProps) {
           source · {src}
         </span>
       </div>
-      {/* CORE-ONBOARD-064: the membership setup steps (signed in, paid, ID verified, member token, node
-          enrolled, node bond, producing), each from its data source; it runs the next step by itself.
-          It carries the L0-WP29 standing (identity's own sentence for the member) in its token step. */}
-      <OnboardingProgress store={store} s={s} />
+      {/* SETUP-BADGE-066 (#1979): the membership setup steps (CORE-ONBOARD-064, with the L0-WP29
+          standing in the token step) are the shell's corner badge on every page (App.tsx,
+          onboarding/SetupBadge.tsx), so the Wallet no longer carries its own full copy. */}
 
       {/* ---------------- Overview ---------------- */}
       {s.wTab === "overview" && (
@@ -484,13 +482,13 @@ export function Wallet({ store, s }: SurfaceProps) {
                   <div style={{ display: "flex", justifyContent: "space-between" }} data-testid="node-stake-row">
                     <span style={{ fontSize: 13, color: "var(--tx-2)" }}>Node stake · NodeGrantPool.stakeOf</span>
                     <span className="mono tabular" style={{ fontSize: 13 }}>
-                      {tok1bStake == null ? "— · not read yet" : fmtI(tok1bStake) + " SALT"}
+                      {tok1bStake == null ? `${UNKNOWN_GLYPH} · not read yet` : fmtI(tok1bStake) + " SALT"}
                     </span>
                   </div>
                   <div style={{ display: "flex", justifyContent: "space-between" }}>
                     <span style={{ fontSize: 13, color: "var(--tx-2)" }}>Node bond size</span>
                     <span className="mono tabular" style={{ fontSize: 13 }} title="NodeGrantPool.bondRequirement()">
-                      {bondSizeSalt == null ? "— · not read yet" : fmtI(bondSizeSalt) + " SALT"}
+                      {bondSizeSalt == null ? `${UNKNOWN_GLYPH} · not read yet` : fmtI(bondSizeSalt) + " SALT"}
                     </span>
                   </div>
                 </>
@@ -505,7 +503,7 @@ export function Wallet({ store, s }: SurfaceProps) {
                   <div style={{ display: "flex", justifyContent: "space-between" }}>
                     <span style={{ fontSize: 13, color: "var(--tx-2)" }}>Validator minimum</span>
                     <span className="mono tabular" style={{ fontSize: 13 }} title="ValidatorRegistry.minStake()">
-                      {minStake == null ? "— · reading minStake" : fmtI(minStake) + " SALT"}
+                      {minStake == null ? `${UNKNOWN_GLYPH} · reading minStake` : fmtI(minStake) + " SALT"}
                     </span>
                   </div>
                 </>

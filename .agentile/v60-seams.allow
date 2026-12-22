@@ -692,12 +692,28 @@ l0-wp10s release/agents.lock.json
 # 0.6.4 (2026-12-19, lane RELEASE-064, WP-064-8): the same hermes row moves with the re-pin to agent-runtime 6d2b5c7a
 # (l0-wp10 letters are all used, so this seam is l0-wp06a).
 l0-wp06a release/agents.lock.json
+# SETUP-BADGE-066 (Core 0.6.6, owner ask 2026-12-21, #1979): membership setup as a corner badge on every
+# page, never over the chat composer, gone once complete and back on a regression (presentation only;
+# OnboardingProgress gains a render prop, its exported labels and a slow poll once complete). L3's
+# onboarding and shell files, L4's home page loses the full card in front of the chat.
+l0-wp06m src/App.tsx
+l0-wp06m src/onboarding/OnboardingProgress.tsx
+l0-wp06m src/onboarding/SetupBadge.tsx
+l0-wp06m src/onboarding/SetupBadge.test.tsx
+l0-wp06m src/onboarding/setupBadgePref.ts
+l0-wp06m src/shell/session/sensitiveData.ts
+l0-wp06m src/surfaces/Dashboard.tsx
 
 # L0-WP10n: L7-WP12 (#1287, PQ pairing session) carried as an L0 seam with the K6 wallet-key row
 # (kit/src/wallet_tests.rs, L0's): fleet_pairing.rs .sign( 2 -> 3 must land with the third call.
 l0-wp10n src-tauri/src/fleet.rs
 l0-wp10n src-tauri/src/fleet_pairing.rs
 l0-wp10n src-tauri/src/fleet_pairing_tests.rs
+# SETUP-BADGE-066 (Core 0.6.6, owner ask 2026-12-21): faucet off during the soak. Core reads the
+# profile faucet's own GET /status at run time; while it says off, every faucet surface shows the owner's
+# note (faucet_status.offNote). Nothing is requested or sent. L2's faucet module and its tests.
+l0-wp06o src-tauri/src/faucet.rs
+l0-wp06o src-tauri/src/faucet_tests.rs
 l0-wp10n src-tauri/src/fleet_tests.rs
 l0-wp10n src-tauri/src/net/mod.rs
 l0-wp10n src-tauri/src/net/pq_pair.rs
@@ -862,6 +878,12 @@ l0-wp09r src-tauri/src/lanes/l9/pqc_seal.rs
 # build ("ai.citrate.core") and "ai.citrate.core.devnet" only under the devnet-flavor feature.
 l0-wp05z src-tauri/src/ai.rs
 l0-wp05z src-tauri/src/mcp_servers.rs
+# SETUP-BADGE-066 (Core 0.6.6, owner ask 2026-12-21): a model download waiting for the member's approval
+# pins the licence sheet at the top of Marketplace > Models and the row reads "Awaiting your approval"
+# (presentation only; L5-WP04 preflight and acceptance unchanged). L5's Models surface and sheet.
+l0-wp06n src/surfaces/Models.tsx
+l0-wp06n src/models/licenseSheet.tsx
+l0-wp06n src/models/modelsApprovalTop.test.tsx
 # RC2 wallet-provision blocker (owner 2026-12-12; lead approved the l0/l3/l4 touches as seams), no-lane seam
 # branch fix/060-device-wallet-provision: provision the device wallet at launch, S4 and the comms identity.
 pr-1704 src-tauri/src/comms.rs
@@ -1304,3 +1326,17 @@ pr-1982 scripts/ci/linux-native-acceptance/sigs/v0.6.4/Citrate-Core-linux-aarch6
 pr-1982 scripts/ci/linux-native-acceptance/sigs/v0.6.4/Citrate-Core-linux-aarch64.deb.minisig
 pr-1982 scripts/ci/linux-native-acceptance/sigs/v0.6.4/Citrate-Core-linux-x86_64.AppImage.minisig
 pr-1982 scripts/ci/linux-native-acceptance/sigs/v0.6.4/Citrate-Core-linux-x86_64.deb.minisig
+
+# HERMES-TOOLS-066 (Core 0.6.6, owner report 2026-12-21): the Hermes tool loop. The sidecar's new
+# `notice` event (a tool call written as text it could not read, or a claimed change no tool made)
+# becomes a note on the reply (L1's provider, activity type and chat turn), and an agent's tool
+# approval card reads Allow / Deny instead of Decline / Approve & sign (L3's ceremony, presentation
+# only; its two label assertions in the a11y and render tests follow).
+l0-wp06p src/agent/harness.ts
+l0-wp06p src/agent/sidecarProvider.ts
+l0-wp06p src/agent/sidecarProvider.notice.test.ts
+l0-wp06p src/shell/actions/l1/turn.ts
+l0-wp06p src/shell/Chrome.tsx
+l0-wp06p src/shell/agentApprovalButtons.test.tsx
+l0-wp06p src/shell/approvalCards.render.test.tsx
+l0-wp06p src/a11y/approvalDialogs.a11y.test.tsx

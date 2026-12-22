@@ -76,7 +76,12 @@ export interface FaucetStatus {
   maxPerWindow: number;
   pendingOwnerSignOff: string[];
   nowMs: number;
+  /** SETUP-BADGE-066: core's FAUCET_OFF_NOTE while the faucet's own `/status` says it is off. */
+  offNote?: string | null;
 }
+
+/** What every faucet surface says while the faucet is off (core `FAUCET_OFF_NOTE`, the same text). */
+export const FAUCET_OFF_NOTE = "Faucet off during the soak. Member token, node bond and enrollment are sponsored.";
 
 export interface FaucetResult {
   state: FaucetGateState;

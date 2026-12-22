@@ -90,6 +90,18 @@ export function FaucetPanel({
     );
   }
 
+  // SETUP-BADGE-066: the faucet says it is off (core read its /status): the note, nothing to do.
+  if (st.offNote) {
+    return (
+      <div className="surface" data-testid="faucet-panel" style={{ padding: 18, display: "flex", flexDirection: "column", gap: 8 }}>
+        <span className="eyebrow">Faucet for deploy gas</span>
+        <p style={{ fontSize: 13, margin: 0 }} data-testid="faucet-off-note" role="status">
+          {st.offNote}
+        </p>
+      </div>
+    );
+  }
+
   if (st.retired) {
     return (
       <div className="surface" data-testid="faucet-panel" style={{ padding: 18, display: "flex", flexDirection: "column", gap: 8 }}>
@@ -256,14 +268,17 @@ export function FaucetTopUp({
   const [busy, setBusy] = useState(false);
   const [res, setRes] = useState<FaucetResult | null>(null);
   const [err, setErr] = useState<string | null>(null);
-  const [retired, setRetired] = useState<string | null>(initial?.retired ? initial.health.detail : null);
+  // The sentence shown instead of the button: the faucet's off note (SETUP-BADGE-066), else the
+  // retired pointer.
+  const said = (st: FaucetStatus): string | null => st.offNote || (st.retired ? st.health.detail : null);
+  const [retired, setRetired] = useState<string | null>(initial ? said(initial) : null);
   useEffect(() => {
     if (!api || initial !== undefined) return;
     let live = true;
     api
       .status()
       .then((st) => {
-        if (live) setRetired(st.retired ? st.health.detail : null);
+        if (live) setRetired(said(st));
       })
       .catch(() => {
         // The button stays; a request then answers for itself.

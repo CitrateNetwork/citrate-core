@@ -5,8 +5,10 @@
 //   signed in -> paid -> ID verified (optional) -> member token -> node enrolled -> node bond
 //   -> producing.
 // The sentences come from onboardingProgress.ts (pure); this component reads the data sources,
-// polls while the card is shown and not complete, and starts the registered step hooks
-// (onboardingHooks.ts: MEMBER-TOKEN-064, PRODUCE-EARN-064) once their step is ready.
+// polls while it is shown (every PROGRESS_POLL_MS, slower once complete so a lapse is noticed),
+// and starts the registered step hooks (onboardingHooks.ts: MEMBER-TOKEN-064, PRODUCE-EARN-064)
+// once their step is ready. SETUP-BADGE-066: the shell shows it as the corner badge
+// (SetupBadge.tsx, through `render`); the Wallet and home pages no longer carry the full card.
 //
 // Data sources (Rule 7): AppState (identity /userinfo fold: signedIn, s2; S3 and the checkout
 // time; node_status: node, miningHold; pqAddr from pq_call_account), `membership_standing`
@@ -18,7 +20,7 @@
 // blocks a non-KYC step; the member token, enrollment, bond and production steps say they start
 // after verification, and do so by themselves once identity reports the member verified.
 // =====================================================================
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useRef, useState, type ReactNode } from "react";
 import { bridge } from "../bridge";
 import { BRIDGE_MODE } from "../bridge/mode";
 import type { Store } from "../shell/store";
@@ -32,6 +34,10 @@ import { hookToRun, onboardingComplete, onboardingSteps, type ProgressFacts, typ
 
 /** How often the card reads again while it is shown and not complete. */
 export const PROGRESS_POLL_MS = 20_000;
+
+/** How often it reads once complete (SETUP-BADGE-066): a lapse (bond, token, node) brings the
+ *  setup badge back without a restart, at a pace that stays well inside identity's rate limit. */
+export const PROGRESS_POLL_COMPLETE_MS = 300_000;
 
 /** Everything the card reads outside AppState. */
 export interface ProgressReads {
@@ -90,7 +96,7 @@ export function factsOf(s: AppState, r: ProgressReads | null, later = false): Pr
   };
 }
 
-const MARK: Record<StepState, string> = {
+export const MARK: Record<StepState, string> = {
   done: "✓",
   running: "…",
   action: "→",
@@ -100,7 +106,7 @@ const MARK: Record<StepState, string> = {
   unread: "?",
 };
 
-const TONE: Record<StepState, string> = {
+export const TONE: Record<StepState, string> = {
   done: "var(--ok, var(--tx-2))",
   running: "var(--tx-1)",
   action: "var(--tx-1)",
@@ -110,7 +116,7 @@ const TONE: Record<StepState, string> = {
   unread: "var(--tx-3)",
 };
 
-const ACTION_LABEL: Record<StepAction, string> = {
+export const ACTION_LABEL: Record<StepAction, string> = {
   "sign-in": "Sign in",
   checkout: "Buy membership",
   verify: "Verify now",
@@ -201,10 +207,17 @@ export interface OnboardingProgressProps {
   mode?: "sim" | "tauri";
   /** See OnboardingProgressViewProps. */
   hideWhenComplete?: boolean;
+  /** Another presentation of the same live steps (the corner badge, SetupBadge.tsx). */
+  render?: (p: OnboardingProgressRenderProps) => ReactNode;
+}
+
+/** What a presentation gets: the view's props, and whether the first read has answered. */
+export interface OnboardingProgressRenderProps extends OnboardingProgressViewProps {
+  loaded: boolean;
 }
 
 /** Reads, polls and runs the hooks; renders the view. Nothing outside the desktop app. */
-export function OnboardingProgress({ store, s, io = desktopProgressIo, mode = BRIDGE_MODE, hideWhenComplete = false }: OnboardingProgressProps) {
+export function OnboardingProgress({ store, s, io = desktopProgressIo, mode = BRIDGE_MODE, hideWhenComplete = false, render }: OnboardingProgressProps) {
   const [reads, setReads] = useState<ProgressReads | null>(null);
   const [busy, setBusy] = useState(false);
   // Hooks started automatically this session (one automatic start per step; a retry is a click).
@@ -230,8 +243,7 @@ export function OnboardingProgress({ store, s, io = desktopProgressIo, mode = BR
     if (!active) return;
     void read();
     const off = onOnboardingHooksChanged(() => void read());
-    if (complete) return off;
-    const t = setInterval(() => void read(), PROGRESS_POLL_MS);
+    const t = setInterval(() => void read(), complete ? PROGRESS_POLL_COMPLETE_MS : PROGRESS_POLL_MS);
     return () => {
       off();
       clearInterval(t);
@@ -291,15 +303,15 @@ export function OnboardingProgress({ store, s, io = desktopProgressIo, mode = BR
     }
   };
 
-  return (
-    <OnboardingProgressView
-      steps={steps}
-      details={[reads?.standing?.detail, reads?.tokenHook?.detail, reads?.enrollHook?.detail].filter((d): d is string => !!d)}
-      hideWhenComplete={hideWhenComplete}
-      busy={busy}
-      onAction={onAction}
-      onLater={() => setKycLater(true)}
-      onRefresh={() => void read()}
-    />
-  );
+  const view: OnboardingProgressViewProps = {
+    steps,
+    details: [reads?.standing?.detail, reads?.tokenHook?.detail, reads?.enrollHook?.detail].filter((d): d is string => !!d),
+    hideWhenComplete,
+    busy,
+    onAction,
+    onLater: () => setKycLater(true),
+    onRefresh: () => void read(),
+  };
+  if (render) return <>{render({ ...view, loaded: reads !== null })}</>;
+  return <OnboardingProgressView {...view} />;
 }
