@@ -2,6 +2,13 @@
 // (MemberBond.principal via the activation read), never a hard-coded 32,000 (contract §2).
 import { describe, it, expect, vi } from "vitest";
 
+// UI-RECONCILE-066: on the shipped (TOK1B) book the Node side card offers enrollment, not the r1007
+// activation (src/surfaces/node/tok1bNodeStatus.test.tsx); this file pins the r1007 flow, as
+// stakingNoPool.test.tsx does.
+vi.mock("../wallet/nodeGrant", async (orig) => ({
+  ...(await orig<typeof import("../wallet/nodeGrant")>()),
+  nodeGrantNetwork: () => false,
+}));
 vi.mock("../bridge/mode", () => ({ BRIDGE_MODE: "tauri" as const, assertSimAllowed: () => {} }));
 
 import { renderStatus } from "./node/nodePage.fixture";

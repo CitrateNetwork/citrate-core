@@ -11,7 +11,8 @@
 // (SetupBadge.tsx, through `render`); the Wallet and home pages no longer carry the full card.
 //
 // Data sources (Rule 7): AppState (identity /userinfo fold: signedIn, s2; S3 and the checkout
-// time; node_status: node, miningHold; pqAddr from pq_call_account), `membership_standing`
+// time; node_status: node, miningHold; pqAddr from pq_call_account; the producer sample against
+// this node's key, chainTruth.producingWord), `membership_standing`
 // (identity standing + commitment, MemberSBTv2.balanceOf), `membership_node_grant_status`
 // (NodeGrantPool bond of the post-quantum account), core-membership public health (`checkout`),
 // and each hook's own read. Desktop only: the web preview has none of these and shows nothing.
@@ -27,6 +28,7 @@ import type { Store } from "../shell/store";
 import type { AppState } from "../shell/state";
 import { defaultStandingIo, loadMembershipStanding, type StandingView } from "../wallet/membershipStanding";
 import { defaultNodeGrantIo, readNodeGrant, type NodeGrantRead } from "../wallet/nodeGrant";
+import { producingWord } from "../shell/chainTruth";
 import { setKycLater, useKycLater } from "./kycLater";
 import { readMembershipOrder, type MembershipOrder } from "./membershipOrder";
 import { onboardingHook, onOnboardingHooksChanged, readHook, type HookId, type HookState } from "./onboardingHooks";
@@ -93,6 +95,11 @@ export function factsOf(s: AppState, r: ProgressReads | null, later = false): Pr
     enrollHook: r?.enrollHook ?? null,
     node: s.node,
     miningHold: s.miningHold,
+    // UI-RECONCILE-066: the producer sample against this node's key, never the r1007 word.
+    producing: (() => {
+      const w = producingWord(s.producers, s.validatorPubkey);
+      return w === null ? null : w === "Producing blocks";
+    })(),
   };
 }
 
