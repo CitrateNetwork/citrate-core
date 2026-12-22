@@ -117,6 +117,10 @@ export type TurnActivityEvent =
   /** #681: the sidecar's final-answer check removed deploy claims no receipt or chain read
    *  supports; the next final answer is the corrected one. */
   | { kind: "answer_check"; findings: string[] }
+  /** HERMES-TOOLS-066: the sidecar loop's note on a step of this turn: a tool call the model wrote
+   *  as text could not be read, or a reply described a change no tool made. Nothing was changed
+   *  by that step; the turn goes on. */
+  | { kind: "step_notice"; step: number; text: string }
   /** FL design board 01 (run timeline): the loop announced a call it runs itself (`sidecar`) or
    *  runs nowhere (`refused`: no such tool, or one that needs an approval its host cannot ask
    *  for). Core-hosted calls are reported through `onToolCall` instead. */

@@ -50,8 +50,9 @@ describe("Feature: the SignatureCeremony renders approval cards", () => {
     expect(html).toContain('data-testid="hic-banner"');
     expect(html).toContain("from skills_list");
     expect(html).toMatch(/no automatic approval/i);
-    expect(html).toContain("Decline");
-    expect(html).toContain("Approve");
+    // HERMES-TOOLS-066: an agent tool card's two decisions are labelled Deny and Allow.
+    expect(html).toContain("Deny");
+    expect(html).toContain("Allow");
   });
 
   it("Given an ordinary request, then no HIC banner is shown", () => {

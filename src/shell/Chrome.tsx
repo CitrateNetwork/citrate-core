@@ -35,6 +35,12 @@ export function SignatureCeremony({ store, s }: { store: Store; s: AppState }) {
 
   const reviewing = s.cerPhase === "review";
   const key = "cer-" + cerKey(head);
+  // HERMES-TOOLS-066 (owner, 0.6.5 report): an agent's tool approval (chainless, with its approval
+  // card) is an Allow / Deny decision, not a signature. Same store actions as before: Deny is the
+  // decline and stays the focused default; Allow is the approve, from a click only.
+  const agentTool = !!chainless && !!head.card;
+  const denyLabel = agentTool ? "Deny" : "Decline";
+  const deniedToast = agentTool ? "Denied. Nothing was run or changed." : "Declined. Nothing was signed.";
 
   return (
     <ModalDialog
@@ -44,13 +50,13 @@ export function SignatureCeremony({ store, s }: { store: Store; s: AppState }) {
       labelledBy={reviewing ? key + "-title" : key + "-kind"}
       describedBy={reviewing ? key + "-by" : undefined}
       // Escape is a decline (the safe direction), only while reviewing; it never approves.
-      onEscape={reviewing ? () => { store.finishCer("declined"); store.toast("Declined. Nothing was signed."); } : undefined}
+      onEscape={reviewing ? () => { store.finishCer("declined"); store.toast(deniedToast); } : undefined}
       focusKey={key + ":" + s.cerPhase}
     >
         <div style={{ display: "flex", alignItems: "center", gap: 10, padding: "14px 20px", borderBottom: "2px solid var(--line-strong)" }}>
           <img src={markBlack} alt="" style={{ width: 18, height: 18 }} />
           <span id={key + "-kind"} className="mono" style={{ fontSize: 10, letterSpacing: ".14em", textTransform: "uppercase", color: "var(--tx-2)" }}>
-            Signature ceremony
+            {agentTool ? "Approval needed" : "Signature ceremony"}
           </span>
           <span style={{ flex: 1 }}></span>
           <span className="mono" style={{ fontSize: 9.5, letterSpacing: ".1em", textTransform: "uppercase", padding: "2px 9px", borderRadius: 999, border: "1px solid " + originColor, color: originColor }}>
@@ -100,16 +106,16 @@ export function SignatureCeremony({ store, s }: { store: Store; s: AppState }) {
             )}
             <div style={{ display: "flex", gap: 10, justifyContent: "flex-end", paddingTop: 2 }}>
               {/* Decline is the default-focused button; Approve never is (T2). */}
-              <button className="btn btn-ghost" data-autofocus onClick={() => { store.finishCer("declined"); store.toast("Declined. Nothing was signed."); }}>
-                Decline
+              <button className="btn btn-ghost" data-autofocus data-testid="cer-deny" onClick={() => { store.finishCer("declined"); store.toast(deniedToast); }}>
+                {denyLabel}
               </button>
               {head.sessionAllow && (
                 <button className="btn btn-ghost" data-testid="session-allow" onClick={() => { head.sessionAllow?.onPick(); store.approveCer(); }}>
                   Allow for this session
                 </button>
               )}
-              <button className="btn btn-primary" onClick={() => store.approveCer()}>
-                Approve &amp; sign
+              <button className="btn btn-primary" data-testid="cer-allow" onClick={() => store.approveCer()}>
+                {agentTool ? "Allow" : <>Approve &amp; sign</>}
               </button>
             </div>
             {/* 0.6.4: what "Allow for this session" covers, in one line (the spec's own words). */}

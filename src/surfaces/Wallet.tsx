@@ -33,7 +33,6 @@ import { NodeGrantNote, NodeGrantRow, useNodeGrant } from "../wallet/NodeGrantRo
 import { holdLine } from "../wallet/pqHold";
 import { usePqHold } from "../wallet/usePqHold";
 import { payerBalance, receiveView, routeShown, sendBlocker, sendHint } from "../wallet/pqCall";
-import { OnboardingProgress } from "../onboarding/OnboardingProgress";
 
 const fmtI = (n: number) => Math.round(n).toLocaleString("en-US");
 const fmt2 = (n: number) => n.toLocaleString("en-US", { minimumFractionDigits: 2, maximumFractionDigits: 2 });
@@ -303,10 +302,9 @@ export function Wallet({ store, s }: SurfaceProps) {
           source · {src}
         </span>
       </div>
-      {/* CORE-ONBOARD-064: the membership setup steps (signed in, paid, ID verified, member token, node
-          enrolled, node bond, producing), each from its data source; it runs the next step by itself.
-          It carries the L0-WP29 standing (identity's own sentence for the member) in its token step. */}
-      <OnboardingProgress store={store} s={s} />
+      {/* SETUP-BADGE-066 (#1979): the membership setup steps (CORE-ONBOARD-064, with the L0-WP29
+          standing in the token step) are the shell's corner badge on every page (App.tsx,
+          onboarding/SetupBadge.tsx), so the Wallet no longer carries its own full copy. */}
 
       {/* ---------------- Overview ---------------- */}
       {s.wTab === "overview" && (

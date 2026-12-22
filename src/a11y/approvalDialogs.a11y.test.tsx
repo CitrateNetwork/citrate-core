@@ -110,8 +110,9 @@ describe("HUP-S10.6 SignatureCeremony: dialog semantics and keyboard", () => {
   });
 
   it("focus starts on Decline, never on Approve", () => {
+    // HERMES-TOOLS-066: an agent tool card's safe choice is labelled Deny (same action as Decline).
     mount(<SignatureCeremony store={asStore(fakeStore())} s={ceremonyStates[0][1]} />);
-    expect(document.activeElement?.textContent).toBe("Decline");
+    expect(document.activeElement?.textContent).toBe("Deny");
   });
 
   it("Tab from the last control wraps to the first; Shift+Tab from the first wraps to the last", () => {
@@ -181,7 +182,7 @@ describe("HUP-S10.6 SignatureCeremony: dialog semantics and keyboard", () => {
     const f = fakeStore();
     const s = ceremonyStates[0][1];
     const m = mount(<SignatureCeremony store={asStore(f)} s={s} />);
-    const approve = [...m.host.querySelectorAll("button")].find((b) => /Approve/.test(b.textContent ?? ""));
+    const approve = [...m.host.querySelectorAll("button")].find((b) => /Approve|Allow/.test(b.textContent ?? ""));
     approve?.focus();
     m.rerender(<SignatureCeremony store={asStore(f)} s={{ ...s }} />);
     expect(document.activeElement).toBe(approve);
