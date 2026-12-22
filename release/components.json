@@ -9,7 +9,7 @@
     "skip_targets (ACP-061): a component that does not ship on a target names it with the reason; the target is never pinned or pending for it, never a release target of release.yml, and no bundle overlay for that OS lists its externalBin. stagedDigestErrors skips it there. Today: goose-acp, codex-cli and agent-node on Windows (L2-WP09)."
   ],
   "version": 1,
-  "release": "0.6.5",
+  "release": "0.6.6",
   "toolchain": {
     "rust": "1.96.0"
   },

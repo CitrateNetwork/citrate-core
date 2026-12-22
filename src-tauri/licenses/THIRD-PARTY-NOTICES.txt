@@ -10,7 +10,7 @@ Targets: aarch64-apple-darwin, x86_64-unknown-linux-gnu, aarch64-unknown-linux-g
 Components:
   app: citrate-core@969b255ec8ec8bdab47a3219b387038ef0e87ed6, cargo-about 0.9.2, aarch64-apple-darwin, x86_64-unknown-linux-gnu, aarch64-unknown-linux-gnu, x86_64-pc-windows-msvc, 588 third-party packages
   app-webview: citrate-core@969b255ec8ec8bdab47a3219b387038ef0e87ed6, vite 7.3.6 build (vite.config.ts), 1091 bundled modules and assets, 23 third-party packages
-  citrate-node: citrate-chain@db6981ac668b3235fa982be22d0b082db23b617d, cargo-about 0.9.2, aarch64-apple-darwin, x86_64-unknown-linux-gnu, aarch64-unknown-linux-gnu, x86_64-pc-windows-msvc, 521 third-party packages
+  citrate-node: citrate-chain@bcffc3854fae10b282088898933dc57961a3b53d, cargo-about 0.9.2, aarch64-apple-darwin, x86_64-unknown-linux-gnu, aarch64-unknown-linux-gnu, x86_64-pc-windows-msvc, 521 third-party packages
   cluster-daemon: citrate-cluster@88056aae3ff594ea2227c5e73c809629f0f97130, cargo-about 0.9.2, aarch64-apple-darwin, x86_64-unknown-linux-gnu, aarch64-unknown-linux-gnu, x86_64-pc-windows-msvc, 257 third-party packages
   comms-member-daemon: citrate-comms@6386e5710fae88ba98360fa289035cf5b00a7b45, cargo-about 0.9.2, aarch64-apple-darwin, x86_64-unknown-linux-gnu, aarch64-unknown-linux-gnu, x86_64-pc-windows-msvc, 245 third-party packages
   hermes-sidecar: citrate-agent-runtime@db1a0634f4e6c62e844ddc4c95c3e72aef17a6fe, cargo-about 0.9.2, aarch64-apple-darwin, x86_64-unknown-linux-gnu, aarch64-unknown-linux-gnu, x86_64-pc-windows-msvc, 534 third-party packages
