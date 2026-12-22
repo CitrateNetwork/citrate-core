@@ -26,7 +26,7 @@ also sat in front of the agent chat, and the local model's tool calls showed as 
 - **WP-066-3** (L0-WP06h, UI-RECONCILE-066 A), #1992 merged fbe7141d: setup, wallet, staking and Node Status read
   live chain state; unclear mint sends followed on chain.
 - **WP-066-4** (AR-L0-WP06o, SETUP-BADGE-066), #1993 merged 0c138c15: faucet off during the soak note.
-- **WP-066-5** (L0-WP06i, UI-RECONCILE-066 B), #1994 open, stacked on #1992: Core creates the TOK1B
+- **WP-066-5** (L0-WP06i, UI-RECONCILE-066 B), #1994 merged b4ed1685: Core creates the TOK1B
   producer key; Node bond / Enroll your node cards; "Producing blocks" only with chain evidence.
 - **WP-066-6** (L0-WP06p, HERMES-TOOLS-066), #1995 merged 68a2404b: step-did-not-run notice on the
   reply; Allow / Deny agent approvals.
