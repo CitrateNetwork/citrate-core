@@ -12,7 +12,8 @@
 // chatRouteHold), the tool handlers' own sources (bridge.*, chain 40204 reads, the memory daemon,
 // the journal) and the member's approvals (the Signature Ceremony, HIC cards). Unchanged.
 
-import { type AgentPermissionAsk, ChatProvider, ToolCall, ToolCallMeta, TurnStopped, createAgentProvider } from "../../../agent/harness";
+import { type AgentPermissionAsk, ChatProvider, ToolCall, ToolCallMeta, TurnStopped, createAgentProvider, stakeLabel } from "../../../agent/harness";
+import { readNodeBondStake } from "../../../wallet/nodeBondStake";
 import { chooseSidecarPrompt } from "../../../agent/compactPrompt";
 import { agentRuntime, refreshServingWindow } from "../../slices/agentRuntime";
 import type { AppState, CerSpec, ChatMsg } from "../../state";
@@ -1502,6 +1503,8 @@ export async function handleTool(store: Store, call: ToolCall, asstId: string, e
     store.go(route);
     result = "ok";
   } else if (call.name === "chain_read") {
+    // HERMES-TOOLS-066: a fresh node bond stake read first on TOK1B (never throws).
+    await readNodeBondStake(store.state.pqAddr);
     result = JSON.stringify(store.snapshot());
   } else if (call.name === "memory_search") {
     // W3.3 — REAL semantic search over the mem graph (docs or personal). Returns
@@ -1543,7 +1546,12 @@ export async function handleTool(store: Store, call: ToolCall, asstId: string, e
     }
   } else if (call.name === "staking_status") {
     try {
-      result = JSON.stringify(await bridge.wallet.balances());
+      const balances = await bridge.wallet.balances();
+      // HERMES-TOOLS-066: the staked figure, named by its source (TOK1B: the node bond stake,
+      // NodeGrantPool.stakeOf; r1007: ValidatorRegistry.stakeOf). null = not read, never zero.
+      await readNodeBondStake(store.state.pqAddr);
+      const snap = store.snapshot();
+      result = JSON.stringify({ ...balances, staked: snap.staked, stakedSource: stakeLabel(snap.stakeSource) });
     } catch (e) {
       result = "wallet read unavailable: " + (e instanceof Error ? e.message : String(e));
     }

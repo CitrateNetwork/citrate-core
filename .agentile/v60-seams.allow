@@ -29,6 +29,21 @@ l0-wp01y scripts/ci/lq/judge-staging.test.mjs
 l0-wp01y scripts/ci/lq/chain-agreement.mjs
 l0-wp01y scripts/ci/lq/chain-agreement.test.mjs
 
+# HERMES-TOOLS-066 (Core 0.6.6, lead): on a NodeGrantPool network (TOK1B) the agent's staked figure
+# is the node bond stake, NodeGrantPool.stakeOf(tokenId) from the node grant read (#1992's source),
+# not the r1007 ValidatorRegistry. L1's harness and chat tools, L3's store snapshot; the registry
+# assertions in two tests read readStakeSalt, the figure the snapshot uses on an r1007 network, and
+# grantSurface.test.ts runs on an r1007 book. The read lives in src/wallet/nodeBondStake.ts, beside
+# the Store, so the SEAM-STORE public surface is unchanged.
+l0-wp06q src/agent/harness.ts
+l0-wp06q src/agent/harness.nodeStake.test.ts
+l0-wp06q src/shell/store.ts
+l0-wp06q src/shell/store.test.ts
+l0-wp06q src/shell/actions/l1/turn.ts
+l0-wp06q src/surfaces/truthStakeUnread.test.tsx
+l0-wp06q src/wallet/nodeBondStake.ts
+l0-wp06q src/shell/grantSurface.test.ts
+
 # 0.6.3 #1872 follow-up: codex_task from the signed profile; a lost grant ends the task. Keyed to #1911 (no-lane branch).
 pr-1911 src-tauri/src/agent_grants.rs
 pr-1911 src-tauri/src/lanes/l1/acp_chat.rs
