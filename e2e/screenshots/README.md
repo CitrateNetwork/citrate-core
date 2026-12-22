@@ -63,6 +63,7 @@ The list, the order, the steps and the docs file names are in [`screens.json`](s
 | First run: sign in | fresh profile | `onboarding-s1-sign-in.png` (replaces the sim image) |
 | First run after sign-in: control level | signed in, first time | `first-run-control-level.png` |
 | Node status and sync | signed in | `app-node.png` |
+| Node: Node bond and producer enrollment card (0.6.6) | signed in | `node-bond.png` |
 | Wallet | signed in | `app-wallet.png` |
 | Wallet: membership mint card | signed in | `wallet-membership-mint.png` |
 | Agent place: chat | signed in | `agent-chat.png` |
@@ -71,7 +72,9 @@ The list, the order, the steps and the docs file names are in [`screens.json`](s
 | Modes panel (#1885) | signed in | `agent-modes.png` |
 | Done without asking (#1885) | signed in | `agent-done-without-asking.png` |
 | Inbox (#1882) | signed in | `inbox.png` |
+| An agent's tool approval, Allow or Deny (0.6.6, #1995) | signed in, a run waiting on an approval | `approvals-agent-card.png` |
 | Settings | signed in | `app-settings.png` |
+| Membership setup: corner badge and its card (0.6.6, #1990) | signed in, setup not finished | `onboarding-setup-checklist.png` |
 
 The app has one look per surface (the light "charter" register for onboarding and membership, the
 dark "instrument" register for the working surfaces), not a user light/dark switch, and the docs
@@ -112,7 +115,10 @@ e2e/screenshots/shoot.sh --host citrate-core-linux-build --ref origin/main --pro
 Some screens need more than a session, and are skipped with that reason until the profile has it:
 the inbox shows Hermes cards only while a Hermes run waits on an approval; the runtime profile
 sign-off appears on the first Codex or goose session of a profile (a profile that already signed it
-off shows the chat instead); the membership mint card shows the profile's real membership state.
+off shows the chat instead); the membership mint card shows the profile's real membership state; the agent's Allow / Deny card
+shows only while an agent waits on a tool approval; the setup badge shows only while a setup step is
+open (it disappears once every step is done). The setup badge is shot last, because its card stays
+open over the page once clicked.
 
 ## No secrets in a screenshot
 

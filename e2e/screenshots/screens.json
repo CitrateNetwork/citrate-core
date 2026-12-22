@@ -31,6 +31,13 @@
       "steps": [{ "hash": "node/status" }, { "wait_testid": "node-sentence" }, { "sleep": 3 }]
     },
     {
+      "id": "node-bond",
+      "title": "Node: the Node bond and producer enrollment card (0.6.6)",
+      "needs": "signed-in",
+      "docs": "node-bond.png",
+      "steps": [{ "hash": "node/status" }, { "wait_testid": "validator-card", "timeout": 30 }, { "scroll_testid": "validator-card" }, { "sleep": 2 }]
+    },
+    {
       "id": "wallet",
       "title": "Node: wallet",
       "needs": "signed-in",
@@ -93,11 +100,25 @@
       "steps": [{ "hash": "agent/chat" }, { "click_css": "button[aria-label^='Inbox,']" }, { "sleep": 2 }]
     },
     {
+      "id": "agent-approval-card",
+      "title": "An agent's tool approval: Allow or Deny (0.6.6)",
+      "needs": "signed-in",
+      "docs": "approvals-agent-card.png",
+      "steps": [{ "hash": "agent/chat" }, { "wait_testid": "cer-allow", "timeout": 10 }]
+    },
+    {
       "id": "settings",
       "title": "Settings",
       "needs": "signed-in",
       "docs": "app-settings.png",
       "steps": [{ "hash": "settings" }, { "sleep": 2 }]
+    },
+    {
+      "id": "setup-badge",
+      "title": "Membership setup: the corner badge and its card (0.6.6)",
+      "needs": "signed-in",
+      "docs": "onboarding-setup-checklist.png",
+      "steps": [{ "hash": "agent/chat" }, { "wait_testid": "setup-badge", "timeout": 30 }, { "click_css": "[data-testid=setup-badge]" }, { "wait_testid": "setup-badge-card", "timeout": 10 }]
     }
   ]
 }
