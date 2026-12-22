@@ -677,6 +677,8 @@ l0-wp10s release/agents.lock.json
 # 0.6.4 (2026-12-19, lane RELEASE-064, WP-064-8): the same hermes row moves with the re-pin to agent-runtime 6d2b5c7a
 # (l0-wp10 letters are all used, so this seam is l0-wp06a).
 l0-wp06a release/agents.lock.json
+# 0.6.6 (2026-12-22, lane HERMES-TOOLS-066): the same hermes row moves with the re-pin to agent-runtime db1a0634.
+l0-wp06b release/agents.lock.json
 # SETUP-BADGE-066 (Core 0.6.6, owner ask 2026-12-21, #1979): membership setup as a corner badge on every
 # page, never over the chat composer, gone once complete and back on a regression (presentation only;
 # OnboardingProgress gains a render prop, its exported labels and a slow poll once complete). L3's

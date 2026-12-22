@@ -13,7 +13,7 @@ Components:
   citrate-node: citrate-chain@db6981ac668b3235fa982be22d0b082db23b617d, cargo-about 0.9.2, aarch64-apple-darwin, x86_64-unknown-linux-gnu, aarch64-unknown-linux-gnu, x86_64-pc-windows-msvc, 521 third-party packages
   cluster-daemon: citrate-cluster@88056aae3ff594ea2227c5e73c809629f0f97130, cargo-about 0.9.2, aarch64-apple-darwin, x86_64-unknown-linux-gnu, aarch64-unknown-linux-gnu, x86_64-pc-windows-msvc, 257 third-party packages
   comms-member-daemon: citrate-comms@6386e5710fae88ba98360fa289035cf5b00a7b45, cargo-about 0.9.2, aarch64-apple-darwin, x86_64-unknown-linux-gnu, aarch64-unknown-linux-gnu, x86_64-pc-windows-msvc, 245 third-party packages
-  hermes-sidecar: citrate-agent-runtime@6d2b5c7afa9278ffa1d47f1ccc3c16fc2d6feb07, cargo-about 0.9.2, aarch64-apple-darwin, x86_64-unknown-linux-gnu, aarch64-unknown-linux-gnu, x86_64-pc-windows-msvc, 534 third-party packages
+  hermes-sidecar: citrate-agent-runtime@db1a0634f4e6c62e844ddc4c95c3e72aef17a6fe, cargo-about 0.9.2, aarch64-apple-darwin, x86_64-unknown-linux-gnu, aarch64-unknown-linux-gnu, x86_64-pc-windows-msvc, 534 third-party packages
   kubo: github.com/ipfs/kubo@v0.42.0 ./cmd/ipfs, go-licenses, go1.27.5, darwin/arm64, linux/amd64, linux/arm64, windows/amd64, 250 third-party packages
   mem-mcp: citrate-memories@b1e3cf10f353ae043f042e513a5e8c147e630985, cargo-about 0.9.2, aarch64-apple-darwin, x86_64-unknown-linux-gnu, aarch64-unknown-linux-gnu, x86_64-pc-windows-msvc, 294 third-party packages
   node-agent: citrate-node-agent@0148b013616d9d0276259a42a9f9de9e9a2ed5c7, cargo-about 0.9.2, aarch64-apple-darwin, x86_64-unknown-linux-gnu, aarch64-unknown-linux-gnu, x86_64-pc-windows-msvc, 109 third-party packages
