@@ -38,12 +38,38 @@ export interface ToolCall {
   result?: string;
 }
 
+/** HERMES-TOOLS-066: where the agent's staked figure is read. */
+export type StakeSource = "validator-registry" | "node-bond";
+
+/**
+ * HERMES-TOOLS-066 (lead, Core 0.6.6): the agent's one staked figure. On a NodeGrantPool network
+ * (TOK1B) it is the node bond stake, `NodeGrantPool.stakeOf(tokenId)` from the node grant read
+ * (the Wallet's source since UI-RECONCILE-066); the r1007 ValidatorRegistry has no contract there.
+ * Elsewhere it is `ValidatorRegistry.stakeOf`. Unknown stays null, never zero.
+ */
+export function agentStake(r: { nodeGrantNetwork: boolean; nodeBondStakeSalt: number | null; validatorStakeSalt: number | null }): { staked: number | null; stakeSource: StakeSource } {
+  return r.nodeGrantNetwork
+    ? { staked: r.nodeBondStakeSalt, stakeSource: "node-bond" }
+    : { staked: r.validatorStakeSalt, stakeSource: "validator-registry" };
+}
+
+/** The label of a staked figure, named by its source. */
+export function stakeLabel(source: StakeSource | undefined): string {
+  return source === "node-bond" ? "Node bond stake (NodeGrantPool.stakeOf)" : "Staked in the ValidatorRegistry";
+}
+
 export interface AgentContext {
   height: number;
   peers: number;
   nodeState: string;
-  /** `ValidatorRegistry.stakeOf` in SALT; null until it has been read this session (rule 2). */
+  /**
+   * The staked figure in SALT; null until it has been read (rule 2: unknown is not zero). Its
+   * source is `stakeSource`: `ValidatorRegistry.stakeOf` on an r1007 network, the node bond's
+   * `NodeGrantPool.stakeOf(tokenId)` on a NodeGrantPool network (TOK1B).
+   */
   staked: number | null;
+  /** HERMES-TOOLS-066: where `staked` comes from. Absent means the r1007 ValidatorRegistry. */
+  stakeSource?: StakeSource;
   /**
    * The membership grant's principal in SALT: `MemberBond.principal()` (the activation read), else
    * `MembershipStakeVault.attributedStake`. null when neither has been read. Not the stake.
@@ -1651,10 +1677,10 @@ function routeIntent(t: string): Plan {
         // #555: the stake only from a stakeOf read (null = not read yet, never 0); a caller that
         // passes only `grantSalt` (no grant facts) gets the grant figure or "not read yet".
         c.grant
-          ? `Staked in the ValidatorRegistry: **${fmtStake(c.staked)}**. ${grantExplanation({ amountSalt: c.grant.amountSalt.toLocaleString("en-US"), unlockBlock: c.grant.unlockBlock, staked: c.grant.staked, granted: true, activated: c.grant.activated })} Your node is **${c.nodeState}**.`
+          ? `${stakeLabel(c.stakeSource)}: **${fmtStake(c.staked)}**. ${grantExplanation({ amountSalt: c.grant.amountSalt.toLocaleString("en-US"), unlockBlock: c.grant.unlockBlock, staked: c.grant.staked, granted: true, activated: c.grant.activated })} Your node is **${c.nodeState}**.`
           : c.grant === null
-            ? `Staked in the ValidatorRegistry: **${fmtStake(c.staked)}**. You have no membership grant on this wallet${c.tier === "free" ? " (public tier)" : " yet"}. Your node is **${c.nodeState}**.`
-            : `${grantSentence(c.grantSalt ?? null)} ${stakeSentence(c.staked)} Your node is **${c.nodeState}**.`,
+            ? `${stakeLabel(c.stakeSource)}: **${fmtStake(c.staked)}**. You have no membership grant on this wallet${c.tier === "free" ? " (public tier)" : " yet"}. Your node is **${c.nodeState}**.`
+            : `${grantSentence(c.grantSalt ?? null)} ${stakeSentence(c.staked, c.stakeSource)} Your node is **${c.nodeState}**.`,
     };
   }
   if (has("earn", "reward", "claim", "income", "made today")) {
@@ -1679,7 +1705,7 @@ function routeIntent(t: string): Plan {
       toolCalls: [tc("chain_read", { query: "wallet.balances" })],
       compose: (c) =>
         // C1-V V8/V9: the balance is eth_getBalance on the public RPC, not "earned rewards"; staked is stakeOf.
-        `Liquid balance: **${c.liquid.toFixed(2)} SALT** (eth_getBalance, latest). Staked in the ValidatorRegistry: **${fmtStake(c.staked)}**. Address ${c.walletAddr.slice(0, 6)}…${c.walletAddr.slice(-4)}, read from rpc.citrate.ai.`,
+        `Liquid balance: **${c.liquid.toFixed(2)} SALT** (eth_getBalance, latest). ${stakeLabel(c.stakeSource)}: **${fmtStake(c.staked)}**. Address ${c.walletAddr.slice(0, 6)}…${c.walletAddr.slice(-4)}, read from rpc.citrate.ai.`,
     };
   }
   if (has("network", "height", "peers", "block", "finality", "status")) {
@@ -1764,7 +1790,13 @@ function grantSentence(grant: number | null): string {
     : `Your membership grant is **${fmt(grant)} SALT**, locked in your validator bond.`;
 }
 /** The stake, only from a ValidatorRegistry.stakeOf read (contract §5.4: "staked" only once it is). */
-function stakeSentence(staked: number | null): string {
+function stakeSentence(staked: number | null, source?: StakeSource): string {
+  if (source === "node-bond") {
+    // HERMES-TOOLS-066: TOK1B's node bond stake (NodeGrantPool.stakeOf), never the r1007 registry.
+    if (staked == null) return "Your node bond stake (NodeGrantPool.stakeOf) is not read yet.";
+    if (staked > 0) return `**${fmt(staked)} SALT** node bond stake (NodeGrantPool.stakeOf).`;
+    return "Your node bond stake reads 0 (NodeGrantPool.stakeOf): the node bond is not active yet.";
+  }
   if (staked == null) return "Your stake in the ValidatorRegistry is not read yet.";
   if (staked > 0) return `**${fmt(staked)} SALT** staked in the ValidatorRegistry (stakeOf).`;
   return "Nothing is staked in the ValidatorRegistry (stakeOf reads 0): the grant is not staked until the bond is activated.";
