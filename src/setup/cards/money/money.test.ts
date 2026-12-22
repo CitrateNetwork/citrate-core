@@ -11,7 +11,10 @@ import type { SetupCardDef } from "../../types";
 import { activateValidatorCard, bondGrantCard, membershipCard, verifyIdentityCard, L3_MONEY_CARDS } from "./index";
 import { makeBondGrantCard } from "./account";
 import { makeActivateValidatorCard } from "./validator";
-import { activationOnNetwork, bondGrantOnNetwork } from "./network";
+import { activationOnNetwork, bondGrantOnNetwork, tok1bOnNetwork } from "./network";
+import { MEMBER_CHAIN_SLICE_ID, type MemberChainState } from "../../../wallet/memberChain";
+import type { EnrollState, EnrollStatus } from "../../../shell/nodeEnroll";
+import type { NodeGrantRead, NodeGrantStatus } from "../../../wallet/nodeGrant";
 import type { ActivationStatusView } from "../../../bridge/domains/node";
 
 // L3-WP06b: what a card may say depends on the contracts the build's address book pins. A book
@@ -26,6 +29,10 @@ const validatorCardR1007 = makeActivateValidatorCard(R1007_BOOK);
 const validatorCardTok1b = makeActivateValidatorCard(TOK1B_BOOK);
 const MONEY_CARDS_R1007 = [verifyIdentityCard, membershipCard, grantCardR1007, validatorCardR1007];
 const MONEY_CARDS_TOK1B = [verifyIdentityCard, membershipCard, grantCardTok1b, validatorCardTok1b];
+// A book with neither the r1007 grant nor the TOK1B member token: nothing for either card.
+const BARE_BOOK = { EntryPoint: A(5) };
+const grantCardBare = makeBondGrantCard(BARE_BOOK);
+const validatorCardBare = makeActivateValidatorCard(BARE_BOOK);
 
 const base = (patch: Partial<AppState> = {}): AppState => ({ ...freshState("p1"), stage: "done", signedIn: true, netUnread: [], ...patch }) as AppState;
 const ctx = (patch: Partial<AppState> = {}) => ({ s: base(patch), slices: {}, now: 1_000 });
@@ -88,19 +95,19 @@ describe("bond-grant card", () => {
     expect(prog(grantCardR1007, { hasGrant: true }).source).toMatch(/chain/);
   });
 
-  // L3-WP06b: on a book with no MembershipStakeVault the read behind `hasGrant` has no contract to
-  // ask. The card says that, whatever `hasGrant` holds, and never "no grant" or "could not be read".
+  // L3-WP06b: on a book with neither grant record the card has nothing to ask and says so, whatever
+  // `hasGrant` holds, and never "no grant" or "could not be read".
   it("no_grant_contract_on_the_network_is_said_plainly_and_hasGrant_is_not_shown", () => {
     for (const hasGrant of [true, false, undefined]) {
-      const p = prog(grantCardTok1b, { hasGrant } as Partial<AppState>);
+      const p = prog(grantCardBare, { hasGrant } as Partial<AppState>);
       expect(p.status).toBe("unavailable");
       expect(p.detail).toBe("This network has no membership bond grant, so there is nothing to read here.");
       expect(p.source).toMatch(/address book/);
       expect(p.source).toMatch(/MembershipStakeVault/);
     }
-    expect(grantCardTok1b.why).not.toMatch(/shows here/);
-    expect(grantCardTok1b.why).toMatch(/not part of this network/);
-    expect(grantCardTok1b.teach.changes).toMatch(/^Nothing\./);
+    expect(grantCardBare.why).not.toMatch(/shows here/);
+    expect(grantCardBare.why).toMatch(/not part of this network/);
+    expect(grantCardBare.teach.changes).toMatch(/^Nothing\./);
     // An unavailable card shows no action button (SetupModal, SetupRailCard), so none is offered here.
     expect(grantCardR1007.action).toEqual({ kind: "route", label: "Open billing", route: "settings/billing" });
   });
@@ -109,6 +116,9 @@ describe("bond-grant card", () => {
     expect(prog(bondGrantCard, { hasGrant: true }).status).toBe(bondGrantOnNetwork() ? "done" : "unavailable");
     expect(bondGrantOnNetwork(R1007_BOOK)).toBe(true);
     expect(bondGrantOnNetwork(TOK1B_BOOK)).toBe(false);
+    expect(tok1bOnNetwork(TOK1B_BOOK)).toBe(true);
+    expect(tok1bOnNetwork(R1007_BOOK)).toBe(false);
+    expect(tok1bOnNetwork(BARE_BOOK)).toBe(false);
     // An empty or zero address is not a contract.
     expect(bondGrantOnNetwork({ MembershipStakeVault: "" })).toBe(false);
     expect(bondGrantOnNetwork({ MembershipStakeVault: A(0) })).toBe(false);
@@ -133,36 +143,138 @@ describe("activate-validator card", () => {
 
   it("activate_card_opens_ceremony_never_signs", () => {
     // The card only opens Node Status, where the existing button opens the Signature Ceremony.
-    expect(activateValidatorCard.action).toEqual({ kind: "route", label: expect.any(String), route: "node/status" });
     expect(validatorCardR1007.action).toEqual({ kind: "route", label: expect.any(String), route: "node/status" });
+    // On the TOK1B book the shipped card is the enroll card (UI-RECONCILE-066), whose action asks
+    // the enrollment driver for the wallet review.
+    expect(activateValidatorCard.action.kind).toBe(activationOnNetwork() ? "route" : "run");
   });
 
   // L3-WP06b: activation is MemberBond.activate into the v1 ValidatorRegistry. A book without those
-  // contracts has no activation this build can start, so the card never reads "ready" or "todo".
+  // contracts (and without the TOK1B member token) has no activation this build can start.
   it("no_activation_path_on_the_network_is_said_plainly_whatever_the_read_holds", () => {
     const reads = [null, act({}), act({ bondActivated: true, registryStatus: 1, registryActive: true, activationEpoch: 1, currentEpoch: 2 })];
     for (const activation of reads) {
-      const p = prog(validatorCardTok1b, { hasGrant: true, activation });
+      const p = prog(validatorCardBare, { hasGrant: true, activation });
       expect(p.status).toBe("unavailable");
       expect(p.detail).toBe("Validator activation is not available on this network in this version of the app.");
       expect(p.source).toMatch(/address book/);
     }
-    // Not "blocked" behind the grant card either: finishing that card would not make it appear.
-    const out = evaluateCards([validatorCardTok1b], ctx({ hasGrant: false, activation: act({}) }), MONEY_CARDS_TOK1B);
+    const out = evaluateCards([validatorCardBare], ctx({ hasGrant: false, activation: act({}) }), [verifyIdentityCard, membershipCard, grantCardBare, validatorCardBare]);
     expect(out.get("activate-validator")?.status).toBe("unavailable");
-    expect(validatorCardTok1b.why).not.toMatch(/needs a bond grant/);
-    expect(validatorCardTok1b.teach.changes).not.toMatch(/Activating there is one transaction/);
-    expect([validatorCardTok1b.why, validatorCardTok1b.teach.changes].join(" ")).not.toMatch(/Ready|approve/);
+    expect(validatorCardBare.why).not.toMatch(/needs a bond grant/);
+    expect([validatorCardBare.why, validatorCardBare.teach.changes].join(" ")).not.toMatch(/Ready|approve/);
   });
 
   it("the_shipped_validator_card_follows_this_builds_address_book", () => {
     const p = prog(activateValidatorCard, { hasGrant: true, activation: act({}) });
+    // On the TOK1B book the shipped card is the enroll card, which reads no `activation` (unread here).
     expect(p.status).toBe(activationOnNetwork() ? "todo" : "unavailable");
     expect(activationOnNetwork(R1007_BOOK)).toBe(true);
     expect(activationOnNetwork(TOK1B_BOOK)).toBe(false);
     // Half the path is no path: the vault without the v1 registry, or the reverse.
     expect(activationOnNetwork({ MembershipStakeVault: A(1), ValidatorRegistryV2: A(4) })).toBe(false);
     expect(activationOnNetwork({ ValidatorRegistry: A(2) })).toBe(false);
+  });
+});
+
+// UI-RECONCILE-066: on TOK1B the two cards read the live chain answers the app already holds
+// (slice l0.memberChain: membership_node_grant_status and node_enroll_status), not the r1007 reads.
+describe("UI-RECONCILE-066: TOK1B bond and enrollment cards", () => {
+  const grantStatus = (over: Partial<NodeGrantStatus> = {}): NodeGrantStatus =>
+    ({
+      available: true,
+      reason: null,
+      pool: A(6),
+      tokenId: "1",
+      memberStatus: 1,
+      bondStatus: "active",
+      grantedWei: (200n * 10n ** 18n).toString(),
+      ownStakeWei: "0",
+      unbondAt: 0,
+      bondOwner: null,
+      bondRequirementWei: (200n * 10n ** 18n).toString(),
+      stakeWei: (200n * 10n ** 18n).toString(),
+      ...over,
+    }) as NodeGrantStatus;
+  const enroll = (state: EnrollState, sentence = "Core's sentence."): EnrollStatus => ({
+    state,
+    sentence,
+    step: state === "register-node" ? "registerNode" : state === "bind-keys" ? "bindKeys" : null,
+    holder: "0x" + "85".repeat(20),
+    tokenId: "0x01",
+    edKey: "0x" + "33".repeat(32),
+    nodeId: "0x" + "44".repeat(32),
+    verifierDeployed: true,
+  });
+  const chain = (c: Partial<MemberChainState>) => ({
+    s: base(),
+    slices: { [MEMBER_CHAIN_SLICE_ID]: { grant: null, enroll: null, ...c } },
+    now: 1_000,
+  });
+  const g = (read: NodeGrantRead) => grantCardTok1b.progress(chain({ grant: { read, at: 1 } }));
+  const e = (status: EnrollStatus) => validatorCardTok1b.progress(chain({ enroll: { status, at: 1 } }));
+
+  it("the bond card is done only for a bond the node grant pool holds", () => {
+    const done = g({ kind: "read", status: grantStatus() });
+    expect(done.status).toBe("done");
+    expect(done.detail).toContain("200 SALT bonded");
+    expect(done.source).toMatch(/NodeGrantPool/);
+    expect(g({ kind: "read", status: grantStatus({ bondStatus: "none", grantedWei: "0" }) }).status).toBe("todo");
+    expect(g({ kind: "read", status: grantStatus({ tokenId: null, bondStatus: "none" }) }).status).toBe("todo");
+    // Unknown is not "no bond".
+    expect(grantCardTok1b.progress(chain({})).status).toBe("unavailable");
+    expect(grantCardTok1b.progress(chain({})).detail).toMatch(/not been read/);
+    expect(g({ kind: "failed", message: "rpc down" }).status).toBe("unavailable");
+    expect(g({ kind: "read", status: grantStatus({ available: false, reason: "No pool on this network." }) }).status).toBe("unavailable");
+    // Never the r1007 hasGrant.
+    expect(grantCardTok1b.progress({ ...chain({}), s: base({ hasGrant: true }) }).status).toBe("unavailable");
+    expect(grantCardTok1b.title).toBe("Node bond");
+    expect(grantCardTok1b.action).toEqual({ kind: "route", label: expect.any(String), route: "node/status" });
+  });
+
+  it("the enroll card follows node_enroll_status and says Core's sentence", () => {
+    expect(e(enroll("enrolled", "Enrolled.")).status).toBe("done");
+    expect(e(enroll("register-node")).status).toBe("todo");
+    expect(e(enroll("bind-keys")).status).toBe("todo");
+    expect(e(enroll("node-key-missing")).status).toBe("running");
+    expect(e(enroll("network-not-open")).status).toBe("running");
+    for (const st of ["no-member-token", "token-not-live", "node-of-another-token", "keys-on-another-node"] as const) {
+      expect(e(enroll(st)).status, st).toBe("blocked");
+    }
+    expect(e(enroll("not-this-network")).status).toBe("unavailable");
+    expect(e(enroll("bind-keys", "Approve the key binding.")).detail).toBe("Approve the key binding.");
+    expect(e(enroll("enrolled")).source).toMatch(/ValidatorRegistryV2/);
+    expect(validatorCardTok1b.progress(chain({})).status).toBe("unavailable");
+    expect(validatorCardTok1b.title).toBe("Enroll your node");
+    // Enrollment needs the member token only, never the bond card.
+    expect(validatorCardTok1b.requires ?? []).toEqual([]);
+    // "Producing blocks" is never claimed by a card: the node page shows the producer sample.
+    for (const st of ["enrolled", "register-node", "node-key-missing"] as const) expect(e(enroll(st, "x")).detail).not.toMatch(/producing blocks/i);
+  });
+
+  it("the enroll card's action opens the next enrollment review through the existing driver", async () => {
+    expect(validatorCardTok1b.action.kind).toBe("run");
+    const ne = await import("../../../shell/nodeEnroll");
+    // The action reads the active driver at click time (the Store's): a register-node status opens
+    // the wallet review for that call, and nothing is signed here.
+    const opened: string[] = [];
+    const io = {
+      invoke: async <T,>(cmd: string): Promise<T> =>
+        (cmd === "node_enroll_status" ? enroll("register-node") : { step: "registerNode", to: A(4), valueWei: "0", data: "0x" }) as T,
+    };
+    ne.activateNodeEnrollment({
+      pqIo: async () => io,
+      earlierBlocks: async () => null,
+      prepare: async () => ({}),
+      openReview: (label) => opened.push(label),
+      reviewOpen: () => false,
+      armed: () => false,
+      arm: async () => false,
+      now: () => 0,
+    });
+    if (validatorCardTok1b.action.kind === "run") await validatorCardTok1b.action.run();
+    expect(opened).toEqual(["Producer enrollment · register this node (1 of 2)"]);
+    vi.restoreAllMocks();
   });
 });
 

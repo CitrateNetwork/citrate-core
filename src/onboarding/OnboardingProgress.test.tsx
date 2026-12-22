@@ -249,3 +249,18 @@ describe("NodeVerifyCard", () => {
     expect(calls).toContain("onS2Start");
   });
 });
+
+describe("UI-RECONCILE-066: the producing fact is the producer sample, never the r1007 word", () => {
+  const KEY = "0x" + "ab".repeat(32);
+  const sample = (proposers: string[], window = 100) => ({ head: 1000, window, proposers });
+  it("reads this node's key in the last blocks", () => {
+    expect(factsOf(state({ producers: sample([KEY]), validatorPubkey: KEY }), null).producing).toBe(true);
+    expect(factsOf(state({ producers: sample(["0x" + "cd".repeat(32)]), validatorPubkey: KEY }), null).producing).toBe(false);
+  });
+  it("unknown is null: no sample, no key, a short sample, or only the r1007 'validating' word", () => {
+    expect(factsOf(state({ producers: null, validatorPubkey: KEY }), null).producing).toBeNull();
+    expect(factsOf(state({ producers: sample([KEY]), validatorPubkey: null }), null).producing).toBeNull();
+    expect(factsOf(state({ producers: sample([KEY], 40), validatorPubkey: KEY }), null).producing).toBeNull();
+    expect(factsOf(state({ node: "validating", producers: null, validatorPubkey: null }), null).producing).toBeNull();
+  });
+});

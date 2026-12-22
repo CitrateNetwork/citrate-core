@@ -10,7 +10,7 @@
 //! only. So enrollment needs a live member token and nothing else:
 //!
 //! 1. `registerNode(nodeKey, sig, t, 0, HomeDevice)`: nodeKey is this node's proposer key (its
-//!    `proposer.key` seed, which the node mints on first start), `sig` its ed25519 signature over
+//!    `proposer.key` seed), `sig` its ed25519 signature over
 //!    `registerNodeDigest`. The node key and the validator key burn in separate namespaces
 //!    (`nodeIdUsed`, `_useKey`), so one key serves both.
 //! 2. `bindKeys(t, nodeId, edKey, edSig, [vrfX, vrfY, r, s], mldsaPk, mldsaPop)`: the ed25519 key,
@@ -37,6 +37,14 @@
 //! `ValidatorRegistryV2` (immutable in the token). A TOK1B network is one whose embedded book has
 //! no r1007 `ValidatorRegistry` (the condition `mining_gate::network_hold` uses) and whose profile
 //! names the membership token.
+//!
+//! **The producer key (UI-RECONCILE-066).** The node mints `proposer.key` only when it starts with
+//! a valid coinbase (citrate-chain bcffc385 `node/src/main.rs`, `load_or_generate_proposer_key`),
+//! and that same key becomes its checkpoint vote signer (`finality_driver::spawn`). The app passes
+//! `--coinbase` only with `--mine`, armed only once enrolled, which needs the key: a loop. Core does
+//! not start the node with a bare coinbase (it would vote once enrolled while still catching up);
+//! it creates the key itself ([`ensure_proposer_key`]) in exactly the node's format (a 32-byte
+//! ed25519 seed, 0600, never overwritten), and only once the member token is live ([`key_needed`]).
 //!
 //! **Data sources (Rule 7).** `MemberSBTv2.slasher/memberOf/isLive` and `ValidatorRegistryV2.nodes/
 //! keySetOf/bindNonce` and `eth_getCode` of
@@ -205,7 +213,7 @@ pub fn with_proposer_seed<T>(
 ) -> Result<T, String> {
     let bytes = Zeroizing::new(
         std::fs::read(data_dir.join(PROPOSER_KEY_FILE)).map_err(|_| {
-            "the node has not created its producer key yet; it does so on its first start"
+            "this node has no producer key yet; Core creates it once your member token is live"
                 .to_string()
         })?,
     );
@@ -218,6 +226,119 @@ pub fn with_proposer_seed<T>(
     let mut seed = Zeroizing::new([0u8; 32]);
     seed.copy_from_slice(&bytes);
     Ok(f(&seed))
+}
+
+/// UI-RECONCILE-066: create this node's `proposer.key` in `data_dir` when it has none, exactly as
+/// the node itself would (citrate-chain `load_or_generate_proposer_key`: 32 random bytes, the
+/// ed25519 seed, mode 0600). `Ok(true)` when created, `Ok(false)` when a key is already there (the
+/// node's or an earlier one: never replaced). The bytes are written to a temporary file first and
+/// linked into place, which fails if a key appeared meanwhile, so the node never reads a partial
+/// file and a key is never overwritten. Calls in one process are serialised by a lock and each
+/// writes its own temp name (REV-065), so no call removes or links another's half-written file.
+/// The node's data dir must exist (the node has started on this device once); Core does not create
+/// it. The seed never leaves this function.
+pub fn ensure_proposer_key(data_dir: &std::path::Path) -> Result<bool, String> {
+    use rand::RngCore as _;
+    use std::io::Write as _;
+    use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+    // REV-065 (6450309343): node_enroll_status runs off the main thread, so two reads (the poll
+    // and a card refresh) may run at once. One lock serialises them, and each call writes its own
+    // temp name, so no call can remove or link another call's half-written file.
+    static KEY_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+    static TMP_SEQ: AtomicU64 = AtomicU64::new(0);
+    static ERROR_LOGGED: AtomicBool = AtomicBool::new(false);
+    let _guard = KEY_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let path = data_dir.join(PROPOSER_KEY_FILE);
+    if path.exists() {
+        return Ok(false);
+    }
+    if !data_dir.is_dir() {
+        return Err("the node has not started on this device yet, so it has no data folder for its producer key".into());
+    }
+    let mut seed = Zeroizing::new([0u8; 32]);
+    rand::rngs::OsRng.fill_bytes(&mut seed[..]);
+    // A temp name this call owns: created with create_new, and a name a stale file from an earlier
+    // run already holds is skipped, never removed (it is not this call's file).
+    let open_tmp = || -> std::io::Result<(std::path::PathBuf, std::fs::File)> {
+        let mut options = std::fs::OpenOptions::new();
+        options.write(true).create_new(true);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::OpenOptionsExt as _;
+            options.mode(0o600);
+        }
+        let mut last = std::io::Error::from(std::io::ErrorKind::AlreadyExists);
+        for _ in 0..16 {
+            let seq = TMP_SEQ.fetch_add(1, Ordering::Relaxed);
+            let tmp = data_dir.join(format!(
+                ".{PROPOSER_KEY_FILE}.{}.{seq}.tmp",
+                std::process::id()
+            ));
+            match options.open(&tmp) {
+                Ok(f) => return Ok((tmp, f)),
+                Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => last = e,
+                Err(e) => return Err(e),
+            }
+        }
+        Err(last)
+    };
+    let (tmp, linked) = match open_tmp() {
+        Ok((tmp, mut f)) => {
+            let written = f.write_all(&seed[..]).and_then(|()| f.sync_all());
+            drop(f);
+            let linked = written.and_then(|()| std::fs::hard_link(&tmp, &path));
+            (Some(tmp), linked)
+        }
+        Err(e) => (None, Err(e)),
+    };
+    if let Some(tmp) = tmp {
+        let _ = std::fs::remove_file(&tmp);
+    }
+    match linked {
+        Ok(()) => {
+            // The node prints the same note when it mints its own key (citrate-chain bcffc385).
+            eprintln!(
+                "[node-key] Core created this node's producer key ({PROPOSER_KEY_FILE} in the node data folder). It cannot be recovered from public data: back it up alongside noise.key."
+            );
+            Ok(true)
+        }
+        Err(_) if path.exists() => Ok(false),
+        Err(e) => {
+            // Logged once per run: a folder that cannot hold the key (for example no hard links on
+            // exFAT) would otherwise repeat the same answer without a trace.
+            if !ERROR_LOGGED.swap(true, Ordering::Relaxed) {
+                eprintln!(
+                    "[node-key] could not create this node's producer key: {:?}",
+                    e.kind()
+                );
+            }
+            Err(format!(
+                "Core could not create this node's producer key ({})",
+                e.kind()
+            ))
+        }
+    }
+}
+
+/// UI-RECONCILE-066: the producer key is the missing piece: a live member token and no key (pure).
+pub fn key_needed(s: &Standing, node_key: Option<&[u8; 32]>) -> bool {
+    node_key.is_none() && s.token_id.is_some() && s.token_live
+}
+
+/// UI-RECONCILE-066: the key step of `node_enroll_status`. With a live member token and no key,
+/// Core creates the key in `data_dir` ([`ensure_proposer_key`]) and returns the key read back;
+/// otherwise the key it was given. This read is the only place Core creates the key: the mining
+/// gate (`node.rs`, not changed for this) reads `proposer.key` from the same `<app data>/node`
+/// folder on its next uncached read, at most 30 s later, so it never needs a coinbase-only start.
+pub(crate) fn key_after_status_read(
+    s: &Standing,
+    data_dir: &std::path::Path,
+    key: Option<[u8; 32]>,
+) -> Option<[u8; 32]> {
+    if key_needed(s, key.as_ref()) && ensure_proposer_key(data_dir).is_ok() {
+        return node_key(data_dir);
+    }
+    key
 }
 
 // ------------------------------------------------------------------------------ digests + calldata
@@ -581,7 +702,8 @@ pub enum EnrollState {
     NoMemberToken,
     /// The member token lapsed (its re-proof window ended) or was suspended.
     TokenNotLive,
-    /// The node has not created its producer key yet.
+    /// This node has no producer key and Core could not create one just now (UI-RECONCILE-066:
+    /// Core creates it once the token is live; see [`ensure_proposer_key`]).
     NodeKeyMissing,
     /// The network cannot accept key bindings yet (the P-256 verifier has no code).
     NetworkNotOpen,
@@ -605,7 +727,7 @@ impl EnrollState {
             EnrollState::NotThisNetwork => "Not producing: this network has no member producer registration.",
             EnrollState::NoMemberToken => "Not producing: verify your ID to start producing and earning.",
             EnrollState::TokenNotLive => "Not producing: your membership needs its periodic renewal before this node can produce and earn.",
-            EnrollState::NodeKeyMissing => "Not producing yet: the node creates its producer key on its first start. Leave it running.",
+            EnrollState::NodeKeyMissing => "Not producing yet: Core could not create this node's producer key just now. It tries again shortly; start the node if it is stopped.",
             EnrollState::NetworkNotOpen => "Not producing yet: the network is not accepting producer registrations yet. Core enrolls this node as soon as it is.",
             EnrollState::NodeOfAnotherToken => "Not producing: this node's producer key is registered to another membership.",
             EnrollState::KeysOnAnotherNode => "Not producing: your producer keys are bound to another of your nodes.",
@@ -846,8 +968,15 @@ fn status_for(app: &tauri::AppHandle) -> Result<EnrollStatus, String> {
     let Some((sbt, registry)) = tok1b_contracts(&rpc)? else {
         return Ok(EnrollStatus::of(EnrollState::NotThisNetwork));
     };
-    let key = node_key(&node_data_dir(app)?);
-    let standing = read_standing(&rpc, &sbt, &registry, &holder, key.as_ref())?;
+    let dir = node_data_dir(app)?;
+    let mut key = node_key(&dir);
+    let mut standing = read_standing(&rpc, &sbt, &registry, &holder, key.as_ref())?;
+    // UI-RECONCILE-066: the key is the missing piece: Core makes it (never a coinbase-only start).
+    let made = key_after_status_read(&standing, &dir, key);
+    if made != key {
+        key = made;
+        standing = read_standing(&rpc, &sbt, &registry, &holder, key.as_ref())?;
+    }
     let state = decide(&standing, key.as_ref());
     let mut st = EnrollStatus::of(state);
     st.holder = Some(hex0x(&holder));
@@ -864,7 +993,8 @@ fn status_for(app: &tauri::AppHandle) -> Result<EnrollStatus, String> {
 /// Data source: `MemberSBTv2.memberOf/isLive`, `ValidatorRegistryV2.nodes/keySetOf/bindNonce` and
 /// `eth_getCode` of the P-256 verifier over the active profile's checked RPC; the member account
 /// from the sealed member key's public key hash and the unlocked wallet; the node's
-/// `proposer.key` (public key only leaves this module).
+/// `proposer.key` (public key only leaves this module), created here when the token is live and the
+/// node has none (UI-RECONCILE-066, [`ensure_proposer_key`]).
 #[tauri::command]
 pub async fn node_enroll_status(app: tauri::AppHandle) -> Result<EnrollStatus, String> {
     crate::blocking::off_main(move || status_for(&app)).await

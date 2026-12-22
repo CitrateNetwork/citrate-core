@@ -20,6 +20,7 @@
 import book from "../../src-tauri/addresses/40204.json";
 import { saltText } from "./pqCall";
 import { UNKNOWN_GLYPH } from "../fl/primitives";
+import { publishNodeGrant } from "./memberChain";
 
 /** Mirrors Rust `NodeGrantStatus`. */
 export interface NodeGrantStatus {
@@ -71,12 +72,16 @@ export const DESKTOP_ONLY = "The node grant is read in the desktop app.";
 export async function readNodeGrant(io: NodeGrantIo, account: string): Promise<NodeGrantRead> {
   if (!account) return { kind: "no-account" };
   if (io.mode !== "tauri") return { kind: "failed", message: DESKTOP_ONLY };
+  let read: NodeGrantRead;
   try {
     const status = await io.invoke<NodeGrantStatus>("membership_node_grant_status", { account });
-    return { kind: "read", status };
+    read = { kind: "read", status };
   } catch (e) {
-    return { kind: "failed", message: e instanceof Error ? e.message : String(e) };
+    read = { kind: "failed", message: e instanceof Error ? e.message : String(e) };
   }
+  // UI-RECONCILE-066: the setup cards read the last answer (slice l0.memberChain).
+  publishNodeGrant(read);
+  return read;
 }
 
 /**

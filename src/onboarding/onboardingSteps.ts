@@ -86,6 +86,12 @@ export interface ProgressFacts {
   node: "off" | "prov" | "syncing" | "synced" | "paused" | "validating" | "stalled" | "error";
   /** Why production is held (`node_status.miningHold`), or null. */
   miningHold: string | null;
+  /**
+   * UI-RECONCILE-066: whether this node's proposer key is in the producer sample (the last 100
+   * blocks' proposerPubkey, chainTruth.producingWord). null = not read or too short a sample.
+   * The r1007 "validating" word (`node`) is not producer evidence on TOK1B.
+   */
+  producing: boolean | null;
 }
 
 /** The sentence every KYC-dependent step carries while the member is not verified. */
@@ -274,17 +280,21 @@ export function onboardingSteps(f: ProgressFacts): ProgressStep[] {
     steps.push(step("node-bond", "Node bond", "running", "Waiting for Citrate to issue your node bond for your paid membership. This list updates by itself."));
   }
 
-  // 7. Producing.
+  // 7. Producing (UI-RECONCILE-066): done only for an enrolled node whose key is in the producer
+  //    sample; the title says "Producing blocks" only then.
   const nodeUp = f.node === "synced" || f.node === "validating" || f.node === "syncing" || f.node === "prov" || f.node === "stalled";
-  if (f.node === "validating" && !f.miningHold) {
-    steps.push(step("producing", "Producing blocks", "done", "Your node is producing blocks."));
+  const enrolled = f.enrollHook?.phase === "done";
+  if (enrolled && f.producing === true && !f.miningHold) {
+    steps.push(step("producing", "Producing blocks", "done", "Your node is producing blocks: its key is in the recent blocks."));
   } else if (!nodeUp) {
-    steps.push(step("producing", "Producing blocks", "action", "Your node is not running. Start it from the Node page.", "start-node"));
+    steps.push(step("producing", "Block production", "action", "Your node is not running. Start it from the Node page.", "start-node"));
   } else if (!verified) {
-    steps.push(step("producing", "Producing blocks", "waiting", "Your node is running as a full node. " + VERIFY_TO_PRODUCE));
+    steps.push(step("producing", "Block production", "waiting", "Your node is running as a full node. " + VERIFY_TO_PRODUCE));
+  } else if (enrolled && !f.miningHold && f.producing === false) {
+    steps.push(step("producing", "Block production", "waiting", "Your node is enrolled but not seen producing in the recent blocks yet."));
   } else {
     const why = f.miningHold ? " " + f.miningHold : "";
-    steps.push(step("producing", "Producing blocks", "waiting", (f.node === "synced" ? "Your node is running as a full node." : "Your node is running and catching up.") + why));
+    steps.push(step("producing", "Block production", "waiting", (f.node === "synced" ? "Your node is running as a full node." : "Your node is running and catching up.") + why));
   }
 
   return steps;

@@ -17,6 +17,8 @@
 // only), node_enroll_next_call (the same reads plus the node binary's `validator pq-keygen`).
 // =====================================================================
 
+import { publishEnrollStatus } from "../wallet/memberChain";
+
 /** Mirrors Rust `EnrollState` (kebab-case). */
 export type EnrollState =
   | "not-this-network"
@@ -58,8 +60,11 @@ export interface EnrollIo {
   invoke<T>(cmd: string, args?: Record<string, unknown>): Promise<T>;
 }
 
-export function readEnrollStatus(io: EnrollIo): Promise<EnrollStatus> {
-  return io.invoke<EnrollStatus>("node_enroll_status");
+export async function readEnrollStatus(io: EnrollIo): Promise<EnrollStatus> {
+  const status = await io.invoke<EnrollStatus>("node_enroll_status");
+  // UI-RECONCILE-066: the setup cards read the last answer (slice l0.memberChain).
+  publishEnrollStatus(status);
+  return status;
 }
 
 export function nextEnrollCall(io: EnrollIo): Promise<EnrollCall> {

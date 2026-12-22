@@ -2413,3 +2413,25 @@ fn node_log_env_keeps_every_other_level_and_adds_only_the_settlement_directive()
         NODE_LOG_QUIET_TARGET
     ));
 }
+
+/// UI-RECONCILE-066, unarmed TOK1B start args: with the member account known as coinbase but the
+/// producer not armed, the node starts with neither `--coinbase` nor `--mine`. Evidence (citrate-chain
+/// bcffc385 node/src/main.rs): a valid coinbase alone makes the node load or mint `proposer.key`
+/// AND hand it to the checkpoint finality driver as its vote signer (`finality_driver::spawn(..,
+/// proposer_signing_key, ..)`, which signs whenever the key is in the committee), so a
+/// coinbase-without-mine node would vote once enrolled while still unarmed (catching up). Core
+/// therefore creates the key itself ([`crate::lanes::l0::node_enroll::ensure_proposer_key`]).
+#[test]
+fn ui_reconcile_066_unarmed_tok1b_start_args_carry_no_coinbase() {
+    let (mgr, _fake, _data) = stub_manager("tok1b-unarmed");
+    // The TOK1B coinbase is the member's post-quantum account (node_enroll::coinbase_for).
+    mgr.set_coinbase("0x853c00000000000000000000000000000000b542".to_string());
+    let args = mgr.build_spec().args;
+    assert!(!args.iter().any(|a| a == "--coinbase"), "{args:?}");
+    assert!(!args.iter().any(|a| a == "--mine"), "{args:?}");
+    let src = include_str!("node.rs");
+    let body = &src[src.find("if self.mining_armed.load(Ordering::Relaxed) {").expect("armed block")..];
+    let block = &body[..body.find("let mut spec = SidecarSpec::new").expect("spec")];
+    assert!(block.contains("\"--coinbase\""), "--coinbase only inside the armed block");
+    assert_eq!(src.matches("args.push(\"--coinbase\".to_string())").count(), 1, "one place passes --coinbase");
+}
