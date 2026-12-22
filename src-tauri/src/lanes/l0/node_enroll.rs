@@ -241,9 +241,9 @@ pub fn ensure_proposer_key(data_dir: &std::path::Path) -> Result<bool, String> {
     use rand::RngCore as _;
     use std::io::Write as _;
     use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
-    // REV-065 (6450309343): two callers in this process (node_enroll_status off the main thread and
-    // the mining gate) may run at once. One lock serialises them, and each call writes its own temp
-    // name, so no call can remove or link another call's half-written file.
+    // REV-065 (6450309343): node_enroll_status runs off the main thread, so two reads (the poll
+    // and a card refresh) may run at once. One lock serialises them, and each call writes its own
+    // temp name, so no call can remove or link another call's half-written file.
     static KEY_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
     static TMP_SEQ: AtomicU64 = AtomicU64::new(0);
     static ERROR_LOGGED: AtomicBool = AtomicBool::new(false);
@@ -323,6 +323,22 @@ pub fn ensure_proposer_key(data_dir: &std::path::Path) -> Result<bool, String> {
 /// UI-RECONCILE-066: the producer key is the missing piece: a live member token and no key (pure).
 pub fn key_needed(s: &Standing, node_key: Option<&[u8; 32]>) -> bool {
     node_key.is_none() && s.token_id.is_some() && s.token_live
+}
+
+/// UI-RECONCILE-066: the key step of `node_enroll_status`. With a live member token and no key,
+/// Core creates the key in `data_dir` ([`ensure_proposer_key`]) and returns the key read back;
+/// otherwise the key it was given. This read is the only place Core creates the key: the mining
+/// gate (`node.rs`, not changed for this) reads `proposer.key` from the same `<app data>/node`
+/// folder on its next uncached read, at most 30 s later, so it never needs a coinbase-only start.
+pub(crate) fn key_after_status_read(
+    s: &Standing,
+    data_dir: &std::path::Path,
+    key: Option<[u8; 32]>,
+) -> Option<[u8; 32]> {
+    if key_needed(s, key.as_ref()) && ensure_proposer_key(data_dir).is_ok() {
+        return node_key(data_dir);
+    }
+    key
 }
 
 // ------------------------------------------------------------------------------ digests + calldata
@@ -956,11 +972,10 @@ fn status_for(app: &tauri::AppHandle) -> Result<EnrollStatus, String> {
     let mut key = node_key(&dir);
     let mut standing = read_standing(&rpc, &sbt, &registry, &holder, key.as_ref())?;
     // UI-RECONCILE-066: the key is the missing piece: Core makes it (never a coinbase-only start).
-    if key_needed(&standing, key.as_ref()) && ensure_proposer_key(&dir).is_ok() {
-        key = node_key(&dir);
-        if key.is_some() {
-            standing = read_standing(&rpc, &sbt, &registry, &holder, key.as_ref())?;
-        }
+    let made = key_after_status_read(&standing, &dir, key);
+    if made != key {
+        key = made;
+        standing = read_standing(&rpc, &sbt, &registry, &holder, key.as_ref())?;
     }
     let state = decide(&standing, key.as_ref());
     let mut st = EnrollStatus::of(state);

@@ -2435,31 +2435,3 @@ fn ui_reconcile_066_unarmed_tok1b_start_args_carry_no_coinbase() {
     assert!(block.contains("\"--coinbase\""), "--coinbase only inside the armed block");
     assert_eq!(src.matches("args.push(\"--coinbase\".to_string())").count(), 1, "one place passes --coinbase");
 }
-
-/// UI-RECONCILE-066: when the gate holds only because this node has no producer key, the gate path
-/// creates it (in the node's data dir) and reads again, so the TOK1B loop (no key -> not enrolled ->
-/// not armed -> never started with a coinbase -> no key) is broken without a coinbase-only start.
-#[test]
-fn ui_reconcile_066_the_gate_makes_a_missing_producer_key() {
-    use crate::lanes::l0::node_enroll::EnrollState;
-    use crate::mining_gate::MiningHold;
-    let (_mgr, _fake, data) = stub_manager("gate-key");
-    let key = data.join("proposer.key");
-    // A node that never started on this device has no data dir: Core does not invent one.
-    assert!(!make_key_if_missing(&data, &Err(MiningHold::NotEnrolled(EnrollState::NodeKeyMissing))));
-    assert!(!data.exists(), "no data dir created");
-    // The node has started once (its data dir exists) but holds no producer key.
-    std::fs::create_dir_all(&data).expect("node data dir");
-    assert!(!make_key_if_missing(&data, &Err(MiningHold::NotEnrolled(EnrollState::RegisterNode))));
-    assert!(!key.exists(), "only the missing-key hold makes a key");
-    assert!(!make_key_if_missing(&data, &Ok(())));
-    assert!(make_key_if_missing(&data, &Err(MiningHold::NotEnrolled(EnrollState::NodeKeyMissing))));
-    assert_eq!(std::fs::read(&key).expect("key").len(), 32);
-    let first = std::fs::read(&key).expect("key");
-    assert!(!make_key_if_missing(&data, &Err(MiningHold::NotEnrolled(EnrollState::NodeKeyMissing))), "already there");
-    assert_eq!(std::fs::read(&key).expect("key"), first, "never replaced");
-    let src = include_str!("node.rs");
-    let gate = &src[src.find("fn mining_gate(&self)").expect("gate")..];
-    let gate = &gate[..gate.find("\n    }\n").expect("end")];
-    assert!(gate.contains("make_key_if_missing("), "the gate path uses it");
-}

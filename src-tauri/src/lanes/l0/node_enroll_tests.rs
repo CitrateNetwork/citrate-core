@@ -531,11 +531,11 @@ fn ui_reconcile_066_the_key_is_made_when_the_token_is_live_and_the_sentence_is_h
     let src = include_str!("node_enroll.rs");
     let body = &src[src.find("fn status_for(").expect("status_for")..];
     let body = &body[..body.find("\n}\n").expect("end")];
-    assert!(body.contains("key_needed(") && body.contains("ensure_proposer_key("), "status_for makes the missing key");
+    assert!(body.contains("key_after_status_read("), "status_for makes the missing key");
 }
 
-/// REV-065 (6450309343): two callers in one process (node_enroll_status off the main thread and
-/// the mining gate) may create the key at once. Exactly one creates it; every other call sees it;
+/// REV-065 (6450309343): two callers in one process (node_enroll_status runs off the main thread,
+/// so a poll and a card refresh can overlap) may create the key at once. Exactly one creates it; every other call sees it;
 /// the published file is always the full 32 bytes; no temp file is left. Repeated over fresh
 /// folders, with the threads released together, to give the old shared temp name its interleaving.
 #[test]
@@ -600,5 +600,50 @@ fn ui_reconcile_066_a_stale_temp_file_never_blocks_or_truncates_the_key() {
     assert!(body.contains("TMP_SEQ.fetch_add"), "each call has its own temp name");
     assert!(body.contains("ErrorKind::AlreadyExists => last = e"), "a stale temp name is skipped, not removed");
     assert!(stale.exists(), "the stale temp is not this call's file and is left alone");
+    let _ = std::fs::remove_dir_all(&d);
+}
+
+/// Lead decision 2026-12-21 (0.6.6 hotfix): the enrollment status read is the only place Core
+/// creates the producer key; node.rs is not changed for it. The key that read creates is the key
+/// the mining gate then reads: the same file in the same `<app data>/node` folder, through the
+/// gate's own reader (`validator::read_proposer_pubkey`, which `NodeManager::proposer_pubkey`
+/// calls), and the gate's cached verdict lasts at most 30 s, so the next read after that sees it.
+#[test]
+fn ui_reconcile_066_the_status_read_creates_the_key_and_the_gate_reader_then_sees_it() {
+    let d = key_dir("status-then-gate");
+    // Before: the gate's reader has no key (the TOK1B hold is NodeKeyMissing).
+    assert!(crate::validator::read_proposer_pubkey(&d).is_err(), "no key yet");
+    // No token, or a lapsed one: the status read makes nothing.
+    let none = Standing { token_id: None, ..standing() };
+    assert_eq!(key_after_status_read(&none, &d, None), None);
+    let lapsed = Standing { token_live: false, ..standing() };
+    assert_eq!(key_after_status_read(&lapsed, &d, None), None);
+    assert!(!d.join(PROPOSER_KEY_FILE).exists(), "no key without a live token");
+    // A live token and no key: the status read creates it and returns it.
+    let made = key_after_status_read(&standing(), &d, None).expect("the status read creates the key");
+    // The gate's reader now sees the same key.
+    let gate = crate::validator::read_proposer_pubkey(&d).expect("the gate reads the key");
+    assert_eq!(gate, hex0x(&made), "the gate sees the key the status read created");
+    // A second read keeps it (never replaced) and returns the key it was given.
+    let again = key_after_status_read(&standing(), &d, Some(made));
+    assert_eq!(again, Some(made));
+    assert_eq!(crate::validator::read_proposer_pubkey(&d).expect("key"), gate);
+    // The wiring the test above stands in for, read from the shipped sources: the status read
+    // and both NodeManager builders use `<app data>/node`; the gate reads proposer.key through
+    // proposer_pubkey with a 30 s cache; node.rs creates no key.
+    let enroll = include_str!("node_enroll.rs");
+    let dir_fn = &enroll[enroll.find("fn node_data_dir(").expect("node_data_dir")..];
+    let dir_fn = &dir_fn[..dir_fn.find("\n}\n").expect("end")];
+    assert!(dir_fn.contains("app_data_dir()") && dir_fn.contains(".join(\"node\")"), "{dir_fn}");
+    let node = include_str!("../../node.rs");
+    let build = &node[node.find("pub fn build_node_state").expect("build_node_state")..];
+    assert!(build.contains("let data_dir = data_root.join(\"node\");"), "in-app node dir");
+    assert!(include_str!("svc_run.rs").contains("paths.data_root.join(\"node\"),"), "service node dir");
+    let gate_fn = &node[node.find("fn mining_gate(&self)").expect("gate")..];
+    let gate_fn = &gate_fn[..gate_fn.find("\n    }\n").expect("end")];
+    assert!(gate_fn.contains("Duration::from_secs(30)"), "the gate's cache is 30 s");
+    assert!(gate_fn.contains("self.proposer_pubkey()"), "the gate reads this node's key");
+    assert!(node.contains("crate::validator::read_proposer_pubkey(&self.data_dir)"), "through the validator reader");
+    assert!(!node.contains("ensure_proposer_key"), "node.rs creates no key (not a chain-touch change)");
     let _ = std::fs::remove_dir_all(&d);
 }
