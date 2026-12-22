@@ -30,7 +30,7 @@ also sat in front of the agent chat, and the local model's tool calls showed as 
   producer key; Node bond / Enroll your node cards; "Producing blocks" only with chain evidence.
 - **WP-066-6** (L0-WP06p, HERMES-TOOLS-066), #1995 merged 68a2404b: step-did-not-run notice on the
   reply; Allow / Deny agent approvals.
-- **WP-066-7** (L0-WP06q, HERMES-TOOLS-066), #1996 open, stacked on #1992: agent stake answer from
+- **WP-066-7** (L0-WP06q, HERMES-TOOLS-066), #1996 merged a70cb09e: agent stake answer from
   NodeGrantPool.stakeOf.
 - **WP-066-8** (HERMES-TOOLS-066), citrate-agent-runtime #173: local-model text tool calls run.
   Ships through core #2000 (AR-L0-WP06b, hermes-sidecar pin db1a0634; runtime-deps uploaded and verified per
