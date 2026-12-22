@@ -18,6 +18,8 @@
 //                                       the in-memory inbox is emptied too (resetMemberSlices)
 //   - citrate-core.v60.l1.agent-profile the agent's name and avatar the member chose
 //                                       (agent/agentProfile.ts)
+//   - citrate-core.v60.l3.setupbadge    whether the member left the setup badge open
+//                                       (onboarding/setupBadgePref.ts, SETUP-BADGE-066)
 // Kept across sign-out:
 //   - citrate-core-proto-v2             the app's saved state; store.save writes it after sign-out,
 //                                       and it holds no account PII (state/l3.ts)
@@ -39,6 +41,7 @@ import { AGENT_PROFILE_STORAGE_KEY } from "../../agent/agentProfile";
 import { HERMES_INTENT_STORAGE_KEY } from "../slices/agentRuntimeIntent";
 import { inboxSlice } from "../../notify/inboxSlice";
 import { KYC_LATER_STORAGE_KEY } from "../../onboarding/kycLater";
+import { SETUP_BADGE_STORAGE_KEY } from "../../onboarding/setupBadgePref";
 
 export const SIGN_OUT_CLEARED_KEYS: readonly string[] = [
   "citrate.hermes.sidecarSession.v1",
@@ -50,6 +53,7 @@ export const SIGN_OUT_CLEARED_KEYS: readonly string[] = [
   "citrate-core.v60.l3.inbox",
   AGENT_PROFILE_STORAGE_KEY,
   KYC_LATER_STORAGE_KEY,
+  SETUP_BADGE_STORAGE_KEY,
 ];
 
 export const KEPT_ACROSS_SIGN_OUT: readonly string[] = [
