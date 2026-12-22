@@ -154,6 +154,10 @@ def wait_for(fn, timeout, every=0.5):
                 return last
         except RuntimeError as e:
             last = str(e)
+        except OSError as e:
+            # WebKitWebDriver is started in the background by run-local.sh and may not listen yet
+            # (connection refused); keep waiting until the timeout instead of ending the run.
+            last = str(e)
         time.sleep(every)
     return None
 
