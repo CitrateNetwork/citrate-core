@@ -113,6 +113,11 @@ pub enum MiningHold {
     ProducerUnread,
     /// L0-WP36: on TOK1B this node is not (yet) the coinbase's enrolled producer.
     NotEnrolled(crate::lanes::l0::node_enroll::EnrollState),
+    /// 0.6.7: the gate turned production off a short while ago; turning it back on waits this
+    /// many more seconds ([`ArmGuard`]'s re-arm backoff).
+    RearmBackoff {
+        secs: u64,
+    },
 }
 
 impl std::fmt::Display for MiningHold {
@@ -156,7 +161,193 @@ impl std::fmt::Display for MiningHold {
                 "Block production is off: this wallet's validator bond and membership grant could not be read."
             ),
             MiningHold::NotEnrolled(s) => write!(f, "{}", s.sentence()),
+            MiningHold::RearmBackoff { secs } => write!(
+                f,
+                "Block production is off for about {} more minute(s): it was turned off a short while ago, and turning it back on waits so the node is not restarted over and over.",
+                secs.div_ceil(60).max(1)
+            ),
         }
+    }
+}
+
+// ---------------------------------------------------------------------------
+// The arm guard (0.6.7): the armed-boot hold and the re-arm backoff.
+// ---------------------------------------------------------------------------
+
+/// The longest an armed incarnation that has not yet been seen caught up is held armed while the
+/// gate says [`MiningHold::NodeRpcDown`] or [`MiningHold::Behind`]. A node reopening its chain
+/// database took 2.5 to 4.5 minutes on member machines under memory pressure, then has the blocks
+/// it missed meanwhile to apply; 20 minutes covers that several times over. A node that has not
+/// caught up by then is disarmed as before.
+pub const ARMED_BOOT_HOLD_MAX: std::time::Duration = std::time::Duration::from_secs(20 * 60);
+
+/// After the gate disarms the producer, arming is refused for this long.
+pub const REARM_FIRST_GAP: std::time::Duration = std::time::Duration::from_secs(10 * 60);
+
+/// The cap on the re-arm wait, which doubles after each disarm in a streak.
+pub const REARM_MAX_GAP: std::time::Duration = std::time::Duration::from_secs(4 * 60 * 60);
+
+/// The streak ends once the producer has been armed and seen caught up, without a break in one
+/// incarnation, for this long: 30 minutes is about 900 blocks at 2 s, far past any boot or
+/// catch-up, so a node that got there was producing normally and its next disarm starts again at
+/// [`REARM_FIRST_GAP`].
+pub const REARM_RESET_AFTER: std::time::Duration = std::time::Duration::from_secs(30 * 60);
+
+/// One run of the node: the supervisor's instance and incarnation (as
+/// [`crate::node_liveness`] reads them). An arm or disarm respawn is a new supervisor instance;
+/// a supervised restart of the same supervisor is a new incarnation.
+pub type NodeRun = (u64, u64);
+
+/// What an ARMED producer does with a gate verdict.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ArmedStep {
+    /// The gate allows production: stay armed.
+    Keep,
+    /// This incarnation is still booting or catching up after the arm (the node is not answering
+    /// yet, or is behind) and has not been seen caught up: stay armed, do not restart it. The
+    /// chain node itself refuses to seal while it is syncing (see [`ArmGuard`]).
+    BootHold,
+    /// Disarm (the gate's behaviour before 0.6.7).
+    Disarm,
+}
+
+/// A hold the gate can only reach after its caught-up check passed: the local head was within
+/// [`crate::node::is_caught_up`] of the network tip when it was read.
+fn hold_implies_caught_up(hold: &MiningHold) -> bool {
+    matches!(
+        hold,
+        MiningHold::OnAnotherBranch { .. }
+            | MiningHold::TooFewPeers { .. }
+            | MiningHold::TooFewProducers { .. }
+            | MiningHold::NotAProducer
+            | MiningHold::ProducerUnread
+            | MiningHold::NotEnrolled(_)
+    )
+}
+
+/// A hold an armed incarnation that has not been seen caught up yet is held through.
+fn is_boot_hold(hold: &MiningHold) -> bool {
+    matches!(hold, MiningHold::NodeRpcDown | MiningHold::Behind { .. })
+}
+
+/// The armed-boot hold and the re-arm backoff (0.6.7). Pure: time is the `now_ms` it is given.
+///
+/// The loop it ends (0.6.6): the gate armed a caught-up follower, the arm respawned the node with
+/// `--mine`, and 30 s later the watchdog read the new process, still reopening its chain database
+/// (minutes), as [`MiningHold::NodeRpcDown`] and disarmed it, which respawned it again as a
+/// follower; that one caught up, was armed again, and so on with no pause.
+///
+/// - **Armed-boot hold:** after an arm, an incarnation that has not yet been seen caught up is
+///   not disarmed for [`MiningHold::NodeRpcDown`] or [`MiningHold::Behind`] (at most
+///   [`ARMED_BOOT_HOLD_MAX`] from the first such hold, across supervised restarts). Any other hold disarms at once, and once the incarnation has been
+///   seen caught up every hold disarms as before (a node that falls behind after catching up, a
+///   branch mismatch, a lost enrollment or key). Safe because the bundled chain node does not seal
+///   a block while it is booting or syncing, whatever `--mine` says: its producer refuses until
+///   its DAG has hydrated, until initial sync since start has completed (within 3 blocks of the
+///   heads its peers sent), and while it is more than 3 blocks behind the best validly signed peer
+///   head that chains to a block it holds (citrate-chain `node/src/producer.rs`,
+///   `ProduceCatchupGate`).
+/// - **Re-arm backoff:** after the gate disarms, arming is refused for [`REARM_FIRST_GAP`],
+///   doubling with each disarm in a streak up to [`REARM_MAX_GAP`]. The streak ends after
+///   [`REARM_RESET_AFTER`] of armed, caught-up operation in one incarnation.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct ArmGuard {
+    /// The armed incarnation that has been seen caught up.
+    caught_up_run: Option<NodeRun>,
+    /// Since when (unix ms) the armed producer has been seen caught up in that incarnation.
+    caught_up_since_ms: Option<u64>,
+    /// Since when (unix ms) the boot hold has been holding. Not restarted by a new incarnation
+    /// (a crash-looping armed node is not held past the limit), only by an arm or by the node
+    /// being seen caught up.
+    boot_hold: Option<u64>,
+    /// Gate disarms in the current streak.
+    streak: u32,
+    /// Arming is refused until this time (unix ms).
+    refuse_until_ms: u64,
+}
+
+impl ArmGuard {
+    /// The producer was just armed: nothing of the new incarnation has been seen yet.
+    pub fn on_armed(&mut self) {
+        self.caught_up_run = None;
+        self.caught_up_since_ms = None;
+        self.boot_hold = None;
+    }
+
+    /// Seconds arming is still refused for, or `None` when it may arm.
+    pub fn rearm_wait_secs(&self, now_ms: u64) -> Option<u64> {
+        let left = self.refuse_until_ms.saturating_sub(now_ms);
+        (left > 0).then(|| left.div_ceil(1000))
+    }
+
+    /// The re-arm wait the next gate disarm sets.
+    pub fn next_gap(&self) -> std::time::Duration {
+        let factor = 1u32.checked_shl(self.streak.min(31)).unwrap_or(u32::MAX);
+        REARM_FIRST_GAP
+            .checked_mul(factor)
+            .unwrap_or(REARM_MAX_GAP)
+            .min(REARM_MAX_GAP)
+    }
+
+    /// Decide what an armed producer does with `verdict`, read while the node ran as `run`
+    /// (`None`: no supervised run could be read).
+    pub fn armed_verdict(
+        &mut self,
+        verdict: &Result<(), MiningHold>,
+        run: Option<NodeRun>,
+        now_ms: u64,
+    ) -> ArmedStep {
+        let caught_up = match verdict {
+            Ok(()) => true,
+            Err(hold) => hold_implies_caught_up(hold),
+        };
+        if caught_up {
+            if let Some(r) = run {
+                if self.caught_up_run != Some(r) {
+                    self.caught_up_run = Some(r);
+                    self.caught_up_since_ms = Some(now_ms);
+                }
+            }
+            self.boot_hold = None;
+            if verdict.is_ok() {
+                let since = *self.caught_up_since_ms.get_or_insert(now_ms);
+                if now_ms.saturating_sub(since) >= REARM_RESET_AFTER.as_millis() as u64 {
+                    self.streak = 0;
+                }
+                return ArmedStep::Keep;
+            }
+            return ArmedStep::Disarm;
+        }
+        let Err(hold) = verdict else {
+            return ArmedStep::Keep;
+        };
+        // Seen caught up in this incarnation (or no run to tell, after one was): as before.
+        let seen = match run {
+            Some(r) => self.caught_up_run == Some(r),
+            None => self.caught_up_run.is_some(),
+        };
+        if seen || !is_boot_hold(hold) {
+            return ArmedStep::Disarm;
+        }
+        let started = *self.boot_hold.get_or_insert(now_ms);
+        if now_ms.saturating_sub(started) >= ARMED_BOOT_HOLD_MAX.as_millis() as u64 {
+            return ArmedStep::Disarm;
+        }
+        ArmedStep::BootHold
+    }
+
+    /// The gate disarmed the producer at `now_ms`: start (or extend) the re-arm wait.
+    pub fn on_gate_disarm(&mut self, now_ms: u64) {
+        let sustained = self
+            .caught_up_since_ms
+            .is_some_and(|s| now_ms.saturating_sub(s) >= REARM_RESET_AFTER.as_millis() as u64);
+        if sustained {
+            self.streak = 0;
+        }
+        let gap = self.next_gap();
+        self.streak = self.streak.saturating_add(1);
+        self.refuse_until_ms = now_ms.saturating_add(gap.as_millis() as u64);
+        self.on_armed();
     }
 }
 
