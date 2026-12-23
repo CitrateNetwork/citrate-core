@@ -2,14 +2,14 @@
 created: 2026-12-23T00:45:00Z
 branch: feat/v60-l0-wp24p-version-067
 author: Larry Klosowski (@SaulBuilds); written by Claude Opus 5.5 (lane VERSION-067)
-status: active
+status: superseded by sprint 068 before publication
 ---
 
 # Sprint 067: Citrate Core 0.6.7, node reliability hotfix
 
-Release: 0.6.7 (required update, policy minimum 0.6.7). Base: main 3ec260d9 (0.6.6, published
-2026-12-22, feed 02c46cf763bf). This file is the truth for the sprint (Rule 4). After 0.6.7 is
-published, core goes into a code freeze for the external audit (owner, 2026-12-22).
+**Superseded before publication on 2026-12-23.** The owner selected one required upgrade
+from 0.6.6 to [0.6.8](../sprint-068/SPRINT.md), including the reliability work below.
+Do not stage, sign, publish or repin 0.6.7. The replacement sprint carries the audit freeze.
 
 ## Why
 
@@ -35,8 +35,5 @@ Owner decision: the minimal Rust fix and a forced 0.6.7 hotfix.
 
 ## Release
 
-Kit: `~/citrate-swarm/lead-067/release-067` (the 0.6.6 kit with version 0.6.7, pq_sign from the
-066b variant; prepared by VERSION-067). After WP-067-1 and then this PR merge:
-`LABEL=v0.6.7-rc.1` RC at that main commit, then the owner stage, PQ sign (owner runs it via `!`)
-and publish. Then the citrate-federation repin of `[repos.citrate-core]` to the release commit
-(fed_repin_067.sh, like #1004).
+The 0.6.7 binaries are retained as historical candidate evidence only. The new build, signing,
+distribution and federation checks belong to [sprint 068](../sprint-068/SPRINT.md).

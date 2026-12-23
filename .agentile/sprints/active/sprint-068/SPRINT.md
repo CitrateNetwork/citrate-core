@@ -2,10 +2,22 @@
 created: 2026-12-23T16:53:00Z
 branch: feat/v60-l0-wp24q-version-068
 author: Codex
-status: candidate, awaiting release sequencing and acceptance
+status: active, mandatory release candidate pending acceptance
 ---
 
 # Sprint 068 · Citrate Core 0.6.8
+
+## Owner decision · 2026-12-23
+
+Ship one required update from **0.6.6 to 0.6.8**. The unshipped 0.6.7 candidate is superseded.
+Keep #2012 in this release. Do not sign, distribute or repin the 0.6.7 build. Use the published
+0.6.6 Windows and Linux baselines, with 0.6.5 as the Linux upgrade source. Reconfirm the live feed
+before the cut and stop if it has changed. Stage the new release with `--policy-min 0.6.8` and
+the approved `[critical]` copy. Verify the minimum again in the signed policy on the public feed.
+Preserve the external-audit freeze on the replacement release. This decision does not waive audit,
+security review or signing.
+
+## Integration
 
 The Orchard interface is the scope of [#2015](https://github.com/CitrateNetwork/citrate-core/pull/2015).
 The version branch starts from 10ef0442 so its diff can be reviewed separately. Do not cut this
@@ -18,7 +30,7 @@ Retain the 0.6.7 reliability work from #2012. Exclude settings used for side-by-
 | --- | --- |
 | WP-068-1 · Orchard | #2015 at its reviewed head. Check both layouts, keyboard navigation, setup, sign-out and account isolation, local export, chat drafts, cluster states and training status. |
 | WP-068-2 · Version | Land last on the reviewed base. Synchronize the six version files. Verify the published Windows upgrade source and the two Linux acceptance releases with their signatures. Pin changes require actual signed predecessor artifacts. |
-| WP-068-3 · Acceptance | Record the decision on the [067 freeze](../sprint-067/SPRINT.md), audit clearance, owner-approved notes and minimum policy. Run pinned CI on the final SHA. Verify Windows provenance and all six platform payloads, signed upgrade and relaunch, native account and wallet persistence, node restart and sustained memory, two accounts and live training. |
+| WP-068-3 · Acceptance | Record audit clearance, approval of the final wording and evidence of the required 0.6.8 policy. Run pinned CI on the final SHA. Verify Windows provenance and all six platform payloads, signed upgrade and relaunch, native account and wallet persistence, node restart and sustained memory, two accounts and live training. |
 | WP-068-4 · Distribution | Stage the approved SHA, record digests and notarization, then obtain owner signatures over those exact bytes. Revalidate the stage before publication. Verify the unmodified CDN endpoint, payloads, signatures, minimum policy and installer access. Only then update the federation pin and landing page metadata. |
 
 ## Stop conditions
