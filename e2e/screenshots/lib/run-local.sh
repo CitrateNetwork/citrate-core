@@ -15,16 +15,18 @@
 # --profile    a saved signed-in profile (a HOME made by --sign-in --save-profile) copied into the
 #              run; without it the run starts from a fresh profile and only the first-run screens
 #              can be captured
-# --sign-in    owner-only: start the app on a fresh profile, print the sign-in address and the ssh
-#              tunnel to open, wait for the sign-in to finish in the owner's own browser, then save
-#              the profile to --save-profile (mode 0700) and stop. The saved profile holds a session
-#              for the QA account; keep it on the host, never copy it into a repository.
+# --sign-in    owner-only: start the app on a fresh profile, print the sign-in address, ask the
+#              person at the terminal to paste the browser's final address (the loopback callback)
+#              after signing in with the QA account in their own browser, deliver it to the app from
+#              inside the run's network, then save the profile to --save-profile (mode 0700) and stop.
+#              The saved profile holds a session for the QA account; keep it on the host, never copy
+#              it into a repository.
 #
 # The app never runs in the caller's session: everything below starts as PID 1's children in a new
 # PID namespace (unshare --pid --fork --kill-child), with its own Xvfb display, session bus and
 # keyring, and a HOME inside --work. When the run ends the kernel ends every process left in it.
-# The network is the host's: the app's node syncs from the live network, read-only (a fresh profile
-# holds no validator key and produces no blocks).
+# The network is the run's own (slirp4netns, below), --sign-in included: the app's node syncs from the
+# live network, read-only (a fresh profile holds no validator key and produces no blocks).
 set -euo pipefail
 
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -57,6 +59,11 @@ if [ "${SHOTS_INNER:-}" != 1 ]; then
   for t in unshare Xvfb dbus-daemon WebKitWebDriver python3 dpkg-deb; do
     command -v "$t" >/dev/null || { echo "missing tool: $t (see e2e/screenshots/README.md)" >&2; exit 2; }
   done
+  # --sign-in needs the run's own network: on the host network the app's node finds 127.0.0.1:8545
+  # taken by a host node (2026-12-22: the devnet-qa node on citrate-core-linux-build) and never starts.
+  if [ "$SIGN_IN" = 1 ]; then
+    command -v slirp4netns >/dev/null || { echo "missing tool: slirp4netns (--sign-in runs in its own network)" >&2; exit 2; }
+  fi
   mkdir -p "$WORK" "$OUT"
   WORK="$(cd "$WORK" && pwd)" OUT="$(cd "$OUT" && pwd)"
   [ -z "$(ls -A "$WORK")" ] || { echo "--work $WORK is not empty" >&2; exit 2; }
@@ -78,11 +85,13 @@ if [ "${SHOTS_INNER:-}" != 1 ]; then
   # Own network namespace: the app's node binds its own 127.0.0.1:8545 (a build host often runs
   # another node there) and reaches the live network through slirp4netns (user-mode NAT; no host
   # network setting is changed). Without slirp4netns the app runs on the host network.
-  # --sign-in stays on the host network: the sign-in redirect comes back to the app's loopback port
-  # through the owner's ssh tunnel, which reaches the host's loopback only.
-  if [ "$SIGN_IN" = 0 ] && command -v slirp4netns >/dev/null; then
+  # --sign-in runs here too: its loopback callback is pasted by the person at the terminal and
+  # delivered by sign-in.py from inside this namespace, so no ssh tunnel reaches the app's port.
+  if command -v slirp4netns >/dev/null; then
     export SHOTS_NET=slirp
-    unshare --pid --fork --kill-child --mount-proc --net -- "$0" --inner &
+    # A job started with & in a script reads /dev/null unless told otherwise: give it this stdin, so
+    # sign-in.py can ask for the pasted address on the terminal (shoot.sh passes ssh -t).
+    unshare --pid --fork --kill-child --mount-proc --net -- "$0" --inner <&0 &
     upid=$!
     inner=""
     for _ in $(seq 1 50); do inner="$(pgrep -P "$upid" | head -n1 || true)"; [ -n "$inner" ] && break; sleep 0.1; done
@@ -168,7 +177,7 @@ echo "webdriver on 127.0.0.1:$PORT"
 
 if [ "$SIGN_IN" = 1 ]; then
   exec python3 -I -u "$HERE/sign-in.py" --driver "http://127.0.0.1:$PORT" --app "$APP" --opened "$WORK/opened-urls" \
-    --home "$HOME" --save "$SAVE_PROFILE" --keyring-pass-file "$WORK/keyring-pass"
+    --home "$HOME" --save "$SAVE_PROFILE" --keyring-pass-file "$WORK/keyring-pass" --out "$OUT"
 fi
 
 rc=0
