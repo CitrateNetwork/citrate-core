@@ -254,6 +254,121 @@ fn the_host_starts_both_and_keeps_a_member_stop() {
     let _ = std::fs::remove_dir_all(&root);
 }
 
+/// A clock for the node's arm guard, set by the test (unix ms). Test-only.
+struct ArmClock(std::sync::atomic::AtomicU64);
+impl crate::supervisor::Clock for ArmClock {
+    fn now_unix_ms(&self) -> u64 {
+        self.0.load(std::sync::atomic::Ordering::SeqCst)
+    }
+}
+impl ArmClock {
+    fn set_secs(&self, secs: u64) {
+        self.0.store(
+            1_000_000_000 + secs * 1000,
+            std::sync::atomic::Ordering::SeqCst,
+        );
+    }
+}
+
+/// Wait until the host's node child has been spawned; its run.
+fn spawned(host: &NodeHost) -> Option<crate::mining_gate::NodeRun> {
+    for _ in 0..200 {
+        if host.node.current_run().is_some() {
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(25));
+    }
+    host.node.current_run()
+}
+
+/// A gate verdict applied to the spawned node, as the tick applies one.
+fn apply(host: &NodeHost, verdict: Result<(), crate::mining_gate::MiningHold>) -> bool {
+    let _ = spawned(host);
+    host.node.apply_mining_verdict(verdict)
+}
+
+/// 0.6.7: the service's tick runs the same arm guard as the app's watchdog. Its real gate read of
+/// an armed node that does not answer yet (nothing listens on the stub's RPC port, so the gate
+/// stops at its first, local read and never reaches the public RPC) keeps the producer armed and
+/// the node running; once the incarnation was seen caught up, the same read disarms it; then the
+/// tick and the socket's arm are refused for 10 minutes, and the next wait is 20.
+#[test]
+fn the_service_tick_holds_a_booting_armed_node_and_backs_off_after_a_disarm() {
+    let root = tmp_root("arm-hold");
+    let clock = std::sync::Arc::new(ArmClock(std::sync::atomic::AtomicU64::new(0)));
+    clock.set_secs(0);
+    let paths = SvcPaths::under(&root);
+    let node = NodeManager::new(
+        Box::new(MemKeyring::default()),
+        stub_node(),
+        root.join("node"),
+        root.join("node/crash-records.jsonl"),
+        "http://127.0.0.1:59998",
+    )
+    .with_startup_barrier(opened_barrier(), Duration::ZERO)
+    .with_node_ports(Vec::new())
+    .with_owner_lock(paths.owner.clone())
+    .refusing_mint_over_existing_data()
+    .with_arm_clock(clock.clone());
+    let ipfs = IpfsManager::new(
+        stub_ipfs(&root),
+        root.join("ipfs"),
+        root.join("ipfs/crash.jsonl"),
+    );
+    let host = NodeHost::new(node, ipfs, paths, SpawnGate::global());
+    host.tick();
+    assert_ne!(host.status().node.state, "stopped");
+    host.node
+        .set_coinbase("0x00000000000000000000000000000000000000ab".to_string());
+
+    // The gate arms a caught-up follower; the arm respawns the node with --mine.
+    assert!(apply(&host, Ok(())));
+    spawned(&host);
+    let armed = host.node.current_run().expect("the armed node runs");
+    clock.set_secs(30);
+    spawned(&host);
+    host.tick();
+    assert!(host.node.is_mining_armed(), "not answering yet: held armed");
+    assert_eq!(spawned(&host), Some(armed), "and not restarted");
+
+    // Seen caught up: the next "not answering" disarms as before.
+    assert!(!apply(&host, Ok(())));
+    clock.set_secs(60);
+    spawned(&host);
+    host.tick();
+    assert!(
+        !host.node.is_mining_armed(),
+        "disarmed once it had been caught up"
+    );
+
+    // The re-arm wait: the tick and the socket's arm are refused, and the status says why.
+    clock.set_secs(90);
+    spawned(&host);
+    host.tick();
+    assert!(!host.arm_mining());
+    assert!(!apply(&host, Ok(())));
+    assert!(!host.node.is_mining_armed());
+    let hold = host.status().node.mining_hold.unwrap_or_default();
+    assert!(hold.contains("more minute(s)"), "{hold}");
+    clock.set_secs(60 + 10 * 60);
+    assert!(apply(&host, Ok(())), "arms after 10 minutes");
+
+    // The second disarm in the streak waits 20 minutes.
+    assert!(!apply(&host, Ok(())));
+    clock.set_secs(60 + 10 * 60 + 30);
+    spawned(&host);
+    host.tick();
+    assert!(!host.node.is_mining_armed());
+    clock.set_secs(60 + 10 * 60 + 30 + 20 * 60 - 1);
+    assert!(!apply(&host, Ok(())), "the wait doubled");
+    clock.set_secs(60 + 10 * 60 + 30 + 20 * 60);
+    assert!(apply(&host, Ok(())));
+
+    host.node_stop();
+    host.ipfs_stop();
+    let _ = std::fs::remove_dir_all(&root);
+}
+
 /// The app's in-process node over the same data root and keyring as the service (the real app
 /// builds its manager with the same owner lock path and the same OS keyring entry).
 fn stub_app_node(root: &std::path::Path, keyring: Box<dyn Keyring>) -> NodeManager {

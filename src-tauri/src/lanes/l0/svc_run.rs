@@ -93,12 +93,15 @@ impl NodeHost {
         }
     }
 
+    /// Running, or between an arm/disarm respawn's stop and start (0.6.7 review).
     fn node_running(&self) -> bool {
-        self.node
-            .supervisor_slot()
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .is_some()
+        self.node.respawn_in_flight()
+            || self
+                .node
+                .supervisor_slot()
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .is_some()
     }
 
     fn ipfs_supervised(&self) -> bool {

@@ -469,6 +469,414 @@ fn mining_gate_verdict_arms_holds_and_disarms() {
     assert!(mgr.status().mining_hold.as_deref().unwrap_or("").contains("600s old"));
 }
 
+// ---------------------------------------------------------------------------
+// 0.6.7 — the arm/disarm respawn loop: armed-boot hold, re-arm backoff, stop grace
+// ---------------------------------------------------------------------------
+
+const ARM_CB: &str = "0xd12c00c377eb4615a7ae934df509c903a29ecb6c";
+
+/// A clock the arm guard reads, set by the test (unix ms).
+struct ArmClock(std::sync::atomic::AtomicU64);
+impl crate::supervisor::Clock for ArmClock {
+    fn now_unix_ms(&self) -> u64 {
+        self.0.load(std::sync::atomic::Ordering::SeqCst)
+    }
+}
+impl ArmClock {
+    fn at(ms: u64) -> std::sync::Arc<ArmClock> {
+        std::sync::Arc::new(ArmClock(std::sync::atomic::AtomicU64::new(ms)))
+    }
+    fn set_secs(&self, secs: u64) {
+        self.0
+            .store(1_000_000_000 + secs * 1000, std::sync::atomic::Ordering::SeqCst);
+    }
+}
+
+/// A running stub node with a coinbase, its arm guard on `clock`.
+fn running_armable(tag: &str, clock: std::sync::Arc<ArmClock>) -> (NodeManager, PathBuf) {
+    let (m, _f, data) = stub_manager(tag);
+    let m = m.with_arm_clock(clock);
+    m.set_coinbase(ARM_CB.to_string());
+    m.start().expect("the stub node starts");
+    (m, data)
+}
+
+/// The node's run once its child has been spawned (the incarnation is bumped by the spawn).
+fn spawned_run(m: &NodeManager) -> Option<crate::mining_gate::NodeRun> {
+    for _ in 0..200 {
+        if m.current_run().is_some() {
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(25));
+    }
+    m.current_run()
+}
+
+/// Apply a gate verdict as the watchdog does: to a node whose child has been spawned (an arm or
+/// disarm respawn just before may still be spawning it).
+fn apply(m: &NodeManager, verdict: std::result::Result<(), crate::mining_gate::MiningHold>) -> bool {
+    let _ = spawned_run(m);
+    m.apply_mining_verdict(verdict)
+}
+
+fn has_mine(m: &NodeManager) -> bool {
+    m.build_spec().args.iter().any(|a| a == "--mine")
+}
+
+/// The loop's first half (0.6.6): the arm respawned the node with `--mine`, and the watchdog's
+/// next read of the new process, still reopening its chain database, said "not answering"; the
+/// gate disarmed it and respawned it again. Now an armed incarnation that has not been seen caught
+/// up is held armed through "not answering" and "behind", and the node is not restarted.
+#[test]
+fn an_armed_incarnation_that_does_not_answer_yet_stays_armed_without_a_restart() {
+    use crate::mining_gate::MiningHold;
+    let clock = ArmClock::at(1_000_000_000);
+    let (m, data) = running_armable("boot-hold", clock.clone());
+    let follower_run = spawned_run(&m).expect("a supervised run");
+    assert!(apply(&m, Ok(())), "a caught-up follower is armed");
+    let armed_run = spawned_run(&m).expect("the armed respawn runs");
+    assert_ne!(armed_run, follower_run, "arming respawned the node");
+    for (i, hold) in [
+        MiningHold::NodeRpcDown,
+        MiningHold::Behind { local: 1_000, tip: 1_140 },
+        MiningHold::NodeRpcDown,
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        clock.set_secs(30 * (i as u64 + 1));
+        assert!(!apply(&m, Err(hold.clone())), "{hold:?} must not disarm");
+        assert!(m.is_mining_armed(), "still armed after {hold:?}");
+        assert_eq!(spawned_run(&m), Some(armed_run), "no restart after {hold:?}");
+        assert!(has_mine(&m));
+    }
+    m.stop();
+    let _ = std::fs::remove_dir_all(&data);
+}
+
+/// The consensus intent is kept: once the armed incarnation has been seen caught up, "behind"
+/// (or "not answering") disarms as before and the node respawns as a follower. Before it has been
+/// seen caught up, any hold other than "not answering" and "behind" (a branch mismatch here)
+/// disarms at once.
+#[test]
+fn once_seen_caught_up_a_hold_disarms_and_other_holds_never_wait() {
+    use crate::mining_gate::MiningHold;
+    let clock = ArmClock::at(1_000_000_000);
+    let (m, data) = running_armable("caught-up-disarms", clock.clone());
+    assert!(apply(&m, Ok(())));
+    assert!(!apply(&m, Ok(())), "caught up: stays armed");
+    let armed_run = spawned_run(&m);
+    assert!(
+        apply(&m, Err(MiningHold::Behind { local: 10, tip: 400 })),
+        "behind after catching up disarms"
+    );
+    assert!(!m.is_mining_armed());
+    assert!(!has_mine(&m), "a follower again");
+    assert_ne!(spawned_run(&m), armed_run, "the disarm respawned the node");
+    m.stop();
+    let _ = std::fs::remove_dir_all(&data);
+
+    let (m, data) = running_armable("branch-disarms", clock.clone());
+    assert!(apply(&m, Ok(())));
+    assert!(
+        apply(&m, Err(MiningHold::OnAnotherBranch { height: 7 })),
+        "another branch disarms during the boot hold too"
+    );
+    assert!(!m.is_mining_armed());
+    m.stop();
+    let _ = std::fs::remove_dir_all(&data);
+}
+
+/// The boot hold is bounded: an armed incarnation that has not caught up within
+/// `ARMED_BOOT_HOLD_MAX` is disarmed as before.
+#[test]
+fn the_boot_hold_ends_at_its_limit() {
+    use crate::mining_gate::{MiningHold, ARMED_BOOT_HOLD_MAX};
+    let clock = ArmClock::at(1_000_000_000);
+    let (m, data) = running_armable("boot-hold-limit", clock.clone());
+    assert!(apply(&m, Ok(())));
+    clock.set_secs(30);
+    assert!(!apply(&m, Err(MiningHold::NodeRpcDown)));
+    clock.set_secs(30 + ARMED_BOOT_HOLD_MAX.as_secs() - 1);
+    assert!(!apply(&m, Err(MiningHold::NodeRpcDown)));
+    assert!(m.is_mining_armed());
+    clock.set_secs(30 + ARMED_BOOT_HOLD_MAX.as_secs());
+    assert!(apply(&m, Err(MiningHold::NodeRpcDown)), "disarmed at the limit");
+    assert!(!m.is_mining_armed());
+    m.stop();
+    let _ = std::fs::remove_dir_all(&data);
+}
+
+/// The loop's second half: after a disarm the gate armed the node again as soon as it caught up.
+/// Now a gate disarm refuses arming for 10 minutes, then 20, doubling; the refusal is named in
+/// the status, and the arm path does not read the gate meanwhile. 30 minutes of armed, caught-up
+/// operation end the streak.
+#[test]
+fn a_disarm_refuses_rearm_until_the_backoff_passes_and_the_backoff_doubles() {
+    use crate::mining_gate::MiningHold;
+    let clock = ArmClock::at(1_000_000_000);
+    clock.set_secs(0);
+    let (m, data) = running_armable("rearm-backoff", clock.clone());
+    let behind = || Err(MiningHold::Behind { local: 10, tip: 400 });
+
+    // Armed, caught up, then behind: disarmed, and a 10 minute wait starts.
+    assert!(apply(&m, Ok(())));
+    assert!(!apply(&m, Ok(())));
+    assert!(apply(&m, behind()));
+    assert!(!apply(&m, Ok(())), "an immediate re-arm is refused");
+    assert!(!m.is_mining_armed());
+    let hold = m.status().mining_hold.unwrap_or_default();
+    assert!(hold.contains("10 more minute(s)"), "{hold}");
+    assert!(!m.arm_mining_if_synced(), "the arm path is refused too");
+    clock.set_secs(10 * 60 - 1);
+    assert!(!apply(&m, Ok(())), "still inside the 10 minute wait");
+    clock.set_secs(10 * 60);
+    assert!(apply(&m, Ok(())), "arms once the wait has passed");
+
+    // The second disarm in the streak waits 20 minutes.
+    assert!(!apply(&m, Ok(())));
+    assert!(apply(&m, behind()));
+    clock.set_secs(30 * 60 - 1);
+    assert!(!apply(&m, Ok(())), "the wait doubled to 20 minutes");
+    clock.set_secs(30 * 60);
+    assert!(apply(&m, Ok(())));
+
+    // 30 minutes armed and caught up end the streak: the next wait is 10 minutes again.
+    assert!(!apply(&m, Ok(())));
+    clock.set_secs(60 * 60);
+    assert!(!apply(&m, Ok(())));
+    assert!(apply(&m, behind()));
+    clock.set_secs(70 * 60);
+    assert!(apply(&m, Ok(())), "the streak reset to 10 minutes");
+    m.stop();
+    let _ = std::fs::remove_dir_all(&data);
+}
+
+/// A coinbase change or a cleared coinbase disarms without starting a re-arm wait (not a gate
+/// verdict about the node).
+#[test]
+fn a_coinbase_disarm_starts_no_rearm_wait() {
+    let clock = ArmClock::at(1_000_000_000);
+    let (m, data) = running_armable("coinbase-no-backoff", clock);
+    assert!(apply(&m, Ok(())));
+    m.disarm_mining();
+    assert!(!m.is_mining_armed());
+    assert!(apply(&m, Ok(())), "re-armed at once");
+    m.stop();
+    let _ = std::fs::remove_dir_all(&data);
+}
+
+/// A node stub that, on SIGTERM, takes 10 s to shut down and then writes `stopped-gracefully`
+/// into its data dir. A SIGKILL before then leaves no file.
+#[cfg(unix)]
+fn slow_shutdown_stub(dir: &std::path::Path) -> PathBuf {
+    use std::os::unix::fs::PermissionsExt;
+    std::fs::create_dir_all(dir).unwrap();
+    let path = dir.join("slow-stop-node.sh");
+    std::fs::write(
+        &path,
+        "#!/bin/sh\n\
+         all=\"$*\"\n\
+         dir=\"\"\n\
+         while [ $# -gt 0 ]; do\n\
+           if [ \"$1\" = \"--data-dir\" ]; then dir=\"$2\"; fi\n\
+           shift\n\
+         done\n\
+         mkdir -p \"$dir\"\n\
+         echo \"$all\" >> \"$dir/../spawns.log\"\n\
+         trap 'sleep 10; echo graceful > \"$dir/stopped-gracefully\"; exit 0' TERM\n\
+         while :; do sleep 1; done\n",
+    )
+    .unwrap();
+    std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
+    path
+}
+
+/// A manager over the slow-shutdown stub, with a coinbase, its arm guard on `clock`.
+#[cfg(unix)]
+fn slow_manager(tag: &str, clock: std::sync::Arc<ArmClock>) -> (NodeManager, PathBuf, PathBuf) {
+    let fake = std::sync::Arc::new(FakeKeyring::default());
+    let root = tmp_dir(tag);
+    let data_dir = root.join("node");
+    let m = NodeManager::new(
+        Box::new(SharedFake(fake)),
+        slow_shutdown_stub(&root.join("bin")),
+        data_dir.clone(),
+        root.join("crash-records.jsonl"),
+        "http://127.0.0.1:59999",
+    )
+    .with_startup_barrier(opened_barrier(), std::time::Duration::ZERO)
+    .with_node_ports(Vec::new())
+    .with_arm_clock(clock);
+    m.set_coinbase(ARM_CB.to_string());
+    (m, root, data_dir)
+}
+
+/// The spawns the slow stub recorded: (all, with `--mine`).
+#[cfg(unix)]
+fn spawns(data_dir: &std::path::Path) -> (usize, usize) {
+    // The last child writes its line once its shell has started.
+    std::thread::sleep(std::time::Duration::from_millis(500));
+    // Beside the data dir: a start may set the chain data aside (the genesis gate).
+    let log = std::fs::read_to_string(data_dir.with_file_name("spawns.log")).unwrap_or_default();
+    let lines: Vec<&str> = log.lines().filter(|l| !l.is_empty()).collect();
+    let mine = lines.iter().filter(|l| l.split(' ').any(|a| a == "--mine")).count();
+    (lines.len(), mine)
+}
+
+/// Run `respawn` on one thread while another thread calls a plain `start()` (as the background
+/// service's tick does) every 100 ms through the respawn's stop. Returns the starts' results and
+/// the states the status reported meanwhile.
+#[cfg(unix)]
+fn start_during_respawn(
+    m: &NodeManager,
+    respawn: impl FnOnce() -> bool + Send,
+) -> (bool, Vec<String>, Vec<String>) {
+    let done = std::sync::atomic::AtomicBool::new(false);
+    std::thread::scope(|sc| {
+        let worker = sc.spawn(|| {
+            let changed = respawn();
+            done.store(true, std::sync::atomic::Ordering::SeqCst);
+            changed
+        });
+        std::thread::sleep(std::time::Duration::from_millis(300));
+        let mut starts = Vec::new();
+        let mut states = Vec::new();
+        while !done.load(std::sync::atomic::Ordering::SeqCst) {
+            starts.push(format!("{:?}", m.start()));
+            states.push(m.status().state.to_string());
+            std::thread::sleep(std::time::Duration::from_millis(100));
+        }
+        (worker.join().expect("respawn thread"), starts, states)
+    })
+}
+
+/// 0.6.7 review (REV, #2012): the arm respawn empties the supervisor slot while the old process
+/// takes up to the stop grace to exit. A plain start from another thread meanwhile (the
+/// background service's tick) must answer AlreadyRunning: not spawn a second node, not report
+/// Blocked by our own exiting node, not clear the arm. Exactly one `--mine` child is spawned.
+#[cfg(unix)]
+#[test]
+fn a_start_during_the_arm_respawn_neither_blocks_nor_undoes_the_arm() {
+    let clock = ArmClock::at(1_000_000_000);
+    let (m, root, data) = slow_manager("respawn-arm-race", clock);
+    m.start().expect("start");
+    let _ = spawned_run(&m);
+    std::thread::sleep(std::time::Duration::from_millis(500));
+    let (armed, starts, states) = start_during_respawn(&m, || m.apply_mining_verdict(Ok(())));
+    assert!(armed, "the gate armed the node");
+    assert!(!starts.is_empty(), "the second thread started during the respawn");
+    assert!(
+        starts.iter().all(|r| r == "Err(AlreadyRunning)"),
+        "a start during the respawn: {starts:?}"
+    );
+    assert!(states.iter().all(|s| s != "stopped"), "{states:?}");
+    assert!(m.status().blocked.is_none(), "never Blocked by our own exiting node");
+    assert!(m.is_mining_armed(), "the arm was not undone");
+    let _ = spawned_run(&m);
+    assert_eq!(spawns(&data), (2, 1), "the follower, then exactly one --mine child");
+    m.stop();
+    let _ = std::fs::remove_dir_all(&root);
+}
+
+/// The same for the disarm respawn: the node comes back as one follower, and the start meanwhile
+/// is AlreadyRunning, never Blocked.
+#[cfg(unix)]
+#[test]
+fn a_start_during_the_disarm_respawn_neither_blocks_nor_spawns_twice() {
+    use crate::mining_gate::MiningHold;
+    let clock = ArmClock::at(1_000_000_000);
+    let (m, root, data) = slow_manager("respawn-disarm-race", clock);
+    m.start().expect("start");
+    let _ = spawned_run(&m);
+    std::thread::sleep(std::time::Duration::from_millis(500));
+    assert!(m.apply_mining_verdict(Ok(())), "armed");
+    assert!(!apply(&m, Ok(())), "seen caught up");
+    std::thread::sleep(std::time::Duration::from_millis(500));
+    let (disarmed, starts, states) = start_during_respawn(&m, || {
+        m.apply_mining_verdict(Err(MiningHold::Behind { local: 1, tip: 400 }))
+    });
+    assert!(disarmed);
+    assert!(!starts.is_empty());
+    assert!(
+        starts.iter().all(|r| r == "Err(AlreadyRunning)"),
+        "a start during the respawn: {starts:?}"
+    );
+    assert!(states.iter().all(|s| s != "stopped"), "{states:?}");
+    assert!(m.status().blocked.is_none());
+    assert!(!m.is_mining_armed());
+    let _ = spawned_run(&m);
+    assert_eq!(spawns(&data), (3, 1), "follower, --mine, follower: one of each respawn");
+    m.stop();
+    let _ = std::fs::remove_dir_all(&root);
+}
+
+/// A member stop during a respawn wins: the respawn does not start the node after it.
+#[cfg(unix)]
+#[test]
+fn a_member_stop_during_a_respawn_is_kept() {
+    let clock = ArmClock::at(1_000_000_000);
+    let (m, root, data) = slow_manager("respawn-stop", clock);
+    m.start().expect("start");
+    let _ = spawned_run(&m);
+    std::thread::sleep(std::time::Duration::from_millis(500));
+    std::thread::scope(|sc| {
+        let worker = sc.spawn(|| m.apply_mining_verdict(Ok(())));
+        std::thread::sleep(std::time::Duration::from_millis(300));
+        m.stop();
+        worker.join().expect("respawn thread");
+    });
+    assert!(m.supervisor_slot().lock().unwrap().is_none(), "still stopped");
+    assert!(!m.is_mining_armed());
+    assert_eq!(m.status().state, "stopped");
+    assert_eq!(spawns(&data), (1, 0), "no spawn after the stop");
+    let _ = std::fs::remove_dir_all(&root);
+}
+
+/// 0.6.7: the node's stop grace is longer than its shutdown. A node that takes 10 s to exit after
+/// SIGTERM is not SIGKILLed, and the stop returns only once it has exited (so the next spawn never
+/// finds the chain database still held). The supervisor default (5 s) killed it.
+#[cfg(unix)]
+#[test]
+fn a_node_that_takes_10s_to_shut_down_is_not_killed() {
+    let fake = std::sync::Arc::new(FakeKeyring::default());
+    let root = tmp_dir("slow-stop");
+    let data_dir = root.join("node");
+    let m = NodeManager::new(
+        Box::new(SharedFake(fake)),
+        slow_shutdown_stub(&root.join("bin")),
+        data_dir.clone(),
+        root.join("crash-records.jsonl"),
+        "http://127.0.0.1:59999",
+    )
+    .with_startup_barrier(opened_barrier(), std::time::Duration::ZERO)
+    .with_node_ports(Vec::new());
+    m.start().expect("start");
+    let mut running = false;
+    for _ in 0..100 {
+        if m.status().state == "running" {
+            running = true;
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(50));
+    }
+    assert!(running, "the stub reaches Running");
+    // The trap is installed once the script has parsed its arguments.
+    std::thread::sleep(std::time::Duration::from_millis(500));
+    let t0 = std::time::Instant::now();
+    m.stop();
+    let took = t0.elapsed();
+    assert!(
+        data_dir.join("stopped-gracefully").exists(),
+        "SIGKILLed before its shutdown finished (stop took {took:?})"
+    );
+    assert!(took >= std::time::Duration::from_secs(9), "the stop waited for the exit: {took:?}");
+    assert_eq!(m.status().state, "stopped");
+    assert!(NODE_STOP_GRACE >= std::time::Duration::from_secs(30));
+    assert!(NODE_JOIN_TIMEOUT > NODE_STOP_GRACE);
+    let _ = std::fs::remove_dir_all(&root);
+}
+
 /// The status JSON stays exactly the old shape while production was never requested.
 #[test]
 fn status_omits_mining_fields_until_requested() {
