@@ -479,3 +479,108 @@ fn the_reproof_reads_the_standing_before_any_proof() {
     let prove = body.find("prove_reproof_with_app").expect("prove");
     assert!(gate < prove, "the gate runs before the minutes-long proof");
 }
+
+/// PROVE-066: when identity's path does not check out against the chain, the member reads one
+/// plain sentence (never the reason code) and Core asks again shortly; the code goes to
+/// "Details for support".
+#[test]
+fn an_unconfirmed_membership_path_is_said_plainly_and_tried_again() {
+    use citrate_membership_prover::path::PathError;
+    let all = [
+        PathError::NoPath,
+        PathError::Malformed("siblings"),
+        PathError::NotOurs,
+        PathError::IndexMismatch,
+        PathError::PathMismatch,
+        PathError::UnknownRoot,
+        PathError::StaleRoot,
+        PathError::IndexOutOfRange,
+        PathError::NotOnChain,
+        PathError::Revoked,
+    ];
+    for e in &all {
+        for (kind, lapsed, phase) in [
+            (OpKindWire::Mint, false, Phase::WaitingForNetwork),
+            (OpKindWire::Reprove, false, Phase::Reproving),
+            (OpKindWire::Reprove, true, Phase::Lapsed),
+        ] {
+            let p = not_confirmed(kind, lapsed, e);
+            assert_eq!(p.phase, phase, "{e:?}");
+            assert_eq!(p.message, membership_stark::NOT_CONFIRMED);
+            assert!(
+                !p.message.contains(e.code()),
+                "no reason code in the sentence"
+            );
+            assert_eq!(p.detail.as_deref(), Some(e.code()));
+            assert_eq!(p.next_check_secs, NOT_CONFIRMED_RETRY_SECS);
+        }
+    }
+    assert_eq!(
+        membership_stark::NOT_CONFIRMED,
+        "Core could not confirm your membership on the network yet; it will try again."
+    );
+    // The step and the re-proof both route a path refusal here, never into a raw error.
+    let src = include_str!("member_token_auto.rs");
+    assert!(
+        src.contains("not_confirmed(OpKindWire::Mint, false, &e)")
+            && src.contains("not_confirmed(OpKindWire::Reprove, lapsed, &e)"),
+        "the mint step and the re-proof each map a path refusal"
+    );
+}
+
+/// UI-RECONCILE-066: a refused or unavailable relay sets a hold (up to 6 h for "approve the mint
+/// yourself"), but the step's first read is the cheap `memberOf(account)`: the scheduler is told to
+/// come back within 60 to 120 s, so a token minted meanwhile (the member's own mint card, a late
+/// relay) shows in minutes. The relay itself is still not retried before the hold ends.
+#[test]
+fn ui_reconcile_066_a_relay_hold_never_delays_the_chain_recheck() {
+    let now = 1_000_000;
+    for hold in [6 * 3_600, 3_600, REPROVE_RETRY_SECS, 300, 121] {
+        let s = held_recheck_secs(now + hold, now);
+        assert!((60..=120).contains(&s), "hold {hold}: recheck in {s}");
+    }
+    assert_eq!(
+        held_recheck_secs(now + 45, now),
+        45,
+        "a hold ending sooner is kept"
+    );
+    assert_eq!(
+        held_recheck_secs(now + 5, now),
+        30,
+        "never faster than 30 s"
+    );
+    let held = MemberTokenProgress::new(
+        Phase::NeedsMintApproval,
+        "Citrate's service cannot send your member token on this network yet.",
+        6 * 3_600,
+    );
+    let p = held_view(now + 6 * 3_600, Some(&held), now).expect("held");
+    assert_eq!(
+        p.phase,
+        Phase::NeedsMintApproval,
+        "the hold's answer is kept"
+    );
+    assert!(p.next_check_secs <= 120, "but the chain is read again soon");
+    assert!(
+        held_view(now, Some(&held), now).is_none(),
+        "a hold that ended answers nothing"
+    );
+    assert!(held_view(now + 60, None, now).is_none());
+
+    // In the step, the token read comes first and a held answer is given before any identity
+    // read (binding, standing), so a held tick costs one chain read.
+    let src = include_str!("member_token_auto.rs");
+    let body =
+        &src[src.find("fn step(app").expect("step")..src.find("fn held_answer").expect("held")];
+    let token = body.find("read_token(&rpc").expect("token read");
+    let no_token = body.find("// No token yet").expect("no-token path");
+    let held = no_token
+        + body[no_token..]
+            .find("held_answer(now)")
+            .expect("held in no-token path");
+    let binding = body.find("binding_state(app").expect("binding read");
+    assert!(
+        token < held && held < binding,
+        "memberOf, then the hold, then identity"
+    );
+}

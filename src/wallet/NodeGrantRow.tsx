@@ -1,23 +1,46 @@
 // L0-WP28a: the node grant row of the Wallet (Staking) and Node (Validator) pages on a
 // NodeGrantPool network. Data source: membership_node_grant_status (see ./nodeGrant.ts).
+// UI-RECONCILE-066: read again every NODE_GRANT_POLL_MS while shown and right after every wallet
+// refresh (walletRefreshed.ts), so a bond issued while the page is open shows without a reload.
 import { useEffect, useState } from "react";
 import { defaultNodeGrantIo, nodeGrantLine, readNodeGrant, type NodeGrantIo, type NodeGrantRead } from "./nodeGrant";
+import { onWalletRefreshed } from "./walletRefreshed";
 
-/** The node grant of `account`, re-read when the account changes. Starts as "reading". */
-export function useNodeGrant(account: string, io?: NodeGrantIo): NodeGrantRead {
+/** How often a shown node grant is read again (UI-RECONCILE-066: 30 to 60 s). */
+export const NODE_GRANT_POLL_MS = 45_000;
+
+/**
+ * The node grant of `account`: read now, again every NODE_GRANT_POLL_MS and after each wallet
+ * refresh. Starts as "reading"; a later read keeps the last answer on screen until it returns.
+ */
+export function useNodeGrant(account: string, io?: NodeGrantIo, pollMs: number = NODE_GRANT_POLL_MS): NodeGrantRead {
   const [read, setRead] = useState<NodeGrantRead>(account ? { kind: "reading" } : { kind: "no-account" });
   useEffect(() => {
     let live = true;
+    let inFlight = false;
     setRead(account ? { kind: "reading" } : { kind: "no-account" });
     if (!account) return;
-    void (async () => {
-      const r = await readNodeGrant(io ?? (await defaultNodeGrantIo()), account);
-      if (live) setRead(r);
-    })();
+    const readNow = () => {
+      if (!live || inFlight) return;
+      inFlight = true;
+      void (async () => {
+        try {
+          const r = await readNodeGrant(io ?? (await defaultNodeGrantIo()), account);
+          if (live) setRead(r);
+        } finally {
+          inFlight = false;
+        }
+      })();
+    };
+    readNow();
+    const timer = setInterval(readNow, pollMs);
+    const off = onWalletRefreshed(readNow);
     return () => {
       live = false;
+      clearInterval(timer);
+      off();
     };
-  }, [account, io]);
+  }, [account, io, pollMs]);
   return read;
 }
 

@@ -12,6 +12,7 @@ import type { CeremonyView, AuthStatus } from "../bridge/types";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { FIXTURE_REQUIREMENT_WEI } from "./__fixtures__/grantRequirement";
+import { readStakeSalt } from "./chainTruth";
 // The claim flows here run on a network whose book pins a claim target (the r1007 book): the
 // shipped TOK1B book pins none, so Claim is not offered there (claimAvailability.test.ts).
 vi.mock("./claimAvailability", async (orig) => {
@@ -491,23 +492,26 @@ describe("staked = REAL registry bond, not hasGrant (W1.3 Rule-1 fix)", () => {
   // `hasGrant ? 32000` — so a granted-but-unactivated member reported as staked=32000
   // and the node read as "validating · eligible for proposer election" with 0 bonded.
   // The snapshot's `staked` must now come from the REAL bond (`bondedStake`) only.
+  // HERMES-TOOLS-066: on a NodeGrantPool network (the bundled TOK1B book) the agent's snapshot
+  // carries the node bond stake instead (harness.nodeStake.test.ts); the registry figure these
+  // cases pin is readStakeSalt, which the snapshot uses on an r1007 network.
   it("hasGrant alone does NOT count as staked", () => {
     store.setState({ hasGrant: true, bondedStake: 0, bondedStakeRead: true });
-    expect(store.snapshot().staked).toBe(0);
+    expect(readStakeSalt(store.state)).toBe(0);
     // …and with no registered stake the node is not active (isActive is never true unread).
     expect(mapNodeState("running", 100, null)).toBe("synced");
   });
   it("a real registry bond counts as staked", () => {
     store.setState({ hasGrant: true, bondedStake: 32000, bondedStakeRead: true });
-    expect(store.snapshot().staked).toBe(32000);
+    expect(readStakeSalt(store.state)).toBe(32000);
   });
   // D-9: the liquid staking pool is retired. A pool self-stake left in state by an older build
   // never adds to staked, and never lifts a node into the validating set.
   it("a legacy pool self-stake never adds to staked", () => {
     store.setState({ hasGrant: false, bondedStake: 32000, bondedStakeRead: true, [RETIRED_POOL_KEYS[0]]: 2500 } as never);
-    expect(store.snapshot().staked).toBe(32000);
+    expect(readStakeSalt(store.state)).toBe(32000);
     store.setState({ hasGrant: false, bondedStake: 0, [RETIRED_POOL_KEYS[0]]: 32000 } as never);
-    expect(store.snapshot().staked).toBe(0);
+    expect(readStakeSalt(store.state)).toBe(0);
     expect(mapNodeState("running", 100, store.snapshot().staked)).toBe("synced");
   });
 });

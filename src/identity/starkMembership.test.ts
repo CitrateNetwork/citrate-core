@@ -44,6 +44,14 @@ describe("starkProgress", () => {
     expect(starkProgress("awaiting-approval")).toMatchObject({ pct: 100, done: true });
     expect(starkProgress("proving").done).toBe(false);
   });
+
+  // PROVE-066: core checks identity's membership path with the network; it no longer rebuilds
+  // the attestor's member tree, so the labels say what happens now.
+  it("says the path is checked with the network, not that a tree is rebuilt", () => {
+    expect(starkProgress("reading-chain").label).toBe("Checking your membership path with the network");
+    expect(starkProgress("tree-checked").label).toBe("Membership confirmed on the network");
+    for (const s of STARK_STAGES) expect(starkProgress(s).label).not.toMatch(/member tree/i);
+  });
 });
 
 // LEAD DECISION 2026-12-10 (PQ-mandatory; owner R3.1): the webview never asks core for a mint

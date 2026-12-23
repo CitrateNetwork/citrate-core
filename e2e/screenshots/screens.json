@@ -20,7 +20,7 @@
       "id": "first-run-control-level",
       "title": "First run after sign-in: how much the agent may do",
       "needs": "signed-in",
-      "docs": "first-run-control-level.png",
+      "docs": "first-run-control-level-066.png",
       "steps": [{ "wait_testid": "first-run-hic", "timeout": 20 }]
     },
     {
@@ -35,14 +35,42 @@
       "title": "Node: wallet",
       "needs": "signed-in",
       "docs": "app-wallet.png",
-      "steps": [{ "hash": "node/wallet" }, { "wait_text": "Overview" }, { "sleep": 3 }]
+      "steps": [{ "hash": "node/wallet" }, { "click_text": "Overview" }, { "wait_text": "Overview" }, { "sleep": 3 }]
+    },
+    {
+      "id": "wallet-staking",
+      "title": "Wallet, Staking: the node bond (0.6.6)",
+      "needs": "signed-in",
+      "docs": "wallet-staking-066.png",
+      "steps": [{ "hash": "node/wallet" }, { "click_text": "Staking" }, { "sleep": 3 }]
     },
     {
       "id": "membership-mint",
       "title": "Wallet: the membership mint card",
       "needs": "signed-in",
       "docs": "wallet-membership-mint.png",
-      "steps": [{ "hash": "node/wallet" }, { "wait_testid": "stark-mint", "timeout": 30 }, { "scroll_testid": "stark-mint" }]
+      "steps": [{ "hash": "node/wallet" }, { "click_text": "Identity" }, { "wait_testid": "stark-mint", "timeout": 30 }, { "scroll_testid": "stark-mint" }]
+    },
+    {
+      "id": "wallet-identity",
+      "title": "Wallet, Identity: membership token, membership card and guardians (0.6.6)",
+      "needs": "signed-in",
+      "docs": "wallet-identity-066.png",
+      "steps": [{ "hash": "node/wallet" }, { "click_text": "Identity" }, { "sleep": 3 }]
+    },
+    {
+      "id": "recovery-guardians",
+      "title": "Wallet, Identity: the Recovery guardians card",
+      "needs": "signed-in",
+      "docs": "recovery-guardians-066.png",
+      "steps": [{ "hash": "node/wallet" }, { "click_text": "Identity" }, { "wait_testid": "guardians-card", "timeout": 30 }, { "scroll_testid": "guardians-card" }, { "sleep": 1 }]
+    },
+    {
+      "id": "models-approval",
+      "title": "Models: a download approval pinned at the top (0.6.6, only while one is open)",
+      "needs": "signed-in",
+      "docs": "models-approval-066.png",
+      "steps": [{ "hash": "marketplace/models" }, { "wait_testid": "models-approval-top", "timeout": 10 }]
     },
     {
       "id": "agent-chat",
@@ -50,6 +78,27 @@
       "needs": "signed-in",
       "docs": "agent-chat.png",
       "steps": [{ "hash": "agent/chat" }, { "sleep": 3 }]
+    },
+    {
+      "id": "agents-sessions",
+      "title": "Agent: the session switcher with a session waiting for approval",
+      "needs": "signed-in",
+      "docs": "agents-sessions-066.png",
+      "steps": [{ "hash": "agent/chat" }, { "wait_testid": "agent-session-switcher", "timeout": 20 }, { "wait_css": "[data-testid^=agent-session-badge-]", "timeout": 10 }, { "scroll_testid": "agent-session-switcher" }]
+    },
+    {
+      "id": "approvals-agent-card",
+      "title": "An agent's action card: Allow, Allow for this session, Deny (0.6.6)",
+      "needs": "signed-in",
+      "docs": "approvals-agent-card-066.png",
+      "steps": [{ "hash": "agent/chat" }, { "wait_testid": "cer-allow", "timeout": 10 }]
+    },
+    {
+      "id": "full-autonomy-banner",
+      "title": "The full autonomy banner (only while full autonomy is on)",
+      "needs": "signed-in",
+      "docs": "full-autonomy-banner-066.png",
+      "steps": [{ "hash": "agent/chat" }, { "wait_testid": "full-autonomy-banner", "timeout": 10 }]
     },
     {
       "id": "agent-harnesses",
@@ -62,20 +111,21 @@
       "id": "runtime-profile-signoff",
       "title": "Runtime profile sign-off (first use of Codex)",
       "needs": "signed-in",
-      "docs": "agent-runtime-profile-signoff.png",
-      "steps": [
-        { "hash": "agent/setup" },
-        { "wait_testid": "harness-list", "timeout": 30 },
-        { "click_css": "[data-harness=codex] input[type=radio]:not([disabled])" },
-        { "hash": "agent/chat" },
-        { "wait_testid": "runtime-profile-signoff-dialog", "timeout": 30 }
-      ]
+      "docs": "permissions-signoff-codex-066.png",
+      "steps": [{ "hash": "agent/setup" }, { "wait_testid": "harness-list", "timeout": 30 }, { "click_css": "[data-harness=codex] input[type=radio]:not([disabled])" }, { "hash": "agent/chat" }, { "wait_testid": "runtime-profile-signoff-dialog", "timeout": 30 }]
+    },
+    {
+      "id": "settings-agent-switches",
+      "title": "Settings, Agent, 1 · Switches",
+      "needs": "signed-in",
+      "docs": "settings-agent-switches-066.png",
+      "steps": [{ "hash": "settings/agent" }, { "wait_testid": "autonomy-modes", "timeout": 20 }, { "sleep": 1 }]
     },
     {
       "id": "autonomy-modes",
       "title": "Settings, Agent: the modes panel",
       "needs": "signed-in",
-      "docs": "agent-modes.png",
+      "docs": "permissions-modes-066.png",
       "steps": [{ "hash": "settings/agent" }, { "wait_testid": "autonomy-modes", "timeout": 20 }, { "scroll_testid": "autonomy-modes" }]
     },
     {
@@ -87,9 +137,9 @@
     },
     {
       "id": "inbox",
-      "title": "The inbox",
+      "title": "The inbox (a waiting card shows only while a run waits on you)",
       "needs": "signed-in",
-      "docs": "inbox.png",
+      "docs": "approvals-inbox-066.png",
       "steps": [{ "hash": "agent/chat" }, { "click_css": "button[aria-label^='Inbox,']" }, { "sleep": 2 }]
     },
     {
@@ -98,6 +148,27 @@
       "needs": "signed-in",
       "docs": "app-settings.png",
       "steps": [{ "hash": "settings" }, { "sleep": 2 }]
+    },
+    {
+      "id": "setup-badge",
+      "title": "Membership setup: the corner badge, closed (0.6.6; only while a step is open)",
+      "needs": "signed-in",
+      "docs": "setup-badge-066.png",
+      "steps": [{ "hash": "agent/chat" }, { "wait_testid": "setup-badge", "timeout": 30 }, { "sleep": 1 }]
+    },
+    {
+      "id": "setup-badge-open",
+      "title": "Membership setup: the badge's card, open",
+      "needs": "signed-in",
+      "docs": "setup-badge-open-066.png",
+      "steps": [{ "hash": "agent/chat" }, { "click_css": "[data-testid=setup-badge]" }, { "wait_testid": "setup-badge-card", "timeout": 10 }, { "sleep": 1 }]
+    },
+    {
+      "id": "setup-checklist",
+      "title": "Membership setup: the checklist scrolled to its last steps (Node bond, Enroll your node)",
+      "needs": "signed-in",
+      "docs": "setup-checklist-066.png",
+      "steps": [{ "wait_testid": "setup-badge-card", "timeout": 10 }, { "scroll_testid": "onboarding-progress-details" }, { "sleep": 1 }]
     }
   ]
 }

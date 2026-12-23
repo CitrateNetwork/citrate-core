@@ -1,4 +1,5 @@
 //! TOK1B B21: the in-app STARK membership mint. Red first: written before `membership_stark.rs`.
+//! PROVE-066: the mint section was rewritten red first for the identity-path proof.
 use super::*;
 use crate::custody::CustodyError;
 use serde_json::Value;
@@ -32,6 +33,10 @@ fn tmp(tag: &str) -> PathBuf {
     let _ = std::fs::remove_dir_all(&d);
     std::fs::create_dir_all(&d).expect("dir");
     d
+}
+
+fn hex32(b: &[u8; 32]) -> String {
+    format!("0x{}", hex::encode(b))
 }
 
 fn contains(hay: &[u8], needle: &[u8]) -> bool {
@@ -205,10 +210,16 @@ fn commands_take_and_return_no_secret_types() {
 
 // ------------------------------------------------------------------------------ the mint
 
-/// A scripted chain: the registry (state + events) for a tree holding `commitment` at `index` of
-/// five leaves, the mint contract's message and scope, a head and a gas estimate.
+/// A scripted chain (PROVE-066): the registry's four path reads (`commitmentRoot`, `rootStatus`,
+/// `commitmentCount`, `commitmentInfo`) for a tree holding `commitment` at `index` of five leaves,
+/// and the mint contract's message and scope. It answers no `eth_getLogs`: the mint never scans
+/// the registry's events.
 struct Chain {
     leaves: Vec<m::Limbs>,
+    /// The root before the latest batch, when one replaced it (posted, then superseded).
+    prev_root: Option<m::Limbs>,
+    /// The registry has revoked the member's commitment.
+    revoked: bool,
     seen: std::cell::RefCell<Vec<String>>,
 }
 
@@ -220,6 +231,14 @@ fn ok(v: Value) -> Value {
     json!({"jsonrpc": "2.0", "id": 1, "result": v})
 }
 
+fn n32(v: u64) -> [u8; 32] {
+    let mut b = [0u8; 32];
+    b[24..].copy_from_slice(&v.to_be_bytes());
+    b
+}
+
+const SUPERSEDED_AT: u64 = 1_766_000_000;
+
 impl Chain {
     fn new(commitment: m::Limbs, index: usize) -> Self {
         let mut leaves: Vec<m::Limbs> = (0..4u8)
@@ -228,18 +247,48 @@ impl Chain {
         leaves.insert(index, commitment);
         Chain {
             leaves,
+            prev_root: None,
+            revoked: false,
             seen: Default::default(),
         }
     }
-    fn log(&self) -> [u8; 32] {
-        use sha3::{Digest as _, Keccak256};
-        self.leaves.iter().fold([0u8; 32], |h, l| {
-            let mut k = Keccak256::new();
-            k.update(h);
-            k.update(m::digest_to_bytes(l));
-            k.finalize().into()
-        })
+    fn root(&self) -> m::Limbs {
+        m::tree::root(&self.leaves).expect("root")
     }
+    /// What identity serves for the leaf at `index` (its view of the chain's current tree).
+    fn hint(&self, index: usize) -> PathHint {
+        let p = m::tree::path(&self.leaves, index).expect("path");
+        PathHint {
+            commitment: m::digest_to_bytes(&self.leaves[index]),
+            leaf_index: index as u64,
+            root: m::digest_to_bytes(&self.root()),
+            siblings: p.siblings.iter().map(m::digest_to_bytes).collect(),
+            path_index: p.index as u64,
+        }
+    }
+    /// The attestor posts another batch: the root identity served is superseded.
+    fn post_batch(&mut self) {
+        self.prev_root = Some(self.root());
+        self.leaves
+            .push(MemberSeed::from_bytes(&mut [0x7f; 32]).commitment());
+    }
+    fn read(&self, s: &str) -> usize {
+        self.seen
+            .borrow()
+            .iter()
+            .filter(|x| x.as_str() == s)
+            .count()
+    }
+}
+
+/// The 48-byte `bytes` argument after (address, uint8) in a registry call's data.
+fn digest_arg(data: &str) -> m::Limbs {
+    let args = hex::decode(&data[10..]).expect("hex");
+    assert_eq!(&args[64..96], &n32(0x60)[..], "the bytes argument's offset");
+    assert_eq!(&args[96..128], &n32(48)[..], "a 48-byte digest");
+    assert!(args[176..].iter().all(|&b| b == 0), "right-padded");
+    assert_eq!(args.len(), 192, "head, length, one padded digest");
+    m::digest_from_bytes(&<[u8; 48]>::try_from(&args[128..176]).expect("48")).expect("canonical")
 }
 
 impl RpcTransport for Chain {
@@ -249,62 +298,47 @@ impl RpcTransport for Chain {
             .as_str()
             .unwrap_or_default()
             .to_string();
-        self.seen.borrow_mut().push(method.clone());
+        let s = data[..data.len().min(10)].to_string();
+        self.seen.borrow_mut().push(if method == "eth_call" {
+            s.clone()
+        } else {
+            method.clone()
+        });
         let w32 = |b: [u8; 32]| ok(json!(hex32(&b)));
-        let n = |v: u64| {
-            let mut b = [0u8; 32];
-            b[24..].copy_from_slice(&v.to_be_bytes());
-            b
-        };
-        let s = &data[..data.len().min(10)];
+        let words = |ws: &[[u8; 32]]| ok(json!(format!("0x{}", hex::encode(ws.concat()))));
         Ok(match method.as_str() {
-            "eth_blockNumber" => ok(json!("0x10")),
-            "eth_estimateGas" => ok(json!("0x989680")),
-            "eth_getLogs" => {
-                // CommitmentsAdded data (citrate-chain#622): firstIndex, bytes[] commitments,
-                // bytes newRoot, bytes32 log.
-                let k = self.leaves.len();
-                let digest_bytes = |out: &mut Vec<u8>, d: &m::Limbs| {
-                    out.extend_from_slice(&n(48));
-                    out.extend_from_slice(&m::digest_to_bytes(d));
-                    out.extend_from_slice(&[0u8; 16]);
-                };
-                let arr_size = 32 + 32 * k + 96 * k;
-                let mut d = vec![];
-                d.extend_from_slice(&n(0));
-                d.extend_from_slice(&n(0x80));
-                d.extend_from_slice(&n((0x80 + arr_size) as u64));
-                d.extend_from_slice(&self.log());
-                d.extend_from_slice(&n(k as u64));
-                for i in 0..k {
-                    d.extend_from_slice(&n((32 * k + 96 * i) as u64));
-                }
-                for l in &self.leaves {
-                    digest_bytes(&mut d, l);
-                }
-                digest_bytes(&mut d, &m::tree::root(&self.leaves).expect("root"));
-                ok(json!([{
-                    "topics": [hex32(&registry::topic0(registry::ADDED_SIG)), hex32(&[0u8; 32]), hex32(&n(1))],
-                    "data": format!("0x{}", hex::encode(d)),
-                    "blockNumber": "0x1",
-                }]))
-            }
             "eth_call" if s == sel("commitmentRoot(address,uint8)") => {
                 let mut b = vec![];
-                b.extend_from_slice(&n(32));
-                b.extend_from_slice(&n(48));
-                b.extend_from_slice(&m::digest_to_bytes(
-                    &m::tree::root(&self.leaves).expect("root"),
-                ));
+                b.extend_from_slice(&n32(32));
+                b.extend_from_slice(&n32(48));
+                b.extend_from_slice(&m::digest_to_bytes(&self.root()));
                 b.extend_from_slice(&[0u8; 16]);
                 ok(json!(format!("0x{}", hex::encode(b))))
             }
-            "eth_call" if s == sel("commitmentCount(address,uint8)") => {
-                w32(n(self.leaves.len() as u64))
+            "eth_call" if s == sel("rootStatus(address,uint8,bytes)") => {
+                let r = digest_arg(&data);
+                let (known, at) = if r == self.root() {
+                    (1, 0)
+                } else if Some(r) == self.prev_root {
+                    (1, SUPERSEDED_AT)
+                } else {
+                    (0, 0)
+                };
+                words(&[n32(known), n32(at)])
             }
-            "eth_call" if s == sel("commitmentLog(address,uint8)") => w32(self.log()),
-            "eth_call" if s == sel("revocationCount(address,uint8)") => w32(n(0)),
-            "eth_call" if s == sel("revocationLog(address,uint8)") => w32([0u8; 32]),
+            "eth_call" if s == sel("commitmentCount(address,uint8)") => {
+                w32(n32(self.leaves.len() as u64))
+            }
+            "eth_call" if s == sel("commitmentInfo(address,uint8,bytes)") => {
+                let c = digest_arg(&data);
+                let args = hex::decode(&data[10..]).expect("hex");
+                if self.leaves.contains(&c) {
+                    let attestor = <[u8; 32]>::try_from(&args[..32]).expect("word");
+                    words(&[attestor, n32(1), n32(self.revoked as u64)])
+                } else {
+                    words(&[[0u8; 32], n32(0), n32(0)])
+                }
+            }
             "eth_call" if s == sel("membershipVerifier()") => {
                 let mut b = [0u8; 32];
                 b[12..].copy_from_slice(&[0x13; 20]);
@@ -313,7 +347,7 @@ impl RpcTransport for Chain {
             "eth_call" if s == sel("mintMessage(address,address)") => w32([0x3a; 32]),
             "eth_call" if s == sel("sbtScope()") => w32([0x5c; 32]),
             // MEMBER-TOKEN-064 (R9): the token's nonce, then the message bound to (token, nonce).
-            "eth_call" if s == sel("reproofNonce(uint256)") => w32(n(2)),
+            "eth_call" if s == sel("reproofNonce(uint256)") => w32(n32(2)),
             "eth_call" if s == sel("reproofMessage(address,uint256,uint256)") => {
                 // the message is only for token 7 at nonce 2
                 let args = &data[10..];
@@ -328,11 +362,15 @@ impl RpcTransport for Chain {
     }
 }
 
+const ATTESTOR: [u8; 20] = [0xa7; 20];
+
 fn mint_against_mock(s: &SeedStore<'_>, index: usize) -> (Vec<u8>, MintProof) {
     let c = s.open().expect("open").expect("seed").commitment();
-    let rpc = RpcClient::with_transport(Chain::new(c, index));
+    let chain = Chain::new(c, index);
+    let hint = chain.hint(index);
+    let rpc = RpcClient::with_transport(chain);
     let mut stages = vec![];
-    let out = prove_for(&rpc, &net(), s, &[0u8; 20], &[0x11; 20], &mut |st| {
+    let out = prove_for(&rpc, &net(), s, &ATTESTOR, &hint, &[0x11; 20], &mut |st| {
         stages.push(st)
     })
     .expect("proof made");
@@ -372,7 +410,45 @@ fn a_mint_proves_against_the_registry_and_builds_the_0x0131_checked_mint_calldat
     let _ = std::fs::remove_dir_all(&dir);
 }
 
-/// MEMBER-TOKEN-064 (R9): a re-proof proves against the same checked tree with the message the
+/// PROVE-066: identity's path is confirmed with four cheap registry reads; there is no event scan
+/// and no head read, so the cost does not grow with the chain.
+#[test]
+fn a_mint_confirms_identitys_path_with_four_registry_reads_and_no_log_scan() {
+    let dir = tmp("cheap");
+    let kr = MemKeyring::default();
+    let s = SeedStore::new(&dir, &kr);
+    let c = s.create().expect("create");
+    let chain = Chain::new(c, 1);
+    let hint = chain.hint(1);
+    let rpc = RpcClient::with_transport(chain);
+    prove_for(&rpc, &net(), &s, &ATTESTOR, &hint, &[0x11; 20], &mut |_| {}).expect("proof");
+    let chain = rpc.transport();
+    for g in [
+        "commitmentRoot(address,uint8)",
+        "rootStatus(address,uint8,bytes)",
+        "commitmentCount(address,uint8)",
+        "commitmentInfo(address,uint8,bytes)",
+    ] {
+        assert_eq!(chain.read(&sel(g)), 1, "{g} read once");
+    }
+    assert_eq!(chain.read("eth_getLogs"), 0, "no registry event scan");
+    assert_eq!(chain.read("eth_blockNumber"), 0, "no head read for a scan");
+    for gone in [
+        "commitmentLog(address,uint8)",
+        "revocationCount(address,uint8)",
+        "revocationLog(address,uint8)",
+    ] {
+        assert_eq!(chain.read(&sel(gone)), 0, "{gone} is a scan check only");
+    }
+    // Source check: the module has no log scan left to fall back to.
+    let src = include_str!("membership_stark.rs");
+    for bad in ["get_logs", "eth_getLogs", "registry_from_block", "LOG_PAGE"] {
+        assert!(!src.contains(bad), "membership_stark still scans ({bad})");
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// MEMBER-TOKEN-064 (R9): a re-proof proves against the same checked path with the message the
 /// verifier binds to (token, nonce), and builds `reprove(tokenId, p)` with the same tuple.
 #[test]
 fn a_reproof_proves_with_the_token_and_nonce_message_and_builds_reprove_calldata() {
@@ -381,13 +457,16 @@ fn a_reproof_proves_with_the_token_and_nonce_message_and_builds_reprove_calldata
     let s = SeedStore::new(&dir, &kr);
     s.create().expect("create");
     let c = s.open().expect("open").expect("seed").commitment();
-    let rpc = RpcClient::with_transport(Chain::new(c, 1));
+    let chain = Chain::new(c, 1);
+    let hint = chain.hint(1);
+    let rpc = RpcClient::with_transport(chain);
     let mut id = [0u8; 32];
     id[31] = 7;
     let mut stages = vec![];
-    let (calldata, proof) =
-        prove_reproof_for(&rpc, &net(), &s, &[0u8; 20], &id, &mut |st| stages.push(st))
-            .expect("re-proof made");
+    let (calldata, proof) = prove_reproof_for(&rpc, &net(), &s, &ATTESTOR, &hint, &id, &mut |st| {
+        stages.push(st)
+    })
+    .expect("re-proof made");
     assert_eq!(
         stages,
         vec![
@@ -400,9 +479,14 @@ fn a_reproof_proves_with_the_token_and_nonce_message_and_builds_reprove_calldata
     m::verify_precompile_input(&mint::precompile_input(&proof)).expect("0x0131 accepts");
     assert_eq!(&calldata[..4], &mint::reprove_selector()[..]);
     assert_eq!(&calldata[4..36], &id[..]);
-    // the same member, same tree: only the message differs from a mint proof's
-    let (_, mint_proof) =
-        prove_for(&rpc, &net(), &s, &[0u8; 20], &[0x11; 20], &mut |_| {}).expect("mint proof");
+    assert_eq!(
+        rpc.transport().read("eth_getLogs"),
+        0,
+        "no scan for a re-proof"
+    );
+    // the same member, same path: only the message differs from a mint proof's
+    let (_, mint_proof) = prove_for(&rpc, &net(), &s, &ATTESTOR, &hint, &[0x11; 20], &mut |_| {})
+        .expect("mint proof");
     assert_eq!(proof.statement.root, mint_proof.statement.root);
     assert_eq!(proof.statement.nullifier, mint_proof.statement.nullifier);
     assert_ne!(
@@ -418,25 +502,110 @@ fn a_mint_without_an_identity_or_outside_the_tree_is_refused_before_proving() {
     let kr = MemKeyring::default();
     let s = SeedStore::new(&dir, &kr);
     let outsider = MemberSeed::from_bytes(&mut [0x99; 32]).commitment();
-    let rpc = RpcClient::with_transport(Chain::new(outsider, 0));
+    let chain = Chain::new(outsider, 0);
+    let hint = chain.hint(0);
+    let rpc = RpcClient::with_transport(chain);
     let mut stages = vec![];
-    let e = prove_for(&rpc, &net(), &s, &[0u8; 20], &[0x11; 20], &mut |st| {
+    let e = prove_for(&rpc, &net(), &s, &ATTESTOR, &hint, &[0x11; 20], &mut |st| {
         stages.push(st)
     })
     .expect_err("refused");
-    assert!(e.contains("no membership identity"), "{e}");
+    assert!(e.to_string().contains("no membership identity"), "{e}");
     s.create().expect("create");
     let mut stages = vec![];
-    let e = prove_for(&rpc, &net(), &s, &[0u8; 20], &[0x11; 20], &mut |st| {
+    let e = prove_for(&rpc, &net(), &s, &ATTESTOR, &hint, &[0x11; 20], &mut |st| {
         stages.push(st)
     })
     .expect_err("refused");
-    assert!(e.contains("not registered"), "{e}");
+    // identity's path is for another commitment: refused by name, before any chain read.
+    assert_eq!(e, ProveError::NotConfirmed(PathError::NotOurs));
+    assert_eq!(e.to_string(), NOT_CONFIRMED);
     assert!(
         !stages.contains(&Stage::Proving),
         "no proving work for an identity outside the tree"
     );
+    assert_eq!(rpc.transport().seen.borrow().len(), 0, "nothing read");
     let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// identity served a path against a root the attestor has since replaced: refused by name before
+/// proving, and the member sees the plain sentence, never the reason code.
+#[test]
+fn a_superseded_or_unposted_root_or_a_revoked_leaf_is_refused_before_proving() {
+    let dir = tmp("stale");
+    let kr = MemKeyring::default();
+    let s = SeedStore::new(&dir, &kr);
+    let c = s.create().expect("create");
+    let refuse = |chain: Chain, hint: &PathHint| {
+        let rpc = RpcClient::with_transport(chain);
+        let mut stages = vec![];
+        let e = prove_for(&rpc, &net(), &s, &ATTESTOR, hint, &[0x11; 20], &mut |st| {
+            stages.push(st)
+        })
+        .expect_err("refused");
+        assert_eq!(
+            stages,
+            vec![Stage::ReadingChain],
+            "stopped before the tree check"
+        );
+        assert_eq!(e.to_string(), NOT_CONFIRMED);
+        match e {
+            ProveError::NotConfirmed(p) => p,
+            other => panic!("not a path refusal: {other:?}"),
+        }
+    };
+    // A later batch superseded the root identity served.
+    let mut chain = Chain::new(c, 2);
+    let hint = chain.hint(2);
+    chain.post_batch();
+    assert_eq!(refuse(chain, &hint), PathError::StaleRoot);
+    // identity is ahead of the chain: its root is not posted yet.
+    let mut ahead = Chain::new(c, 2);
+    ahead.post_batch();
+    let hint = ahead.hint(2);
+    let behind = Chain::new(c, 2);
+    assert_eq!(refuse(behind, &hint), PathError::UnknownRoot);
+    // The registry has revoked the commitment.
+    let mut chain = Chain::new(c, 2);
+    chain.revoked = true;
+    let hint = chain.hint(2);
+    assert_eq!(refuse(chain, &hint), PathError::Revoked);
+    // A tampered sibling never reaches the chain.
+    let chain = Chain::new(c, 2);
+    let mut hint = chain.hint(2);
+    hint.siblings[4][47] ^= 1;
+    assert_eq!(refuse(chain, &hint), PathError::PathMismatch);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// identity's answer becomes the hint: a transport fault is a plain failure, an answer without a
+/// usable path is a named "not confirmed".
+#[test]
+fn identitys_answer_becomes_the_hint_or_a_named_refusal() {
+    use crate::oidc::{AuthError, CodedError};
+    let e = hint_from_identity(Err(CodedError {
+        error: AuthError::Network,
+        code: None,
+    }))
+    .expect_err("no answer");
+    assert!(matches!(e, ProveError::Failed(_)), "{e:?}");
+    assert!(e.to_string().contains("could not reach"), "{e}");
+    let e = hint_from_identity(Ok(
+        json!({"status": "queued", "commitment": format!("0x{}", "11".repeat(48))}).to_string(),
+    ))
+    .expect_err("no path yet");
+    assert_eq!(e, ProveError::NotConfirmed(PathError::NoPath));
+    let chain = Chain::new(MemberSeed::from_bytes(&mut [0x21; 32]).commitment(), 0);
+    let h = chain.hint(0);
+    let body = json!({
+        "status": "committed", "kycStatus": "verified",
+        "commitment": format!("0x{}", hex::encode(h.commitment)),
+        "attestor": format!("0x{}", hex::encode(ATTESTOR)), "scope": 1,
+        "leafIndex": h.leaf_index, "root": format!("0x{}", hex::encode(h.root)),
+        "siblings": h.siblings.iter().map(|d| format!("0x{}", hex::encode(d))).collect::<Vec<_>>(),
+        "pathIndex": h.path_index,
+    });
+    assert_eq!(hint_from_identity(Ok(body.to_string())).expect("hint"), h);
 }
 
 // ------------------------------------------------------------------------------ PQ-only mint

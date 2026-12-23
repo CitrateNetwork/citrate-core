@@ -12,6 +12,13 @@
 import { describe, it, expect, vi, afterEach } from "vitest";
 import { renderToStaticMarkup } from "react-dom/server";
 
+// UI-RECONCILE-066: on the shipped (TOK1B) book the Wallet and the overview read the staked figure
+// from NodeGrantPool.stakeOf (src/wallet/nodeGrantRow.poll.test.tsx); this file pins the r1007
+// ValidatorRegistry figure, as stakingNoPool.test.tsx does.
+vi.mock("../wallet/nodeGrant", async (orig) => ({
+  ...(await orig<typeof import("../wallet/nodeGrant")>()),
+  nodeGrantNetwork: () => false,
+}));
 vi.mock("../bridge/mode", () => ({
   BRIDGE_MODE: "tauri" as const,
   assertSimAllowed: () => {},

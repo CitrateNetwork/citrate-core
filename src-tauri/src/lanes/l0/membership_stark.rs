@@ -14,11 +14,15 @@
 //! - `starkMembership` in the active network profile (`network/profiles.json`): the 0x0131
 //!   verifier, its AIR id and parameter set, the mint contract, the attestor registry, the scope,
 //!   the registry's first block. Absent = the network has no STARK verifier; the mint is refused.
+//! - The member's path (PROVE-066): identity's `GET /membership/stark/commitment` for the
+//!   signed-in member (`leafIndex`, `root`, `siblings`, `pathIndex`), read by the caller and
+//!   passed in as a [`PathHint`]. It is a hint only (`citrate_membership_prover::path`).
 //! - The chain, through the ACTIVE network profile's checked `rpcUrl` ([`chain_rpc`]), never the
-//!   fixed default RPC: the attestor registry's `CommitmentsAdded` / `CommitmentsRevoked` logs and
-//!   `commitmentRoot` / `commitmentCount` / `commitmentLog` / `revocationCount` /
-//!   `revocationLog` (the rebuilt tree is checked against all five before a path is used), and
-//!   the mint contract's `mintMessage(to)` and `sbtScope()` (the contract computes both).
+//!   fixed default RPC: the attestor registry's `commitmentRoot`, `rootStatus`,
+//!   `commitmentCount` and `commitmentInfo` ([`path_chain_check`]; identity's path is checked
+//!   against them before it is proved with, and refused by name when it does not hold), and the
+//!   mint contract's `mintMessage(to)` and `sbtScope()` (the contract computes both). No
+//!   registry event-log scan: the cost of a mint or a re-proof no longer grows with the chain.
 //!
 //! **What is sent: nothing from here.** This module proves membership and returns the mint
 //! calldata for `to` ([`prove_for`]). PQ-mandatory (lead decision 2026-12-10; owner R3.1: an EOA
@@ -35,7 +39,8 @@ use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 
 use citrate_membership_prover::mint::{self, MintProof, Stage};
-use citrate_membership_prover::registry::{self, MemberTree, RegistryEvent, RegistryState};
+use citrate_membership_prover::path as member_path;
+pub use citrate_membership_prover::path::{ChainCheck, PathError, PathHint};
 use citrate_membership_prover::seed::{MemberSeed, SEED_LEN};
 use citrate_membership_prover::stark as m;
 use serde::Serialize;
@@ -58,13 +63,47 @@ const DOMAIN: SealDomain = crate::lanes::l9::pqc_seal::MEMBER_SEED;
 pub const PROGRESS_EVENT: &str = "membership-stark://progress";
 /// The precompile every STARK membership network must name.
 pub const VERIFIER_PRECOMPILE: &str = "0x0000000000000000000000000000000000000131";
-/// The widest `eth_getLogs` range asked for at once (r1007 RPCs cap a range at 1,000 blocks).
-pub const LOG_PAGE: u64 = 1_000;
 /// The largest sealed seed file (header, KEM ciphertext, wrapped key, nonces, tags, 32 bytes).
 const MAX_SEALED: u64 = 16 * 1024;
 
 /// The refusal when the active network has no STARK verifier.
 pub const NO_VERIFIER: &str = "This network has no STARK membership verifier (precompile 0x0131), so a membership mint cannot be made or checked here. Nothing was proved or sent.";
+
+/// PROVE-066: what the member reads when identity's path does not check out against the chain
+/// (the reason code goes to "Details for support", never into this sentence).
+pub const NOT_CONFIRMED: &str =
+    "Core could not confirm your membership on the network yet; it will try again.";
+
+/// Why a proof was not made.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ProveError {
+    /// identity's path did not check out against the chain (named); nothing was proved. It may
+    /// pass on a later try (the next root post, the chain catching up with identity).
+    NotConfirmed(PathError),
+    /// Anything else: no identity on this device, a chain or identity read failed, the prover.
+    Failed(String),
+}
+
+impl std::fmt::Display for ProveError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            ProveError::NotConfirmed(_) => f.write_str(NOT_CONFIRMED),
+            ProveError::Failed(e) => f.write_str(e),
+        }
+    }
+}
+
+impl From<String> for ProveError {
+    fn from(e: String) -> Self {
+        ProveError::Failed(e)
+    }
+}
+
+impl From<ProveError> for String {
+    fn from(e: ProveError) -> Self {
+        e.to_string()
+    }
+}
 
 /// Serializes the seed's mint and every read of it in this process.
 static SEED_LOCK: Mutex<()> = Mutex::new(());
@@ -85,10 +124,6 @@ pub struct IdentityView {
 #[serde(rename_all = "camelCase")]
 pub struct ProgressEvent {
     pub stage: Stage,
-}
-
-fn hex32(b: &[u8; 32]) -> String {
-    format!("0x{}", hex::encode(b))
 }
 
 /// A 12-limb digest as `0x` + 96 hex (48 bytes, big endian).
@@ -334,98 +369,120 @@ fn as_u64(w: &[u8; 32], what: &str) -> Result<u64, String> {
     Ok(u64::from_be_bytes(b))
 }
 
-/// The registry's own state for (attestor, scope).
-pub fn registry_state<T: RpcTransport>(
+/// `(address, uint8, bytes48)` call data for a registry getter taking one digest.
+fn digest_call(sig: &str, attestor: &[u8; 20], scope: u8, d: &[u8; m::DIGEST_BYTES]) -> Vec<u8> {
+    let mut out = selector(sig).to_vec();
+    out.extend_from_slice(&word_addr(attestor));
+    out.extend_from_slice(&word_u8(scope));
+    out.extend_from_slice(&word_u8(0x60));
+    out.extend_from_slice(&word_u8(m::DIGEST_BYTES as u8));
+    out.extend_from_slice(d);
+    out.resize(out.len() + (64 - m::DIGEST_BYTES), 0);
+    out
+}
+
+/// An `eth_call` returning `n` static words.
+fn call_words<T: RpcTransport>(
+    rpc: &RpcClient<T>,
+    to: &str,
+    data: Vec<u8>,
+    n: usize,
+    what: &str,
+) -> Result<Vec<[u8; 32]>, String> {
+    let out = rpc
+        .eth_call(json!({ "to": to, "data": format!("0x{}", hex::encode(data)) }))
+        .map_err(|e| format!("could not read {what} from the chain: {e}"))?;
+    (0..n)
+        .map(|i| {
+            out.get(32 * i..32 * i + 32)
+                .and_then(|w| <[u8; 32]>::try_from(w).ok())
+                .ok_or_else(|| {
+                    format!(
+                        "{what}: the contract returned no value (is it deployed on this network?)"
+                    )
+                })
+        })
+        .collect()
+}
+
+/// An ABI `bool` word: exactly 0 or 1.
+fn as_bool(w: &[u8; 32], what: &str) -> Result<bool, String> {
+    match as_u64(w, what)? {
+        0 => Ok(false),
+        1 => Ok(true),
+        _ => Err(format!("{what} is not a boolean")),
+    }
+}
+
+/// PROVE-066: the registry's four answers about identity's path for `attestor` in the network's
+/// scope (`citrate_membership_prover::path` says what each is checked for). Four `eth_call`s, no
+/// log scan.
+pub fn path_chain_check<T: RpcTransport>(
     rpc: &RpcClient<T>,
     net: &StarkMembership,
     attestor: &[u8; 20],
-) -> Result<RegistryState, String> {
+    hint: &PathHint,
+) -> Result<ChainCheck, String> {
     let reg = &net.attestor_registry;
-    let args = |sig: &str| {
-        let mut d = selector(sig).to_vec();
-        d.extend_from_slice(&word_addr(attestor));
-        d.extend_from_slice(&word_u8(net.cred_scope));
-        d
-    };
-    Ok(RegistryState {
-        root: call_digest(
-            rpc,
-            reg,
-            args("commitmentRoot(address,uint8)"),
-            "the attestor's root",
-        )?,
-        count: as_u64(
-            &call32(
-                rpc,
-                reg,
-                args("commitmentCount(address,uint8)"),
-                "the commitment count",
-            )?,
-            "the commitment count",
-        )?,
-        log: call32(
-            rpc,
-            reg,
-            args("commitmentLog(address,uint8)"),
-            "the commitment log",
-        )?,
-        revoked: as_u64(
-            &call32(
-                rpc,
-                reg,
-                args("revocationCount(address,uint8)"),
-                "the revocation count",
-            )?,
-            "the revocation count",
-        )?,
-        rev_log: call32(
-            rpc,
-            reg,
-            args("revocationLog(address,uint8)"),
-            "the revocation log",
-        )?,
+    let scope = net.cred_scope;
+    let mut root_call = selector("commitmentRoot(address,uint8)").to_vec();
+    root_call.extend_from_slice(&word_addr(attestor));
+    root_call.extend_from_slice(&word_u8(scope));
+    let current_root = call_digest(rpc, reg, root_call, "the attestor's root")?;
+    let status = call_words(
+        rpc,
+        reg,
+        digest_call(
+            "rootStatus(address,uint8,bytes)",
+            attestor,
+            scope,
+            &hint.root,
+        ),
+        2,
+        "the root's status",
+    )?;
+    let mut count_call = selector("commitmentCount(address,uint8)").to_vec();
+    count_call.extend_from_slice(&word_addr(attestor));
+    count_call.extend_from_slice(&word_u8(scope));
+    let count = as_u64(
+        &call32(rpc, reg, count_call, "the commitment count")?,
+        "the commitment count",
+    )?;
+    let info = call_words(
+        rpc,
+        reg,
+        digest_call(
+            "commitmentInfo(address,uint8,bytes)",
+            attestor,
+            scope,
+            &hint.commitment,
+        ),
+        3,
+        "the commitment's standing",
+    )?;
+    if info[0][..12].iter().any(|&b| b != 0) {
+        return Err("the commitment's standing: the registry returned an invalid address".into());
+    }
+    let mut committed_by = [0u8; 20];
+    committed_by.copy_from_slice(&info[0][12..]);
+    Ok(ChainCheck {
+        current_root,
+        root_known: as_bool(&status[0], "the root's status")?,
+        root_superseded_at: as_u64(&status[1], "the root's replacement time")?,
+        count,
+        committed_by,
+        revoked: as_bool(&info[2], "the commitment's revocation")?,
     })
 }
 
-/// Every registry event for (attestor, scope) from the registry's first block to `head`, in chain
-/// order, paged [`LOG_PAGE`] blocks at a time.
-pub fn registry_events<T: RpcTransport>(
-    rpc: &RpcClient<T>,
-    net: &StarkMembership,
-    attestor: &[u8; 20],
-    head: u64,
-) -> Result<Vec<RegistryEvent>, String> {
-    let added = hex32(&registry::topic0(registry::ADDED_SIG));
-    let revoked = hex32(&registry::topic0(registry::REVOKED_SIG));
-    let mut out = vec![];
-    let mut from = net.registry_from_block;
-    while from <= head {
-        let to = head.min(from.saturating_add(LOG_PAGE - 1));
-        let filter = json!({
-            "address": net.attestor_registry,
-            "fromBlock": format!("0x{from:x}"),
-            "toBlock": format!("0x{to:x}"),
-            "topics": [[added, revoked], hex32(&word_addr(attestor)), hex32(&word_u8(net.cred_scope))],
-        });
-        for log in rpc
-            .get_logs(filter)
-            .map_err(|e| format!("could not read the attestor's registry events: {e}"))?
-        {
-            let data = hex::decode(log.data.trim_start_matches("0x"))
-                .map_err(|_| "a registry event's data is not hex".to_string())?;
-            let t0 = log.topics.first().map(|t| t.to_ascii_lowercase());
-            let ev = if t0.as_deref() == Some(added.as_str()) {
-                registry::decode_added(&data)
-            } else if t0.as_deref() == Some(revoked.as_str()) {
-                registry::decode_revoked(&data)
-            } else {
-                continue;
-            };
-            out.push(ev.map_err(|e| e.to_string())?);
-        }
-        from = to + 1;
-    }
-    Ok(out)
+/// identity's `GET /membership/stark/commitment` answer as a [`PathHint`]: a failed read is
+/// [`ProveError::Failed`] with identity's remedy; an answer without a usable path is
+/// [`ProveError::NotConfirmed`].
+pub fn hint_from_identity(got: crate::oidc::CodedResult<String>) -> Result<PathHint, ProveError> {
+    let body = got.map_err(|e| {
+        ProveError::Failed(super::membership_stark_register::register_error(e, false))
+    })?;
+    PathHint::from_identity(&body).map_err(ProveError::NotConfirmed)
 }
 
 /// The mint's message and scope, from the verifier the mint contract names
@@ -495,66 +552,78 @@ pub fn reproof_message_and_scope<T: RpcTransport>(
 // ------------------------------------------------------------------------------ the mint
 
 /// The proof and the mint calldata for `to`, the account the SBT is minted to (the member
-/// PQAccount; the contract's `mintMessage(mintContract, to)` binds the proof to it). The chain
-/// reads and the prover are injected so tests drive it without a network. Stops at
-/// [`Stage::SelfChecked`]; the caller (`membership_pq_mint`) wraps the calldata in the PQAccount's
-/// sponsored UserOp.
+/// PQAccount; the contract's `mintMessage(mintContract, to)` binds the proof to it), from
+/// identity's path `hint` once it checks out against the chain. The chain reads and the prover
+/// are injected so tests drive it without a network. Stops at [`Stage::SelfChecked`]; the caller
+/// (`membership_pq_mint`, `member_token_auto`) wraps the calldata in the PQAccount's operation.
 pub fn prove_for<T: RpcTransport>(
     rpc: &RpcClient<T>,
     net: &StarkMembership,
     store: &SeedStore<'_>,
     attestor: &[u8; 20],
+    hint: &PathHint,
     to: &[u8; 20],
     on_stage: &mut dyn FnMut(Stage),
-) -> Result<(Vec<u8>, MintProof), String> {
-    let proof = prove_in_tree(rpc, net, store, attestor, on_stage, |rpc| {
+) -> Result<(Vec<u8>, MintProof), ProveError> {
+    let proof = prove_on_path(rpc, net, store, attestor, hint, on_stage, |rpc| {
         message_and_scope(rpc, net, to)
     })?;
     Ok((mint::mint_calldata(to, &proof, attestor), proof))
 }
 
 /// MEMBER-TOKEN-064 (R9): the proof and the `reprove(tokenId, p)` calldata for the member's token,
-/// against `attestor`'s tree (the token's bound attestor, `attestorOf(tokenId)`). Same tree
-/// rebuild and checks as [`prove_for`]; only the message differs (it binds the token and its
-/// re-proof nonce).
+/// against `attestor`'s tree (the token's bound attestor, `attestorOf(tokenId)`). The same path
+/// and the same checks as [`prove_for`] (PROVE-066); only the message differs (it binds the token
+/// and its re-proof nonce).
 pub fn prove_reproof_for<T: RpcTransport>(
     rpc: &RpcClient<T>,
     net: &StarkMembership,
     store: &SeedStore<'_>,
     attestor: &[u8; 20],
+    hint: &PathHint,
     token_id: &[u8; 32],
     on_stage: &mut dyn FnMut(Stage),
-) -> Result<(Vec<u8>, MintProof), String> {
-    let proof = prove_in_tree(rpc, net, store, attestor, on_stage, |rpc| {
+) -> Result<(Vec<u8>, MintProof), ProveError> {
+    let proof = prove_on_path(rpc, net, store, attestor, hint, on_stage, |rpc| {
         reproof_message_and_scope(rpc, net, token_id)
     })?;
     Ok((mint::reprove_calldata(token_id, &proof), proof))
 }
 
-/// Rebuild `attestor`'s tree from the chain, check it, read the message and scope, and prove.
-fn prove_in_tree<T: RpcTransport>(
+/// PROVE-066: check identity's path for this device's commitment (locally, then against the
+/// registry), read the message and scope, and prove. A path that does not hold is
+/// [`ProveError::NotConfirmed`] and no proving work is done.
+fn prove_on_path<T: RpcTransport>(
     rpc: &RpcClient<T>,
     net: &StarkMembership,
     store: &SeedStore<'_>,
     attestor: &[u8; 20],
+    hint: &PathHint,
     on_stage: &mut dyn FnMut(Stage),
     message_and_scope: impl FnOnce(&RpcClient<T>) -> Result<([u8; 32], [u8; 32]), String>,
-) -> Result<MintProof, String> {
+) -> Result<MintProof, ProveError> {
     on_stage(Stage::ReadingChain);
-    let head = rpc
-        .block_number()
-        .map_err(|e| format!("could not read the chain head: {e}"))?;
-    let state = registry_state(rpc, net, attestor)?;
-    let events = registry_events(rpc, net, attestor, head)?;
-    let tree = MemberTree::rebuild(&events, &state).map_err(|e| e.to_string())?;
+    let no_identity = || {
+        "this device has no membership identity yet; create one and have your attestor register it"
+            .to_string()
+    };
+    // The commitment only: the seed is dropped (wiped) at once and opened again just to prove.
+    let ours = store.open()?.ok_or_else(no_identity)?.commitment();
+    let (path, root) = member_path::check_hint(hint, &ours).map_err(ProveError::NotConfirmed)?;
+    let chain = path_chain_check(rpc, net, attestor, hint)?;
+    member_path::check_chain(hint, attestor, &chain).map_err(ProveError::NotConfirmed)?;
     on_stage(Stage::TreeChecked);
     let (message, scope) = message_and_scope(rpc)?;
-    let seed = store.open()?.ok_or_else(|| "this device has no membership identity yet; create one and have your attestor register it".to_string())?;
-    let path = tree
-        .path_for(&seed.commitment())
-        .map_err(|e| e.to_string())?;
-    mint::prove_mint(seed, &path, &tree.root(), &scope, &message, on_stage)
-        .map_err(|e| e.to_string())
+    let seed = store.open()?.ok_or_else(no_identity)?;
+    if seed.commitment() != ours {
+        return Err(
+            "the membership identity changed while the proof was prepared; nothing was proved"
+                .to_string()
+                .into(),
+        );
+    }
+    mint::prove_mint(seed, &path, &root, &scope, &message, on_stage)
+        .map_err(|e| ProveError::Failed(e.to_string()))
 }
 
 /// The RPC the mint reads the chain through: the ACTIVE network profile's checked `rpcUrl`
@@ -577,16 +646,19 @@ pub fn chain_rpc(
 
 // ------------------------------------------------------------------------------ commands
 
-/// [`prove_for`] with the app's sealed seed (for `membership_pq_mint`).
+/// [`prove_for`] with the app's sealed seed (for `membership_pq_mint` and `member_token_auto`).
 pub fn prove_with_app<T: RpcTransport>(
     app: &tauri::AppHandle,
     rpc: &RpcClient<T>,
     net: &StarkMembership,
     attestor: &[u8; 20],
+    hint: &PathHint,
     to: &[u8; 20],
     on_stage: &mut dyn FnMut(Stage),
-) -> Result<(Vec<u8>, MintProof), String> {
-    with_store(app, |s| prove_for(rpc, net, s, attestor, to, on_stage))
+) -> Result<(Vec<u8>, MintProof), ProveError> {
+    with_store(app, |s| {
+        prove_for(rpc, net, s, attestor, hint, to, on_stage)
+    })
 }
 
 /// [`prove_reproof_for`] with the app's sealed seed (for `member_token_auto`).
@@ -595,11 +667,12 @@ pub fn prove_reproof_with_app<T: RpcTransport>(
     rpc: &RpcClient<T>,
     net: &StarkMembership,
     attestor: &[u8; 20],
+    hint: &PathHint,
     token_id: &[u8; 32],
     on_stage: &mut dyn FnMut(Stage),
-) -> Result<(Vec<u8>, MintProof), String> {
+) -> Result<(Vec<u8>, MintProof), ProveError> {
     with_store(app, |s| {
-        prove_reproof_for(rpc, net, s, attestor, token_id, on_stage)
+        prove_reproof_for(rpc, net, s, attestor, hint, token_id, on_stage)
     })
 }
 
@@ -620,18 +693,18 @@ pub(crate) fn identity_with_app(app: &tauri::AppHandle) -> Result<IdentityView, 
     with_store(app, |s| s.view())
 }
 
-fn with_store<T: Send + 'static>(
+fn with_store<T: Send + 'static, E: From<String>>(
     app: &tauri::AppHandle,
-    f: impl FnOnce(&SeedStore<'_>) -> Result<T, String>,
-) -> Result<T, String> {
+    f: impl FnOnce(&SeedStore<'_>) -> Result<T, E>,
+) -> Result<T, E> {
     use tauri::Manager;
     let dir = app
         .path()
         .app_data_dir()
-        .map_err(|e| e.to_string())?
+        .map_err(|e| E::from(e.to_string()))?
         .join(SEED_DIR);
     if crate::grant_deny::denied_location(&dir).is_none() {
-        return Err("the membership folder is outside Citrate Core's protected data folder; the identity stays closed".into());
+        return Err(E::from("the membership folder is outside Citrate Core's protected data folder; the identity stays closed".to_string()));
     }
     let keyring = crate::custody::OsKeyring::legacy();
     f(&SeedStore::new(dir, &keyring))

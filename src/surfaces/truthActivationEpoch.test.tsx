@@ -10,6 +10,13 @@ import { readFileSync, readdirSync, statSync } from "node:fs";
 import { join } from "node:path";
 import { encodeFunctionData } from "viem";
 
+// UI-RECONCILE-066: on the shipped (TOK1B) book Node › Status shows enrollment and the producer
+// sample instead of the r1007 validator words (src/surfaces/node/tok1bNodeStatus.test.tsx); this
+// file pins the r1007 words, as stakingNoPool.test.tsx does.
+vi.mock("../wallet/nodeGrant", async (orig) => ({
+  ...(await orig<typeof import("../wallet/nodeGrant")>()),
+  nodeGrantNetwork: () => false,
+}));
 vi.mock("../bridge/mode", () => ({
   BRIDGE_MODE: "tauri" as const,
   assertSimAllowed: () => {},

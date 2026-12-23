@@ -34,7 +34,8 @@ use serde::Serialize;
 
 use super::aa_client::{AaClient, AaError, AaStack, OpStanding, UreqPost};
 use super::aa_userop::UserOp;
-use super::membership_stark::{self, ProgressEvent, PROGRESS_EVENT};
+use super::membership_stark::{self, ProgressEvent, ProveError, PROGRESS_EVENT};
+use super::membership_stark_register::COMMITMENT_PATH;
 use super::pq_account_binding::{
     bind_body, bind_error, binding_digest, binding_hash, check_bind_answer, read_binding,
     BindState, BIND_PATH, BIND_TTL_SECS,
@@ -153,6 +154,13 @@ pub struct PqMintSent {
     /// Unix seconds when the sponsor's approval of this operation ends (from its paymaster
     /// data): after that it can no longer be included. 0 when it could not be read.
     pub valid_until_secs: u64,
+    /// UI-RECONCILE-066 (#1989): the op was signed and handed to the bundler, but its answer was
+    /// unclear (lost, the gate lost the bundler behind it, the gate says it was already sent, or
+    /// another hash came back). Not a failure: the card follows the receipt and, when the receipt
+    /// cannot be read, the chain (`MemberSBTv2` through `membership_standing`).
+    pub outcome_unknown: bool,
+    /// The service's own code and text for an unclear send (diagnostics only, never the sentence).
+    pub detail: Option<String>,
 }
 
 /// The mint's state on chain.
@@ -291,14 +299,14 @@ fn take_in(
 /// The member's sentence for a failed `eth_sendUserOperation`, with the service's own code and
 /// text kept apart as the detail. A refusal the bundler answered means nothing is on chain. A lost
 /// or unreadable answer does not, nor does the gate saying it lost the bundler behind it or that
-/// this exact operation was already sent: the bundler may have the op, so the member checks its
-/// status by `hash` before starting again (a second mint would only fail on the nullifier).
-fn send_error(e: AaError, hash: &[u8; 32]) -> CallRefusal {
+/// this exact operation was already sent: the bundler may have the op. The submit command answers
+/// those as sent with the outcome unknown ([`submit_outcome`]) and the card watches the receipt
+/// and the chain; the member is never asked to check an operation hash (UI-RECONCILE-066, #1989).
+fn send_error(e: AaError, _hash: &[u8; 32]) -> CallRefusal {
     let message = if e.outcome_unknown_on_send() {
         format!(
-            "The mint was signed and sent, but Core has no clear answer from the bundler: {}. It may have been accepted: check the status of operation {} before starting the mint again.",
-            e.plain(),
-            hex0x(hash)
+            "The mint was signed and sent, but Core has no clear answer from the bundler: {}. It may have been accepted: Core watches the network for your member token, so do not start the mint again until it says.",
+            e.plain()
         )
     } else {
         format!(
@@ -309,6 +317,37 @@ fn send_error(e: AaError, hash: &[u8; 32]) -> CallRefusal {
     CallRefusal {
         message,
         detail: Some(e.detail()),
+    }
+}
+
+/// What the submit command answers for the bundler's reply to `eth_sendUserOperation` (pure). The
+/// approved hash back: sent. A refusal the bundler answered: an error, nothing on chain. Anything
+/// unclear (see [`AaError::outcome_unknown_on_send`], or another hash back): sent with the outcome
+/// unknown, under the approved hash, with the service's answer as the detail.
+fn submit_outcome(
+    sent: Result<[u8; 32], AaError>,
+    hash: &[u8; 32],
+    valid_until_secs: u64,
+) -> Result<PqMintSent, CallRefusal> {
+    let unknown = |detail: String| PqMintSent {
+        user_op_hash: hex0x(hash),
+        valid_until_secs,
+        outcome_unknown: true,
+        detail: Some(detail),
+    };
+    match sent {
+        Ok(accepted) if accepted == *hash => Ok(PqMintSent {
+            user_op_hash: hex0x(hash),
+            valid_until_secs,
+            outcome_unknown: false,
+            detail: None,
+        }),
+        Ok(other) => Ok(unknown(format!(
+            "bundler: accepted under another hash {}",
+            hex0x(&other)
+        ))),
+        Err(e) if e.outcome_unknown_on_send() => Ok(unknown(e.detail())),
+        Err(e) => Err(send_error(e, hash)),
     }
 }
 
@@ -405,6 +444,22 @@ fn require_bound(state: Result<BindState, String>) -> Result<(), String> {
     match state? {
         BindState::Bound => Ok(()),
         BindState::Unbound => Err("Register your member account with your Citrate identity first: Citrate's sponsor pays for the mint only for a verified member whose account is registered; nothing was proved or sent.".into()),
+    }
+}
+
+/// PROVE-066: what the member's own mint card says when identity's path does not check out
+/// against the chain (the card has no automatic retry; the member prepares the mint again).
+pub const CARD_NOT_CONFIRMED: &str = "Core could not confirm your membership on the network yet. Try again in a few minutes; nothing was sent.";
+
+/// A proof refusal as the mint card shows it: a path refusal is one plain sentence with its code
+/// in "Details for support"; anything else keeps its own sentence.
+pub(super) fn prove_refusal(e: ProveError) -> CallRefusal {
+    match e {
+        ProveError::NotConfirmed(p) => CallRefusal {
+            message: CARD_NOT_CONFIRMED.to_string(),
+            detail: Some(p.code().to_string()),
+        },
+        ProveError::Failed(m) => CallRefusal::from(m),
     }
 }
 
@@ -573,7 +628,9 @@ pub async fn membership_pq_account(app: tauri::AppHandle) -> Result<PqAccountVie
 /// build the sponsored UserOp and open its `personal_sign` ceremony. Signs and sends nothing.
 /// Refuses first unless identity holds the account's binding ([`membership_pq_bind_prepare`]).
 /// Data source: the identity API (`GET /aa/pq-account`, the signed-in member), the active network
-/// profile's chain RPC (AttestorRegistry V2 events, the MemberSBTv2 verifier's message and scope,
+/// `GET /membership/stark/commitment` (the member's path, a hint), the active network
+/// profile's chain RPC (the AttestorRegistry's `commitmentRoot` / `rootStatus` /
+/// `commitmentCount` / `commitmentInfo` checking that path, the MemberSBTv2 verifier's message and scope,
 /// the account's code and EntryPoint nonce), the sponsor (`pm_getPaymasterStubData`,
 /// `pm_getPaymasterData`) and bundler (`eth_estimateUserOperationGas`) at the active profile's
 /// `pqAccounts` URLs, the sealed member seed and the sealed member key.
@@ -598,14 +655,23 @@ pub async fn membership_pq_mint_prepare(
             use tauri::Emitter;
             let _ = emitter.emit(PROGRESS_EVENT, ProgressEvent { stage });
         };
-        let (mint_data, proof) = membership_stark::prove_with_app(
-            &app,
-            &rpc,
-            &net,
-            &attestor,
-            &account.address,
-            &mut on_stage,
-        )?;
+        // PROVE-066: identity's path for this member, checked against the chain before proving.
+        let got = auth_manager(&app)?
+            .0
+            .get_json_from_authority_coded(COMMITMENT_PATH);
+        let (mint_data, proof) = membership_stark::hint_from_identity(got)
+            .and_then(|hint| {
+                membership_stark::prove_with_app(
+                    &app,
+                    &rpc,
+                    &net,
+                    &attestor,
+                    &hint,
+                    &account.address,
+                    &mut on_stage,
+                )
+            })
+            .map_err(prove_refusal)?;
         let mint_contract = membership_stark::parse_addr(&net.mint_contract)?;
         let call_data = execute_calldata(&mint_contract, 0, &mint_data);
 
@@ -671,7 +737,7 @@ pub async fn membership_pq_mint_prepare(
 /// **membership_pq_mint_submit**: finish the hybrid signature for the prepared mint under
 /// `ceremony_id` with the wallet signature that ceremony's approval returned (`sig_hex`, 65 bytes),
 /// and send it to the bundler. The ML-DSA key signs only if `sig_hex` is the account co-signer's
-/// signature over the prepared op's hash.
+/// signature over the prepared op's hash. An unclear send answers `outcomeUnknown` (not an error).
 /// Data source: the prepared mint held in memory under `ceremony_id`, the sealed member key, and
 /// the bundler's `eth_sendUserOperation` answer.
 #[tauri::command]
@@ -684,29 +750,20 @@ pub async fn membership_pq_mint_submit(
         let m = take(&ceremony_id)?;
         let wallet_sig = hex::decode(sig_hex.trim_start_matches("0x"))
             .map_err(|_| "the wallet signature is not hex; nothing was sent".to_string())?;
-        let key = with_keys(&app, |s| s.open())?
-            .ok_or_else(|| "this device's member account key is gone; nothing was sent".to_string())?;
+        let key = with_keys(&app, |s| s.open())?.ok_or_else(|| {
+            "this device's member account key is gone; nothing was sent".to_string()
+        })?;
         let mut op = m.op;
         op.signature = complete_signature(&key, &m.account, &m.hash, &wallet_sig)?;
         drop(key);
         op.check().map_err(|e| format!("{e}; nothing was sent"))?;
         let valid_until_secs = sponsor_valid_until(&op);
         let bundler = AaClient::bundler(UreqPost, &m.stack);
-        let accepted = bundler
-            .send_for(&op, &m.stack, creation_proof(&op, &m.account))
-            .map_err(|e| send_error(e, &m.hash))?;
-        if accepted != m.hash {
-            return Err(format!(
-                "the bundler accepted the mint under another hash ({}), not the one you approved ({}); check its status before trying again",
-                hex0x(&accepted),
-                hex0x(&m.hash)
-            )
-            .into());
-        }
-        Ok(PqMintSent {
-            user_op_hash: hex0x(&accepted),
+        submit_outcome(
+            bundler.send_for(&op, &m.stack, creation_proof(&op, &m.account)),
+            &m.hash,
             valid_until_secs,
-        })
+        )
     })
     .await
 }

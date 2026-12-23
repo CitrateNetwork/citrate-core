@@ -29,6 +29,21 @@ l0-wp01y scripts/ci/lq/judge-staging.test.mjs
 l0-wp01y scripts/ci/lq/chain-agreement.mjs
 l0-wp01y scripts/ci/lq/chain-agreement.test.mjs
 
+# HERMES-TOOLS-066 (Core 0.6.6, lead): on a NodeGrantPool network (TOK1B) the agent's staked figure
+# is the node bond stake, NodeGrantPool.stakeOf(tokenId) from the node grant read (#1992's source),
+# not the r1007 ValidatorRegistry. L1's harness and chat tools, L3's store snapshot; the registry
+# assertions in two tests read readStakeSalt, the figure the snapshot uses on an r1007 network, and
+# grantSurface.test.ts runs on an r1007 book. The read lives in src/wallet/nodeBondStake.ts, beside
+# the Store, so the SEAM-STORE public surface is unchanged.
+l0-wp06q src/agent/harness.ts
+l0-wp06q src/agent/harness.nodeStake.test.ts
+l0-wp06q src/shell/store.ts
+l0-wp06q src/shell/store.test.ts
+l0-wp06q src/shell/actions/l1/turn.ts
+l0-wp06q src/surfaces/truthStakeUnread.test.tsx
+l0-wp06q src/wallet/nodeBondStake.ts
+l0-wp06q src/shell/grantSurface.test.ts
+
 # 0.6.3 #1872 follow-up: codex_task from the signed profile; a lost grant ends the task. Keyed to #1911 (no-lane branch).
 pr-1911 src-tauri/src/agent_grants.rs
 pr-1911 src-tauri/src/lanes/l1/acp_chat.rs
@@ -686,12 +701,30 @@ l0-wp10s release/agents.lock.json
 # 0.6.4 (2026-12-19, lane RELEASE-064, WP-064-8): the same hermes row moves with the re-pin to agent-runtime 6d2b5c7a
 # (l0-wp10 letters are all used, so this seam is l0-wp06a).
 l0-wp06a release/agents.lock.json
+# 0.6.6 (2026-12-22, lane HERMES-TOOLS-066): the same hermes row moves with the re-pin to agent-runtime db1a0634.
+l0-wp06b release/agents.lock.json
+# SETUP-BADGE-066 (Core 0.6.6, owner ask 2026-12-21, #1979): membership setup as a corner badge on every
+# page, never over the chat composer, gone once complete and back on a regression (presentation only;
+# OnboardingProgress gains a render prop, its exported labels and a slow poll once complete). L3's
+# onboarding and shell files, L4's home page loses the full card in front of the chat.
+l0-wp06m src/App.tsx
+l0-wp06m src/onboarding/OnboardingProgress.tsx
+l0-wp06m src/onboarding/SetupBadge.tsx
+l0-wp06m src/onboarding/SetupBadge.test.tsx
+l0-wp06m src/onboarding/setupBadgePref.ts
+l0-wp06m src/shell/session/sensitiveData.ts
+l0-wp06m src/surfaces/Dashboard.tsx
 
 # L0-WP10n: L7-WP12 (#1287, PQ pairing session) carried as an L0 seam with the K6 wallet-key row
 # (kit/src/wallet_tests.rs, L0's): fleet_pairing.rs .sign( 2 -> 3 must land with the third call.
 l0-wp10n src-tauri/src/fleet.rs
 l0-wp10n src-tauri/src/fleet_pairing.rs
 l0-wp10n src-tauri/src/fleet_pairing_tests.rs
+# SETUP-BADGE-066 (Core 0.6.6, owner ask 2026-12-21): faucet off during the soak. Core reads the
+# profile faucet's own GET /status at run time; while it says off, every faucet surface shows the owner's
+# note (faucet_status.offNote). Nothing is requested or sent. L2's faucet module and its tests.
+l0-wp06o src-tauri/src/faucet.rs
+l0-wp06o src-tauri/src/faucet_tests.rs
 l0-wp10n src-tauri/src/fleet_tests.rs
 l0-wp10n src-tauri/src/net/mod.rs
 l0-wp10n src-tauri/src/net/pq_pair.rs
@@ -856,6 +889,12 @@ l0-wp09r src-tauri/src/lanes/l9/pqc_seal.rs
 # build ("ai.citrate.core") and "ai.citrate.core.devnet" only under the devnet-flavor feature.
 l0-wp05z src-tauri/src/ai.rs
 l0-wp05z src-tauri/src/mcp_servers.rs
+# SETUP-BADGE-066 (Core 0.6.6, owner ask 2026-12-21): a model download waiting for the member's approval
+# pins the licence sheet at the top of Marketplace > Models and the row reads "Awaiting your approval"
+# (presentation only; L5-WP04 preflight and acceptance unchanged). L5's Models surface and sheet.
+l0-wp06n src/surfaces/Models.tsx
+l0-wp06n src/models/licenseSheet.tsx
+l0-wp06n src/models/modelsApprovalTop.test.tsx
 # RC2 wallet-provision blocker (owner 2026-12-12; lead approved the l0/l3/l4 touches as seams), no-lane seam
 # branch fix/060-device-wallet-provision: provision the device wallet at launch, S4 and the comms identity.
 pr-1704 src-tauri/src/comms.rs
@@ -1282,3 +1321,46 @@ pr-1960 src/onboarding/onboardingSteps.ts
 # pr-1969 (CORE-ONBOARD-064, branch with no lane): producer-enrollment hook registration (#1956 driver).
 pr-1969 src/onboarding/laneHooks.ts
 pr-1969 src/onboarding/laneHooks.test.ts
+
+# L0-WP06h (UI-RECONCILE-066, 0.6.6): membership and node surfaces read live chain state. The
+# onboarding list counts the member token minted when the chain read says so (L3 file); the
+# overview's Staked tile reads NodeGrantPool.stakeOf on TOK1B, as the Wallet does (L4 file).
+l0-wp06h src/onboarding/onboardingSteps.ts
+l0-wp06h src/onboarding/onboardingSteps.test.ts
+l0-wp06h src/surfaces/Dashboard.tsx
+
+# L0-WP06i (UI-RECONCILE-066, 0.6.6): Core creates the TOK1B producer key itself, and the setup
+# surfaces read the producer state. The onboarding list says "Producing blocks" only for an
+# enrolled node seen in the producer sample (L3 files); on TOK1B the bond-grant and activate cards
+# read the node grant and node_enroll_status (slice l0.memberChain) instead of r1007 reads (L3).
+l0-wp06i src/onboarding/onboardingSteps.ts
+l0-wp06i src/onboarding/onboardingSteps.test.ts
+l0-wp06i src/onboarding/OnboardingProgress.tsx
+l0-wp06i src/onboarding/OnboardingProgress.test.tsx
+l0-wp06i src/setup/cards/money/account.ts
+l0-wp06i src/setup/cards/money/validator.ts
+l0-wp06i src/setup/cards/money/network.ts
+l0-wp06i src/setup/cards/money/money.test.ts
+
+# pr-1982 (WP-064-4, 0.6.4 live, branch with no lane): acceptance pins move to the live 0.6.4
+# ("to" = 0.6.4, "from" = 0.6.3, sigs/v0.6.4/ = the live feed's updater signatures).
+# No app code, test, or workflow change.
+pr-1982 scripts/ci/linux-native-acceptance/pins.txt
+pr-1982 scripts/ci/linux-native-acceptance/sigs/v0.6.4/Citrate-Core-linux-aarch64.AppImage.minisig
+pr-1982 scripts/ci/linux-native-acceptance/sigs/v0.6.4/Citrate-Core-linux-aarch64.deb.minisig
+pr-1982 scripts/ci/linux-native-acceptance/sigs/v0.6.4/Citrate-Core-linux-x86_64.AppImage.minisig
+pr-1982 scripts/ci/linux-native-acceptance/sigs/v0.6.4/Citrate-Core-linux-x86_64.deb.minisig
+
+# HERMES-TOOLS-066 (Core 0.6.6, owner report 2026-12-21): the Hermes tool loop. The sidecar's new
+# `notice` event (a tool call written as text it could not read, or a claimed change no tool made)
+# becomes a note on the reply (L1's provider, activity type and chat turn), and an agent's tool
+# approval card reads Allow / Deny instead of Decline / Approve & sign (L3's ceremony, presentation
+# only; its two label assertions in the a11y and render tests follow).
+l0-wp06p src/agent/harness.ts
+l0-wp06p src/agent/sidecarProvider.ts
+l0-wp06p src/agent/sidecarProvider.notice.test.ts
+l0-wp06p src/shell/actions/l1/turn.ts
+l0-wp06p src/shell/Chrome.tsx
+l0-wp06p src/shell/agentApprovalButtons.test.tsx
+l0-wp06p src/shell/approvalCards.render.test.tsx
+l0-wp06p src/a11y/approvalDialogs.a11y.test.tsx

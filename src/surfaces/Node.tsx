@@ -35,7 +35,11 @@ import { useNetworkCompat, type NetworkCompat } from "../shell/networkCompat";
 import { shortNet } from "../shell/netScope";
 import { CONSENSUS_LAG_NOTE, UNACTIVATED_WITHDRAW_NOTE, producerShortfall, producerWindowLabel, producingWord, readStakeSalt, validatorDash, validatorWord } from "../shell/chainTruth";
 import { grantExplanation } from "../data/grantCopy";
-import { nodeGrantNetwork } from "../wallet/nodeGrant";
+import { nodeGrantNetwork, tok1bStakedSalt } from "../wallet/nodeGrant";
+import { memberChainSlice } from "../wallet/memberChain";
+import { nodeEnrollment } from "../shell/nodeEnroll";
+import { tok1bProducer, tok1bSentence } from "./node/tok1bProducer";
+import { UNKNOWN_GLYPH } from "../fl/primitives";
 import { NodeGrantNote, useNodeGrant } from "../wallet/NodeGrantRow";
 import { activateValidatorLabel } from "../onboarding/activateValidator";
 import { ActivationTxPanel, hasActivationTxStatus } from "../onboarding/ActivationTxPanel";
@@ -160,6 +164,17 @@ export function NodeStatusView({ store, s, publicHead, publicHeadAgeMs, publicHe
   const answering = s.height > 0 && s.node !== "off" && s.node !== "error" && s.node !== "paused";
   const peersZeroForMs = usePeersZeroFor(answering && s.peers === 0);
   const localStillForMs = useUnchangedFor(s.height, answering);
+  // UI-RECONCILE-066: on a NodeGrantPool network (TOK1B) the producer state is enrollment
+  // (node_enroll_status) plus the producer sample, the same sources as the setup cards and the
+  // onboarding list, and the stake is NodeGrantPool.stakeOf, as on the Wallet. Read once on open
+  // when no enrollment answer has landed yet (the node poll re-reads it every minute).
+  const tok1b = nodeGrantNetwork();
+  const memberChain = memberChainSlice.use();
+  const enrollRead = memberChain.enroll !== null;
+  useEffect(() => {
+    if (!tok1b || mode !== "tauri" || enrollRead) return;
+    void nodeEnrollment()?.hook.read().catch(() => null);
+  }, [tok1b, mode, enrollRead]);
 
   if (mode !== "tauri") {
     return (
@@ -220,8 +235,10 @@ export function NodeStatusView({ store, s, publicHead, publicHeadAgeMs, publicHe
   // C1-V (contract v1.1 §1): the validator word from the registry and bond reads only.
   const vWord = validatorWord(s.bondedStake, s.validatorActivation, s.hasGrant, bond.activated, bond.unlocked);
   const vDash = validatorDash(s.bondedStake, s.validatorActivation, s.hasGrant, bond.activated, bond.unlocked);
-  const sentence = statusSentence(w, vWord);
-  const producing = producingLine(s);
+  const tokP = tok1b ? tok1bProducer(memberChain.enroll?.status ?? null, s.producers, s.validatorPubkey, s.producersError) : null;
+  const sentence = tokP ? tok1bSentence(w.word, tokP) : statusSentence(w, vWord);
+  const producing = tokP ? tokP.producing : producingLine(s);
+  const tokStake = tok1b ? tok1bStakedSalt(memberChain.grant?.read ?? { kind: "reading" }) : null;
   const canStart = s.node === "off" || s.node === "error" || s.node === "paused";
   const notice = noticeFor(w.word, store);
   // The stake figure itself only once stakeOf has read this session (unknown is not zero, #555).
@@ -324,6 +341,24 @@ export function NodeStatusView({ store, s, publicHead, publicHeadAgeMs, publicHe
             vColor={answering ? undefined : "var(--tx-3)"}
           />
           <Row k="Height" v={heightLine(s.height, headOk ? publicHead : null)} src="local eth_blockNumber against a public eth_blockNumber read in the last 60 s" />
+          {tokP ? (
+            <Row
+              k="Producer"
+              testid="validator-word"
+              v={
+                tokP.word ? (
+                  <>
+                    {tokP.word}
+                    <span style={{ display: "block", fontSize: 10.5, color: "var(--tx-3)" }}>{tokP.detail}</span>
+                  </>
+                ) : (
+                  tokP.detail
+                )
+              }
+              vColor={tokP.word === "Producing blocks" ? "var(--ok)" : tokP.word ? undefined : "var(--tx-3)"}
+              src="node_enroll_status (MemberSBTv2, ValidatorRegistryV2 and this node's producer key) and the producer sample against the enrolled key, the same reads as membership setup"
+            />
+          ) : (
           <Row
             k="Validator"
             testid="validator-word"
@@ -346,6 +381,16 @@ export function NodeStatusView({ store, s, publicHead, publicHeadAgeMs, publicHe
             vColor={vWord === "Validator active" ? "var(--ok)" : vWord ? undefined : "var(--tx-3)"}
             src="ValidatorRegistry.isActive(pubkey), validatorInfo(pubkey).actEpoch, currentEpoch() and stakeOf(pubkey), and MemberBond.activated() / isUnlocked() (contract v1.1 §1)"
           />
+          )}
+          {tok1b ? (
+            <Row
+              k="Your stake"
+              testid="your-stake"
+              v={tokStake == null ? `${UNKNOWN_GLYPH} · not read yet` : fmtI(tokStake) + " SALT"}
+              vColor={tokStake != null && tokStake > 0 ? undefined : "var(--tx-3)"}
+              src="NodeGrantPool.stakeOf(member token): the node bond's stake (granted plus your own) while the bond is active, the same figure as the Wallet"
+            />
+          ) : (
           <Row
             k="Your stake"
             testid="your-stake"
@@ -353,6 +398,7 @@ export function NodeStatusView({ store, s, publicHead, publicHeadAgeMs, publicHe
             vColor={stakeRead != null && stakeRead > 0 ? undefined : "var(--tx-3)"}
             src="ValidatorRegistry.stakeOf(pubkey): the only staked figure. A grant in a locked bond is not validator stake"
           />
+          )}
           <Row
             k="Producing"
             testid="producing-blocks"
@@ -367,7 +413,11 @@ export function NodeStatusView({ store, s, publicHead, publicHeadAgeMs, publicHe
               )
             }
             vColor={producing.known ? undefined : "var(--tx-3)"}
-            src="distinct proposerPubkey in the sampled blocks (its window is stated with the word), against this member's validator key. Validator active does not imply this"
+            src={
+              tok1b
+                ? "distinct proposerPubkey in the sampled blocks (its window is stated with the word), against the key enrolled in ValidatorRegistryV2 (node_enroll_status)"
+                : "distinct proposerPubkey in the sampled blocks (its window is stated with the word), against this member's validator key. Validator active does not imply this"
+            }
           />
         </Panel>
 
@@ -407,7 +457,9 @@ export function NodeStatusView({ store, s, publicHead, publicHeadAgeMs, publicHe
         <div className="surface" style={{ padding: "14px 16px", display: "flex", flexDirection: "column", gap: 8 }}>
           <span className="eyebrow">Words on this page</span>
           <span style={{ fontSize: 12, lineHeight: 1.6, color: "var(--tx-2)" }}>
-            Synced means this node is within 5 blocks of the public head. Validator active does not mean producing blocks. Checkpoint finality is not running yet, so this page counts confirmations, never finality.
+            {tok1b
+              ? "Synced means this node is within 5 blocks of the public head. Producing blocks means a block from this node's enrolled key is in the last 100 blocks. Checkpoint finality is not running yet, so this page counts confirmations, never finality."
+              : "Synced means this node is within 5 blocks of the public head. Validator active does not mean producing blocks. Checkpoint finality is not running yet, so this page counts confirmations, never finality."}
           </span>
           <span style={{ fontSize: 12, lineHeight: 1.6, color: "var(--tx-2)" }}>
             The processes this app supervises are on{" "}
@@ -493,6 +545,7 @@ function ValidatorCard({ store, s, pageWord }: { store: Store; s: AppState; page
   // the member account. Display only; block production stays held on such a network in this build.
   const nodeGrantRows = nodeGrantNetwork();
   const nodeGrant = useNodeGrant(nodeGrantRows ? s.pqAddr : "");
+  const enrollNow = memberChainSlice.use().enroll?.status ?? null;
   const grant = nodeGrantRows ? (
     <NodeGrantNote read={nodeGrant} testId="node-grant-story" />
   ) : s.hasGrant ? (
@@ -503,7 +556,15 @@ function ValidatorCard({ store, s, pageWord }: { store: Store; s: AppState; page
   // A recorded activation exists only for a member with a grant (S7 / this card sent it).
   const recorded = s.hasGrant && hasActivationTxStatus(store, s);
   let body;
-  if (recorded) {
+  if (nodeGrantRows) {
+    // UI-RECONCILE-066: TOK1B has no r1007 activation; the producer path is enrollment, shown under
+    // This node. When an approval is next, the same action as the setup card opens its review.
+    body = enrollNow?.step ? (
+      <button className="btn btn-primary btn-sm" data-testid="enroll-continue" style={{ alignSelf: "flex-start" }} onClick={() => void nodeEnrollment()?.enrollNodeIfReady()}>
+        Continue enrollment · you approve it in the wallet review
+      </button>
+    ) : null;
+  } else if (recorded) {
     body = <ActivationTxPanel store={store} s={s} testId="node-activation" />;
   } else if (!offer.offer) {
     body = (
@@ -539,7 +600,7 @@ function ValidatorCard({ store, s, pageWord }: { store: Store; s: AppState; page
   }
   return (
     <div className="surface" data-testid="validator-card" style={{ padding: "14px 16px", display: "flex", flexDirection: "column", gap: 8 }}>
-      <span className="eyebrow">Validator</span>
+      <span className="eyebrow">{nodeGrantRows ? "Node bond" : "Validator"}</span>
       {grant}
       {body}
     </div>
