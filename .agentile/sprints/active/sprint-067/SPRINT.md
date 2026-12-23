@@ -35,5 +35,6 @@ Owner decision: the minimal Rust fix and a forced 0.6.7 hotfix.
 
 ## Release
 
-The 0.6.7 binaries are retained as historical candidate evidence only. The new build, signing,
-distribution and federation checks belong to [sprint 068](../sprint-068/SPRINT.md).
+The team retained the 0.6.7 checksums and verification records after removing the local
+candidate binaries. The new build, signing, distribution and federation checks belong to
+[sprint 068](../sprint-068/SPRINT.md).

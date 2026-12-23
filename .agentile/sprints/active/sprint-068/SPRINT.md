@@ -21,11 +21,11 @@ and retain independent PR review, artifact verification and owner-controlled sig
 
 ## Integration
 
-The Orchard interface is the scope of [#2015](https://github.com/CitrateNetwork/citrate-core/pull/2015).
-The version branch starts from 10ef0442 so its diff can be reviewed separately. Do not cut this
-branch. Integrate Orchard and the focused hardening changes before the version change, then repeat all release
-checks on the final main commit. Keep the normal Core identifier, service, network, updater, wallet
-and account storage.
+The protected queue merged [Orchard #2015](https://github.com/CitrateNetwork/citrate-core/pull/2015)
+at `d42c87eb`, then [hardening #2022](https://github.com/CitrateNetwork/citrate-core/pull/2022)
+at `bb31fdd4`. Both merge trees match the reviewed changes. The version branch incorporates that
+main commit. Cut the candidate only from the final version merge on main and repeat all release
+checks there. Keep the normal Core identifier, service, network, updater, wallet and account storage.
 Retain the 0.6.7 reliability work from #2012. Exclude settings used for side-by-side Mac QA.
 
 | Work | Evidence required |
