@@ -9,6 +9,7 @@
 // HIC-2). Lowering authority (withdrawing consent, turning the envelope off) applies at once with
 // no card. Offer text can never change the envelope.
 // =====================================================================
+import { OrchardRail } from "../components/OrchardRail";
 import { useEffect, useState, type ReactNode } from "react";
 import { bridge } from "../bridge";
 import { useFlNetworkState } from "./useFlNetworkState";
@@ -191,7 +192,7 @@ export function WorkSettingsView(p: WorkSettingsViewProps) {
 
   return (
     <div className="fl-cols" data-testid="work-settings">
-      <nav aria-label="Work settings" style={{ flex: "0 0 220px", borderRight: "1px solid var(--line-1)", padding: "14px 10px", display: "flex", flexDirection: "column", gap: 2 }}>
+      <OrchardRail as="nav" label="Work settings" edge="left" aria-label="Work settings" style={{ flex: "0 0 220px", borderRight: "1px solid var(--line-1)", padding: "14px 10px", display: "flex", flexDirection: "column", gap: 2 }}>
         {(p.device ? [...SECTIONS, DEVICE_SECTION] : SECTIONS).map(([id, label]) => (
           <button key={id} type="button" aria-current={sec === id ? "page" : undefined} className={sec === id ? "btn btn-sm btn-secondary" : "btn btn-ghost btn-sm"} style={{ justifyContent: "flex-start", width: "100%", minHeight: 40 }} onClick={() => setSec(id)}>
             {label}
@@ -201,7 +202,7 @@ export function WorkSettingsView(p: WorkSettingsViewProps) {
         <button type="button" className="btn btn-sm btn-ghost" onClick={() => p.go("hermes/chat")}>
           Ask Hermes instead
         </button>
-      </nav>
+      </OrchardRail>
 
       <section className="fl-main" aria-labelledby="work-h">
         {sec === "terms" && (

@@ -17,6 +17,7 @@
 // (SETUP_BADGE_Z), inside the safe area, narrower than the window, no motion when the member asks
 // for reduced motion.
 // =====================================================================
+import { orchardSetup, SetupTrack } from "./OrchardSetup";
 import { useEffect, useRef, useState, type CSSProperties, type KeyboardEvent } from "react";
 import type { Store } from "../shell/store";
 import type { AppState } from "../shell/state";
@@ -151,6 +152,7 @@ export type SetupBadgeViewProps = Pick<OnboardingProgressRenderProps, "steps" | 
 
 /** The badge and its card (pure over the steps; the open/folded choice is setupBadgePref). */
 export function SetupBadgeView({ steps, details = [], busy, loaded, onAction, onLater, onRefresh }: SetupBadgeViewProps) {
+  const orchard = orchardSetup();
   const expanded = useSetupBadgeExpanded();
   const sum = setupBadgeSummary(steps);
   const shown = loaded && !sum.complete;
@@ -196,7 +198,7 @@ export function SetupBadgeView({ steps, details = [], busy, loaded, onAction, on
   const label = `Membership setup: ${sum.done} of ${sum.total} steps done.${sum.alert ? " A step needs you." : ""} Show the steps`;
 
   return (
-    <div data-testid="setup-badge-anchor" data-bottom={bottom} style={anchor}>
+    <div className={orchard ? "oset oset-badge" : undefined} data-testid="setup-badge-anchor" data-bottom={bottom} style={anchor}>
       {expanded ? (
         <section
           id="setup-badge-card"
@@ -236,6 +238,7 @@ export function SetupBadgeView({ steps, details = [], busy, loaded, onAction, on
               </button>
             </span>
           </div>
+          {orchard && <SetupTrack {...sum} />}
           <span style={{ fontSize: 11.5, lineHeight: 1.45, color: "var(--tx-3)" }}>Each step runs by itself once the one before it is done.</span>
           <ol style={{ listStyle: "none", margin: 0, padding: 0, display: "flex", flexDirection: "column", gap: 8 }}>
             {steps.map((st) => (
@@ -309,6 +312,7 @@ export function SetupBadgeView({ steps, details = [], busy, loaded, onAction, on
             transition: still ? "none" : "border-color 160ms ease",
           }}
         >
+          {orchard && !sum.alert && <span className="oset-badge-leaf" aria-hidden="true" />}
           {sum.alert && <span data-testid="setup-badge-alert-dot" aria-hidden style={{ width: 8, height: 8, borderRadius: 999, background: "var(--warn, #c98a00)", flexShrink: 0 }} />}
           <span>
             Membership {sum.done}/{sum.total}

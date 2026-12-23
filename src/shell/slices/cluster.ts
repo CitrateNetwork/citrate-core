@@ -20,6 +20,7 @@ import type {
   MeshStatus,
   PinRow,
 } from "../../bridge/domains";
+import { groupActivitySessionEpoch } from "../../surfaces/groups/groupActivity";
 import { groupsSlice, reloadMessages } from "./groups";
 import { ingestDeviceLinkMessages, shareDeviceLinks } from "../../fleet/deviceLinkShare";
 
@@ -32,6 +33,8 @@ export interface ClusterState {
   status: ClusterStatus | null;
   /** The selected group's cluster peers (the authorized set; online is live). */
   peers: ClusterPeer[];
+  /** Receipt time of this selection's status and peer reads. In memory only, never restored. */
+  peersReadAt?: number;
   /** Your own pinned files — the source for "share a file with the group". */
   myFiles: PinRow[];
   /** Session set of clusters you have joined (drives the join/leave view). */
@@ -79,29 +82,77 @@ export const clusterSlice = createSlice<ClusterState>(initial);
 const message = (e: unknown): string =>
   e instanceof Error ? e.message : typeof e === "string" ? e : String(e);
 
-/** Load your groups (the cluster picker). Honest-empty on a sim / un-provisioned bridge. */
-export async function loadClusterGroups(): Promise<void> {
+// Invalidate pending reads and follow-up actions before dropping a session or an
+// unlisted group. Do not stop the device's mesh, erase its links or change its wallet.
+let groupRead = 0;
+let peerRead = 0;
+let deviceRead = 0;
+let removalReview = 0;
+let ownDeviceRead = 0;
+let deviceImport = 0;
+let deviceExport = 0;
+
+function deviceSession(live = () => true) {
+  const session = groupActivitySessionEpoch();
+  return () => session === groupActivitySessionEpoch() && live();
+}
+let selectionEpoch = 0;
+function clearSelection() {
+  peerRead++;
+  deviceRead++;
+  selectionEpoch++;
+  return {
+    selectedId: null, status: null, peers: [], peersReadAt: undefined, memberDevices: [],
+    loading: false, joining: false, sharing: null,
+  };
+}
+
+export function clearClusterSessionView(): void {
+  groupRead++;
+  ownDeviceRead++;
+  deviceImport++;
+  deviceExport++;
+  removalReview++;
+  clusterSlice.set({ ...clearSelection(), groups: [], joined: [], myDevices: null, error: null, revokePrepared: null, revoking: null });
+}
+
+/** Only the newest list may authorize a selection or a group action. */
+export async function loadClusterGroups(signal?: AbortSignal): Promise<Group[] | null> {
+  const mine = ++groupRead;
   try {
     const groups = await bridge.groups.list();
-    clusterSlice.set({ groups, error: null });
+    if (signal?.aborted || mine !== groupRead) return null;
+    const { selectedId, joined } = clusterSlice.get();
+    const ids = new Set(groups.map(g => g.id));
+    clusterSlice.set({
+      ...(selectedId && !ids.has(selectedId) ? clearSelection() : {}),
+      groups, joined: joined.filter(id => ids.has(id)), error: null,
+    });
+    return groups;
   } catch (e) {
-    clusterSlice.set({ error: message(e) });
+    if (!signal?.aborted && mine === groupRead) clusterSlice.set({ ...clearSelection(), groups: [], error: message(e) });
+    return null;
   }
 }
 
 /** Select a group and load its cluster status + peers (the authorized member set). */
 export async function selectClusterGroup(groupId: string): Promise<void> {
-  clusterSlice.set({ selectedId: groupId, status: null, peers: [], loading: true, error: null });
+  const mine = ++peerRead;
+  if (clusterSlice.get().selectedId !== groupId) deviceRead++;
+  clusterSlice.set((st) => ({
+    selectedId: groupId, status: null, peers: [], peersReadAt: undefined, loading: true, error: null,
+    memberDevices: st.selectedId === groupId ? st.memberDevices : [],
+  }));
   try {
     const [status, peers] = await Promise.all([
       bridge.cluster.status(groupId),
       bridge.cluster.peers(groupId),
     ]);
-    if (clusterSlice.get().selectedId === groupId) {
-      clusterSlice.set({ status, peers, loading: false });
+    if (mine === peerRead && clusterSlice.get().selectedId === groupId) {
+      clusterSlice.set({ status, peers, peersReadAt: Date.now(), loading: false });
     }
   } catch (e) {
-    if (clusterSlice.get().selectedId === groupId) {
+    if (mine === peerRead && clusterSlice.get().selectedId === groupId) {
       clusterSlice.set({ loading: false, error: message(e) });
     }
   }
@@ -111,12 +162,14 @@ export async function selectClusterGroup(groupId: string): Promise<void> {
  * HUP-S8.1 — load this machine's device key address and the links it knows. Never mints a key.
  * Errors are caught into `error` (an un-provisioned keyring surfaces honestly).
  */
-export async function loadMyDevices(): Promise<void> {
+export async function loadMyDevices(live?: () => boolean): Promise<void> {
+  const current = deviceSession(live);
+  const read = ++ownDeviceRead;
   try {
     const myDevices = await bridge.cluster.myDevices();
-    clusterSlice.set({ myDevices });
+    if (current() && read === ownDeviceRead) clusterSlice.set({ myDevices });
   } catch (e) {
-    clusterSlice.set({ error: message(e) });
+    if (current() && read === ownDeviceRead) clusterSlice.set({ error: message(e) });
   }
 }
 
@@ -126,27 +179,31 @@ export async function loadMyDevices(): Promise<void> {
  * empty list (the peers list still shows every authorized address).
  */
 export async function loadMemberDevices(groupId: string): Promise<void> {
+  if (clusterSlice.get().selectedId !== groupId) return;
+  const mine = ++deviceRead;
   try {
     const memberDevices = await bridge.cluster.devices(groupId);
-    if (clusterSlice.get().selectedId === groupId) clusterSlice.set({ memberDevices });
+    if (mine === deviceRead && clusterSlice.get().selectedId === groupId) clusterSlice.set({ memberDevices });
   } catch {
-    if (clusterSlice.get().selectedId === groupId) clusterSlice.set({ memberDevices: [] });
+    if (mine === deviceRead && clusterSlice.get().selectedId === groupId) clusterSlice.set({ memberDevices: [] });
   }
 }
 
 /** HUP-S8.1 — step 1 of removing one of your devices: core mints the confirmation for it. */
 export async function prepareRevokeDevice(device: string): Promise<void> {
+  const mine = ++removalReview;
   clusterSlice.set({ error: null, revokePrepared: null });
   try {
     const revokePrepared = await bridge.cluster.revokeDevicePrepare(device);
-    clusterSlice.set({ revokePrepared });
+    if (mine === removalReview) clusterSlice.set({ revokePrepared });
   } catch (e) {
-    clusterSlice.set({ error: message(e) });
+    if (mine === removalReview) clusterSlice.set({ error: message(e) });
   }
 }
 
 /** Drop a prepared removal without revoking anything. */
 export function cancelRevokeDevice(): void {
+  removalReview++;
   clusterSlice.set({ revokePrepared: null });
 }
 
@@ -154,16 +211,21 @@ export function cancelRevokeDevice(): void {
 export async function revokeMyDevice(): Promise<void> {
   const prepared = clusterSlice.get().revokePrepared;
   if (!prepared) return;
+  const mine = ++removalReview;
   clusterSlice.set({ revoking: prepared.device, error: null, revokePrepared: null });
   try {
     const myDevices = await bridge.cluster.revokeDevice(prepared.confirmId);
+    if (mine !== removalReview) return;
+    ownDeviceRead++;
+    deviceImport++;
+    deviceExport++;
     clusterSlice.set({ myDevices, revoking: null });
     // Tell the other members of your groups, so their nodes drop the device too.
     void shareMyDeviceLinks();
     const id = clusterSlice.get().selectedId;
     if (id) await Promise.all([selectClusterGroup(id), loadMemberDevices(id)]);
   } catch (e) {
-    clusterSlice.set({ revoking: null, error: message(e) });
+    if (mine === removalReview) clusterSlice.set({ revoking: null, error: message(e) });
   }
 }
 
@@ -172,27 +234,35 @@ export async function revokeMyDevice(): Promise<void> {
  * the fleet wizard's QR pairing lands). Core verifies all three signatures and that the device is
  * yours before storing it; the mesh picks it up on the next roster update.
  */
-export async function importDeviceCode(code: string): Promise<boolean> {
+export async function importDeviceCode(code: string, live?: () => boolean): Promise<boolean> {
+  const session = deviceSession(live);
+  const mine = ++deviceImport;
+  const current = () => session() && mine === deviceImport;
+  const id = clusterSlice.get().selectedId;
   clusterSlice.set({ error: null });
   try {
     const myDevices = await bridge.cluster.importDeviceLink(code.trim());
+    if (!current()) return false;
+    ownDeviceRead++;
     clusterSlice.set({ myDevices });
-    void shareMyDeviceLinks();
-    const id = clusterSlice.get().selectedId;
-    if (id) await loadMemberDevices(id);
-    return true;
+    void shareMyDeviceLinks(current);
+    if (id && current() && id === clusterSlice.get().selectedId) await loadMemberDevices(id);
+    return current();
   } catch (e) {
-    clusterSlice.set({ error: message(e) });
+    if (current()) clusterSlice.set({ error: message(e) });
     return false;
   }
 }
 
 /** HUP-S8.1 — this machine's link code (to paste on another of your devices), or null + error. */
-export async function exportDeviceCode(): Promise<string | null> {
+export async function exportDeviceCode(live?: () => boolean): Promise<string | null> {
+  const current = deviceSession(live);
+  const mine = ++deviceExport;
   try {
-    return await bridge.cluster.exportDeviceLink();
+    const code = await bridge.cluster.exportDeviceLink();
+    return current() && mine === deviceExport ? code : null;
   } catch (e) {
-    clusterSlice.set({ error: message(e) });
+    if (current() && mine === deviceExport) clusterSlice.set({ error: message(e) });
     return null;
   }
 }
@@ -202,9 +272,11 @@ export async function exportDeviceCode(): Promise<string | null> {
  * control message over the end-to-end encrypted relay). Core sends nothing when you never linked a
  * device, and nothing to a group that already has this exact set. Best effort; never throws.
  */
-export async function shareMyDeviceLinks(): Promise<number> {
+export async function shareMyDeviceLinks(live?: () => boolean): Promise<number> {
+  const current = deviceSession(live);
   try {
     const groups = await bridge.groups.list();
+    if (!current()) return 0;
     return await shareDeviceLinks(
       groups.map((g) => g.id),
       {
@@ -212,6 +284,7 @@ export async function shareMyDeviceLinks(): Promise<number> {
         mark: (g, d) => bridge.cluster.deviceLinksMarkShared(g, d),
         send: (g, body) => bridge.groups.send(g, body),
       },
+      current,
     );
   } catch {
     return 0;
@@ -225,9 +298,11 @@ export async function shareMyDeviceLinks(): Promise<number> {
  */
 export async function syncPeerDeviceLinks(groupId: string): Promise<{ links: number; revocations: number }> {
   try {
+    const current = deviceSession();
     await reloadMessages(groupId);
+    if (!current()) return { links: 0, revocations: 0 };
     const history = groupsSlice.get().history[groupId] ?? [];
-    return await ingestDeviceLinkMessages(history, (sender, body) => bridge.cluster.deviceLinksIngest(sender, body));
+    return await ingestDeviceLinkMessages(history, (sender, body) => bridge.cluster.deviceLinksIngest(sender, body), current);
   } catch {
     return { links: 0, revocations: 0 };
   }
@@ -256,10 +331,12 @@ export async function setMeshEnabled(enabled: boolean): Promise<void> {
   }
 }
 
-/** Reload just the status + peers for the current selection. */
+/** Read status, peers and their current device labels together. */
 export async function reloadCluster(): Promise<void> {
   const id = clusterSlice.get().selectedId;
-  if (id) await selectClusterGroup(id);
+  if (!id) return;
+  clusterSlice.set({ memberDevices: [] });
+  await Promise.all([selectClusterGroup(id), loadMemberDevices(id)]);
 }
 
 /** Load your own pinned files — used to share a file with the group without typing a CID. */
@@ -273,27 +350,39 @@ export async function loadMyFiles(): Promise<void> {
   }
 }
 
+// An action may finish after the member moved on. Update its group, but
+// never navigate back to it or replace a different group's current error.
+async function refreshIfSelected(groupId: string): Promise<void> {
+  if (clusterSlice.get().selectedId === groupId) await selectClusterGroup(groupId);
+}
+
 /** Join a group's cluster — contributes your storage and keeps you in sync. */
 export async function joinCluster(groupId: string): Promise<void> {
   clusterSlice.set({ joining: true, error: null });
+  const epoch = selectionEpoch;
   try {
     await bridge.cluster.join(groupId);
+    if (epoch !== selectionEpoch) return;
     clusterSlice.set((s) => ({ joining: false, joined: s.joined.includes(groupId) ? s.joined : [...s.joined, groupId] }));
-    await selectClusterGroup(groupId);
+    await refreshIfSelected(groupId);
   } catch (e) {
-    clusterSlice.set({ joining: false, error: message(e) });
+    if (epoch !== selectionEpoch) return;
+    clusterSlice.set(st => ({ joining: false, error: st.selectedId === groupId ? message(e) : st.error }));
   }
 }
 
 /** Leave a group's cluster. */
 export async function leaveCluster(groupId: string): Promise<void> {
   clusterSlice.set({ error: null });
+  const epoch = selectionEpoch;
   try {
     await bridge.cluster.leave(groupId);
+    if (epoch !== selectionEpoch) return;
     clusterSlice.set((s) => ({ joined: s.joined.filter((id) => id !== groupId) }));
-    await selectClusterGroup(groupId);
+    await refreshIfSelected(groupId);
   } catch (e) {
-    clusterSlice.set({ error: message(e) });
+    if (epoch !== selectionEpoch) return;
+    if (clusterSlice.get().selectedId === groupId) clusterSlice.set({ error: message(e) });
   }
 }
 
@@ -304,12 +393,15 @@ export async function leaveCluster(groupId: string): Promise<void> {
 export async function shareClusterFile(groupId: string, cid: string): Promise<void> {
   if (!cid) return;
   clusterSlice.set({ sharing: cid, error: null });
+  const epoch = selectionEpoch;
   try {
     await bridge.cluster.shareFile(groupId, cid);
+    if (epoch !== selectionEpoch) return;
     clusterSlice.set({ sharing: null });
-    await selectClusterGroup(groupId);
+    await refreshIfSelected(groupId);
   } catch (e) {
-    clusterSlice.set({ sharing: null, error: message(e) });
+    if (epoch !== selectionEpoch) return;
+    clusterSlice.set(st => ({ sharing: null, error: st.selectedId === groupId ? message(e) : st.error }));
   }
 }
 
@@ -320,14 +412,18 @@ export async function shareClusterFile(groupId: string, cid: string): Promise<vo
  */
 export async function addAndShareFile(groupId: string, path: string): Promise<void> {
   clusterSlice.set({ sharing: path, error: null });
+  const epoch = selectionEpoch;
   try {
     // In the clear: a CID sealed to this device's key is unreadable to the other members.
     const { cid } = await bridge.storage.add(path, { private: false });
+    if (epoch !== selectionEpoch) return;
     await bridge.cluster.shareFile(groupId, cid);
+    if (epoch !== selectionEpoch) return;
     clusterSlice.set({ sharing: null });
-    await Promise.all([loadMyFiles(), selectClusterGroup(groupId)]);
+    if (clusterSlice.get().selectedId === groupId) await Promise.all([loadMyFiles(), selectClusterGroup(groupId)]);
   } catch (e) {
-    clusterSlice.set({ sharing: null, error: message(e) });
+    if (epoch !== selectionEpoch) return;
+    clusterSlice.set(st => ({ sharing: null, error: st.selectedId === groupId ? message(e) : st.error }));
   }
 }
 

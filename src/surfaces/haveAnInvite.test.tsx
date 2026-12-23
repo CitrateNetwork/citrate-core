@@ -229,3 +229,15 @@ describe("isInviteLink", () => {
     }
   });
 });
+
+it("a delayed join poll cannot refresh a different session or run its callback", async () => {
+  let finish!: (rows: MyInviteRequest[]) => void;
+  vi.mocked(bridge.invites.myRequests).mockReturnValueOnce(new Promise(resolve => { finish = resolve; }));
+  vi.spyOn(bridge.groups, "list").mockResolvedValue([]);
+  const onJoined = vi.fn();
+  await mount(<HaveAnInvite store={store} s={store.state} onJoined={onJoined} />);
+  await act(async () => root.render(null));
+  await act(async () => finish([req("joined")]));
+  expect(bridge.groups.list).not.toHaveBeenCalled();
+  expect(onJoined).not.toHaveBeenCalled();
+});

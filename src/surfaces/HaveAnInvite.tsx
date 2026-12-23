@@ -4,6 +4,7 @@
 // Nothing joins from the link alone: Join sends a request, and the person who invited you approves it.
 // Data sources (Rule 7): bridge.invites.preview / request / myRequests / dismiss → src-tauri/src/
 // invites.rs (the link itself, the relay's claims inbox, and the group daemon's Welcome).
+import { useGroupSession } from "./groups/useGroupSession";
 import { useEffect, useRef, useState } from "react";
 import { bridge } from "../bridge";
 import type { InvitePreview, MyInviteRequest } from "../bridge/domains";
@@ -117,18 +118,19 @@ export function JoinCard({
   onSent: () => void;
   onClose: () => void;
 }) {
+  const current = useGroupSession(link);
   const [phase, setPhase] = useState<JoinPhase>({ kind: "checking" });
   useEffect(() => {
     let live = true;
     setPhase({ kind: "checking" });
     bridge.invites
       .preview(link)
-      .then((p) => live && setPhase({ kind: "ready", p }))
-      .catch((e) => live && setPhase({ kind: "error", message: message(e) || "That invite link can't be used." }));
+      .then((p) => live && current() && setPhase({ kind: "ready", p }))
+      .catch((e) => live && current() && setPhase({ kind: "error", message: message(e) || "That invite link can't be used." }));
     return () => {
       live = false;
     };
-  }, [link]);
+  }, [link, current]);
 
   const close = (label: string) => (
     <button className="btn btn-ghost btn-sm" data-testid="invite-join-close" onClick={onClose} style={{ color: "var(--tx-3)" }}>
@@ -168,9 +170,9 @@ export function JoinCard({
     setPhase({ kind: "sending", p });
     try {
       await bridge.invites.request(link);
-      onSent();
+      if (current()) onSent();
     } catch (e) {
-      setPhase({ kind: "failed", p, message: message(e) });
+      if (current()) setPhase({ kind: "failed", p, message: message(e) });
     }
   };
   return (
@@ -249,6 +251,7 @@ export function HaveAnInvite({
   /** Show the "Have an invite?" field. Groups › Chat opens its Join sheet instead (same JoinCard). */
   pasteField?: boolean;
 }) {
+  const current = useGroupSession(s.authSub);
   const [requests, setRequests] = useState<MyInviteRequest[]>([]);
   // Joined requests are gone from Rust once the join finished; keep their card until dismissed.
   const [joined, setJoined] = useState<MyInviteRequest[]>([]);
@@ -262,13 +265,16 @@ export function HaveAnInvite({
 
   const check = async () => {
     try {
+      if (!current()) return;
       const all = await bridge.invites.myRequests();
+      if (!current()) return;
       const done = all.filter((r) => r.state === "joined");
       if (done.length) {
         reachedStep("join_group");
         setJoined((j) => [...j, ...done]);
         // The joined group's name comes from this device's own group list, not from the link.
         await refreshGroups();
+        if (!current()) return;
         onJoinedRef.current?.();
       }
       setRequests(all.filter((r) => r.state !== "joined"));
@@ -278,13 +284,15 @@ export function HaveAnInvite({
   };
   const waiting = requests.some((r) => r.state === "waiting");
   useEffect(() => {
+    setJoined([]);
+    setRequests([]);
     void check();
-  }, []);
+  }, [current]);
   useEffect(() => {
     if (!waiting) return;
     const t = setInterval(() => void check(), REQUEST_CHECK_MS);
     return () => clearInterval(t);
-  }, [waiting]);
+  }, [waiting, current]);
 
   const dismiss = async (r: MyInviteRequest) => {
     if (r.state === "joined") {
@@ -293,9 +301,10 @@ export function HaveAnInvite({
     }
     try {
       await bridge.invites.dismiss(r.id);
+      if (!current()) return;
       setRequests((all) => all.filter((x) => x.id !== r.id));
     } catch (e) {
-      store.toast("Couldn't remove that request: " + message(e));
+      if (current()) store.toast("Couldn't remove that request: " + message(e));
     }
   };
 

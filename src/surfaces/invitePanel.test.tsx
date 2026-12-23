@@ -157,3 +157,18 @@ describe("InvitePanel", () => {
   });
 
 });
+
+it("a delayed approval cannot reselect the old group or toast after leaving the panel", async () => {
+  vi.mocked(bridge.invites.list).mockResolvedValue([inv]);
+  vi.mocked(bridge.invites.requests).mockResolvedValue([ask]);
+  let finish!: () => void;
+  vi.spyOn(bridge.invites, "approve").mockReturnValueOnce(new Promise<void>(resolve => { finish = resolve; }));
+  const onAdded = vi.fn();
+  await mount(onAdded);
+  await click(q("invite-approve"));
+  await act(async () => root.render(null));
+  await act(async () => finish());
+  expect(onAdded).not.toHaveBeenCalled();
+  expect(toast).not.toHaveBeenCalled();
+  expect(bridge.invites.list).toHaveBeenCalledOnce();
+});

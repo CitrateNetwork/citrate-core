@@ -23,6 +23,7 @@
 // are on Node › Rewards; the supervised processes are on Node › Services.
 // No sync percentage, no finality, no CPU / memory / disk figures (no read exists), no seeded rows.
 // =====================================================================
+import { OrchardRail } from "../components/OrchardRail";
 import { useEffect, useRef, useState } from "react";
 import { useBlockNumber } from "wagmi";
 import { citrate } from "../chain";
@@ -249,7 +250,7 @@ export function NodeStatusView({ store, s, publicHead, publicHeadAgeMs, publicHe
   const switched = netNotice !== null && netNotice.from !== netNotice.to;
 
   return (
-    <div data-node-tab="status" style={{ ...PAGE, display: "grid", gridTemplateColumns: "minmax(0,1fr) 300px", alignItems: "start" }}>
+    <div className="orchard-pair" data-node-tab="status" style={{ ...PAGE, display: "grid", gridTemplateColumns: "minmax(0,1fr) 300px", alignItems: "start" }}>
       <div style={{ display: "flex", flexDirection: "column", gap: 16, minWidth: 0 }}>
         {/* CORE-ONBOARD-064: an unverified member's node runs as a full node; say why it does not produce. */}
         <NodeVerifyCard store={store} s={s} mode={mode} />
@@ -452,7 +453,7 @@ export function NodeStatusView({ store, s, publicHead, publicHeadAgeMs, publicHe
         </Panel>
       </div>
 
-      <div style={{ display: "flex", flexDirection: "column", gap: 16 }}>
+      <OrchardRail as="div" label="Node details" edge="right" style={{ display: "flex", flexDirection: "column", gap: 16 }}>
         <ValidatorCard store={store} s={s} pageWord={w.word} />
         <div className="surface" style={{ padding: "14px 16px", display: "flex", flexDirection: "column", gap: 8 }}>
           <span className="eyebrow">Words on this page</span>
@@ -473,7 +474,7 @@ export function NodeStatusView({ store, s, publicHead, publicHeadAgeMs, publicHe
             .
           </span>
         </div>
-      </div>
+      </OrchardRail>
     </div>
   );
 }

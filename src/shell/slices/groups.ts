@@ -100,10 +100,10 @@ const receiptKey = (m: GroupMessage): number =>
 const msgKey = (m: GroupMessage): string => m.id || `${m.sender}|${m.ts}|${m.body}`;
 
 /**
- * Merge freshly-drained (or optimistic self) messages into a group's retained history, dedup by key,
+ * Merge freshly-drained (or confirmed self) messages into a group's retained history, dedup by key,
  * keep oldest-first order, cap length, persist, and reflect into `messages` if that group is selected.
  */
-function mergeIntoHistory(groupId: string, incoming: GroupMessage[], opts: { seal?: boolean } = {}): void {
+function mergeIntoHistory(groupId: string, incoming: GroupMessage[], opts: { seal?: boolean; activitySession?: number } = {}): void {
   // L4-WP08g: closed (sign-out began, or no member has claimed yet): nothing is kept, nothing sealed.
   if (!historyOpen) return;
   if (!incoming.length) return;
@@ -133,15 +133,17 @@ function mergeIntoHistory(groupId: string, incoming: GroupMessage[], opts: { sea
   // Seal what is new to this device (drained or echoed); history read from the store is not
   // written back. A refusal is shown, and nothing falls back to localStorage.
   if (opts.seal !== false) {
+    const epoch = historyEpoch;
+    const session = opts.activitySession ?? groupActivitySessionEpoch();
     const write = bridge.conversations.historyAppend(groupId, fresh.map(toHistoryMsg)).catch((e) => {
-      groupsSlice.set({ historyNote: historyNoteFor(e) });
+      if (epoch === historyEpoch && session === groupActivitySessionEpoch()) groupsSlice.set({ historyNote: historyNoteFor(e) });
     });
     appending.add(write);
     void write.finally(() => appending.delete(write));
     // L4-WP20: a live message that mentions or answers me is activity (history read back is not).
     // After the seal is on its way, and contained: activity can never cost a drained message.
     try {
-      emitGroupActivity(groupId, fresh, prior, selfAddrCache ?? "");
+      if (session === groupActivitySessionEpoch()) emitGroupActivity(groupId, fresh, prior, selfAddrCache ?? "");
     } catch {
       /* activity is best effort; the history above is what must not be lost */
     }
@@ -359,8 +361,8 @@ export function clearThreadsAtSignOut(): void {
   groupsSlice.set({ selectedId: null, roster: [], messages: [], history: {}, historyLoaded: {} });
 }
 
-// The member's own comms address, cached — used to attribute an optimistic echo of a sent message so
-// the sender sees it immediately (the relay delivers only to OTHER members, never back to the sender).
+// The member's own comms address, cached — used to attribute a confirmed echo of a sent message so
+// the sender sees it after acceptance (the relay delivers only to OTHER members, never back to the sender).
 let selfAddrCache: string | null = null;
 async function selfAddress(): Promise<string> {
   if (selfAddrCache) return selfAddrCache;
@@ -401,69 +403,92 @@ export function clearGroupSessionView(): void {
   groupsSlice.set(initial);
 }
 
-/** Load the group list. Honest-empty on a sim / un-provisioned bridge. */
-export async function refreshGroups(): Promise<void> {
-  const activityEpoch = groupActivitySessionEpoch();
+// Session changes invalidate all work. Within a session, a later selection or
+// roster request must also win if the member comes back to the same group.
+let listRead = 0;
+let selection = 0;
+let rosterRead = 0;
+let memberAction = 0;
+let createRequest = 0;
+
+export function captureGroupSelection(): () => boolean {
+  const session = groupActivitySessionEpoch();
+  const selected = groupsSlice.get().selectedId;
+  const at = selection;
+  return () => session === groupActivitySessionEpoch() && at === selection && groupsSlice.get().selectedId === selected;
+}
+
+/** A superseded or failed refresh cannot authorize a follow-up selection. */
+export async function refreshGroups(): Promise<boolean> {
+  const session = groupActivitySessionEpoch();
+  const read = ++listRead;
+  const current = () => session === groupActivitySessionEpoch() && read === listRead;
   try {
     const groups = await bridge.groups.list();
-    if (activityEpoch !== groupActivitySessionEpoch()) return;
+    if (!current()) return false;
     groupsSlice.set({ groups, error: null });
-    // Every group's sealed history, once per session, so the list and Alerts read it (as the
-    // 0.5.x localStorage history did at start-up). Each load reports its own failure.
+    // Every group's sealed history, once per session, so the list and Alerts read it.
     void Promise.all(groups.map((g) => loadSealedHistory(g.id)));
+    return true;
   } catch (e) {
-    if (activityEpoch === groupActivitySessionEpoch()) groupsSlice.set({ error: message(e) });
+    if (current()) groupsSlice.set({ error: message(e) });
+    return false;
   }
 }
 
 /** Create a group, remember the name for this session, then select it. */
-export async function createGroup(kind: Group["kind"], name: string): Promise<void> {
-  const activityEpoch = groupActivitySessionEpoch();
+export async function createGroup(kind: Group["kind"], name: string, live = () => true): Promise<boolean> {
+  const session = groupActivitySessionEpoch();
+  const mine = ++createRequest;
+  const owner = () => mine === createRequest && session === groupActivitySessionEpoch();
+  const sameSelection = captureGroupSelection();
   groupsSlice.set({ creating: true, error: null });
   try {
     const g = await bridge.groups.create(kind, name);
-    if (activityEpoch !== groupActivitySessionEpoch()) return;
-    groupsSlice.set((s) => ({ creating: false, names: { ...s.names, [g.id]: name } }));
-    await refreshGroups();
-    await selectGroup(g.id);
+    if (!owner() || !live() || !sameSelection()) return false;
+    groupsSlice.set((s) => ({ names: { ...s.names, [g.id]: name } }));
+    if (!(await refreshGroups()) || !owner() || !live() || !sameSelection()) return false;
+    const selecting = selectGroup(g.id);
+    const current = captureGroupSelection();
+    await selecting;
+    return owner() && live() && current() && !groupsSlice.get().error;
   } catch (e) {
-    if (activityEpoch === groupActivitySessionEpoch()) groupsSlice.set({ creating: false, error: message(e) });
+    if (owner() && live() && sameSelection()) groupsSlice.set({ error: message(e) });
+    return false;
+  } finally {
+    if (owner()) groupsSlice.set({ creating: false });
   }
+}
+
+// A mailbox read consumes messages. Temporary session expiry cancels UI work,
+// but the same member keeps their history. Sign-out, an erase or a different
+// member closes/increments historyEpoch synchronously, before any new claim.
+async function drainIntoHistory(groupId: string): Promise<void> {
+  const epoch = historyEpoch;
+  const activitySession = groupActivitySessionEpoch();
+  const rows = await bridge.groups.messages(groupId);
+  if (historyOpen && epoch === historyEpoch) mergeIntoHistory(groupId, rows, { activitySession });
 }
 
 /** Select a group and load its roster + messages. Shows retained history immediately, then drains. */
 export async function selectGroup(groupId: string): Promise<void> {
-  const activityEpoch = groupActivitySessionEpoch();
-  // Show any retained history for this group at once — never flash an empty room while the drain runs.
+  const read = ++rosterRead;
+  selection++;
   const retained = groupsSlice.get().history[groupId] ?? [];
-  groupsSlice.set({ selectedId: groupId, roster: [], messages: retained, error: null });
-  if (!historyOpen) {
-    // L4-WP08g: closed. The roster only; the claim selects this group again when it opens.
-    try {
-      const roster = await bridge.groups.roster(groupId);
-      if (activityEpoch === groupActivitySessionEpoch() && groupsSlice.get().selectedId === groupId) groupsSlice.set({ roster });
-    } catch (e) {
-      if (activityEpoch === groupActivitySessionEpoch() && groupsSlice.get().selectedId === groupId) groupsSlice.set({ error: message(e) });
-    }
-    return;
-  }
+  groupsSlice.set({ selectedId: groupId, roster: [], messages: retained, error: null, busyMember: null });
+  const current = captureGroupSelection();
   try {
-    const [roster, drained] = await Promise.all([
-      bridge.groups.roster(groupId),
-      bridge.groups.messages(groupId),
-      loadSealedHistory(groupId),
-    ]);
-    // Ignore a stale load if the user moved on before it resolved.
-    if (activityEpoch === groupActivitySessionEpoch() && groupsSlice.get().selectedId === groupId) {
-      groupsSlice.set({ roster });
-      mergeIntoHistory(groupId, drained);
-    }
+    const roster = bridge.groups.roster(groupId);
+    const rows = historyOpen
+      ? (await Promise.all([roster, drainIntoHistory(groupId), loadSealedHistory(groupId)]))[0]
+      : await roster;
+    if (current() && read === rosterRead) groupsSlice.set({ roster: rows });
   } catch (e) {
-    if (activityEpoch === groupActivitySessionEpoch() && groupsSlice.get().selectedId === groupId) groupsSlice.set({ error: message(e) });
+    if (current() && read === rosterRead) groupsSlice.set({ error: message(e) });
   }
 }
 
-/** Send a message to the selected group. Echoes it locally at once, then relays + drains. */
+/** Send to the selected group. Show a local echo only after the daemon accepts it. */
 export async function sendMessage(body: string): Promise<void> {
   const groupId = groupsSlice.get().selectedId;
   if (!groupId) return;
@@ -481,133 +506,125 @@ export function plainText(body: string): string {
   return body.replace(CONTROL_CHARS, "");
 }
 
-/** Optimistic echoes sent in this app run (see `sendMessageTo`). */
+/** Confirmed local echoes in this app run. */
 let echoSeq = 0;
 
 /**
- * Send `body` to `groupId` (not necessarily the selected group): echo it locally at once, relay it,
- * then drain. Rejects when the relay refused it (the reason is also in `error`), so a caller that
- * must know (a Hermes answer, a thread reply) can say it was not sent.
- *
- * Control characters are stripped from every send, so nothing typed can carry the app's structure
- * marker. `structured` is only for bodies this app built itself (groups/groupEnvelope.ts encodes a
- * reply or a Hermes answer with its own marker line, after stripping the member's text).
+ * The sender receives no relay echo. Record exactly one local copy only after
+ * groups_send accepts the message. An IPC error leaves delivery unconfirmed and
+ * must not turn a draft into an apparent post, a sealed entry or an activity event.
+ * Only app-authored envelopes may keep the structured control marker.
  */
-export async function sendMessageTo(groupId: string, body: string, opts: { structured?: boolean } = {}): Promise<void> {
+export async function sendMessageTo(
+  groupId: string,
+  body: string,
+  opts: { structured?: boolean; canPost?: () => boolean; onConfirmed?: () => void } = {},
+): Promise<void> {
   const activityEpoch = groupActivitySessionEpoch();
+  const historyAtSend = historyEpoch;
+  const current = () => activityEpoch === groupActivitySessionEpoch() && historyAtSend === historyEpoch && historyOpen;
   const text = (opts.structured ? body : plainText(body)).trim();
   if (!groupId || !text) return;
   if (!historyOpen) {
-    // L4-WP08g: a message sent now could not be kept on this device.
     groupsSlice.set({ sending: false, error: GROUP_HISTORY_CLOSED });
     throw new Error(GROUP_HISTORY_CLOSED);
   }
   groupsSlice.set({ sending: true, error: null });
-  // Optimistic echo: the relay delivers a message only to OTHER members, never back to the sender,
-  // so the sender's own message must be shown locally or it appears to vanish.
-  const me = await selfAddress();
-  if (activityEpoch !== groupActivitySessionEpoch()) return;
-  const ts = Date.now();
-  const optimistic: GroupMessage = {
-    // ts and a per-run count keep two messages distinct (otherwise dedup would collapse them to one),
-    // even two sent in the same millisecond (L4-WP10: a pin replace is an unpin, then a pin).
-    id: `local-${me}-${ts}-${++echoSeq}`,
-    groupId,
-    sender: me,
-    body: text,
-    ts,
-  };
-  mergeIntoHistory(groupId, [optimistic]);
   try {
+    const me = await selfAddress();
+    if (!current()) throw new Error(GROUP_HISTORY_CLOSED);
+    if (opts.canPost && !opts.canPost()) throw new Error("The group review is no longer current.");
+    const ts = Date.now();
     await bridge.groups.send(groupId, text);
-    if (activityEpoch !== groupActivitySessionEpoch()) return;
+    if (!current()) throw new Error(GROUP_HISTORY_CLOSED);
+    // Preserve the submit time and distinguish two sends in the same millisecond.
+    mergeIntoHistory(groupId, [{ id: `local-${me}-${ts}-${++echoSeq}`, groupId, sender: me, body: text, ts }]);
+    // A slow mailbox poll must not leave already accepted text available for a duplicate send.
+    opts.onConfirmed?.();
     groupsSlice.set({ sending: false });
   } catch (e) {
-    if (activityEpoch !== groupActivitySessionEpoch()) return;
-    groupsSlice.set({ sending: false, error: message(e) });
+    if (activityEpoch === groupActivitySessionEpoch()) {
+      groupsSlice.set(st => ({
+        sending: false,
+        error: current() && st.selectedId === groupId ? message(e) : st.error,
+      }));
+    }
     throw e;
   }
   await reloadMessages(groupId);
+  if (!current()) throw new Error(GROUP_HISTORY_CLOSED);
 }
 
-/** This member's comms address as the optimistic echo records it (the roster key). */
+/** This member's comms address as the local echo records it (the roster key). */
 export async function mySendAddress(): Promise<string> {
   return selfAddress();
 }
 
-/** Drain new messages for a group and fold them into retained history. No-op if selection moved on. */
+/** Retain a live session’s drained messages under the group that owns them. */
 export async function reloadMessages(groupId: string): Promise<void> {
-  // L4-WP08g: closed: the relay is not read (a drain would take messages nothing may keep).
+  // A closed history cannot retain a drain.
   if (!historyOpen) return;
-  const activityEpoch = groupActivitySessionEpoch();
+  const epoch = historyEpoch;
+  const current = captureGroupSelection();
   try {
-    const drained = await bridge.groups.messages(groupId);
-    if (activityEpoch !== groupActivitySessionEpoch()) return;
-    mergeIntoHistory(groupId, drained);
+    await drainIntoHistory(groupId);
   } catch (e) {
-    if (groupsSlice.get().selectedId === groupId) groupsSlice.set({ error: message(e) });
+    if (epoch === historyEpoch && current() && groupsSlice.get().selectedId === groupId) groupsSlice.set({ error: message(e) });
   }
 }
 
-/** Reload the shown roster after a member action, only if the acted-on group is still the selected
- *  one (the member may have switched groups while the approval or the call was pending, #389). */
-async function reloadRosterIfSelected(groupId: string): Promise<void> {
-  const roster = await bridge.groups.roster(groupId);
-  if (groupsSlice.get().selectedId === groupId) groupsSlice.set({ roster });
-}
-
-/** Change a member's role in `groupId` (#495, GC-2): the daemon signs the grant with this
- *  device's comms key and sends it to the group; its refusal is shown as is. The member actions
- *  take the group they were started for, never the selected group (#389). */
-export async function assignRole(groupId: string, address: string, role: GroupRole): Promise<void> {
-  if (!groupId) return;
+/** Member operations always act on the explicit group and address (#389). Only
+ * the originating view can reload its roster or settle its own busy/error row. */
+async function changeMember(groupId: string, address: string, change: () => Promise<void>): Promise<boolean> {
+  const sameSelection = captureGroupSelection();
+  const mine = ++memberAction;
+  const current = () => sameSelection() && mine === memberAction;
   groupsSlice.set({ busyMember: address, error: null });
   try {
-    await bridge.groups.assignRole(groupId, address, role);
-    groupsSlice.set({ busyMember: null });
-    await reloadRosterIfSelected(groupId);
+    await change();
+    if (!current() || groupsSlice.get().selectedId !== groupId) return false;
+    const read = ++rosterRead;
+    const roster = await bridge.groups.roster(groupId);
+    if (!current() || read !== rosterRead) return false;
+    groupsSlice.set({ roster });
+    return true;
   } catch (e) {
-    groupsSlice.set({ busyMember: null, error: message(e) });
+    if (current()) groupsSlice.set({ error: message(e) });
+    return false;
+  } finally {
+    if (current()) groupsSlice.set({ busyMember: null });
   }
 }
 
-/** Remove a member from `groupId` (atomic offboard — drops all four planes in one epoch, ADR-001). */
-export async function offboardMember(groupId: string, address: string): Promise<void> {
-  if (!groupId) return;
-  groupsSlice.set({ busyMember: address, error: null });
-  try {
-    await bridge.groups.offboard(groupId, address);
-    groupsSlice.set({ busyMember: null });
-    await reloadRosterIfSelected(groupId);
-  } catch (e) {
-    groupsSlice.set({ busyMember: null, error: message(e) });
-  }
+/** The daemon signs the grant with this device's comms key (#495, GC-2). */
+export async function assignRole(groupId: string, address: string, role: GroupRole): Promise<boolean> {
+  if (!groupId) return false;
+  return changeMember(groupId, address, () => bridge.groups.assignRole(groupId, address, role));
 }
 
-/** Owner-invite a member (who has published a key package to the relay) to `groupId`, then reload
- *  the roster. */
-export async function addMemberToGroup(groupId: string, address: string): Promise<void> {
+/** Atomic offboard drops all four planes in one epoch (ADR-001). */
+export async function offboardMember(groupId: string, address: string): Promise<boolean> {
+  if (!groupId) return false;
+  return changeMember(groupId, address, () => bridge.groups.offboard(groupId, address));
+}
+
+/** Owner-invite a member who has published a key package to the relay. */
+export async function addMemberToGroup(groupId: string, address: string): Promise<boolean> {
   const addr = address.trim();
-  if (!groupId || !addr) return;
-  groupsSlice.set({ busyMember: addr, error: null });
-  try {
-    await bridge.groups.addMember(groupId, addr);
-    groupsSlice.set({ busyMember: null });
-    await reloadRosterIfSelected(groupId);
-  } catch (e) {
-    groupsSlice.set({ busyMember: null, error: message(e) });
-  }
+  if (!groupId || !addr) return false;
+  return changeMember(groupId, addr, () => bridge.groups.addMember(groupId, addr));
 }
 
 /** Join a group you were added to on a shared relay. */
 export async function joinGroup(groupId: string): Promise<void> {
+  const current = captureGroupSelection();
   groupsSlice.set({ error: null });
   try {
     await bridge.groups.join(groupId);
-    await refreshGroups();
+    if (!current() || !(await refreshGroups()) || !current()) return;
     await selectGroup(groupId);
   } catch (e) {
-    groupsSlice.set({ error: message(e) });
+    if (current()) groupsSlice.set({ error: message(e) });
   }
 }
 

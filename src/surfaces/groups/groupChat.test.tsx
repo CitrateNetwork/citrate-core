@@ -14,8 +14,11 @@ import { encodeHermes, legacyMessageRef, messageRef, decodeHermes, encodeReply }
 import { UNKNOWN_INVITE } from "./GroupSheets";
 import { rememberOwnAnswer } from "./groupHermes";
 import { bridge } from "../../bridge";
+import * as flags from "../../shell/flags";
+import { resetLocalPictures, pictureKey, setLocalPicture } from "../../shell/orchardPreferences";
 import { freshState, type AppState } from "../../shell/state";
-import { groupsSlice, reloadMessages } from "../../shell/slices/groups";
+import { invalidateGroupActivitySession } from "./groupActivity";
+import { clearGroupSessionView, groupsSlice, reloadMessages } from "../../shell/slices/groups";
 import type { Store } from "../../shell/store";
 import type { Group, GroupMember, GroupMessage, MyInviteRequest } from "../../bridge/domains";
 import type { DisclosureScan } from "./groupHermes";
@@ -101,6 +104,64 @@ const setValue = async (el: HTMLTextAreaElement | HTMLInputElement, v: string) =
   Object.getOwnPropertyDescriptor(proto, "value")!.set!.call(el, v);
   await act(async () => el.dispatchEvent(new Event("input", { bubbles: true })));
 };
+
+it("shows a private group picture in the list without renaming the group or decorating an agent seat", async () => {
+  const originalFlag = flags.flag;
+  vi.spyOn(flags, "flag").mockImplementation((id) => id === "ORCHARD_UI" || originalFlag(id));
+  const seat = "0x" + "a".repeat(40);
+  seed([], [...ROSTER, { address: seat, role: "agent" }]);
+  await render({ signedIn: true, authSub: "viewer" });
+  const list = board().querySelector('aside[aria-label="Your groups"]')!;
+  const details = list.querySelectorAll("details");
+  const picker = [...details].find((d) => d.querySelector("summary")?.textContent === "Local group picture")!;
+  await act(async () => {
+    picker.parentElement!.querySelector("summary")!.click();
+    picker.open = true;
+    picker.dispatchEvent(new Event("toggle"));
+  });
+  expect(list.querySelector('option[value="' + seat + '"]')).toBeNull();
+  expect(picker.querySelectorAll("button[aria-pressed]")).toHaveLength(6);
+  act(() => picker.querySelector<HTMLButtonElement>('button[aria-label="Orange grove"]')!.click());
+  expect(list.querySelector('nav button[aria-current="page"] img')?.getAttribute("src")).toBe("/orchard/scenes/1.svg");
+  expect(picker.textContent).toContain("Restore original");
+  const data = "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=";
+  vi.spyOn(bridge.acp, "avatarRead").mockResolvedValue(data);
+  await act(async () => { setLocalPicture(pictureKey("viewer", ["group", GROUP.id]), `file:${"a".repeat(64)}`); });
+  const current = list.querySelector('nav button[aria-current="page"]')!;
+  expect(current.querySelector("img")?.getAttribute("src")).toBe(data);
+  expect(current.textContent).toContain(GROUP.name);
+  expect(groupsSlice.get().groups[0]).toEqual(GROUP);
+  act(() => resetLocalPictures());
+});
+
+it("changes only the local roster member's decoration, keeping address, role and message intact", async () => {
+  const originalFlag = flags.flag;
+  vi.spyOn(flags, "flag").mockImplementation((id) => id === "ORCHARD_UI" || originalFlag(id));
+  const send = vi.spyOn(bridge.groups, "send").mockResolvedValue();
+  seed([{ id: "one", groupId: GROUP.id, sender: DANA, body: "Harvest", ts: 1 }]);
+  await render({ signedIn: true, authSub: "viewer" });
+  const message = () => board().querySelector('[data-testid="group-message"]')!;
+  const before = message().querySelector(".grp-msg-body")!.textContent;
+  const member = board().querySelector<HTMLSelectElement>('aside[aria-label="Your groups"] select')!;
+  act(() => {
+    member.value = DANA;
+    member.dispatchEvent(new Event("change", { bubbles: true }));
+  });
+  act(() => board().querySelector<HTMLButtonElement>('[aria-label="Local member picture"] button[aria-label="ellis"]')!.click());
+  expect(message().querySelector("img")?.getAttribute("src")).toBe("/orchard/people/ellis.svg");
+  expect(message().querySelector("b")?.title).toBe(DANA);
+  expect(message().querySelector(".grp-msg-body")!.textContent).toEqual(before);
+  expect(groupsSlice.get().roster).toEqual(ROSTER);
+  expect(groupsSlice.get().messages[0].body).toBe("Harvest");
+  expect(send).not.toHaveBeenCalled();
+  await render({ signedIn: true, authSub: "another-viewer" });
+  expect(message().querySelector("img")).toBeNull();
+  await render({ signedIn: true, authSub: "viewer" });
+  expect(message().querySelector("img")).not.toBeNull();
+  act(() => groupsSlice.set({ roster: ROSTER.filter((row) => row.address !== DANA) }));
+  expect(message().querySelector("img")).toBeNull();
+  act(() => resetLocalPictures());
+});
 
 describe("Groups › Chat states (StateMatrix)", () => {
   it("Empty: no groups yet, with create and join", async () => {
@@ -567,5 +628,234 @@ describe("send times in the thread (L4-WP04)", () => {
     ]);
     await reloadMessages(GROUP.id);
     expect(groupsSlice.get().history[GROUP.id].map((m) => m.body)).toEqual(["first", "second"]);
+  });
+});
+
+describe("acknowledged group sends and session boundaries", () => {
+  const composer = () => host.querySelector<HTMLTextAreaElement>("#grp-msg")!;
+  const submit = async (v: string) => {
+    await setValue(composer(), v);
+    await act(async () => btn("Send")!.click());
+  };
+  const alice = { signedIn: true, authSub: "a" };
+  const bob = { signedIn: true, authSub: "b" };
+
+  it("keeps a refused message editable and out of history, then seals exactly one confirmed retry", async () => {
+    seed();
+    const append = vi.spyOn(bridge.conversations, "historyAppend").mockResolvedValue();
+    const send = vi.spyOn(bridge.groups, "send").mockRejectedValueOnce(new Error("relay unavailable")).mockResolvedValue();
+    await render();
+    await submit("  Save this text  ");
+    expect(composer().value).toBe("  Save this text  ");
+    expect(groupsSlice.get().history[GROUP.id]).toEqual([]);
+    expect(append).not.toHaveBeenCalled();
+    expect(host.textContent).toContain("relay unavailable");
+    await act(async () => btn("Send")!.click());
+    expect(send).toHaveBeenCalledTimes(2);
+    expect(composer().value).toBe("");
+    expect(groupsSlice.get().history[GROUP.id].map(m => m.body)).toEqual(["Save this text"]);
+    expect(append).toHaveBeenCalledTimes(1);
+  });
+
+  it("does not echo or seal an unanswered send, duplicate it on Enter or clear newer input", async () => {
+    seed();
+    const append = vi.spyOn(bridge.conversations, "historyAppend").mockResolvedValue();
+    let finish!: () => void;
+    const send = vi.spyOn(bridge.groups, "send").mockReturnValueOnce(new Promise<void>(resolve => { finish = resolve; }));
+    await render();
+    await submit("First question");
+    expect(groupsSlice.get().messages).toEqual([]);
+    expect(append).not.toHaveBeenCalled();
+    await setValue(composer(), "Second question");
+    await act(async () => { composer().dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true })); });
+    expect(send).toHaveBeenCalledTimes(1);
+    await act(async () => finish());
+    expect(composer().value).toBe("Second question");
+    expect(append).toHaveBeenCalledTimes(1);
+  });
+
+  it("retains a failed thread reply under its original parent until the retry succeeds", async () => {
+    const parent = "One question";
+    seed([{ id: "q", groupId: GROUP.id, sender: DANA, body: parent, ts: 1 }]);
+    vi.spyOn(bridge.groups, "send").mockRejectedValueOnce(new Error("offline")).mockResolvedValue();
+    await render();
+    await act(async () => btn("Reply")!.click());
+    const reply = () => host.querySelector<HTMLInputElement>('input[placeholder="Reply in thread"]');
+    await setValue(reply()!, "My answer");
+    await act(async () => btn("Send reply")!.click());
+    expect(reply()?.value).toBe("My answer");
+    expect(groupsSlice.get().messages.map(m => m.body)).toEqual([parent]);
+    await act(async () => btn("Send reply")!.click());
+    expect(reply()).toBeNull();
+    expect(groupsSlice.get().messages[1].body).toEqual(encodeReply(messageRef(GROUP.id, DANA, parent), "My answer"));
+  });
+
+  it("keeps unsent text in its intended group and out of the next account", async () => {
+    seed();
+    const other = { ...GROUP, id: "other", name: "Other Lab" };
+    vi.mocked(bridge.groups.list).mockResolvedValue([GROUP, other]);
+    await render(alice);
+    await setValue(composer(), "First group only");
+    await act(async () => groupsSlice.set({ selectedId: other.id }));
+    expect(composer().value).toBe("");
+    await setValue(composer(), "Other group only");
+    await act(async () => groupsSlice.set({ selectedId: GROUP.id }));
+    expect(composer().value).toBe("First group only");
+    await render(bob);
+    expect(composer().value).toBe("");
+  });
+
+  it("never starts Hermes after the sender's session changes during a send", async () => {
+    seed();
+    let finish!: () => void;
+    vi.spyOn(bridge.groups, "send").mockReturnValueOnce(new Promise<void>(resolve => { finish = resolve; }));
+    const infer = vi.spyOn(bridge.chat, "inferLocal").mockResolvedValue("late");
+    const append = vi.spyOn(bridge.conversations, "historyAppend").mockResolvedValue();
+    await render(alice);
+    await submit("@Hermes answer me");
+    invalidateGroupActivitySession();
+    await render(bob);
+    await act(async () => finish());
+    expect(infer).not.toHaveBeenCalled();
+    expect(append).not.toHaveBeenCalled();
+    expect(composer().value).toBe("");
+  });
+
+  it.each(["account switch", "unmount"])("stops a late local answer before scanning or review on %s", async change => {
+    seed();
+    vi.spyOn(bridge.groups, "send").mockResolvedValue();
+    let finish!: (answer: string) => void;
+    vi.spyOn(bridge.chat, "inferLocal").mockReturnValueOnce(new Promise<string>(resolve => { finish = resolve; }));
+    const scan = vi.fn(async (text: string) => clean(text));
+    scanMock.fn = scan;
+    await render(alice);
+    await submit("@Hermes help");
+    if (change === "account switch") await render(bob);
+    else await act(async () => root.render(null));
+    await act(async () => finish("Previous member's answer"));
+    expect(scan).not.toHaveBeenCalled();
+    expect(host.querySelector("[data-testid=group-send-card]")).toBeNull();
+  });
+
+  it("never posts or marks a stale approved edit after the account changes during its final scan", async () => {
+    seed();
+    const send = vi.spyOn(bridge.groups, "send").mockResolvedValue();
+    vi.spyOn(bridge.chat, "inferLocal").mockResolvedValue("Original");
+    await render(alice);
+    await submit("@Hermes help");
+    await act(async () => btn("Edit")!.click());
+    await setValue(host.querySelector<HTMLTextAreaElement>("#grp-send-edit")!, "Changed");
+    let finish!: () => void;
+    scanMock.fn = text => new Promise(resolve => { finish = () => resolve(clean(text)); });
+    await act(async () => btn("Post to 1 member")!.click());
+    await render(bob);
+    await act(async () => finish());
+    expect(send).toHaveBeenCalledTimes(1);
+    expect(localStorage.getItem("citrate.groups.hermesPosted.v1")).toBeNull();
+  });
+
+  it("does not mark a refused Hermes post as an answer sent by this device", async () => {
+    seed();
+    vi.spyOn(bridge.groups, "send").mockResolvedValueOnce().mockRejectedValueOnce(new Error("refused"));
+    vi.spyOn(bridge.chat, "inferLocal").mockResolvedValue("Draft answer");
+    await render();
+    await submit("@Hermes help");
+    await act(async () => btn("Post to 1 member")!.click());
+    expect(localStorage.getItem("citrate.groups.hermesPosted.v1")).toBeNull();
+    expect(groupsSlice.get().messages.map(m => m.body)).toEqual(["@Hermes help"]);
+    expect(host.querySelector("[data-testid=group-hermes-reply]")).toBeNull();
+  });
+});
+
+describe("confirmation boundaries for the active group", () => {
+  it("does not allow resending confirmed text while the follow-up mailbox read is pending", async () => {
+    seed();
+    const send = vi.spyOn(bridge.groups, "send").mockResolvedValue();
+    await render();
+    let finish!: (rows: GroupMessage[]) => void;
+    vi.mocked(bridge.groups.messages).mockReturnValueOnce(new Promise<GroupMessage[]>(resolve => { finish = resolve; }));
+    const input = host.querySelector<HTMLTextAreaElement>("#grp-msg")!;
+    await setValue(input, "Once only");
+    await act(async () => btn("Send")!.click());
+    await act(async () => { input.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true })); });
+    await act(async () => finish([]));
+    expect(send).toHaveBeenCalledTimes(1);
+    expect(input.value).toBe("");
+    expect(groupsSlice.get().messages.map(m => m.body)).toEqual(["Once only"]);
+  });
+
+  it("keeps a newer reply edit open when the previous reply is accepted", async () => {
+    seed([{ id: "q", groupId: GROUP.id, sender: DANA, body: "Question", ts: 1 }]);
+    let finish!: () => void;
+    vi.spyOn(bridge.groups, "send").mockReturnValueOnce(new Promise<void>(resolve => { finish = resolve; }));
+    await render();
+    await act(async () => btn("Reply")!.click());
+    const reply = () => host.querySelector<HTMLInputElement>('input[placeholder="Reply in thread"]')!;
+    await setValue(reply(), "Sent reply");
+    await act(async () => btn("Send reply")!.click());
+    await setValue(reply(), "Newer draft");
+    await act(async () => finish());
+    expect(reply()?.value).toBe("Newer draft");
+  });
+
+  it("refuses a previously reviewed answer when the visible recipients have changed", async () => {
+    seed();
+    const send = vi.spyOn(bridge.groups, "send").mockResolvedValue();
+    vi.spyOn(bridge.chat, "inferLocal").mockResolvedValue("Only for the reviewed members");
+    await render();
+    await setValue(host.querySelector<HTMLTextAreaElement>("#grp-msg")!, "@Hermes help");
+    await act(async () => btn("Send")!.click());
+    await act(async () => groupsSlice.set({ roster: [...ROSTER, { address: "0x3333", role: "member" }] }));
+    await act(async () => btn("Post to 1 member")!.click());
+    expect(send).toHaveBeenCalledTimes(1);
+    expect(host.textContent).toContain("review is no longer current");
+  });
+});
+
+describe("a group draft owns its pending send", () => {
+  const target = async (reply: boolean) => {
+    seed([{ id: "1", groupId: GROUP.id, sender: DANA, body: "Original post", ts: 1 }]);
+    await render({ signedIn: true, authSub: "viewer" });
+    if (reply) await act(async () => btn("Reply")!.click());
+    const input = host.querySelector<HTMLInputElement | HTMLTextAreaElement>(reply ? 'input[placeholder="Reply in thread"]' : "#grp-msg")!;
+    await setValue(input, "Only send this once");
+    return { input, submit: () => btn(reply ? "Send reply" : "Send")! };
+  };
+
+  it.each(["message", "reply"])("a completed pin cannot unlock a pending %s, even for Enter", async kind => {
+    let refuse!: (reason: Error) => void;
+    const send = vi.spyOn(bridge.groups, "send")
+      .mockReturnValueOnce(new Promise<void>((_, reject) => { refuse = reject; }))
+      .mockResolvedValue();
+    const { input, submit } = await target(kind === "reply");
+    await act(async () => submit().click());
+    await act(async () => btn("Pin")!.click());
+    expect(send).toHaveBeenCalledTimes(2);
+    expect(host.querySelector("[data-testid=group-pins]")).not.toBeNull();
+    expect(submit().disabled).toBe(true);
+    await act(async () => { input.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true })); });
+    expect(send).toHaveBeenCalledTimes(2);
+    await act(async () => refuse(new Error("relay unavailable")));
+    expect(input.value).toBe("Only send this once");
+    expect(submit().disabled).toBe(false);
+    await act(async () => submit().click());
+    expect(send).toHaveBeenCalledTimes(3);
+    expect(send.mock.calls[2]).toEqual(send.mock.calls[0]);
+  });
+
+  it.each(["message", "reply"])("cancels a pending %s before dispatch when expiry closes the board", async kind => {
+    // The expiry gate removes the board without erasing the member's retained group history.
+    clearGroupSessionView();
+    let finish!: (address: string) => void;
+    vi.mocked(bridge.groups.selfAddress).mockReturnValueOnce(new Promise<string>(resolve => { finish = resolve; }));
+    const send = vi.spyOn(bridge.groups, "send").mockResolvedValue();
+    const { submit } = await target(kind === "reply");
+    await act(async () => submit().click());
+    expect(bridge.groups.selfAddress).toHaveBeenCalledOnce();
+    await act(async () => root.render(null));
+    await act(async () => finish(ME));
+    expect(send).not.toHaveBeenCalled();
+    expect(groupsSlice.get().sending).toBe(false);
+    expect(groupsSlice.get().messages.map(m => m.body)).toEqual(["Original post"]);
   });
 });

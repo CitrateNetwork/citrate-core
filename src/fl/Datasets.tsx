@@ -20,6 +20,7 @@
 // with its version chain; a clean can also be previewed here as a diff, and accepting writes
 // version N+1 and keeps N.
 // =====================================================================
+import { OrchardRail } from "../components/OrchardRail";
 import { useEffect, useState } from "react";
 import type { FlRoundsDomain, FlTrainingSet, FlTrajectoryStatus } from "../bridge/domains";
 import { ModalDialog } from "../shell/ModalDialog";
@@ -214,7 +215,7 @@ export function DatasetsView({ state, fl, toast, go, folder, site, ds: dsGiven }
 
   return (
     <div className="fl-cols" data-testid="datasets">
-      <aside aria-label="Datasets" style={{ flex: "0 0 280px", borderRight: "1px solid var(--line-1)", padding: 14, display: "flex", flexDirection: "column", gap: 10 }}>
+      <OrchardRail as="aside" label="Datasets" edge="left" aria-label="Datasets" style={{ flex: "0 0 280px", borderRight: "1px solid var(--line-1)", padding: 14, display: "flex", flexDirection: "column", gap: 10 }}>
         <div style={{ display: "flex", alignItems: "center", gap: 8 }}>
           <Eyebrow>On this device</Eyebrow>
           <span style={{ flex: 1 }} />
@@ -261,7 +262,7 @@ export function DatasetsView({ state, fl, toast, go, folder, site, ds: dsGiven }
           </p>
         )}
         <Note>Local first. Nothing is shared unless you publish a version.</Note>
-      </aside>
+      </OrchardRail>
 
       <section className="fl-main" aria-labelledby="ds-h">
         <div style={{ display: "flex", alignItems: "baseline", gap: 10, flexWrap: "wrap" }}>

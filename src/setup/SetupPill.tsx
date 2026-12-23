@@ -4,6 +4,7 @@
 // modal. Renders nothing while no card is registered. Mounted by ShellHeader (L3-WP11); L4 may
 // also mount it inside the Agent surface (lane file 2.2).
 // =====================================================================
+import { orchardSetup } from "../onboarding/OrchardSetup";
 import { useState } from "react";
 import { pillLabel } from "./progress";
 import { SetupModal, type SetupSurfaceProps } from "./SetupModal";
@@ -17,7 +18,7 @@ export function SetupPill({ s, highControl, go }: SetupSurfaceProps) {
   return (
     <>
       <button
-        className="btn btn-ghost btn-sm mono"
+        className={orchardSetup() ? "btn btn-ghost btn-sm oset oset-pill" : "btn btn-ghost btn-sm mono"}
         aria-haspopup="dialog"
         aria-expanded={open}
         onClick={() => setOpen(true)}

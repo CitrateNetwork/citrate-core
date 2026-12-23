@@ -21,6 +21,7 @@
 // blocks a non-KYC step; the member token, enrollment, bond and production steps say they start
 // after verification, and do so by themselves once identity reports the member verified.
 // =====================================================================
+import { orchardSetup, SetupTrack } from "./OrchardSetup";
 import { useCallback, useEffect, useRef, useState, type ReactNode } from "react";
 import { bridge } from "../bridge";
 import { BRIDGE_MODE } from "../bridge/mode";
@@ -146,18 +147,19 @@ export interface OnboardingProgressViewProps {
 
 /** The card itself (pure: rendered from the steps). */
 export function OnboardingProgressView({ steps, details = [], hideWhenComplete = false, busy, onAction, onLater, onRefresh }: OnboardingProgressViewProps) {
+  const orchard = orchardSetup();
   const complete = onboardingComplete(steps);
   if (complete && hideWhenComplete) return null;
   if (complete) {
     return (
-      <div role="status" data-testid="onboarding-progress" data-complete="true" className="surface" style={{ padding: "10px 16px", fontSize: 12.5, color: "var(--tx-2)" }}>
+      <div role="status" data-testid="onboarding-progress" data-complete="true" className={orchard ? "surface oset oset-membership" : "surface"} style={{ padding: "10px 16px", fontSize: 12.5, color: "var(--tx-2)" }}>
         <span className="eyebrow" style={{ marginRight: 10 }}>Membership</span>
         Your node is enrolled, bonded and producing blocks.
       </div>
     );
   }
   return (
-    <section data-testid="onboarding-progress" data-complete="false" className="surface" style={{ padding: "14px 16px", display: "flex", flexDirection: "column", gap: 10 }} aria-label="Membership setup">
+    <section data-testid="onboarding-progress" data-complete="false" className={orchard ? "surface oset oset-membership" : "surface"} style={{ padding: "14px 16px", display: "flex", flexDirection: "column", gap: 10 }} aria-label="Membership setup">
       <div style={{ display: "flex", alignItems: "baseline", gap: 10 }}>
         <span className="eyebrow">Membership setup</span>
         <span style={{ fontSize: 12, color: "var(--tx-3)" }}>Each step runs by itself once the one before it is done.</span>
@@ -165,6 +167,7 @@ export function OnboardingProgressView({ steps, details = [], hideWhenComplete =
           {busy ? "Checking" : "Check again"}
         </button>
       </div>
+      {orchard && <SetupTrack done={steps.filter((step) => step.state === "done").length} total={steps.length} />}
       <ol style={{ listStyle: "none", margin: 0, padding: 0, display: "flex", flexDirection: "column", gap: 8 }}>
         {steps.map((st) => (
           <li key={st.id} data-step={st.id} data-state={st.state} style={{ display: "grid", gridTemplateColumns: "18px minmax(0,1fr) auto", gap: 10, alignItems: "start" }}>

@@ -10,6 +10,8 @@ import { Onboarding } from "./onboarding/Onboarding";
 import { AccessPassGate } from "./onboarding/AccessPassGate";
 import { SetupBadge } from "./onboarding/SetupBadge";
 import { accessPassStatus } from "./onboarding/accessPass";
+import { flag } from "./shell/flags";
+import "./styles/orchard.css";
 import { Sidebar, ROUTES, SIDEBAR_WIDTH, SIDEBAR_COLLAPSED_WIDTH } from "./shell/Sidebar";
 import { useLayoutShortcut } from "./shell/layoutShortcuts";
 import { PlaceView } from "./shell/PlaceView";
@@ -19,6 +21,7 @@ import { SignatureCeremony, WalletReviewModal, Toast, DemoPanel } from "./shell/
 import { GateOrApp, UpdateBanner } from "./shell/UpdateBanner";
 import { useAppUpdate } from "./shell/updater";
 import { NetworkCompatGate } from "./shell/NetworkCompatGate";
+import { memberCleanup } from "./shell/session/sensitiveData";
 import { AuthGate } from "./shell/AuthGate";
 import { SignedForYou } from "./budgets/SignedForYou";
 import { entitlementBanner, BANNER_TONE_TOKENS } from "./shell/entitlementBanner";
@@ -36,7 +39,8 @@ const queryClient = new QueryClient();
 const toggleSidebar = () => store.toggleSidebar();
 
 function Shell({ s }: { s: AppState }) {
-  const reg = registerFor(s.route);
+  const orchard = flag("ORCHARD_UI");
+  const reg = orchard ? "charter" : registerFor(s.route);
   // 0.5.4: the sidebar collapses to its icons (⌘B / Ctrl+B, or its toggle); the choice is persisted.
   useLayoutShortcut("sidebar", toggleSidebar);
   const sideW = s.sidebarCollapsed ? SIDEBAR_COLLAPSED_WIDTH : SIDEBAR_WIDTH;
@@ -56,7 +60,7 @@ function Shell({ s }: { s: AppState }) {
   if (needsHicStep(controlLevel, firstRun)) return <HicStep onDone={() => finishHicStep(store)} />;
 
   return (
-    <div style={{ height: "100%", display: "grid", gridTemplateColumns: sideW + "px 1fr", overflow: "hidden", transition: "grid-template-columns var(--dur-fast) var(--ease-standard)" }}>
+    <div data-orchard={orchard || undefined} style={{ height: "100%", display: "grid", gridTemplateColumns: sideW + "px 1fr", overflow: "hidden", transition: "grid-template-columns var(--dur-fast) var(--ease-standard)" }}>
       <Sidebar store={store} s={s} />
       <main style={{ minWidth: 0, minHeight: 0, display: "flex", flexDirection: "column", background: "var(--srf-0)", color: "var(--tx-1)" }} data-register={reg}>
         {/* L3-WP11: the shell header (setup pill), above the entitlement banner. */}
@@ -89,6 +93,7 @@ function Shell({ s }: { s: AppState }) {
 
 function Root() {
   const s = useStore();
+  const cleanup = memberCleanup.use();
   // W2.4 + 0.5.4: one updater per app (its checks run here, gated or not).
   const update = useAppUpdate();
 
@@ -148,7 +153,7 @@ function Root() {
   // post-sign-in stage (s2..s6/done). Anything past sign-in requires a live
   // authority session. In web-dev (sim) there is no real auth, so no gate.
   const needsAuth =
-    bridge.mode === "tauri" && !s.signedIn && s.stage !== "s0" && s.stage !== "s1";
+    bridge.mode === "tauri" && !s.signedIn && (cleanup.pending || cleanup.unavailable || (s.stage !== "s0" && s.stage !== "s1"));
 
   const body = needsAuth ? (
     <AuthGate />
