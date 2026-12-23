@@ -131,7 +131,7 @@ function Choices({ scope, label }: { scope: PictureKey; label: string }) {
               event.currentTarget.value = "";
               if (file) void upload(file);
             }} />
-          <small>Core saves a square copy on this device. Restoring or signing out clears the choice and leaves the file here.</small>
+          <small>Core saves a square copy on this device. Core tries to clear the choice at sign-out. The file stays here.</small>
         </label>
       ) : <span>Uploads are available in the desktop app.</span>}
       {notice && <span role="status">{notice}</span>}

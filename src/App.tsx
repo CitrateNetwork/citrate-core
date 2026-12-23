@@ -21,6 +21,7 @@ import { SignatureCeremony, WalletReviewModal, Toast, DemoPanel } from "./shell/
 import { GateOrApp, UpdateBanner } from "./shell/UpdateBanner";
 import { useAppUpdate } from "./shell/updater";
 import { NetworkCompatGate } from "./shell/NetworkCompatGate";
+import { memberCleanup } from "./shell/session/sensitiveData";
 import { AuthGate } from "./shell/AuthGate";
 import { SignedForYou } from "./budgets/SignedForYou";
 import { entitlementBanner, BANNER_TONE_TOKENS } from "./shell/entitlementBanner";
@@ -92,6 +93,7 @@ function Shell({ s }: { s: AppState }) {
 
 function Root() {
   const s = useStore();
+  const cleanup = memberCleanup.use();
   // W2.4 + 0.5.4: one updater per app (its checks run here, gated or not).
   const update = useAppUpdate();
 
@@ -151,7 +153,7 @@ function Root() {
   // post-sign-in stage (s2..s6/done). Anything past sign-in requires a live
   // authority session. In web-dev (sim) there is no real auth, so no gate.
   const needsAuth =
-    bridge.mode === "tauri" && !s.signedIn && s.stage !== "s0" && s.stage !== "s1";
+    bridge.mode === "tauri" && !s.signedIn && (cleanup.pending || cleanup.unavailable || (s.stage !== "s0" && s.stage !== "s1"));
 
   const body = needsAuth ? (
     <AuthGate />

@@ -915,7 +915,6 @@ export function Settings({ store, s, sections, heading = "Settings" }: { store: 
                     className="btn btn-ghost btn-sm"
                     onClick={() => {
                       void store.custodyLock();
-                      store.toast("Vault locked — the in-memory data key is zeroized");
                     }}
                   >
                     Lock now

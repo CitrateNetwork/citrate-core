@@ -142,7 +142,7 @@ function Timeline({page,save,draft}: {page:Home; save:(next:Home)=>boolean; draf
         </div>
         {issue && <p role="alert">{issue}</p>}
       </>}
-      {!page.notes.length && <p className="oh-help">Your entries stay here until sign-out. Only entries you select can appear in an exported page.</p>}
+      {!page.notes.length && <p className="oh-help">Save a copy before signing out. Only entries you select can appear in an exported page.</p>}
     </section>
     {page.notes.map((note,i)=><article className="oh-card" key={note.at+"-"+i}>
       <div className="oh-heading"><time dateTime={new Date(note.at).toISOString()}>{dateLabel(note.at)}</time>
@@ -369,7 +369,7 @@ function HomeBody({s,store,owner}: OwnerProps) {
       {panel==="home"&&<>
         <div className="oh-intro">
           {page.bio?<p className="oh-body">{page.bio}</p>:<Action tone="text" onClick={()=>change("edit")}>+ Add a short bio</Action>}
-          <small>This page is stored locally without encryption and clears at sign-out. Keep sensitive details out of it.</small>
+          <small>This draft is unencrypted on this device. Core tries to clear it at sign-out. Avoid sensitive details on shared devices.</small>
         </div>
         <div className="oh-columns">
           <Timeline page={page} save={save} draft={draft}/>

@@ -35,13 +35,14 @@
 // Every key the webview source persists must be in one of these lists; sensitiveData.test.ts scans
 // the source for them, so a new or renamed key fails the test until it is classified here.
 
+import { createSlice } from "../slices/createSlice";
 import { HOME_STORAGE_KEY, resetHome } from "../../surfaces/orchardHomeData";
 import { ORCHARD_STORAGE_KEY, resetLocalPictures } from "../orchardPreferences";
 import { STORAGE_KEY } from "../state";
 import { NET_ARCHIVE_KEY } from "../netScope";
 import { JOIN_FUNNEL_STORAGE_KEY } from "../../privacy/joinFunnel";
 import { LEGACY_PLAINTEXT_KEY } from "../slices/chatHistory";
-import { AGENT_PROFILE_STORAGE_KEY } from "../../agent/agentProfile";
+import { AGENT_PROFILE_STORAGE_KEY, resetAgentProfile } from "../../agent/agentProfile";
 import { HERMES_INTENT_STORAGE_KEY } from "../slices/agentRuntimeIntent";
 import { inboxSlice } from "../../notify/inboxSlice";
 import { KYC_LATER_STORAGE_KEY } from "../../onboarding/kycLater";
@@ -62,7 +63,13 @@ export const SIGN_OUT_CLEARED_KEYS: readonly string[] = [
   SETUP_BADGE_STORAGE_KEY,
 ];
 
+// A single non-identifying bit survives only until removal has been verified.
+// It is never interpreted as a list of storage keys supplied by the webview.
+export const CLEANUP_KEY = "citrate-core.v60.l3.cleanup-pending";
+export const memberCleanup = createSlice({ pending: false, recorded: false, unavailable: false });
+
 export const KEPT_ACROSS_SIGN_OUT: readonly string[] = [
+  CLEANUP_KEY,
   STORAGE_KEY,
   NET_ARCHIVE_KEY,
   "citrate-core.v60.l3.highcontrol",
@@ -79,6 +86,7 @@ export const KEPT_PREFIXES: readonly string[] = [`${NET_ARCHIVE_KEY}.damaged-`];
 /** Empty the in-memory state tied to the member that a cleared key backs. */
 export function resetMemberSlices(): void {
   inboxSlice.set({ items: [], readIds: [] });
+  resetAgentProfile();
   resetLocalPictures();
   resetHome();
 }
@@ -93,12 +101,13 @@ export interface ClearResult {
 /** Remove every sign-out key from `storage` (the webview's localStorage by default). */
 export function clearSignOutKeys(storage: Storage | null = defaultStorage()): ClearResult {
   const out: ClearResult = { cleared: [], failed: [] };
-  if (!storage) return out;
+  if (!storage) return { cleared: [], failed: [...SIGN_OUT_CLEARED_KEYS] };
   for (const key of SIGN_OUT_CLEARED_KEYS) {
     try {
       if (storage.getItem(key) === null) continue;
       storage.removeItem(key);
-      out.cleared.push(key);
+      if (storage.getItem(key) === null) out.cleared.push(key);
+      else out.failed.push(key);
     } catch {
       out.failed.push(key);
     }
@@ -112,4 +121,54 @@ function defaultStorage(): Storage | null {
   } catch {
     return null;
   }
+}
+
+/** Only after a confirmed sign-out. Keep the original scope until the cleanup
+ * has finished so a retry cannot erase work from a later sign-in. */
+export function clearMemberStorage(storage: Storage | null = defaultStorage()): boolean {
+  const pending = (recorded: boolean) => {
+    memberCleanup.set({ pending: true, recorded, unavailable: false });
+    return false;
+  };
+  const mark = () => {
+    if (!storage) return false;
+    try {
+      if (storage.getItem(CLEANUP_KEY) !== "1") storage.setItem(CLEANUP_KEY, "1");
+      return storage.getItem(CLEANUP_KEY) === "1";
+    } catch {
+      return false;
+    }
+  };
+  const recorded = mark();
+  resetMemberSlices();
+  if (!storage) return pending(false);
+  const { failed } = clearSignOutKeys(storage);
+  // The first marker write may have failed for lack of space.
+  if (failed.length) return pending(recorded || mark());
+  try {
+    if (storage.getItem(CLEANUP_KEY) !== null) storage.removeItem(CLEANUP_KEY);
+    if (storage.getItem(CLEANUP_KEY) !== null) return pending(true);
+  } catch {
+    return pending(recorded);
+  }
+  memberCleanup.set({ pending: false, recorded: false, unavailable: false });
+  return true;
+}
+
+/** On launch or explicit retry. A normal expiry or failed unlock is not a logout. */
+export function retryMemberCleanup(storage: Storage | null = defaultStorage()): boolean {
+  if (memberCleanup.get().pending) return clearMemberStorage(storage);
+  // Unknown is different from an owed erase. Retry the read before another
+  // session can open. A refused read by itself must never erase the member's data.
+  try {
+    if (!storage) throw new Error("Storage unavailable");
+    if (storage.getItem(CLEANUP_KEY) !== "1") {
+      if (memberCleanup.get().unavailable) memberCleanup.set({ unavailable: false });
+      return true;
+    }
+  } catch {
+    memberCleanup.set({ unavailable: true });
+    return false;
+  }
+  return clearMemberStorage(storage);
 }

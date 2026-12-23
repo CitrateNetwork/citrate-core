@@ -9,6 +9,7 @@ import { eraseNotice } from "./session/signOut";
 import { LoaderMark } from "../components/LoaderMark";
 import marqueeBlack from "../assets/brand/citrate_marquee_black.svg";
 import { useNetworkLabel } from "./networkCompat";
+import { memberCleanup, retryMemberCleanup } from "./session/sensitiveData";
 import { SignOutEraseNotice } from "./session/groupHistoryErase";
 
 /**
@@ -45,6 +46,7 @@ export function AuthGate() {
       setBusy(false);
     }
   };
+  const cleanup = memberCleanup.use();
   const orchard = orchardSetup();
   const content = (
     <>
@@ -68,7 +70,22 @@ export function AuthGate() {
               " days, in the custody vault your system keychain unlocks, so the next launch does not ask again."}
         </p>
       </div>
-      {!busy && !resuming && (
+      {!resuming && cleanup.unavailable && (
+        <div role="alert" style={{ display: "grid", gap: 10, maxWidth: 420 }}>
+          <strong>Local storage is unavailable</strong>
+          <span>Core needs to check the last sign-out before opening a session. Restore access and try again.</span>
+          <button className="btn btn-primary" onClick={() => retryMemberCleanup()}>Check local storage again</button>
+        </div>
+      )}
+      {!resuming && cleanup.pending && (
+        <div role="alert" style={{ display: "grid", gap: 10, maxWidth: 420 }}>
+          <strong>Local cleanup is incomplete</strong>
+          <span>Some drafts or settings may remain on this device. Check storage access and free space, then retry before signing in.</span>
+          {!cleanup.recorded && <span>Core could not save a retry reminder. Keep this window open until cleanup finishes.</span>}
+          <button className="btn btn-primary" onClick={() => retryMemberCleanup()}>Retry local cleanup</button>
+        </div>
+      )}
+      {!busy && !resuming && !cleanup.pending && !cleanup.unavailable && (
         <button className="btn btn-primary btn-lg" onClick={signIn}>
           Continue in your browser
         </button>

@@ -2,6 +2,7 @@
 // completes and stores: it must open the review gate and sign nothing, route approval to the
 // dedicated command (never signing.broadcast), and route a decline to its own reject.
 import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
+import { applyAuthStatus, endSession } from "./actions/l3/auth";
 import { store } from "./store";
 import { bridge } from "../bridge";
 import type { CeremonyView } from "../bridge/types";
@@ -79,6 +80,48 @@ describe("HUP-S8.1 device link review", () => {
     expect(rejectSpy).toHaveBeenCalledWith("dlink-1");
     expect(signingRejectSpy).not.toHaveBeenCalled();
     expect(approveSpy).not.toHaveBeenCalled();
+  });
+
+  const claim = (sub: string) => applyAuthStatus(store, { signedIn: true, sub, tier: null, org: null, role: null, kycStatus: null });
+
+  it("a late request cannot replace the next member’s review", async () => {
+    claim("a");
+    let finish!: (v: CeremonyView) => void;
+    vi.mocked(bridge.cluster.linkDeviceRequest).mockReturnValueOnce(new Promise(resolve => { finish = resolve; }));
+    const late = store.linkThisDevice("Studio Mac");
+    claim("b");
+    store.openWalletReview("device-link", "Current review", { ...view, id: "current" });
+    finish(view);
+    await late;
+    expect(store.state.walletReview?.view.id).toBe("current");
+    expect(rejectSpy).toHaveBeenCalledWith(view.id);
+    expect(approveSpy).not.toHaveBeenCalled();
+  });
+
+  it("expiry invalidates an unsigned device review without signing", async () => {
+    claim("expiring");
+    await store.linkThisDevice("Studio Mac");
+    endSession(store, "notUnlocked");
+    expect(store.state.walletReview).toBeNull();
+    expect(rejectSpy).toHaveBeenCalledWith(view.id);
+    expect(approveSpy).not.toHaveBeenCalled();
+    expect(broadcastSpy).not.toHaveBeenCalled();
+  });
+
+  it("an approval already in core cannot clear a newer review or refresh another account", async () => {
+    claim("a");
+    const done = vi.fn();
+    let finish!: (v: typeof linked) => void;
+    approveSpy.mockReturnValueOnce(new Promise(resolve => { finish = resolve; }));
+    await store.linkThisDevice("Studio Mac", done);
+    const pending = store.approveWalletReview();
+    claim("b");
+    store.openWalletReview("device-link", "Current review", { ...view, id: "current" });
+    finish(linked);
+    await pending;
+    expect(store.state.walletReview?.view.id).toBe("current");
+    expect(done).not.toHaveBeenCalled();
+    expect(rejectSpy).not.toHaveBeenCalled();
   });
 
   it("a refused request (e.g. invalid name) opens no review", async () => {

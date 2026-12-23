@@ -8,6 +8,8 @@
 // the prototype's setState-with-updater semantics exactly. A React reducer
 // would fight the timer/resolver flow; this is the honest 1:1.
 // =====================================================================
+import { nodeReplyLost } from "../bridge/nodeReply";
+import { groupActivitySessionEpoch } from "../surfaces/groups/groupActivity";
 import { type ThreadParent } from "./slices/chatHistory";
 import * as l4ChatHistory from "./actions/l4/chatHistory";
 import * as l3Auth from "./actions/l3/auth";
@@ -671,7 +673,37 @@ export class Store {
   private nodeOutageNotified = false;
   private modelTimer: ReturnType<typeof setInterval> | null = null;
   private serveRouteTimer: ReturnType<typeof setInterval> | null = null;
-  private nodeStarting = false;
+  private nodeStarting: Promise<void> | null = null;
+  private nodeStopping: Promise<string | null> | null = null;
+  private nodeArming = false;
+  private nodeFollowing = false;
+  // Session only. stop_inner takes the supervisor BEFORE shutdown, so even a fresh
+  // "stopped" poll cannot prove that a timed-out operation has finished.
+  private nodeReplyMissing: "start" | "arm" | "follow" | null = null;
+  private stopFailed = false;
+
+  #nodeTransitionBusy(): boolean {
+    return !!this.nodeStarting || !!this.nodeStopping || this.nodeArming || this.nodeFollowing ||
+      !!this.nodeReplyMissing || this.stopFailed;
+  }
+
+  /** Serialize every arm path, including the 2 s poll and enrollment. */
+  async #armNodeOnce(): Promise<boolean> {
+    if (this.#nodeTransitionBusy() || this.state.nodeIntent !== "run") return false;
+    this.nodeArming = true;
+    try {
+      const armed = await bridge.node.armMining();
+      return armed && this.state.nodeIntent === "run" && !this.nodeStopping && !this.nodeFollowing;
+    } catch (error) {
+      if (nodeReplyLost(error)) {
+        this.nodeReplyMissing ??= "arm";
+        this.toast("Block production is unconfirmed. Check Node status and reopen Core before retrying.");
+      }
+      return false;
+    } finally {
+      this.nodeArming = false;
+    }
+  }
   // In-flight guards — a slow daemon/RPC call must not let the 2s pollers or a re-mounted surface
   // stack concurrent calls that queue behind a blocked one (a pinwheel amplifier). Each async loop
   // skips its tick while the previous is still running.
@@ -1678,8 +1710,19 @@ export class Store {
 
   /** Lock the custody vault, then refresh lock state. */
   async custodyLock(): Promise<void> {
-    await bridge.custody.lock();
-    await this.refreshCustody();
+    if (this.nodeFollowing) return;
+    this.nodeFollowing = true;
+    try {
+      await bridge.custody.lock();
+      this.validatorArmed = false;
+      this.toast("Vault locked. The node received the request to follow.");
+    } catch (error) {
+      if (nodeReplyLost(error)) this.nodeReplyMissing ??= "follow";
+      this.toast("Could not confirm the vault lock and node follow request. Check both statuses before retrying.");
+    } finally {
+      await this.refreshCustody();
+      this.nodeFollowing = false;
+    }
   }
 
   // ---------- CORE-A3 auth (real OIDC in Tauri; sim persona in web-dev) ----
@@ -1996,17 +2039,12 @@ export class Store {
       // `arm_mining_if_synced` re-checks the tip and no-ops without a coinbase or
       // when behind, so this is safe to attempt on the poll; it stops once armed.
       if (!this.validatorArmed && bonded > 0 && (st.state === "running" || st.state === "starting")) {
-        void bridge.node
-          .armMining()
-          .then((armed) => {
-            if (armed) {
-              this.validatorArmed = true;
-              this.toast("Block production re-armed for your validator key.");
-            }
-          })
-          .catch(() => {
-            /* honest no-op: surfaced by the node vitals, never a fabricated arm */
-          });
+        void this.#armNodeOnce().then((armed) => {
+          if (armed) {
+            this.validatorArmed = true;
+            this.toast("Block production re-armed for your validator key.");
+          }
+        });
       }
       const patch: Partial<AppState> = {
         height: st.height,
@@ -2133,7 +2171,7 @@ export class Store {
     // explicit choice on the S7 step, after it explains what the transaction does; the review it
     // opens is still the Signature Ceremony (Rule 3: no auto-approve, never silent).
     if (!this.validatorArmed && (s.node === "synced" || s.node === "validating")) {
-      void bridge.node.armMining().then((armed) => {
+      void this.#armNodeOnce().then((armed) => {
         if (armed) this.validatorArmed = true;
       });
     }
@@ -2439,7 +2477,7 @@ export class Store {
     armed: () => this.validatorArmed,
     arm: async () => {
       // arm_mining_if_synced re-runs the backend gate (sync, peers, this enrollment).
-      const armed = await bridge.node.armMining().catch(() => false);
+      const armed = await this.#armNodeOnce();
       if (armed) {
         this.validatorArmed = true;
         this.toast("Block production armed: this node now produces for your member account.");
@@ -4136,7 +4174,7 @@ export class Store {
   private async checkNodeLiveness(): Promise<void> {
     if (BRIDGE_MODE !== "tauri") return;
     if (this.state.nodeIntent !== "run") return; // member stopped it deliberately
-    if (this.nodeStarting) return; // a spawn is already in flight
+    if (this.#nodeTransitionBusy()) return;
     // Stalled sync (running but frozen below the tip): bounded auto-recovery, then honest surrender.
     // Each cycle stops + respawns the node (keeping nodeIntent "run" so it comes back). The budget
     // resets only on FULL sync, so a chain-side wedge that advances a few blocks per restart can't
@@ -4146,12 +4184,10 @@ export class Store {
       if (this.nodeStallCycles < NODE_STALL_MAX_CYCLES) {
         this.nodeStallCycles++;
         this.toast(`Sync stalled — restarting the node (${this.nodeStallCycles}/${NODE_STALL_MAX_CYCLES})…`);
-        try {
-          await bridge.node.stop();
-        } catch {
-          /* honest no-op: proceed to respawn regardless of the stop result */
-        }
-        this.setState({ node: "off" }); // reflect the stop so the idempotent startNode proceeds
+        const failure = await this.#requestNodeStop();
+        // A member Stop while recovery was waiting always wins.
+        if (failure !== null || this.state.nodeIntent !== "run" || this.#nodeTransitionBusy()) return;
+        this.setState({ node: "off" });
         this.nodeStallSince = 0; // fresh detection window for the restarted node
         this.nodeStallLastHeight = -1;
         this.startNode();
@@ -4178,6 +4214,8 @@ export class Store {
     } catch {
       /* honest no-op: no crash record available, warn without a reason */
     }
+    if (this.state.nodeIntent !== "run" || this.#nodeTransitionBusy()) return;
+    if (this.state.node !== "off" && this.state.node !== "error") return;
     this.toast("Node is not running" + reason + ". Restarting…");
     this.startNode();
   }
@@ -4187,6 +4225,12 @@ export class Store {
    * (Node › Services shows the reason on the node row; other callers may ignore it).
    */
   startNode(): Promise<string | null> {
+    if (BRIDGE_MODE === "tauri" && (this.nodeReplyMissing || this.stopFailed)) {
+      return Promise.resolve("A node action was not confirmed. Check Node status and reopen Core before starting.");
+    }
+    if (this.nodeStopping || this.nodeArming || this.nodeFollowing) {
+      return Promise.resolve("A node action is still in progress.");
+    }
     // IDEMPOTENT START (onboarding-snag fix). The launch autostart already brings the node
     // up, so a second startNode() — from the S5 provisioning step or a user tap — would ask
     // the supervisor to spawn an already-live node and get `AlreadyRunning`, which used to
@@ -4200,28 +4244,31 @@ export class Store {
       void this.refreshNode();
       return Promise.resolve("the app already has the node starting or running");
     }
+    // Record the native launch before notifying subscribers. A Stop requested while
+    // node_start is resolving its coinbase must follow the eventual supervisor start.
+    this.nodeStarting = BRIDGE_MODE === "tauri" ? bridge.node.start() : null;
     this.setState({ node: "prov", nodeIntent: "run", syncPct: 0, logs: [] });
-    if (BRIDGE_MODE === "tauri") {
+    if (this.nodeStarting) {
       // Spawn the REAL supervised node (bridge.node.start → node.rs). The 2s
       // poller (refreshNode) then folds live state/height/peers as it boots +
       // syncs. `nodeStarting` guards the poller from demoting the optimistic
       // "prov" to "off" during the spawn window. On failure (e.g. the node
       // binary is not bundled) show an HONEST error, never a faked sync (Rule 1).
-      this.nodeStarting = true;
       // Start the bundled IPFS daemon alongside the node (fire-and-forget; the node
       // reaches it on :5001 for artifact/model ops — block production does not need
       // it, so a failure here never blocks the node).
       void bridge.node.startIpfs().catch(() => {
         /* honest no-op: IPFS unavailable (dev/web) — the node still produces */
       });
-      return bridge.node.start().then(
+      return this.nodeStarting.then(
         async (): Promise<string | null> => {
-          this.nodeStarting = false;
-          await this.refreshNode();
+          this.nodeStarting = null;
+          if (!this.nodeStopping) await this.refreshNode();
           return null;
         },
         (e: unknown) => {
-          this.nodeStarting = false;
+          this.nodeStarting = null;
+          if (nodeReplyLost(e)) this.nodeReplyMissing = "start";
           // Surface the REAL failure. Tauri rejects a Rust `Err(String)` as a
           // plain string (not an Error), so an `instanceof Error` gate would
           // swallow the actual cause (e.g. "No space left on device", RocksDB
@@ -4238,7 +4285,9 @@ export class Store {
             return reason;
           }
           this.setState({ node: "error" });
-          this.toast("Could not start the node: " + reason);
+          this.toast(this.nodeReplyMissing === "start"
+            ? "Node start unconfirmed. Check Node status and reopen Core before retrying. " + reason
+            : "Could not start the node: " + reason);
           return reason;
         },
       );
@@ -4250,31 +4299,56 @@ export class Store {
     return Promise.resolve(null);
   }
 
-  /** Stop the node. Tauri: release the real supervisor (bridge.node.stop). */
-  /** Stop the node. Resolves to the reason the stop was refused, or null (see `startNode`). */
-  stopNode(): Promise<string | null> {
-    // Explicit member action — remember it so launch does NOT restart the node.
-    this.setState({ node: "off", nodeIntent: "stopped", peers: 0, logs: [], syncPct: 0 });
-    if (BRIDGE_MODE === "tauri") {
-      // Only claim the supervisor was released once the real stop RESOLVES — the
-      // optimistic "off" reflects intent, but the toast must not overstate.
-      const done = bridge.node
-        .stop()
-        .then(async (): Promise<string | null> => {
-          this.toast("Node stopped — supervisor released");
-          await this.refreshNode();
-          return null;
-        })
-        .catch((e: unknown) => {
-          this.toast("Stop requested — the supervisor releases on the next poll");
-          return e instanceof Error ? e.message : typeof e === "string" && e.trim() ? e : "the stop was not confirmed";
-        });
-      this.save();
-      return done;
-    }
-    this.toast("Node stopped — supervisor released");
+  /** One stop for the watchdog and the member. An unanswered stop is never replayed. */
+  #requestNodeStop(): Promise<string | null> {
+    if (this.nodeStopping) return this.nodeStopping;
+    let unanswered = false;
+    // A refused Start can also mean a supervisor already holds the node. In
+    // either case send one Stop, and share the pending operation across taps.
+    const stop = () => bridge.node.stop();
+    const stopping = this.nodeStarting ? this.nodeStarting.then(stop, stop) : stop();
+    this.nodeStopping = stopping.then(
+      () => {
+        this.stopFailed = false;
+        this.validatorArmed = false;
+        if (this.nodeReplyMissing === "start") {
+          // A lost reply is not cancellation. The earlier Start could still
+          // reach the supervisor after this Stop has been acknowledged.
+          const warning = "Stop acknowledged, but an earlier node start is unconfirmed. Check Node status and reopen Core.";
+          this.toast(warning);
+          void this.refreshNode();
+          return warning;
+        }
+        return null;
+      },
+      (error: unknown) => {
+        unanswered = nodeReplyLost(error);
+        this.stopFailed = true;
+        const reason = error instanceof Error ? error.message : typeof error === "string" && error.trim()
+          ? error : "The supervisor did not confirm the stop.";
+        this.toast("Node stop unconfirmed. Automatic restart paused. " + reason);
+        return reason;
+      },
+    ).finally(() => {
+      // A service read timeout can precede completion in the service. Keep the
+      // refusal for this session even if the underlying Tauri call later resolves.
+      if (!unanswered) this.nodeStopping = null;
+    });
+    return this.nodeStopping;
+  }
+
+  /** Remember Stop immediately. Only show completion after the supervisor answers. */
+  async stopNode(): Promise<string | null> {
+    this.setState({ nodeIntent: "stopped" });
     this.save();
-    return Promise.resolve(null);
+    if (BRIDGE_MODE === "tauri") {
+      const failure = await this.#requestNodeStop();
+      if (failure !== null) return failure;
+    }
+    this.setState({ node: "off", peers: 0, logs: [], syncPct: 0 });
+    this.toast("Node stopped. The supervisor was released.");
+    if (BRIDGE_MODE === "tauri") await this.refreshNode();
+    return null;
   }
 
   // ---------- CORE-BC-3: local model (download + verify + serve) ----------
@@ -4718,12 +4792,7 @@ export class Store {
    * armed; a failure is an honest no-op the caller reports.
    */
   private async armProducer(): Promise<boolean> {
-    let armed = false;
-    try {
-      armed = await bridge.node.armMining();
-    } catch {
-      armed = false;
-    }
+    const armed = await this.#armNodeOnce();
     if (armed) {
       this.validatorArmed = true;
       this.toast("Block production armed — minting your validator key, then activation opens.");
@@ -4828,13 +4897,21 @@ export class Store {
    * and STOPS. On approve, core adds the member + device signatures and stores the link. `onDone`
    * refreshes the Cluster surface after either outcome. No funds move.
    */
-  async linkThisDevice(label: string, onDone?: () => void): Promise<void> {
+  async linkThisDevice(label: string, onDone?: () => void, live = () => true): Promise<void> {
+    const session = groupActivitySessionEpoch();
+    const current = () => session === groupActivitySessionEpoch() && live();
     let view: CeremonyView;
     try {
       view = await bridge.cluster.linkDeviceRequest(label);
     } catch (err) {
-      this.toast("Couldn't start the device link: " + String((err as Error).message ?? err));
+      if (current()) this.toast("Couldn't start the device link: " + String((err as Error).message ?? err));
       // Let the caller settle (refresh, clear a busy state); nothing was signed.
+      onDone?.();
+      return;
+    }
+    // A late request must not replace another review or cross a sign-in boundary.
+    if (!current() || this.state.walletReview) {
+      void bridge.cluster.linkDeviceReject(view.id).catch(() => {});
       onDone?.();
       return;
     }
@@ -5236,8 +5313,11 @@ export class Store {
     // HUP-S8.1 — a DEVICE LINK is a personal_sign, not a tx: route it to the dedicated command,
     // which takes the ceremony signature, adds the member + device signatures and stores the link.
     if (r.kind === "device-link") {
+      const session = groupActivitySessionEpoch();
+      const current = () => session === groupActivitySessionEpoch() && this.state.walletReview?.view.id === r.view.id;
       try {
         const res = await bridge.cluster.linkDeviceApprove(r.view.id, ack);
+        if (!current()) return;
         this.setState({ walletReview: null });
         this.addActivity(r.label, "no funds moved", "");
         const label = res.links.find((l) => l.thisDevice)?.label;
@@ -5249,6 +5329,7 @@ export class Store {
         } catch {
           /* best-effort cleanup */
         }
+        if (!current()) return;
         this.setState({ walletReview: null });
         this.toast("Device not linked: " + String((err as Error).message ?? err));
         await r.onResolved?.(false);
@@ -5432,6 +5513,7 @@ export class Store {
   async rejectWalletReview(): Promise<void> {
     const r = this.state.walletReview;
     if (!r || r.approving) return;
+    const session = groupActivitySessionEpoch();
     this.setState({ walletReview: null });
     // HUP-S2.6 — the member declined this review (HIC-1): record it.
     this.recordDecision("ceremony.approval", false, r.kind + ": " + r.label, r.spendSummary ?? r.hic?.reason ?? "the member declined the wallet review");
@@ -5451,6 +5533,7 @@ export class Store {
     } catch {
       /* best-effort — the ceremony may already be gone */
     }
+    if (r.kind === "device-link" && session !== groupActivitySessionEpoch()) return;
     this.toast(r.label + " declined — nothing was signed.");
     // CX-S6.3 — an agent-originated effect the human declined: tell the sidecar to abort.
     await r.onResolved?.(false);

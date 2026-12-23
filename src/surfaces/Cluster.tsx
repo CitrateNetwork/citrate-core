@@ -46,6 +46,7 @@ import { deviceNameError, deviceNameFrom, devicePanelModel } from "./clusterDevi
 import { peerStateLabel } from "./clusterReachability";
 import { ClusterMap, THIS_MACHINE } from "./ClusterMap";
 import { ClusterConnections, useClusterReading } from "./clusterConnections";
+import { useGroupSession } from "./groups/useGroupSession";
 import { groupActivitySessionEpoch } from "./groups/groupActivity";
 import { AddMachineSheet } from "./AddMachineSheet";
 import { LinkMachineSheet } from "../net/LinkMachineSheet";
@@ -73,15 +74,17 @@ const sameDevice = (a: string, b: string) => a.replace(/^0x/i, "").toLowerCase()
  */
 function YourDevices({ store }: { store: Store }) {
   const st = clusterSlice.use();
+  const current = useGroupSession();
   const [name, setName] = useState("");
   const [code, setCode] = useState("");
   const [copied, setCopied] = useState(false);
   const model = devicePanelModel(st.myDevices);
   const nameError = name ? deviceNameError(name) : null;
   const refresh = () => {
-    void loadMyDevices();
+    if (!current()) return;
+    void loadMyDevices(current);
     // A new link (or none, if declined) is shared with your groups; core sends nothing unchanged.
-    void shareMyDeviceLinks();
+    void shareMyDeviceLinks(current);
     if (st.selectedId) void loadMemberDevices(st.selectedId);
   };
   return (
@@ -109,10 +112,14 @@ function YourDevices({ store }: { store: Store }) {
             className="btn btn-ghost btn-sm"
             title="Copy this device's link code to add it on another of your machines"
             onClick={async () => {
-              const c = await exportDeviceCode();
-              if (c && navigator.clipboard) {
+              setCopied(false);
+              const c = await exportDeviceCode(current);
+              if (!c || !current()) return;
+              try {
                 await navigator.clipboard.writeText(c);
-                setCopied(true);
+                if (current()) setCopied(true);
+              } catch {
+                if (current()) store.toast("Couldn’t copy the device link. Try again.");
               }
             }}
           >
@@ -133,7 +140,7 @@ function YourDevices({ store }: { store: Store }) {
           <button
             className="btn btn-primary btn-sm"
             disabled={!name.trim() || nameError !== null}
-            onClick={() => void store.linkThisDevice(name.trim(), refresh)}
+            onClick={() => void store.linkThisDevice(name.trim(), refresh, current)}
           >
             Link this device
           </button>
@@ -157,7 +164,7 @@ function YourDevices({ store }: { store: Store }) {
           className="btn btn-ghost btn-sm"
           disabled={!code.trim()}
           onClick={async () => {
-            if (await importDeviceCode(code)) setCode("");
+            if (await importDeviceCode(code, current) && current()) setCode(value => value === code ? "" : value);
           }}
         >
           Add device
@@ -249,6 +256,7 @@ export function Cluster({ store, s, fleet, requirements = null, desktop = BRIDGE
   const orchard = flag("ORCHARD_UI");
   const viewer = s.signedIn ? s.authSub : null;
   const epoch = groupActivitySessionEpoch();
+  const current = useGroupSession(viewer);
   const [attempt, retry] = useState(0);
   const [listed, setListed] = useState<{ viewer: string | null; epoch: number; groups: typeof raw.groups | null } | null>(null);
   useEffect(() => {
@@ -266,12 +274,12 @@ export function Cluster({ store, s, fleet, requirements = null, desktop = BRIDGE
     : { ...raw, groups: groups ?? [], selectedId: null, peers: [], peersReadAt: undefined, status: null, memberDevices: [] };
 
   useEffect(() => {
-    void loadMyDevices();
+    void loadMyDevices(current);
     void loadMeshStatus();
     // HUP-S8.1 follow-on: share your links with your groups (nothing is sent when you have none or
     // a group already has this exact set).
-    void shareMyDeviceLinks();
-  }, []);
+    void shareMyDeviceLinks(current);
+  }, [viewer]);
 
   // Follow the group open in Groups › Chat, so the four Groups tabs show the same group.
   useEffect(() => {
@@ -298,15 +306,19 @@ export function Cluster({ store, s, fleet, requirements = null, desktop = BRIDGE
         ...tauriFleet,
         linkStatus: async () => linkStatusOf(await bridge.cluster.myDevices()),
         linkThisDevice: (label: string) =>
-          new Promise<void>((resolve) => {
+          new Promise<void>((resolve, reject) => {
             void store.linkThisDevice(deviceNameFrom(label), () => {
-              void loadMyDevices();
-              void shareMyDeviceLinks();
+              if (!current()) {
+                reject(new Error("The device linking session ended."));
+                return;
+              }
+              void loadMyDevices(current);
+              void shareMyDeviceLinks(current);
               resolve();
-            });
+            }, current);
           }),
       },
-    [store, fleet],
+    [store, fleet, current],
   );
 
   const runProbe = useCallback(() => {
@@ -506,8 +518,8 @@ export function Cluster({ store, s, fleet, requirements = null, desktop = BRIDGE
           <summary style={{ fontSize: 12.5, cursor: "pointer", color: "var(--tx-2)" }}>Your devices and pairing</summary>
           <div style={{ display: "flex", flexDirection: "column", gap: 14, paddingTop: 12 }}>
             {/* HUP-S8.2/S8.3 — "Connect my machines": probe, opt-in discovery, link/QR pairing, Tailscale help. */}
-            {showWizard && <FleetWizard api={fleetApi} available={desktop} initialLink={s.pendingPairLink} onInitialLinkTaken={() => store.clearPendingPairLink()} />}
-            <YourDevices store={store} />
+            {showWizard && <FleetWizard key={JSON.stringify(["wizard", viewer, epoch])} api={fleetApi} available={desktop} initialLink={s.pendingPairLink} onInitialLinkTaken={() => store.clearPendingPairLink()} />}
+            <YourDevices key={JSON.stringify(["devices", viewer, epoch])} store={store} />
             <p style={{ fontSize: 10.5, color: "var(--tx-3)", lineHeight: 1.5, margin: 0 }}>
               A Group's cluster is a private peer-to-peer mesh. Only the Group's members may join it; the roster is the admission list, enforced by the cluster daemon. Peers show online as they actually connect.
             </p>
