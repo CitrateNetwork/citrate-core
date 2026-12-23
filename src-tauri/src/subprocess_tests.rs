@@ -572,11 +572,7 @@ fn windows_no_console_child_probe() {
     }
     // SAFETY: GetConsoleWindow has no arguments and only returns the caller's console HWND.
     let console = unsafe { windows_sys::Win32::System::Console::GetConsoleWindow() };
-    assert!(
-        console.is_null(),
-        "the child unexpectedly owns a console window"
-    );
-    println!("console_window=0");
+    println!("console_window={}", (!console.is_null()) as u8);
     println!("stdout-preserved");
     eprintln!("stderr-preserved");
 }
@@ -584,17 +580,64 @@ fn windows_no_console_child_probe() {
 #[cfg(windows)]
 #[test]
 fn windows_no_console_preserves_piped_output() {
-    let mut command = std::process::Command::new(std::env::current_exe().expect("test binary"));
-    command
-        .args([
+    use std::os::windows::process::CommandExt as _;
+
+    let build_command = || {
+        let mut command = std::process::Command::new(std::env::current_exe().expect("test binary"));
+        command
+            .args([
+                "--exact",
+                "subprocess_tests::windows_no_console_child_probe",
+                "--nocapture",
+            ])
+            .env("CITRATE_NO_CONSOLE_PROBE", "1")
+            .env_remove("CITRATE_NO_CONSOLE_HOST")
+            .stdin(std::process::Stdio::null())
+            .stdout(std::process::Stdio::piped())
+            .stderr(std::process::Stdio::piped());
+        command
+    };
+
+    if std::env::var_os("CITRATE_NO_CONSOLE_HOST").as_deref() != Some(std::ffi::OsStr::new("1")) {
+        let mut host = std::process::Command::new(std::env::current_exe().expect("test binary"));
+        host.args([
             "--exact",
-            "subprocess_tests::windows_no_console_child_probe",
+            "subprocess_tests::windows_no_console_preserves_piped_output",
             "--nocapture",
         ])
-        .env("CITRATE_NO_CONSOLE_PROBE", "1")
+        .env("CITRATE_NO_CONSOLE_HOST", "1")
         .stdin(std::process::Stdio::null())
         .stdout(std::process::Stdio::piped())
-        .stderr(std::process::Stdio::piped());
+        .stderr(std::process::Stdio::piped())
+        .creation_flags(0x00000010);
+        let output = host.output().expect("run known-console host");
+        let stdout = String::from_utf8_lossy(&output.stdout);
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert!(output.status.success(), "host failed: {stderr}");
+        assert!(
+            stdout.contains("console-host-complete"),
+            "host stdout: {stdout}"
+        );
+        return;
+    }
+
+    // SAFETY: GetConsoleWindow has no arguments and only returns the caller's console HWND.
+    let console = unsafe { windows_sys::Win32::System::Console::GetConsoleWindow() };
+    assert!(!console.is_null(), "host does not own a console window");
+
+    let baseline_output = build_command().output().expect("run baseline child");
+    let baseline_stdout = String::from_utf8_lossy(&baseline_output.stdout);
+    let baseline_stderr = String::from_utf8_lossy(&baseline_output.stderr);
+    assert!(
+        baseline_output.status.success(),
+        "baseline failed: {baseline_stderr}"
+    );
+    assert!(
+        baseline_stdout.contains("console_window=1"),
+        "baseline stdout: {baseline_stdout}"
+    );
+
+    let mut command = build_command();
     crate::subprocess::no_console_window(&mut command);
     let output = command.output().expect("run real no-console child");
     let stdout = String::from_utf8_lossy(&output.stdout);
@@ -603,4 +646,5 @@ fn windows_no_console_preserves_piped_output() {
     assert!(stdout.contains("console_window=0"), "stdout: {stdout}");
     assert!(stdout.contains("stdout-preserved"), "stdout: {stdout}");
     assert!(stderr.contains("stderr-preserved"), "stderr: {stderr}");
+    println!("console-host-complete");
 }

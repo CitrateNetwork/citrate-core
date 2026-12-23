@@ -53,7 +53,7 @@ messages, grant and level changes.
 | WP-064-9 | Version 0.6.4 and the notes draft (lands last) | this PR | draft |
 | WP-064-10 | Windows update in place from a running 0.6.3: the installer also stops the llama-server CPU tiers running from `llama\` (rc.1 release-windows 50509669040 failed both update jobs) | core PR from lane WIN-STOP-064 | open |
 | WP-064-11 | Member token made and kept current automatically (MEMBER-TOKEN-064, owner 2026-12-20 KYC optional): `membership_auto_step` registers, proves on device and has identity's attestor relay the mint (citrate-identity #127, citrate-bundler #41); monthly re-proof scheduler (R9; the chain size rule blocks the relayed re-proof until a chain release) | this PR | open |
-| WP-064-12 | Windows child processes stay in the background: one shared `CREATE_NO_WINDOW` policy covers the nine remaining direct app launch points without changing their arguments, environment, streams or lifecycle | core #1981 | open; local Windows evidence green |
+| WP-064-12 | Windows child processes stay in the background: one shared `CREATE_NO_WINDOW` policy covers the nine remaining direct app launch points without changing their arguments, environment, streams or lifecycle | core #1981 | open; did not ship in 0.6.4; release-unassigned |
 
 ## Method
 
@@ -96,3 +96,5 @@ GUI `src/` or in `src-tauri/src` outside tests. HIC names only.
 - 2026-12-20: lead decision adds WP-064-12 to 0.6.4: keep the nine remaining direct Windows child
   launches headless. The bounded local patch and native acceptance evidence are tracked on private
   Project #12; public issue disclosure is intentionally not required before the fix lands.
+- 2026-12-23: correction: the 2026-12-20 entry recorded the intention at that time; WP-064-12 did
+  not ship in 0.6.4. Sprint 067 covers only FIX-067, and core #1981 remains release-unassigned.
