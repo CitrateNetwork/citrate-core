@@ -80,6 +80,11 @@ afterEach(async () => {
 });
 
 describe("Groups › Cluster board (StateMatrix: Cluster)", () => {
+  beforeEach(() => {
+    const original = flags.flag;
+    vi.spyOn(flags, "flag").mockImplementation(id => id === "ORCHARD_UI" ? false : original(id));
+  });
+
   it("follows the group open in Groups and titles it", async () => {
     stubBridge([], MESH_ON);
     await mount(fleet());
@@ -230,6 +235,28 @@ describe("Orchard private mesh projection", () => {
   beforeEach(() => {
     const original = flags.flag;
     vi.spyOn(flags, "flag").mockImplementation(id => id === "ORCHARD_UI" || original(id));
+  });
+
+  it("only shows an empty roster after a successful read", async () => {
+    stubBridge([], MESH_ON);
+    await mount(fleet());
+    const panel = byTest("orchard-connections")!;
+    expect(panel.textContent).toContain("No other peers on this group’s roster.");
+    expect(panel.querySelector("svg[role=img]")?.getAttribute("aria-label")).toBe("Cluster map: 1 device, this machine, no peers yet.");
+  });
+
+  it.each(["loading", "failure"])("keeps an unavailable roster distinct from zero during %s", async phase => {
+    stubBridge([], MESH_ON);
+    const status = vi.spyOn(bridge.cluster, "status");
+    if (phase === "loading") status.mockReturnValue(new Promise(() => {}));
+    else status.mockRejectedValue(new Error("cluster daemon not running"));
+    await mount(fleet());
+    const panel = byTest("orchard-connections")!;
+    expect(panel.querySelector("[role=status]")?.textContent).toContain(phase === "loading" ? "Reading the cluster" : "cluster daemon not running");
+    expect(panel.querySelector("svg[role=img]")).toBeNull();
+    expect(panel.textContent).not.toContain("No other peers");
+    expect(panel.textContent).not.toContain("peers connected");
+    expect(byTest("cap-not-reported")?.textContent).toContain("other machines unknown");
   });
 
   it("distinguishes devices from members, filters by connection and opens the device inspector", async () => {

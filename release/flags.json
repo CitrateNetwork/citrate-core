@@ -100,7 +100,7 @@
       "id": "ORCHARD_UI",
       "lane": "L3",
       "where": "release/flags.json",
-      "default": false,
+      "default": true,
       "signoff": "none"
     }
   ]

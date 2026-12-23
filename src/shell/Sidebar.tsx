@@ -84,7 +84,7 @@ export function Sidebar({ store, s }: { store: Store; s: AppState }) {
       style={{ background: "var(--deep-evergreen)", color: "#cde7d6", display: "flex", flexDirection: "column", padding: collapsed ? "18px 8px 12px" : "18px 12px 12px", minHeight: 0, minWidth: 0, overflow: "hidden" }}
     >
       <div style={{ display: "flex", alignItems: "center", gap: 10, padding: collapsed ? "2px 0 20px" : "2px 8px 20px", flexDirection: collapsed ? "column" : "row" }}>
-        {orchard && <span className="orchard-logo"><img src={mark} alt="Citrate" width={26} />{!collapsed && <span>Citrate <b>Core</b></span>}</span>}
+        {orchard && <span className="orchard-logo"><img src={mark} alt={collapsed ? "Citrate Core" : ""} width={26} />{!collapsed && <span>Citrate <b>Core</b></span>}</span>}
         {!orchard && !collapsed && <img src={marqueeWhite} alt="Citrate" style={{ height: 24 }} />}
         {!orchard && !collapsed && (
           <span className="mono" style={{ marginLeft: "auto", fontSize: 9, letterSpacing: ".1em", color: "rgba(205,231,214,.45)" }}>
@@ -185,6 +185,7 @@ export function Sidebar({ store, s }: { store: Store; s: AppState }) {
       <div style={{ borderTop: "1px solid rgba(205,231,214,.12)", padding: collapsed ? "12px 0 4px" : "12px 8px 4px", display: "flex", flexDirection: "column", gap: 10, alignItems: collapsed ? "center" : undefined }}>
         <div style={{ display: "flex", alignItems: "center", gap: 8 }} title={collapsed ? sideNodeText : undefined}>
           <span style={{ width: 7, height: 7, borderRadius: 999, background: sideDotColor, animation: sideDotAnim, flexShrink: 0 }}></span>
+          {orchard && collapsed && <span className="sr-only">{sideNodeText}</span>}
           {!collapsed && <span className="mono tabular" title={s.node === "syncing" ? SYNC_SOURCE : undefined} style={{ fontSize: 10.5, letterSpacing: ".06em", color: "rgba(205,231,214,.75)" }}>
             {sideNodeText}
           </span>}

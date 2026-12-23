@@ -45,6 +45,14 @@ afterEach(() => {
 });
 
 describe("Orchard setup", () => {
+  it("starts the production build on the Orchard welcome screen without a flag override", () => {
+    expect(flags.flag("ORCHARD_UI")).toBe(true);
+    const { host, actions } = screen({ stage: "s0" });
+    expect(host.querySelector(".oset-entry h1")?.textContent).toBe("Welcome to Citrate Core");
+    expect(actions.onJoin).not.toHaveBeenCalled();
+    expect(actions.onExplore).not.toHaveBeenCalled();
+  });
+
   it.each([false, true])("keeps the actual welcome action and reviewed free-node disclosure, enabled=%s", async (enabled) => {
     reviewMode(enabled);
     const { host, actions } = screen({ stage: "s0" });

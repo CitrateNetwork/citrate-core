@@ -418,7 +418,7 @@ fn the_initial_rows_are_the_spec_rows() {
                 "ORCHARD_UI",
                 "L3",
                 flags::TABLE_PATH,
-                false,
+                true,
                 Signoff::NotNeeded,
                 None
             ),

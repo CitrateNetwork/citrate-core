@@ -1356,7 +1356,7 @@ l0-wp06p src/shell/agentApprovalButtons.test.tsx
 l0-wp06p src/shell/approvalCards.render.test.tsx
 l0-wp06p src/a11y/approvalDialogs.a11y.test.tsx
 
-# PR 2015: opt-in desktop theme, navigation, profile, training status, tests and local artwork.
+# PR 2015: Orchard desktop theme, navigation, profile, training status, tests and local artwork.
 pr-2015 public/orchard/fruit/apple.svg
 pr-2015 public/orchard/fruit/blueberry.svg
 pr-2015 public/orchard/fruit/cherry.svg
@@ -1384,6 +1384,7 @@ pr-2015 public/orchard/scenes/6.svg
 pr-2015 release/flags.json
 pr-2015 src-tauri/src/flags_tests.rs
 pr-2015 src/App.tsx
+pr-2015 src/a11y/popouts.a11y.test.tsx
 pr-2015 src/agent/AgentIdentityChip.tsx
 pr-2015 src/components/OrchardPicture.test.tsx
 pr-2015 src/components/OrchardPicture.tsx
@@ -1399,6 +1400,7 @@ pr-2015 src/fl/Payouts.tsx
 pr-2015 src/fl/RoundsRoute.tsx
 pr-2015 src/fl/TrainingFlow.tsx
 pr-2015 src/fl/WorkSettings.tsx
+pr-2015 src/fl/groupRoundCardsFlagOff.test.tsx
 pr-2015 src/fl/together/TrainTogetherView.tsx
 pr-2015 src/fl/together/roundsRootTrainTogether.test.tsx
 pr-2015 src/fl/trainingFlow.css
@@ -1419,11 +1421,13 @@ pr-2015 src/setup/firstRun/HicStep.tsx
 pr-2015 src/shell/AccountMenu.tsx
 pr-2015 src/shell/AuthGate.tsx
 pr-2015 src/shell/PlaceView.tsx
+pr-2015 src/shell/ShellHeader.test.tsx
 pr-2015 src/shell/ShellHeader.tsx
 pr-2015 src/shell/Sidebar.tsx
 pr-2015 src/shell/flags.gen.ts
 pr-2015 src/shell/orchardPreferences.ts
 pr-2015 src/shell/persistScope.test.ts
+pr-2015 src/shell/placeView.render.test.tsx
 pr-2015 src/shell/routes/l1.tsx
 pr-2015 src/shell/routes/l3.test.tsx
 pr-2015 src/shell/routes/l3.tsx
@@ -1431,6 +1435,7 @@ pr-2015 src/shell/routes/registry.ts
 pr-2015 src/shell/session/sensitiveData.ts
 pr-2015 src/shell/slices/cluster.ts
 pr-2015 src/shell/slices/clusterReading.test.ts
+pr-2015 src/shell/syncProgress.tripwire.test.tsx
 pr-2015 src/styles/orchard.css
 pr-2015 src/styles/orchardOnboarding.css
 pr-2015 src/surfaces/Agent.tsx

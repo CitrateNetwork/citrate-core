@@ -32,6 +32,7 @@ beforeEach(() => {
 });
 afterEach(() => {
   cleanupMounted();
+  vi.restoreAllMocks();
   document.body.innerHTML = "";
 });
 
@@ -44,19 +45,23 @@ async function load() {
 }
 
 describe("ShellHeader", () => {
-  it("renders_nothing_without_cards", async () => {
-    // The setup pill renders nothing while no card is registered. 0.6.4: the header row's children
-    // are the inbox bell (L3-WP15b) and the account menu (L3-WP10 made the menu permanent); the
-    // Full autonomy banner renders nothing while it is off, and the sync chip is in the menu.
+  async function verifyEmptySetup(orchard: boolean) {
+    const flags = await import("./flags");
+    const original = flags.flag;
+    if (!orchard) vi.spyOn(flags, "flag").mockImplementation(id => id === "ORCHARD_UI" ? false : original(id));
     const { ShellHeader } = await load();
-    const m = mount(<ShellHeader store={store} s={s} />);
+    const m = mount(<ShellHeader store={store} s={{ ...s, route: "groups/chat" }} />);
     const header = m.host.querySelector("header");
-    expect(header?.children.length).toBe(2);
+    expect(header?.children.length).toBe(orchard ? 3 : 2);
+    expect(header?.querySelector(".orchard-location")?.textContent).toBe(orchard ? "Groups" : undefined);
     expect(header?.querySelector('button[aria-label^="Node: "]')).toBeNull();
     openAccount(m.host);
     expect(header?.querySelector('button[aria-label^="Node: "]')).not.toBeNull();
     expect(m.host.textContent).not.toMatch(/Setup \d/);
-  });
+  }
+
+  it("renders_nothing_without_cards", () => verifyEmptySetup(false));
+  it("adds the current place while keeping setup hidden without cards", () => verifyEmptySetup(true));
 
   it("header_row_keeps_only_the_bell_and_the_account_menu", async () => {
     const { ShellHeader, registerSetupCard, card } = await load();

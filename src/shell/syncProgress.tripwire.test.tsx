@@ -90,16 +90,24 @@ function syncing(over: Partial<AppState> = {}): AppState {
   return { ...s, signedIn: true, alfMember: true, node: "syncing", height: 100_000, peers: 3, ...over };
 }
 
+// Encoded SVG URLs contain percent escapes. Inspect the text and accessible labels people read.
+function sidebarText(s: AppState): string {
+  const root = document.createElement("div");
+  root.innerHTML = renderToStaticMarkup(<Sidebar store={sidebarStore} s={s} />);
+  return [root.textContent, ...Array.from(root.querySelectorAll("[aria-label],[title]"),
+    el => [el.getAttribute("aria-label"), el.getAttribute("title")].join(" "))].join(" ");
+}
+
 describe("surfaces show the sync line, never N%", () => {
   it("sidebar: the measured line while syncing", () => {
-    const html = renderToStaticMarkup(<Sidebar store={sidebarStore} s={syncing({ syncPct: 89, syncProgress: catchingUp })} />);
+    const html = sidebarText(syncing({ syncPct: 89, syncProgress: catchingUp }));
     expect(html).toContain("Syncing · 12,340 blocks behind · catching up ~41 blocks/s · about 5 min");
     expect(html).not.toContain("89%");
   });
 
   it("sidebar: unknown head shows no %, rate or ETA (node.rs's -1 is not shown)", () => {
     for (const syncPct of [-1, 0, 42]) {
-      const html = renderToStaticMarkup(<Sidebar store={sidebarStore} s={syncing({ syncPct, syncProgress: headUnknown })} />);
+      const html = sidebarText(syncing({ syncPct, syncProgress: headUnknown }));
       expect(html).toContain("Sync unknown · network head unavailable");
       expect(html).not.toContain(syncPct + "%");
       expect(html).not.toMatch(/blocks\/s|about \d/);
@@ -107,7 +115,7 @@ describe("surfaces show the sync line, never N%", () => {
   });
 
   it("sidebar: before the first poll there is no number at all", () => {
-    const html = renderToStaticMarkup(<Sidebar store={sidebarStore} s={syncing({ syncPct: 42, syncProgress: null })} />);
+    const html = sidebarText(syncing({ syncPct: 42, syncProgress: null }));
     expect(html).toContain("Sync unknown · not read yet");
     expect(html).not.toContain("42%");
   });
