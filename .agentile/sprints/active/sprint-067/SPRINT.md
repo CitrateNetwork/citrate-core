@@ -21,8 +21,9 @@ Owner decision: the minimal Rust fix and a forced 0.6.7 hotfix.
 
 ## Work packages
 
-- **WP-067-1** (L0-WP38, FIX-067-ARMLOOP), branch feat/v60-l0-wp38-armloop-hold, PR to come:
-  armed-boot hold (mining_gate::ArmGuard, at most 20 min per node run until seen caught up),
+- **WP-067-1** (L0-WP38, FIX-067-ARMLOOP), #2012 merged 7bf111d8 (chain-touch exception #2013, f878d381):
+  armed-boot hold (mining_gate::ArmGuard, at most 20 min from the first hold after an arm, until seen caught up;
+  one in-flight respawn path, so a member stop during a respawn wins),
   re-arm backoff in NodeManager (10 min, doubling to 4 h, reset after 30 min armed and caught up;
   app watchdog and service tick), node stop grace 30 s / join 45 s on macOS and Linux (Windows still stops at once); tests.
 - **WP-067-2** (AR-L0-WP24p, VERSION-067), branch feat/v60-l0-wp24p-version-067: version 0.6.7 in
