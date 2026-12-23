@@ -593,3 +593,117 @@ fn tok1b_gate_with_an_unreadable_registry_holds_as_unread() {
     assert_eq!(ev.tok1b_enrollment, None);
     assert_eq!(evaluate(&ev), Err(MiningHold::ProducerUnread));
 }
+
+// ---------------------------------------------------------------------------
+// 0.6.7: the arm guard (armed-boot hold, re-arm backoff). Pure, on a set clock.
+// ---------------------------------------------------------------------------
+
+const MIN_MS: u64 = 60_000;
+
+#[test]
+fn arm_guard_holds_a_new_incarnation_through_rpc_down_and_behind_only() {
+    let mut g = ArmGuard::default();
+    g.on_armed();
+    let run = Some((2, 1));
+    let behind = Err(MiningHold::Behind { local: 1, tip: 200 });
+    assert_eq!(g.armed_verdict(&Err(MiningHold::NodeRpcDown), run, 0), ArmedStep::BootHold);
+    assert_eq!(g.armed_verdict(&behind, run, MIN_MS), ArmedStep::BootHold);
+    // Holds that say nothing about booting disarm at once.
+    for hold in [
+        MiningHold::NetworkStalled { age_secs: 90 },
+        MiningHold::NetworkUnreachable,
+        MiningHold::OnAnotherBranch { height: 5 },
+        MiningHold::NotAProducer,
+    ] {
+        let mut g = ArmGuard::default();
+        g.on_armed();
+        assert_eq!(g.armed_verdict(&Err(hold.clone()), run, 0), ArmedStep::Disarm, "{hold:?}");
+    }
+}
+
+#[test]
+fn arm_guard_disarms_once_the_incarnation_was_seen_caught_up() {
+    let mut g = ArmGuard::default();
+    g.on_armed();
+    let run = Some((2, 1));
+    assert_eq!(g.armed_verdict(&Ok(()), run, 0), ArmedStep::Keep);
+    assert_eq!(g.armed_verdict(&Err(MiningHold::NodeRpcDown), run, MIN_MS), ArmedStep::Disarm);
+    // A supervised restart (a new incarnation) boots again and is held again.
+    let mut g = ArmGuard::default();
+    g.on_armed();
+    assert_eq!(g.armed_verdict(&Ok(()), run, 0), ArmedStep::Keep);
+    assert_eq!(
+        g.armed_verdict(&Err(MiningHold::NodeRpcDown), Some((2, 2)), MIN_MS),
+        ArmedStep::BootHold
+    );
+    // No run to read after one was seen caught up: as before (disarm).
+    assert_eq!(g.armed_verdict(&Err(MiningHold::NodeRpcDown), None, MIN_MS), ArmedStep::Disarm);
+    // A hold the gate reaches only past its caught-up check counts as caught up, and disarms.
+    let mut g = ArmGuard::default();
+    g.on_armed();
+    assert_eq!(
+        g.armed_verdict(&Err(MiningHold::TooFewPeers { peers: 1 }), run, 0),
+        ArmedStep::Disarm
+    );
+}
+
+#[test]
+fn arm_guard_boot_hold_is_bounded_across_restarts() {
+    let mut g = ArmGuard::default();
+    g.on_armed();
+    let limit = ARMED_BOOT_HOLD_MAX.as_millis() as u64;
+    let down = Err(MiningHold::NodeRpcDown);
+    assert_eq!(g.armed_verdict(&down, Some((2, 1)), 0), ArmedStep::BootHold);
+    assert_eq!(g.armed_verdict(&down, Some((2, 1)), limit - 1), ArmedStep::BootHold);
+    assert_eq!(g.armed_verdict(&down, Some((2, 1)), limit), ArmedStep::Disarm);
+    // A crash-looping armed node (a new incarnation each time) is not held past the limit.
+    let mut g = ArmGuard::default();
+    g.on_armed();
+    assert_eq!(g.armed_verdict(&down, Some((2, 1)), 0), ArmedStep::BootHold);
+    assert_eq!(g.armed_verdict(&down, Some((2, 2)), limit / 2), ArmedStep::BootHold);
+    assert_eq!(g.armed_verdict(&down, Some((2, 3)), limit), ArmedStep::Disarm);
+    // Seen caught up, then restarted: the new incarnation gets a fresh hold.
+    let mut g = ArmGuard::default();
+    g.on_armed();
+    assert_eq!(g.armed_verdict(&down, Some((2, 1)), 0), ArmedStep::BootHold);
+    assert_eq!(g.armed_verdict(&Ok(()), Some((2, 1)), limit - 1), ArmedStep::Keep);
+    assert_eq!(g.armed_verdict(&down, Some((2, 2)), limit), ArmedStep::BootHold);
+    assert_eq!(g.armed_verdict(&down, Some((2, 2)), 2 * limit - 1), ArmedStep::BootHold);
+    assert_eq!(g.armed_verdict(&down, Some((2, 2)), 2 * limit), ArmedStep::Disarm);
+}
+
+#[test]
+fn arm_guard_rearm_wait_doubles_to_its_cap_and_resets_after_sustained_operation() {
+    let mut g = ArmGuard::default();
+    assert_eq!(g.rearm_wait_secs(0), None, "a fresh guard never refuses");
+    let mut gaps = Vec::new();
+    let mut now = 0;
+    for _ in 0..7 {
+        g.on_gate_disarm(now);
+        let wait = g.rearm_wait_secs(now).unwrap();
+        gaps.push(wait / 60);
+        now += wait * 1000;
+        assert_eq!(g.rearm_wait_secs(now), None);
+    }
+    assert_eq!(gaps, vec![10, 20, 40, 80, 160, 240, 240]);
+    // Armed and caught up for REARM_RESET_AFTER: the next disarm waits 10 minutes again.
+    g.on_armed();
+    assert_eq!(g.armed_verdict(&Ok(()), Some((9, 1)), now), ArmedStep::Keep);
+    now += REARM_RESET_AFTER.as_millis() as u64;
+    assert_eq!(g.armed_verdict(&Ok(()), Some((9, 1)), now), ArmedStep::Keep);
+    g.on_gate_disarm(now);
+    assert_eq!(g.rearm_wait_secs(now), Some(600));
+    // Shorter than that does not reset the streak.
+    g.on_armed();
+    now += 600_000;
+    assert_eq!(g.armed_verdict(&Ok(()), Some((10, 1)), now), ArmedStep::Keep);
+    g.on_gate_disarm(now + 29 * MIN_MS);
+    assert_eq!(g.rearm_wait_secs(now + 29 * MIN_MS), Some(1200));
+}
+
+#[test]
+fn the_rearm_hold_names_the_minutes_left() {
+    let s = MiningHold::RearmBackoff { secs: 61 }.to_string();
+    assert!(s.starts_with("Block production is off for about 2 more minute(s)"), "{s}");
+    assert!(MiningHold::RearmBackoff { secs: 1 }.to_string().contains("about 1 more"));
+}
