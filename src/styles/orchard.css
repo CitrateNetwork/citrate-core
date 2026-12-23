@@ -120,3 +120,9 @@
 [data-orchard] #app-sidebar-nav .orchard-shortcuts { border-top: 1px solid var(--line-1); margin-top: 10px; padding-top: 10px; }
 [data-orchard] #app-sidebar-nav .orchard-shortcuts a { display: flex; align-items: center; gap: 12px; padding: 8px 12px; text-decoration: none; }
 [data-orchard] #app-sidebar[data-collapsed="true"] .orchard-shortcuts a { justify-content: center; padding-inline: 0; }
+/* The control level and unreadable state must stay legible in Chat options. */
+[data-orchard] [data-testid="chat-hic-slot"] { min-width: 0; }
+[data-orchard] [data-testid="hic-chat-control"] {
+  max-width: 100% !important; white-space: normal !important; overflow-wrap: anywhere;
+  text-align: left; line-height: 1.4; padding: 6px 10px !important; border-radius: 10px !important;
+}
