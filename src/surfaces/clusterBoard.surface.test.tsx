@@ -12,7 +12,8 @@ import { clusterSlice } from "../shell/slices/cluster";
 import { groupsSlice } from "../shell/slices/groups";
 import { sampleReport } from "../shell/slices/tierTestReport";
 import type { Store } from "../shell/store";
-import type { ClusterPeer, Group, MeshStatus } from "../bridge/domains";
+import type { ClusterPeer, Group, GroupMember, MeshStatus } from "../bridge/domains";
+import { invalidateGroupActivitySession } from "./groups/groupActivity";
 import type { FleetApi, FleetDevice } from "../bridge/tauri/fleet";
 import { NO_ROUNDS_REASON, GIB } from "./clusterBoard";
 import shippedBook from "../../src-tauri/addresses/40204.json";
@@ -20,7 +21,8 @@ import r1007Book from "../fl/fixtures/r1007-book.json";
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 
-const GROUP: Group = { id: "g-ol", name: "Orchard Lab", owner: "0x1", kind: "forum", members: [] };
+// Native groups_list only returns an ID and a name. Labels come from groups_roster.
+const GROUP: Group = { id: "g-ol", name: "Orchard Lab", owner: "", kind: "channel", members: [] };
 const MESH_ON: MeshStatus = { on: true, source: "default", signedOff: true, note: "On after sign-off." };
 const MESH_OFF: MeshStatus = { on: false, source: "off", signedOff: true, note: "Off on this machine." };
 const UNSIGNED: MeshStatus = { on: false, source: "off", signedOff: false, note: "Waiting for sign-off." };
@@ -45,6 +47,7 @@ function fleet(over: Partial<FleetApi> = {}): FleetApi {
 
 function stubBridge(peers: ClusterPeer[], mesh: MeshStatus) {
   vi.spyOn(bridge.groups, "list").mockResolvedValue([GROUP]);
+  vi.spyOn(bridge.groups, "roster").mockResolvedValue([]);
   vi.spyOn(bridge.groups, "messages").mockResolvedValue([]);
   vi.spyOn(bridge.cluster, "status").mockResolvedValue({ groupId: GROUP.id, online: peers.filter((p) => p.online).length, total: peers.length, sharedFiles: [] });
   vi.spyOn(bridge.cluster, "peers").mockResolvedValue(peers);
@@ -54,9 +57,10 @@ function stubBridge(peers: ClusterPeer[], mesh: MeshStatus) {
   vi.spyOn(bridge.cluster, "deviceLinksShareOffer").mockResolvedValue(null);
 }
 
-async function mount(api: FleetApi, desktop = true) {
+async function mount(api: FleetApi, desktop = true, viewer: string | null = null) {
   const store = { toast: () => {}, linkThisDevice: vi.fn(), clearPendingPairLink: vi.fn() } as unknown as Store;
-  await act(async () => root.render(<Cluster store={store} s={freshState("p1")} fleet={api} desktop={desktop} />));
+  const s = { ...freshState("p1"), signedIn: !!viewer, authSub: viewer };
+  await act(async () => root.render(<Cluster store={store} s={s} fleet={api} desktop={desktop} />));
   // Let the loads settle.
   for (let i = 0; i < 4; i++) await act(async () => new Promise((r) => setTimeout(r, 0)));
 }
@@ -265,11 +269,19 @@ describe("Orchard private mesh projection", () => {
       { address: "0x22", member: "A1", online: true, link: "relayed" },
       { address: "0x33", online: false },
     ], MESH_ON);
-    vi.mocked(bridge.groups.list).mockResolvedValue([{ ...GROUP, members: [{ address: "0xa1", role: "member", name: "Mila" }] }]);
-    await mount(fleet());
+    vi.mocked(bridge.groups.roster).mockResolvedValue([
+      { address: "0xa1", role: "member", name: "Ava", nick: "Mila", nickBy: "0xF2" },
+      { address: "f2", role: "owner" },
+      { address: "33", role: "member", name: "Kai", nick: "Invalid", nickBy: "0xa1" },
+    ]);
+    await mount(fleet(), true, "viewer-a");
+    expect(bridge.groups.roster).toHaveBeenCalledWith(GROUP.id);
     const panel = byTest("orchard-connections")!;
     expect(panel.textContent).toContain("2 of 3 peers connected · 1 member address online");
-    expect(panel.textContent).toContain("Mila");
+    expect(panel.textContent?.match(/Mila/g)).toHaveLength(2);
+    expect(panel.textContent).toContain("Nickname set by f2");
+    expect(panel.textContent).toContain("Kai");
+    expect(panel.textContent).not.toContain("Invalid");
     expect(panel.textContent).toContain("online · through a relay");
     expect(panel.textContent).toContain("authorized · offline");
     const connected = panel.querySelector<HTMLInputElement>("input")!;
@@ -283,6 +295,60 @@ describe("Orchard private mesh projection", () => {
     await act(async () => panel.querySelector("summary")!.click());
     expect(panel.hasAttribute("open")).toBe(false);
   });
+
+  it.each(["signed out", "browser", "unlisted", "unknown"])("skips the name lookup when %s", async condition => {
+    stubBridge([{ address: "0x11", member: "0xa1", online: true }], MESH_ON);
+    if (condition === "unlisted") vi.mocked(bridge.groups.list).mockResolvedValue([]);
+    if (condition === "unknown") vi.mocked(bridge.cluster.peers).mockRejectedValue(new Error("offline"));
+    await mount(fleet(), condition !== "browser", condition === "signed out" ? null : "viewer-a");
+    expect(bridge.groups.roster).not.toHaveBeenCalled();
+  });
+
+  it("falls back to the member address when a new roster read fails", async () => {
+    stubBridge([{ address: "0x11", member: "0xa1", online: true }], MESH_ON);
+    vi.mocked(bridge.groups.roster)
+      .mockResolvedValueOnce([{ address: "a1", role: "member", name: "Mila" }])
+      .mockRejectedValueOnce(new Error("roster unavailable"));
+    await mount(fleet(), true, "viewer-a");
+    const label = () => host.querySelector('[aria-label="Group devices"] button strong')?.textContent;
+    expect(label()).toBe("Mila");
+    await act(async () => button("Refresh connections")!.click());
+    expect(bridge.groups.roster).toHaveBeenCalledTimes(2);
+    expect(label()).toBe("0xa1");
+    expect(byTest("orchard-connections")?.textContent).toContain("1 of 1 peers connected");
+  });
+
+  it.each(["refresh", "group", "account", "sign-out", "invalidation", "expiry", "unmount"])(
+    "ignores a late roster after %s", async change => {
+      stubBridge([{ address: "0x11", member: "0xa1", online: true }], MESH_ON);
+      const other = { ...GROUP, id: "other", name: "Other Lab" };
+      vi.mocked(bridge.groups.list).mockResolvedValue([GROUP, other]);
+      vi.mocked(bridge.cluster.status).mockImplementation(async groupId => ({ groupId, total: 1, online: 1, sharedFiles: [] }));
+      let finish!: (rows: GroupMember[]) => void;
+      vi.mocked(bridge.groups.roster)
+        .mockReturnValueOnce(new Promise<GroupMember[]>(resolve => { finish = resolve; }))
+        .mockResolvedValue([{ address: "a1", role: "member", name: "New name" }]);
+      await mount(fleet(), true, "viewer-a");
+      expect(bridge.groups.roster).toHaveBeenCalledTimes(1);
+      if (change === "account" || change === "sign-out") await mount(fleet(), true, change === "account" ? "viewer-b" : null);
+      if (change === "refresh") await act(async () => button("Refresh connections")!.click());
+      if (change === "group") {
+        const picker = host.querySelector<HTMLSelectElement>('select[aria-label="Group"]')!;
+        await act(async () => {
+          picker.value = other.id;
+          picker.dispatchEvent(new Event("change", { bubbles: true }));
+        });
+        expect(bridge.groups.roster).toHaveBeenLastCalledWith(other.id);
+      }
+      if (change === "invalidation") invalidateGroupActivitySession();
+      if (change === "expiry") await act(async () => clusterSlice.set({ peersReadAt: Date.now() - 61_000 }));
+      if (change === "unmount") await act(async () => root.render(null));
+      await act(async () => finish([{ address: "a1", role: "member", name: "Previous name" }]));
+      expect(text()).not.toContain("Previous name");
+      if (["refresh", "group", "account"].includes(change)) expect(text()).toContain("New name");
+      else expect(bridge.groups.roster).toHaveBeenCalledTimes(1);
+    },
+  );
 
   it("removes online claims, old edges and the timestamp when the next refresh fails", async () => {
     stubBridge([{ address: "0x11", online: true, link: "direct" }], MESH_ON);

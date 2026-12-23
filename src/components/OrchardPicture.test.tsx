@@ -166,6 +166,10 @@ describe("local picture preferences", () => {
     await selectFile(input, new TextEncoder().encode("<svg/>"));
     await selectFile(input, pngBytes, "image/svg+xml");
     await selectFile(input, new Uint8Array(MAX_AVATAR_BYTES + 1));
+    const tooWide = pngBytes.slice();
+    new DataView(tooWide.buffer).setUint32(16, 4097);
+    await selectFile(input, tooWide);
+    expect(checkedRaster("data:image/png;base64," + btoa(String.fromCharCode(...tooWide)))).toBeNull();
     expect(decode).not.toHaveBeenCalled();
     decode.mockResolvedValueOnce({ width: 4097, height: 2, close: vi.fn() });
     await selectFile(input);

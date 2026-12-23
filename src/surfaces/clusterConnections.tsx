@@ -1,9 +1,14 @@
 // WP 068-4. The daemon's cluster_status / cluster_peers identify connected devices.
 // A selected group's roster may supply display names. Never infer a link from fleet
 // pairings, or training participation, membership claims or custody from a connection.
-import { useEffect, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
+import { bridge } from "../bridge";
+import type { GroupMember } from "../bridge/domains";
 import type { ClusterState } from "../shell/slices/cluster";
-import { loadMeshStatus, reloadCluster } from "../shell/slices/cluster";
+import { clusterSlice, loadMeshStatus, reloadCluster } from "../shell/slices/cluster";
+import { groupActivitySessionEpoch } from "./groups/groupActivity";
+import { cleanName } from "./groups/groupNames";
+import { canNick } from "./groups/memberRoles";
 import { FRESH_MS } from "./node/nodeWords";
 import { peersRead, type PeersRead } from "./clusterBoard";
 import { ClusterMap, THIS_MACHINE } from "./ClusterMap";
@@ -44,16 +49,44 @@ interface Props {
   st: ClusterState;
   read: PeersRead;
   desktop: boolean;
+  viewer: string | null;
   selected: string;
   select: (id: string) => void;
   labels: ReadonlyMap<string, string>;
   pairedCount: number | null;
 }
 
-export function ClusterConnections({ st, read, desktop, selected, select, labels, pairedCount }: Props) {
+// groups_list contains only IDs and titles. groups_roster supplies the daemon's
+// signed labels. Never reuse labels across accounts or even two reads of one group.
+function useConnectionRoster(st: ClusterState, read: PeersRead, desktop: boolean, viewer: string | null) {
+  const { selectedId, peers, peersReadAt, status, groups } = st;
+  const groupId = desktop && viewer && read.kind === "read" && peers.length ? selectedId : null;
+  const epoch = groupActivitySessionEpoch();
+  const scope = useMemo(() => groupId ? { groupId, viewer, epoch, peers, peersReadAt, status, groups } : null,
+    [groupId, viewer, epoch, peers, peersReadAt, status, groups]);
+  const [result, setResult] = useState<{ scope: NonNullable<typeof scope>; members: Map<string, GroupMember> } | null>(null);
+  useEffect(() => {
+    setResult(null);
+    if (!scope) return;
+    let active = true;
+    const current = () => {
+      const now = clusterSlice.get();
+      return active && groupActivitySessionEpoch() === scope.epoch && now.selectedId === scope.groupId
+        && now.groups === scope.groups && now.status === scope.status && now.peers === scope.peers
+        && now.peersReadAt === scope.peersReadAt && clusterReading(now, desktop, Date.now()).kind === "read";
+    };
+    if (!current()) return;
+    void bridge.groups.roster(scope.groupId).then(rows => {
+      if (current()) setResult({ scope, members: new Map(rows.map(m => [norm(m.address), m])) });
+    }).catch(() => { /* Optional names unavailable. The peer addresses still identify the devices. */ });
+    return () => { active = false; };
+  }, [scope, desktop]);
+  return result && result.scope === scope ? result.members : null;
+}
+
+export function ClusterConnections({ st, read, desktop, viewer, selected, select, labels, pairedCount }: Props) {
   const [connectedOnly, setConnectedOnly] = useState(false);
-  const members = st.groups.find(g => g.id === st.selectedId)?.members ?? [];
-  const byAddress = new Map(members.map(m => [norm(m.address), m]));
+  const byAddress = useConnectionRoster(st, read, desktop, viewer);
   const connected = st.mesh?.on === true;
   const known = read.kind === "read";
   const peers = known ? st.peers : [];
@@ -90,13 +123,16 @@ export function ClusterConnections({ st, read, desktop, selected, select, labels
               {!shown.length && <p>{peers.length ? "No connected peers in this snapshot." : "No other peers on this group’s roster."}</p>}
               {shown.map(p => {
                 const address = p.member || p.address;
-                const member = byAddress.get(norm(address));
-                const name = member?.nick || member?.name;
+                const member = byAddress?.get(norm(address));
+                const issuer = member?.nickBy ? byAddress?.get(norm(member.nickBy)) : undefined;
+                const nick = issuer && issuer !== member && canNick(issuer.role, member?.role) ? cleanName(member?.nick) : null;
+                const name = nick || cleanName(member?.name);
                 return (
                   <button type="button" key={p.address} aria-pressed={selected === p.address} onClick={() => select(p.address)}>
                     <span className="oc-dot" data-up={connected && p.online} aria-hidden="true" />
                     <span>
                       <strong><bdi>{name || labels.get(p.address) || short(address)}</bdi></strong>
+                      {nick && issuer && <span>Nickname set by <bdi title={issuer.address}>{short(issuer.address)}</bdi></span>}
                       <span>{connected ? peerStateLabel(p) : "mesh off"}</span>
                       <span>Member <bdi title={address}>{selected === p.address ? address : short(address)}</bdi></span>
                       {p.member && <span>Device <bdi title={p.address}>{selected === p.address ? p.address : short(p.address)}</bdi></span>}

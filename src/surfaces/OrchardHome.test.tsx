@@ -158,16 +158,53 @@ describe("Orchard personal home",()=>{
     expect(read().notes).toEqual([]);
     expect(downloads.downloadText).not.toHaveBeenCalled();
   });
-  it("saves a temporary copy and removes stale local data when persistence fails",async()=>{
+  it("keeps the last saved page and preserves the new draft for retry after quota failure",async()=>{
     await render();
     await fill("textarea","Before");
     await click("Save entry");
-    vi.spyOn(Storage.prototype,"setItem").mockImplementation(()=>{throw Error("quota")});
+    const saved=localStorage.getItem(HOME_STORAGE_KEY);
+    const write=vi.spyOn(Storage.prototype,"setItem").mockImplementation(()=>{throw Error("quota")});
     await fill("textarea","After");
     await click("Save entry");
     expect(host.textContent).toContain("Local storage is full or blocked");
-    expect(host.textContent).toContain("After");
-    expect(localStorage.getItem(HOME_STORAGE_KEY)).toBeNull();
+    expect(host.querySelector("textarea")?.value).toBe("After");
+    expect(localStorage.getItem(HOME_STORAGE_KEY)).toBe(saved);
+    expect(read().notes.map((note: {text:string})=>note.text)).toEqual(["Before"]);
+    write.mockRestore();
+    await click("Save entry");
+    expect(read().notes.map((note: {text:string})=>note.text)).toEqual(["After","Before"]);
+  });
+  it("does not report a deletion or clear the confirmation until the change is durable",async()=>{
+    await render();
+    await fill("textarea","Keep until saved");
+    await click("Save entry");
+    await click("Delete entry");
+    const write=vi.spyOn(Storage.prototype,"setItem").mockImplementation(()=>{throw Error("blocked")});
+    await click("Delete permanently");
+    expect(host.textContent).toContain("Nothing changed on disk");
+    expect(host.textContent).toContain("Keep until saved");
+    expect(read().notes).toHaveLength(1);
+    write.mockRestore();
+    await click("Delete permanently");
+    expect(read().notes).toEqual([]);
+    expect(host.textContent).not.toContain("Keep until saved");
+  });
+  it("restores the last committed profile and other accounts after a failed edit",async()=>{
+    const first=owner();
+    const second=pictureKey("different-account",["account"])!;
+    const original={...newHome(),name:"My page",bio:"Saved text",links:[{label:"Home",url:"https://example.org/"}]};
+    expect(saveHome(first,original)).toBe("saved");
+    expect(saveHome(second,{...newHome(),name:"Separate"})).toBe("saved");
+    const write=vi.spyOn(Storage.prototype,"setItem").mockImplementation(()=>{throw Error("quota")});
+    expect(saveHome(first,{...original,bio:"Replacement"})).toBe("failed");
+    write.mockRestore();
+    // A fresh registry repeats startup hydration from Web Storage, without the in-memory slice.
+    vi.resetModules();
+    const { registerSlice }=await import("../shell/slices/registry");
+    const { createSlice }=await import("../shell/slices/createSlice");
+    const loaded=registerSlice({id:"l3.orchardHome",lane:"L3",slice:createSlice({pages:{}}),
+      persist:{scope:"device",keys:["pages"],storageKey:HOME_STORAGE_KEY}});
+    expect(loaded.get().pages).toEqual({[first]:original,[second]:{...newHome(),name:"Separate"}});
   });
   it("requires opt-in and review, escapes page text, and omits the account and other fields",async()=>{
     const {groups,search}=desktop();

@@ -151,7 +151,7 @@ function Timeline({page,save,draft}: {page:Home; save:(next:Home)=>boolean; draf
       {note.photo && <img className="oh-media" src={note.photo} alt={note.alt}/>}
       {removing===i && <div className="oh-controls"><span>Delete this entry from this device?</span>
         <Action onClick={()=>remove(null)}>Keep</Action>
-        <Action tone="remove" onClick={()=>{save({...page,notes:page.notes.filter((_,j)=>i!==j)});remove(null);}}>Delete permanently</Action></div>}
+        <Action tone="remove" onClick={()=>{if(save({...page,notes:page.notes.filter((_,j)=>i!==j)})) remove(null);}}>Delete permanently</Action></div>}
     </article>)}
   </section>;
 }
@@ -284,7 +284,11 @@ function HomeBody({s,store,owner}: OwnerProps) {
     if (!active()) return false;
     const result=saveHome(owner,next);
     if(result==="invalid") {say("Check field lengths, links and image limits. Remove hidden control characters.");return false;}
-    say(result==="saved"?"Saved on this device.":"Local storage is full or blocked. This change only lasts until you close Core. An older copy may reappear.");
+    if(result==="failed") {
+      say("Local storage is full or blocked. Nothing changed on disk. Free some space or allow storage, then try again.");
+      return false;
+    }
+    say("Saved on this device.");
     return true;
   }
   // Do not read the global People cache after a session transition. These scoped reads

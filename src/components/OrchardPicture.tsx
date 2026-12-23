@@ -3,6 +3,7 @@
 import { useEffect, useRef, useState, type ReactNode } from "react";
 import { checkAvatarFile, MAX_AVATAR_BYTES } from "../agent/agentProfile";
 import { bridge } from "../bridge";
+import { rasterFits } from "../surfaces/orchardHomeMedia";
 import { SCENES, SCENE_NAMES, PEOPLE, pictureKey, pictureSession, presetsFor, setLocalPicture, useLocalPicture, type PictureKey, type Picture } from "../shell/orchardPreferences";
 
 export function checkedRaster(uri: string): string | null {
@@ -10,8 +11,9 @@ export function checkedRaster(uri: string): string | null {
   const match = /^data:image\/(png|jpeg|webp);base64,([A-Za-z0-9+/]+={0,2})$/.exec(uri);
   if (!match) return null;
   try {
-    const check = checkAvatarFile(Uint8Array.from(atob(match[2]), (c) => c.charCodeAt(0)));
-    return check.ok && check.type === "image/" + match[1] ? uri : null;
+    const bytes = Uint8Array.from(atob(match[2]), (c) => c.charCodeAt(0));
+    const check = checkAvatarFile(bytes);
+    return check.ok && check.type === "image/" + match[1] && rasterFits(bytes, check.type) ? uri : null;
   } catch {
     return null;
   }
@@ -24,6 +26,7 @@ async function normalizedPng(file: File): Promise<string> {
   const bytes = new Uint8Array(await file.arrayBuffer());
   const check = checkAvatarFile(bytes);
   if (!check.ok || (file.type && file.type !== check.type)) throw Error("type");
+  if (!rasterFits(bytes, check.type)) throw Error("dimensions");
   const bitmap = await createImageBitmap(new Blob([bytes], { type: check.type }));
   try {
     const { width, height } = bitmap;

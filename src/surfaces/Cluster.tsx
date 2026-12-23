@@ -46,6 +46,7 @@ import { deviceNameError, deviceNameFrom, devicePanelModel } from "./clusterDevi
 import { peerStateLabel } from "./clusterReachability";
 import { ClusterMap, THIS_MACHINE } from "./ClusterMap";
 import { ClusterConnections, useClusterReading } from "./clusterConnections";
+import { groupActivitySessionEpoch } from "./groups/groupActivity";
 import { AddMachineSheet } from "./AddMachineSheet";
 import { LinkMachineSheet } from "../net/LinkMachineSheet";
 import { flag } from "../shell/flags";
@@ -243,8 +244,24 @@ export function Cluster({ store, s, fleet, requirements = null, desktop = BRIDGE
   const [probe, setProbe] = useState<ProbeReading>({ kind: "loading" });
   const [paired, setPaired] = useState<FleetDevice[] | null>(null);
 
+  // The cluster slice survives a change of account. Only a list loaded in this
+  // session may grant access to the optional roster labels, including on direct entry.
+  const orchard = flag("ORCHARD_UI");
+  const viewer = orchard && desktop && s.signedIn ? s.authSub : null;
+  const epoch = viewer ? groupActivitySessionEpoch() : null;
+  const [listed, setListed] = useState<{ viewer: string; epoch: number; groups: typeof st.groups } | null>(null);
   useEffect(() => {
-    void loadClusterGroups();
+    let active = true;
+    setListed(null);
+    void loadClusterGroups().then(() => {
+      const current = clusterSlice.get();
+      if (active && viewer && epoch === groupActivitySessionEpoch() && !current.error)
+        setListed({ viewer, epoch, groups: current.groups });
+    });
+    return () => { active = false; };
+  }, [viewer, epoch]);
+
+  useEffect(() => {
     void loadMyDevices();
     void loadMeshStatus();
     // HUP-S8.1 follow-on: share your links with your groups (nothing is sent when you have none or
@@ -316,7 +333,6 @@ export function Cluster({ store, s, fleet, requirements = null, desktop = BRIDGE
   const meshOn = st.mesh?.on ?? false;
   const sw = meshSwitchModel(st.mesh);
   // A loading or failed cluster read is unknown, never an empty cluster (st.peers is [] then).
-  const orchard = flag("ORCHARD_UI");
   const read = useClusterReading(st, desktop, orchard);
   const known = read.kind === "read";
   const cap = capacityModel(probe, known ? st.peers.length : null, paired ?? []);
@@ -409,6 +425,7 @@ export function Cluster({ store, s, fleet, requirements = null, desktop = BRIDGE
             st={st}
             read={read}
             desktop={desktop}
+            viewer={group && listed && listed.viewer === viewer && listed.epoch === epoch && listed.groups === st.groups ? viewer : null}
             selected={sel}
             select={setSelected}
             labels={memberOfDevice}

@@ -74,7 +74,7 @@ export function useHome(owner: PictureKey) {
   const value = homeSlice().use().pages?.[owner];
   return useMemo(()=>validHome(value) ? value : newHome(),[value,owner]);
 }
-export function saveHome(owner: PictureKey, page: Home): "saved" | "memory" | "invalid" {
+export function saveHome(owner: PictureKey, page: Home): "saved" | "failed" | "invalid" {
   if (!account.test(owner) || !validHome(page)) return "invalid";
   const slice = homeSlice();
   const previous = slice.get().pages;
@@ -85,19 +85,16 @@ export function saveHome(owner: PictureKey, page: Home): "saved" | "memory" | "i
     }
   }
   pages[owner]=page;
-  slice.set({pages});
+  // The shared slice registry intentionally falls back to memory when a write fails.
+  // A home edit (especially a deletion) must commit before observers see it. Web Storage
+  // setItem is atomic. The normal registry write then repeats the same value, a no-op.
   try {
-    const saved = localStorage.getItem(HOME_STORAGE_KEY);
-    if (saved === JSON.stringify({pages})) return "saved";
-    // Do not remove another network's saved work on a quota error. If this was the
-    // only saved page, prefer no copy over restoring a deletion on the next launch.
-    if (saved) {
-      const before: unknown = JSON.parse(saved);
-      if (record(before) && record(before.pages) && Object.keys(before.pages).length===1 &&
-          Object.prototype.hasOwnProperty.call(before.pages,owner)) localStorage.removeItem(HOME_STORAGE_KEY);
-    }
-  } catch { /* The slice stays available while the app is open. */ }
-  return "memory";
+    localStorage.setItem(HOME_STORAGE_KEY, JSON.stringify({pages}));
+  } catch {
+    return "failed";
+  }
+  slice.set({pages});
+  return "saved";
 }
 export function resetHome() { local?.set({pages:{}}); }
 
