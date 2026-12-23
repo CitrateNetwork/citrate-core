@@ -14,8 +14,10 @@ Keep #2012 in this release. Do not sign, distribute or repin the 0.6.7 build. Us
 0.6.6 Windows and Linux baselines, with 0.6.5 as the Linux upgrade source. Reconfirm the live feed
 before the cut and stop if it has changed. Stage the new release with `--policy-min 0.6.8` and
 the approved `[critical]` copy. Verify the minimum again in the signed policy on the public feed.
-Preserve the external-audit freeze on the replacement release. This decision does not waive audit,
-security review or signing.
+Core remains in alpha, as in all earlier releases. Beta can begin only after the soak is complete.
+The owner confirmed that the fresh audit runs in parallel and its completion does not block this
+required update. Keep the post-release audit freeze, escalate confirmed blockers immediately,
+and retain independent PR review, artifact verification and owner-controlled signing.
 
 ## Integration
 
@@ -30,7 +32,7 @@ Retain the 0.6.7 reliability work from #2012. Exclude settings used for side-by-
 | --- | --- |
 | WP-068-1 · Orchard | #2015 at its reviewed head. Check both layouts, keyboard navigation, setup, sign-out and account isolation, local export, chat drafts, cluster states and training status. |
 | WP-068-2 · Version | Land last on the reviewed base. Synchronize the six version files. Verify the published Windows upgrade source and the two Linux acceptance releases with their signatures. Pin changes require actual signed predecessor artifacts. |
-| WP-068-3 · Acceptance | Record audit clearance, approval of the final wording and evidence of the required 0.6.8 policy. Run pinned CI on the final SHA. Verify Windows provenance and all six platform payloads, signed upgrade and relaunch, native account and wallet persistence, node restart and sustained memory, two accounts and live training. |
+| WP-068-3 · Acceptance | Track the audit separately. Record approval of the final wording and evidence of the required 0.6.8 policy. Run pinned CI on the final SHA. Verify Windows provenance and all six platform payloads, signed upgrade and relaunch, native account and wallet persistence, node restart and sustained memory, two accounts and live training. |
 | WP-068-4 · Distribution | Stage the approved SHA, record digests and notarization, then obtain owner signatures over those exact bytes. Revalidate the stage before publication. Verify the unmodified CDN endpoint, payloads, signatures, minimum policy and installer access. Only then update the federation pin and landing page metadata. |
 
 ## Stop conditions
