@@ -32,6 +32,8 @@ export interface ClusterState {
   status: ClusterStatus | null;
   /** The selected group's cluster peers (the authorized set; online is live). */
   peers: ClusterPeer[];
+  /** Receipt time of this selection's status and peer reads. In memory only, never restored. */
+  peersReadAt?: number;
   /** Your own pinned files — the source for "share a file with the group". */
   myFiles: PinRow[];
   /** Session set of clusters you have joined (drives the join/leave view). */
@@ -89,19 +91,26 @@ export async function loadClusterGroups(): Promise<void> {
   }
 }
 
+// A slow reply must not replace a newer refresh, including an A → B → A switch.
+let peerRead = 0;
+
 /** Select a group and load its cluster status + peers (the authorized member set). */
 export async function selectClusterGroup(groupId: string): Promise<void> {
-  clusterSlice.set({ selectedId: groupId, status: null, peers: [], loading: true, error: null });
+  const mine = ++peerRead;
+  clusterSlice.set((st) => ({
+    selectedId: groupId, status: null, peers: [], peersReadAt: undefined, loading: true, error: null,
+    memberDevices: st.selectedId === groupId ? st.memberDevices : [],
+  }));
   try {
     const [status, peers] = await Promise.all([
       bridge.cluster.status(groupId),
       bridge.cluster.peers(groupId),
     ]);
-    if (clusterSlice.get().selectedId === groupId) {
-      clusterSlice.set({ status, peers, loading: false });
+    if (mine === peerRead && clusterSlice.get().selectedId === groupId) {
+      clusterSlice.set({ status, peers, peersReadAt: Date.now(), loading: false });
     }
   } catch (e) {
-    if (clusterSlice.get().selectedId === groupId) {
+    if (mine === peerRead && clusterSlice.get().selectedId === groupId) {
       clusterSlice.set({ loading: false, error: message(e) });
     }
   }

@@ -29,6 +29,7 @@ export const FLAG_ROWS: readonly FlagRow[] = [
   { id: "HERMES_ACP_PARITY", lane: "L1", default: false, signoff: "required" },
   { id: "MARKETPLACE_INSTALL", lane: "L6", default: false, signoff: "none" },
   { id: "WEBHOOKS", lane: "L6", default: true, signoff: "none" },
+  { id: "ORCHARD_UI", lane: "L3", default: false, signoff: "none" },
 ];
 
 /** Each flag's value in this build. */
@@ -46,6 +47,7 @@ export const FLAGS = {
   HERMES_ACP_PARITY: false,
   MARKETPLACE_INSTALL: false,
   WEBHOOKS: true,
+  ORCHARD_UI: false,
 } as const;
 
 export type FlagId = keyof typeof FLAGS;

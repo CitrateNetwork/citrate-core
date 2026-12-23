@@ -15,6 +15,7 @@
 // The UI is unchanged from the design; only the seed GRAPH module is replaced.
 // Renders in the Instrument (dark) register — no data-register wrapper.
 // =====================================================================
+import { OrchardRail } from "../components/OrchardRail";
 import { useEffect, useRef } from "react";
 import { SurfaceProps } from "./shared";
 import type { MemGraph } from "../shell/state";
@@ -281,7 +282,7 @@ export function Storage({ store, s }: SurfaceProps) {
 
       <KnowledgeImportStatus store={store} s={s} />
 
-      <div style={{ display: "grid", gridTemplateColumns: "minmax(0,1fr) 300px", gap: 16, flex: 1, minHeight: 420 }}>
+      <div className="orchard-pair" style={{ display: "grid", gridTemplateColumns: "minmax(0,1fr) 300px", gap: 16, flex: 1, minHeight: 420 }}>
         {/* constellation canvas */}
         <div className="surface" style={{ position: "relative", overflow: "hidden", minHeight: 0, background: "var(--srf-inset)" }}>
           {ready ? (
@@ -316,7 +317,7 @@ export function Storage({ store, s }: SurfaceProps) {
         </div>
 
         {/* right rail */}
-        <div style={{ display: "flex", flexDirection: "column", gap: 12, minHeight: 0, overflow: "auto" }}>
+        <OrchardRail as="div" label="Storage details" edge="right" style={{ display: "flex", flexDirection: "column", gap: 12, minHeight: 0, overflow: "auto" }}>
           {/* search the graph */}
           <div className="surface" style={{ padding: 16, display: "flex", flexDirection: "column", gap: 10 }}>
             <span className="eyebrow">Search the graph</span>
@@ -431,7 +432,7 @@ export function Storage({ store, s }: SurfaceProps) {
               </>
             )}
           </div>
-        </div>
+        </OrchardRail>
       </div>
     </div>
   );

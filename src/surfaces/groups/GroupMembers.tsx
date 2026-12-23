@@ -15,6 +15,7 @@
 //   invites              src-tauri invites.rs via InvitePanel
 // Nothing here is invented: an unread value shows "—" and says why.
 // =====================================================================
+import { OrchardRail } from "../../components/OrchardRail";
 import { useEffect, useMemo, useState } from "react";
 import type { SurfaceProps } from "../shared";
 import { bridge } from "../../bridge";
@@ -356,7 +357,7 @@ export function GroupMembers({ store, s }: SurfaceProps) {
         </p>
       </main>
 
-      <aside className="fl-rail" aria-label="Invite people">
+      <OrchardRail as="aside" label="Invite people" edge="right" className="fl-rail" aria-label="Invite people">
         <span className="eyebrow">Invite someone</span>
         {selected && manage ? (
           <>
@@ -420,7 +421,7 @@ export function GroupMembers({ store, s }: SurfaceProps) {
             </details>
           </>
         )}
-      </aside>
+      </OrchardRail>
     </div>
   );
 }

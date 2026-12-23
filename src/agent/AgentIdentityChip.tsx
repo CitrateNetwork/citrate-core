@@ -17,12 +17,16 @@
 // cannot be read the chip shows the id it has, never a guess.
 // =====================================================================
 import { useEffect, useRef, useState } from "react";
+import { OrchardPicture } from "../components/OrchardPicture";
+import { flag } from "../shell/flags";
+import { pictureKey } from "../shell/orchardPreferences";
 import { agentProfile } from "./agentProfile";
 import { answeringHarness, type HarnessAvailabilityRow } from "./harnessAvailability";
 
 export const AGENT_IDENTITY_ROUTE = "agent/identity";
 
 export interface AgentIdentityChipProps {
+  viewer?: string | null;
   /** bridge.acp.runtimesList in the app. */
   list: () => Promise<HarnessAvailabilityRow[]>;
   /** The ACP_CHAT build flag (src/shell/flags.ts), read by the caller. */
@@ -33,7 +37,7 @@ export interface AgentIdentityChipProps {
   go: (route: string) => void;
 }
 
-export function AgentIdentityChip({ list, go, acpChat, desktop }: AgentIdentityChipProps) {
+export function AgentIdentityChip({ list, go, acpChat, desktop, viewer }: AgentIdentityChipProps) {
   const profile = agentProfile();
   const [rows, setRows] = useState<HarnessAvailabilityRow[] | null>(null);
   const listOnce = useRef(list);
@@ -70,6 +74,9 @@ export function AgentIdentityChip({ list, go, acpChat, desktop }: AgentIdentityC
       onClick={() => go(AGENT_IDENTITY_ROUTE)}
       style={{ fontSize: 11.5, color: "var(--tx-2)", border: "1px solid var(--line-1)", borderRadius: 999, padding: "2px 8px", background: "transparent", font: "inherit", cursor: "pointer", whiteSpace: "nowrap" }}
     >
+      <OrchardPicture scope={pictureKey(viewer, ["agent", answers])} size={18}>
+        {flag("ORCHARD_UI") && <img src="/orchard/fruit/lemon.svg" alt="" width={18} height={18} />}
+      </OrchardPicture>
       {text}
     </button>
   );

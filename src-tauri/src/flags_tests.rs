@@ -413,6 +413,15 @@ fn the_initial_rows_are_the_spec_rows() {
                 Signoff::NotNeeded,
                 None
             ),
+            // Device-only picture choices. The webview reads the table directly.
+            (
+                "ORCHARD_UI",
+                "L3",
+                flags::TABLE_PATH,
+                false,
+                Signoff::NotNeeded,
+                None
+            ),
         ]
     );
     // CL-S4's packet stays in citrate-cluster; the table cannot move it.

@@ -5,7 +5,8 @@
 // statement of what is missing, never placeholder data (Rule 1). Routes and redirects live in
 // places.ts; the map is docs/nav/FIVE_PLACE_ROUTE_MAP.md. High-control-only tabs and sub-tabs leave the
 // strips when high-control mode is off; their surfaces still open from a direct link.
-import { useSyncExternalStore, type ReactNode } from "react";
+import { flag } from "./flags";
+import { useState, useSyncExternalStore, type ReactNode } from "react";
 import type { Store } from "./store";
 import type { AppState } from "./state";
 import { ACCOUNT_SETTINGS, PLACES, locate, sectionFor, visibleSubTabs, visibleTabs } from "./places";
@@ -174,6 +175,8 @@ export function surfaceFor(route: string, store: Store, s: AppState): ReactNode 
 /** The place's tab strip (and sub-tab strip), then the scrolling surface for the current tab. */
 export function PlaceView({ store, s }: { store: Store; s: AppState }) {
   const loc = locate(s.route);
+  const orchard = flag("ORCHARD_UI");
+  const [hiddenOn, setHiddenOn] = useState<string | null>(null);
   const place = PLACES.find((p) => p.id === loc.place);
   const highControl = useHighControl();
   const tabs = place ? visibleTabs(place, s.alfMember, highControl) : [];
@@ -184,10 +187,21 @@ export function PlaceView({ store, s }: { store: Store; s: AppState }) {
   // 0.6.2 (A-04): approvals waiting in agent sessions badge the Chat tab from any Agent tab.
   // A number snapshot: a token streamed in a session does not re-render the place.
   const sessionApprovals = useSyncExternalStore(agentSessions.subscribe, waitingNow, waitingNow);
-  return (
-    <>
+  // Reopen navigation for a new route or an approval. Never hide the shell or consent controls.
+  const showControls = orchard && loc.route !== "settings/home" && (tabs.length > 1 || subs.length > 1);
+  const locked = loc.place === "agent" && (pending > 0 || sessionApprovals > 0);
+  const folded = showControls && !locked && hiddenOn === loc.route;
+  const strips = <>
       {tabs.length > 1 && <TabStrip id="place-tabs" items={tabs} active={loc.tab} store={store} badges={loc.place === "agent" ? { "agent/work": pending, "agent/chat": sessionApprovals } : undefined} />}
       {subs.length > 1 && <TabStrip id="place-subtabs" items={subs} active={loc.sub} store={store} sub />}
+    </>;
+  return (
+    <>
+      {showControls ? <div className="orchard-tabs">
+        <div id="orchard-place-tabs" hidden={folded}>{strips}</div>
+        {!locked && <button type="button" className="orchard-tab-toggle" aria-expanded={!folded} aria-controls="orchard-place-tabs"
+          onClick={() => setHiddenOn(folded ? null : loc.route)}>{folded ? "Show tabs" : "Hide tabs"}</button>}
+      </div> : !orchard && strips}
       <div data-surface={loc.route} style={{ flex: 1, minHeight: 0, overflow: "auto" }}>
         {surfaceFor(loc.route, store, s)}
       </div>

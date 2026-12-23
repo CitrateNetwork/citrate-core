@@ -23,6 +23,7 @@
 // captioned "live from /userinfo" per the design; wiring replaces the sim,
 // not the UI.
 // =====================================================================
+import { OrchardRail } from "../components/OrchardRail";
 import { useEffect, useState } from "react";
 import { createPublicClient } from "viem";
 import { Store } from "../shell/store";
@@ -553,9 +554,9 @@ export function Settings({ store, s, sections, heading = "Settings" }: { store: 
   };
 
   return (
-    <div style={{ padding: "20px 26px 24px", display: "grid", gridTemplateColumns: "196px minmax(0,1fr)", gap: 22, maxWidth: 1000 }}>
+    <div className="orchard-pair" style={{ padding: "20px 26px 24px", display: "grid", gridTemplateColumns: "196px minmax(0,1fr)", gap: 22, maxWidth: 1000 }}>
       {/* left sub-nav */}
-      <div style={{ display: "flex", flexDirection: "column", gap: 2 }}>
+      <OrchardRail as="div" label="Sections" edge="left" style={{ display: "flex", flexDirection: "column", gap: 2 }}>
         <span style={{ fontFamily: "var(--font-display)", fontWeight: 420, fontSize: 24, marginBottom: 12 }}>{heading}</span>
         {secs.map(([id, label]) => {
           const active = s.sSec === id;
@@ -583,7 +584,7 @@ export function Settings({ store, s, sections, heading = "Settings" }: { store: 
             </button>
           );
         })}
-      </div>
+      </OrchardRail>
 
       {/* section body */}
       <div style={{ display: "flex", flexDirection: "column", gap: 14, paddingTop: 44 }}>

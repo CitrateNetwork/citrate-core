@@ -24,10 +24,14 @@
 //   invites                    invites.rs (HaveAnInvite, InvitePanel)
 // The relay only ever sees ciphertext; roles are checked by every member.
 // =====================================================================
+import { flag } from "../../shell/flags";
+import { OrchardRail } from "../../components/OrchardRail";
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import type { SurfaceProps } from "../shared";
 import { bridge } from "../../bridge";
 import { Markdown } from "../../components/Markdown";
+import { OrchardPicture, PicturePicker, MemberPictures } from "../../components/OrchardPicture";
+import { pictureKey } from "../../shell/orchardPreferences";
 import { MessageBoundary } from "../../components/MessageBoundary";
 import type { ClusterMemberDevices, ClusterStatus, IncomingRequest, ResolvedIdentity } from "../../bridge/domains";
 import type { ExportedBinding } from "../../bridge/domains";
@@ -139,7 +143,9 @@ function GroupChatBoard({ store, s, view = "groups", rounds }: GroupChatProps & 
   const rosterSeen = useRef<{ gid: string; addrs: Set<string> } | null>(null);
   const rebroadcast = useRef<{ gid: string; timer: ReturnType<typeof setTimeout> } | null>(null);
 
+  const viewer = s.signedIn ? s.authSub : null;
   const selected = st.groups.find((g) => g.id === st.selectedId) ?? null;
+  const groupPicture = selected && view === "groups" ? pictureKey(viewer, ["group", selected.id]) : null;
   const myWallet = typeof store.identity === "function" ? store.identity().wallet : "";
   const me = (s.commsAddr || myWallet || s.walletAddr || "").toLowerCase();
   const navRole = selected ? s.myGroups.find((g) => g.id === selected.id)?.myRole : null;
@@ -604,7 +610,11 @@ function GroupChatBoard({ store, s, view = "groups", rounds }: GroupChatProps & 
       const verified = asker === "You" && isOwnAnswer(own, item);
       return (
         <article key={item.ref} className="grp-msg" aria-label={verified ? "Hermes reply in group" : "Message posted as a Hermes answer, not verified"} data-testid="group-hermes-reply" data-verified={verified ? "yes" : "no"}>
-          <span className="grp-avatar grp-avatar-agent" aria-hidden="true">H</span>
+          <span className="grp-avatar grp-avatar-agent" aria-hidden="true">
+            {flag("ORCHARD_UI") && verified ? <OrchardPicture scope={pictureKey(viewer, ["agent", "hermes"])} size={26}>
+              <img src="/orchard/fruit/lemon.svg" alt="" width={26} height={26} />
+            </OrchardPicture> : "H"}
+          </span>
           <div className="grp-msg-body">
             <div className="grp-msg-meta">
               <b style={{ fontWeight: 500 }}>Hermes</b>
@@ -644,10 +654,14 @@ function GroupChatBoard({ store, s, view = "groups", rounds }: GroupChatProps & 
         </article>
       );
     }
-    const isAgent = roleOf(st.roster, item.sender) === "agent";
+    const role = roleOf(st.roster, item.sender);
+    const isAgent = role === "agent";
+    const portrait = role && !isAgent && selected ? pictureKey(viewer, ["member", selected.id, item.sender]) : null;
     return (
       <div key={item.ref} className="grp-msg" data-testid="group-message">
-        <span className={"grp-avatar" + (isAgent ? " grp-avatar-agent" : "")} aria-hidden="true">{initials(nameOf(item.sender).replace(/^@/, ""))}</span>
+        <span className={"grp-avatar" + (isAgent ? " grp-avatar-agent" : "")} aria-hidden="true">
+          <OrchardPicture scope={portrait} size={26}>{initials(nameOf(item.sender).replace(/^@/, ""))}</OrchardPicture>
+        </span>
         <div className="grp-msg-body">
           <div className="grp-msg-meta">
             <b style={{ fontWeight: 500 }} title={item.sender}>{nameOf(item.sender)}</b>
@@ -667,7 +681,7 @@ function GroupChatBoard({ store, s, view = "groups", rounds }: GroupChatProps & 
 
   return (
     <div className="grp-page grp-cols-3" data-board="group-chat" data-state={state}>
-      <aside className="grp-col grp-list-col" aria-label="Your groups">
+      <OrchardRail as="aside" label="Your groups" edge="left" className="grp-col grp-list-col" aria-label="Your groups">
         <span className="grp-inline">
           <button className="btn btn-primary btn-sm" onClick={() => setSheet("create")}>Create a group</button>
           <button className="btn btn-sm" onClick={() => setSheet("join")}>Join with an invite</button>
@@ -676,6 +690,13 @@ function GroupChatBoard({ store, s, view = "groups", rounds }: GroupChatProps & 
         <label className="sr-only" htmlFor="grp-search">Search groups</label>
         <input id="grp-search" className="input" placeholder="Search groups" value={query} onChange={(e) => setQuery(e.target.value)} />
         <HaveAnInvite store={store} s={s} memberOf={st.groups.map((g) => g.id)} pasteField={false} />
+        {selected && groupPicture && (
+          <details key={groupPicture} style={{ fontSize: 12, color: "var(--tx-2)", overflowWrap: "anywhere" }}>
+            <summary style={{ cursor: "pointer" }}>Pictures for {gName}</summary>
+            <PicturePicker scope={groupPicture} label="Local group picture" />
+            <MemberPictures viewer={viewer} group={selected.id} roster={st.roster} nameOf={nameOf} />
+          </details>
+        )}
         <nav aria-label="Groups">
           {shownGroups.map((g) => {
             const name = groupLabel(st, g);
@@ -691,7 +712,9 @@ function GroupChatBoard({ store, s, view = "groups", rounds }: GroupChatProps & 
                   if (view !== "groups") store.go("groups/chat");
                 }}
               >
-                <span className="grp-avatar" aria-hidden="true">{initials(name)}</span>
+                <span className="grp-avatar" aria-hidden="true">
+                  <OrchardPicture scope={pictureKey(viewer, ["group", g.id])} size={26}>{initials(name)}</OrchardPicture>
+                </span>
                 <span className="grp-stack" style={{ flex: 1 }}>
                   <span style={{ fontSize: 13, fontWeight: 500, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>{name}</span>
                   {last && <span className="grp-faint" style={{ overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>{last}</span>}
@@ -703,7 +726,7 @@ function GroupChatBoard({ store, s, view = "groups", rounds }: GroupChatProps & 
         {noGroups && <p className="grp-note">Groups you create or join show here. Reach stays in your groups.</p>}
         {st.error && <div role="alert" className="grp-alert">{st.error}</div>}
         {st.historyNote && <p className="grp-note" data-testid="group-history-note">{st.historyNote}</p>}
-      </aside>
+      </OrchardRail>
 
       {view === "alerts" ? (
         <main className="grp-col" aria-labelledby="alerts-h">
@@ -727,6 +750,7 @@ function GroupChatBoard({ store, s, view = "groups", rounds }: GroupChatProps & 
         </main>
       ) : noGroups ? (
         <main className="grp-col lattice-dots" aria-labelledby="empty-h" style={{ justifyContent: "center", alignItems: "flex-start", gridColumn: "2 / -1" }}>
+          {flag("ORCHARD_UI") && <img src="/orchard/scenes/2.svg" alt="" className="orchard-chat-cover" />}
           <h1 id="empty-h" className="grp-h1" style={{ fontSize: 30 }}>No groups yet</h1>
           <p className="grp-muted" style={{ maxWidth: 520, fontSize: 14, lineHeight: 1.6, margin: 0 }}>
             A group is an encrypted space for the people you train with. Groups link machines into a cluster and open rounds together. Roles are checked by every member, and the relay only ever sees ciphertext.
@@ -851,7 +875,7 @@ function GroupChatBoard({ store, s, view = "groups", rounds }: GroupChatProps & 
             </div>
           </main>
 
-          <aside className="grp-col grp-rail" aria-label="Group details">
+          <OrchardRail as="aside" label="Group details" edge="right" compactAt={1240} className="grp-col grp-rail" aria-label="Group details">
             <section className="grp-stack" style={{ gap: 6 }}>
               <span className="eyebrow">{gName}</span>
               <span className="grp-inline">
@@ -913,7 +937,7 @@ function GroupChatBoard({ store, s, view = "groups", rounds }: GroupChatProps & 
               {rounds.kind === "live" && live.length === 0 && <span className="grp-note">No round in this group right now.</span>}
               {rounds.kind === "live" && !flJoinAvailable() && <span className="grp-note" data-testid="rail-join-next-update">{JOIN_NEXT_UPDATE}.</span>}
             </section>
-          </aside>
+          </OrchardRail>
         </>
       )}
 

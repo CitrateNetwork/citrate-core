@@ -4,6 +4,7 @@
 import { describe, it, expect, beforeEach, afterEach, vi } from "vitest";
 import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
+import * as flags from "../shell/flags";
 import { Cluster, NOT_REPORTED_REASON } from "./Cluster";
 import { bridge } from "../bridge";
 import { freshState } from "../shell/state";
@@ -75,7 +76,7 @@ afterEach(async () => {
   await act(async () => root.unmount());
   host.remove();
   groupsSlice.set({ groups: [], selectedId: null });
-  clusterSlice.set({ groups: [], selectedId: null, peers: [], status: null, mesh: null, memberDevices: [], error: null });
+  clusterSlice.set({ groups: [], selectedId: null, peers: [], peersReadAt: undefined, status: null, mesh: null, memberDevices: [], error: null });
 });
 
 describe("Groups › Cluster board (StateMatrix: Cluster)", () => {
@@ -222,5 +223,81 @@ describe("Groups › Cluster board (StateMatrix: Cluster)", () => {
     await mount(fleet());
     expect(text()).not.toMatch(/!|\bearn|users\b|USD/i);
     expect(text()).not.toMatch(/\w —|— \w(?!\(not)/);
+  });
+});
+
+describe("Orchard private mesh projection", () => {
+  beforeEach(() => {
+    const original = flags.flag;
+    vi.spyOn(flags, "flag").mockImplementation(id => id === "ORCHARD_UI" || original(id));
+  });
+
+  it("distinguishes devices from members, filters by connection and opens the device inspector", async () => {
+    stubBridge([
+      { address: "0x11", member: "0xa1", online: true, link: "direct" },
+      { address: "0x22", member: "A1", online: true, link: "relayed" },
+      { address: "0x33", online: false },
+    ], MESH_ON);
+    vi.mocked(bridge.groups.list).mockResolvedValue([{ ...GROUP, members: [{ address: "0xa1", role: "member", name: "Mila" }] }]);
+    await mount(fleet());
+    const panel = byTest("orchard-connections")!;
+    expect(panel.textContent).toContain("2 of 3 peers connected · 1 member address online");
+    expect(panel.textContent).toContain("Mila");
+    expect(panel.textContent).toContain("online · through a relay");
+    expect(panel.textContent).toContain("authorized · offline");
+    const connected = panel.querySelector<HTMLInputElement>("input")!;
+    await act(async () => connected.click());
+    expect(panel.textContent).not.toContain("authorized · offline");
+    const devices = panel.querySelectorAll<HTMLButtonElement>('[aria-label="Group devices"] button');
+    expect(devices).toHaveLength(2);
+    await act(async () => devices[1].click());
+    expect(devices[1].getAttribute("aria-pressed")).toBe("true");
+    expect(byTest("cluster-selected")?.textContent).toContain("online · through a relay");
+    await act(async () => panel.querySelector("summary")!.click());
+    expect(panel.hasAttribute("open")).toBe(false);
+  });
+
+  it("removes online claims, old edges and the timestamp when the next refresh fails", async () => {
+    stubBridge([{ address: "0x11", online: true, link: "direct" }], MESH_ON);
+    await mount(fleet());
+    expect(clusterSlice.get().peersReadAt).toBeGreaterThan(0);
+    expect(byTest("orchard-connections")?.querySelector("[data-edge]")).not.toBeNull();
+    vi.mocked(bridge.cluster.peers).mockRejectedValueOnce(new Error("daemon lost"));
+    await act(async () => button("Refresh connections")!.click());
+    const panel = byTest("orchard-connections")!;
+    expect(panel.textContent).toContain("Unknown");
+    expect(panel.textContent).not.toContain("peers connected");
+    expect(panel.querySelector("[data-edge]")).toBeNull();
+    expect(clusterSlice.get().peersReadAt).toBeUndefined();
+  });
+
+  it("discards a stale snapshot from both the graph and the selected device", async () => {
+    stubBridge([{ address: "0x11", online: true, link: "direct" }], MESH_ON);
+    await mount(fleet());
+    const panel = byTest("orchard-connections")!;
+    await act(async () => panel.querySelector<HTMLButtonElement>('[aria-label="Group devices"] button')!.click());
+    expect(byTest("cluster-selected")?.textContent).toContain("online · direct");
+    await act(async () => clusterSlice.set({ peersReadAt: Date.now() - 61_000 }));
+    expect(panel.textContent).toContain("stale snapshot");
+    expect(panel.querySelector("svg")).toBeNull();
+    expect(byTest("cluster-selected")?.textContent).not.toContain("online · direct");
+  });
+
+  it("never equates an offline mesh or a missing fleet roster with a connected worker", async () => {
+    stubBridge([{ address: "0x11", online: true, link: "direct" }], MESH_OFF);
+    await mount(fleet({ roster: async () => { throw new Error("unavailable"); } }));
+    const panel = byTest("orchard-connections")!;
+    expect(panel.textContent).toContain("Mesh off");
+    expect(panel.textContent).toContain("Pairing count unknown");
+    expect(panel.textContent).not.toContain("online · direct");
+    expect(panel.querySelector("[data-edge]")).toBeNull();
+  });
+
+  it("shows an unknown reading if the aggregate and peer reads disagree", async () => {
+    stubBridge([{ address: "0x11", online: true }], MESH_ON);
+    vi.mocked(bridge.cluster.status).mockResolvedValue({ groupId: GROUP.id, total: 1, online: 0, sharedFiles: [] });
+    await mount(fleet());
+    expect(byTest("orchard-connections")?.textContent).toContain("counts disagree");
+    expect(byTest("orchard-connections")?.querySelector("[data-edge]")).toBeNull();
   });
 });

@@ -18,6 +18,8 @@
 // separate detail line. goose and Codex carry the note that
 // they ask before they act.
 import { useEffect, useRef, useState } from "react";
+import { PicturePicker } from "../../components/OrchardPicture";
+import { pictureKey } from "../orchardPreferences";
 import { registerSurfaces } from "./registry";
 import { bridge } from "../../bridge";
 import type { AgentRuntimeInfo } from "../../bridge/lanes/l1";
@@ -27,6 +29,7 @@ import { EXTERNAL_AGENT_SAFETY, HERMES_ID, harnessAvailability, type HarnessStat
 const msg = (e: unknown) => (e instanceof Error ? e.message : String(e));
 
 export interface AgentIdentityProps {
+  viewer?: string | null;
   /** bridge.acp.runtimesList in the app. */
   list: () => Promise<AgentRuntimeInfo[]>;
   /** Rebuild the chat provider after the harness changes (store.rebuildProvider). */
@@ -44,7 +47,7 @@ const CHIP: Record<HarnessState, { color: string; background: string }> = {
   unavailable: { color: "var(--tx-2)", background: "var(--srf-inset)" },
 };
 
-export function AgentIdentity({ list, rebuild, go }: AgentIdentityProps) {
+export function AgentIdentity({ list, rebuild, go, viewer }: AgentIdentityProps) {
   const [rows, setRows] = useState<AgentRuntimeInfo[] | null>(null);
   const [listError, setListError] = useState<string | null>(null);
   const [note, setNote] = useState<string | null>(null);
@@ -101,6 +104,7 @@ export function AgentIdentity({ list, rebuild, go }: AgentIdentityProps) {
           Save name
         </button>
       </div>
+      <PicturePicker scope={pictureKey(viewer, ["agent", harness])} label="Local picture for this agent" />
       <fieldset style={{ border: "none", padding: 0, margin: 0 }} aria-describedby="agent-harness-help">
         <legend style={{ padding: 0, fontFamily: "var(--font-display)", fontSize: 16, marginBottom: 4 }}>Which agent answers a new chat</legend>
         <p id="agent-harness-help" style={{ margin: "0 0 12px", fontSize: 13, color: "var(--tx-2)" }}>
@@ -176,6 +180,6 @@ registerSurfaces([
     lane: "L1",
     // Chat 10, Work 20, Setup 30, then Agents; the high-control tabs (Journal 40, Learn 50) follow.
     tab: { place: "agent", label: "Agents", order: 35 },
-    render: (store) => <AgentIdentity list={() => bridge.acp.runtimesList()} rebuild={() => void store.rebuildProvider()} go={(r) => store.go(r)} />,
+    render: (store, s) => <AgentIdentity viewer={s.signedIn ? s.authSub : null} list={() => bridge.acp.runtimesList()} rebuild={() => void store.rebuildProvider()} go={(r) => store.go(r)} />,
   },
 ]);

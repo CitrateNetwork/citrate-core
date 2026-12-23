@@ -7,6 +7,7 @@ import { WagmiProvider } from "wagmi";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { wagmiConfig } from "../../wagmi";
 import { store } from "../../shell/store";
+import * as flags from "../../shell/flags";
 import { freshState } from "../../shell/state";
 import { ROUNDS_ROUTES, RoundsRoute } from "../RoundsRoute";
 import { PAYOUT_STATES, ROUND_STATES } from "../fixtures/trainTogether";
@@ -25,11 +26,20 @@ const at = (h: string, marker: string) => h.indexOf(marker);
 const MATCHES = /data-testid="(?:matches-today|matches-live|group-rounds-card)"/;
 
 afterEach(() => {
+  vi.restoreAllMocks();
   vi.unstubAllEnvs();
   trainTogetherSlice.set({ rounds: { status: "notRead" }, payouts: { status: "notRead" } });
 });
 
 describe("Groups > Train together root route", () => {
+  it("only enables the Orchard flow for the opted-in root, with native disclosure", () => {
+    const original = flags.flag;
+    vi.spyOn(flags, "flag").mockImplementation(id => id === "ORCHARD_UI" || original(id));
+    expect(render(ROUNDS_ROUTES.matches)).toContain('data-testid="orchard-training"');
+    expect(render(ROUNDS_ROUTES.matches)).toContain("<summary>Training overview</summary>");
+    expect(render(ROUNDS_ROUTES.live)).not.toContain('data-testid="orchard-training"');
+  });
+
   it.each([
     ["flag off", ""],
     ["flag on", "1"],
@@ -40,6 +50,7 @@ describe("Groups > Train together root route", () => {
     const view = at(h, 'data-testid="train-together"');
     const round = at(h, 'data-testid="tt-round"');
     const matches = h.search(MATCHES);
+    expect(h).not.toContain('data-testid="orchard-training"');
     expect(view).toBeGreaterThanOrEqual(0);
     expect(matches).toBeGreaterThan(view);
     expect(round).toBeGreaterThan(view);

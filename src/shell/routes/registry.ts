@@ -35,6 +35,7 @@
 // conflict surfaces the first time either side's CI loads the shell. In dev, a hot reload of a lane
 // file runs its registerSurfaces again, which refuses its own routes as taken: reload the page.
 // =====================================================================
+import { flag } from "../flags";
 import type { ReactNode } from "react";
 import type { Store } from "../store";
 import type { AppState } from "../state";
@@ -66,7 +67,10 @@ const FIRST_TAB_ORDER = 10;
 
 /** Ids the app navigates to by name (store.go) that no place resolves: a claim link lands at
  *  sign-in on "onboarding". A lane may not take one, or it would capture that navigation. */
-export const RESERVED_ROUTES: readonly string[] = Object.freeze(["onboarding"]);
+// Keep a gated navigation target reserved when its owning surface is absent.
+export const RESERVED_ROUTES: readonly string[] = Object.freeze(
+  flag("ORCHARD_UI") ? ["onboarding"] : ["onboarding", "settings/home"],
+);
 
 const registered = new Map<string, SurfaceDecl>();
 

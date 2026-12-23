@@ -36,6 +36,8 @@ import { RoundsNotLive } from "./RoundsNotLive";
 import { JoinedRoundsEmpty, TogetherLive } from "./TogetherLiveRound";
 import { useFlNetworkState } from "./useFlNetworkState";
 import type { FlNetworkState } from "./networkState";
+import { flag } from "../shell/flags";
+import { TrainingFlow } from "./TrainingFlow";
 import { TrainTogetherView } from "./together/TrainTogetherView";
 
 export const ROUNDS_ROUTES = {
@@ -249,7 +251,9 @@ export function RoundsRoute({ route, store, s }: { route: string; store: Store; 
       return (
         <>
           <div style={{ padding: "20px 26px 0", maxWidth: 900 }}>
-            <TrainTogetherView />
+            <TrainTogetherView flow={flag("ORCHARD_UI") ? (
+              <TrainingFlow key={s.authSub ?? "signed-out"} node={s} go={(target) => store.go(target)} />
+            ) : null} />
           </div>
           <Matches store={store} s={s} />
         </>

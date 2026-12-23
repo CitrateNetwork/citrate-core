@@ -4,6 +4,7 @@
 // next one or two cards to act on, and a stamp for any card that just finished. "Later" snoozes a
 // card for a day. Mounted by L4 in the Agent surface rail (lane file 2.2).
 // =====================================================================
+import { orchardSetup, SetupTrack } from "../onboarding/OrchardSetup";
 import { useId, useState } from "react";
 import { Celebration, celebrationLine, useCelebrations } from "./Celebration";
 import { pillLabel } from "./progress";
@@ -30,13 +31,14 @@ function RailRow({ e, go }: { e: SetupEntry; go: (route: string) => void }) {
 }
 
 export function SetupRailCard({ s, highControl, go }: SetupSurfaceProps) {
+  const orchard = orchardSetup();
   const view = useSetupView(s, highControl);
   const { fresh, close } = useCelebrations(view.entries);
   const [open, setOpen] = useState(false);
   const titleId = useId();
   if (view.count.total === 0) return null;
   return (
-    <section className="surface" aria-labelledby={titleId} style={{ display: "flex", flexDirection: "column" }}>
+    <section className={orchard ? "surface oset oset-rail" : "surface"} aria-labelledby={titleId} style={{ display: "flex", flexDirection: "column" }}>
       <div style={{ display: "flex", alignItems: "center", gap: 10, padding: "12px 16px", borderBottom: "1px solid var(--line-1)" }}>
         <h2 id={titleId} style={{ fontSize: 13.5, fontWeight: 500, margin: 0, flex: 1 }}>
           {pillLabel(view.count)}
@@ -45,6 +47,7 @@ export function SetupRailCard({ s, highControl, go }: SetupSurfaceProps) {
           Open checklist
         </button>
       </div>
+      {orchard && <SetupTrack {...view.count} />}
       <div role="status" aria-live="polite" className="sr-only">
         {fresh.map(celebrationLine).join(" ")}
       </div>

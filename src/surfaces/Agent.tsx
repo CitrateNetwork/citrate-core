@@ -14,6 +14,7 @@
 // tab never invents a deployed contract — a deploy is handed to the ceremony and the list stays
 // empty until the network confirms.
 // =====================================================================
+import { OrchardRail } from "../components/OrchardRail";
 import { useEffect, useRef, useState, type ReactNode } from "react";
 import { SurfaceProps } from "./shared";
 import {
@@ -190,7 +191,7 @@ export function Agent({ store, s, children }: SurfaceProps & { /** Hermes › Wo
         </span>
       </div>
 
-      <div style={{ display: "grid", gridTemplateColumns: "minmax(0,1fr) 340px", gap: 16, alignItems: "start" }}>
+      <div className="orchard-pair" style={{ display: "grid", gridTemplateColumns: "minmax(0,1fr) 340px", gap: 16, alignItems: "start" }}>
         {/* ---------- main column ---------- */}
         <div style={{ display: "flex", flexDirection: "column", gap: 16, minWidth: 0 }}>
           {/* attached agents */}
@@ -489,7 +490,7 @@ export function Agent({ store, s, children }: SurfaceProps & { /** Hermes › Wo
         </div>
 
         {/* ---------- right rail ---------- */}
-        <div style={{ display: "flex", flexDirection: "column", gap: 16 }}>
+        <OrchardRail as="div" label="Agent activity" edge="right" style={{ display: "flex", flexDirection: "column", gap: 16 }}>
           <div className="surface" style={{ display: "flex", flexDirection: "column", borderColor: st.approvals.length ? "var(--warn)" : "var(--line-1)" }}>
             <div style={{ display: "flex", alignItems: "center", gap: 8, padding: "12px 16px", borderBottom: "1px solid var(--line-1)" }}>
               <span style={{ fontSize: 13.5, fontWeight: 500 }}>Awaiting your review</span>
@@ -540,7 +541,7 @@ export function Agent({ store, s, children }: SurfaceProps & { /** Hermes › Wo
               The agent proposes; you dispose. A <span className="mono" style={{ fontSize: 11 }}>chain</span> approval routes through the Signature Ceremony and produces exactly one signature. Approving once never signs twice; a rejected item never returns. Stopping the agent leaves pending items unexecuted.
             </p>
           </div>
-        </div>
+        </OrchardRail>
       </div>
     </div>
   );
