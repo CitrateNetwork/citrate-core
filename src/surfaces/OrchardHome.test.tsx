@@ -11,6 +11,7 @@ import { freshState, type AppState } from "../shell/state";
 import type { Store } from "../shell/store";
 import { OrchardHome } from "./OrchardHome";
 import { HOME_STORAGE_KEY, bookmark, newHome, publicHtml, resetHome, saveHome, selectPublic, validHome, webLink } from "./orchardHomeData";
+import * as media from "./orchardHomeMedia";
 import { rasterFits, timelinePhoto, validPhoto } from "./orchardHomeMedia";
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
@@ -158,6 +159,29 @@ describe("Orchard personal home",()=>{
     expect(read().notes).toEqual([]);
     expect(downloads.downloadText).not.toHaveBeenCalled();
   });
+  it("keeps a draft photo and its description when replacement fails", async()=>{
+    const encode=vi.spyOn(media,"timelinePhoto").mockResolvedValue(jpeg);
+    await render();
+    await fill("textarea","A morning walk");
+    async function attach() {
+      const input=host.querySelector<HTMLInputElement>('.oh-file input[type="file"]')!;
+      Object.defineProperty(input,"files",{value:[new File(["image"],"image.jpg")],configurable:true});
+      await act(async()=>{input.dispatchEvent(new Event("change",{bubbles:true}));});
+    }
+    await attach();
+    await fill(".oh-attachment input","The old grove");
+    await attach();
+    expect(host.querySelector<HTMLInputElement>(".oh-attachment input")?.value).toBe("");
+    await fill(".oh-attachment input","A new grove");
+    encode.mockRejectedValueOnce(new Error("decode failed"));
+    await attach();
+    expect(host.querySelector('[role="alert"]')?.textContent).toContain("Choose a PNG");
+    expect(host.querySelector(".oh-attachment img")?.getAttribute("src")).toBe(jpeg);
+    expect(host.querySelector<HTMLInputElement>(".oh-attachment input")?.value).toBe("A new grove");
+    await click("Save entry");
+    expect(read().notes[0]).toMatchObject({photo:jpeg,alt:"A new grove",text:"A morning walk"});
+  });
+
   it("keeps the last saved page and preserves the new draft for retry after quota failure",async()=>{
     await render();
     await fill("textarea","Before");

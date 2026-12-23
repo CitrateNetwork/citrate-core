@@ -104,11 +104,11 @@ function Timeline({page,save,draft}: {page:Home; save:(next:Home)=>boolean; draf
   useEffect(()=>()=>{request.current++;},[]);
   async function attach(file: File) {
     const id = ++request.current, session = pictureSession();
-    loading(true); error(""); setPhoto(""); setAlt("");
+    loading(true); error("");
     const live = () => id===request.current && session===pictureSession();
     try {
       const data = await timelinePhoto(file);
-      if (live()) setPhoto(data);
+      if (live()) { setPhoto(data); setAlt(""); }
     } catch {
       if (live()) error("Choose a PNG, JPEG or WebP up to 1 MB and 4,096 pixels per side.");
     } finally { if (live()) loading(false); }
@@ -130,7 +130,7 @@ function Timeline({page,save,draft}: {page:Home; save:(next:Home)=>boolean; draf
         {photo && <div className="oh-attachment">
           <img src={photo} alt="Selected image preview"/>
           <label>Image description<input value={alt} maxLength={140} onChange={e=>setAlt(e.target.value)}/></label>
-          <Action onClick={()=>{setPhoto("");setAlt("");}} tone="remove">Remove image</Action>
+          <Action disabled={busy} onClick={()=>{setPhoto("");setAlt("");error("");}} tone="remove">Remove image</Action>
         </div>}
         <div className="oh-heading">
           {photoRoom ? <label className="oh-file">{busy?"Reading image…":photo?"Replace image":"+ Add image"}

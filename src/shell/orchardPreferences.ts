@@ -64,14 +64,20 @@ export function useLocalPicture(key: PictureKey): Picture | null {
 export function setLocalPicture(key: PictureKey | null, picture: Picture | null): boolean {
   if (!flag("ORCHARD_UI") || !key || !KEY.test(key)) return false;
   if (picture !== null && !safePicture(key, picture)) return false;
-  local().set(({ pictures }) => {
-    const clean: Preferences["pictures"] = {};
-    for (const [k, v] of Object.entries(pictures)) {
-      if (k !== key && safePicture(k, v)) clean[k] = v;
-    }
-    if (picture !== null) clean[key] = picture;
-    return { pictures: clean };
-  });
+  const slice = local();
+  const clean: Preferences["pictures"] = {};
+  for (const [k, v] of Object.entries(slice.get().pictures)) {
+    if (k !== key && safePicture(k, v)) clean[k] = v;
+  }
+  if (picture !== null) clean[key] = picture;
+  // The registry ignores failed writes. Commit first so a failed choice leaves
+  // the previously saved picture selected, including after a reload.
+  try {
+    localStorage.setItem(ORCHARD_STORAGE_KEY, JSON.stringify({ pictures: clean }));
+  } catch {
+    return false;
+  }
+  slice.set({ pictures: clean });
   return true;
 }
 

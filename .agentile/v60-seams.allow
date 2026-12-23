@@ -1424,6 +1424,7 @@ pr-2015 src/shell/PlaceView.tsx
 pr-2015 src/shell/ShellHeader.test.tsx
 pr-2015 src/shell/ShellHeader.tsx
 pr-2015 src/shell/Sidebar.tsx
+pr-2015 src/shell/actions/l3/auth.ts
 pr-2015 src/shell/flags.gen.ts
 pr-2015 src/shell/orchardPreferences.ts
 pr-2015 src/shell/persistScope.test.ts
@@ -1435,6 +1436,7 @@ pr-2015 src/shell/routes/registry.ts
 pr-2015 src/shell/session/sensitiveData.ts
 pr-2015 src/shell/slices/cluster.ts
 pr-2015 src/shell/slices/clusterReading.test.ts
+pr-2015 src/shell/slices/clusterSession.test.ts
 pr-2015 src/shell/syncProgress.tripwire.test.tsx
 pr-2015 src/styles/orchard.css
 pr-2015 src/styles/orchardOnboarding.css

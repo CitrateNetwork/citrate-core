@@ -224,7 +224,7 @@ export interface ClusterProps {
 }
 
 export function Cluster({ store, s, fleet, requirements = null, desktop = BRIDGE_MODE === "tauri", flNetwork }: ClusterProps) {
-  const st = clusterSlice.use();
+  const raw = clusterSlice.use();
   const { state: fl } = useFlNetworkState(flNetwork);
   const chatGroup = groupsSlice.use().selectedId;
   const [selected, setSelected] = useState<string>(THIS_MACHINE);
@@ -244,22 +244,26 @@ export function Cluster({ store, s, fleet, requirements = null, desktop = BRIDGE
   const [probe, setProbe] = useState<ProbeReading>({ kind: "loading" });
   const [paired, setPaired] = useState<FleetDevice[] | null>(null);
 
-  // The cluster slice survives a change of account. Only a list loaded in this
-  // session may grant access to the optional roster labels, including on direct entry.
+  // Bind the entire projection, including the picker and actions, to a group
+  // list confirmed for this session. Do not project an old selection while it loads.
   const orchard = flag("ORCHARD_UI");
-  const viewer = orchard && desktop && s.signedIn ? s.authSub : null;
-  const epoch = viewer ? groupActivitySessionEpoch() : null;
-  const [listed, setListed] = useState<{ viewer: string; epoch: number; groups: typeof st.groups } | null>(null);
+  const viewer = s.signedIn ? s.authSub : null;
+  const epoch = groupActivitySessionEpoch();
+  const [attempt, retry] = useState(0);
+  const [listed, setListed] = useState<{ viewer: string | null; epoch: number; groups: typeof raw.groups | null } | null>(null);
   useEffect(() => {
-    let active = true;
+    const request = new AbortController();
     setListed(null);
-    void loadClusterGroups().then(() => {
-      const current = clusterSlice.get();
-      if (active && viewer && epoch === groupActivitySessionEpoch() && !current.error)
-        setListed({ viewer, epoch, groups: current.groups });
+    void loadClusterGroups(request.signal).then(groups => {
+      if (!request.signal.aborted && epoch === groupActivitySessionEpoch()) setListed({ viewer, epoch, groups });
     });
-    return () => { active = false; };
-  }, [viewer, epoch]);
+    return () => request.abort();
+  }, [viewer, epoch, attempt]);
+  const currentList = listed && listed.viewer === viewer && listed.epoch === epoch ? listed : null;
+  const groups = currentList?.groups === raw.groups ? raw.groups : null;
+  const st = groups && (!raw.selectedId || groups.some(g => g.id === raw.selectedId))
+    ? raw
+    : { ...raw, groups: groups ?? [], selectedId: null, peers: [], peersReadAt: undefined, status: null, memberDevices: [] };
 
   useEffect(() => {
     void loadMyDevices();
@@ -271,16 +275,21 @@ export function Cluster({ store, s, fleet, requirements = null, desktop = BRIDGE
 
   // Follow the group open in Groups › Chat, so the four Groups tabs show the same group.
   useEffect(() => {
-    if (chatGroup && chatGroup !== clusterSlice.get().selectedId) void selectClusterGroup(chatGroup);
-  }, [chatGroup]);
+    if (chatGroup && groups?.some(g => g.id === chatGroup) && chatGroup !== clusterSlice.get().selectedId)
+      void selectClusterGroup(chatGroup);
+  }, [chatGroup, groups]);
 
   useEffect(() => {
     const id = st.selectedId;
     if (!id) return;
     // Pick up other members' links from the group relay first, so the roster sent with the next
     // cluster call admits their machines; then list the group's devices.
-    void syncPeerDeviceLinks(id).finally(() => void loadMemberDevices(id));
-  }, [st.selectedId]);
+    let active = true;
+    void syncPeerDeviceLinks(id).finally(() => {
+      if (active && epoch === groupActivitySessionEpoch()) void loadMemberDevices(id);
+    });
+    return () => { active = false; };
+  }, [st.selectedId, epoch]);
 
   // The wizard links this machine through the same review gate as "Link this device".
   const fleetApi = useMemo<FleetApi>(
@@ -384,7 +393,14 @@ export function Cluster({ store, s, fleet, requirements = null, desktop = BRIDGE
         {/* group picker */}
         <div style={{ display: "flex", alignItems: "center", gap: 10 }}>
           <span style={{ fontSize: 12, color: "var(--tx-3)" }}>Group</span>
-          {st.groups.length === 0 ? (
+          {currentList?.groups === null ? (
+            <>
+              <span role="status">Group list unavailable.</span>
+              <button type="button" className="btn btn-sm" onClick={() => retry(n => n + 1)}>Retry groups</button>
+            </>
+          ) : !groups ? (
+            <span role="status">Checking your groups…</span>
+          ) : st.groups.length === 0 ? (
             <span style={{ fontSize: 12, color: "var(--tx-3)" }}>No groups yet. Create one in Groups first.</span>
           ) : (
             <select className="input" aria-label="Group" value={st.selectedId ?? ""} onChange={(e) => e.target.value && void selectClusterGroup(e.target.value)} style={{ fontSize: 12.5, minWidth: 200 }}>
@@ -425,7 +441,7 @@ export function Cluster({ store, s, fleet, requirements = null, desktop = BRIDGE
             st={st}
             read={read}
             desktop={desktop}
-            viewer={group && listed && listed.viewer === viewer && listed.epoch === epoch && listed.groups === st.groups ? viewer : null}
+            viewer={group ? viewer : null}
             selected={sel}
             select={setSelected}
             labels={memberOfDevice}

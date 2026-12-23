@@ -6,6 +6,7 @@ import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import * as flags from "../shell/flags";
 import { Cluster, NOT_REPORTED_REASON } from "./Cluster";
+import { ShareFileSheet } from "./groups/GroupSheets";
 import { bridge } from "../bridge";
 import { freshState } from "../shell/state";
 import { clusterSlice } from "../shell/slices/cluster";
@@ -80,7 +81,7 @@ afterEach(async () => {
   await act(async () => root.unmount());
   host.remove();
   groupsSlice.set({ groups: [], selectedId: null });
-  clusterSlice.set({ groups: [], selectedId: null, peers: [], peersReadAt: undefined, status: null, mesh: null, memberDevices: [], error: null });
+  clusterSlice.set({ groups: [], selectedId: null, peers: [], peersReadAt: undefined, status: null, mesh: null, memberDevices: [], joined: [], myFiles: [], error: null });
 });
 
 describe("Groups › Cluster board (StateMatrix: Cluster)", () => {
@@ -393,4 +394,87 @@ describe("Orchard private mesh projection", () => {
     expect(byTest("orchard-connections")?.textContent).toContain("counts disagree");
     expect(byTest("orchard-connections")?.querySelector("[data-edge]")).toBeNull();
   });
+});
+
+describe("cluster group cache", () => {
+  it.each([false, true])("hides previous group data and actions until the current list confirms membership (Orchard %s)", async orchard => {
+    const original = flags.flag;
+    vi.spyOn(flags, "flag").mockImplementation(id => id === "ORCHARD_UI" ? orchard : original(id));
+    stubBridge([{ address: "0xaabb", online: true }], MESH_ON);
+    await mount(fleet(), true, "viewer-a");
+    expect(text()).toContain("Orchard Lab");
+    expect(button("Join cluster")).toBeDefined();
+    let finish!: (groups: Group[]) => void;
+    vi.mocked(bridge.groups.list).mockReturnValueOnce(new Promise<Group[]>(resolve => { finish = resolve; }));
+    await mount(fleet(), true, "viewer-b");
+    expect(text()).not.toContain("Orchard Lab");
+    expect(text()).not.toContain("0xaabb");
+    expect(button("Join cluster")).toBeUndefined();
+    await act(async () => finish([]));
+    expect(clusterSlice.get().selectedId).toBeNull();
+    expect(text()).not.toContain("0xaabb");
+    expect(button("Join cluster")).toBeUndefined();
+    expect(button("Refresh connections")?.disabled ?? true).toBe(true);
+  });
+
+  it("never follows a chat group the latest cluster list omits", async () => {
+    stubBridge([{ address: "0xaabb", online: true }], MESH_ON);
+    vi.mocked(bridge.groups.list).mockResolvedValue([]);
+    await mount(fleet(), true, "viewer-a");
+    expect(bridge.cluster.status).not.toHaveBeenCalled();
+    expect(bridge.cluster.devices).not.toHaveBeenCalled();
+    expect(button("Join cluster")).toBeUndefined();
+    expect(text()).not.toContain("0xaabb");
+  });
+});
+
+describe("cluster group list lifecycle", () => {
+  it("does not clear a newer sharing-sheet selection when a detached list resolves", async () => {
+    stubBridge([], MESH_ON);
+    let finish!: (rows: Group[]) => void;
+    vi.mocked(bridge.groups.list).mockReturnValueOnce(new Promise<Group[]>(resolve => { finish = resolve; }));
+    await mount(fleet(), true, "viewer-a");
+    await act(async () => root.render(null));
+    clusterSlice.set({ selectedId: "sharing-target", joined: ["sharing-target"] });
+    await act(async () => finish([]));
+    expect(clusterSlice.get().selectedId).toBe("sharing-target");
+    expect(clusterSlice.get().joined).toEqual(["sharing-target"]);
+    clusterSlice.set({ joined: [] });
+  });
+
+  it.each([true, false])("can retry a failed group list without navigating away (Orchard %s)", async orchard => {
+    const original = flags.flag;
+    vi.spyOn(flags, "flag").mockImplementation(id => id === "ORCHARD_UI" ? orchard : original(id));
+    stubBridge([], MESH_ON);
+    vi.mocked(bridge.groups.list).mockRejectedValueOnce(new Error("list unavailable"));
+    await mount(fleet(), true, "viewer-a");
+    expect(text()).toContain("Group list unavailable.");
+    expect(button("Join cluster")).toBeUndefined();
+    await act(async () => button("Retry groups")!.click());
+    expect(text()).toContain("Orchard Lab cluster");
+    expect(button("Join cluster")).toBeDefined();
+  });
+});
+
+it("keeps direct GroupSheets selection, Join and explicit file sharing usable without the cluster picker", async () => {
+  stubBridge([], MESH_ON);
+  const store = { toast: vi.fn() } as unknown as Store;
+  const pin = { cid: "pinned-item", sizeBytes: 42, bondSalt: "", pinState: "pinned" as const, addedAt: 1 };
+  vi.spyOn(bridge.storage, "list").mockResolvedValue([pin]);
+  vi.spyOn(bridge.cluster, "join").mockResolvedValue(undefined);
+  const share = vi.spyOn(bridge.cluster, "shareFile").mockResolvedValue(undefined);
+  vi.mocked(bridge.cluster.status).mockImplementation(async groupId => ({
+    groupId, total: 0, online: 0, sharedFiles: share.mock.calls.length ? [pin.cid] : [],
+  }));
+  await act(async () => root.render(<ShareFileSheet store={store} groupId={GROUP.id} onClose={vi.fn()} />));
+  expect(clusterSlice.get().selectedId).toBe(GROUP.id);
+  expect(bridge.groups.list).not.toHaveBeenCalled();
+  expect(share).not.toHaveBeenCalled();
+  await act(async () => button("Join the cluster")!.click());
+  expect(bridge.cluster.join).toHaveBeenCalledWith(GROUP.id);
+  expect(share).not.toHaveBeenCalled();
+  await act(async () => button("Share")!.click());
+  expect(share).toHaveBeenCalledWith(GROUP.id, pin.cid);
+  expect(clusterSlice.get().status?.sharedFiles).toEqual([pin.cid]);
+  expect(button("Share")).toBeUndefined();
 });

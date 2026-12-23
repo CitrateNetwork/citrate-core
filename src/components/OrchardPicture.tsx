@@ -90,8 +90,7 @@ function Choices({ scope, label }: { scope: PictureKey; label: string }) {
   function choose(value: Picture | null) {
     request.current++;
     setBusy(false);
-    setNotice("");
-    setLocalPicture(scope, value);
+    setNotice(setLocalPicture(scope, value) ? "" : "Could not save your choice on this device. Try again.");
   }
   async function upload(file: File) {
     const job = ++request.current;
@@ -104,8 +103,10 @@ function Choices({ scope, label }: { scope: PictureKey; label: string }) {
       if (!current() || bridge.mode !== "tauri") return;
       const digest = await bridge.acp.avatarSave(png);
       if (!current()) return;
-      if (typeof digest !== "string" || !setLocalPicture(scope, `file:${digest}`)) throw Error("save");
-      setNotice("Picture saved on this device.");
+      if (typeof digest !== "string" || !/^[a-f0-9]{64}$/.test(digest)) throw Error("save");
+      setNotice(setLocalPicture(scope, `file:${digest}`)
+        ? "Picture saved on this device."
+        : "The file is on this device, but Core could not save your choice. Try again.");
     } catch {
       if (current()) setNotice("Could not save this picture. Choose a PNG, JPEG or WebP up to 1 MB and 4,096 pixels per side.");
     } finally {

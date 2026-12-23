@@ -178,6 +178,32 @@ describe("local picture preferences", () => {
     expect(localStorage.getItem(ORCHARD_STORAGE_KEY)).toBeNull();
   });
 
+  it("keeps the prior picture if a choice, restore or upload cannot be persisted", async () => {
+    const { save } = desktopEncoder();
+    const scope = pictureKey(viewer, ["account"])!;
+    expect(setLocalPicture(scope, "mila")).toBe(true);
+    const input = await openPicker(scope);
+    const blocked = vi.spyOn(Storage.prototype, "setItem").mockImplementation(() => {
+      throw new DOMException("storage full", "QuotaExceededError");
+    });
+    const preset = host.querySelector<HTMLButtonElement>('[aria-label="teo"]')!;
+    const restore = [...host.querySelectorAll("button")].find(b => b.textContent === "Restore original")!;
+    for (const button of [preset, restore]) {
+      act(() => button.click());
+      expect(host.querySelector('[role="status"]')?.textContent).toContain("Could not save");
+      expect(host.querySelector('[aria-pressed="true"]')?.getAttribute("aria-label")).toBe("mila");
+    }
+    await selectFile(input);
+    expect(save).toHaveBeenCalledOnce();
+    expect(host.textContent).toContain("could not save your choice");
+    expect(host.querySelector('[aria-pressed="true"]')?.getAttribute("aria-label")).toBe("mila");
+    expect(JSON.parse(localStorage.getItem(ORCHARD_STORAGE_KEY)!).pictures[scope]).toBe("mila");
+    blocked.mockRestore();
+    act(() => preset.click());
+    expect(host.querySelector('[role="status"]')).toBeNull();
+    expect(JSON.parse(localStorage.getItem(ORCHARD_STORAGE_KEY)!).pictures[scope]).toBe("teo");
+  });
+
   it("preserves a working selection if the desktop save fails or returns a malformed digest", async () => {
     const { save } = desktopEncoder();
     const scope = pictureKey(viewer, ["account"])!;

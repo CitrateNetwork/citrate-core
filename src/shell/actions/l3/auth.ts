@@ -26,6 +26,7 @@ import { bridge } from "../../../bridge";
 import { InvokeTimeout } from "../../../bridge/tauri/invoke";
 import { clearInbox, inboxSlice, pushItems, scopeInboxToIdentity } from "../../../notify/inboxSlice";
 import { invalidateGroupActivitySession } from "../../../surfaces/groups/groupActivity";
+import { clearClusterSessionView } from "../../slices/cluster";
 import { clearGroupSessionView, clearThreadsAtSignOut } from "../../slices/groups";
 import { isGrantOnChain } from "../../grantReads";
 import type { AppState } from "../../state";
@@ -292,6 +293,7 @@ export function applyAuthStatus(
   if (inboxSlice.get().identityScope !== identityScope) {
     invalidateGroupActivitySession();
     clearGroupSessionView();
+    clearClusterSessionView();
   }
   scopeInboxToIdentity(identityScope);
   const patch: Partial<AppState> = {};
@@ -727,6 +729,7 @@ export async function authLogout(store: Store): Promise<void> {
   }
   invalidateGroupActivitySession();
   clearGroupSessionView();
+  clearClusterSessionView();
   clearInbox();
   store.setState(signedOutState());
   // L3-WP02: a deliberate logout lands on the plain sign-in prompt, with no "session ended" notice.
