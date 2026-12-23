@@ -1,4 +1,4 @@
-import { useCallback, useEffect } from "react";
+import { useCallback, useEffect, type ReactNode } from "react";
 import { useBlockNumber, useReadContract } from "wagmi";
 import { CONSENSUS_SET_UNAVAILABLE, PRODUCER_SAMPLE_BLOCKS, producerShortfall, producerWindowLabel, readStakeSalt, STAKE_NOT_READ, validatorDash } from "../shell/chainTruth";
 import book from "../../src-tauri/addresses/40204.json";
@@ -25,6 +25,12 @@ import { SetupRailCard } from "../setup/SetupRailCard";
 import { nodeGrantNetwork, tok1bStakedSalt } from "../wallet/nodeGrant";
 import { useNodeGrant } from "../wallet/NodeGrantRow";
 import { UNKNOWN_GLYPH } from "../fl/primitives";
+
+// Native details keeps each panel mounted while folded, including the widget
+// iframe and any task being edited. The original build keeps the same tree.
+function FoldSection({ label, children }: { label: string; children: ReactNode }) {
+  return flag("ORCHARD_UI") ? <details className="orchard-section"><summary>{label}</summary>{children}</details> : <>{children}</>;
+}
 
 /** 0.5.4: the right column's width, open and collapsed to its toggle strip. */
 export const RAIL_WIDTH = 316;
@@ -224,7 +230,7 @@ export function Dashboard({ store, s }: { store: Store; s: AppState }) {
   // 0.6.2 (A-02, G-14): the header's identity chip names the agent that answers new chats (Hermes
   // when chat falls back) and opens the harness picker.
   const listRuntimes = useCallback(() => bridge.acp.runtimesList(), []);
-  const identitySlot = <AgentIdentityChip list={listRuntimes} go={goRoute} acpChat={flag("ACP_CHAT")} desktop={BRIDGE_MODE === "tauri"} />;
+  const identitySlot = <AgentIdentityChip viewer={s.signedIn ? s.authSub : null} list={listRuntimes} go={goRoute} acpChat={flag("ACP_CHAT")} desktop={BRIDGE_MODE === "tauri"} />;
 
   // 0.5.4: the right column (widgets, daemons, transactions, tutorials) collapses to a strip, so the
   // chat takes the width. Toggle, ⌥⌘B / Ctrl+Alt+B; the choice is persisted (hermesRailCollapsed).
@@ -249,7 +255,11 @@ export function Dashboard({ store, s }: { store: Store; s: AppState }) {
 
   return (
     <div style={{ padding: "20px 26px 24px", display: "flex", flexDirection: "column", gap: 16, minHeight: "100%", boxSizing: "border-box" }}>
-      {/* vitals strip */}
+      {flag("ORCHARD_UI") && <div className="orchard-intro">
+        <div><small>Agent workspace</small><h1>What are we working on?</h1></div>
+        <button type="button" className="btn" onClick={() => goRoute("agent/identity")}>Switch agent <span aria-hidden="true">↗</span></button>
+      </div>}
+      <FoldSection label="Node and network activity">
       <div style={{ display: "grid", gridTemplateColumns: `repeat(${vitals.length},1fr)`, gap: 1, background: "var(--line-1)", border: "1px solid var(--line-1)", borderRadius: "var(--r-2)", overflow: "hidden" }}>
         {vitals.map((v) => (
           <div key={v.label} style={{ background: "var(--srf-1)", padding: "12px 14px", display: "flex", flexDirection: "column", gap: 4, minWidth: 0 }} title={v.tip}>
@@ -265,6 +275,8 @@ export function Dashboard({ store, s }: { store: Store; s: AppState }) {
           </div>
         ))}
       </div>
+
+      </FoldSection>
 
       {/* SETUP-BADGE-066 (#1979): the membership setup is the shell's corner badge (App.tsx,
           onboarding/SetupBadge.tsx), so the chat opens unobstructed. */}
@@ -285,13 +297,17 @@ export function Dashboard({ store, s }: { store: Store; s: AppState }) {
         ) : (
         <div id="hermes-rail" data-testid="hermes-rail" style={{ display: "flex", flexDirection: "column", gap: 16, minHeight: 0, overflow: "auto" }}>
           <div style={{ display: "flex", justifyContent: "flex-end", marginBottom: -8 }}>{railToggle}</div>
+          {flag("ORCHARD_UI") && <div className="orchard-rail-cover" aria-hidden="true">
+            <img src="/orchard/scenes/1.svg" alt="" />
+          </div>}
           {/* L3 setup checklist: the agent's suggestions and the next cards (src/setup/SetupRailCard). */}
           <div data-testid="setup-rail-slot" style={{ display: "contents" }}>
             <SetupRailCard s={s} highControl={highControl} go={goRoute} />
           </div>
           {/* HUP-S10.3 — widgets (sandboxed tiles) and daemons (scheduled tasks inside a budget) */}
-          <WidgetsPanel sources={appWidgetSources} />
-          <DaemonsPanel />
+          <FoldSection label="Widgets"><WidgetsPanel sources={appWidgetSources} /></FoldSection>
+          <FoldSection label="Scheduled tasks"><DaemonsPanel /></FoldSection>
+          <FoldSection label="Recent transactions">
           <div className="surface" style={{ display: "flex", flexDirection: "column" }}>
             <div style={{ display: "flex", alignItems: "center", padding: "12px 16px", borderBottom: "1px solid var(--line-1)" }}>
               <span style={{ fontSize: 13.5, fontWeight: 500 }}>Recent transactions</span>
@@ -331,6 +347,8 @@ export function Dashboard({ store, s }: { store: Store; s: AppState }) {
               </a>
             )}
           </div>
+          </FoldSection>
+          <FoldSection label="Tutorials">
           <div className="surface" style={{ display: "flex", flexDirection: "column" }}>
             <div style={{ padding: "12px 16px", borderBottom: "1px solid var(--line-1)", fontSize: 13.5, fontWeight: 500 }}>Tutorials</div>
             {tutorials.map((tu, i) => (
@@ -357,6 +375,7 @@ export function Dashboard({ store, s }: { store: Store; s: AppState }) {
               </div>
             ))}
           </div>
+          </FoldSection>
         </div>
         )}
       </div>

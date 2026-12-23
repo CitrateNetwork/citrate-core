@@ -12,6 +12,7 @@
 //   • Inviting someone is done in Groups (one invite flow, D-12): a link they open to ask to join.
 // The whole surface carries a "pending backend · illustrative" flag.
 // =====================================================================
+import { OrchardRail } from "../components/OrchardRail";
 import { SurfaceProps } from "./shared";
 
 const STATS: { label: string; sub: string }[] = [
@@ -42,7 +43,7 @@ export function Community({ store }: SurfaceProps) {
         ))}
       </div>
 
-      <div style={{ display: "grid", gridTemplateColumns: "minmax(0,1fr) 320px", gap: 16, alignItems: "start" }}>
+      <div className="orchard-pair" style={{ display: "grid", gridTemplateColumns: "minmax(0,1fr) 320px", gap: 16, alignItems: "start" }}>
         {/* leaderboard — honest empty */}
         <div className="surface" style={{ display: "flex", flexDirection: "column" }}>
           <div style={{ display: "flex", alignItems: "center", padding: "12px 16px", borderBottom: "1px solid var(--line-1)" }}>
@@ -56,7 +57,7 @@ export function Community({ store }: SurfaceProps) {
         </div>
 
         {/* referral credit (not tracked yet), and where inviting happens */}
-        <div style={{ display: "flex", flexDirection: "column", gap: 16 }}>
+        <OrchardRail as="div" label="Community details" edge="right" style={{ display: "flex", flexDirection: "column", gap: 16 }}>
           <div className="surface" style={{ padding: "16px 18px", display: "flex", flexDirection: "column", gap: 10 }}>
             <span className="eyebrow">Referrals</span>
             <p style={{ fontSize: 12.5, lineHeight: 1.6, color: "var(--tx-2)", margin: 0 }}>
@@ -73,7 +74,7 @@ export function Community({ store }: SurfaceProps) {
               Open Groups
             </button>
           </div>
-        </div>
+        </OrchardRail>
       </div>
     </div>
   );

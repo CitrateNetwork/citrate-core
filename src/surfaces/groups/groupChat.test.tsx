@@ -14,6 +14,8 @@ import { encodeHermes, legacyMessageRef, messageRef, decodeHermes, encodeReply }
 import { UNKNOWN_INVITE } from "./GroupSheets";
 import { rememberOwnAnswer } from "./groupHermes";
 import { bridge } from "../../bridge";
+import * as flags from "../../shell/flags";
+import { resetLocalPictures, pictureKey, setLocalPicture } from "../../shell/orchardPreferences";
 import { freshState, type AppState } from "../../shell/state";
 import { groupsSlice, reloadMessages } from "../../shell/slices/groups";
 import type { Store } from "../../shell/store";
@@ -101,6 +103,64 @@ const setValue = async (el: HTMLTextAreaElement | HTMLInputElement, v: string) =
   Object.getOwnPropertyDescriptor(proto, "value")!.set!.call(el, v);
   await act(async () => el.dispatchEvent(new Event("input", { bubbles: true })));
 };
+
+it("shows a private group picture in the list without renaming the group or decorating an agent seat", async () => {
+  const originalFlag = flags.flag;
+  vi.spyOn(flags, "flag").mockImplementation((id) => id === "ORCHARD_UI" || originalFlag(id));
+  const seat = "0x" + "a".repeat(40);
+  seed([], [...ROSTER, { address: seat, role: "agent" }]);
+  await render({ signedIn: true, authSub: "viewer" });
+  const list = board().querySelector('aside[aria-label="Your groups"]')!;
+  const details = list.querySelectorAll("details");
+  const picker = [...details].find((d) => d.querySelector("summary")?.textContent === "Local group picture")!;
+  await act(async () => {
+    picker.parentElement!.querySelector("summary")!.click();
+    picker.open = true;
+    picker.dispatchEvent(new Event("toggle"));
+  });
+  expect(list.querySelector('option[value="' + seat + '"]')).toBeNull();
+  expect(picker.querySelectorAll("button[aria-pressed]")).toHaveLength(6);
+  act(() => picker.querySelector<HTMLButtonElement>('button[aria-label="Orange grove"]')!.click());
+  expect(list.querySelector('nav button[aria-current="page"] img')?.getAttribute("src")).toBe("/orchard/scenes/1.svg");
+  expect(picker.textContent).toContain("Restore original");
+  const data = "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=";
+  vi.spyOn(bridge.acp, "avatarRead").mockResolvedValue(data);
+  await act(async () => { setLocalPicture(pictureKey("viewer", ["group", GROUP.id]), `file:${"a".repeat(64)}`); });
+  const current = list.querySelector('nav button[aria-current="page"]')!;
+  expect(current.querySelector("img")?.getAttribute("src")).toBe(data);
+  expect(current.textContent).toContain(GROUP.name);
+  expect(groupsSlice.get().groups[0]).toEqual(GROUP);
+  act(() => resetLocalPictures());
+});
+
+it("changes only the local roster member's decoration, keeping address, role and message intact", async () => {
+  const originalFlag = flags.flag;
+  vi.spyOn(flags, "flag").mockImplementation((id) => id === "ORCHARD_UI" || originalFlag(id));
+  const send = vi.spyOn(bridge.groups, "send").mockResolvedValue();
+  seed([{ id: "one", groupId: GROUP.id, sender: DANA, body: "Harvest", ts: 1 }]);
+  await render({ signedIn: true, authSub: "viewer" });
+  const message = () => board().querySelector('[data-testid="group-message"]')!;
+  const before = message().querySelector(".grp-msg-body")!.textContent;
+  const member = board().querySelector<HTMLSelectElement>('aside[aria-label="Your groups"] select')!;
+  act(() => {
+    member.value = DANA;
+    member.dispatchEvent(new Event("change", { bubbles: true }));
+  });
+  act(() => board().querySelector<HTMLButtonElement>('[aria-label="Local member picture"] button[aria-label="ellis"]')!.click());
+  expect(message().querySelector("img")?.getAttribute("src")).toBe("/orchard/people/ellis.svg");
+  expect(message().querySelector("b")?.title).toBe(DANA);
+  expect(message().querySelector(".grp-msg-body")!.textContent).toEqual(before);
+  expect(groupsSlice.get().roster).toEqual(ROSTER);
+  expect(groupsSlice.get().messages[0].body).toBe("Harvest");
+  expect(send).not.toHaveBeenCalled();
+  await render({ signedIn: true, authSub: "another-viewer" });
+  expect(message().querySelector("img")).toBeNull();
+  await render({ signedIn: true, authSub: "viewer" });
+  expect(message().querySelector("img")).not.toBeNull();
+  act(() => groupsSlice.set({ roster: ROSTER.filter((row) => row.address !== DANA) }));
+  expect(message().querySelector("img")).toBeNull();
+  act(() => resetLocalPictures());
+});
 
 describe("Groups › Chat states (StateMatrix)", () => {
   it("Empty: no groups yet, with create and join", async () => {

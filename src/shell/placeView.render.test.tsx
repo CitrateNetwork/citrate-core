@@ -1,7 +1,8 @@
 // Navigation (0.5.2 five places, 0.6.0 four places, L3-WP09): each place renders its tab strip and
 // the existing surface for the tab. Tabs with no content yet render an honest "not available yet"
 // state, never invented data. High-control-only tabs leave the strip unless high-control mode is on.
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
+import * as flags from "./flags";
 import { renderToStaticMarkup } from "react-dom/server";
 import { WagmiProvider } from "wagmi";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
@@ -307,7 +308,34 @@ describe("Sidebar", () => {
   const side = (route: string, patch: Partial<AppState> = {}) => renderToStaticMarkup(<Sidebar store={store} s={at(route, patch)} />);
   const items = (markup: string) => [...markup.matchAll(/<a[^>]*href="#\/([^"]*)"[^>]*>.*?<span[^>]*>([^<]*)<\/span>/g)].map((m) => [m[1], m[2]]);
 
-  it("lists the four places then the Settings gear, and nothing else", () => {
+  it("opens with My home, Groups first, then the three shortcuts before Settings", () => {
+    expect(items(side("dashboard"))).toEqual([
+      ["settings/home", "My home"],
+      ["groups/chat", "Groups"],
+      ["agent/chat", "Agent"],
+      ["node/status", "Node"],
+      ["marketplace/models", "Marketplace"],
+      ["groups/train", "Train together"],
+      ["node/machines", "Machines"],
+      ["settings/connections", "Connections"],
+      ["settings", "Settings"],
+    ]);
+  });
+
+  it("names the brand once and keeps node status readable when collapsed", () => {
+    const root = document.createElement("div");
+    root.innerHTML = side("groups/chat");
+    expect(root.querySelector(".orchard-logo img")?.getAttribute("alt")).toBe("");
+    expect(root.querySelector(".orchard-logo")?.textContent).toBe("Citrate Core");
+    root.innerHTML = side("groups/chat", { sidebarCollapsed: true, node: "off" });
+    expect(root.querySelector(".orchard-logo img")?.getAttribute("alt")).toBe("Citrate Core");
+    expect(root.querySelector('[title="node off"] .sr-only')?.textContent).toBe("node off");
+  });
+
+  it("lists the four places then the Settings gear, and nothing else", ({ onTestFinished }) => {
+    const original = flags.flag;
+    const spy = vi.spyOn(flags, "flag").mockImplementation(id => id === "ORCHARD_UI" ? false : original(id));
+    onTestFinished(() => { spy.mockRestore(); });
     expect(items(side("dashboard"))).toEqual([
       ["agent/chat", "Agent"],
       ["groups/chat", "Groups"],

@@ -14,6 +14,7 @@
 // only when it is actually connected (Rule 1 — never a fabricated peer); a lone node meshes with
 // no one yet.
 // =====================================================================
+import { OrchardRail } from "../components/OrchardRail";
 import { useCallback, useEffect, useMemo, useState } from "react";
 import { SurfaceProps } from "./shared";
 import type { Store } from "../shell/store";
@@ -44,13 +45,15 @@ import { bridge } from "../bridge";
 import { deviceNameError, deviceNameFrom, devicePanelModel } from "./clusterDevices";
 import { peerStateLabel } from "./clusterReachability";
 import { ClusterMap, THIS_MACHINE } from "./ClusterMap";
+import { ClusterConnections, useClusterReading } from "./clusterConnections";
+import { groupActivitySessionEpoch } from "./groups/groupActivity";
 import { AddMachineSheet } from "./AddMachineSheet";
 import { LinkMachineSheet } from "../net/LinkMachineSheet";
 import { flag } from "../shell/flags";
 import { useHighControl } from "../shell/highControl";
 import { MachinesView } from "../net/MachinesView";
 import { FirewallCheck } from "../net/FirewallCheck";
-import { capacityModel, eligibilityModel, hardwareLine, peersRead, type ProbeReading, type RoundRequirements } from "./clusterBoard";
+import { capacityModel, eligibilityModel, hardwareLine, type ProbeReading, type RoundRequirements } from "./clusterBoard";
 import { Card, Chip, Eyebrow, KV, Note, Unknown, type KVRow } from "../fl/primitives";
 import { useFlNetworkState, type UseFlNetworkStateOptions } from "../fl/useFlNetworkState";
 import { meshSwitchModel } from "./meshSwitch";
@@ -221,7 +224,7 @@ export interface ClusterProps {
 }
 
 export function Cluster({ store, s, fleet, requirements = null, desktop = BRIDGE_MODE === "tauri", flNetwork }: ClusterProps) {
-  const st = clusterSlice.use();
+  const raw = clusterSlice.use();
   const { state: fl } = useFlNetworkState(flNetwork);
   const chatGroup = groupsSlice.use().selectedId;
   const [selected, setSelected] = useState<string>(THIS_MACHINE);
@@ -239,10 +242,30 @@ export function Cluster({ store, s, fleet, requirements = null, desktop = BRIDGE
   }, [s.pendingPairLink]);
   const showWizard = !connectChoice || highControl || pairLinkSeen || !!s.pendingPairLink;
   const [probe, setProbe] = useState<ProbeReading>({ kind: "loading" });
-  const [paired, setPaired] = useState<FleetDevice[]>([]);
+  const [paired, setPaired] = useState<FleetDevice[] | null>(null);
+
+  // Bind the entire projection, including the picker and actions, to a group
+  // list confirmed for this session. Do not project an old selection while it loads.
+  const orchard = flag("ORCHARD_UI");
+  const viewer = s.signedIn ? s.authSub : null;
+  const epoch = groupActivitySessionEpoch();
+  const [attempt, retry] = useState(0);
+  const [listed, setListed] = useState<{ viewer: string | null; epoch: number; groups: typeof raw.groups | null } | null>(null);
+  useEffect(() => {
+    const request = new AbortController();
+    setListed(null);
+    void loadClusterGroups(request.signal).then(groups => {
+      if (!request.signal.aborted && epoch === groupActivitySessionEpoch()) setListed({ viewer, epoch, groups });
+    });
+    return () => request.abort();
+  }, [viewer, epoch, attempt]);
+  const currentList = listed && listed.viewer === viewer && listed.epoch === epoch ? listed : null;
+  const groups = currentList?.groups === raw.groups ? raw.groups : null;
+  const st = groups && (!raw.selectedId || groups.some(g => g.id === raw.selectedId))
+    ? raw
+    : { ...raw, groups: groups ?? [], selectedId: null, peers: [], peersReadAt: undefined, status: null, memberDevices: [] };
 
   useEffect(() => {
-    void loadClusterGroups();
     void loadMyDevices();
     void loadMeshStatus();
     // HUP-S8.1 follow-on: share your links with your groups (nothing is sent when you have none or
@@ -252,16 +275,21 @@ export function Cluster({ store, s, fleet, requirements = null, desktop = BRIDGE
 
   // Follow the group open in Groups › Chat, so the four Groups tabs show the same group.
   useEffect(() => {
-    if (chatGroup && chatGroup !== clusterSlice.get().selectedId) void selectClusterGroup(chatGroup);
-  }, [chatGroup]);
+    if (chatGroup && groups?.some(g => g.id === chatGroup) && chatGroup !== clusterSlice.get().selectedId)
+      void selectClusterGroup(chatGroup);
+  }, [chatGroup, groups]);
 
   useEffect(() => {
     const id = st.selectedId;
     if (!id) return;
     // Pick up other members' links from the group relay first, so the roster sent with the next
     // cluster call admits their machines; then list the group's devices.
-    void syncPeerDeviceLinks(id).finally(() => void loadMemberDevices(id));
-  }, [st.selectedId]);
+    let active = true;
+    void syncPeerDeviceLinks(id).finally(() => {
+      if (active && epoch === groupActivitySessionEpoch()) void loadMemberDevices(id);
+    });
+    return () => { active = false; };
+  }, [st.selectedId, epoch]);
 
   // The wizard links this machine through the same review gate as "Link this device".
   const fleetApi = useMemo<FleetApi>(
@@ -298,7 +326,7 @@ export function Cluster({ store, s, fleet, requirements = null, desktop = BRIDGE
     fleetApi
       .roster()
       .then(setPaired)
-      .catch(() => setPaired([]));
+      .catch(() => setPaired(null));
   }, [fleetApi, desktop]);
 
   useEffect(() => {
@@ -314,11 +342,11 @@ export function Cluster({ store, s, fleet, requirements = null, desktop = BRIDGE
   const meshOn = st.mesh?.on ?? false;
   const sw = meshSwitchModel(st.mesh);
   // A loading or failed cluster read is unknown, never an empty cluster (st.peers is [] then).
-  const read = peersRead(st);
+  const read = useClusterReading(st, desktop, orchard);
   const known = read.kind === "read";
-  const cap = capacityModel(probe, known ? st.peers.length : null, paired);
+  const cap = capacityModel(probe, known ? st.peers.length : null, paired ?? []);
   const elig = eligibilityModel(probe, requirements, { phase: fl.phase, reason: fl.phaseReason });
-  const peer = st.peers.find((p) => p.address === selected) ?? null;
+  const peer = orchard && !known ? null : st.peers.find((p) => p.address === selected) ?? null;
   const sel = selected === THIS_MACHINE || !peer ? THIS_MACHINE : peer.address;
 
   const selectedRows: KVRow[] =
@@ -365,7 +393,14 @@ export function Cluster({ store, s, fleet, requirements = null, desktop = BRIDGE
         {/* group picker */}
         <div style={{ display: "flex", alignItems: "center", gap: 10 }}>
           <span style={{ fontSize: 12, color: "var(--tx-3)" }}>Group</span>
-          {st.groups.length === 0 ? (
+          {currentList?.groups === null ? (
+            <>
+              <span role="status">Group list unavailable.</span>
+              <button type="button" className="btn btn-sm" onClick={() => retry(n => n + 1)}>Retry groups</button>
+            </>
+          ) : !groups ? (
+            <span role="status">Checking your groups…</span>
+          ) : st.groups.length === 0 ? (
             <span style={{ fontSize: 12, color: "var(--tx-3)" }}>No groups yet. Create one in Groups first.</span>
           ) : (
             <select className="input" aria-label="Group" value={st.selectedId ?? ""} onChange={(e) => e.target.value && void selectClusterGroup(e.target.value)} style={{ fontSize: 12.5, minWidth: 200 }}>
@@ -400,41 +435,57 @@ export function Cluster({ store, s, fleet, requirements = null, desktop = BRIDGE
           </div>
         )}
 
-        <div className="surface" data-testid="cluster-mesh-panel" style={{ display: "flex", flexDirection: "column" }}>
-          <Eyebrow style={{ padding: "10px 16px 0" }}>
-            {st.status ? `${st.status.online} of ${st.status.total} peers online · ${st.status.sharedFiles.length} shared files` : st.loading ? "Reading the cluster…" : "Cluster map"}
-          </Eyebrow>
-          {read.kind === "unknown" ? (
-            <p data-testid="cluster-unread" role="img" aria-label={`Cluster map: unknown, ${read.reason}.`} style={{ margin: 0, padding: "8px 16px 14px", fontSize: 12.5, color: "var(--tx-2)" }}>
-              Other machines: <Unknown reason={read.reason} />
-            </p>
-          ) : (
-            <>
-              {st.peers.length === 0 && (
-                <p data-testid="cluster-empty" style={{ margin: 0, padding: "8px 16px 0", fontSize: 12.5, color: "var(--tx-2)" }}>
-                  One machine, no peers yet. Other members' machines appear here as the group's roster admits them.
+        {orchard ? (
+          <ClusterConnections
+            key={st.selectedId}
+            st={st}
+            read={read}
+            desktop={desktop}
+            viewer={group ? viewer : null}
+            selected={sel}
+            select={setSelected}
+            labels={memberOfDevice}
+            pairedCount={desktop && paired ? paired.length : null}
+          />
+        ) : (
+          <>
+            <div className="surface" data-testid="cluster-mesh-panel" style={{ display: "flex", flexDirection: "column" }}>
+              <Eyebrow style={{ padding: "10px 16px 0" }}>
+                {st.status ? `${st.status.online} of ${st.status.total} peers online · ${st.status.sharedFiles.length} shared files` : st.loading ? "Reading the cluster…" : "Cluster map"}
+              </Eyebrow>
+              {read.kind === "unknown" ? (
+                <p data-testid="cluster-unread" role="img" aria-label={`Cluster map: unknown, ${read.reason}.`} style={{ margin: 0, padding: "8px 16px 14px", fontSize: 12.5, color: "var(--tx-2)" }}>
+                  Other machines: <Unknown reason={read.reason} />
                 </p>
+              ) : (
+                <>
+                  {st.peers.length === 0 && (
+                    <p data-testid="cluster-empty" style={{ margin: 0, padding: "8px 16px 0", fontSize: 12.5, color: "var(--tx-2)" }}>
+                      One machine, no peers yet. Other members' machines appear here as the group's roster admits them.
+                    </p>
+                  )}
+                  <ClusterMap peers={st.peers} meshOn={meshOn} selected={sel} labels={memberOfDevice} />
+                </>
               )}
-              <ClusterMap peers={st.peers} meshOn={meshOn} selected={sel} labels={memberOfDevice} />
-            </>
-          )}
-        </div>
+            </div>
 
-        <div role="group" aria-label="Devices" style={{ display: "flex", gap: 6, flexWrap: "wrap" }}>
-          <button type="button" className={"btn btn-sm" + (sel === THIS_MACHINE ? " btn-secondary" : "")} aria-pressed={sel === THIS_MACHINE} onClick={() => setSelected(THIS_MACHINE)}>
-            This machine
-          </button>
-          {read.kind === "unknown" && (
-            <span data-testid="devices-unread" style={{ fontSize: 12.5, color: "var(--tx-2)", alignSelf: "center" }}>
-              Other machines: <Unknown reason={read.reason} />
-            </span>
-          )}
-          {known && st.peers.map((p) => (
-            <button key={p.address} type="button" className={"btn btn-sm" + (sel === p.address ? " btn-secondary" : "")} aria-pressed={sel === p.address} onClick={() => setSelected(p.address)}>
-              {memberOfDevice.get(p.address) ?? shortAddr(p.address)} · {meshOn ? peerStateLabel(p) : "mesh off"}
-            </button>
-          ))}
-        </div>
+            <div role="group" aria-label="Devices" style={{ display: "flex", gap: 6, flexWrap: "wrap" }}>
+              <button type="button" className={"btn btn-sm" + (sel === THIS_MACHINE ? " btn-secondary" : "")} aria-pressed={sel === THIS_MACHINE} onClick={() => setSelected(THIS_MACHINE)}>
+                This machine
+              </button>
+              {read.kind === "unknown" && (
+                <span data-testid="devices-unread" style={{ fontSize: 12.5, color: "var(--tx-2)", alignSelf: "center" }}>
+                  Other machines: <Unknown reason={read.reason} />
+                </span>
+              )}
+              {known && st.peers.map((p) => (
+                <button key={p.address} type="button" className={"btn btn-sm" + (sel === p.address ? " btn-secondary" : "")} aria-pressed={sel === p.address} onClick={() => setSelected(p.address)}>
+                  {memberOfDevice.get(p.address) ?? shortAddr(p.address)} · {meshOn ? peerStateLabel(p) : "mesh off"}
+                </button>
+              ))}
+            </div>
+          </>
+        )}
 
         {/* L7-WP08g: the member's machines from core `net_machines`, with each link's protection. */}
         {connectChoice && (
@@ -464,7 +515,7 @@ export function Cluster({ store, s, fleet, requirements = null, desktop = BRIDGE
         </details>
       </main>
 
-      <aside className="fl-rail" aria-label="Device and capacity">
+      <OrchardRail as="aside" label="Device and capacity" edge="right" className="fl-rail" aria-label="Device and capacity">
         <Card as="section" testid="cluster-selected" style={card}>
           <Eyebrow>Selected device</Eyebrow>
           <span style={{ fontSize: 14, fontWeight: 500 }}>{sel === THIS_MACHINE ? "This machine" : memberOfDevice.get(sel) ?? shortAddr(sel)}</span>
@@ -512,7 +563,7 @@ export function Cluster({ store, s, fleet, requirements = null, desktop = BRIDGE
             </span>
           )}
         </section>
-      </aside>
+      </OrchardRail>
 
       {sheet === "link" && <LinkMachineSheet net={bridge.net} onPair={() => setSheet("add")} onClose={() => setSheet(null)} />}
       {(sheet === "add" || sheet === "join") && (

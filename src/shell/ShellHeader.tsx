@@ -19,6 +19,8 @@
 // the account menu. The HIC pill is gone from the header: the chat's "⋯" menu holds the one HIC
 // control (src/agent/hicChatControl.tsx), so the level is no longer shown twice.
 // =====================================================================
+import { flag } from "./flags";
+import { PLACES, locate } from "./places";
 import { useCallback } from "react";
 import type { AppState } from "./state";
 import { useHighControl } from "./highControl";
@@ -37,6 +39,7 @@ export interface ShellHeaderProps {
 
 export function ShellHeader({ store, s }: ShellHeaderProps) {
   const highControl = useHighControl();
+  const place = PLACES.find(p => p.id === locate(s.route).place);
   const view = useSetupView(s, highControl);
   const go = useCallback((route: string) => store.go(route), [store]);
   return (
@@ -44,6 +47,9 @@ export function ShellHeader({ store, s }: ShellHeaderProps) {
       data-testid="shell-header"
       style={{ display: "flex", alignItems: "center", justifyContent: "flex-end", gap: 8, padding: "6px 26px", borderBottom: "1px solid var(--line-1)", flexShrink: 0 }}
     >
+      {flag("ORCHARD_UI") && <span className="orchard-location">
+        {s.route === "settings/home" ? "My home" : place?.label}
+      </span>}
       {/* 0.6.3 AI-7: on every place while Full autonomy is on, with Stop. */}
       <FullAutonomyBanner io={desktopFullAutonomyIo} />
       <InboxBell go={go} />

@@ -20,6 +20,8 @@
 //                                       (agent/agentProfile.ts)
 //   - citrate-core.v60.l3.setupbadge    whether the member left the setup badge open
 //                                       (onboarding/setupBadgePref.ts, SETUP-BADGE-066)
+//   - citrate-core.v60.l3.orchard-pictures local visual overrides (shell/orchardPreferences.ts)
+//   - citrate-core.v60.l3.orchard-home private page, local notes and Top 8 choices
 // Kept across sign-out:
 //   - citrate-core-proto-v2             the app's saved state; store.save writes it after sign-out,
 //                                       and it holds no account PII (state/l3.ts)
@@ -33,6 +35,8 @@
 // Every key the webview source persists must be in one of these lists; sensitiveData.test.ts scans
 // the source for them, so a new or renamed key fails the test until it is classified here.
 
+import { HOME_STORAGE_KEY, resetHome } from "../../surfaces/orchardHomeData";
+import { ORCHARD_STORAGE_KEY, resetLocalPictures } from "../orchardPreferences";
 import { STORAGE_KEY } from "../state";
 import { NET_ARCHIVE_KEY } from "../netScope";
 import { JOIN_FUNNEL_STORAGE_KEY } from "../../privacy/joinFunnel";
@@ -52,6 +56,8 @@ export const SIGN_OUT_CLEARED_KEYS: readonly string[] = [
   JOIN_FUNNEL_STORAGE_KEY,
   "citrate-core.v60.l3.inbox",
   AGENT_PROFILE_STORAGE_KEY,
+  ORCHARD_STORAGE_KEY,
+  HOME_STORAGE_KEY,
   KYC_LATER_STORAGE_KEY,
   SETUP_BADGE_STORAGE_KEY,
 ];
@@ -70,9 +76,11 @@ export const KEPT_ACROSS_SIGN_OUT: readonly string[] = [
 /** Kept by prefix: the network archive's damaged copies (netScope.ts). */
 export const KEPT_PREFIXES: readonly string[] = [`${NET_ARCHIVE_KEY}.damaged-`];
 
-/** Empty the in-memory state tied to the member that a cleared key backs (the inbox). */
+/** Empty the in-memory state tied to the member that a cleared key backs. */
 export function resetMemberSlices(): void {
   inboxSlice.set({ items: [], readIds: [] });
+  resetLocalPictures();
+  resetHome();
 }
 
 export interface ClearResult {
