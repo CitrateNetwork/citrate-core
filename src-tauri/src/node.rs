@@ -84,6 +84,16 @@ const STORAGE_KEY_LEN: usize = 32;
 /// for a failure, and legitimate restarts always reset the failure budget.
 const NODE_HEALTHY_AFTER: Duration = Duration::from_secs(90);
 
+/// 0.6.7: how long a stop waits after SIGTERM before SIGKILL, for the node only. The supervisor
+/// default (5 s) is shorter than the node's own shutdown (flushing and closing its chain
+/// database), so every stop, arm and disarm respawn killed it mid-shutdown.
+const NODE_STOP_GRACE: Duration = Duration::from_secs(30);
+
+/// How long a node stop blocks joining the supervisor's monitor thread: past the stop grace, so
+/// the stop returns only once the old process has exited and a respawn never finds the chain
+/// database still held by it (the supervisor default, 15 s, is shorter than the grace).
+const NODE_JOIN_TIMEOUT: Duration = Duration::from_secs(45);
+
 /// The default local RPC URL the spawned node serves (from the bundled testnet
 /// config: `[rpc] listen_addr = "0.0.0.0:8545"`, reachable on loopback). Kept
 /// distinct from the remote `rpc.citrate.ai` used by the wallet ceremony — this
@@ -502,6 +512,11 @@ pub struct NodeManager {
     gate_cache: Mutex<Option<(std::result::Result<(), MiningHold>, std::time::Instant)>>,
     /// Why production is held, for [`NodeStatus::mining_hold`].
     mining_hold: Mutex<Option<String>>,
+    /// 0.6.7: the armed-boot hold and the re-arm backoff ([`crate::mining_gate::ArmGuard`]).
+    /// One per manager, so the app's watchdog and the background service's tick share it.
+    arm_guard: Mutex<crate::mining_gate::ArmGuard>,
+    /// The clock the arm guard reads (the system clock; tests set their own).
+    arm_clock: Arc<dyn crate::supervisor::Clock>,
     /// The genesis the node data must belong to: the active network profile's
     /// `genesisHash` (K6; the address book is checked equal to it). Empty when the
     /// profile is not set, which the genesis gate refuses. Tests inject their own.
@@ -605,6 +620,8 @@ impl NodeManager {
             tip_cache: Mutex::new(None),
             gate_cache: Mutex::new(None),
             mining_hold: Mutex::new(None),
+            arm_guard: Mutex::new(crate::mining_gate::ArmGuard::default()),
+            arm_clock: Arc::new(crate::supervisor::SystemClock),
             book_genesis: String::new(),
             network: Err(crate::network_profile::ProfileError::UnknownProfile(
                 String::new(),
@@ -896,6 +913,9 @@ impl NodeManager {
         if self.mining_armed.swap(true, Ordering::Relaxed) {
             return; // already armed — do not churn the supervisor
         }
+        // 0.6.7: the incarnation the respawn starts has not been seen caught up yet.
+        self.arm_guard().on_armed();
+        self.clear_gate_cache();
         let running = self.sup.lock().unwrap_or_else(|e| e.into_inner()).is_some();
         if running {
             self.stop_inner(true);
@@ -934,14 +954,18 @@ impl NodeManager {
         if self.is_mining_armed() || self.coinbase().is_none() {
             return false;
         }
+        // 0.6.7: inside the re-arm wait the gate is not read (no network reads for a refusal).
+        if self.refuse_rearm() {
+            return false;
+        }
         let verdict = self.mining_gate();
         self.apply_mining_verdict(verdict)
     }
 
     /// Re-check an ARMED producer and disarm it when the gate no longer allows production
     /// (the network stalled, this node fell behind or onto another branch, peers or other
-    /// producers dropped away). Run by the mining watchdog in `lib.rs`. Returns whether it
-    /// disarmed on this call.
+    /// producers dropped away). Run by the mining watchdog in `lib.rs` and the background
+    /// service's tick. Returns whether it disarmed on this call.
     pub fn recheck_mining(&self) -> bool {
         if !self.is_mining_armed() {
             return false;
@@ -951,31 +975,82 @@ impl NodeManager {
         self.apply_mining_verdict(verdict)
     }
 
-    /// Act on a gate verdict: `Ok` arms (if not already), a hold records the reason and
-    /// disarms an armed producer. Returns whether the armed state changed on this call.
+    /// Act on a gate verdict. Unarmed: `Ok` arms unless the re-arm wait runs, a hold records
+    /// the reason. Armed: the arm guard decides ([`crate::mining_gate::ArmGuard`]): `Ok` keeps
+    /// it, a hold during the armed-boot hold keeps it without a restart, any other hold disarms
+    /// it and starts the re-arm wait. Returns whether the armed state changed on this call.
     pub(crate) fn apply_mining_verdict(
         &self,
         verdict: std::result::Result<(), MiningHold>,
     ) -> bool {
-        match verdict {
-            Ok(()) => {
-                *self.mining_hold.lock().unwrap_or_else(|e| e.into_inner()) = None;
-                if self.is_mining_armed() {
-                    return false;
+        use crate::mining_gate::ArmedStep;
+        *self.mining_hold.lock().unwrap_or_else(|e| e.into_inner()) =
+            verdict.as_ref().err().map(|h| h.to_string());
+        if self.is_mining_armed() {
+            let run = self.current_run();
+            let now = self.arm_clock.now_unix_ms();
+            let step = {
+                let mut g = self.arm_guard();
+                let step = g.armed_verdict(&verdict, run, now);
+                if step == ArmedStep::Disarm {
+                    // Recorded before the respawn, so an arm racing it already sees the wait.
+                    g.on_gate_disarm(now);
                 }
-                self.arm_mining();
+                step
+            };
+            match step {
+                ArmedStep::Keep | ArmedStep::BootHold => false,
+                ArmedStep::Disarm => {
+                    self.disarm_mining();
+                    true
+                }
+            }
+        } else {
+            if verdict.is_err() || self.refuse_rearm() {
+                return false;
+            }
+            self.arm_mining();
+            true
+        }
+    }
+
+    /// 0.6.7: whether the re-arm wait refuses an arm now; when it does, the status says why.
+    fn refuse_rearm(&self) -> bool {
+        let wait = self
+            .arm_guard()
+            .rearm_wait_secs(self.arm_clock.now_unix_ms());
+        match wait {
+            Some(secs) => {
+                *self.mining_hold.lock().unwrap_or_else(|e| e.into_inner()) =
+                    Some(MiningHold::RearmBackoff { secs }.to_string());
                 true
             }
-            Err(hold) => {
-                *self.mining_hold.lock().unwrap_or_else(|e| e.into_inner()) =
-                    Some(hold.to_string());
-                if self.is_mining_armed() {
-                    self.disarm_mining();
-                    return true;
-                }
-                false
-            }
+            None => false,
         }
+    }
+
+    fn arm_guard(&self) -> std::sync::MutexGuard<'_, crate::mining_gate::ArmGuard> {
+        self.arm_guard.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    fn clear_gate_cache(&self) {
+        *self.gate_cache.lock().unwrap_or_else(|e| e.into_inner()) = None;
+    }
+
+    /// The supervised node's run (instance, incarnation) while its child is alive, or `None`:
+    /// no supervisor, a contended read, or a spawn not done yet (the spawn bumps the incarnation,
+    /// so a run read before it would not name the process the gate reads).
+    pub(crate) fn current_run(&self) -> Option<crate::mining_gate::NodeRun> {
+        let guard = self.sup.lock().unwrap_or_else(|e| e.into_inner());
+        let snap = guard.as_ref()?.lifecycle()?;
+        (snap.phase == crate::supervisor::Phase::Alive).then_some((snap.instance, snap.incarnation))
+    }
+
+    /// Tests: read the arm guard's time from this clock.
+    #[cfg(test)]
+    pub(crate) fn with_arm_clock(mut self, clock: Arc<dyn crate::supervisor::Clock>) -> Self {
+        self.arm_clock = clock;
+        self
     }
 
     /// Disarm the producer and, if the node is running, restart it as a plain follower (no
@@ -1209,6 +1284,9 @@ impl NodeManager {
         if !self.admission.wait_open(self.admission_wait) {
             return Err(NodeError::StartupCleanupPending);
         }
+        // 0.6.7: a gate verdict read from an earlier process says nothing about the next one.
+        // Cleared before `sup` is taken (`mining_gate` holds the cache while it reads).
+        self.clear_gate_cache();
         let mut guard = self.sup.lock().unwrap_or_else(|e| e.into_inner());
         if guard.is_some() {
             return Err(NodeError::AlreadyRunning);
@@ -1283,6 +1361,8 @@ impl NodeManager {
         crate::sidecar_logs::attach(&mut config, crate::sidecar_logs::LogPolicy::Full);
         config.backoff = BackoffPolicy::new();
         config.healthy_after = NODE_HEALTHY_AFTER;
+        config.stop_grace = NODE_STOP_GRACE;
+        config.join_timeout = NODE_JOIN_TIMEOUT;
         let sup = match Supervisor::start(config) {
             Ok(sup) => sup,
             Err(e) => {
