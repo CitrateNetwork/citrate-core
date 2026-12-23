@@ -648,7 +648,7 @@ fn arm_guard_disarms_once_the_incarnation_was_seen_caught_up() {
 }
 
 #[test]
-fn arm_guard_boot_hold_is_bounded_per_incarnation() {
+fn arm_guard_boot_hold_is_bounded_across_restarts() {
     let mut g = ArmGuard::default();
     g.on_armed();
     let limit = ARMED_BOOT_HOLD_MAX.as_millis() as u64;
@@ -656,6 +656,20 @@ fn arm_guard_boot_hold_is_bounded_per_incarnation() {
     assert_eq!(g.armed_verdict(&down, Some((2, 1)), 0), ArmedStep::BootHold);
     assert_eq!(g.armed_verdict(&down, Some((2, 1)), limit - 1), ArmedStep::BootHold);
     assert_eq!(g.armed_verdict(&down, Some((2, 1)), limit), ArmedStep::Disarm);
+    // A crash-looping armed node (a new incarnation each time) is not held past the limit.
+    let mut g = ArmGuard::default();
+    g.on_armed();
+    assert_eq!(g.armed_verdict(&down, Some((2, 1)), 0), ArmedStep::BootHold);
+    assert_eq!(g.armed_verdict(&down, Some((2, 2)), limit / 2), ArmedStep::BootHold);
+    assert_eq!(g.armed_verdict(&down, Some((2, 3)), limit), ArmedStep::Disarm);
+    // Seen caught up, then restarted: the new incarnation gets a fresh hold.
+    let mut g = ArmGuard::default();
+    g.on_armed();
+    assert_eq!(g.armed_verdict(&down, Some((2, 1)), 0), ArmedStep::BootHold);
+    assert_eq!(g.armed_verdict(&Ok(()), Some((2, 1)), limit - 1), ArmedStep::Keep);
+    assert_eq!(g.armed_verdict(&down, Some((2, 2)), limit), ArmedStep::BootHold);
+    assert_eq!(g.armed_verdict(&down, Some((2, 2)), 2 * limit - 1), ArmedStep::BootHold);
+    assert_eq!(g.armed_verdict(&down, Some((2, 2)), 2 * limit), ArmedStep::Disarm);
 }
 
 #[test]

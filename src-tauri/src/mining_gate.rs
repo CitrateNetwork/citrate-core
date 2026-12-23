@@ -239,7 +239,7 @@ fn is_boot_hold(hold: &MiningHold) -> bool {
 ///
 /// - **Armed-boot hold:** after an arm, an incarnation that has not yet been seen caught up is
 ///   not disarmed for [`MiningHold::NodeRpcDown`] or [`MiningHold::Behind`] (at most
-///   [`ARMED_BOOT_HOLD_MAX`]). Any other hold disarms at once, and once the incarnation has been
+///   [`ARMED_BOOT_HOLD_MAX`] from the first such hold, across supervised restarts). Any other hold disarms at once, and once the incarnation has been
 ///   seen caught up every hold disarms as before (a node that falls behind after catching up, a
 ///   branch mismatch, a lost enrollment or key). Safe because the bundled chain node does not seal
 ///   a block while it is booting or syncing, whatever `--mine` says: its producer refuses until
@@ -256,8 +256,10 @@ pub struct ArmGuard {
     caught_up_run: Option<NodeRun>,
     /// Since when (unix ms) the armed producer has been seen caught up in that incarnation.
     caught_up_since_ms: Option<u64>,
-    /// The incarnation the boot hold is timing, and since when (unix ms).
-    boot_hold: Option<(Option<NodeRun>, u64)>,
+    /// Since when (unix ms) the boot hold has been holding. Not restarted by a new incarnation
+    /// (a crash-looping armed node is not held past the limit), only by an arm or by the node
+    /// being seen caught up.
+    boot_hold: Option<u64>,
     /// Gate disarms in the current streak.
     streak: u32,
     /// Arming is refused until this time (unix ms).
@@ -327,13 +329,7 @@ impl ArmGuard {
         if seen || !is_boot_hold(hold) {
             return ArmedStep::Disarm;
         }
-        let started = match self.boot_hold {
-            Some((r, at)) if r == run => at,
-            _ => {
-                self.boot_hold = Some((run, now_ms));
-                now_ms
-            }
-        };
+        let started = *self.boot_hold.get_or_insert(now_ms);
         if now_ms.saturating_sub(started) >= ARMED_BOOT_HOLD_MAX.as_millis() as u64 {
             return ArmedStep::Disarm;
         }
