@@ -10,14 +10,15 @@
 //   share    the cluster daemon (`cluster_share_file`) for a file on this node (`storage.list`) or
 //            one picked from disk (added to this node first)
 // =====================================================================
-import { useEffect, useRef, useState, type ReactNode } from "react";
+import { useEffect, useState, type ReactNode } from "react";
 import { ModalDialog } from "../../shell/ModalDialog";
 import type { Store } from "../../shell/store";
 import type { Group } from "../../bridge/domains";
 import { bridge } from "../../bridge";
 import { JoinCard } from "../HaveAnInvite";
 import { isInviteLink } from "../inviteLink";
-import { createGroup, groupsSlice } from "../../shell/slices/groups";
+import { captureGroupSelection, createGroup, groupsSlice } from "../../shell/slices/groups";
+import { useGroupSession } from "./useGroupSession";
 import { SHARE_READABLE_NOTE } from "./shareCopy";
 import { addAndShareFile, clusterSlice, isJoined, joinCluster, loadMyFiles, selectClusterGroup, shareClusterFile } from "../../shell/slices/cluster";
 
@@ -48,11 +49,11 @@ export function CreateGroupSheet({ store, onClose }: { store: Store; onClose: ()
   const [name, setName] = useState("");
   const [kind, setKind] = useState<Group["kind"]>("forum");
   const st = groupsSlice.use();
+  const current = useGroupSession();
   const create = async () => {
     const n = name.trim();
-    if (!n) return;
-    await createGroup(kind, n);
-    if (!groupsSlice.get().error) {
+    if (!n || st.creating || !current()) return;
+    if (await createGroup(kind, n, current) && current()) {
       onClose();
       store.go("groups/members");
     }
@@ -146,27 +147,39 @@ export function ShareFileSheet({ store, groupId, onClose, preset = [] }: { store
   const joined = isJoined(cl, groupId);
   const [cid, setCid] = useState("");
   const [over, setOver] = useState(false);
-  const loaded = useRef(false);
+  const live = useGroupSession(groupId);
+  const canShare = () => {
+    const cluster = clusterSlice.get();
+    return live() && groupsSlice.get().selectedId === groupId && cluster.selectedId === groupId && isJoined(cluster, groupId);
+  };
   useEffect(() => {
-    if (loaded.current) return;
-    loaded.current = true;
+    if (!live() || groupsSlice.get().selectedId !== groupId) return;
+    setOver(false);
+    setCid("");
     if (clusterSlice.get().selectedId !== groupId) void selectClusterGroup(groupId);
     void loadMyFiles();
-  }, []);
-  // Desktop drag and drop: a dropped file is added to this node, then shared with the group.
+  }, [groupId, live]);
+  // The native listener may deliver a queued event before its unlisten promise resolves.
   useEffect(() => {
     if (bridge.mode !== "tauri") return;
     let un: (() => void) | undefined;
     let cancelled = false;
+    const selected = captureGroupSelection();
+    const current = () => !cancelled && live() && selected();
     void (async () => {
       try {
         const { getCurrentWebview } = await import("@tauri-apps/api/webview");
+        if (!current()) return;
         const u = await getCurrentWebview().onDragDropEvent((event) => {
+          if (!current() || !canShare()) return;
           const t = event.payload.type;
           setOver(t === "over" || t === "enter");
-          if (t === "drop") for (const path of event.payload.paths) void addAndShareFile(groupId, path);
+          if (t === "drop") for (const path of event.payload.paths) {
+            if (!current() || !canShare()) break;
+            void addAndShareFile(groupId, path);
+          }
         });
-        if (cancelled) u();
+        if (!current()) u();
         else un = u;
       } catch {
         /* drag and drop unavailable: the picker and the node's files still work */
@@ -176,8 +189,11 @@ export function ShareFileSheet({ store, groupId, onClose, preset = [] }: { store
       cancelled = true;
       if (un) un();
     };
-  }, [groupId]);
+  }, [groupId, live]);
   const browse = async () => {
+    const selected = captureGroupSelection();
+    const current = () => selected() && canShare();
+    if (!current()) return;
     if (bridge.mode !== "tauri") {
       store.toast("Picking a file from disk needs the desktop app. Pick one of your node's files below.");
       return;
@@ -185,11 +201,15 @@ export function ShareFileSheet({ store, groupId, onClose, preset = [] }: { store
     const spec = ["@tauri-apps", "plugin-dialog"].join("/");
     try {
       const mod = (await import(/* @vite-ignore */ spec)) as { open?: (o: unknown) => Promise<string | string[] | null> };
+      if (!current()) return;
       const picked = mod.open ? await mod.open({ multiple: true }) : null;
       const paths = Array.isArray(picked) ? picked : picked ? [picked] : [];
-      for (const p of paths) void addAndShareFile(groupId, p);
+      for (const path of paths) {
+        if (!current()) break;
+        void addAndShareFile(groupId, path);
+      }
     } catch {
-      store.toast("Couldn't open the file picker. Pick one of your node's files below.");
+      if (current()) store.toast("Couldn't open the file picker. Pick one of your node's files below.");
     }
   };
   return (
@@ -204,7 +224,7 @@ export function ShareFileSheet({ store, groupId, onClose, preset = [] }: { store
             <span key={f.name + (f.path ?? "")} className="grp-inline">
               <span className="mono" style={{ fontSize: 12 }}>{f.name}</span>
               {f.path ? (
-                <button className="btn btn-primary btn-sm" disabled={!joined || cl.sharing === f.path} onClick={() => void addAndShareFile(groupId, f.path as string)}>Share with the group</button>
+                <button className="btn btn-primary btn-sm" disabled={!joined || cl.sharing === f.path} onClick={() => { if (canShare() && f.path) void addAndShareFile(groupId, f.path); }}>Share with the group</button>
               ) : (
                 <span className="grp-faint">This window cannot read where a dropped file lives; pick it with Pick a file from disk.</span>
               )}

@@ -39,7 +39,7 @@ import { ingestControlMessages } from "./commsLinkMessages";
 import { ingestDeviceLinkMessages, isDeviceLinkMessage } from "../../fleet/deviceLinkShare";
 import { HaveAnInvite } from "../HaveAnInvite";
 import { RelayStatusChip } from "../RelayStatusChip";
-import { groupsSlice, refreshGroups, selectGroup, reloadMessages, sendMessageTo, groupLabel, mySendAddress, plainText } from "../../shell/slices/groups";
+import { groupsSlice, groupHistoryOpen, refreshGroups, selectGroup, reloadMessages, sendMessageTo, groupLabel, mySendAddress, plainText } from "../../shell/slices/groups";
 import { encodeReply, lastLine, messageRef, roleOf, threadModel, type ThreadItem } from "./groupEnvelope";
 import { itemKey, olderFloor, oldestFirst, pageFrom } from "./groupThreadView";
 import { JumpToLatest, newMessagesLabel, useStickToBottom } from "../../components/chatLayoutFollow";
@@ -55,7 +55,7 @@ import { displayNameOf, nameAssertions } from "./groupNames";
 import { applyPins, canPin, encodePinsSnapshot, planPin, planUnpin } from "./groupPins";
 import { GroupPinsStrip } from "./GroupPinsStrip";
 import { CreateGroupSheet, JoinInviteSheet, KINDS, ShareFileSheet, type SharePreset } from "./GroupSheets";
-import { setGroupActivityIdentity } from "./groupActivity";
+import { groupActivitySessionEpoch, setGroupActivityIdentity } from "./groupActivity";
 import { HicBadge } from "../../fl/primitives";
 import { handOffDraft } from "./roundDraftLink";
 import "./groups.css";
@@ -104,7 +104,9 @@ export interface GroupChatProps extends SurfaceProps {
 
 export function GroupChat(props: GroupChatProps) {
   const live = useRoundsToday();
-  return <GroupChatBoard {...props} rounds={props.rounds ?? live} />;
+  // A different account must never inherit the previous composer's text or a Post button.
+  const session = JSON.stringify([props.s.signedIn, props.s.authSub, groupActivitySessionEpoch()]);
+  return <GroupChatBoard key={session} {...props} rounds={props.rounds ?? live} />;
 }
 
 function GroupChatBoard({ store, s, view = "groups", rounds }: GroupChatProps & { rounds: RoundsToday }) {
@@ -115,10 +117,46 @@ function GroupChatBoard({ store, s, view = "groups", rounds }: GroupChatProps & 
   const [preset, setPreset] = useState<SharePreset[]>([]);
   const [dropNote, setDropNote] = useState<string | null>(null);
   const threadRef = useRef<HTMLElement>(null);
-  const [draft, setDraft] = useState("");
+  // Plaintext drafts stay in this board's memory, separate for each group and
+  // reply target. The entry identity also distinguishes an edit back to the same text.
+  const [{ entries, replyTo }, setDrafts] = useState(() => ({
+    entries: new Map<string, { text: string }>(),
+    replyTo: null as string | null,
+  }));
   const [open, setOpen] = useState<Record<string, boolean>>({});
-  const [replyTo, setReplyTo] = useState<string | null>(null);
-  const [replyText, setReplyText] = useState("");
+  const mainKey = JSON.stringify([st.selectedId]);
+  const replyKey = JSON.stringify([st.selectedId, replyTo]);
+  const draft = entries.get(mainKey)?.text ?? "";
+  const replyText = entries.get(replyKey)?.text ?? "";
+  const editDraft = (key: string, text: string) => setDrafts(previous => {
+    const next = new Map(previous.entries);
+    if (text) next.set(key, { text });
+    else next.delete(key);
+    return { ...previous, entries: next };
+  });
+  const clearSentDraft = (key: string, to?: string) => setDrafts(previous => {
+    if (previous.entries.get(key) !== entries.get(key)) return previous;
+    const next = new Map(previous.entries);
+    next.delete(key);
+    return { entries: next, replyTo: previous.replyTo === to ? null : previous.replyTo };
+  });
+  const session = useRef(groupActivitySessionEpoch()).current;
+  const mounted = useRef(true);
+  // Pin writes, rebroadcasts and approved answers also change the slice's sending
+  // flag. Only this draft's own send may release its synchronous Enter/click lock.
+  const pendingDrafts = useRef(new Set<string>());
+  const [locked, setLocked] = useState<ReadonlySet<string>>(() => new Set());
+  const pendingReview = useRef<((decision: SendDecision) => void) | null>(null);
+  useLayoutEffect(() => {
+    mounted.current = true;
+    return () => {
+      mounted.current = false;
+      pendingDrafts.current.clear();
+      pendingReview.current?.({ post: false });
+      pendingReview.current = null;
+    };
+  }, []);
+  const current = () => mounted.current && session === groupActivitySessionEpoch() && groupHistoryOpen();
   const [hermes, setHermes] = useState<HermesRun>({ kind: "idle" });
   // One Hermes answer at a time (Codex review of #730): a second @Hermes while one is running or
   // on its card is sent as a message, but does not replace the pending card.
@@ -444,8 +482,31 @@ function GroupChatBoard({ store, s, view = "groups", rounds }: GroupChatProps & 
   const live = selected ? liveRoundsFor(selected.id) : [];
   const drafts = thread.filter((t): t is Extract<ThreadItem, { kind: "hermes" }> => t.kind === "hermes" && !!t.draft);
 
+  const postDraft = async (key: string, groupId: string, body: string, to?: string) => {
+    const pending = pendingDrafts.current;
+    if (pending.has(key) || groupsSlice.get().sending) return false;
+    pending.add(key);
+    setLocked(new Set(pending));
+    try {
+      await sendMessageTo(groupId, body, {
+        structured: to !== undefined,
+        canPost: current,
+        onConfirmed: () => {
+          if (!current()) return;
+          clearSentDraft(key, to);
+          if (to !== undefined) setOpen(o => ({ ...o, [to]: true }));
+        },
+      });
+      return current();
+    } catch {
+      return false;
+    } finally {
+      if (pending.delete(key) && mounted.current) setLocked(new Set(pending));
+    }
+  };
+
   const send = async () => {
-    if (!selected || readOnly) return;
+    if (!selected || readOnly || locked.has(mainKey) || groupsSlice.get().sending) return;
     // What is sent is the typed text with control characters removed (the slice strips them too).
     const text = plainText(draft).trim();
     if (!text) return;
@@ -458,15 +519,9 @@ function GroupChatBoard({ store, s, view = "groups", rounds }: GroupChatProps & 
       cluster: cluster ? { online: cluster.online, total: cluster.total } : null,
       rounds: roundsLine(rounds),
     };
-    setDraft("");
     // Your own message always returns the thread to the newest message.
     stick.jump();
-    try {
-      await sendMessageTo(groupId, text);
-    } catch {
-      return;
-    }
-    if (!mentionsHermes(text)) return;
+    if (!await postDraft(mainKey, groupId, text) || !current() || !mentionsHermes(text)) return;
     if (hermesBusy.current) {
       setBusyNote("Hermes is still on your last question, so it did not answer this one. Ask again once that answer is posted or dismissed.");
       return;
@@ -482,30 +537,53 @@ function GroupChatBoard({ store, s, view = "groups", rounds }: GroupChatProps & 
 
   const runHermes = async (groupId: string, text: string, at: Omit<GroupContext, "messages" | "asker">) => {
     const asker = await mySendAddress();
+    if (!current()) return;
     const c: GroupContext = { ...at, messages: groupsSlice.get().history[groupId] ?? [], asker };
     setHermes({ kind: "running", groupId });
     const out = await answerInGroup(groupId, messageRef(groupId, asker, text), c, {
       inferLocal: (m, ctx) => bridge.chat.inferLocal(m, ctx),
-      scan: scanForDisclosure,
+      scan: async body => {
+        if (!current()) throw new Error("The group session changed.");
+        return scanForDisclosure(body);
+      },
       // V6: the send card. The answer waits here until the member decides; nothing is posted first.
       confirm: (preview) =>
         new Promise<SendDecision>((resolve) => {
+          if (!current()) return resolve({ post: false });
+          pendingReview.current = resolve;
           setHermes({
             kind: "review",
             groupId,
             preview,
             decide: (d) => {
+              if (pendingReview.current !== resolve) return;
+              pendingReview.current = null;
+              if (!current()) return resolve({ post: false });
               setHermes({ kind: "running", groupId });
               resolve(d);
             },
           });
         }),
       send: async (gid, body) => {
-        rememberOwnAnswer(messageRef(gid, asker, body));
-        setOwn(ownAnswers());
-        await sendMessageTo(gid, body, { structured: true });
+        // A card reviewed for one audience cannot authorize a changed group roster.
+        const audience = (rows: GroupContext["roster"]) => JSON.stringify(rows.map(r => r.address.toLowerCase()).sort());
+        const canPost = () => {
+          const now = groupsSlice.get();
+          return current() && now.selectedId === gid && now.groups.some(g => g.id === gid)
+            && myRoleNow.current !== "guest" && audience(now.roster) === audience(at.roster);
+        };
+        if (!canPost()) throw new Error("The group review is no longer current.");
+        await sendMessageTo(gid, body, {
+          structured: true, canPost,
+          onConfirmed: () => {
+            if (!current()) return;
+            rememberOwnAnswer(messageRef(gid, asker, body));
+            setOwn(ownAnswers());
+          },
+        });
       },
     });
+    if (!current()) return;
     if (out.kind === "posted") setHermes({ kind: "idle" });
     else if (out.kind === "held") setHermes(out.reason === "you chose not to post it" ? { kind: "idle" } : { kind: "failed", groupId, reason: `Hermes's answer was not posted: ${out.reason}.` });
     else if (out.kind === "no-answer") setHermes({ kind: "failed", groupId, reason: `Hermes did not answer on this device (${out.reason}). Nothing was posted to the group.` });
@@ -513,13 +591,10 @@ function GroupChatBoard({ store, s, view = "groups", rounds }: GroupChatProps & 
   };
 
   const sendReply = async (to: string) => {
-    if (!selected || readOnly) return;
-    const text = replyText.trim();
+    if (!selected || readOnly || groupsSlice.get().sending || replyTo !== to) return;
+    const text = plainText(replyText).trim();
     if (!text) return;
-    setReplyText("");
-    setReplyTo(null);
-    setOpen((o) => ({ ...o, [to]: true }));
-    await sendMessageTo(selected.id, encodeReply(to, text), { structured: true }).catch(() => {});
+    await postDraft(replyKey, selected.id, encodeReply(to, text), to);
   };
 
   const openAlert = (a: GroupAlert) => {
@@ -569,7 +644,7 @@ function GroupChatBoard({ store, s, view = "groups", rounds }: GroupChatProps & 
           )}
           {!readOnly && (
             <span className="grp-actions">
-              <button className="grp-act" title="Reply" onClick={() => { setReplyTo(replyTo === item.ref ? null : item.ref); setReplyText(""); }}>
+              <button className="grp-act" title="Reply" onClick={() => setDrafts(prev => ({ ...prev, replyTo: prev.replyTo === item.ref ? null : item.ref }))}>
                 <ReplyIcon />
                 <span className="sr-only">Reply</span>
               </button>
@@ -594,8 +669,8 @@ function GroupChatBoard({ store, s, view = "groups", rounds }: GroupChatProps & 
         {replyTo === item.ref && (
           <span className="grp-inline" style={{ marginTop: 4 }}>
             <label className="sr-only" htmlFor={"reply-" + item.ref}>Reply in thread</label>
-            <input id={"reply-" + item.ref} className="input" style={{ flex: 1, minWidth: 180 }} placeholder="Reply in thread" value={replyText} onChange={(e) => setReplyText(e.target.value)} onKeyDown={(e) => e.key === "Enter" && !e.nativeEvent.isComposing && void sendReply(item.ref)} />
-            <button className="btn btn-sm btn-primary" disabled={!replyText.trim()} onClick={() => void sendReply(item.ref)}>Send reply</button>
+            <input id={"reply-" + item.ref} className="input" style={{ flex: 1, minWidth: 180 }} placeholder="Reply in thread" value={replyText} onChange={(e) => editDraft(replyKey, e.target.value)} onKeyDown={(e) => e.key === "Enter" && !e.nativeEvent.isComposing && void sendReply(item.ref)} />
+            <button className="btn btn-sm btn-primary" disabled={st.sending || locked.has(replyKey) || !replyText.trim()} onClick={() => void sendReply(item.ref)}>Send reply</button>
           </span>
         )}
       </>
@@ -850,7 +925,7 @@ function GroupChatBoard({ store, s, view = "groups", rounds }: GroupChatProps & 
                   placeholder={readOnly ? "Read-only members cannot post here" : `Message ${gName}`}
                   disabled={readOnly}
                   value={draft}
-                  onChange={(e) => setDraft(e.target.value)}
+                  onChange={(e) => editDraft(mainKey, e.target.value)}
                   onKeyDown={(e) => {
                     // Enter that confirms an IME candidate (Japanese, Chinese, Korean) is not a send.
                     if (e.key === "Enter" && !e.shiftKey && !e.nativeEvent.isComposing) {
@@ -863,13 +938,13 @@ function GroupChatBoard({ store, s, view = "groups", rounds }: GroupChatProps & 
                   className="btn btn-ghost btn-sm"
                   disabled={readOnly}
                   onClick={() => {
-                    if (!mentionsHermes(draft)) setDraft((d) => (d ? d.replace(/\s*$/, " ") : "") + "@Hermes ");
+                    if (!mentionsHermes(draft)) editDraft(mainKey, (draft ? draft.replace(/\s*$/, " ") : "") + "@Hermes ");
                     composer.current?.focus();
                   }}
                 >
                   @Hermes
                 </button>
-                <button className="btn btn-primary btn-sm" disabled={readOnly || st.sending || !draft.trim()} onClick={() => void send()}>Send</button>
+                <button className="btn btn-primary btn-sm" disabled={readOnly || st.sending || locked.has(mainKey) || !draft.trim()} onClick={() => void send()}>Send</button>
               </div>
               <span className="grp-faint">{HERMES_DISCLOSURE}</span>
             </div>

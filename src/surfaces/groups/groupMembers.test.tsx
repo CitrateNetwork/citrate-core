@@ -9,7 +9,9 @@ import { GroupMembers } from "./GroupMembers";
 import { roleActions, roleWord, myRoleIn, presenceOf, ceremonyTitle } from "./memberRoles";
 import { bridge } from "../../bridge";
 import { freshState, type AppState } from "../../shell/state";
-import { groupsSlice } from "../../shell/slices/groups";
+import { clearGroupSessionView, groupsSlice, selectGroup } from "../../shell/slices/groups";
+import { invalidateGroupActivitySession } from "./groupActivity";
+import { NAMES_NEED_NEWER_DAEMON } from "./groupNames";
 import type { Store } from "../../shell/store";
 import type { Group, GroupMember } from "../../bridge/domains";
 
@@ -315,6 +317,54 @@ describe("L4-WP07b: the durable names path", () => {
     await act(async () => button(row(ANA), "Save nickname")!.click());
     expect(setNick).toHaveBeenCalledWith(GROUP.id, ANA, "Gardener");
     expect(send).toHaveBeenCalledWith(GROUP.id, `\u0001cnick1:{"subject":"${ANA}","nick":"Gardener"}`);
+  });
+
+  it.each(["name", "nickname"])("does not start a delayed %s fallback in a new session", async kind => {
+    let refuse!: (e: Error) => void;
+    const pending = new Promise<void>((_, reject) => { refuse = reject; });
+    const durable = vi.spyOn(bridge.conversations, kind === "name" ? "setName" : "setNick").mockReturnValueOnce(pending);
+    const send = vi.spyOn(bridge.groups, "send").mockResolvedValue();
+    await render();
+    if (kind === "nickname") await act(async () => button(row(ANA), "Nickname")!.click());
+    const scope = kind === "name" ? board() : row(ANA);
+    await typeInto(scope.querySelector(kind === "name" ? "#grp-my-name" : "input")!, "Previous");
+    await act(async () => button(scope, "Save " + kind)!.click());
+    expect(durable).toHaveBeenCalledOnce();
+    invalidateGroupActivitySession();
+    await act(async () => refuse(new Error(NAMES_NEED_NEWER_DAEMON)));
+    expect(send).not.toHaveBeenCalled();
+    expect(toast).not.toHaveBeenCalled();
+  });
+
+  it.each(["name", "nickname"])("rechecks the %s fallback after the sender lookup, even if the group is reopened", async kind => {
+    clearGroupSessionView();
+    groupsSlice.set({ groups: [GROUP], selectedId: GROUP.id, roster: OWNER_ROSTER });
+    let finish!: (address: string) => void;
+    const address = vi.spyOn(bridge.groups, "selfAddress").mockReturnValueOnce(new Promise(resolve => { finish = resolve; }));
+    vi.spyOn(bridge.conversations, kind === "name" ? "setName" : "setNick").mockRejectedValueOnce(new Error(NAMES_NEED_NEWER_DAEMON));
+    const send = vi.spyOn(bridge.groups, "send").mockResolvedValue();
+    await render();
+    if (kind === "nickname") await act(async () => button(row(ANA), "Nickname")!.click());
+    const scope = kind === "name" ? board() : row(ANA);
+    await typeInto(scope.querySelector(kind === "name" ? "#grp-my-name" : "input")!, "Previous");
+    await act(async () => button(scope, "Save " + kind)!.click());
+    expect(address).toHaveBeenCalledOnce();
+    await act(async () => { await selectGroup("other"); await selectGroup(GROUP.id); });
+    await act(async () => finish(ME));
+    expect(send).not.toHaveBeenCalled();
+    expect(groupsSlice.get().sending).toBe(false);
+  });
+
+  it("does not close an edited nickname when an earlier save finishes", async () => {
+    let finish!: () => void;
+    vi.spyOn(bridge.conversations, "setNick").mockReturnValueOnce(new Promise<void>(resolve => { finish = resolve; }));
+    await render();
+    await act(async () => button(row(ANA), "Nickname")!.click());
+    await typeInto(row(ANA).querySelector("input")!, "Before");
+    await act(async () => button(row(ANA), "Save nickname")!.click());
+    await typeInto(row(ANA).querySelector("input")!, "After");
+    await act(async () => finish());
+    expect(row(ANA).querySelector("input")?.value).toBe("After");
   });
 
   it("a_refusal_from_a_newer_daemon_is_shown_and_not_retried_as_a_control_message", async () => {

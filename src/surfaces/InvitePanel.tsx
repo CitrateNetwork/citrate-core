@@ -4,7 +4,8 @@
 // through the normal AddMember / Welcome path. Nobody joins from the link alone.
 // Data sources (Rule 7): bridge.invites.create / list / revoke / requests / approve / decline →
 // src-tauri/src/invites.rs (this device's invites/pending.json and the relay's claims inbox).
-import { useEffect, useState } from "react";
+import { useGroupSession } from "./groups/useGroupSession";
+import { useEffect, useState, useRef } from "react";
 import { bridge } from "../bridge";
 import type { HeldCheck, IncomingRequest, InviteView } from "../bridge/domains";
 import type { Store } from "../shell/store";
@@ -56,6 +57,9 @@ export function InvitePanel({
   /** A request was approved (reload the roster). */
   onAdded?: () => void;
 }) {
+  const current = useGroupSession(groupId);
+  const listRead = useRef(0);
+  const requestRead = useRef(0);
   const [invites, setInvites] = useState<InviteView[]>([]);
   const [listError, setListError] = useState<string | null>(null);
   const [requests, setRequests] = useState<IncomingRequest[]>([]);
@@ -64,21 +68,31 @@ export function InvitePanel({
   const [label, setLabel] = useState("");
 
   const loadRequests = async () => {
+    if (!current()) return;
+    const read = ++requestRead.current;
     try {
-      setRequests(await bridge.invites.requests(groupId));
+      const rows = await bridge.invites.requests(groupId);
+      if (!current() || read !== requestRead.current) return;
+      setRequests(rows);
       setRequestsError(null);
     } catch (e) {
+      if (!current() || read !== requestRead.current) return;
       // Unknown is not "no requests": say the relay couldn't be asked.
       setRequestsError(message(e) || "Couldn't check for requests.");
     }
   };
   const refresh = async () => {
+    if (!current()) return;
+    const read = ++listRead.current;
+    requestRead.current++;
     let open: InviteView[] = [];
     try {
       open = await bridge.invites.list(groupId);
+      if (!current() || read !== listRead.current) return;
       setInvites(open);
       setListError(null);
     } catch (e) {
+      if (!current() || read !== listRead.current) return;
       setInvites([]);
       setListError(message(e) || "Couldn't read your invites.");
       return;
@@ -90,86 +104,110 @@ export function InvitePanel({
     }
   };
   useEffect(() => {
+    setInvites([]);
+    setRequests([]);
+    setBusy(null);
+    setLabel("");
     void refresh();
-  }, [groupId]);
+  }, [current]);
   useEffect(() => {
     if (!invites.length) return;
     const t = setInterval(() => void loadRequests(), REQUESTS_POLL_MS);
     return () => clearInterval(t);
-  }, [groupId, invites.length]);
+  }, [current, invites.length]);
 
   const copy = async (link: string) => {
     try {
-      await navigator.clipboard?.writeText(link);
+      if (!current() || !navigator.clipboard) return false;
+      await navigator.clipboard.writeText(link);
       return true;
     } catch {
       return false;
     }
   };
   const invite = async () => {
+    if (!current() || busy) return;
     setBusy("create");
     try {
       const made = await bridge.invites.create(groupId, label.trim(), inviterName);
-      setLabel("");
+      if (!current()) return;
+      setLabel(value => value === label ? "" : value);
       const copied = await copy(made.link);
+      if (!current()) return;
       store.toast(
         (copied ? "Invite link copied. " : "Invite link made; copy it from Pending. ") +
           "Send it to the person you're inviting. When they open it, their request shows up here for you to approve.",
       );
       await refresh();
     } catch (e) {
-      store.toast("Couldn't make an invite: " + message(e));
+      if (current()) store.toast("Couldn't make an invite: " + message(e));
     } finally {
-      setBusy(null);
+      if (current()) setBusy(null);
     }
   };
   const revoke = async (inv: InviteView) => {
+    if (!current() || busy) return;
     setBusy(inv.id);
     try {
-      store.toast(revokedToast((await bridge.invites.revoke(groupId, inv.id)).notified));
+      const result = await bridge.invites.revoke(groupId, inv.id);
+      if (current()) store.toast(revokedToast(result.notified));
     } catch (e) {
-      store.toast(message(e));
+      if (current()) store.toast(message(e));
     } finally {
-      setBusy(null);
-      await refresh();
+      if (current()) {
+        setBusy(null);
+        await refresh();
+      }
     }
   };
   const approve = async (r: IncomingRequest) => {
+    if (!current() || busy) return;
     setBusy(r.inviteId + r.address);
     try {
       await bridge.invites.approve(groupId, r.inviteId, r.address);
+      if (!current()) return;
       store.toast(`Approved. ${shortAddress(r.address)} is added; their app finishes joining.`);
       onAdded?.();
     } catch (e) {
-      store.toast(message(e));
+      if (current()) store.toast(message(e));
     } finally {
-      setBusy(null);
-      await refresh();
+      if (current()) {
+        setBusy(null);
+        await refresh();
+      }
     }
   };
   /** Check again on a held invite: the roster settles it (added, open again, or closed). */
   const check = async (inv: InviteView) => {
+    if (!current() || busy) return;
     setBusy(inv.id);
     try {
       const r = await bridge.invites.check(groupId, inv.id);
+      if (!current()) return;
       store.toast(checkedToast(r));
       if (r === "added") onAdded?.();
     } catch (e) {
-      store.toast(message(e));
+      if (current()) store.toast(message(e));
     } finally {
-      setBusy(null);
-      await refresh();
+      if (current()) {
+        setBusy(null);
+        await refresh();
+      }
     }
   };
   const decline = async (r: IncomingRequest) => {
+    if (!current() || busy) return;
     setBusy(r.inviteId + r.address);
     try {
-      store.toast(declinedToast((await bridge.invites.decline(groupId, r.inviteId, r.address)).notified));
+      const result = await bridge.invites.decline(groupId, r.inviteId, r.address);
+      if (current()) store.toast(declinedToast(result.notified));
     } catch (e) {
-      store.toast(message(e));
+      if (current()) store.toast(message(e));
     } finally {
-      setBusy(null);
-      await refresh();
+      if (current()) {
+        setBusy(null);
+        await refresh();
+      }
     }
   };
 
@@ -184,7 +222,7 @@ export function InvitePanel({
           </span>
         </span>
         <input className="input" data-testid="invite-label" value={label} maxLength={64} placeholder="Who's it for? (optional)" style={{ width: 170 }} onChange={(e) => setLabel(e.target.value)} />
-        <button className="btn btn-primary btn-sm" data-testid="invite-someone" disabled={busy === "create"} onClick={() => void invite()}>
+        <button className="btn btn-primary btn-sm" data-testid="invite-someone" disabled={busy !== null} onClick={() => void invite()}>
           {busy === "create" ? "Making…" : "Invite someone"}
         </button>
       </div>
@@ -213,8 +251,8 @@ export function InvitePanel({
             </span>
             {!r.approving && (
               <>
-                <button className="btn btn-primary btn-sm" data-testid="invite-approve" disabled={busy === key} onClick={() => void approve(r)}>Approve</button>
-                <button className="btn btn-ghost btn-sm" data-testid="invite-decline" disabled={busy === key} onClick={() => void decline(r)} style={{ color: "var(--tx-3)" }}>Decline</button>
+                <button className="btn btn-primary btn-sm" data-testid="invite-approve" disabled={busy !== null} onClick={() => void approve(r)}>Approve</button>
+                <button className="btn btn-ghost btn-sm" data-testid="invite-decline" disabled={busy !== null} onClick={() => void decline(r)} style={{ color: "var(--tx-3)" }}>Decline</button>
               </>
             )}
           </div>
@@ -237,13 +275,13 @@ export function InvitePanel({
           </span>
           {inv.approving ? (
             <>
-              <button className="btn btn-secondary btn-sm" data-testid="invite-check" disabled={busy === inv.id} onClick={() => void check(inv)}>Check again</button>
-              <button className="btn btn-ghost btn-sm" data-testid="invite-cancel" disabled={busy === inv.id} onClick={() => void revoke(inv)} style={{ color: "var(--tx-3)" }}>Cancel</button>
+              <button className="btn btn-secondary btn-sm" data-testid="invite-check" disabled={busy !== null} onClick={() => void check(inv)}>Check again</button>
+              <button className="btn btn-ghost btn-sm" data-testid="invite-cancel" disabled={busy !== null} onClick={() => void revoke(inv)} style={{ color: "var(--tx-3)" }}>Cancel</button>
             </>
           ) : (
             <>
-              <button className="btn btn-ghost btn-sm" onClick={() => void copy(inv.link).then((ok) => store.toast(ok ? "Invite link copied." : "Couldn't copy the link."))}>Copy</button>
-              <button className="btn btn-ghost btn-sm" data-testid="invite-revoke" disabled={busy === inv.id} onClick={() => void revoke(inv)} style={{ color: "var(--tx-3)" }}>Revoke</button>
+              <button className="btn btn-ghost btn-sm" onClick={() => void copy(inv.link).then((ok) => current() && store.toast(ok ? "Invite link copied." : "Couldn't copy the link."))}>Copy</button>
+              <button className="btn btn-ghost btn-sm" data-testid="invite-revoke" disabled={busy !== null} onClick={() => void revoke(inv)} style={{ color: "var(--tx-3)" }}>Revoke</button>
             </>
           )}
         </div>

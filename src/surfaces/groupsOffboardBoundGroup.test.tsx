@@ -7,6 +7,7 @@ import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
+import { invalidateGroupActivitySession } from "./groups/groupActivity";
 import { GroupMembers } from "./groups/GroupMembers";
 import { bridge } from "../bridge";
 import { freshState } from "../shell/state";
@@ -88,6 +89,14 @@ describe("Offboard acts only on the group it was proposed for (#389)", () => {
     expect(off).not.toHaveBeenCalledWith(B.id, expect.anything());
     expect(off, "a changed selection refuses: nothing is sent").not.toHaveBeenCalled();
     expect(toasts.join("\n")).toMatch(/selected group changed/i);
+  });
+
+  it("rejects an old review when the next member has opened the same group", async () => {
+    const off = vi.spyOn(bridge.groups, "offboard").mockResolvedValue(undefined);
+    const spec = await proposeOffboardOnA();
+    invalidateGroupActivitySession();
+    await act(async () => spec.apply?.());
+    expect(off).not.toHaveBeenCalled();
   });
 
   it("approved with A still selected, it offboards from A", async () => {

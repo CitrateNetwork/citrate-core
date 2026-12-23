@@ -478,3 +478,49 @@ it("keeps direct GroupSheets selection, Join and explicit file sharing usable wi
   expect(clusterSlice.get().status?.sharedFiles).toEqual([pin.cid]);
   expect(button("Share")).toBeUndefined();
 });
+
+it.each(["unmount", "switch", "invalidate"])("a delayed device export cannot touch the clipboard after %s", async transition => {
+  stubBridge([], MESH_ON);
+  vi.mocked(bridge.cluster.myDevices).mockResolvedValue({
+    thisDevice: "d", revoked: [],
+    links: [{ device: "d", member: "m", wallet: "w", index: 0, label: "Studio", issuedAt: 1, thisDevice: true }],
+  });
+  let finish!: (value: string) => void;
+  vi.spyOn(bridge.cluster, "exportDeviceLink").mockReturnValueOnce(new Promise(resolve => { finish = resolve; }));
+  const writeText = vi.fn().mockResolvedValue(undefined);
+  const clipboard = Object.getOwnPropertyDescriptor(navigator, "clipboard");
+  Object.defineProperty(navigator, "clipboard", { configurable: true, value: { writeText } });
+  try {
+    await mount(fleet(), true, "viewer-a");
+    await act(async () => button("Copy link code")!.click());
+    expect(bridge.cluster.exportDeviceLink).toHaveBeenCalledOnce();
+    if (transition === "unmount") await act(async () => root.render(null));
+    if (transition === "switch") await mount(fleet(), true, "viewer-b");
+    if (transition === "invalidate") invalidateGroupActivitySession();
+    await act(async () => finish("previous device"));
+    expect(writeText).not.toHaveBeenCalled();
+    expect(text()).not.toContain("Code copied");
+  } finally {
+    if (clipboard) Object.defineProperty(navigator, "clipboard", clipboard);
+    else Reflect.deleteProperty(navigator, "clipboard");
+  }
+});
+
+it("a completed import does not erase a more recently pasted device code", async () => {
+  stubBridge([], MESH_ON);
+  let finish!: () => void;
+  vi.spyOn(bridge.cluster, "importDeviceLink").mockReturnValueOnce(
+    new Promise(resolve => { finish = () => resolve({ thisDevice: null, links: [], revoked: [] }); }),
+  );
+  await mount(fleet());
+  const input = host.querySelector<HTMLInputElement>('input[aria-label="Link code from another of your devices"]')!;
+  const type = (value: string) => act(async () => {
+    Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!.call(input, value);
+    input.dispatchEvent(new Event("input", { bubbles: true }));
+  });
+  await type("first");
+  await act(async () => button("Add device")!.click());
+  await type("next");
+  await act(async () => finish());
+  expect(input.value).toBe("next");
+});
