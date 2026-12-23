@@ -23,7 +23,7 @@ and retain independent PR review, artifact verification and owner-controlled sig
 
 The Orchard interface is the scope of [#2015](https://github.com/CitrateNetwork/citrate-core/pull/2015).
 The version branch starts from 10ef0442 so its diff can be reviewed separately. Do not cut this
-branch. Integrate the reviewed Orchard change before the version change, then repeat all release
+branch. Integrate Orchard and the focused hardening changes before the version change, then repeat all release
 checks on the final main commit. Keep the normal Core identifier, service, network, updater, wallet
 and account storage.
 Retain the 0.6.7 reliability work from #2012. Exclude settings used for side-by-side Mac QA.
@@ -31,6 +31,7 @@ Retain the 0.6.7 reliability work from #2012. Exclude settings used for side-by-
 | Work | Evidence required |
 | --- | --- |
 | WP-068-1 · Orchard | #2015 at its reviewed head. Check both layouts, keyboard navigation, setup, sign-out and account isolation, local export, chat drafts, cluster states and training status. |
+| WP-068-1b · Hardening | Verify slow node commands, session changes during device and group operations, chat drafts and delivery, and local cleanup retry. Record the reviewed tree before the version bump. |
 | WP-068-2 · Version | Land last on the reviewed base. Synchronize the six version files. Verify the published Windows upgrade source and the two Linux acceptance releases with their signatures. Pin changes require actual signed predecessor artifacts. |
 | WP-068-3 · Acceptance | Track the audit separately. Record approval of the final wording and evidence of the required 0.6.8 policy. Run pinned CI on the final SHA. Verify Windows provenance and all six platform payloads, signed upgrade and relaunch, native account and wallet persistence, node restart and sustained memory, two accounts and live training. |
 | WP-068-4 · Distribution | Stage the approved SHA, record digests and notarization, then obtain owner signatures over those exact bytes. Revalidate the stage before publication. Verify the unmodified CDN endpoint, payloads, signatures, minimum policy and installer access. Only then update the federation pin and landing page metadata. |
