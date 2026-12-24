@@ -877,6 +877,23 @@ fn a_node_that_takes_10s_to_shut_down_is_not_killed() {
     let _ = std::fs::remove_dir_all(&root);
 }
 
+#[test]
+fn status_distinguishes_an_unread_peer_count_from_zero() {
+    let (mgr, _fake, _data) = stub_manager("peer-read-shape");
+    let mut st = mgr.status();
+    let unread = serde_json::to_value(&st).expect("serialize missing peers");
+    assert_eq!(unread["peersRead"], false);
+    assert_eq!(unread["peers"], 0);
+    st.peers_read = true;
+    let observed = serde_json::to_value(&st).expect("serialize measured zero");
+    assert_eq!(observed["peersRead"], true);
+    assert_eq!(observed["peers"], 0);
+    let mut previous = observed;
+    previous.as_object_mut().expect("status fields").remove("peersRead");
+    let decoded: NodeStatus = serde_json::from_value(previous).expect("pre-0.6.9 status");
+    assert!(!decoded.peers_read);
+}
+
 /// The status JSON stays exactly the old shape while production was never requested.
 #[test]
 fn status_omits_mining_fields_until_requested() {
@@ -1219,6 +1236,7 @@ fn live_bounded_sync_proof() {
     let mut first_height: Option<u64> = None;
     let mut last = NodeStatus {
         state: "starting".into(),
+        peers_read: false,
         peers: 0,
         height: 0,
         sync_pct: 0.0,

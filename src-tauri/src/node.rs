@@ -396,6 +396,9 @@ pub struct NodeStatus {
     pub state: String,
     /// Live peer count from `net_peerCount` (0 when RPC not reachable yet).
     pub peers: u64,
+    /// Distinguishes an observed zero from a failed local net_peerCount.
+    #[serde(rename = "peersRead", default)]
+    pub peers_read: bool,
     /// Head height from `eth_blockNumber` (0 when RPC not reachable yet).
     pub height: u64,
     /// Bounded sync-progress percentage in [0, 100]. Honest: when we cannot
@@ -1482,10 +1485,10 @@ impl NodeManager {
         };
         // Only poll the RPC when the supervisor thinks the child is Running.
         let running = matches!(sup_state, Some(SupervisorState::Running));
-        let (height, peers) = if running {
-            self.poll_rpc().unwrap_or((0, 0))
+        let (height, peer_count) = if running {
+            self.poll_rpc().unwrap_or((0, None))
         } else {
-            (0, 0)
+            (0, None)
         };
         // CORE-N4: what the node says about its own sync, only from a node that answers.
         let (sync_state, peer_tips) = if running && height > 0 {
@@ -1519,7 +1522,8 @@ impl NodeManager {
         };
         NodeStatus {
             state: state.to_string(),
-            peers,
+            peers: peer_count.unwrap_or(0),
+            peers_read: peer_count.is_some(),
             height,
             sync_pct,
             notice: self
@@ -1562,13 +1566,11 @@ impl NodeManager {
         }
     }
 
-    /// Poll the node's local RPC for `(height, peers)`. Returns `None` on any
-    /// transport error (RPC not up yet / node still booting) so the caller
-    /// reports 0/0 honestly rather than a stale or fabricated value.
-    fn poll_rpc(&self) -> Option<(u64, u64)> {
+    /// Keep a valid local height even when the independent peer read fails.
+    fn poll_rpc(&self) -> Option<(u64, Option<u64>)> {
         let client = RpcClient::with_transport(HttpTransport::new(self.rpc_url.clone()));
         let height = client.block_number().ok()?;
-        let peers = client.peer_count().unwrap_or(0);
+        let peers = client.peer_count().ok();
         Some((height, peers))
     }
 
@@ -1695,7 +1697,7 @@ impl NodeManager {
             (snap.instance, snap.incarnation)
         };
         let (head, peers) = match self.poll_rpc() {
-            Some((h, p)) => (Some(h), p),
+            Some((h, p)) => (Some(h), p.unwrap_or(0)),
             None => (None, 0),
         };
         Some(crate::node_liveness::Sample {

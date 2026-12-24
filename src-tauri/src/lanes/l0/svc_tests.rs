@@ -121,6 +121,7 @@ mod unix {
             SvcStatus {
                 node: crate::node::NodeStatus {
                     state: "running".into(),
+                    peers_read: false,
                     peers: 0,
                     height: 0,
                     sync_pct: 0.0,
