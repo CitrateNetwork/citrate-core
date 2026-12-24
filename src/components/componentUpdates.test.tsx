@@ -4,16 +4,9 @@
 import { describe, it, expect } from "vitest";
 import { renderToStaticMarkup } from "react-dom/server";
 import { ComponentUpdatesView, platformStateLabel } from "./ComponentUpdates";
-import type { ComponentsStatus } from "../bridge/domains";
-import type { InstallOffer as ComponentsInstallOffer } from "../agent/toolchainGuidance";
+import type { ComponentsInstallOffer, ComponentsStatus } from "../bridge/domains";
 
-// L0 tests the producer before the L2 bridge type lands. Keep the existing status fields and
-// use the contract card's current offer type for both newly serialized steps.
-type StatusFixture = ComponentsStatus & {
-  toolchainOffer: { devnet: ComponentsInstallOffer; gate: ComponentsInstallOffer };
-};
-
-function status(over: Partial<ComponentsStatus> = {}): StatusFixture {
+function status(over: Partial<ComponentsStatus> = {}): ComponentsStatus {
   return {
     keyConfigured: false,
     keyFingerprint: null,
