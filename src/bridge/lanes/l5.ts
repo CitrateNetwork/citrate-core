@@ -87,6 +87,10 @@ export interface MediaDomain {
   speak(text: string, personaVoice: string | null): Promise<SpeakOutcome>;
   /** L5-WP12 `voice_stop`: stop reading aloud at once. */
   stopSpeaking(): Promise<void>;
+  /** L5-WP17 `lora_factory_list`: the on-chain adapter library. Data source: the address book's
+   *  LoRAFactory, ModelRegistry's base hashes and LoRAFactory `totalAdapters`/`getModelLoRAs`/
+   *  `getLoRA` over `eth_call`. Names and CIDs are written by their creators (untrusted). */
+  loraLibrary(): Promise<LoraLibraryView>;
 }
 
 /** L5-WP16b: which run an eval request belongs to (Rust `lora_eval_serve::EvalSide`). */
@@ -129,6 +133,27 @@ export interface TtsStatus {
 /** L5-WP12: what `speak` did; `voice` null = the system default voice. */
 export interface SpeakOutcome {
   voice: string | null;
+}
+
+/** L5-WP17: one on-chain adapter (Rust `lanes::l5::lora_factory::LoraEntry`). */
+export interface LoraEntry {
+  loraHash: string;
+  baseModelHash: string;
+  creator: string;
+  name: string;
+  ipfsCid: string;
+  rank: number;
+  isPublic: boolean;
+  downloadable: boolean;
+}
+
+/** L5-WP17: the library as core reports it (Rust `LibraryView`). */
+export interface LoraLibraryView {
+  state: "no_address" | "empty" | "listed" | "unreadable";
+  factory: string | null;
+  totalAdapters: number | null;
+  entries: LoraEntry[];
+  note: string;
 }
 
 /** L5-WP11b: which speech-to-text engine the member wants (Rust `voice::SttEngine`). */
