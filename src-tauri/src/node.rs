@@ -471,6 +471,51 @@ pub(crate) fn holds_encrypted_data(data_dir: &Path) -> bool {
     crate::node_genesis::chain_db_entries(data_dir).map_or(true, |e| !e.is_empty())
 }
 
+/// A network read may complete after a restart or account switch. This
+/// generation scopes only the explanation, never the production decision.
+#[derive(Default)]
+struct ProductionNotices {
+    generation: u64,
+    current: Option<ProductionNotice>,
+}
+
+/// Last follower check, or the reason for the current retry window. Keep only
+/// typed local evidence. A later retry must not turn a historical gap into
+/// a claim that a currently synced follower is still behind.
+enum ProductionNotice {
+    Check(MiningHold),
+    Pause(MiningHold),
+}
+
+impl ProductionNotice {
+    fn reason(&self) -> String {
+        use MiningHold::*;
+        let Self::Pause(hold) = self else {
+            return String::new();
+        };
+        match hold {
+            Behind { local, tip } => {
+                format!("The node fell behind at block {local}. The network was at {tip}.")
+            }
+            NodeRpcDown => "Core could not read the local node.".into(),
+            NetworkUnreachable => "Core could not verify the network head.".into(),
+            NetworkStalled { age_secs } => format!("The latest network block was {age_secs}s old."),
+            OnAnotherBranch { height } => {
+                format!("The block at {height} differed from the network.")
+            }
+            TooFewPeers { peers: 1 } => "Only one peer was confirmed.".into(),
+            TooFewPeers { peers } => format!("Core confirmed {peers} peers."),
+            TooFewProducers { others: 1 } => "Only one other producer was confirmed.".into(),
+            TooFewProducers { others } => format!("Core confirmed {others} other producers."),
+            NoProducerPathOnNetwork => "Production was unavailable on this network.".into(),
+            NoCoinbase | NotAProducer | NotEnrolled(_) | ProducerUnread => {
+                "Core could not confirm production eligibility.".into()
+            }
+            RearmBackoff { .. } => String::new(),
+        }
+    }
+}
+
 /// The node manager: owns the keyring seam, the resolved binary + data dir, the
 /// local RPC url, and (while running) a live [`Supervisor`]. Managed as Tauri
 /// state; `status`/`start`/`stop` are called from the invoke commands.
@@ -514,7 +559,7 @@ pub struct NodeManager {
     /// The last mining-gate verdict and when it was read (see [`Self::mining_gate`]).
     gate_cache: Mutex<Option<(std::result::Result<(), MiningHold>, std::time::Instant)>>,
     /// Why production is held, for [`NodeStatus::mining_hold`].
-    mining_hold: Mutex<Option<String>>,
+    mining_hold: Mutex<ProductionNotices>,
     /// 0.6.7: the armed-boot hold and the re-arm backoff ([`crate::mining_gate::ArmGuard`]).
     /// One per manager, so the app's watchdog and the background service's tick share it.
     arm_guard: Mutex<crate::mining_gate::ArmGuard>,
@@ -631,7 +676,7 @@ impl NodeManager {
             mining_armed: AtomicBool::new(false),
             tip_cache: Mutex::new(None),
             gate_cache: Mutex::new(None),
-            mining_hold: Mutex::new(None),
+            mining_hold: Mutex::new(ProductionNotices::default()),
             arm_guard: Mutex::new(crate::mining_gate::ArmGuard::default()),
             arm_clock: Arc::new(crate::supervisor::SystemClock),
             respawn: Mutex::new(()),
@@ -868,6 +913,7 @@ impl NodeManager {
         }
         self.remove_storage_key_file();
         *self.coinbase.lock().unwrap_or_else(|e| e.into_inner()) = None;
+        self.clear_production_notice();
         *self.owner.lock().unwrap_or_else(|e| e.into_inner()) = None;
     }
 
@@ -880,6 +926,7 @@ impl NodeManager {
     /// disarm the producer, so a running node restarts as a plain follower. Idempotent.
     pub fn clear_coinbase(&self) {
         *self.coinbase.lock().unwrap_or_else(|e| e.into_inner()) = None;
+        self.clear_production_notice();
         self.disarm_mining();
     }
 
@@ -899,6 +946,7 @@ impl NodeManager {
         // after the coinbase guard is dropped: `mining_gate` holds the cache while it reads it.
         if changed {
             *self.gate_cache.lock().unwrap_or_else(|e| e.into_inner()) = None;
+            self.clear_production_notice();
         }
     }
 
@@ -931,6 +979,7 @@ impl NodeManager {
         }
         // 0.6.7: the incarnation the respawn starts has not been seen caught up yet.
         self.arm_guard().on_armed();
+        self.clear_production_notice();
         self.clear_gate_cache();
         // Best-effort respawn under the mining spec; a failed restart leaves
         // the node stopped (the supervisor status reports it honestly).
@@ -995,8 +1044,9 @@ impl NodeManager {
         if self.refuse_rearm() {
             return false;
         }
+        let generation = self.notice_generation();
         let verdict = self.mining_gate();
-        self.apply_mining_verdict(verdict)
+        self.apply_checked_verdict(verdict, generation)
     }
 
     /// Re-check an ARMED producer and disarm it when the gate no longer allows production
@@ -1008,21 +1058,29 @@ impl NodeManager {
             return false;
         }
         // While armed, a change of state can only be a disarm.
+        let generation = self.notice_generation();
         let verdict = self.mining_gate();
-        self.apply_mining_verdict(verdict)
+        self.apply_checked_verdict(verdict, generation)
+    }
+
+    #[cfg(test)]
+    pub(crate) fn apply_mining_verdict(
+        &self,
+        verdict: std::result::Result<(), MiningHold>,
+    ) -> bool {
+        self.apply_checked_verdict(verdict, self.notice_generation())
     }
 
     /// Act on a gate verdict. Unarmed: `Ok` arms unless the re-arm wait runs, a hold records
     /// the reason. Armed: the arm guard decides ([`crate::mining_gate::ArmGuard`]): `Ok` keeps
     /// it, a hold during the armed-boot hold keeps it without a restart, any other hold disarms
     /// it and starts the re-arm wait. Returns whether the armed state changed on this call.
-    pub(crate) fn apply_mining_verdict(
+    fn apply_checked_verdict(
         &self,
         verdict: std::result::Result<(), MiningHold>,
+        generation: u64,
     ) -> bool {
         use crate::mining_gate::ArmedStep;
-        *self.mining_hold.lock().unwrap_or_else(|e| e.into_inner()) =
-            verdict.as_ref().err().map(|h| h.to_string());
         if self.is_mining_armed() {
             let run = self.current_run();
             let now = self.arm_clock.now_unix_ms();
@@ -1032,6 +1090,9 @@ impl NodeManager {
                 if step == ArmedStep::Disarm {
                     // Recorded before the respawn, so an arm racing it already sees the wait.
                     g.on_gate_disarm(now);
+                    if let Err(hold) = verdict {
+                        self.record_notice(generation, ProductionNotice::Pause(hold));
+                    }
                 }
                 step
             };
@@ -1043,7 +1104,13 @@ impl NodeManager {
                 }
             }
         } else {
-            if verdict.is_err() || self.refuse_rearm() {
+            if let Err(hold) = verdict {
+                if !self.refuse_rearm() {
+                    self.record_notice(generation, ProductionNotice::Check(hold));
+                }
+                return false;
+            }
+            if self.refuse_rearm() {
                 return false;
             }
             self.arm_mining();
@@ -1051,18 +1118,49 @@ impl NodeManager {
         }
     }
 
-    /// 0.6.7: whether the re-arm wait refuses an arm now; when it does, the status says why.
     fn refuse_rearm(&self) -> bool {
-        let wait = self
-            .arm_guard()
-            .rearm_wait_secs(self.arm_clock.now_unix_ms());
-        match wait {
-            Some(secs) => {
-                *self.mining_hold.lock().unwrap_or_else(|e| e.into_inner()) =
-                    Some(MiningHold::RearmBackoff { secs }.to_string());
-                true
+        self.arm_guard()
+            .rearm_wait_secs(self.arm_clock.now_unix_ms())
+            .is_some()
+    }
+
+    fn notice_generation(&self) -> u64 {
+        self.mining_hold
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .generation
+    }
+
+    fn record_notice(&self, generation: u64, next: ProductionNotice) {
+        let mut notice = self.mining_hold.lock().unwrap_or_else(|e| e.into_inner());
+        if notice.generation == generation {
+            notice.current = Some(next);
+        }
+    }
+
+    fn clear_production_notice(&self) {
+        let mut notice = self.mining_hold.lock().unwrap_or_else(|e| e.into_inner());
+        notice.generation = notice.generation.wrapping_add(1);
+        notice.current = None;
+    }
+
+    /// Report the current retry clock even between polls, without another RPC.
+    fn production_notice(&self) -> Option<String> {
+        let guard = self.arm_guard();
+        let wait = guard.rearm_wait_secs(self.arm_clock.now_unix_ms());
+        let notice = self.mining_hold.lock().unwrap_or_else(|e| e.into_inner());
+        match (wait, notice.current.as_ref()) {
+            (Some(secs), reason) => {
+                let retry = MiningHold::RearmBackoff { secs }.to_string();
+                let cause = reason.map(ProductionNotice::reason).unwrap_or_default();
+                Some(if cause.is_empty() {
+                    retry
+                } else {
+                    format!("{cause} {retry}")
+                })
             }
-            None => false,
+            (None, Some(ProductionNotice::Check(hold))) => Some(hold.to_string()),
+            _ => None,
         }
     }
 
@@ -1349,6 +1447,12 @@ impl NodeManager {
         // after the already-running check, so a redundant start never disarms a running node.
         if !keep_arm {
             self.mining_armed.store(false, Ordering::SeqCst);
+            // Drop checks from the old follower. A pause and its clock span a restart.
+            let mut notice = self.mining_hold.lock().unwrap_or_else(|e| e.into_inner());
+            notice.generation = notice.generation.wrapping_add(1);
+            if matches!(notice.current, Some(ProductionNotice::Check(_))) {
+                notice.current = None;
+            }
         }
         // V60 SVC-1 (review M1): one owner of the data dir and block production, the app or the
         // background service. Taken before the data dir is touched.
@@ -1540,10 +1644,7 @@ impl NodeManager {
             mining_hold: if self.is_mining_armed() {
                 None
             } else {
-                self.mining_hold
-                    .lock()
-                    .unwrap_or_else(|e| e.into_inner())
-                    .clone()
+                self.production_notice()
             },
             sync_state,
             peer_tips,

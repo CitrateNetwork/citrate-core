@@ -652,6 +652,93 @@ fn a_disarm_refuses_rearm_until_the_backoff_passes_and_the_backoff_doubles() {
     let _ = std::fs::remove_dir_all(&data);
 }
 
+#[test]
+fn status_keeps_the_disarm_reason_until_expiry_and_replaces_it_after_a_retry() {
+    use crate::mining_gate::MiningHold;
+    let clock = ArmClock::at(1_000_000_000);
+    let (m, data) = running_armable("pause-history", clock.clone());
+    let read = || m.status().mining_hold.unwrap_or_default();
+    assert!(apply(&m, Ok(())));
+    assert!(!apply(&m, Err(MiningHold::NodeRpcDown)), "held during boot");
+    assert!(read().is_empty());
+    assert!(!apply(&m, Ok(())));
+    assert!(apply(&m, Err(MiningHold::Behind { local: 500, tip: 550 })));
+    assert!(!m.arm_mining_if_synced());
+    assert!(!apply(&m, Ok(())));
+    let first = read();
+    assert!(first.contains("500") && first.contains("550") && first.contains("10 more"), "{first}");
+    clock.set_secs(9 * 60);
+    assert!(read().contains("1 more"), "the clock updates without an arm attempt");
+    clock.set_secs(10 * 60);
+    assert!(read().is_empty(), "expired reasons are not live checks");
+    assert!(apply(&m, Ok(())));
+    assert!(read().is_empty());
+    assert!(!apply(&m, Ok(())));
+    assert!(apply(&m, Err(MiningHold::NodeRpcDown)));
+    let next = read();
+    assert!(next.contains("local node") && next.contains("20 more") && !next.contains("500"), "{next}");
+    m.stop();
+    let _ = std::fs::remove_dir_all(&data);
+}
+
+#[test]
+fn status_forgets_a_previous_accounts_pause_reason_but_preserves_the_wait() {
+    use crate::mining_gate::MiningHold;
+    let clock = ArmClock::at(1_000_000_000);
+    let (m, data) = running_armable("pause-account", clock);
+    assert!(apply(&m, Ok(())));
+    assert!(apply(&m, Err(MiningHold::TooFewProducers { others: 1 })));
+    let read = || m.status().mining_hold.unwrap_or_default();
+    assert!(read().contains("other producer"));
+    m.set_coinbase(ARM_CB.to_string());
+    assert!(read().contains("other producer"), "same account");
+    m.clear_coinbase();
+    assert!(!read().contains("other producer"));
+    m.set_coinbase(format!("0x{}", "bc".repeat(20)));
+    assert!(!m.arm_mining_if_synced());
+    assert!(read().contains("10 more"));
+    assert!(!read().contains("other producer"));
+    m.stop();
+    let _ = std::fs::remove_dir_all(&data);
+}
+
+#[test]
+fn status_discards_a_late_check_after_direct_account_change_or_follower_restart() {
+    use crate::mining_gate::MiningHold;
+    let clock = ArmClock::at(1_000_000_000);
+    let (m, data) = running_armable("stale-check", clock);
+    let old = m.notice_generation();
+    m.set_coinbase(format!("0x{}", "ca".repeat(20)));
+    assert!(!m.apply_checked_verdict(Err(MiningHold::NotAProducer), old));
+    assert!(m.status().mining_hold.is_none());
+    assert!(!apply(&m, Err(MiningHold::NodeRpcDown)));
+    assert!(m.status().mining_hold.is_some());
+    let before_restart = m.notice_generation();
+    m.stop();
+    m.start().expect("restart as a follower");
+    assert!(m.status().mining_hold.is_none());
+    assert!(!m.apply_checked_verdict(Err(MiningHold::NotAProducer), before_restart));
+    assert!(m.status().mining_hold.is_none());
+    m.stop();
+    let _ = std::fs::remove_dir_all(&data);
+}
+
+#[test]
+fn status_drops_a_late_pause_reason_but_the_safety_wait_still_applies() {
+    use crate::mining_gate::MiningHold;
+    let clock = ArmClock::at(1_000_000_000);
+    let (m, data) = running_armable("stale-pause", clock);
+    assert!(apply(&m, Ok(())));
+    let old = m.notice_generation();
+    m.set_coinbase(format!("0x{}", "ba".repeat(20)));
+    assert!(m.apply_checked_verdict(Err(MiningHold::TooFewPeers { peers: 1 }), old));
+    let text = m.status().mining_hold.unwrap_or_default();
+    assert!(text.contains("10 more") && !text.contains("peer"), "{text}");
+    assert!(!m.is_mining_armed());
+    m.stop();
+    let _ = std::fs::remove_dir_all(&data);
+}
+
 /// A coinbase change or a cleared coinbase disarms without starting a re-arm wait (not a gate
 /// verdict about the node).
 #[test]
