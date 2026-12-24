@@ -582,6 +582,25 @@ describe("threads, roles and the composer", () => {
     expect(send).toHaveBeenCalledWith(GROUP.id, encodeReply(messageRef(GROUP.id, DANA, parent), "I can lend my desktop."));
   });
 
+  it("shows a confirmed reply to the second of two identical deliveries in the shared thread", async () => {
+    const parent = "Can we try now?";
+    seed(["1", "2"].map(id => ({ id, groupId: GROUP.id, sender: DANA, body: parent, ts: 1 })));
+    const send = vi.spyOn(bridge.groups, "send").mockResolvedValue();
+    await render();
+    const buttons = [...host.querySelectorAll("button")].filter(b => b.textContent === "Reply");
+    expect(buttons).toHaveLength(2);
+    await act(async () => buttons[1].click());
+    const inputs = host.querySelectorAll<HTMLInputElement>('input[placeholder="Reply in thread"]');
+    expect(inputs).toHaveLength(1);
+    await setValue(inputs[0], "Ready for a round");
+    await act(async () => btn("Send reply")!.click());
+    expect(send).toHaveBeenCalledTimes(1);
+    expect(send).toHaveBeenCalledWith(GROUP.id, encodeReply(messageRef(GROUP.id, DANA, parent), "Ready for a round"));
+    expect([...host.querySelectorAll('[role="listitem"]')].some(row => row.textContent?.includes("Ready for a round"))).toBe(true);
+    expect(btn("Hide replies")?.getAttribute("aria-expanded")).toBe("true");
+    expect(host.querySelector('input[placeholder="Reply in thread"]')).toBeNull();
+  });
+
   it("UI-01: a live guest role supersedes a cached admin role", async () => {
     seed([{ id: "a", groupId: GROUP.id, sender: DANA, body: "test", ts: 1 }],
       [{ address: DANA, role: "owner" }, { address: ME, role: "guest" }]);

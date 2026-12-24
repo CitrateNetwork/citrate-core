@@ -509,7 +509,7 @@ function GroupChatBoard({ store, s, view = "groups", rounds }: GroupChatProps & 
   const live = selected ? liveRoundsFor(selected.id) : [];
   const drafts = thread.filter((t): t is Extract<ThreadItem, { kind: "hermes" }> => t.kind === "hermes" && !!t.draft);
 
-  const postDraft = async (key: string, groupId: string, body: string, to?: string) => {
+  const postDraft = async (key: string, groupId: string, body: string, to?: ThreadItem) => {
     const pending = pendingDrafts.current;
     if (pending.has(key) || groupsSlice.get().sending) return false;
     pending.add(key);
@@ -520,8 +520,8 @@ function GroupChatBoard({ store, s, view = "groups", rounds }: GroupChatProps & 
         canPost: current,
         onConfirmed: () => {
           if (!current()) return;
-          clearSentDraft(key, to);
-          if (to !== undefined) setOpen(o => ({ ...o, [to]: true }));
+          clearSentDraft(key, to && itemKey(to));
+          if (to !== undefined) setOpen(o => ({ ...o, [to.ref]: true }));
         },
       });
       return current();
@@ -625,7 +625,7 @@ function GroupChatBoard({ store, s, view = "groups", rounds }: GroupChatProps & 
     if (!selected || readOnly || groupsSlice.get().sending || replyTo !== itemKey(item)) return;
     const text = plainText(replyText).trim();
     if (!text) return;
-    await postDraft(replyKey, selected.id, encodeReply(item.ref, text), itemKey(item));
+    await postDraft(replyKey, selected.id, encodeReply(item.ref, text), item);
   };
 
   const openAlert = (a: GroupAlert) => {
@@ -665,12 +665,13 @@ function GroupChatBoard({ store, s, view = "groups", rounds }: GroupChatProps & 
   const renderReplies = (item: ThreadItem) => {
     const n = item.replies.length;
     const key = itemKey(item);
-    const shown = open[key];
+    // Replies share a group-scoped content reference. Editors stay per delivery.
+    const shown = open[item.ref];
     return (
       <>
         <span className="grp-inline">
           {n > 0 && (
-            <button className="grp-reply-count" aria-expanded={shown ? "true" : "false"} onClick={() => setOpen((o) => ({ ...o, [key]: !shown }))}>
+            <button className="grp-reply-count" aria-expanded={shown ? "true" : "false"} onClick={() => setOpen((o) => ({ ...o, [item.ref]: !shown }))}>
               {shown ? "Hide replies" : `${n} ${n === 1 ? "reply" : "replies"}`}
             </button>
           )}

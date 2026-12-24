@@ -205,7 +205,11 @@ export async function cancelPqMint(io: StarkIo, r: PqMintReady): Promise<void> {
 }
 
 export async function pqMintStatus(io: StarkIo, userOpHash: string): Promise<PqMintStatus> {
-  return io.invoke<PqMintStatus>("membership_pq_mint_status", { userOpHash });
+  // PqMintStatus renames the variant tag, but the native Included fields retain snake_case.
+  type Included = { state: "included"; success: boolean; transaction_hash: string; block_number: string };
+  const receipt = await io.invoke<PqMintStatus | Included>("membership_pq_mint_status", { userOpHash });
+  if (receipt.state !== "included" || !("transaction_hash" in receipt)) return receipt;
+  return { state: "included", success: receipt.success, transactionHash: receipt.transaction_hash, blockNumber: receipt.block_number };
 }
 
 /** UI-RECONCILE-066: the receipt is asked every 4 s; the chain (identity standing plus

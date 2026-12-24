@@ -10,6 +10,7 @@ import {
   mintSummary,
   preparePqBind,
   preparePqMint,
+  pqMintStatus,
   statusLine,
   type PqBindReady,
   type PqMintReady,
@@ -57,6 +58,18 @@ function fakeIo(answers: Record<string, unknown>, mode: "tauri" | "sim" = "tauri
   };
   return { io, calls, state };
 }
+
+describe("membership receipt fields", () => {
+  it.each([true, false])("shows both native and normalized receipt details, success=%s", async success => {
+    const expected = { state: "included", success, transactionHash: "0xabc", blockNumber: "987" };
+    for (const receipt of [{ state: "included", success, transaction_hash: "0xabc", block_number: "987" }, expected]) {
+      const { io } = fakeIo({ membership_pq_mint_status: receipt });
+      const read = await pqMintStatus(io, "0x123");
+      expect(read).toEqual(expected);
+      expect(statusLine(read, "0x123")).toContain("block 987 (transaction 0xabc)");
+    }
+  });
+});
 
 describe("mintSummary", () => {
   it("says what the operation does, who pays and what is signed", () => {
