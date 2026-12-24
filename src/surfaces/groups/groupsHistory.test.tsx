@@ -273,3 +273,54 @@ describe("L4-WP03b: sealed group history in the groups slice", () => {
     expect(groupsSlice.get().historyLoaded).toEqual({});
   });
 });
+
+it("UI-01: legacy fallback rejects mismatched groups and preserves older rows without group IDs", async () => {
+  const raw = JSON.stringify({ [G1]: [msg("a", "not for A", 1, G2), row("b", "for A", 2)] });
+  localStorage.setItem(HISTORY_KEY, raw);
+  vi.spyOn(bridge.conversations, "historyImportLegacy").mockRejectedValue(new Error("offline"));
+  const append = vi.spyOn(bridge.conversations, "historyAppend").mockResolvedValue();
+  vi.spyOn(bridge.conversations, "historyLoad").mockResolvedValue({ messages: [], more: false });
+  await selectGroup(G1);
+  expect(groupsSlice.get().messages.map(m => [m.groupId, m.body])).toEqual([[G1, "for A"]]);
+  expect(append).not.toHaveBeenCalled();
+  expect(localStorage.getItem(HISTORY_KEY)).toBe(raw);
+});
+
+it("UI-01: late history and a duplicate poll settle only in their original group", async () => {
+  let finishPoll!: (rows: GroupMessage[]) => void;
+  let finishLoad!: (rows: HistoryMsg[]) => void;
+  vi.mocked(bridge.groups.messages).mockReturnValueOnce(new Promise(resolve => { finishPoll = resolve; }));
+  vi.spyOn(bridge.conversations, "historyLoad").mockImplementation(async gid => {
+    if (gid === G2) return { messages: [row("same-id", "beta-only", 3)], more: false };
+    return new Promise(resolve => { finishLoad = rows => resolve({ messages: rows, more: false }); });
+  });
+  const append = vi.spyOn(bridge.conversations, "historyAppend").mockResolvedValue();
+  const opening = selectGroup(G1);
+  await selectGroup(G2);
+  const a = msg("same-id", "alpha-only", 1);
+  finishPoll([a, a]);
+  await flush();
+  finishLoad([row(a.id, a.body, a.ts), row("old", "older alpha", 0)]);
+  await opening;
+  expect(groupsSlice.get().messages.map(m => m.body)).toEqual(["beta-only"]);
+  expect(append).toHaveBeenCalledExactlyOnceWith(G1, [row(a.id, a.body, a.ts)]);
+  await selectGroup(G1);
+  expect(groupsSlice.get().messages.map(m => m.body)).toEqual(["older alpha", "alpha-only"]);
+  await selectGroup(G2);
+  expect(groupsSlice.get().messages.map(m => m.body)).toEqual(["beta-only"]);
+});
+
+it("UI-01: the preview bridge and the local echo display one row per accepted send", async () => {
+  const { simGroups } = await import("../../bridge/sim/comms");
+  const sim = simGroups({} as never);
+  const g = await sim.create("channel", "Alpha");
+  vi.mocked(bridge.groups.send).mockImplementation(sim.send);
+  vi.mocked(bridge.groups.messages).mockImplementation(sim.messages);
+  vi.spyOn(bridge.conversations, "historyAppend").mockResolvedValue();
+  await selectGroup(g.id);
+  await sendMessageTo(g.id, "single marker");
+  await reloadMessages(g.id);
+  expect(groupsSlice.get().messages.map(m => m.body)).toEqual(["single marker"]);
+  await sendMessageTo(g.id, "single marker");
+  expect(groupsSlice.get().messages.map(m => m.body)).toEqual(["single marker", "single marker"]);
+});

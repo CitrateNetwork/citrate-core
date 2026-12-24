@@ -33,7 +33,7 @@ describe("thread replies ride the MLS messages as readable text with a reply lin
     const reply = msg(ME, encodeReply(messageRef("g", DANA, parent.body), "I can lend my desktop on Tuesday."), 2);
     const t = threadModel([parent, reply]);
     expect(t).toHaveLength(1);
-    expect(t[0].replies).toEqual([{ ref: messageRef("g", ME, reply.body), sender: ME, text: "I can lend my desktop on Tuesday." }]);
+    expect(t[0].replies).toEqual([{ deliveryId: reply.id, ref: messageRef("g", ME, reply.body), sender: ME, text: "I can lend my desktop on Tuesday." }]);
   });
   it("a reply whose parent is not retained still shows, at the top level", () => {
     const reply = msg(ME, encodeReply("m00000000", "orphan"), 1);
@@ -180,6 +180,18 @@ describe("Hermes in a group answers only when mentioned, from the group's contex
   const passScan = async (t: string): Promise<DisclosureScan> => ({ scanner: "citrate-pii-scan/1", passed: true, found: [], redacted: t, coverage: "c" });
   const post = async (p: SendPreview): Promise<SendDecision> => ({ post: true, text: p.text });
   const deps = (over: Partial<HermesDeps>): HermesDeps => ({ inferLocal: async () => "ok", scan: passScan, confirm: post, send: vi.fn(async () => {}), ...over });
+
+  it.each([2, 16])("UI-01: the last 13 visible messages never borrow context from another group (%i available)", async count => {
+    const local = Array.from({ length: count }, (_, i) => msg(DANA, "line-" + i + "-local", i));
+    const foreign = { ...msg(DANA, "foreign-marker", 17), groupId: "other" };
+    const infer = vi.fn(async (_prompt: string, _context: string) => "Ready");
+    const confirm = vi.fn(post);
+    await answerInGroup("g", "m12345678", ctx({ messages: [...local, foreign] }), deps({ inferLocal: infer, confirm }));
+    const [prompt, context] = infer.mock.calls[0];
+    expect(prompt + context).not.toContain("foreign-marker");
+    expect(prompt.match(/line-\d+-local/g)).toEqual(local.slice(-13).map(m => m.body));
+    expect(confirm.mock.calls[0][0].read).toContain("The last " + Math.min(count, 13) + " messages in this group");
+  });
 
   it("posts the answer to the group as a Hermes answer message once the member confirms", async () => {
     const send = vi.fn(async () => {});

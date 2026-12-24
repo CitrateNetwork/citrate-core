@@ -64,7 +64,7 @@ export function mentionsHermes(text: string): boolean {
 }
 
 /** How many recent group messages Hermes reads. */
-export const HERMES_READS_MESSAGES = 20;
+export const HERMES_READS_MESSAGES = 13;
 
 export interface GroupContext {
   groupName: string;
@@ -211,7 +211,9 @@ const errText = (e: unknown) => (e instanceof Error ? e.message : String(e));
  * - Declining, or closing the card, posts nothing.
  */
 export async function answerInGroup(groupId: string, to: string, c: GroupContext, deps: HermesDeps): Promise<HermesOutcome> {
-  const req = buildRequest(c);
+  // Scope before applying the window and count exactly what the model saw.
+  const scoped = { ...c, messages: c.messages.filter(m => m.groupId === groupId) };
+  const req = buildRequest(scoped);
   let raw: string;
   try {
     raw = await deps.inferLocal(req.messagesJson, req.contextJson);
@@ -221,7 +223,7 @@ export async function answerInGroup(groupId: string, to: string, c: GroupContext
   const { text, draft } = parseAnswer(raw ?? "");
   if (!text && !draft) return { kind: "no-answer", reason: "the local model returned an empty answer" };
   const shown = text || "Here is a round draft for the owners and admins to review.";
-  const read = readList(c);
+  const read = readList(scoped);
   // Codex review of #730: the gate scans the exact body that would be posted (the round draft
   // and the lines Hermes adds included), not only the prose. The prose is also scanned alone so
   // the card can offer its redaction.

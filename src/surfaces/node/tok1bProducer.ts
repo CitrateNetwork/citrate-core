@@ -1,7 +1,7 @@
 // =====================================================================
 // citrate-core: the TOK1B producer word for Node › Status (UI-RECONCILE-066, 0.6.6)
 //
-// On a NodeGrantPool network (TOK1B) a member's node produces once its keys are enrolled to the
+// On a NodeGrantPool network (TOK1B) a member's node is eligible when its keys are enrolled to the
 // member token in ValidatorRegistryV2. The r1007 validator words (ValidatorRegistry activation and
 // stakeOf) have nothing to read there, and showing them ("Not a validator") next to setup cards
 // that read enrollment made two screens disagree. This module gives Node › Status the same answer
@@ -13,20 +13,21 @@
 // Pure: no I/O. Unknown is never a word.
 // =====================================================================
 import type { EnrollStatus } from "../../shell/nodeEnroll";
-import { producerShortfall, producerWindowLabel, producingWord, type ProducerSample } from "../../shell/chainTruth";
+import { producerShortfall, producingWord, type ProducerSample } from "../../shell/chainTruth";
 import { UNKNOWN_GLYPH } from "../../fl/primitives";
 
 /** The unknown glyph, then why: the glyph by name (the copy lint refuses a literal one in new copy). */
 const dash = (why: string) => `${UNKNOWN_GLYPH} · ${why}`;
 
-export type Tok1bProducerWord = "Not enrolled" | "Enrolled, waiting to produce" | "Producing blocks";
+export type Tok1bProducerWord = "Not enrolled" | "Enrolled";
 
 export interface Tok1bProducer {
   /** The word, or null while enrollment is not read (or this is not a TOK1B network). */
   word: Tok1bProducerWord | null;
   /** The line under the word: Core's enrollment sentence, or why there is no word. */
   detail: string;
-  /** The Producing row, in the shape of Node.tsx producingLine. */
+  /** The sampled range is historical. Only a match is evidence of a block. */
+  matchHead?: number;
   producing: { text: string; known: boolean; window: string | null };
 }
 
@@ -42,29 +43,45 @@ export function tok1bProducer(enroll: EnrollStatus | null, sample: ProducerSampl
   if (enroll.state === "not-this-network") return { word: null, detail: enroll.sentence, producing: unknown(dash(enroll.sentence)) };
   if (enroll.state !== "enrolled") return { word: "Not enrolled", detail: enroll.sentence, producing: unknown(dash("not enrolled")) };
   const key = enroll.edKey ?? nodeKey;
+  const enrolled = (producing: Tok1bProducer["producing"]): Tok1bProducer => ({
+    word: "Enrolled",
+    detail: "This node’s key is linked to your membership.",
+    producing,
+  });
+  if (sampleError) return enrolled(unknown(dash("producer sample unavailable: " + sampleError)));
+  if (!key) return enrolled(unknown(dash("producer key not read yet")));
+  if (!sample) return enrolled(unknown(dash("not sampled yet")));
+  const short = producerShortfall(sample);
+  if (short) return enrolled(unknown(dash("producer sample incomplete: " + short)));
   const seen = producingWord(sample, key);
-  if (seen === "Producing blocks" && sample) {
-    return { word: "Producing blocks", detail: enroll.sentence, producing: { text: seen, known: true, window: producerWindowLabel(sample) } };
+  if (!seen || !Number.isSafeInteger(sample.head) || sample.head <= 0) {
+    return enrolled(unknown(dash("block history unavailable")));
   }
-  const waiting = (p: Tok1bProducer["producing"]): Tok1bProducer => ({ word: "Enrolled, waiting to produce", detail: enroll.sentence, producing: p });
-  if (seen && sample) return waiting({ text: seen, known: true, window: producerWindowLabel(sample) });
-  const short = sample ? producerShortfall(sample) : null;
-  if (short) return waiting(unknown(dash("producer sample incomplete: " + short)));
-  if (sampleError) return waiting(unknown(dash("producer sample unavailable: " + sampleError)));
-  if (!key) return waiting(unknown(dash("producer key not read yet")));
-  return waiting(unknown(dash("not sampled yet")));
+  const match = seen === "Producing blocks";
+  const result = enrolled({
+    text: match ? "Block seen from this node" : "No block seen from this node",
+    known: true,
+    window: sample.window + " blocks checked through block " + sample.head.toLocaleString("en-US"),
+  });
+  if (match) result.matchHead = sample.head;
+  return result;
 }
 
-/** The page sentence: the node word, then the producer state ("Synced, not enrolled"). */
-export function tok1bSentence(nodeWord: string, p: Tok1bProducer): string {
-  switch (p.word) {
-    case "Not enrolled":
-      return nodeWord + ", not enrolled";
-    case "Enrolled, waiting to produce":
-      return nodeWord + ", enrolled, waiting to produce";
-    case "Producing blocks":
-      return nodeWord + ", producing blocks";
-    default:
-      return nodeWord;
+export type ProducerMode = "follower" | "paused" | "enabled" | "off" | "unknown";
+
+/** Membership, the supervisor switch and public history are independent.
+ * Only a complete sample at the current public head supports a present-tense claim. */
+export function tok1bSentence(nodeWord: string, p: Tok1bProducer, mode: ProducerMode = "unknown", publicHead: number | null = null): string {
+  if (!p.word) return nodeWord;
+  if (p.word === "Not enrolled") return nodeWord + ", not enrolled";
+  switch (mode) {
+    case "off": return nodeWord;
+    case "paused": return nodeWord + " · Production paused";
+    case "follower": return nodeWord + " · Following the network";
+    case "enabled":
+      if (nodeWord !== "Synced") return nodeWord + " · Production requested";
+      if (publicHead != null && p.matchHead === publicHead) return nodeWord + ", producing blocks";
+      return nodeWord + " · Production enabled";
+    case "unknown": return nodeWord + " · Production status unavailable";
   }
 }

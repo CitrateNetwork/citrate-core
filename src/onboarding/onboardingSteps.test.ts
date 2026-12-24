@@ -303,3 +303,34 @@ describe("producing", () => {
     }
   });
 });
+
+describe("UI-02 · a token ID cannot override a membership restriction", () => {
+  it.each([2, 3, 99])("blocks enrollment and another mint for token status %s", (memberStatus) => {
+    const f = facts({
+      standing: standing("verified", true),
+      bond: { kind: "read", status: { ...STATUS, memberStatus } },
+      tokenHook: { phase: "done", text: "Minted" },
+      enrollHook: { phase: "idle", text: "Ready" },
+    });
+    expect(at(f, "member-token")).toMatchObject({ state: "blocked", action: null });
+    expect(hookToRun(f)).toBeNull();
+  });
+
+  it("wakes the renewal scheduler for a lapsed token without enrolling", () => {
+    const f = facts({
+      standing: standing("verified", true),
+      bond: { kind: "read", status: { ...STATUS, memberStatus: 3 } },
+      tokenHook: { phase: "idle", text: "Waiting" },
+      enrollHook: { phase: "idle", text: "Ready" },
+    });
+    expect(hookToRun(f)).toBe("member-token");
+  });
+
+  it("keeps a conflicting identity from using a token", () => {
+    const conflict = standing("verified", true);
+    conflict.facts.account = "conflict";
+    const f = facts({ standing: conflict, bond: BONDED, enrollHook: { phase: "idle", text: "Ready" } });
+    expect(at(f, "member-token").state).toBe("blocked");
+    expect(hookToRun(f)).toBeNull();
+  });
+});

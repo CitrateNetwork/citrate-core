@@ -12,6 +12,7 @@ import { SetupBadge } from "./onboarding/SetupBadge";
 import { accessPassStatus } from "./onboarding/accessPass";
 import { flag } from "./shell/flags";
 import "./styles/orchard.css";
+import { OrchardGroupDock } from "./components/OrchardGroupMenu";
 import { Sidebar, ROUTES, SIDEBAR_WIDTH, SIDEBAR_COLLAPSED_WIDTH } from "./shell/Sidebar";
 import { useLayoutShortcut } from "./shell/layoutShortcuts";
 import { PlaceView } from "./shell/PlaceView";
@@ -61,6 +62,7 @@ function Shell({ s }: { s: AppState }) {
 
   return (
     <div data-orchard={orchard || undefined} style={{ height: "100%", display: "grid", gridTemplateColumns: sideW + "px 1fr", overflow: "hidden", transition: "grid-template-columns var(--dur-fast) var(--ease-standard)" }}>
+      <OrchardGroupDock>
       <Sidebar store={store} s={s} />
       <main style={{ minWidth: 0, minHeight: 0, display: "flex", flexDirection: "column", background: "var(--srf-0)", color: "var(--tx-1)" }} data-register={reg}>
         {/* L3-WP11: the shell header (setup pill), above the entitlement banner. */}
@@ -87,6 +89,7 @@ function Shell({ s }: { s: AppState }) {
             the chat composer; gone once every step is done, back if one regresses. */}
         <SetupBadge store={store} s={s} />
       </main>
+      </OrchardGroupDock>
     </div>
   );
 }

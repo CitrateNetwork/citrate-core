@@ -6,9 +6,8 @@
 // results in. Errors are CAUGHT into `error`, never thrown at render — so an un-packaged daemon or an
 // unreachable keyring surfaces honestly (Rule 1), never a fabricated room.
 //
-// `names` is a SESSION id->name map filled on create: the frozen `Group` DTO carries no name (the
-// daemon has one; surfacing it across reloads needs an S0 `name` field), so names created this
-// session are shown, and older groups fall back to a short id. Owned entirely by lane s3.
+// `names` only records groups created here this session. Display preferences
+// must stay separate because the role navigator uses this map for ownership.
 //
 // 0.6.0 L4-WP03b (D16): retained history is sealed on this device by the L4 store (WP03a,
 // `bridge.conversations.history*`: ML-KEM-768 + AES-256-GCM files, key in the OS keyring), never
@@ -17,6 +16,7 @@
 // that accounts for every entry. Where there is no sealed store (the browser preview, the flag
 // off, an unreachable keyring) history is kept for the session only and `historyNote` says why.
 // =====================================================================
+import { groupTitle, readableGroupName } from "../groupLabels";
 import { createSlice } from "./createSlice";
 import { bridge } from "../../bridge";
 import { Unavailable } from "../../bridge/types";
@@ -38,7 +38,7 @@ export interface GroupsState {
    *  history. We accumulate here (deduped, capped) + echo the member's own sends, and persist locally
    *  so a re-select or restart shows the conversation instead of an empty room. */
   history: Record<string, GroupMessage[]>;
-  /** Session id->name (from create) — the DTO carries no name; see the module note. */
+  /** Session id->name (from create). */
   names: Record<string, string>;
   /** A group create is in flight. */
   creating: boolean;
@@ -96,7 +96,7 @@ const fromHistoryMsg = (groupId: string, h: HistoryMsg): GroupMessage => ({
 const receiptKey = (m: GroupMessage): number =>
   typeof m.receivedAt === "number" && Number.isFinite(m.receivedAt) ? m.receivedAt : m.ts || 0;
 
-/** Stable identity for dedup: prefer the daemon-assigned id, else sender+ts+body. */
+/** Prefer the bridge delivery ID. Only old records can lack an ID. */
 const msgKey = (m: GroupMessage): string => m.id || `${m.sender}|${m.ts}|${m.body}`;
 
 /**
@@ -108,9 +108,17 @@ function mergeIntoHistory(groupId: string, incoming: GroupMessage[], opts: { sea
   if (!historyOpen) return;
   if (!incoming.length) return;
   const s = groupsSlice.get();
-  const prior = s.history[groupId] ?? [];
+  const prior = s.history[groupId]?.filter(m => m.groupId === groupId) ?? [];
   const seen = new Set(prior.map(msgKey));
-  const fresh = incoming.filter((m) => !seen.has(msgKey(m)));
+  // A drain can be late, share IDs with a different group or repeat an ID within
+  // the batch. Reject mismatched rows before memory, persistence and notifications.
+  const fresh = incoming.filter((m) => {
+    if (m.groupId !== groupId) return false;
+    const key = msgKey(m);
+    if (seen.has(key)) return false;
+    seen.add(key);
+    return true;
+  });
   if (!fresh.length) return;
   // The cap keeps the messages this device received last, never the ones with the latest claimed
   // send time: a sender's clock must not decide which drained messages survive (the drain already
@@ -203,7 +211,9 @@ function importLegacyOnce(): Promise<void> {
     for (const [gid, rows] of Object.entries(legacy.parsed)) {
       if (!Array.isArray(rows)) continue;
       const ok = rows.filter((m): m is GroupMessage => !!m && typeof m === "object" && typeof (m as GroupMessage).body === "string" && typeof (m as GroupMessage).sender === "string" && typeof (m as GroupMessage).ts === "number");
-      mergeIntoHistory(gid, ok.map((m) => ({ ...m, groupId: gid })), { seal: false });
+      // Match the native legacy import: infer only an absent groupId. Never
+      // relabel a row whose recorded group disagrees with the enclosing key.
+      mergeIntoHistory(gid, ok.map((m) => m.groupId === undefined ? { ...m, groupId: gid } : m), { seal: false });
     }
   })().finally(() => {
     if (epoch === historyEpoch) groupsSlice.set({ legacyImport: "done" });
@@ -257,6 +267,7 @@ export function groupHistoryOpen(): boolean {
 /** Close the history: a read or load already on its way keeps and seals nothing. */
 export function closeGroupHistory(): void {
   historyOpen = false;
+  claimSeq += 1;
   historyEpoch += 1;
 }
 
@@ -306,7 +317,7 @@ export async function settleGroupHistoryRemoval(): Promise<boolean> {
  *  fails rejects and leaves the history closed. */
 export async function claimGroupHistory(member: string): Promise<HistoryClaim> {
   closeGroupHistory();
-  const seq = ++claimSeq;
+  const seq = claimSeq;
   let claim: HistoryClaim;
   try {
     claim = await bridge.conversations.historyClaim(member);
@@ -439,6 +450,8 @@ export async function refreshGroups(): Promise<boolean> {
 /** Create a group, remember the name for this session, then select it. */
 export async function createGroup(kind: Group["kind"], name: string, live = () => true): Promise<boolean> {
   const session = groupActivitySessionEpoch();
+  // Key repeat and two clicks can arrive before React disables the button.
+  if (groupsSlice.get().creating || !live()) return false;
   const mine = ++createRequest;
   const owner = () => mine === createRequest && session === groupActivitySessionEpoch();
   const sameSelection = captureGroupSelection();
@@ -474,7 +487,7 @@ async function drainIntoHistory(groupId: string): Promise<void> {
 export async function selectGroup(groupId: string): Promise<void> {
   const read = ++rosterRead;
   selection++;
-  const retained = groupsSlice.get().history[groupId] ?? [];
+  const retained = groupsSlice.get().history[groupId]?.filter(m => m.groupId === groupId) ?? [];
   groupsSlice.set({ selectedId: groupId, roster: [], messages: retained, error: null, busyMember: null });
   const current = captureGroupSelection();
   try {
@@ -573,6 +586,30 @@ export async function reloadMessages(groupId: string): Promise<void> {
   }
 }
 
+/** The daemon applies role and name changes on Poll even when it returns no
+ * chat messages. Read the roster after the drain, only for the original view.
+ * A newer selection or a member action always wins over this background read. */
+export async function pollSelectedGroup(groupId: string): Promise<boolean> {
+  const selected = captureGroupSelection();
+  const epoch = historyEpoch;
+  const read = rosterRead;
+  const current = () => historyOpen && epoch === historyEpoch && selected()
+    && groupsSlice.get().selectedId === groupId && !groupsSlice.get().busyMember && read === rosterRead;
+  if (!current()) return false;
+  await reloadMessages(groupId);
+  if (!current()) return false;
+  try {
+    const roster = await bridge.groups.roster(groupId);
+    if (!current() || JSON.stringify(roster) === JSON.stringify(groupsSlice.get().roster)) return false;
+    ++rosterRead;
+    groupsSlice.set({ roster });
+    return true;
+  } catch {
+    // A failed read is not evidence that the group lost its members.
+    return false;
+  }
+}
+
 /** Member operations always act on the explicit group and address (#389). Only
  * the originating view can reload its roster or settle its own busy/error row. */
 async function changeMember(groupId: string, address: string, change: () => Promise<void>): Promise<boolean> {
@@ -628,7 +665,7 @@ export async function joinGroup(groupId: string): Promise<void> {
   }
 }
 
-/** The display label for a group: its name (now on the DTO), else a session name, else a short id. */
-export function groupLabel(state: GroupsState, g: Group): string {
-  return g.name || state.names[g.id] || `${g.id.slice(0, 10)}…`;
+/** Only UI callers that supply their viewer can see personal labels. */
+export function groupLabel(state: GroupsState, g: Group, viewer?: string | null): string {
+  return groupTitle(g.id, readableGroupName(g.name, g.id) || state.names[g.id], viewer);
 }

@@ -128,7 +128,9 @@ describe("Orchard training inventory", () => {
     expect(nodeReading({ ...running, node: "paused" }, now).value).toBe("Node paused");
     expect(nodeReading({ ...running, height: 0 }, now).value).toBe("Starting");
     expect(nodeReading(running, now + 60_001).value).toBe("Stale reading");
-    expect(nodeReading({ ...running, peers: 0 }, now).value).toBe("0 direct peers");
+    expect(nodeReading({ ...running, peers: 0, peersRead: true }, now).value).toBe("0 direct peers");
+    expect(nodeReading({ ...running, peers: 0, peersRead: false }, now).value).toBe("Unknown");
+    expect(nodeReading({ ...running, peers: 0 }, now).value).toBe("Unknown");
     expect(nodeReading({ ...running, node: "stalled" }, now).note).toContain("Sync stalled");
   });
 });

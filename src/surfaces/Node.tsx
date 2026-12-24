@@ -47,7 +47,7 @@ import { ActivationTxPanel, hasActivationTxStatus } from "../onboarding/Activati
 import { SurfaceProps } from "./shared";
 import { NodeVerifyCard } from "../onboarding/NodeVerifyCard";
 import { hostOs } from "../agent/toolchainGuidance";
-import { FRESH_MS, TONE_COLOR, activationOffer, bondFlags, directPeers, headFresh, heightLine, nodeWord, statusSentence } from "./node/nodeWords";
+import { FRESH_MS, TONE_COLOR, activationOffer, bondFlags, directPeers, hasPeerCount, headFresh, heightLine, nodeWord, statusSentence } from "./node/nodeWords";
 import { PAGE, Panel, Row, StateCard, errText } from "./node/parts";
 
 /** How often the tab checks that node_status still answers (its values and their age come from the store's 2 s poll). */
@@ -163,7 +163,9 @@ function usePeersZeroFor(zero: boolean): number {
 
 export function NodeStatusView({ store, s, publicHead, publicHeadAgeMs, publicHeadError, statusAgeMs, compat, mode, statusError }: NodeStatusViewProps) {
   const answering = s.height > 0 && s.node !== "off" && s.node !== "error" && s.node !== "paused";
-  const peersZeroForMs = usePeersZeroFor(answering && s.peers === 0);
+  const statusFresh = !statusError && statusAgeMs != null && statusAgeMs >= 0 && statusAgeMs <= FRESH_MS;
+  const peersKnown = answering && statusFresh && hasPeerCount(s);
+  const peersZeroForMs = usePeersZeroFor(peersKnown && s.peers === 0);
   const localStillForMs = useUnchangedFor(s.height, answering);
   // UI-RECONCILE-066: on a NodeGrantPool network (TOK1B) the producer state is enrollment
   // (node_enroll_status) plus the producer sample, the same sources as the setup cards and the
@@ -223,7 +225,7 @@ export function NodeStatusView({ store, s, publicHead, publicHeadAgeMs, publicHe
     publicHead,
     publicHeadAgeMs,
     publicHeadError,
-    peers: s.peers,
+    peers: peersKnown ? s.peers : 0,
     peersZeroForMs,
     localStillForMs,
     nodeSyncState: s.nodeSyncState,
@@ -237,11 +239,22 @@ export function NodeStatusView({ store, s, publicHead, publicHeadAgeMs, publicHe
   const vWord = validatorWord(s.bondedStake, s.validatorActivation, s.hasGrant, bond.activated, bond.unlocked);
   const vDash = validatorDash(s.bondedStake, s.validatorActivation, s.hasGrant, bond.activated, bond.unlocked);
   const tokP = tok1b ? tok1bProducer(memberChain.enroll?.status ?? null, s.producers, s.validatorPubkey, s.producersError) : null;
-  const sentence = tokP ? tok1bSentence(w.word, tokP) : statusSentence(w, vWord);
   const producing = tokP ? tokP.producing : producingLine(s);
   const tokStake = tok1b ? tok1bStakedSalt(memberChain.grant?.read ?? { kind: "reading" }) : null;
   const canStart = s.node === "off" || s.node === "error" || s.node === "paused";
   const notice = noticeFor(w.word, store);
+  // Only the current supervisor read describes production intent. The cached public
+  // sample below can still include a block from before the node switched modes.
+  const liveMode = !canStart && statusFresh && s.miningArmed != null;
+  const currentMode = canStart ? "off" : !liveMode ? "unknown"
+    : s.miningArmed ? "enabled" : s.miningHold ? "paused" : "follower";
+  const sentence = tokP ? tok1bSentence(w.word, tokP, currentMode, headOk ? publicHead : null) : statusSentence(w, vWord);
+  const productionMode = !liveMode ? null
+    : currentMode === "paused" ? "Follower · production paused"
+    : !s.miningArmed ? "Follower"
+    : s.height <= 0 ? "Enabled · waiting for local height"
+    : w.word === "Sync stalled" ? "Enabled · sync stalled"
+    : s.node === "syncing" || w.word.startsWith("Syncing") ? "Enabled · catching up" : "Enabled";
   // The stake figure itself only once stakeOf has read this session (unknown is not zero, #555).
   const stakeRead = readStakeSalt(s);
   // RC52: the genesis-switch notice stays here until the member dismisses it (a toast is easy to
@@ -309,9 +322,11 @@ export function NodeStatusView({ store, s, publicHead, publicHeadAgeMs, publicHe
             </div>
           )}
           {/* The mining gate (node.rs) is holding block production; the reason says why. */}
-          {s.miningHold && (
+          {statusFresh && !canStart && !s.miningArmed && s.miningHold && (
             <span role="status" data-testid="mining-hold" style={{ fontSize: 12.5, color: "var(--tx-2)", overflowWrap: "anywhere" }}>
+              <strong style={{ display: "block", fontWeight: 600 }}>Last production check</strong>
               {s.miningHold}
+              <span style={{ display: "block", color: "var(--tx-3)" }}>Sync updates more often. Core checks production separately.</span>
             </span>
           )}
           <div style={{ display: "flex", gap: 10, alignItems: "center", flexWrap: "wrap" }}>
@@ -337,14 +352,22 @@ export function NodeStatusView({ store, s, publicHead, publicHeadAgeMs, publicHe
           <Row
             k="Direct peers"
             testid="direct-peers"
-            v={directPeers(answering, s.height, s.peers)}
-            src="local net_peerCount; unknown, not 0, while the node isn't answering. Per-peer detail has no read yet"
-            vColor={answering ? undefined : "var(--tx-3)"}
+            v={directPeers(peersKnown, s.height, s.peers)}
+            src="Local net_peerCount. A dash means the peer count could not be read. Per-peer detail has no read yet."
+            vColor={peersKnown ? undefined : "var(--tx-3)"}
           />
           <Row k="Height" v={heightLine(s.height, headOk ? publicHead : null)} src="local eth_blockNumber against a public eth_blockNumber read in the last 60 s" />
+          {productionMode && (
+            <Row
+              k="Production mode"
+              testid="production-mode"
+              v={productionMode}
+              src="node_status.miningArmed. A follower syncs without proposing blocks. Enabled means Core requested production. Recent blocks show what the network observed."
+            />
+          )}
           {tokP ? (
             <Row
-              k="Producer"
+              k="Enrollment"
               testid="validator-word"
               v={
                 tokP.word ? (
@@ -356,8 +379,8 @@ export function NodeStatusView({ store, s, publicHead, publicHeadAgeMs, publicHe
                   tokP.detail
                 )
               }
-              vColor={tokP.word === "Producing blocks" ? "var(--ok)" : tokP.word ? undefined : "var(--tx-3)"}
-              src="node_enroll_status (MemberSBTv2, ValidatorRegistryV2 and this node's producer key) and the producer sample against the enrolled key, the same reads as membership setup"
+              vColor={tokP.word === "Enrolled" ? "var(--ok)" : tokP.word ? undefined : "var(--tx-3)"}
+              src="node_enroll_status checks the membership token and the key registered for this node."
             />
           ) : (
           <Row
@@ -401,7 +424,7 @@ export function NodeStatusView({ store, s, publicHead, publicHeadAgeMs, publicHe
           />
           )}
           <Row
-            k="Producing"
+            k="Recent blocks"
             testid="producing-blocks"
             v={
               producing.window ? (
@@ -458,9 +481,11 @@ export function NodeStatusView({ store, s, publicHead, publicHeadAgeMs, publicHe
         <div className="surface" style={{ padding: "14px 16px", display: "flex", flexDirection: "column", gap: 8 }}>
           <span className="eyebrow">Words on this page</span>
           <span style={{ fontSize: 12, lineHeight: 1.6, color: "var(--tx-2)" }}>
+            Synced means this node is within 5 blocks of the public head.{" "}
             {tok1b
-              ? "Synced means this node is within 5 blocks of the public head. Producing blocks means a block from this node's enrolled key is in the last 100 blocks. Checkpoint finality is not running yet, so this page counts confirmations, never finality."
-              : "Synced means this node is within 5 blocks of the public head. Validator active does not mean producing blocks. Checkpoint finality is not running yet, so this page counts confirmations, never finality."}
+              ? "Enabled means Core requested production. Recent blocks shows whether the network saw your node sign a block in the displayed sample."
+              : "An active validator may still be waiting to produce a block."}{" "}
+            Confirmations measure block depth. Sync and block production do not wait for finality.
           </span>
           <span style={{ fontSize: 12, lineHeight: 1.6, color: "var(--tx-2)" }}>
             The processes this app supervises are on{" "}

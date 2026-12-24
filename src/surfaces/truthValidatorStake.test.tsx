@@ -31,7 +31,7 @@ vi.mock("../components/AgentChat", () => ({ AgentChat: () => null }));
 vi.mock("../widgets/WidgetsPanel", () => ({ WidgetsPanel: () => null }));
 vi.mock("../daemons/DaemonsPanel", () => ({ DaemonsPanel: () => null }));
 
-import { Dashboard } from "./Dashboard";
+import { NetworkDashboard } from "./Dashboard";
 import { renderRewards, renderStatus } from "./node/nodePage.fixture";
 import { PLACES } from "../shell/places";
 import { Wallet } from "./Wallet";
@@ -221,7 +221,7 @@ describe("V7 — one 'staked': ValidatorRegistry.stakeOf", () => {
   });
 
   it("Dashboard: Staked is stakeOf, never the grant", () => {
-    const html = renderToStaticMarkup(<Dashboard store={stub} s={member({ bondedStake: 0, bondedStakeRead: true, bondActivated: false, bondUnlocked: false })} />);
+    const html = renderToStaticMarkup(<NetworkDashboard store={stub} s={member({ bondedStake: 0, bondedStakeRead: true, bondActivated: false, bondUnlocked: false })} />);
     expect(html).not.toContain(">32,000<");
     expect(html).toMatch(/bond locked · not staked/i);
   });
@@ -261,7 +261,7 @@ describe("V8 — reward and balance captions per §1 Rewards", () => {
   });
 
   it("the Dashboard has no 'Today' tile", () => {
-    const html = renderToStaticMarkup(<Dashboard store={stub} s={member()} />);
+    const html = renderToStaticMarkup(<NetworkDashboard store={stub} s={member()} />);
     expect(html).not.toContain(">Today<");
     expect(html).not.toContain("SALT earned");
   });
@@ -341,7 +341,7 @@ describe("V9 — captions name the real source and the address book", () => {
 // Review follow-up on #348 (chain team).
 // ---------------------------------------------------------------------------------------------
 import { readdirSync, readFileSync } from "node:fs";
-import { Dashboard as Dash } from "./Dashboard";
+
 import { distinctProposers, producingWord, PRODUCER_SAMPLE_BLOCKS } from "../shell/chainTruth";
 import { AGENT_SYSTEM_PROMPT, AGENT_TOOLS } from "../agent/harness";
 import { WIDGET_TEMPLATES } from "../widgets/gallery";
@@ -512,7 +512,7 @@ describe("#348 review — 'Producing blocks' from a sampled proposer set", () =>
   });
 
   it("the Dashboard shows the producing count next to the active count", () => {
-    const html = renderToStaticMarkup(<Dash store={stub} s={member({ producers: { head: 1, window: 100, proposers: [OTHER] } })} />);
+    const html = renderToStaticMarkup(<NetworkDashboard store={stub} s={member({ producers: { head: 1, window: 100, proposers: [OTHER] } })} />);
     expect(html).toContain("1 producing · sampled over the last 100 blocks");
   });
 });
@@ -536,7 +536,7 @@ describe("#348 round 2 — the producer labels state the N actually sampled", ()
     expect(node).toContain("— · producer sample incomplete: only 37 of 100 blocks came back");
     expect(node).not.toContain(">Producing blocks<");
     expect(node).not.toContain("last 100 blocks");
-    const dash = renderToStaticMarkup(<Dash store={stub} s={member({ producers: short })} />);
+    const dash = renderToStaticMarkup(<NetworkDashboard store={stub} s={member({ producers: short })} />);
     expect(dash).toContain("producing: — · only 37 of 100 blocks came back");
     expect(dash).not.toContain("1 producing");
   });

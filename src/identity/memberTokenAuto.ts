@@ -12,6 +12,8 @@
 // Signature Ceremony (pqMint.ts `preparePqBind` / `approvePqBind`, HIC-1). KYC is optional: the
 // scheduler waits for a verification in the background and never blocks onboarding.
 // =====================================================================
+import type { BindDecision, HookState } from "../onboarding/onboardingHooks";
+import { checkingManualMint, noteAutomaticMint, resetMintSession, withMintLock } from "./mintRecovery";
 import { recordUiError } from "../shell/errorRing";
 import { approvePqBind, bindSummary, cancelPqBind, preparePqBind, type PqBindReady } from "./pqMint";
 import { defaultStarkIo, type StarkIo } from "./starkMembership";
@@ -38,6 +40,8 @@ export type MemberTokenPhase =
 /** Mirrors Rust `MemberTokenProgress`. */
 export interface MemberTokenProgress {
   phase: MemberTokenPhase;
+  /** Only set locally for a restored operation that needs its receipt checked. */
+  manualPending?: boolean;
   message: string;
   kyc: string | null;
   account: string | null;
@@ -49,12 +53,7 @@ export interface MemberTokenProgress {
 
 /** The onboarding hook's state (CORE-ONBOARD-064 `src/onboarding/onboardingHooks.ts`). */
 export type HookPhase = "idle" | "running" | "needs-approval" | "done" | "failed" | "unavailable";
-export interface HookState {
-  phase: HookPhase;
-  text: string;
-  detail?: string;
-}
-
+export type { HookState };
 /** The scheduler's bounds: never faster than 15 s, never slower than 6 h. */
 export const MIN_CHECK_SECS = 15;
 export const MAX_CHECK_SECS = 6 * 3600;
@@ -76,6 +75,8 @@ const realClock: Clock = {
 let current: MemberTokenProgress | null = null;
 let running: { stop: () => void; poke: () => void } | null = null;
 let pendingBind: PqBindReady | null = null;
+let binding = false;
+let bindError: string | null = null;
 const listeners = new Set<Listener>();
 
 function publish(p: MemberTokenProgress | null): void {
@@ -137,7 +138,21 @@ export function startMemberTokenAuto(opts: { io?: StarkIo; clock?: Clock } = {})
           detail: null,
         };
       } else {
-        p = await io.invoke<MemberTokenProgress>("membership_auto_step");
+        p = await withMintLock(async (): Promise<MemberTokenProgress> => {
+          if (await checkingManualMint(io)) return {
+            phase: "minting", manualPending: true, message: "Checking your earlier mint. Keep setup open to follow the result.",
+            kyc: null, account: null, tokenId: null, attestedUntil: null, nextCheckSecs: 20, detail: null,
+          };
+          if (stopped) throw new Error("Membership session ended.");
+          const step = await io.invoke<MemberTokenProgress>("membership_auto_step");
+          if (!stopped) noteAutomaticMint(step.phase === "minting" || step.phase === "proving");
+          return step;
+        });
+      }
+      if (stopped) return;
+      if (p.phase !== "needs_bind_approval" || (p.account && pendingBind?.account.toLowerCase() !== p.account.toLowerCase())) {
+        pendingBind = null;
+        bindError = null;
       }
       publish(p);
     } catch (e) {
@@ -177,13 +192,20 @@ export function hookStateOf(p: MemberTokenProgress | null, started: boolean): Ho
     case "live":
       return of("done");
     case "needs_bind_approval":
-      if (pendingBind) return { phase: "needs-approval", text: `${bindSummary(pendingBind).join(" ")} Press the button again to approve.` };
-      return of("needs-approval");
+      if (pendingBind?.ceremony) return {
+        phase: "needs-approval", text: bindSummary(pendingBind).join(" "),
+        bindId: pendingBind.ceremony.id, actionLabel: "Approve link",
+      };
+      return { ...of("needs-approval"), text: bindError ?? p.message, actionLabel: "Review account link" };
+    case "minting":
+      return { ...of("running"), manualPending: p.manualPending };
     case "needs_mint_approval":
+      return { ...of("needs-approval"), mintReview: true, text: "Review your sponsored mint here. Citrate checks your node bond separately after the token is on the network." };
     case "wallet_locked":
       return of("needs-approval");
     case "lapsed":
     case "revoked":
+      return { ...of("failed"), mintReview: false };
     case "error":
       return of("failed");
     case "not_available":
@@ -204,43 +226,65 @@ export const memberTokenHook = {
   async read(): Promise<HookState> {
     return hookStateOf(current, running !== null);
   },
-  async run(opts: { io?: StarkIo } = {}): Promise<void> {
-    const wasRunning = running !== null;
+  async run(opts: { io?: StarkIo; decision?: BindDecision } = {}): Promise<void> {
+    const session = running;
     startMemberTokenAuto(opts.io ? { io: opts.io } : {});
     if (current?.phase !== "needs_bind_approval") {
-      if (wasRunning) pokeMemberTokenAuto();
+      if (session && !opts.decision) pokeMemberTokenAuto();
       return;
     }
-    const io = opts.io ?? (await defaultStarkIo());
+    // Two quick clicks on the initial button must never become approval of a new ceremony.
+    if (binding || !session) return;
+    binding = true;
     try {
-      if (!pendingBind) {
-        const r = await preparePqBind(io);
-        if (r.bound) pokeMemberTokenAuto();
-        else pendingBind = r;
-        publish(current);
+      const io = opts.io ?? (await defaultStarkIo());
+      if (running !== session) return;
+      if (opts.decision) {
+        const r = pendingBind;
+        if (!r?.ceremony || r.ceremony.id !== opts.decision.id) return;
+        pendingBind = null;
+        if (!opts.decision.approve) {
+          await cancelPqBind(io, r);
+          return;
+        }
+        if (!(await approvePqBind(io, r, () => running === session)))
+          throw new Error("The account link was not confirmed.");
+        if (running === session) pokeMemberTokenAuto();
         return;
       }
-      const r = pendingBind;
-      pendingBind = null;
-      await approvePqBind(io, r);
-      pokeMemberTokenAuto();
-    } catch (e) {
-      recordUiError(`member token binding: ${e instanceof Error ? e.message : String(e)}`);
-      if (pendingBind) {
-        const r = pendingBind;
-        pendingBind = null;
-        await cancelPqBind(io, r).catch(() => undefined);
+      if (pendingBind) return;
+      bindError = null;
+      const r = await preparePqBind(io);
+      if (session !== running || current?.phase !== "needs_bind_approval" || (current.account && current.account.toLowerCase() !== r.account.toLowerCase())) {
+        if (!r.bound) await cancelPqBind(io, r);
+        return;
       }
-      publish(current);
+      if (r.bound) pokeMemberTokenAuto();
+      else pendingBind = r;
+    } catch (e) {
+      if (running !== session) return;
+      recordUiError(`member token binding: ${e instanceof Error ? e.message : String(e)}`);
+      bindError = "The account link was not confirmed. Review the link to check again.";
+    } finally {
+      if (running === session) {
+        binding = false;
+        publish(current);
+      }
     }
   },
 };
 
-/** Test seam: forget every module-level state. */
-export function __resetMemberTokenAutoForTests(): void {
+export function resetMemberTokenSession(): void {
   running?.stop();
-  running = null;
+  resetMintSession();
   current = null;
   pendingBind = null;
+  binding = false;
+  bindError = null;
+}
+
+/** Test seam: forget every module-level state. */
+export function __resetMemberTokenAutoForTests(): void {
+  resetMemberTokenSession();
   listeners.clear();
 }

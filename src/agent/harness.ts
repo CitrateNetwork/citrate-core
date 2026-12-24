@@ -1712,9 +1712,8 @@ function routeIntent(t: string): Plan {
     return {
       toolCalls: [tc("chain_read", { query: "network.vitals" })],
       compose: (c) =>
-        // C1-V V1: checkpoint finality is specified but not running on 40204 (the finalized tag
-        // returns genesis), so the reply says so and never reports a checkpoint as settled.
-        `${c.height > 0 ? `Your node is at height **${fmt(c.height)}**` : "Your node has not reported a height yet"} and sees **${c.peers} direct peers**. Checkpoint finality is not running on betanet yet, so no block is final; a confirmation count is only a depth. Your node is **${c.nodeState}**.`,
+        // Network vitals carry no live checkpoint reading. Keep the explanation conditional.
+        `${c.height > 0 ? `Your node is at height **${fmt(c.height)}**` : "Your node has not reported a height yet"} and sees **${c.peers} direct peers**. Your node is **${c.nodeState}**. A finalized height of 0 refers to the genesis block. Sync and block production do not wait for finality.`,
     };
   }
   if (has("journal", "log this", "write this down", "worklog")) {

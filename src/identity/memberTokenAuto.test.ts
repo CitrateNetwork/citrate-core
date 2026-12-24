@@ -165,6 +165,7 @@ describe("the onboarding hook", () => {
     const { io: s, calls } = io({
       membership_auto_step: [P("needs_bind_approval", 20), P("waiting_for_kyc", 60)],
       membership_pq_bind_prepare: bind,
+      membership_pq_account: { address: bind.account },
       sign_approve: { sigHex: "0x" + "ee".repeat(65) },
       membership_pq_bind_submit: { ...bind, bound: true, ceremony: null, digest: null, expiresInSecs: 0 },
     });
@@ -175,11 +176,16 @@ describe("the onboarding hook", () => {
     const shown = await memberTokenHook.read();
     expect(shown.phase).toBe("needs-approval");
     expect(shown.text).toContain(bind.digest);
+    expect(shown.bindId).toBe("9");
     await memberTokenHook.run({ io: s });
+    await memberTokenHook.run({ io: s, decision: { id: "stale", approve: true } });
+    expect(calls.map((c) => c.cmd)).toEqual(["membership_auto_step", "membership_pq_bind_prepare"]);
+    await memberTokenHook.run({ io: s, decision: { id: shown.bindId!, approve: true } });
     await flush();
     expect(calls.map((c) => c.cmd)).toEqual([
       "membership_auto_step",
       "membership_pq_bind_prepare",
+      "membership_pq_account",
       "sign_approve",
       "membership_pq_bind_submit",
       "membership_auto_step",

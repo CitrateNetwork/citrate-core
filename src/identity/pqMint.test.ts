@@ -163,17 +163,22 @@ describe("the identity binding (bundler#25: the sponsor finds the member only th
 
   it("approves the ceremony first, then hands its signature to core to register", async () => {
     const f = fakeIo({
+      membership_pq_account: { address: BIND.account },
       sign_approve: { sigHex: "ab".repeat(65), kind: "personal_sign" },
       membership_pq_bind_submit: { bound: true, account: BIND.account, ceremony: null, digest: null, expiresInSecs: 0 },
     });
     await expect(approvePqBind(f.io, BIND)).resolves.toBe(true);
     expect(f.calls).toEqual([
+      { cmd: "membership_pq_account", args: undefined },
       { cmd: "sign_approve", args: { id: "7", rawAck: false } },
       { cmd: "membership_pq_bind_submit", args: { ceremonyId: "7", sigHex: "ab".repeat(65) } },
     ]);
-    const locked = fakeIo({ sign_approve: new Error("wallet locked") });
+    const changed = fakeIo({ membership_pq_account: { address: "0x" + "73".repeat(20) } });
+    await expect(approvePqBind(changed.io, BIND)).rejects.toThrow("account changed");
+    expect(changed.calls.map((c) => c.cmd)).toEqual(["membership_pq_account"]);
+    const locked = fakeIo({ membership_pq_account: { address: BIND.account }, sign_approve: new Error("wallet locked") });
     await expect(approvePqBind(locked.io, BIND)).rejects.toThrow("wallet locked");
-    expect(locked.calls.map((c) => c.cmd)).toEqual(["sign_approve"]);
+    expect(locked.calls.map((c) => c.cmd)).toEqual(["membership_pq_account", "sign_approve"]);
   });
 
   it("cancel rejects the ceremony and drops the pending binding, even if the reject fails", async () => {

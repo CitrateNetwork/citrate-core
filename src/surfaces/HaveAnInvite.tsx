@@ -5,13 +5,15 @@
 // Data sources (Rule 7): bridge.invites.preview / request / myRequests / dismiss → src-tauri/src/
 // invites.rs (the link itself, the relay's claims inbox, and the group daemon's Welcome).
 import { useGroupSession } from "./groups/useGroupSession";
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { bridge } from "../bridge";
 import type { InvitePreview, MyInviteRequest } from "../bridge/domains";
 import type { AppState } from "../shell/state";
 import type { Store } from "../shell/store";
 import { reachedStep } from "../privacy/joinFunnel";
-import { expiryText, isInviteLink } from "./inviteLink";
+import { expiryText, isInviteLink, nativeInvite, shortAddress } from "./inviteLink";
+import { localGroupLabel, readableGroupName, saveGroupLabel } from "../shell/groupLabels";
+import { pictureKey } from "../shell/orchardPreferences";
 import { groupLabel, groupsSlice, refreshGroups } from "../shell/slices/groups";
 
 /** How often the requests this device sent are checked while this screen is open. */
@@ -22,6 +24,7 @@ const card = (tone: "accent" | "warn" | "ok" | "plain") => ({
   background: tone === "accent" ? "var(--accent-wash)" : tone === "warn" ? "var(--warn-bg)" : "var(--srf-1)",
   borderRadius: "var(--r-2)",
   padding: "12px 14px",
+  overflowWrap: "anywhere" as const,
   display: "flex",
   flexDirection: "column" as const,
   gap: 8,
@@ -34,7 +37,8 @@ function groupOf(name: string): string {
 }
 /** The link's own words about who sent it (display only; nothing checks it). */
 function fromLink(inviter: string): string {
-  return inviter ? ` The link says it's from ${inviter}.` : "";
+  const sender = readableGroupName(inviter, "");
+  return sender ? ` The link says it's from ${sender}.` : "";
 }
 function message(e: unknown): string {
   return e instanceof Error ? e.message : String(e ?? "");
@@ -48,7 +52,7 @@ export function RequestCard({ r, onDismiss, joinedName }: { r: MyInviteRequest; 
       {label}
     </button>
   );
-  const g = groupOf(r.groupName);
+  const g = groupOf(readableGroupName(r.groupName, r.group));
   switch (r.state) {
     case "joined":
       return (
@@ -108,6 +112,7 @@ export function JoinCard({
   link,
   canJoin,
   memberOf,
+  viewer,
   onSent,
   onClose,
 }: {
@@ -115,18 +120,25 @@ export function JoinCard({
   canJoin: boolean;
   /** Group ids this member is already in. */
   memberOf: string[];
+  viewer?: string | null;
   onSent: () => void;
   onClose: () => void;
 }) {
   const current = useGroupSession(link);
+  const sending = useRef(false);
   const [phase, setPhase] = useState<JoinPhase>({ kind: "checking" });
-  useEffect(() => {
+  useLayoutEffect(() => {
     let live = true;
     setPhase({ kind: "checking" });
-    bridge.invites
-      .preview(link)
-      .then((p) => live && current() && setPhase({ kind: "ready", p }))
-      .catch((e) => live && current() && setPhase({ kind: "error", message: message(e) || "That invite link can't be used." }));
+    sending.current = false;
+    void (async () => {
+      try {
+        const p = await bridge.invites.preview(nativeInvite(link));
+        if (live && current()) setPhase({ kind: "ready", p });
+      } catch (e) {
+        if (live && current()) setPhase({ kind: "error", message: message(e) || "That invite link can't be used." });
+      }
+    })();
     return () => {
       live = false;
     };
@@ -149,11 +161,15 @@ export function JoinCard({
     );
   }
   const p = phase.p;
-  const g = groupOf(p.groupName);
+  const suggested = readableGroupName(p.groupName, p.group);
+  const g = groupOf(suggested);
   if (memberOf.includes(p.group)) {
+    const groups = groupsSlice.get();
+    const existing = groups.groups.find(item => item.id === p.group);
     return (
       <div style={card("plain")} data-testid="invite-join" data-phase="member">
-        <span style={{ fontSize: 13 }}>You're already in {g}.</span>
+        <span style={{ fontSize: 13 }}>You're already in {existing ? groupLabel(groups, existing, viewer) : "this group"}.
+          <span className="mono" style={small} title={p.group}> Group ID {shortAddress(p.group)}</span></span>
         <span style={row}>{close("OK")}</span>
       </div>
     );
@@ -166,18 +182,32 @@ export function JoinCard({
       </div>
     );
   }
+  if (canJoin && p.requested) {
+    return (
+      <div style={card("plain")} data-testid="invite-join" data-phase="requested">
+        <span style={{ fontSize: 13 }}>You already requested to join {g}. Check the request status before trying another link.</span>
+        <span style={row}>{close("OK")}</span>
+      </div>
+    );
+  }
   const join = async () => {
+    if (!current() || !canJoin || sending.current) return;
+    sending.current = true;
     setPhase({ kind: "sending", p });
     try {
-      await bridge.invites.request(link);
+      await bridge.invites.request(nativeInvite(link));
       if (current()) onSent();
     } catch (e) {
-      if (current()) setPhase({ kind: "failed", p, message: message(e) });
+      if (current()) {
+        sending.current = false;
+        setPhase({ kind: "failed", p, message: message(e) });
+      }
     }
   };
   return (
     <div style={card("accent")} data-testid="invite-join" data-phase={phase.kind}>
-      <span style={{ fontSize: 14, fontWeight: 500 }}>This link invites you to {p.groupName || "a group"}.</span>
+      <span style={{ fontSize: 14, fontWeight: 500 }}>This link invites you to {suggested || "a group"}.</span>
+      <span className="mono" style={small} title={p.group}>Group ID {shortAddress(p.group)}</span>
       <span style={{ fontSize: 12.5, color: "var(--tx-2)", lineHeight: 1.55 }}>
         The group name and sender come from the link itself.{fromLink(p.inviter)} Joining sends a request; you're in once it's approved.
       </span>
@@ -243,6 +273,7 @@ export function HaveAnInvite({
   memberOf = [],
   onJoined,
   pasteField = true,
+  joinSheetOpen = false,
 }: {
   store: Store;
   s: AppState;
@@ -250,44 +281,66 @@ export function HaveAnInvite({
   onJoined?: () => void;
   /** Show the "Have an invite?" field. Groups › Chat opens its Join sheet instead (same JoinCard). */
   pasteField?: boolean;
+  /** The separate Groups dialog also submits requests. Recheck when it closes. */
+  joinSheetOpen?: boolean;
 }) {
-  const current = useGroupSession(s.authSub);
+  const viewer = s.signedIn ? s.authSub : null;
+  const current = useGroupSession(s.signedIn ? "member:" + (viewer ?? "") : null);
   const [requests, setRequests] = useState<MyInviteRequest[]>([]);
   // Joined requests are gone from Rust once the join finished; keep their card until dismissed.
   const [joined, setJoined] = useState<MyInviteRequest[]>([]);
   const groups = groupsSlice.use();
-  const nameOf = (id: string) => {
-    const g = groups.groups.find((x) => x.id === id);
-    return g ? groupLabel(groups, g) : "";
-  };
+  const [checkError, setCheckError] = useState(false);
+  const polling = useMemo(() => ({ reading: false, queued: false, dismissed: new Set<string>() }), [current]);
   const onJoinedRef = useRef(onJoined);
   onJoinedRef.current = onJoined;
 
   const check = async () => {
+    // This native read can finish an approved join. Before sign-in the only
+    // invite data shown is a preview of the link opened during onboarding.
+    if (!s.signedIn || !current()) return;
+    // The native read consumes approvals. Serialize it and queue one follow-up
+    // when a request was sent while another read was already running.
+    if (polling.reading) {
+      polling.queued = true;
+      return;
+    }
+    polling.reading = true;
     try {
-      if (!current()) return;
-      const all = await bridge.invites.myRequests();
-      if (!current()) return;
-      const done = all.filter((r) => r.state === "joined");
-      if (done.length) {
-        reachedStep("join_group");
-        setJoined((j) => [...j, ...done]);
-        // The joined group's name comes from this device's own group list, not from the link.
-        await refreshGroups();
+      do {
+        polling.queued = false;
+        polling.dismissed.clear();
+        const all = await bridge.invites.myRequests();
         if (!current()) return;
-        onJoinedRef.current?.();
-      }
-      setRequests(all.filter((r) => r.state !== "joined"));
+        setCheckError(false);
+        const done = all.filter(r => r.state === "joined");
+        if (done.length) {
+          reachedStep("join_group");
+          setJoined(previous => [...new Map([...previous, ...done].map(r => [r.id, r])).values()]);
+          const refreshed = await refreshGroups();
+          if (!current()) return;
+          if (refreshed) {
+            void store.refreshPeople();
+            onJoinedRef.current?.();
+          }
+        }
+        setRequests(all.filter(r => r.state !== "joined" && !polling.dismissed.has(r.id)));
+      } while (polling.queued && current());
     } catch {
-      /* the saved requests can't be read right now: keep what is shown, try again next time */
+      if (current()) setCheckError(true);
+    } finally {
+      polling.reading = false;
     }
   };
-  const waiting = requests.some((r) => r.state === "waiting");
-  useEffect(() => {
+  const waiting = s.signedIn && (checkError || requests.some((r) => r.state === "waiting"));
+  useLayoutEffect(() => {
     setJoined([]);
     setRequests([]);
-    void check();
+    setCheckError(false);
   }, [current]);
+  useEffect(() => {
+    if (s.signedIn && !joinSheetOpen) void check();
+  }, [current, joinSheetOpen, s.signedIn]);
   useEffect(() => {
     if (!waiting) return;
     const t = setInterval(() => void check(), REQUEST_CHECK_MS);
@@ -295,6 +348,7 @@ export function HaveAnInvite({
   }, [waiting, current]);
 
   const dismiss = async (r: MyInviteRequest) => {
+    if (!s.signedIn || !current()) return;
     if (r.state === "joined") {
       setJoined((j) => j.filter((x) => x.id !== r.id));
       return;
@@ -302,6 +356,7 @@ export function HaveAnInvite({
     try {
       await bridge.invites.dismiss(r.id);
       if (!current()) return;
+      polling.dismissed.add(r.id);
       setRequests((all) => all.filter((x) => x.id !== r.id));
     } catch (e) {
       if (current()) store.toast("Couldn't remove that request: " + message(e));
@@ -310,14 +365,36 @@ export function HaveAnInvite({
 
   return (
     <div style={{ display: "flex", flexDirection: "column", gap: 8 }} data-testid="have-an-invite">
-      {[...joined, ...requests].map((r) => (
-        <RequestCard key={r.id + r.state} r={r} joinedName={r.state === "joined" ? nameOf(r.group) : undefined} onDismiss={() => void dismiss(r)} />
-      ))}
+      {s.signedIn && checkError && <span role="alert" style={small}>Couldn't check your invites. We'll try again shortly.</span>}
+      {s.signedIn && [...joined, ...requests].map(r => {
+        const group = r.state === "joined" ? groups.groups.find(g => g.id === r.group) : null;
+        const suggestion = group && !readableGroupName(group.name, group.id) && !groups.names[group.id]
+          && !localGroupLabel(viewer, group.id) ? readableGroupName(r.groupName, group.id) : "";
+        return (
+          <div key={r.id + r.state}>
+            <span className="mono" style={small} title={r.group}>Group ID {shortAddress(r.group)}</span>
+            <RequestCard r={r} joinedName={group ? groupLabel(groups, group, viewer) : undefined} onDismiss={() => void dismiss(r)} />
+            {group && viewer && suggestion && pictureKey(viewer, ["group", group.id]) && (
+              <button className="btn btn-sm" data-testid="invite-save-label" onClick={() => {
+                if (!current() || !groupsSlice.get().groups.some(g => g.id === group.id)) return;
+                if (saveGroupLabel(viewer, group.id, suggestion)) {
+                  void dismiss(r);
+                  void refreshGroups();
+                } else store.toast("Couldn't save the local group label.");
+              }}>
+                Use “{suggestion}” from the link as my label on this device
+              </button>
+            )}
+          </div>
+        );
+      })}
       {s.inviteLink ? (
         <JoinCard
+          key={s.inviteLink}
           link={s.inviteLink}
-          canJoin={store.canJoinNow()}
+          canJoin={s.signedIn && store.canJoinNow()}
           memberOf={memberOf}
+          viewer={viewer}
           onSent={() => {
             store.clearInviteLink();
             void check();

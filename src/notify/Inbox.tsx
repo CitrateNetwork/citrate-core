@@ -8,6 +8,7 @@
 import { useState } from "react";
 import { filterItems, inboxCounts, markAllRead, markRead, useInboxItems } from "./inboxSlice";
 import type { InboxFilter } from "./types";
+import { selectMentionGroup } from "./sources/mentions";
 import { InboxPermissionCard } from "./PermissionCard";
 
 const FILTERS: { id: InboxFilter; label: string }[] = [
@@ -21,6 +22,7 @@ const when = (at: number) => new Date(at).toLocaleString(undefined, { month: "sh
 export function Inbox({ go }: { go: (route: string) => void }) {
   const items = useInboxItems();
   const [filter, setFilter] = useState<InboxFilter>("all");
+  const [unavailable, setUnavailable] = useState(false);
   const shown = filterItems(items, filter);
   const { unread } = inboxCounts(items);
   return (
@@ -38,6 +40,7 @@ export function Inbox({ go }: { go: (route: string) => void }) {
           Mark all read
         </button>
       </div>
+      {unavailable && <p role="alert">This group is unavailable. Open Groups to refresh your list.</p>}
       {shown.length === 0 ? (
         <p style={{ margin: 0, fontSize: 12.5, color: "var(--tx-2)" }}>Nothing here yet.</p>
       ) : (
@@ -47,6 +50,11 @@ export function Inbox({ go }: { go: (route: string) => void }) {
               <button
                 type="button"
                 onClick={() => {
+                  if (i.sourceId === "mentions" && !selectMentionGroup(i)) {
+                    setUnavailable(true);
+                    return;
+                  }
+                  setUnavailable(false);
                   markRead(i.id);
                   go(i.route);
                 }}

@@ -172,3 +172,102 @@ it("a delayed approval cannot reselect the old group or toast after leaving the 
   expect(toast).not.toHaveBeenCalled();
   expect(bridge.invites.list).toHaveBeenCalledOnce();
 });
+
+describe("UI-04 · the selected group's live request queue", () => {
+  it("rejects wrong-group, expired and absent links, and coalesces the same pending request", async () => {
+    vi.mocked(bridge.invites.list).mockResolvedValue([
+      inv, { ...inv, id: "old", expiresAt: 1 }, { ...inv, id: "other", group: "group-b" },
+    ]);
+    vi.mocked(bridge.invites.requests).mockResolvedValue([
+      { ...ask, inviteId: "old" }, { ...ask, group: "group-b" }, { ...ask, inviteId: "other" },
+      { ...ask, inviteId: "unknown" }, ask, ask,
+    ]);
+    const decline = vi.spyOn(bridge.invites, "decline").mockResolvedValue({ notified: true });
+    await mount();
+    expect(all("invite-open")).toHaveLength(1);
+    expect(all("invite-request-in")).toHaveLength(1);
+    vi.mocked(bridge.invites.requests).mockResolvedValue([]);
+    await click(q("invite-decline"));
+    expect(decline).toHaveBeenCalledExactlyOnceWith(G, inv.id, ANA);
+    expect(q("invite-request-in")).toBeNull();
+    expect(q("invite-open")).not.toBeNull();
+  });
+
+  it("does not offer a second approval while a different requester holds the same one-use link", async () => {
+    vi.mocked(bridge.invites.list).mockResolvedValue([{ ...inv, approving: "someone-else" }]);
+    vi.mocked(bridge.invites.requests).mockResolvedValue([ask]);
+    await mount();
+    expect(q("invite-approve")).toBeNull();
+    expect(q("invite-decline")).toBeNull();
+    expect(q("invite-check")).not.toBeNull();
+  });
+
+  it("holds the action until the refreshed link and inbox are read", async () => {
+    vi.mocked(bridge.invites.list).mockResolvedValue([inv]);
+    vi.mocked(bridge.invites.requests).mockResolvedValue([ask]);
+    const approve = vi.spyOn(bridge.invites, "approve").mockResolvedValue();
+    await mount();
+    let settle!: (links: InviteView[]) => void;
+    vi.mocked(bridge.invites.list).mockReturnValueOnce(new Promise(resolve => { settle = resolve; }));
+    await click(q("invite-approve"));
+    expect((q("invite-approve") as HTMLButtonElement).disabled).toBe(true);
+    await click(q("invite-approve"));
+    expect(approve).toHaveBeenCalledExactlyOnceWith(G, inv.id, ANA);
+    await act(async () => settle([]));
+    expect(q("invite-approve")).toBeNull();
+    expect(q("invite-open")).toBeNull();
+  });
+
+  it("clears previously loaded approval actions on a failed refresh and recovers", async () => {
+    vi.mocked(bridge.invites.list).mockResolvedValue([inv]);
+    vi.mocked(bridge.invites.requests).mockResolvedValue([ask]);
+    await mount();
+    vi.mocked(bridge.invites.requests).mockRejectedValueOnce(new Error("offline"));
+    await click(q("invite-refresh"));
+    expect(q("invite-requests-error")?.textContent).toContain("offline");
+    expect(q("invite-approve")).toBeNull();
+    await click(q("invite-refresh"));
+    expect(q("invite-requests-error")).toBeNull();
+    expect(q("invite-approve")).not.toBeNull();
+  });
+
+  it("allows manual copying on a blocked clipboard only after a direct copy attempt", async () => {
+    Object.defineProperty(navigator, "clipboard", { value: undefined, configurable: true });
+    vi.spyOn(bridge.invites, "create").mockResolvedValue(inv);
+    vi.mocked(bridge.invites.list).mockResolvedValue([inv]);
+    await mount();
+    await click(q("invite-someone"));
+    expect(host.querySelector("input[readonly]")).toBeNull();
+    await click(q("invite-copy"));
+    const input = host.querySelector<HTMLInputElement>("input[readonly]")!;
+    expect(input.value).toBe(inv.link);
+    await act(async () => { input.focus(); input.blur(); });
+    expect(host.querySelector("input[readonly]")).toBeNull();
+  });
+
+  it("does not copy a link that expired between polls", async () => {
+    const writeText = vi.fn();
+    Object.defineProperty(navigator, "clipboard", { value: { writeText }, configurable: true });
+    vi.mocked(bridge.invites.list).mockResolvedValue([inv]);
+    await mount();
+    vi.spyOn(Date, "now").mockReturnValue(inv.expiresAt * 1000);
+    await click(q("invite-copy"));
+    expect(writeText).not.toHaveBeenCalled();
+    expect(q("invite-copy")).toBeNull();
+  });
+
+  it("makes a compact link by default and still copies the original for older clients", async () => {
+    const link = `citrate://invite?g=${"ab".repeat(32)}&t=${"A".repeat(43)}&k=03${"bc".repeat(32)}&e=2000000000&n=4c6162&x=${"de".repeat(32)}`;
+    const made = { ...inv, link, group: G };
+    const writeText = vi.fn(async (_link: string) => {});
+    Object.defineProperty(navigator, "clipboard", { value: { writeText }, configurable: true });
+    vi.spyOn(bridge.invites, "create").mockResolvedValue(made);
+    vi.mocked(bridge.invites.list).mockResolvedValue([made]);
+    await mount();
+    await click(q("invite-someone"));
+    expect(writeText.mock.calls[0][0]).toMatch(/^citrate:\/\/invite\?c=/);
+    expect(writeText.mock.calls[0][0].length).toBeLessThan(link.length);
+    await click(q("invite-copy-legacy"));
+    expect(writeText.mock.calls[1][0]).toBe(link);
+  });
+});

@@ -47,6 +47,17 @@ describe("ALF surface — honest compute seam (Rule 1)", () => {
     expect(syncing).not.toContain("42%");
   });
 
+  it("shows zero peers only for a current, successful read", () => {
+    const now = Date.now();
+    const show = (over: Partial<AppState>) =>
+      renderToStaticMarkup(<ALF store={noopStore} s={member({ nodeStatusAt: now, peers: 0, ...over })} />);
+    expect(show({ peersRead: true })).toContain(">0 peers<");
+    expect(show({ peersRead: false })).toContain("Peer count unavailable");
+    expect(show({ peers: 3 })).toContain(">3 peers<");
+    expect(show({ peersRead: true, nodeStatusAt: now - 61_000 })).toContain("Peer count unavailable");
+    expect(show({ node: "off" })).toContain("start your node to contribute");
+  });
+
   it("a signed-in non-member gets an honest prompt, not the workbench", () => {
     const html = renderToStaticMarkup(<ALF store={noopStore} s={freshState("p1")} />);
     expect(html).toContain("for ALF members");

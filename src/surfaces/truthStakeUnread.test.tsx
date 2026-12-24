@@ -33,7 +33,7 @@ import { renderStatus } from "./node/nodePage.fixture";
 import { createDemoProvider, type AgentContext, type ToolCall } from "../agent/harness";
 import { resolveQuery } from "../widgets/catalog";
 import { SALT_BALANCE_CAPTION } from "../widgets/gallery";
-import { Dashboard } from "./Dashboard";
+import { NetworkDashboard } from "./Dashboard";
 import { Onboarding } from "../onboarding/Onboarding";
 import { store, type Store } from "../shell/store";
 import { freshState, PERSIST_KEYS, type AppState } from "../shell/state";
@@ -79,7 +79,7 @@ function stakingFigure(s: AppState): string {
 
 /** The Dashboard's Staked vital: [value, caption]. */
 function dashTile(s: AppState): [string, string] {
-  const html = renderToStaticMarkup(<Dashboard store={stub} s={s} />);
+  const html = renderToStaticMarkup(<NetworkDashboard store={stub} s={s} />);
   const i = html.indexOf(">Staked<");
   expect(i, "Staked vital").toBeGreaterThan(-1);
   const rest = html.slice(i + 8);

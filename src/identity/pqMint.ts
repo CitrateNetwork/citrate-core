@@ -9,6 +9,7 @@
 // checked that wallet signature over the same hash.
 // =====================================================================
 import type { CeremonyView } from "../bridge/types";
+import { ACTIVE_PROFILE } from "../network/profile";
 import { recordUiError } from "../shell/errorRing";
 import { toPqCallError } from "../wallet/pqCall";
 import { STARK_PROGRESS_EVENT, isAddress, type StarkIo, type StarkStage } from "./starkMembership";
@@ -108,15 +109,24 @@ export async function preparePqBind(io: StarkIo): Promise<PqBindReady> {
   return io.invoke<PqBindReady>("membership_pq_bind_prepare");
 }
 
+function checkMembershipRequest(c: CeremonyView): void {
+  if (!ACTIVE_PROFILE?.chainId || c.chainId !== ACTIVE_PROFILE.chainId || c.origin !== "local-user" || c.kind !== "personal_sign" || c.requiresRawAck)
+    throw new Error("This request does not match the current membership network or approval. Check setup and review again.");
+}
+
 /** The member approved: the ceremony signs with the wallet key, then core finishes and registers. */
-export async function approvePqBind(io: StarkIo, r: PqBindReady): Promise<boolean> {
+export async function approvePqBind(io: StarkIo, r: PqBindReady, active: () => boolean = () => true): Promise<boolean> {
   if (!r.ceremony) return r.bound;
+  if ((await loadPqAccount(io)).address?.toLowerCase() !== r.account.toLowerCase() || !active())
+    throw new Error("Your member account changed. Review the link again.");
+  checkMembershipRequest(r.ceremony);
   const sig = await io.invoke<{ sigHex: string }>("sign_approve", { id: r.ceremony.id, rawAck: false });
+  if (!active()) throw new Error("The membership session ended. Review the link again.");
   const done = await io.invoke<PqBindReady>("membership_pq_bind_submit", {
     ceremonyId: r.ceremony.id,
     sigHex: sig.sigHex,
   });
-  return done.bound;
+  return done.bound && done.account.toLowerCase() === r.account.toLowerCase();
 }
 
 /** The member declined: reject the ceremony and drop the pending binding. Nothing was signed. */
@@ -146,8 +156,10 @@ export async function preparePqMint(
 }
 
 /** The member approved: the ceremony signs with the wallet key, then core finishes and sends. */
-export async function approvePqMint(io: StarkIo, r: PqMintReady): Promise<PqMintSent> {
+export async function approvePqMint(io: StarkIo, r: PqMintReady, beforeSubmit?: () => void): Promise<PqMintSent> {
+  checkMembershipRequest(r.ceremony);
   const sig = await io.invoke<{ sigHex: string }>("sign_approve", { id: r.ceremony.id, rawAck: false });
+  beforeSubmit?.();
   const sent = await io.invoke<{ userOpHash: string; validUntilSecs?: number; outcomeUnknown?: boolean }>("membership_pq_mint_submit", {
     ceremonyId: r.ceremony.id,
     sigHex: sig.sigHex,

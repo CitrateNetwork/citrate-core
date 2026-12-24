@@ -16,6 +16,17 @@ describe("My home", () => {
     const { freshState } = await import("../state");
     const { store } = await import("../store");
     const { locate } = await import("../places");
+    const dashboard = "node/dashboard";
+    expect(ROUTES.includes(dashboard)).toBe(enabled);
+    expect(surfaceForRoute(dashboard)?.lane).toBe(enabled ? "L3" : undefined);
+    if (enabled) {
+      const side = document.createElement("div");
+      side.innerHTML = renderToStaticMarkup(<Sidebar store={store} s={{ ...freshState("p1"), route: dashboard }} />);
+      expect(side.querySelectorAll('[aria-current="page"]')).toHaveLength(1);
+      expect(side.querySelector('[aria-current="page"]')?.textContent).toBe("Dashboard");
+      expect(side.textContent).toMatch(/Train together/);
+      expect(side.textContent).toMatch(/Connections/);
+    }
     const route = "settings/home";
     expect(ROUTES.includes(route)).toBe(enabled);
     expect(surfaceForRoute(route)?.lane).toBe(enabled ? "L3" : undefined);

@@ -17,7 +17,7 @@ export function registerLaneHooks(): void {
   const memberToken = () => import("../identity/memberTokenAuto").then((m) => m.memberTokenHook);
   registerOnboardingHook("member-token", {
     read: async () => (await memberToken()).read(),
-    run: async () => (await memberToken()).run(),
+    run: async (decision) => (await memberToken()).run({ decision }),
   });
   registerOnboardingHook("producer-enrollment", {
     read: async () => nodeEnrollment()?.hook.read() ?? { phase: "unavailable", text: "Producer enrollment is not available in this window." },

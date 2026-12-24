@@ -12,6 +12,7 @@ import { Store } from "./store";
 function setup() {
   const store = new Store();
   store.setState({ node: "stalled", nodeIntent: "run" });
+  store["nodeStallConfirmedAt"] = performance.now();
   vi.spyOn(store, "refreshNode").mockResolvedValue(undefined);
   vi.spyOn(store, "save").mockImplementation(() => {});
   return {
@@ -36,6 +37,17 @@ afterEach(() => {
 });
 
 describe("Node transition ownership", () => {
+  it("never restarts from a stale or missing stalled sample", async () => {
+    const { store, tick } = setup();
+    vi.advanceTimersByTime(16_000);
+    await tick();
+    store["nodeStallConfirmedAt"] = null;
+    await tick();
+    expect(node.stop).not.toHaveBeenCalled();
+    expect(node.start).not.toHaveBeenCalled();
+    expect(store["nodeStallCycles"]).toBe(0);
+  });
+
   it.each(["started", "refused", "lost"])("orders duplicate Stop taps after a deferred Start (%s)", async outcome => {
     const { store, tick } = setup();
     store.setState({ node: "off" });

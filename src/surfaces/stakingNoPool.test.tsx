@@ -32,7 +32,7 @@ vi.mock("../widgets/WidgetsPanel", () => ({ WidgetsPanel: () => null }));
 vi.mock("../daemons/DaemonsPanel", () => ({ DaemonsPanel: () => null }));
 
 import { Wallet } from "./Wallet";
-import { Dashboard } from "./Dashboard";
+import { NetworkDashboard } from "./Dashboard";
 import { freshState, type AppState } from "../shell/state";
 import { store, type Store } from "../shell/store";
 import { bridge } from "../bridge";
@@ -96,7 +96,7 @@ describe("D-9: the Wallet has no pool self-stake", () => {
   });
 
   it("the Dashboard staked tile counts no pool shares and does not name the pool", () => {
-    const html = renderToStaticMarkup(<Dashboard store={stub} s={{ ...member("overview"), node: "synced", peers: 3, syncPct: 100, height: 499_058 }} />);
+    const html = renderToStaticMarkup(<NetworkDashboard store={stub} s={{ ...member("overview"), node: "synced", peers: 3, syncPct: 100, height: 499_058 }} />);
     for (const t of RETIRED.uiCopy) expect(html).not.toContain(t);
     // #348 (C1-V V7): the Dashboard's Staked is ValidatorRegistry.stakeOf (none here), never the
     // grant and never grant + pool shares.

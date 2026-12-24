@@ -71,7 +71,7 @@
 [data-orchard] .btn { border-radius: 10px; }
 [data-orchard] .btn-primary { background: #c7ef85; color: #14391e; border-color: #acd764; font-weight: 600; }
 [data-orchard] .btn-primary:hover:enabled { background: #b6e471; }
-[data-orchard] .grp-msg { padding: 12px 10px; border-radius: 13px; }
+[data-orchard] .grp-msg { border-radius: 13px; }
 [data-orchard] .grp-msg:hover { background: var(--srf-inset); }
 [data-orchard] .grp-avatar { border-radius: 50%; }
 [data-orchard] .grp-col { background-color: var(--srf-1); }
@@ -126,3 +126,72 @@
   max-width: 100% !important; white-space: normal !important; overflow-wrap: anywhere;
   text-align: left; line-height: 1.4; padding: 6px 10px !important; border-radius: 10px !important;
 }
+
+/* Network readings have their own destination. Keep the chat free of polling widgets. */
+.orchard-dashboard { max-width: 1150px; margin: auto; padding: clamp(16px, 3vw, 40px); display: grid; gap: 18px; }
+.orchard-dashboard .network-vitals { grid-template-columns: repeat(auto-fit, minmax(min(250px, 100%), 1fr)); }
+.orchard-dashboard span { white-space: normal !important; overflow-wrap: anywhere; }
+.orchard-dashboard nav { display: flex; gap: 8px; flex-wrap: wrap; }
+.orchard-sync {
+  display: flex; gap: 14px; align-items: center; padding: 22px;
+  border: 1px solid var(--line-1); border-radius: 18px; background: var(--srf-1);
+}
+.orchard-sync[data-live="true"] { background: linear-gradient(100deg, #edf7df 52%, #edf7df22), url("/orchard/scenes/1.svg") center 62% / cover; }
+.orchard-sync-dot { flex: none; width: 10px; height: 10px; border-radius: 50%; background: var(--tx-3); }
+.orchard-sync[data-live="true"] .orchard-sync-dot { background: #347249; box-shadow: 0 0 0 6px #68a54b24; }
+.orchard-sync small { display: block; color: var(--tx-2); margin-bottom: 5px; }
+.orchard-sync strong { font-size: clamp(16px, 2vw, 22px); font-weight: 560; }
+
+/* The chat and sidebar share a single group picker. The unfurled menu lives
+   inside Places, so there is no second group rail consuming thread width. */
+.orchard-group-slot:empty, .orchard-group-slot[hidden] { display: none; }
+.orchard-group-menu { margin: 4px 1px 6px 6px; padding-left: 9px; border-left: 1px solid var(--line-2); color: var(--tx-1); }
+.orchard-group-menu > summary::-webkit-details-marker { display: none; }
+.orchard-group-menu > summary::before { content: "›"; display: inline-block; margin-right: 7px; }
+.orchard-group-menu[open] > summary::before { transform: rotate(90deg); }
+.orchard-group-menu > summary { list-style: none; font-weight: 600; font-size: 12px; padding: 8px 3px; cursor: pointer; color: var(--tx-2); }
+.orchard-group-menu > summary:focus-visible { outline: 2px solid var(--focus-color); outline-offset: -1px; }
+.orchard-group-items { display: flex; flex-direction: column; gap: 6px; overflow-wrap: anywhere; }
+.orchard-group-items :is(.input, input, select, button, .grp-inline) { min-width: 0; box-sizing: border-box; max-width: 100%; }
+.orchard-group-items .grp-inline { flex-wrap: wrap; gap: 4px; }
+.orchard-group-items .btn { font-size: 12px; padding: 6px 8px; white-space: normal; min-height: 32px; }
+.orchard-group-items .grp-group-btn { padding: 6px; gap: 7px; }
+.orchard-group-items .grp-group-btn:focus-visible { outline-offset: -2px; }
+.orchard-group-items .grp-group-btn .grp-stack { min-width: 0; }
+.orchard-group-items nav { max-height: min(32vh, 340px); overflow-y: auto; }
+.orchard-group-items nav:empty { display: none; }
+[data-orchard]:has(.orchard-group-menu) .orchard-vista { display: none; }
+[data-orchard] .grp-page[data-board="group-chat"]:not(:has(> .grp-list-col)) {
+  grid-template-columns: minmax(0,1fr) var(--details-width,0px); grid-template-rows: minmax(0,1fr);
+}
+[data-orchard] .grp-page[data-board="group-chat"]:not(:has(> .grp-list-col)) > main:only-of-type { grid-column: 1 !important; }
+[data-orchard] .grp-thread-scroll { padding: 10px 16px; gap: 4px; }
+[data-orchard] .grp-msg { padding: 6px 8px; gap: 8px; }
+[data-orchard] .grp-msg-body > :last-child { margin-bottom: 0; }
+[data-orchard] .grp-msg-body :is(pre, img, video) { max-width: 100%; }
+[data-orchard] .grp-msg-body pre { overflow-x: auto; }
+[data-orchard] .grp-thread-head, [data-orchard] .grp-composer { padding: 9px 16px; }
+[data-orchard] .grp-pad { padding: 10px 12px; }
+[data-orchard] .grp-msg-meta { gap: 6px; }
+[data-orchard] .grp-replies { margin-top: 2px; gap: 4px; }
+
+@keyframes orchard-enter { from { opacity: .7; translate: 0 3px; } }
+@media (prefers-reduced-motion: no-preference) {
+  .orchard-group-menu > summary::before { transition: transform 140ms ease; }
+  [data-orchard] :is(.grp-dialog, .orchard-dashboard, .orchard-group-menu[open] > div, .orchard-section[open] > div) {
+    animation: orchard-enter 145ms var(--ease-standard);
+  }
+  [data-orchard] :is(.orchard-fold, .grp-group-btn, .btn) {
+    transition: background-color 130ms ease, border-color 130ms ease, translate 130ms ease;
+  }
+  [data-orchard] :is(.orchard-fold, .grp-group-btn, .btn):enabled:active { translate: 0 1px; }
+}
+@media (prefers-reduced-motion: reduce) {
+  [data-orchard] :is(.orchard-fold, .grp-group-btn, .btn, .grp-dialog, .orchard-section, .orchard-group-menu, .orchard-dashboard) {
+    animation: none !important; transition: none !important;
+  }
+}
+.orchard-reply-preference { display: flex; align-items: center; gap: 6px; font-size: 12px; min-height: 26px; cursor: pointer; color: var(--tx-2); }
+.orchard-reply-preference input { accent-color: var(--accent-deep); }
+.orchard-local-reply { font-size: 13px; line-height: 1.5; background: var(--srf-inset); padding: 10px 12px; border-radius: 12px; }
+.orchard-local-reply p { white-space: pre-wrap; overflow-wrap: anywhere; margin: 5px 0; max-height: 20vh; overflow: auto; }
