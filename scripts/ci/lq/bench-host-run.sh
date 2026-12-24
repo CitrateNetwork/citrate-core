@@ -20,9 +20,10 @@ set -uo pipefail
 W=$1; ROUNDS=$2; SIGNERS=$3; PY=$4
 PORT=18745 TPS=300 DUR=60 COOL=300 INFLIGHT=16 NOFILE=65536
 RUNS=$W/runs; mkdir -p "$RUNS"
+B=/root/swarm/lq-bench-build
 # shellcheck source=bench-host-lib.sh
 source "$(dirname "$0")/bench-host-lib.sh"
-NODE_PID=""
+NODE_PID="" HAVE_LOCK=""
 stop_node() {
   [ -n "$NODE_PID" ] || return 0
   kill -INT "$NODE_PID" 2>/dev/null; sleep 5; kill -0 "$NODE_PID" 2>/dev/null && kill "$NODE_PID"; wait "$NODE_PID" 2>/dev/null
@@ -31,6 +32,8 @@ stop_node() {
 on_exit() {
   stop_node
   shred_keys "$W"
+  # The fixed build dir is this run's only while it holds the lock (never another run's).
+  [ -z "$HAVE_LOCK" ] || rm -rf "$B"
   # A run that ends without a verdict (a signal, an error) still leaves one, so the operator's
   # poll ends.
   [ -e "$W/DONE" ] || [ -e "$W/FAILED" ] || echo "FAILED: the run exited before it finished (signal or error)" > "$W/FAILED"
@@ -44,9 +47,16 @@ fail() { echo "FAILED: $*" | tee "$W/FAILED" >&2; exit 1; }
 # retakes it at once; if another run took it in between, stage 2 fails closed here.
 exec 9>/root/swarm/lq-bench.lock
 flock -n 9 || fail "another Rule 6 run holds /root/swarm/lq-bench.lock"
+HAVE_LOCK=1
 # shellcheck disable=SC1090
 source ~/.cargo/env
-export CARGO_TARGET_DIR=$W/target CARGO_INCREMENTAL=0
+# One fixed build path for every arm, the harness and every run (the lock above makes it this run's
+# alone), so the paths compiled into a binary are the same each time: one citrate-chain rev builds to
+# one sha256 on this host, whichever arm or run built it (bench-ratchet.py check requires that across
+# records with method.build_path; B is set at the top). GIT_CEILING_DIRECTORIES: the node's build.rs
+# runs git, which must never find a repository above the archived tree.
+export CARGO_TARGET_DIR=$B/target CARGO_INCREMENTAL=0 GIT_CEILING_DIRECTORIES=$B
+fresh() { rm -rf "$B"; mkdir -p "$B"; cp -a "$W/src-$1" "$B/src"; }
 ARMS=(base); [ -d "$W/src-head" ] && ARMS=(base head)
 
 # Stage 1 (host network): the builds.
@@ -54,14 +64,16 @@ if [ -z "${LQ_BENCH_NETNS:-}" ]; then
 for arm in "${ARMS[@]}"; do
   # 9>&- on every child: none inherits the lock, so an orphan (after a SIGKILL of this script) never
   # holds it.
-  (cd "$W/src-$arm" && cargo build --release --locked -p citrate-node --bin citrate) 9>&- > "$W/build-$arm.log" 2>&1 \
+  fresh "$arm"
+  (cd "$B/src" && cargo build --release --locked -p citrate-node --bin citrate) 9>&- > "$W/build-$arm.log" 2>&1 \
     || fail "node build ($arm), see $W/build-$arm.log"
   cp "$CARGO_TARGET_DIR/release/citrate" "$W/citrate-$arm"
 done
-(cd "$W/src-base/tools/citrate-bench" && cargo build --release --locked) 9>&- > "$W/build-bench.log" 2>&1 \
+fresh base
+(cd "$B/src/tools/citrate-bench" && cargo build --release --locked) 9>&- > "$W/build-bench.log" 2>&1 \
   || fail "citrate-bench build, see $W/build-bench.log"
 cp "$CARGO_TARGET_DIR/release/citrate-bench" "$W/citrate-bench"
-rm -rf "$CARGO_TARGET_DIR"
+rm -rf "$B"
 (cd "$W" && sha256sum citrate-* > "$W/sha256.txt")
 (cd "$W/src-base" && rustc --version) > "$W/toolchain.txt"
 # Stage 2 (owner decision 2026-11-30 06:45Z): every run happens in a fresh network namespace with only
