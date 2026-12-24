@@ -158,11 +158,11 @@ export function NetworkDashboard({ store, s, embedded = false }: DashboardProps 
     (["synced", "validating"].includes(s.node) && !readings.healthy);
   const vitals = [
     { label: "Height", value: heightValue, sub: heightSub, color: "var(--tx-1)", tip: "eth_blockNumber", vsize: "21px" },
-    { label: "Peers", value: readings.peers === null ? "—" : String(readings.peers), sub: s.node === "off" ? "node off" : readings.peers === null ? "not read" : "direct P2P", color: "var(--tx-1)", tip: s.node === "off" ? "Unknown — your node is off" : "Direct P2P peers your node is dialed into (bootnodes + sequencer + discovered members) — not the whole network's node count (net_peerCount)", vsize: "21px" },
+    { label: "Peers", value: readings.peers === null ? UNKNOWN_GLYPH : String(readings.peers), sub: s.node === "off" ? "node off" : readings.peers === null ? "not read" : "direct P2P", color: "var(--tx-1)", tip: s.node === "off" ? "Your node is off" : "Direct connections to your node, including bootnodes, the sequencer and other members (net_peerCount).", vsize: "21px" },
     // The pinned node separates checkpoint voting from enforcement. These vitals read neither.
     {
       label: "Finality",
-      value: "—",
+      value: UNKNOWN_GLYPH,
       sub: "no live reading",
       color: "var(--tx-3)",
       tip: "This build supports checkpoint voting with enforcement off. A finalized height of 0 refers to the genesis block. Sync and block production do not wait for finality.",
@@ -170,7 +170,7 @@ export function NetworkDashboard({ store, s, embedded = false }: DashboardProps 
     },
     {
       label: "Registered validators",
-      value: !countError && validatorCount != null ? String(validatorCount) : "—",
+      value: !countError && validatorCount != null ? String(validatorCount) : UNKNOWN_GLYPH,
       sub: (s.validatorCounts ? s.validatorCounts.eligible + " eligible (live registry)" : "eligible: —") + " · " + producingSub,
       color: "var(--tx-1)",
       tip:
@@ -180,7 +180,7 @@ export function NetworkDashboard({ store, s, embedded = false }: DashboardProps 
         CONSENSUS_SET_UNAVAILABLE + ".",
       vsize: "21px",
     },
-    { label: "Node", value: unknownStatus ? "—" : nodeLabel(s.node), sub: "supervisor", color: unknownStatus ? "var(--tx-3)" : nodeColors[s.node], tip: "node-agent /status", vsize: "16px" },
+    { label: "Node", value: unknownStatus ? UNKNOWN_GLYPH : nodeLabel(s.node), sub: "supervisor", color: unknownStatus ? "var(--tx-3)" : nodeColors[s.node], tip: "node-agent /status", vsize: "16px" },
     nodeGrantRows
       ? {
           label: "Staked",

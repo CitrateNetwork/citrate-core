@@ -30,6 +30,7 @@ import type { Store } from "../shell/store";
 import type { AppState } from "../shell/state";
 import { defaultStandingIo, loadMembershipStanding, type StandingView } from "../wallet/membershipStanding";
 import { defaultNodeGrantIo, readNodeGrant, type NodeGrantRead } from "../wallet/nodeGrant";
+import { LOCAL_FRESH_MS } from "../shell/syncProgress";
 import { producingWord } from "../shell/chainTruth";
 import { setKycLater, useKycLater } from "./kycLater";
 import { readMembershipOrder, type MembershipOrder } from "./membershipOrder";
@@ -83,6 +84,7 @@ export const desktopProgressIo: ProgressIo = {
 };
 
 export function factsOf(s: AppState, r: ProgressReads | null, later = false): ProgressFacts {
+  const age = s.nodeStatusAt == null ? Infinity : Date.now() - s.nodeStatusAt;
   return {
     signedIn: s.signedIn,
     s2: s.s2,
@@ -97,9 +99,10 @@ export function factsOf(s: AppState, r: ProgressReads | null, later = false): Pr
     enrollHook: r?.enrollHook ?? null,
     node: s.node,
     miningHold: s.miningHold,
+    productionEnabled: age >= 0 && age <= LOCAL_FRESH_MS ? s.miningArmed ?? null : null,
     // UI-RECONCILE-066: the producer sample against this node's key, never the r1007 word.
     producing: (() => {
-      const w = producingWord(s.producers, s.validatorPubkey);
+      const w = s.producersError ? null : producingWord(s.producers, s.validatorPubkey);
       return w === null ? null : w === "Producing blocks";
     })(),
   };
@@ -160,7 +163,7 @@ export function OnboardingProgressView({ steps, details = [], hideWhenComplete =
     return (
       <div role="status" data-testid="onboarding-progress" data-complete="true" className={orchard ? "surface oset oset-membership" : "surface"} style={{ padding: "10px 16px", fontSize: 12.5, color: "var(--tx-2)" }}>
         <span className="eyebrow" style={{ marginRight: 10 }}>Membership</span>
-        Your node is enrolled, bonded and producing blocks.
+        Your node is enrolled and bonded. A recent block included its key.
       </div>
     );
   }

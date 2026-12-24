@@ -86,6 +86,8 @@ export interface ProgressFacts {
   node: "off" | "prov" | "syncing" | "synced" | "paused" | "validating" | "stalled" | "error";
   /** Why production is held (`node_status.miningHold`), or null. */
   miningHold: string | null;
+  /** Current node_status.miningArmed, or null when the supervisor reading has expired. */
+  productionEnabled?: boolean | null;
   /**
    * UI-RECONCILE-066: whether this node's proposer key is in the producer sample (the last 100
    * blocks' proposerPubkey, chainTruth.producingWord). null = not read or too short a sample.
@@ -314,21 +316,27 @@ export function onboardingSteps(f: ProgressFacts): ProgressStep[] {
     steps.push(step("node-bond", "Node bond", "running", "Waiting for Citrate to issue your node bond for your paid membership. This list updates by itself."));
   }
 
-  // 7. Producing (UI-RECONCILE-066): done only for an enrolled node whose key is in the producer
-  //    sample; the title says "Producing blocks" only then.
+  // The sample is historical. A cached match must never hide a stopped node or a pause.
   const nodeUp = f.node === "synced" || f.node === "validating" || f.node === "syncing" || f.node === "prov" || f.node === "stalled";
   const enrolled = f.enrollHook?.phase === "done";
-  if (enrolled && f.producing === true && !f.miningHold) {
-    steps.push(step("producing", "Producing blocks", "done", "Your node is producing blocks: its key is in the recent blocks."));
-  } else if (!nodeUp) {
+  const caughtUp = f.node === "synced" || f.node === "validating";
+  if (!nodeUp) {
     steps.push(step("producing", "Block production", "action", "Your node is not running. Start it from the Node page.", "start-node"));
   } else if (!verified) {
     steps.push(step("producing", "Block production", "waiting", "Your node is running as a full node. " + VERIFY_TO_PRODUCE));
-  } else if (enrolled && !f.miningHold && f.producing === false) {
-    steps.push(step("producing", "Block production", "waiting", "Your node is enrolled but not seen producing in the recent blocks yet."));
+  } else if (f.miningHold) {
+    steps.push(step("producing", "Block production", "waiting", f.miningHold));
+  } else if (!caughtUp) {
+    steps.push(step("producing", "Block production", "waiting", f.node === "stalled" ? "Sync stalled. Check Node status." : "Your node is starting or catching up."));
+  } else if (f.productionEnabled == null) {
+    steps.push(step("producing", "Block production", "waiting", "Waiting for a current production status from your node."));
+  } else if (!f.productionEnabled) {
+    steps.push(step("producing", "Block production", "waiting", "Your node is following the network. Production is off."));
+  } else if (enrolled && f.producing === true) {
+    steps.push(step("producing", "Block observed", "done", "The network saw a block from this node in the sample."));
   } else {
-    const why = f.miningHold ? " " + f.miningHold : "";
-    steps.push(step("producing", "Block production", "waiting", (f.node === "synced" ? "Your node is running as a full node." : "Your node is running and catching up.") + why));
+    const detail = enrolled && f.producing === false ? "No block from this node appeared in the sample." : "Check Node status for recent blocks.";
+    steps.push(step("producing", "Block production", "waiting", "Production is enabled. " + detail));
   }
 
   return steps;

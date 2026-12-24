@@ -49,6 +49,7 @@ function facts(over: Partial<ProgressFacts> = {}): ProgressFacts {
     enrollHook: null,
     node: "synced",
     miningHold: null,
+    productionEnabled: true,
     producing: null,
     ...over,
   };
@@ -269,7 +270,7 @@ describe("producing", () => {
     expect(onboardingComplete(onboardingSteps(f))).toBe(true);
   });
 
-  it("UI-RECONCILE-066: 'Producing blocks' is said only for an enrolled node seen producing", () => {
+  it("record a past block only for an enrolled, enabled node that has caught up", () => {
     const ready = {
       s2: "verified" as const,
       s3: "settled" as const,
@@ -291,10 +292,23 @@ describe("producing", () => {
       expect(onboardingComplete(onboardingSteps(f))).toBe(false);
     }
     const seen = at(facts({ ...ready, enrollHook: { phase: "done", text: "Your node is enrolled." }, producing: true }), "producing");
-    expect(seen).toMatchObject({ state: "done", title: "Producing blocks" });
+    expect(seen).toMatchObject({ state: "done", title: "Block observed" });
     // Enrolled but not seen in the producer sample: says so, from the sample.
     const notSeen = at(facts({ ...ready, enrollHook: { phase: "done", text: "Your node is enrolled." }, producing: false }), "producing");
-    expect(notSeen.text).toContain("not seen producing");
+    expect(notSeen.text).toContain("No block from this node");
+  });
+
+  it("a cached block cannot hide Start or suggest that a follower is producing", () => {
+    const observed = { enrollHook: { phase: "done" as const, text: "Enrolled" }, producing: true, s2: "verified" as const, standing: standing("verified", true) };
+    for (const node of ["off", "error", "paused"] as const) {
+      expect(at(facts({ ...observed, node }), "producing")).toMatchObject({ state: "action", action: "start-node" });
+    }
+    for (const node of ["syncing", "stalled", "prov"] as const) {
+      expect(at(facts({ ...observed, node }), "producing").state).toBe("waiting");
+    }
+    expect(at(facts({ ...observed, productionEnabled: false }), "producing").text).toContain("following the network");
+    expect(at(facts({ ...observed, productionEnabled: null }), "producing").state).toBe("waiting");
+    expect(at(facts({ ...observed, miningHold: "Retry in 10 minutes." }), "producing").text).toContain("Retry in 10 minutes.");
   });
 
   it("no member copy has an em-dash", () => {
