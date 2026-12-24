@@ -164,6 +164,25 @@ it("changes only the local roster member's decoration, keeping address, role and
 });
 
 describe("Groups › Chat states (StateMatrix)", () => {
+  it("advances the first create to Members exactly once when the new group becomes visible", async () => {
+    vi.spyOn(bridge.groups, "list").mockResolvedValueOnce([]).mockResolvedValue([GROUP]);
+    const create = vi.spyOn(bridge.groups, "create").mockResolvedValue(GROUP);
+    vi.spyOn(bridge.groups, "roster").mockResolvedValue(ROSTER);
+    vi.spyOn(bridge.groups, "messages").mockResolvedValue([]);
+    await render();
+    await act(async () => btn("Create a group")!.click());
+    const field = host.querySelector("#grp-name") as HTMLInputElement;
+    await setValue(field, "Orchard Lab");
+    await act(async () => {
+      field.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true }));
+      field.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true }));
+    });
+    expect(create).toHaveBeenCalledTimes(1);
+    expect(groupsSlice.get().selectedId).toBe(GROUP.id);
+    expect(go).toHaveBeenCalledExactlyOnceWith("groups/members");
+    expect(btn("Create and invite")).toBeUndefined();
+  });
+
   it("Empty: no groups yet, with create and join", async () => {
     vi.spyOn(bridge.groups, "list").mockResolvedValue([]);
     await render();
@@ -215,8 +234,11 @@ describe("Groups › Chat states (StateMatrix)", () => {
   it("Pending: a pending invite this device sent shows in the list", async () => {
     seed();
     const r: MyInviteRequest = { id: "r1", group: "g2", groupName: "Field Robotics", inviter: "Dana", state: "waiting", expiresAt: 4_000_000_000, note: "" } as MyInviteRequest;
-    vi.spyOn(bridge.invites, "myRequests").mockResolvedValue([r]);
-    await render();
+    const check = vi.spyOn(bridge.invites, "myRequests").mockResolvedValue([r]);
+    await render({ signedIn: false });
+    expect(check).not.toHaveBeenCalled();
+    expect(host.querySelector("[data-testid=invite-request]")).toBeNull();
+    await render({ signedIn: true, authSub: "signed-in-member" });
     expect(host.querySelector("[data-testid=invite-request]")?.getAttribute("data-state")).toBe("waiting");
     expect(host.textContent).toContain("Field Robotics");
   });
@@ -379,6 +401,81 @@ describe("V6: the @Hermes send card and the private-information check", () => {
     await act(async () => btn("Send")!.click());
   };
 
+  const preference = () => host.querySelector(".orchard-reply-preference input") as HTMLInputElement;
+  it("keeps successive replies local until explicit review, and can return to strict mode", async () => {
+    seed();
+    vi.spyOn(bridge.chat, "inferLocal").mockResolvedValueOnce("First reply").mockResolvedValue("Next reply");
+    const send = vi.spyOn(bridge.groups, "send").mockResolvedValue();
+    await render();
+    expect(preference().checked).toBe(false);
+    await act(async () => preference().click());
+    await ask();
+    expect(host.querySelector(".orchard-local-reply")?.textContent).toContain("First reply");
+    expect(btn("Post to 1 member")).toBeUndefined();
+    await ask();
+    expect(host.querySelector(".orchard-local-reply")?.textContent).toContain("Next reply");
+    expect(send).toHaveBeenCalledTimes(2);
+    await act(async () => btn("Review to share")!.click());
+    expect(send).toHaveBeenCalledTimes(2);
+    await act(async () => btn("Post to 1 member")!.click());
+    expect(send).toHaveBeenCalledTimes(3);
+    await act(async () => preference().click());
+    await ask();
+    expect(host.querySelector("[data-testid=group-send-card]")).not.toBeNull();
+    expect(send).toHaveBeenCalledTimes(4);
+  });
+
+  it("never extends quiet replies across audiences or groups, and respects dismissal", async () => {
+    seed();
+    vi.spyOn(bridge.chat, "inferLocal").mockResolvedValue("Draft");
+    const send = vi.spyOn(bridge.groups, "send").mockResolvedValue();
+    await render();
+    await act(async () => preference().click());
+    await ask();
+    await act(async () => btn("Dismiss")!.click());
+    expect(send).toHaveBeenCalledTimes(1);
+    expect(host.querySelector(".orchard-local-reply")).toBeNull();
+    await act(async () => groupsSlice.set({ roster: ROSTER.slice(1) }));
+    expect(preference().checked).toBe(false);
+    await act(async () => preference().click());
+    const other = { ...GROUP, id: "new-group", name: "Another group" };
+    await act(async () => groupsSlice.set({ groups: [GROUP, other], selectedId: other.id, messages: [] }));
+    expect(preference().checked).toBe(false);
+    await act(async () => groupsSlice.set({ selectedId: GROUP.id }));
+    expect(preference().checked).toBe(false);
+  });
+
+  it("drops private replies on a switch so the next group can ask for a fresh review", async () => {
+    seed();
+    const other = { ...GROUP, id: "new-group", name: "Another group" };
+    vi.spyOn(bridge.groups, "list").mockResolvedValue([GROUP, other]);
+    vi.spyOn(bridge.chat, "inferLocal").mockResolvedValueOnce("First group only").mockResolvedValue("Fresh review");
+    const send = vi.spyOn(bridge.groups, "send").mockResolvedValue();
+    await render();
+    await act(async () => preference().click());
+    await ask();
+    expect(host.querySelector(".orchard-local-reply")?.textContent).toContain("First group only");
+    await act(async () => groupsSlice.set({ groups: [GROUP, other], selectedId: other.id, messages: [], roster: ROSTER }));
+    await ask();
+    expect(host.textContent).not.toContain("First group only");
+    expect(host.querySelector("[data-testid=group-send-card]")?.textContent).toContain("Fresh review");
+    expect(send).toHaveBeenCalledTimes(2);
+  });
+
+  it("always shows the disclosure check when a quiet reply needs redaction", async () => {
+    seed();
+    vi.spyOn(bridge.chat, "inferLocal").mockResolvedValue("Address");
+    scanMock.fn = async () => ({ scanner: "citrate-pii-scan/1", passed: false,
+      found: [{ class: "email", label: "email address", count: 1 }], redacted: "Hidden", coverage: COVERAGE });
+    const send = vi.spyOn(bridge.groups, "send").mockResolvedValue();
+    await render();
+    await act(async () => preference().click());
+    await ask();
+    expect(host.querySelector("[data-testid=group-send-scan]")).not.toBeNull();
+    expect(host.querySelector(".orchard-local-reply")).toBeNull();
+    expect(send).toHaveBeenCalledTimes(1);
+  });
+
   it("a finding blocks posting the answer as written; the member can post the redaction", async () => {
     seed();
     const mail = ["dana", "@", "example.org"].concat();
@@ -483,6 +580,36 @@ describe("threads, roles and the composer", () => {
     await setValue(host.querySelector(`#reply-${messageRef(GROUP.id, DANA, parent)}`) as HTMLInputElement, "I can lend my desktop.");
     await act(async () => btn("Send reply")!.click());
     expect(send).toHaveBeenCalledWith(GROUP.id, encodeReply(messageRef(GROUP.id, DANA, parent), "I can lend my desktop."));
+  });
+
+  it("shows a confirmed reply to the second of two identical deliveries in the shared thread", async () => {
+    const parent = "Can we try now?";
+    seed(["1", "2"].map(id => ({ id, groupId: GROUP.id, sender: DANA, body: parent, ts: 1 })));
+    const send = vi.spyOn(bridge.groups, "send").mockResolvedValue();
+    await render();
+    const buttons = [...host.querySelectorAll("button")].filter(b => b.textContent === "Reply");
+    expect(buttons).toHaveLength(2);
+    await act(async () => buttons[1].click());
+    const inputs = host.querySelectorAll<HTMLInputElement>('input[placeholder="Reply in thread"]');
+    expect(inputs).toHaveLength(1);
+    await setValue(inputs[0], "Ready for a round");
+    await act(async () => btn("Send reply")!.click());
+    expect(send).toHaveBeenCalledTimes(1);
+    expect(send).toHaveBeenCalledWith(GROUP.id, encodeReply(messageRef(GROUP.id, DANA, parent), "Ready for a round"));
+    expect([...host.querySelectorAll('[role="listitem"]')].some(row => row.textContent?.includes("Ready for a round"))).toBe(true);
+    expect(btn("Hide replies")?.getAttribute("aria-expanded")).toBe("true");
+    expect(host.querySelector('input[placeholder="Reply in thread"]')).toBeNull();
+  });
+
+  it("UI-01: a live guest role supersedes a cached admin role", async () => {
+    seed([{ id: "a", groupId: GROUP.id, sender: DANA, body: "test", ts: 1 }],
+      [{ address: DANA, role: "owner" }, { address: ME, role: "guest" }]);
+    await render({ myGroups: [{ id: GROUP.id, name: "Orchard Lab", kind: "forum", myRole: "admin", iManage: true }] });
+    expect(host.querySelector<HTMLTextAreaElement>("#grp-msg")?.disabled).toBe(true);
+    expect(btn("Reply")).toBeUndefined();
+    expect(btn("Pin")).toBeUndefined();
+    await render({ myGroups: [{ id: GROUP.id, name: "Orchard Lab", kind: "forum", myRole: "admin", iManage: true }] }, "alerts");
+    expect(bridge.invites.requests).not.toHaveBeenCalled();
   });
 
   it("read-only members cannot post", async () => {
@@ -858,4 +985,41 @@ describe("a group draft owns its pending send", () => {
     expect(groupsSlice.get().sending).toBe(false);
     expect(groupsSlice.get().messages.map(m => m.body)).toEqual(["Original post"]);
   });
+});
+
+it("UI-01: a mismatched retained row cannot appear in the thread or the group preview", async () => {
+  seed([
+    { id: "a", groupId: GROUP.id, sender: DANA, body: "alpha-marker", ts: 1 },
+    { id: "b", groupId: "other", sender: DANA, body: "foreign-marker", ts: 2 },
+  ]);
+  await render();
+  expect(host.textContent).toContain("alpha-marker");
+  expect(host.textContent).not.toContain("foreign-marker");
+});
+
+it("UI-01: switching between populated threads removes every previous message, even repeated text", async () => {
+  const other = { ...GROUP, id: "g-beta", name: "Beta" };
+  const alpha = Array.from({ length: 7 }, (_, i) => ({
+    id: "delivery-" + i, groupId: GROUP.id, sender: DANA, body: "alpha-marker", ts: 1,
+  }));
+  const beta = { ...alpha[0], groupId: other.id, body: "beta-marker" };
+  seed(alpha);
+  vi.mocked(bridge.groups.list).mockResolvedValue([GROUP, other]);
+  groupsSlice.set({ groups: [GROUP, other], history: { [GROUP.id]: alpha, [other.id]: [beta] } });
+  await render();
+  const visible = () => [...host.querySelectorAll('[data-testid=group-thread] [data-testid=group-message]')];
+  expect(visible()).toHaveLength(7);
+  const editors = () => host.querySelectorAll('input[placeholder="Reply in thread"]');
+  await act(async () => btn("Reply")!.click());
+  expect(editors()).toHaveLength(1);
+  for (let i = 0; i < 3; ++i) {
+    await act(async () => btn(/Beta/)!.click());
+    expect(editors()).toHaveLength(0);
+    expect(groupsSlice.get().messages).toEqual([beta]);
+    expect(visible().map(el => el.textContent?.includes("alpha-marker"))).toEqual([false]);
+    expect(visible()[0].textContent).toContain("beta-marker");
+    await act(async () => btn(/Orchard Lab/)!.click());
+    expect(visible()).toHaveLength(7);
+    expect(visible().some(el => el.textContent?.includes("beta-marker"))).toBe(false);
+  }
 });

@@ -304,6 +304,9 @@ export function applyAuthStatus(
   // Fold the REAL identity so no prototype persona ever surfaces to a signed-in
   // user (Rule 1). The authority issues no display-name claim, so derive a
   // display name + initials from the email local part.
+  // Keep a link deliberately opened before first login. A different member
+  // must not inherit a prior session's invite, even on direct account changes.
+  if (store.state.signedIn && (!st.sub || store.state.authSub !== st.sub)) patch.inviteLink = null;
   patch.signedIn = true;
   patch.authSub = st.sub ?? null;
   patch.authEmail = st.email ?? null;
@@ -454,6 +457,7 @@ function signedOutState(): Partial<AppState> {
     alfMember: false, // clear the ALF flag on sign-out: a signed-out account is not an ALF member (Rule 1)
     org: null,
     signedIn: false,
+    inviteLink: null,
     authSub: null,
     authEmail: null,
     authName: null,
@@ -467,6 +471,7 @@ function signedOutState(): Partial<AppState> {
 function invalidateGroupActions(store: Store): void {
   invalidateGroupActivitySession();
   clearClusterSessionView();
+  store.setState({ people: [], myGroups: [], peopleState: "loading" });
   groupsSlice.set({ creating: false, busyMember: null, sending: false });
   const review = store.state.walletReview;
   if (review?.kind !== "device-link") return;

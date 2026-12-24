@@ -22,7 +22,7 @@ vi.mock("../daemons/DaemonsPanel", () => ({ DaemonsPanel: () => null }));
 
 import { renderStatus } from "./node/nodePage.fixture";
 import { Wallet } from "./Wallet";
-import { Dashboard } from "./Dashboard";
+import { NetworkDashboard } from "./Dashboard";
 import { Onboarding } from "../onboarding/Onboarding";
 import { store, type Store } from "../shell/store";
 import { freshState, loadState, STORAGE_KEY, type AppState } from "../shell/state";
@@ -88,7 +88,7 @@ describe("#348 review — an unread MemberBond.activated() is '—', never 'Bond
     for (const html of [
       renderToStaticMarkup(<Wallet store={stub} s={member({ wTab: "staking" })} />),
       renderToStaticMarkup(<Wallet store={stub} s={member({ wTab: "overview" })} />),
-      renderToStaticMarkup(<Dashboard store={stub} s={member()} />),
+      renderToStaticMarkup(<NetworkDashboard store={stub} s={member()} />),
     ]) {
       expect(html).not.toMatch(/bond locked · not staked/i);
     }

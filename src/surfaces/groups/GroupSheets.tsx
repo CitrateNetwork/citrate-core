@@ -89,7 +89,7 @@ export function CreateGroupSheet({ store, onClose }: { store: Store; onClose: ()
 /** The wording for a code that does not resolve. Never "expired" for an unknown code. */
 export const UNKNOWN_INVITE = "We couldn't find that invite. Check the link with the person who sent it.";
 
-export function JoinInviteSheet({ store, memberOf, onClose }: { store: Store; memberOf: string[]; onClose: () => void }) {
+export function JoinInviteSheet({ store, memberOf, viewer, onClose }: { store: Store; memberOf: string[]; viewer?: string | null; onClose: () => void }) {
   const [value, setValue] = useState("");
   const [link, setLink] = useState<string | null>(null);
   const [bad, setBad] = useState(false);
@@ -108,14 +108,16 @@ export function JoinInviteSheet({ store, memberOf, onClose }: { store: Store; me
     <Sheet title="Join with an invite" onClose={onClose} focusKey="join">
       <label className="grp-field" htmlFor="grp-invite">
         Invite link
-        <input id="grp-invite" className="input mono" placeholder="citrate://invite?…" value={value} onChange={(e) => { setValue(e.target.value); setBad(false); }} onKeyDown={(e) => e.key === "Enter" && open()} />
+        <input id="grp-invite" className="input mono" placeholder="citrate://invite?…" value={value} onChange={(e) => { setValue(e.target.value); setLink(null); setBad(false); }} onKeyDown={(e) => e.key === "Enter" && open()} />
       </label>
       {bad && <div role="alert" className="grp-alert">{UNKNOWN_INVITE}</div>}
       {link ? (
         <JoinCard
+          key={link}
           link={link}
           canJoin={store.canJoinNow()}
           memberOf={memberOf}
+          viewer={viewer}
           onSent={() => {
             store.toast("Request sent. You're added once the person who invited you approves it.");
             onClose();

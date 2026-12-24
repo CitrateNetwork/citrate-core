@@ -47,6 +47,8 @@ export interface NodeCrashLoopView {
 export interface NodeStatusView {
   state: string;
   peers: number;
+  /** Absent on older supervisors. Zero then has no independent proof. */
+  peersRead?: boolean;
   height: number;
   syncPct: number;
   /** Set after a start reset the node's chain data for a new genesis (40204 reroll). */

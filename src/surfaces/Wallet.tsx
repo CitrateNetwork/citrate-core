@@ -682,7 +682,7 @@ export function Wallet({ store, s }: SurfaceProps) {
           </div>
 
           {/* TOK1B B21: the membership identity and STARK mint (core proves on this device). */}
-          {BRIDGE_MODE === "tauri" && s.signedIn && <StarkMembershipCard />}
+          {BRIDGE_MODE === "tauri" && s.signedIn && <StarkMembershipCard key={JSON.stringify([s.authSub, s.netKey, s.custodyAddr, s.pqAddr])} />}
           {/* GUARDIANS-064: optional recovery guardians for the member account (never in onboarding). */}
           {BRIDGE_MODE === "tauri" && s.signedIn && <GuardiansCard />}
 

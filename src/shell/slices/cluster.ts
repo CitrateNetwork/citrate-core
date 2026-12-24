@@ -8,6 +8,7 @@
 // un-provisioned daemon surfaces honestly. `joined` is a session truth for the join/leave toggle;
 // live connectivity (peers.online) is real daemon state. Owned by lane s4.
 // =====================================================================
+import { groupTitle } from "../groupLabels";
 import { createSlice } from "./createSlice";
 import { bridge } from "../../bridge";
 import type {
@@ -433,6 +434,6 @@ export function isJoined(state: ClusterState, groupId: string | null): boolean {
 }
 
 /** The display label for a group — its name if present, else a short id. */
-export function clusterGroupLabel(g: Group): string {
-  return g.name || `${g.id.slice(0, 10)}…`;
+export function clusterGroupLabel(g: Group, viewer?: string | null): string {
+  return groupTitle(g.id, g.name, viewer);
 }

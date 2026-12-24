@@ -378,3 +378,33 @@ describe("L4-WP07b: the durable names path", () => {
     expect(toast).toHaveBeenCalledWith("rbac error: only an owner or admin sets a nickname");
   });
 });
+
+describe("UI-03 and UI-04 · group identity in Members", () => {
+  it("keeps a local label on the correct group in the title, switcher and invite panel", async () => {
+    const first = { ...GROUP, id: "aa".repeat(32), name: "" };
+    const second = { ...GROUP, id: "bb".repeat(32), name: "" };
+    vi.mocked(bridge.groups.list).mockResolvedValue([first, second]);
+    groupsSlice.set({ groups: [first, second], selectedId: first.id });
+    await render(state({ signedIn: true, authSub: "label-viewer" }));
+    const field = host.querySelector<HTMLInputElement>("#grp-local-label")!;
+    field.value = "Garden group";
+    await act(async () => field.form!.requestSubmit());
+    expect(host.querySelector("#members-h")?.textContent).toContain("Garden group");
+    expect(host.querySelector('[data-testid="invite-panel"]')?.textContent).toContain("Garden group");
+    expect(host.querySelector('option[value="' + first.id + '"]')?.textContent).toContain("Garden group");
+    expect(host.querySelector('option[value="' + second.id + '"]')?.textContent).not.toContain("Garden group");
+    expect(groupsSlice.get().names).toEqual({});
+    field.value = "";
+    await act(async () => field.form!.requestSubmit());
+    expect(host.querySelector("#members-h")?.textContent).not.toContain("Garden group");
+  });
+
+  it("does not offer approval based on a cached owner role after demotion", async () => {
+    const roster: GroupMember[] = [{ address: ME, role: "member" }, { address: RUI, role: "owner" }];
+    vi.mocked(bridge.groups.roster).mockResolvedValue(roster);
+    groupsSlice.set({ roster });
+    await render(state({ myGroups: [{ id: GROUP.id, name: "Orchard Lab", kind: GROUP.kind, myRole: "owner", iManage: true }] }));
+    expect(host.querySelector("[data-testid=invite-panel]")).toBeNull();
+    expect(bridge.invites.list).not.toHaveBeenCalled();
+  });
+});

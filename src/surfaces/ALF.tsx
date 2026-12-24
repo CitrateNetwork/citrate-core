@@ -13,6 +13,7 @@
 import { SurfaceProps } from "./shared";
 import { nodeLabel } from "../shell/state";
 import { syncLine } from "../shell/syncProgress";
+import { FRESH_MS, hasPeerCount } from "./node/nodeWords";
 import { bridge } from "../bridge";
 import { AlfRoundsCard } from "../fl/AlfRoundsCard";
 
@@ -51,6 +52,10 @@ export function ALF({ store, s }: SurfaceProps) {
   }
 
   const nodeUp = s.node !== "off";
+  const age = s.nodeStatusAt == null ? Infinity : Date.now() - s.nodeStatusAt;
+  const peersKnown = ["syncing", "synced", "validating", "stalled"].includes(s.node)
+    && s.height > 0 && age >= 0 && age <= FRESH_MS && hasPeerCount(s);
+  const peerText = peersKnown ? `${s.peers} ${s.peers === 1 ? "peer" : "peers"}` : "Peer count unavailable";
   const nodeText = s.node === "off" ? "node off" : s.node === "syncing" ? syncLine(s.syncProgress) : `${nodeLabel(s.node)} · ${s.height > 0 ? Math.round(s.height).toLocaleString("en-US") : "—"}`; // 0 = not read (C1-V V10)
 
   return (
@@ -72,7 +77,7 @@ export function ALF({ store, s }: SurfaceProps) {
             <span style={{ width: 8, height: 8, borderRadius: 999, background: nodeUp ? "var(--ok)" : "var(--tx-3)" }} />
             <span data-testid="alf-node-status" style={{ fontFamily: "var(--font-mono)", fontSize: 13, color: "var(--tx-1)" }}>{nodeText}</span>
           </div>
-          <div style={mono}>{nodeUp ? `${s.peers | 0} peers` : "start your node to contribute"}</div>
+          <div style={mono}>{nodeUp ? peerText : "start your node to contribute"}</div>
         </div>
 
         {/* Compute contribution: the signed round catalogue (L8-WP16c); never a fabricated round. */}

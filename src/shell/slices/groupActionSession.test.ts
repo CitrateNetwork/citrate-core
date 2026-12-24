@@ -6,7 +6,7 @@ import type { Group, GroupMember, GroupMessage } from "../../bridge/domains";
 import { invalidateGroupActivitySession } from "../../surfaces/groups/groupActivity";
 import {
   addMemberToGroup, assignRole, clearGroupSessionView, createGroup, groupsSlice,
-  joinGroup, offboardMember, refreshGroups, reloadMessages, selectGroup,
+  joinGroup, offboardMember, pollSelectedGroup, refreshGroups, reloadMessages, selectGroup,
 } from "./groups";
 
 function deferred<T>() {
@@ -69,6 +69,26 @@ it("an active create still opens its group and reports success", async () => {
   expect(await createGroup("channel", "Lab")).toBe(true);
   expect(groupsSlice.get()).toMatchObject({ creating: false, selectedId: "g", roster: newer });
   expect(bridge.groups.messages).toHaveBeenCalledWith("g");
+});
+
+it("UI-01: an empty visible drain can change a role, without repeatedly replacing a stable roster", async () => {
+  groupsSlice.set({ roster: previous });
+  expect(await pollSelectedGroup("g")).toBe(true);
+  expect(vi.mocked(bridge.groups.messages).mock.invocationCallOrder[0])
+    .toBeLessThan(vi.mocked(bridge.groups.roster).mock.invocationCallOrder[0]);
+  expect(groupsSlice.get().roster).toEqual(newer);
+  expect(await pollSelectedGroup("g")).toBe(false);
+});
+
+it("UI-01: a delayed role poll cannot carry an old admin role across members", async () => {
+  const roster = deferred<GroupMember[]>();
+  vi.mocked(bridge.groups.roster).mockReturnValueOnce(roster.promise);
+  const pending = pollSelectedGroup("g");
+  await vi.waitFor(() => expect(bridge.groups.roster).toHaveBeenCalledOnce());
+  switchAccount();
+  roster.resolve(previous);
+  expect(await pending).toBe(false);
+  expect(groupsSlice.get().roster).toEqual(newer);
 });
 
 it("a newer group list wins even within a session", async () => {

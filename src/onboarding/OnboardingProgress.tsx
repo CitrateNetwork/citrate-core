@@ -23,17 +23,19 @@
 // =====================================================================
 import { orchardSetup, SetupTrack } from "./OrchardSetup";
 import { useCallback, useEffect, useRef, useState, type ReactNode } from "react";
+import { StarkMembershipCard } from "../identity/StarkMembershipCard";
 import { bridge } from "../bridge";
 import { BRIDGE_MODE } from "../bridge/mode";
 import type { Store } from "../shell/store";
 import type { AppState } from "../shell/state";
 import { defaultStandingIo, loadMembershipStanding, type StandingView } from "../wallet/membershipStanding";
 import { defaultNodeGrantIo, readNodeGrant, type NodeGrantRead } from "../wallet/nodeGrant";
+import { LOCAL_FRESH_MS } from "../shell/syncProgress";
 import { producingWord } from "../shell/chainTruth";
 import { setKycLater, useKycLater } from "./kycLater";
 import { readMembershipOrder, type MembershipOrder } from "./membershipOrder";
-import { onboardingHook, onOnboardingHooksChanged, readHook, type HookId, type HookState } from "./onboardingHooks";
-import { hookToRun, onboardingComplete, onboardingSteps, type ProgressFacts, type ProgressStep, type StepAction, type StepState } from "./onboardingSteps";
+import { onboardingHook, onOnboardingHooksChanged, readHook, type BindDecision, type HookId, type HookState } from "./onboardingHooks";
+import { hookToRun, onboardingComplete, onboardingSteps, reviewMintHere, type ProgressFacts, type ProgressStep, type StepAction, type StepState } from "./onboardingSteps";
 
 /** How often the card reads again while it is shown and not complete. */
 export const PROGRESS_POLL_MS = 20_000;
@@ -54,7 +56,7 @@ export interface ProgressReads {
 
 export interface ProgressIo {
   read(pqAddr: string): Promise<ProgressReads>;
-  run(id: HookId): Promise<void>;
+  run(id: HookId, decision?: BindDecision): Promise<void>;
 }
 
 /** The desktop reads. Each one fails on its own into "not read". */
@@ -75,13 +77,14 @@ export const desktopProgressIo: ProgressIo = {
     ]);
     return { standing, bond, checkoutOpen, order, tokenHook, enrollHook };
   },
-  async run(id) {
+  async run(id, decision) {
     const h = onboardingHook(id);
-    if (h) await h.run();
+    if (h) await h.run(decision);
   },
 };
 
 export function factsOf(s: AppState, r: ProgressReads | null, later = false): ProgressFacts {
+  const age = s.nodeStatusAt == null ? Infinity : Date.now() - s.nodeStatusAt;
   return {
     signedIn: s.signedIn,
     s2: s.s2,
@@ -96,9 +99,10 @@ export function factsOf(s: AppState, r: ProgressReads | null, later = false): Pr
     enrollHook: r?.enrollHook ?? null,
     node: s.node,
     miningHold: s.miningHold,
+    productionEnabled: age >= 0 && age <= LOCAL_FRESH_MS ? s.miningArmed ?? null : null,
     // UI-RECONCILE-066: the producer sample against this node's key, never the r1007 word.
     producing: (() => {
-      const w = producingWord(s.producers, s.validatorPubkey);
+      const w = s.producersError ? null : producingWord(s.producers, s.validatorPubkey);
       return w === null ? null : w === "Producing blocks";
     })(),
   };
@@ -140,13 +144,18 @@ export interface OnboardingProgressViewProps {
   /** Render nothing once every step is done (the home page); the Wallet keeps a one-line summary. */
   hideWhenComplete?: boolean;
   busy: boolean;
+  /** Inline token approval, or the native account link awaiting an explicit decision. */
+  memberReview?: ReactNode;
+  memberLabel?: string;
+  onDeclineLink?: () => void;
   onAction: (a: StepAction) => void;
   onLater: () => void;
   onRefresh: () => void;
 }
 
 /** The card itself (pure: rendered from the steps). */
-export function OnboardingProgressView({ steps, details = [], hideWhenComplete = false, busy, onAction, onLater, onRefresh }: OnboardingProgressViewProps) {
+export function OnboardingProgressView({ steps, details = [], hideWhenComplete = false, busy, memberReview, memberLabel, onDeclineLink, onAction, onLater, onRefresh }: OnboardingProgressViewProps) {
+  const reviewRef = useRef<HTMLDivElement>(null);
   const orchard = orchardSetup();
   const complete = onboardingComplete(steps);
   if (complete && hideWhenComplete) return null;
@@ -154,7 +163,7 @@ export function OnboardingProgressView({ steps, details = [], hideWhenComplete =
     return (
       <div role="status" data-testid="onboarding-progress" data-complete="true" className={orchard ? "surface oset oset-membership" : "surface"} style={{ padding: "10px 16px", fontSize: 12.5, color: "var(--tx-2)" }}>
         <span className="eyebrow" style={{ marginRight: 10 }}>Membership</span>
-        Your node is enrolled, bonded and producing blocks.
+        Your node is enrolled and bonded. A recent block included its key.
       </div>
     );
   }
@@ -162,7 +171,7 @@ export function OnboardingProgressView({ steps, details = [], hideWhenComplete =
     <section data-testid="onboarding-progress" data-complete="false" className={orchard ? "surface oset oset-membership" : "surface"} style={{ padding: "14px 16px", display: "flex", flexDirection: "column", gap: 10 }} aria-label="Membership setup">
       <div style={{ display: "flex", alignItems: "baseline", gap: 10 }}>
         <span className="eyebrow">Membership setup</span>
-        <span style={{ fontSize: 12, color: "var(--tx-3)" }}>Each step runs by itself once the one before it is done.</span>
+        <span style={{ fontSize: 12, color: "var(--tx-3)" }}>Review any requests below. Checks turn green as each step is confirmed.</span>
         <button className="btn btn-ghost btn-sm" style={{ marginLeft: "auto" }} onClick={onRefresh} disabled={busy} data-testid="onboarding-progress-refresh">
           {busy ? "Checking" : "Check again"}
         </button>
@@ -174,19 +183,31 @@ export function OnboardingProgressView({ steps, details = [], hideWhenComplete =
             <span aria-hidden style={{ color: TONE[st.state], fontWeight: 600, textAlign: "center" }}>
               {MARK[st.state]}
             </span>
-            <span style={{ display: "flex", flexDirection: "column", gap: 2, minWidth: 0 }}>
+            <div style={{ display: "flex", flexDirection: "column", gap: 2, minWidth: 0 }}>
               <span style={{ fontSize: 13, fontWeight: 500, color: st.state === "waiting" ? "var(--tx-2)" : "var(--tx-1)" }}>
                 {st.title}
                 {st.optional && st.state !== "done" ? <span style={{ fontWeight: 400, color: "var(--tx-3)" }}> (optional)</span> : null}
               </span>
               <span style={{ fontSize: 12, lineHeight: 1.5, color: "var(--tx-2)", overflowWrap: "anywhere" }}>{st.text}</span>
-            </span>
-            <span style={{ display: "flex", gap: 6 }}>
-              {st.action && (
-                <button className="btn btn-secondary btn-sm" onClick={() => onAction(st.action as StepAction)} data-testid={"onboarding-action-" + st.action}>
-                  {ACTION_LABEL[st.action]}
+              {st.id === "member-token" && memberReview && (
+                <button type="button" className="btn btn-ghost btn-sm" style={{ alignSelf: "flex-start" }}
+                  data-testid="setup-review-link" onClick={() => reviewRef.current?.focus()}>
+                  {st.state === "running" ? "Check pending mint" : "Review mint below"}
                 </button>
               )}
+              {st.id === "node-bond" && memberReview && (
+                <div ref={reviewRef} tabIndex={-1} role="region" aria-label="Review membership" style={{ marginTop: 6 }}>
+                  {memberReview}
+                </div>
+              )}
+            </div>
+            <span style={{ display: "flex", gap: 6 }}>
+              {st.action && !(st.id === "member-token" && memberReview) && (
+                <button className="btn btn-secondary btn-sm" disabled={busy} onClick={() => onAction(st.action as StepAction)} data-testid={"onboarding-action-" + st.action}>
+                  {st.id === "member-token" && memberLabel || ACTION_LABEL[st.action]}
+                </button>
+              )}
+              {st.id === "member-token" && onDeclineLink && <button type="button" className="btn btn-ghost btn-sm" disabled={busy} onClick={onDeclineLink}>Cancel</button>}
               {st.id === "id-verified" && st.state === "action" && (
                 <button className="btn btn-ghost btn-sm" onClick={onLater} data-testid="onboarding-kyc-later">
                   Later
@@ -227,19 +248,34 @@ export interface OnboardingProgressRenderProps extends OnboardingProgressViewPro
 }
 
 /** Reads, polls and runs the hooks; renders the view. Nothing outside the desktop app. */
-export function OnboardingProgress({ store, s, io = desktopProgressIo, mode = BRIDGE_MODE, hideWhenComplete = false, render }: OnboardingProgressProps) {
+export function OnboardingProgress(props: OnboardingProgressProps) {
+  const { signedIn, authSub, netKey, custodyAddr, pqAddr } = props.s;
+  return <SessionProgress key={JSON.stringify([signedIn, authSub, netKey, custodyAddr, pqAddr])} {...props} />;
+}
+
+function SessionProgress({ store, s, io = desktopProgressIo, mode = BRIDGE_MODE, hideWhenComplete = false, render }: OnboardingProgressProps) {
   const [reads, setReads] = useState<ProgressReads | null>(null);
   const [busy, setBusy] = useState(false);
+  const [acting, setActing] = useState(false);
+  const actionPending = useRef(false);
+  const readSerial = useRef(0);
+  const reading = useRef(false);
   // Hooks started automatically this session (one automatic start per step; a retry is a click).
   const autoRan = useRef(new Set<HookId>());
   const pqAddr = s.pqAddr;
 
   const read = useCallback(async () => {
+    const ticket = ++readSerial.current;
+    reading.current = true;
     setBusy(true);
     try {
-      setReads(await io.read(pqAddr));
+      const result = await io.read(pqAddr);
+      if (ticket === readSerial.current) setReads(result);
     } finally {
-      setBusy(false);
+      if (ticket === readSerial.current) {
+        reading.current = false;
+        setBusy(false);
+      }
     }
   }, [io, pqAddr]);
 
@@ -253,7 +289,7 @@ export function OnboardingProgress({ store, s, io = desktopProgressIo, mode = BR
     if (!active) return;
     void read();
     const off = onOnboardingHooksChanged(() => void read());
-    const t = setInterval(() => void read(), complete ? PROGRESS_POLL_COMPLETE_MS : PROGRESS_POLL_MS);
+    const t = setInterval(() => { if (!reading.current) void read(); }, complete ? PROGRESS_POLL_COMPLETE_MS : PROGRESS_POLL_MS);
     return () => {
       off();
       clearInterval(t);
@@ -276,6 +312,22 @@ export function OnboardingProgress({ store, s, io = desktopProgressIo, mode = BR
 
   if (!active) return null;
 
+  const bindId = steps.some((st) => st.action === "member-token") ? reads?.tokenHook?.bindId : undefined;
+  const runHook = async (id: HookId, approve: boolean) => {
+    if (actionPending.current) return;
+    actionPending.current = true;
+    setActing(true);
+    try {
+      await io.run(id, id === "member-token" && bindId ? { id: bindId, approve } : undefined);
+    } catch {
+      // The refreshed hook supplies the reason. Never retry the decision automatically.
+    } finally {
+      actionPending.current = false;
+      setActing(false);
+      void read();
+    }
+  };
+
   const onAction = (a: StepAction) => {
     switch (a) {
       case "sign-in":
@@ -294,17 +346,7 @@ export function OnboardingProgress({ store, s, io = desktopProgressIo, mode = BR
       case "member-token":
       case "enroll": {
         const id: HookId = a === "member-token" ? "member-token" : "producer-enrollment";
-        if (onboardingHook(id)) {
-          void io
-            .run(id)
-            .catch(() => {
-              /* shown by the hook's next read */
-            })
-            .finally(() => void read());
-        } else if (a === "member-token") {
-          store.setState({ wTab: "identity" });
-          store.go("wallet");
-        }
+        void runHook(id, true);
         return;
       }
       case "start-node":
@@ -317,7 +359,10 @@ export function OnboardingProgress({ store, s, io = desktopProgressIo, mode = BR
     steps,
     details: [reads?.standing?.detail, reads?.tokenHook?.detail, reads?.enrollHook?.detail].filter((d): d is string => !!d),
     hideWhenComplete,
-    busy,
+    busy: busy || acting,
+    memberReview: reviewMintHere(facts) ? <StarkMembershipCard setup={{ account: pqAddr, refresh: read }} /> : null,
+    memberLabel: reads?.tokenHook?.actionLabel,
+    onDeclineLink: bindId ? () => void runHook("member-token", false) : undefined,
     onAction,
     onLater: () => setKycLater(true),
     onRefresh: () => void read(),

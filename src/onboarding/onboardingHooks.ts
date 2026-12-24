@@ -35,11 +35,19 @@ export interface HookState {
   text: string;
   /** A service code or detail for support, never part of `text`. */
   detail?: string | null;
+  /** A fallback to the member's own sponsored mint when the relay cannot send it. */
+  mintReview?: boolean;
+  manualPending?: boolean;
+  /** Only the exact ceremony displayed can be approved. Automated callers pass no decision. */
+  bindId?: string;
+  actionLabel?: string;
 }
+
+export type BindDecision = { id: string; approve: boolean };
 
 export interface OnboardingHook {
   read(): Promise<HookState>;
-  run(): Promise<void>;
+  run(decision?: BindDecision): Promise<void>;
 }
 
 const hooks = new Map<HookId, OnboardingHook>();

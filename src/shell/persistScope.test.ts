@@ -105,6 +105,8 @@ const STORAGE_ENTRIES: Record<string, string> = {
   "src/onboarding/accessPass.ts STORAGE_KEY": "reads the onboarding stage (device): a finished onboarding marks an earlier install",
   "src/privacy/joinFunnel.ts JOIN_FUNNEL_STORAGE_KEY": "device: this install's join steps",
   "src/shell/slices/groups.ts HISTORY_KEY": "device: group chat history drained from the member's daemon",
+  "src/identity/mintRecovery.ts MINT_PENDING_KEY": "device: pending mint receipts by account and network, cleared at sign-out",
+  "src/shell/groupLabels.ts GROUP_LABELS_KEY": "device: local group labels by network and account, cleared at sign-out",
   "src/shell/orchardPreferences.ts ORCHARD_STORAGE_KEY": "device: picture choices partitioned by network and account, cleared at sign-out",
   "src/surfaces/orchardHomeData.ts HOME_STORAGE_KEY": "device: local profile and notes partitioned by network and account, cleared at sign-out",
   "src/shell/slices/registry.ts storageKey": "per registered slice (L0-WP06): its own citrate-core.v60.* key; device as given, network keyed by genesis (<key>@<genesis>); never for a sealed slice",

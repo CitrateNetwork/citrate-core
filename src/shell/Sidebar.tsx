@@ -1,4 +1,5 @@
 import { flag } from "./flags";
+import { OrchardGroupSlot } from "../components/OrchardGroupMenu";
 import { OrchardPicture } from "../components/OrchardPicture";
 import { pictureKey } from "./orchardPreferences";
 import mark from "../assets/brand/citrate_mark_black.svg";
@@ -60,6 +61,7 @@ export function ChevronGlyph({ dir }: { dir: "left" | "right" }) {
 export function Sidebar({ store, s }: { store: Store; s: AppState }) {
   const P = store.identity();
   const orchard = flag("ORCHARD_UI");
+  const atDashboard = orchard && s.route === "node/dashboard";
   const atHome = orchard && s.route === "settings/home";
   const shortcut = orchard ? shortcuts.find(item => item.route === locate(s.route).tab) : undefined;
   const portrait = pictureKey(s.signedIn ? s.authSub : null, ["account"]);
@@ -106,6 +108,13 @@ export function Sidebar({ store, s }: { store: Store; s: AppState }) {
         </button>
       </div>
       <nav id="app-sidebar-nav" aria-label="Places" style={{ flex: 1, minHeight: 0, overflow: "auto", display: "flex", flexDirection: "column", gap: 10 }}>
+        {orchard && <a className="orchard-home-link" aria-current={atDashboard ? "page" : undefined} href="#/node/dashboard"
+          title="Dashboard" aria-label="Dashboard" onClick={(e) => { e.preventDefault(); store.go("node/dashboard"); }}>
+          <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.7" strokeLinejoin="round" aria-hidden="true">
+            <path d="M3 3h7v10H3zM14 3h7v6h-7zM3 17h7v4H3zM14 13h7v8h-7z" />
+          </svg>
+          {!collapsed && <span>Dashboard</span>}
+        </a>}
         {orchard && <a className="orchard-home-link" aria-current={atHome ? "page" : undefined} href="#/settings/home"
           title="My home" aria-label="My home" onClick={(e) => { e.preventDefault(); store.go("settings/home"); }}>
           <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.6" strokeLinejoin="round" aria-hidden="true">
@@ -119,7 +128,7 @@ export function Sidebar({ store, s }: { store: Store; s: AppState }) {
               const id = place.id;
               const [iconA, iconB] = place.icon;
               const href = place.tabs[0].route;
-              const active = !atHome && !shortcut && here === id;
+              const active = !atHome && !atDashboard && !shortcut && here === id;
               // Group alerts surface as a dot on Groups; approvals awaiting the human badge Agent.
               const dot = id === "groups" && s.stage === "done";
               const badge = id === "agent" && agentPending > 0 ? agentPending : 0;
@@ -165,6 +174,7 @@ export function Sidebar({ store, s }: { store: Store; s: AppState }) {
                     )}
                     {!collapsed && dot && badge === 0 && <span style={{ width: 6, height: 6, borderRadius: 999, background: "var(--citrate-yellow)" }}></span>}
                   </a>
+                  {orchard && id === "groups" && <OrchardGroupSlot collapsed={collapsed} />}
                 </li>
               );
             })}

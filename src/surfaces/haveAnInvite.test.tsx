@@ -241,3 +241,106 @@ it("a delayed join poll cannot refresh a different session or run its callback",
   expect(bridge.groups.list).not.toHaveBeenCalled();
   expect(onJoined).not.toHaveBeenCalled();
 });
+
+describe("UI-03 and UI-04 · status and label follow the joined group", () => {
+  it("keeps pre-login preview available but never checks or completes a join while signed out", async () => {
+    vi.mocked(bridge.invites.myRequests).mockResolvedValue([req("waiting")]);
+    vi.mocked(bridge.invites.preview).mockResolvedValue({ ...preview, requested: true });
+    store.setState({ inviteLink: LINK, stage: "done", signedIn: false, authSub: null });
+    await mount(<Live />);
+    expect(store.canJoinNow()).toBe(false);
+    expect(bridge.invites.preview).toHaveBeenCalledWith(LINK);
+    expect(bridge.invites.myRequests).not.toHaveBeenCalled();
+    expect((q("invite-join-send") as HTMLButtonElement).disabled).toBe(true);
+    await act(async () => store.setState({ signedIn: true, authSub: "first" }));
+    expect(bridge.invites.myRequests).toHaveBeenCalledOnce();
+    expect(q("invite-request")).not.toBeNull();
+    expect(q("invite-join")?.getAttribute("data-phase")).toBe("requested");
+    await act(async () => store.setState({ signedIn: false, authSub: null }));
+    expect(q("invite-request")).toBeNull();
+    expect(bridge.invites.myRequests).toHaveBeenCalledOnce();
+  });
+
+  it("expands the compact form to exactly the same native link for preview and request", async () => {
+    const { compactInvite } = await import("./inviteLink");
+    const link = `citrate://invite?g=${"ab".repeat(32)}&t=${"A".repeat(43)}&k=03${"bc".repeat(32)}&e=2000000000&n=4c6162&x=${"de".repeat(32)}`;
+    const request = vi.spyOn(bridge.invites, "request").mockResolvedValue(req("waiting"));
+    store.handleDeepLink(compactInvite(link));
+    await mount(<Live />);
+    expect(bridge.invites.preview).toHaveBeenCalledWith(link);
+    await click(q("invite-join-send"));
+    expect(request).toHaveBeenCalledExactlyOnceWith(link);
+  });
+
+  it("refuses a damaged compact link locally without exposing it", async () => {
+    store.openInviteLink("citrate://invite?c=private-token");
+    await mount(<Live />);
+    expect(q("invite-join")?.getAttribute("data-phase")).toBe("error");
+    expect(q("invite-join")?.textContent).not.toContain("private-token");
+    expect(q("invite-join-send")).toBeNull();
+    expect(bridge.invites.preview).not.toHaveBeenCalled();
+  });
+
+  it("for an existing membership trusts the matching roster, not the name in the link", async () => {
+    const { groupsSlice } = await import("../shell/slices/groups");
+    const before = groupsSlice.get().groups;
+    groupsSlice.set({ groups: [{ id: preview.group, name: "Known group", kind: "channel", owner: "", members: [] }] });
+    store.openInviteLink(LINK);
+    await mount(<Live memberOf={[preview.group]} />);
+    expect(q("invite-join")?.textContent).toContain("Known group");
+    expect(q("invite-join")?.textContent).not.toContain(preview.groupName);
+    await act(async () => { groupsSlice.set({ groups: before }); });
+  });
+
+  it("editing the link in the Join dialog invalidates its previous preview", async () => {
+    const { JoinInviteSheet } = await import("./groups/GroupSheets");
+    await mount(<JoinInviteSheet store={store} memberOf={[]} onClose={vi.fn()} />);
+    const field = document.querySelector<HTMLInputElement>("#grp-invite");
+    await type(field, LINK);
+    await click([...document.querySelectorAll("button")].find(b => b.textContent === "Check invite") ?? null);
+    expect(document.querySelector('[data-testid="invite-join-send"]')).not.toBeNull();
+    await type(field, LINK + "changed");
+    expect(document.querySelector('[data-testid="invite-join-send"]')).toBeNull();
+  });
+
+  it("does not offer another Join on an already requested link", async () => {
+    vi.mocked(bridge.invites.preview).mockResolvedValue({ ...preview, requested: true });
+    store.openInviteLink(LINK);
+    await mount(<Live />);
+    expect(q("invite-join")?.getAttribute("data-phase")).toBe("requested");
+    expect(q("invite-join-send")).toBeNull();
+  });
+
+  it("refreshes immediately after closing the separate Groups dialog and queues behind a slow read", async () => {
+    let initial!: (a: MyInviteRequest[]) => void;
+    vi.mocked(bridge.invites.myRequests)
+      .mockReturnValueOnce(new Promise(resolve => { initial = resolve; }))
+      .mockResolvedValueOnce([req("waiting")]);
+    const panel = (open: boolean) => <HaveAnInvite store={store} s={store.state} joinSheetOpen={open} pasteField={false} />;
+    await mount(panel(false));
+    await act(async () => root.render(panel(true)));
+    await act(async () => root.render(panel(false)));
+    expect(bridge.invites.myRequests).toHaveBeenCalledOnce();
+    await act(async () => initial([]));
+    expect(bridge.invites.myRequests).toHaveBeenCalledTimes(2);
+    expect(q("invite-request")?.getAttribute("data-state")).toBe("waiting");
+  });
+
+  it("offers the link's suggestion only after a confirmed unnamed join and keeps the creator map empty", async () => {
+    const { localGroupLabel, resetGroupLabels } = await import("../shell/groupLabels");
+    const { groupsSlice } = await import("../shell/slices/groups");
+    const viewer = "test-label-owner";
+    const refreshPeople = vi.spyOn(store, "refreshPeople").mockResolvedValue(undefined);
+    vi.mocked(bridge.invites.myRequests).mockResolvedValue([req("joined")]);
+    vi.spyOn(bridge.groups, "list").mockResolvedValue([{ id: preview.group, name: "", kind: "channel", owner: "", members: [] }]);
+    const s = { ...store.state, authSub: viewer, signedIn: true };
+    await mount(<HaveAnInvite store={store} s={s} />);
+    expect(refreshPeople).toHaveBeenCalledOnce();
+    expect(localGroupLabel(viewer, preview.group)).toBe("");
+    await click(q("invite-save-label"));
+    expect(localGroupLabel(viewer, preview.group)).toBe("Garden club");
+    expect(localGroupLabel("other-account", preview.group)).toBe("");
+    expect(groupsSlice.get().names[preview.group]).toBeUndefined();
+    resetGroupLabels();
+  });
+});

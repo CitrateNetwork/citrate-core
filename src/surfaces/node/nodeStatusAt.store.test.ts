@@ -57,6 +57,19 @@ describe("Status › freshness is the committed store snapshot", () => {
     expect(store.state.height).toBe(510_030);
   });
 
+  it("folds the current production switch independently of the public producer sample", async () => {
+    const store = newStore();
+    store.setState({ node: "synced", hasGrant: true });
+    nodeStatus.mockResolvedValueOnce({ ...RUNNING, miningArmed: true, height: 0 });
+    await store.refreshNode();
+    expect(store.state.miningArmed).toBe(true);
+    await store.refreshNode();
+    expect(store.state.miningArmed).toBe(false);
+    nodeStatus.mockResolvedValueOnce({ ...RUNNING, state: "stopped", height: 0 });
+    await store.refreshNode();
+    expect(store.state.miningArmed).toBeNull();
+  });
+
   it("a poll stuck after node_status (grant read hanging) does not renew freshness", async () => {
     const store = newStore();
     store.setState({ node: "synced", hasGrant: false, nodeStatusAt: 1_000 });
@@ -77,6 +90,21 @@ describe("Status › freshness is the committed store snapshot", () => {
 
   it("is never persisted or restored", async () => {
     const { PERSIST_KEYS, OBSERVED_NOT_PERSISTED, freshState } = await import("../../shell/state");
+    for (const key of ["miningArmed", "miningHold", "peersRead"]) {
+      expect(PERSIST_KEYS).not.toContain(key);
+    }
+    const { loadState, STORAGE_KEY } = await import("../../shell/state");
+    const old = localStorage.getItem(STORAGE_KEY);
+    try {
+      localStorage.setItem(STORAGE_KEY, JSON.stringify({ miningArmed: true, miningHold: "old hold", peersRead: true }));
+      const restored = loadState();
+      expect(restored.miningArmed).toBeUndefined();
+      expect(restored.miningHold).toBeNull();
+      expect(restored.peersRead).toBeUndefined();
+    } finally {
+      if (old === null) localStorage.removeItem(STORAGE_KEY);
+      else localStorage.setItem(STORAGE_KEY, old);
+    }
     expect(PERSIST_KEYS).not.toContain("nodeStatusAt");
     expect(OBSERVED_NOT_PERSISTED).toContain("nodeStatusAt");
     expect(freshState("p1").nodeStatusAt).toBeNull();

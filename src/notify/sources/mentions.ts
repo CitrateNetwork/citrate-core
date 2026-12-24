@@ -3,6 +3,7 @@
 // filters own/restored/control messages and deduplicates by group/message ref. This source only
 // writes the in-app Inbox; it never posts an OS notification or a second toast.
 import { onGroupActivity } from "../../surfaces/groups/groupActivity";
+import { groupHistoryOpen, groupsSlice, selectGroup } from "../../shell/slices/groups";
 import { inboxSlice } from "../inboxSlice";
 import type { InboxItem, InboxSource } from "../types";
 
@@ -10,6 +11,18 @@ const plain = (value: string, max: number): string => {
   const clean = value.replace(/[<>\u0000-\u001f\u007f]/g, " ").replace(/\s+/g, " ").trim();
   return clean.length <= max ? clean : clean.slice(0, max - 1).trimEnd() + "…";
 };
+
+/** The frozen Inbox route has no parameters. Bind navigation to the origin
+ * encoded by our own source, never to preview text or the current selection. */
+export function selectMentionGroup(item: InboxItem): boolean {
+  const { identityScope, items } = inboxSlice.get();
+  if (!identityScope || !items.includes(item) || !groupHistoryOpen()) return false;
+  const groupId = /^mentions:([^:]+):r[0-9a-f]{32}$/.exec(item.id)?.[1];
+  if (!groupId || !groupsSlice.get().groups.some(g => g.id === groupId)) return false;
+  // selectGroup switches the thread synchronously before its first async read.
+  void selectGroup(groupId);
+  return true;
+}
 
 export const mentionsSource: InboxSource = {
   id: "mentions",

@@ -79,19 +79,40 @@ describe("UI-RECONCILE-066: Node › Status on TOK1B", () => {
     expect(renderStatus(stub, at())).not.toContain('data-testid="enroll-continue"');
   });
 
-  it("Enrolled, waiting to produce: enrolled but not in the producer sample", () => {
+  it("keeps enrollment separate from the current production mode", () => {
     memberChainSlice.set({ enroll: { status: enroll("enrolled"), at: 1 } });
     const html = renderStatus(stub, at({ producers: { head: 1_000, window: 100, proposers: [OTHER] }, validatorPubkey: KEY }));
-    expect(sentenceOf(html)).toBe("Synced, enrolled, waiting to produce");
-    expect(rowOf(html, "validator-word")).toContain("Enrolled, waiting to produce");
-    expect(rowOf(html, "producing-blocks")).toContain("Not seen producing in the last 100 blocks");
+    expect(sentenceOf(html)).toBe("Synced · Production status unavailable");
+    expect(rowOf(html, "validator-word")).toContain("Enrolled");
+    expect(rowOf(html, "producing-blocks")).toContain("No block seen from this node");
   });
 
   it("Producing blocks only when enrolled and the key is in the sample", () => {
     memberChainSlice.set({ enroll: { status: enroll("enrolled"), at: 1 } });
-    const html = renderStatus(stub, at({ producers: { head: 1_000, window: 100, proposers: [KEY] }, validatorPubkey: KEY }));
+    const html = renderStatus(stub, at({ height: 1_000, miningArmed: true, producers: { head: 1_000, window: 100, proposers: [KEY] }, validatorPubkey: KEY }));
     expect(sentenceOf(html)).toBe("Synced, producing blocks");
-    expect(rowOf(html, "producing-blocks")).toContain("Producing blocks");
+    expect(rowOf(html, "producing-blocks")).toContain("Block seen from this node");
+  });
+
+  it("shows a pause even if the last 100 blocks include an earlier proposal", () => {
+    memberChainSlice.set({ enroll: { status: enroll("enrolled", "This node produces and earns."), at: 1 } });
+    const s = at({ height: 1000, miningArmed: false, miningHold: "Retry in ten minutes.", producers: { head: 1000, window: 100, proposers: [KEY] } });
+    const html = renderStatus(stub, s);
+    expect(sentenceOf(html)).toBe("Synced · Production paused");
+    expect(rowOf(html, "mining-hold")).toContain("Retry in ten minutes.");
+    expect(rowOf(html, "producing-blocks")).toContain("through block 1,000");
+    expect(html).not.toMatch(/waiting to produce|produces and earns/i);
+    expect(sentenceOf(renderStatus(stub, { ...s, miningHold: null }))).toBe("Synced · Following the network");
+  });
+
+  it("shows the live sync gap during startup without treating a cached sample as production", () => {
+    memberChainSlice.set({ enroll: { status: enroll("enrolled"), at: 1 } });
+    const s = at({ height: 1000, node: "syncing", miningArmed: true, producers: { head: 1000, window: 100, proposers: [KEY] } });
+    const html = renderStatus(stub, s, { publicHead: 1055 });
+    expect(sentenceOf(html)).toBe("Syncing · 55 blocks behind · Production requested");
+    expect(rowOf(html, "production-mode")).toContain("Enabled · catching up");
+    expect(sentenceOf(renderStatus(stub, { ...s, node: "off", height: 0 }))).toBe("Off");
+    expect(sentenceOf(renderStatus(stub, { ...s, node: "synced" }, { publicHead: 1001 }))).toBe("Synced · Production enabled");
   });
 
   it("the r1007 'validating' word alone never says producing or enrolled", () => {

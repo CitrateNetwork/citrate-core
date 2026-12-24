@@ -64,6 +64,32 @@ describe("WP-H2: every groups and cluster tool is offered, annotated and classif
 });
 
 describe("group_join_propose", () => {
+  it("expands a compact invitation for the same approved native request, without exposing it to the model", async () => {
+    const { compactInvite } = await import("../bridge/inviteEncoding");
+    const full = `citrate://invite?g=${"ab".repeat(32)}&t=${"A".repeat(43)}&k=03${"bc".repeat(32)}&e=2000000000&n=4c6162&x=${"de".repeat(32)}`;
+    const link = compactInvite(full);
+    expect(link).not.toBe(full);
+    for (const decision of ["approved", "declined"]) {
+      const d = deps({ decision });
+      const out = await run("group_join_propose", { link }, d);
+      expect(d.invites.preview).toHaveBeenCalledExactlyOnceWith(full);
+      expect(d.ask).toHaveBeenCalledOnce();
+      if (decision === "approved") expect(d.invites.request).toHaveBeenCalledExactlyOnceWith(full);
+      else expect(d.invites.request).not.toHaveBeenCalled();
+      expect(out.result).not.toContain("citrate://invite");
+      expect(out.result).not.toContain("A".repeat(43));
+    }
+  });
+
+  it("rejects an incomplete compact link without a prompt or request", async () => {
+    const d = deps();
+    const out = await run("group_join_propose", { link: "citrate://invite?c=sensitive" }, d);
+    expect(d.invites.preview).not.toHaveBeenCalled();
+    expect(d.ask).not.toHaveBeenCalled();
+    expect(d.invites.request).not.toHaveBeenCalled();
+    expect(out.result).not.toContain("sensitive");
+  });
+
   it("a link core can't read is 'We couldn't find that invite', with no card and no request", async () => {
     const d = deps();
     d.invites.preview.mockRejectedValueOnce(new Error("that is not a Citrate invite link"));

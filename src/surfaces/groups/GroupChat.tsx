@@ -25,8 +25,9 @@
 // The relay only ever sees ciphertext; roles are checked by every member.
 // =====================================================================
 import { flag } from "../../shell/flags";
+import { OrchardGroupMenu } from "../../components/OrchardGroupMenu";
 import { OrchardRail } from "../../components/OrchardRail";
-import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from "react";
+import { Fragment, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import type { SurfaceProps } from "../shared";
 import { bridge } from "../../bridge";
 import { Markdown } from "../../components/Markdown";
@@ -39,14 +40,15 @@ import { ingestControlMessages } from "./commsLinkMessages";
 import { ingestDeviceLinkMessages, isDeviceLinkMessage } from "../../fleet/deviceLinkShare";
 import { HaveAnInvite } from "../HaveAnInvite";
 import { RelayStatusChip } from "../RelayStatusChip";
-import { groupsSlice, groupHistoryOpen, refreshGroups, selectGroup, reloadMessages, sendMessageTo, groupLabel, mySendAddress, plainText } from "../../shell/slices/groups";
+import { groupsSlice, groupHistoryOpen, refreshGroups, selectGroup, sendMessageTo, groupLabel, mySendAddress, plainText } from "../../shell/slices/groups";
+import { useGroupPoll } from "./useGroupPoll";
 import { encodeReply, lastLine, messageRef, roleOf, threadModel, type ThreadItem } from "./groupEnvelope";
 import { itemKey, olderFloor, oldestFirst, pageFrom } from "./groupThreadView";
 import { JumpToLatest, newMessagesLabel, useStickToBottom } from "../../components/chatLayoutFollow";
 import { answerInGroup, isOwnAnswer, mentionsHermes, NOT_READ, ownAnswers, rememberOwnAnswer, type GroupContext, type SendDecision, type SendPreview } from "./groupHermes";
 import { GroupSendCard } from "./GroupSendCard";
 import { scanForDisclosure } from "../../privacy/disclosureScan";
-import { myRoleIn, presenceOf, roleWord } from "./memberRoles";
+import { canInvite, myRoleIn, presenceOf, roleWord } from "./memberRoles";
 import { liveRoundsFor, roundsLine, RoundDraftCard, RoundEventCard, ROUNDS_NOT_LIVE, useRoundsToday, type RoundsToday } from "./RoundCards";
 import { flJoinAvailable, JOIN_NEXT_UPDATE } from "../../fl/joinAvailability";
 import { groupAlerts, type GroupAlert } from "./groupAlerts";
@@ -93,7 +95,7 @@ export const HERMES_DISCLOSURE = "@Hermes runs on your device. You see its answe
 type HermesRun =
   | { kind: "idle" }
   | { kind: "running"; groupId: string }
-  | { kind: "review"; groupId: string; preview: SendPreview; decide: (d: SendDecision) => void }
+  | { kind: "review"; groupId: string; privateAudience: string | null; preview: SendPreview; decide: (d: SendDecision) => void }
   | { kind: "failed"; groupId: string; reason: string };
 
 export interface GroupChatProps extends SurfaceProps {
@@ -114,7 +116,7 @@ function GroupChatBoard({ store, s, view = "groups", rounds }: GroupChatProps & 
   const [query, setQuery] = useState("");
   const [sheet, setSheet] = useState<"" | "create" | "join" | "share">("");
   // L4-WP20: files dropped on the thread, and why a drop was not taken.
-  const [preset, setPreset] = useState<SharePreset[]>([]);
+  const [share, setShare] = useState<{ groupId: string; files: SharePreset[] } | null>(null);
   const [dropNote, setDropNote] = useState<string | null>(null);
   const threadRef = useRef<HTMLElement>(null);
   // Plaintext drafts stay in this board's memory, separate for each group and
@@ -174,7 +176,7 @@ function GroupChatBoard({ store, s, view = "groups", rounds }: GroupChatProps & 
   // the reader's place and "Jump to latest" are the shared chat follow (chatLayoutFollow.tsx).
   const [floor, setFloor] = useState<{ gid: string; key: string } | null>(null);
   const [announce, setAnnounce] = useState("");
-  const lastNewest = useRef<{ gid: string | null; ref: string | null; ts: number } | null>(null);
+  const lastNewest = useRef<{ gid: string | null; key: string | null; ts: number } | null>(null);
   // L4-WP10: the message waiting for a free pin (the list is full), the roster last seen per group,
   // and the one pending re-broadcast.
   const [replacing, setReplacing] = useState<string | null>(null);
@@ -183,22 +185,42 @@ function GroupChatBoard({ store, s, view = "groups", rounds }: GroupChatProps & 
 
   const viewer = s.signedIn ? s.authSub : null;
   const selected = st.groups.find((g) => g.id === st.selectedId) ?? null;
+  const messages = useMemo(
+    () => st.messages.filter(m => m.groupId === st.selectedId),
+    [st.messages, st.selectedId],
+  );
   const groupPicture = selected && view === "groups" ? pictureKey(viewer, ["group", selected.id]) : null;
   const myWallet = typeof store.identity === "function" ? store.identity().wallet : "";
   const me = (s.commsAddr || myWallet || s.walletAddr || "").toLowerCase();
   const navRole = selected ? s.myGroups.find((g) => g.id === selected.id)?.myRole : null;
-  const myRole = selected ? myRoleIn(navRole, st.roster, selected.owner, me) : null;
+  // The navigator can lag a live promotion or demotion.
+  const myRole = selected
+    ? st.roster.length ? myRoleIn(null, st.roster, "", me) : myRoleIn(navRole, [], selected.owner, me)
+    : null;
   const readOnly = myRole === "guest";
+  // Quiet replies change how a clean answer is shown, never who can post.
+  // A change of account, group or audience ends the preference synchronously.
+  const audienceKey = JSON.stringify([viewer, selected?.id, me, myRole,
+    st.roster.map(r => [r.address.toLowerCase(), r.role]).sort()]);
+  const [quietFor, setQuietFor] = useState<string | null>(null);
+  const quiet = flag("ORCHARD_UI") && !readOnly && !!selected && quietFor === audienceKey;
+  const localReply = hermes.kind === "review" && !!hermes.privateAudience && hermes.privateAudience === audienceKey;
+  useLayoutEffect(() => {
+    if (quietFor && !quiet) setQuietFor(null);
+    // A private draft must neither migrate to a changed audience nor keep
+    // the next group's questions waiting, including during late inference.
+    if (hermes.kind === "review" && hermes.privateAudience && !localReply) hermes.decide({ post: false });
+  }, [quietFor, quiet, localReply, hermes]);
   const myRoleNow = useRef(myRole);
   myRoleNow.current = myRole;
   const takeDrop = (files: SharePreset[]) => {
-    if (!files.length || !selected) return;
+    if (!files.length || !selected || !current() || groupsSlice.get().selectedId !== selected.id) return;
     if (readOnly) {
       setDropNote("Read-only members cannot share files in this group.");
       return;
     }
     setDropNote(null);
-    setPreset(files);
+    setShare({ groupId: selected.id, files });
     setSheet("share");
   };
 
@@ -218,7 +240,7 @@ function GroupChatBoard({ store, s, view = "groups", rounds }: GroupChatProps & 
       try {
         const { getCurrentWebview } = await import("@tauri-apps/api/webview");
         const u = await getCurrentWebview().onDragDropEvent((event) => {
-          if (event.payload.type !== "drop") return;
+          if (cancelled || event.payload.type !== "drop") return;
           // The event is window wide: only a drop over the thread opens this group's sheet.
           const el = threadRef.current;
           const at = event.payload.position;
@@ -249,25 +271,24 @@ function GroupChatBoard({ store, s, view = "groups", rounds }: GroupChatProps & 
 
   // Open on a group: the selected one, else the first you are in.
   useEffect(() => {
-    if (!st.selectedId && st.groups.length > 0) void selectGroup(st.groups[0].id);
-  }, [st.selectedId, st.groups.length]);
+    // Creation selects its own result. Auto-selecting the first row while its
+    // list refresh commits would cancel the transition to Members.
+    if (!st.creating && !st.selectedId && st.groups.length > 0) void selectGroup(st.groups[0].id);
+  }, [st.creating, st.selectedId, st.groups.length]);
 
-  // While a group is open, drain its mailbox so other members' messages arrive. An unreachable relay
-  // is an honest no-op, never a fabricated message.
-  useEffect(() => {
-    if (!selected) return;
-    const id = selected.id;
-    const t = setInterval(() => void reloadMessages(id), 4000);
-    return () => clearInterval(t);
-  }, [selected?.id]);
+  useGroupPoll(store, selected?.id);
 
-  // Presence and the peer count come from the group's cluster. A failed read is "—" with its reason.
-  useEffect(() => {
-    if (!selected) return;
+  // Clear previous-audience context before paint. A pending drop must never
+  // turn into a share sheet addressed to the next group.
+  useLayoutEffect(() => {
+    setDropNote(null);
+    setShare(null);
+    setSheet(value => value === "share" ? "" : value);
     let on = true;
     setDevices(null);
     setCluster(null);
     setDevicesWhy("Reading the group's cluster.");
+    if (!selected) return;
     bridge.cluster
       .devices(selected.id)
       .then((d) => on && setDevices(d))
@@ -285,7 +306,7 @@ function GroupChatBoard({ store, s, view = "groups", rounds }: GroupChatProps & 
 
   // Verified faces for the addresses on screen; the short address otherwise.
   useEffect(() => {
-    const addrs = Array.from(new Set([...st.roster.map((r) => r.address), ...st.messages.map((m) => m.sender)])).filter(Boolean);
+    const addrs = Array.from(new Set([...st.roster.map((r) => r.address), ...messages.map((m) => m.sender)])).filter(Boolean);
     if (!addrs.length) return;
     let on = true;
     bridge.social
@@ -302,26 +323,32 @@ function GroupChatBoard({ store, s, view = "groups", rounds }: GroupChatProps & 
     return () => {
       on = false;
     };
-  }, [st.roster, st.messages.length]);
+  }, [st.roster, messages.length]);
 
   // Control messages: group identity links (L4-WP08, ingested first so a binding from a linked
   // group identity finds its link), verified social bindings (D1) and DeviceLink shares (HUP-S8.1).
   // Never shown.
   useEffect(() => {
-    void ingestControlMessages(st.messages, {
+    void ingestControlMessages(messages, {
       ingestLink: (sender, payload) => bridge.conversations.commsLinkIngest(sender, payload),
       ingestUnlink: (sender, payload) => bridge.conversations.commsUnlinkIngest(sender, payload),
       ingestBinding: (sender, payload) => bridge.social.ingestBinding(sender, payload as ExportedBinding),
     });
-    const shares = st.messages.filter((m) => isDeviceLinkMessage(m.body));
+    const shares = messages.filter((m) => isDeviceLinkMessage(m.body));
     if (shares.length) void ingestDeviceLinkMessages(shares, (sender, body) => bridge.cluster.deviceLinksIngest(sender, body));
-  }, [st.messages]);
+  }, [messages]);
+
+  const alertRoles = useMemo(() => {
+    const roles = Object.fromEntries(s.myGroups.map(g => [g.id, g.myRole]));
+    if (selected) roles[selected.id] = myRole;
+    return roles;
+  }, [s.myGroups, selected?.id, myRole]);
 
   // Alerts: waiting invite requests for the groups you manage (the relay's claims inbox).
   useEffect(() => {
     if (view !== "alerts") return;
     let on = true;
-    const managed = s.myGroups.filter((g) => g.iManage);
+    const managed = st.groups.filter(g => canInvite(alertRoles[g.id]));
     void Promise.all(
       managed.map((g) =>
         bridge.invites
@@ -333,15 +360,15 @@ function GroupChatBoard({ store, s, view = "groups", rounds }: GroupChatProps & 
     return () => {
       on = false;
     };
-  }, [view, s.myGroups]);
+  }, [view, st.groups, alertRoles]);
 
   // L4-WP07: names and nicknames (groupNames.ts): roster, then control messages, then handle, then
   // the short address.
-  const assertions = useMemo(() => nameAssertions(st.messages, st.roster), [st.messages, st.roster]);
+  const assertions = useMemo(() => nameAssertions(messages, st.roster), [messages, st.roster]);
   const displayOf = (a: string) => displayNameOf(a, { roster: st.roster, assertions, faces, me });
   const nameOf = (a: string): string => displayOf(a).primary;
-  const thread = useMemo(() => threadModel(st.messages), [st.messages]);
-  const pins = useMemo(() => applyPins(st.messages, st.roster), [st.messages, st.roster]);
+  const thread = useMemo(() => threadModel(messages), [messages]);
+  const pins = useMemo(() => applyPins(messages, st.roster), [messages, st.roster]);
   const iPin = canPin(myRole);
   const pinnerOf = (a: string) => {
     const r = roleOf(st.roster, a);
@@ -361,12 +388,12 @@ function GroupChatBoard({ store, s, view = "groups", rounds }: GroupChatProps & 
     rosterSeen.current = { gid, addrs };
     if (!prev || prev.gid !== gid) return;
     if (![...addrs].some((a) => !prev.addrs.has(a)) || !canPin(myRoleNow.current) || rebroadcast.current) return;
-    const before = new Set((groupsSlice.get().history[gid] ?? st.messages).map((m) => m.id));
+    const before = new Set((groupsSlice.get().history[gid] ?? messages).filter(m => m.groupId === gid).map(m => m.id));
     const timer = setTimeout(() => {
       rebroadcast.current = null;
       const g = groupsSlice.get();
       if (g.selectedId !== gid || !canPin(myRoleNow.current)) return;
-      const history = g.history[gid] ?? g.messages;
+      const history = (g.history[gid] ?? g.messages).filter(m => m.groupId === gid);
       const now = applyPins(history, g.roster);
       if (now.pins.length === 0) return;
       const meanwhile = applyPins(history.filter((m) => !before.has(m.id)), g.roster);
@@ -458,31 +485,31 @@ function GroupChatBoard({ store, s, view = "groups", rounds }: GroupChatProps & 
   useLayoutEffect(() => {
     const newest = all[all.length - 1] ?? null;
     const last = lastNewest.current;
-    lastNewest.current = { gid, ref: newest?.ref ?? null, ts: newest?.ts ?? 0 };
+    const key = newest && itemKey(newest);
+    lastNewest.current = { gid, key, ts: newest?.ts ?? 0 };
     if (!last || last.gid !== gid) {
       setAnnounce("");
       return;
     }
-    // A ref names sender and text, so the same words posted twice share one: the time tells them apart.
-    if (!newest || (newest.ref === last.ref && newest.ts === last.ts)) return;
+    if (!newest || key === last.key) return;
     let at = -1;
-    if (last.ref !== null) for (let i = all.length - 1; i >= 0 && at < 0; i--) if (all[i].ref === last.ref && all[i].ts === last.ts) at = i;
-    const fresh = at >= 0 ? all.slice(at + 1) : last.ref === null ? all : all.filter((t) => t.ts > last.ts);
+    if (last.key !== null) at = all.findIndex(t => itemKey(t) === last.key);
+    const fresh = at >= 0 ? all.slice(at + 1) : last.key === null ? all : all.filter((t) => t.ts > last.ts);
     // Several items at once into an empty thread is its history loading, not news.
-    if (last.ref === null && fresh.length > 1) return;
+    if (last.key === null && fresh.length > 1) return;
     const others = fresh.filter((t) => senderOf(t).toLowerCase() !== me);
     const latest = others[others.length - 1];
     setAnnounce(!latest ? "" : others.length > 1 ? newMessagesLabel(others.length) : `New message from ${latest.kind === "hermes" ? "Hermes" : nameOf(latest.sender)}`);
   }, [all, gid]);
 
-  const gName = selected ? groupLabel(st, selected) : "";
+  const gName = selected ? groupLabel(st, selected, viewer) : "";
   const kindLabel = selected ? KINDS.find((k) => k.id === selected.kind)?.label ?? selected.kind : "";
-  const shownGroups = st.groups.filter((g) => !query.trim() || groupLabel(st, g).toLowerCase().includes(query.trim().toLowerCase()));
+  const shownGroups = st.groups.filter((g) => !query.trim() || groupLabel(st, g, viewer).toLowerCase().includes(query.trim().toLowerCase()));
   const onlineCount = devices ? st.roster.filter((r) => presenceOf(r.address, devices, "").seen === "online").length : null;
   const live = selected ? liveRoundsFor(selected.id) : [];
   const drafts = thread.filter((t): t is Extract<ThreadItem, { kind: "hermes" }> => t.kind === "hermes" && !!t.draft);
 
-  const postDraft = async (key: string, groupId: string, body: string, to?: string) => {
+  const postDraft = async (key: string, groupId: string, body: string, to?: ThreadItem) => {
     const pending = pendingDrafts.current;
     if (pending.has(key) || groupsSlice.get().sending) return false;
     pending.add(key);
@@ -493,8 +520,8 @@ function GroupChatBoard({ store, s, view = "groups", rounds }: GroupChatProps & 
         canPost: current,
         onConfirmed: () => {
           if (!current()) return;
-          clearSentDraft(key, to);
-          if (to !== undefined) setOpen(o => ({ ...o, [to]: true }));
+          clearSentDraft(key, to && itemKey(to));
+          if (to !== undefined) setOpen(o => ({ ...o, [to.ref]: true }));
         },
       });
       return current();
@@ -514,13 +541,16 @@ function GroupChatBoard({ store, s, view = "groups", rounds }: GroupChatProps & 
     // switch groups while the send and the model run, and the answer must stay in this group.
     const groupId = selected.id;
     const at = {
-      groupName: gName,
+      groupName: groupLabel(st, selected),
       roster: st.roster,
       cluster: cluster ? { online: cluster.online, total: cluster.total } : null,
       rounds: roundsLine(rounds),
     };
     // Your own message always returns the thread to the newest message.
     stick.jump();
+    // A new question replaces only an unshared quiet answer. Never dismiss
+    // a review, an edited answer, a sensitive result or a training proposal.
+    if (quiet && localReply && mentionsHermes(text)) hermes.decide({ post: false });
     if (!await postDraft(mainKey, groupId, text) || !current() || !mentionsHermes(text)) return;
     if (hermesBusy.current) {
       setBusyNote("Hermes is still on your last question, so it did not answer this one. Ask again once that answer is posted or dismissed.");
@@ -553,6 +583,7 @@ function GroupChatBoard({ store, s, view = "groups", rounds }: GroupChatProps & 
           pendingReview.current = resolve;
           setHermes({
             kind: "review",
+            privateAudience: quiet && preview.scan.passed && !preview.draft && preview.recipients !== null ? audienceKey : null,
             groupId,
             preview,
             decide: (d) => {
@@ -590,11 +621,11 @@ function GroupChatBoard({ store, s, view = "groups", rounds }: GroupChatProps & 
     else setHermes({ kind: "failed", groupId, reason: `Hermes answered, but the answer was not sent to the group (${out.reason}).` });
   };
 
-  const sendReply = async (to: string) => {
-    if (!selected || readOnly || groupsSlice.get().sending || replyTo !== to) return;
+  const sendReply = async (item: ThreadItem) => {
+    if (!selected || readOnly || groupsSlice.get().sending || replyTo !== itemKey(item)) return;
     const text = plainText(replyText).trim();
     if (!text) return;
-    await postDraft(replyKey, selected.id, encodeReply(to, text), to);
+    await postDraft(replyKey, selected.id, encodeReply(item.ref, text), item);
   };
 
   const openAlert = (a: GroupAlert) => {
@@ -605,9 +636,9 @@ function GroupChatBoard({ store, s, view = "groups", rounds }: GroupChatProps & 
   const alerts =
     view === "alerts"
       ? groupAlerts({
-          groups: st.groups.map((g) => ({ id: g.id, name: groupLabel(st, g) })),
+          groups: st.groups.map((g) => ({ id: g.id, name: groupLabel(st, g, viewer) })),
           history: st.history,
-          roles: Object.fromEntries(s.myGroups.map((g) => [g.id, g.myRole])),
+          roles: alertRoles,
           requests,
           me,
           ownAnswers: own,
@@ -633,6 +664,8 @@ function GroupChatBoard({ store, s, view = "groups", rounds }: GroupChatProps & 
   const pinnedRefs = new Set(pins.pins.map((p) => p.ref));
   const renderReplies = (item: ThreadItem) => {
     const n = item.replies.length;
+    const key = itemKey(item);
+    // Replies share a group-scoped content reference. Editors stay per delivery.
     const shown = open[item.ref];
     return (
       <>
@@ -644,7 +677,7 @@ function GroupChatBoard({ store, s, view = "groups", rounds }: GroupChatProps & 
           )}
           {!readOnly && (
             <span className="grp-actions">
-              <button className="grp-act" title="Reply" onClick={() => setDrafts(prev => ({ ...prev, replyTo: prev.replyTo === item.ref ? null : item.ref }))}>
+              <button className="grp-act" title="Reply" onClick={() => setDrafts(prev => ({ ...prev, replyTo: prev.replyTo === key ? null : key }))}>
                 <ReplyIcon />
                 <span className="sr-only">Reply</span>
               </button>
@@ -660,17 +693,17 @@ function GroupChatBoard({ store, s, view = "groups", rounds }: GroupChatProps & 
         {shown && n > 0 && (
           <div className="grp-replies" role="list" aria-label="Replies">
             {item.replies.map((r) => (
-              <span key={r.ref} role="listitem" style={{ fontSize: 12.5 }}>
+              <span key={r.deliveryId} role="listitem" style={{ fontSize: 12.5 }}>
                 <b style={{ fontWeight: 500 }}>{nameOf(r.sender)}</b> {r.text}
               </span>
             ))}
           </div>
         )}
-        {replyTo === item.ref && (
+        {replyTo === key && (
           <span className="grp-inline" style={{ marginTop: 4 }}>
             <label className="sr-only" htmlFor={"reply-" + item.ref}>Reply in thread</label>
-            <input id={"reply-" + item.ref} className="input" style={{ flex: 1, minWidth: 180 }} placeholder="Reply in thread" value={replyText} onChange={(e) => editDraft(replyKey, e.target.value)} onKeyDown={(e) => e.key === "Enter" && !e.nativeEvent.isComposing && void sendReply(item.ref)} />
-            <button className="btn btn-sm btn-primary" disabled={st.sending || locked.has(replyKey) || !replyText.trim()} onClick={() => void sendReply(item.ref)}>Send reply</button>
+            <input id={"reply-" + item.ref} className="input" style={{ flex: 1, minWidth: 180 }} placeholder="Reply in thread" value={replyText} onChange={(e) => editDraft(replyKey, e.target.value)} onKeyDown={(e) => e.key === "Enter" && !e.nativeEvent.isComposing && void sendReply(item)} />
+            <button className="btn btn-sm btn-primary" disabled={st.sending || locked.has(replyKey) || !replyText.trim()} onClick={() => void sendReply(item)}>Send reply</button>
           </span>
         )}
       </>
@@ -684,7 +717,7 @@ function GroupChatBoard({ store, s, view = "groups", rounds }: GroupChatProps & 
       // claims to be a Hermes answer, attributed to the member whose device sent it.
       const verified = asker === "You" && isOwnAnswer(own, item);
       return (
-        <article key={item.ref} className="grp-msg" aria-label={verified ? "Hermes reply in group" : "Message posted as a Hermes answer, not verified"} data-testid="group-hermes-reply" data-verified={verified ? "yes" : "no"}>
+        <article className="grp-msg" aria-label={verified ? "Hermes reply in group" : "Message posted as a Hermes answer, not verified"} data-testid="group-hermes-reply" data-verified={verified ? "yes" : "no"}>
           <span className="grp-avatar grp-avatar-agent" aria-hidden="true">
             {flag("ORCHARD_UI") && verified ? <OrchardPicture scope={pictureKey(viewer, ["agent", "hermes"])} size={26}>
               <img src="/orchard/fruit/lemon.svg" alt="" width={26} height={26} />
@@ -717,7 +750,7 @@ function GroupChatBoard({ store, s, view = "groups", rounds }: GroupChatProps & 
                 onReview={() => {
                   const d = item.draft!;
                   const gid = selected!.id;
-                  void handOffDraft(d, gid, gName).then((handed) => {
+                  void handOffDraft(d, gid, groupLabel(st, selected!)).then((handed) => {
                     if (!handed) store.toast("Open a round could not take the draft in this build; enter its values there.");
                     store.go("groups/rounds/open");
                   });
@@ -733,7 +766,7 @@ function GroupChatBoard({ store, s, view = "groups", rounds }: GroupChatProps & 
     const isAgent = role === "agent";
     const portrait = role && !isAgent && selected ? pictureKey(viewer, ["member", selected.id, item.sender]) : null;
     return (
-      <div key={item.ref} className="grp-msg" data-testid="group-message">
+      <div className="grp-msg" data-testid="group-message">
         <span className={"grp-avatar" + (isAgent ? " grp-avatar-agent" : "")} aria-hidden="true">
           <OrchardPicture scope={portrait} size={26}>{initials(nameOf(item.sender).replace(/^@/, ""))}</OrchardPicture>
         </span>
@@ -756,7 +789,7 @@ function GroupChatBoard({ store, s, view = "groups", rounds }: GroupChatProps & 
 
   return (
     <div className="grp-page grp-cols-3" data-board="group-chat" data-state={state}>
-      <OrchardRail as="aside" label="Your groups" edge="left" className="grp-col grp-list-col" aria-label="Your groups">
+      <OrchardGroupMenu>
         <span className="grp-inline">
           <button className="btn btn-primary btn-sm" onClick={() => setSheet("create")}>Create a group</button>
           <button className="btn btn-sm" onClick={() => setSheet("join")}>Join with an invite</button>
@@ -764,7 +797,7 @@ function GroupChatBoard({ store, s, view = "groups", rounds }: GroupChatProps & 
         <RelayStatusChip />
         <label className="sr-only" htmlFor="grp-search">Search groups</label>
         <input id="grp-search" className="input" placeholder="Search groups" value={query} onChange={(e) => setQuery(e.target.value)} />
-        <HaveAnInvite store={store} s={s} memberOf={st.groups.map((g) => g.id)} pasteField={false} />
+        <HaveAnInvite store={store} s={s} memberOf={st.groups.map((g) => g.id)} pasteField={false} joinSheetOpen={sheet === "join"} />
         {selected && groupPicture && (
           <details key={groupPicture} style={{ fontSize: 12, color: "var(--tx-2)", overflowWrap: "anywhere" }}>
             <summary style={{ cursor: "pointer" }}>Pictures for {gName}</summary>
@@ -774,9 +807,9 @@ function GroupChatBoard({ store, s, view = "groups", rounds }: GroupChatProps & 
         )}
         <nav aria-label="Groups">
           {shownGroups.map((g) => {
-            const name = groupLabel(st, g);
+            const name = groupLabel(st, g, viewer);
             const cur = g.id === st.selectedId && view === "groups";
-            const last = lastLine(st.history[g.id] ?? []);
+            const last = lastLine(st.history[g.id]?.filter(m => m.groupId === g.id) ?? []);
             return (
               <button
                 key={g.id}
@@ -801,7 +834,7 @@ function GroupChatBoard({ store, s, view = "groups", rounds }: GroupChatProps & 
         {noGroups && <p className="grp-note">Groups you create or join show here. Reach stays in your groups.</p>}
         {st.error && <div role="alert" className="grp-alert">{st.error}</div>}
         {st.historyNote && <p className="grp-note" data-testid="group-history-note">{st.historyNote}</p>}
-      </OrchardRail>
+      </OrchardGroupMenu>
 
       {view === "alerts" ? (
         <main className="grp-col" aria-labelledby="alerts-h">
@@ -855,6 +888,8 @@ function GroupChatBoard({ store, s, view = "groups", rounds }: GroupChatProps & 
             }}
           >
             <div className="grp-thread-head">
+              {flag("ORCHARD_UI") && s.sidebarCollapsed &&
+                <button type="button" className="btn btn-sm" onClick={() => store.toggleSidebar()}>Show groups</button>}
               <h1 id="thread-h" className="grp-h1" style={{ fontSize: 20 }}>{gName}</h1>
               <span className="fl-chip">{kindLabel}</span>
               <span className="fl-chip" title={EPOCH_UNKNOWN} data-testid="group-epoch">
@@ -889,11 +924,13 @@ function GroupChatBoard({ store, s, view = "groups", rounds }: GroupChatProps & 
                   Nothing here yet. Messages reach every member of this group, and nobody outside it.
                 </p>
               ) : (
-                page.items.map((item) => (
-                  <MessageBoundary key={item.ref} raw={item.text}>
-                    <Deferred render={() => renderItem(item)} />
-                  </MessageBoundary>
-                ))
+                <Fragment key={selected.id}>
+                  {page.items.map((item) => (
+                    <MessageBoundary key={itemKey(item)} raw={item.text}>
+                      <Deferred render={() => renderItem(item)} />
+                    </MessageBoundary>
+                  ))}
+                </Fragment>
               )}
             </div>
             <JumpToLatest show={!stick.pinned} unseen={stick.unseen} onJump={stick.jump} testId="group-jump-latest" />
@@ -903,7 +940,16 @@ function GroupChatBoard({ store, s, view = "groups", rounds }: GroupChatProps & 
               <div className="grp-thread-status">
                 {hermes.kind === "running" && hermes.groupId === selected.id && <div role="status" className="grp-typing">Hermes is answering on your device.</div>}
                 {busyNote && hermes.kind !== "failed" && <div role="status" className="grp-faint">{busyNote}</div>}
-                {hermes.kind === "review" && hermes.groupId === selected.id && <GroupSendCard preview={hermes.preview} onDecide={hermes.decide} />}
+                {hermes.kind === "review" && hermes.groupId === selected.id && (
+                  quiet && localReply ? <section className="orchard-local-reply" aria-label="Private Hermes reply">
+                    <strong>Hermes · Only you can see this reply</strong>
+                    <p>{hermes.preview.text}</p>
+                    <span className="grp-inline">
+                      <button className="btn btn-sm" onClick={() => setHermes({ ...hermes, privateAudience: null })}>Review to share</button>
+                      <button className="btn btn-ghost btn-sm" onClick={() => hermes.decide({ post: false })}>Dismiss</button>
+                    </span>
+                  </section> : <GroupSendCard preview={hermes.preview} onDecide={hermes.decide} />
+                )}
                 {hermes.kind === "failed" && hermes.groupId === selected.id && (
                   <div role="alert" className="grp-alert">
                     {hermes.reason}{" "}
@@ -914,7 +960,7 @@ function GroupChatBoard({ store, s, view = "groups", rounds }: GroupChatProps & 
             ) : null}
             <div className="grp-composer">
               <div className="grp-inline" style={{ flexWrap: "nowrap", alignItems: "flex-end" }}>
-                <button className="btn btn-ghost btn-sm" aria-label="Share a file" title="Share a file" disabled={readOnly} onClick={() => setSheet("share")}>File</button>
+                <button className="btn btn-ghost btn-sm" aria-label="Share a file" title="Share a file" disabled={readOnly} onClick={() => { setShare({ groupId: selected.id, files: [] }); setSheet("share"); }}>File</button>
                 <label className="sr-only" htmlFor="grp-msg">Message {gName}</label>
                 <textarea
                   id="grp-msg"
@@ -946,7 +992,13 @@ function GroupChatBoard({ store, s, view = "groups", rounds }: GroupChatProps & 
                 </button>
                 <button className="btn btn-primary btn-sm" disabled={readOnly || st.sending || locked.has(mainKey) || !draft.trim()} onClick={() => void send()}>Send</button>
               </div>
-              <span className="grp-faint">{HERMES_DISCLOSURE}</span>
+              {flag("ORCHARD_UI") && !readOnly && <label className="orchard-reply-preference">
+                <input type="checkbox" checked={quiet} onChange={e => setQuietFor(e.currentTarget.checked ? audienceKey : null)} />
+                Keep Hermes replies private while I’m in this group
+              </label>}
+              <span className="grp-faint">{quiet
+                ? "Your questions go to the group. Your next @Hermes question replaces the private reply. Review before sharing."
+                : HERMES_DISCLOSURE}</span>
             </div>
           </main>
 
@@ -1002,7 +1054,7 @@ function GroupChatBoard({ store, s, view = "groups", rounds }: GroupChatProps & 
                 </button>
               ))}
               {drafts.map((d) => (
-                <span key={d.ref} className="fl-card-2 grp-pad" style={{ fontSize: 12.5 }}>
+                <span key={itemKey(d)} className="fl-card-2 grp-pad" style={{ fontSize: 12.5 }}>
                   {d.draft!.title} <span className="grp-faint">Draft</span>
                 </span>
               ))}
@@ -1017,8 +1069,8 @@ function GroupChatBoard({ store, s, view = "groups", rounds }: GroupChatProps & 
       )}
 
       {sheet === "create" && <CreateGroupSheet store={store} onClose={() => setSheet("")} />}
-      {sheet === "join" && <JoinInviteSheet store={store} memberOf={st.groups.map((g) => g.id)} onClose={() => setSheet("")} />}
-      {sheet === "share" && selected && <ShareFileSheet store={store} groupId={selected.id} preset={preset} onClose={() => { setSheet(""); setPreset([]); }} />}
+      {sheet === "join" && <JoinInviteSheet store={store} viewer={viewer} memberOf={st.groups.map((g) => g.id)} onClose={() => setSheet("")} />}
+      {sheet === "share" && selected && share?.groupId === selected.id && <ShareFileSheet store={store} groupId={selected.id} preset={share.files} onClose={() => { setSheet(""); setShare(null); }} />}
     </div>
   );
 }

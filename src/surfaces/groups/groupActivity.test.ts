@@ -107,3 +107,16 @@ describe("L4-WP20: group activity events", () => {
     expect(events[1].preview).not.toMatch(/[\u0000-\u001f]/);
   });
 });
+
+it("UI-01: only unique deliveries for the requested group reach history and activity", async () => {
+  const append = vi.mocked(bridge.conversations.historyAppend);
+  const good = msg("shared-id", DANA, "@larry local marker", 1);
+  const foreign = { ...good, groupId: "other", body: "@larry foreign marker" };
+  await drain(foreign, ...Array(6).fill(good), { ...good, id: "another-delivery" });
+  await drain(good, foreign);
+  expect(groupsSlice.get().messages.map(m => m.id)).toEqual(["shared-id", "another-delivery"]);
+  expect(append).toHaveBeenCalledTimes(1);
+  expect(append.mock.calls[0][0]).toBe(G);
+  expect(append.mock.calls[0][1].map(m => m.body)).toEqual([good.body, good.body]);
+  expect(events.map(a => [a.groupId, a.preview])).toEqual([[G, good.body]]);
+});
