@@ -39,7 +39,7 @@ describe("tok1bProducer", () => {
   it("does not infer live production from enrollment or incomplete history", () => {
     const notSeen = tok1bProducer(enroll("enrolled"), sample([OTHER]), KEY, null);
     expect(notSeen.word).toBe("Enrolled");
-    expect(notSeen.producing).toMatchObject({ text: "No block seen from this node", known: true });
+    expect(notSeen.producing).toMatchObject({ text: "No block seen from this node", known: true, window: "100 blocks checked through block 1,000" });
     for (const p of [
       tok1bProducer(enroll("enrolled"), null, KEY, null),
       tok1bProducer(enroll("enrolled"), null, KEY, "rpc down"),

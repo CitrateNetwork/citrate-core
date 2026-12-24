@@ -1500,6 +1500,7 @@ pr-2022 src/surfaces/haveAnInvite.test.tsx
 pr-2022 src/surfaces/invitePanel.test.tsx
 
 # PR 2035: Orchard groups, membership, production status, setup and regression tests.
+pr-2035 docs/adr/ADR-2026-12-24-orchard-069-test-renames.md
 pr-2035 src/App.tsx
 pr-2035 src/agent/groupClusterTools.test.ts
 pr-2035 src/agent/groupClusterTools.ts
