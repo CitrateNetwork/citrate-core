@@ -12,6 +12,7 @@
 //   • Inviting someone is done in Groups (one invite flow, D-12): a link they open to ask to join.
 // The whole surface carries a "pending backend · illustrative" flag.
 // =====================================================================
+import { GroveHomeCard } from "../components/GroveHomeCard";
 import { OrchardRail } from "../components/OrchardRail";
 import { SurfaceProps } from "./shared";
 
@@ -34,6 +35,7 @@ export function Community({ store }: SurfaceProps) {
 
       <section className="surface" aria-label="The Grove" style={{ padding: 18, display: "flex", flexDirection: "column", gap: 10 }}>
         <span className="eyebrow">The Grove</span>
+        <GroveHomeCard />
         <p style={{ margin: 0, color: "var(--tx-2)", lineHeight: 1.6 }}>Grow ideas, datasets and skills with your community.</p>
         <div><button type="button" className="btn" onClick={() => void store.openExternal("https://grove.citrate.ai")}>Open The Grove ↗</button></div>
         <span className="mono" style={{ color: "var(--tx-3)", fontSize: 11 }}>grove.citrate.ai</span>

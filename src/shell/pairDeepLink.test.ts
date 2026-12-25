@@ -31,3 +31,12 @@ describe("citrate://pair deep link", () => {
     expect(store.state.inviteLink).toBeNull();
   });
 });
+
+describe("Grove navigation", () => {
+  it("opens Community without preparing a transaction", () => {
+    store.setState({ route: "home", pendingPairLink: null });
+    store.handleDeepLink("citrate://grove");
+    expect(store.state.route).toBe("groups/community");
+    expect(store.state.pendingPairLink).toBeNull();
+  });
+});
