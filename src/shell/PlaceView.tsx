@@ -6,6 +6,7 @@
 // places.ts; the map is docs/nav/FIVE_PLACE_ROUTE_MAP.md. High-control-only tabs and sub-tabs leave the
 // strips when high-control mode is off; their surfaces still open from a direct link.
 import { flag } from "./flags";
+import { Grove } from "../surfaces/Community";
 import { useState, useSyncExternalStore, type ReactNode } from "react";
 import type { Store } from "./store";
 import type { AppState } from "./state";
@@ -127,6 +128,8 @@ export function surfaceFor(route: string, store: Store, s: AppState): ReactNode 
       return <GroupMembers store={store} s={s} />;
     case "groups/alf":
       return <ALF store={store} s={s} />;
+    case "groups/grove":
+      return <Grove store={store} s={s} />;
     case "groups/community":
       return <Community store={store} s={s} />;
     case "node/status":
