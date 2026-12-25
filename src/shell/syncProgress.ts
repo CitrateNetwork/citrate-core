@@ -140,7 +140,7 @@ export function slopePerSec(pts: HeightPoint[]): number | null {
 
 const span = (pts: HeightPoint[]) => (pts.length ? pts[pts.length - 1].t - pts[0].t : 0);
 
-export type SyncProgress =
+type ProgressReading =
   | { kind: "unknown"; missing: "local" | "head" }
   | { kind: "synced"; local: number; head: number }
   | {
@@ -157,6 +157,9 @@ export type SyncProgress =
       /** Seconds to catch up; set only in "catching-up". */
       etaSec: number | null;
     };
+
+/** Offset measured on the tracker clock, before the store publishes its local sample. */
+export type SyncProgress = ProgressReading & { headAgeMs?: number };
 
 /** Whether the local height has not moved for STALL_MS (observed for at least that long). */
 function stalledFor(local: HeightPoint[], now: number): boolean {
@@ -277,8 +280,11 @@ export class SyncTracker {
       this.inFlight = { gen, at: now };
       const land = (head: number | null) => {
         if (this.inFlight?.gen !== gen) return; // timed out or restarted: a stale answer
+        // A sleeping renderer may receive an expired response before its next fold.
+        const received = this.clock();
+        const elapsed = received - this.inFlight.at;
         this.inFlight = null;
-        this.series = observe(this.series, "head", this.clock(), head);
+        this.series = observe(this.series, "head", received, elapsed >= 0 && elapsed < HEAD_READ_TIMEOUT_MS ? head : null);
       };
       let answer: Promise<number | null>;
       try {
@@ -288,7 +294,12 @@ export class SyncTracker {
       }
       Promise.resolve(answer).then(land, () => land(null));
     }
-    return syncProgress(this.series, now, { noPeersForMs: this.noPeersSince == null ? null : now - this.noPeersSince });
+    const progress = syncProgress(this.series, now, { noPeersForMs: this.noPeersSince == null ? null : now - this.noPeersSince });
+    // A held maximum keeps its original timestamp even if a lower head arrived later.
+    const observed = this.series.headMax;
+    return progress.kind !== "unknown" && observed && observed.v === progress.head
+      ? { ...progress, headAgeMs: now - observed.t }
+      : progress;
   }
 }
 

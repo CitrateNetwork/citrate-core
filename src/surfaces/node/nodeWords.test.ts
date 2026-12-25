@@ -268,6 +268,7 @@ describe("Activate validator offer (canOfferActivation, contract §1 Validators)
   });
   it("Sync unknown, Syncing or a supervisor not reporting synced: not offered, and says so", () => {
     expect(activationOffer("Sync unknown · network head unavailable", member()).why).toContain("Activation opens once this node reads Synced");
+    expect(activationOffer("Checking network readings", member()).offer).toBe(false);
     expect(activationOffer("Syncing · 70 blocks behind", member()).offer).toBe(false);
     expect(activationOffer("Synced", member({ node: "syncing" })).offer).toBe(false);
   });
@@ -348,5 +349,23 @@ describe("node crash loop (0.5.7)", () => {
         expect(text).not.toMatch(/\b(SALT|token|tokens|reward|rewards|dogfood)\b/i);
       }
     }
+  });
+});
+
+describe("asynchronous public head observations", () => {
+  const ahead = { ...base, publicHead: 100, localHeight: 122, peerTips: [122, 122, 122, 121] };
+  it("checks an old reading without suggesting a fork or allowing activation", () => {
+    const r = nodeWord({ ...ahead, publicHeadAgeMs: 22_000 });
+    expect(r.word).toBe("Checking network readings");
+    expect(r.tone).toBe("warn");
+    expect(r.why).toContain("22 seconds");
+    expect(r.why).not.toContain("split");
+    expect(nodeWord({ ...ahead, publicHead: 122 }).word).toBe("Synced");
+  });
+  it("retains disagreement on fresh readings and distinguishes the tolerance boundary", () => {
+    expect(nodeWord(ahead).word).toBe(SYNC_SPLIT);
+    expect(nodeWord(ahead).why).not.toContain("network may be split");
+    expect(nodeWord({ ...ahead, publicHead: 117 }).word).toBe("Synced");
+    expect(nodeWord({ ...ahead, publicHead: 116 }).word).toBe(SYNC_SPLIT);
   });
 });

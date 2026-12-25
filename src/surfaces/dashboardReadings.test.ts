@@ -29,3 +29,17 @@ describe("Network dashboard", () => {
     expect(dashboardReadings({ ...sample, syncProgress: { kind: "synced", local: 120, head: 121 } }, 1001).sync).toBe("Synced");
   });
 });
+
+it("does not relabel an older RPC result with the newest local timestamp", async () => {
+  const { SyncTracker } = await import("../shell/syncProgress");
+  let now = 1000;
+  const tracker = new SyncTracker(() => now);
+  tracker.fold(98, async () => 98);
+  await Promise.resolve();
+  now += 22_000;
+  const syncProgress = tracker.fold(120, async () => 120);
+  const state = { ...sample, peers: 4, peerTips: [120,120,120,120], nodeStatusAt: now };
+  expect(dashboardReadings({ ...state, syncProgress }, now)).toMatchObject({ sync: "Checking network readings", healthy: false });
+  await Promise.resolve();
+  expect(dashboardReadings({ ...state, syncProgress: tracker.fold(120, async () => 120) }, now + 1).healthy).toBe(true);
+});
