@@ -7,7 +7,7 @@ pub const REGISTRY: &str = "0x88F738b691eB7e8415872b03BA45eca574b44d1e";
 pub const GENESIS: &str = "0xe369690404ecbcaeeeca7e9706ee0398e25c8d35e49c9752ff3fa94fdcdff82e";
 
 fn check_profile(chain_id: u64, genesis: &str) -> Result<(), String> {
-    if chain_id != 40204 || !genesis.eq_ignore_ascii_case(GENESIS) {
+    if chain_id != crate::rpc::CITRATE_CHAIN_ID || !genesis.eq_ignore_ascii_case(GENESIS) {
         return Err("This Grove deployment belongs to another network. Update the Grove profile before minting.".into());
     }
     Ok(())
@@ -20,7 +20,7 @@ pub async fn grove_home_prepare(app: tauri::AppHandle) -> Result<PqCallReady, St
         let network = profile.ready().map_err(|e| e.to_string())?;
         check_profile(network.chain_id, &network.genesis_hash)?;
         let rpc = super::membership_stark::chain_rpc(profile)?;
-        if rpc.chain_id().map_err(|e| e.to_string())? != 40204
+        if rpc.chain_id().map_err(|e| e.to_string())? != crate::rpc::CITRATE_CHAIN_ID
             || !rpc
                 .genesis_hash()
                 .map_err(|e| e.to_string())?
@@ -69,7 +69,7 @@ pub async fn grove_home_status(app: tauri::AppHandle) -> Result<GroveHomeStatus,
         let network = profile.ready().map_err(|e| e.to_string())?;
         check_profile(network.chain_id, &network.genesis_hash)?;
         let rpc = super::membership_stark::chain_rpc(profile)?;
-        if rpc.chain_id().map_err(|e| e.to_string())? != 40204
+        if rpc.chain_id().map_err(|e| e.to_string())? != crate::rpc::CITRATE_CHAIN_ID
             || !rpc.genesis_hash().map_err(|e| e.to_string())?.eq_ignore_ascii_case(GENESIS) {
             return Err("The Grove network does not match.".to_string());
         }
