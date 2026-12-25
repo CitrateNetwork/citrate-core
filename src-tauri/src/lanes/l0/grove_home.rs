@@ -85,7 +85,7 @@ pub async fn grove_home_status(app: tauri::AppHandle) -> Result<GroveHomeStatus,
             "data": format!("0x{}{}", selector_hex("homeOf(uint256)"), hex::encode(token))
         })).map_err(|e| e.to_string())?;
         if home.len() != 32 { return Err("The Grove registry returned an invalid response.".into()); }
-        let home_id = if home.iter().all(|b| *b == 0) { None } else { Some(format!("0x{}", hex::encode(home))) };
+        let home_id = if home.iter().all(|b| *b == 0) { None } else { Some(format!("0x{}", hex::encode(&home))) };
         let owner = if home_id.is_some() {
             let result = rpc.eth_call(serde_json::json!({
                 "to": REGISTRY,
