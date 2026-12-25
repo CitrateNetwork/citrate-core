@@ -1020,3 +1020,41 @@ fn the_name_commands_carry_a_data_source_line() {
         assert!(head.contains("/// Data source:"), "{name} names its data source (Rule 7)");
     }
 }
+
+#[test]
+fn groups_reuses_supervision_without_renewing_the_bearer() {
+    let (mgr, _dir) = stub_manager("reuse");
+    let mgr = mgr.with_spawn_args(long_lived_args());
+    mgr.start().expect("start");
+    let first = mgr.bearer().expect("bearer");
+    std::thread::scope(|scope| {
+        for _ in 0..4 {
+            scope.spawn(|| mgr.start_inner(true).expect("reuse"));
+        }
+    });
+    assert!(mgr.bearer().as_deref() == Some(&*first));
+    mgr.stop();
+}
+
+#[test]
+fn groups_reports_recovery_without_starting_a_second_child() {
+    assert!(reuse_supervisor(SupervisorState::Starting).is_ok());
+    assert!(reuse_supervisor(SupervisorState::Running).is_ok());
+    for (state, expected) in [
+        (SupervisorState::Backoff { next_retry_ms: 1 }, "reconnecting"),
+        (SupervisorState::Failed, "could not start"),
+        (SupervisorState::Off, "stopped"),
+    ] {
+        let message = reuse_supervisor(state).expect_err("unavailable").to_string();
+        assert!(message.contains(expected));
+        assert!(!message.contains("already running"));
+    }
+}
+
+#[test]
+fn groups_missing_endpoint_does_not_disclose_profile_path() {
+    let endpoint = short_sock("private-profile");
+    let result = connect_with_retry(&endpoint);
+    assert!(matches!(result, Err(CommsError::Unavailable(message))
+        if !message.contains("private-profile") && message.contains("Groups")));
+}
