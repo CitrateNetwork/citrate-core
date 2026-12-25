@@ -39,7 +39,7 @@ pub async fn grove_home_prepare(app: tauri::AppHandle) -> Result<PqCallReady, St
         return Err("Your membership already has a Grove home.".into());
     }
     let selector = &crate::contract_reader::normalize_address(REGISTRY)?;
-    let data = format!("0x{}{}", hex::encode(&sha3_selector()), "00".repeat(32));
+    let data = format!("0x{}{}", hex::encode(sha3_selector()), "00".repeat(32));
     pq_call::pq_call_prepare(app, selector.to_string(), "0".into(), data, None)
         .await
         .map_err(|e| e.to_string())
