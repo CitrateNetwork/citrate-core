@@ -106,7 +106,7 @@ fn decode_conditions(data: &[u8]) -> Result<(&[u8], bool), String> {
         return Err("The Grove member conditions response is invalid.".into());
     }
     let mut eligible = data[..32].iter().any(|b| *b != 0);
-    for word in data[32..].chunks_exact(32) {
+    for word in data[32..].as_chunks::<32>().0 {
         if word[..31].iter().any(|b| *b != 0) || word[31] > 1 {
             return Err("The Grove member conditions response is invalid.".into());
         }
