@@ -168,10 +168,7 @@
       "source": {
         "repo": "CitrateNetwork/citrate-comms",
         "checkout": "citrate-comms",
-        "rev": "6386e5710fae88ba98360fa289035cf5b00a7b45",
-        "target_revs": {
-          "x86_64-pc-windows-msvc": "bc540fb7b129d04926d6d42595851b5d75bfb578"
-        }
+        "rev": "bc540fb7b129d04926d6d42595851b5d75bfb578"
       },
       "federation": {
         "rev": "fc35136a97f73e5404ce12450244520d628c57e4",
