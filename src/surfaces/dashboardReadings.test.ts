@@ -4,6 +4,15 @@ import { SYNC_SPLIT } from "./node/nodeWords";
 import { LOCAL_FRESH_MS as FRESH_MS } from "../shell/syncProgress";
 const sample = { node: "syncing", nodeStatusAt: 1000, peers: 0, peersRead: true, height: 120,
   syncProgress: { kind: "syncing", local: 120, head: 130, behind: 10, phase: "estimating", rate: null, etaSec: null } } as const;
+it("does not turn a known disagreement healthy solely as the RPC reading expires", () => {
+  const s = { ...sample, node: "synced" as const, nodeStatusAt: 60_000, peers: 4, peerTips: [120,120,120,120],
+    syncProgress: { kind: "synced" as const, local: 120, head: 98, headAgeMs: 59_000 } };
+  for (const now of [60_000, 61_000, 61_001]) {
+    expect(dashboardReadings(s, now)).toMatchObject({ sync: "Checking network readings", healthy: false });
+  }
+  expect(dashboardReadings({ ...s, syncProgress: { ...s.syncProgress, head: 120, headAgeMs: 0 } }, 61_001))
+    .toMatchObject({ sync: "Synced", healthy: true });
+});
 describe("Network dashboard", () => {
   it("distinguishes startup, a measured zero and a failed peer read", () => {
     expect(dashboardReadings({ ...sample, nodeStatusAt: null }, 2000)).toMatchObject({ local: null, peers: null });

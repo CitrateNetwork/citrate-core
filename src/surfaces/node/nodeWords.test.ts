@@ -354,6 +354,12 @@ describe("node crash loop (0.5.7)", () => {
 
 describe("asynchronous public head observations", () => {
   const ahead = { ...base, publicHead: 100, localHeight: 122, peerTips: [122, 122, 122, 121] };
+  it("keeps a known conflict uncertain after expiry but preserves peer-only operation", () => {
+    expect(nodeWord({ ...ahead, publicHeadAgeMs: 60_001 })).toMatchObject({ word: "Checking network readings", tone: "warn" });
+    expect(nodeWord({ ...ahead, publicHeadError: true })).toMatchObject({ word: "Checking network readings", tone: "warn" });
+    expect(nodeWord({ ...ahead, publicHead: null, publicHeadAgeMs: null }).word).toBe("Synced");
+    expect(nodeWord({ ...ahead, publicHead: 122, publicHeadAgeMs: 0 }).word).toBe("Synced");
+  });
   it("checks an old reading without suggesting a fork or allowing activation", () => {
     const r = nodeWord({ ...ahead, publicHeadAgeMs: 22_000 });
     expect(r.word).toBe("Checking network readings");

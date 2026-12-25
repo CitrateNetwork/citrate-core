@@ -237,6 +237,19 @@ export function nodeWord(i: NodeWordInput): NodeWord {
       running: true,
     };
   }
+  // Expiration cannot resolve a disagreement that was already observed. Retain only the
+  // uncertainty; never use this stale public value to calculate catch-up distance or health.
+  const retainedPublic = i.publicHead;
+  if (!headFresh(i) && retainedPublic != null && Number.isSafeInteger(retainedPublic) && retainedPublic > 0
+      && i.localHeight >= retainedPublic - SYNCED_WITHIN_BLOCKS
+      && views.some((v) => v.tip > retainedPublic + SYNCED_WITHIN_BLOCKS)) {
+    return {
+      word: "Checking network readings",
+      why: "The last public RPC reading differed from this node's other network views. A fresh reading must resolve that difference before activation is offered.",
+      tone: "warn",
+      running: true,
+    };
+  }
   // With a fresh public head, "behind" is the public head minus this node's height (the copy's
   // own definition). A view more than 5 ABOVE the public head is not distance to catch up: the
   // observations may be asynchronous. Never declare Synced from conflicting heights.
