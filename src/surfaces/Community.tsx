@@ -32,6 +32,13 @@ export function Community({ store }: SurfaceProps) {
         </span>
       </div>
 
+      <section className="surface" aria-label="The Grove" style={{ padding: 18, display: "flex", flexDirection: "column", gap: 10 }}>
+        <span className="eyebrow">The Grove</span>
+        <p style={{ margin: 0, color: "var(--tx-2)", lineHeight: 1.6 }}>Grow ideas, datasets and skills with your community.</p>
+        <div><button type="button" className="btn" onClick={() => void store.openExternal("https://grove.citrate.ai")}>Open The Grove ↗</button></div>
+        <span className="mono" style={{ color: "var(--tx-3)", fontSize: 11 }}>grove.citrate.ai</span>
+      </section>
+
       {/* network stats — honest pending, no fabricated numbers */}
       <div style={{ display: "grid", gridTemplateColumns: "repeat(4,1fr)", gap: 1, background: "var(--line-1)", border: "1px solid var(--line-1)", borderRadius: "var(--r-2)", overflow: "hidden" }}>
         {STATS.map((cs) => (
