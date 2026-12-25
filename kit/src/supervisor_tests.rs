@@ -610,6 +610,63 @@ fn spec_has_no_shell_field_source_check() {
     );
 }
 
+// Sample the publication boundary without a polling race. A silent, unprobed
+// child produces two clock reads after we arm the observer: the crash stamp,
+// then the retry anchor. On the split-lock path the second read exposes
+// Running with the new failure count and no pid. Never block inside the clock.
+#[test]
+fn crash_count_and_retry_state_are_published_together() {
+    struct SamplingClock {
+        target: std::sync::OnceLock<std::sync::Weak<Shared>>,
+        samples: std::sync::mpsc::Sender<Option<SupervisorStatus>>,
+    }
+
+    impl Clock for SamplingClock {
+        fn now_unix_ms(&self) -> u64 {
+            if let Some(shared) = self.target.get().and_then(std::sync::Weak::upgrade) {
+                let sample = shared.cell.try_lock().ok().map(|c| c.status.clone());
+                let _ = self.samples.send(sample);
+            }
+            SystemClock.now_unix_ms()
+        }
+    }
+
+    let tmp = TmpDir::new("crash-publication");
+    let spec = SidecarSpec::new("publication", sleep_bin(), vec!["60".into()]);
+    let mut cfg = SupervisorConfig::new(spec, tmp.path("crashes.jsonl"));
+    let (samples, rx) = std::sync::mpsc::channel();
+    let clock = Arc::new(SamplingClock {
+        target: std::sync::OnceLock::new(),
+        samples,
+    });
+    cfg.clock = clock.clone();
+    cfg.spawn_gate = Arc::new(SpawnGate::default());
+    cfg.backoff.base_delay = Duration::from_secs(30);
+    let sup = Supervisor::start(cfg).expect("supervisor starts");
+    let timeout = Duration::from_secs(5);
+    let live = sup.wait_until(|s| *s == SupervisorState::Running, timeout);
+    let pid = live.pid.expect("running child has a pid");
+    assert!(clock.target.set(Arc::downgrade(&sup.shared)).is_ok());
+    assert!(signal_pid(pid, libc::SIGKILL));
+
+    // No polling until both samples have been taken. A held cell is fine:
+    // an outside reader cannot see that intermediate state either.
+    let before = rx.recv_timeout(timeout).expect("crash timestamp");
+    assert_eq!(before, Some(live));
+    if let Some(at_retry) = rx.recv_timeout(timeout).expect("retry timestamp") {
+        assert!(
+            at_retry.restarts == 0 || at_retry.state != SupervisorState::Running,
+            "new crash count exposed with the old state: {at_retry:?}"
+        );
+    }
+    let after = sup.wait_until(|s| matches!(s, SupervisorState::Backoff { .. }), timeout);
+    assert!(matches!(after.state, SupervisorState::Backoff { .. }));
+    assert_eq!(after.restarts, 1);
+    assert_eq!(after.pid, None);
+    assert!(after.last_crash.is_some());
+    sup.stop();
+}
+
 // ---------------------------------------------------------------------------
 // WP-1 / F-1 (RED-FIRST): CONSECUTIVE, not LIFETIME. A child that runs HEALTHY
 // for `healthy_after`, then crashes, repeated MORE times than `max_retries`,
