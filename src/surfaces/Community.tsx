@@ -23,6 +23,27 @@ const STATS: { label: string; sub: string }[] = [
   { label: "Files co-pinned", sub: "held across group clusters" },
 ];
 
+function GrovePanel({ store }: Pick<SurfaceProps, "store">) {
+  return (
+      <section className="surface" aria-label="The Grove" style={{ padding: 18, display: "flex", flexDirection: "column", gap: 10 }}>
+        <span className="eyebrow">The Grove</span>
+        <GroveHomeCard />
+        <p style={{ margin: 0, color: "var(--tx-2)", lineHeight: 1.6 }}>Grow ideas, datasets and skills with your community.</p>
+        <div><button type="button" className="btn" onClick={() => void store.openExternal("https://grove.citrate.ai")}>Open The Grove ↗</button></div>
+        <span className="mono" style={{ color: "var(--tx-3)", fontSize: 11 }}>grove.citrate.ai</span>
+      </section>
+  );
+}
+
+export function Grove({ store }: SurfaceProps) {
+  return (
+    <div style={{ padding: "20px 26px 24px", display: "grid", gap: 16, maxWidth: 960 }}>
+      <h1 style={{ margin: 0, fontFamily: "var(--font-display)", fontSize: 28 }}>The Grove</h1>
+      <GrovePanel store={store} />
+    </div>
+  );
+}
+
 export function Community({ store }: SurfaceProps) {
   return (
     <div style={{ padding: "20px 26px 24px", display: "flex", flexDirection: "column", gap: 16, maxWidth: 960 }}>
@@ -33,13 +54,7 @@ export function Community({ store }: SurfaceProps) {
         </span>
       </div>
 
-      <section className="surface" aria-label="The Grove" style={{ padding: 18, display: "flex", flexDirection: "column", gap: 10 }}>
-        <span className="eyebrow">The Grove</span>
-        <GroveHomeCard />
-        <p style={{ margin: 0, color: "var(--tx-2)", lineHeight: 1.6 }}>Grow ideas, datasets and skills with your community.</p>
-        <div><button type="button" className="btn" onClick={() => void store.openExternal("https://grove.citrate.ai")}>Open The Grove ↗</button></div>
-        <span className="mono" style={{ color: "var(--tx-3)", fontSize: 11 }}>grove.citrate.ai</span>
-      </section>
+      <GrovePanel store={store} />
 
       {/* network stats — honest pending, no fabricated numbers */}
       <div style={{ display: "grid", gridTemplateColumns: "repeat(4,1fr)", gap: 1, background: "var(--line-1)", border: "1px solid var(--line-1)", borderRadius: "var(--r-2)", overflow: "hidden" }}>
