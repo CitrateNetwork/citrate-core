@@ -29,7 +29,6 @@ export const navParent = (route: string): string => locate(route).place;
 const orchardPlaces = [...NAV_PLACES].sort((a, b) => Number(b.id === "groups") - Number(a.id === "groups"));
 
 const shortcuts = [
-  { route: "groups/grove", label: "The Grove", icon: "M12 21V10M12 14C5 14 3 10 3 5c6 0 9 3 9 9M12 11c0-6 3-9 9-9 0 6-3 9-9 9" },
   { route: "groups/train", label: "Train together", icon: "M12 4v7M5 16v-5h14v5M2 16h6v5H2zM16 16h6v5h-6zM9 2h6v5H9z" },
   { route: "node/machines", label: "Machines", icon: "M3 4h18v12H3zM8 20h8M12 16v4M8 12h1M12 12h1" },
   { route: "settings/connections", label: "Connections", icon: "M10 14a5 5 0 0 0 7 0l3-3a5 5 0 0 0-7-7l-2 2M14 10a5 5 0 0 0-7 0l-3 3a5 5 0 0 0 7 7l2-2" },

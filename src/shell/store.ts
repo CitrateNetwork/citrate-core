@@ -3222,7 +3222,7 @@ export class Store {
     if (!url) return;
     // A fixed navigation link carries no transaction, token or deployment input.
     if (url === "citrate://grove" || url === "citrate://grove/") {
-      this.go("groups/grove");
+      this.go("groups/community");
       return;
     }
     // HUP-S8.2 — a fleet pairing link goes to the "Connect my machines" wizard, filled in. It is

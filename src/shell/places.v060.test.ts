@@ -146,8 +146,8 @@ describe("L3-WP09 four places", () => {
     // 0.6.2 (A-02): "Agents" is L1's registered agent/identity tab (order 35, after Setup).
     expect(labels("agent")).toEqual(["Chat", "Work", "Setup", "Agents"]);
     expect(labels("agent", false, true)).toEqual(["Chat", "Work", "Setup", "Agents", "Journal", "Learn"]);
-    expect(labels("groups")).toEqual(["Chat", "Members", "Train together", "Grove"]);
-    expect(labels("groups", true)).toEqual(["Chat", "Members", "Train together", "Grove", "ALF"]);
+    expect(labels("groups")).toEqual(["Chat", "Members", "Train together"]);
+    expect(labels("groups", true)).toEqual(["Chat", "Members", "Train together", "ALF"]);
     expect(labels("node")).toEqual(["Status", "Machines", "Storage", "Wallet"]);
     expect(labels("node", false, true)).toEqual(["Status", "Machines", "Storage", "Wallet", "Services", "Rewards", "Advanced"]);
     expect(labels("marketplace")).toEqual(["Models", "Apps"]);

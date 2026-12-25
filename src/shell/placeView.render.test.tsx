@@ -198,16 +198,9 @@ describe("Agent", () => {
 });
 
 describe("Groups", () => {
-  it("keeps the mint and game reachable from the Grove tab", () => {
-    const h = html("groups/grove");
-    expect(selected(h)).toEqual(["Grove"]);
-    expect(h).toContain("Review home mint");
-    expect(h).toContain("Open The Grove");
-    expect(h).not.toContain("pending backend · illustrative");
-  });
   it("shows Chat, Members, Train together, with Groups and Alerts under Chat", () => {
     const h = html("groups");
-    expect(tabs(h, "place-tabs")).toEqual(["Chat", "Members", "Train together", "Grove"]);
+    expect(tabs(h, "place-tabs")).toEqual(["Chat", "Members", "Train together"]);
     expect(tabs(h, "place-subtabs")).toEqual(["Groups", "Alerts"]);
     expect(selected(h)).toEqual(["Chat", "Groups"]);
   });
@@ -331,7 +324,6 @@ describe("Sidebar", () => {
       ["agent/chat", "Agent"],
       ["node/status", "Node"],
       ["marketplace/models", "Marketplace"],
-      ["groups/grove", "The Grove"],
       ["groups/train", "Train together"],
       ["node/machines", "Machines"],
       ["settings/connections", "Connections"],

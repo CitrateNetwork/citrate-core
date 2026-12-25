@@ -90,7 +90,6 @@ export const PLACES: Place[] = [
       { label: "Members", route: "groups/members" },
       // FL design (0.5.4) hub; the round detail sub-tabs are high-control only (0.6.0).
       { label: "Train together", route: "groups/train", sub: ROUND_SUBS },
-      { label: "Grove", route: "groups/grove" },
       { label: "ALF", route: "groups/alf", alfOnly: true },
     ],
   },
@@ -415,7 +414,6 @@ const REGISTER_BY_ROUTE: Record<string, Register> = {
   "groups/train/payouts": "charter",
   "groups/alf": "charter",
   "groups/community": "charter",
-  "groups/grove": "charter",
   "node/status": "instrument",
   "node/machines": "instrument",
   "node/storage/files": "instrument",
