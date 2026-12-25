@@ -9,11 +9,14 @@ export function galleryImages(threads: ChatThread[]) {
   const seen = new Set<string>();
   const images = [];
   for (const t of threads) {
+    if (!t || !Array.isArray(t.msgs)) continue;
     for (const m of [...t.msgs].reverse()) {
-      for (const a of m.media ?? []) {
+      if (!m || !Array.isArray(m.media)) continue;
+      for (const a of m.media) {
+        if (!a || typeof a !== "object") continue;
         if (a.source !== "generated" || a.kind !== "image" || a.intakeError ||
-            !a.blobId || !/^[a-f0-9]{32}$/i.test(a.blobId) || seen.has(a.blobId) ||
-            !/^image\/(png|webp|jpeg)$/.test(a.mime)) continue;
+            typeof a.blobId !== "string" || !/^[a-f0-9]{32}$/.test(a.blobId) || seen.has(a.blobId) ||
+            typeof a.mime !== "string" || !/^image\/(png|webp|jpeg)$/.test(a.mime)) continue;
         seen.add(a.blobId);
         images.push({ id: a.blobId, mime: a.mime, thread: t.id, title: t.title });
       }
@@ -61,7 +64,7 @@ export function ChatGallery({ images, open, setup, busy, filtered }: {
   return (
     <section aria-label="Generated chat images" style={{ display: "grid", gap: 12, padding: 8 }}>
       <div style={{ display: "flex", alignItems: "center", flexWrap: "wrap", gap: 8 }}>
-        <strong style={{ flex: 1 }}>Chat images</strong>
+        <strong style={{ flex: 1 }}>Chat images on this device</strong>
         <button type="button" className="btn btn-sm" onClick={setup}>Image setup</button>
       </div>
       <div style={{ display: "flex", flexWrap: "wrap", alignItems: "center", gap: 8, fontSize: 12, color: "var(--tx-2)" }}>
