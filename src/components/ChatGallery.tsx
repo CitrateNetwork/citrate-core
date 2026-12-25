@@ -1,6 +1,7 @@
 // Read only the generated attachments in the same sealed threads as History.
 // No second index, user uploads, absolute paths or provider requests.
 import { useEffect, useState } from "react";
+import { openPopout } from "../popout/appHost";
 import { bridge } from "../bridge";
 import type { ChatThread } from "../shell/slices/chatHistory";
 
@@ -53,6 +54,7 @@ function Preview({ item }: { item: Image }) {
 export function ChatGallery({ images, open, setup, busy, filtered }: {
   images: Image[]; open: (id: string) => void; setup: () => void; busy: boolean; filtered: boolean;
 }) {
+  const [playerError, setPlayerError] = useState(false);
   const [page, setPage] = useState(0);
   const last = Math.max(0, Math.ceil(images.length / 4) - 1);
   const current = Math.min(last, page);
@@ -61,6 +63,14 @@ export function ChatGallery({ images, open, setup, busy, filtered }: {
       <div style={{ display: "flex", alignItems: "center", flexWrap: "wrap", gap: 8 }}>
         <strong style={{ flex: 1 }}>Chat images</strong>
         <button type="button" className="btn btn-sm" onClick={setup}>Image setup</button>
+      </div>
+      <div style={{ display: "flex", flexWrap: "wrap", alignItems: "center", gap: 8, fontSize: 12, color: "var(--tx-2)" }}>
+        <span>For images saved to folders on this device</span>
+        <button type="button" className="btn btn-ghost btn-sm" onClick={() => {
+          setPlayerError(false);
+          void openPopout("media").catch(() => setPlayerError(true));
+        }}>Open Media player</button>
+        {playerError && <span role="status">Could not open Media player. Try Files → Media.</span>}
       </div>
       {!images.length && <p style={{ margin: 0, color: "var(--tx-2)" }}>
         {filtered ? "No images match these conversations." : "Images made in saved chats appear here. In Files, open Media to choose an image server or provider and a folder for your images."}
