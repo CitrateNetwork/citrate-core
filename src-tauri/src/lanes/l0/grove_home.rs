@@ -17,7 +17,8 @@ fn check_profile(chain_id: u64, genesis: &str) -> Result<(), String> {
 pub async fn grove_home_prepare(app: tauri::AppHandle) -> Result<PqCallReady, String> {
     crate::blocking::off_main(|| {
         let profile = crate::network_profile::active().map_err(|e| e.to_string())?;
-        check_profile(profile.chain_id, &profile.genesis_hash)?;
+        let network = profile.ready().map_err(|e| e.to_string())?;
+        check_profile(network.chain_id, &network.genesis_hash)?;
         let rpc = super::membership_stark::chain_rpc(profile)?;
         if rpc.chain_id().map_err(|e| e.to_string())? != 40204
             || !rpc
@@ -63,7 +64,8 @@ pub async fn grove_home_status(app: tauri::AppHandle) -> Result<GroveHomeStatus,
     let address = account.address.ok_or("Set up your member account first.")?;
     crate::blocking::off_main(move || {
         let profile = crate::network_profile::active().map_err(|e| e.to_string())?;
-        check_profile(profile.chain_id, &profile.genesis_hash)?;
+        let network = profile.ready().map_err(|e| e.to_string())?;
+        check_profile(network.chain_id, &network.genesis_hash)?;
         let rpc = super::membership_stark::chain_rpc(profile)?;
         if rpc.chain_id().map_err(|e| e.to_string())? != 40204
             || !rpc.genesis_hash().map_err(|e| e.to_string())?.eq_ignore_ascii_case(GENESIS) {
