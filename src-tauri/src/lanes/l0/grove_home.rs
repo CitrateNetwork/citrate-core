@@ -56,6 +56,8 @@ fn sha3_selector() -> [u8; 4] {
 pub struct GroveHomeStatus {
     pub eligible: bool,
     pub home_id: Option<String>,
+    pub owner: Option<String>,
+    pub owns_home: bool,
 }
 
 #[tauri::command]
@@ -74,18 +76,43 @@ pub async fn grove_home_status(app: tauri::AppHandle) -> Result<GroveHomeStatus,
         let normalized = crate::contract_reader::normalize_address(&address)?;
         let member = rpc.eth_call(serde_json::json!({
             "to": "0x93D3c117b82B6337808A4a852D2cfA271b806285",
-            "data": format!("0x{}{}{}", selector_hex("memberOf(address)"), "00".repeat(12), &normalized[2..])
+            "data": format!("0x{}{}{}", selector_hex("conditionsOf(address)"), "00".repeat(12), &normalized[2..])
         })).map_err(|e| e.to_string())?;
-        let token = member.get(..32).ok_or("The member gate returned an invalid response.")?;
-        if token.iter().all(|b| *b == 0) { return Ok(GroveHomeStatus { eligible: false, home_id: None }); }
+        let (token, eligible) = decode_conditions(&member)?;
+        if token.iter().all(|b| *b == 0) { return Ok(GroveHomeStatus { eligible: false, home_id: None, owner: None, owns_home: false }); }
         let home = rpc.eth_call(serde_json::json!({
             "to": REGISTRY,
             "data": format!("0x{}{}", selector_hex("homeOf(uint256)"), hex::encode(token))
         })).map_err(|e| e.to_string())?;
         if home.len() != 32 { return Err("The Grove registry returned an invalid response.".into()); }
         let home_id = if home.iter().all(|b| *b == 0) { None } else { Some(format!("0x{}", hex::encode(home))) };
-        Ok(GroveHomeStatus { eligible: true, home_id })
+        let owner = if home_id.is_some() {
+            let result = rpc.eth_call(serde_json::json!({
+                "to": REGISTRY,
+                "data": format!("0x{}{}", selector_hex("ownerOfGrove(uint256)"), hex::encode(&home))
+            })).map_err(|e| e.to_string())?;
+            if result.len() != 32 || result[..12].iter().any(|b| *b != 0) {
+                return Err("The Grove owner response is invalid.".into());
+            }
+            Some(format!("0x{}", hex::encode(&result[12..])))
+        } else { None };
+        let owns_home = owner.as_ref().is_some_and(|o| o.eq_ignore_ascii_case(&normalized));
+        Ok(GroveHomeStatus { eligible, home_id, owner, owns_home })
     }).await
+}
+
+fn decode_conditions(data: &[u8]) -> Result<(&[u8], bool), String> {
+    if data.len() != 128 {
+        return Err("The Grove member conditions response is invalid.".into());
+    }
+    let mut eligible = data[..32].iter().any(|b| *b != 0);
+    for word in data[32..].chunks_exact(32) {
+        if word[..31].iter().any(|b| *b != 0) || word[31] > 1 {
+            return Err("The Grove member conditions response is invalid.".into());
+        }
+        eligible &= word[31] == 1;
+    }
+    Ok((&data[..32], eligible))
 }
 
 fn selector_hex(signature: &str) -> String {
@@ -101,5 +128,26 @@ mod tests {
         assert!(check_profile(40204, GENESIS).is_ok());
         assert!(check_profile(1, GENESIS).is_err());
         assert!(check_profile(40204, &format!("0x{}", "ab".repeat(32))).is_err());
+    }
+}
+
+#[cfg(test)]
+mod condition_tests {
+    use super::decode_conditions;
+
+    #[test]
+    fn inactive_member_retains_the_token_for_home_history() {
+        let mut response = [0u8; 128];
+        response[31] = 7;
+        let (token, eligible) = decode_conditions(&response).expect("valid conditions");
+        assert_eq!(token[31], 7);
+        assert!(!eligible);
+        for i in [63, 95, 127] {
+            response[i] = 1;
+        }
+        assert!(decode_conditions(&response).expect("eligible").1);
+        response[95] = 2;
+        assert!(decode_conditions(&response).is_err());
+        assert!(decode_conditions(&response[..96]).is_err());
     }
 }

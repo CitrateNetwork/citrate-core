@@ -20,9 +20,9 @@ export function GroveHomeCard() {
     <div style={{ display: "grid", gap: 8 }} aria-label="Grove home mint">
       <p style={{ margin: 0 }}>Open your Grove home using your Citrate member account. Core checks eligibility and sponsorship before asking you to approve.</p>
       <button className="btn btn-ghost" disabled={busy} onClick={() => void run(async () => {
-        const state = await (await defaultPqCallIo()).invoke<{ eligible: boolean; homeId: string | null }>("grove_home_status");
+        const state = await (await defaultPqCallIo()).invoke<{ eligible: boolean; homeId: string | null; ownsHome: boolean; owner: string | null }>("grove_home_status");
         setHome(state.homeId);
-        setNote(state.homeId ? "Your Grove home is recorded on the network." : state.eligible ? "You can open a Grove home." : "Finish membership and node enrollment first.");
+        setNote(state.homeId ? state.ownsHome ? "Your Grove home ownership is recorded on the network." : "This membership already opened a home. Its current owner is " + (state.owner ?? "unavailable") + "." : state.eligible ? "You can open a Grove home." : "Finish membership and node enrollment first.");
       })}>Check my home</button>
       {!ready && !hash && !home && <button className="btn" disabled={busy} onClick={() => void run(async () => {
         const io = await defaultPqCallIo();
@@ -50,6 +50,9 @@ export function GroveHomeCard() {
       </>}
       {hash && <button className="btn" disabled={busy} onClick={() => void run(async () => {
         const status = await pqCallStatus(await defaultPqCallIo(), hash);
+        if ((status.state === "included" && !status.success) || (status.state === "refused" && status.dropped)) {
+          setHash(null);
+        }
         setNote(status.state === "included"
           ? status.success ? "Home mint included in block " + status.blockNumber + "." : "The mint reverted. Your home was not created by this operation."
           : status.state === "refused" ? status.message : "The operation has no confirmed inclusion yet. Check again.");
