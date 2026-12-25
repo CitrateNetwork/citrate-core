@@ -13,6 +13,7 @@ fn check_profile(chain_id: u64, genesis: &str) -> Result<(), String> {
     Ok(())
 }
 
+/// Data source: active network profile, checked chain RPC, GroveRegistry and the existing sponsored member-call service.
 #[tauri::command]
 pub async fn grove_home_prepare(app: tauri::AppHandle) -> Result<PqCallReady, String> {
     crate::blocking::off_main(|| {
@@ -60,6 +61,7 @@ pub struct GroveHomeStatus {
     pub owns_home: bool,
 }
 
+/// Data source: current member account, checked chain RPC, GroveMemberGate.conditionsOf and GroveRegistry home/owner reads.
 #[tauri::command]
 pub async fn grove_home_status(app: tauri::AppHandle) -> Result<GroveHomeStatus, String> {
     let account = pq_call::pq_call_account(app).await?;
