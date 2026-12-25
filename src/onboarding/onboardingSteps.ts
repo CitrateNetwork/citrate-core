@@ -86,6 +86,8 @@ export interface ProgressFacts {
   node: "off" | "prov" | "syncing" | "synced" | "paused" | "validating" | "stalled" | "error";
   /** Why production is held (`node_status.miningHold`), or null. */
   miningHold: string | null;
+  /** Current node_status.miningArmed, or null when the supervisor reading has expired. */
+  productionEnabled?: boolean | null;
   /**
    * UI-RECONCILE-066: whether this node's proposer key is in the producer sample (the last 100
    * blocks' proposerPubkey, chainTruth.producingWord). null = not read or too short a sample.
@@ -149,7 +151,10 @@ function bondHeld(read: NodeGrantRead): boolean | null {
  * minted; otherwise the scheduler's "not yet" when it is registered, else the standing's answer
  * (null = not read).
  */
-export function tokenMinted(f: Pick<ProgressFacts, "tokenHook" | "standing">): boolean | null {
+export function tokenMinted(f: Pick<ProgressFacts, "tokenHook" | "standing"> & Partial<Pick<ProgressFacts, "bond">>): boolean | null {
+  // memberOf(account) is the first read behind the bond. A delayed standing or relay
+  // response must not offer a second mint while the bond is still being issued.
+  if (f.bond?.kind === "read" && f.bond.status.available && /^[1-9][0-9]*$/.test(f.bond.status.tokenId ?? "")) return true;
   if (f.tokenHook?.phase === "done" || f.standing?.facts.minted === true) return true;
   if (f.tokenHook) return false;
   return f.standing?.facts.minted ?? null;
@@ -163,6 +168,29 @@ function hookStep(id: StepId, title: string, h: HookState): ProgressStep {
   const state: StepState =
     h.phase === "done" ? "done" : h.phase === "running" ? "running" : h.phase === "needs-approval" ? "action" : h.phase === "failed" ? "blocked" : h.phase === "unavailable" ? "blocked" : "waiting";
   return step(id, title, state, h.text, h.phase === "needs-approval" || h.phase === "failed" ? (id === "member-token" ? "member-token" : "enroll") : null);
+}
+
+/** A token can exist and still be ineligible. These status values mirror MemberSBTv2
+ * (see src-tauri/src/lanes/l0/member_token_auto.rs, token_step). */
+function tokenBlock(f: ProgressFacts): string | null {
+  if (f.standing?.facts.account === "conflict") return "This member account is linked to another identity. Check the account before continuing.";
+  if (f.standing?.facts.commitment === "revoked") return "This membership registration was revoked. Contact Citrate support.";
+  if (f.tokenHook?.mintReview === false) return f.tokenHook.text;
+  if (f.bond.kind === "read" && f.bond.status.available && f.bond.status.tokenId && f.bond.status.memberStatus !== 1)
+    return f.bond.status.memberStatus === 3 ? "Your member token needs renewal. Core checks for renewal automatically."
+      : "Your member token is not active. Contact Citrate support.";
+  return null;
+}
+
+/** The relay requested approval or refused an otherwise ready mint. Never interrupt an
+ * active relay, retry a revoked membership or use a service error string as a decision. */
+export function reviewMintHere(f: ProgressFacts): boolean {
+  if (!f.signedIn || tokenBlock(f) || foldKyc(f) !== "verified" || tokenMinted(f) === true) return false;
+  if (f.tokenHook?.manualPending) return true;
+  if (f.tokenHook?.mintReview !== undefined) return f.tokenHook.mintReview;
+  const st = f.standing?.facts;
+  if (!f.tokenHook) return st?.minted === false || !!(f.standing?.copy && !f.standing.copy.ok);
+  return f.tokenHook.phase === "failed" && st?.minted === false && st.account === "bound" && st.commitment === "committed";
 }
 
 /** The whole list. Pure. */
@@ -242,22 +270,30 @@ export function onboardingSteps(f: ProgressFacts): ProgressStep[] {
   // 4. Member token: runs by itself (MEMBER-TOKEN-064 hook). Its loop starts at sign-in (the
   //    post-quantum account binding needs no KYC) and waits for verification by itself, so the
   //    hook's own read is shown whenever a hook is registered.
-  if (minted === true) {
+  const block = tokenBlock(f);
+  if (block) {
+    steps.push(step("member-token", "Member token", "blocked", block));
+  } else if (minted === true) {
     steps.push(step("member-token", "Member token", "done", "Your membership token is minted to your member account."));
+  } else if (f.tokenHook?.manualPending) {
+    steps.push(step("member-token", "Member token", "running", f.tokenHook.text));
+  } else if (reviewMintHere(f)) {
+    const why = f.tokenHook?.phase === "failed" ? f.tokenHook.text + " " : "";
+    steps.push(step("member-token", "Member token", "action", why + "Review the sponsored mint below. Citrate issues your bond once payment and the token are confirmed.", "member-token"));
+  } else if (f.tokenHook?.mintReview) {
+    steps.push(step("member-token", "Member token", "waiting", VERIFY_TO_PRODUCE));
   } else if (f.tokenHook && f.signedIn) {
     steps.push(hookStep("member-token", "Member token", f.tokenHook));
   } else if (!verified) {
     steps.push(step("member-token", "Member token", "waiting", "Starts by itself after your ID is verified."));
-  } else if (f.standing?.copy && !f.standing.copy.ok) {
-    steps.push(step("member-token", "Member token", "action", f.standing.copy.text + (f.standing.copy.next ? " " + f.standing.copy.next : ""), "member-token"));
-  } else if (minted === false) {
-    steps.push(step("member-token", "Member token", "action", "Mint your membership token (Wallet, Identity).", "member-token"));
   } else {
     steps.push(step("member-token", "Member token", "unread", "Whether your membership token is minted could not be read just now."));
   }
 
   // 5. Node enrolled: needs the token (PRODUCE-EARN-064 hook). No bond is needed to enroll.
-  if (f.enrollHook?.phase === "done") {
+  if (block) {
+    steps.push(step("node-enrolled", "Node enrolled", "waiting", "An active membership is required to enroll."));
+  } else if (f.enrollHook?.phase === "done") {
     steps.push(step("node-enrolled", "Node enrolled", "done", f.enrollHook.text));
   } else if (minted !== true) {
     steps.push(step("node-enrolled", "Node enrolled", "waiting", verified ? "Starts by itself after your member token is minted." : VERIFY_TO_PRODUCE));
@@ -280,21 +316,27 @@ export function onboardingSteps(f: ProgressFacts): ProgressStep[] {
     steps.push(step("node-bond", "Node bond", "running", "Waiting for Citrate to issue your node bond for your paid membership. This list updates by itself."));
   }
 
-  // 7. Producing (UI-RECONCILE-066): done only for an enrolled node whose key is in the producer
-  //    sample; the title says "Producing blocks" only then.
+  // The sample is historical. A cached match must never hide a stopped node or a pause.
   const nodeUp = f.node === "synced" || f.node === "validating" || f.node === "syncing" || f.node === "prov" || f.node === "stalled";
   const enrolled = f.enrollHook?.phase === "done";
-  if (enrolled && f.producing === true && !f.miningHold) {
-    steps.push(step("producing", "Producing blocks", "done", "Your node is producing blocks: its key is in the recent blocks."));
-  } else if (!nodeUp) {
+  const caughtUp = f.node === "synced" || f.node === "validating";
+  if (!nodeUp) {
     steps.push(step("producing", "Block production", "action", "Your node is not running. Start it from the Node page.", "start-node"));
   } else if (!verified) {
     steps.push(step("producing", "Block production", "waiting", "Your node is running as a full node. " + VERIFY_TO_PRODUCE));
-  } else if (enrolled && !f.miningHold && f.producing === false) {
-    steps.push(step("producing", "Block production", "waiting", "Your node is enrolled but not seen producing in the recent blocks yet."));
+  } else if (f.miningHold) {
+    steps.push(step("producing", "Block production", "waiting", f.miningHold));
+  } else if (!caughtUp) {
+    steps.push(step("producing", "Block production", "waiting", f.node === "stalled" ? "Sync stalled. Check Node status." : "Your node is starting or catching up."));
+  } else if (f.productionEnabled == null) {
+    steps.push(step("producing", "Block production", "waiting", "Waiting for a current production status from your node."));
+  } else if (!f.productionEnabled) {
+    steps.push(step("producing", "Block production", "waiting", "Your node is following the network. Production is off."));
+  } else if (enrolled && f.producing === true) {
+    steps.push(step("producing", "Block observed", "done", "The network saw a block from this node in the sample."));
   } else {
-    const why = f.miningHold ? " " + f.miningHold : "";
-    steps.push(step("producing", "Block production", "waiting", (f.node === "synced" ? "Your node is running as a full node." : "Your node is running and catching up.") + why));
+    const detail = enrolled && f.producing === false ? "No block from this node appeared in the sample." : "Check Node status for recent blocks.";
+    steps.push(step("producing", "Block production", "waiting", "Production is enabled. " + detail));
   }
 
   return steps;
@@ -315,6 +357,11 @@ export function onboardingComplete(steps: ProgressStep[]): boolean {
  */
 export function hookToRun(f: ProgressFacts): "member-token" | "producer-enrollment" | null {
   if (!f.signedIn) return null;
+  // Existing lapsed tokens need the renewal scheduler, never a replacement mint.
+  if (f.tokenHook?.phase === "idle" && f.bond.kind === "read" && f.bond.status.available &&
+      f.bond.status.tokenId && f.bond.status.memberStatus === 3 && f.standing?.facts.account !== "conflict" &&
+      f.standing?.facts.commitment !== "revoked") return "member-token";
+  if (tokenBlock(f)) return null;
   const minted = tokenMinted(f);
   if (minted !== true) return f.tokenHook && f.tokenHook.phase === "idle" ? "member-token" : null;
   if (foldKyc(f) !== "verified") return null;

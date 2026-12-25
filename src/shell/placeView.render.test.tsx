@@ -235,6 +235,14 @@ describe("Wallet", () => {
 });
 
 describe("Node", () => {
+  it("separates the network dashboard from Agent and waits for a fresh status", () => {
+    const dash = html("node/dashboard", { node: "validating", nodeStatusAt: null });
+    expect(dash).toContain('aria-label="Network dashboard"');
+    expect(dash).toContain("Waiting for local height");
+    expect(dash).not.toContain("validator active");
+    expect(tabs(dash, "place-tabs")).toEqual([]);
+    expect(html("agent/chat")).not.toContain("Registered validators");
+  });
   it("shows Status, Machines, Storage, Wallet with Status selected on the old node route; Services, Rewards, Advanced in high-control mode", () => {
     const h = html("node");
     expect(tabs(h, "place-tabs")).toEqual(["Status", "Machines", "Storage", "Wallet"]);
@@ -308,8 +316,9 @@ describe("Sidebar", () => {
   const side = (route: string, patch: Partial<AppState> = {}) => renderToStaticMarkup(<Sidebar store={store} s={at(route, patch)} />);
   const items = (markup: string) => [...markup.matchAll(/<a[^>]*href="#\/([^"]*)"[^>]*>.*?<span[^>]*>([^<]*)<\/span>/g)].map((m) => [m[1], m[2]]);
 
-  it("opens with My home, Groups first, then the three shortcuts before Settings", () => {
+  it("opens with Dashboard, My home, Groups first, then the three shortcuts before Settings", () => {
     expect(items(side("dashboard"))).toEqual([
+      ["node/dashboard", "Dashboard"],
       ["settings/home", "My home"],
       ["groups/chat", "Groups"],
       ["agent/chat", "Agent"],

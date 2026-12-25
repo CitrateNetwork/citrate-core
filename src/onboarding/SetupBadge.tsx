@@ -148,10 +148,11 @@ function usePlacement(on: boolean): BadgePlacement {
 
 const inset = (px: number, side: "right" | "bottom") => `calc(${px}px + env(safe-area-inset-${side}, 0px))`;
 
-export type SetupBadgeViewProps = Pick<OnboardingProgressRenderProps, "steps" | "details" | "busy" | "loaded" | "onAction" | "onLater" | "onRefresh">;
+export type SetupBadgeViewProps = Pick<OnboardingProgressRenderProps, "memberReview" | "memberLabel" | "onDeclineLink" | "steps" | "details" | "busy" | "loaded" | "onAction" | "onLater" | "onRefresh">;
 
 /** The badge and its card (pure over the steps; the open/folded choice is setupBadgePref). */
-export function SetupBadgeView({ steps, details = [], busy, loaded, onAction, onLater, onRefresh }: SetupBadgeViewProps) {
+export function SetupBadgeView({ memberReview, memberLabel, onDeclineLink, steps, details = [], busy, loaded, onAction, onLater, onRefresh }: SetupBadgeViewProps) {
+  const reviewRef = useRef<HTMLDivElement>(null);
   const orchard = orchardSetup();
   const expanded = useSetupBadgeExpanded();
   const sum = setupBadgeSummary(steps);
@@ -239,26 +240,38 @@ export function SetupBadgeView({ steps, details = [], busy, loaded, onAction, on
             </span>
           </div>
           {orchard && <SetupTrack {...sum} />}
-          <span style={{ fontSize: 11.5, lineHeight: 1.45, color: "var(--tx-3)" }}>Each step runs by itself once the one before it is done.</span>
+          <span style={{ fontSize: 11.5, lineHeight: 1.45, color: "var(--tx-3)" }}>Review any requests below. Checks turn green as each step is confirmed.</span>
           <ol style={{ listStyle: "none", margin: 0, padding: 0, display: "flex", flexDirection: "column", gap: 8 }}>
             {steps.map((st) => (
               <li key={st.id} data-step={st.id} data-state={st.state} style={{ display: "grid", gridTemplateColumns: "16px minmax(0,1fr)", gap: 8, alignItems: "start" }}>
                 <span aria-hidden style={{ color: TONE[st.state], fontWeight: 600, textAlign: "center", fontSize: 12.5 }}>
                   {MARK[st.state]}
                 </span>
-                <span style={{ display: "flex", flexDirection: "column", gap: 2, minWidth: 0 }}>
+                <div style={{ display: "flex", flexDirection: "column", gap: 2, minWidth: 0 }}>
                   <span style={{ fontSize: 12.5, fontWeight: 500, color: st.state === "waiting" ? "var(--tx-2)" : "var(--tx-1)" }}>
                     {st.title}
                     {st.optional && st.state !== "done" ? <span style={{ fontWeight: 400, color: "var(--tx-3)" }}> (optional)</span> : null}
                   </span>
                   {st.state !== "done" && <span style={{ fontSize: 11.5, lineHeight: 1.45, color: "var(--tx-2)", overflowWrap: "anywhere" }}>{st.text}</span>}
-                  {(st.action || (st.id === "id-verified" && st.state === "action")) && (
+                  {st.id === "member-token" && memberReview && (
+                    <button type="button" className="btn btn-ghost btn-sm" style={{ alignSelf: "flex-start" }}
+                      data-testid="setup-review-link" onClick={() => reviewRef.current?.focus()}>
+                      {st.state === "running" ? "Check pending mint" : "Review mint below"}
+                    </button>
+                  )}
+                  {st.id === "node-bond" && memberReview && (
+                    <div ref={reviewRef} tabIndex={-1} role="region" aria-label="Review membership" style={{ marginTop: 6 }}>
+                      {memberReview}
+                    </div>
+                  )}
+                  {((st.action && !(st.id === "member-token" && memberReview)) || (st.id === "id-verified" && st.state === "action")) && (
                     <span style={{ display: "flex", gap: 6, marginTop: 4, flexWrap: "wrap" }}>
                       {st.action && (
-                        <button type="button" className="btn btn-secondary btn-sm" onClick={() => onAction(st.action as StepAction)} data-testid={"onboarding-action-" + st.action}>
-                          {ACTION_LABEL[st.action]}
+                        <button type="button" className="btn btn-secondary btn-sm" disabled={busy} onClick={() => onAction(st.action as StepAction)} data-testid={"onboarding-action-" + st.action}>
+                          {st.id === "member-token" && memberLabel || ACTION_LABEL[st.action]}
                         </button>
                       )}
+                      {st.id === "member-token" && onDeclineLink && <button type="button" className="btn btn-ghost btn-sm" disabled={busy} onClick={onDeclineLink}>Cancel</button>}
                       {st.id === "id-verified" && st.state === "action" && (
                         <button type="button" className="btn btn-ghost btn-sm" onClick={onLater} data-testid="onboarding-kyc-later">
                           Later
@@ -266,7 +279,7 @@ export function SetupBadgeView({ steps, details = [], busy, loaded, onAction, on
                       )}
                     </span>
                   )}
-                </span>
+                </div>
               </li>
             ))}
           </ol>

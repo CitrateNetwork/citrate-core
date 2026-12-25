@@ -29,23 +29,24 @@ describe("tok1bProducer", () => {
     }
   });
 
-  it("enrolled and in the producer sample is Producing blocks, with the sample's window", () => {
+  it("records a matching key and the exact historical sample boundary", () => {
     const p = tok1bProducer(enroll("enrolled"), sample([OTHER, KEY]), null, null);
-    expect(p.word).toBe("Producing blocks");
-    expect(p.producing).toEqual({ text: "Producing blocks", known: true, window: "sampled over the last 100 blocks" });
+    expect(p.word).toBe("Enrolled");
+    expect(p.matchHead).toBe(1_000);
+    expect(p.producing).toEqual({ text: "Block seen from this node", known: true, window: "100 blocks checked through block 1,000" });
   });
 
-  it("enrolled but not seen, or the sample unknown, is waiting to produce, never Producing", () => {
+  it("does not infer live production from enrollment or incomplete history", () => {
     const notSeen = tok1bProducer(enroll("enrolled"), sample([OTHER]), KEY, null);
-    expect(notSeen.word).toBe("Enrolled, waiting to produce");
-    expect(notSeen.producing).toMatchObject({ text: "Not seen producing in the last 100 blocks", known: true });
+    expect(notSeen.word).toBe("Enrolled");
+    expect(notSeen.producing).toMatchObject({ text: "No block seen from this node", known: true, window: "100 blocks checked through block 1,000" });
     for (const p of [
       tok1bProducer(enroll("enrolled"), null, KEY, null),
       tok1bProducer(enroll("enrolled"), null, KEY, "rpc down"),
       tok1bProducer(enroll("enrolled"), sample([KEY], 40), KEY, null),
       tok1bProducer(enroll("enrolled", "x", null), sample([KEY]), null, null),
     ]) {
-      expect(p.word).toBe("Enrolled, waiting to produce");
+      expect(p.word).toBe("Enrolled");
       expect(p.producing.known).toBe(false);
       expect(p.producing.text.startsWith("— · ")).toBe(true);
     }
@@ -53,8 +54,18 @@ describe("tok1bProducer", () => {
   });
 
   it("the enrolled key is the one checked, not a stale node key", () => {
-    expect(tok1bProducer(enroll("enrolled", "x", KEY), sample([KEY]), OTHER, null).word).toBe("Producing blocks");
-    expect(tok1bProducer(enroll("enrolled", "x", KEY), sample([OTHER]), OTHER, null).word).toBe("Enrolled, waiting to produce");
+    expect(tok1bProducer(enroll("enrolled", "x", KEY), sample([KEY]), OTHER, null).matchHead).toBe(1_000);
+    expect(tok1bProducer(enroll("enrolled", "x", KEY), sample([OTHER]), OTHER, null).matchHead).toBeUndefined();
+  });
+
+  it("drops a stale match on a failed sample and rejects an invalid head", () => {
+    for (const p of [
+      tok1bProducer(enroll("enrolled"), sample([KEY]), KEY, "failed"),
+      tok1bProducer(enroll("enrolled"), { ...sample([KEY]), head: 0 }, KEY, null),
+    ]) {
+      expect(p.matchHead).toBeUndefined();
+      expect(p.producing.known).toBe(false);
+    }
   });
 
   it("unread enrollment and another network say so, never a word", () => {
@@ -65,11 +76,18 @@ describe("tok1bProducer", () => {
     expect(tok1bProducer(enroll("not-this-network"), null, KEY, null).word).toBeNull();
   });
 
-  it("the sentence: Synced, not enrolled / enrolled, waiting to produce / producing blocks", () => {
+  it("the sentence needs live mode, sync and a matching sample at the current tip", () => {
     const word = (st: EnrollState, s: ProducerSample | null) => tok1bProducer(enroll(st), s, KEY, null);
     expect(tok1bSentence("Synced", word("register-node", null))).toBe("Synced, not enrolled");
-    expect(tok1bSentence("Synced", word("enrolled", sample([OTHER])))).toBe("Synced, enrolled, waiting to produce");
-    expect(tok1bSentence("Synced", word("enrolled", sample([KEY])))).toBe("Synced, producing blocks");
+    expect(tok1bSentence("Synced", word("enrolled", sample([OTHER])), "enabled", 1000)).toBe("Synced · Production enabled");
+    expect(tok1bSentence("Synced", word("enrolled", sample([KEY])), "enabled", 1000)).toBe("Synced, producing blocks");
+    const prior = word("enrolled", sample([KEY]));
+    expect(tok1bSentence("Synced", prior, "enabled", 1001)).toBe("Synced · Production enabled");
+    expect(tok1bSentence("Synced", prior, "follower", 1000)).toBe("Synced · Following the network");
+    expect(tok1bSentence("Starting", prior, "paused")).toBe("Starting · Production paused");
+    expect(tok1bSentence("Off", prior, "off")).toBe("Off");
+    expect(tok1bSentence("Sync stalled", prior, "enabled", 1000)).toBe("Sync stalled · Production requested");
+    expect(tok1bSentence("Synced", prior)).toBe("Synced · Production status unavailable");
     expect(tok1bSentence("Catching up", tok1bProducer(null, null, null, null))).toBe("Catching up");
     for (const st of ["register-node", "enrolled"] as const) expect(tok1bSentence("Synced", word(st, null))).not.toMatch(/validator/i);
   });

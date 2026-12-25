@@ -13,6 +13,7 @@ import { groupActivitySessionEpoch } from "../surfaces/groups/groupActivity";
 import { type ThreadParent } from "./slices/chatHistory";
 import * as l4ChatHistory from "./actions/l4/chatHistory";
 import * as l3Auth from "./actions/l3/auth";
+import { resetMemberTokenSession } from "../identity/memberTokenAuto";
 import * as l1Turn from "./actions/l1/turn";
 import { chooseAcpProvider } from "./actions/l1/acpChat";
 import { flag } from "./flags";
@@ -91,7 +92,7 @@ import { canOfferActivation, createChainReads, isValidatorActive, readStakeSalt,
 import { grantExplanation } from "../data/grantCopy";
 import { activateValidatorLabel, activationGate, principalSalt } from "../onboarding/activateValidator";
 import { syncTerminalAccess, type TerminalAccessIo } from "../agent/terminalAccess";
-import { STALL_MS, SyncTracker } from "./syncProgress";
+import { LOCAL_FRESH_MS, STALL_MS, SyncTracker } from "./syncProgress";
 import { layoutGraph } from "./memGraph";
 import { buildPeopleDirectory } from "../surfaces/peopleDirectory";
 import { buildRoleNavigator } from "../surfaces/groupsNavigator";
@@ -707,18 +708,27 @@ export class Store {
   // In-flight guards — a slow daemon/RPC call must not let the 2s pollers or a re-mounted surface
   // stack concurrent calls that queue behind a blocked one (a pinwheel amplifier). Each async loop
   // skips its tick while the previous is still running.
-  private peopleRefreshing = false;
+  private peopleRefreshing: { session: number; queued: boolean } | null = null;
   private nodeRefreshing = false;
   private modelRefreshing = false;
   /** A model_download call is in flight (the backend may not have created its `.part` yet). */
   private modelDownloadInFlight = false;
   /** Bumped by every startModelDownload, so a superseded call's outcome is ignored. */
   private modelGen = 0;
-  /** Sync-stall detection: the highest height we've seen advance, and when it last froze (0 = not
-   *  frozen). A frozen height while still behind the tip, with peers connected, means the node's
-   *  import pipeline has stalled — surfaced as the honest "stalled" state instead of a stuck "syncing". */
+  /** A restart needs continuous evidence of the same positive height with live peers.
+   * A process reopening its database can temporarily lose RPC or resume at a lower tip. */
   private nodeStallLastHeight = -1;
   private nodeStallSince = 0;
+  private nodeStallReadAt: number | null = null;
+  private nodeStallConfirmedAt: number | null = null;
+
+  #resetStallWindow(): void {
+    this.nodeStallLastHeight = -1;
+    this.nodeStallSince = 0;
+    this.nodeStallReadAt = null;
+    this.nodeStallConfirmedAt = null;
+  }
+
   /** Bounded auto-recovery budget for a stalled sync. Only reset on reaching FULL sync, so we can't
    *  restart-loop forever against a chain-side wedge that advances only a few blocks per restart. */
   private nodeStallCycles = 0;
@@ -980,6 +990,13 @@ export class Store {
     const patch = typeof u === "function" ? u(this.state) : u;
     // HUP-S0.6: an empty patch changes nothing — don't re-render the whole app for it.
     if (!patch || Object.keys(patch).length === 0) return;
+    // A different member must never observe a pending approval or a completed step from
+    // the previous session. This also covers session expiry and wallet/network switches.
+    if (patch.signedIn !== undefined && patch.signedIn !== this.state.signedIn ||
+        patch.authSub !== undefined && patch.authSub !== this.state.authSub ||
+        patch.pqAddr !== undefined && patch.pqAddr !== this.state.pqAddr ||
+        patch.custodyAddr !== undefined && patch.custodyAddr !== this.state.custodyAddr ||
+        patch.netKey !== undefined && patch.netKey !== this.state.netKey) resetMemberTokenSession();
     const prevStage = this.state.stage;
     this.state = { ...this.state, ...patch };
     this.snap = this.state;
@@ -1941,6 +1958,16 @@ export class Store {
       // K3: when this answer was read. It is committed with the values below, so a poll that stalls
       // on a later read (grant status, registry, logs) leaves Node › Status's freshness to age.
       const statusReadAt = Date.now();
+      const sampleAt = performance.now();
+      // Invalidate the old stall before any slow account, validator or log read.
+      // While those reads are pending the view can still show the previous height.
+      const observing = st.state === "running" && st.syncPct < 100 && st.height > 0
+        && st.peersRead !== false && st.peers > 0;
+      const previous = this.nodeStallReadAt;
+      if (!observing || previous == null || sampleAt < previous || sampleAt - previous > LOCAL_FRESH_MS
+          || st.height !== this.nodeStallLastHeight || this.state.miningArmed !== (st.miningArmed === true)) {
+        this.#resetStallWindow();
+      }
       // 40204 reroll: the node's start deleted another genesis's chain data. Say so once.
       if (st.notice && !this.nodeChainResetNotified) {
         this.nodeChainResetNotified = true;
@@ -2049,6 +2076,7 @@ export class Store {
       const patch: Partial<AppState> = {
         height: st.height,
         peers: st.peers,
+        peersRead: st.peersRead ?? (st.peers > 0),
         syncPct: st.syncPct,
         bondedStake: bonded,
         bondedStakeRead: stakeRead,
@@ -2071,19 +2099,22 @@ export class Store {
       // Detection lives here (we own the per-tick height); recovery is in the 30s watchdog. Peers==0
       // is a connectivity problem, not a stall — left as syncing.
       let nextNode = mapNodeState(st.state, st.syncPct, validatorActivation);
-      if (nextNode === "syncing") {
-        if (st.height > this.nodeStallLastHeight) {
-          this.nodeStallLastHeight = st.height; // advanced — reset the freeze window
+      if (observing && nextNode === "syncing" && performance.now() - sampleAt <= LOCAL_FRESH_MS) {
+        if (this.nodeStallReadAt == null) {
+          this.nodeStallLastHeight = st.height;
           this.nodeStallSince = 0;
-        } else if (st.peers > 0) {
-          // Monotonic clock: a wall-clock step back must not hold off (or fake) a stall.
-          if (this.nodeStallSince === 0) this.nodeStallSince = performance.now() || 1;
-          else if (performance.now() - this.nodeStallSince >= STALL_MS) nextNode = "stalled"; // contract §1, shared with the sync line
+        } else if (this.nodeStallSince === 0) {
+          this.nodeStallSince = sampleAt || 1;
+        } else if (sampleAt - this.nodeStallSince >= STALL_MS) {
+          nextNode = "stalled";
+          this.nodeStallConfirmedAt = sampleAt;
         }
-      } else if (nextNode === "synced" || nextNode === "validating") {
-        // Fully caught up — clear the entire stall budget (a fresh session on any later dip).
-        this.nodeStallLastHeight = -1;
-        this.nodeStallSince = 0;
+        this.nodeStallReadAt = sampleAt;
+      } else {
+        this.#resetStallWindow();
+      }
+      if (nextNode === "synced" || nextNode === "validating") {
+        // A broken observation window never replenishes the bounded recovery budget.
         this.nodeStallCycles = 0;
         this.nodeStalledNotified = false;
       }
@@ -2096,12 +2127,14 @@ export class Store {
       // The mining gate holds or disarms production (node.rs). A producer the backend disarmed
       // is no longer armed here either, so the re-arm path above retries it (still gated).
       patch.miningHold = st.miningHold ?? null;
+      // The native status omits miningArmed when false. A stopped node has no live mode.
+      patch.miningArmed = st.state === "running" || st.state === "starting" ? st.miningArmed === true : null;
       // CORE-N4: the node's own syncState and its peers' announced heights (feature-detected).
       patch.nodeSyncState = st.syncState ?? null;
       patch.peerTips = st.peerTips ?? null;
       // 0.5.2 RC52 — sync progress and an honest ETA: this node's height (local eth_blockNumber, only
       // while running) against the public head (eth_blockNumber on the profile RPC, throttled).
-      patch.syncProgress = this.syncTracker.fold(st.state === "running" ? st.height : null, () => this.chainReads.publicHead(), st.peers);
+      patch.syncProgress = this.syncTracker.fold(st.state === "running" ? st.height : null, () => this.chainReads.publicHead(), patch.peersRead ? st.peers : undefined);
       if (this.validatorArmed && !st.miningArmed && st.miningHold) this.validatorArmed = false;
       // L0-WP36: on TOK1B, read producer enrollment (throttled), arm an enrolled node, and offer
       // the next registry approval once per step. Never blocks the poll.
@@ -2131,7 +2164,8 @@ export class Store {
       // wallet review; the human still approves the MemberBond.activate ceremony once.
       this.maybeAutoBond();
     } catch {
-      /* honest no-op: a failed poll keeps the last real values, never a sim number */
+      // Retain the last displayed values, but never restart on a failed observation.
+      this.#resetStallWindow();
     } finally {
       this.nodeRefreshing = false;
     }
@@ -2480,7 +2514,7 @@ export class Store {
       const armed = await this.#armNodeOnce();
       if (armed) {
         this.validatorArmed = true;
-        this.toast("Block production armed: this node now produces for your member account.");
+        this.toast("Block production enabled. Check Node status for recent blocks.");
       }
       return armed;
     },
@@ -3085,11 +3119,20 @@ export class Store {
    * names.
    */
   async refreshPeople(): Promise<void> {
-    if (this.peopleRefreshing) return; // in-flight guard — don't stack concurrent refreshes
-    this.peopleRefreshing = true;
+    // A join or promotion during a read needs one fresh pass. A new member
+    // starts immediately and never waits for the previous member's directory.
+    const session = groupActivitySessionEpoch();
+    if (this.peopleRefreshing?.session === session) {
+      this.peopleRefreshing.queued = true;
+      return;
+    }
+    const read = { session, queued: false };
+    this.peopleRefreshing = read;
+    const current = () => session === groupActivitySessionEpoch() && !read.queued;
     if (this.state.peopleState !== "ready") this.setState({ peopleState: "loading" });
     try {
       const groups = await bridge.groups.list();
+      if (!current()) return;
       const rosterByGroup: Record<string, { address: string; role: GroupRole }[]> = {};
       const addrs = new Set<string>();
       // Read every group's roster IN PARALLEL, not one-after-another — a group whose roster won't
@@ -3103,6 +3146,7 @@ export class Store {
             .catch(() => ({ id: g.id, roster: [] as { address: string; role: GroupRole }[] })),
         ),
       );
+      if (!current()) return;
       for (const r of rosters) {
         rosterByGroup[r.id] = r.roster;
         r.roster.forEach((m) => addrs.add(m.address));
@@ -3113,12 +3157,14 @@ export class Store {
       } catch {
         self = (this.identity().wallet || this.state.walletAddr || "").toLowerCase(); // seam fallback (S5 closes it)
       }
+      if (!current()) return;
       let faces: { address: string; network: string; handle: string }[] = [];
       try {
         faces = await bridge.social.resolve([...addrs]);
       } catch {
         /* faces unavailable → people render as addresses, never invented names */
       }
+      if (!current()) return;
       const people = buildPeopleDirectory(
         groups.map((g) => ({ id: g.id, name: g.name })),
         rosterByGroup,
@@ -3144,9 +3190,12 @@ export class Store {
         : {};
       this.setState({ people, myGroups, peopleState: "ready", ...commsPatch });
     } catch {
-      this.setState({ people: [], myGroups: [], peopleState: "unavailable" });
+      if (current()) this.setState({ people: [], myGroups: [], peopleState: "unavailable" });
     } finally {
-      this.peopleRefreshing = false;
+      if (this.peopleRefreshing === read) {
+        this.peopleRefreshing = null;
+        if (session === groupActivitySessionEpoch() && read.queued) void this.refreshPeople();
+      }
     }
   }
 
@@ -3236,8 +3285,7 @@ export class Store {
    *  string so this works whether or not that step exists in this build's stage type. */
   canJoinNow(): boolean {
     const st: string = this.state.stage;
-    if (st === "done") return true;
-    return this.state.signedIn && ["s4", "s5", "s6", "s7"].includes(st);
+    return this.state.signedIn && ["s4", "s5", "s6", "s7", "done"].includes(st);
   }
 
   /** HUP-S8.2 — clear the pending pairing link once the fleet wizard has taken it. */
@@ -4180,6 +4228,11 @@ export class Store {
     // resets only on FULL sync, so a chain-side wedge that advances a few blocks per restart can't
     // spin here forever — after the budget we stop restarting and tell the truth.
     if (this.state.node === "stalled") {
+      // A hung or failed status read can leave a previously stalled screen visible.
+      // Only a fresh observed stall can trigger an automatic stop.
+      if (this.nodeStallConfirmedAt == null) return;
+      const age = performance.now() - this.nodeStallConfirmedAt;
+      if (age < 0 || age > LOCAL_FRESH_MS) return;
       const NODE_STALL_MAX_CYCLES = 3;
       if (this.nodeStallCycles < NODE_STALL_MAX_CYCLES) {
         this.nodeStallCycles++;
@@ -4188,8 +4241,7 @@ export class Store {
         // A member Stop while recovery was waiting always wins.
         if (failure !== null || this.state.nodeIntent !== "run" || this.#nodeTransitionBusy()) return;
         this.setState({ node: "off" });
-        this.nodeStallSince = 0; // fresh detection window for the restarted node
-        this.nodeStallLastHeight = -1;
+        this.#resetStallWindow();
         this.startNode();
       } else if (!this.nodeStalledNotified) {
         this.nodeStalledNotified = true;

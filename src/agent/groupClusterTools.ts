@@ -26,6 +26,7 @@
 // screen only. Text other people can write (group names, inviter names, device labels, roster
 // addresses) reaches the model fenced as untrusted data.
 // =====================================================================
+import { nativeInvite } from "../bridge/inviteEncoding";
 import type { ApprovalCard } from "./approvalCards";
 import { fieldsCard } from "./approvalCards";
 import type { ToolAnnotation } from "./toolAnnotations";
@@ -156,10 +157,12 @@ export async function runGroupClusterTool(
 }
 
 async function joinPropose(args: Record<string, unknown>, ann: ToolAnnotation | null, d: GroupClusterDeps): Promise<GroupClusterOutcome> {
-  const link = str(args.link);
-  if (!link) return { status: "ok", result: "Ask the member to paste the invite link they were sent; nothing was requested." };
+  const input = str(args.link);
+  if (!input) return { status: "ok", result: "Ask the member to paste the invite link they were sent; nothing was requested." };
   let p: InvitePreview;
+  let link: string;
   try {
+    link = nativeInvite(input);
     p = await d.invites.preview(link);
   } catch (e) {
     return { status: "ok", result: "We couldn't find that invite: " + errText(e) + ". Nothing was requested." };
@@ -172,6 +175,7 @@ async function joinPropose(args: Record<string, unknown>, ann: ToolAnnotation | 
   const r = await d.ask(
     spec("group_join_propose", "Ask to join a group", [
       { k: "Group", v: p.groupName ? "“" + p.groupName + "”" : p.group },
+      { k: "Group ID", v: p.group },
       { k: "Invited by", v: p.inviter || "not named in the link" },
       { k: "Effect", v: "your request goes to the inviter; you join only after they approve it" },
     ]),

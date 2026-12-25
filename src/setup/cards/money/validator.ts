@@ -52,7 +52,7 @@ function makeEnrollNodeCard(): SetupCardDef {
     ownerLane: "L3",
     eyebrow: "Node",
     title: "Enroll your node",
-    why: "Your node takes part in block production once its keys are enrolled to your membership.",
+    why: "Link your node to your membership so it can propose blocks when synced.",
     teach: { changes: "Opens the wallet review for the next enrollment step. Nothing is sent until you approve it there." },
     order: 90,
     agentOfferable: false,
@@ -60,7 +60,7 @@ function makeEnrollNodeCard(): SetupCardDef {
       const e = memberChainOf(slices).enroll;
       if (!e) return { status: "unavailable", detail: "Your node's enrollment has not been read yet.", source: ENROLL_SOURCE, pct: null };
       const status = enrollCardStatus(e.status);
-      return { status, detail: e.status.sentence, source: ENROLL_SOURCE, pct: null };
+      return { status, detail: e.status.state === "enrolled" ? "This node is enrolled. Open Node status to check production and recent blocks." : e.status.sentence, source: ENROLL_SOURCE, pct: null };
     },
     action: {
       kind: "run",

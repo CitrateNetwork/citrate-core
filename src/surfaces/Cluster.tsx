@@ -350,7 +350,7 @@ export function Cluster({ store, s, fleet, requirements = null, desktop = BRIDGE
   for (const m of st.memberDevices) for (const d of m.devices) memberOfDevice.set(d.device, d.label);
 
   const group = st.groups.find((g) => g.id === st.selectedId) ?? null;
-  const label = group ? clusterGroupLabel(group) : null;
+  const label = group ? clusterGroupLabel(group, viewer) : null;
   const meshOn = st.mesh?.on ?? false;
   const sw = meshSwitchModel(st.mesh);
   // A loading or failed cluster read is unknown, never an empty cluster (st.peers is [] then).
@@ -421,7 +421,7 @@ export function Cluster({ store, s, fleet, requirements = null, desktop = BRIDGE
               </option>
               {st.groups.map((g) => (
                 <option key={g.id} value={g.id}>
-                  {clusterGroupLabel(g)}
+                  {clusterGroupLabel(g, viewer)}
                 </option>
               ))}
             </select>

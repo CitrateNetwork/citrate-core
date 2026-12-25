@@ -21,6 +21,8 @@ import type { SurfaceProps } from "../shared";
 import { bridge } from "../../bridge";
 import { Unavailable } from "../../bridge/types";
 import type { ClusterMemberDevices, DirectorySearchHit, GroupRole, ResolvedIdentity } from "../../bridge/domains";
+import { readableGroupName, saveGroupLabel, useLocalGroupLabel } from "../../shell/groupLabels";
+import { pictureKey } from "../../shell/orchardPreferences";
 import { InvitePanel } from "../InvitePanel";
 import { addablePeople, filterPeople } from "../peopleDirectory";
 import {
@@ -35,6 +37,7 @@ import {
   sendMessageTo,
 } from "../../shell/slices/groups";
 import { useGroupSession } from "./useGroupSession";
+import { useGroupPoll } from "./useGroupPoll";
 import { canNick } from "./memberRoles";
 import { cleanName, displayNameOf, encodeName, encodeNick, nameAssertions, NAME_MAX, NAMES_NEED_NEWER_DAEMON } from "./groupNames";
 import { canInvite, ceremonyTitle, myRoleIn, presenceOf, roleActions, roleWord, type RoleAction } from "./memberRoles";
@@ -60,6 +63,9 @@ export function GroupMembers({ store, s }: SurfaceProps) {
   const st = groupsSlice.use();
   const live = useGroupSession();
   const selected = st.groups.find((g) => g.id === st.selectedId) ?? null;
+  useGroupPoll(store, selected?.id);
+  const viewer = s.signedIn ? s.authSub : null;
+  const localLabel = useLocalGroupLabel(viewer, selected?.id ?? "");
   const [faces, setFaces] = useState<Record<string, ResolvedIdentity>>({});
   const [devices, setDevices] = useState<ClusterMemberDevices[] | null>(null);
   const [devicesWhy, setDevicesWhy] = useState("Reading the group's cluster.");
@@ -83,8 +89,10 @@ export function GroupMembers({ store, s }: SurfaceProps) {
 
   // Open on a group: the one selected in Groups, else the first one you are in.
   useEffect(() => {
-    if (!st.selectedId && st.groups.length > 0) void selectGroup(st.groups[0].id);
-  }, [st.selectedId, st.groups.length]);
+    // Creation selects its own result. Auto-selecting the first row while its
+    // list refresh commits would cancel the transition to Members.
+    if (!st.creating && !st.selectedId && st.groups.length > 0) void selectGroup(st.groups[0].id);
+  }, [st.creating, st.selectedId, st.groups.length]);
 
   // The roster for the selected group has been read once it lands (an empty roster is "not read").
   useEffect(() => {
@@ -143,8 +151,11 @@ export function GroupMembers({ store, s }: SurfaceProps) {
   const myWallet = typeof store.identity === "function" ? store.identity().wallet : "";
   const me = (s.commsAddr || myWallet || s.walletAddr || "").toLowerCase();
   const navRole = selected ? s.myGroups.find((g) => g.id === selected.id)?.myRole : null;
-  const myRole = selected ? myRoleIn(navRole, st.roster, selected.owner, me) : null;
-  const manage = canInvite(myRole);
+  // The current roster overrides a cached role after promotion or demotion.
+  const myRole = selected
+    ? st.roster.length ? myRoleIn(null, st.roster, "", me) : myRoleIn(navRole, [], selected.owner, me)
+    : null;
+  const manage = st.roster.length > 0 && canInvite(myRole);
   const assertions = useMemo(() => nameAssertions(st.messages, st.roster), [st.messages, st.roster]);
   const displayOf = (a: string) => displayNameOf(a, { roster: st.roster, assertions, faces, me });
   const nameOf = (a: string): string => displayOf(a).primary;
@@ -264,7 +275,9 @@ export function GroupMembers({ store, s }: SurfaceProps) {
     );
   }
 
-  const gName = selected ? groupLabel(st, selected) : "";
+  const gName = selected ? groupLabel(st, selected, viewer) : "";
+  const labelScope = selected && !readableGroupName(selected.name, selected.id) && !st.names[selected.id]
+    ? pictureKey(viewer, ["group", selected.id]) : null;
   const onlyYou = rosterRead && st.roster.length === 1 && st.roster[0].address.toLowerCase() === me;
   const state = !selected ? "no-selection" : !rosterRead ? "roster-unread" : onlyYou ? "only-you" : "roster";
 
@@ -284,7 +297,7 @@ export function GroupMembers({ store, s }: SurfaceProps) {
               <span className="sr-only">Group</span>
               <select className="input" value={st.selectedId ?? ""} onChange={(e) => e.target.value && void selectGroup(e.target.value)}>
                 {st.groups.map((g) => (
-                  <option key={g.id} value={g.id}>{groupLabel(st, g)}</option>
+                  <option key={g.id} value={g.id}>{groupLabel(st, g, viewer)}</option>
                 ))}
               </select>
             </label>
@@ -293,6 +306,21 @@ export function GroupMembers({ store, s }: SurfaceProps) {
         </div>
 
         {st.error && <div role="alert" className="grp-alert">{st.error}</div>}
+
+        {selected && labelScope && viewer && (
+          <form key={labelScope} className="grp-inline" onSubmit={e => {
+            e.preventDefault();
+            if (!live() || groupsSlice.get().selectedId !== selected.id) return;
+            const label = String(new FormData(e.currentTarget).get("label") ?? "").trim();
+            const saved = saveGroupLabel(viewer, selected.id, label);
+            store.toast(saved ? (label ? "Group label saved on this device." : "Local group label cleared.") : "Couldn't save that group label.");
+          }}>
+            <label className="grp-muted" htmlFor="grp-local-label">Group label on this device</label>
+            <input name="label" id="grp-local-label" className="input" defaultValue={localLabel} maxLength={80} placeholder="Name this group" />
+            <button className="btn btn-sm" type="submit">Save label</button>
+            <span className="grp-note">Only you see this label. Leave it blank to remove it.</span>
+          </form>
+        )}
 
         {selected && (
           <div className="grp-inline">
@@ -386,7 +414,11 @@ export function GroupMembers({ store, s }: SurfaceProps) {
         <span className="eyebrow">Invite someone</span>
         {selected && manage ? (
           <>
-            <InvitePanel key={selected.id} store={store} groupId={selected.id} inviterName={store.identity().name} onAdded={() => { if (live() && groupsSlice.get().selectedId === selected.id) void selectGroup(selected.id); }} />
+            <InvitePanel key={selected.id} store={store} groupId={selected.id} groupName={gName} inviterName={store.identity().name} onAdded={() => {
+              if (!live() || groupsSlice.get().selectedId !== selected.id) return;
+              void selectGroup(selected.id);
+              void store.refreshPeople();
+            }} />
             <p className="grp-note">Single use. The person redeems it in Groups › Join with an invite. They join as a member; change their role here after they join.</p>
           </>
         ) : (

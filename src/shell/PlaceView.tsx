@@ -188,7 +188,7 @@ export function PlaceView({ store, s }: { store: Store; s: AppState }) {
   // A number snapshot: a token streamed in a session does not re-render the place.
   const sessionApprovals = useSyncExternalStore(agentSessions.subscribe, waitingNow, waitingNow);
   // Reopen navigation for a new route or an approval. Never hide the shell or consent controls.
-  const showControls = orchard && loc.route !== "settings/home" && (tabs.length > 1 || subs.length > 1);
+  const showControls = orchard && loc.route !== "settings/home" && loc.route !== "node/dashboard" && (tabs.length > 1 || subs.length > 1);
   const locked = loc.place === "agent" && (pending > 0 || sessionApprovals > 0);
   const folded = showControls && !locked && hiddenOn === loc.route;
   const strips = <>

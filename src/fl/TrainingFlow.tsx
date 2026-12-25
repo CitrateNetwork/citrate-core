@@ -7,11 +7,11 @@ import { bridge } from "../bridge";
 import type { FlTrajectoryStatus } from "../bridge/domains/flRounds";
 import type { RoundDetail } from "../bridge/lanes/l8";
 import type { AppState } from "../shell/state";
-import { directPeers, FRESH_MS } from "../surfaces/node/nodeWords";
+import { directPeers, FRESH_MS, hasPeerCount } from "../surfaces/node/nodeWords";
 import { orderedRounds, trainTogetherSlice, type TrainTogetherState } from "./together/trainTogetherSlice";
 import "./trainingFlow.css";
 
-type NodeRead = Pick<AppState, "node" | "height" | "peers" | "nodeStatusAt" | "nodeSyncState" | "nodeBlocked">;
+type NodeRead = Pick<AppState, "node" | "height" | "peers" | "peersRead" | "nodeStatusAt" | "nodeSyncState" | "nodeBlocked">;
 type Rounds = TrainTogetherState["rounds"];
 type Reading = { value: string; note: string; tone?: "good" | "warn" };
 type Input = { source: Rounds; result: FlTrajectoryStatus | null; at: number };
@@ -33,7 +33,7 @@ export function nodeReading(node: NodeRead, now: number): Reading {
   if (node.node === "off" || node.node === "paused") return { value: node.node === "off" ? "Node offline" : "Node paused", note: "Peer count unavailable." };
   if (node.node === "prov" || !count(node.height) || !node.height)
     return { value: "Starting", note: "Waiting for a local block." };
-  if (!count(node.peers)) return { value: "Unknown", note: "Peer count unavailable." };
+  if (!hasPeerCount(node)) return { value: "Unknown", note: "Peer count unavailable." };
   const stalled = node.node === "stalled" || node.nodeSyncState?.state === "wedged";
   return {
     value: directPeers(true, node.height, node.peers),

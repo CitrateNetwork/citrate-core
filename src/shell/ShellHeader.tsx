@@ -48,7 +48,7 @@ export function ShellHeader({ store, s }: ShellHeaderProps) {
       style={{ display: "flex", alignItems: "center", justifyContent: "flex-end", gap: 8, padding: "6px 26px", borderBottom: "1px solid var(--line-1)", flexShrink: 0 }}
     >
       {flag("ORCHARD_UI") && <span className="orchard-location">
-        {s.route === "settings/home" ? "My home" : place?.label}
+        {s.route === "settings/home" ? "My home" : s.route === "node/dashboard" ? "Dashboard" : place?.label}
       </span>}
       {/* 0.6.3 AI-7: on every place while Full autonomy is on, with Stop. */}
       <FullAutonomyBanner io={desktopFullAutonomyIo} />

@@ -40,9 +40,9 @@ export interface ThreadView {
 
 const time = (t: ThreadItem): number => (Number.isFinite(t.ts) ? t.ts : 0);
 
-/** Names one item on screen. A ref names sender and text, so the same words posted twice share
- *  one: the time tells them apart. */
-export const itemKey = (t: ThreadItem): string => `${t.ref}@${time(t)}`;
+/** Same sender and text share a ref, even across distinct sends in one
+ *  millisecond. Preserve the local delivery ID and the page floor time. */
+export const itemKey = (t: ThreadItem): string => `${t.ref}/${t.deliveryId}@${time(t)}`;
 
 /** The whole model, oldest first by time. Equal times keep the model's (arrival) order. */
 export function oldestFirst(model: ThreadItem[]): ThreadItem[] {

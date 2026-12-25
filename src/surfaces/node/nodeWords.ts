@@ -181,7 +181,7 @@ export function nodeWord(i: NodeWordInput): NodeWord {
   }
   if (!up) return { word: "Off", why: "The node process isn't running.", tone: "off", running: false };
   if (i.node === "prov" || i.localHeight <= 0) {
-    return { word: "Starting", why: "The process started but its RPC isn't answering yet.", tone: "busy", running: true };
+    return { word: "Starting", why: "Waiting for the first local block height. Opening an existing chain can take several minutes. Leave Core running so it can finish.", tone: "busy", running: true };
   }
   if (i.nodeSyncState?.state === "wedged") {
     const d = i.nodeSyncState.forkDepth;
@@ -296,6 +296,11 @@ export function headFresh(i: Pick<NodeWordInput, "publicHead" | "publicHeadAgeMs
 /** The one-sentence status: the node word, then the validator word when it has been read. */
 export function statusSentence(node: NodeWord, vWord: string | null): string {
   return vWord ? node.word + " · " + vWord : node.word;
+}
+
+/** A failed net_peerCount can accompany a valid height. Older services only prove positive counts. */
+export function hasPeerCount(s: Pick<AppState, "peers" | "peersRead">): boolean {
+  return (s.peersRead ?? (s.peers > 0)) && Number.isSafeInteger(s.peers) && s.peers >= 0;
 }
 
 /** "N direct peers" from the local count, or unknown while the node isn't answering. */

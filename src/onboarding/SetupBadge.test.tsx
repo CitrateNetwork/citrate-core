@@ -285,6 +285,8 @@ describe("SetupBadge (live reads through OnboardingProgress)", () => {
     s2: "verified",
     s3: "settled",
     node: "validating",
+    miningArmed: true,
+    get nodeStatusAt() { return Date.now(); },
     validatorPubkey: KEY,
     producers: { head: 1000, window: 100, proposers: [KEY] },
   };

@@ -29,7 +29,15 @@ function io(answers: Record<string, unknown>, throws: Record<string, unknown> = 
   };
 }
 
-const READY = { ceremony: { id: "c1" } } as unknown as PqMintReady;
+const READY: PqMintReady = {
+  ceremony: {
+    id: "c1", chainId: 40204, origin: "local-user", kind: "personal_sign", requiresRawAck: false,
+    decoded: { action: "Sign 32 raw bytes (binary message)", cost: "no funds moved", destination: "local-user" },
+  },
+  account: "0x" + "11".repeat(20), deploying: false, mintContract: "0x" + "22".repeat(20),
+  paymaster: "0x" + "33".repeat(20), userOpHash: HASH, maxCostWei: "100", proofBytes: 1200,
+  proveMs: 90, expiresInSecs: 120,
+};
 
 describe("an unclear send", () => {
   it("approve returns the hash with outcomeUnknown instead of throwing", async () => {

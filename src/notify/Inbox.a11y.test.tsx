@@ -142,3 +142,42 @@ describe("InboxBell", () => {
     expect(bell?.getAttribute("aria-label")).toBe("Inbox, 0 unread, 0 waiting on you");
   });
 });
+
+it("UI-01: a mention opens its own thread, and a stale group never falls back to another thread", async () => {
+  const { Inbox } = await import("./Inbox");
+  const m = await import("./inboxSlice");
+  const { groupsSlice } = await import("../shell/slices/groups");
+  const { bridge } = await import("../bridge");
+  const { messageRef } = await import("../surfaces/groups/groupEnvelope");
+  const alpha = { id: "a".repeat(64), kind: "channel" as const, name: "Alpha", owner: "", members: [] };
+  const beta = { ...alpha, id: "b".repeat(64), name: "Beta" };
+  const mention = (id: string) => item("mentions", id + ":" + messageRef(id, "someone", "hello"), {
+    kind: "mention", title: "Mention", detail: id === alpha.id ? "Open Alpha" : "Old group", route: "groups/chat",
+  });
+  const rows = [mention(alpha.id), mention("c".repeat(64))];
+  const roster = vi.spyOn(bridge.groups, "roster").mockResolvedValue([]);
+  const poll = vi.spyOn(bridge.groups, "messages").mockResolvedValue([]);
+  groupsSlice.set({ selectedId: beta.id, groups: [alpha, beta], historyLoaded: { [alpha.id]: true } });
+  m.scopeInboxToIdentity("sub:test");
+  m.pushItems("mentions", rows);
+  const h = mount(<Inbox go={go} />);
+  const click = async (name: string) => {
+    const button = [...h.host.querySelectorAll<HTMLButtonElement>("li button")].find(b => b.textContent?.includes(name))!;
+    await act(async () => button.click());
+  };
+  try {
+    await click("Open Alpha");
+    expect(groupsSlice.get().selectedId).toBe(alpha.id);
+    expect(go).toHaveBeenCalledExactlyOnceWith("groups/chat");
+    expect(m.inboxCounts(m.inboxItems()).unread).toBe(1);
+    await click("Old group");
+    expect(h.host.querySelector('[role="alert"]')?.textContent).toContain("group");
+    expect(groupsSlice.get().selectedId).toBe(alpha.id);
+    expect(go).toHaveBeenCalledTimes(1);
+    expect(poll).toHaveBeenCalledExactlyOnceWith(alpha.id);
+    expect(m.inboxCounts(m.inboxItems()).unread).toBe(1);
+  } finally {
+    roster.mockRestore();
+    poll.mockRestore();
+  }
+});

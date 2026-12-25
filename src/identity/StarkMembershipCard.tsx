@@ -16,6 +16,7 @@
 import { useEffect, useRef, useState, type CSSProperties } from "react";
 import { recordUiError } from "../shell/errorRing";
 import { defaultStandingIo, loadMembershipStanding } from "../wallet/membershipStanding";
+import { checkingManualMint, forgetMint, mintSession, pendingMint, requireUnminted, sendReviewedMint } from "./mintRecovery";
 import { pokeMemberTokenAuto } from "./memberTokenAuto";
 import {
   createStarkIdentity,
@@ -34,7 +35,6 @@ import {
   mintPollMs,
   statusDetail,
   approvePqBind,
-  approvePqMint,
   bindSummary,
   cancelPqBind,
   cancelPqMint,
@@ -105,6 +105,8 @@ const note: CSSProperties = { fontSize: 11.5, color: "var(--tx-3)", lineHeight: 
 const message = mintFailure;
 
 export interface StarkMembershipViewProps {
+  guided?: boolean;
+  onReload?: () => void;
   identity: StarkIdentity | null;
   error: string | null;
   busy: boolean;
@@ -139,8 +141,12 @@ export interface StarkMembershipViewProps {
 
 export function StarkMembershipView(p: StarkMembershipViewProps) {
   const prog = starkProgress(p.stage);
+  const confirmed = p.sent?.minted === true || (p.sent?.status?.state === "included" && p.sent.status.success);
+  const retryable = p.sent?.status?.state === "dropped" || p.sent?.status?.state === "included" || p.sent?.wait === "lapsed";
+  const awaiting = !!p.sent && !confirmed && !retryable;
   return (
-    <div className="surface" style={{ padding: 20, display: "flex", flexDirection: "column", gap: 12 }} data-testid="stark-membership">
+    <div className="surface" style={{ padding: p.guided ? 10 : 20, display: "flex", flexDirection: "column", gap: p.guided ? 8 : 12, minWidth: 0, overflowWrap: "anywhere" }} data-testid="stark-membership">
+      {!p.guided && <>
       <div style={eyebrow}>Membership · private proof</div>
       <div style={{ fontSize: 15, fontWeight: 500 }}>Membership identity</div>
       {p.identity?.commitment ? (
@@ -155,14 +161,16 @@ export function StarkMembershipView(p: StarkMembershipViewProps) {
           No membership identity on this device yet. It is made and kept here, sealed; only its public commitment is shown.
         </div>
       )}
-      {!p.identity?.commitment && (
+      </>}
+      {p.guided && !p.identity && !p.error && <div style={note}>Checking this device's membership…</div>}
+      {!p.identity?.commitment && (!p.guided || p.identity) && (
         <button className="btn" disabled={p.busy || p.identity === null} onClick={p.onCreate} data-testid="stark-create">
           Create membership identity
         </button>
       )}
       {p.identity?.commitment && (
         <div style={{ display: "flex", flexDirection: "column", gap: 8 }} data-testid="stark-registration">
-          <div style={{ fontSize: 13.5, fontWeight: 500 }}>Register with Citrate</div>
+          {!p.guided && <div style={{ fontSize: 13.5, fontWeight: 500 }}>Register with Citrate</div>}
           <div style={note} data-testid="stark-registration-status">
             {p.registration ? p.registration.message : p.registrationFailed ? REGISTRATION_UNREAD : "Checking your registration with Citrate."}
           </div>
@@ -206,7 +214,7 @@ export function StarkMembershipView(p: StarkMembershipViewProps) {
       )}
       {p.identity?.commitment && (
         <>
-          <label style={note}>
+          {!p.guided && <label style={note}>
             Attestor address
             <input
               className="input mono"
@@ -216,7 +224,7 @@ export function StarkMembershipView(p: StarkMembershipViewProps) {
               disabled={p.busy}
               data-testid="stark-attestor"
             />
-          </label>
+          </label>}
           <div style={note} data-testid="pq-account">
             {p.account?.address ? (
               <>
@@ -232,14 +240,15 @@ export function StarkMembershipView(p: StarkMembershipViewProps) {
           <div style={{ ...note, color: "var(--warn)" }} data-testid="pq-no-guardians">
             {NO_GUARDIANS_WARNING}
           </div>
-          <button
+          {!confirmed && !awaiting && (!p.guided || (!p.ready && !p.binding)) && <button
             className="btn primary"
-            disabled={p.busy || p.ready !== null || p.binding !== null || !p.registration?.mintReady}
+            style={p.guided ? { whiteSpace: "normal", height: "auto", paddingBlock: 8 } : undefined}
+            disabled={p.busy || !!p.ready || !!p.binding || !p.registration?.mintReady || (p.guided && (!p.attestor || !p.account))}
             onClick={p.onMint}
             data-testid="stark-mint"
           >
-            Prove membership and prepare the mint
-          </button>
+            {p.guided ? "Prove membership and prepare mint" : "Prove membership and prepare the mint"}
+          </button>}
           {!p.registration?.mintReady && (
             <div style={note} data-testid="stark-mint-waits">
               The mint opens once Citrate reports your commitment on the network and your verification is current.
@@ -267,7 +276,7 @@ export function StarkMembershipView(p: StarkMembershipViewProps) {
             Nothing has been signed or sent yet. This approval expires in {Math.max(1, Math.round(p.binding.expiresInSecs / 60))} minutes; the mint is
             prepared right after.
           </div>
-          <div style={{ display: "flex", gap: 8 }}>
+          <div style={{ display: "flex", gap: 8, flexWrap: "wrap" }}>
             <button className="btn primary" disabled={p.busy} onClick={p.onApprove} data-testid="pq-approve">
               Approve and register
             </button>
@@ -280,13 +289,14 @@ export function StarkMembershipView(p: StarkMembershipViewProps) {
       {p.ready && (
         <div style={{ display: "flex", flexDirection: "column", gap: 8 }} data-testid="pq-confirm">
           <div style={{ fontSize: 13.5, fontWeight: 500 }}>Approve this mint?</div>
+          <div style={note}>Network {p.ready.ceremony.chainId} · The node bond is issued separately after payment and mint confirmation.</div>
           {mintSummary(p.ready).map((line) => (
             <div key={line} style={{ ...note, wordBreak: "break-all" }}>
               {line}
             </div>
           ))}
           <div style={note}>Nothing has been signed or sent yet. This approval expires in {Math.round(p.ready.expiresInSecs / 60)} minutes.</div>
-          <div style={{ display: "flex", gap: 8 }}>
+          <div style={{ display: "flex", gap: 8, flexWrap: "wrap" }}>
             <button className="btn primary" disabled={p.busy} onClick={p.onApprove} data-testid="pq-approve">
               Approve and send
             </button>
@@ -297,7 +307,7 @@ export function StarkMembershipView(p: StarkMembershipViewProps) {
         </div>
       )}
       {p.sent && (
-        <div style={{ ...note, wordBreak: "break-all" }} data-testid="pq-status">
+        <div role="status" style={{ ...note, overflowWrap: "anywhere" }} data-testid="pq-status">
           {statusLine(p.sent.status, p.sent.hash, p.sent.wait ?? "waiting", p.sent.checking ?? true, {
             unknown: p.sent.unknown,
             receiptUnread: p.sent.receiptUnread,
@@ -305,8 +315,18 @@ export function StarkMembershipView(p: StarkMembershipViewProps) {
           })}
         </div>
       )}
+      {p.onReload && ((awaiting && p.sent?.checking === false) || (!p.ready && !p.binding && (
+        (p.error && (!p.identity || !p.account)) || (p.guided && p.registration?.mintReady && !p.attestor)
+      ))) && (
+        <div style={note}>
+          {p.guided && p.registration?.mintReady && !p.attestor && "Core could not confirm the provider of your membership proof. "}
+          <button type="button" className="btn btn-secondary btn-sm" disabled={p.busy} onClick={p.onReload} data-testid="pq-recheck">
+            {awaiting ? "Check pending mint" : "Check membership again"}
+          </button>
+        </div>
+      )}
       {p.error && (
-        <div style={{ ...note, color: "var(--danger)" }} data-testid="stark-error">
+        <div role="alert" style={{ ...note, color: "var(--danger)" }} data-testid="stark-error">
           {p.error}
         </div>
       )}
@@ -315,7 +335,13 @@ export function StarkMembershipView(p: StarkMembershipViewProps) {
 }
 
 /** The live card: loads the identity from core and runs the calls. */
-export function StarkMembershipCard() {
+export function StarkMembershipCard({ setup }: { setup?: { account: string; refresh: () => void } } = {}) {
+  const scope = useRef(mintSession());
+  const active = useRef(false);
+  const running = useRef(false);
+  const refresh = setup?.refresh;
+  const guided = !!setup;
+  const [reload, setReload] = useState(0);
   const [identity, setIdentity] = useState<StarkIdentity | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
@@ -340,6 +366,7 @@ export function StarkMembershipCard() {
 
   useEffect(() => {
     let live = true;
+    active.current = true;
     defaultStarkIo()
       .then(async (io) => {
         const id = await loadStarkIdentity(io);
@@ -359,19 +386,28 @@ export function StarkMembershipCard() {
           }
         }
         const acct = await loadPqAccount(io);
-        if (live) setAccount(acct);
+        if (!live) return;
+        if (acct.address) {
+          const saved = pendingMint(acct.address);
+          if (saved) setSent({
+            hash: saved.hash, status: null, sentAtSecs: saved.sentAtSecs, validUntilSecs: saved.validUntilSecs,
+            wait: "waiting", checking: true, unknown: true, receiptUnread: false, minted: null,
+          });
+        }
+        setAccount(acct);
       })
       .catch((e) => live && setError(message(e)));
     return () => {
+      active.current = false;
       live = false;
     };
-  }, []);
+  }, [reload]);
 
   // The attestor the member names in the mint is the one identity registered the commitment with.
   useEffect(() => {
     const a = registration?.attestor;
-    if (a) setAttestor((cur) => cur || a);
-  }, [registration]);
+    if (a || guided) setAttestor((cur) => guided ? a ?? "" : cur || a || "");
+  }, [registration, guided]);
 
   // After registering: ask identity until the commitment is on the network (bounded; the member
   // can check again after the poll stops).
@@ -413,7 +449,7 @@ export function StarkMembershipCard() {
     let live = true;
     const t = setTimeout(async () => {
       const c = await checkSentMint(await defaultStarkIo(), sent.hash, sent.status, sent.unknown, readMintedOnChain);
-      if (!live) return;
+      if (!live || scope.current !== mintSession()) return;
       if (c.receiptUnread) {
         const text = mintFailureText(c.receiptError);
         if (statusFailure.current !== text) {
@@ -426,15 +462,23 @@ export function StarkMembershipCard() {
         statusFailure.current = null;
       }
       const now = nowSecs();
-      const wait = mintWait(sent.sentAtSecs, sent.validUntilSecs, now);
-      const checking = keepChecking(c.status, wait, sent.sentAtSecs, now, c.minted);
+      const elapsed = mintWait(sent.sentAtSecs, sent.validUntilSecs, now);
+      // A deadline alone never establishes failure. Rechecking the pending mint asks
+      // the scheduler for fresh receipt, token and bond reads before offering a retry.
+      const wait = elapsed === "lapsed" ? "late" : elapsed;
+      const checking = keepChecking(c.status, elapsed, sent.sentAtSecs, now, c.minted);
       const detail = statusDetail(c.status);
       if (detail && statusNote.current !== detail) {
         statusNote.current = detail;
         recordUiError("membership mint status: " + detail);
       }
-      if (c.minted === true || (c.status?.state === "included" && c.status.success)) {
-        setError(null);
+      const done = c.minted === true || (c.status?.state === "included" && c.status.success);
+      if (done) setError(null);
+      if (c.minted === true || c.status?.state === "dropped" || (c.status?.state === "included" && !c.status.success)) {
+        try { forgetMint(sent.hash); } catch (e) { setError(message(e)); }
+      }
+      if (done || !checking) {
+        refresh?.();
         pokeMemberTokenAuto();
       }
       setSent({ ...sent, status: c.status, wait, checking, receiptUnread: c.receiptUnread, minted: c.minted ?? sent.minted });
@@ -443,16 +487,21 @@ export function StarkMembershipCard() {
       live = false;
       clearTimeout(t);
     };
-  }, [sent]);
+  }, [sent, refresh]);
 
-  const run = async (f: () => Promise<void>) => {
+  const run = async (f: () => Promise<void>, failureStage?: string) => {
+    if (!active.current || scope.current !== mintSession() || running.current) return;
+    running.current = true;
     setBusy(true);
     setError(null);
     try {
       await f();
     } catch (e) {
-      setError(message(e));
+      setStage(null);
+      setError((failureStage ? failureStage + " " : "") + message(e));
+      if (active.current) refresh?.();
     } finally {
+      running.current = false;
       setBusy(false);
     }
   };
@@ -475,8 +524,22 @@ export function StarkMembershipCard() {
     if (isWaiting(r)) setPollRun((n) => n + 1);
   };
 
+  async function prepare(io: StarkIo, account: string) {
+    if (setup?.account && setup.account.toLowerCase() !== account.toLowerCase())
+      throw new Error("Your member account changed. Check setup before continuing.");
+    await requireUnminted(io, account);
+    if (!active.current) return;
+    const prepared = await preparePqMint(io, attestor, setStage);
+    if (!active.current || prepared.account.toLowerCase() !== account.toLowerCase()) {
+      await cancelPqMint(io, prepared);
+      throw new Error("Your member account changed. Check setup before continuing.");
+    }
+    setReady(prepared);
+  }
+
   return (
     <StarkMembershipView
+      guided={guided}
       identity={identity}
       error={error}
       busy={busy}
@@ -492,6 +555,15 @@ export function StarkMembershipCard() {
       pollStopped={pollStopped}
       attestor={attestor}
       onAttestor={setAttestor}
+      onReload={() =>
+        run(async () => {
+          const io = await defaultStarkIo();
+          if (sent && !(await checkingManualMint(io))) setSent(null);
+          if (!active.current) return;
+          setReload((n) => n + 1);
+          refresh?.();
+        })
+      }
       onCreate={() =>
         run(async () => {
           const io = await defaultStarkIo();
@@ -527,13 +599,17 @@ export function StarkMembershipCard() {
           // The sponsor pays only for an account registered with the member's identity
           // (bundler#25): register it first, with its own approval, when identity has no binding.
           const b = await preparePqBind(io);
+          if (!active.current || (setup?.account && setup.account.toLowerCase() !== b.account.toLowerCase())) {
+            if (!b.bound) await cancelPqBind(io, b);
+            throw new Error("Your member account changed. Check setup before continuing.");
+          }
           setAccount({ address: b.account, guardians: 0 });
           if (!b.bound) {
             setBinding(b);
             return;
           }
-          setReady(await preparePqMint(io, attestor, setStage));
-        })
+          await prepare(io, b.account);
+        }, "Mint preparation stopped.")
       }
       onApprove={() =>
         run(async () => {
@@ -541,14 +617,18 @@ export function StarkMembershipCard() {
           if (binding) {
             const b = binding;
             setBinding(null);
-            if (!(await approvePqBind(io, b))) throw new Error("identity did not record the registration; nothing was proved or sent.");
-            setReady(await preparePqMint(io, attestor, setStage));
+            if (!active.current) return;
+            if (!(await approvePqBind(io, b, () => active.current && scope.current === mintSession()))) throw new Error("identity did not record the registration; nothing was proved or sent.");
+            await prepare(io, b.account);
             return;
           }
           if (!ready) return;
           const r = ready;
           setReady(null);
-          const s = await approvePqMint(io, r);
+          setStage(null);
+          const s = await sendReviewedMint(io, r, () => active.current && scope.current === mintSession());
+          pokeMemberTokenAuto();
+          if (!active.current) return;
           setSent({
             hash: s.userOpHash,
             status: null,
@@ -560,7 +640,7 @@ export function StarkMembershipCard() {
             receiptUnread: false,
             minted: null,
           });
-        })
+        }, binding ? "Account setup stopped." : "Mint approval or submission stopped.")
       }
       onCancel={() =>
         run(async () => {
