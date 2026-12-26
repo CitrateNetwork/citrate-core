@@ -1599,3 +1599,14 @@ pr-2035 src/surfaces/truthContractV11.test.tsx
 pr-2035 src/surfaces/truthNotRunning.test.tsx
 pr-2035 src/surfaces/truthStakeUnread.test.tsx
 pr-2035 src/surfaces/truthValidatorStake.test.tsx
+
+# Core2051: one Grove route across L3 navigation and L0 generated characterization fixtures.
+pr-2051 fixtures/seams/routes-resolve.a826e441.json
+pr-2051 fixtures/seams/routes-surfaces.a826e441.json
+pr-2051 src/shell/PlaceView.tsx
+pr-2051 src/shell/Sidebar.tsx
+pr-2051 src/shell/actions/l3/characterization/places.characterization.test.ts
+pr-2051 src/shell/placeView.render.test.tsx
+pr-2051 src/shell/places.test.ts
+pr-2051 src/shell/places.ts
+pr-2051 src/shell/places.v060.test.ts
