@@ -159,7 +159,7 @@ jobs:
           git -C "../$CHECKOUT" cat-file -e "${REV}^{commit}"
           echo "rev $REV present"
 
-      # Give both clean Linux ARM node builds the same locked, offline dependency inputs.
+      # Warm the dependency cache before either clean Linux ARM node build.
       - name: Fetch locked Linux ARM node dependencies
         if: env.COMPONENT == 'citrate-node' && matrix.target == 'aarch64-unknown-linux-gnu'
         env:
@@ -169,7 +169,6 @@ jobs:
           cd "../$CHECKOUT"
           git checkout --quiet --detach "$REV"
           cargo fetch --locked --target "$TARGET"
-          echo "CARGO_NET_OFFLINE=true" >> "$GITHUB_ENV"
 
       - name: Build twice at the pin (release build script, --print-digest)
         env:
