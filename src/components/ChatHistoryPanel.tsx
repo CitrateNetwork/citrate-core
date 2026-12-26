@@ -10,6 +10,7 @@
 //     first" brief (ChatMsg.brief, written by store.acceptBrief from the sidecar's brief_create).
 //   Export — the journal's encrypted export (journal_export_encrypted), one page per conversation.
 // Nothing here is fetched from a server and nothing is invented: an empty history says so.
+import { ChatGallery, galleryImages } from "./ChatGallery";
 import { useState } from "react";
 import { chatHistory, projectsFrom, searchProjects, searchThreads, setHistoryRetention } from "../shell/slices/chatHistory";
 import { desktopJournalIo, exportJournalEncrypted } from "../journal/encryptedExport";
@@ -35,7 +36,7 @@ const when = (ts: number, now: number = Date.now()) => {
   return new Date(ts).toLocaleDateString();
 };
 
-type Tab = "chats" | "projects";
+type Tab = "chats" | "projects" | "gallery";
 
 export function ChatHistoryPanel({ store, currentId, busy, onOpened }: { store: Store; currentId: string; busy: boolean; onOpened: () => void }) {
   const { threads, persisted, loaded, unreadable, retentionDays, retentionUnreadable, error } = chatHistory.use();
@@ -63,6 +64,7 @@ export function ChatHistoryPanel({ store, currentId, busy, onOpened }: { store: 
     }
   };
   const chats = searchThreads(threads, query);
+  const images = galleryImages(chats);
   const projects = searchProjects(projectsFrom(threads), query);
   const open = (id: string) => {
     if (store.openChat(id)) onOpened();
@@ -100,9 +102,10 @@ export function ChatHistoryPanel({ store, currentId, busy, onOpened }: { store: 
           style={{ flex: 1, minWidth: 0, height: 30, fontSize: 12.5 }}
         />
       </div>
-      <div role="tablist" aria-label="History" style={{ display: "flex", gap: 6, alignItems: "center" }}>
+      <div role="tablist" aria-label="History" style={{ display: "flex", flexWrap: "wrap", gap: 6, alignItems: "center" }}>
         {tabBtn("chats", "Conversations", chats.length)}
         {tabBtn("projects", "Projects", projects.length)}
+        {tabBtn("gallery", "Gallery", images.length)}
         <span style={{ flex: 1 }}></span>
         <span
           className="mono"
@@ -190,6 +193,10 @@ export function ChatHistoryPanel({ store, currentId, busy, onOpened }: { store: 
         </div>
       )}
       <div id="chat-history-list" role="tabpanel" aria-labelledby={"chat-history-tab-" + tab} data-testid="chat-history-list" style={{ display: "flex", flexDirection: "column", gap: 2 }}>
+        {tab === "gallery" && (
+          <ChatGallery key={query} images={images} open={open} busy={busy} filtered={!!query}
+            setup={() => { onOpened(); store.go("node/storage/files"); }} />
+        )}
         {tab === "chats" && chats.length === 0 && (
           <p style={{ fontSize: 12.5, color: "var(--tx-3)", margin: "4px 2px" }}>
             {query ? "No conversation matches." : persisted ? "No earlier conversations on this device yet. Each conversation is sealed here once you send a message." : "No earlier conversations yet."}

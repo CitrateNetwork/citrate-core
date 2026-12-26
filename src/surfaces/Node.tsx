@@ -76,7 +76,12 @@ export interface NodeStatusViewProps {
 
 /** Node › Status with its live reads. */
 export function Node({ store, s }: SurfaceProps) {
-  const { data: head, dataUpdatedAt, isError: headError } = useBlockNumber({ watch: true, chainId: citrate.id });
+  // A block watcher only emits changed heights. Poll while visible so an unchanged
+  // head has a real observation time and a failed refresh reaches the status view.
+  const { data: head, dataUpdatedAt, isError: headError } = useBlockNumber({
+    chainId: citrate.id,
+    query: { refetchInterval: 4_000, refetchOnWindowFocus: "always", retry: false },
+  });
   const now = useNow(AGE_TICK_MS);
   const { status: compat } = useNetworkCompat();
   const [statusError, setStatusError] = useState<string | null>(null);
