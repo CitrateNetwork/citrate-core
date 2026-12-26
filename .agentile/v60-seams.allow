@@ -1603,6 +1603,7 @@ pr-2035 src/surfaces/truthValidatorStake.test.tsx
 # Core2051: one Grove route across L3 navigation and L0 generated characterization fixtures.
 pr-2051 fixtures/seams/routes-resolve.a826e441.json
 pr-2051 fixtures/seams/routes-surfaces.a826e441.json
+pr-2051 src/fl/__snapshots__/groupRoundCardsFlagOff.test.tsx.snap
 pr-2051 src/shell/PlaceView.tsx
 pr-2051 src/shell/Sidebar.tsx
 pr-2051 src/shell/actions/l3/characterization/places.characterization.test.ts
