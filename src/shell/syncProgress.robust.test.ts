@@ -306,3 +306,29 @@ describe("P2.4 contract words and timing", () => {
     expect(syncLine(p)).not.toMatch(/checking|peers/);
   });
 });
+
+it("rejects an expired RPC response even if it lands before the next poll after sleep", async () => {
+  let now = T0;
+  const tracker = new SyncTracker(() => now);
+  const h = manualHead();
+  tracker.fold(98, h.read);
+  now += HEAD_READ_TIMEOUT_MS;
+  h.pending[0].resolve(98);
+  await flush();
+  expect(tracker.fold(120, h.read)).toEqual({ kind: "unknown", missing: "head" });
+  h.pending[1].resolve(120);
+  await flush();
+  expect(tracker.fold(120, h.read)).toMatchObject({ kind: "synced", head: 120, headAgeMs: 0 });
+});
+
+it("keeps the real observation age when a lower RPC result is smoothed", async () => {
+  let now = T0;
+  const tracker = new SyncTracker(() => now);
+  tracker.fold(100, async () => 100);
+  await flush();
+  now += HEAD_READ_MS;
+  tracker.fold(101, async () => 99);
+  await flush();
+  now += 1000;
+  expect(tracker.fold(102, async () => 102)).toMatchObject({ head: 100, headAgeMs: HEAD_READ_MS + 1000 });
+});

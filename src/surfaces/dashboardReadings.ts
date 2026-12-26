@@ -21,7 +21,7 @@ export function dashboardReadings(s: Sample, now: number) {
   const status = nodeWord({
     node: s.node, blocked: s.nodeBlocked ?? null, compat: "unknown", os: hostOs(),
     localHeight: local ?? 0, publicHead: progress?.head ?? null,
-    publicHeadAgeMs: progress ? age : null, publicHeadError: !progress,
+    publicHeadAgeMs: progress && age != null ? age + (progress.headAgeMs ?? 0) : null, publicHeadError: !progress,
     peers: peers ?? 0, peersZeroForMs: peers === 0 && phase === "no-peers" ? NO_PEERS_MS : 0,
     localStillForMs: 0, nodeSyncState: s.nodeSyncState, peerTips: s.peerTips, crashLoop: s.nodeCrashLoop,
   });

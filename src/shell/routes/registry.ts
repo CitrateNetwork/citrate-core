@@ -69,7 +69,9 @@ const FIRST_TAB_ORDER = 10;
  *  sign-in on "onboarding". A lane may not take one, or it would capture that navigation. */
 // Keep a gated navigation target reserved when its owning surface is absent.
 export const RESERVED_ROUTES: readonly string[] = Object.freeze(
-  flag("ORCHARD_UI") ? ["onboarding"] : ["onboarding", "settings/home", "node/dashboard"],
+  // The Grove deep link is owned by the built-in L3 navigation change (#2049).
+  // Reserve it while that stacked change is absent so another lane cannot capture it.
+  flag("ORCHARD_UI") ? ["onboarding", "groups/grove"] : ["onboarding", "groups/grove", "settings/home", "node/dashboard"],
 );
 
 const registered = new Map<string, SurfaceDecl>();
