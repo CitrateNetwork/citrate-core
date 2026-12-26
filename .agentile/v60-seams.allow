@@ -109,6 +109,15 @@ pr-1913 src-tauri/src/lanes/l2/hic/envelope_store_tests.rs
 l0-wp04 src/shell/actions/l3/characterization/lifecycle.characterization.test.ts
 l0-wp04 src-tauri/src/hermes_setup_tests.rs
 
+# L0-WP04c (WP-064-12): shared Windows no-console child-process policy;
+# these owning-lane launch sites adopt the L0 helper without other lifecycle changes.
+l0-wp04c src-tauri/src/fleet_tailscale.rs
+l0-wp04c src-tauri/src/net/warp_cli.rs
+l0-wp04c src-tauri/src/fork_dry_run.rs
+l0-wp04c src-tauri/src/postdeploy.rs
+l0-wp04c src-tauri/src/lanes/l2/devnet_process.rs
+l0-wp04c src-tauri/src/lanes/l5/voice_tts.rs
+
 # 0.6.3 AI-7: Full autonomy inside each runtime's signed profile. Keyed to #1904 (no-lane branch).
 pr-1904 src-tauri/permissions/l2-commands.toml
 pr-1904 src-tauri/src/commands/l2.rs

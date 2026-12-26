@@ -294,13 +294,14 @@ pub fn detect_tailscale_cli() -> TailscaleReport {
     else {
         return TailscaleReport::not_installed();
     };
-    let Ok(mut child) = Command::new(&cli)
+    let mut command = Command::new(&cli);
+    command
         .args(STATUS_ARGS)
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .spawn()
-    else {
+        .stderr(Stdio::piped());
+    crate::subprocess::no_console_window(&mut command);
+    let Ok(mut child) = command.spawn() else {
         return TailscaleReport::empty(TsState::Unknown);
     };
     // Drain both pipes on their own threads so a large tailnet cannot fill the pipe and stall.

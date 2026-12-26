@@ -49,6 +49,7 @@ mod components;
 mod connections;
 mod contract_deploy;
 mod daemons;
+mod subprocess;
 // Join-13: deep links delivered to the running app on Linux/Windows; URL fragments never logged.
 mod deep_link_delivery;
 #[cfg(any(target_os = "linux", test))]
@@ -309,6 +310,8 @@ mod lsp_retired_tests;
 // 0.5.4: unused commands and seam stubs stay removed.
 #[cfg(test)]
 mod removed_commands_tests;
+#[cfg(test)]
+mod subprocess_tests;
 
 use tauri::Manager;
 
