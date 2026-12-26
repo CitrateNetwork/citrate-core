@@ -388,6 +388,8 @@ macro_rules! v60_commands_l0 {
             // approved co-signature.
             lanes::l0::pq_call::pq_call_account,
             lanes::l0::pq_call::pq_call_prepare,
+            lanes::l0::grove_home::grove_home_prepare,
+            lanes::l0::grove_home::grove_home_status,
             lanes::l0::pq_call::pq_call_submit,
             lanes::l0::pq_call::pq_call_cancel,
             lanes::l0::pq_call::pq_call_status,

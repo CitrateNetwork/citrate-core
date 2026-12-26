@@ -3220,6 +3220,11 @@ export class Store {
    */
   handleDeepLink(url: string): void {
     if (!url) return;
+    // A fixed navigation link carries no transaction, token or deployment input.
+    if (url === "citrate://grove" || url === "citrate://grove/") {
+      this.go("groups/grove");
+      return;
+    }
     // HUP-S8.2 — a fleet pairing link goes to the "Connect my machines" wizard, filled in. It is
     // checked and used only when the member presses "Pair" (the wizard verifies the signature and
     // expiry first). It never falls through to the group-invite parser below.
