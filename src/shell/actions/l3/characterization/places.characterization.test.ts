@@ -24,6 +24,7 @@ const CANONICAL_TODAY = [
   "groups/train/datasets",
   "groups/train/adapters",
   "groups/train/payouts",
+  "groups/grove",
   "groups/alf",
   "node/status",
   "node/machines",
@@ -56,7 +57,7 @@ describe("L3-WP00 characterization: places and routes", () => {
   });
 
   it("canonical_route_count", () => {
-    expect(CANONICAL_ROUTES.length).toBe(34);
+    expect(CANONICAL_ROUTES.length).toBe(35);
     expect(CANONICAL_ROUTES).toEqual(CANONICAL_TODAY);
     expect(HIDDEN_ROUTES).toEqual({ "groups/community": "groups" });
     // Every canonical leaf opens itself.
