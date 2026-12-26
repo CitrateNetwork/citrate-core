@@ -20,12 +20,12 @@
       "source": {
         "repo": "CitrateNetwork/citrate-chain",
         "checkout": "citrate-chain",
-        "rev": "bcffc3854fae10b282088898933dc57961a3b53d"
+        "rev": "14fa1f22ff98163eec776c4510c478d650d8c9c0"
       },
       "federation": {
-        "rev": "bcffc3854fae10b282088898933dc57961a3b53d",
+        "rev": "14fa1f22ff98163eec776c4510c478d650d8c9c0",
         "status": "match",
-        "note": "citrate-chain bcffc3854fae (#663 + #664, the TOK1B membership re-proof rule from height 870,000) on the genesis-2026-12 network, genesis 0xe369690404. The citrate-federation PR that moves [repos.citrate-chain] and the citrate-core [[drift]] rows to this rev follows the release (Rule 12)."
+        "note": "Set by scripts/network-cut.py apply from release/network-cut.json (citrate-chain 14fa1f22ff98, the node rev for the genesis-2026-12 network, genesis 0xe369690404). The same cut moves citrate-federation manifest.toml [repos.citrate-chain] and the citrate-core [[drift]] rows to this rev (Rule 12; docs/release/053-NETWORK.md)."
       },
       "build": {
         "kind": "cargo",
@@ -42,20 +42,20 @@
       },
       "artifacts": {
         "aarch64-apple-darwin": {
-          "runtime_deps_asset": "citrate-aarch64-apple-darwin-bcffc3854fae",
-          "evidence": "the release Mac (macOS 15.6.1, SDK 15.2), owner sitting after 2026-12-20 (owner rule 2026-12-11: macOS node bytes from the release Mac only): ~/citrate-swarm/go/d3_mac_build.sh, i.e. scripts/build-sidecar.sh --target aarch64-apple-darwin --print-digest at citrate-chain bcffc3854fae (main with #663 + #664, the TOK1B wrapped membership re-proof rule from height 870,000), rustc 1.96.0; links only /System and /usr/lib; bytes and PROVENANCE uploaded to runtime-deps as this asset with no --clobber, download-back sha256 matches (b17_node_assets_reprove.sh SET=mac). No consensus --json run is recorded for these bytes (the binary is never launched on the Mac); the RC macOS acceptance runs them."
+          "runtime_deps_asset": "citrate-aarch64-apple-darwin-14fa1f22ff98",
+          "evidence": "Hosted two-clean-build measurement of Chain 14fa1f22ff98 (Chain #675); artifact and provenance checksums verified. https://github.com/CitrateNetwork/citrate-core/actions/runs/51907208581"
         },
         "x86_64-unknown-linux-gnu": {
-          "sha256": "35a2f8fd194a0f90d5815ce9329ad8ac1f96743a9287d7774c10da7e03512cee",
-          "evidence": "citrate-core-linux-build (Ubuntu 22.04, glibc 2.35), 2026-12-20, lane CHAIN-REPROVE-064 (d2_build.sh): scripts/build-sidecar.sh --target x86_64-unknown-linux-gnu --print-digest at citrate-chain bcffc3854fae (main with #663 + #664, the TOK1B wrapped membership re-proof rule from height 870,000), rustc 1.96.0; highest symbol GLIBC_2.34; consensus --json fingerprint 0xac5f5382aa8edc1f408e3d9bd7484628 (git_sha bcffc3854fae, git_dirty false), equal to the citrate-core-linux-build-2 build of the same rev (glibc 2.39; the bytes differ, the accepted non-reproducible node build, chain#427); these bytes are also the fleet rollout bytes for this rev; uploaded to runtime-deps as citrate-x86_64-unknown-linux-gnu-bcffc3854fae with its PROVENANCE, no --clobber, download-back sha256 matches."
+          "sha256": "736172eb5abe116aa150889dc369d3a74c43569aef8940077f14c39c8b54c4be",
+          "evidence": "Hosted two-clean-build measurement of Chain 14fa1f22ff98 (Chain #675); artifact and provenance checksums verified. https://github.com/CitrateNetwork/citrate-core/actions/runs/51982429526/attempts/2"
         },
         "aarch64-unknown-linux-gnu": {
-          "runtime_deps_asset": "citrate-aarch64-unknown-linux-gnu-bcffc3854fae",
-          "evidence": "sidecar-pins.yml run 50672444762 (workflow_dispatch on the never-merged scratch branch go/node-bytes-bcffc3854fae, single build) on the GitHub-hosted runner ubuntu-24.04-arm (image ubuntu24-arm64/20261213.212.1, glibc 2.39), 2026-12-20: scripts/build-sidecar.sh --target aarch64-unknown-linux-gnu --print-digest at citrate-chain bcffc3854fae (main with #663 + #664), rustc 1.96.0; a single build, not built twice; bytes from the run's artifact, uploaded to runtime-deps as this asset with its PROVENANCE (no --clobber), download-back sha256 matches. No consensus --json run is recorded for these bytes; the RC aarch64 acceptance runs them."
+          "runtime_deps_asset": "citrate-aarch64-unknown-linux-gnu-14fa1f22ff98",
+          "evidence": "Hosted two-clean-build measurement of Chain 14fa1f22ff98 (Chain #675); artifact and provenance checksums verified. https://github.com/CitrateNetwork/citrate-core/actions/runs/51982429526/attempts/2"
         },
         "x86_64-pc-windows-msvc": {
-          "runtime_deps_asset": "citrate-x86_64-pc-windows-msvc-bcffc3854fae",
-          "evidence": "GitHub-hosted windows-2022 runner (image win22/20261213.394.1), https://github.com/CitrateNetwork/citrate-core/actions/runs/50672463818 job \"sidecar citrate-node\" (release-windows.yml, workflow_dispatch on the never-merged scratch branch go/node-bytes-bcffc3854fae), 2026-12-20: scripts/build-sidecar.sh --target x86_64-pc-windows-msvc --print-digest at CitrateNetwork/citrate-chain bcffc3854fae (main with #663 + #664), rustc 1.96.0, --locked, static C runtime (build.env); imports only Windows system DLLs; record citrate-x86_64-pc-windows-msvc-bcffc3854fae.PROVENANCE.txt (sha256 b41e7799b436521d73baa631e2f973099a7e18ad54a5697e9e46a159d7500e5f), uploaded to runtime-deps with no --clobber and verified by download. That run's installer job did not pass on the scratch branch (no network cut applied there): the RC release-windows run builds and smoke-tests the installer. Node bytes do not reproduce run to run on Windows (chain#427), so the pin is this run's bytes."
+          "runtime_deps_asset": "citrate-x86_64-pc-windows-msvc-14fa1f22ff98",
+          "evidence": "Verified Windows node measurement of Chain 14fa1f22ff98; locked build, Windows DLL imports and artifact digests verified. https://github.com/CitrateNetwork/citrate-core/actions/runs/52008471018"
         }
       }
     },
@@ -168,12 +168,12 @@
       "source": {
         "repo": "CitrateNetwork/citrate-comms",
         "checkout": "citrate-comms",
-        "rev": "6386e5710fae88ba98360fa289035cf5b00a7b45"
+        "rev": "840c8cae4bd8a4bfe6da62b5eefa267564b0ac51"
       },
       "federation": {
-        "rev": "fc35136a97f73e5404ce12450244520d628c57e4",
-        "status": "drift",
-        "note": "manifest.toml pins fc35136a, a citrate-homestead commit, not a citrate-comms commit. Shipped in 0.5.0 to 0.5.8: 9cd12c41 (Windows used bc0f92a5, a Windows-only owner override, 2026-10-12; no Windows pin here yet). 0.5.9 (owner 2026-11-23): f6652a56, citrate-comms main, the merge of comms #58. 0.6.0 (L4-WP07 / L9-WP12, 2026-12-09): citrate-comms main 250d1fc2 = bb6a515e (serde_json 1.0.157, RUSTSEC-2026-0649/0650) + #92 (new MLS groups use the post-quantum suite by default) + #89 (member daemon MLS state at rest as CPS-1 via citrate-pqc sym; citrate-federation#813 drift row). The federation [repos.citrate-comms] and externalBin:comms-member-daemon pins move with L0-WP20 (Rule 11/12). 0.6.0 size gate (L0-WP18g, 2026-12-10): citrate-comms main 6386e571 (#97: [profile.release] fat LTO, codegen-units 1, strip symbols; no code change over 250d1fc2). macOS aarch64 14,281,088 -> 9,761,760 bytes (release/budgets.json 13.0 MB); citrate-federation [repos.citrate-comms] bump to 6386e571 (fed #832) lands first (Rule 11/12)."
+        "rev": "840c8cae4bd8a4bfe6da62b5eefa267564b0ac51",
+        "status": "match",
+        "note": "Core 0.6.10 Groups recovery daemon (Comms #106); matches the Core drift declarations in the federation pin update."
       },
       "build": {
         "kind": "cargo",
@@ -189,20 +189,20 @@
       },
       "artifacts": {
         "aarch64-apple-darwin": {
-          "runtime_deps_asset": "comms-member-daemon-aarch64-apple-darwin-6386e5710fae-sha256-abfddb80c25ce1d8339a672a6bb7111c5cb7ad345d006643930dc968edff54c9",
-          "evidence": "GitHub-hosted macos-15: .github/workflows/sidecar-pins.yml https://github.com/CitrateNetwork/citrate-core/actions/runs/48484115887 (workflow_dispatch on main, component comms-member-daemon, rev 6386e571, digest_asset_name=true, 2026-12-10, L0-WP18g) job comms-member-daemon (aarch64-apple-darwin), rustc 1.96.0, scripts/build-comms-daemon.sh via build-component.sh --target aarch64-apple-darwin --print-digest at CitrateNetwork/citrate-comms 6386e5710fae (--locked), built twice from a clean target dir with the same sha256 (abfddb80); 9,761,760 bytes (250d1fc2: 14,281,088); its PROVENANCE record is pinned in src-tauri/runtime-deps.sha256 next to it. Upload of these bytes and the record to runtime-deps under this digest-suffixed name (core #1541 scheme): owner-approved step, never over an existing asset, download-back sha256 must match the pin"
+          "runtime_deps_asset": "comms-member-daemon-aarch64-apple-darwin-840c8cae4bd8-sha256-161af52b7f30b2a2968bf93ac6d01516e92b44d64d8cacdd01dbfdb3d50c575b",
+          "evidence": "Verified aarch64-apple-darwin Comms recovery daemon measurement at 840c8cae4bd8; artifact and provenance checksums verified. https://github.com/CitrateNetwork/citrate-core/actions/runs/51855763609"
         },
         "x86_64-unknown-linux-gnu": {
-          "runtime_deps_asset": "comms-member-daemon-x86_64-unknown-linux-gnu-6386e5710fae-sha256-9fa257d42deeeed74f4ea125ed985e4794ddc3e66146182ce361cdf96aa40e92",
-          "evidence": "GitHub-hosted ubuntu-22.04 (glibc 2.35, the floor citrate-core-linux-build has): .github/workflows/sidecar-pins.yml https://github.com/CitrateNetwork/citrate-core/actions/runs/48484115887 (workflow_dispatch on main, component comms-member-daemon, rev 6386e571, digest_asset_name=true, 2026-12-10, L0-WP18g) job comms-member-daemon (x86_64-unknown-linux-gnu), rustc 1.96.0, scripts/build-comms-daemon.sh via build-component.sh --target x86_64-unknown-linux-gnu --print-digest at CitrateNetwork/citrate-comms 6386e5710fae (--locked), built twice from a clean target dir with the same sha256 (9fa257d4); 12,968,376 bytes (250d1fc2: 17,637,512); its PROVENANCE record is pinned in src-tauri/runtime-deps.sha256 next to it. Upload of these bytes and the record to runtime-deps under this digest-suffixed name (core #1541 scheme): owner-approved step, never over an existing asset, download-back sha256 must match the pin"
+          "runtime_deps_asset": "comms-member-daemon-x86_64-unknown-linux-gnu-840c8cae4bd8-sha256-35d6752f82f32b0c36b810f0ad42faf314b7d5f3b0da33f0737c0446f82087d8",
+          "evidence": "Verified x86_64-unknown-linux-gnu Comms recovery daemon measurement at 840c8cae4bd8; artifact and provenance checksums verified. https://github.com/CitrateNetwork/citrate-core/actions/runs/51855763609"
         },
         "aarch64-unknown-linux-gnu": {
-          "runtime_deps_asset": "comms-member-daemon-aarch64-unknown-linux-gnu-6386e5710fae-sha256-102a30691327382d36416faf14b8caace5638e085c992dbc03b4d8c8af4e11d7",
-          "evidence": "GitHub-hosted ubuntu-24.04-arm: .github/workflows/sidecar-pins.yml https://github.com/CitrateNetwork/citrate-core/actions/runs/48484115887 (workflow_dispatch on main, component comms-member-daemon, rev 6386e571, digest_asset_name=true, 2026-12-10, L0-WP18g) job comms-member-daemon (aarch64-unknown-linux-gnu), rustc 1.96.0, scripts/build-comms-daemon.sh via build-component.sh --target aarch64-unknown-linux-gnu --print-digest at CitrateNetwork/citrate-comms 6386e5710fae (--locked), built twice from a clean target dir with the same sha256 (102a3069); 10,625,816 bytes (250d1fc2: 16,073,968); its PROVENANCE record is pinned in src-tauri/runtime-deps.sha256 next to it. Upload of these bytes and the record to runtime-deps under this digest-suffixed name (core #1541 scheme): owner-approved step, never over an existing asset, download-back sha256 must match the pin"
+          "runtime_deps_asset": "comms-member-daemon-aarch64-unknown-linux-gnu-840c8cae4bd8-sha256-d4dec61eadb3a939f17eec491594b5edaa35fefb0c5b0b06c2aff6788f8119d2",
+          "evidence": "Verified aarch64-unknown-linux-gnu Comms recovery daemon measurement at 840c8cae4bd8; artifact and provenance checksums verified. https://github.com/CitrateNetwork/citrate-core/actions/runs/51855763609"
         },
         "x86_64-pc-windows-msvc": {
-          "runtime_deps_asset": "comms-member-daemon-x86_64-pc-windows-msvc-6386e5710fae",
-          "evidence": "GitHub-hosted windows-2022 runner (image win22/20261129.381.1), release-windows.yml run https://github.com/CitrateNetwork/citrate-core/actions/runs/48486682914 (workflow_dispatch on this branch feat/v60-l0-wp18g-comms-pin-6386e571, dry_run_stage=build, smoke=false) job \"sidecar comms-member-daemon\", 2026-12-10: scripts/build-comms-daemon.sh --target x86_64-pc-windows-msvc at CitrateNetwork/citrate-comms 6386e5710fae, rustc 1.96.0, --locked, static C runtime (build.env); 12,430,848 bytes (250d1fc2: 13,241,856); its record is that run's comms-member-daemon.provenance, pinned in src-tauri/runtime-deps.sha256 next to it. Upload of these bytes and the record to runtime-deps under this name: owner-approved step, never over an existing asset, download-back sha256 must match the pin"
+          "runtime_deps_asset": "comms-member-daemon-x86_64-pc-windows-msvc-840c8cae4bd8",
+          "evidence": "Verified x86_64-pc-windows-msvc Comms recovery daemon measurement at 840c8cae4bd8; artifact and provenance checksums verified. https://github.com/CitrateNetwork/citrate-core/actions/runs/52008471018"
         }
       }
     },
