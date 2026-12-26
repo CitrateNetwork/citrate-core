@@ -223,7 +223,7 @@ const TOK1B_CUT = {
   compiledActivations: true,
   rpcUrl: "https://rpc.citrate.ai",
   chainRev: "14fa1f22ff98163eec776c4510c478d650d8c9c0",
-  consensusFingerprint: "0xd28fb398112f597afd40fb13583dfce5",
+  consensusFingerprint: "0xe50b27c5fab049df559861d612d90369",
   addressBookSha256: "1496cef3522f169b6cd517f1ca7e0b8d5286bd2c34e22c7eec079a6337a20655",
   bootnodes: R1007_CUT.bootnodes,
 };
