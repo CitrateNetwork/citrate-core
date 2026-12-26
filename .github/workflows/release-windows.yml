@@ -64,6 +64,14 @@ on:
         description: "Network profile this build syncs and the smoke test joins (empty: the release's, release/network-cut.json); any other is refused"
         required: false
         default: ""
+      measure_chain_rev:
+        description: "Measure the Windows node at this full Chain main revision, without bundling"
+        required: false
+        default: ""
+      measure_comms_rev:
+        description: "Measure the Windows Groups daemon at this full Comms main revision, without bundling"
+        required: false
+        default: ""
   push:
     branches: ["feat/059-windows"]
     paths:
@@ -132,13 +140,33 @@ jobs:
     outputs:
       reuse: ${{ steps.p.outputs.reuse }}
       reuse_bundle: ${{ steps.p.outputs.reuse_bundle }}
+      measure_only: ${{ steps.p.outputs.measure_only }}
+      sidecars: ${{ steps.p.outputs.sidecars }}
     steps:
       - id: p
+        env:
+          MEASURE_CHAIN: ${{ inputs.measure_chain_rev }}
+          MEASURE_COMMS: ${{ inputs.measure_comms_rev }}
+          SMOKE: ${{ inputs.smoke }}
         run: |
+          set -euo pipefail
           [[ "$REUSE_SIDECARS_RUN" =~ ^[0-9]*$ ]] || { echo "::error::REUSE_SIDECARS_RUN must be a run id or empty"; exit 1; }
           [[ "$REUSE_BUNDLE_RUN" =~ ^[0-9]*$ ]] || { echo "::error::REUSE_BUNDLE_RUN must be a run id or empty"; exit 1; }
           echo "reuse=$REUSE_SIDECARS_RUN" >> "$GITHUB_OUTPUT"
           echo "reuse_bundle=$REUSE_BUNDLE_RUN" >> "$GITHUB_OUTPUT"
+          if [[ -n "$MEASURE_CHAIN$MEASURE_COMMS" ]]; then
+            [[ "$MEASURE_CHAIN" =~ ^[0-9a-f]{40}$ && "$MEASURE_COMMS" =~ ^[0-9a-f]{40}$ && "$STAGE" == build && "$SMOKE" == false && -z "$REUSE_SIDECARS_RUN$REUSE_BUNDLE_RUN" ]] || {
+              echo '::error::Measurement requires both full source revisions, build mode, smoke=false, and no reused artifacts'
+              exit 1
+            }
+            sidecars=$(jq -cn --arg chain "$MEASURE_CHAIN" --arg comms "$MEASURE_COMMS" '[{id:"citrate-node",repo:"citrate-chain",rev:$chain},{id:"comms-member-daemon",repo:"citrate-comms",rev:$comms}]')
+            echo "sidecars=$sidecars" >> "$GITHUB_OUTPUT"
+            echo 'measure_only=true' >> "$GITHUB_OUTPUT"
+            echo 'Measuring Windows node and Groups daemon binaries only.' >> "$GITHUB_STEP_SUMMARY"
+            exit 0
+          fi
+          echo 'measure_only=false' >> "$GITHUB_OUTPUT"
+          echo 'sidecars=[{"id":"citrate-node","repo":"citrate-chain"},{"id":"node-agent","repo":"citrate-node-agent"},{"id":"mem-mcp","repo":"citrate-memories"},{"id":"comms-member-daemon","repo":"citrate-comms"},{"id":"cluster-daemon","repo":"citrate-cluster"},{"id":"hermes-sidecar","repo":"citrate-agent-runtime"}]' >> "$GITHUB_OUTPUT"
           echo "installer: ${REUSE_BUNDLE_RUN:+smoke-tests the installer of run $REUSE_BUNDLE_RUN}${REUSE_BUNDLE_RUN:-built in this run}" >> "$GITHUB_STEP_SUMMARY"
           echo "sidecars: ${REUSE_SIDECARS_RUN:+reused from run $REUSE_SIDECARS_RUN}${REUSE_SIDECARS_RUN:-built in this run}" >> "$GITHUB_STEP_SUMMARY"
 
@@ -153,13 +181,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        include:
-          - { id: citrate-node, repo: citrate-chain }
-          - { id: node-agent, repo: citrate-node-agent }
-          - { id: mem-mcp, repo: citrate-memories }
-          - { id: comms-member-daemon, repo: citrate-comms }
-          - { id: cluster-daemon, repo: citrate-cluster }
-          - { id: hermes-sidecar, repo: citrate-agent-runtime }
+        include: ${{ fromJSON(needs.plan.outputs.sidecars) }}
     steps:
       # The checkout must be byte-identical to the commit: the image's git converts LF to CRLF on
       # checkout (core.autocrlf), which changes every embedded text file (the address book the
@@ -215,12 +237,30 @@ jobs:
 
       - name: Clone the pinned source (${{ matrix.repo }})
         shell: bash
+        env:
+          MEASURE_REV: ${{ matrix.rev || '' }}
+          SIDECAR_ID: ${{ matrix.id }}
+          SIDECAR_REPO: ${{ matrix.repo }}
         run: |
           set -euo pipefail
           # A full clone: the build engine takes the pinned commit from this object store.
-          git clone --quiet "https://github.com/CitrateNetwork/${{ matrix.repo }}.git" "../${{ matrix.repo }}"
-          rev="$(node scripts/component-pins.mjs rev "${{ matrix.id }}" "$TRIPLE")"
-          git -C "../${{ matrix.repo }}" cat-file -e "${rev}^{commit}"
+          git clone --quiet "https://github.com/CitrateNetwork/$SIDECAR_REPO.git" "../$SIDECAR_REPO"
+          if [[ -n "$MEASURE_REV" ]]; then
+            [[ "$MEASURE_REV" =~ ^[0-9a-f]{40}$ ]]
+            git -C "../$SIDECAR_REPO" merge-base --is-ancestor "$MEASURE_REV" refs/remotes/origin/main
+            # Select the source for this isolated runner only. The committed release pins stay intact.
+            node -e '
+              const fs = require("node:fs");
+              const file = "release/components.json";
+              const manifest = JSON.parse(fs.readFileSync(file, "utf8"));
+              const { SIDECAR_ID, MEASURE_REV, TRIPLE } = process.env;
+              const component = manifest.components.find((item) => item.id === SIDECAR_ID);
+              component.source.rev = MEASURE_REV;
+              if (component.source.target_revs) delete component.source.target_revs[TRIPLE];
+              fs.writeFileSync(file, JSON.stringify(manifest, null, 2) + "\n");'
+          fi
+          rev="$(node scripts/component-pins.mjs rev "$SIDECAR_ID" "$TRIPLE")"
+          git -C "../$SIDECAR_REPO" cat-file -e "${rev}^{commit}"
           echo "pinned rev $rev present"
 
       # A component may name its own toolchain (build.toolchain; scripts/build-component.sh builds
@@ -324,7 +364,7 @@ jobs:
   llama:
     name: llama-server b10909 (x86_64-pc-windows-msvc, web UI off, static tiers)
     needs: plan
-    if: ${{ needs.plan.outputs.reuse == '' }}
+    if: ${{ needs.plan.outputs.measure_only == 'false' && needs.plan.outputs.reuse == '' }}
     runs-on: windows-2022
     timeout-minutes: 90
     permissions:
@@ -388,6 +428,8 @@ jobs:
   # calls `bash`, which a Windows process resolves to WSL's bash.exe.
   network:
     name: network cut (release profile)
+    needs: plan
+    if: ${{ needs.plan.outputs.measure_only == 'false' }}
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     permissions:
@@ -413,7 +455,7 @@ jobs:
   bundle:
     name: bundle (NSIS, unsigned, per-user)
     needs: [plan, sidecar, llama, network]
-    if: ${{ !cancelled() && needs.plan.outputs.reuse_bundle == '' }}
+    if: ${{ !cancelled() && needs.plan.outputs.measure_only == 'false' && needs.plan.outputs.reuse_bundle == '' }}
     runs-on: windows-2022
     timeout-minutes: 120
     env:
