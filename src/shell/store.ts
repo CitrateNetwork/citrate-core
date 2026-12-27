@@ -2441,7 +2441,7 @@ export class Store {
     if (net !== this.state.netKey) throw new Error("The network changed. Check the selected network and try again.");
     // This may be the first successful check on restart. Save the result before prepare
     // consumes the receipt. Leave notification and the duplicate-send guard to Core.
-    for (const d of acct.settled ?? []) this.restorePqActivity(d);
+    for (const d of acct.settled ?? []) this.#restorePqActivity(d);
     return acct.available ? { kind: "pq", io, account: acct } : { kind: "eoa" };
   }
 
@@ -2482,7 +2482,7 @@ export class Store {
     }
     if (where.net !== this.state.netKey) return waiting;
     if (st.state === "included") {
-      this.settlePqActivity(u.hash, st.transactionHash, st.success, {
+      this.#settlePqActivity(u.hash, st.transactionHash, st.success, {
         sentAtSecs: Math.floor(u.sentAtMs / 1000), valueWei: u.valueWei, transfer: u.transfer ?? false,
       });
       this.setState({ pqUnresolved: null });
@@ -2536,19 +2536,19 @@ export class Store {
     if (this.state.walletReview) this.setState({ walletReview: { ...this.state.walletReview, pq: ready } });
   }
 
-  private restorePqActivity(d: PqSettled): void {
+  #restorePqActivity(d: PqSettled): void {
     if (d.transactionHash && (d.outcome === "included" || d.outcome === "reverted")) {
-      this.settlePqActivity(d.userOpHash, d.transactionHash, d.outcome === "included", d);
+      this.#settlePqActivity(d.userOpHash, d.transactionHash, d.outcome === "included", d);
     }
   }
 
-  private pqReceipt(hash: string): Activity | undefined {
+  #pqReceipt(hash: string): Activity | undefined {
     return this.state.activity.find((a) => a.userOpHash === hash && (a.status === 1 || a.status === 0));
   }
 
   /** Resolve the original operation row, including legacy records restored after a restart.
    * The journal can supply the row when the app exited before it saved Activity. */
-  private settlePqActivity(op: string, tx: string, success: boolean, record?: Pick<PqSettled, "sentAtSecs" | "transfer" | "valueWei">): void {
+  #settlePqActivity(op: string, tx: string, success: boolean, record?: Pick<PqSettled, "sentAtSecs" | "transfer" | "valueWei">): void {
     if (![op, tx].every((h) => /^0x[0-9a-f]{64}$/i.test(h)) || op.toLowerCase() === tx.toLowerCase()) return;
     const rows = this.state.activity;
     const matches = (a: Activity) => (a.userOpHash ?? a.hash).toLowerCase() === op.toLowerCase();
@@ -2587,7 +2587,7 @@ export class Store {
     if (this.pqFollowing.has(hash)) return;
     this.pqFollowing.add(hash);
     const net = this.state.netKey;
-    const resolved = () => this.state.netKey !== net || this.pqReceipt(hash) !== undefined;
+    const resolved = () => this.state.netKey !== net || this.#pqReceipt(hash) !== undefined;
     try {
       const tries = unconfirmed ? this.pqUnconfirmedPollTries : this.pqPollTries;
       let toldRefused = false;
@@ -2603,7 +2603,7 @@ export class Store {
         }
         if (resolved()) return;
         if (st.state === "included") {
-          this.settlePqActivity(hash, st.transactionHash, st.success, record);
+          this.#settlePqActivity(hash, st.transactionHash, st.success, record);
           const line = callStatusLine(label, st, hash);
           if (this.state.pqUnresolved?.hash === hash) this.setState({ pqUnresolved: null });
           this.pqToldSettled.add(hash);
@@ -2699,7 +2699,7 @@ export class Store {
       if (pq) {
         const account = pq.address ?? "";
         // A pending answer started before a receipt must never restore that hold.
-        const landed = (hash: string) => this.pqReceipt(hash) || pq.settled?.some((d) =>
+        const landed = (hash: string) => this.#pqReceipt(hash) || pq.settled?.some((d) =>
           d.userOpHash === hash && (d.outcome === "included" || d.outcome === "reverted"));
         const u = pq.unresolved && !landed(pq.unresolved.userOpHash) ? pq.unresolved : null;
         const now = Date.now();
@@ -2723,7 +2723,7 @@ export class Store {
         const fresh = (pq.settled ?? []).filter((d) => !this.pqToldSettled.has(d.userOpHash) && !this.pqToldSettled.has(settlementKey(d)));
         if (fresh.length > 0) {
           for (const d of fresh) {
-            this.restorePqActivity(d);
+            this.#restorePqActivity(d);
             this.pqToldSettled.add(settlementKey(d));
           }
           this.noticeSend(fresh.map((d) => d.message).join(" "), fresh.find((d) => d.detail)?.detail ?? null);
@@ -3469,8 +3469,12 @@ export class Store {
       chainless ? 2300 : 3300,
     );
   }
-  addActivity(kind: string, amount: string, hash?: string, userOpHash?: string): void {
-    if (userOpHash && this.pqReceipt(userOpHash)) return;
+  addActivity(kind: string, amount: string, hash?: string): void {
+    this.#addActivity(kind, amount, hash);
+  }
+
+  #addActivity(kind: string, amount: string, hash?: string, userOpHash?: string): void {
+    if (userOpHash && this.#pqReceipt(userOpHash)) return;
     const row: Activity = { id: "a" + Date.now(), kind, amount, hash: hash || makeHash(), ts: Date.now(), ...(userOpHash ? { userOpHash } : {}) };
     this.setState((s) => ({
       activity: [row].concat(userOpHash ? s.activity.filter((a) => (a.userOpHash ?? a.hash) !== userOpHash) : s.activity).slice(0, 24),
@@ -5349,7 +5353,7 @@ export class Store {
       const hash = sent.userOpHash;
       // A chain check can finish while submit is still awaiting its HTTP response.
       // Do not replace the receipt, notice or end of the hold with a pending result.
-      const receipt = this.pqReceipt(hash);
+      const receipt = this.#pqReceipt(hash);
       if (receipt) {
         this.setState({ walletReview: null });
         await r.onResolved?.(receipt.status === 1, hash);
@@ -5366,7 +5370,7 @@ export class Store {
         // figure for when the call can no longer be included.
         const sentAtMs = Date.now();
         this.setState({ walletReview: null, pqUnresolved: { hash, to: ready.to, valueWei: ready.valueWei, transfer: r.kind === "send", label: what, sentAtMs, fromCore: false, endsAtMs: sentAtMs + PQ_LOCAL_HOLD_MS, net: this.state.netKey, account: ready.account } });
-        this.addActivity(r.label + " · unconfirmed", amount, hash, hash);
+        this.#addActivity(r.label + " · unconfirmed", amount, hash, hash);
         this.noticeSend(sent.note ?? unconfirmedLine(r.label, hash), sent.detail);
         void this.followPqCall(io, r.label, hash, true);
         void this.refreshWallet();
@@ -5374,7 +5378,7 @@ export class Store {
         return;
       }
       this.setState({ walletReview: null });
-      this.addActivity(r.label, amount, hash, hash);
+      this.#addActivity(r.label, amount, hash, hash);
       this.toast(callStatusLine(r.label, null, hash));
       void this.followPqCall(io, r.label, hash);
       await r.onResolved?.(true, hash);
