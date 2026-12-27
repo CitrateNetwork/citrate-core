@@ -46,11 +46,11 @@ import { NET_STAMP_FIELD, type NetRead } from "./netScope";
 import type { CeremonyView } from "../bridge/types";
 import { SignedTxExpired } from "../bridge/types";
 import { activateNodeEnrollment, type NodeEnrollment } from "./nodeEnroll";
-import { NO_MEMBER_ACCOUNT, approvePqCall, callStatusLine, callSummary, reviewView, cancelPqCall, defaultPqCallIo, loadPqCallAccount, pqCallStatus, pqRouteOf, preparePqCall, saltFromWei, saltText, toPqCallError, unconfirmedLine, type CallOrigin, type PqCallAccount, type PqCallIo, type PqCallReady } from "../wallet/pqCall";
+import { NO_MEMBER_ACCOUNT, approvePqCall, callStatusLine, callSummary, reviewView, cancelPqCall, defaultPqCallIo, loadPqCallAccount, pqCallStatus, pqRouteOf, preparePqCall, saltFromWei, saltText, toPqCallError, unconfirmedLine, type CallOrigin, type PqCallAccount, type PqCallIo, type PqCallReady, type PqUnresolved } from "../wallet/pqCall";
 import { notifyWalletRefreshed } from "../wallet/walletRefreshed";
 import { nodeGrantNetwork } from "../wallet/nodeGrant";
 import { nodeBondStakeSalt, readNodeBondStake } from "../wallet/nodeBondStake";
-import { PQ_HOLD_LONGEST_MS, holdHere, holdInScope } from "../wallet/pqHold";
+import { PQ_HOLD_LONGEST_MS, holdHere, holdInScope, type PqSettled } from "../wallet/pqHold";
 import { recordUiError } from "./errorRing";
 import { agentEffectKey, broadcastFailure } from "./broadcastOutcome";
 import { neverHeldMembership, newClaimSession, walletLinked } from "./actions/l3/membership";
@@ -415,21 +415,31 @@ export function routeAskOptions(inferenceState: string | undefined, route: ChatR
 }
 
 /**
- * CORE item 4 — fold the REAL indexed tx history (`real`, from CitrateScan) into
- * the current activity list (`current`, which may hold OPTIMISTIC just-sent rows
- * from `addActivity`), DEDUPED by hash. The real indexed list is authoritative:
- * any optimistic/local row whose hash now appears in `real` is dropped so a
- * settled tx renders exactly once. Optimistic rows NOT yet indexed are kept, in
- * front, so a just-sent tx stays visible until the indexer catches up. Rows are
- * capped at 24 (the prototype cap). This is idempotent when `real === current`
- * (the sim path echoes state.activity), so re-merging never duplicates.
+ * Retain local activity until CitrateScan indexes the transaction. A confirmed member
+ * operation has its own result. The outer bundle can succeed while a call reverts,
+ * and several distinct calls may share its transaction hash.
  */
 export function mergeActivity(real: Activity[], current: Activity[]): Activity[] {
-  const realHashes = new Set(real.map((a) => a.hash));
-  // Optimistic/local rows the indexer hasn't returned yet (dedupe by hash) — but
-  // never re-add a row that IS in the real list (that would double it).
-  const pendingLocal = current.filter((a) => !realHashes.has(a.hash));
-  return pendingLocal.concat(real).slice(0, 24);
+  const bundles = new Set(current.filter((a) => a.userOpHash && a.status != null).map((a) => a.hash.toLowerCase()));
+  const indexed = real.filter((a) => !bundles.has(a.hash.toLowerCase()));
+  const realHashes = new Set(indexed.map((a) => a.hash.toLowerCase()));
+  const local = current.filter((a) => !realHashes.has(a.hash.toLowerCase()));
+  // Only a pending local send stays pinned. A page of settled calls must
+  // leave room for newer transfers, even when every bundle is indexed.
+  const pending = local.filter((a) => a.status == null);
+  const history = local.filter((a) => a.status != null).concat(indexed);
+  // Keep the member's send time and result, but rank the call at least as
+  // high as its mined bundle. Otherwise a second refresh could bring back
+  // a successful outer transaction in place of a reverted member call.
+  const mined = new Map(real.map((a) => [a.hash.toLowerCase(), a.ts]));
+  const rank = (a: Activity) => Math.max(a.ts, mined.get(a.hash.toLowerCase()) ?? 0);
+  history.sort((a, b) => rank(b) - rank(a));
+  return pending.concat(history).slice(0, 24);
+}
+
+/** A nonce check or a refusal may later acquire a receipt. Report each transition once. */
+function settlementKey(d: PqSettled): string {
+  return d.outcome === "included" || d.outcome === "reverted" ? d.userOpHash : d.outcome + ":" + d.userOpHash;
 }
 
 /** HUP-S0.6 — the pure per-tick state change (exported for tests). Outside the sim it only
@@ -2435,8 +2445,13 @@ export class Store {
    * back to the wallet key would only build a transaction the chain refuses.
    */
   private async sendRoute(): Promise<SendRoute> {
+    const net = this.state.netKey;
     const io = await this.pqIo();
     const acct = await loadPqCallAccount(io);
+    if (net !== this.state.netKey) throw new Error("The network changed. Check the selected network and try again.");
+    // This may be the first successful check on restart. Save the result before prepare
+    // consumes the receipt. Leave notification and the duplicate-send guard to Core.
+    for (const d of acct.settled ?? []) this.#restorePqActivity(d);
     return acct.available ? { kind: "pq", io, account: acct } : { kind: "eoa" };
   }
 
@@ -2475,7 +2490,11 @@ export class Store {
     } catch {
       return u.fromCore ? null : waiting;
     }
+    if (where.net !== this.state.netKey) return waiting;
     if (st.state === "included") {
+      this.#settlePqActivity(u.hash, st.transactionHash, st.success, {
+        sentAtSecs: Math.floor(u.sentAtMs / 1000), valueWei: u.valueWei, transfer: u.transfer ?? false,
+      });
       this.setState({ pqUnresolved: null });
       this.pqToldSettled.add(u.hash);
       void this.refreshWallet();
@@ -2488,7 +2507,7 @@ export class Store {
     // Core binds the new call to the dropped one's nonce (pq_call_prepare).
     if (st.state === "refused" && st.dropped) {
       this.setState({ pqUnresolved: null });
-      this.pqToldSettled.add(u.hash);
+      this.pqToldSettled.add("dropped:" + u.hash);
       return null;
     }
     if (u.fromCore) return null;
@@ -2527,27 +2546,74 @@ export class Store {
     if (this.state.walletReview) this.setState({ walletReview: { ...this.state.walletReview, pq: ready } });
   }
 
+  #restorePqActivity(d: PqSettled): void {
+    if (d.transactionHash && (d.outcome === "included" || d.outcome === "reverted")) {
+      this.#settlePqActivity(d.userOpHash, d.transactionHash, d.outcome === "included", d);
+    }
+  }
+
+  #pqReceipt(hash: string): Activity | undefined {
+    return this.state.activity.find((a) => a.userOpHash === hash && (a.status === 1 || a.status === 0));
+  }
+
+  /** Resolve the original operation row, including legacy records restored after a restart.
+   * The journal can supply the row when the app exited before it saved Activity. */
+  #settlePqActivity(op: string, tx: string, success: boolean, record?: Pick<PqSettled, "sentAtSecs" | "transfer" | "valueWei">): void {
+    if (![op, tx].every((h) => /^0x[0-9a-f]{64}$/i.test(h)) || op.toLowerCase() === tx.toLowerCase()) return;
+    const rows = this.state.activity;
+    const matches = (a: Activity) => (a.userOpHash ?? a.hash).toLowerCase() === op.toLowerCase();
+    const previous = rows.find(matches);
+    const original = previous ?? (record?.sentAtSecs ? {
+      id: "pq-" + op,
+      ts: record.sentAtSecs * 1000,
+      kind: record.transfer ? "Send SALT" : "Contract call",
+      amount: record.valueWei === "0" ? "no SALT moved" : "−" + saltText(record.valueWei) + " SALT",
+    } : null);
+    if (!original) return;
+    const row: Activity = {
+      ...original,
+      kind: original.kind.replace(/ · unconfirmed$/, ""),
+      amount: success ? original.amount : "no SALT moved",
+      userOpHash: op,
+      hash: tx,
+      status: success ? 1 : 0,
+    };
+    // Remove only the plain outer transaction and this operation's previous form.
+    const others = rows.filter((a) => !matches(a) && (a.userOpHash || a.hash.toLowerCase() !== tx.toLowerCase()));
+    const at = others.findIndex((a) => a.ts <= row.ts);
+    others.splice(at < 0 ? others.length : at, 0, row);
+    this.setState({ activity: others.slice(0, 24) });
+    // Best effort. Account refresh acknowledges the receipt only after this save attempt.
+    this.writePersisted();
+  }
+
   /**
    * Follow a sent member-account call to its receipt (bounded), then re-read the wallet.
    * `unconfirmed` (LASTWORK F-11): the bundler's answer was lost, so the call is followed for
    * longer, its real outcome replaces the "not confirmed" notice, and the hold on new calls ends
    * only when the outcome is known. One hash has one follower.
    */
-  private async followPqCall(io: PqCallIo, label: string, hash: string, unconfirmed = false): Promise<void> {
+  private async followPqCall(io: PqCallIo, label: string, hash: string, unconfirmed = false, record?: PqUnresolved): Promise<void> {
     if (this.pqFollowing.has(hash)) return;
     this.pqFollowing.add(hash);
+    const net = this.state.netKey;
+    const resolved = () => this.state.netKey !== net || this.#pqReceipt(hash) !== undefined;
     try {
       const tries = unconfirmed ? this.pqUnconfirmedPollTries : this.pqPollTries;
       let toldRefused = false;
       for (let i = 0; i < tries; i++) {
         await new Promise((res) => setTimeout(res, this.pqPollMs));
+        if (resolved()) return;
         let st;
         try {
           st = await pqCallStatus(io, hash);
         } catch {
+          if (resolved()) return;
           continue;
         }
+        if (resolved()) return;
         if (st.state === "included") {
+          this.#settlePqActivity(hash, st.transactionHash, st.success, record);
           const line = callStatusLine(label, st, hash);
           if (this.state.pqUnresolved?.hash === hash) this.setState({ pqUnresolved: null });
           this.pqToldSettled.add(hash);
@@ -2563,9 +2629,9 @@ export class Store {
         if (st.state === "nonceUsed") {
           if (this.state.pqUnresolved?.hash === hash) this.setState({ pqUnresolved: null });
           await this.refreshWallet();
-          if (!this.pqToldSettled.has(hash)) {
+          if (!resolved() && !this.pqToldSettled.has(hash) && !this.pqToldSettled.has("nonce-used:" + hash)) {
             // The account read did not answer: say it here, once.
-            this.pqToldSettled.add(hash);
+            this.pqToldSettled.add("nonce-used:" + hash);
             this.noticeSend(callStatusLine(label, st, hash), null);
           }
           await this.refreshActivity();
@@ -2578,7 +2644,7 @@ export class Store {
           const line = callStatusLine(label, st, hash);
           if (st.dropped) {
             if (this.state.pqUnresolved?.hash === hash) this.setState({ pqUnresolved: null });
-            this.pqToldSettled.add(hash);
+            this.pqToldSettled.add("dropped:" + hash);
             this.noticeSend(line, st.detail);
             await this.refreshWallet();
             await this.refreshActivity();
@@ -2610,6 +2676,7 @@ export class Store {
    * last honest values untouched — no fabricated number (Rule 1).
    */
   async refreshWallet(): Promise<void> {
+    const net = this.state.netKey;
     try {
       const b = await bridge.wallet.balances();
       const patch: Partial<AppState> = { liquid: b.liquid, pqAddr: "", eoaLiquid: null };
@@ -2617,6 +2684,7 @@ export class Store {
       // spendable balance is that account's (pq_call_account: eth_getBalance of it); the wallet
       // key's own balance is kept beside it. A failed read keeps the EOA figure, never a guess.
       const pq = await this.pqAccountOrNull();
+      if (this.state.netKey !== net) return;
       // SEND-FIX B1 to B3: which account sends and receives here (one read, pq_call_account).
       // A failed read is `unread`: the wallet then claims nothing about gas or a receive address.
       patch.pqRoute = pqRouteOf(pq);
@@ -2639,38 +2707,43 @@ export class Store {
       // A hold belongs to this network and account, and carries the time it ends at the latest.
       const held = this.state.pqUnresolved;
       if (pq) {
-        const net = this.state.netKey;
         const account = pq.address ?? "";
-        const u = pq.unresolved ?? null;
+        // A pending answer started before a receipt must never restore that hold.
+        const landed = (hash: string) => this.#pqReceipt(hash) || pq.settled?.some((d) =>
+          d.userOpHash === hash && (d.outcome === "included" || d.outcome === "reverted"));
+        const u = pq.unresolved && !landed(pq.unresolved.userOpHash) ? pq.unresolved : null;
         const now = Date.now();
         if (u) {
           const label = held?.hash === u.userOpHash ? held.label : u.transfer ? "send of " + saltText(u.valueWei) + " SALT" : "contract call";
           const sentAtMs = u.sentAtSecs * 1000;
           const endsAtMs = typeof u.endsInSecs === "number" ? now + u.endsInSecs * 1000 : sentAtMs + PQ_LOCAL_HOLD_MS;
-          patch.pqUnresolved = { hash: u.userOpHash, to: u.to, valueWei: u.valueWei, label, sentAtMs, fromCore: true, endsAtMs, accepted: u.accepted === true, checked: u.checked !== false, net, account };
+          patch.pqUnresolved = { hash: u.userOpHash, to: u.to, valueWei: u.valueWei, transfer: u.transfer, label, sentAtMs, fromCore: true, endsAtMs, accepted: u.accepted === true, checked: u.checked !== false, net, account };
           if (!this.pqFollowing.has(u.userOpHash)) {
             void this.pqIo()
-              .then((io) => this.followPqCall(io, label, u.userOpHash, true))
+              .then((io) => this.followPqCall(io, label, u.userOpHash, true, u))
               .catch(() => undefined);
           }
         } else if (held && holdInScope(held, { net, account })) {
           // Core lists nothing for this account here: a hold it held is settled. One only this
           // session knows of (core never answered for it) ends at its own stated time.
-          if (held.fromCore || !holdHere(held, { net, account }, now)) patch.pqUnresolved = null;
+          if (held.fromCore || landed(held.hash) || !holdHere(held, { net, account }, now)) patch.pqUnresolved = null;
         }
         // An earlier call core has an outcome for (included, used nonce, lapsed, dropped) is
         // said once in the Send card, so the member knows why the wait ended.
-        const fresh = (pq.settled ?? []).filter((d) => !this.pqToldSettled.has(d.userOpHash));
+        const fresh = (pq.settled ?? []).filter((d) => !this.pqToldSettled.has(d.userOpHash) && !this.pqToldSettled.has(settlementKey(d)));
         if (fresh.length > 0) {
-          for (const d of fresh) this.pqToldSettled.add(d.userOpHash);
+          for (const d of fresh) {
+            this.#restorePqActivity(d);
+            this.pqToldSettled.add(settlementKey(d));
+          }
           this.noticeSend(fresh.map((d) => d.message).join(" "), fresh.find((d) => d.detail)?.detail ?? null);
           // A call that is in a block has now been shown: reading its receipt lets core forget
           // the record (pq_call_status), so the member's next, deliberate send is not stopped.
-          const landed = fresh.filter((d) => d.outcome === "included" || d.outcome === "reverted");
-          if (landed.length > 0) {
+          const receipts = fresh.filter((d) => d.outcome === "included" || d.outcome === "reverted");
+          if (receipts.length > 0) {
             void this.pqIo()
               .then(async (io) => {
-                for (const d of landed) await pqCallStatus(io, d.userOpHash).catch(() => undefined);
+                for (const d of receipts) await pqCallStatus(io, d.userOpHash).catch(() => undefined);
               })
               .catch(() => undefined);
           }
@@ -2707,14 +2780,13 @@ export class Store {
    * honestly reads [] — never fabricated (Rule 1). A failure leaves the last honest
    * list untouched (no fabricated rows).
    *
-   * Optimistic just-sent entries (addActivity) are DEDUPED by hash against the
-   * fetched list: any local row whose hash now appears in the real indexed list is
-   * dropped in favour of the canonical indexed entry, so a settled tx never shows
-   * twice.
+   * mergeActivity keeps the inner call's result when the indexer lists its bundle.
    */
   async refreshActivity(): Promise<void> {
     try {
+      const net = this.state.netKey;
       const real = await bridge.wallet.activity();
+      if (this.state.netKey !== net) return;
       this.setState((s) => ({ activity: mergeActivity(real, s.activity) }));
       this.markNetRead("activity");
     } catch {
@@ -3408,8 +3480,14 @@ export class Store {
     );
   }
   addActivity(kind: string, amount: string, hash?: string): void {
+    this.#addActivity(kind, amount, hash);
+  }
+
+  #addActivity(kind: string, amount: string, hash?: string, userOpHash?: string): void {
+    if (userOpHash && this.#pqReceipt(userOpHash)) return;
+    const row: Activity = { id: "a" + Date.now(), kind, amount, hash: hash || makeHash(), ts: Date.now(), ...(userOpHash ? { userOpHash } : {}) };
     this.setState((s) => ({
-      activity: [{ id: "a" + Date.now(), kind, amount, hash: hash || makeHash(), ts: Date.now() }].concat(s.activity).slice(0, 24),
+      activity: [row].concat(userOpHash ? s.activity.filter((a) => (a.userOpHash ?? a.hash) !== userOpHash) : s.activity).slice(0, 24),
       justSigned: kind,
     }));
     setTimeout(() => this.setState({ justSigned: null }), 2200);
@@ -5283,6 +5361,14 @@ export class Store {
         return;
       }
       const hash = sent.userOpHash;
+      // A chain check can finish while submit is still awaiting its HTTP response.
+      // Do not replace the receipt, notice or end of the hold with a pending result.
+      const receipt = this.#pqReceipt(hash);
+      if (receipt) {
+        this.setState({ walletReview: null });
+        await r.onResolved?.(receipt.status === 1, hash);
+        return;
+      }
       const amount = ready.valueWei === "0" ? "no SALT moved" : "−" + saltText(ready.valueWei) + " SALT";
       if (!sent.confirmed) {
         // LASTWORK F-11: sent, but the bundler's answer was lost. Not a failure and not a
@@ -5293,8 +5379,8 @@ export class Store {
         // wrote its own record before the send; the next wallet read replaces this with core's
         // figure for when the call can no longer be included.
         const sentAtMs = Date.now();
-        this.setState({ walletReview: null, pqUnresolved: { hash, to: ready.to, valueWei: ready.valueWei, label: what, sentAtMs, fromCore: false, endsAtMs: sentAtMs + PQ_LOCAL_HOLD_MS, net: this.state.netKey, account: ready.account } });
-        this.addActivity(r.label + " · unconfirmed", amount, hash);
+        this.setState({ walletReview: null, pqUnresolved: { hash, to: ready.to, valueWei: ready.valueWei, transfer: r.kind === "send", label: what, sentAtMs, fromCore: false, endsAtMs: sentAtMs + PQ_LOCAL_HOLD_MS, net: this.state.netKey, account: ready.account } });
+        this.#addActivity(r.label + " · unconfirmed", amount, hash, hash);
         this.noticeSend(sent.note ?? unconfirmedLine(r.label, hash), sent.detail);
         void this.followPqCall(io, r.label, hash, true);
         void this.refreshWallet();
@@ -5302,7 +5388,7 @@ export class Store {
         return;
       }
       this.setState({ walletReview: null });
-      this.addActivity(r.label, amount, hash);
+      this.#addActivity(r.label, amount, hash, hash);
       this.toast(callStatusLine(r.label, null, hash));
       void this.followPqCall(io, r.label, hash);
       await r.onResolved?.(true, hash);

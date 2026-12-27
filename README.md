@@ -1,3 +1,10 @@
+---
+created: 2026-07-11T14:56:57-07:00
+branch: feat/v60-l0-wp09z-tok1b-receipt-recovery
+author: Citrate Core contributors
+status: active
+---
+
 # citrate-core
 
 *Part of the **[Citrate Network](https://citrate.ai)** — own the means of computation. · [Docs](https://docs.citrate.ai) · [Run a node](https://citrate.ai/download) · [Contribute → free membership](https://github.com/CitrateNetwork/.github/blob/main/CONTRIBUTING.md)*
@@ -9,6 +16,14 @@
 Citrate Core is the "federation desktop house": a Tauri 2 + React desktop application that bundles and runs a full Citrate blockchain node (chain **40204**, testnet-beta, native currency SALT) as a sidecar. It is a trusted (T1) app for money, keys, identity, staking, and distribution — an embedded secp256k1 wallet with a single human-in-the-loop signing ceremony, OIDC sign-in against [citrate-identity](https://github.com/CitrateNetwork/citrate-identity), a membership SBT + staking, and a local AI stack (a bundled Gemma model served by a `llama-server` sidecar, with a hosted inference gateway as fallback).
 
 A hard project rule is **no mocks**: every surface is either live against the real 40204 RPC or shows an honest error. Concept overview: https://docs.citrate.ai/core.
+
+## Checking a member-account send
+
+Open **Wallet** and choose **Check again** while a send is waiting. Core can also check earlier calls when the wallet opens. Checking is read-only on the network. It never signs or resubmits a call.
+
+Activity marks a pending member operation with **Op**. When the receipt arrives, the same row shows the transaction hash. A failed call is marked **failed** even if the transaction carrying it succeeded. A changed account nonce alone leaves the operation unverified. Check the balance and activity before deciding to send again.
+
+If the bundler has no receipt or refuses a lookup, Core can [recover the receipt](src-tauri/src/lanes/l0/pq_receipt.rs) for a call in its local journal. It searches up to eight 96-block pages near submission, checks the exact EntryPoint event against the sender, sponsor, operation hash and nonce, and verifies the receipt and canonical accepting block. A missing journal, pruned history, slow RPC, late inclusion or ambiguous result can leave a send unverified. Keep the operation hash for investigation.
 
 ## Prerequisites
 

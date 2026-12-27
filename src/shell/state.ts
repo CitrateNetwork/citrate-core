@@ -197,6 +197,8 @@ export interface Activity {
   kind: string;
   amount: string;
   hash: string;
+  /** Local member call. Until included, hash holds this operation ID. Then hash is the transaction. */
+  userOpHash?: string;
   ts: number;
   /**
    * Q-E.2 (C-5) — the REAL receipt status passed through from the indexer:

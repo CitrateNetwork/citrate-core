@@ -529,6 +529,24 @@ fn a_receipt_is_none_until_mined_then_read_strictly() {
 }
 
 #[test]
+fn a_receipt_must_identify_a_real_transaction_distinct_from_the_operation() {
+    for (tx, height) in [("ab", "0x1"), ("00", "0x1"), ("cd", "0x0")] {
+        let pb = Playback::new(vec![ok(
+            1,
+            json!({
+                "userOpHash": format!("0x{}", "ab".repeat(32)),
+                "success": true, "actualGasCost": "0x1",
+                "receipt": { "transactionHash": format!("0x{}", tx.repeat(32)), "blockNumber": height },
+            }),
+        )]);
+        assert!(matches!(
+            AaClient::bundler(&pb, &stack()).receipt(&[0xab; 32]),
+            Err(AaError::BadResponse(Service::Bundler, _))
+        ));
+    }
+}
+
+#[test]
 fn a_receipt_for_another_operation_is_refused() {
     // REVIEWER-APPS3 on #1643: the bundler must answer for the hash asked about.
     let pb = Playback::new(vec![ok(

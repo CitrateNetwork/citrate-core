@@ -444,6 +444,39 @@ describe("mergeActivity — dedupe optimistic vs indexed (item 4)", () => {
     const real = Array.from({ length: 30 }, (_, i) => A(`0x${i}`, `0x${i}`, i));
     expect(mergeActivity(real, [])).toHaveLength(24);
   });
+
+  it("shows a newer incoming transfer even when settled member calls fill the page", () => {
+    const calls = Array.from({ length: 24 }, (_, i) => ({
+      ...A(`op-${i}`, `bundle-${i}`, 24 - i), userOpHash: `user-${i}`, status: i % 2,
+    }));
+    const incoming = { ...A("received", "inbound", 25), kind: "Received", status: 1 };
+    const indexed = [incoming, ...calls.map(({ hash, ts }) => ({ ...A(hash, hash, ts), status: 1 }))];
+    const page = mergeActivity(indexed, calls);
+    expect(page).toEqual([incoming, ...calls.slice(0, 23)]);
+    expect(mergeActivity(indexed, page)).toEqual(page);
+  });
+
+  it("pins only pending calls and keeps distinct results from one shared bundle", () => {
+    const pending = { ...A("wait", "pending", 1), userOpHash: "pending" };
+    const failed = { ...A("a", "0xabc", 3), userOpHash: "op-a", status: 0 };
+    const succeeded = { ...A("b", "0xabc", 5), userOpHash: "op-b", status: 1 };
+    const incoming = { ...A("received", "inbound", 4), status: 1 };
+    const calls = [succeeded, failed, pending];
+    // Index rows without a timestamp use zero. Retain send order in that case.
+    expect(mergeActivity([A("outer", "0xABC", 0), incoming], calls)).toEqual([pending, succeeded, incoming, failed]);
+    // The two calls share the same mined transaction and keep their own outcomes.
+    expect(mergeActivity([A("outer", "0xABC", 6), incoming], calls)).toEqual([pending, succeeded, failed, incoming]);
+  });
+
+  it("keeps the reverted call at the page boundary when its bundle was mined later", () => {
+    const newer = Array.from({ length: 23 }, (_, i) => ({ ...A(`tx-${i}`, `tx-${i}`, 80 - i), status: 1 }));
+    const reverted = { ...A("inner", "0xabc", 50), userOpHash: "op", status: 0 };
+    const bundle = { ...A("outer", "0xABC", 53), status: 1 };
+    const indexed = [...newer, bundle, { ...A("incoming", "inbound", 52), status: 1 }];
+    const page = mergeActivity(indexed, [reverted]);
+    expect(page).toEqual([...newer, reverted]);
+    expect(mergeActivity(indexed, page)).toEqual(page);
+  });
 });
 
 describe("store.refreshActivity — folds the real indexed history (item 4)", () => {
