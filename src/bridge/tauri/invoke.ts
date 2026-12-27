@@ -180,10 +180,11 @@ const LONG: Record<string, number> = {
   // check in flight: a receipt read 10, two chain reads 12), and a prepare's Rust bounds sum to
   // about 280 s on a slow day (entry points 60, stub 30, estimate 60, sign 30, about eight chain
   // reads at 6, the same settling). Each deadline keeps real headroom over that sum.
-  pq_call_account: 75_000, // chain reads (code, balance) 12, settling earlier calls up to 42
-  pq_call_prepare: 360_000, // about 280 s of Rust bounds, 80 s of headroom
+  // A missing receipt may also require a 12 s event lookup plus one in-flight chain read.
+  pq_call_account: 100_000,
+  pq_call_prepare: 380_000,
   pq_call_submit: 90_000, // eth_sendUserOperation (60)
-  pq_call_status: 20_000, // one receipt read (10)
+  pq_call_status: 55_000, // bundler plus bounded chain reconciliation
   // GUARDIANS-064: status and check read the account (code + ten views) and each guardian's account
   // (code + four views), at most 36 sequential chain reads, each one round trip to the checked RPC.
   // Prepare adds the same guardian reads to the pq_call_prepare bounds (about 280 s).

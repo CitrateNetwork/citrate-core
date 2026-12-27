@@ -174,6 +174,8 @@ describe("Feature: approving and declining a member-account call", () => {
     expect(store.state.walletReview).toBeNull();
     expect(store.state.activity[0]?.hash).toBe(HASH);
     expect(store.state.activity[0]?.amount).toContain("1 SALT");
+    expect(store.state.activity[0]?.userOpHash).toBe(HASH);
+    await vi.waitFor(() => expect(store.state.activity[0]).toMatchObject({ hash: INCLUDED.transactionHash, userOpHash: HASH, status: 1 }));
   });
 
   it("Given the bundler refuses, then the call is cancelled and core's sentence is shown", async () => {
@@ -409,6 +411,7 @@ describe("Feature (LASTWORK F-11): a send whose bundler answer is lost is follow
     await new Promise((res) => setTimeout(res, 60));
     expect(store.state.pqUnresolved).toBeNull();
     expect(store.state.sendNotice?.text).toContain("included in block 42");
+    expect(store.state.activity[0]).toMatchObject({ hash: "0x" + "cd".repeat(32), status: 1, kind: "Send SALT" });
     expect(store.state.sendNotice?.detail).toBeNull();
   });
 
@@ -592,6 +595,97 @@ describe("Feature (SEND-FIX2 S1): a hold on new sends ends by itself, on its own
     expect(f.calls.find((c) => c.cmd === "pq_call_status")?.args).toEqual({ userOpHash: HASH });
   });
 
+  it.each(["before", "after"])("keeps only the receipt when a wallet read settles %s a lost submit reply", async (order) => {
+    let phase = "opening";
+    const record = coreHold();
+    const f = scripted({
+      pq_call_account: () => {
+        if (phase === "opening") return account();
+        if (phase === "stale") return account({ unresolved: record });
+        return account({ settled: [{ ...record, outcome: "included", message: "Landed", detail: null, transactionHash: INCLUDED.transactionHash }] });
+      },
+      pq_call_prepare: () => ready(FRIEND, "1000000000000000000", "0x"),
+      sign_approve: () => ({ sigHex: "0x" + "11".repeat(65) }),
+      pq_call_submit: async () => {
+        phase = "landed";
+        if (order === "before") await store.refreshWallet();
+        return { userOpHash: HASH, confirmed: false, note: "Awaiting receipt" };
+      },
+      pq_call_status: () => INCLUDED,
+    });
+    store.pqIo = async () => f.io;
+    mocks();
+    await store.walletSend(FRIEND, "1000000000000000000");
+    await store.approveWalletReview();
+    await vi.waitFor(() => expect(store.state.sendNotice?.text).toBe("Landed"));
+    phase = "stale";
+    await store.refreshWallet();
+    await settle();
+    expect(store.state.activity).toEqual([expect.objectContaining({
+      hash: INCLUDED.transactionHash, userOpHash: HASH, status: 1,
+    })]);
+    expect(store.state.pqUnresolved).toBeNull();
+    expect(store.state.sendNotice?.text).toBe("Landed");
+    expect(count(f, "pq_call_submit")).toBe(1);
+    expect(count(f, "pq_call_status")).toBe(1);
+  });
+
+  it("restores the activity row from the restart journal when the polling read wins", async () => {
+    const record = coreHold();
+    let done = false;
+    const f = scripted({
+      pq_call_account: () => account({ unresolved: done ? null : record }),
+      pq_call_status: () => {
+        done = true;
+        return INCLUDED;
+      },
+    });
+    store.pqIo = async () => f.io;
+    mocks();
+    await store.refreshWallet();
+    await vi.waitFor(() => expect(store.state.activity).toEqual([expect.objectContaining({
+      hash: INCLUDED.transactionHash, userOpHash: HASH, ts: record.sentAtSecs * 1000,
+      kind: "Send SALT", amount: "−1 SALT", status: 1,
+    })]));
+    expect(count(f, "pq_call_status")).toBe(1);
+    expect(cmds(f)).not.toContain("pq_call_submit");
+  });
+
+  it.each([true, false])("upgrades a nonce-only notice to the operation receipt after restart (success=%s)", async (success) => {
+    const sentAtSecs = 1_800_000_000;
+    const previous = { id: "legacy", kind: "Send SALT · unconfirmed", hash: HASH, amount: "−1 SALT", ts: sentAtSecs * 1000 };
+    const indexed = { ...previous, id: "bundle", kind: "Bundle", hash: INCLUDED.transactionHash, status: 1 };
+    const entry = { userOpHash: HASH, to: FRIEND, valueWei: "1000000000000000000", transfer: true, sentAtSecs, detail: null };
+    let found = false;
+    const outcome = success ? "included" : "reverted";
+    const f = scripted({
+      pq_call_account: () => account({ settled: [found
+        ? { ...entry, outcome, message: outcome, transactionHash: INCLUDED.transactionHash }
+        : { ...entry, outcome: "nonce-used", message: "No proof yet" }] }),
+      pq_call_status: () => ({ ...INCLUDED, success }),
+    });
+    store.pqIo = async () => f.io;
+    vi.spyOn(bridge.wallet, "balances").mockResolvedValue({ liquid: 0, claimable: -1, address: WALLET_KEY });
+    vi.spyOn(bridge.wallet, "activity").mockResolvedValue([indexed]);
+    // One app exited after saving the legacy row. The other exited before it was saved.
+    store.setState({ activity: success ? [previous, indexed] : [] });
+    await store.refreshWallet();
+    expect(store.state.sendNotice?.text).toBe("No proof yet");
+    expect(count(f, "pq_call_status")).toBe(0);
+    found = true;
+    await store.refreshWallet();
+    await store.refreshActivity();
+    expect(store.state.sendNotice?.text).toBe(outcome);
+    expect(store.state.activity).toEqual([expect.objectContaining({
+      hash: INCLUDED.transactionHash, kind: "Send SALT", userOpHash: HASH, ts: sentAtSecs * 1000,
+      status: success ? 1 : 0, amount: success ? "−1 SALT" : "no SALT moved",
+    })]);
+    await store.refreshWallet();
+    expect(count(f, "pq_call_status")).toBe(1);
+    expect(cmds(f)).not.toContain("sign_approve");
+    expect(cmds(f)).not.toContain("pq_call_submit");
+  });
+
   it("Given a hold only this session knows of, then it ends at its stated time on a plain wallet read (the reviewer's case)", async () => {
     const f = scripted({ pq_call_account: () => account(), pq_call_status: () => ({ state: "pending" }) });
     store.pqIo = async () => f.io;
@@ -706,7 +800,7 @@ describe("Feature (SEND-FIX2): a refused bundle is shown as refused, not as pend
   });
 
   it("Given core read the account and found the dropped operation's number used, then the Send card never says dropped or that nothing moved, and shows core's own sentence", async () => {
-    const USED = "An operation from your member account was included after your earlier send was sent, most likely that one. Check your balance and activity, and send again only if you mean to send a second time.";
+    const USED = "An operation from your member account was included after your earlier send was sent. The outcome of the earlier send remains unverified. Check your balance and activity, and send again only if you mean to send a second time.";
     let statusRead = false;
     const f = scripted({
       pq_call_account: () =>

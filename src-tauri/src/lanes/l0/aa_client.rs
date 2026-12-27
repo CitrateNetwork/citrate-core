@@ -1084,15 +1084,20 @@ impl<P: JsonRpcPost> AaClient<P> {
                 hex0x(&answered)
             )));
         }
+        let transaction_hash = parse_word(&get(&inner, "transactionHash")?, "transactionHash")
+            .map_err(|e| self.bad(e))?;
+        let block_number =
+            parse_quantity(&get(&inner, "blockNumber")?, "blockNumber").map_err(|e| self.bad(e))?;
+        if transaction_hash == answered || transaction_hash == [0; 32] || block_number == 0 {
+            return Err(self.bad("the receipt has no distinct mined transaction"));
+        }
         Ok(Some(OpReceipt {
             user_op_hash: answered,
             success,
             actual_gas_cost: parse_quantity(&get(&r, "actualGasCost")?, "actualGasCost")
                 .map_err(|e| self.bad(e))?,
-            transaction_hash: parse_word(&get(&inner, "transactionHash")?, "transactionHash")
-                .map_err(|e| self.bad(e))?,
-            block_number: parse_quantity(&get(&inner, "blockNumber")?, "blockNumber")
-                .map_err(|e| self.bad(e))?,
+            transaction_hash,
+            block_number,
         }))
     }
 }

@@ -232,11 +232,13 @@ export function Wallet({ store, s }: SurfaceProps) {
   // failed tx used to render identically to a success; now it carries a marker.
   const activityRows = s.activity.map((a, i) => {
     const txState: "failed" | "pending" | "ok" = a.status === 0 ? "failed" : a.status == null ? "pending" : "ok";
+    // Pre-upgrade lost-answer rows carry only an operation hash and the unconfirmed label.
+    const operation = a.status == null && (a.userOpHash === a.hash || a.kind.endsWith(" · unconfirmed"));
     return {
       kind: a.kind,
       hash: a.hash,
-      hashShort: short(a.hash),
-      url: scanTxUrl(a.hash),
+      hashShort: (operation ? "Op " : "") + short(a.hash),
+      url: operation ? null : scanTxUrl(a.hash),
       time: rel(a.ts),
       amount: a.amount,
       txState,
@@ -565,7 +567,7 @@ export function Wallet({ store, s }: SurfaceProps) {
                     longer be mistaken for a settled success. A confirmed success
                     carries no badge (the default, uncluttered row). */}
                 {tx.txState === "failed" && (
-                  <span data-tx-status="failed" title="This transaction reverted on-chain" className="mono" style={{ fontSize: 9, letterSpacing: ".08em", textTransform: "uppercase", padding: "1px 6px", borderRadius: 999, border: "1px solid var(--warn)", color: "var(--warn)", background: "var(--warn-bg)" }}>
+                  <span data-tx-status="failed" title="This call reverted on-chain" className="mono" style={{ fontSize: 9, letterSpacing: ".08em", textTransform: "uppercase", padding: "1px 6px", borderRadius: 999, border: "1px solid var(--warn)", color: "var(--warn)", background: "var(--warn-bg)" }}>
                     failed
                   </span>
                 )}
@@ -585,7 +587,7 @@ export function Wallet({ store, s }: SurfaceProps) {
                   {tx.hashShort} ↗
                 </button>
               ) : (
-                <span className="mono" style={{ fontSize: 11, color: "var(--tx-3)" }}>
+                <span className="mono" title={tx.hash} style={{ fontSize: 11, color: "var(--tx-3)" }}>
                   {tx.hashShort}
                 </span>
               )}

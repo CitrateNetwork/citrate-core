@@ -22,6 +22,7 @@ export interface PqHold {
   hash: string;
   to: string;
   valueWei: string;
+  transfer?: boolean;
   label: string;
   sentAtMs: number;
   /** Core holds the record (pq_call_account.unresolved); false when only this session knows. */
@@ -101,6 +102,9 @@ export function holdLine(h: PqHold, nowMs: number): string {
 
 /** Mirrors Rust `PqSettledView`: an earlier call's final outcome, shown once. */
 export interface PqSettled {
+  /** Journal timestamp and verified transaction, absent on older Core versions. */
+  sentAtSecs?: number;
+  transactionHash?: string | null;
   userOpHash: string;
   to: string;
   valueWei: string;
