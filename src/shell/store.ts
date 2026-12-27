@@ -428,7 +428,12 @@ export function mergeActivity(real: Activity[], current: Activity[]): Activity[]
   // leave room for newer transfers, even when every bundle is indexed.
   const pending = local.filter((a) => a.status == null);
   const history = local.filter((a) => a.status != null).concat(indexed);
-  history.sort((a, b) => b.ts - a.ts);
+  // Keep the member's send time and result, but rank the call at least as
+  // high as its mined bundle. Otherwise a second refresh could bring back
+  // a successful outer transaction in place of a reverted member call.
+  const mined = new Map(real.map((a) => [a.hash.toLowerCase(), a.ts]));
+  const rank = (a: Activity) => Math.max(a.ts, mined.get(a.hash.toLowerCase()) ?? 0);
+  history.sort((a, b) => rank(b) - rank(a));
   return pending.concat(history).slice(0, 24);
 }
 

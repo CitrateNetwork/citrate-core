@@ -461,8 +461,21 @@ describe("mergeActivity — dedupe optimistic vs indexed (item 4)", () => {
     const failed = { ...A("a", "0xabc", 3), userOpHash: "op-a", status: 0 };
     const succeeded = { ...A("b", "0xabc", 5), userOpHash: "op-b", status: 1 };
     const incoming = { ...A("received", "inbound", 4), status: 1 };
-    const indexed = [A("outer", "0xABC", 6), incoming];
-    expect(mergeActivity(indexed, [succeeded, failed, pending])).toEqual([pending, succeeded, incoming, failed]);
+    const calls = [succeeded, failed, pending];
+    // Index rows without a timestamp use zero. Retain send order in that case.
+    expect(mergeActivity([A("outer", "0xABC", 0), incoming], calls)).toEqual([pending, succeeded, incoming, failed]);
+    // The two calls share the same mined transaction and keep their own outcomes.
+    expect(mergeActivity([A("outer", "0xABC", 6), incoming], calls)).toEqual([pending, succeeded, failed, incoming]);
+  });
+
+  it("keeps the reverted call at the page boundary when its bundle was mined later", () => {
+    const newer = Array.from({ length: 23 }, (_, i) => ({ ...A(`tx-${i}`, `tx-${i}`, 80 - i), status: 1 }));
+    const reverted = { ...A("inner", "0xabc", 50), userOpHash: "op", status: 0 };
+    const bundle = { ...A("outer", "0xABC", 53), status: 1 };
+    const indexed = [...newer, bundle, { ...A("incoming", "inbound", 52), status: 1 }];
+    const page = mergeActivity(indexed, [reverted]);
+    expect(page).toEqual([...newer, reverted]);
+    expect(mergeActivity(indexed, page)).toEqual(page);
   });
 });
 
