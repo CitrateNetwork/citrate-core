@@ -2435,8 +2435,13 @@ export class Store {
    * back to the wallet key would only build a transaction the chain refuses.
    */
   private async sendRoute(): Promise<SendRoute> {
+    const net = this.state.netKey;
     const io = await this.pqIo();
     const acct = await loadPqCallAccount(io);
+    if (net !== this.state.netKey) throw new Error("The network changed. Check the selected network and try again.");
+    // This may be the first successful check on restart. Save the result before prepare
+    // consumes the receipt. Leave notification and the duplicate-send guard to Core.
+    for (const d of acct.settled ?? []) this.restorePqActivity(d);
     return acct.available ? { kind: "pq", io, account: acct } : { kind: "eoa" };
   }
 
@@ -2531,6 +2536,12 @@ export class Store {
     if (this.state.walletReview) this.setState({ walletReview: { ...this.state.walletReview, pq: ready } });
   }
 
+  private restorePqActivity(d: PqSettled): void {
+    if (d.transactionHash && (d.outcome === "included" || d.outcome === "reverted")) {
+      this.settlePqActivity(d.userOpHash, d.transactionHash, d.outcome === "included", d);
+    }
+  }
+
   private pqReceipt(hash: string): Activity | undefined {
     return this.state.activity.find((a) => a.userOpHash === hash && (a.status === 1 || a.status === 0));
   }
@@ -2562,7 +2573,7 @@ export class Store {
     const at = others.findIndex((a) => a.ts <= row.ts);
     others.splice(at < 0 ? others.length : at, 0, row);
     this.setState({ activity: others.slice(0, 24) });
-    // Persist the receipt before acknowledging it in the native journal.
+    // Best effort. Account refresh acknowledges the receipt only after this save attempt.
     this.writePersisted();
   }
 
@@ -2712,9 +2723,7 @@ export class Store {
         const fresh = (pq.settled ?? []).filter((d) => !this.pqToldSettled.has(d.userOpHash) && !this.pqToldSettled.has(settlementKey(d)));
         if (fresh.length > 0) {
           for (const d of fresh) {
-            if (d.transactionHash && (d.outcome === "included" || d.outcome === "reverted")) {
-              this.settlePqActivity(d.userOpHash, d.transactionHash, d.outcome === "included", d);
-            }
+            this.restorePqActivity(d);
             this.pqToldSettled.add(settlementKey(d));
           }
           this.noticeSend(fresh.map((d) => d.message).join(" "), fresh.find((d) => d.detail)?.detail ?? null);

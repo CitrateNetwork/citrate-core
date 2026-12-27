@@ -177,11 +177,13 @@ pub(super) fn recover<T: RpcTransport>(
         {
             return None;
         }
-        // Compare the selected log's canonical fields. Providers can attach extra metadata.
-        let mut matching = receipt["logs"]
-            .as_array()?
-            .iter()
-            .filter(|l| l["address"] == log["address"] && l["topics"].get(1) == topics.get(1));
+        // AccountDeployed and UserOperationRevertReason can have the same indexed
+        // operation hash. Only a second UserOperationEvent makes the result ambiguous.
+        let mut matching = receipt["logs"].as_array()?.iter().filter(|l| {
+            l["address"] == log["address"]
+                && l["topics"].get(0) == topics.get(0)
+                && l["topics"].get(1) == topics.get(1)
+        });
         let nested = matching.next()?;
         if matching.next().is_some()
             || nested["topics"] != topics

@@ -595,6 +595,20 @@ describe("Feature (SEND-FIX2 S1): a hold on new sends ends by itself, on its own
     expect(f.calls.find((c) => c.cmd === "pq_call_status")?.args).toEqual({ userOpHash: HASH });
   });
 
+  it("stores the receipt discovered by Send without acknowledging it before the duplicate guard", async () => {
+    const f = scripted({
+      pq_call_account: () => account({ settled: [{ ...coreHold(), outcome: "included", message: "Landed", transactionHash: INCLUDED.transactionHash }] }),
+      pq_call_prepare: () => { throw new Error("Earlier call already landed"); },
+    });
+    store.pqIo = async () => f.io;
+    await store.walletSend(FRIEND, "1000000000000000000");
+    expect(store.state.activity).toEqual([expect.objectContaining({
+      hash: INCLUDED.transactionHash, userOpHash: HASH, status: 1,
+    })]);
+    expect(cmds(f)).toEqual(["pq_call_account", "pq_call_prepare"]);
+    expect(store.state.walletReview).toBeNull();
+  });
+
   it.each(["before", "after"])("keeps only the receipt when a wallet read settles %s a lost submit reply", async (order) => {
     let phase = "opening";
     const record = coreHold();

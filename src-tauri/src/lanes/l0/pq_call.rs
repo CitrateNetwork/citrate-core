@@ -996,7 +996,7 @@ pub fn earlier_outcome<T: RpcTransport, P: JsonRpcPost>(
     );
     let mut dropped = None;
     if let (Ok(h), None) = (hash, &ended) {
-        match bundler.receipt(&h) {
+        match bundler.receipt_for(&h, Some((stack, &u.account, &u.nonce))) {
             Ok(Some(r)) => {
                 return EarlierOutcome::Included {
                     success: r.success,
@@ -2405,7 +2405,7 @@ pub async fn pq_call_status(
     .await
 }
 
-/// [`op_status`], forgetting the unresolved record of `user_op_hash` once it has a receipt.
+/// [`op_status`], binding supplied receipt fields to the journal and forgetting the unresolved record of `user_op_hash` once it has a receipt.
 ///
 /// **"Dropped" is the bundler's word, and it is not repeated without a nonce read** (the rule of
 /// [`earlier_outcome`]). When the bundler says it dropped the operation, Core reads the nonce of
@@ -2424,13 +2424,16 @@ pub fn status_and_settle<T: RpcTransport, P: JsonRpcPost>(
     store: &UnresolvedStore,
     user_op_hash: &str,
 ) -> Result<PqCallStatus, String> {
-    let answer = op_status(bundler, user_op_hash);
+    let record = store.list()?.into_iter().find(|u| {
+        u.chain_id == stack.chain_id && u.user_op_hash.eq_ignore_ascii_case(user_op_hash)
+    });
+    let answer = match &record {
+        Some(u) => op_status_for(bundler, user_op_hash, Some((stack, u))),
+        None => op_status(bundler, user_op_hash),
+    };
     if !matches!(answer, Ok(PqCallStatus::Included { .. })) {
         // Only a journaled operation on this chain can authorize a bounded log search.
         // An ordinary pending poll need not scan while the nonce is still unused.
-        let record = store.list()?.into_iter().find(|u| {
-            u.chain_id == stack.chain_id && u.user_op_hash.eq_ignore_ascii_case(user_op_hash)
-        });
         if let Some(u) = record {
             let recovered = match &u.settled {
                 Some(o @ EarlierOutcome::Included { .. }) => Some(o.clone()),
@@ -2519,8 +2522,17 @@ pub fn op_status<P: JsonRpcPost>(
     bundler: &AaClient<P>,
     user_op_hash: &str,
 ) -> Result<PqCallStatus, String> {
+    op_status_for(bundler, user_op_hash, None)
+}
+
+fn op_status_for<P: JsonRpcPost>(
+    bundler: &AaClient<P>,
+    user_op_hash: &str,
+    record: Option<(&AaStack, &Unresolved)>,
+) -> Result<PqCallStatus, String> {
     let h = super::aa_userop::parse_word(&serde_json::Value::from(user_op_hash), "userOpHash")?;
-    match bundler.receipt(&h) {
+    let binding = record.map(|(stack, u)| (stack, u.account.as_str(), u.nonce.as_str()));
+    match bundler.receipt_for(&h, binding) {
         Ok(None) => Ok(PqCallStatus::Pending),
         Ok(Some(r)) => Ok(PqCallStatus::Included {
             success: r.success,

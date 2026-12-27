@@ -1059,6 +1059,16 @@ impl<P: JsonRpcPost> AaClient<P> {
 
     /// `eth_getUserOperationReceipt`: `None` while the op is not yet in a block.
     pub fn receipt(&self, user_op_hash: &[u8; 32]) -> Result<Option<OpReceipt>, AaError> {
+        self.receipt_for(user_op_hash, None)
+    }
+
+    /// When a local sponsored call is known, bind every supplied receipt field to it.
+    /// Some older bundlers omit optional metadata. A contradiction is never an omission.
+    pub(super) fn receipt_for(
+        &self,
+        user_op_hash: &[u8; 32],
+        sponsored: Option<(&AaStack, &str, &str)>,
+    ) -> Result<Option<OpReceipt>, AaError> {
         let r = self.call(
             "eth_getUserOperationReceipt",
             json!([hex0x(user_op_hash)]),
@@ -1083,6 +1093,42 @@ impl<P: JsonRpcPost> AaClient<P> {
                 "it answered with another operation's receipt ({})",
                 hex0x(&answered)
             )));
+        }
+        if let Some((stack, account, nonce)) = sponsored {
+            let sender =
+                parse_address(&Value::from(account), "account").map_err(|e| self.bad(e))?;
+            for (object, name, expected) in [
+                (&r, "sender", sender),
+                (&r, "paymaster", stack.paymaster),
+                (&r, "entryPoint", stack.entry_point),
+                (&inner, "to", stack.entry_point),
+            ] {
+                if let Some(v) = object.get(name) {
+                    if parse_address(v, name).map_err(|e| self.bad(e))? != expected {
+                        return Err(
+                            self.bad(format!("receipt {name} does not match the sponsored call"))
+                        );
+                    }
+                }
+            }
+            if let Some(v) = r.get("nonce") {
+                // A UserOperation nonce can be a full 256-bit word, with or without padding.
+                let digits = v
+                    .as_str()
+                    .and_then(|s| s.strip_prefix("0x"))
+                    .filter(|s| {
+                        !s.is_empty() && s.len() <= 64 && s.bytes().all(|b| b.is_ascii_hexdigit())
+                    })
+                    .ok_or_else(|| self.bad("receipt nonce is not a hex quantity"))?;
+                if !format!("0x{digits:0>64}").eq_ignore_ascii_case(nonce) {
+                    return Err(self.bad("receipt nonce does not match the sponsored call"));
+                }
+            }
+            if let Some(v) = inner.get("status") {
+                if parse_quantity(v, "status").map_err(|e| self.bad(e))? != 1 {
+                    return Err(self.bad("the transaction carrying the operation did not succeed"));
+                }
+            }
         }
         let transaction_hash = parse_word(&get(&inner, "transactionHash")?, "transactionHash")
             .map_err(|e| self.bad(e))?;

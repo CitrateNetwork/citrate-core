@@ -3704,6 +3704,76 @@ fn a_denied_receipt_recovers_the_exact_success_or_revert_even_after_restart() {
 }
 
 #[test]
+fn auxiliary_entry_point_events_with_the_same_hash_do_not_hide_a_receipt() {
+    use sha3::{Digest, Keccak256};
+    for (success, signature) in [
+        (true, "AccountDeployed(bytes32,address,address,address)"),
+        (
+            false,
+            "UserOperationRevertReason(bytes32,address,uint256,bytes)",
+        ),
+    ] {
+        let store = UnresolvedStore::in_dir(&scratch("auxiliary-event"));
+        let u = lost_call(&store, &member(), 600);
+        let mut chain = ReconciliationChain::new(&u, success);
+        let mut extra = chain.log.clone();
+        extra["logIndex"] = json!("0x0");
+        extra["topics"] = json!([
+            hex0x(&Keccak256::digest(signature.as_bytes())),
+            chain.log["topics"][1],
+            chain.log["topics"][2],
+        ]);
+        chain.receipt["logs"] = json!([extra, chain.log]);
+        let rpc = RpcClient::with_transport(chain);
+        assert!(matches!(
+            pq_receipt::recover(&rpc, &stack(), &u),
+            Some(EarlierOutcome::Included { success: result, .. }) if result == success
+        ));
+    }
+}
+
+#[test]
+fn contradictory_bundler_metadata_cannot_settle_a_sponsored_send() {
+    let store = UnresolvedStore::in_dir(&scratch("receipt-bindings"));
+    let m = member();
+    let u = lost_call(&store, &m, 600);
+    let rpc = RpcClient::with_transport(funded(&m));
+    let mut svc = Services::new();
+    let mut valid = included(false);
+    valid["sender"] = json!(u.account);
+    valid["nonce"] = json!("0x5");
+    valid["entryPoint"] = json!(a(&stack().entry_point));
+    valid["paymaster"] = json!(a(&stack().paymaster));
+    valid["receipt"]["to"] = valid["entryPoint"].clone();
+    valid["receipt"]["status"] = json!("0x1");
+    for field in ["sender", "nonce", "paymaster", "entryPoint", "to", "status"] {
+        svc.receipt = valid.clone();
+        match field {
+            "to" => svc.receipt["receipt"]["to"] = json!(a(&[0x88; 20])),
+            "status" => svc.receipt["receipt"]["status"] = json!("0x0"),
+            "nonce" => svc.receipt["nonce"] = json!("0x6"),
+            _ => svc.receipt[field] = json!(a(&[0x88; 20])),
+        }
+        assert!(
+            status_and_settle(&rpc, &bundler_of(&svc), &stack(), &store, HASH42).is_err(),
+            "{field}"
+        );
+        assert_eq!(store.list().expect("journal"), vec![u.clone()]);
+        assert!(!matches!(
+            earlier_outcome(&rpc, &bundler_of(&svc), &stack(), &u, NOW),
+            EarlierOutcome::Included { .. }
+        ));
+    }
+    svc.receipt = valid;
+    assert!(matches!(
+        status_and_settle(&rpc, &bundler_of(&svc), &stack(), &store, HASH42),
+        Ok(PqCallStatus::Included { success: false, .. })
+    ));
+    assert!(store.list().expect("journal").is_empty());
+    assert_eq!(svc.count("eth_sendUserOperation"), 0);
+}
+
+#[test]
 fn historical_search_corrects_for_two_seconds_per_block() {
     let store = UnresolvedStore::in_dir(&scratch("two-seconds"));
     let u = lost_call(&store, &member(), 600);
