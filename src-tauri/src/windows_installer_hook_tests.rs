@@ -1,6 +1,7 @@
-//! SCL-S0.7 (RT-04): the Windows installer's pre-install hook, checked on every OS. The hook
-//! itself runs on a hosted Windows runner (`.github/workflows/windows-installer-hook.yml`,
-//! `src-tauri/windows/tests/test-stop-own-sidecars.ps1`); these tests keep its inputs honest.
+//! SCL-S0.7 (RT-04): the Windows installer's pre-install and post-install hooks, checked on every
+//! OS. The hooks themselves run on a hosted Windows runner
+//! (`.github/workflows/windows-installer-hook.yml`,
+//! `src-tauri/windows/tests/test-stop-own-sidecars.ps1`); these tests keep their inputs honest.
 
 const WINDOWS_CONF: &str = include_str!("../tauri.bundle-windows.conf.json");
 const HOOKS: &str = include_str!("../windows/installer-hooks.nsh");
@@ -35,6 +36,10 @@ fn the_windows_bundle_uses_the_installer_hooks_file() {
     assert!(
         HOOKS.contains("!macro NSIS_HOOK_PREINSTALL"),
         "the hook Tauri expands before copying files is defined"
+    );
+    assert!(
+        HOOKS.contains("!macro NSIS_HOOK_POSTINSTALL"),
+        "the hook Tauri expands after installing files is defined"
     );
 }
 

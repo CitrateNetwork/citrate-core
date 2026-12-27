@@ -175,15 +175,84 @@ describe("release-windows.yml unsigned updater handoff", () => {
     }
   });
 
-  // core #777: the update job hands over the way tauri-plugin-updater 2.10.1 does on Windows.
-  it("updates the published 0.6.2 install in place with the updater's NSIS arguments", () => {
+  // core #777: the rolling update job hands over the way tauri-plugin-updater 2.10.1 does on Windows.
+  it("keeps the rolling update gate on the published 0.6.9 installer", () => {
     const update = jobs(windowsWf).update;
-    expect(update).toMatch(/OLD_SHA256: [0-9a-f]{64}/);
+    expect(update).toContain("OLD_URL: https://citrate-cdn.nyc3.cdn.digitaloceanspaces.com/downloads/updater/v0.6.9/Citrate-Core-windows-x86_64-setup.exe");
+    expect(update).toContain("OLD_SHA256: 720e6326b760fe7484db830811448a73e0a9fd0b39697bb2937f3519f576942c");
+    expect(update).not.toContain("/v0.6.2/");
     expect(update).toContain("sha256sum -c -");
     expect(update).toContain("scripts/ci/windows-update-over.ps1");
     expect(update).toMatch(/^ {4}permissions:\n {6}contents: read\n {6}actions: read$/m);
     const script = fs.readFileSync(path.join(repo, "scripts", "ci", "windows-update-over.ps1"), "utf8");
     expect(script).toContain("-ArgumentList '/P', '/R', '/UPDATE', '/ARGS'");
+  });
+
+  it("separately updates the published 0.6.2 llama DLL payload on windows-2022", () => {
+    const legacy = jobs(windowsWf)["legacy-llama-cleanup"];
+    const update = jobs(windowsWf).update;
+    expect(legacy).toBeDefined();
+    expect(legacy).toContain("    needs: [plan, bundle, network]");
+    expect(/^ {4}if: .*$/m.exec(legacy)?.[0]).toBe(/^ {4}if: .*$/m.exec(update)?.[0]);
+    expect(legacy).toContain("    runs-on: windows-2022");
+    expect(legacy).not.toMatch(/^ {4}strategy:/m);
+    expect(legacy).toMatch(/^ {4}permissions:\n {6}contents: read\n {6}actions: read$/m);
+    expect(legacy).toContain("OLD_URL: https://citrate-cdn.nyc3.cdn.digitaloceanspaces.com/downloads/updater/v0.6.2/Citrate-Core-windows-x86_64-setup.exe");
+    expect(legacy).toContain("OLD_SHA256: 991c14d82cd37a16c24b1781ee6fb845259a8faad0db4f8678a014abc1b1f8b7");
+    expect(legacy).toContain("sha256sum -c -");
+    expect(legacy).toContain("Get-FileHash $new -Algorithm SHA256");
+    expect(legacy).toContain("-cne $manifest.sha256");
+    expect(legacy).toContain("scripts/ci/windows-update-over.ps1");
+    expect(legacy).toContain("-Evidence \"$env:GITHUB_WORKSPACE\\legacy-llama-cleanup-evidence\"");
+    expect(legacy).toContain("name: legacy-llama-cleanup-windows-2022-${{ env.LABEL }}");
+    expect(legacy).toContain("path: legacy-llama-cleanup-evidence");
+  });
+
+  it("fails update-in-place acceptance when any llama DLL remains", () => {
+    const script = fs.readFileSync(path.join(repo, "scripts", "ci", "windows-update-over.ps1"), "utf8");
+    expect(script).toContain("$Facts.staleLlamaDlls = $stale");
+    expect(script).toMatch(/Check 'no stale llama DLLs remain' \(\$stale\.Count -eq 0\)/);
+    expect(script).toContain("none remain in llama\\ after the update");
+  });
+
+  it("deletes only the verified 0.6.2 llama DLL payload after install", () => {
+    const hooks = fs.readFileSync(path.join(repo, "src-tauri", "windows", "installer-hooks.nsh"), "utf8");
+    const names = [
+      "ggml-base.dll",
+      "ggml-cpu-alderlake.dll",
+      "ggml-cpu-cannonlake.dll",
+      "ggml-cpu-cascadelake.dll",
+      "ggml-cpu-cooperlake.dll",
+      "ggml-cpu-haswell.dll",
+      "ggml-cpu-icelake.dll",
+      "ggml-cpu-ivybridge.dll",
+      "ggml-cpu-piledriver.dll",
+      "ggml-cpu-sandybridge.dll",
+      "ggml-cpu-sapphirerapids.dll",
+      "ggml-cpu-skylakex.dll",
+      "ggml-cpu-sse42.dll",
+      "ggml-cpu-x64.dll",
+      "ggml-cpu-zen4.dll",
+      "ggml.dll",
+      "llama-batched-bench-impl.dll",
+      "llama-bench-impl.dll",
+      "llama-cli-impl.dll",
+      "llama-common.dll",
+      "llama-completion-impl.dll",
+      "llama-fit-params-impl.dll",
+      "llama-perplexity-impl.dll",
+      "llama-quantize-impl.dll",
+      "llama-server-impl.dll",
+      "llama.dll",
+      "mtmd.dll",
+    ];
+    const start = hooks.indexOf("!macro NSIS_HOOK_POSTINSTALL");
+    expect(start).toBeGreaterThan(0);
+    const postinstall = hooks.slice(start, hooks.indexOf("!macroend", start));
+    const deletes = [...postinstall.matchAll(/^\s*Delete "([^"]+)"$/gm)].map((m) => m[1]);
+    expect(deletes).toEqual(names.map((name) => `$INSTDIR\\llama\\${name}`));
+    expect(hooks).not.toMatch(/^\s*Delete[^\r\n]*[*?]/m);
+    expect(hooks).not.toMatch(/^\s*RMDir\b/m);
   });
 });
 

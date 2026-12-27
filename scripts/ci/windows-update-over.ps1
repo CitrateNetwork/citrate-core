@@ -136,7 +136,7 @@ try {
   Check 'new llama runtime in place' (($llama -contains 'llama-server.exe') -and ($llama -contains 'llama-server-haswell.exe')) "llama\: $($llama -join ', ')"
   $stale = @($llama | Where-Object { $_ -like '*.dll' })
   $Facts.staleLlamaDlls = $stale
-  Say "0.6.2 llama DLLs left in llama\ after the update (not loaded by the static runtime): $(if ($stale) { $stale -join ', ' } else { 'none' })"
+  Check 'no stale llama DLLs remain' ($stale.Count -eq 0) $(if ($stale.Count -eq 0) { 'none remain in llama\ after the update' } else { "left in llama\ after the update: $($stale -join ', ')" })
   Get-ChildItem $InstallDir -Recurse -File | ForEach-Object { $_.FullName.Substring($InstallDir.Length) } | Out-File (Join-Path $Evidence 'install-dir-new.txt') -Encoding utf8
 
   $restarted = $null
