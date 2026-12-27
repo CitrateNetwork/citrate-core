@@ -3863,7 +3863,7 @@ fn invalid_or_ambiguous_evidence_never_promotes_an_unconfirmed_operation() {
 // Opt in explicitly. Public journal fields and independently observed expectations only.
 // No signer, account storage, bundler, private RPC URL or submission credentials.
 #[test]
-#[ignore = "requires CITRATE_TEST_RECEIPT JSON and public chain access"]
+#[ignore = "requires CITRATE_TEST_RECEIPT JSON and public chain access, #2067"]
 fn public_chain_recovers_a_known_operation() {
     let (stack, profile) = stack_profile().expect("active profile");
     let endpoint = crate::lanes::l0::membership_stark::chain_rpc_url(profile).expect("RPC");
