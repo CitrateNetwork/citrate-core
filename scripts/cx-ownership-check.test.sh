@@ -44,6 +44,7 @@ put src-tauri/src/cluster_tests.rs        # l7
 put src-tauri/src/faucet_tests.rs         # l2
 put src/fl/datasetBridge.test.ts          # l8
 put src-tauri/addresses/40204.json        # frozen
+put src-tauri/network/profiles.json       # frozen
 put src/surfaces/Unclaimed.tsx            # no row claims it (fallback l0 only)
 put Cargo.lock                            # l0 (L0 section 2.1)
 put package-lock.json                     # l0
@@ -66,7 +67,7 @@ case_() {
   [[ -n "${NO_COMMIT:-}" ]] || { g add -A && g commit -qm "$name" --allow-empty; }
   head="$(g rev-parse HEAD)"
   out="$(LG_LABELS="$(printf '%s' "$labels" | tr ',' '\n')" LG_CHARACTERIZATION="$char" \
-    LG_PR="${PR:-}" LG_AUTHOR="${AUTHOR:-}" \
+    LG_PR="${PR:-}" LG_AUTHOR="${AUTHOR:-}" LG_SOURCE_HEAD="${SOURCE_HEAD:-}" \
     CX_DIFF_ROOT="$REPO" CX_DIFF_HEAD="$head" GITHUB_ACTIONS='' \
     bash "$POLICY/scripts/cx-ownership-check.sh" --guard "$branch" "$BASE" 2>&1)" || rc=$?
   if [[ $rc -eq 0 ]]; then got=pass; else got=fail; fi
@@ -102,6 +103,9 @@ edit src/shell/store.ts
 case_ fail char-malformed-v60-branch feat/v60-l5-hf-caps "" "" "branch name must be"
 edit src-tauri/addresses/40204.json
 case_ fail char-chain-touches-frozen feat/v60-chain-r1008-pin "" "" "40204.json (owner: frozen)"
+edit src-tauri/network/profiles.json
+PR=2060 AUTHOR=SaulBuilds SOURCE_HEAD=54a11f9d65c96c6644aa970d6d47543538726eaa \
+  case_ fail profile-approval-does-not-cover-other-blobs feat/v60-l0-wp48-core-0610-pins "" "" "profiles.json (owner: frozen)"
 edit src-tauri/src/cluster_tests.rs
 case_ pass char-chain-touches-other feat/v60-chain-r1008-pin "" ""
 edit src/shell/store.ts

@@ -9,7 +9,7 @@
 #     scripts/cx-ownership-check.sh --map v60 <lane> [base-ref]
 #     scripts/cx-ownership-check.sh --lane-of <branch>     # feat/v60-l<N>-wpNN-<slug> -> l<N>
 #     scripts/cx-ownership-check.sh --guard <branch> <base-ref>  # lane-guard.yml's whole decision
-#         (env LG_LABELS, LG_CHARACTERIZATION, LG_PR = the PR number, LG_AUTHOR = the PR author login)
+#         (env LG_LABELS, LG_CHARACTERIZATION, LG_PR, LG_AUTHOR, LG_SOURCE_HEAD from GitHub)
 #     scripts/cx-ownership-check.sh --seam-of <branch>     # feat/v60-l0-wp03-<slug> -> l0-wp03
 #     scripts/cx-ownership-check.sh --selftest             # unit-checks the matcher, no git
 #
@@ -463,6 +463,23 @@ selftest() {
   if [[ $fails -eq 0 ]]; then echo "SELFTEST: PASS"; else echo "SELFTEST: FAIL"; return 1; fi
 }
 
+# Owner-reviewed Core #2060 transition. Both blobs are regular files and the full before/after
+# bytes differ only in the active TOK1B profile's minChainRev. The old blob is required, so a
+# later release cannot reuse this authorization. The judged tree must match the approved PR tree.
+core_0610_profile_transition() {
+  local branch="$1" base="$2" reviewed=54a11f9d65c96c6644aa970d6d47543538726eaa
+  local profile=src-tauri/network/profiles.json before after expected judged
+  [[ "$branch" == feat/v60-l0-wp48-core-0610-pins && "${LG_PR:-}" == 2060 &&
+     "${LG_AUTHOR:-}" == SaulBuilds && "${LG_SOURCE_HEAD:-}" == "$reviewed" ]] || return 1
+  before="$(git -C "$DIFF_ROOT" ls-tree "$base" -- "$profile")" || return 1
+  after="$(git -C "$DIFF_ROOT" ls-tree "$DIFF_HEAD" -- "$profile")" || return 1
+  [[ "$before" == "100644 blob 04cf01cf10c599e046b319a91a80639eb40d4492"$'\t'"$profile" &&
+     "$after" == "100644 blob cb30e4fd3d5f48005129fe589dfac346584ce704"$'\t'"$profile" ]] || return 1
+  judged="$(git -C "$DIFF_ROOT" rev-parse --verify "$DIFF_HEAD^{tree}")" || return 1
+  expected="$(git -C "$DIFF_ROOT" merge-tree --write-tree "$base" "$reviewed")" || return 1
+  [[ "$judged" == "$expected" ]]
+}
+
 # lane-guard.yml's decision for one PR (moved here from the workflow so it is tested end to end by
 # scripts/cx-ownership-check.test.sh). <branch> is the PR's head ref, <base> the commit it merges
 # into; the judged commit is CX_DIFF_HEAD in CX_DIFF_ROOT. Exit 0 pass, non-zero fail.
@@ -515,7 +532,7 @@ guard() {
     fi
   fi
   # Changed paths and allowlist rows are PR-controlled text: pause workflow commands while they print.
-  local pause="" out=0
+  local pause="" out=0 profile_transition=""
   if [[ "${GITHUB_ACTIONS:-}" == true ]]; then
     pause="$(od -An -N16 -tx1 /dev/urandom | tr -d ' \n')"
     echo "::stop-commands::$pause"
@@ -523,7 +540,12 @@ guard() {
   if [[ $seam -eq 1 ]]; then
     if load_seam_allow "$key" "$base"; then SEAM_WP="$key"; else out=2; fi
   fi
-  [[ $out -eq 0 ]] && { check_diff "$lane" "$base" || out=$?; }
+  if [[ $out -eq 0 ]]; then
+    if core_0610_profile_transition "$branch" "$base"; then
+      profile_transition=src-tauri/network/profiles.json
+    fi
+    check_diff "$lane" "$base" "$profile_transition" || out=$?
+  fi
   [[ -n "$pause" ]] && echo "::$pause::"
   return "$out"
 }
@@ -540,7 +562,7 @@ main() {
 
 # The diff between <base> and CX_DIFF_HEAD must stay inside <lane>'s owned set (current map).
 check_diff() {
-  local lane="$1" base="$2"
+  local lane="$1" base="$2" profile_transition="${3:-}"
   local f st i list offenders=() changed=() statuses=() seamed=()
   # -z: paths arrive raw and NUL-delimited (no C-quoting of non-ASCII names, no newline splitting).
   # --no-renames: a rename lists both paths (D old, A new), so moving another lane's file out still
@@ -557,6 +579,10 @@ check_diff() {
   [[ ${#changed[@]} -eq 0 ]] && { echo "no changes vs $base — nothing to check"; return 0; }
   for ((i = 0; i < ${#changed[@]}; i++)); do
     f="${changed[i]}"
+    if [[ -n "$profile_transition" && "$f" == "$profile_transition" && "${statuses[i]}" == M ]]; then
+      echo "Owner-reviewed Core #2060 transition: $f (minChainRev only)"
+      continue
+    fi
     if ! file_allowed "$lane" "$f" "${statuses[i]}"; then
       if [[ "$MAP_NAME" == v60 ]]; then offenders+=("$f (owner: $(v60_owner "$f"))"); else offenders+=("$f"); fi
     elif [[ "$ALLOWED_BY" == seam ]]; then
