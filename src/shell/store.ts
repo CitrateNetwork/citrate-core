@@ -424,7 +424,12 @@ export function mergeActivity(real: Activity[], current: Activity[]): Activity[]
   const indexed = real.filter((a) => !bundles.has(a.hash.toLowerCase()));
   const realHashes = new Set(indexed.map((a) => a.hash.toLowerCase()));
   const local = current.filter((a) => !realHashes.has(a.hash.toLowerCase()));
-  return local.concat(indexed).slice(0, 24);
+  // Only a pending local send stays pinned. A page of settled calls must
+  // leave room for newer transfers, even when every bundle is indexed.
+  const pending = local.filter((a) => a.status == null);
+  const history = local.filter((a) => a.status != null).concat(indexed);
+  history.sort((a, b) => b.ts - a.ts);
+  return pending.concat(history).slice(0, 24);
 }
 
 /** A nonce check or a refusal may later acquire a receipt. Report each transition once. */
