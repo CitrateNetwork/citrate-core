@@ -188,7 +188,7 @@ describe("release-windows.yml unsigned updater handoff", () => {
     expect(script).toContain("-ArgumentList '/P', '/R', '/UPDATE', '/ARGS'");
   });
 
-  it("separately updates the published 0.6.2 llama DLL payload on windows-2022", () => {
+  it("updates the published 0.6.2 install in place with the updater's NSIS arguments", () => {
     const legacy = jobs(windowsWf)["legacy-llama-cleanup"];
     const update = jobs(windowsWf).update;
     expect(legacy).toBeDefined();
@@ -203,6 +203,8 @@ describe("release-windows.yml unsigned updater handoff", () => {
     expect(legacy).toContain("Get-FileHash $new -Algorithm SHA256");
     expect(legacy).toContain("-cne $manifest.sha256");
     expect(legacy).toContain("scripts/ci/windows-update-over.ps1");
+    const script = fs.readFileSync(path.join(repo, "scripts", "ci", "windows-update-over.ps1"), "utf8");
+    expect(script).toContain("-ArgumentList '/P', '/R', '/UPDATE', '/ARGS'");
     expect(legacy).toContain("-Evidence \"$env:GITHUB_WORKSPACE\\legacy-llama-cleanup-evidence\"");
     expect(legacy).toContain("name: legacy-llama-cleanup-windows-2022-${{ env.LABEL }}");
     expect(legacy).toContain("path: legacy-llama-cleanup-evidence");
