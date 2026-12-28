@@ -17,6 +17,7 @@
 #[cfg(test)] mod seams_tests;
 #[cfg(test)] mod shutdown_coverage_tests;
 #[cfg(test)] mod signoff;
+#[cfg(test)] mod subprocess_tests;
 #[cfg(test)] mod sync_truth_tests;
 #[cfg(test)] mod tests {
 #[cfg(test)] mod upgrade_r1007_tests;
@@ -158,6 +159,7 @@ mod startup_barrier;
 mod storage;
 mod storage_backup;
 mod store_catalog;
+mod subprocess;
 mod sync_truth;
 mod telemetry;
 mod template_forge;

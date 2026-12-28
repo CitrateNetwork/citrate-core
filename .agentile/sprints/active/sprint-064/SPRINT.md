@@ -40,7 +40,7 @@ messages, grant and level changes.
 
 ## Work packages
 
-| WP | Scope | PR | State (2026-12-19) |
+| WP | Scope | PR | State (2026-12-20) |
 |---|---|---|---|
 | WP-064-1 | Window and scroll: the page never scrolls past the app; the main window opens at 1440x960 (minimum 1024x700), centred, fitted to 90% of a smaller screen | core #1927 | open, approved |
 | WP-064-2 | Declutter: one chat menu holds the chat's tools; a Simple view (default) and an Advanced view of the same chat; sync and setup move into the account menu | core #1928 | open, approved |
@@ -53,6 +53,7 @@ messages, grant and level changes.
 | WP-064-9 | Version 0.6.4 and the notes draft (lands last) | this PR | draft |
 | WP-064-10 | Windows update in place from a running 0.6.3: the installer also stops the llama-server CPU tiers running from `llama\` (rc.1 release-windows 50509669040 failed both update jobs) | core PR from lane WIN-STOP-064 | open |
 | WP-064-11 | Member token made and kept current automatically (MEMBER-TOKEN-064, owner 2026-12-20 KYC optional): `membership_auto_step` registers, proves on device and has identity's attestor relay the mint (citrate-identity #127, citrate-bundler #41); monthly re-proof scheduler (R9; the chain size rule blocks the relayed re-proof until a chain release) | this PR | open |
+| WP-064-12 | Windows child processes stay in the background: one shared `CREATE_NO_WINDOW` policy covers the nine remaining direct app launch points without changing their arguments, environment, streams or lifecycle | core #1981 | open; did not ship in 0.6.4; release-unassigned |
 
 ## Method
 
@@ -74,6 +75,7 @@ GUI `src/` or in `src-tauri/src` outside tests. HIC names only.
 | Command check under the safe mode | Core's command classifier and the HIC engine verdict for each write target |
 | On-device search | pinned upstream URLs, sha256 and sizes compiled into the app; PyPI wheels under `files.pythonhosted.org` only |
 | Hermes sidecar bytes | `src-tauri/runtime-deps.sha256` pins, built by `sidecar-pins.yml` and `release-windows.yml` |
+| Windows child-process console state | Native Windows `GetConsoleWindow` child probe with piped stdout/stderr, plus the production `Command::new` census |
 
 ## Exit criteria
 
@@ -91,3 +93,8 @@ GUI `src/` or in `src-tauri/src` outside tests. HIC names only.
 - 2026-12-19: rc.1 Windows update in place from 0.6.3 failed (run 50509669040, both images): the
   installer did not finish while 0.6.3's `llama\llama-server-haswell.exe` ran. WP-064-10 opened
   (lane WIN-STOP-064); cause inferred from the run's process list and the hook's stop list.
+- 2026-12-20: lead decision adds WP-064-12 to 0.6.4: keep the nine remaining direct Windows child
+  launches headless. The bounded local patch and native acceptance evidence are tracked on private
+  Project #12; public issue disclosure is intentionally not required before the fix lands.
+- 2026-12-23: correction: the 2026-12-20 entry recorded the intention at that time; WP-064-12 did
+  not ship in 0.6.4. Sprint 067 covers only FIX-067, and core #1981 remains release-unassigned.

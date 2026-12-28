@@ -180,11 +180,12 @@ impl Devnet {
                 cmd.env(k, v);
             }
         }
-        let mut child = cmd
-            .args(anvil_args(port, &dir.join(STATE_FILE)))
+        cmd.args(anvil_args(port, &dir.join(STATE_FILE)))
             .stdin(Stdio::null())
             .stdout(log)
-            .stderr(log2)
+            .stderr(log2);
+        crate::subprocess::no_console_window(&mut cmd);
+        let mut child = cmd
             .spawn()
             .map_err(|e| format!("anvil did not start: {e}"))?;
         // Best effort: without the file a crash leftover is not swept, nothing else changes.

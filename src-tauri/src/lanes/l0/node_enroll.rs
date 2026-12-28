@@ -1120,18 +1120,19 @@ fn run_pq_keygen(
     node_id: &[u8; 32],
     nonce: u64,
 ) -> Result<String, String> {
-    let out = std::process::Command::new(bin)
+    let mut command = std::process::Command::new(bin);
+    command
         .args(pq_keygen_args(
             cfg, data_dir, registry, token, node_id, nonce,
         ))
-        .env("NO_COLOR", "1")
-        .output()
-        .map_err(|e| {
-            format!(
-                "the node could not be asked for its ML-DSA-65 key ({})",
-                e.kind()
-            )
-        })?;
+        .env("NO_COLOR", "1");
+    crate::subprocess::no_console_window(&mut command);
+    let out = command.output().map_err(|e| {
+        format!(
+            "the node could not be asked for its ML-DSA-65 key ({})",
+            e.kind()
+        )
+    })?;
     if !out.status.success() {
         return Err(
             "the node could not make its ML-DSA-65 producer key; nothing was signed".into(),

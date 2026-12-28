@@ -383,10 +383,13 @@ pub fn facts_from_parts(
 /// exits non-zero when one of several keys is absent but still prints the others). `None` when
 /// the program is missing.
 fn run_stdout(program: &str, args: &[&str]) -> Option<String> {
-    std::process::Command::new(program)
+    let mut command = std::process::Command::new(program);
+    command
         .args(args)
         .stdin(std::process::Stdio::null())
-        .stderr(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null());
+    crate::subprocess::no_console_window(&mut command);
+    command
         .output()
         .ok()
         .map(|o| String::from_utf8_lossy(&o.stdout).into_owned())

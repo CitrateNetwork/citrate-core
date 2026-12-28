@@ -230,13 +230,14 @@ pub fn run_fork(bin: &Path, plan: &Value, rpc_url: &str, timeout: Duration) -> T
     use std::process::{Command, Stdio};
 
     let started = Instant::now();
-    let mut child = match Command::new(bin)
+    let mut command = Command::new(bin);
+    command
         .args(["run", "--plan", "-", "--rpc", rpc_url])
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .spawn()
-    {
+        .stderr(Stdio::piped());
+    crate::subprocess::no_console_window(&mut command);
+    let mut child = match command.spawn() {
         Ok(c) => c,
         Err(e) => {
             return ToolRun::Error {

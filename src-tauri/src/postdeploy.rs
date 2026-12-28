@@ -529,11 +529,14 @@ pub(crate) fn forge_standard_json(p: &HelloMintProject, address: &str) -> Result
     forge_verify_preflight(p)?;
     let env = forge_verify_env(p)?;
     let bin = forge_bin()?;
-    let out = std::process::Command::new(bin)
+    let mut command = std::process::Command::new(bin);
+    command
         .current_dir(&p.contracts_dir)
         .env_clear()
         .envs(env)
-        .args(forge_standard_json_args(p, address))
+        .args(forge_standard_json_args(p, address));
+    crate::subprocess::no_console_window(&mut command);
+    let out = command
         .output()
         .map_err(|e| format!("forge could not be run: {e}"))?;
     if !out.status.success() {

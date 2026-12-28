@@ -255,6 +255,7 @@ fn spawn(i: &Invocation, stdin: Stdio) -> std::io::Result<Child> {
     for (k, v) in &i.env {
         c.env(k, v);
     }
+    crate::subprocess::no_console_window(&mut c);
     c.spawn()
 }
 
@@ -332,6 +333,7 @@ pub fn run_list(i: &Invocation, deadline: std::time::Duration) -> Result<String,
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::null());
+    crate::subprocess::no_console_window(&mut c);
     let mut child = c
         .spawn()
         .map_err(|e| format!("the system voices could not be listed: {e}"))?;
