@@ -104,3 +104,11 @@ GUI `src/` or in `src-tauri/src` outside tests. HIC names only.
   with the existing exceptions unchanged. The four app licence scans use dca74fb1. All 103
   intake, inventory and notices tests passed locally. No changes to Chain, durable data formats,
   key custody, transaction or update verification. Final checks and review belong to the PR head.
+- The lockfile change also ran Linux acceptance. [Job 162257818458](https://github.com/CitrateNetwork/citrate-core/actions/runs/52451306128/job/162257818458)
+  rejected the previous 0.6.9 target because the published feed serves 0.6.10.
+  The Linux upgrade fixtures now start at 0.6.9 and target 0.6.10. The public feed
+  matches the final release record (SHA-256 21c9931cc46a…). The pinned dual-signature
+  check passed for all six platform entries. All four staged Linux files passed the
+  harness digest and updater signature checks. The live pin check and 11 pin tests
+  passed. This changes only test data. The feed, deployment, updater keys and
+  Windows workflow are unchanged.
