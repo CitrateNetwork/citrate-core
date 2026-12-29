@@ -65,6 +65,10 @@ pub const RELAY_PATH: &str = "/membership/stark/relay";
 pub const REPROVE_WINDOW_SECS: u64 = 7 * 86_400;
 /// After a refused re-proof, wait this long before the next try.
 pub const REPROVE_RETRY_SECS: u64 = 86_400;
+/// After a re-proof refusal that will not clear without a release or chain-rule change (size,
+/// `would_revert`, etc.), hold a week so Core does not burn minutes of CPU proving every day
+/// (#1973).
+pub const REPROVE_PERMANENT_REFUSAL_HOLD_SECS: u64 = 7 * 86_400;
 /// A live token is looked at again at least this often (a revocation shows within half a day).
 pub const LIVE_RECHECK_SECS: u64 = 12 * 3_600;
 /// A relayed operation with no receipt after this long is forgotten; the chain decides next.
@@ -73,6 +77,20 @@ pub const IN_FLIGHT_FORGET_SECS: u64 = 30 * 60;
 /// Its first read is the cheap `memberOf(account)`, so a token minted meanwhile (the member's own
 /// mint card, a late relay) shows within two minutes; the relay itself waits for the hold to end.
 pub const HELD_CHAIN_RECHECK_SECS: u64 = 90;
+
+/// Relay refusal codes for a re-proof that will not clear on a next-day retry without a new Core
+/// release or a chain/relay rule change (#1973).
+pub fn is_persistent_reprove_refusal(code: &str) -> bool {
+    matches!(
+        code,
+        "would_revert"
+            | "body_too_large"
+            | "over_gas_cap"
+            | "invalid_calldata"
+            | "invalid_request"
+            | "http_413"
+    )
+}
 
 /// MemberSBTv2 status words (citrate-chain `MemberSBTv2.STATUS_*`).
 const STATUS_ACTIVE: u8 = 1;
@@ -972,17 +990,32 @@ fn after_relay(
                 .detail(d),
             ),
         },
-        RelayOutcome::Refused(c) => hold(
-            now + retry_secs,
-            MemberTokenProgress::new(
-                Phase::Error,
-                match kind {
-                    OpKindWire::Mint => "Citrate's service could not send your member token this time. Core tries again in an hour.",
-                    OpKindWire::Reprove => "The network did not accept your membership renewal this time. Core tries again tomorrow.",
-                },
-                retry_secs,
+        RelayOutcome::Refused(c) => {
+            let (hold_secs, msg) = refused_hold(kind, &c, retry_secs);
+            hold(
+                now + hold_secs,
+                MemberTokenProgress::new(Phase::Error, msg, hold_secs).detail(c),
             )
-            .detail(c),
+        }
+    }
+}
+
+/// Hold duration and plain member sentence for a relay refusal (`after_relay`). Persistent
+/// re-proof refusals hold for [`REPROVE_PERMANENT_REFUSAL_HOLD_SECS`] so Core does not burn a
+/// daily STARK proof for nothing (#1973).
+fn refused_hold(kind: OpKindWire, code: &str, retry_secs: u64) -> (u64, &'static str) {
+    match kind {
+        OpKindWire::Mint => (
+            retry_secs,
+            "Citrate's service could not send your member token this time. Core tries again in an hour.",
+        ),
+        OpKindWire::Reprove if is_persistent_reprove_refusal(code) => (
+            REPROVE_PERMANENT_REFUSAL_HOLD_SECS,
+            "The network did not accept your membership renewal. Update Citrate Core if one is available; Core checks again later.",
+        ),
+        OpKindWire::Reprove => (
+            retry_secs,
+            "The network did not accept your membership renewal this time. Core tries again tomorrow.",
         ),
     }
 }

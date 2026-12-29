@@ -584,3 +584,60 @@ fn ui_reconcile_066_a_relay_hold_never_delays_the_chain_recheck() {
         "memberOf, then the hold, then identity"
     );
 }
+
+/// citrate-core#1973: a persistent re-proof refusal (size, `would_revert`, gas cap, malformed
+/// calldata) holds longer than the daily retry so Core does not compute another full STARK proof
+/// every day while the refusal lasts.
+#[test]
+fn a_refused_reproof_holds_past_daily_retry_without_starting_another_proof() {
+    const { assert!(REPROVE_PERMANENT_REFUSAL_HOLD_SECS > REPROVE_RETRY_SECS) };
+
+    for code in [
+        "would_revert",
+        "body_too_large",
+        "over_gas_cap",
+        "invalid_calldata",
+        "invalid_request",
+        "http_413",
+    ] {
+        assert!(is_persistent_reprove_refusal(code), "{code}");
+        let (hold_secs, msg) = refused_hold(OpKindWire::Reprove, code, REPROVE_RETRY_SECS);
+        assert_eq!(hold_secs, REPROVE_PERMANENT_REFUSAL_HOLD_SECS, "{code}");
+        assert!(
+            !msg.contains('\u{2014}') && !msg.contains(code),
+            "{code}: {msg}"
+        );
+
+        // One day later (when the old daily retry would have burned another proof), the hold
+        // is still active and returns the held progress without starting a proof.
+        let p = MemberTokenProgress::new(Phase::Error, msg, hold_secs).detail(code);
+        let next_day = held_view(NOW + hold_secs, Some(&p), NOW + REPROVE_RETRY_SECS);
+        assert!(
+            next_day.is_some(),
+            "{code}: must remain held past the 1-day mark"
+        );
+        // Once the hold expires, re-proving is allowed again.
+        assert!(held_view(NOW + hold_secs, Some(&p), NOW + hold_secs).is_none());
+    }
+
+    // Transient refusals keep the normal 1-day retry window.
+    for transient in [
+        "too_many_requests",
+        "payment_status_unavailable",
+        "http_502",
+    ] {
+        assert!(!is_persistent_reprove_refusal(transient), "{transient}");
+        let (hold_secs, _) = refused_hold(OpKindWire::Reprove, transient, REPROVE_RETRY_SECS);
+        assert_eq!(hold_secs, REPROVE_RETRY_SECS, "{transient}");
+    }
+
+    // In step(), the Reprove arm checks held_answer before invoking reprove() (which runs the prover).
+    let src = include_str!("member_token_auto.rs");
+    let arm = &src[src.find("TokenStep::Reprove").expect("reprove arm")..];
+    let held_check = arm.find("held_answer(now)").expect("held check");
+    let reprove_call = arm.find("return reprove(").expect("reprove call");
+    assert!(
+        held_check < reprove_call,
+        "held_answer must run before reprove() starts a proof"
+    );
+}
