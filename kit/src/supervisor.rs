@@ -547,7 +547,8 @@ pub struct SupervisorStatus {
     pub state: SupervisorState,
     /// The OS pid of the live child, if one is running.
     pub pid: Option<u32>,
-    /// Total restarts performed over this supervisor's lifetime (monotone).
+    /// Recorded failures over this supervisor's lifetime (monotone), including
+    /// failed spawn attempts. A new child is published separately by publish_alive.
     pub restarts: u32,
     /// The most recent crash record, if any crash has occurred.
     pub last_crash: Option<CrashRecord>,
@@ -2815,6 +2816,7 @@ fn run_monitor(config: SupervisorConfig, shared: Arc<Shared>) {
         if consecutive_failures(&shared) > backoff.max_retries {
             if enter_failed(
                 &shared,
+                shared.lock(),
                 seq,
                 "the retry budget is spent; only a member Start gives a fresh one",
                 budget_member,
@@ -2852,13 +2854,14 @@ fn run_monitor(config: SupervisorConfig, shared: Arc<Shared>) {
                     restart_attempt: consecutive_failures(&shared),
                 };
                 append_crash_record(&crash_record_path, &record);
-                record_crash_status(&shared, &record, "");
+                let mut cell = record_crash_status(&shared, &record, "");
                 // A member who joined while the OS call ran: this attempt was theirs.
-                adopt_member_budget(&shared, &mut budget_member);
-                let failures = count_failure(&shared);
+                cell.adopt_member_budget(&mut budget_member);
+                let failures = count_failure(&mut cell);
                 if failures > backoff.max_retries {
                     if enter_failed(
                         &shared,
+                        cell,
                         seq,
                         "the binary could not be started",
                         budget_member,
@@ -2867,7 +2870,7 @@ fn run_monitor(config: SupervisorConfig, shared: Arc<Shared>) {
                     }
                     continue;
                 }
-                backoff_wait(&shared, seq, backoff.delay_for(failures), clock.as_ref());
+                backoff_wait(&shared, cell, seq, backoff.delay_for(failures));
                 continue;
             }
         };
@@ -2939,14 +2942,13 @@ fn run_monitor(config: SupervisorConfig, shared: Arc<Shared>) {
                     restart_attempt: consecutive_failures(&shared),
                 };
                 append_crash_record(&crash_record_path, &record);
-                record_crash_status(&shared, &record, &run_stderr);
-                clear_pid(&shared);
-
-                let failures = count_failure(&shared);
+                let mut cell = record_crash_status(&shared, &record, &run_stderr);
+                let failures = count_failure(&mut cell);
                 if failures > backoff.max_retries {
                     // The fork-bomb bound: give up. Failed, no respawn for this intent.
                     if enter_failed(
                         &shared,
+                        cell,
                         seq,
                         "the child kept exiting; the retry budget is spent",
                         budget_member,
@@ -2955,7 +2957,7 @@ fn run_monitor(config: SupervisorConfig, shared: Arc<Shared>) {
                     }
                     continue;
                 }
-                backoff_wait(&shared, seq, backoff.delay_for(failures), clock.as_ref());
+                backoff_wait(&shared, cell, seq, backoff.delay_for(failures));
             }
             RunOutcome::Unhealthy => {
                 // Health check failed: stop the (still-alive) child and treat it as a crash so
@@ -2970,13 +2972,12 @@ fn run_monitor(config: SupervisorConfig, shared: Arc<Shared>) {
                     restart_attempt: consecutive_failures(&shared),
                 };
                 append_crash_record(&crash_record_path, &record);
-                record_crash_status(&shared, &record, "");
-                clear_pid(&shared);
-
-                let failures = count_failure(&shared);
+                let mut cell = record_crash_status(&shared, &record, "");
+                let failures = count_failure(&mut cell);
                 if failures > backoff.max_retries {
                     if enter_failed(
                         &shared,
+                        cell,
                         seq,
                         "the health check kept failing; the retry budget is spent",
                         budget_member,
@@ -2985,7 +2986,7 @@ fn run_monitor(config: SupervisorConfig, shared: Arc<Shared>) {
                     }
                     continue;
                 }
-                backoff_wait(&shared, seq, backoff.delay_for(failures), clock.as_ref());
+                backoff_wait(&shared, cell, seq, backoff.delay_for(failures));
             }
         }
     }
@@ -2998,8 +2999,7 @@ fn consecutive_failures(shared: &Shared) -> u32 {
 
 /// Count one failure against the budget and return the new count. The first failure of a
 /// budget is also an initial failure (SCL-S3.3).
-fn count_failure(shared: &Shared) -> u32 {
-    let mut c = shared.lock();
+fn count_failure(c: &mut Cell) -> u32 {
     if c.counters.consecutive_failures == 0 {
         c.counters.initial_failures = c.counters.initial_failures.saturating_add(1);
     }
@@ -3147,11 +3147,17 @@ fn after_teardown(shared: &Shared) {
 }
 
 /// The retry budget for intent `seq` is spent: Failed, and a pending Start receipt says why.
-fn enter_failed(shared: &Shared, seq: u64, reason: &str, budget_member: u64) -> bool {
+fn enter_failed(
+    shared: &Shared,
+    guard: MutexGuard<'_, Cell>,
+    seq: u64,
+    reason: &str,
+    budget_member: u64,
+) -> bool {
     // One critical section: a Start that lands after the Failed phase is visible must find the
     // failing intent already settled, so it commits a fresh intent instead of joining this one.
     {
-        let mut c = shared.lock();
+        let mut c = guard;
         // A member Start joined this intent after the monitor read it: that is a fresh budget,
         // not a spent one. The caller goes round again and applies it.
         if c.member_starts != budget_member {
@@ -3652,13 +3658,16 @@ fn default_failed_status() -> std::process::ExitStatus {
 /// shutdown) is committed. Publishes `Backoff { next_retry_ms }` so a poller sees when the next
 /// attempt is due. The wait is measured on the monotonic clock; a wakeup never restarts it.
 /// The caller's loop then re-reads the intent: a Stop cancels the pending retry.
-fn backoff_wait(shared: &Shared, seq: u64, delay: Duration, clock: &dyn Clock) {
-    let next_retry_ms = clock.now_unix_ms().saturating_add(delay.as_millis() as u64);
+fn backoff_wait(shared: &Shared, guard: MutexGuard<'_, Cell>, seq: u64, delay: Duration) {
     {
-        let mut c = shared.lock();
+        let mut c = guard;
         if c.closing || c.intent_sequence != seq {
             return;
         }
+        let next_retry_ms = c
+            .clock
+            .now_unix_ms()
+            .saturating_add(delay.as_millis() as u64);
         c.status.state = SupervisorState::Backoff { next_retry_ms };
         c.set_phase(Phase::Backoff);
         c.touch();
@@ -3719,20 +3728,28 @@ fn arm_slow_retry(shared: &Shared, seq: u64, max_retries: u32) -> bool {
 
 /// Record a crash into the shared status (bumps `restarts`, sets `last_crash`) and into the
 /// crash-loop history, classified from `run_stderr`: the stderr the crashed run itself printed.
-fn record_crash_status(shared: &Shared, record: &CrashRecord, run_stderr: &str) {
+/// Keep the cell locked through failure accounting and the Backoff or Failed transition.
+/// A reader seeing the new count must never see the old Running state or its pid.
+fn record_crash_status<'a>(
+    shared: &'a Shared,
+    record: &CrashRecord,
+    run_stderr: &str,
+) -> MutexGuard<'a, Cell> {
     let mut c = shared.lock();
+    // If a newer intent cancels the retry, the reaped child is already gone.
+    // Preserve that intent's lifecycle phase, as in after_teardown.
+    if c.status.pid.take().is_some() {
+        c.status.state = SupervisorState::Off;
+        if c.closing && c.phase == Phase::Alive {
+            c.set_phase(Phase::Stopping);
+        }
+    }
     c.status.restarts = c.status.restarts.saturating_add(1);
     c.status.last_crash = Some(record.clone());
     c.crash_history
         .record(record.at_unix_ms, run_stderr, &record.exit);
     c.touch();
-}
-
-/// Clear the live pid from the status (child is gone).
-fn clear_pid(shared: &Shared) {
-    let mut c = shared.lock();
-    c.status.pid = None;
-    c.touch();
+    c
 }
 
 #[cfg(test)]
