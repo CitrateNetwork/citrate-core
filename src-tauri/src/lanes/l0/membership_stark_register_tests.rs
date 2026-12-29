@@ -48,6 +48,7 @@ fn all_messages() -> Vec<String> {
         (403, "no_person"),
         (403, "person_revoked"),
         (403, "client_not_permitted"),
+        (403, "membership_not_paid"),
         (403, "something_new"),
         (409, "commitment_in_use"),
         (409, "commitment_already_registered"),
@@ -381,7 +382,7 @@ fn no_identity_on_this_device_sends_nothing() {
 
 #[test]
 fn every_refusal_has_its_own_remedy() {
-    let cases: [(CodedError, &str); 24] = [
+    let cases: [(CodedError, &str); 25] = [
         (
             CodedError::bare(AuthError::NotSignedIn),
             "Sign in to your Citrate identity first",
@@ -403,6 +404,7 @@ fn every_refusal_has_its_own_remedy() {
         (refused(403, "no_person"), "one-person check"),
         (refused(403, "person_revoked"), "no longer active"),
         (refused(403, "client_not_permitted"), "Update Citrate Core"),
+        (refused(403, "membership_not_paid"), "paid membership"),
         (
             refused(403, "new_code"),
             "verification is complete and current",
@@ -587,13 +589,14 @@ fn only_identitys_own_404_means_not_registered() {
 /// stops on it; one that may pass by itself does not.
 #[test]
 fn a_refusal_says_whether_asking_again_can_change_it() {
-    let stops: [(CodedError, Stop); 6] = [
+    let stops: [(CodedError, Stop); 7] = [
         (CodedError::bare(AuthError::Unauthorized), Stop::SignIn),
         (CodedError::bare(AuthError::NotSignedIn), Stop::SignIn),
         (refused(401, "invalid_token"), Stop::SignIn),
         (refused(429, "too_many_requests"), Stop::RateLimit),
         (refused(429, "rotate_too_soon"), Stop::RateLimit),
         (refused(403, "client_not_permitted"), Stop::NotPermitted),
+        (refused(403, "membership_not_paid"), Stop::NotPaid),
     ];
     for (e, want) in stops {
         assert_eq!(stop_of(&e), Some(want), "{e:?}");
@@ -658,6 +661,8 @@ fn a_refusal_reaches_the_card_as_a_sentence_and_a_stop_word() {
         serde_json::to_value(&r).expect("json")["stop"],
         "not-permitted"
     );
+    let r = register_refusal(refused(403, "membership_not_paid"), true);
+    assert_eq!(serde_json::to_value(&r).expect("json")["stop"], "not-paid");
     let r = RegistrationRefusal::from("internal: managed state unavailable".to_string());
     assert_eq!(serde_json::to_value(&r).expect("json")["stop"], Value::Null);
     // The old and the coded paths say the same sentence.
