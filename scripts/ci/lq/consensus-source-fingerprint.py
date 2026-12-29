@@ -29,6 +29,11 @@ it is represented by lock_fp, so a lockfile move outside the node's dependency c
 a test-only crate) is not a consensus change, and one inside it is. Paths are git's bytes, mode is
 git's octal mode (a chmod +x moves the value), and submodule entries hash their commit id.
 
+For the vendored field graph in #1695, provenance is checked separately
+before computing those digests. A change to any bound manifest, lockfile,
+toolchain, vendor, wrapper or Cargo configuration requires review even
+when the reachability calculation would exclude it.
+
 git_sha is not an input, so identical trees give identical values. Compiled-in inputs that the
 source alone does not fix (build flags, env-set activation heights) are still checked by
 scripts/ci/consensus-fingerprint.py's recompute of the binary's own report.
@@ -119,7 +124,7 @@ def classify(path_bytes, is_a, is_b):
 
 
 def git(chain, *args):
-    r = subprocess.run(["git", "-C", chain, *args], capture_output=True)
+    r = subprocess.run(["git", "--no-replace-objects", "-C", chain, *args], capture_output=True)
     if r.returncode != 0:
         raise Fail(f"git {' '.join(args)}: {r.stderr.decode(errors='replace').strip()}")
     return r.stdout
@@ -134,7 +139,7 @@ def resolve(chain, rev):
     # git walks up: a plain (failed or empty) directory inside another repo is not this checkout.
     if os.path.realpath(g.stdout.decode().strip()) != os.path.realpath(chain):
         raise Fail(f"{chain} is not the top of a git checkout (git found {g.stdout.decode().strip()})")
-    r = subprocess.run(["git", "-C", chain, "rev-parse", "--verify", "--quiet", f"{rev}^{{commit}}"], capture_output=True)
+    r = subprocess.run(["git", "--no-replace-objects", "-C", chain, "rev-parse", "--verify", "--quiet", f"{rev}^{{commit}}"], capture_output=True)
     if r.returncode != 0 or not r.stdout.strip():
         raise Fail(f"the checkout {chain} does not have the rev {rev} (git -C {chain} fetch origin)", 3)
     full = r.stdout.decode().strip()
@@ -158,7 +163,7 @@ def tree_entries(chain, rev):
 
 
 def show(chain, rev, path):
-    r = subprocess.run(["git", "-C", chain, "show", f"{rev}:{path}"], capture_output=True)
+    r = subprocess.run(["git", "--no-replace-objects", "-C", chain, "show", f"{rev}:{path}"], capture_output=True)
     return r.stdout if r.returncode == 0 else None
 
 
@@ -223,7 +228,7 @@ def package_dirs(chain, rev, entries):
     tomls = [e for e in entries if e[2] == b"Cargo.toml" or e[2].endswith(b"/Cargo.toml")]
     if not tomls:
         return {}
-    r = subprocess.run(["git", "-C", chain, "cat-file", "--batch"], input=b"".join(e[1] + b"\n" for e in tomls), capture_output=True)
+    r = subprocess.run(["git", "--no-replace-objects", "-C", chain, "cat-file", "--batch"], input=b"".join(e[1] + b"\n" for e in tomls), capture_output=True)
     if r.returncode != 0:
         raise Fail(f"git cat-file --batch: {r.stderr.decode(errors='replace').strip()}")
     out, buf = {}, r.stdout
@@ -263,6 +268,100 @@ MOD_FORM_RE = re.compile(r"mod\s+(?:r#)?\w+\s*[;{]")
 PATH_ASSIGN_RE = re.compile(r"(?<!\w)path\s*=")
 PASTE_RE = re.compile(r"(?<!\w)paste\s*(?:!|::)")
 PATH_KEY_RE = re.compile(r"(?<!\w)path\s*=")
+
+# #1695. B21 vendor revision 0d803737, paste 1.0.15. The field crate exports
+# paste, so its own manifest alone cannot establish where it can be invoked.
+# In this graph only citrate-stark imports p3 crates from outside the vendor,
+# and it exports neither paste nor the p3 macros. Bind both trees (including
+# call sites), every Cargo manifest, lock, config, toolchain and checkout
+# attribute. No pin comes from the revision being checked. Review changes to
+# these inputs separately, including all dependency edges and re-exports.
+FIELD = "third_party/plonky3/field"
+PASTE_INPUTS = {
+    "plonky3": (338, "9012a3a4ece54be677557c0d30781541b0a15fe3101f81a1e17231f214ea0381"),
+    "citrate-stark": (16, "9281533f7df66665c746c69701c94cd43ae555691f2c63a638f2e077a4e7b334"),
+    "cargo": (57, "5f2b81db68fe0c7bc5cf610aa7444ffa8563b6f2af563d0f50ff4333ac74ae3a"),
+}
+# The sole identifier concatenation is fn [<from_ $type>] in integers.rs,
+# instantiated for primitive integers in field.rs. The other invocations wrap
+# arithmetic trait implementations. None form a macro name or a module path.
+FIELD_CALLS = {
+    f"{FIELD}/src/integers.rs": (25, 192, 202),
+    f"{FIELD}/src/op_assign_macros.rs": (25, 42, 61, 81, 107, 137, 167, 200, 231, 268, 301, 321),
+    f"{FIELD}/src/packed/interleaves.rs": (396,),
+}
+
+
+def paste_inputs(entries):
+    groups = {name: [] for name in PASTE_INPUTS}
+    for mode, oid, path in entries:
+        parts = path.lower().split(b"/")
+        if parts[:2] in ([b"third_party", b"plonky3"], [b"crates", b"citrate-stark"]):
+            group = parts[1].decode()
+        elif b".cargo" in parts or parts[-1] in {
+            b"cargo.toml", b"cargo.lock", b".gitattributes", b"rust-toolchain", b"rust-toolchain.toml"
+        }:
+            group = "cargo"
+        elif mode != b"120000":
+            continue
+        if mode not in (b"100644", b"100755"):
+            raise Fail(f"unreviewed link in paste dependency graph: {path!r}")
+        groups[group].append((path, mode, oid))
+    return groups
+
+
+def reviewed_blobs(chain, group, rows, count, expected):
+    """Hash sorted (mode, path, SHA-256 of blob bytes) records, without checking out code."""
+    verified = {}
+    if len(rows) != count:
+        raise Fail(f"unreviewed paste inputs in {group}: {len(rows)} files, expected {count}")
+    rows.sort()
+    batch = b"".join(oid + b"\n" for _, _, oid in rows)
+    cat = ["git", "--no-replace-objects", "-C", chain, "cat-file"]
+    sizes = subprocess.run([*cat, "--batch-check=%(objectsize)"], input=batch, capture_output=True)
+    lengths = sizes.stdout.splitlines()
+    if (sizes.returncode or len(lengths) != count or not all(n.isdigit() for n in lengths)
+            or sum(map(int, lengths)) > 8 * 1024 * 1024):
+        raise Fail(f"missing or oversized paste inputs in {group}")
+    result = subprocess.run([*cat, "--batch"], input=batch, capture_output=True)
+    if result.returncode:
+        raise Fail(f"cannot read paste inputs in {group}")
+    stream, digest = io.BytesIO(result.stdout), hashlib.sha256()
+    for path, mode, oid in rows:
+        header = stream.readline().split()
+        if len(header) != 3 or header[:2] != [oid, b"blob"] or not header[2].isdigit():
+            raise Fail(f"cannot read paste input {path!r}")
+        data = stream.read(int(header[2]))
+        if len(data) != int(header[2]) or stream.read(1) != b"\n":
+            raise Fail(f"short read of paste input {path!r}")
+        digest.update(mode + b" " + path + b"\0" + hashlib.sha256(data).digest())
+        verified[path.decode("utf-8", "surrogateescape")] = data
+    if stream.read(1) or digest.hexdigest() != expected:
+        raise Fail(f"unreviewed paste inputs in {group}: dependency or source bytes changed")
+    return verified
+
+
+def verify_paste_inputs(chain, entries):
+    verified = {}
+    for group, rows in paste_inputs(entries).items():
+        verified.update(reviewed_blobs(chain, group, rows, *PASTE_INPUTS[group]))
+    return verified
+
+
+def paste_positions(code, site):
+    """Recognize only exact sites in the authenticated field crate. Reject aliases too."""
+    calls = list(re.finditer(r"\$crate::(paste)::(paste)!", code))
+    if tuple(code.count("\n", 0, m.start()) + 1 for m in calls) != FIELD_CALLS.get(site, ()):
+        raise Fail(f"unreviewed paste macro site in {site}")
+    positions = {m.start(i) for m in calls for i in (1, 2)}
+    if site == f"{FIELD}/src/lib.rs":
+        export = re.search(r"(?m)^pub use (paste);$", code)
+        if not export or code.count("\n", 0, export.start()) != 31:
+            raise Fail("unreviewed field re-export")
+        positions.add(export.start(1))
+    if any(m.start() not in positions for m in re.finditer(r"(?<!\w)paste(?!\w)", code)):
+        raise Fail(f"unreviewed paste reference in {site}")
+    return positions
 
 
 def lex(src):
@@ -456,7 +555,7 @@ def macro_hazards(code, in_test):
     return out
 
 
-def token_hazards(code, spans, in_test):
+def token_hazards(code, spans, in_test, paste_site=None):
     """Tokens that can only be part of a file read the lint resolves: an include macro name not in a
     recognized `include*!(literal)` call, a `mod` that is not `mod name;` or `mod name {`, a
     `path = "..."` outside an attribute, and paste (it builds names from pieces). [why]"""
@@ -474,13 +573,14 @@ def token_hazards(code, spans, in_test):
             continue
         if Cur(code, spans, m.end()).lit() is not None:
             out.append("`path = \"...\"` outside an attribute (a spliced path attribute)")
+    permitted = paste_positions(code, paste_site) if paste_site is not None else set()
     for m in PASTE_RE.finditer(code):
-        if not in_test(m.start()):
+        if not in_test(m.start()) and m.start() not in permitted:
             out.append("paste (it builds identifiers, an include macro name included, from pieces)")
     return out
 
 
-def scan_rust(src, hazards_only=False, skip_tests=True):
+def scan_rust(src, hazards_only=False, skip_tests=True, paste_site=None):
     """What one Rust file reads at compile time, outside #[cfg(test)] items: [(kind, ...)]
       ('include', base, path)            an include macro
       ('path', path, mods, mod_pos)      a #[path]/cfg_attr path module; mods = enclosing inline mods
@@ -496,7 +596,7 @@ def scan_rust(src, hazards_only=False, skip_tests=True):
         if not in_test(m.start()):
             out.append(("bad", f"re-imports {m.group(1)}! under another path or name"))
     out += [("bad", w) for w in macro_hazards(code, in_test)]
-    out += [("bad", w) for w in token_hazards(code, spans, in_test)]
+    out += [("bad", w) for w in token_hazards(code, spans, in_test, paste_site)]
     if hazards_only:
         return [x for x in out if x[0] == "bad"]
     for m in INCLUDE_RE.finditer(code):
@@ -614,7 +714,7 @@ def lint_includes(chain, rev, entries, cls, is_a, linked=()):
     cfg_test_on = []
     # Any Rust file that names rustc-cfg (a build script, whatever its name or how it builds the
     # line) can set cfg(test): the chain has none. One git grep over the rev's objects.
-    g = subprocess.run(["git", "-C", chain, "grep", "-l", "-F", "rustc-cfg", rev, "--", "*.rs"], capture_output=True)
+    g = subprocess.run(["git", "--no-replace-objects", "-C", chain, "grep", "-l", "-F", "rustc-cfg", rev, "--", "*.rs"], capture_output=True)
     if g.returncode not in (0, 1):
         raise Fail(f"git grep rustc-cfg: {g.stderr.decode(errors='replace').strip()}")
     cfg_test_on += [ln.split(":", 1)[1] for ln in g.stdout.decode("utf-8", "replace").splitlines() if ":" in ln]
@@ -675,8 +775,8 @@ def lint_includes(chain, rev, entries, cls, is_a, linked=()):
             if link.startswith("/"):
                 raise Fail(f"symlink {q} points at the absolute path {link}; refusing to fingerprint")
             bring(resolve("/".join(q.split("/")[:-1] + [link]), f"symlink {q}"), f"symlink {q}", crate_of(q))
-    # A crate the node links (or a class A crate) may not depend on paste under any name: it builds
-    # identifiers, an include macro name included, from pieces.
+    # Reject paste under any name outside the exact field graph and call
+    # sites verified below. It can build include macro names from pieces.
     manifests = dict(crates)
     root_raw = show(chain, rev, "Cargo.toml")
     if root_raw is not None and "" not in manifests:
@@ -684,6 +784,7 @@ def lint_includes(chain, rev, entries, cls, is_a, linked=()):
             manifests[""] = tomllib.loads(root_raw.decode("utf-8"))
         except (UnicodeDecodeError, tomllib.TOMLDecodeError):
             raise Fail("the root Cargo.toml does not parse (fail closed)")
+    verified = {}
     for cd, doc in sorted(manifests.items()):
         man = (cd + "/Cargo.toml") if cd else "Cargo.toml"
         if cd and not (any((cd + "/").startswith(dd) for dd in linked) or cls[by[man][2]] == "A"):
@@ -697,13 +798,33 @@ def lint_includes(chain, rev, entries, cls, is_a, linked=()):
                     yield from deps(v)
         for name, spec in deps(doc):
             if name == "paste" or (isinstance(spec, dict) and spec.get("package") == "paste"):
+                if (not verified and cd == FIELD and name == "paste" and spec == {"version": "1.0.15"}
+                        and FIELD + "/" in linked and "crates/citrate-stark/" in linked):
+                    verified = verify_paste_inputs(chain, entries)
+                    for q in verified:
+                        e = by[q]
+                        if cls[e[2]] != "A":
+                            cls[e[2]] = "A"
+                            included.add(q)
+                    continue
                 raise Fail(f"{man} depends on paste (as {name}); it builds identifiers from pieces, so the include lint cannot see its file reads")
+
+    def scan_file(q, crate, hazards_only=False):
+        # Always scan the authenticated bytes, including normal include and
+        # module resolution. An include in another crate changes macro scope.
+        raw = verified[q] if q in verified else show(chain, rev, q)
+        if raw is None:
+            raise Fail(f"cannot read {q} for include lint")
+        if q in verified and crate != crate_of(q):
+            raise Fail(f"unreviewed source or module context for {q}")
+        return scan_rust(raw.decode("utf-8", "replace"), hazards_only=hazards_only,
+                         skip_tests=skip_tests, paste_site=q if verified else None)
+
     # Every crate the node links (class B too): no include wrapper, re-exported include macro or
     # macro-declared module, since those place a file read in the invoking (class A) code.
     for q, e in sorted(by.items()):
         if q.endswith(".rs") and e[0] in (b"100644", b"100755") and any(q.startswith(dd) for dd in linked) and cls[e[2]] != "A":
-            raw = show(chain, rev, q)
-            for item in scan_rust(raw.decode("utf-8", "replace"), hazards_only=True, skip_tests=skip_tests) if raw is not None else []:
+            for item in scan_file(q, crate_of(q), hazards_only=True):
                 raise Fail(f"{q} (a crate the node links): {item[1]}; refusing to fingerprint")
     for q, e in sorted(by.items()):
         if not q.endswith(".rs") or e[0] != b"100644" and e[0] != b"100755" or cls[e[2]] != "A":
@@ -721,12 +842,9 @@ def lint_includes(chain, rev, entries, cls, is_a, linked=()):
         if (f, crate, modbase) in seen:
             continue
         seen.add((f, crate, modbase))
-        raw = show(chain, rev, f)
-        if raw is None:
-            continue
         d = os.path.dirname(modbase)
         stem_dir = d if os.path.basename(modbase) in ROOT_FILES else posixpath_join(d, os.path.splitext(os.path.basename(modbase))[0])
-        for item in scan_rust(raw.decode("utf-8", "replace"), skip_tests=skip_tests):
+        for item in scan_file(f, crate):
             why = f"{f}: {item[0]}"
             if item[0] == "bad":
                 raise Fail(f"{f}: {item[1]}; refusing to fingerprint")
@@ -942,10 +1060,54 @@ FIXTURE = {
 }
 
 
+def paste_self_test():
+    """Exercise the closed scope without trusting a synthetic vendor tree."""
+    fails = []
+    inputs = {
+        b"third_party/plonky3/field/src/integers.rs": "plonky3",
+        b"third_party/plonky3/new-crate/build.rs": "plonky3",
+        b"crates/citrate-stark/src/lib.rs": "citrate-stark",
+        b"crates/citrate-stark/build.rs": "citrate-stark",
+        b"Cargo.lock": "cargo",
+        b"Cargo.toml": "cargo",
+        b"new/alias/Cargo.toml": "cargo",
+        b".cargo/config.toml": "cargo",
+        b"new/.cargo/config": "cargo",
+        b"rust-toolchain.toml": "cargo",
+    }
+    for path, group in inputs.items():
+        if not paste_inputs([(b"100644", b"0" * 40, path)])[group]:
+            fails.append(f"{path!r} missing from {group} provenance")
+
+    def refuses(label, operation):
+        try:
+            operation()
+        except Fail:
+            return
+        fails.append(f"unreviewed paste input accepted: {label}")
+
+    refuses("vendor filename alone", lambda: verify_paste_inputs(".", [(b"100644", b"0" * 40, next(iter(inputs)))]))
+    refuses("symlink", lambda: paste_inputs([(b"120000", b"0" * 40, b"other/link")]))
+    refuses("submodule", lambda: paste_inputs([(b"160000", b"0" * 40, b"third_party/plonky3/field")]))
+    for text in [
+        "use p3_field::paste as helper;", "pub use paste;", "use x::{paste as y};",
+        "use x::r#paste as p;", "paste::paste! {}", "$crate::paste::paste! {}",
+        "#[cfg(test)] mod t { pub use paste; }",
+    ]:
+        refuses(text, lambda: scan_rust(text, paste_site="core/consensus/src/lib.rs"))
+    for site in FIELD_CALLS:
+        refuses(f"wrong macro site in {site}", lambda: scan_rust("$crate::paste::paste! {}", paste_site=site))
+    # Keep the generic include, alias and macro checks active in provenance mode.
+    for text in ['include_str!(value)', 'use std::include_bytes as copy;', 'macro_rules! m { () => { mod x; } }']:
+        if not any(x[0] == "bad" for x in scan_rust(text, paste_site="core/consensus/src/lib.rs")):
+            fails.append(f"ordinary include lint lost for {text}")
+    return fails
+
+
 def self_test():
     env = {**os.environ, "GIT_CONFIG_GLOBAL": os.devnull, "GIT_CONFIG_NOSYSTEM": "1",
            "GIT_AUTHOR_NAME": "t", "GIT_AUTHOR_EMAIL": "t@t", "GIT_COMMITTER_NAME": "t", "GIT_COMMITTER_EMAIL": "t@t"}
-    fails = []
+    fails = paste_self_test()
 
     with tempfile.TemporaryDirectory(prefix="lq-src-fp-") as d:
         def run(*args):
@@ -967,6 +1129,45 @@ def self_test():
         base = commit({**FIXTURE, "Cargo.lock": lock()}, "base")
         fp = lambda rev: fingerprint(d, rev)  # noqa: E731
         b = fp(base)
+
+        # Portable byte-boundary fixture. Its identity is local to this test.
+        # It must never satisfy the real graph or change the production pins.
+        site = f"{FIELD}/src/packed/interleaves.rs"
+        field_fixture = {
+            f"{FIELD}/Cargo.toml": '[dependencies.paste]\nversion = "1.0.15"\n',
+            f"{FIELD}/src/lib.rs": "\n" * 31 + "pub use paste;\n",
+            site: "\n" * 395 + "$crate::paste::paste! { impl Marker for Item {} }\n",
+        }
+        sample = commit(field_fixture, "site fixture")
+        entries = tree_entries(d, sample)
+        rows = paste_inputs(entries)["plonky3"]
+        fixture_digest = "86a8fdaa06ba9ae813e363fdcb61bc59745cfe139fc0fce9b1a577184d27df70"
+        exact = reviewed_blobs(d, "fixture", rows[::-1], 3, fixture_digest)
+        if exact != {k: v.encode() for k, v in field_fixture.items()}:
+            fails.append("the authenticated inputs must be the original bytes")
+        for q, data in exact.items():
+            if q.endswith(".rs") and scan_rust(data.decode(), paste_site=q):
+                fails.append(f"authenticated fixture site failed: {q}")
+        if not scan_rust(exact[site].decode(), hazards_only=True):
+            fails.append("the same macro without provenance must fail")
+        try:
+            verify_paste_inputs(d, entries)
+            fails.append("a fixture must not establish production provenance")
+        except Fail:
+            pass
+        for what, files, chmod in [
+            ("site body", {site: field_fixture[site].replace("impl Marker for Item {}", '[<inc lude>]!("file")')}, None),
+            ("manifest alias", {f"{FIELD}/Cargo.toml": '[dependencies.hidden]\npackage = "paste"\n'}, None),
+            ("mode", {}, site),
+        ]:
+            run("checkout", "-q", sample)
+            changed = paste_inputs(tree_entries(d, commit(files, what, chmod)))["plonky3"]
+            try:
+                reviewed_blobs(d, "fixture", changed, 3, fixture_digest)
+                fails.append(f"same file count with changed {what} must fail")
+            except Fail as e:
+                if "dependency or source bytes changed" not in str(e):
+                    fails.append(f"{what} must fail on content, got {e}")
 
         def case(name, files, rules_moves, node_moves, chmod=None, start=base):
             run("checkout", "-q", start)
