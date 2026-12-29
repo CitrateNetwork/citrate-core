@@ -1,9 +1,7 @@
-// D-12 — the one invite link the app understands: `citrate://invite?…` (request and approve). This
-// only tells whether a pasted or deep-linked string is one; Rust reads and checks it
-// (`group_invite_preview`), so a malformed link gets Rust's error, never a guess made here.
-
-/** The longest link the app passes on (Rust refuses longer ones too). */
-export const MAX_INVITE_LINK = 2048;
+// D-12 — the UI and Hermes share a reversible representation. The native
+// group_invite_preview command validates the expanded link in both flows.
+import { MAX_INVITE_LINK } from "../bridge/inviteEncoding";
+export { MAX_INVITE_LINK, compactInvite, nativeInvite } from "../bridge/inviteEncoding";
 
 /** Whether `raw` is an invite link (by its scheme; the rest is checked in Rust). */
 export function isInviteLink(raw: string): boolean {

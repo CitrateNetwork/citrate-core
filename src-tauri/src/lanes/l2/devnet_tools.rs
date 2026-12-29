@@ -107,6 +107,7 @@ pub(crate) fn hic_request(tool: &str, caller: &Caller<'_>) -> Option<ActionReque
         },
         tainted: caller.tainted,
         in_sandbox: caller.in_sandbox,
+        command_checked: false,
         summary: format!("{tool} on the local devnet (chain {DEVNET_CHAIN_ID})"),
     })
 }

@@ -8,6 +8,7 @@
 // offers read model (market.ts). Advanced holds every offer with why it is hidden, the coordinator
 // rounds (fl_rounds.rs) and the patronage line (design Q4).
 // =====================================================================
+import { OrchardRail } from "../components/OrchardRail";
 import { useEffect, useState, type ReactNode } from "react";
 import { encodeFunctionData } from "viem";
 import { ModalDialog } from "../shell/ModalDialog";
@@ -176,7 +177,7 @@ export function MatchesView(p: MatchesViewProps) {
               <MatchCard key={m.offer.opened.id} m={m} moneyOpen={p.state.payouts === "open"} joinAvailable={joinAvailable} onJoin={() => setJoin({ m, step: "review" })} onDetails={() => setDrawer({ offer: m })} />
             ))}
           </section>
-          <aside className="fl-rail" aria-label="Your work">
+          <OrchardRail as="aside" label="Your work" edge="right" className="fl-rail" aria-label="Your work">
             <Card>
               <Eyebrow>Your round</Eyebrow>
               <span style={{ fontSize: 12.5 }}>You are not in a round on this device.</span>
@@ -210,7 +211,7 @@ export function MatchesView(p: MatchesViewProps) {
                 Receipts and history
               </button>
             </Card>
-          </aside>
+          </OrchardRail>
         </div>
       )}
 

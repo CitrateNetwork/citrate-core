@@ -4,6 +4,7 @@
 // email first. If the check's local store cannot be read or written, it says so and offers a retry;
 // it never asks for a code it could not record. Rust decides everything
 // (src-tauri/src/access_pass.rs); nothing here grants access.
+import { Grove, orchardSetup } from "./OrchardSetup";
 import { useEffect, useRef, useState, type ReactNode } from "react";
 import type { AppState } from "../shell/state";
 import type { Store } from "../shell/store";
@@ -55,8 +56,9 @@ export function AccessPassGate({ store, s, children }: { store: Store; s: AppSta
 /** The check's local store could not be read or written: say so plainly, offer a retry, ask for nothing. */
 export function AccessStoreError({ message, onRetry }: { message: string; onRetry: () => void }) {
   return (
-    <div style={{ display: "flex", alignItems: "center", justifyContent: "center", height: "100%" }} data-testid="access-pass-store-error">
+    <div className={orchardSetup() ? "oset oset-access" : undefined} style={{ display: "flex", alignItems: "center", justifyContent: "center", height: "100%" }} data-testid="access-pass-store-error">
       <div style={{ display: "flex", flexDirection: "column", gap: 12, maxWidth: 480, padding: 24 }}>
+        {orchardSetup() && <Grove scene={5} />}
         <h1 style={{ fontSize: 22, margin: 0 }}>Setup cannot continue yet</h1>
         <span style={{ fontSize: 13.5, lineHeight: 1.6, color: "var(--tx-2)" }}>
           Citrate Core could not read or save its local setup record on this computer. Nothing was sent. Check that your
@@ -98,8 +100,9 @@ function AccessPanel({ store, s, onDone }: { store: Store; s: AppState; onDone: 
     }
   };
   return (
-    <div style={{ display: "flex", alignItems: "center", justifyContent: "center", height: "100%" }} data-testid="access-pass">
+    <div className={orchardSetup() ? "oset oset-access" : undefined} style={{ display: "flex", alignItems: "center", justifyContent: "center", height: "100%" }} data-testid="access-pass">
       <div style={{ display: "flex", flexDirection: "column", gap: 12, maxWidth: 480, padding: 24 }}>
+        {orchardSetup() && <Grove scene={2} />}
         <h1 style={{ fontSize: 22, margin: 0 }}>Enter your access code</h1>
         <span style={{ fontSize: 13.5, lineHeight: 1.6, color: "var(--tx-2)" }}>
           Citrate Core is opening to people in small groups. Paste the access code from your download email, or open the
@@ -110,6 +113,7 @@ function AccessPanel({ store, s, onDone }: { store: Store; s: AppState; onDone: 
             ref={ref}
             className="input mono"
             data-testid="access-pass-input"
+            aria-label={orchardSetup() ? "Access code or access link" : undefined}
             placeholder="Access code or citrate://access link"
             style={{ flex: 1, minWidth: 220 }}
             onKeyDown={(e) => e.key === "Enter" && void submit()}

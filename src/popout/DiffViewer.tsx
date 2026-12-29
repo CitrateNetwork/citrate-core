@@ -10,6 +10,7 @@
 // (aria-pressed); each file is a region named by its path; added and removed lines say so in text
 // for screen readers, not only by colour; loading is a polite status, failures are alerts.
 // =====================================================================
+import { OrchardRail } from "../components/OrchardRail";
 import { useEffect, useId, useState, type CSSProperties } from "react";
 import type { CheckpointList } from "../agent/fileChanges";
 import type { DiffClient, DiffFocus } from "./diffChannel";
@@ -228,7 +229,7 @@ export function DiffViewer({ client, focus }: { client: DiffClient; focus: DiffF
         </p>
       )}
       {list && list.steps.length > 0 && (
-        <nav aria-label="Agent file changes">
+        <OrchardRail as="nav" label="Agent file changes" edge="left" aria-label="Agent file changes">
           <ul style={{ listStyle: "none", margin: 0, padding: 0, display: "flex", flexWrap: "wrap", gap: 6 }}>
             {list.steps.map((s) => (
               <li key={s.seq}>
@@ -245,7 +246,7 @@ export function DiffViewer({ client, focus }: { client: DiffClient; focus: DiffF
               </li>
             ))}
           </ul>
-        </nav>
+        </OrchardRail>
       )}
       {loading && (
         <p role="status" aria-live="polite" style={note}>

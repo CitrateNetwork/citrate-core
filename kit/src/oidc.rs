@@ -392,6 +392,43 @@ fn on_issuer_origin(url: &str, issuer: &str) -> bool {
     }
 }
 
+/// CORE-ONBOARD-064: the one core-membership path the member's id_token is sent to.
+pub const MEMBERSHIP_ORDER_PATH: &str = "/api/orders/current";
+
+/// An id_token this close to its `exp` (seconds) is not sent: it could expire in flight.
+const ID_TOKEN_SEND_MARGIN_SECS: u64 = 30;
+
+/// `{origin}/api/orders/current` for a pinned membership base, or None. The base must be exactly
+/// `https://<pinned host>` (a trailing `/` allowed): no path, query, fragment, credentials or
+/// port, so the token can only ever reach that fixed path on a pinned host.
+fn membership_order_url(base: &str) -> Option<String> {
+    if !crate::config::is_valid_core_membership_url(base) {
+        return None;
+    }
+    let u = url::Url::parse(base).ok()?;
+    let host = u.host_str()?;
+    let plain = matches!(u.path(), "" | "/")
+        && u.query().is_none()
+        && u.fragment().is_none()
+        && u.username().is_empty()
+        && u.password().is_none()
+        && u.port().is_none();
+    plain.then(|| format!("https://{host}{MEMBERSHIP_ORDER_PATH}"))
+}
+
+/// The `exp` claim of a compact JWT, read without verifying it. Only used on an id_token that
+/// was just validated (both halves), to know when to stop sending it.
+fn id_token_exp(compact: &str) -> Option<u64> {
+    let payload = compact.split('.').nth(1)?;
+    let bytes = base64::engine::general_purpose::URL_SAFE_NO_PAD
+        .decode(payload)
+        .ok()?;
+    serde_json::from_slice::<serde_json::Value>(&bytes)
+        .ok()?
+        .get("exp")?
+        .as_u64()
+}
+
 /// The flag beside the vault that says a sign-out could not erase the sealed session yet
 /// ([`AuthManager::logout`]). While it is set no session is restored from the sealed token.
 const SIGNOUT_PENDING_FLAG: &str = "signout-pending";
@@ -1050,6 +1087,19 @@ pub trait HttpClient: Send + Sync {
     fn post_json_coded(&self, url: &str, bearer: Option<&str>, body: &str) -> CodedResult<String> {
         self.post_json(url, bearer, body).map_err(CodedError::bare)
     }
+    /// CORE-ONBOARD-064: `GET url` with the member's identity id_token as the bearer and its
+    /// detached ML-DSA-65 half in `X-Citrate-PQ-Sig`, returning the status and the body whatever
+    /// the status is (a 204 or 401 is an answer). No redirect is followed. Only
+    /// [`AuthManager::get_membership_order`] calls it. Default-implemented as unsupported so
+    /// existing fakes keep compiling and fail loudly if driven down this path.
+    fn get_with_identity_token(
+        &self,
+        _url: &str,
+        _id_token: &str,
+        _pq_sig: &str,
+    ) -> Result<(u16, String)> {
+        Err(AuthError::Network)
+    }
 }
 
 /// MINT-062: a failed authority call plus the authority's machine refusal code, when it sent one.
@@ -1204,6 +1254,34 @@ impl HttpClient for UreqClient {
         Ok((status, text))
     }
 
+    fn get_with_identity_token(
+        &self,
+        url: &str,
+        id_token: &str,
+        pq_sig: &str,
+    ) -> Result<(u16, String)> {
+        // No redirect is followed: the request carries the member's id_token, and
+        // `get_membership_order` pins it to the membership hosts. A 3xx comes back as an answer
+        // the caller refuses, never a hop.
+        let mut resp = ureq::get(url)
+            .config()
+            .timeout_global(Some(OIDC_HTTP_TIMEOUT))
+            .http_status_as_error(false)
+            .max_redirects(0)
+            .build()
+            .header("Authorization", &format!("Bearer {id_token}"))
+            .header("X-Citrate-PQ-Sig", pq_sig)
+            .header("Accept", "application/json")
+            .call()
+            .map_err(|_| AuthError::Network)?;
+        let status = resp.status().as_u16();
+        let text = resp
+            .body_mut()
+            .read_to_string()
+            .map_err(|_| AuthError::Network)?;
+        Ok((status, text))
+    }
+
     fn post_json(&self, url: &str, bearer: Option<&str>, body: &str) -> Result<String> {
         // Never follow a redirect (as `rpc.rs` does): this request carries the member's bearer,
         // and `post_json_to_authority` pins it to the issuer origin. With redirects off ureq
@@ -1348,6 +1426,19 @@ struct AuthSession {
     /// Absolute unix-seconds access-token expiry.
     expires_at: u64,
     claims: Claims,
+    /// CORE-ONBOARD-064: the last id_token this session validated (both halves), with its
+    /// detached ML-DSA-65 entry, kept in memory only for the one read core-membership accepts it
+    /// for ([`AuthManager::get_membership_order`]). Never on disk, never across the invoke
+    /// boundary, zeroized with the session.
+    identity_proof: Option<IdentityProof>,
+}
+
+/// A validated id_token and its ML-DSA-65 half (see [`AuthSession::identity_proof`]).
+struct IdentityProof {
+    id_token: Zeroizing<String>,
+    pq_sig: String,
+    /// The id_token's `exp` (unix seconds), read from the token validated when it was stored.
+    exp: u64,
 }
 
 /// Status flags crossing the invoke boundary (ADV-8). Claim-DERIVED only —
@@ -1661,6 +1752,7 @@ impl AuthManager {
             tokens.expires_in,
             claims.clone(),
         );
+        self.set_identity_proof(tokens.id_token.expose(), tokens.citrate_pq_sig.as_deref());
         drop(generation);
 
         Ok(AuthStatus::from_claims(&claims))
@@ -2055,7 +2147,8 @@ impl AuthManager {
             let guard = self.lock();
             guard.as_ref().map(|s| s.claims.sub.clone())
         };
-        if !tokens.id_token.expose().is_empty() {
+        let refreshed_id_token = !tokens.id_token.expose().is_empty();
+        if refreshed_id_token {
             let refreshed = self.validate_id_token_no_nonce(
                 &endpoints,
                 tokens.id_token.expose(),
@@ -2081,6 +2174,11 @@ impl AuthManager {
             // A refreshed access token carries fresh claims via /userinfo (federation
             // RP rule); prefer a live /userinfo re-check for entitlement.
             self.set_session_token(tokens.access_token.expose(), tokens.expires_in);
+            // The refreshed id_token was validated above (both halves, iss/aud/exp, sub
+            // continuity); without one the previous proof stays until its own `exp`.
+            if refreshed_id_token {
+                self.set_identity_proof(tokens.id_token.expose(), tokens.citrate_pq_sig.as_deref());
+            }
         }
         let claims = self.userinfo_inner(&endpoints, tokens.access_token.expose())?;
         // sub continuity also holds against /userinfo.
@@ -2431,6 +2529,37 @@ impl AuthManager {
         Ok((url, access))
     }
 
+    /// CORE-ONBOARD-064: read the member's current membership order from core-membership
+    /// (`GET {membership}/api/orders/current`, core-membership#104), so the app can say "Paid"
+    /// before the bond is on chain. Returns the status (200 order, 204 no order, 401 refused) and
+    /// the body.
+    ///
+    /// The member's identity id_token goes ONLY here: `membership_base` must be an https URL on a
+    /// pinned membership host (`config::CORE_MEMBERSHIP_HOSTS`) with no path, query, fragment,
+    /// credentials or port, and the path is fixed. core-membership accepts this token (audience
+    /// `citrate-core`) on that one read route only. An id_token within 30 s of its `exp` is not
+    /// sent ([`AuthError::Unauthorized`]): the caller refreshes or falls back to chain reads.
+    pub fn get_membership_order(&self, membership_base: &str) -> Result<(u16, String)> {
+        let url = membership_order_url(membership_base).ok_or(AuthError::Rejected(400))?;
+        let (id_token, pq_sig) = {
+            let guard = self.lock();
+            let sess = guard.as_ref().ok_or(AuthError::NotSignedIn)?;
+            if sess.claims.sub.is_empty() {
+                return Err(AuthError::NotSignedIn);
+            }
+            let proof = sess
+                .identity_proof
+                .as_ref()
+                .ok_or(AuthError::Unauthorized)?;
+            if proof.exp <= Self::now().saturating_add(ID_TOKEN_SEND_MARGIN_SECS) {
+                return Err(AuthError::Unauthorized);
+            }
+            (proof.id_token.clone(), proof.pq_sig.clone())
+        };
+        self.http
+            .get_with_identity_token(&url, id_token.as_str(), &pq_sig)
+    }
+
     // --- A3.4: KYC seam -------------------------------------------------
 
     /// The `/kyc/start` URL to open in the browser (S2). Polling is done via
@@ -2573,6 +2702,7 @@ impl AuthManager {
             access_token: Zeroizing::new(access_token.to_string()),
             expires_at: Self::now() + expires_in,
             claims,
+            identity_proof: None,
         });
     }
 
@@ -2588,6 +2718,7 @@ impl AuthManager {
                     access_token: Zeroizing::new(access_token.to_string()),
                     expires_at: Self::now() + expires_in,
                     claims: Claims::default(),
+                    identity_proof: None,
                 });
             }
         }
@@ -2596,6 +2727,21 @@ impl AuthManager {
     fn set_session_claims(&self, claims: Claims) {
         if let Some(sess) = self.lock().as_mut() {
             sess.claims = claims;
+        }
+    }
+
+    /// CORE-ONBOARD-064: keep a just-validated id_token and its ML-DSA-65 half on the session
+    /// (see [`AuthSession::identity_proof`]). Nothing is kept without both halves and an `exp`.
+    fn set_identity_proof(&self, id_token: &str, pq_sig: Option<&str>) {
+        let (Some(pq_sig), Some(exp)) = (pq_sig, id_token_exp(id_token)) else {
+            return;
+        };
+        if let Some(sess) = self.lock().as_mut() {
+            sess.identity_proof = Some(IdentityProof {
+                id_token: Zeroizing::new(id_token.to_string()),
+                pq_sig: pq_sig.to_string(),
+                exp,
+            });
         }
     }
 }

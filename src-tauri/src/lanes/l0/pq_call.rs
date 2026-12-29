@@ -58,11 +58,15 @@
 //! **Data sources (Rule 7).** The active network profile's `pqAccounts` (entry point, factory,
 //! implementation, paymaster, bundler and sponsor URLs) and its checked chain RPC; the sealed
 //! member key and the unlocked wallet's address (the account's co-signer); the chain
-//! (`eth_getCode`, `eth_getBalance`, `EntryPoint.getNonce`, `eth_gasPrice`); the sponsor
+//! (`eth_getCode`, `eth_getBalance`, `EntryPoint.getNonce`, `eth_gasPrice`, `eth_getLogs`,
+//! `eth_getTransactionReceipt`, `eth_getBlockByNumber`); the sponsor
 //! (`pm_getPaymasterStubData`, `pm_getPaymasterData`) and the bundler
 //! (`eth_supportedEntryPoints`, `eth_estimateUserOperationGas`, `eth_sendUserOperation`,
 //! `eth_getUserOperationReceipt`); Core's own record of unresolved calls (`pq_call/unresolved.json`
 //! in the app-data folder). A network without `pqAccounts` refuses with `aa_client::NO_AA_STACK`.
+
+#[path = "pq_receipt.rs"]
+mod pq_receipt;
 
 use std::collections::HashMap;
 use std::path::PathBuf;
@@ -88,7 +92,11 @@ const MAX_PENDING: usize = 4;
 /// (`membership_pq_mint::PqMintStatus`); `Refused` is the bundler's answer for an operation whose
 /// bundle the network refused (`eth_getUserOperationReceipt` error -32004).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
-#[serde(rename_all = "camelCase", tag = "state")]
+#[serde(
+    rename_all = "camelCase",
+    rename_all_fields = "camelCase",
+    tag = "state"
+)]
 pub enum PqCallStatus {
     /// The bundler has the op; it is not in a block yet.
     Pending,
@@ -106,7 +114,7 @@ pub enum PqCallStatus {
         message: String,
         detail: Option<String>,
     },
-    /// The bundler says it dropped the operation, but the account's nonce has moved past it: an
+    /// Without an exact receipt the account nonce has moved past it: an
     /// operation with that nonce was included (this one, unless another device sent with the
     /// same account). Never shown as dropped; the wallet reads the account for Core's sentence.
     NonceUsed,
@@ -349,6 +357,7 @@ pub fn funds_refusal<T: RpcTransport>(
 }
 
 /// Check the call against the chain, then build and sponsor its op (nothing signed by the member).
+#[cfg(test)] // GUARDIANS-064: production goes through the `_to` form with a CallTarget
 #[allow(clippy::too_many_arguments)]
 pub fn prepare_call<T: RpcTransport, P: JsonRpcPost>(
     rpc: &RpcClient<T>,
@@ -359,7 +368,64 @@ pub fn prepare_call<T: RpcTransport, P: JsonRpcPost>(
     public_key: &[u8; PUBLIC_KEY_LEN],
     req: &CallRequest,
 ) -> Result<PreparedOp, CallRefusal> {
-    recipient_refusal(rpc, stack, &account.address, req)?;
+    prepare_call_to(
+        CallTarget::Member,
+        rpc,
+        sponsor,
+        bundler,
+        stack,
+        account,
+        public_key,
+        req,
+    )
+}
+
+/// Who a prepared call may go to.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CallTarget {
+    /// A call the webview asked for: never the member's own account ([`recipient_refusal`]).
+    Member,
+    /// GUARDIANS-064: an account-setup call Core built itself (`rotate` or `cancelRecovery` on the
+    /// member's own account, no value). Only `lanes::l0::pq_guardians` builds these; the webview
+    /// cannot name one (`pq_call_prepare` always uses [`CallTarget::Member`]).
+    AccountSetup,
+}
+
+/// The selectors an [`CallTarget::AccountSetup`] call may carry: the ones citrate-bundler's
+/// `account-setup` sponsor rule allows on the sender itself (`rotate(Config)` 0x7353a2b1,
+/// `cancelRecovery()` 0x0ba234d6).
+pub const ACCOUNT_SETUP_SELECTORS: [[u8; 4]; 2] =
+    [[0x73, 0x53, 0xa2, 0xb1], [0x0b, 0xa2, 0x34, 0xd6]];
+
+/// An account-setup call goes to the sender itself, carries no value and one of
+/// [`ACCOUNT_SETUP_SELECTORS`].
+pub fn account_setup_refusal(sender: &[u8; 20], req: &CallRequest) -> Result<(), CallRefusal> {
+    let selector_ok = req
+        .data
+        .get(..4)
+        .is_some_and(|s| ACCOUNT_SETUP_SELECTORS.iter().any(|a| a == s));
+    if req.to != *sender || req.value != 0 || !selector_ok {
+        return Err("internal: an account-setup call must be rotate or cancelRecovery on your own member account, with no value; nothing was signed or sent".into());
+    }
+    Ok(())
+}
+
+/// [`prepare_call`] for `target`.
+#[allow(clippy::too_many_arguments)]
+pub fn prepare_call_to<T: RpcTransport, P: JsonRpcPost>(
+    target: CallTarget,
+    rpc: &RpcClient<T>,
+    sponsor: &AaClient<P>,
+    bundler: &AaClient<P>,
+    stack: &AaStack,
+    account: &MemberAccount,
+    public_key: &[u8; PUBLIC_KEY_LEN],
+    req: &CallRequest,
+) -> Result<PreparedOp, CallRefusal> {
+    match target {
+        CallTarget::Member => recipient_refusal(rpc, stack, &account.address, req)?,
+        CallTarget::AccountSetup => account_setup_refusal(&account.address, req)?,
+    }
     funds_refusal(rpc, stack, &account.address, req.value)?;
     bundler
         .require_entry_point(&stack.entry_point)
@@ -643,6 +709,7 @@ impl UnresolvedStore {
 
     /// Record `u` (replacing a record of the same hash). Over the cap a record with a known
     /// outcome makes room ([`Self::swap`]); one that still holds is never dropped.
+    #[cfg(test)]
     pub fn put(&self, u: Unresolved) -> Result<(), String> {
         self.swap(vec![u], &[])
     }
@@ -659,7 +726,15 @@ impl UnresolvedStore {
             .lock()
             .map_err(|_| "account call lock poisoned".to_string())?;
         // A damaged file must not stop the new record from being kept.
-        let mut all = self.list().unwrap_or_default();
+        self.swap_locked(self.list().unwrap_or_default(), put, forget)
+    }
+
+    fn swap_locked(
+        &self,
+        mut all: Vec<Unresolved>,
+        put: Vec<Unresolved>,
+        forget: &[String],
+    ) -> Result<(), String> {
         let same = |a: &str, b: &str| a.eq_ignore_ascii_case(b);
         all.retain(|x| {
             !forget.iter().any(|h| same(h, &x.user_op_hash))
@@ -690,25 +765,42 @@ impl UnresolvedStore {
         self.write(&all)
     }
 
-    /// After a send the bundler refused: forget the record of `user_op_hash` and, in the same
-    /// write, put back the ended records it had replaced, so the next call is still bound to
-    /// their nonce. One that another record of the same account and nonce already stands for is
-    /// not put back.
-    pub fn put_back(&self, user_op_hash: &str, replaced: &[Unresolved]) -> Result<(), String> {
-        let others = self.list().unwrap_or_default();
-        let back: Vec<Unresolved> = replaced
-            .iter()
-            .filter(|r| {
-                !others.iter().any(|x| {
-                    !x.user_op_hash.eq_ignore_ascii_case(user_op_hash)
-                        && x.chain_id == r.chain_id
-                        && x.account.eq_ignore_ascii_case(&r.account)
-                        && x.nonce.eq_ignore_ascii_case(&r.nonce)
+    /// Only update the original, still-in-flight row. A wallet poll can settle it or
+    /// acknowledge a receipt before the submit RPC returns. A late answer must never
+    /// recreate, downgrade or remove the result of that poll.
+    fn finish_send(
+        &self,
+        original: &Unresolved,
+        phase: Option<SendPhase>,
+        replaced: &[Unresolved],
+    ) -> Result<bool, String> {
+        let _g = UNRESOLVED_LOCK
+            .lock()
+            .map_err(|_| "account call lock poisoned".to_string())?;
+        let mut all = self.list()?;
+        let Some(current) = all.iter_mut().find(|x| *x == original) else {
+            return Ok(false);
+        };
+        if let Some(phase) = phase {
+            current.phase = phase;
+            self.write(&all)?;
+        } else {
+            // A definite refusal restores any older holds for this nonce in the same write.
+            let back = replaced
+                .iter()
+                .filter(|r| {
+                    !all.iter().any(|x| {
+                        x != original
+                            && x.chain_id == r.chain_id
+                            && x.account.eq_ignore_ascii_case(&r.account)
+                            && x.nonce.eq_ignore_ascii_case(&r.nonce)
+                    })
                 })
-            })
-            .cloned()
-            .collect();
-        self.swap(back, &[user_op_hash.to_string()])
+                .cloned()
+                .collect();
+            self.swap_locked(all, back, std::slice::from_ref(&original.user_op_hash))?;
+        }
+        Ok(true)
     }
 
     /// Forget the record of `user_op_hash` (it has an outcome).
@@ -737,7 +829,11 @@ impl UnresolvedStore {
             .iter_mut()
             .filter(|x| x.user_op_hash.eq_ignore_ascii_case(user_op_hash))
         {
-            if u.settled.as_ref() != Some(outcome) {
+            // A concurrent poll may have read the nonce before another found the event.
+            // A weaker answer can never replace a confirmed operation.
+            if !matches!(u.settled, Some(EarlierOutcome::Included { .. }))
+                && u.settled.as_ref() != Some(outcome)
+            {
                 u.settled = Some(outcome.clone());
                 changed = true;
             }
@@ -823,7 +919,7 @@ impl UnresolvedStore {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case", tag = "kind")]
 pub enum EarlierOutcome {
-    /// The bundler has its receipt.
+    /// The bundler or the canonical EntryPoint event supplied its receipt.
     Included {
         success: bool,
         transaction_hash: String,
@@ -875,7 +971,7 @@ fn chain_now_secs<T: RpcTransport>(rpc: &RpcClient<T>) -> Option<u64> {
 /// Read the outcome of `u`: the bundler's receipt first, then the EntryPoint nonce, then whether
 /// the bundler dropped it, then the sponsor approval's end by the network's time
 /// ([`Unresolved::secs_left`]; `now_secs` is this device's clock, used only for the last-resort
-/// bound). A record whose nonce is known to be used answers that without asking anyone. A record
+/// bound). A used nonce triggers a bounded search for an exact EntryPoint event. A record
 /// that ended (lapsed or dropped) keeps that outcome and asks the bundler nothing, but its nonce
 /// is read again each time: once it has moved the outcome is [`EarlierOutcome::NonceUsed`],
 /// whatever was said before. Reads only; changes nothing.
@@ -887,6 +983,9 @@ pub fn earlier_outcome<T: RpcTransport, P: JsonRpcPost>(
     now_secs: u64,
 ) -> EarlierOutcome {
     let ended = match u.settled.as_ref().filter(|o| o.is_final()) {
+        Some(EarlierOutcome::NonceUsed) => {
+            return pq_receipt::recover(rpc, stack, u).unwrap_or(EarlierOutcome::NonceUsed)
+        }
         Some(o) if o.still_binds() => Some(o.clone()),
         Some(done) => return done.clone(),
         None => None,
@@ -897,7 +996,7 @@ pub fn earlier_outcome<T: RpcTransport, P: JsonRpcPost>(
     );
     let mut dropped = None;
     if let (Ok(h), None) = (hash, &ended) {
-        match bundler.receipt(&h) {
+        match bundler.receipt_for(&h, Some((stack, &u.account, &u.nonce))) {
             Ok(Some(r)) => {
                 return EarlierOutcome::Included {
                     success: r.success,
@@ -931,7 +1030,9 @@ pub fn earlier_outcome<T: RpcTransport, P: JsonRpcPost>(
     };
     match entry_point_nonce(rpc, stack, &account) {
         // Big-endian words of one nonce key compare as numbers.
-        Ok(now_nonce) if now_nonce > sent_nonce => EarlierOutcome::NonceUsed,
+        Ok(now_nonce) if now_nonce > sent_nonce => {
+            pq_receipt::recover(rpc, stack, u).unwrap_or(EarlierOutcome::NonceUsed)
+        }
         Ok(_) => {
             if let Some(ended) = ended {
                 return ended;
@@ -946,7 +1047,9 @@ pub fn earlier_outcome<T: RpcTransport, P: JsonRpcPost>(
         }
         // The nonce cannot be read now: an ended call is still ended (a prepare reads the nonce
         // itself and is bound to this one); any other cannot be checked.
-        Err(_) => ended.unwrap_or(EarlierOutcome::Unknown),
+        Err(_) => pq_receipt::recover(rpc, stack, u)
+            .or(ended)
+            .unwrap_or(EarlierOutcome::Unknown),
     }
 }
 
@@ -990,7 +1093,7 @@ fn earlier_sentence(u: &Unresolved, o: &EarlierOutcome) -> String {
             "Your earlier {what} reached block {block_number} (transaction {transaction_hash}) but the call reverted, so nothing it would have done happened. Nothing new was signed or sent just now. You can start again."
         ),
         EarlierOutcome::NonceUsed => format!(
-            "An operation from your member account was included after your earlier {what} (operation {}) lost its answer, most likely that one. Nothing new was signed or sent. Check your balance and activity, and send again only if you mean to send a second time.",
+            "An operation from your member account was included, but Core could not verify your earlier {what} (operation {}). Nothing new was signed or sent. Check your balance and activity, and send again only if you mean to send a second time.",
             u.user_op_hash
         ),
         EarlierOutcome::Waiting { secs_left } => format!(
@@ -1033,7 +1136,7 @@ fn settled_sentence(u: &Unresolved, o: &EarlierOutcome, chain_now: Option<u64>) 
             "Your earlier {what} reached block {block_number} (transaction {transaction_hash}) but the call reverted, so nothing it would have done happened. You can start again."
         ),
         EarlierOutcome::NonceUsed => format!(
-            "An operation from your member account was included after your earlier {what} (operation {}) was sent, most likely that one. Check your balance and activity, and send again only if you mean to send a second time.",
+            "An operation from your member account was included, but Core could not verify your earlier {what} (operation {}). Check your balance and activity, and send again only if you mean to send a second time.",
             u.user_op_hash
         ),
         EarlierOutcome::Lapsed if u.lapsed_by_network(chain_now) => format!(
@@ -1251,6 +1354,11 @@ fn judged<T: RpcTransport, P: JsonRpcPost>(
         .as_ref()
         .filter(|o| o.is_final() && !o.still_binds())
     {
+        // An older build may have recorded only a used nonce. It is not an operation
+        // receipt, so let a subsequent wallet read upgrade it to an exact result.
+        if *done == EarlierOutcome::NonceUsed && started.elapsed() < SETTLE_BUDGET {
+            return Some(pq_receipt::recover(rpc, stack, u).unwrap_or(EarlierOutcome::NonceUsed));
+        }
         return Some(done.clone());
     }
     if !u.released(chain_now) {
@@ -1261,7 +1369,9 @@ fn judged<T: RpcTransport, P: JsonRpcPost>(
     }
     match nonce_read(rpc, stack, u) {
         NonceRead::Unused | NonceRead::Unverifiable => None,
-        NonceRead::Used => Some(EarlierOutcome::NonceUsed),
+        NonceRead::Used => {
+            Some(pq_receipt::recover(rpc, stack, u).unwrap_or(EarlierOutcome::NonceUsed))
+        }
         NonceRead::Unread => Some(EarlierOutcome::Unknown),
     }
 }
@@ -1326,7 +1436,7 @@ pub struct Replaced {
 /// the rule the hold relies on: the two share a nonce, so at most one lands.
 ///
 /// - past it: an operation with that nonce was included between Core's check and this prepare,
-///   most likely the earlier call. Refuse this one attempt and say so, as [`settle_earlier`]
+///   with that nonce. Refuse this one attempt and say so, as [`settle_earlier`]
 ///   does for a used nonce;
 /// - below it: the network answered an older state of the account than the one the earlier call
 ///   was made on. A call on that nonce would not share the earlier one's, so it is refused too,
@@ -1345,7 +1455,7 @@ pub fn nonce_still_free(nonce: &[u8; 32], replaced: &[Replaced]) -> Result<(), C
             std::cmp::Ordering::Equal => {}
             std::cmp::Ordering::Greater => {
                 return Err(format!(
-                    "An operation from your member account was included while Core was preparing this call, most likely your earlier {} (operation {}). Nothing new was signed or sent. Check your balance and activity, and send again only if you mean to send a second time.",
+                    "An operation from your member account was included while Core was preparing this call. Core could not verify the result of your earlier {} (operation {}). Nothing new was signed or sent. Check your balance and activity, and send again only if you mean to send a second time.",
                     r.what(), r.user_op_hash
                 )
                 .into());
@@ -1394,6 +1504,7 @@ pub fn prepare_replacing<T: RpcTransport, P: JsonRpcPost>(
 
 /// [`prepare_replacing`], also answering the network's time the approval end was checked
 /// against (kept in the call's record). `device_now_secs` is this device's clock.
+#[cfg(test)] // GUARDIANS-064: production goes through the `_to` form with a CallTarget
 #[allow(clippy::too_many_arguments)]
 pub fn prepare_replacing_checked<T: RpcTransport, P: JsonRpcPost>(
     replaced: &[Replaced],
@@ -1406,7 +1517,37 @@ pub fn prepare_replacing_checked<T: RpcTransport, P: JsonRpcPost>(
     req: &CallRequest,
     device_now_secs: u64,
 ) -> Result<(PreparedOp, u64), CallRefusal> {
-    let prepared = prepare_call(rpc, sponsor, bundler, stack, account, public_key, req)?;
+    prepare_replacing_checked_to(
+        CallTarget::Member,
+        replaced,
+        rpc,
+        sponsor,
+        bundler,
+        stack,
+        account,
+        public_key,
+        req,
+        device_now_secs,
+    )
+}
+
+/// [`prepare_replacing_checked`] for `target`.
+#[allow(clippy::too_many_arguments)]
+pub fn prepare_replacing_checked_to<T: RpcTransport, P: JsonRpcPost>(
+    target: CallTarget,
+    replaced: &[Replaced],
+    rpc: &RpcClient<T>,
+    sponsor: &AaClient<P>,
+    bundler: &AaClient<P>,
+    stack: &AaStack,
+    account: &MemberAccount,
+    public_key: &[u8; PUBLIC_KEY_LEN],
+    req: &CallRequest,
+    device_now_secs: u64,
+) -> Result<(PreparedOp, u64), CallRefusal> {
+    let prepared = prepare_call_to(
+        target, rpc, sponsor, bundler, stack, account, public_key, req,
+    )?;
     nonce_still_free(&prepared.op.nonce, replaced)?;
     let network_now = chain_now_secs(rpc);
     sponsor_end_refusal(&prepared.op, network_now, device_now_secs)?;
@@ -1485,6 +1626,13 @@ pub fn account_hold<T: RpcTransport, P: JsonRpcPost>(
                 value_wei: u.value_wei.clone(),
                 transfer: u.transfer,
                 outcome: outcome_word(&o).to_string(),
+                sent_at_secs: u.sent_at_secs,
+                transaction_hash: match &o {
+                    EarlierOutcome::Included {
+                        transaction_hash, ..
+                    } => Some(transaction_hash.clone()),
+                    _ => None,
+                },
                 message: settled_sentence(&u, &o, chain_now),
                 detail: match &o {
                     EarlierOutcome::Dropped { detail, .. } => Some(detail.clone()),
@@ -1703,13 +1851,13 @@ pub fn send_prepared<P: JsonRpcPost>(
     now_secs: u64,
 ) -> Result<PqCallSent, CallRefusal> {
     let hash = hex0x(&c.hash);
-    let record = |phase: SendPhase| Unresolved {
-        phase,
+    let record = Unresolved {
+        phase: SendPhase::Sending,
         ..unresolved_of(c, now_secs)
     };
     let replaced: Vec<String> = c.replaced.iter().map(|r| r.user_op_hash.clone()).collect();
     store
-        .swap(vec![record(SendPhase::Sending)], &replaced)
+        .swap(vec![record.clone()], &replaced)
         .map_err(|e| CallRefusal {
             message: format!(
                 "{e}. Without that record a lost answer could lead to the same call going out twice, so the call was not sent. Nothing is on chain."
@@ -1719,7 +1867,9 @@ pub fn send_prepared<P: JsonRpcPost>(
     // From here the record exists. A later write that fails leaves it as `Sending`, which holds
     // new calls just the same.
     let keep = |why: String, detail: Option<String>| -> PqCallSent {
-        store.put(record(SendPhase::NoAnswer)).ok();
+        store
+            .finish_send(&record, Some(SendPhase::NoAnswer), &[])
+            .ok();
         PqCallSent {
             user_op_hash: hash.clone(),
             confirmed: false,
@@ -1729,7 +1879,7 @@ pub fn send_prepared<P: JsonRpcPost>(
     };
     match bundler.send_for(op, &c.stack, creation_proof(op, &c.account)) {
         Ok(accepted) if accepted == c.hash => {
-            store.put(record(SendPhase::Accepted)).ok();
+            store.finish_send(&record, Some(SendPhase::Accepted), &[]).ok();
             Ok(PqCallSent {
                 user_op_hash: hash.clone(),
                 confirmed: true,
@@ -1753,7 +1903,14 @@ pub fn send_prepared<P: JsonRpcPost>(
         Err(e) => {
             // A record that cannot be removed holds new calls until the approval's end; the
             // wallet shows that hold and when it ends.
-            let cleared = store.put_back(&hash, &c.replaced).is_ok();
+            let cleared = match store.finish_send(&record, None, &c.replaced) {
+                Ok(true) => true,
+                Err(_) => false,
+                Ok(false) => return Ok(keep(
+                    format!("An earlier wallet check updated operation {hash} before the bundler replied. Check Activity before sending again."),
+                    Some(e.detail()),
+                )),
+            };
             Err(CallRefusal {
                 message: format!(
                     "The call was signed but not accepted: {}. Nothing is on chain; {}",
@@ -1819,6 +1976,10 @@ pub struct PqSettledView {
     pub transfer: bool,
     /// `included`, `reverted`, `nonce-used`, `lapsed` or `dropped`.
     pub outcome: String,
+    /// Original submission time, also used when rebuilding Activity after restart.
+    pub sent_at_secs: u64,
+    /// The outer transaction exists only for a confirmed inclusion or revert.
+    pub transaction_hash: Option<String>,
     /// The member's sentence.
     pub message: String,
     /// The bundler's own text for a dropped call, for a details field.
@@ -1902,7 +2063,8 @@ pub struct PqCallSent {
 // ------------------------------------------------------------------------------ helpers
 
 /// The active network profile's AA stack and the profile (its checked RPC).
-fn stack_profile() -> Result<(AaStack, &'static crate::network_profile::NetworkProfile), String> {
+pub(super) fn stack_profile(
+) -> Result<(AaStack, &'static crate::network_profile::NetworkProfile), String> {
     let profile = crate::network_profile::active().map_err(|e| e.to_string())?;
     let stack = AaStack::from_profile(profile.pq_accounts.as_ref(), profile.chain_id)?;
     Ok((stack, profile))
@@ -1933,7 +2095,7 @@ where
         .map_err(CallRefusal::from)?
 }
 
-fn ceremony_state(
+pub(super) fn ceremony_state(
     app: &tauri::AppHandle,
 ) -> Result<tauri::State<'_, crate::ceremony::CeremonyState>, String> {
     tauri::Manager::try_state::<crate::ceremony::CeremonyState>(app)
@@ -1944,6 +2106,98 @@ fn ceremony_state(
 /// form says before it asks Core).
 pub const NO_MEMBER_ACCOUNT: &str = "This device has no member account yet, and on this network SALT is sent from a member account. Mint your membership first (Wallet, Identity): the mint creates your member account. Nothing was signed or sent.";
 
+/// Build, sponsor and hold one call from the member's account under a new `personal_sign`
+/// ceremony (signs nothing): the shared tail of [`pq_call_prepare`] and of the guardian setup
+/// (`pq_guardians`, [`CallTarget::AccountSetup`]). Earlier unresolved calls bind its nonce.
+pub(super) fn prepare_held(
+    app: &tauri::AppHandle,
+    target: CallTarget,
+    req: CallRequest,
+    review: CallReview,
+    stack: AaStack,
+    profile: &crate::network_profile::NetworkProfile,
+    ceremony: &crate::ceremony::CeremonyState,
+) -> Result<PqCallReady, CallRefusal> {
+    let app = app.clone();
+    let rpc = super::membership_stark::chain_rpc(profile)?;
+    let wallet = wallet_address(&app)?;
+    let key = with_keys(&app, |s| s.open())?.ok_or_else(|| NO_MEMBER_ACCOUNT.to_string())?;
+    let account = member_account(&stack, key.public_key_hash(), wallet)?;
+    let public_key = *key.public_key();
+    drop(key);
+
+    let sponsor = AaClient::sponsor(UreqPost, &stack);
+    let bundler = AaClient::bundler(UreqPost, &stack);
+    // LASTWORK F-11: no new call while an earlier one may still be included. The ended
+    // ones this call replaces bind its nonce (SEND-FIX2 S3), and their records stay until
+    // this call is sent.
+    let replaced = settle_earlier_bound(
+        &rpc,
+        &bundler,
+        &stack,
+        &account.address,
+        &unresolved_store(&app)?,
+        now_secs(),
+    )?;
+    let (prepared, checked_at_secs) = prepare_replacing_checked_to(
+        target,
+        &replaced,
+        &rpc,
+        &sponsor,
+        &bundler,
+        &stack,
+        &account,
+        &public_key,
+        &req,
+        now_secs(),
+    )
+    // L0-WP29 (D4): a sponsor kyc_refused is told as the member's own standing.
+    .map_err(|r| super::membership_standing::call_refusal(&app, &account.address, r))?;
+
+    let view = ceremony.0.request(crate::ceremony::SignatureIntent {
+        origin: review.origin.clone(),
+        kind: crate::ceremony::IntentKind::PersonalSign,
+        chain_id: stack.chain_id,
+        raw: hex0x(&prepared.hash),
+    });
+    let paymaster = prepared
+        .op
+        .paymaster
+        .as_ref()
+        .map(|p| hex0x(&p.address))
+        .unwrap_or_default();
+    let ready = PqCallReady {
+        ceremony: view.clone(),
+        account: hex0x(&account.address),
+        to: hex0x(&req.to),
+        value_wei: req.value.to_string(),
+        data: hex0x(&req.data),
+        deploying: prepared.deploying,
+        paymaster,
+        max_cost_wei: prepared.max_cost_wei.to_string(),
+        user_op_hash: hex0x(&prepared.hash),
+        expires_in_secs: PENDING_TTL.as_secs(),
+        review: review.clone(),
+    };
+    hold(
+        view.id,
+        PendingCall {
+            op: prepared.op,
+            hash: prepared.hash,
+            account,
+            stack,
+            created: Instant::now(),
+            to: hex0x(&req.to),
+            value_wei: req.value.to_string(),
+            transfer: req.is_transfer(),
+            replaced: replaced.into_iter().map(|r| r.record).collect(),
+            checked_at_secs,
+            requires_raw_ack: review.requires_raw_ack,
+        },
+    )?;
+    Ok(ready)
+}
+
 // ------------------------------------------------------------------------------ commands
 
 /// **pq_call_account**: whether the active network sends through the member's PQAccount, and
@@ -1953,6 +2207,7 @@ pub const NO_MEMBER_ACCOUNT: &str = "This device has no member account yet, and 
 /// `unresolved` and `settled` are Core's own record (`pq_call/unresolved.json` in the app-data
 /// folder), settled on this read against the bundler's `eth_getUserOperationReceipt`,
 /// `EntryPoint.getNonce` and the latest block's timestamp (`eth_getBlockByNumber`).
+/// Missing receipts can be recovered from canonical EntryPoint events (see `pq_receipt`).
 #[tauri::command]
 pub async fn pq_call_account(app: tauri::AppHandle) -> Result<PqCallAccount, String> {
     crate::blocking::off_main(move || {
@@ -2059,81 +2314,15 @@ pub async fn pq_call_prepare(
             &req.data,
         )
         .map_err(|e| format!("{e}; nothing was signed or sent"))?;
-        let wallet = wallet_address(&app)?;
-        let key = with_keys(&app, |s| s.open())?.ok_or_else(|| NO_MEMBER_ACCOUNT.to_string())?;
-        let account = member_account(&stack, key.public_key_hash(), wallet)?;
-        let public_key = *key.public_key();
-        drop(key);
-
-        let sponsor = AaClient::sponsor(UreqPost, &stack);
-        let bundler = AaClient::bundler(UreqPost, &stack);
-        // LASTWORK F-11: no new call while an earlier one may still be included. The ended
-        // ones this call replaces bind its nonce (SEND-FIX2 S3), and their records stay until
-        // this call is sent.
-        let replaced = settle_earlier_bound(
-            &rpc,
-            &bundler,
-            &stack,
-            &account.address,
-            &unresolved_store(&app)?,
-            now_secs(),
-        )?;
-        let (prepared, checked_at_secs) = prepare_replacing_checked(
-            &replaced,
-            &rpc,
-            &sponsor,
-            &bundler,
-            &stack,
-            &account,
-            &public_key,
-            &req,
-            now_secs(),
+        prepare_held(
+            &app,
+            CallTarget::Member,
+            req,
+            review,
+            stack,
+            profile,
+            &ceremony,
         )
-        // L0-WP29 (D4): a sponsor kyc_refused is told as the member's own standing.
-        .map_err(|r| super::membership_standing::call_refusal(&app, &account.address, r))?;
-
-        let view = ceremony.0.request(crate::ceremony::SignatureIntent {
-            origin: review.origin.clone(),
-            kind: crate::ceremony::IntentKind::PersonalSign,
-            chain_id: stack.chain_id,
-            raw: hex0x(&prepared.hash),
-        });
-        let paymaster = prepared
-            .op
-            .paymaster
-            .as_ref()
-            .map(|p| hex0x(&p.address))
-            .unwrap_or_default();
-        let ready = PqCallReady {
-            ceremony: view.clone(),
-            account: hex0x(&account.address),
-            to: hex0x(&req.to),
-            value_wei: req.value.to_string(),
-            data: hex0x(&req.data),
-            deploying: prepared.deploying,
-            paymaster,
-            max_cost_wei: prepared.max_cost_wei.to_string(),
-            user_op_hash: hex0x(&prepared.hash),
-            expires_in_secs: PENDING_TTL.as_secs(),
-            review: review.clone(),
-        };
-        hold(
-            view.id,
-            PendingCall {
-                op: prepared.op,
-                hash: prepared.hash,
-                account,
-                stack,
-                created: Instant::now(),
-                to: hex0x(&req.to),
-                value_wei: req.value.to_string(),
-                transfer: req.is_transfer(),
-                replaced: replaced.into_iter().map(|r| r.record).collect(),
-                checked_at_secs,
-                requires_raw_ack: review.requires_raw_ack,
-            },
-        )?;
-        Ok(ready)
     })
     .await
 }
@@ -2193,7 +2382,8 @@ pub async fn pq_call_cancel(ceremony_id: String) -> Result<(), String> {
 /// member its outcome. The bundler's word that it dropped the call is answered only after the
 /// account's nonce was read ([`status_and_settle`]).
 /// Data source: the bundler's `eth_getUserOperationReceipt` at the active profile's `bundlerUrl`
-/// and, for a call the bundler says it dropped, `EntryPoint.getNonce` of the member account
+/// and the journaled account's `EntryPoint.getNonce`, `eth_getLogs`, `eth_getTransactionReceipt`
+/// and `eth_getBlockByNumber` for missing or refused receipt reads
 /// over the active profile's checked chain RPC; updates Core's `pq_call/unresolved.json`.
 #[tauri::command]
 pub async fn pq_call_status(
@@ -2215,7 +2405,7 @@ pub async fn pq_call_status(
     .await
 }
 
-/// [`op_status`], forgetting the unresolved record of `user_op_hash` once it has a receipt.
+/// [`op_status`], binding supplied receipt fields to the journal and forgetting the unresolved record of `user_op_hash` once it has a receipt.
 ///
 /// **"Dropped" is the bundler's word, and it is not repeated without a nonce read** (the rule of
 /// [`earlier_outcome`]). When the bundler says it dropped the operation, Core reads the nonce of
@@ -2234,7 +2424,43 @@ pub fn status_and_settle<T: RpcTransport, P: JsonRpcPost>(
     store: &UnresolvedStore,
     user_op_hash: &str,
 ) -> Result<PqCallStatus, String> {
-    let st = op_status(bundler, user_op_hash)?;
+    let record = store.list()?.into_iter().find(|u| {
+        u.chain_id == stack.chain_id && u.user_op_hash.eq_ignore_ascii_case(user_op_hash)
+    });
+    let answer = match &record {
+        Some(u) => op_status_for(bundler, user_op_hash, Some((stack, u))),
+        None => op_status(bundler, user_op_hash),
+    };
+    if !matches!(answer, Ok(PqCallStatus::Included { .. })) {
+        // Only a journaled operation on this chain can authorize a bounded log search.
+        // An ordinary pending poll need not scan while the nonce is still unused.
+        if let Some(u) = record {
+            let recovered = match &u.settled {
+                Some(o @ EarlierOutcome::Included { .. }) => Some(o.clone()),
+                Some(EarlierOutcome::NonceUsed) => pq_receipt::recover(rpc, stack, &u),
+                _ if matches!(answer, Ok(PqCallStatus::Pending))
+                    && matches!(nonce_read(rpc, stack, &u), NonceRead::Unused) =>
+                {
+                    None
+                }
+                _ => pq_receipt::recover(rpc, stack, &u),
+            };
+            if let Some(EarlierOutcome::Included {
+                success,
+                transaction_hash,
+                block_number,
+            }) = recovered
+            {
+                store.remove(user_op_hash).ok();
+                return Ok(PqCallStatus::Included {
+                    success,
+                    transaction_hash,
+                    block_number,
+                });
+            }
+        }
+    }
+    let st = answer?;
     match &st {
         PqCallStatus::Included { .. } => {
             // A record that cannot be rewritten stays; settle_earlier reads the receipt again.
@@ -2296,8 +2522,17 @@ pub fn op_status<P: JsonRpcPost>(
     bundler: &AaClient<P>,
     user_op_hash: &str,
 ) -> Result<PqCallStatus, String> {
+    op_status_for(bundler, user_op_hash, None)
+}
+
+fn op_status_for<P: JsonRpcPost>(
+    bundler: &AaClient<P>,
+    user_op_hash: &str,
+    record: Option<(&AaStack, &Unresolved)>,
+) -> Result<PqCallStatus, String> {
     let h = super::aa_userop::parse_word(&serde_json::Value::from(user_op_hash), "userOpHash")?;
-    match bundler.receipt(&h) {
+    let binding = record.map(|(stack, u)| (stack, u.account.as_str(), u.nonce.as_str()));
+    match bundler.receipt_for(&h, binding) {
         Ok(None) => Ok(PqCallStatus::Pending),
         Ok(Some(r)) => Ok(PqCallStatus::Included {
             success: r.success,

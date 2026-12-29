@@ -62,6 +62,9 @@
   "groups/community": {
     "route": "groups/community"
   },
+  "groups/grove": {
+    "route": "groups/grove"
+  },
   "groups/members": {
     "route": "groups/members"
   },

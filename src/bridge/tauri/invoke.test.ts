@@ -211,3 +211,101 @@ describe("SEND-FIX2 S4: member-account deadlines keep real headroom over their R
     expect(deadlineFor("pq_call_account")).toBeGreaterThanOrEqual((12 + 20 + 22) * 1000 + 15_000);
   });
 });
+
+describe("Node transitions in the app and background service", () => {
+  const commands = ["node_arm_mining", "node_stop", "node_follow", "node_start"] as const;
+
+  it("leaves room for the supervisor stop receipt, join and service response", () => {
+    const node = readFileSync("src-tauri/src/node.rs", "utf8");
+    const supervisor = readFileSync("kit/src/supervisor.rs", "utf8");
+    const service = readFileSync("src-tauri/src/lanes/l0/svc.rs", "utf8");
+    const ms = (src: string, re: RegExp) => {
+      const match = re.exec(src);
+      expect(match, re.source).not.toBeNull();
+      return Number(match![1]) * 1000;
+    };
+    const grace = ms(node, /const NODE_STOP_GRACE: Duration = Duration::from_secs\((\d+)\)/);
+    const join = ms(node, /const NODE_JOIN_TIMEOUT: Duration = Duration::from_secs\((\d+)\)/);
+    const receipt = ms(supervisor, /pub fn stop\(&self\) \{\s*let deadline = .*?Duration::from_secs\((\d+)\)/);
+    const socket = ms(service, /const REQUEST_TIMEOUT: Duration = Duration::from_secs\((\d+)\)/);
+    for (const command of commands) {
+      expect(deadlineFor(command)).toBeGreaterThan(Math.max(grace, receipt + join, socket));
+      expect(Number.isFinite(deadlineFor(command))).toBe(true);
+    }
+    expect(deadlineFor("node_start")).toBeGreaterThan(2 * socket);
+    expect(deadlineFor("node_follow")).toBeGreaterThan(receipt + join + socket);
+    expect(deadlineFor("node_status")).toBe(12_000);
+    for (const command of ["memory_stop", "model_serve_stop", "agent_stop"]) {
+      expect(deadlineFor(command)).toBe(20_000);
+    }
+  });
+
+  it.each(commands)("keeps %s pending through a slow shutdown and returns the original result", async (command) => {
+    vi.useFakeTimers();
+    try {
+      const result = command === "node_arm_mining" ? true : undefined;
+      invokeMock.mockReset().mockImplementationOnce(() => new Promise((resolve) => setTimeout(() => resolve(result), 31_000)));
+      let settled = false;
+      const answer = invoke(command).then(
+        (value) => { settled = true; return value; },
+        (error: unknown) => { settled = true; return error; },
+      );
+      await vi.advanceTimersByTimeAsync(30_000);
+      expect(settled).toBe(false);
+      await vi.advanceTimersByTimeAsync(1_000);
+      expect(await answer).toBe(result);
+      expect(invokeMock).toHaveBeenCalledTimes(1);
+      expect(vi.getTimerCount()).toBe(0);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("reports the service error instead of replacing it with a UI timeout", async () => {
+    vi.useFakeTimers();
+    try {
+      const error = "read: operation would block";
+      invokeMock.mockReset().mockImplementationOnce(() => new Promise((_, reject) => setTimeout(() => reject(error), 45_000)));
+      const answer = invoke("node_follow").catch((e: unknown) => e);
+      await vi.advanceTimersByTimeAsync(45_000);
+      expect(await answer).toBe(error);
+      await expect(invoke("node_follow")).rejects.toBe(error);
+      expect(invokeMock).toHaveBeenCalledTimes(1);
+      expect(vi.getTimerCount()).toBe(0);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it.each(commands)("does not duplicate %s while pending, after a timeout or after a late result", async (command) => {
+    vi.useFakeTimers();
+    try {
+      vi.resetModules(); // each case is a fresh webview session
+      const { invoke: send } = await import("./invoke");
+      const ms = deadlineFor(command);
+      invokeMock.mockReset().mockImplementationOnce(() => new Promise((resolve) => setTimeout(resolve, ms + 500)));
+      const first = send(command);
+      const answer = first.catch((e: unknown) => e);
+      expect(send(command)).toBe(first);
+      await vi.advanceTimersByTimeAsync(ms);
+      expect(await answer).toMatchObject({ name: "InvokeTimeout", command, ms });
+      expect(send(command)).toBe(first);
+      await vi.advanceTimersByTimeAsync(500);
+      expect(send(command)).toBe(first);
+      expect(invokeMock).toHaveBeenCalledTimes(1);
+      expect(vi.getTimerCount()).toBe(0);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("allows a fresh request after a definite refusal and keeps reads independent", async () => {
+    vi.resetModules();
+    const { invoke: send } = await import("./invoke");
+    invokeMock.mockReset().mockRejectedValueOnce("service refused").mockResolvedValueOnce(undefined);
+    await expect(send("node_stop")).rejects.toBe("service refused");
+    await expect(send("node_stop")).resolves.toBeUndefined();
+    await Promise.all([send("node_status"), send("node_status")]);
+    expect(invokeMock).toHaveBeenCalledTimes(4);
+  });
+});

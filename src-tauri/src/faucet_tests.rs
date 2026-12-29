@@ -1586,3 +1586,76 @@ fn a_retired_status_asks_no_faucet_and_keeps_the_members_history() {
     let live = status(&store, &Script::default(), BASE, Ok(WALLET.to_string()), 5_000);
     assert!(!live.retired);
 }
+
+// ---------------------------------------------------------------------------------------------
+// SETUP-BADGE-066 (owner, 0.6.6 soak): the faucet reports itself off at `GET {faucet}/status`
+// ({"status":"off",...} with HTTP 503); every faucet surface then says FAUCET_OFF_NOTE. It is read
+// at run time, so the note goes away by itself once the faucet answers "on".
+
+fn status_route(code: u16, body: &str) -> Script {
+    let mut s = Script::default();
+    s.gets.insert(format!("{BASE}/status"), Ok((code, body.to_string())));
+    s
+}
+
+#[test]
+fn the_faucet_switch_reads_off_on_and_unknown_from_its_status_route() {
+    let off = r#"{"status":"off","reason":"The faucet is off during the network soak."}"#;
+    assert_eq!(faucet_switch(&status_route(503, off), BASE), Some(false));
+    assert_eq!(faucet_switch(&status_route(200, r#"{"status":"on"}"#), BASE), Some(true));
+    assert_eq!(faucet_switch(&status_route(200, r#"{"status":"ok"}"#), BASE), Some(true));
+    // Unknown, never "off": no answer, another shape, not JSON, no faucet named.
+    assert_eq!(faucet_switch(&Script::default(), BASE), None);
+    assert_eq!(faucet_switch(&status_route(200, r#"{"ready":true}"#), BASE), None);
+    assert_eq!(faucet_switch(&status_route(502, "<html>bad gateway</html>"), BASE), None);
+    assert_eq!(faucet_switch(&status_route(503, off), ""), None);
+    // A trailing slash on the base still reads the one route.
+    assert_eq!(faucet_switch(&status_route(503, off), &format!("{BASE}/")), Some(false));
+}
+
+#[test]
+fn the_off_note_is_the_owners_sentence_only_while_the_faucet_says_off() {
+    let off = r#"{"status":"off"}"#;
+    assert_eq!(faucet_off_note(&status_route(503, off), BASE).as_deref(), Some(FAUCET_OFF_NOTE));
+    assert_eq!(faucet_off_note(&status_route(200, r#"{"status":"on"}"#), BASE), None);
+    assert_eq!(faucet_off_note(&Script::default(), BASE), None);
+    assert_eq!(
+        FAUCET_OFF_NOTE,
+        "Faucet off during the soak. Member token, node bond and enrollment are sponsored."
+    );
+    assert!(!FAUCET_OFF_NOTE.contains('\u{2014}'));
+}
+
+#[test]
+fn a_live_status_carries_the_off_note_from_the_faucets_own_status() {
+    let (_d, store) = temp_store();
+    let st = status(&store, &status_route(503, r#"{"status":"off"}"#), BASE, Ok(WALLET.to_string()), 5_000);
+    assert_eq!(st.off_note.as_deref(), Some(FAUCET_OFF_NOTE));
+    let on = status(&store, &status_route(200, r#"{"status":"on"}"#), BASE, Ok(WALLET.to_string()), 5_000);
+    assert_eq!(on.off_note, None);
+}
+
+#[test]
+fn a_retired_status_reads_the_profiles_faucet_for_the_off_note() {
+    let (_d, store) = temp_store();
+    let st = retired_status_with(&store, &status_route(503, r#"{"status":"off"}"#), BASE, Ok(WALLET.to_string()), 5_000);
+    assert!(st.retired);
+    assert_eq!(st.off_note.as_deref(), Some(FAUCET_OFF_NOTE));
+    // Retired still asks the faucet nothing else and still sends nothing.
+    assert_eq!(st.faucet_url, "");
+    assert!(!st.faucet_eligibility_known);
+    // No profile faucet: no note (unknown), and the retired sentence stays.
+    let bare = retired_status(&store, Ok(WALLET.to_string()), 5_000);
+    assert_eq!(bare.off_note, None);
+    assert_eq!(bare.health.detail, CLASSIC_FAUCET_RETIRED);
+}
+
+#[test]
+fn the_profile_faucet_base_accepts_only_an_allowed_https_base() {
+    assert_eq!(profile_faucet_base(Some("https://faucet.citrate.ai")).as_deref(), Some("https://faucet.citrate.ai"));
+    assert_eq!(profile_faucet_base(Some("https://faucet.citrate.ai/")).as_deref(), Some("https://faucet.citrate.ai"));
+    assert_eq!(profile_faucet_base(Some("http://faucet.example")), None);
+    assert_eq!(profile_faucet_base(Some("https://faucet.example/x?y=1")), None);
+    assert_eq!(profile_faucet_base(Some("")), None);
+    assert_eq!(profile_faucet_base(None), None);
+}

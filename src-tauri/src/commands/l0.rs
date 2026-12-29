@@ -379,16 +379,38 @@ macro_rules! v60_commands_l0 {
             // L0-WP29 (owner decision D4): the member's own membership standing, read from identity
             // with the member's session, in plain words with the next step. A pure read.
             lanes::l0::membership_standing::membership_standing,
+            // MEMBER-TOKEN-064: one idempotent step toward a live member token on the member's
+            // PQAccount (register, prove on device, identity relays; re-proof monthly). Signs
+            // nothing and opens no ceremony.
+            lanes::l0::member_token_auto::membership_auto_step,
             // PQ-SEND PS-1 (0.6.1): value sends and contract calls from the member PQAccount
             // (TOK1B refuses EOA value). Prepare signs nothing; submit signs only over an
             // approved co-signature.
             lanes::l0::pq_call::pq_call_account,
             lanes::l0::pq_call::pq_call_prepare,
+            lanes::l0::grove_home::grove_home_prepare,
+            lanes::l0::grove_home::grove_home_status,
             lanes::l0::pq_call::pq_call_submit,
             lanes::l0::pq_call::pq_call_cancel,
             lanes::l0::pq_call::pq_call_status,
+            // GUARDIANS-064 (0.6.4): recovery guardians on the member PQAccount. Status and check
+            // are reads; prepare builds rotate / cancelRecovery on the member's own account and
+            // opens its ceremony (pq_call_submit sends it after approval). No command takes a key.
+            lanes::l0::pq_guardians::pq_guardians_status,
+            lanes::l0::pq_guardians::pq_guardians_check,
+            lanes::l0::pq_guardians::pq_guardians_prepare,
+            lanes::l0::pq_guardians::pq_guardians_stop_recovery_prepare,
+            // L0-WP28a: the node grant of the member account on a NodeGrantPool network. Read only.
+            lanes::l0::node_grant::membership_node_grant_status,
+            // L0-WP36: TOK1B producer enrollment. Status is read only; next_call builds a registry
+            // call the member approves through pq_call_prepare (HIC-1).
+            lanes::l0::node_enroll::node_enroll_status,
+            lanes::l0::node_enroll::node_enroll_next_call,
             // FAUCET (owner decision D1, 2026-12-14): starter SALT for testing the network. Core
             // asks identity with the member's session; no command names a recipient or an amount.
+            // CORE-ONBOARD-064: the member's current order from core-membership (read only; the
+            // identity token goes only to the pinned membership host, kit oidc.rs).
+            lanes::l0::membership_order::membership_order_current,
             lanes::l0::starter_salt::starter_salt_status,
             lanes::l0::starter_salt::starter_salt_claim,
             // IPFS — the bundled kubo daemon (artifact/model pin/add on 127.0.0.1:5001). Started

@@ -7,6 +7,14 @@
 // Each render carries a value under the key a 0.5.1 save used for the pool self-stake (2,500), so
 // a surface that still read it would show it.
 import { afterEach, describe, expect, it, vi } from "vitest";
+
+// L0-WP28a: this file checks the r1007 grant row. On a NodeGrantPool network (the shipped book) the
+// Staking tab shows the node grant row instead (src/wallet/nodeGrant.test.tsx), so the Wallet
+// renders here as on an r1007 book.
+vi.mock("../wallet/nodeGrant", async (orig) => ({
+  ...(await orig<typeof import("../wallet/nodeGrant")>()),
+  nodeGrantNetwork: () => false,
+}));
 import { renderToStaticMarkup } from "react-dom/server";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
@@ -24,7 +32,7 @@ vi.mock("../widgets/WidgetsPanel", () => ({ WidgetsPanel: () => null }));
 vi.mock("../daemons/DaemonsPanel", () => ({ DaemonsPanel: () => null }));
 
 import { Wallet } from "./Wallet";
-import { Dashboard } from "./Dashboard";
+import { NetworkDashboard } from "./Dashboard";
 import { freshState, type AppState } from "../shell/state";
 import { store, type Store } from "../shell/store";
 import { bridge } from "../bridge";
@@ -88,7 +96,7 @@ describe("D-9: the Wallet has no pool self-stake", () => {
   });
 
   it("the Dashboard staked tile counts no pool shares and does not name the pool", () => {
-    const html = renderToStaticMarkup(<Dashboard store={stub} s={{ ...member("overview"), node: "synced", peers: 3, syncPct: 100, height: 499_058 }} />);
+    const html = renderToStaticMarkup(<NetworkDashboard store={stub} s={{ ...member("overview"), node: "synced", peers: 3, syncPct: 100, height: 499_058 }} />);
     for (const t of RETIRED.uiCopy) expect(html).not.toContain(t);
     // #348 (C1-V V7): the Dashboard's Staked is ValidatorRegistry.stakeOf (none here), never the
     // grant and never grant + pool shares.

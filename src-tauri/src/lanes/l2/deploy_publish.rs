@@ -77,6 +77,7 @@ pub(crate) fn publish_request(caller: &PublishCaller<'_>, initcode_hash: &str) -
         },
         tainted: caller.tainted,
         in_sandbox: caller.in_sandbox,
+        command_checked: false,
         summary: format!(
             "publish the contract with init code {initcode_hash} on Citrate ({CITRATE_CHAIN_ID})"
         ),

@@ -24,7 +24,7 @@
 // does not have). A node that reports `syncState: wedged` reads "Wedged", whatever its height.
 // 2026-11-17: with a fresh public head, "N blocks behind" is measured to the public head only; a
 // peer-quorum or highest-seen view more than 5 ABOVE it reads "Sync unknown · the network views
-// disagree" (SYNC_SPLIT), never Synced and never "Syncing".
+// disagree" (SYNC_SPLIT) or waits for a newer public observation. Neither grants activation.
 // Unknown is never zero: a local height of 0 means "RPC not answering yet" (the call returns 0x0
 // on error), never block 0.
 // =====================================================================
@@ -181,7 +181,7 @@ export function nodeWord(i: NodeWordInput): NodeWord {
   }
   if (!up) return { word: "Off", why: "The node process isn't running.", tone: "off", running: false };
   if (i.node === "prov" || i.localHeight <= 0) {
-    return { word: "Starting", why: "The process started but its RPC isn't answering yet.", tone: "busy", running: true };
+    return { word: "Starting", why: "Waiting for the first local block height. Opening an existing chain can take several minutes. Leave Core running so it can finish.", tone: "busy", running: true };
   }
   if (i.nodeSyncState?.state === "wedged") {
     const d = i.nodeSyncState.forkDepth;
@@ -237,14 +237,37 @@ export function nodeWord(i: NodeWordInput): NodeWord {
       running: true,
     };
   }
+  // Expiration cannot resolve a disagreement that was already observed. Retain only the
+  // uncertainty; never use this stale public value to calculate catch-up distance or health.
+  const retainedPublic = i.publicHead;
+  if (!headFresh(i) && retainedPublic != null && Number.isSafeInteger(retainedPublic) && retainedPublic > 0
+      && i.localHeight >= retainedPublic - SYNCED_WITHIN_BLOCKS
+      && views.some((v) => v.tip > retainedPublic + SYNCED_WITHIN_BLOCKS)) {
+    return {
+      word: "Checking network readings",
+      why: "The last public RPC reading differed from this node's other network views. A fresh reading must resolve that difference before activation is offered.",
+      tone: "warn",
+      running: true,
+    };
+  }
   // With a fresh public head, "behind" is the public head minus this node's height (the copy's
   // own definition). A view more than 5 ABOVE the public head is not distance to catch up: the
-  // public RPC does not have those blocks, so it is the split word, never Synced.
+  // observations may be asynchronous. Never declare Synced from conflicting heights.
   if (headFresh(i) && i.publicHead != null) {
     const pub = i.publicHead;
     const behindPublic = pub - i.localHeight;
     const above = views.filter((v) => v.tip > pub + SYNCED_WITHIN_BLOCKS);
     if (behindPublic <= SYNCED_WITHIN_BLOCKS && above.length > 0) {
+      // A sample may still be usable for progress but too old to diagnose
+      // disagreement. A pending refresh must also keep activation unavailable.
+      if (i.publicHeadAgeMs != null && i.publicHeadAgeMs > 5_000) {
+        return {
+          word: "Checking network readings",
+          why: `The public RPC reading is ${Math.round(i.publicHeadAgeMs / 1000)} seconds old. Activation waits for matching readings.`,
+          tone: "warn",
+          running: true,
+        };
+      }
       const where =
         behindPublic > 0
           ? `${fmt(behindPublic)} blocks behind the public RPC head`
@@ -257,7 +280,7 @@ export function nodeWord(i: NodeWordInput): NodeWord {
         word: SYNC_SPLIT,
         why:
           `This node is ${where}, but ${above.map((v) => v.label).join(" and ")} ${verb} ${fmt(lead)} blocks above the public RPC head: ` +
-          "blocks the public RPC does not have, so the network may be split. It is not counted as synced, and activating a validator waits until the views agree.",
+          "the readings differ. Activation waits until they agree.",
         tone: "warn",
         running: true,
       };
@@ -296,6 +319,11 @@ export function headFresh(i: Pick<NodeWordInput, "publicHead" | "publicHeadAgeMs
 /** The one-sentence status: the node word, then the validator word when it has been read. */
 export function statusSentence(node: NodeWord, vWord: string | null): string {
   return vWord ? node.word + " · " + vWord : node.word;
+}
+
+/** A failed net_peerCount can accompany a valid height. Older services only prove positive counts. */
+export function hasPeerCount(s: Pick<AppState, "peers" | "peersRead">): boolean {
+  return (s.peersRead ?? (s.peers > 0)) && Number.isSafeInteger(s.peers) && s.peers >= 0;
 }
 
 /** "N direct peers" from the local count, or unknown while the node isn't answering. */

@@ -9,15 +9,19 @@
 //                    account opened waits for its grant, and the wallet link (walletLinked)
 //   bond-grant       `hasGrant`, the chain 40204 grant read (MembershipStakeVault / MemberBond via
 //                    grantStatus); unread after a network switch (`netUnread` has "grant").
-//                    On a network whose book has no MembershipStakeVault (L3-WP06b, ./network.ts)
-//                    the card reads nothing and says the network has no such grant
+//                    On a TOK1B network (UI-RECONCILE-066, ./network.ts tok1bOnNetwork) the card is
+//                    the node bond: the last `membership_node_grant_status` answer (NodeGrantPool
+//                    bondOf of the membership), slice l0.memberChain. On a book with neither
+//                    (L3-WP06b) the card reads nothing and says the network has no such grant
 // Actions: Settings › Billing (the guarded checkout already there), or store.onS2Start plus the
 // entitlement poll, the same calls the membership banner's "Verify identity" makes.
 // =====================================================================
 import { store } from "../../../shell/store";
 import { walletLinked } from "../../../shell/actions/l3/membership";
 import type { CardProgress, SetupCardDef } from "../../types";
-import { BOOK_SOURCE, BUILD_BOOK, bondGrantOnNetwork, type AddressBook } from "./network";
+import { BOOK_SOURCE, BUILD_BOOK, bondGrantOnNetwork, tok1bOnNetwork, type AddressBook } from "./network";
+import { memberChainOf } from "../../../wallet/memberChain";
+import { nodeGrantLine } from "../../../wallet/nodeGrant";
 
 const at = (source: string) => (status: CardProgress["status"], detail: string): CardProgress => ({ status, detail, source, pct: null });
 
@@ -91,14 +95,47 @@ const grant = at(GRANT_SOURCE);
 export const NO_GRANT_SOURCE = `${BOOK_SOURCE} (it lists no MembershipStakeVault)`;
 export const NO_GRANT_DETAIL = "This network has no membership bond grant, so there is nothing to read here.";
 
+export const NODE_BOND_SOURCE = "the node bond on chain 40204 (NodeGrantPool bondOf of your membership, membership_node_grant_status)";
+const nodeBond = at(NODE_BOND_SOURCE);
+
+/**
+ * UI-RECONCILE-066: the TOK1B bond card. Its status is the last node grant answer the app read
+ * (Wallet, Node, overview and onboarding polls), worded by nodeGrantLine, the same row the Wallet
+ * and Node pages show. Unknown is not "no bond".
+ */
+function makeNodeBondCard(): SetupCardDef {
+  return {
+    id: "bond-grant",
+    setup: "first-run",
+    ownerLane: "L3",
+    eyebrow: "Account",
+    title: "Node bond",
+    why: "A node bond held in the node grant pool shows here once it is on chain. It is not purchased, and it is not an investment.",
+    teach: { changes: "Opens Node › Status, which shows the bond. This card only reads the chain." },
+    order: 85,
+    requires: ["membership"],
+    agentOfferable: false,
+    progress: ({ slices }) => {
+      const g = memberChainOf(slices).grant;
+      if (!g) return nodeBond("unavailable", "Your node bond has not been read yet.");
+      const read = g.read;
+      if (read.kind !== "read" || !read.status.available) return nodeBond("unavailable", nodeGrantLine(read).note);
+      const line = nodeGrantLine(read);
+      return nodeBond(line.bonded ? "done" : "todo", `${line.value}. ${line.note}`);
+    },
+    action: { kind: "route", label: "Open Node status", route: "node/status" },
+  };
+}
+
 /**
  * The bond-grant card for a network with these contracts. With the r1007 grant contracts it reads
- * `hasGrant`. Without them (L3-WP06b) the read behind `hasGrant` has no contract to ask, so the
- * card says the network has no such grant and shows nothing from `hasGrant`. It does not read the
- * TOK1B node grant: that is a different record with its own row on the Wallet and Node pages.
+ * `hasGrant`. On TOK1B (UI-RECONCILE-066) it is the node bond card above. With neither (L3-WP06b)
+ * the read behind `hasGrant` has no contract to ask, so the card says the network has no such
+ * grant and shows nothing from `hasGrant`.
  */
 export function makeBondGrantCard(addresses: AddressBook = BUILD_BOOK): SetupCardDef {
   const onNetwork = bondGrantOnNetwork(addresses);
+  if (!onNetwork && tok1bOnNetwork(addresses)) return makeNodeBondCard();
   return {
     id: "bond-grant",
     setup: "first-run",

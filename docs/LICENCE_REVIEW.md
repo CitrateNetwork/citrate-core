@@ -1,6 +1,6 @@
 ---
 created: 2026-10-04
-branch: hup/n6-size-licence (addendum section 8 on hup/n7-size-licence-release-prep, 2026-10-04; sections 9 and 10 on release/v0.5.0-gates, 2026-10-06; 9.2 item 4, 9.3 a/b/d/e and 9.5 updated for v0.5.0-rc.4 on licence/v050-rc4-notices-all-targets, 2026-10-11)
+branch: hup/n6-size-licence (addendum section 8 on hup/n7-size-licence-release-prep, 2026-10-04; sections 9 and 10 on release/v0.5.0-gates, 2026-10-06; 9.2 item 4, 9.3 a/b/d/e and 9.5 updated for v0.5.0-rc.4 on licence/v050-rc4-notices-all-targets, 2026-10-11; SearXNG rows, 9.3 f, 9.4 and 9.5 updated for 0.6.4 on feat/064-search-autoinstall, 2026-12-18)
 author: Larry Klosowski + Claude Opus 5.5
 status: prepared for the v0.5.0 owner signature (section 10), unsigned
 ---
@@ -74,7 +74,7 @@ licence inventory: OK
 | Node.js | MIT | first-run download | ok |
 | Contract templates | MIT (first party) | installer | ok |
 | **Managed Chromium (Chrome for Testing)** | **Google Chrome for Testing terms; Chromium BSD-3-Clause and others** | first-run download (not installed before the component signing) | owner: re-host or fetch from Google, notices |
-| **SearXNG** | **AGPL-3.0-or-later** | first-run download (not built yet) | owner: distribution approach and source offer |
+| **SearXNG** | **AGPL-3.0-or-later** | installed on the member's computer from upstream sources (0.6.4) | source offer row in 9.5; owner signature |
 
 ## 3. What changed in this review
 
@@ -339,7 +339,7 @@ The staged knowledge corpus is not in this checkout; the release corpus (checkli
 | c | The release knowledge corpus records `gradient-papers` and `agentile` at a `-dirty` commit (4.8); `gradient-papers` is still not its own repository | yes, if the corpus ships | Build the release corpus from clean checkouts and pass `licence-inventory --corpus`; if `gradient-papers` cannot be clean in time, leave it out of the 0.5.0 corpus |
 | d | frontend-skills' licence | no | **Decided (owner, 2026-10-11): Apache-2.0**, as the upstream repository states (supersedes the earlier MIT intent); the inventory records `skills-frontend` as Apache-2.0, review ok. Housekeeping upstream, not blocking: the README's License section at the pinned commit still says MIT and there is no top-level LICENSE file (only LICENSE-hyperframes) |
 | e | The source offer must be published; the gate says "source offer published" | yes (gate text) | **Done.** The text in 9.5 is live at https://citrate.ai/source-offer (citrate-landing #94, 2026-10-10), contact support@citrate.ai (owner decision 2026-10-11, citrate-landing #98). The link from Settings > About > Licences in the app is deferred to 0.5.1 |
-| f | Slither and SearXNG are described as Citrate-packed wheelhouses (`to_be_built`), which would be Citrate conveying the GPL/AGPL code, while the owner chose upstream fetch with no re-host | no (neither can install in 0.5.0) | Before either installs (0.5.1, after the component key ceremony): fetch each pinned wheel from upstream by URL and sha256, or record a decision to host them with the source offer |
+| f | Slither and SearXNG are described as Citrate-packed wheelhouses (`to_be_built`), which would be Citrate conveying the GPL/AGPL code, while the owner chose upstream fetch with no re-host | no (neither can install in 0.5.0) | **SearXNG: done for 0.6.4.** Citrate Core assembles it on the member's computer from upstream parts only, each fetched by exact URL and checked against a sha256 compiled into the signed app: the SearXNG source at commit d48c4b5 (api.github.com tarball), the python-build-standalone 20260929 runtime (github.com release asset) and hash-locked wheels from files.pythonhosted.org (`components/locks/searxng-2026.10.4-*.json`). Citrate neither builds, hosts nor modifies it; the Citrate-packed path (`scripts/pack-searxng.sh`) is removed (docs/SEARXNG_ON_DEVICE_INSTALL.md). **Slither: still open**, before it installs: the same upstream-wheel approach, or a recorded decision to host it with the source offer |
 | g | Licence of the citrate node and Hermes sidecar binaries (4.6: Apache-2.0 files vs the BUSL list in the federation NOTICE) | no; the owner signs with the item named as open | Resolve with counsel (owner decision 2026-10-04); attestation 10.8 records it |
 
 ### 9.4 What v0.5.0 conveys, by licence family
@@ -356,6 +356,15 @@ The staged knowledge corpus is not in this checkout; the release corpus (checkli
 - **GPL-3.0 and AGPL-3.0 programs (solc, Aderyn, Slither, Medusa, SearXNG):** not conveyed by
   0.5.0; they cannot install until the component key exists, and they will then come from the
   upstream URLs pinned by sha256. Chrome for Testing likewise.
+- **0.6.4 addendum, SearXNG (AGPL-3.0-or-later):** from 0.6.4 Citrate Core installs SearXNG on the
+  member's computer when web search is on (on by default for a member who never saved the web
+  settings). Every part comes from its upstream project by exact URL and the sha256 compiled into
+  the signed app; nothing is hosted, built or changed by Citrate. It runs unmodified on 127.0.0.1
+  only, so it serves no network users, and the installed tree carries the AGPL text from the
+  source archive (`LICENSES/SearXNG-AGPL-3.0-or-later.txt`) and `LICENSES/SOURCE.txt` naming the
+  commit and the upstream URLs. The PSF-licensed Python runtime and the permissive wheels it
+  installs (listed in the wheel locks) carry their own licence files inside the installed tree,
+  as their upstream archives ship them.
 
 ### 9.5 Source offer (owner decision 2026-10-04: option A, upstream links at pinned commits)
 
@@ -369,7 +378,9 @@ hello@citrate.ai and was corrected in citrate-landing #98).
 > developer tools solc, Aderyn, Slither and Medusa and the private search engine SearXNG, which
 > Citrate Core downloads from their upstream projects when you turn them on. These run as separate
 > programs; Citrate Core is licensed separately. Citrate Core runs SearXNG unmodified, on your own
-> machine only, reachable from this machine only.
+> machine only, reachable from this machine only. When web search is on, Citrate Core installs
+> SearXNG on your computer itself, from the SearXNG source at the commit below and from the Python
+> runtime and packages published by their upstream projects; Citrate does not host or change them.
 >
 > The complete corresponding source for each is published by its upstream project at the exact
 > version Citrate Core uses:
@@ -384,13 +395,18 @@ hello@citrate.ai and was corrected in citrate-landing #98).
 > | Medusa docs | AGPL-3.0 | commit in the corpus manifest | https://github.com/crytic/medusa/tree/&lt;commit&gt;/docs/src |
 > | Slither docs | AGPL-3.0 | commit in the corpus manifest | https://github.com/crytic/slither/tree/&lt;commit&gt;/docs/src |
 >
-> Every download is checked against the SHA-256 recorded in the signed component manifest, so
-> what you run is byte for byte the upstream release named above. The licence texts are in the
+> Every download is checked against the SHA-256 recorded in the signed component manifest (for
+> SearXNG and its Python runtime, recorded in the signed Citrate Core app itself), so what you run
+> is byte for byte the upstream release named above. The licence texts are in the
 > app under Resources/licenses. If you cannot get the source from these links, write to
 > support@citrate.ai and we will send it to you, for at least three years from the date you
 > received the software.
 
 Fill the two docs commits from the release corpus `manifest.json` when it is staged (A9).
+
+0.6.4: the two SearXNG sentences above change the published page; updating
+`https://citrate.ai/source-offer` (citrate-landing) is a deploy and stays with the owner. The
+SearXNG row (commit d48c4b5) is unchanged.
 
 ## 10. Owner signature: v0.5.0 licence review
 

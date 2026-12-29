@@ -11,8 +11,8 @@ describe("federationUrl", () => {
     expect(federationUrl("dataroom.citrate.ai")).toBe("https://dataroom.citrate.ai");
   });
   it("maps an atlas/ path onto the Atlas base", () => {
-    expect(federationUrl("atlas/tutorials/first-validator")).toBe(`${ATLAS_BASE}/tutorials/first-validator`);
-    expect(federationUrl("atlas/sdk/js")).toBe(`${ATLAS_BASE}/sdk/js`);
+    expect(federationUrl("atlas/core/run-a-node")).toBe(`${ATLAS_BASE}/core/run-a-node`);
+    expect(federationUrl("atlas/sdks/js")).toBe(`${ATLAS_BASE}/sdks/js`);
     expect(federationUrl("atlas/docs/d1")).toBe(`${ATLAS_BASE}/docs/d1`);
   });
   it("passes an already-absolute https URL through unchanged", () => {

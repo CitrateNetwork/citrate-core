@@ -1,7 +1,8 @@
 // Navigation (0.5.2 five places, 0.6.0 four places, L3-WP09): each place renders its tab strip and
 // the existing surface for the tab. Tabs with no content yet render an honest "not available yet"
 // state, never invented data. High-control-only tabs leave the strip unless high-control mode is on.
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
+import * as flags from "./flags";
 import { renderToStaticMarkup } from "react-dom/server";
 import { WagmiProvider } from "wagmi";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
@@ -197,9 +198,16 @@ describe("Agent", () => {
 });
 
 describe("Groups", () => {
+  it("keeps the mint and game reachable from the Grove tab", () => {
+    const h = html("groups/grove");
+    expect(selected(h)).toEqual(["Grove"]);
+    expect(h).toContain("Review home mint");
+    expect(h).toContain("Open The Grove");
+    expect(h).not.toContain("pending backend · illustrative");
+  });
   it("shows Chat, Members, Train together, with Groups and Alerts under Chat", () => {
     const h = html("groups");
-    expect(tabs(h, "place-tabs")).toEqual(["Chat", "Members", "Train together"]);
+    expect(tabs(h, "place-tabs")).toEqual(["Chat", "Members", "Train together", "Grove"]);
     expect(tabs(h, "place-subtabs")).toEqual(["Groups", "Alerts"]);
     expect(selected(h)).toEqual(["Chat", "Groups"]);
   });
@@ -234,6 +242,14 @@ describe("Wallet", () => {
 });
 
 describe("Node", () => {
+  it("separates the network dashboard from Agent and waits for a fresh status", () => {
+    const dash = html("node/dashboard", { node: "validating", nodeStatusAt: null });
+    expect(dash).toContain('aria-label="Network dashboard"');
+    expect(dash).toContain("Waiting for local height");
+    expect(dash).not.toContain("validator active");
+    expect(tabs(dash, "place-tabs")).toEqual([]);
+    expect(html("agent/chat")).not.toContain("Registered validators");
+  });
   it("shows Status, Machines, Storage, Wallet with Status selected on the old node route; Services, Rewards, Advanced in high-control mode", () => {
     const h = html("node");
     expect(tabs(h, "place-tabs")).toEqual(["Status", "Machines", "Storage", "Wallet"]);
@@ -307,7 +323,36 @@ describe("Sidebar", () => {
   const side = (route: string, patch: Partial<AppState> = {}) => renderToStaticMarkup(<Sidebar store={store} s={at(route, patch)} />);
   const items = (markup: string) => [...markup.matchAll(/<a[^>]*href="#\/([^"]*)"[^>]*>.*?<span[^>]*>([^<]*)<\/span>/g)].map((m) => [m[1], m[2]]);
 
-  it("lists the four places then the Settings gear, and nothing else", () => {
+  it("opens with Dashboard, My home, Groups first, then the three shortcuts before Settings", () => {
+    expect(items(side("dashboard"))).toEqual([
+      ["node/dashboard", "Dashboard"],
+      ["settings/home", "My home"],
+      ["groups/chat", "Groups"],
+      ["agent/chat", "Agent"],
+      ["node/status", "Node"],
+      ["marketplace/models", "Marketplace"],
+      ["groups/grove", "The Grove"],
+      ["groups/train", "Train together"],
+      ["node/machines", "Machines"],
+      ["settings/connections", "Connections"],
+      ["settings", "Settings"],
+    ]);
+  });
+
+  it("names the brand once and keeps node status readable when collapsed", () => {
+    const root = document.createElement("div");
+    root.innerHTML = side("groups/chat");
+    expect(root.querySelector(".orchard-logo img")?.getAttribute("alt")).toBe("");
+    expect(root.querySelector(".orchard-logo")?.textContent).toBe("Citrate Core");
+    root.innerHTML = side("groups/chat", { sidebarCollapsed: true, node: "off" });
+    expect(root.querySelector(".orchard-logo img")?.getAttribute("alt")).toBe("Citrate Core");
+    expect(root.querySelector('[title="node off"] .sr-only')?.textContent).toBe("node off");
+  });
+
+  it("lists the four places then the Settings gear, and nothing else", ({ onTestFinished }) => {
+    const original = flags.flag;
+    const spy = vi.spyOn(flags, "flag").mockImplementation(id => id === "ORCHARD_UI" ? false : original(id));
+    onTestFinished(() => { spy.mockRestore(); });
     expect(items(side("dashboard"))).toEqual([
       ["agent/chat", "Agent"],
       ["groups/chat", "Groups"],

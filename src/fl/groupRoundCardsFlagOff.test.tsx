@@ -35,6 +35,7 @@ import { renderToStaticMarkup } from "react-dom/server";
 import { WagmiProvider } from "wagmi";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { wagmiConfig } from "../wagmi";
+import * as flags from "../shell/flags";
 import { PlaceView } from "../shell/PlaceView";
 import { store } from "../shell/store";
 import { freshState } from "../shell/state";
@@ -59,8 +60,14 @@ const chat = () => {
 };
 
 describe("FL round cards flag OFF: behaviour is unchanged", () => {
-  beforeEach(() => vi.stubEnv("VITE_FL_ROUND_CARDS", ""));
+  beforeEach(() => {
+    // Preserve the pre-Orchard baseline byte for byte. Only the layout flag changes.
+    const original = flags.flag;
+    vi.spyOn(flags, "flag").mockImplementation(id => id === "ORCHARD_UI" ? false : original(id));
+    vi.stubEnv("VITE_FL_ROUND_CARDS", "");
+  });
   afterEach(() => {
+    vi.restoreAllMocks();
     vi.unstubAllEnvs();
     groupsSlice.set({ groups: [], selectedId: null });
   });

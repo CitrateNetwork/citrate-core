@@ -12,6 +12,7 @@
 // withdrawals, eval gate decisions, the loaded adapter), with filters and CSV export. Nothing here
 // signs.
 // =====================================================================
+import { OrchardRail } from "../components/OrchardRail";
 import { useEffect, useState } from "react";
 import type { FlOverview, FlRoundsDomain } from "../bridge/domains";
 import { CeremonySheet } from "./CeremonySheet";
@@ -225,7 +226,7 @@ export function PayoutsView(p: PayoutsViewProps) {
                 ))
               ))}
           </section>
-          <aside className="fl-rail" aria-label="Balance">
+          <OrchardRail as="aside" label="Balance" edge="right" className="fl-rail" aria-label="Balance">
             <Card raised>
               <Eyebrow>Claimed, ready to withdraw</Eyebrow>
               <span className="mono" style={{ fontSize: 15 }}>
@@ -243,7 +244,7 @@ export function PayoutsView(p: PayoutsViewProps) {
                 Payouts land in your WorkMarket pull balance, then you withdraw to this wallet.
               </span>
             </Card>
-          </aside>
+          </OrchardRail>
         </div>
       ) : (
         <section className="fl-main" aria-label="History">

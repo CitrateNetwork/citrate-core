@@ -19,6 +19,7 @@
 // store.setState. onJNew / onJEdit / onJPin are inline handlers in the
 // design's view derivation, reproduced here 1:1 against existing state.
 // =====================================================================
+import { OrchardRail } from "../components/OrchardRail";
 import { useCallback, useRef, useState } from "react";
 import { LoaderMark } from "../components/LoaderMark";
 import { SurfaceProps } from "./shared";
@@ -366,8 +367,8 @@ export function Journal({ store, s }: SurfaceProps) {
   return (
     <div className="journal-grid" style={{ padding: "20px 26px 24px", minHeight: "100%", boxSizing: "border-box" }}>
       {/* pages list */}
-      <div style={{ display: "flex", flexDirection: "column", gap: 14, minHeight: 0 }}>
-        <div style={{ display: "flex", alignItems: "center", gap: 10 }}>
+      <OrchardRail as="div" label="Pages" edge="left" style={{ display: "flex", flexDirection: "column", gap: 14, minHeight: 0 }}>
+        <div className="journal-page-tools" style={{ display: "flex", alignItems: "center", gap: 10 }}>
           <span style={{ fontFamily: "var(--font-display)", fontWeight: 420, fontSize: 24, flex: 1 }}>Journal</span>
           <button data-testid="j-today" className="btn btn-ghost btn-sm" onClick={onJToday} title="Open today's entry (one per day)">
             Today
@@ -418,7 +419,7 @@ export function Journal({ store, s }: SurfaceProps) {
         <p style={{ fontSize: 11, lineHeight: 1.55, color: "var(--tx-3)", margin: 0, borderTop: "1px solid var(--line-1)", paddingTop: 12 }}>
           Local and off-chain — stored locally on this device (browser localStorage). Agents and the harness write here only with your approval. A copy leaves this device only when you make an encrypted export with your own passphrase. Encrypted data-dir persistence and PIN-daemon snapshots are not wired yet.
         </p>
-      </div>
+      </OrchardRail>
 
       {/* editor / viewer */}
       <div className="surface" style={{ display: "flex", flexDirection: "column", minHeight: 420 }}>
@@ -567,7 +568,7 @@ export function Journal({ store, s }: SurfaceProps) {
       </div>
 
       {/* capture & chat rail */}
-      <div className="surface journal-capture" style={{ display: "flex", flexDirection: "column", minHeight: 420 }}>
+      <OrchardRail as="div" label="Capture and chat" edge="right" className="surface journal-capture" style={{ display: "flex", flexDirection: "column", minHeight: 420 }}>
         <div style={{ display: "flex", alignItems: "center", gap: 10, padding: "12px 16px", borderBottom: "1px solid var(--line-1)" }}>
           <span style={{ fontSize: 13.5, fontWeight: 500, flex: 1 }}>Capture &amp; chat</span>
           <span className="mono" style={{ fontSize: 9.5, letterSpacing: ".1em", textTransform: "uppercase", color: jMicHintColor }}>
@@ -644,7 +645,7 @@ export function Journal({ store, s }: SurfaceProps) {
               style={{ flex: 1, height: 36 }}
             />
           </div>
-          <div style={{ display: "flex", gap: 8 }}>
+          <div className="journal-capture-tools" style={{ display: "flex", gap: 8 }}>
             <button className="btn btn-primary btn-sm" onClick={onJChatSend} disabled={chatBusy} style={{ flex: 1 }}>
               Send to agent
             </button>
@@ -659,7 +660,7 @@ export function Journal({ store, s }: SurfaceProps) {
             dictation via your browser's speech engine · captures stay in your journal until you send them
           </span>
         </div>
-      </div>
+      </OrchardRail>
     </div>
   );
 }

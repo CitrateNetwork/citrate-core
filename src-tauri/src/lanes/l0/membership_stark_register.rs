@@ -17,9 +17,10 @@
 //! every 30 s for at most 40 tries (`POLL_MS` and `POLL_TRIES` in `src/identity/starkRegister.ts`,
 //! the one place the bound lives; one run stays inside identity's 120 status reads per member per
 //! hour), and the mint is offered only once identity reports `committed` with a current
-//! verification. The mint itself still rebuilds the member tree from the chain and finds
-//! the commitment there before it proves (`membership_stark::prove_for`), so this status is a
-//! signal to go on, never a substitute for the chain.
+//! verification. The mint proves from the path in this same answer (`leafIndex`, `root`,
+//! `siblings`, `pathIndex`; PROVE-066), and only after checking it against the registry on chain
+//! (`membership_stark::prove_for`, `citrate_membership_prover::path`), so identity's answer is a
+//! hint to go on, never a substitute for the chain.
 //!
 //! **What is sent: the commitment only.** The commitment is public (it is the leaf the registry
 //! publishes). The seed and the secret never leave the sealed store: the command reads the

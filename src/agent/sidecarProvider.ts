@@ -14,6 +14,9 @@ import type { WorkflowRunView } from "./learn";
 import type { HicShellAutoDecideView } from "./hic";
 import type { SessionSeedTurn } from "../bridge/lanes/l1";
 
+/** HERMES-TOOLS-066: the chip on a reply when a step of its turn did not run (see `step_notice`). */
+export const STEP_NOTICE_CHIP = "answer check · a step did not run, so nothing was changed";
+
 /** The session calls this provider needs (bridge.agentHarness in the app; a fake in tests). */
 export interface SidecarSessionApi {
   /** `persona` is passed only when the member chose one (HUP-S3.3). */
@@ -435,7 +438,8 @@ export function createSidecarProvider(
       callbacks.onActivity?.({ kind: "approval", callId, tool: pending.tool, state: "pending" });
       if (callbacks.onCommandApproval) {
         try {
-          allow = (await untilStopped(callbacks.onCommandApproval(pending), signal)) === true;
+          // 0.6.4: with the Hermes session id, so the card can offer "Allow for this session".
+          allow = (await untilStopped(callbacks.onCommandApproval(pending, id), signal)) === true;
         } catch (e) {
           if (e instanceof TurnStopped) stopOnce();
           allow = false;
@@ -690,6 +694,12 @@ export function createSidecarProvider(
               started.delete(call.id);
               persist(seq);
             }
+          } else if (type === "notice") {
+            // HERMES-TOOLS-066: the loop's note on a step (a call it could not read, or a claimed
+            // change no tool made); the turn goes on, so this is not a failure.
+            const step = Number(ev.step);
+            const text = String(ev.text ?? "");
+            if (text) callbacks.onActivity?.({ kind: "step_notice", step: Number.isFinite(step) ? step : planStep, text });
           } else if (type === "answer_check") {
             // #681: the sidecar's final-answer check corrected this answer; the final that follows
             // replaces what was streamed, so the uncorrected text never stays on screen.

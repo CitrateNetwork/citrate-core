@@ -1,0 +1,102 @@
+/* Orchard isolates its layout from the surrounding register and respects Core theme tokens. */
+.oh-root {
+  flex: 1 1 auto; min-width: 0; min-height: 0; width: 100%; height: 100%;
+  overflow: auto; scrollbar-width: thin; color: var(--tx-1); background: var(--srf-0);
+  font: 14px/1.5 var(--font-sans); container-type: inline-size;
+  --oh-space: clamp(17px, 2.5cqw, 30px);
+}
+.oh-root *, .oh-root { box-sizing: border-box; }
+.oh-wrap { width: min(100%, 1140px); margin-inline: auto; padding: clamp(18px, 3.5cqw, 42px); overflow-wrap: anywhere; }
+.oh-root :is(h1,h2,h3,p) { margin: 0; }
+.oh-root :is(h1,h2,h3) { font-family: var(--font-display); letter-spacing: -.035em; font-weight: 600; line-height: 1.16; }
+.oh-root h1 { font-size: clamp(25px, 3.5cqw, 40px); min-width: 0; flex: 1 1 160px; }
+.oh-root h2 { font-size: clamp(19px, 2.2cqw, 23px); }
+.oh-root h3 { margin: 23px 0 12px; font-size: 17px; }
+.oh-root p { color: var(--tx-2); line-height: 1.6; }
+.oh-root :is(small,time) { font-size: 12px; color: var(--tx-2); display: block; }
+.oh-root p.oh-body { white-space: pre-wrap; font-size: 15px; color: var(--tx-1); }
+.oh-root :is(button,input,textarea) { font: inherit; }
+.oh-root :is(button,summary,input,textarea):focus-visible,.oh-file:focus-within { outline: 3px solid var(--accent-deep); outline-offset: 3px; }
+.oh-root .oh-button,.oh-root .oh-file {
+  display: inline-flex; align-items: center; width: fit-content; justify-content: center;
+  border: 1px solid var(--line-1); background: var(--srf-2); cursor: pointer;
+  color: var(--tx-1); border-radius: 11px; font-size: 13px; padding: 9px 15px;
+  font-weight: 550; min-height: 38px; line-height: 1.3; margin: 0;
+}
+.oh-root .oh-button.solid { color: #173a2e; background: #cef583; border-color: #bbdf72; }
+.oh-root .oh-button.text,.oh-root .oh-button.remove { background: transparent; border: 0; padding: 5px 0; color: var(--accent-text); }
+.oh-root .oh-button.remove,.oh-root [role=alert] { color: var(--danger); }
+.oh-root :is(.oh-button,.oh-file,.oh-link):hover:not(:disabled),.oh-root .oh-button[aria-pressed=true] { border-color: var(--accent-deep); background: var(--accent-wash); color: var(--tx-1); }
+.oh-root .oh-button.text:hover,.oh-root .oh-button.remove:hover { text-decoration: underline; }
+.oh-root .oh-button:disabled { cursor: default; opacity: .54; }
+.oh-heading,.oh-controls,.oh-sort,.oh-person,.oh-link { display: flex; align-items: center; gap: 12px; flex-wrap: wrap; }
+.oh-heading,.oh-link { justify-content: space-between; }
+.oh-controls,.oh-sort { gap: 9px; }
+.oh-pagehead { margin-bottom: 16px; }
+.oh-kicker { display: flex; align-items: center; gap: 9px; color: var(--tx-2); font-size: 11px; text-transform: uppercase; letter-spacing: .09em; font-weight: 600; }
+.oh-banner { aspect-ratio: 5.5; min-height: 120px; max-height: 222px; border-radius: 22px; overflow: hidden; background: var(--accent-wash); }
+.oh-banner img,.oh-covers img { display: block; width: 100%; height: 100%; object-fit: cover; }
+.oh-profile { padding: 16px 8px 0; gap: 17px; }
+.oh-portrait,.oh-monogram { display: grid; place-items: center; flex: none; overflow: hidden; border-radius: 50%; }
+.oh-portrait { margin-top: -54px; width: 98px; height: 98px; border: 5px solid var(--srf-0); background: #ddecbb; color: #1c4734; font: 600 30px var(--font-display); }
+.oh-intro { margin: 12px 8px 25px; }
+.oh-intro p { max-width: 68ch; }
+.oh-intro small { margin-top: 6px; }
+.oh-title { margin: 8px 0 24px; }
+.oh-columns,.oh-editor { display: grid; grid-template-columns: minmax(0,1.35fr) minmax(0,1fr); gap: 20px; align-items: start; }
+.oh-stack { display: grid; gap: 16px; min-width: 0; }
+.oh-card { min-width: 0; background: var(--srf-1); border: 1px solid var(--line-1); border-radius: 20px; padding: var(--oh-space); }
+.oh-card > p:not(:empty),.oh-card > .oh-controls,.oh-card > .oh-button.text,.oh-card > [role=status]:not(:empty) { margin-top: 12px; }
+.oh-card > [role=status] { font-size: 13px; color: var(--tx-2); }
+.oh-card .oh-chip { padding: 5px 11px; border-radius: 22px; background: var(--ok-bg); color: var(--ok); font-size: 12px; font-weight: 550; }
+.oh-root .oh-help { padding-top: 14px; border-top: 1px solid var(--line-1); font-size: 13px; }
+.oh-person,.oh-link,.oh-public article,.oh-link-editor { width: 100%; margin-top: 14px; padding-top: 14px; border-top: 1px solid var(--line-1); }
+.oh-root .oh-link { border: 1px solid var(--line-1); border-radius: 12px; padding: 12px 15px; color: inherit; background: var(--srf-2); text-align: left; }
+.oh-root button.oh-link { cursor: pointer; flex-wrap: nowrap; }
+.oh-root .oh-link span:first-child,.oh-grow { min-width: 0; flex: 1 1 110px; }
+.oh-person small,.oh-link small { margin-top: 2px; }
+.oh-monogram { width: 38px; height: 38px; font-weight: 600; font-size: 13px; background: var(--srf-inset); }
+.oh-sort { gap: 6px; }
+.oh-sort .oh-button:not(.remove) { min-width: 32px; min-height: 32px; padding: 6px; }
+.oh-root label { display: block; font-size: 13px; font-weight: 550; margin-top: 16px; }
+.oh-root :is(textarea,input:not([type=checkbox],[type=file])) {
+  display: block; width: 100%; border-radius: 12px; padding: 12px 14px;
+  color: var(--tx-1); background: var(--srf-2); border: 1px solid var(--line-2);
+  font-size: 14px; line-height: 1.5; font-weight: 400; margin: 7px 0 12px;
+}
+.oh-root textarea { resize: vertical; }
+.oh-card > textarea { margin-top: 17px; }
+.oh-file { position: relative; overflow: hidden; }
+.oh-file input { position: absolute; inset: 0; opacity: 0; width: 100%; cursor: pointer; }
+.oh-media,.oh-attachment img { width: 100%; display: block; margin-top: 14px; border-radius: 14px; max-height: 450px; object-fit: contain; background: var(--srf-inset); }
+.oh-attachment { margin-bottom: 15px; }
+.oh-link-editor .oh-sort { justify-content: flex-end; }
+.oh-link-editor + .oh-button { margin-top: 16px; }
+.oh-editor > .oh-controls { grid-column: 1/-1; justify-content: flex-end; }
+.oh-covers { display: grid; grid-template-columns: repeat(3,minmax(0,1fr)); gap: 8px; margin-bottom: 16px; }
+.oh-covers button { padding: 0; border-radius: 10px; overflow: hidden; border: 3px solid transparent; background: transparent; cursor: pointer; height: 68px; }
+.oh-covers button[aria-pressed=true] { border-color: var(--accent-deep); }
+.oh-review { max-width: 710px; margin-inline: auto; }
+.oh-review .oh-check { display: flex; align-items: flex-start; gap: 13px; font-size: 14px; padding: 14px; background: var(--srf-inset); border-radius: 12px; cursor: pointer; }
+.oh-check input { margin: 2px; width: 17px; height: 17px; accent-color: var(--accent-deep); flex: none; }
+.oh-thumbnail { display: block; max-width: 140px; max-height: 100px; margin-top: 9px; border-radius: 10px; }
+.oh-public { border-top: 6px solid var(--accent-deep); }
+.oh-root .oh-notice { margin: 0 0 15px; padding: 11px 15px; background: var(--srf-inset); border-radius: 12px; font-size: 13px; }
+@container(max-width: 805px) {
+  .oh-columns,.oh-editor { grid-template-columns: minmax(0,1fr); gap: 16px; }
+  .oh-profile .oh-controls { flex-basis: 100%; }
+  .oh-profile,.oh-intro { padding-inline: 0; margin-inline: 0; }
+}
+@container(max-width: 460px) {
+  .oh-wrap { padding: 15px; }
+  .oh-kicker { font-size: 10px; gap: 5px; }
+  .oh-root .oh-button,.oh-root .oh-file { padding: 8px 11px; font-size: 12px; }
+  .oh-banner { min-height: 105px; }
+  .oh-portrait { margin-top: -39px; width: 70px; height: 70px; border-width: 4px; font-size: 23px; }
+  .oh-portrait img { width: 62px; height: 62px; }
+  .oh-heading { gap: 8px; }
+  .oh-profile { gap: 14px; }
+  .oh-card { padding: 16px; }
+  .oh-root .oh-button.text,.oh-root .oh-button.remove { padding-inline: 0; }
+  .oh-person .oh-sort { width: 100%; }
+}

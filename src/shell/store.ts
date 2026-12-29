@@ -8,9 +8,12 @@
 // the prototype's setState-with-updater semantics exactly. A React reducer
 // would fight the timer/resolver flow; this is the honest 1:1.
 // =====================================================================
+import { nodeReplyLost } from "../bridge/nodeReply";
+import { groupActivitySessionEpoch } from "../surfaces/groups/groupActivity";
 import { type ThreadParent } from "./slices/chatHistory";
 import * as l4ChatHistory from "./actions/l4/chatHistory";
 import * as l3Auth from "./actions/l3/auth";
+import { resetMemberTokenSession } from "../identity/memberTokenAuto";
 import * as l1Turn from "./actions/l1/turn";
 import { chooseAcpProvider } from "./actions/l1/acpChat";
 import { flag } from "./flags";
@@ -42,14 +45,18 @@ import { applyFirstLaunchTerminal } from "./terminalFirstLaunch";
 import { NET_STAMP_FIELD, type NetRead } from "./netScope";
 import type { CeremonyView } from "../bridge/types";
 import { SignedTxExpired } from "../bridge/types";
-import { NO_MEMBER_ACCOUNT, approvePqCall, callStatusLine, callSummary, reviewView, cancelPqCall, defaultPqCallIo, loadPqCallAccount, pqCallStatus, pqRouteOf, preparePqCall, saltFromWei, saltText, toPqCallError, unconfirmedLine, type CallOrigin, type PqCallAccount, type PqCallIo, type PqCallReady } from "../wallet/pqCall";
-import { PQ_HOLD_LONGEST_MS, holdHere, holdInScope } from "../wallet/pqHold";
+import { activateNodeEnrollment, type NodeEnrollment } from "./nodeEnroll";
+import { NO_MEMBER_ACCOUNT, approvePqCall, callStatusLine, callSummary, reviewView, cancelPqCall, defaultPqCallIo, loadPqCallAccount, pqCallStatus, pqRouteOf, preparePqCall, saltFromWei, saltText, toPqCallError, unconfirmedLine, type CallOrigin, type PqCallAccount, type PqCallIo, type PqCallReady, type PqUnresolved } from "../wallet/pqCall";
+import { notifyWalletRefreshed } from "../wallet/walletRefreshed";
+import { nodeGrantNetwork } from "../wallet/nodeGrant";
+import { nodeBondStakeSalt, readNodeBondStake } from "../wallet/nodeBondStake";
+import { PQ_HOLD_LONGEST_MS, holdHere, holdInScope, type PqSettled } from "../wallet/pqHold";
 import { recordUiError } from "./errorRing";
 import { agentEffectKey, broadcastFailure } from "./broadcastOutcome";
 import { neverHeldMembership, newClaimSession, walletLinked } from "./actions/l3/membership";
 export { broadcastFailure };
 import { NODE_LOG_TEMPLATES } from "../data/seed";
-import { createDemoProvider, createSidecarDownProvider, createLocalStoppedProvider, ASK_FIRST_NO_LOCAL_LABEL, LOCAL_ONLY_LABEL, ChatProvider, ToolCall, ToolCallMeta, AGENT_TOOLS, TurnStopped } from "../agent/harness";
+import { createDemoProvider, createSidecarDownProvider, createLocalStoppedProvider, ASK_FIRST_NO_LOCAL_LABEL, LOCAL_ONLY_LABEL, ChatProvider, ToolCall, ToolCallMeta, AGENT_TOOLS, TurnStopped, agentStake } from "../agent/harness";
 import { createSidecarProvider, localSessionStore } from "../agent/sidecarProvider";
 import { annotatedAgentTools } from "../agent/toolAnnotations";
 import { type EverydayInvoke } from "../agent/everydayTools";
@@ -85,13 +92,15 @@ import { canOfferActivation, createChainReads, isValidatorActive, readStakeSalt,
 import { grantExplanation } from "../data/grantCopy";
 import { activateValidatorLabel, activationGate, principalSalt } from "../onboarding/activateValidator";
 import { syncTerminalAccess, type TerminalAccessIo } from "../agent/terminalAccess";
-import { STALL_MS, SyncTracker } from "./syncProgress";
+import { LOCAL_FRESH_MS, STALL_MS, SyncTracker } from "./syncProgress";
 import { layoutGraph } from "./memGraph";
 import { buildPeopleDirectory } from "../surfaces/peopleDirectory";
 import { buildRoleNavigator } from "../surfaces/groupsNavigator";
 import { parseClaimLink } from "../onboarding/claimLink";
 import { isInviteLink } from "../surfaces/inviteLink";
 import { isAccessLink } from "../onboarding/accessLink";
+import { CHECKOUT_CLOSED_TEXT, checkoutClosed } from "../onboarding/checkoutOpen";
+import { readHeldNodeBond, settlesOnNodeBond } from "../onboarding/nodeBondSettle";
 import { groupsSlice } from "./slices/groups";
 import { runHermesSelfCheck, setupNotice } from "./slices/hermesSetup";
 import type { TokenMeter } from "../daemons/tokenMeter";
@@ -406,21 +415,31 @@ export function routeAskOptions(inferenceState: string | undefined, route: ChatR
 }
 
 /**
- * CORE item 4 — fold the REAL indexed tx history (`real`, from CitrateScan) into
- * the current activity list (`current`, which may hold OPTIMISTIC just-sent rows
- * from `addActivity`), DEDUPED by hash. The real indexed list is authoritative:
- * any optimistic/local row whose hash now appears in `real` is dropped so a
- * settled tx renders exactly once. Optimistic rows NOT yet indexed are kept, in
- * front, so a just-sent tx stays visible until the indexer catches up. Rows are
- * capped at 24 (the prototype cap). This is idempotent when `real === current`
- * (the sim path echoes state.activity), so re-merging never duplicates.
+ * Retain local activity until CitrateScan indexes the transaction. A confirmed member
+ * operation has its own result. The outer bundle can succeed while a call reverts,
+ * and several distinct calls may share its transaction hash.
  */
 export function mergeActivity(real: Activity[], current: Activity[]): Activity[] {
-  const realHashes = new Set(real.map((a) => a.hash));
-  // Optimistic/local rows the indexer hasn't returned yet (dedupe by hash) — but
-  // never re-add a row that IS in the real list (that would double it).
-  const pendingLocal = current.filter((a) => !realHashes.has(a.hash));
-  return pendingLocal.concat(real).slice(0, 24);
+  const bundles = new Set(current.filter((a) => a.userOpHash && a.status != null).map((a) => a.hash.toLowerCase()));
+  const indexed = real.filter((a) => !bundles.has(a.hash.toLowerCase()));
+  const realHashes = new Set(indexed.map((a) => a.hash.toLowerCase()));
+  const local = current.filter((a) => !realHashes.has(a.hash.toLowerCase()));
+  // Only a pending local send stays pinned. A page of settled calls must
+  // leave room for newer transfers, even when every bundle is indexed.
+  const pending = local.filter((a) => a.status == null);
+  const history = local.filter((a) => a.status != null).concat(indexed);
+  // Keep the member's send time and result, but rank the call at least as
+  // high as its mined bundle. Otherwise a second refresh could bring back
+  // a successful outer transaction in place of a reverted member call.
+  const mined = new Map(real.map((a) => [a.hash.toLowerCase(), a.ts]));
+  const rank = (a: Activity) => Math.max(a.ts, mined.get(a.hash.toLowerCase()) ?? 0);
+  history.sort((a, b) => rank(b) - rank(a));
+  return pending.concat(history).slice(0, 24);
+}
+
+/** A nonce check or a refusal may later acquire a receipt. Report each transition once. */
+function settlementKey(d: PqSettled): string {
+  return d.outcome === "included" || d.outcome === "reverted" ? d.userOpHash : d.outcome + ":" + d.userOpHash;
 }
 
 /** HUP-S0.6 — the pure per-tick state change (exported for tests). Outside the sim it only
@@ -665,22 +684,61 @@ export class Store {
   private nodeOutageNotified = false;
   private modelTimer: ReturnType<typeof setInterval> | null = null;
   private serveRouteTimer: ReturnType<typeof setInterval> | null = null;
-  private nodeStarting = false;
+  private nodeStarting: Promise<void> | null = null;
+  private nodeStopping: Promise<string | null> | null = null;
+  private nodeArming = false;
+  private nodeFollowing = false;
+  // Session only. stop_inner takes the supervisor BEFORE shutdown, so even a fresh
+  // "stopped" poll cannot prove that a timed-out operation has finished.
+  private nodeReplyMissing: "start" | "arm" | "follow" | null = null;
+  private stopFailed = false;
+
+  #nodeTransitionBusy(): boolean {
+    return !!this.nodeStarting || !!this.nodeStopping || this.nodeArming || this.nodeFollowing ||
+      !!this.nodeReplyMissing || this.stopFailed;
+  }
+
+  /** Serialize every arm path, including the 2 s poll and enrollment. */
+  async #armNodeOnce(): Promise<boolean> {
+    if (this.#nodeTransitionBusy() || this.state.nodeIntent !== "run") return false;
+    this.nodeArming = true;
+    try {
+      const armed = await bridge.node.armMining();
+      return armed && this.state.nodeIntent === "run" && !this.nodeStopping && !this.nodeFollowing;
+    } catch (error) {
+      if (nodeReplyLost(error)) {
+        this.nodeReplyMissing ??= "arm";
+        this.toast("Block production is unconfirmed. Check Node status and reopen Core before retrying.");
+      }
+      return false;
+    } finally {
+      this.nodeArming = false;
+    }
+  }
   // In-flight guards — a slow daemon/RPC call must not let the 2s pollers or a re-mounted surface
   // stack concurrent calls that queue behind a blocked one (a pinwheel amplifier). Each async loop
   // skips its tick while the previous is still running.
-  private peopleRefreshing = false;
+  private peopleRefreshing: { session: number; queued: boolean } | null = null;
   private nodeRefreshing = false;
   private modelRefreshing = false;
   /** A model_download call is in flight (the backend may not have created its `.part` yet). */
   private modelDownloadInFlight = false;
   /** Bumped by every startModelDownload, so a superseded call's outcome is ignored. */
   private modelGen = 0;
-  /** Sync-stall detection: the highest height we've seen advance, and when it last froze (0 = not
-   *  frozen). A frozen height while still behind the tip, with peers connected, means the node's
-   *  import pipeline has stalled — surfaced as the honest "stalled" state instead of a stuck "syncing". */
+  /** A restart needs continuous evidence of the same positive height with live peers.
+   * A process reopening its database can temporarily lose RPC or resume at a lower tip. */
   private nodeStallLastHeight = -1;
   private nodeStallSince = 0;
+  private nodeStallReadAt: number | null = null;
+  private nodeStallConfirmedAt: number | null = null;
+
+  #resetStallWindow(): void {
+    this.nodeStallLastHeight = -1;
+    this.nodeStallSince = 0;
+    this.nodeStallReadAt = null;
+    this.nodeStallConfirmedAt = null;
+  }
+
   /** Bounded auto-recovery budget for a stalled sync. Only reset on reaching FULL sync, so we can't
    *  restart-loop forever against a chain-side wedge that advances only a few blocks per restart. */
   private nodeStallCycles = 0;
@@ -942,6 +1000,13 @@ export class Store {
     const patch = typeof u === "function" ? u(this.state) : u;
     // HUP-S0.6: an empty patch changes nothing — don't re-render the whole app for it.
     if (!patch || Object.keys(patch).length === 0) return;
+    // A different member must never observe a pending approval or a completed step from
+    // the previous session. This also covers session expiry and wallet/network switches.
+    if (patch.signedIn !== undefined && patch.signedIn !== this.state.signedIn ||
+        patch.authSub !== undefined && patch.authSub !== this.state.authSub ||
+        patch.pqAddr !== undefined && patch.pqAddr !== this.state.pqAddr ||
+        patch.custodyAddr !== undefined && patch.custodyAddr !== this.state.custodyAddr ||
+        patch.netKey !== undefined && patch.netKey !== this.state.netKey) resetMemberTokenSession();
     const prevStage = this.state.stage;
     this.state = { ...this.state, ...patch };
     this.snap = this.state;
@@ -1672,8 +1737,19 @@ export class Store {
 
   /** Lock the custody vault, then refresh lock state. */
   async custodyLock(): Promise<void> {
-    await bridge.custody.lock();
-    await this.refreshCustody();
+    if (this.nodeFollowing) return;
+    this.nodeFollowing = true;
+    try {
+      await bridge.custody.lock();
+      this.validatorArmed = false;
+      this.toast("Vault locked. The node received the request to follow.");
+    } catch (error) {
+      if (nodeReplyLost(error)) this.nodeReplyMissing ??= "follow";
+      this.toast("Could not confirm the vault lock and node follow request. Check both statuses before retrying.");
+    } finally {
+      await this.refreshCustody();
+      this.nodeFollowing = false;
+    }
   }
 
   // ---------- CORE-A3 auth (real OIDC in Tauri; sim persona in web-dev) ----
@@ -1892,6 +1968,16 @@ export class Store {
       // K3: when this answer was read. It is committed with the values below, so a poll that stalls
       // on a later read (grant status, registry, logs) leaves Node › Status's freshness to age.
       const statusReadAt = Date.now();
+      const sampleAt = performance.now();
+      // Invalidate the old stall before any slow account, validator or log read.
+      // While those reads are pending the view can still show the previous height.
+      const observing = st.state === "running" && st.syncPct < 100 && st.height > 0
+        && st.peersRead !== false && st.peers > 0;
+      const previous = this.nodeStallReadAt;
+      if (!observing || previous == null || sampleAt < previous || sampleAt - previous > LOCAL_FRESH_MS
+          || st.height !== this.nodeStallLastHeight || this.state.miningArmed !== (st.miningArmed === true)) {
+        this.#resetStallWindow();
+      }
       // 40204 reroll: the node's start deleted another genesis's chain data. Say so once.
       if (st.notice && !this.nodeChainResetNotified) {
         this.nodeChainResetNotified = true;
@@ -1990,21 +2076,17 @@ export class Store {
       // `arm_mining_if_synced` re-checks the tip and no-ops without a coinbase or
       // when behind, so this is safe to attempt on the poll; it stops once armed.
       if (!this.validatorArmed && bonded > 0 && (st.state === "running" || st.state === "starting")) {
-        void bridge.node
-          .armMining()
-          .then((armed) => {
-            if (armed) {
-              this.validatorArmed = true;
-              this.toast("Block production re-armed for your validator key.");
-            }
-          })
-          .catch(() => {
-            /* honest no-op: surfaced by the node vitals, never a fabricated arm */
-          });
+        void this.#armNodeOnce().then((armed) => {
+          if (armed) {
+            this.validatorArmed = true;
+            this.toast("Block production re-armed for your validator key.");
+          }
+        });
       }
       const patch: Partial<AppState> = {
         height: st.height,
         peers: st.peers,
+        peersRead: st.peersRead ?? (st.peers > 0),
         syncPct: st.syncPct,
         bondedStake: bonded,
         bondedStakeRead: stakeRead,
@@ -2027,19 +2109,22 @@ export class Store {
       // Detection lives here (we own the per-tick height); recovery is in the 30s watchdog. Peers==0
       // is a connectivity problem, not a stall — left as syncing.
       let nextNode = mapNodeState(st.state, st.syncPct, validatorActivation);
-      if (nextNode === "syncing") {
-        if (st.height > this.nodeStallLastHeight) {
-          this.nodeStallLastHeight = st.height; // advanced — reset the freeze window
+      if (observing && nextNode === "syncing" && performance.now() - sampleAt <= LOCAL_FRESH_MS) {
+        if (this.nodeStallReadAt == null) {
+          this.nodeStallLastHeight = st.height;
           this.nodeStallSince = 0;
-        } else if (st.peers > 0) {
-          // Monotonic clock: a wall-clock step back must not hold off (or fake) a stall.
-          if (this.nodeStallSince === 0) this.nodeStallSince = performance.now() || 1;
-          else if (performance.now() - this.nodeStallSince >= STALL_MS) nextNode = "stalled"; // contract §1, shared with the sync line
+        } else if (this.nodeStallSince === 0) {
+          this.nodeStallSince = sampleAt || 1;
+        } else if (sampleAt - this.nodeStallSince >= STALL_MS) {
+          nextNode = "stalled";
+          this.nodeStallConfirmedAt = sampleAt;
         }
-      } else if (nextNode === "synced" || nextNode === "validating") {
-        // Fully caught up — clear the entire stall budget (a fresh session on any later dip).
-        this.nodeStallLastHeight = -1;
-        this.nodeStallSince = 0;
+        this.nodeStallReadAt = sampleAt;
+      } else {
+        this.#resetStallWindow();
+      }
+      if (nextNode === "synced" || nextNode === "validating") {
+        // A broken observation window never replenishes the bounded recovery budget.
         this.nodeStallCycles = 0;
         this.nodeStalledNotified = false;
       }
@@ -2052,13 +2137,18 @@ export class Store {
       // The mining gate holds or disarms production (node.rs). A producer the backend disarmed
       // is no longer armed here either, so the re-arm path above retries it (still gated).
       patch.miningHold = st.miningHold ?? null;
+      // The native status omits miningArmed when false. A stopped node has no live mode.
+      patch.miningArmed = st.state === "running" || st.state === "starting" ? st.miningArmed === true : null;
       // CORE-N4: the node's own syncState and its peers' announced heights (feature-detected).
       patch.nodeSyncState = st.syncState ?? null;
       patch.peerTips = st.peerTips ?? null;
       // 0.5.2 RC52 — sync progress and an honest ETA: this node's height (local eth_blockNumber, only
       // while running) against the public head (eth_blockNumber on the profile RPC, throttled).
-      patch.syncProgress = this.syncTracker.fold(st.state === "running" ? st.height : null, () => this.chainReads.publicHead(), st.peers);
+      patch.syncProgress = this.syncTracker.fold(st.state === "running" ? st.height : null, () => this.chainReads.publicHead(), patch.peersRead ? st.peers : undefined);
       if (this.validatorArmed && !st.miningArmed && st.miningHold) this.validatorArmed = false;
+      // L0-WP36: on TOK1B, read producer enrollment (throttled), arm an enrolled node, and offer
+      // the next registry approval once per step. Never blocks the poll.
+      if (st.state === "running") void this.nodeEnroll.tick();
       if (st.blocked && st.state === "stopped") nextNode = "error";
       if (!this.nodeStarting) patch.node = nextNode;
       // Q-A.2/Q-B.2 — fold the REAL streamed node log tail. Best-effort: a failed
@@ -2084,7 +2174,8 @@ export class Store {
       // wallet review; the human still approves the MemberBond.activate ceremony once.
       this.maybeAutoBond();
     } catch {
-      /* honest no-op: a failed poll keeps the last real values, never a sim number */
+      // Retain the last displayed values, but never restart on a failed observation.
+      this.#resetStallWindow();
     } finally {
       this.nodeRefreshing = false;
     }
@@ -2124,7 +2215,7 @@ export class Store {
     // explicit choice on the S7 step, after it explains what the transaction does; the review it
     // opens is still the Signature Ceremony (Rule 3: no auto-approve, never silent).
     if (!this.validatorArmed && (s.node === "synced" || s.node === "validating")) {
-      void bridge.node.armMining().then((armed) => {
+      void this.#armNodeOnce().then((armed) => {
         if (armed) this.validatorArmed = true;
       });
     }
@@ -2354,8 +2445,13 @@ export class Store {
    * back to the wallet key would only build a transaction the chain refuses.
    */
   private async sendRoute(): Promise<SendRoute> {
+    const net = this.state.netKey;
     const io = await this.pqIo();
     const acct = await loadPqCallAccount(io);
+    if (net !== this.state.netKey) throw new Error("The network changed. Check the selected network and try again.");
+    // This may be the first successful check on restart. Save the result before prepare
+    // consumes the receipt. Leave notification and the duplicate-send guard to Core.
+    for (const d of acct.settled ?? []) this.#restorePqActivity(d);
     return acct.available ? { kind: "pq", io, account: acct } : { kind: "eoa" };
   }
 
@@ -2394,7 +2490,11 @@ export class Store {
     } catch {
       return u.fromCore ? null : waiting;
     }
+    if (where.net !== this.state.netKey) return waiting;
     if (st.state === "included") {
+      this.#settlePqActivity(u.hash, st.transactionHash, st.success, {
+        sentAtSecs: Math.floor(u.sentAtMs / 1000), valueWei: u.valueWei, transfer: u.transfer ?? false,
+      });
       this.setState({ pqUnresolved: null });
       this.pqToldSettled.add(u.hash);
       void this.refreshWallet();
@@ -2407,17 +2507,84 @@ export class Store {
     // Core binds the new call to the dropped one's nonce (pq_call_prepare).
     if (st.state === "refused" && st.dropped) {
       this.setState({ pqUnresolved: null });
-      this.pqToldSettled.add(u.hash);
+      this.pqToldSettled.add("dropped:" + u.hash);
       return null;
     }
     if (u.fromCore) return null;
     return waiting;
   }
 
+  // L0-WP36 · TOK1B producer enrollment (src/shell/nodeEnroll.ts). An instance field, not a Store
+  // method (SEAM-STORE): the closures reach the Store's member-account path, and the module keeps
+  // the active instance for the onboarding "producer-enrollment" hook.
+  private readonly nodeEnroll: NodeEnrollment = activateNodeEnrollment({
+    pqIo: async () => {
+      if (BRIDGE_MODE !== "tauri") return null;
+      const route = await this.sendRoute();
+      return route.kind === "pq" ? route.io : null;
+    },
+    earlierBlocks: (io) => this.pqEarlierBlocks(io as PqCallIo),
+    prepare: (io, call) => preparePqCall(io as PqCallIo, call.to, call.valueWei, call.data),
+    openReview: (label, ready) => this.openPqReview("contract-call", label, ready as PqCallReady),
+    reviewOpen: () => this.state.walletReview !== null,
+    armed: () => this.validatorArmed,
+    arm: async () => {
+      // arm_mining_if_synced re-runs the backend gate (sync, peers, this enrollment).
+      const armed = await this.#armNodeOnce();
+      if (armed) {
+        this.validatorArmed = true;
+        this.toast("Block production enabled. Check Node status for recent blocks.");
+      }
+      return armed;
+    },
+    now: () => Date.now(),
+  });
+
   /** Open the wallet review for a prepared member-account call (HIC-1); nothing is signed. */
   private openPqReview(kind: WalletReview["kind"], label: string, ready: PqCallReady): void {
     this.openWalletReview(kind, label, reviewView(ready), callSummary(ready, label).join(" "));
     if (this.state.walletReview) this.setState({ walletReview: { ...this.state.walletReview, pq: ready } });
+  }
+
+  #restorePqActivity(d: PqSettled): void {
+    if (d.transactionHash && (d.outcome === "included" || d.outcome === "reverted")) {
+      this.#settlePqActivity(d.userOpHash, d.transactionHash, d.outcome === "included", d);
+    }
+  }
+
+  #pqReceipt(hash: string): Activity | undefined {
+    return this.state.activity.find((a) => a.userOpHash === hash && (a.status === 1 || a.status === 0));
+  }
+
+  /** Resolve the original operation row, including legacy records restored after a restart.
+   * The journal can supply the row when the app exited before it saved Activity. */
+  #settlePqActivity(op: string, tx: string, success: boolean, record?: Pick<PqSettled, "sentAtSecs" | "transfer" | "valueWei">): void {
+    if (![op, tx].every((h) => /^0x[0-9a-f]{64}$/i.test(h)) || op.toLowerCase() === tx.toLowerCase()) return;
+    const rows = this.state.activity;
+    const matches = (a: Activity) => (a.userOpHash ?? a.hash).toLowerCase() === op.toLowerCase();
+    const previous = rows.find(matches);
+    const original = previous ?? (record?.sentAtSecs ? {
+      id: "pq-" + op,
+      ts: record.sentAtSecs * 1000,
+      kind: record.transfer ? "Send SALT" : "Contract call",
+      amount: record.valueWei === "0" ? "no SALT moved" : "−" + saltText(record.valueWei) + " SALT",
+    } : null);
+    if (!original) return;
+    const row: Activity = {
+      ...original,
+      kind: original.kind.replace(/ · unconfirmed$/, ""),
+      amount: success ? original.amount : "no SALT moved",
+      userOpHash: op,
+      hash: tx,
+      status: success ? 1 : 0,
+    };
+    // Remove only the plain outer transaction and this operation's previous form.
+    const others = rows.filter((a) => !matches(a) && (a.userOpHash || a.hash.toLowerCase() !== tx.toLowerCase()));
+    const at = others.findIndex((a) => a.ts <= row.ts);
+    others.splice(at < 0 ? others.length : at, 0, row);
+    this.setState({ activity: others.slice(0, 24) });
+    // Best effort. Account refresh acknowledges the receipt only after this save attempt.
+    this.writePersisted();
   }
 
   /**
@@ -2426,21 +2593,27 @@ export class Store {
    * longer, its real outcome replaces the "not confirmed" notice, and the hold on new calls ends
    * only when the outcome is known. One hash has one follower.
    */
-  private async followPqCall(io: PqCallIo, label: string, hash: string, unconfirmed = false): Promise<void> {
+  private async followPqCall(io: PqCallIo, label: string, hash: string, unconfirmed = false, record?: PqUnresolved): Promise<void> {
     if (this.pqFollowing.has(hash)) return;
     this.pqFollowing.add(hash);
+    const net = this.state.netKey;
+    const resolved = () => this.state.netKey !== net || this.#pqReceipt(hash) !== undefined;
     try {
       const tries = unconfirmed ? this.pqUnconfirmedPollTries : this.pqPollTries;
       let toldRefused = false;
       for (let i = 0; i < tries; i++) {
         await new Promise((res) => setTimeout(res, this.pqPollMs));
+        if (resolved()) return;
         let st;
         try {
           st = await pqCallStatus(io, hash);
         } catch {
+          if (resolved()) return;
           continue;
         }
+        if (resolved()) return;
         if (st.state === "included") {
+          this.#settlePqActivity(hash, st.transactionHash, st.success, record);
           const line = callStatusLine(label, st, hash);
           if (this.state.pqUnresolved?.hash === hash) this.setState({ pqUnresolved: null });
           this.pqToldSettled.add(hash);
@@ -2456,9 +2629,9 @@ export class Store {
         if (st.state === "nonceUsed") {
           if (this.state.pqUnresolved?.hash === hash) this.setState({ pqUnresolved: null });
           await this.refreshWallet();
-          if (!this.pqToldSettled.has(hash)) {
+          if (!resolved() && !this.pqToldSettled.has(hash) && !this.pqToldSettled.has("nonce-used:" + hash)) {
             // The account read did not answer: say it here, once.
-            this.pqToldSettled.add(hash);
+            this.pqToldSettled.add("nonce-used:" + hash);
             this.noticeSend(callStatusLine(label, st, hash), null);
           }
           await this.refreshActivity();
@@ -2471,7 +2644,7 @@ export class Store {
           const line = callStatusLine(label, st, hash);
           if (st.dropped) {
             if (this.state.pqUnresolved?.hash === hash) this.setState({ pqUnresolved: null });
-            this.pqToldSettled.add(hash);
+            this.pqToldSettled.add("dropped:" + hash);
             this.noticeSend(line, st.detail);
             await this.refreshWallet();
             await this.refreshActivity();
@@ -2503,6 +2676,7 @@ export class Store {
    * last honest values untouched — no fabricated number (Rule 1).
    */
   async refreshWallet(): Promise<void> {
+    const net = this.state.netKey;
     try {
       const b = await bridge.wallet.balances();
       const patch: Partial<AppState> = { liquid: b.liquid, pqAddr: "", eoaLiquid: null };
@@ -2510,6 +2684,7 @@ export class Store {
       // spendable balance is that account's (pq_call_account: eth_getBalance of it); the wallet
       // key's own balance is kept beside it. A failed read keeps the EOA figure, never a guess.
       const pq = await this.pqAccountOrNull();
+      if (this.state.netKey !== net) return;
       // SEND-FIX B1 to B3: which account sends and receives here (one read, pq_call_account).
       // A failed read is `unread`: the wallet then claims nothing about gas or a receive address.
       patch.pqRoute = pqRouteOf(pq);
@@ -2532,38 +2707,43 @@ export class Store {
       // A hold belongs to this network and account, and carries the time it ends at the latest.
       const held = this.state.pqUnresolved;
       if (pq) {
-        const net = this.state.netKey;
         const account = pq.address ?? "";
-        const u = pq.unresolved ?? null;
+        // A pending answer started before a receipt must never restore that hold.
+        const landed = (hash: string) => this.#pqReceipt(hash) || pq.settled?.some((d) =>
+          d.userOpHash === hash && (d.outcome === "included" || d.outcome === "reverted"));
+        const u = pq.unresolved && !landed(pq.unresolved.userOpHash) ? pq.unresolved : null;
         const now = Date.now();
         if (u) {
           const label = held?.hash === u.userOpHash ? held.label : u.transfer ? "send of " + saltText(u.valueWei) + " SALT" : "contract call";
           const sentAtMs = u.sentAtSecs * 1000;
           const endsAtMs = typeof u.endsInSecs === "number" ? now + u.endsInSecs * 1000 : sentAtMs + PQ_LOCAL_HOLD_MS;
-          patch.pqUnresolved = { hash: u.userOpHash, to: u.to, valueWei: u.valueWei, label, sentAtMs, fromCore: true, endsAtMs, accepted: u.accepted === true, checked: u.checked !== false, net, account };
+          patch.pqUnresolved = { hash: u.userOpHash, to: u.to, valueWei: u.valueWei, transfer: u.transfer, label, sentAtMs, fromCore: true, endsAtMs, accepted: u.accepted === true, checked: u.checked !== false, net, account };
           if (!this.pqFollowing.has(u.userOpHash)) {
             void this.pqIo()
-              .then((io) => this.followPqCall(io, label, u.userOpHash, true))
+              .then((io) => this.followPqCall(io, label, u.userOpHash, true, u))
               .catch(() => undefined);
           }
         } else if (held && holdInScope(held, { net, account })) {
           // Core lists nothing for this account here: a hold it held is settled. One only this
           // session knows of (core never answered for it) ends at its own stated time.
-          if (held.fromCore || !holdHere(held, { net, account }, now)) patch.pqUnresolved = null;
+          if (held.fromCore || landed(held.hash) || !holdHere(held, { net, account }, now)) patch.pqUnresolved = null;
         }
         // An earlier call core has an outcome for (included, used nonce, lapsed, dropped) is
         // said once in the Send card, so the member knows why the wait ended.
-        const fresh = (pq.settled ?? []).filter((d) => !this.pqToldSettled.has(d.userOpHash));
+        const fresh = (pq.settled ?? []).filter((d) => !this.pqToldSettled.has(d.userOpHash) && !this.pqToldSettled.has(settlementKey(d)));
         if (fresh.length > 0) {
-          for (const d of fresh) this.pqToldSettled.add(d.userOpHash);
+          for (const d of fresh) {
+            this.#restorePqActivity(d);
+            this.pqToldSettled.add(settlementKey(d));
+          }
           this.noticeSend(fresh.map((d) => d.message).join(" "), fresh.find((d) => d.detail)?.detail ?? null);
           // A call that is in a block has now been shown: reading its receipt lets core forget
           // the record (pq_call_status), so the member's next, deliberate send is not stopped.
-          const landed = fresh.filter((d) => d.outcome === "included" || d.outcome === "reverted");
-          if (landed.length > 0) {
+          const receipts = fresh.filter((d) => d.outcome === "included" || d.outcome === "reverted");
+          if (receipts.length > 0) {
             void this.pqIo()
               .then(async (io) => {
-                for (const d of landed) await pqCallStatus(io, d.userOpHash).catch(() => undefined);
+                for (const d of receipts) await pqCallStatus(io, d.userOpHash).catch(() => undefined);
               })
               .catch(() => undefined);
           }
@@ -2583,6 +2763,10 @@ export class Store {
       }
       this.setState(patch);
       this.markNetRead("balances");
+      // UI-RECONCILE-066: reads beside the balance (the TOK1B node grant) read again now.
+      notifyWalletRefreshed();
+      // HERMES-TOOLS-066: the agent's staked figure on TOK1B is read with the balance.
+      void readNodeBondStake(this.state.pqAddr);
     } catch {
       /* honest no-op */
     }
@@ -2596,14 +2780,13 @@ export class Store {
    * honestly reads [] — never fabricated (Rule 1). A failure leaves the last honest
    * list untouched (no fabricated rows).
    *
-   * Optimistic just-sent entries (addActivity) are DEDUPED by hash against the
-   * fetched list: any local row whose hash now appears in the real indexed list is
-   * dropped in favour of the canonical indexed entry, so a settled tx never shows
-   * twice.
+   * mergeActivity keeps the inner call's result when the indexer lists its bundle.
    */
   async refreshActivity(): Promise<void> {
     try {
+      const net = this.state.netKey;
       const real = await bridge.wallet.activity();
+      if (this.state.netKey !== net) return;
       this.setState((s) => ({ activity: mergeActivity(real, s.activity) }));
       this.markNetRead("activity");
     } catch {
@@ -2766,6 +2949,11 @@ export class Store {
 
   /** Open the core-membership checkout in the browser and watch for the new entitlement. */
   private async openMembershipCheckout(): Promise<void> {
+    // CORE-ONBOARD-064 (R10): no checkout core-membership would only refuse (onboarding/checkoutOpen.ts).
+    if (await checkoutClosed()) {
+      this.toast(CHECKOUT_CLOSED_TEXT);
+      return;
+    }
     try {
       // Pass the signed-in email as login_hint so the browser checkout targets THIS account.
       await bridge.membership.checkout(this.state.authEmail ?? undefined);
@@ -2801,8 +2989,15 @@ export class Store {
     const attempt = ++this.billingAttempt;
     this.setState({ billingChecking: true });
     const held = await this.readHeldGrant();
+    // CORE-ONBOARD-064 (R6): on TOK1B a held membership is the node bond (onboarding/nodeBondSettle.ts).
+    const bond = !held && settlesOnNodeBond() ? await readHeldNodeBond(this.state.pqAddr) : null;
     if (attempt !== this.billingAttempt) return;
     this.setState({ billingChecking: false });
+    if (bond) {
+      this.toast("This account already holds a membership with a node bond, so there is nothing to check out.");
+      this.startEntitlementPoll();
+      return;
+    }
     if (held) {
       this.setState({ hasGrant: true, hasSbt: held.hasSbt });
       this.save();
@@ -2929,13 +3124,17 @@ export class Store {
     const grantSalt = principalSalt ?? (s.hasGrant ? saltFromStakeWei(s.s5StakeWei) : null);
     // The stake only from a stakeOf read this session (unknown is not zero).
     const stakeSalt = readStakeSalt(s);
+    // HERMES-TOOLS-066: on TOK1B the one staked figure is the node bond stake (NodeGrantPool.stakeOf).
+    const tok1b = nodeGrantNetwork();
+    const stake = agentStake({ nodeGrantNetwork: tok1b, nodeBondStakeSalt: nodeBondStakeSalt(s.pqAddr), validatorStakeSalt: stakeSalt });
     return {
       height: s.height,
       peers: s.peers,
       nodeState: nodeLabelLocal(s.node),
       // C1-V V7: the ONE "staked" figure is ValidatorRegistry.stakeOf (UI truth contract §2). The
       // locked grant is reported separately under `membership`; self-stake is not validator stake.
-      staked: stakeSalt,
+      staked: stake.staked,
+      stakeSource: stake.stakeSource,
       grantSalt,
       liquid: s.liquid,
       // C1-V V8: validator rewards from rewardsOf only; null = not a validator / not read.
@@ -2954,9 +3153,15 @@ export class Store {
         grantLockedSalt, // the recoverable grant, locked (e.g. 32000)
         bondStatus: s.s5BondStatus || (s.hasGrant ? "granted" : "none"), // e.g. "Bond locked · not staked · until block N"
         // ValidatorRegistry.stakeOf, or null with "not read yet" before the read (never a default 0).
-        validatorBondedSalt: stakeSalt,
-        validatorBonded: stakeSalt == null ? "not read yet (ValidatorRegistry.stakeOf)" : "ValidatorRegistry.stakeOf",
-        locked: stakeSalt == null || grantSalt == null ? null : grantSalt > 0 && stakeSalt < grantSalt,
+        validatorBondedSalt: stake.staked,
+        validatorBonded: tok1b
+          ? stake.staked == null
+            ? "not read yet (node bond stake, NodeGrantPool.stakeOf)"
+            : "node bond stake, NodeGrantPool.stakeOf"
+          : stakeSalt == null
+            ? "not read yet (ValidatorRegistry.stakeOf)"
+            : "ValidatorRegistry.stakeOf",
+        locked: stake.staked == null || grantSalt == null ? null : grantSalt > 0 && stake.staked < grantSalt,
         // C1-V V5: the one grant-custody explanation (UI truth contract §5.4), same as every surface.
         note:
           grantExplanation({ amountSalt: grantLockedSalt > 0 ? grantLockedSalt.toLocaleString("en-US") : null, unlockBlock: s.s5UnlockBlock, staked: s.bondedStake > 0, granted: s.hasGrant, activated: s.bondActivated }) +
@@ -2986,11 +3191,20 @@ export class Store {
    * names.
    */
   async refreshPeople(): Promise<void> {
-    if (this.peopleRefreshing) return; // in-flight guard — don't stack concurrent refreshes
-    this.peopleRefreshing = true;
+    // A join or promotion during a read needs one fresh pass. A new member
+    // starts immediately and never waits for the previous member's directory.
+    const session = groupActivitySessionEpoch();
+    if (this.peopleRefreshing?.session === session) {
+      this.peopleRefreshing.queued = true;
+      return;
+    }
+    const read = { session, queued: false };
+    this.peopleRefreshing = read;
+    const current = () => session === groupActivitySessionEpoch() && !read.queued;
     if (this.state.peopleState !== "ready") this.setState({ peopleState: "loading" });
     try {
       const groups = await bridge.groups.list();
+      if (!current()) return;
       const rosterByGroup: Record<string, { address: string; role: GroupRole }[]> = {};
       const addrs = new Set<string>();
       // Read every group's roster IN PARALLEL, not one-after-another — a group whose roster won't
@@ -3004,6 +3218,7 @@ export class Store {
             .catch(() => ({ id: g.id, roster: [] as { address: string; role: GroupRole }[] })),
         ),
       );
+      if (!current()) return;
       for (const r of rosters) {
         rosterByGroup[r.id] = r.roster;
         r.roster.forEach((m) => addrs.add(m.address));
@@ -3014,12 +3229,14 @@ export class Store {
       } catch {
         self = (this.identity().wallet || this.state.walletAddr || "").toLowerCase(); // seam fallback (S5 closes it)
       }
+      if (!current()) return;
       let faces: { address: string; network: string; handle: string }[] = [];
       try {
         faces = await bridge.social.resolve([...addrs]);
       } catch {
         /* faces unavailable → people render as addresses, never invented names */
       }
+      if (!current()) return;
       const people = buildPeopleDirectory(
         groups.map((g) => ({ id: g.id, name: g.name })),
         rosterByGroup,
@@ -3045,9 +3262,12 @@ export class Store {
         : {};
       this.setState({ people, myGroups, peopleState: "ready", ...commsPatch });
     } catch {
-      this.setState({ people: [], myGroups: [], peopleState: "unavailable" });
+      if (current()) this.setState({ people: [], myGroups: [], peopleState: "unavailable" });
     } finally {
-      this.peopleRefreshing = false;
+      if (this.peopleRefreshing === read) {
+        this.peopleRefreshing = null;
+        if (session === groupActivitySessionEpoch() && read.queued) void this.refreshPeople();
+      }
     }
   }
 
@@ -3072,6 +3292,11 @@ export class Store {
    */
   handleDeepLink(url: string): void {
     if (!url) return;
+    // A fixed navigation link carries no transaction, token or deployment input.
+    if (url === "citrate://grove" || url === "citrate://grove/") {
+      this.go("groups/grove");
+      return;
+    }
     // HUP-S8.2 — a fleet pairing link goes to the "Connect my machines" wizard, filled in. It is
     // checked and used only when the member presses "Pair" (the wizard verifies the signature and
     // expiry first). It never falls through to the group-invite parser below.
@@ -3137,8 +3362,7 @@ export class Store {
    *  string so this works whether or not that step exists in this build's stage type. */
   canJoinNow(): boolean {
     const st: string = this.state.stage;
-    if (st === "done") return true;
-    return this.state.signedIn && ["s4", "s5", "s6", "s7"].includes(st);
+    return this.state.signedIn && ["s4", "s5", "s6", "s7", "done"].includes(st);
   }
 
   /** HUP-S8.2 — clear the pending pairing link once the fleet wizard has taken it. */
@@ -3256,8 +3480,14 @@ export class Store {
     );
   }
   addActivity(kind: string, amount: string, hash?: string): void {
+    this.#addActivity(kind, amount, hash);
+  }
+
+  #addActivity(kind: string, amount: string, hash?: string, userOpHash?: string): void {
+    if (userOpHash && this.#pqReceipt(userOpHash)) return;
+    const row: Activity = { id: "a" + Date.now(), kind, amount, hash: hash || makeHash(), ts: Date.now(), ...(userOpHash ? { userOpHash } : {}) };
     this.setState((s) => ({
-      activity: [{ id: "a" + Date.now(), kind, amount, hash: hash || makeHash(), ts: Date.now() }].concat(s.activity).slice(0, 24),
+      activity: [row].concat(userOpHash ? s.activity.filter((a) => (a.userOpHash ?? a.hash) !== userOpHash) : s.activity).slice(0, 24),
       justSigned: kind,
     }));
     setTimeout(() => this.setState({ justSigned: null }), 2200);
@@ -4075,24 +4305,26 @@ export class Store {
   private async checkNodeLiveness(): Promise<void> {
     if (BRIDGE_MODE !== "tauri") return;
     if (this.state.nodeIntent !== "run") return; // member stopped it deliberately
-    if (this.nodeStarting) return; // a spawn is already in flight
+    if (this.#nodeTransitionBusy()) return;
     // Stalled sync (running but frozen below the tip): bounded auto-recovery, then honest surrender.
     // Each cycle stops + respawns the node (keeping nodeIntent "run" so it comes back). The budget
     // resets only on FULL sync, so a chain-side wedge that advances a few blocks per restart can't
     // spin here forever — after the budget we stop restarting and tell the truth.
     if (this.state.node === "stalled") {
+      // A hung or failed status read can leave a previously stalled screen visible.
+      // Only a fresh observed stall can trigger an automatic stop.
+      if (this.nodeStallConfirmedAt == null) return;
+      const age = performance.now() - this.nodeStallConfirmedAt;
+      if (age < 0 || age > LOCAL_FRESH_MS) return;
       const NODE_STALL_MAX_CYCLES = 3;
       if (this.nodeStallCycles < NODE_STALL_MAX_CYCLES) {
         this.nodeStallCycles++;
         this.toast(`Sync stalled — restarting the node (${this.nodeStallCycles}/${NODE_STALL_MAX_CYCLES})…`);
-        try {
-          await bridge.node.stop();
-        } catch {
-          /* honest no-op: proceed to respawn regardless of the stop result */
-        }
-        this.setState({ node: "off" }); // reflect the stop so the idempotent startNode proceeds
-        this.nodeStallSince = 0; // fresh detection window for the restarted node
-        this.nodeStallLastHeight = -1;
+        const failure = await this.#requestNodeStop();
+        // A member Stop while recovery was waiting always wins.
+        if (failure !== null || this.state.nodeIntent !== "run" || this.#nodeTransitionBusy()) return;
+        this.setState({ node: "off" });
+        this.#resetStallWindow();
         this.startNode();
       } else if (!this.nodeStalledNotified) {
         this.nodeStalledNotified = true;
@@ -4117,6 +4349,8 @@ export class Store {
     } catch {
       /* honest no-op: no crash record available, warn without a reason */
     }
+    if (this.state.nodeIntent !== "run" || this.#nodeTransitionBusy()) return;
+    if (this.state.node !== "off" && this.state.node !== "error") return;
     this.toast("Node is not running" + reason + ". Restarting…");
     this.startNode();
   }
@@ -4126,6 +4360,12 @@ export class Store {
    * (Node › Services shows the reason on the node row; other callers may ignore it).
    */
   startNode(): Promise<string | null> {
+    if (BRIDGE_MODE === "tauri" && (this.nodeReplyMissing || this.stopFailed)) {
+      return Promise.resolve("A node action was not confirmed. Check Node status and reopen Core before starting.");
+    }
+    if (this.nodeStopping || this.nodeArming || this.nodeFollowing) {
+      return Promise.resolve("A node action is still in progress.");
+    }
     // IDEMPOTENT START (onboarding-snag fix). The launch autostart already brings the node
     // up, so a second startNode() — from the S5 provisioning step or a user tap — would ask
     // the supervisor to spawn an already-live node and get `AlreadyRunning`, which used to
@@ -4139,28 +4379,31 @@ export class Store {
       void this.refreshNode();
       return Promise.resolve("the app already has the node starting or running");
     }
+    // Record the native launch before notifying subscribers. A Stop requested while
+    // node_start is resolving its coinbase must follow the eventual supervisor start.
+    this.nodeStarting = BRIDGE_MODE === "tauri" ? bridge.node.start() : null;
     this.setState({ node: "prov", nodeIntent: "run", syncPct: 0, logs: [] });
-    if (BRIDGE_MODE === "tauri") {
+    if (this.nodeStarting) {
       // Spawn the REAL supervised node (bridge.node.start → node.rs). The 2s
       // poller (refreshNode) then folds live state/height/peers as it boots +
       // syncs. `nodeStarting` guards the poller from demoting the optimistic
       // "prov" to "off" during the spawn window. On failure (e.g. the node
       // binary is not bundled) show an HONEST error, never a faked sync (Rule 1).
-      this.nodeStarting = true;
       // Start the bundled IPFS daemon alongside the node (fire-and-forget; the node
       // reaches it on :5001 for artifact/model ops — block production does not need
       // it, so a failure here never blocks the node).
       void bridge.node.startIpfs().catch(() => {
         /* honest no-op: IPFS unavailable (dev/web) — the node still produces */
       });
-      return bridge.node.start().then(
+      return this.nodeStarting.then(
         async (): Promise<string | null> => {
-          this.nodeStarting = false;
-          await this.refreshNode();
+          this.nodeStarting = null;
+          if (!this.nodeStopping) await this.refreshNode();
           return null;
         },
         (e: unknown) => {
-          this.nodeStarting = false;
+          this.nodeStarting = null;
+          if (nodeReplyLost(e)) this.nodeReplyMissing = "start";
           // Surface the REAL failure. Tauri rejects a Rust `Err(String)` as a
           // plain string (not an Error), so an `instanceof Error` gate would
           // swallow the actual cause (e.g. "No space left on device", RocksDB
@@ -4177,7 +4420,9 @@ export class Store {
             return reason;
           }
           this.setState({ node: "error" });
-          this.toast("Could not start the node: " + reason);
+          this.toast(this.nodeReplyMissing === "start"
+            ? "Node start unconfirmed. Check Node status and reopen Core before retrying. " + reason
+            : "Could not start the node: " + reason);
           return reason;
         },
       );
@@ -4189,31 +4434,56 @@ export class Store {
     return Promise.resolve(null);
   }
 
-  /** Stop the node. Tauri: release the real supervisor (bridge.node.stop). */
-  /** Stop the node. Resolves to the reason the stop was refused, or null (see `startNode`). */
-  stopNode(): Promise<string | null> {
-    // Explicit member action — remember it so launch does NOT restart the node.
-    this.setState({ node: "off", nodeIntent: "stopped", peers: 0, logs: [], syncPct: 0 });
-    if (BRIDGE_MODE === "tauri") {
-      // Only claim the supervisor was released once the real stop RESOLVES — the
-      // optimistic "off" reflects intent, but the toast must not overstate.
-      const done = bridge.node
-        .stop()
-        .then(async (): Promise<string | null> => {
-          this.toast("Node stopped — supervisor released");
-          await this.refreshNode();
-          return null;
-        })
-        .catch((e: unknown) => {
-          this.toast("Stop requested — the supervisor releases on the next poll");
-          return e instanceof Error ? e.message : typeof e === "string" && e.trim() ? e : "the stop was not confirmed";
-        });
-      this.save();
-      return done;
-    }
-    this.toast("Node stopped — supervisor released");
+  /** One stop for the watchdog and the member. An unanswered stop is never replayed. */
+  #requestNodeStop(): Promise<string | null> {
+    if (this.nodeStopping) return this.nodeStopping;
+    let unanswered = false;
+    // A refused Start can also mean a supervisor already holds the node. In
+    // either case send one Stop, and share the pending operation across taps.
+    const stop = () => bridge.node.stop();
+    const stopping = this.nodeStarting ? this.nodeStarting.then(stop, stop) : stop();
+    this.nodeStopping = stopping.then(
+      () => {
+        this.stopFailed = false;
+        this.validatorArmed = false;
+        if (this.nodeReplyMissing === "start") {
+          // A lost reply is not cancellation. The earlier Start could still
+          // reach the supervisor after this Stop has been acknowledged.
+          const warning = "Stop acknowledged, but an earlier node start is unconfirmed. Check Node status and reopen Core.";
+          this.toast(warning);
+          void this.refreshNode();
+          return warning;
+        }
+        return null;
+      },
+      (error: unknown) => {
+        unanswered = nodeReplyLost(error);
+        this.stopFailed = true;
+        const reason = error instanceof Error ? error.message : typeof error === "string" && error.trim()
+          ? error : "The supervisor did not confirm the stop.";
+        this.toast("Node stop unconfirmed. Automatic restart paused. " + reason);
+        return reason;
+      },
+    ).finally(() => {
+      // A service read timeout can precede completion in the service. Keep the
+      // refusal for this session even if the underlying Tauri call later resolves.
+      if (!unanswered) this.nodeStopping = null;
+    });
+    return this.nodeStopping;
+  }
+
+  /** Remember Stop immediately. Only show completion after the supervisor answers. */
+  async stopNode(): Promise<string | null> {
+    this.setState({ nodeIntent: "stopped" });
     this.save();
-    return Promise.resolve(null);
+    if (BRIDGE_MODE === "tauri") {
+      const failure = await this.#requestNodeStop();
+      if (failure !== null) return failure;
+    }
+    this.setState({ node: "off", peers: 0, logs: [], syncPct: 0 });
+    this.toast("Node stopped. The supervisor was released.");
+    if (BRIDGE_MODE === "tauri") await this.refreshNode();
+    return null;
   }
 
   // ---------- CORE-BC-3: local model (download + verify + serve) ----------
@@ -4657,12 +4927,7 @@ export class Store {
    * armed; a failure is an honest no-op the caller reports.
    */
   private async armProducer(): Promise<boolean> {
-    let armed = false;
-    try {
-      armed = await bridge.node.armMining();
-    } catch {
-      armed = false;
-    }
+    const armed = await this.#armNodeOnce();
     if (armed) {
       this.validatorArmed = true;
       this.toast("Block production armed — minting your validator key, then activation opens.");
@@ -4767,13 +5032,21 @@ export class Store {
    * and STOPS. On approve, core adds the member + device signatures and stores the link. `onDone`
    * refreshes the Cluster surface after either outcome. No funds move.
    */
-  async linkThisDevice(label: string, onDone?: () => void): Promise<void> {
+  async linkThisDevice(label: string, onDone?: () => void, live = () => true): Promise<void> {
+    const session = groupActivitySessionEpoch();
+    const current = () => session === groupActivitySessionEpoch() && live();
     let view: CeremonyView;
     try {
       view = await bridge.cluster.linkDeviceRequest(label);
     } catch (err) {
-      this.toast("Couldn't start the device link: " + String((err as Error).message ?? err));
+      if (current()) this.toast("Couldn't start the device link: " + String((err as Error).message ?? err));
       // Let the caller settle (refresh, clear a busy state); nothing was signed.
+      onDone?.();
+      return;
+    }
+    // A late request must not replace another review or cross a sign-in boundary.
+    if (!current() || this.state.walletReview) {
+      void bridge.cluster.linkDeviceReject(view.id).catch(() => {});
       onDone?.();
       return;
     }
@@ -5088,6 +5361,14 @@ export class Store {
         return;
       }
       const hash = sent.userOpHash;
+      // A chain check can finish while submit is still awaiting its HTTP response.
+      // Do not replace the receipt, notice or end of the hold with a pending result.
+      const receipt = this.#pqReceipt(hash);
+      if (receipt) {
+        this.setState({ walletReview: null });
+        await r.onResolved?.(receipt.status === 1, hash);
+        return;
+      }
       const amount = ready.valueWei === "0" ? "no SALT moved" : "−" + saltText(ready.valueWei) + " SALT";
       if (!sent.confirmed) {
         // LASTWORK F-11: sent, but the bundler's answer was lost. Not a failure and not a
@@ -5098,8 +5379,8 @@ export class Store {
         // wrote its own record before the send; the next wallet read replaces this with core's
         // figure for when the call can no longer be included.
         const sentAtMs = Date.now();
-        this.setState({ walletReview: null, pqUnresolved: { hash, to: ready.to, valueWei: ready.valueWei, label: what, sentAtMs, fromCore: false, endsAtMs: sentAtMs + PQ_LOCAL_HOLD_MS, net: this.state.netKey, account: ready.account } });
-        this.addActivity(r.label + " · unconfirmed", amount, hash);
+        this.setState({ walletReview: null, pqUnresolved: { hash, to: ready.to, valueWei: ready.valueWei, transfer: r.kind === "send", label: what, sentAtMs, fromCore: false, endsAtMs: sentAtMs + PQ_LOCAL_HOLD_MS, net: this.state.netKey, account: ready.account } });
+        this.#addActivity(r.label + " · unconfirmed", amount, hash, hash);
         this.noticeSend(sent.note ?? unconfirmedLine(r.label, hash), sent.detail);
         void this.followPqCall(io, r.label, hash, true);
         void this.refreshWallet();
@@ -5107,7 +5388,7 @@ export class Store {
         return;
       }
       this.setState({ walletReview: null });
-      this.addActivity(r.label, amount, hash);
+      this.#addActivity(r.label, amount, hash, hash);
       this.toast(callStatusLine(r.label, null, hash));
       void this.followPqCall(io, r.label, hash);
       await r.onResolved?.(true, hash);
@@ -5175,8 +5456,11 @@ export class Store {
     // HUP-S8.1 — a DEVICE LINK is a personal_sign, not a tx: route it to the dedicated command,
     // which takes the ceremony signature, adds the member + device signatures and stores the link.
     if (r.kind === "device-link") {
+      const session = groupActivitySessionEpoch();
+      const current = () => session === groupActivitySessionEpoch() && this.state.walletReview?.view.id === r.view.id;
       try {
         const res = await bridge.cluster.linkDeviceApprove(r.view.id, ack);
+        if (!current()) return;
         this.setState({ walletReview: null });
         this.addActivity(r.label, "no funds moved", "");
         const label = res.links.find((l) => l.thisDevice)?.label;
@@ -5188,6 +5472,7 @@ export class Store {
         } catch {
           /* best-effort cleanup */
         }
+        if (!current()) return;
         this.setState({ walletReview: null });
         this.toast("Device not linked: " + String((err as Error).message ?? err));
         await r.onResolved?.(false);
@@ -5371,6 +5656,7 @@ export class Store {
   async rejectWalletReview(): Promise<void> {
     const r = this.state.walletReview;
     if (!r || r.approving) return;
+    const session = groupActivitySessionEpoch();
     this.setState({ walletReview: null });
     // HUP-S2.6 — the member declined this review (HIC-1): record it.
     this.recordDecision("ceremony.approval", false, r.kind + ": " + r.label, r.spendSummary ?? r.hic?.reason ?? "the member declined the wallet review");
@@ -5390,6 +5676,7 @@ export class Store {
     } catch {
       /* best-effort — the ceremony may already be gone */
     }
+    if (r.kind === "device-link" && session !== groupActivitySessionEpoch()) return;
     this.toast(r.label + " declined — nothing was signed.");
     // CX-S6.3 — an agent-originated effect the human declined: tell the sidecar to abort.
     await r.onResolved?.(false);

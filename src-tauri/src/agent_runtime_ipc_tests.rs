@@ -664,6 +664,7 @@ fn test_agent_launch(id: &str, root: &Path, env: Vec<(String, String)>) -> Launc
         chat_tools: None,
 
         acp_mode: None,
+        notice: None,
     }
 }
 
@@ -1857,7 +1858,8 @@ fn codex_config_carries_the_hic_policy_and_analytics_off_at_every_level() {
     for (level, sandbox) in [
         (HicLevel::Observe, "read-only"),
         (HicLevel::ApproveEach, "read-only"),
-        (HicLevel::Envelope, "read-only"),
+        // 0.6.4 (owner B1): the HIC-2 cell is verified, so Codex starts workspace-write.
+        (HicLevel::Envelope, "workspace-write"),
         (HicLevel::Sandboxed, "read-only"),
     ] {
         let cfg = codex_config_at(level, true).unwrap();
@@ -1875,6 +1877,21 @@ fn codex_config_carries_the_hic_policy_and_analytics_off_at_every_level() {
     assert_eq!(t["approval_policy"].as_str(), Some("on-request"));
     assert!(t.get("model_providers").is_none());
     assert!(codex_config_at(HicLevel::Quarantined, true).unwrap_err().contains("quarantined"));
+}
+
+// 0.6.4 (lead decision on APPROVE-ENGINE-064, 2a): Codex 0.177.3 clones its curated plugins
+// repository over the network at start-up (`CODEX_HOME/.tmp/plugins`, about 120 MB). Core's
+// config turns its plugins feature off at every level, with or without a route, so a launch reads
+// nothing from the network that Core does not route.
+#[test]
+fn codex_config_turns_the_plugins_feature_off_at_every_level() {
+    for level in [HicLevel::Observe, HicLevel::ApproveEach, HicLevel::Envelope, HicLevel::Sandboxed] {
+        for route in [true, false] {
+            let cfg = codex_config_at(level, route).unwrap();
+            let t: toml::Value = toml::from_str(&cfg).unwrap_or_else(|e| panic!("{level:?}: {e}\n{cfg}"));
+            assert_eq!(t["features"]["plugins"].as_bool(), Some(false), "{level:?} route {route}\n{cfg}");
+        }
+    }
 }
 
 #[test]
@@ -1910,7 +1927,10 @@ fn codex_launches_carry_the_levels_acp_mode_and_other_agents_none() {
         let (inst, _a) = bundled_codex(&fx);
         let lock = lock_bundling_externals(sha_of(CODEX_ENTRY));
         let l = prepare_launch_at(&fx.homes(), "codex", &inst, &lock, inherited().into_iter(), None, level).unwrap();
-        assert_eq!(l.acp_mode(), Some("read-only"), "{level:?}: no Core sandbox, so HIC-1 at most");
+        // 0.6.4 (owner B1): HIC-2 is verified (workspace-write in the session folder); with no
+        // Core sandbox every other level is HIC-1 at most.
+        let want = if level == HicLevel::Envelope { "workspace-write" } else { "read-only" };
+        assert_eq!(l.acp_mode(), Some(want), "{level:?}");
     }
     let fx = Fx::new();
     let g = goose_launch(&fx, &lock_with_goose_env(json!({})), inherited(), HicLevel::ApproveEach).unwrap();
@@ -1970,4 +1990,57 @@ fn a_read_only_task_never_launches_wider_than_hic1() {
             assert_eq!(p.acp_mode.as_deref(), Some("read-only"), "{l:?}");
         }
     }
+}
+
+// 0.6.4 (lead decision (a) on APPROVE-ENGINE-064): where Linux will not let Codex start its own
+// sandbox (unprivileged user namespaces restricted, as on a stock Ubuntu 24.04), Codex starts in
+// its HIC-1 cell, read-only, and the member is told why in one plain line.
+#[test]
+fn codex_at_hic2_starts_read_only_where_linux_will_not_let_it_sandbox() {
+    let (p, note) = harness_policy_on("codex", HicLevel::Envelope, false).unwrap();
+    let p = p.unwrap();
+    assert_eq!(p.acp_mode.as_deref(), Some("read-only"));
+    assert_eq!(p.level, HicLevel::ApproveEach);
+    assert_eq!(note, Some(CODEX_NO_SANDBOX_NOTICE));
+    let (p, note) = harness_policy_on("codex", HicLevel::Envelope, true).unwrap();
+    assert_eq!(p.unwrap().acp_mode.as_deref(), Some("workspace-write"));
+    assert_eq!(note, None);
+    // Levels that already start read-only say nothing; goose is not affected.
+    for level in [HicLevel::Observe, HicLevel::ApproveEach, HicLevel::Sandboxed] {
+        let (p, note) = harness_policy_on("codex", level, false).unwrap();
+        assert_eq!(p.unwrap().acp_mode.as_deref(), Some("read-only"), "{level:?}");
+        assert_eq!(note, None, "{level:?}");
+    }
+    let with = harness_policy_on("goose", HicLevel::Envelope, true).unwrap();
+    let without = harness_policy_on("goose", HicLevel::Envelope, false).unwrap();
+    assert_eq!(format!("{with:?}"), format!("{without:?}"));
+    assert!(CODEX_NO_SANDBOX_NOTICE.contains("sandbox") && CODEX_NO_SANDBOX_NOTICE.contains("read-only"));
+    assert!(!CODEX_NO_SANDBOX_NOTICE.contains('\n') && !CODEX_NO_SANDBOX_NOTICE.contains('\u{2014}'));
+}
+
+#[test]
+fn the_user_namespace_settings_are_read_as_restricted_or_not() {
+    assert!(userns_restricted(Some("1\n"), None, None), "AppArmor restricts unprivileged namespaces");
+    assert!(userns_restricted(None, Some("0"), None), "unprivileged clone off");
+    assert!(userns_restricted(None, None, Some("0\n")), "no user namespaces at all");
+    assert!(!userns_restricted(Some("0"), Some("1"), Some("128220")));
+    assert!(!userns_restricted(None, None, None), "a kernel without these settings");
+}
+
+#[test]
+fn a_codex_launch_without_a_usable_sandbox_carries_the_notice() {
+    with_codex_sandbox(false, || {
+        let fx = Fx::new();
+        let (inst, _a) = bundled_codex(&fx);
+        let lock = lock_bundling_externals(sha_of(CODEX_ENTRY));
+        let l = prepare_launch_at(&fx.homes(), "codex", &inst, &lock, inherited().into_iter(), None, HicLevel::Envelope).unwrap();
+        assert_eq!(l.acp_mode(), Some("read-only"));
+        assert_eq!(l.notice(), Some(CODEX_NO_SANDBOX_NOTICE));
+    });
+    let fx = Fx::new();
+    let (inst, _a) = bundled_codex(&fx);
+    let lock = lock_bundling_externals(sha_of(CODEX_ENTRY));
+    let l = prepare_launch_at(&fx.homes(), "codex", &inst, &lock, inherited().into_iter(), None, HicLevel::Envelope).unwrap();
+    assert_eq!(l.acp_mode(), Some("workspace-write"));
+    assert_eq!(l.notice(), None);
 }

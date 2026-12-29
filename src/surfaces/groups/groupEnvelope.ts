@@ -62,24 +62,26 @@ export interface HermesEnvelope {
   draft: RoundDraft | null;
 }
 
-/** The message times a top-level item keeps for its meta line (L4-WP04); absent on retained history
- *  from before send times. */
-export interface ItemTimes {
+/** Delivery identity for rendering, independent of the content reference used
+ *  for replies and pins. Earlier retained messages may have no send time. */
+interface ItemMetadata {
+  deliveryId: string;
   sentAt?: number | null;
   receivedAt?: number;
 }
 
 export type ThreadItem =
-  | ({ kind: "message"; ref: string; sender: string; text: string; ts: number; replies: ReplyItem[] } & ItemTimes)
-  | ({ kind: "hermes"; ref: string; legacyRef: string; device: string; to: string; text: string; read: string[]; draft: RoundDraft | null; ts: number; replies: ReplyItem[] } & ItemTimes);
+  | ({ kind: "message"; ref: string; sender: string; text: string; ts: number; replies: ReplyItem[] } & ItemMetadata)
+  | ({ kind: "hermes"; ref: string; legacyRef: string; device: string; to: string; text: string; read: string[]; draft: RoundDraft | null; ts: number; replies: ReplyItem[] } & ItemMetadata);
 
-/** The times of `m` that are present (none are added for history that never had them). */
-const itemTimes = (m: GroupMessage): ItemTimes => ({
+const itemMetadata = (m: GroupMessage): ItemMetadata => ({
+  deliveryId: m.id,
   ...(m.sentAt !== undefined ? { sentAt: m.sentAt } : {}),
   ...(m.receivedAt !== undefined ? { receivedAt: m.receivedAt } : {}),
 });
 
 export interface ReplyItem {
+  deliveryId: string;
   ref: string;
   sender: string;
   text: string;
@@ -328,7 +330,7 @@ export function threadModel(messages: GroupMessage[], refOf: (m: RefInput) => st
   for (const { m, ref, key, reply } of rows) {
     if (reply) {
       if (!isOrphan(key)) continue;
-      const item: ThreadItem = { kind: "message", ref, sender: m.sender, text: reply.text, ts: m.ts, replies: [], ...itemTimes(m) };
+      const item: ThreadItem = { kind: "message", ref, sender: m.sender, text: reply.text, ts: m.ts, replies: [], ...itemMetadata(m) };
       items.push(item);
       if (!byKey.has(key)) byKey.set(key, item);
       continue;
@@ -336,8 +338,8 @@ export function threadModel(messages: GroupMessage[], refOf: (m: RefInput) => st
     const body = m.body;
     const h = decodeHermes(body);
     const item: ThreadItem = h
-      ? { kind: "hermes", ref, legacyRef: legacyMessageRef(m.sender, body), device: m.sender, to: h.to, text: h.text, read: h.read, draft: h.draft, ts: m.ts, replies: [], ...itemTimes(m) }
-      : { kind: "message", ref, sender: m.sender, text: strayMarkText(body) ?? body, ts: m.ts, replies: [], ...itemTimes(m) };
+      ? { kind: "hermes", ref, legacyRef: legacyMessageRef(m.sender, body), device: m.sender, to: h.to, text: h.text, read: h.read, draft: h.draft, ts: m.ts, replies: [], ...itemMetadata(m) }
+      : { kind: "message", ref, sender: m.sender, text: strayMarkText(body) ?? body, ts: m.ts, replies: [], ...itemMetadata(m) };
     if (!byKey.has(key)) byKey.set(key, item);
     items.push(item);
   }
@@ -345,9 +347,9 @@ export function threadModel(messages: GroupMessage[], refOf: (m: RefInput) => st
     if (!reply || isOrphan(key)) continue;
     const to = parentOf(key);
     const parent = to === undefined ? undefined : byKey.get(to);
-    if (parent) parent.replies.push({ ref, sender: m.sender, text: reply.text });
+    if (parent) parent.replies.push({ deliveryId: m.id, ref, sender: m.sender, text: reply.text });
     // Never reached by the rules above; kept so that a reply can never go missing.
-    else items.push({ kind: "message", ref, sender: m.sender, text: reply.text, ts: m.ts, replies: [], ...itemTimes(m) });
+    else items.push({ kind: "message", ref, sender: m.sender, text: reply.text, ts: m.ts, replies: [], ...itemMetadata(m) });
   }
   return items;
 }

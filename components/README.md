@@ -24,7 +24,7 @@ Policy, verification steps, the publishing runbook and the CVE SLA are in
 | `src/main.rs` | CLI: `check-bundle`, `manifest-from-bundle`, `verify-manifest`, `unpack` |
 | `toolchain-bundle.json` | solc, foundry, python, slither, aderyn, medusa, node per OS; the managed browser (`chromium`, Chrome for Testing, HUP-S5.1) and local search (`searxng`, AGPL-3.0-or-later, HUP-S5.2); Solidity library archives |
 | `locks/slither-0.11.6-macos-arm64-cp312.txt` | The hash-locked wheel closure for slither on macOS arm64 |
-| `locks/searxng-2026.10.4-macos-arm64-cp312.txt` | The hash-locked wheel closure for SearXNG on macOS arm64, plus the build-only wheels |
+| `locks/searxng-2026.10.4-<platform>-cp312.json` | The hash-locked wheel closure (PyPI URL, sha256, size) Core installs SearXNG from on each release platform, plus the build-only wheels; made by `scripts/searxng-wheel-lock.py` from `locks/searxng-constraints.txt` (0.6.4, docs/SEARXNG_ON_DEVICE_INSTALL.md) |
 | `licenses/` | Licence texts of the vendored Solidity libraries at their pinned commits |
 
 The library commits are not copied here: `toolchain-bundle.json` points at

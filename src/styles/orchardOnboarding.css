@@ -1,0 +1,338 @@
+/* ORCHARD-068 WP1. Every selector belongs to a surface emitted only by ORCHARD_UI.
+   Never change shell geometry, status colours, native control intent or dialog stacking. */
+.oset {
+  --oset-paper: #fffef9;
+  --oset-leaf: #16513c;
+  --oset-mint: #dff5e2;
+  --oset-tint: color-mix(in srgb, var(--ok) 9%, var(--srf-0));
+  --oset-line: color-mix(in srgb, var(--tx-1) 12%, transparent);
+  --oset-round: 18px;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+.oset .btn { border-radius: 999px; white-space: normal; height: auto; min-height: 34px; padding-block: 7px; line-height: 1.25; }
+.oset .btn-sm { min-height: 30px; font-size: 12px; padding-inline: 12px; }
+.oset .btn-lg { min-height: 46px; font-size: 15px; padding-inline: 21px; }
+.oset .btn:focus-visible, .oset-pill:focus-visible { box-shadow: var(--focus-ring); }
+.oset-scene { display: block; width: 100%; object-fit: cover; pointer-events: none; user-select: none; }
+.oset-kicker {
+  display: inline-flex;
+  align-self: flex-start;
+  align-items: center;
+  gap: 7px;
+  font: 600 11px/1.4 var(--font-sans);
+  text-transform: uppercase;
+  letter-spacing: .115em;
+  color: var(--oset-leaf);
+}
+.oset-kicker::before, .oset-badge-leaf {
+  content: "";
+  width: 11px;
+  height: 8px;
+  display: inline-block;
+  flex: none;
+  border-radius: 9px 1px;
+  background: currentColor;
+  transform: rotate(-12deg);
+}
+
+/* The illustration fills the unoccupied part of the window. The content column scrolls
+   independently on a short screen, including sign-in errors, invites and recovery notices. */
+.oset-entry {
+  height: 100%;
+  position: relative;
+  isolation: isolate;
+  overflow: auto;
+  background: #dff3f1;
+}
+.oset-entry > .oset-scene {
+  position: absolute;
+  z-index: -1;
+  inset: 0;
+  height: 100%;
+  object-position: 38% center;
+}
+.oset-entry-layout {
+  display: flex;
+  align-items: center;
+  min-height: 100%;
+  max-width: 1500px;
+  margin-inline: auto;
+  padding: clamp(28px, 6vh, 88px) clamp(28px, 7vw, 118px);
+}
+.oset-entry-card {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 21px;
+  width: min(465px, 100%);
+  border-radius: 30px;
+  padding: clamp(28px, 3.5vw, 48px);
+  background: var(--oset-paper);
+  border: 1px solid #fff;
+  box-shadow: 0 3px 0 #14382c09, 0 18px 64px #14382c21;
+}
+.oset-entry-card > img { display: block; margin-bottom: 8px; max-width: 100%; }
+.oset-entry-card > .oset-intro { align-items: flex-start !important; }
+.oset-entry-card h1, .oset-signin h1, .oset-control h1 {
+  font: 600 clamp(36px, 3.8vw, 53px)/1.04 var(--font-display);
+  letter-spacing: -.05em;
+  text-wrap: balance;
+  color: #123d2e;
+  margin: 0;
+}
+.oset-entry-card > :last-child {
+  width: 100%;
+  border-top: 1px solid var(--oset-line);
+  padding-top: 15px;
+  line-height: 1.55;
+}
+.oset-entry-actions { flex-wrap: wrap; }
+.oset-entry .surface, .oset-stage .surface { flex-wrap: wrap; max-width: 100%; border-radius: var(--oset-round); }
+.oset-entry .surface > div, .oset-stage .surface > div { min-width: 0; }
+.oset-unlocking { width: 44px; height: 44px; }
+:is(.oset-entry, .oset-stage, .oset-access, .oset-control) .btn-primary {
+  color: #f7fff9;
+  background-color: var(--oset-leaf);
+  border-color: var(--oset-leaf);
+}
+:is(.oset-entry, .oset-stage, .oset-access, .oset-control) .btn-primary:enabled:hover {
+  color: white;
+  background-color: #0b3c2d;
+  border-color: #0b3c2d;
+}
+
+/* Both the two-step first run and the resumable legacy stages use this same frame. */
+.oset-flow { height: 100%; overflow: auto; padding: 16px; background: #edf4e9; }
+.oset-steps {
+  display: grid;
+  grid-template-columns: clamp(264px, 26vw, 360px) minmax(0, 1fr);
+  background: var(--oset-paper);
+  border: 1px solid var(--oset-line);
+  border-radius: 24px;
+  max-width: 1550px;
+  min-height: 100%;
+  margin-inline: auto;
+}
+.oset-spine {
+  display: flex;
+  flex-direction: column;
+  gap: 18px;
+  min-width: 0;
+  padding: clamp(18px, 2vw, 30px);
+  background: #f6f7ee;
+  border-right: 1px solid var(--oset-line);
+  border-radius: 23px 0 0 23px;
+}
+.oset-step-summary {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  justify-content: space-between;
+  gap: 8px;
+  padding-bottom: 13px;
+  border-bottom: 1px solid var(--oset-line);
+  font: 500 12px/1.5 var(--font-sans);
+}
+.oset-step-list:not([hidden]) { display: flex; flex: 1; flex-direction: column; gap: 7px; }
+.oset-step-list > div:first-child { margin-bottom: 8px !important; }
+.oset-step-list > div:first-child img { height: 20px !important; max-width: 100%; }
+.oset-step-list .oset-scene { aspect-ratio: 1.75; border-radius: 16px; margin: 2px 0 18px; }
+.oset-resume { margin: 14px 0 0; padding-top: 14px; border-top: 1px solid var(--oset-line); font-size: 12px; line-height: 1.55; color: var(--tx-2); }
+.oset-step[aria-current="step"] { background: #dfefca; border-radius: 12px !important; }
+.oset-step[aria-current="step"] > :first-child { background: var(--oset-leaf) !important; color: #fff !important; border-color: var(--oset-leaf) !important; }
+.oset-step > :last-child { font-size: 10px !important; color: #415a46 !important; }
+.oset-stage { min-width: 0; display: flex; align-items: center; justify-content: center; padding: clamp(28px, 5vw, 78px); }
+.oset-stage > div, .oset-stage .cc-fade-up { min-width: 0; }
+.oset-signin { display: flex; flex-direction: column; gap: 16px; }
+.oset-signin h1 { max-width: 17ch; font-size: clamp(32px, 3.6vw, 50px); }
+.oset-stage .mono { line-height: 1.55; }
+.oset-steps[data-collapsed="true"] { grid-template-columns: minmax(0, 1fr); grid-template-rows: auto 1fr; }
+.oset-steps[data-collapsed="true"] .oset-spine {
+  border-radius: 23px 23px 0 0;
+  border: none;
+  border-bottom: 1px solid var(--oset-line);
+  flex-direction: row;
+  align-items: center;
+  flex-wrap: wrap;
+  padding: 12px 20px;
+}
+.oset-steps[data-collapsed="true"] .oset-step-summary { flex: 1 1 210px; padding: 0; border: 0; }
+
+/* Security and recovery always use their actual input, review and confirmation components. */
+.oset-access, .oset-control {
+  position: relative;
+  isolation: isolate;
+  background: #edf4e9;
+  overflow: auto;
+  display: flex;
+  height: 100%;
+  padding: clamp(16px, 4vw, 52px);
+}
+.oset-access { align-items: flex-start !important; }
+.oset-access > div, .oset-control > main {
+  margin: auto;
+  min-width: 0;
+  width: 100%;
+  background: var(--oset-paper);
+  box-shadow: 0 10px 44px #14382c18;
+  border-radius: 24px;
+}
+.oset-access .oset-scene { height: clamp(80px, 19vh, 160px); border-radius: 14px; margin-bottom: 7px; }
+.oset-access > div > span { flex-wrap: wrap; }
+.oset-access .input { min-width: min(100%, 210px) !important; }
+.oset-control > .oset-scene { position: absolute; z-index: -1; inset: 0; height: 100%; opacity: .88; }
+.oset-control > main { padding: clamp(22px, 3vw, 36px); }
+.oset-control .oset-kicker { font-size: 11px !important; color: var(--oset-leaf) !important; }
+.oset-control .oset-signing { background: var(--oset-mint); border-radius: 12px; padding: 12px 14px; font-weight: 500; }
+.oset-control .surface { padding: 0 !important; border: none; box-shadow: none; background: transparent; }
+.oset-control fieldset { min-width: 0; }
+.oset-control fieldset > label {
+  border: 1px solid var(--line-2);
+  padding: 12px;
+  border-radius: 14px;
+  cursor: pointer;
+  line-height: 1.5;
+}
+.oset-control fieldset > label:has(input:checked) { background: #f2f9eb; border-color: var(--oset-leaf); }
+.oset-control fieldset input { flex: none; accent-color: var(--oset-leaf); }
+.oset-control fieldset + div, .oset-control .surface > div > div { flex-wrap: wrap; }
+
+/* The checklist is shared by Agent > Setup and the focus-trapped modal. */
+.oset-page { max-width: 1000px; padding: clamp(16px, 3vw, 36px); margin: 0 auto; }
+.oset-banner {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(0, .9fr);
+  color: #123d2e;
+  background: var(--oset-mint);
+  border-radius: 22px;
+  overflow: hidden;
+}
+.oset-banner > div { display: flex; flex-direction: column; justify-content: center; gap: 12px; padding: 26px; }
+.oset-banner > .oset-scene { height: 100%; min-height: 155px; }
+.oset-banner h2, .oset-dialog-heading h2 {
+  font-weight: 600 !important;
+  font-size: clamp(24px, 2.6vw, 34px) !important;
+  line-height: 1.13;
+  letter-spacing: -.035em;
+}
+.oset-dialog-heading h2 { font-family: var(--font-display); font-size: 22px !important; }
+.oset-dialog-heading { padding-bottom: 12px; }
+.oset-track { display: block; flex: none; height: 6px; border-radius: 20px; background: var(--line-1); overflow: hidden; }
+.oset-track > span { display: block; height: 100%; border-radius: inherit; background: var(--ok); }
+.oset-banner .oset-track { background: #bbd8c0; }
+.oset-banner .oset-track > span { background: var(--oset-leaf); }
+.oset-group > h3 {
+  display: flex;
+  align-items: center;
+  gap: 9px;
+  font: 600 18px/1.25 var(--font-display) !important;
+  margin: 23px 0 12px !important;
+  color: var(--tx-1) !important;
+}
+.oset-glyph {
+  display: inline-grid;
+  place-items: center;
+  width: 33px;
+  height: 33px;
+  border-radius: 11px;
+  color: #174932;
+  background: #ddf3d8;
+}
+.oset-glyph[data-glyph="build"] { color: #76421c; background: #ffe3bc; }
+.oset-glyph[data-glyph="network"] { color: #234e79; background: #ddecff; }
+.oset-glyph[data-glyph="train"] { color: #673d78; background: #f5e4ff; }
+.oset-group > ul { display: grid; grid-template-columns: minmax(0, 1fr); gap: 10px; }
+.oset-group [data-setup-card] {
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  border: 1px solid var(--oset-line);
+  border-radius: var(--oset-round);
+  background: var(--srf-1);
+  padding: 16px 18px !important;
+  opacity: 1 !important;
+}
+.oset-group [data-setup-card] > div:first-child {
+  display: grid !important;
+  grid-template-columns: minmax(0, 1fr) auto;
+  row-gap: 4px !important;
+  align-items: start !important;
+}
+.oset-group [data-setup-card] > div:first-child > :first-child { grid-column: 1; font-size: 10.5px !important; }
+.oset-group [data-setup-card] > div:first-child > :nth-child(2) { grid-column: 1; font-size: 16px !important; line-height: 1.28; }
+.oset-group [data-setup-card] > div:first-child > :last-child {
+  font: 500 11px/1.3 var(--font-sans) !important;
+  grid-column: 2;
+  grid-row: 1 / 3;
+  padding: 5px 9px;
+  border-radius: 100px;
+  background: var(--srf-2);
+  border: 1px solid var(--oset-line);
+}
+.oset-group [data-setup-state="done"] > div:first-child > :last-child { background: var(--oset-tint); }
+.oset-group [data-setup-card] p { line-height: 1.45; }
+.oset-group [data-setup-card] > p:first-of-type { font-size: 13px !important; margin: 7px 0 4px !important; }
+.oset-group [data-setup-card] > p.mono { font-size: 11px !important; }
+.oset-group [data-setup-card] > div:last-child { margin-top: auto !important; padding-top: 9px; }
+.oset-group [data-setup-card] > div:last-child > .btn:not(.btn-ghost), .oset-rail .btn:not(.btn-ghost) {
+  background: var(--tx-1);
+  border-color: var(--tx-1);
+  color: var(--srf-0);
+}
+
+/* Keep the floating badge within the exact size budget used by setupBadgePlacement. */
+.oset-rail, .oset-membership, .oset-badge #setup-badge-card { border-radius: var(--oset-round); background: var(--srf-1); }
+.oset-rail > div:first-child, .oset-membership > div:first-child, .oset-badge #setup-badge-card > div:first-child { flex-wrap: wrap; }
+.oset-rail .oset-track { height: 4px; margin: 0 16px 4px; }
+.oset-rail [data-setup-card] > span:first-child { font-weight: 600; font-size: 13px !important; line-height: 1.4; margin-bottom: 3px; }
+.oset.oset-pill { background: var(--oset-tint); min-height: 30px; font-weight: 600; font-size: 12px !important; }
+.oset-badge [data-testid="setup-badge"]:not(:focus-visible) { box-shadow: var(--elev-2) !important; }
+.oset-badge [data-testid="setup-badge"]:focus-visible { box-shadow: var(--focus-ring) !important; }
+.oset-badge-leaf { color: var(--ok); }
+.oset-badge #setup-badge-card { padding: 17px !important; box-shadow: var(--elev-3) !important; }
+.oset-badge #setup-badge-card > :not(.oset-track) { flex-shrink: 0; }
+.oset-badge #setup-badge-card-title { color: var(--tx-1); font: 600 15px/1.2 var(--font-display); letter-spacing: -.02em; text-transform: none; }
+.oset-badge [data-step], .oset-membership [data-step] { padding: 9px 0 3px; border-top: 1px solid var(--oset-line); }
+.oset-badge [data-step] > span:first-child, .oset-membership [data-step] > span:first-child { font-size: 14px !important; }
+.oset-badge [data-step] > span:nth-child(2) > span:first-child { font-size: 13px !important; font-weight: 600 !important; }
+.oset-badge [data-step] > span:nth-child(2) > span:nth-child(2) { font-size: 12px !important; }
+.oset-badge .btn, .oset-membership .btn { min-height: 28px; padding: 5px 10px; }
+
+@container (min-width: 750px) {
+  .oset-page .oset-group > ul { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+}
+.oset-page { container-type: inline-size; }
+@media (max-width: 800px) {
+  .oset-flow { padding: 10px; }
+  .oset-steps { display: flex; flex-direction: column; }
+  .oset-spine, .oset-steps[data-collapsed="true"] .oset-spine { padding: 16px; border-radius: 23px 23px 0 0; border: 0; border-bottom: 1px solid var(--oset-line); }
+  .oset-stage { flex: 1; padding: 24px 20px; }
+  .oset-step-list:not([hidden]) { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(205px, 100%), 1fr)); }
+  .oset-step-list > :first-child, .oset-step-list > .oset-scene, .oset-step-list > .oset-scene + div { display: none !important; }
+  .oset-step-list > div:nth-last-child(2) { display: none; }
+  .oset-step-list > p { grid-column: 1 / -1; padding-top: 10px !important; margin: 0 !important; }
+}
+@media (max-width: 680px) {
+  .oset-entry > .oset-scene { position: relative; width: 100%; height: clamp(120px, 29vh, 240px); }
+  .oset-entry-layout { min-height: 0; margin-top: -26px; padding: 0 14px 18px; }
+  .oset-entry-card { width: 100%; padding: clamp(20px, 6vw, 32px); gap: 18px; border-radius: 23px; }
+  .oset-entry-card h1 { font-size: clamp(32px, 9vw, 42px); }
+  .oset-entry-actions { width: 100%; }
+  .oset-entry-actions > button { flex: 1 1 140px; }
+  .oset-control { padding: 18px 12px; }
+  .oset-control > main { padding: 22px 18px; }
+  .oset-membership [data-step] { grid-template-columns: 18px minmax(0, 1fr) !important; }
+  .oset-membership [data-step] > span:last-child { grid-column: 2; flex-wrap: wrap; }
+}
+@container (max-width: 520px) {
+  .oset-page .oset-banner { grid-template-columns: minmax(0, 1fr); }
+  .oset-page .oset-banner > .oset-scene { order: -1; height: 104px; min-height: 0; }
+  .oset-page .oset-banner > div { padding: 20px; }
+}
+@media (forced-colors: active) {
+  .oset-step[aria-current="step"], .oset-control fieldset > label:has(input:checked) { outline: 2px solid Highlight; }
+  .oset-track { border: 1px solid CanvasText; }
+  .oset-track > span { background: Highlight; forced-color-adjust: none; }
+}

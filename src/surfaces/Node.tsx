@@ -23,6 +23,7 @@
 // are on Node › Rewards; the supervised processes are on Node › Services.
 // No sync percentage, no finality, no CPU / memory / disk figures (no read exists), no seeded rows.
 // =====================================================================
+import { OrchardRail } from "../components/OrchardRail";
 import { useEffect, useRef, useState } from "react";
 import { useBlockNumber } from "wagmi";
 import { citrate } from "../chain";
@@ -35,11 +36,18 @@ import { useNetworkCompat, type NetworkCompat } from "../shell/networkCompat";
 import { shortNet } from "../shell/netScope";
 import { CONSENSUS_LAG_NOTE, UNACTIVATED_WITHDRAW_NOTE, producerShortfall, producerWindowLabel, producingWord, readStakeSalt, validatorDash, validatorWord } from "../shell/chainTruth";
 import { grantExplanation } from "../data/grantCopy";
+import { nodeGrantNetwork, tok1bStakedSalt } from "../wallet/nodeGrant";
+import { memberChainSlice } from "../wallet/memberChain";
+import { nodeEnrollment } from "../shell/nodeEnroll";
+import { tok1bProducer, tok1bSentence } from "./node/tok1bProducer";
+import { UNKNOWN_GLYPH } from "../fl/primitives";
+import { NodeGrantNote, useNodeGrant } from "../wallet/NodeGrantRow";
 import { activateValidatorLabel } from "../onboarding/activateValidator";
 import { ActivationTxPanel, hasActivationTxStatus } from "../onboarding/ActivationTxPanel";
 import { SurfaceProps } from "./shared";
+import { NodeVerifyCard } from "../onboarding/NodeVerifyCard";
 import { hostOs } from "../agent/toolchainGuidance";
-import { FRESH_MS, TONE_COLOR, activationOffer, bondFlags, directPeers, headFresh, heightLine, nodeWord, statusSentence } from "./node/nodeWords";
+import { FRESH_MS, TONE_COLOR, activationOffer, bondFlags, directPeers, hasPeerCount, headFresh, heightLine, nodeWord, statusSentence } from "./node/nodeWords";
 import { PAGE, Panel, Row, StateCard, errText } from "./node/parts";
 
 /** How often the tab checks that node_status still answers (its values and their age come from the store's 2 s poll). */
@@ -68,7 +76,12 @@ export interface NodeStatusViewProps {
 
 /** Node › Status with its live reads. */
 export function Node({ store, s }: SurfaceProps) {
-  const { data: head, dataUpdatedAt, isError: headError } = useBlockNumber({ watch: true, chainId: citrate.id });
+  // A block watcher only emits changed heights. Poll while visible so an unchanged
+  // head has a real observation time and a failed refresh reaches the status view.
+  const { data: head, dataUpdatedAt, isError: headError } = useBlockNumber({
+    chainId: citrate.id,
+    query: { refetchInterval: 4_000, refetchOnWindowFocus: "always", retry: false },
+  });
   const now = useNow(AGE_TICK_MS);
   const { status: compat } = useNetworkCompat();
   const [statusError, setStatusError] = useState<string | null>(null);
@@ -155,8 +168,21 @@ function usePeersZeroFor(zero: boolean): number {
 
 export function NodeStatusView({ store, s, publicHead, publicHeadAgeMs, publicHeadError, statusAgeMs, compat, mode, statusError }: NodeStatusViewProps) {
   const answering = s.height > 0 && s.node !== "off" && s.node !== "error" && s.node !== "paused";
-  const peersZeroForMs = usePeersZeroFor(answering && s.peers === 0);
+  const statusFresh = !statusError && statusAgeMs != null && statusAgeMs >= 0 && statusAgeMs <= FRESH_MS;
+  const peersKnown = answering && statusFresh && hasPeerCount(s);
+  const peersZeroForMs = usePeersZeroFor(peersKnown && s.peers === 0);
   const localStillForMs = useUnchangedFor(s.height, answering);
+  // UI-RECONCILE-066: on a NodeGrantPool network (TOK1B) the producer state is enrollment
+  // (node_enroll_status) plus the producer sample, the same sources as the setup cards and the
+  // onboarding list, and the stake is NodeGrantPool.stakeOf, as on the Wallet. Read once on open
+  // when no enrollment answer has landed yet (the node poll re-reads it every minute).
+  const tok1b = nodeGrantNetwork();
+  const memberChain = memberChainSlice.use();
+  const enrollRead = memberChain.enroll !== null;
+  useEffect(() => {
+    if (!tok1b || mode !== "tauri" || enrollRead) return;
+    void nodeEnrollment()?.hook.read().catch(() => null);
+  }, [tok1b, mode, enrollRead]);
 
   if (mode !== "tauri") {
     return (
@@ -204,7 +230,7 @@ export function NodeStatusView({ store, s, publicHead, publicHeadAgeMs, publicHe
     publicHead,
     publicHeadAgeMs,
     publicHeadError,
-    peers: s.peers,
+    peers: peersKnown ? s.peers : 0,
     peersZeroForMs,
     localStillForMs,
     nodeSyncState: s.nodeSyncState,
@@ -217,10 +243,23 @@ export function NodeStatusView({ store, s, publicHead, publicHeadAgeMs, publicHe
   // C1-V (contract v1.1 §1): the validator word from the registry and bond reads only.
   const vWord = validatorWord(s.bondedStake, s.validatorActivation, s.hasGrant, bond.activated, bond.unlocked);
   const vDash = validatorDash(s.bondedStake, s.validatorActivation, s.hasGrant, bond.activated, bond.unlocked);
-  const sentence = statusSentence(w, vWord);
-  const producing = producingLine(s);
+  const tokP = tok1b ? tok1bProducer(memberChain.enroll?.status ?? null, s.producers, s.validatorPubkey, s.producersError) : null;
+  const producing = tokP ? tokP.producing : producingLine(s);
+  const tokStake = tok1b ? tok1bStakedSalt(memberChain.grant?.read ?? { kind: "reading" }) : null;
   const canStart = s.node === "off" || s.node === "error" || s.node === "paused";
   const notice = noticeFor(w.word, store);
+  // Only the current supervisor read describes production intent. The cached public
+  // sample below can still include a block from before the node switched modes.
+  const liveMode = !canStart && statusFresh && s.miningArmed != null;
+  const currentMode = canStart ? "off" : !liveMode ? "unknown"
+    : s.miningArmed ? "enabled" : s.miningHold ? "paused" : "follower";
+  const sentence = tokP ? tok1bSentence(w.word, tokP, currentMode, headOk ? publicHead : null) : statusSentence(w, vWord);
+  const productionMode = !liveMode ? null
+    : currentMode === "paused" ? "Follower · production paused"
+    : !s.miningArmed ? "Follower"
+    : s.height <= 0 ? "Enabled · waiting for local height"
+    : w.word === "Sync stalled" ? "Enabled · sync stalled"
+    : s.node === "syncing" || w.word.startsWith("Syncing") ? "Enabled · catching up" : "Enabled";
   // The stake figure itself only once stakeOf has read this session (unknown is not zero, #555).
   const stakeRead = readStakeSalt(s);
   // RC52: the genesis-switch notice stays here until the member dismisses it (a toast is easy to
@@ -229,8 +268,10 @@ export function NodeStatusView({ store, s, publicHead, publicHeadAgeMs, publicHe
   const switched = netNotice !== null && netNotice.from !== netNotice.to;
 
   return (
-    <div data-node-tab="status" style={{ ...PAGE, display: "grid", gridTemplateColumns: "minmax(0,1fr) 300px", alignItems: "start" }}>
+    <div className="orchard-pair" data-node-tab="status" style={{ ...PAGE, display: "grid", gridTemplateColumns: "minmax(0,1fr) 300px", alignItems: "start" }}>
       <div style={{ display: "flex", flexDirection: "column", gap: 16, minWidth: 0 }}>
+        {/* CORE-ONBOARD-064: an unverified member's node runs as a full node; say why it does not produce. */}
+        <NodeVerifyCard store={store} s={s} mode={mode} />
         {netNotice && (
           <div
             role="status"
@@ -286,9 +327,11 @@ export function NodeStatusView({ store, s, publicHead, publicHeadAgeMs, publicHe
             </div>
           )}
           {/* The mining gate (node.rs) is holding block production; the reason says why. */}
-          {s.miningHold && (
+          {statusFresh && !canStart && !s.miningArmed && s.miningHold && (
             <span role="status" data-testid="mining-hold" style={{ fontSize: 12.5, color: "var(--tx-2)", overflowWrap: "anywhere" }}>
+              <strong style={{ display: "block", fontWeight: 600 }}>Last production check</strong>
               {s.miningHold}
+              <span style={{ display: "block", color: "var(--tx-3)" }}>Sync updates more often. Core checks production separately.</span>
             </span>
           )}
           <div style={{ display: "flex", gap: 10, alignItems: "center", flexWrap: "wrap" }}>
@@ -314,11 +357,37 @@ export function NodeStatusView({ store, s, publicHead, publicHeadAgeMs, publicHe
           <Row
             k="Direct peers"
             testid="direct-peers"
-            v={directPeers(answering, s.height, s.peers)}
-            src="local net_peerCount; unknown, not 0, while the node isn't answering. Per-peer detail has no read yet"
-            vColor={answering ? undefined : "var(--tx-3)"}
+            v={directPeers(peersKnown, s.height, s.peers)}
+            src="Local net_peerCount. A dash means the peer count could not be read. Per-peer detail has no read yet."
+            vColor={peersKnown ? undefined : "var(--tx-3)"}
           />
           <Row k="Height" v={heightLine(s.height, headOk ? publicHead : null)} src="local eth_blockNumber against a public eth_blockNumber read in the last 60 s" />
+          {productionMode && (
+            <Row
+              k="Production mode"
+              testid="production-mode"
+              v={productionMode}
+              src="node_status.miningArmed. A follower syncs without proposing blocks. Enabled means Core requested production. Recent blocks show what the network observed."
+            />
+          )}
+          {tokP ? (
+            <Row
+              k="Enrollment"
+              testid="validator-word"
+              v={
+                tokP.word ? (
+                  <>
+                    {tokP.word}
+                    <span style={{ display: "block", fontSize: 10.5, color: "var(--tx-3)" }}>{tokP.detail}</span>
+                  </>
+                ) : (
+                  tokP.detail
+                )
+              }
+              vColor={tokP.word === "Enrolled" ? "var(--ok)" : tokP.word ? undefined : "var(--tx-3)"}
+              src="node_enroll_status checks the membership token and the key registered for this node."
+            />
+          ) : (
           <Row
             k="Validator"
             testid="validator-word"
@@ -341,6 +410,16 @@ export function NodeStatusView({ store, s, publicHead, publicHeadAgeMs, publicHe
             vColor={vWord === "Validator active" ? "var(--ok)" : vWord ? undefined : "var(--tx-3)"}
             src="ValidatorRegistry.isActive(pubkey), validatorInfo(pubkey).actEpoch, currentEpoch() and stakeOf(pubkey), and MemberBond.activated() / isUnlocked() (contract v1.1 §1)"
           />
+          )}
+          {tok1b ? (
+            <Row
+              k="Your stake"
+              testid="your-stake"
+              v={tokStake == null ? `${UNKNOWN_GLYPH} · not read yet` : fmtI(tokStake) + " SALT"}
+              vColor={tokStake != null && tokStake > 0 ? undefined : "var(--tx-3)"}
+              src="NodeGrantPool.stakeOf(member token): the node bond's stake (granted plus your own) while the bond is active, the same figure as the Wallet"
+            />
+          ) : (
           <Row
             k="Your stake"
             testid="your-stake"
@@ -348,8 +427,9 @@ export function NodeStatusView({ store, s, publicHead, publicHeadAgeMs, publicHe
             vColor={stakeRead != null && stakeRead > 0 ? undefined : "var(--tx-3)"}
             src="ValidatorRegistry.stakeOf(pubkey): the only staked figure. A grant in a locked bond is not validator stake"
           />
+          )}
           <Row
-            k="Producing"
+            k="Recent blocks"
             testid="producing-blocks"
             v={
               producing.window ? (
@@ -362,7 +442,11 @@ export function NodeStatusView({ store, s, publicHead, publicHeadAgeMs, publicHe
               )
             }
             vColor={producing.known ? undefined : "var(--tx-3)"}
-            src="distinct proposerPubkey in the sampled blocks (its window is stated with the word), against this member's validator key. Validator active does not imply this"
+            src={
+              tok1b
+                ? "distinct proposerPubkey in the sampled blocks (its window is stated with the word), against the key enrolled in ValidatorRegistryV2 (node_enroll_status)"
+                : "distinct proposerPubkey in the sampled blocks (its window is stated with the word), against this member's validator key. Validator active does not imply this"
+            }
           />
         </Panel>
 
@@ -397,12 +481,16 @@ export function NodeStatusView({ store, s, publicHead, publicHeadAgeMs, publicHe
         </Panel>
       </div>
 
-      <div style={{ display: "flex", flexDirection: "column", gap: 16 }}>
+      <OrchardRail as="div" label="Node details" edge="right" style={{ display: "flex", flexDirection: "column", gap: 16 }}>
         <ValidatorCard store={store} s={s} pageWord={w.word} />
         <div className="surface" style={{ padding: "14px 16px", display: "flex", flexDirection: "column", gap: 8 }}>
           <span className="eyebrow">Words on this page</span>
           <span style={{ fontSize: 12, lineHeight: 1.6, color: "var(--tx-2)" }}>
-            Synced means this node is within 5 blocks of the public head. Validator active does not mean producing blocks. Checkpoint finality is not running yet, so this page counts confirmations, never finality.
+            Synced means this node is within 5 blocks of the public head.{" "}
+            {tok1b
+              ? "Enabled means Core requested production. Recent blocks shows whether the network saw your node sign a block in the displayed sample."
+              : "An active validator may still be waiting to produce a block."}{" "}
+            Confirmations measure block depth. Sync and block production do not wait for finality.
           </span>
           <span style={{ fontSize: 12, lineHeight: 1.6, color: "var(--tx-2)" }}>
             The processes this app supervises are on{" "}
@@ -416,7 +504,7 @@ export function NodeStatusView({ store, s, publicHead, publicHeadAgeMs, publicHe
             .
           </span>
         </div>
-      </div>
+      </OrchardRail>
     </div>
   );
 }
@@ -484,7 +572,14 @@ function noticeFor(word: string, store: Store): { title: string; body: string; r
 function ValidatorCard({ store, s, pageWord }: { store: Store; s: AppState; pageWord: string }) {
   const offer = activationOffer(pageWord, s);
   const bond = bondFlags(s);
-  const grant = s.hasGrant ? (
+  // L0-WP28a: on a NodeGrantPool network the card tells the node grant as that pool reports it for
+  // the member account. Display only; block production stays held on such a network in this build.
+  const nodeGrantRows = nodeGrantNetwork();
+  const nodeGrant = useNodeGrant(nodeGrantRows ? s.pqAddr : "");
+  const enrollNow = memberChainSlice.use().enroll?.status ?? null;
+  const grant = nodeGrantRows ? (
+    <NodeGrantNote read={nodeGrant} testId="node-grant-story" />
+  ) : s.hasGrant ? (
     <p data-testid="grant-story" style={{ fontSize: 11.5, color: "var(--tx-3)", margin: 0, lineHeight: 1.5 }}>
       {grantExplanation({ amountSalt: fmtSaltFromWei(s.s5StakeWei), unlockBlock: s.s5UnlockBlock, staked: s.bondedStake > 0, granted: s.hasGrant, activated: bond.activated })}
     </p>
@@ -492,7 +587,15 @@ function ValidatorCard({ store, s, pageWord }: { store: Store; s: AppState; page
   // A recorded activation exists only for a member with a grant (S7 / this card sent it).
   const recorded = s.hasGrant && hasActivationTxStatus(store, s);
   let body;
-  if (recorded) {
+  if (nodeGrantRows) {
+    // UI-RECONCILE-066: TOK1B has no r1007 activation; the producer path is enrollment, shown under
+    // This node. When an approval is next, the same action as the setup card opens its review.
+    body = enrollNow?.step ? (
+      <button className="btn btn-primary btn-sm" data-testid="enroll-continue" style={{ alignSelf: "flex-start" }} onClick={() => void nodeEnrollment()?.enrollNodeIfReady()}>
+        Continue enrollment · you approve it in the wallet review
+      </button>
+    ) : null;
+  } else if (recorded) {
     body = <ActivationTxPanel store={store} s={s} testId="node-activation" />;
   } else if (!offer.offer) {
     body = (
@@ -528,7 +631,7 @@ function ValidatorCard({ store, s, pageWord }: { store: Store; s: AppState; page
   }
   return (
     <div className="surface" data-testid="validator-card" style={{ padding: "14px 16px", display: "flex", flexDirection: "column", gap: 8 }}>
-      <span className="eyebrow">Validator</span>
+      <span className="eyebrow">{nodeGrantRows ? "Node bond" : "Validator"}</span>
       {grant}
       {body}
     </div>

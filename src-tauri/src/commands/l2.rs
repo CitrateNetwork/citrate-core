@@ -91,6 +91,8 @@ macro_rules! v60_commands_l2 {
             // 0.6.4: safe mode renews while in use; "Allow for this session" on an ACP card.
             lanes::l2::autonomy_modes::hic_mode_safe_renew,
             lanes::l2::autonomy_modes::hic_session_allow_prepare,
+            // 0.6.4 (owner A1): "Allow for this session" on a Hermes command card.
+            lanes::l2::autonomy_modes::hic_hermes_session_allow_prepare,
             // 0.6.3 AI-7: Full autonomy (member-only two-step turn-on, status, stop).
             lanes::l2::full_autonomy::full_autonomy_status,
             lanes::l2::full_autonomy::full_autonomy_prepare,

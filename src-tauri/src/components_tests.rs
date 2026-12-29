@@ -178,7 +178,7 @@ fn the_bundle_lists_the_browser_and_search_components_honestly() {
     assert_eq!(searxng.license, "AGPL-3.0-or-later");
     assert!(
         searxng.measured_platforms.is_empty(),
-        "packed by the release step"
+        "assembled on the member's computer from upstream parts (0.6.4), never a Citrate artifact"
     );
 }
 

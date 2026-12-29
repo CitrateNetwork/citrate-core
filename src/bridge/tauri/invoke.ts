@@ -11,9 +11,10 @@
 // with no Rust-side bound (or a hung invoke bridge itself). The default is set comfortably above the
 // Rust deadlines so a real, slightly-slow call still returns its true result/error rather than being
 // pre-empted here. NOTE: rejecting does not cancel the underlying Rust work (Tauri has no cancel) —
-// it just unblocks the UI; the late result is discarded harmlessly.
+// it unblocks the UI. An unanswered node mutation must not be sent a second time.
 // =====================================================================
 import { invoke as rawInvoke, type InvokeArgs } from "@tauri-apps/api/core";
+import { nodeReplyLost } from "../nodeReply";
 
 /** Default backstop deadline (ms). Above the Rust IPC (5s) / RPC (6s) bounds so those surface their
  *  own honest error first; this only fires for a command with no server-side bound. */
@@ -67,6 +68,12 @@ export const AUTH_LOGOUT_VAULT_ALLOWANCE_MS = 60_000;
  *  app report a failed sign-out while core went on and signed out. invoke.test.ts reads the two
  *  kit figures from kit/src/oidc.rs, so a change there fails the test until this follows. */
 export const AUTH_LOGOUT_DEADLINE_MS = AUTH_LOGOUT_HTTP_CALLS * OIDC_HTTP_TIMEOUT_MS + AUTH_LOGOUT_VAULT_ALLOWANCE_MS;
+
+// NodeManager::stop_inner can wait for Supervisor::stop (10 s), then Drop joins
+// the monitor (45 s). The 30 s graceful stop runs inside that window. Arm and
+// follow can both respawn the node. Leave room for a service reply (45 s socket
+// timeout) without turning a hung call into an unbounded UI wait.
+const NODE_TRANSITION_TIMEOUT_MS = 60_000;
 
 /** HUP-S0.2 — commands that are long but BOUNDED Rust-side get a deadline just above that bound, so
  *  the Rust error (with its real cause) always arrives first and the UI never abandons a live turn. */
@@ -173,19 +180,34 @@ const LONG: Record<string, number> = {
   // check in flight: a receipt read 10, two chain reads 12), and a prepare's Rust bounds sum to
   // about 280 s on a slow day (entry points 60, stub 30, estimate 60, sign 30, about eight chain
   // reads at 6, the same settling). Each deadline keeps real headroom over that sum.
-  pq_call_account: 75_000, // chain reads (code, balance) 12, settling earlier calls up to 42
-  pq_call_prepare: 360_000, // about 280 s of Rust bounds, 80 s of headroom
+  // A missing receipt may also require a 12 s event lookup plus one in-flight chain read.
+  pq_call_account: 100_000,
+  pq_call_prepare: 380_000,
   pq_call_submit: 90_000, // eth_sendUserOperation (60)
-  pq_call_status: 20_000, // one receipt read (10)
+  pq_call_status: 55_000, // bundler plus bounded chain reconciliation
+  // GUARDIANS-064: status and check read the account (code + ten views) and each guardian's account
+  // (code + four views), at most 36 sequential chain reads, each one round trip to the checked RPC.
+  // Prepare adds the same guardian reads to the pq_call_prepare bounds (about 280 s).
+  pq_guardians_status: 120_000,
+  pq_guardians_check: 120_000,
+  pq_guardians_prepare: 480_000,
+  pq_guardians_stop_recovery_prepare: 360_000,
   // The membership mint and the account binding use the same services; the mint also proves.
   membership_pq_account: 30_000,
   membership_pq_bind_prepare: 60_000,
   membership_pq_bind_submit: 90_000,
   membership_pq_mint_prepare: 630_000, // STARK proof, then the same sponsor and bundler calls
   membership_pq_mint_submit: 90_000,
+  // L0-WP36: enrollment status reads about six chain values (6 s each) and opens the member key;
+  // the next call adds the node binary's ML-DSA key and proof (a one-shot process, seconds).
+  node_enroll_status: 60_000,
+  node_enroll_next_call: 120_000,
   membership_pq_mint_status: 20_000,
   // L0-WP29: two identity reads (the member's session) and two chain reads, each bounded in Rust.
   membership_standing: 45_000,
+  // MEMBER-TOKEN-064: one automatic step; the longest is a STARK proof plus identity's relay
+  // answer (OIDC_HTTP_TIMEOUT 15 s) after the same reads as the mint prepare.
+  membership_auto_step: 660_000,
   // Join-8: the send half of sign_prepare + sign_send_prepared polls the same 60 s receipt budget.
   sign_send_prepared: 75_000,
   // Join-8: the activation read is bounded Rust-side by READ_BUDGET (30 s) plus one RPC (6 s).
@@ -196,10 +218,13 @@ const LONG: Record<string, number> = {
   // 12 s backstop would cut a slow registration off while it may still be recorded.
   membership_stark_register: 20_000,
   membership_stark_registration: 20_000,
-  // HUP-S0.1b: supervised daemons get a ~10 s graceful shutdown before SIGKILL.
-  node_stop: 20_000,
-  // V60 SVC-1: a follower restart of an armed node (stop, then start) in the app or the service.
-  node_follow: 20_000,
+  // Start can send two service requests (coinbase, then Start). Follow may clear
+  // the foreground manager first, then clear the service over its socket.
+  node_start: 100_000,
+  node_arm_mining: NODE_TRANSITION_TIMEOUT_MS,
+  node_stop: NODE_TRANSITION_TIMEOUT_MS,
+  node_follow: 110_000,
+  // Other supervised daemons retain their existing shutdown deadlines.
   memory_stop: 20_000,
   model_serve_stop: 20_000,
   agent_stop: 20_000,
@@ -223,10 +248,18 @@ export class InvokeTimeout extends Error {
   }
 }
 
+// These commands take no arguments. A webview timeout cannot cancel Rust, and a
+// socket timeout cannot cancel the service. Share one result and retain an unknown
+// outcome for the session. Reads, explicit Stop during Arm, and vault lock still work.
+const nodeMutations = new Set(["node_start", "node_stop", "node_arm_mining", "node_follow"]);
+const nodeCalls = new Map<string, Promise<unknown>>();
+
 /** Drop-in replacement for `@tauri-apps/api/core`'s `invoke`, with a hard deadline. Pass a custom
  *  `timeoutMs` for a command that is legitimately long-running (e.g. a model download drives its own
  *  progress and should not be bounded here). */
 export function invoke<T>(command: string, args?: InvokeArgs, timeoutMs: number = INVOKE_TIMEOUT_MS): Promise<T> {
+  const pending = nodeCalls.get(command);
+  if (pending) return pending as Promise<T>;
   // Preserve call arity: forward the no-args form as `invoke(cmd)` (not `invoke(cmd, undefined)`), so
   // the underlying call is byte-identical to a direct invoke (and the contract tests still match).
   const call = args === undefined ? rawInvoke<T>(command) : rawInvoke<T>(command, args);
@@ -237,7 +270,15 @@ export function invoke<T>(command: string, args?: InvokeArgs, timeoutMs: number 
   const deadline = new Promise<never>((_resolve, reject) => {
     timer = setTimeout(() => reject(new InvokeTimeout(command, ms)), ms);
   });
-  return Promise.race([call, deadline]).finally(() => {
+  const answer = Promise.race([call, deadline]).finally(() => {
     if (timer !== undefined) clearTimeout(timer);
   }) as Promise<T>;
+  if (nodeMutations.has(command)) {
+    nodeCalls.set(command, answer);
+    void answer.then(
+      () => nodeCalls.delete(command),
+      (error: unknown) => { if (!nodeReplyLost(error)) nodeCalls.delete(command); },
+    );
+  }
+  return answer;
 }

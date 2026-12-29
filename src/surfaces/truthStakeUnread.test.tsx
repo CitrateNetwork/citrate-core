@@ -9,6 +9,13 @@ import { readFileSync, readdirSync, statSync } from "node:fs";
 import { join } from "node:path";
 import { renderToStaticMarkup } from "react-dom/server";
 
+// UI-RECONCILE-066: on the shipped (TOK1B) book the Wallet and the overview read the staked figure
+// from NodeGrantPool.stakeOf (src/wallet/nodeGrantRow.poll.test.tsx); this file pins the r1007
+// ValidatorRegistry figure, as stakingNoPool.test.tsx and walletVitalsHonesty.test.tsx do.
+vi.mock("../wallet/nodeGrant", async (orig) => ({
+  ...(await orig<typeof import("../wallet/nodeGrant")>()),
+  nodeGrantNetwork: () => false,
+}));
 vi.mock("../bridge/mode", () => ({
   BRIDGE_MODE: "tauri" as const,
   assertSimAllowed: () => {},
@@ -26,12 +33,12 @@ import { renderStatus } from "./node/nodePage.fixture";
 import { createDemoProvider, type AgentContext, type ToolCall } from "../agent/harness";
 import { resolveQuery } from "../widgets/catalog";
 import { SALT_BALANCE_CAPTION } from "../widgets/gallery";
-import { Dashboard } from "./Dashboard";
+import { NetworkDashboard } from "./Dashboard";
 import { Onboarding } from "../onboarding/Onboarding";
 import { store, type Store } from "../shell/store";
 import { freshState, PERSIST_KEYS, type AppState } from "../shell/state";
 import { bridge } from "../bridge";
-import { STAKE_NOT_READ } from "../shell/chainTruth";
+import { STAKE_NOT_READ, readStakeSalt } from "../shell/chainTruth";
 import type { GrantStatus } from "../bridge/domains";
 
 const WEI = 10n ** 18n;
@@ -72,7 +79,7 @@ function stakingFigure(s: AppState): string {
 
 /** The Dashboard's Staked vital: [value, caption]. */
 function dashTile(s: AppState): [string, string] {
-  const html = renderToStaticMarkup(<Dashboard store={stub} s={s} />);
+  const html = renderToStaticMarkup(<NetworkDashboard store={stub} s={s} />);
   const i = html.indexOf(">Staked<");
   expect(i, "Staked vital").toBeGreaterThan(-1);
   const rest = html.slice(i + 8);
@@ -168,10 +175,13 @@ describe("the staked figure is '—' until a stakeOf read returns (unknown is no
   });
 
   it("the agent's wallet context carries no stake until it is read", () => {
+    // HERMES-TOOLS-066: on the bundled TOK1B book the agent's staked figure is the node bond stake
+    // (NodeGrantPool.stakeOf, harness.nodeStake.test.ts); the registry stake stays gated the same way.
     store.setState({ bondedStake: 32000, bondedStakeRead: false });
     expect(store.snapshot().staked).toBeNull();
+    expect(readStakeSalt(store.state)).toBeNull();
     store.setState({ bondedStakeRead: true });
-    expect(store.snapshot().staked).toBe(32000);
+    expect(readStakeSalt(store.state)).toBe(32000);
   });
 
   it("the read flag is never persisted", () => {

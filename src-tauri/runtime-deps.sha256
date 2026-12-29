@@ -405,3 +405,37 @@ c304af061a87e610f6df45ede25ccb13b135ac9abbdd3ac3c6491d0420acf2a6  hermes-aarch64
 # windows-2022 win22/20261213.394.1, rustc 1.98.1, static CRT; record = that run's hermes.provenance.
 6a4969a2ae0d1a2517076b03eb4e3704de27e9e49e6cbf174fc8f24b4fcd328f  hermes-x86_64-pc-windows-msvc-6d2b5c7afa92
 2416b38afd5cce527e7b1302036154ddebf9689f15eaf75ae3ff610edf650bd3  hermes-x86_64-pc-windows-msvc-6d2b5c7afa92.PROVENANCE.txt
+# 2026-12-20 rc.4 node (lane CHAIN-REPROVE-064): citrate is citrate-chain bcffc3854fae (#663 + #664, TOK1B wrapped membership re-proof rule from height 870,000), MIN_CHAIN_REV; each build's PROVENANCE ships next to its bytes;
+# uploaded to runtime-deps with no --clobber and verified by download-back (b17_node_assets_reprove.sh).
+e2e9ace0f0bd2ded54aa84a111eda638333e235fcfb198b8fd61c164a0ea40c5  citrate-aarch64-unknown-linux-gnu-bcffc3854fae
+070f3a2943deacc32aa90fd14a734350fecd17b27e76f07ad521630d60ee7235  citrate-aarch64-unknown-linux-gnu-bcffc3854fae.PROVENANCE.txt
+f584c656649f98674ae1166b4492cb96880b4bca4094c4122f4f3d1586fda4d0  citrate-x86_64-pc-windows-msvc-bcffc3854fae
+b41e7799b436521d73baa631e2f973099a7e18ad54a5697e9e46a159d7500e5f  citrate-x86_64-pc-windows-msvc-bcffc3854fae.PROVENANCE.txt
+1176dd4156254bd4b0083f6707abe5829a6d63557947f3ac124cd1c979e10e28  citrate-x86_64-unknown-linux-gnu-bcffc3854fae.PROVENANCE.txt
+2e138dd3f140c4288dfaa0fa5b0dccf02e6606fc9771e7461472b9a8d0769930  citrate-aarch64-apple-darwin-bcffc3854fae
+624789323627bea465ce223b8d18cdc098b577b8cc2894ca5bb9a955267fc341  citrate-aarch64-apple-darwin-bcffc3854fae.PROVENANCE.txt
+# 2026-12-22 (0.6.6, lane HERMES-TOOLS-066): hermes-sidecar moves to CitrateNetwork/citrate-agent-runtime db1a0634 (main after #173: tool calls
+# a local model writes as text run through the same gates; a direct child of 6d2b5c7a, no Cargo.toml or Cargo.lock change).
+# Built and fingerprinted on GitHub-hosted runners by sidecar-pins.yml run 50946578550 (workflow_dispatch on main 0c138c15):
+# macos-15 (Xcode 16.4), ubuntu-22.04 (glibc 2.35) and ubuntu-24.04-arm; rustc 1.98.1, --locked, two clean builds with the same
+# sha256 per target. x86_64 uses the digest-suffixed name (core #1541 scheme).
+ccb1d76b727cf11e588fdc2901cef920f63990706e20cbcc53e7e8c1f7da6ad0  hermes-aarch64-apple-darwin-db1a0634f4e6
+965c35a6b4fb5a889fa4575ad90df66396f995df0911fa2783e93bda2f275245  hermes-aarch64-apple-darwin-db1a0634f4e6.PROVENANCE.txt
+c577a7bb93d5a331138583186265de6fd3ed4bb89d1a2c9cf935f74eb0a1d6b6  hermes-x86_64-unknown-linux-gnu-db1a0634f4e6-sha256-c577a7bb93d5a331138583186265de6fd3ed4bb89d1a2c9cf935f74eb0a1d6b6
+b0025723da4b4cfefaeb10a8814eca88ea116e8e4b45dfaf39fd0dbe3d79bb92  hermes-x86_64-unknown-linux-gnu-db1a0634f4e6-sha256-c577a7bb93d5a331138583186265de6fd3ed4bb89d1a2c9cf935f74eb0a1d6b6.PROVENANCE.txt
+47238610a3fc58ffecfb20db86d3fe1a2b6ec9396f4c30ffe787b7ff5d9cb794  hermes-aarch64-unknown-linux-gnu-db1a0634f4e6
+6286a23006415e2b53d7b424e31e88ed4a1bba209996c5f07b8337081eaa4892  hermes-aarch64-unknown-linux-gnu-db1a0634f4e6.PROVENANCE.txt
+# Windows: release-windows.yml run 50952436216 (dry_run_stage=build on feat/v60-l0-wp06b-hermes-pin-db1a0634 at bcba8194),
+# windows-2022 win22/20261213.394.1, rustc 1.98.1, static CRT; record = that run's hermes.provenance.
+0a2256cffdec86f71428e5e34667056e94213afb41624ff8a7b844a308b86e0b  hermes-x86_64-pc-windows-msvc-db1a0634f4e6
+dd2c50da5e94f326a6b2c92e9da1f6cf7750fd7620dd9d2fba6d8adabdadb8e0  hermes-x86_64-pc-windows-msvc-db1a0634f4e6.PROVENANCE.txt
+
+# Core 0.6.10 Groups daemon and provenance.
+161af52b7f30b2a2968bf93ac6d01516e92b44d64d8cacdd01dbfdb3d50c575b  comms-member-daemon-aarch64-apple-darwin-840c8cae4bd8-sha256-161af52b7f30b2a2968bf93ac6d01516e92b44d64d8cacdd01dbfdb3d50c575b
+c91d07c4a80c2d6a6d2ed4d48f6de4fd20a85c25a7f0411872c1e082c53b1d58  comms-member-daemon-aarch64-apple-darwin-840c8cae4bd8-sha256-161af52b7f30b2a2968bf93ac6d01516e92b44d64d8cacdd01dbfdb3d50c575b.PROVENANCE.txt
+d4dec61eadb3a939f17eec491594b5edaa35fefb0c5b0b06c2aff6788f8119d2  comms-member-daemon-aarch64-unknown-linux-gnu-840c8cae4bd8-sha256-d4dec61eadb3a939f17eec491594b5edaa35fefb0c5b0b06c2aff6788f8119d2
+c94c6f3d250b97bf3493f110dc7ec187fbe95fec6aa8c39652a599d4016e85a2  comms-member-daemon-aarch64-unknown-linux-gnu-840c8cae4bd8-sha256-d4dec61eadb3a939f17eec491594b5edaa35fefb0c5b0b06c2aff6788f8119d2.PROVENANCE.txt
+35d6752f82f32b0c36b810f0ad42faf314b7d5f3b0da33f0737c0446f82087d8  comms-member-daemon-x86_64-unknown-linux-gnu-840c8cae4bd8-sha256-35d6752f82f32b0c36b810f0ad42faf314b7d5f3b0da33f0737c0446f82087d8
+e6b619b17dcdda164e75e527efa36b9ada4ab95b90db11f1dca84a573ae5df1c  comms-member-daemon-x86_64-unknown-linux-gnu-840c8cae4bd8-sha256-35d6752f82f32b0c36b810f0ad42faf314b7d5f3b0da33f0737c0446f82087d8.PROVENANCE.txt
+f872455696428726da83c2858bede69dc8b41270bce40e7e1b20f9858b90f713  comms-member-daemon-x86_64-pc-windows-msvc-840c8cae4bd8
+54129bf3dd067a201fa2244faea68cbad15fca246a698a6fcbe1f786a4ccbe0f  comms-member-daemon-x86_64-pc-windows-msvc-840c8cae4bd8.PROVENANCE.txt

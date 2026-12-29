@@ -41,7 +41,8 @@ fn an_absent_field_or_local_env_or_an_unknown_value_makes_no_claim() {
             h,
             MembershipSignerHealth {
                 signer_ready: None,
-                signer_state: None
+                signer_state: None,
+                checkout_open: None
             }
         );
     }
@@ -64,4 +65,40 @@ fn a_body_that_is_not_core_membership_health_is_an_error() {
     )
     .is_err());
     assert!(parse_signer_health(200, br#"{"chain":{"signerReadiness":"ready"}}"#).is_err());
+}
+
+/// CORE-ONBOARD-064 (R10): the `checkout` field core-membership#100 serves, as production wrote
+/// it on 2026-12-20 ("closed (memberships cannot be issued on this network)").
+fn with_checkout(checkout: &str) -> String {
+    format!(
+        r#"{{"service":"core-membership","status":"degraded","checkout":"{checkout}","chain":{{"chainId":40204,"bookKind":"tok1b"}}}}"#
+    )
+}
+
+#[test]
+fn checkout_open_and_closed_are_read_from_the_checkout_field() {
+    let open = parse_signer_health(200, with_checkout("open").as_bytes()).expect("health");
+    assert_eq!(open.checkout_open, Some(true));
+    for closed in [
+        "closed (memberships cannot be issued on this network)",
+        "closed (the TOK1B issuer is not ready)",
+        "closed",
+    ] {
+        let h = parse_signer_health(503, with_checkout(closed).as_bytes()).expect("health");
+        assert_eq!(h.checkout_open, Some(false), "{closed}");
+        // TOK1B health has no signer readiness: no claim either way about the signer.
+        assert_eq!(h.signer_ready, None);
+    }
+    let j = serde_json::to_value(parse_signer_health(503, with_checkout("closed").as_bytes()).unwrap()).unwrap();
+    assert_eq!(j["checkoutOpen"], false);
+}
+
+#[test]
+fn an_absent_or_unknown_checkout_field_makes_no_claim() {
+    let h = parse_signer_health(200, body(Some("ready")).as_bytes()).expect("health");
+    assert_eq!(h.checkout_open, None);
+    for odd in ["opening soon", "", "openly", "closedish"] {
+        let h = parse_signer_health(200, with_checkout(odd).as_bytes()).expect("health");
+        assert_eq!(h.checkout_open, None, "{odd:?}");
+    }
 }

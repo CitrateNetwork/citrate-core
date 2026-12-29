@@ -30,9 +30,23 @@ import { LocalModelControls } from "../onboarding/LocalModelControls";
 import { LOCAL_MODELS, gb } from "../shell/localModels";
 import { LocalVision } from "../models/localVision";
 import { catalogHitDetail, humanBytes, inspectionView, latestRequest, localFileName, type InspectionView } from "../models/inspect";
-import { LicenseSheet, needsSheet } from "../models/licenseSheet";
+import { LicenseSheet, licenseSheetView, needsSheet } from "../models/licenseSheet";
 import type { DownloadPreflight } from "../bridge/lanes/l5";
 import { ModelBadges, capsStore } from "../models/capabilityBadges";
+
+/** SETUP-BADGE-066: the pinned approval sheet's id (the waiting row's button points at it). */
+export const APPROVAL_ID = "models-approval";
+export const AWAITING_LABEL = "Awaiting your approval";
+/** The sheet has nothing to approve (too little disk): the row points at the reason instead. */
+export const CANNOT_START_LABEL = "See why above";
+
+function prefersReducedMotion(): boolean {
+  try {
+    return typeof window.matchMedia === "function" && window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+  } catch {
+    return false;
+  }
+}
 
 const SOURCE_LABEL: Record<ModelSourceId, string> = {
   hf: "Hugging Face",
@@ -145,14 +159,40 @@ export function Models({ store, s }: SurfaceProps) {
 
   // L5-WP04: Download (and Resume) first asks core what the download needs; a licence to accept or
   // too little disk opens the sheet, and nothing downloads until the member accepts.
+  // SETUP-BADGE-066: the sheet is pinned at the top of the page and focused, and the row reads
+  // "Checking" while core answers, then "Awaiting your approval" (pressing it returns to the sheet).
   const [sheet, setSheet] = useState<DownloadPreflight | null>(null);
   const [accepting, setAccepting] = useState(false);
+  const [checkingId, setCheckingId] = useState<string | null>(null);
+  const showApproval = () => {
+    const el = document.getElementById(APPROVAL_ID);
+    if (!el) return;
+    if (typeof el.scrollIntoView === "function") el.scrollIntoView({ block: "start", behavior: prefersReducedMotion() ? "auto" : "smooth" });
+    el.focus();
+  };
+  // A newly opened sheet is brought into view at once, so Download never looks like it did nothing.
+  const sheetKey = sheet ? sheet.id + ":" + (sheet.sheetId ?? "") : "";
+  useEffect(() => {
+    if (sheetKey) showApproval();
+  }, [sheetKey]);
   const startDownload = async (id: string) => {
+    if (sheet?.id === id) return showApproval();
+    setCheckingId(id);
     const p = await preflightDownload(id);
+    setCheckingId(null);
     if (!p) return; // the reason is on the error banner
     if (needsSheet(p)) setSheet(p);
     else void downloadModel(p.id);
   };
+  /** The row button's label and state for a download that may be checking or waiting. */
+  const pending = (id: string): { label: string; waiting: boolean } | null =>
+    sheet?.id === id
+      ? { label: licenseSheetView(sheet).canAccept ? AWAITING_LABEL : CANNOT_START_LABEL, waiting: true }
+      : checkingId === id
+        ? { label: "Checking…", waiting: false }
+        : null;
+  // One approval at a time: other downloads wait while a sheet is open or a preflight runs.
+  const approvalBusy = sheet != null || checkingId != null;
   const acceptSheet = async (p: DownloadPreflight) => {
     if (p.sheetId == null) return;
     setAccepting(true);
@@ -175,6 +215,14 @@ export function Models({ store, s }: SurfaceProps) {
           the local model powers chat and your agent
         </span>
       </div>
+
+      {/* SETUP-BADGE-066: a download waiting for the member's approval is answered here, at the
+          top, pinned while the page scrolls; the row's button reads "Awaiting your approval". */}
+      {sheet && (
+        <div data-testid="models-approval-top" style={{ position: "sticky", top: 0, zIndex: 30, background: "var(--srf-0)", paddingBottom: 2 }}>
+          <LicenseSheet id={APPROVAL_ID} preflight={sheet} busy={accepting} onAccept={() => void acceptSheet(sheet)} onCancel={() => setSheet(null)} />
+        </div>
+      )}
 
       {st.error && (
         <div
@@ -260,6 +308,7 @@ export function Models({ store, s }: SurfaceProps) {
             {st.partials.map((p) => {
               const running = st.downloadingId === p.id;
               const pct = running && st.downloadPct != null ? st.downloadPct : p.pct;
+              const wait = pending(p.id);
               return (
                 <div key={p.id} style={{ display: "flex", alignItems: "center", gap: 12, padding: "12px 16px" }}>
                   <span style={{ flex: 1, minWidth: 0 }}>
@@ -270,10 +319,11 @@ export function Models({ store, s }: SurfaceProps) {
                   </span>
                   <button
                     className="btn btn-sm"
-                    disabled={st.downloadingId != null}
+                    disabled={wait?.waiting ? false : st.downloadingId != null || approvalBusy}
+                    aria-controls={wait?.waiting ? APPROVAL_ID : undefined}
                     onClick={() => void startDownload(p.id)}
                   >
-                    {running ? `Resuming… ${pct}%` : "Resume"}
+                    {wait ? wait.label : running ? `Resuming… ${pct}%` : "Resume"}
                   </button>
                 </div>
               );
@@ -341,22 +391,26 @@ export function Models({ store, s }: SurfaceProps) {
             st.results.map((m) => {
               const installed = installedFiles.has(localFileName(m.file));
               const downloading = st.downloadingId === m.id;
+              const wait = installed ? null : pending(m.id);
               return (
                 <ModelRow
                   key={m.id}
                   model={m}
                   active={false}
-                  busy={downloading}
+                  busy={downloading || (wait != null && !wait.waiting)}
                   actionLabel={
                     installed
                       ? "Installed"
-                      : downloading
-                        ? st.downloadPct != null
-                          ? `Downloading… ${st.downloadPct}%`
-                          : "Downloading…"
-                        : "Download"
+                      : wait
+                        ? wait.label
+                        : downloading
+                          ? st.downloadPct != null
+                            ? `Downloading… ${st.downloadPct}%`
+                            : "Downloading…"
+                          : "Download"
                   }
-                  actionDisabled={installed || downloading || st.downloadingId != null}
+                  actionDisabled={wait?.waiting ? false : installed || downloading || st.downloadingId != null || approvalBusy}
+                  actionControls={wait?.waiting ? APPROVAL_ID : undefined}
                   onAction={() => void startDownload(m.id)}
                   detail={catalogHitDetail(m)}
                   onDetails={m.source === "hf" ? () => void showDetails(m.repo, m.revision) : undefined}
@@ -365,7 +419,6 @@ export function Models({ store, s }: SurfaceProps) {
             })
           )}
         </div>
-        {sheet && <LicenseSheet preflight={sheet} busy={accepting} onAccept={() => void acceptSheet(sheet)} onCancel={() => setSheet(null)} />}
         {inspection && (
           <div className="surface" aria-live="polite" style={{ padding: "12px 16px", display: "flex", flexDirection: "column", gap: 6, fontSize: 12 }}>
             <div style={{ display: "flex", alignItems: "center", gap: 8 }}>
@@ -448,6 +501,7 @@ function ModelRow({
   detail = null,
   onDetails,
   capsId,
+  actionControls,
 }: {
   model: ModelDescriptor;
   /** L5-WP06b: installed models only: core's capability id, for the badges. */
@@ -467,6 +521,8 @@ function ModelRow({
   detail?: string | null;
   /** L5-WP03: search results only: open the repo's inspection. */
   onDetails?: () => void;
+  /** SETUP-BADGE-066: the id of the approval sheet this button returns to, while it waits. */
+  actionControls?: string;
 }) {
   return (
     <div
@@ -504,6 +560,7 @@ function ModelRow({
         onClick={onAction}
         disabled={actionDisabled}
         aria-busy={busy}
+        aria-controls={actionControls}
         style={actionDisabled ? { opacity: 0.55 } : undefined}
       >
         {actionLabel}

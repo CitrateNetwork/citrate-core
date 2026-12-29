@@ -84,8 +84,8 @@ describe("four places", () => {
     const g = placeOf("groups");
     expect(g).toBeDefined();
     if (!g) return;
-    expect(visibleTabs(g, false).map((t) => t.label)).toEqual(["Chat", "Members", "Train together"]);
-    expect(visibleTabs(g, true).map((t) => t.label)).toEqual(["Chat", "Members", "Train together", "ALF"]);
+    expect(visibleTabs(g, false).map((t) => t.label)).toEqual(["Chat", "Members", "Train together", "Grove"]);
+    expect(visibleTabs(g, true).map((t) => t.label)).toEqual(["Chat", "Members", "Train together", "Grove", "ALF"]);
   });
 
   it("Node has Status, Machines, Storage, Wallet, Services, Rewards, Advanced, and Storage holds Files, Memory, Pins", () => {

@@ -4,7 +4,7 @@ branch: hup/n4-components
 author: Larry Klosowski + Claude Opus 5.5
 status: draft (signing key and SLA values pending owner sign-off)
 wp: HUP-S5.5, HUP-S6.1
-updated: 2026-10-04 on hup/n7-components-unpack-searxng (zip unpacking, the SearXNG pack script, the ra-7 decision)
+updated: 2026-10-04 on hup/n7-components-unpack-searxng (zip unpacking, the SearXNG pack script, the ra-7 decision); 2026-12-18 on feat/064-search-autoinstall (SearXNG assembled on the member's computer, pack script removed)
 ---
 
 # Signed component updater and the CVE SLA
@@ -27,7 +27,7 @@ runbook. The code is the `citrate-components` crate (`components/`) and
 | Toolchain bundle | macOS arm64 measured; other platforms listed with upstream URLs and marked to be measured |
 | zip archives (Chrome for Testing, Windows foundry and node) | Unpacked with the same path and link rules as tar (`components/src/extract.rs`, `components/tests/extract.rs`). The pinned Chrome for Testing 154 macOS archive unpacks to 344 files and its 5 app-bundle links, and the unpacked browser runs |
 | End-to-end update (bundle, signed manifest, install, bad hash, rollback) | Built and tested against a test key generated in the test: `components/tests/e2e_update.rs` |
-| SearXNG artifact | `scripts/pack-searxng.sh` builds it for macOS arm64 from the hash lock (deterministic, 53.5 MB); hosting and signing are the release step. Other platforms wait on their locks |
+| SearXNG | **0.6.4: assembled on the member's computer** from upstream parts pinned in the signed app (status `assembled_on_device`; no Citrate artifact, no component key needed): docs/SEARXNG_ON_DEVICE_INSTALL.md. The Citrate pack script is removed |
 | Skills and the docs graph | **Stay in the installer for 0.5.0** (decision below, pending owner sign-off) |
 
 Nothing here changes anything for members until the key is set: the Settings card says updates
@@ -124,25 +124,16 @@ that also updates the test that pins the empty slot.
 A manifest must be re-signed before it expires even when nothing changed; that is what keeps
 installed clients fresh.
 
-### Packing an artifact Citrate builds (SearXNG)
+### SearXNG: assembled on the member's computer (0.6.4)
 
-Entries with status `to_be_built` are packed by Citrate. For SearXNG on macOS arm64:
-
-1. On a macOS arm64 machine: `scripts/pack-searxng.sh --out <dir>`. It downloads the pinned
-   Python runtime and the pinned SearXNG source (both checked against the bundle's SHA-256), the
-   wheels in `components/locks/searxng-2026.10.4-macos-arm64-cp312.txt` with `--require-hashes`,
-   installs them into that runtime, adds `bin/searxng-run` and `LICENSES/` (the AGPL text and
-   where the source is), starts it once on 127.0.0.1 and waits for `/healthz`, then writes a
-   deterministic tar.gz (the same inputs give the same bytes) and the bundle entry.
-2. `citrate-components unpack --format tar.gz --archive <file> --dest <new dir>` must succeed
-   (the app's own unpacker).
-3. Host the file, then `scripts/pack-searxng.sh --out <dir> --url <https URL> --apply` records
-   it as `measured` in `components/toolchain-bundle.json`. Continue with step 2 above
-   (check-bundle, sign, manifest-from-bundle).
-
-The first build on 2026-10-04 gave sha256
-`a3589d5ae284f26c6244720f998199cb9a715fda7fdb195e737bf89f5df87b84`, 53,546,294 bytes, twice in
-a row. The release build is the one that is hosted and signed; record its own hash.
+SearXNG is no longer packed or hosted by Citrate (LICENCE_REVIEW 9.3 f: upstream fetch, no
+re-host). Its entries in `components/toolchain-bundle.json` have status `assembled_on_device` and
+name a wheel lock in `build_from`; `components/src/searxng_local.rs` fetches the pinned
+python-build-standalone runtime, the SearXNG source at the pinned commit and the locked wheels
+from their upstream URLs, checks each against its sha256 and installs it under
+`<components>/searxng-local/`. The pins are compiled into the app, so a pin change ships as a
+Citrate Core release. The full flow, data sources, sizes and failure handling are in
+docs/SEARXNG_ON_DEVICE_INSTALL.md. Regenerate the wheel locks with `scripts/searxng-wheel-lock.py`.
 
 ## CVE SLA (pending owner sign-off)
 

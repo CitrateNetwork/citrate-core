@@ -12,6 +12,8 @@
 //   • Inviting someone is done in Groups (one invite flow, D-12): a link they open to ask to join.
 // The whole surface carries a "pending backend · illustrative" flag.
 // =====================================================================
+import { GroveHomeCard } from "../components/GroveHomeCard";
+import { OrchardRail } from "../components/OrchardRail";
 import { SurfaceProps } from "./shared";
 
 const STATS: { label: string; sub: string }[] = [
@@ -20,6 +22,27 @@ const STATS: { label: string; sub: string }[] = [
   { label: "Members", sub: "no self-reported numbers" },
   { label: "Files co-pinned", sub: "held across group clusters" },
 ];
+
+function GrovePanel({ store }: Pick<SurfaceProps, "store">) {
+  return (
+      <section className="surface" aria-label="The Grove" style={{ padding: 18, display: "flex", flexDirection: "column", gap: 10 }}>
+        <span className="eyebrow">The Grove</span>
+        <GroveHomeCard />
+        <p style={{ margin: 0, color: "var(--tx-2)", lineHeight: 1.6 }}>Grow ideas, datasets and skills with your community.</p>
+        <div><button type="button" className="btn" onClick={() => void store.openExternal("https://grove.citrate.ai")}>Open The Grove ↗</button></div>
+        <span className="mono" style={{ color: "var(--tx-3)", fontSize: 11 }}>grove.citrate.ai</span>
+      </section>
+  );
+}
+
+export function Grove({ store }: SurfaceProps) {
+  return (
+    <div style={{ padding: "20px 26px 24px", display: "grid", gap: 16, maxWidth: 960 }}>
+      <h1 style={{ margin: 0, fontFamily: "var(--font-display)", fontSize: 28 }}>The Grove</h1>
+      <GrovePanel store={store} />
+    </div>
+  );
+}
 
 export function Community({ store }: SurfaceProps) {
   return (
@@ -30,6 +53,8 @@ export function Community({ store }: SurfaceProps) {
           pending backend · illustrative
         </span>
       </div>
+
+      <GrovePanel store={store} />
 
       {/* network stats — honest pending, no fabricated numbers */}
       <div style={{ display: "grid", gridTemplateColumns: "repeat(4,1fr)", gap: 1, background: "var(--line-1)", border: "1px solid var(--line-1)", borderRadius: "var(--r-2)", overflow: "hidden" }}>
@@ -42,7 +67,7 @@ export function Community({ store }: SurfaceProps) {
         ))}
       </div>
 
-      <div style={{ display: "grid", gridTemplateColumns: "minmax(0,1fr) 320px", gap: 16, alignItems: "start" }}>
+      <div className="orchard-pair" style={{ display: "grid", gridTemplateColumns: "minmax(0,1fr) 320px", gap: 16, alignItems: "start" }}>
         {/* leaderboard — honest empty */}
         <div className="surface" style={{ display: "flex", flexDirection: "column" }}>
           <div style={{ display: "flex", alignItems: "center", padding: "12px 16px", borderBottom: "1px solid var(--line-1)" }}>
@@ -56,7 +81,7 @@ export function Community({ store }: SurfaceProps) {
         </div>
 
         {/* referral credit (not tracked yet), and where inviting happens */}
-        <div style={{ display: "flex", flexDirection: "column", gap: 16 }}>
+        <OrchardRail as="div" label="Community details" edge="right" style={{ display: "flex", flexDirection: "column", gap: 16 }}>
           <div className="surface" style={{ padding: "16px 18px", display: "flex", flexDirection: "column", gap: 10 }}>
             <span className="eyebrow">Referrals</span>
             <p style={{ fontSize: 12.5, lineHeight: 1.6, color: "var(--tx-2)", margin: 0 }}>
@@ -73,7 +98,7 @@ export function Community({ store }: SurfaceProps) {
               Open Groups
             </button>
           </div>
-        </div>
+        </OrchardRail>
       </div>
     </div>
   );

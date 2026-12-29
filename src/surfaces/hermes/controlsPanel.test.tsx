@@ -314,6 +314,27 @@ describe("Hermes › Controls, first depth (K2)", () => {
     expect((set?.args as { settings: HermesWebStatus["settings"] }).settings.searchEnabled).toBe(false);
   });
 
+  it("0.6.4 web search: while Core sets SearXNG up, the row says so instead of 'no SearXNG program is set'", async () => {
+    const h = harness({
+      web: {
+        ...webStatus({ searchEnabled: true }),
+        searxngSetup: { schema: 1, state: "installing", stage: "installing", doneBytes: 75_000_000, totalBytes: 75_000_000, detail: "Setting up web search on this computer, about a minute.", attempt: 1, updatedAt: 1 },
+      },
+    });
+    await mount(h);
+    expect($("reason-web-search")?.textContent).toBe("Setting up web search on this computer, about a minute.");
+    expect($("reason-web-search")?.textContent).not.toContain("no SearXNG program");
+  });
+
+  it("lead decision 3 web search: where Core cannot set SearXNG up (Windows), the row is off, disabled and says why", async () => {
+    const why = "Web search is not available on Windows yet: its private search program has not passed its checks there. You can still point to a SearXNG program of your own below.";
+    const h = harness({ web: { ...webStatus({ searchEnabled: true }), searchUnavailable: why } });
+    await mount(h);
+    expect($("toggle-web-search")?.checked).toBe(false);
+    expect($("toggle-web-search")?.disabled).toBe(true);
+    expect($("reason-web-search")?.textContent).toBe(why);
+  });
+
   it("web search: in the web preview it is disabled and reads nothing", async () => {
     const h = harness({ webMode: "sim" });
     await mount(h);

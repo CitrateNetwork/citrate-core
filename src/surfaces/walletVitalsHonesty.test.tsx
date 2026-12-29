@@ -11,6 +11,14 @@
 // These render Wallet in TAURI mode (mocked) and assert the honest states + the
 // negative controls (a fabricated sponsor bar / accrued number must NOT appear).
 import { describe, it, expect, vi } from "vitest";
+
+// L0-WP28a: this file checks the r1007 grant row. On a NodeGrantPool network (the shipped book) the
+// Staking tab shows the node grant row instead (src/wallet/nodeGrant.test.tsx), so the Wallet
+// renders here as on an r1007 book.
+vi.mock("../wallet/nodeGrant", async (orig) => ({
+  ...(await orig<typeof import("../wallet/nodeGrant")>()),
+  nodeGrantNetwork: () => false,
+}));
 import { renderToStaticMarkup } from "react-dom/server";
 
 // Force packaged-app mode for this whole file.

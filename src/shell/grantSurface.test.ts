@@ -2,7 +2,15 @@
 // VALIDATOR bond is still 0 (until the activation ceremony). The old surfacing read only the validator
 // bond, so the member — and the node's model — saw "0 staked". These tests pin the fix: the attributed
 // grant surfaces distinctly from the validator bond, and the model's snapshot no longer reports 0.
-import { describe, it, expect } from "vitest";
+import { describe, it, expect, vi } from "vitest";
+
+// HERMES-TOOLS-066: this file pins the r1007 MemberBond grant surface (ValidatorRegistry.stakeOf is
+// the staked figure there), so it runs on an r1007 book. The bundled 40204 book is TOK1B, where the
+// staked figure is the node bond stake (src/agent/harness.nodeStake.test.ts).
+vi.mock("../wallet/nodeGrant", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../wallet/nodeGrant")>()),
+  nodeGrantNetwork: () => false,
+}));
 import { reconciledGrantPatch, Store } from "./store";
 import { FIXTURE_REQUIREMENT_WEI } from "./__fixtures__/grantRequirement";
 

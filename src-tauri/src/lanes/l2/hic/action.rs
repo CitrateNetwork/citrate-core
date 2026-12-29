@@ -195,6 +195,11 @@ pub struct ActionRequest {
     pub tainted: bool,
     /// Set by core from the session's launch record, never by the agent.
     pub in_sandbox: bool,
+    /// 0.6.4 (owner A1, 2026-12-18): set only by Core's own request builders, when Core read the
+    /// whole command ([`super::command_check`]), found nothing in it that always asks, and every
+    /// file it names for writing or deleting is inside the session's envelope. Only then may an
+    /// envelope with the safe-commands rule run it outside Core's sandbox. False everywhere else.
+    pub command_checked: bool,
     pub summary: String,
 }
 
@@ -240,7 +245,11 @@ impl ActionRequest {
         put(format!("{:?}", self.scope.chain_id).as_bytes());
         put(format!("{:?}", self.scope.tool).as_bytes());
         put(format!("{:?}", self.cost).as_bytes());
-        put(&[u8::from(self.tainted), u8::from(self.in_sandbox)]);
+        put(&[
+            u8::from(self.tainted),
+            u8::from(self.in_sandbox),
+            u8::from(self.command_checked),
+        ]);
         put(self.summary.as_bytes());
         out
     }

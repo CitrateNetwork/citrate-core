@@ -11,9 +11,13 @@
 // Daily SALT (FAUCET-064): when identity runs its daily mode the card is headed "Daily SALT",
 // says "Come back at <local time>" after a payment, and reads again once that time has passed so
 // the button returns without the member doing anything.
+// Faucet off (SETUP-BADGE-066, owner, 0.6.6 soak): while core reads the faucet's own `/status` as
+// off (`faucet_status.offNote`), the card is that one note and identity is not asked. When the
+// faucet says on, or its status is not read, the card is what it was.
 // =====================================================================
 import { useCallback, useEffect, useRef, useState } from "react";
 import { scanTxUrl } from "../data/links";
+import { faucetApi, type FaucetApi } from "../faucet/faucet";
 import {
   STARTER_CARD_START,
   afterStarterAnswer,
@@ -134,9 +138,45 @@ export interface StarterSaltCardProps {
   onOpen?: (url: string) => void;
   /** Test seam; the desktop bridge by default. */
   io?: StarterIo;
+  /** Where the faucet's off note comes from (test seam); core's `faucet_status` by default. */
+  faucet?: FaucetApi | null;
 }
 
-export function StarterSaltCard({ account, onPaid, onOpen, io }: StarterSaltCardProps) {
+/** The faucet's off note as core reads it: undefined while reading, null when not off or not read. */
+function useFaucetOffNote(api: FaucetApi | null): string | null | undefined {
+  const [note, setNote] = useState<string | null | undefined>(api ? undefined : null);
+  useEffect(() => {
+    if (!api) return;
+    let live = true;
+    api
+      .status()
+      .then((st) => {
+        if (live) setNote(st.offNote || null);
+      })
+      .catch(() => {
+        if (live) setNote(null); // not read: the card asks identity as before
+      });
+    return () => {
+      live = false;
+    };
+  }, [api]);
+  return note;
+}
+
+export function StarterSaltCard({ faucet, ...props }: StarterSaltCardProps) {
+  const note = useFaucetOffNote(faucet === undefined ? faucetApi() : faucet);
+  if (note === undefined) return null;
+  if (note) {
+    return (
+      <div className="surface" data-testid="faucet-off-note" role="status" style={{ padding: "12px 16px", fontSize: 12.5, lineHeight: 1.5, color: "var(--tx-2)" }}>
+        {note}
+      </div>
+    );
+  }
+  return <StarterSaltClaim {...props} />;
+}
+
+function StarterSaltClaim({ account, onPaid, onOpen, io }: Omit<StarterSaltCardProps, "faucet">) {
   const [card, setCard] = useState<StarterCardState>(STARTER_CARD_START);
   const { view, error } = card;
   const [busy, setBusy] = useState(false);

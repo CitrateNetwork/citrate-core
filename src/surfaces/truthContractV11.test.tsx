@@ -15,6 +15,13 @@ import { readFileSync, readdirSync, statSync } from "node:fs";
 import { join } from "node:path";
 import { encodeFunctionData } from "viem";
 
+// UI-RECONCILE-066: on the shipped (TOK1B) book Node › Status shows enrollment and the producer
+// sample instead of the r1007 validator words (src/surfaces/node/tok1bNodeStatus.test.tsx); this
+// file pins the r1007 words, as stakingNoPool.test.tsx does.
+vi.mock("../wallet/nodeGrant", async (orig) => ({
+  ...(await orig<typeof import("../wallet/nodeGrant")>()),
+  nodeGrantNetwork: () => false,
+}));
 vi.mock("../bridge/mode", () => ({
   BRIDGE_MODE: "tauri" as const,
   assertSimAllowed: () => {},
@@ -28,7 +35,7 @@ vi.mock("../components/AgentChat", () => ({ AgentChat: () => null }));
 vi.mock("../widgets/WidgetsPanel", () => ({ WidgetsPanel: () => null }));
 vi.mock("../daemons/DaemonsPanel", () => ({ DaemonsPanel: () => null }));
 
-import { Dashboard } from "./Dashboard";
+import { NetworkDashboard } from "./Dashboard";
 import { renderStatus } from "./node/nodePage.fixture";
 import { Onboarding } from "../onboarding/Onboarding";
 import { REGISTRY_ABI, countEligible, isValidatorActive, validatorWord, type ChainReads, type ValidatorActivation } from "../shell/chainTruth";
@@ -178,7 +185,7 @@ describe("§2 — registered vs eligible validators", () => {
   });
 
   it("the Dashboard labels activeCount() 'Registered validators', never active", () => {
-    const html = renderToStaticMarkup(<Dashboard store={stub} s={member({ validatorCounts: { registered: 6, eligible: 5, pending: 1 } })} />);
+    const html = renderToStaticMarkup(<NetworkDashboard store={stub} s={member({ validatorCounts: { registered: 6, eligible: 5, pending: 1 } })} />);
     expect(html).toContain("Registered validators");
     expect(html).not.toMatch(/>Validators</);
     expect(html).not.toContain("active · ");
@@ -186,12 +193,12 @@ describe("§2 — registered vs eligible validators", () => {
   });
 
   it("shows no consensus-set number", () => {
-    const html = renderToStaticMarkup(<Dashboard store={stub} s={member({ validatorCounts: { registered: 6, eligible: 5, pending: 1 } })} />);
+    const html = renderToStaticMarkup(<NetworkDashboard store={stub} s={member({ validatorCounts: { registered: 6, eligible: 5, pending: 1 } })} />);
     expect(html).toContain("unavailable until a snapshot RPC exists");
   });
 
   it("an unread eligible count is '—', never the registered count", () => {
-    const html = renderToStaticMarkup(<Dashboard store={stub} s={member({ validatorCounts: null })} />);
+    const html = renderToStaticMarkup(<NetworkDashboard store={stub} s={member({ validatorCounts: null })} />);
     expect(html).toContain("eligible: —");
   });
 });

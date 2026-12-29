@@ -11,6 +11,8 @@
 import { useEffect, useId, useRef, useState, type ReactNode } from "react";
 import type { AppState } from "./state";
 import type { Store } from "./store";
+import { OrchardPicture, PicturePicker } from "../components/OrchardPicture";
+import { pictureKey } from "./orchardPreferences";
 import { HighControlToggle } from "./highControlToggle";
 import { LogoutButton } from "./session/LogoutButton";
 
@@ -26,6 +28,7 @@ export function AccountMenu({ store, s, children }: { store: AccountMenuStore; s
   const trigger = useRef<HTMLButtonElement | null>(null);
   const wrap = useRef<HTMLDivElement | null>(null);
   const P = store.identity();
+  const portrait = pictureKey(s.signedIn ? s.authSub : null, ["account"]);
   const close = (refocus: boolean) => {
     setOpen(false);
     if (refocus) trigger.current?.focus();
@@ -59,14 +62,14 @@ export function AccountMenu({ store, s, children }: { store: AccountMenuStore; s
         onClick={() => setOpen((o) => !o)}
         style={{ borderRadius: 999, minWidth: 28, padding: "3px 8px" }}
       >
-        {P.initials}
+        <OrchardPicture scope={portrait} size={22}>{P.initials}</OrchardPicture>
       </button>
       {open && (
         <div
           id={id}
           role="group"
           aria-label="Account"
-          style={{ position: "absolute", right: 0, top: "calc(100% + 6px)", zIndex: HEADER_PANEL_Z, width: 280, padding: 14, display: "flex", flexDirection: "column", gap: 12, background: "var(--bg-1)", border: "1px solid var(--line-1)", borderRadius: 10, boxShadow: "0 8px 24px rgba(0,0,0,.18)" }}
+          style={{ position: "absolute", right: 0, top: "calc(100% + 6px)", zIndex: HEADER_PANEL_Z, width: 280, maxHeight: portrait ? "calc(100vh - 90px)" : undefined, overflowY: portrait ? "auto" : undefined, padding: 14, display: "flex", flexDirection: "column", gap: 12, background: "var(--bg-1)", border: "1px solid var(--line-1)", borderRadius: 10, boxShadow: "0 8px 24px rgba(0,0,0,.18)" }}
         >
           <div style={{ display: "flex", flexDirection: "column", gap: 2 }}>
             <span style={{ fontSize: 13, fontWeight: 500 }}>{P.name}</span>
@@ -77,6 +80,7 @@ export function AccountMenu({ store, s, children }: { store: AccountMenuStore; s
               {children}
             </div>
           )}
+          <PicturePicker scope={portrait} label="My local picture" />
           <HighControlToggle compact />
           <LogoutButton store={store} s={s} placement="app" />
         </div>

@@ -53,6 +53,8 @@ const rail = () => host.querySelector('[data-testid="hermes-rail"]');
 const railCard = () => rail()?.querySelector('[data-testid="setup-rail-slot"]');
 
 describe("Dashboard rail: setup rail card", () => {
+  // The first test pays the cold import of the Dashboard graph (about 3 s alone on main ed4fba24,
+  // past the 5 s default on a loaded runner). A failure still fails; only slowness is allowed.
   it("rail_without_cards_is_unchanged", async () => {
     const { render } = await load();
     render();
@@ -60,7 +62,7 @@ describe("Dashboard rail: setup rail card", () => {
     const slot = railCard();
     expect(slot).not.toBeNull();
     expect(slot?.childElementCount).toBe(0);
-  });
+  }, 15_000);
 
   it("rail_shows_the_next_card_and_routes_through_store_go", async () => {
     const { store, setHighControl, registerSetupCard, card, render } = await load();

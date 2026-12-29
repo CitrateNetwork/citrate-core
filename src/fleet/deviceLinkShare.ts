@@ -20,13 +20,16 @@ export interface ShareDeps {
 
 /** Send each group the current share (if any) and mark it sent. Best effort: returns how many groups
  *  were sent to; a failed send is not marked, so the next call retries it. */
-export async function shareDeviceLinks(groupIds: string[], deps: ShareDeps): Promise<number> {
+export async function shareDeviceLinks(groupIds: string[], deps: ShareDeps, current = () => true): Promise<number> {
   let sent = 0;
   for (const g of groupIds) {
     try {
+      if (!current()) break;
       const o = await deps.offer(g);
+      if (!current()) break;
       if (!o) continue;
       await deps.send(g, o.body);
+      if (!current()) break;
       await deps.mark(g, o.digest);
       sent += 1;
     } catch {
@@ -53,10 +56,12 @@ export function latestPerSender<M extends Msg>(msgs: M[]): M[] {
 export async function ingestDeviceLinkMessages(
   msgs: Msg[],
   ingest: (sender: string, body: string) => Promise<DeviceLinkIngest>,
+  current = () => true,
 ): Promise<{ links: number; revocations: number }> {
   const total = { links: 0, revocations: 0 };
   for (const m of latestPerSender(msgs)) {
     try {
+      if (!current()) break;
       const r = await ingest(m.sender, m.body);
       total.links += r.links;
       total.revocations += r.revocations;

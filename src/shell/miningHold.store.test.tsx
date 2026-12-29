@@ -53,9 +53,15 @@ describe("mining gate hold", () => {
 
   it("the Node surface shows the reason", () => {
     const stub = { toast: () => {}, identity: () => ({ wallet: "" }), refreshEarnings: () => {} } as unknown as Store;
-    const html = renderStatus(stub, { ...freshState("p1"), miningHold: HOLD });
+    const follower = { ...freshState("p1"), node: "synced" as const, miningArmed: false, miningHold: HOLD };
+    const html = renderStatus(stub, follower);
+    expect(html).toContain("Last production check");
     expect(html).toContain("1 other producer(s) are live");
-    const none = renderStatus(stub, { ...freshState("p1"), miningHold: null });
+    expect(html).toContain("Sync updates more often");
+    const none = renderStatus(stub, { ...follower, miningHold: null });
     expect(none).not.toContain("Block production is off");
+    expect(renderStatus(stub, { ...follower, node: "off" })).not.toContain(HOLD);
+    expect(renderStatus(stub, { ...follower, miningArmed: true })).not.toContain(HOLD);
+    expect(renderStatus(stub, follower, { statusAgeMs: 61_000 })).not.toContain(HOLD);
   });
 });

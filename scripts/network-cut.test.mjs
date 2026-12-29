@@ -213,13 +213,16 @@ const R1007_CUT = {
 // the fingerprint against the soak fleet's node and both Linux x86_64 builds (D2), the bootnodes
 // against each host's own node (E5), the book digest against chain contracts/addresses/40204.json
 // at that rev. chainParams come from the node's own start-up line (chain#653 TOK1B_CHAIN_PARAMS).
+// 2026-12-20 (0.6.4 rc.3): the same genesis moves its node to citrate-chain bcffc385 (#663 + #664, the
+// wrapped membership re-proof rule from height 870,000); the fingerprint is both Linux x86_64
+// builds of that rev (d2_build.sh, host 1 and host 2 agree).
 const TOK1B_CUT = {
   genesisHash: "0xe369690404ecbcaeeeca7e9706ee0398e25c8d35e49c9752ff3fa94fdcdff82e",
   genesisProfile: "tok1b",
   compiledActivations: true,
   rpcUrl: "https://rpc.citrate.ai",
-  chainRev: "db6981ac668b3235fa982be22d0b082db23b617d",
-  consensusFingerprint: "0x0f70712e2d86452ffa71f2668c99c07b",
+  chainRev: "bcffc3854fae10b282088898933dc57961a3b53d",
+  consensusFingerprint: "0xac5f5382aa8edc1f408e3d9bd7484628",
   addressBookSha256: "1496cef3522f169b6cd517f1ca7e0b8d5286bd2c34e22c7eec079a6337a20655",
   bootnodes: R1007_CUT.bootnodes,
 };
@@ -235,9 +238,9 @@ describe("the shipped cut (release/network-cut.json, the TOK1B cut applied 2026-
     // height, which TOK1B does not have (u64::MAX, an exact integer in the file's text).
     expect(SHIPPED.chainParams).toMatchObject({ slot_duration_secs: 1, undo_window: 10000, pruning_depth: 10000, ghostdag_k: 18, checkpoint_interval: 50, committee_size: 100, checkpoint_vote_depth: 3 });
     expect(fs.readFileSync(path.join(repo, "release/network-cut.json"), "utf8")).toMatch(/"validator_activation_height": 18446744073709551615\b/);
-    expect(SHIPPED.node["aarch64-unknown-linux-gnu"].runtime_deps_asset).toBe("citrate-aarch64-unknown-linux-gnu-db6981ac668b");
-    expect(SHIPPED.node["aarch64-apple-darwin"].runtime_deps_asset).toBe("citrate-aarch64-apple-darwin-db6981ac668b");
-    expect(SHIPPED.node["x86_64-unknown-linux-gnu"].sha256).toBe("aa0fc50d717d6ba09bb70f978270eb9ff8d11b672554621bd5547085b9493ddc");
+    expect(SHIPPED.node["aarch64-unknown-linux-gnu"].runtime_deps_asset).toBe("citrate-aarch64-unknown-linux-gnu-bcffc3854fae");
+    expect(SHIPPED.node["aarch64-apple-darwin"].runtime_deps_asset).toBe("citrate-aarch64-apple-darwin-bcffc3854fae");
+    expect(SHIPPED.node["x86_64-unknown-linux-gnu"].sha256).toBe("35a2f8fd194a0f90d5815ce9329ad8ac1f96743a9287d7774c10da7e03512cee");
     const prof = JSON.parse(fs.readFileSync(path.join(repo, "src-tauri/network/profiles.json"), "utf8"));
     expect(prof.active).toBe("genesis-2026-12");
     expect(prof.profiles["genesis-2026-12"]).toMatchObject({ genesisHash: TOK1B_CUT.genesisHash, genesisProfile: "tok1b", minChainRev: TOK1B_CUT.chainRev, bootnodes: TOK1B_CUT.bootnodes, pending: {} });

@@ -3644,3 +3644,161 @@ fn wp29_a_refresh_overtaken_by_a_sign_out_and_a_sign_in_reports_not_signed_in() 
     );
     assert!(mgr.refresh_scoped(&vault).is_ok(), "the new session renews");
 }
+
+// ===========================================================================
+// CORE-ONBOARD-064: the member's id_token reads the current order from core-membership
+// (core-membership#104), and goes nowhere else.
+// ===========================================================================
+
+/// Records what `get_with_identity_token` sent.
+#[derive(Default)]
+struct RecordingIdGet {
+    calls: StdMutex<Vec<(String, String, String)>>,
+}
+struct RecordingIdGetClient(Arc<RecordingIdGet>);
+impl HttpClient for RecordingIdGetClient {
+    fn get(&self, _url: &str, _bearer: Option<&str>) -> Result<String> {
+        Err(AuthError::Network)
+    }
+    fn post_form(&self, _url: &str, _form: &[(&str, &str)]) -> Result<String> {
+        Err(AuthError::Network)
+    }
+    fn get_with_identity_token(
+        &self,
+        url: &str,
+        id_token: &str,
+        pq_sig: &str,
+    ) -> Result<(u16, String)> {
+        self.0.calls.lock().unwrap().push((
+            url.to_string(),
+            id_token.to_string(),
+            pq_sig.to_string(),
+        ));
+        Ok((204, String::new()))
+    }
+}
+
+/// An unsigned compact token with only an `exp` (the session stores tokens it validated; the
+/// read only needs `exp` back).
+fn token_with_exp(exp: u64) -> String {
+    let e = |v: serde_json::Value| {
+        base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(serde_json::to_vec(&v).unwrap())
+    };
+    format!("{}.{}.sig", e(json!({"alg": "RS256"})), e(json!({"exp": exp})))
+}
+
+fn now_secs() -> u64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap()
+        .as_secs()
+}
+
+#[test]
+fn onboard064_the_order_url_is_a_fixed_path_on_a_pinned_membership_host() {
+    for ok in [
+        "https://membership.citrate.ai",
+        "https://membership.citrate.ai/",
+        "https://core-membership.vercel.app",
+    ] {
+        assert_eq!(
+            membership_order_url(ok).as_deref(),
+            Some(
+                format!(
+                    "https://{}/api/orders/current",
+                    url::Url::parse(ok).unwrap().host_str().unwrap()
+                )
+                .as_str()
+            ),
+            "{ok}"
+        );
+    }
+    for bad in [
+        "http://membership.citrate.ai",
+        "https://membership.citrate.ai.evil.example",
+        "https://evil.example",
+        "https://membership.citrate.ai/api/me",
+        "https://membership.citrate.ai/?x=1",
+        "https://membership.citrate.ai/#f",
+        "https://membership.citrate.ai:8443",
+        "https://user@membership.citrate.ai",
+        "https://auth.citrate.ai",
+        "",
+    ] {
+        assert_eq!(membership_order_url(bad), None, "{bad}");
+    }
+}
+
+#[test]
+fn onboard064_the_id_token_goes_to_the_order_read_only_and_only_while_fresh() {
+    let rec = Arc::new(RecordingIdGet::default());
+    let mgr = AuthManager::new(
+        AuthorityConfig::production(),
+        Box::new(RecordingIdGetClient(rec.clone())),
+    );
+    let base = "https://membership.citrate.ai";
+    assert_eq!(mgr.get_membership_order(base), Err(AuthError::NotSignedIn));
+    let member = Claims {
+        sub: "did:citrate:fixture".to_string(),
+        ..Claims::default()
+    };
+    mgr.set_session("FIXTURE-AT", 3600, member.clone());
+    // No validated id_token on the session: nothing is sent.
+    assert_eq!(mgr.get_membership_order(base), Err(AuthError::Unauthorized));
+    // Both halves are needed to keep one.
+    mgr.set_identity_proof(&token_with_exp(now_secs() + 600), None);
+    assert_eq!(mgr.get_membership_order(base), Err(AuthError::Unauthorized));
+    assert!(rec.calls.lock().unwrap().is_empty());
+
+    let fresh = token_with_exp(now_secs() + 600);
+    mgr.set_identity_proof(&fresh, Some("PROT.PQSIG"));
+    assert_eq!(mgr.get_membership_order(base), Ok((204, String::new())));
+    {
+        let calls = rec.calls.lock().unwrap();
+        assert_eq!(calls.len(), 1);
+        assert_eq!(calls[0].0, "https://membership.citrate.ai/api/orders/current");
+        assert_eq!(calls[0].1, fresh);
+        assert_eq!(calls[0].2, "PROT.PQSIG");
+    }
+    // Never to a host that is not pinned, nor another path.
+    for bad in ["https://evil.example", "https://membership.citrate.ai/api/me"] {
+        assert_eq!(
+            mgr.get_membership_order(bad),
+            Err(AuthError::Rejected(400)),
+            "{bad}"
+        );
+    }
+    // Within the margin of its exp: not sent.
+    mgr.set_identity_proof(&token_with_exp(now_secs() + 10), Some("PROT.PQSIG"));
+    assert_eq!(mgr.get_membership_order(base), Err(AuthError::Unauthorized));
+    // A new session (sign-in) starts with no proof until its own id_token is validated.
+    mgr.set_session("FIXTURE-AT-2", 3600, member);
+    assert_eq!(mgr.get_membership_order(base), Err(AuthError::Unauthorized));
+    assert_eq!(rec.calls.lock().unwrap().len(), 1, "only the one fresh send");
+}
+
+#[test]
+fn onboard064_sign_in_and_refresh_keep_the_validated_id_token_and_sign_out_drops_it() {
+    let auth = MockAuthority::start();
+    let mgr = manager_for(&auth);
+    let (vault, fake, path) = fresh_vault();
+    mgr.login_with(&vault, |url| auth.drive_browser(url))
+        .unwrap();
+    let held = |m: &AuthManager| {
+        m.lock()
+            .as_ref()
+            .and_then(|s| s.identity_proof.as_ref())
+            .map(|p| (p.exp > now_secs(), !p.pq_sig.is_empty()))
+    };
+    assert_eq!(held(&mgr), Some((true, true)));
+
+    let mgr2 = manager_for(&auth);
+    let vault2 = reopen_vault(fake, path);
+    vault2.unlock(&mut PASS.to_vec()).unwrap();
+    assert_eq!(held(&mgr2), None);
+    mgr2.refresh(&vault2).expect("silent refresh");
+    assert_eq!(held(&mgr2), Some((true, true)));
+
+    mgr2.logout(&vault2).unwrap();
+    assert_eq!(held(&mgr2), None);
+}

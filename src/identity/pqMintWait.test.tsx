@@ -108,7 +108,7 @@ describe("approvePqMint", () => {
         (cmd === "sign_approve" ? { sigHex: "ab".repeat(65) } : { userOpHash: HASH, validUntilSecs: 1_800_000_480 }) as T,
       listen: async () => () => {},
     };
-    await expect(approvePqMint(io, READY)).resolves.toEqual({ userOpHash: HASH, validUntilSecs: 1_800_000_480 });
+    await expect(approvePqMint(io, READY)).resolves.toEqual({ userOpHash: HASH, validUntilSecs: 1_800_000_480, outcomeUnknown: false });
   });
 });
 

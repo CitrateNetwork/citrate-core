@@ -1,7 +1,7 @@
 // citrate-core — federation link builders for the "open ↗" affordances.
 //
 // The catalog/tutorials carry either a bare host (e.g. "explorer.citrate.ai") or
-// an Atlas-relative path (e.g. "atlas/tutorials/first-validator"). These helpers
+// an Atlas-relative path (e.g. "atlas/core/run-a-node"; only routes in docsRoutes.ts). These helpers
 // turn those into full https URLs the shell opens in the system browser. The
 // destination RP runs its own OIDC login today; a real signed-in handoff
 // (shared-authority SSO) is work-order WO-6.

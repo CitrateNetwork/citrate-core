@@ -108,12 +108,13 @@ function PayoutsPart({ payouts }: { payouts: TrainTogetherState["payouts"] }): R
 }
 
 /** The view from a slice state; pure, so every state renders in tests. */
-export function TrainTogetherPanel({ state, onRefresh }: { state: TrainTogetherState; onRefresh?: () => void }) {
+export function TrainTogetherPanel({ state, onRefresh, flow }: { state: TrainTogetherState; onRefresh?: () => void; flow?: ReactNode }) {
   return (
     <section className="fl-main" data-testid="train-together" aria-labelledby="tt-h" style={{ display: "flex", flexDirection: "column", gap: 12 }}>
       <h1 id="tt-h" className="fl-disp" style={{ fontSize: 24 }}>
         {TT.title}
       </h1>
+      {flow}
       <p className="fl-muted" style={{ margin: 0 }}>{TT.lead}</p>
       <div data-testid="tt-rounds" style={{ display: "flex", flexDirection: "column", gap: 8 }}>
         <RoundsPart rounds={state.rounds} />
@@ -135,10 +136,10 @@ export function TrainTogetherPanel({ state, onRefresh }: { state: TrainTogetherS
 }
 
 /** The routed view: reads the slice and refreshes it when opened. */
-export function TrainTogetherView() {
+export function TrainTogetherView({ flow }: { flow?: ReactNode } = {}) {
   const state = trainTogetherSlice.use();
   useEffect(() => {
     void refreshTrainTogether();
   }, []);
-  return <TrainTogetherPanel state={state} onRefresh={() => void refreshTrainTogether()} />;
+  return <TrainTogetherPanel state={state} flow={flow} onRefresh={() => void refreshTrainTogether()} />;
 }

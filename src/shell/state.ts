@@ -197,6 +197,8 @@ export interface Activity {
   kind: string;
   amount: string;
   hash: string;
+  /** Local member call. Until included, hash holds this operation ID. Then hash is the transaction. */
+  userOpHash?: string;
   ts: number;
   /**
    * Q-E.2 (C-5) — the REAL receipt status passed through from the indexer:
@@ -615,7 +617,13 @@ export function loadState(netKey: string = currentNetKey()): AppState {
   base.netKey = netKey;
   // C1-V V10: observed node state is never restored from disk. Older builds persisted it, so
   // drop it from a saved state; the first poll is the only source (contract rules 2 and 4).
-  if (saved) for (const k of OBSERVED_NOT_PERSISTED) delete saved[k];
+  if (saved) {
+    for (const k of OBSERVED_NOT_PERSISTED) delete saved[k];
+    // Also discard optional supervisor readings that have never been part of a save.
+    delete saved.miningArmed;
+    delete saved.miningHold;
+    delete saved.peersRead;
+  }
   // Upgrade review: a 0.5.1 save may still carry retired keys; never fold them into state.
   // D-11 (P-9d): a save holding a gateway key display is rewritten at once, not at the next save.
   const hadGatewayKey = !!saved && LEGACY_GATEWAY_KEYS.some((k) => k in (saved as object));

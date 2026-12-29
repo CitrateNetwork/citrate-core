@@ -65,6 +65,9 @@ export const tauriHic: HicDomain = {
   sessionAllowPrepare(cardId) {
     return invoke<HicSessionAllowPrepared>("hic_session_allow_prepare", { cardId });
   },
+  hermesSessionAllowPrepare(sessionId, id) {
+    return invoke<HicSessionAllowPrepared>("hic_hermes_session_allow_prepare", { sessionId, id });
+  },
   modePlanPrepare(plan) {
     return invoke<HicPlanPrepared>("hic_mode_plan_prepare", { plan });
   },

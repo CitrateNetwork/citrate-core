@@ -61,17 +61,28 @@ The list, the order, the steps and the docs file names are in [`screens.json`](s
 |---|---|---|
 | First run: welcome | fresh profile | `onboarding-s0-welcome.png` (replaces the sim image) |
 | First run: sign in | fresh profile | `onboarding-s1-sign-in.png` (replaces the sim image) |
-| First run after sign-in: control level | signed in, first time | `first-run-control-level.png` |
+| First run after sign-in: control level | signed in, first time | `first-run-control-level-066.png` |
 | Node status and sync | signed in | `app-node.png` |
-| Wallet | signed in | `app-wallet.png` |
-| Wallet: membership mint card | signed in | `wallet-membership-mint.png` |
+| Wallet, Overview | signed in | `app-wallet.png` |
+| Wallet, Staking: node bond (0.6.6) | signed in | `wallet-staking-066.png` |
+| Wallet, Identity: membership mint card | signed in | `wallet-membership-mint.png` |
+| Wallet, Identity (0.6.6) | signed in | `wallet-identity-066.png` |
+| Wallet, Identity: Recovery guardians card | signed in | `recovery-guardians-066.png` |
+| Models: download approval at the top (0.6.6, #1991) | signed in, an approval open | `models-approval-066.png` |
 | Agent place: chat | signed in | `agent-chat.png` |
+| Agent: session switcher, a session waiting | signed in, a session waiting on you | `agents-sessions-066.png` |
+| Agent action card: Allow / Deny (0.6.6, #1995) | signed in, a run waiting on an approval | `approvals-agent-card-066.png` |
+| Full autonomy banner | signed in, full autonomy on | `full-autonomy-banner-066.png` |
 | Agent place: Hermes, Codex and goose | signed in | `agent-harnesses.png` |
-| Runtime profile sign-off (#1875) | signed in | `agent-runtime-profile-signoff.png` |
-| Modes panel (#1885) | signed in | `agent-modes.png` |
+| Runtime profile sign-off (#1875) | signed in, first Codex session | `permissions-signoff-codex-066.png` |
+| Settings, Agent, 1 · Switches | signed in | `settings-agent-switches-066.png` |
+| Modes panel, How your agent asks (#1885) | signed in | `permissions-modes-066.png` |
 | Done without asking (#1885) | signed in | `agent-done-without-asking.png` |
-| Inbox (#1882) | signed in | `inbox.png` |
+| Inbox (#1882) | signed in | `approvals-inbox-066.png` |
 | Settings | signed in | `app-settings.png` |
+| Setup badge, closed (0.6.6, #1990) | signed in, a setup step open | `setup-badge-066.png` |
+| Setup badge, card open | signed in, a setup step open | `setup-badge-open-066.png` |
+| Setup checklist, last steps | signed in, a setup step open | `setup-checklist-066.png` |
 
 The app has one look per surface (the light "charter" register for onboarding and membership, the
 dark "instrument" register for the working surfaces), not a user light/dark switch, and the docs
@@ -92,11 +103,29 @@ owner makes a profile once, with a QA account (never the main account):
 e2e/screenshots/shoot.sh --host citrate-core-linux-build --sign-in --save-profile /root/citrate-shots-profile
 ```
 
-It starts the app on the host, presses "Join the network" and "Continue in your browser", and prints
-the sign-in address and an `ssh -N -L <port>:127.0.0.1:<port> <host>` line. Open the tunnel, open the
-address in your own browser, sign in. When the app reaches its first-run step it is quit and its
-HOME (session in its own throwaway keyring, no chain data) is saved to the folder, mode 0700. Keep
-it on the host; never copy it into a repository.
+Run it from a terminal (shoot.sh passes `ssh -t`, so the prompt below reaches you). It starts the
+app on the host in the run's own PID and network namespace (slirp4netns, as every phase: the app's
+node has 127.0.0.1:8545 and 30303 to itself even when the host runs a node there), presses "Join the
+network" and "Continue in your browser", and prints the sign-in address.
+
+1. Open that address in your own browser and sign in with the QA account.
+2. The browser then fails to load `http://127.0.0.1:<port>/auth/callback?code=...&state=...`; that is
+   expected, the port is inside the run's namespace.
+3. Copy that final address and paste it at the prompt (it is read without echo), within about 5
+   minutes of the sign-in address being printed: the app's listener takes one callback and gives up
+   after 300 s.
+
+`lib/callback_paste.py` accepts it only if it is `http`, on `127.0.0.1`, on the app's port and
+path, with one `code` and the same `state` as the address the app opened; it then sends one GET to
+the app from inside the namespace (urllib, no shell, no proxy) with only `code` and `state`. The
+code is never printed, logged, or written to `out/` (tests: `lib/test_callback_paste.py`). There is
+no ssh tunnel: a tunnel's warm-up connection used up the app's single-use listener.
+
+While the app finishes, each state change is printed (sign-in, the node starting, ...). When the
+app reaches the shell or its first-run step it is quit and its HOME (session in its own throwaway
+keyring, no chain data) is saved to the folder, mode 0700. If it does not, the run prints the app's
+state, one redacted line of the page, and saves a redacted screenshot to `out/sign-in-stuck.png`;
+nothing is saved. Keep the profile on the host; never copy it into a repository.
 
 The profile folder must be `/root/citrate-shots-profile*`: a new folder, or one an earlier
 `--sign-in` made (it holds a `.citrate-shots-profile` marker). Anything else, a symlink included, is
@@ -112,7 +141,12 @@ e2e/screenshots/shoot.sh --host citrate-core-linux-build --ref origin/main --pro
 Some screens need more than a session, and are skipped with that reason until the profile has it:
 the inbox shows Hermes cards only while a Hermes run waits on an approval; the runtime profile
 sign-off appears on the first Codex or goose session of a profile (a profile that already signed it
-off shows the chat instead); the membership mint card shows the profile's real membership state.
+off shows the chat instead); the membership mint card shows the profile's real membership state; the agent's Allow / Deny card
+shows only while an agent waits on a tool approval; the setup badge shows only while a setup step is
+open (it disappears once every step is done); the session switcher's badge, the full autonomy banner and
+the Models approval show only in those states. The setup badge screens are shot last, because its card
+stays open over the page once clicked. The harness never creates these states (no download, no agent
+run, no mode change); a profile without them skips those screens with the reason.
 
 ## No secrets in a screenshot
 
@@ -156,6 +190,7 @@ Host requirements: `unshare` (util-linux), `Xvfb`, `dbus-daemon`, `WebKitWebDriv
 | `lib/capture.py` | WebDriver steps, secret scan, shots, manifest |
 | `lib/xshot.py` | X display to PNG (standard library + libX11) |
 | `lib/sign-in.py` | owner-only: make the signed-in QA profile |
+| `lib/callback_paste.py` | `--sign-in`: checks the pasted callback address and delivers it once; `lib/test_callback_paste.py` tests it |
 | `lib/profile_path.py` | the guard on profile folders (`/root/citrate-shots-profile*` only); `lib/test_profile_path.py` tests it |
 | `lib/minisign-verify.py` | signature check where `minisign` is not packaged (Ubuntu 22.04) |
 | `sync-docs.mjs` | copy into citrate-docs and check references |

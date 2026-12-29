@@ -26,6 +26,7 @@ export function simHic(_host: SimHost): HicDomain {
     modeSafePrepare: () => none("modeSafePrepare"),
     modeSafeRenew: () => none("modeSafeRenew"),
     sessionAllowPrepare: () => none("sessionAllowPrepare"),
+    hermesSessionAllowPrepare: () => none("hermesSessionAllowPrepare"),
     modePlanPrepare: () => none("modePlanPrepare"),
     modePlanConfirm: () => none("modePlanConfirm"),
     fullAutonomyStatus: () => none("fullAutonomyStatus"),

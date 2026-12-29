@@ -33,10 +33,11 @@ export interface CoreState {
   /**
    * The local node's `eth_blockNumber`. 0 means no reading yet (UI truth contract §2: the
    * call returns 0x0 on error, so 0 is never shown as a height). There is no finality-age
-   * field: checkpoint finality is not running on 40204 (contract §4), so nothing may show one.
+   * field because this poll does not read checkpoint status.
    */
   height: number;
   peers: number;
+  peersRead?: boolean;
   /**
    * 0.5.2 RC52 — sync progress and catch-up ETA (syncProgress.ts): this node's height against the
    * profile RPC's public head, with the measured net catch-up rate. Folded by Store.refreshNode;
@@ -68,6 +69,8 @@ export interface CoreState {
   nodeCrashLoop: NodeCrashLoopView | null;
   /** Why block production is held, from `node_status.miningHold`. Observed state, never persisted. */
   miningHold: string | null;
+  /** Supervisor intent from node_status. A signed block is a separate observation. */
+  miningArmed?: boolean | null;
   /** CORE-N4: the node's own syncState, from `node_status.syncState` (citrate_nodeIdentity);
    *  null when the node reports none. Observed state, never persisted. */
   nodeSyncState: { state: string; reason: string | null; forkDepth: number | null; appliedHeight: number | null; highestSeen: number | null } | null;

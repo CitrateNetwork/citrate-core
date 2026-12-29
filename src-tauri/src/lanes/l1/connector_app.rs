@@ -147,6 +147,7 @@ fn action_request(caller: &Caller<'_>, ask: &Ask) -> ActionRequest {
         cost: ActionCost::default(),
         tainted: true,
         in_sandbox: false,
+        command_checked: false,
         summary: crate::hic_records::fit(&summary, 300),
     }
 }

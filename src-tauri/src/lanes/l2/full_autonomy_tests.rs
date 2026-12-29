@@ -151,6 +151,7 @@ fn req(session: &str, class: ActionClass, path: Option<&str>) -> ActionRequest {
         cost: ActionCost::default(),
         tainted: true,
         in_sandbox: false,
+        command_checked: false,
         summary: "an action".into(),
     }
 }

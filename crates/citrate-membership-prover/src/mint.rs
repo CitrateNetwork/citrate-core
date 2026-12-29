@@ -32,9 +32,10 @@ pub const MINT_SIGNATURE: &str = "mint(address,(bytes,bytes,bytes),address)";
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "kebab-case")]
 pub enum Stage {
-    /// Reading the attestor's tree, the contract's message and scope.
+    /// Checking the member's path (identity's hint) with the registry (PROVE-066).
     ReadingChain,
-    /// The tree was rebuilt and matches the registry.
+    /// The path leads to the attestor's current root and the registry holds the commitment, live.
+    /// (The wire name predates PROVE-066, when the whole tree was rebuilt from events.)
     TreeChecked,
     /// The proof is being made.
     Proving,
@@ -168,6 +169,43 @@ pub fn mint_calldata(to: &[u8; 20], p: &MintProof, attestor: &[u8; 20]) -> Vec<u
     out.extend_from_slice(&u_word(3 * 32));
     out.extend_from_slice(&addr_word(attestor));
     // tuple head: three offsets relative to the tuple's start
+    let o_root = 3 * 32;
+    let o_null = o_root + padded(root.len());
+    let o_proof = o_null + padded(nullifier.len());
+    out.extend_from_slice(&u_word(o_root));
+    out.extend_from_slice(&u_word(o_null));
+    out.extend_from_slice(&u_word(o_proof));
+    bytes_tail(&mut out, &root);
+    bytes_tail(&mut out, &nullifier);
+    bytes_tail(&mut out, proof);
+    out
+}
+
+/// The re-proof function on the membership contract (MEMBER-TOKEN-064, R9).
+///
+/// INTERFACE (citrate-chain `NonRevocationReproof.reprove`, inherited by MemberSBTv2):
+/// `reprove(uint256 tokenId, (bytes root, bytes nullifier, bytes proof) p)`, selector 0xc2f397d9.
+/// Permissionless: the proof's message is the verifier's `reproofMessage(consumer, tokenId,
+/// nonce)` and the nullifier must be the token's own. Pinned by `reprove_selector_is_pinned`.
+pub const REPROVE_SIGNATURE: &str = "reprove(uint256,(bytes,bytes,bytes))";
+
+/// The 4-byte selector of [`REPROVE_SIGNATURE`].
+pub fn reprove_selector() -> [u8; 4] {
+    let h = Keccak256::digest(REPROVE_SIGNATURE.as_bytes());
+    [h[0], h[1], h[2], h[3]]
+}
+
+/// ABI calldata for [`REPROVE_SIGNATURE`]: `reprove(tokenId, (root48, nullifier48, proof))`.
+/// `token_id` is the uint256 word, big endian. The tuple is laid out as in [`mint_calldata`].
+pub fn reprove_calldata(token_id: &[u8; 32], p: &MintProof) -> Vec<u8> {
+    let root = m::digest_to_bytes(&p.root());
+    let nullifier = m::digest_to_bytes(&p.nullifier());
+    let proof = &p.proof;
+    let mut out = Vec::with_capacity(4 + 32 * 5 + padded(48) * 2 + padded(proof.len()));
+    out.extend_from_slice(&reprove_selector());
+    // head: tokenId, offset of the tuple
+    out.extend_from_slice(token_id);
+    out.extend_from_slice(&u_word(2 * 32));
     let o_root = 3 * 32;
     let o_null = o_root + padded(root.len());
     let o_proof = o_null + padded(nullifier.len());

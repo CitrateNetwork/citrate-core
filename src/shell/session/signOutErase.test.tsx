@@ -11,6 +11,7 @@ import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { renderToStaticMarkup } from "react-dom/server";
 
+const statusMock = vi.fn(async () => ({ signedIn: false }));
 const logoutMock = vi.fn(async () => {});
 vi.mock("wagmi", async (orig) => ({
   ...(await orig<typeof import("wagmi")>()),
@@ -21,7 +22,7 @@ vi.mock("../../bridge", () => ({
   bridge: {
     mode: "tauri",
     auth: {
-      status: async () => ({ signedIn: false }),
+      status: () => statusMock(),
       userinfo: async () => {
         throw new Error("auth: not signed in");
       },
@@ -120,6 +121,8 @@ describe("L3-WP19d a sign-out whose erase is still owed", () => {
   });
 
   it("auth_logout_that_never_reached_the_sign_out_still_fails_and_changes_nothing", async () => {
+    // The session remains live when the logout command never reached Core.
+    statusMock.mockResolvedValueOnce({ signedIn: true });
     logoutMock.mockRejectedValueOnce(new Error("internal: managed state unavailable"));
     await expect(realStore.authLogout()).rejects.toThrow("managed state unavailable");
     expect(realStore.state.signedIn).toBe(true);
@@ -187,6 +190,8 @@ describe("L3-WP19d a sign-out whose erase is still owed", () => {
   });
 
   it("settings_says_so_when_the_sign_out_itself_fails", async () => {
+    // The session remains live when the logout command never reached Core.
+    statusMock.mockResolvedValueOnce({ signedIn: true });
     logoutMock.mockRejectedValueOnce(new Error("internal: managed state unavailable"));
     await act(async () => root.render(<LogoutButton store={realStore} s={signedIn("done")} placement="app" label="Sign out" />));
     await logOutThrough("Sign out");

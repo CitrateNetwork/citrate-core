@@ -8,6 +8,7 @@
 // closes, focus returns to the opener. Both dialogs portal to document.body, so an ancestor with
 // a transform (the cc-fade-up panel, a header or rail) never becomes their containing block.
 // =====================================================================
+import { orchardSetup, SetupGlyph, SetupTrack } from "../onboarding/OrchardSetup";
 import { useId, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { ModalDialog } from "../shell/ModalDialog";
@@ -79,7 +80,7 @@ function CardRow({ e, go, onClose }: { e: SetupEntry; go: (route: string) => voi
   const tone = STATUS_WORD[p.status];
   const actionable = p.status === "todo" || p.status === "running";
   return (
-    <li data-setup-card={def.id} style={{ listStyle: "none", padding: "12px 0", borderTop: "1px solid var(--line-1)", opacity: e.dismissed ? 0.6 : 1 }}>
+    <li data-setup-card={def.id} data-setup-state={orchardSetup() ? p.status : undefined} style={{ listStyle: "none", padding: "12px 0", borderTop: "1px solid var(--line-1)", opacity: e.dismissed ? 0.6 : 1 }}>
       <div style={{ display: "flex", alignItems: "baseline", gap: 8 }}>
         <span className="mono" style={{ fontSize: 9.5, letterSpacing: ".1em", textTransform: "uppercase", color: "var(--tx-3)" }}>{def.eyebrow}</span>
         <span style={{ fontSize: 13.5, fontWeight: 500, flex: 1, minWidth: 0 }}>{def.title}</span>
@@ -119,9 +120,9 @@ export function SetupGroups({ view, go, after }: { view: SetupView; go: (route: 
   return (
     <>
       {view.groups.map((g) => (
-        <section key={g.setup} aria-labelledby={`${uid}-${g.setup}`} style={{ marginTop: 16 }}>
+        <section className={orchardSetup() ? "oset oset-group" : undefined} key={g.setup} aria-labelledby={`${uid}-${g.setup}`} style={{ marginTop: 16 }}>
           <h3 id={`${uid}-${g.setup}`} style={{ fontSize: 12, margin: "0 0 4px", color: "var(--tx-2)" }}>
-            {g.label}
+            {orchardSetup() && <SetupGlyph group={g.setup} />}{g.label}
           </h3>
           <ul style={{ margin: 0, padding: 0 }}>
             {g.entries.map((e) => (
@@ -135,6 +136,7 @@ export function SetupGroups({ view, go, after }: { view: SetupView; go: (route: 
 }
 
 export function SetupModal({ s, highControl, go, onClose }: SetupSurfaceProps & { onClose: () => void }) {
+  const orchard = orchardSetup();
   const view = useSetupView(s, highControl);
   const { fresh, close } = useCelebrations(view.entries);
   const uid = useId();
@@ -145,8 +147,8 @@ export function SetupModal({ s, highControl, go, onClose }: SetupSurfaceProps & 
     closeButton.current?.focus();
   };
   return createPortal(
-    <ModalDialog labelledBy={`${uid}-title`} onEscape={onClose} focusKey="setup-modal" register="charter" zIndex={1200} panelStyle={{ background: "var(--bg-1)", borderRadius: 12, padding: 20, maxWidth: 640, width: "100%", maxHeight: "86vh", overflow: "auto" }}>
-      <div style={{ display: "flex", alignItems: "center", gap: 10 }}>
+    <ModalDialog labelledBy={`${uid}-title`} onEscape={onClose} focusKey="setup-modal" register="charter" zIndex={1200} panelStyle={{ background: orchard ? "var(--srf-0)" : "var(--bg-1)", borderRadius: orchard ? 24 : 12, padding: 20, maxWidth: orchard ? 700 : 640, width: "100%", maxHeight: "86vh", overflow: "auto" }}>
+      <div className={orchard ? "oset oset-dialog-heading" : undefined} style={{ display: "flex", alignItems: "center", gap: 10 }}>
         <h2 id={`${uid}-title`} style={{ fontSize: 16, margin: 0, flex: 1 }}>
           Setup, {view.count.done} of {view.count.total} done
         </h2>
@@ -154,6 +156,7 @@ export function SetupModal({ s, highControl, go, onClose }: SetupSurfaceProps & 
           Close
         </button>
       </div>
+      {orchard && <SetupTrack {...view.count} />}
       <div role="status" aria-live="polite" className="sr-only">
         {fresh.map(celebrationLine).join(" ")}
       </div>

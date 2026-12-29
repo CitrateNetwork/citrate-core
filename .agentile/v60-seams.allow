@@ -29,6 +29,21 @@ l0-wp01y scripts/ci/lq/judge-staging.test.mjs
 l0-wp01y scripts/ci/lq/chain-agreement.mjs
 l0-wp01y scripts/ci/lq/chain-agreement.test.mjs
 
+# HERMES-TOOLS-066 (Core 0.6.6, lead): on a NodeGrantPool network (TOK1B) the agent's staked figure
+# is the node bond stake, NodeGrantPool.stakeOf(tokenId) from the node grant read (#1992's source),
+# not the r1007 ValidatorRegistry. L1's harness and chat tools, L3's store snapshot; the registry
+# assertions in two tests read readStakeSalt, the figure the snapshot uses on an r1007 network, and
+# grantSurface.test.ts runs on an r1007 book. The read lives in src/wallet/nodeBondStake.ts, beside
+# the Store, so the SEAM-STORE public surface is unchanged.
+l0-wp06q src/agent/harness.ts
+l0-wp06q src/agent/harness.nodeStake.test.ts
+l0-wp06q src/shell/store.ts
+l0-wp06q src/shell/store.test.ts
+l0-wp06q src/shell/actions/l1/turn.ts
+l0-wp06q src/surfaces/truthStakeUnread.test.tsx
+l0-wp06q src/wallet/nodeBondStake.ts
+l0-wp06q src/shell/grantSurface.test.ts
+
 # 0.6.3 #1872 follow-up: codex_task from the signed profile; a lost grant ends the task. Keyed to #1911 (no-lane branch).
 pr-1911 src-tauri/src/agent_grants.rs
 pr-1911 src-tauri/src/lanes/l1/acp_chat.rs
@@ -159,6 +174,67 @@ pr-1931 src/shell/actions/l1/turn.ts
 pr-1931 src/shell/localWritesAtHic2.test.ts
 pr-1931 src/shell/sessionAllowButton.test.tsx
 pr-1931 src/shell/state.ts
+
+# 0.6.4 WP-064 approvals engine (fewer prompts, ADR-2026-12-19-agent-runs-ordinary-commands): under
+# Auto for safe actions ordinary commands run in the granted folders, Codex workspace-write at HIC-2,
+# real taint tracking for ACP sessions, Allow for this session on Hermes cards. Keyed to #1934
+# (no-lane branch; #1931 merged first).
+pr-1934 crates/citrate-acp-host/src/events.rs
+pr-1934 crates/citrate-acp-host/src/session.rs
+pr-1934 crates/citrate-acp-host/tests/host_parts_tests.rs
+pr-1934 docs/adr/ADR-2026-12-19-agent-runs-ordinary-commands.md
+pr-1934 src-tauri/permissions/l2-commands.toml
+pr-1934 src-tauri/src/agent_runtime_ipc_tests.rs
+pr-1934 src-tauri/src/commands/l2.rs
+pr-1934 src-tauri/src/lanes/l1/acp_chat.rs
+pr-1934 src-tauri/src/lanes/l1/acp_permission.rs
+pr-1934 src-tauri/src/lanes/l1/acp_permission_tests.rs
+pr-1934 src-tauri/src/lanes/l1/connector_app.rs
+pr-1934 src-tauri/src/lanes/l1/node_write_gate.rs
+pr-1934 src-tauri/src/lanes/l2/autonomy_modes.rs
+pr-1934 src-tauri/src/lanes/l2/autonomy_modes_tests.rs
+pr-1934 src-tauri/src/lanes/l2/deploy_publish.rs
+pr-1934 src-tauri/src/lanes/l2/devnet_tools.rs
+pr-1934 src-tauri/src/lanes/l2/envelope_ipc.rs
+pr-1934 src-tauri/src/lanes/l2/full_autonomy_tests.rs
+pr-1934 src-tauri/src/lanes/l2/hic/action.rs
+pr-1934 src-tauri/src/lanes/l2/hic/auto_decider.rs
+pr-1934 src-tauri/src/lanes/l2/hic/command_check.rs
+pr-1934 src-tauri/src/lanes/l2/hic/command_check_tests.rs
+pr-1934 src-tauri/src/lanes/l2/hic/engine.rs
+pr-1934 src-tauri/src/lanes/l2/hic/engine_tests.rs
+pr-1934 src-tauri/src/lanes/l2/hic/envelope.rs
+pr-1934 src-tauri/src/lanes/l2/hic/envelope_store.rs
+pr-1934 src-tauri/src/lanes/l2/hic/envelope_store_tests.rs
+pr-1934 src-tauri/src/lanes/l2/hic/harness_map.rs
+pr-1934 src-tauri/src/lanes/l2/hic/harness_map_tests.rs
+pr-1934 src-tauri/src/lanes/l2/hic/mod.rs
+pr-1934 src-tauri/src/lanes/l2/hic/shell_auto.rs
+pr-1934 src-tauri/src/lanes/l2/hic/store_tests.rs
+pr-1934 src-tauri/src/lanes/l2/hic/taint.rs
+pr-1934 src-tauri/src/lanes/l2/node_mcp_tools_deploy.rs
+pr-1934 src-tauri/src/lanes/l2/runtime_profile_tests.rs
+pr-1934 src/agent/harness.ts
+pr-1934 src/agent/modes/autonomyModes.test.tsx
+pr-1934 src/agent/modes/autonomyModes.ts
+pr-1934 src/agent/modes/workspaceAuto.test.ts
+pr-1934 src/agent/modes/workspaceAuto.ts
+pr-1934 src/agent/sidecarProvider.ts
+pr-1934 src/bridge/lanes/l2.ts
+pr-1934 src/bridge/sim/l2.ts
+pr-1934 src/bridge/tauri/l2.ts
+pr-1934 src/shell/actions/l1/approveAgentPermission.test.ts
+pr-1934 src/shell/actions/l1/turn.ts
+pr-1934 src/shell/shellRunApproval.store.test.ts
+pr-1934 src/shell/store.ts
+pr-1934 src-tauri/src/agent_runtime_ipc.rs
+pr-1934 src-tauri/src/hermes.rs
+pr-1934 src-tauri/src/lanes/l2/hic/edits.rs
+pr-1934 src/agent/acpProvider.ts
+pr-1934 src/agent/sessions/sessionsRuntime.ts
+pr-1934 src/bridge/lanes/l1.ts
+pr-1934 src/shell/actions/l1/acpChat.test.ts
+pr-1934 src/shell/actions/l1/acpChat.ts
 
 # L0-WP10a dependency intake (lanes/L0_INTEGRATION_SEAMS.md 5, L0-WP10): the ACP SDK
 # (agent-client-protocol =5.6.1) hard-requires serde_json's preserve_order, which cargo unifies
@@ -383,6 +459,46 @@ pr-1915 src/surfaces/AgentReadSwitches.tsx
 pr-1915 src/surfaces/Settings.tsx
 pr-1915 src/surfaces/agentReadSwitches.test.tsx
 
+# 0.6.4 SEARCH-064 (WP-064, feat/064-search-autoinstall): web search with no setup; Core installs
+# SearXNG on the member's computer from pinned upstream parts, plus the Hermes tool card fix. Keyed to this PR.
+pr-1932 components/README.md
+pr-1932 components/locks/searxng-2026.10.4-linux-arm64-cp312.json
+pr-1932 components/locks/searxng-2026.10.4-linux-x64-cp312.json
+pr-1932 components/locks/searxng-2026.10.4-macos-arm64-cp312.json
+pr-1932 components/locks/searxng-2026.10.4-macos-arm64-cp312.txt
+pr-1932 components/locks/searxng-2026.10.4-windows-x64-cp312.json
+pr-1932 components/locks/searxng-constraints.txt
+pr-1932 components/src/bundle.rs
+pr-1932 components/src/lib.rs
+pr-1932 components/src/searxng_local.rs
+pr-1932 components/tests/bundle.rs
+pr-1932 components/tests/searxng_local.rs
+pr-1932 components/toolchain-bundle.json
+pr-1932 docs/COMPONENT_UPDATER.md
+pr-1932 docs/HERMES_WEB_SEARCH_AND_DECIDE.md
+pr-1932 docs/LICENCE_REVIEW.md
+pr-1932 docs/SEARXNG_ON_DEVICE_INSTALL.md
+pr-1932 release/licences.json
+pr-1932 scripts/pack-searxng.sh
+pr-1932 scripts/searxng-wheel-lock.py
+pr-1932 src-tauri/src/components.rs
+pr-1932 src-tauri/src/components_tests.rs
+pr-1932 src-tauri/src/hermes_web.rs
+pr-1932 src-tauri/src/hermes_web_tests.rs
+pr-1932 src-tauri/src/lib.rs
+pr-1932 src-tauri/src/searxng_setup.rs
+pr-1932 src-tauri/src/searxng_setup_tests.rs
+pr-1932 src-tauri/tests/fixtures/seams/lib-mods.a826e441.txt
+pr-1932 src/agent/webSearch.ts
+pr-1932 src/bridge/domains/components.ts
+pr-1932 src/components/ComponentUpdates.tsx
+pr-1932 src/components/RunTimeline.tsx
+pr-1932 src/components/hermesChatBoard.test.tsx
+pr-1932 src/surfaces/WebSearchSettings.tsx
+pr-1932 src/surfaces/hermes/ControlsPanel.tsx
+pr-1932 src/surfaces/hermes/controlsPanel.test.tsx
+pr-1932 src/surfaces/webSearchSettings.test.tsx
+
 # L3-WP19b (#1577, #825): the session generation guard in kit's OIDC manager (L0's kit/src) that keeps a
 # refresh started before a sign-out from writing after it. Keyed to this PR.
 
@@ -576,12 +692,30 @@ l0-wp10s release/agents.lock.json
 # 0.6.4 (2026-12-19, lane RELEASE-064, WP-064-8): the same hermes row moves with the re-pin to agent-runtime 6d2b5c7a
 # (l0-wp10 letters are all used, so this seam is l0-wp06a).
 l0-wp06a release/agents.lock.json
+# 0.6.6 (2026-12-22, lane HERMES-TOOLS-066): the same hermes row moves with the re-pin to agent-runtime db1a0634.
+l0-wp06b release/agents.lock.json
+# SETUP-BADGE-066 (Core 0.6.6, owner ask 2026-12-21, #1979): membership setup as a corner badge on every
+# page, never over the chat composer, gone once complete and back on a regression (presentation only;
+# OnboardingProgress gains a render prop, its exported labels and a slow poll once complete). L3's
+# onboarding and shell files, L4's home page loses the full card in front of the chat.
+l0-wp06m src/App.tsx
+l0-wp06m src/onboarding/OnboardingProgress.tsx
+l0-wp06m src/onboarding/SetupBadge.tsx
+l0-wp06m src/onboarding/SetupBadge.test.tsx
+l0-wp06m src/onboarding/setupBadgePref.ts
+l0-wp06m src/shell/session/sensitiveData.ts
+l0-wp06m src/surfaces/Dashboard.tsx
 
 # L0-WP10n: L7-WP12 (#1287, PQ pairing session) carried as an L0 seam with the K6 wallet-key row
 # (kit/src/wallet_tests.rs, L0's): fleet_pairing.rs .sign( 2 -> 3 must land with the third call.
 l0-wp10n src-tauri/src/fleet.rs
 l0-wp10n src-tauri/src/fleet_pairing.rs
 l0-wp10n src-tauri/src/fleet_pairing_tests.rs
+# SETUP-BADGE-066 (Core 0.6.6, owner ask 2026-12-21): faucet off during the soak. Core reads the
+# profile faucet's own GET /status at run time; while it says off, every faucet surface shows the owner's
+# note (faucet_status.offNote). Nothing is requested or sent. L2's faucet module and its tests.
+l0-wp06o src-tauri/src/faucet.rs
+l0-wp06o src-tauri/src/faucet_tests.rs
 l0-wp10n src-tauri/src/fleet_tests.rs
 l0-wp10n src-tauri/src/net/mod.rs
 l0-wp10n src-tauri/src/net/pq_pair.rs
@@ -746,6 +880,12 @@ l0-wp09r src-tauri/src/lanes/l9/pqc_seal.rs
 # build ("ai.citrate.core") and "ai.citrate.core.devnet" only under the devnet-flavor feature.
 l0-wp05z src-tauri/src/ai.rs
 l0-wp05z src-tauri/src/mcp_servers.rs
+# SETUP-BADGE-066 (Core 0.6.6, owner ask 2026-12-21): a model download waiting for the member's approval
+# pins the licence sheet at the top of Marketplace > Models and the row reads "Awaiting your approval"
+# (presentation only; L5-WP04 preflight and acceptance unchanged). L5's Models surface and sheet.
+l0-wp06n src/surfaces/Models.tsx
+l0-wp06n src/models/licenseSheet.tsx
+l0-wp06n src/models/modelsApprovalTop.test.tsx
 # RC2 wallet-provision blocker (owner 2026-12-12; lead approved the l0/l3/l4 touches as seams), no-lane seam
 # branch fix/060-device-wallet-provision: provision the device wallet at launch, S4 and the comms identity.
 pr-1704 src-tauri/src/comms.rs
@@ -1112,3 +1252,362 @@ pr-1893 e2e/screenshots/lib/profile_path.py
 pr-1893 e2e/screenshots/lib/test_profile_path.py
 pr-1918 src-tauri/src/knowledge_import.rs
 pr-1918 src-tauri/src/knowledge_import_tests.rs
+
+# pr-1957 (CORE-ONBOARD-064, branch with no lane): onboarding progress card, KYC optional, stale
+# pending fix (TIER-064), closed-checkout read (R10), node-bond settle (R6).
+pr-1957 src-tauri/src/membership_health.rs
+pr-1957 src-tauri/src/membership_health_tests.rs
+pr-1957 src/bridge/domains/membership.ts
+pr-1957 src/onboarding/NodeVerifyCard.tsx
+pr-1957 src/onboarding/OnboardingProgress.test.tsx
+pr-1957 src/onboarding/OnboardingProgress.tsx
+pr-1957 src/onboarding/checkoutOpen.test.ts
+pr-1957 src/onboarding/checkoutOpen.ts
+pr-1957 src/onboarding/kycLater.ts
+pr-1957 src/onboarding/nodeBondSettle.ts
+pr-1957 src/onboarding/onboardingHooks.ts
+pr-1957 src/onboarding/onboardingSteps.test.ts
+pr-1957 src/onboarding/onboardingSteps.ts
+pr-1957 src/shell/actions/l3/auth.ts
+pr-1957 src/shell/actions/l3/kycInFlight.ts
+pr-1957 src/shell/actions/l3/kycStaleClaim.test.ts
+pr-1957 src/shell/actions/l3/onboarding.ts
+pr-1957 src/shell/session/sensitiveData.ts
+pr-1957 src/shell/store.ts
+pr-1957 src/surfaces/Dashboard.tsx
+pr-1957 src/surfaces/Node.tsx
+pr-1957 src/surfaces/Wallet.tsx
+pr-1957 src/main.tsx
+pr-1957 src/onboarding/laneHooks.ts
+pr-1957 src/onboarding/laneHooks.test.ts
+
+# 0.6.4 TUTORIAL-LINKS-064: tutorial and SDK docs links open real Almanac pages; allow-list from the live sitemap. Keyed to #1954 (no-lane branch).
+pr-1954 scripts/docs-routes.mjs
+pr-1954 src/agent/harness.ts
+pr-1954 src/data/docsLinks.test.ts
+pr-1954 src/data/docsRoutes.ts
+pr-1954 src/data/links.test.ts
+pr-1954 src/data/links.ts
+pr-1954 src/data/seed.ts
+
+# 0.6.4 TUTORIAL-LINKS-064: Almanac allow-list refresh after the citrate-atlas redeploy. Keyed to #1961 (no-lane branch).
+pr-1961 src/data/docsRoutes.ts
+# pr-1960 (CORE-ONBOARD-064, branch with no lane): the member's order from core-membership read
+# with the member's identity token (core-membership#104).
+pr-1960 kit/src/config.rs
+pr-1960 kit/src/oidc.rs
+pr-1960 kit/src/oidc_tests.rs
+pr-1960 src-tauri/permissions/l0-commands.toml
+pr-1960 src-tauri/src/commands/l0.rs
+pr-1960 src-tauri/src/lanes/l0/membership_order.rs
+pr-1960 src-tauri/src/lanes/l0/membership_order_tests.rs
+pr-1960 src-tauri/src/lanes/l0/mod.rs
+pr-1960 src/onboarding/OnboardingProgress.test.tsx
+pr-1960 src/onboarding/OnboardingProgress.tsx
+pr-1960 src/onboarding/membershipOrder.test.ts
+pr-1960 src/onboarding/membershipOrder.ts
+pr-1960 src/onboarding/onboardingSteps.test.ts
+pr-1960 src/onboarding/onboardingSteps.ts
+
+# pr-1969 (CORE-ONBOARD-064, branch with no lane): producer-enrollment hook registration (#1956 driver).
+pr-1969 src/onboarding/laneHooks.ts
+pr-1969 src/onboarding/laneHooks.test.ts
+
+# L0-WP06h (UI-RECONCILE-066, 0.6.6): membership and node surfaces read live chain state. The
+# onboarding list counts the member token minted when the chain read says so (L3 file); the
+# overview's Staked tile reads NodeGrantPool.stakeOf on TOK1B, as the Wallet does (L4 file).
+l0-wp06h src/onboarding/onboardingSteps.ts
+l0-wp06h src/onboarding/onboardingSteps.test.ts
+l0-wp06h src/surfaces/Dashboard.tsx
+
+# L0-WP06i (UI-RECONCILE-066, 0.6.6): Core creates the TOK1B producer key itself, and the setup
+# surfaces read the producer state. The onboarding list says "Producing blocks" only for an
+# enrolled node seen in the producer sample (L3 files); on TOK1B the bond-grant and activate cards
+# read the node grant and node_enroll_status (slice l0.memberChain) instead of r1007 reads (L3).
+l0-wp06i src/onboarding/onboardingSteps.ts
+l0-wp06i src/onboarding/onboardingSteps.test.ts
+l0-wp06i src/onboarding/OnboardingProgress.tsx
+l0-wp06i src/onboarding/OnboardingProgress.test.tsx
+l0-wp06i src/setup/cards/money/account.ts
+l0-wp06i src/setup/cards/money/validator.ts
+l0-wp06i src/setup/cards/money/network.ts
+l0-wp06i src/setup/cards/money/money.test.ts
+
+# pr-1982 (WP-064-4, 0.6.4 live, branch with no lane): acceptance pins move to the live 0.6.4
+# ("to" = 0.6.4, "from" = 0.6.3, sigs/v0.6.4/ = the live feed's updater signatures).
+# No app code, test, or workflow change.
+pr-1982 scripts/ci/linux-native-acceptance/pins.txt
+pr-1982 scripts/ci/linux-native-acceptance/sigs/v0.6.4/Citrate-Core-linux-aarch64.AppImage.minisig
+pr-1982 scripts/ci/linux-native-acceptance/sigs/v0.6.4/Citrate-Core-linux-aarch64.deb.minisig
+pr-1982 scripts/ci/linux-native-acceptance/sigs/v0.6.4/Citrate-Core-linux-x86_64.AppImage.minisig
+pr-1982 scripts/ci/linux-native-acceptance/sigs/v0.6.4/Citrate-Core-linux-x86_64.deb.minisig
+
+# HERMES-TOOLS-066 (Core 0.6.6, owner report 2026-12-21): the Hermes tool loop. The sidecar's new
+# `notice` event (a tool call written as text it could not read, or a claimed change no tool made)
+# becomes a note on the reply (L1's provider, activity type and chat turn), and an agent's tool
+# approval card reads Allow / Deny instead of Decline / Approve & sign (L3's ceremony, presentation
+# only; its two label assertions in the a11y and render tests follow).
+l0-wp06p src/agent/harness.ts
+l0-wp06p src/agent/sidecarProvider.ts
+l0-wp06p src/agent/sidecarProvider.notice.test.ts
+l0-wp06p src/shell/actions/l1/turn.ts
+l0-wp06p src/shell/Chrome.tsx
+l0-wp06p src/shell/agentApprovalButtons.test.tsx
+l0-wp06p src/shell/approvalCards.render.test.tsx
+l0-wp06p src/a11y/approvalDialogs.a11y.test.tsx
+
+# PR 2015: Orchard desktop theme, navigation, profile, training status, tests and local artwork.
+pr-2015 public/orchard/fruit/apple.svg
+pr-2015 public/orchard/fruit/blueberry.svg
+pr-2015 public/orchard/fruit/cherry.svg
+pr-2015 public/orchard/fruit/grape.svg
+pr-2015 public/orchard/fruit/grapefruit.svg
+pr-2015 public/orchard/fruit/lemon.svg
+pr-2015 public/orchard/fruit/lime.svg
+pr-2015 public/orchard/fruit/orange.svg
+pr-2015 public/orchard/fruit/peach.svg
+pr-2015 public/orchard/fruit/pear.svg
+pr-2015 public/orchard/fruit/plum.svg
+pr-2015 public/orchard/fruit/strawberry.svg
+pr-2015 public/orchard/people/dev.svg
+pr-2015 public/orchard/people/ellis.svg
+pr-2015 public/orchard/people/mila.svg
+pr-2015 public/orchard/people/noa.svg
+pr-2015 public/orchard/people/rin.svg
+pr-2015 public/orchard/people/teo.svg
+pr-2015 public/orchard/scenes/1.svg
+pr-2015 public/orchard/scenes/2.svg
+pr-2015 public/orchard/scenes/3.svg
+pr-2015 public/orchard/scenes/4.svg
+pr-2015 public/orchard/scenes/5.svg
+pr-2015 public/orchard/scenes/6.svg
+pr-2015 release/flags.json
+pr-2015 src-tauri/src/flags_tests.rs
+pr-2015 src/App.tsx
+pr-2015 src/a11y/popouts.a11y.test.tsx
+pr-2015 src/agent/AgentIdentityChip.tsx
+pr-2015 src/components/OrchardPicture.test.tsx
+pr-2015 src/components/OrchardPicture.tsx
+pr-2015 src/components/OrchardRail.test.tsx
+pr-2015 src/components/OrchardRail.tsx
+pr-2015 src/components/orchardRail.css
+pr-2015 src/fl/Adapters.tsx
+pr-2015 src/fl/Datasets.tsx
+pr-2015 src/fl/LiveRound.tsx
+pr-2015 src/fl/Matches.tsx
+pr-2015 src/fl/OpenRound.tsx
+pr-2015 src/fl/Payouts.tsx
+pr-2015 src/fl/RoundsRoute.tsx
+pr-2015 src/fl/TrainingFlow.tsx
+pr-2015 src/fl/WorkSettings.tsx
+pr-2015 src/fl/groupRoundCardsFlagOff.test.tsx
+pr-2015 src/fl/together/TrainTogetherView.tsx
+pr-2015 src/fl/together/roundsRootTrainTogether.test.tsx
+pr-2015 src/fl/trainingFlow.css
+pr-2015 src/fl/trainingFlow.test.tsx
+pr-2015 src/onboarding/AccessPassGate.tsx
+pr-2015 src/onboarding/Onboarding.tsx
+pr-2015 src/onboarding/OnboardingProgress.tsx
+pr-2015 src/onboarding/OrchardSetup.tsx
+pr-2015 src/onboarding/SetupBadge.tsx
+pr-2015 src/onboarding/orchardSetup.test.tsx
+pr-2015 src/popout/DiffViewer.tsx
+pr-2015 src/popout/MediaPlayer.tsx
+pr-2015 src/setup/SetupModal.tsx
+pr-2015 src/setup/SetupPage.tsx
+pr-2015 src/setup/SetupPill.tsx
+pr-2015 src/setup/SetupRailCard.tsx
+pr-2015 src/setup/firstRun/HicStep.tsx
+pr-2015 src/shell/AccountMenu.tsx
+pr-2015 src/shell/AuthGate.tsx
+pr-2015 src/shell/PlaceView.tsx
+pr-2015 src/shell/ShellHeader.test.tsx
+pr-2015 src/shell/ShellHeader.tsx
+pr-2015 src/shell/Sidebar.tsx
+pr-2015 src/shell/actions/l3/auth.ts
+pr-2015 src/shell/flags.gen.ts
+pr-2015 src/shell/orchardPreferences.ts
+pr-2015 src/shell/persistScope.test.ts
+pr-2015 src/shell/placeView.render.test.tsx
+pr-2015 src/shell/routes/l1.tsx
+pr-2015 src/shell/routes/l3.test.tsx
+pr-2015 src/shell/routes/l3.tsx
+pr-2015 src/shell/routes/registry.ts
+pr-2015 src/shell/session/sensitiveData.ts
+pr-2015 src/shell/slices/cluster.ts
+pr-2015 src/shell/slices/clusterReading.test.ts
+pr-2015 src/shell/slices/clusterSession.test.ts
+pr-2015 src/shell/syncProgress.tripwire.test.tsx
+pr-2015 src/styles/orchard.css
+pr-2015 src/styles/orchardOnboarding.css
+pr-2015 src/surfaces/Agent.tsx
+pr-2015 src/surfaces/Cluster.tsx
+pr-2015 src/surfaces/Community.tsx
+pr-2015 src/surfaces/Dashboard.tsx
+pr-2015 src/surfaces/Journal.tsx
+pr-2015 src/surfaces/Node.tsx
+pr-2015 src/surfaces/OrchardHome.test.tsx
+pr-2015 src/surfaces/OrchardHome.tsx
+pr-2015 src/surfaces/Settings.tsx
+pr-2015 src/surfaces/Storage.tsx
+pr-2015 src/surfaces/clusterBoard.surface.test.tsx
+pr-2015 src/surfaces/clusterConnections.css
+pr-2015 src/surfaces/clusterConnections.tsx
+pr-2015 src/surfaces/groups/GroupChat.tsx
+pr-2015 src/surfaces/groups/GroupMembers.tsx
+pr-2015 src/surfaces/groups/groupChat.test.tsx
+pr-2015 src/surfaces/orchardHome.css
+pr-2015 src/surfaces/orchardHomeData.ts
+pr-2015 src/surfaces/orchardHomeMedia.ts
+
+# Orchard 0.6.8 hardening (#2022). Node, group and cleanup behavior and regression coverage.
+pr-2022 src/App.tsx
+pr-2022 src/agent/agentProfile.ts
+pr-2022 src/bridge/nodeReply.ts
+pr-2022 src/bridge/tauri/invoke.test.ts
+pr-2022 src/bridge/tauri/invoke.ts
+pr-2022 src/components/OrchardPicture.tsx
+pr-2022 src/fleet/deviceLinkShare.ts
+pr-2022 src/shell/AuthGate.tsx
+pr-2022 src/shell/actions/l3/auth.ts
+pr-2022 src/shell/actions/l3/characterization/gateOrder.characterization.test.tsx
+pr-2022 src/shell/deviceLink.store.test.ts
+pr-2022 src/shell/nodeTransition.store.test.ts
+pr-2022 src/shell/session/resume.test.ts
+pr-2022 src/shell/session/sensitiveData.test.ts
+pr-2022 src/shell/session/sensitiveData.ts
+pr-2022 src/shell/session/signOutErase.test.tsx
+pr-2022 src/shell/slices/cluster.ts
+pr-2022 src/shell/slices/clusterSession.test.ts
+pr-2022 src/shell/slices/groupActionSession.test.ts
+pr-2022 src/shell/slices/groups.ts
+pr-2022 src/shell/store.ts
+pr-2022 src/surfaces/Cluster.tsx
+pr-2022 src/surfaces/HaveAnInvite.tsx
+pr-2022 src/surfaces/InvitePanel.tsx
+pr-2022 src/surfaces/OrchardHome.tsx
+pr-2022 src/surfaces/Settings.tsx
+pr-2022 src/surfaces/clusterBoard.surface.test.tsx
+pr-2022 src/surfaces/groups/GroupChat.tsx
+pr-2022 src/surfaces/groups/GroupMembers.tsx
+pr-2022 src/surfaces/groups/GroupSheets.tsx
+pr-2022 src/surfaces/groups/groupChat.test.tsx
+pr-2022 src/surfaces/groups/groupMembers.test.tsx
+pr-2022 src/surfaces/groups/groupShareSession.test.tsx
+pr-2022 src/surfaces/groups/useGroupSession.ts
+pr-2022 src/surfaces/groupsOffboardBoundGroup.test.tsx
+pr-2022 src/surfaces/haveAnInvite.test.tsx
+pr-2022 src/surfaces/invitePanel.test.tsx
+
+# PR 2035: Orchard groups, membership, production status, setup and regression tests.
+pr-2035 docs/adr/ADR-2026-12-24-orchard-069-test-renames.md
+pr-2035 src/App.tsx
+pr-2035 src/agent/groupClusterTools.test.ts
+pr-2035 src/agent/groupClusterTools.ts
+pr-2035 src/agent/harness.ts
+pr-2035 src/bridge/domains/node.ts
+pr-2035 src/bridge/inviteEncoding.ts
+pr-2035 src/bridge/sim/comms.ts
+pr-2035 src/components/OrchardGroupMenu.test.tsx
+pr-2035 src/components/OrchardGroupMenu.tsx
+pr-2035 src/data/seed.ts
+pr-2035 src/fl/TrainingFlow.tsx
+pr-2035 src/fl/trainingFlow.test.tsx
+pr-2035 src/identity/StarkMembershipCard.tsx
+pr-2035 src/identity/memberTokenAuto.test.ts
+pr-2035 src/identity/memberTokenAuto.ts
+pr-2035 src/identity/mintRecovery.ts
+pr-2035 src/identity/pqMint.test.ts
+pr-2035 src/identity/pqMint.ts
+pr-2035 src/identity/pqMintUnclear.test.ts
+pr-2035 src/notify/Inbox.a11y.test.tsx
+pr-2035 src/notify/Inbox.tsx
+pr-2035 src/notify/sources/mentions.ts
+pr-2035 src/onboarding/OnboardingProgress.tsx
+pr-2035 src/onboarding/SetupBadge.test.tsx
+pr-2035 src/onboarding/SetupBadge.tsx
+pr-2035 src/onboarding/laneHooks.ts
+pr-2035 src/onboarding/membershipReview.test.tsx
+pr-2035 src/onboarding/onboardingHooks.ts
+pr-2035 src/onboarding/onboardingSteps.test.ts
+pr-2035 src/onboarding/onboardingSteps.ts
+pr-2035 src/setup/cards/money/validator.ts
+pr-2035 src/shell/PlaceView.tsx
+pr-2035 src/shell/ShellHeader.tsx
+pr-2035 src/shell/Sidebar.tsx
+pr-2035 src/shell/actions/l3/auth.ts
+pr-2035 src/shell/groupLabels.test.ts
+pr-2035 src/shell/groupLabels.ts
+pr-2035 src/shell/inviteSession.test.ts
+pr-2035 src/shell/miningHold.store.test.tsx
+pr-2035 src/shell/nodeTransition.store.test.ts
+pr-2035 src/shell/persistScope.test.ts
+pr-2035 src/shell/placeView.render.test.tsx
+pr-2035 src/shell/routes/l3.test.tsx
+pr-2035 src/shell/routes/l3.tsx
+pr-2035 src/shell/routes/registry.ts
+pr-2035 src/shell/seams/statePartition.test.ts
+pr-2035 src/shell/session/groupPeople.test.ts
+pr-2035 src/shell/session/sensitiveData.ts
+pr-2035 src/shell/slices/cluster.ts
+pr-2035 src/shell/slices/groupActionSession.test.ts
+pr-2035 src/shell/slices/groups.ts
+pr-2035 src/shell/state.ts
+pr-2035 src/shell/state/core.ts
+pr-2035 src/shell/store.ts
+pr-2035 src/shell/syncProgress.store.test.ts
+pr-2035 src/styles/orchard.css
+pr-2035 src/surfaces/ALF.tsx
+pr-2035 src/surfaces/Cluster.tsx
+pr-2035 src/surfaces/Dashboard.tsx
+pr-2035 src/surfaces/HaveAnInvite.tsx
+pr-2035 src/surfaces/InvitePanel.tsx
+pr-2035 src/surfaces/Node.tsx
+pr-2035 src/surfaces/Wallet.tsx
+pr-2035 src/surfaces/alfSurfaceHonesty.test.tsx
+pr-2035 src/surfaces/dashboardReadings.test.ts
+pr-2035 src/surfaces/dashboardReadings.ts
+pr-2035 src/surfaces/groups/GroupChat.tsx
+pr-2035 src/surfaces/groups/GroupMembers.tsx
+pr-2035 src/surfaces/groups/GroupSheets.tsx
+pr-2035 src/surfaces/groups/groupActivity.test.ts
+pr-2035 src/surfaces/groups/groupActivity.ts
+pr-2035 src/surfaces/groups/groupAlerts.ts
+pr-2035 src/surfaces/groups/groupChat.test.tsx
+pr-2035 src/surfaces/groups/groupChatModel.test.ts
+pr-2035 src/surfaces/groups/groupEnvelope.ts
+pr-2035 src/surfaces/groups/groupHermes.ts
+pr-2035 src/surfaces/groups/groupMembers.test.tsx
+pr-2035 src/surfaces/groups/groupThreadView.ts
+pr-2035 src/surfaces/groups/groupsHistory.test.tsx
+pr-2035 src/surfaces/groups/groupsHistoryRemovalOwed.test.tsx
+pr-2035 src/surfaces/groups/useGroupPoll.ts
+pr-2035 src/surfaces/haveAnInvite.test.tsx
+pr-2035 src/surfaces/inviteLink.test.ts
+pr-2035 src/surfaces/inviteLink.ts
+pr-2035 src/surfaces/invitePanel.test.tsx
+pr-2035 src/surfaces/netSwitchDashboard.test.tsx
+pr-2035 src/surfaces/node/nodeStatusAt.store.test.ts
+pr-2035 src/surfaces/node/nodeTabs.test.tsx
+pr-2035 src/surfaces/node/nodeWords.ts
+pr-2035 src/surfaces/node/tok1bNodeStatus.test.tsx
+pr-2035 src/surfaces/node/tok1bProducer.test.ts
+pr-2035 src/surfaces/node/tok1bProducer.ts
+pr-2035 src/surfaces/stakingNoPool.test.tsx
+pr-2035 src/surfaces/truthBondUnread.test.tsx
+pr-2035 src/surfaces/truthContractV11.test.tsx
+pr-2035 src/surfaces/truthNotRunning.test.tsx
+pr-2035 src/surfaces/truthStakeUnread.test.tsx
+pr-2035 src/surfaces/truthValidatorStake.test.tsx
+
+# Core2051: one Grove route across L3 navigation and L0 generated characterization fixtures.
+pr-2051 fixtures/seams/routes-resolve.a826e441.json
+pr-2051 fixtures/seams/routes-surfaces.a826e441.json
+pr-2051 src/fl/__snapshots__/groupRoundCardsFlagOff.test.tsx.snap
+pr-2051 src/shell/PlaceView.tsx
+pr-2051 src/shell/Sidebar.tsx
+pr-2051 src/shell/actions/l3/characterization/places.characterization.test.ts
+pr-2051 src/shell/placeView.render.test.tsx
+pr-2051 src/shell/places.test.ts
+pr-2051 src/shell/places.ts
+pr-2051 src/shell/places.v060.test.ts

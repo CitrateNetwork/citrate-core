@@ -14,6 +14,13 @@ import { storageSlice } from "../../shell/slices/storage";
 import { NodeAdvancedView, type AdvancedReads } from "./NodeAdvanced";
 // The claim flows here run on a network whose book pins a claim target (the r1007 book): the
 // shipped TOK1B book pins none, so Claim is not offered there (claimAvailability.test.ts).
+// UI-RECONCILE-066: on the shipped (TOK1B) book Node › Status shows enrollment and the producer
+// sample instead of the r1007 validator words (src/surfaces/node/tok1bNodeStatus.test.tsx); this
+// file pins the r1007 words, as stakingNoPool.test.tsx does.
+vi.mock("../../wallet/nodeGrant", async (orig) => ({
+  ...(await orig<typeof import("../../wallet/nodeGrant")>()),
+  nodeGrantNetwork: () => false,
+}));
 vi.mock("../../shell/claimAvailability", async (orig) => {
   const real = await orig<typeof import("../../shell/claimAvailability")>();
   const r1007 = (await import("../../fl/fixtures/r1007-book.json")).default as { addresses: Record<string, string | undefined> };
@@ -97,6 +104,22 @@ describe("Node › Status", () => {
     statusError: null,
   };
 
+  it("keeps a producer restart, a follower and an unread or expired status distinct", async () => {
+    const show = async (patch: Partial<AppState>, age: number | null = 1_000) => {
+      const s = at({ node: "syncing", height: 0, miningArmed: true, ...patch });
+      const root = await mount(<NodeStatusView store={stubStore()} s={s} {...live} statusAgeMs={age} />);
+      return root.querySelector('[data-testid="production-mode"]')?.textContent;
+    };
+    const opening = await mount(<NodeStatusView store={stubStore()} s={at({ node: "syncing", height: 0 })} {...live} />);
+    expect(opening.textContent).toContain("Waiting for the first local block height");
+    expect(await show({})).toContain("Enabled · waiting for local height");
+    expect(await show({ height: 100 })).toContain("Enabled · catching up");
+    expect(await show({ node: "synced", height: 510_030, miningArmed: false })).toContain("Follower");
+    expect(await show({ node: "off" })).toBeUndefined();
+    expect(await show({}, 61_000)).toBeUndefined();
+    expect(await show({}, null)).toBeUndefined();
+  });
+
   it("one sentence in contract words, with direct peers and the read height", async () => {
     // A member whose bond state is not read yet: the validator word stays out of the sentence.
     const h = await mount(<NodeStatusView store={stubStore()} s={at({ node: "synced", height: 510_030, peers: 4, hasGrant: true })} {...live} />);
@@ -105,6 +128,35 @@ describe("Node › Status", () => {
     expect(h.textContent).toContain("510,030 · 2 behind the public head");
     expect(h.textContent).not.toMatch(BANNED);
     expect(h.textContent).not.toContain("%");
+  });
+
+  it("counts only consecutive observed zeroes toward the No peers warning", async () => {
+    const clock = vi.spyOn(Date, "now");
+    try {
+      const start = 1_800_000_000_000;
+      const store = stubStore();
+      const s = at({ node: "synced", height: 510_030, peers: 0, hasGrant: true });
+      const view = (peersRead: boolean) => <NodeStatusView store={store} s={{ ...s, peersRead }} {...live} />;
+      clock.mockReturnValue(start);
+      const h = await mount(view(true));
+      const sample = (seconds: number, read: boolean) => {
+        clock.mockReturnValue(start + seconds * 1_000);
+        act(() => { root?.render(view(read)); });
+        return h.querySelector('[data-testid="node-sentence"]')?.textContent;
+      };
+      const count = () => h.querySelector('[data-testid="direct-peers"]')?.textContent;
+      expect(count()).toBe("0 direct peers");
+      expect(sample(59, false)).toBe("Synced");
+      expect(count()).toBe("— · not read");
+      expect(sample(120, false)).toBe("Synced");
+      expect(sample(121, true)).toBe("Synced");
+      expect(sample(180, true)).toBe("Synced");
+      expect(sample(181, true)).toBe("No peers");
+      expect(sample(182, false)).toBe("Synced");
+      expect(count()).toBe("— · not read");
+    } finally {
+      clock.mockRestore();
+    }
   });
 
   it("v1.1 network rows: Registered and Eligible validators from the store's registry read, and no consensus-set number", async () => {

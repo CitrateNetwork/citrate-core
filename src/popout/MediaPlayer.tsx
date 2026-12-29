@@ -6,6 +6,7 @@
 // everything comes from the main window over the media bridge. Nothing is invented: a file that
 // is gone says so, and a failed save shows the reason.
 // =====================================================================
+import { OrchardRail } from "../components/OrchardRail";
 import { useEffect, useRef, useState } from "react";
 import type { BridgeTransport } from "./bridge";
 import { createMediaPopoutEnd, type MediaCard, type MediaPopoutEnd, type MediaSaveTarget } from "./mediaBridge";
@@ -119,7 +120,8 @@ export function MediaPlayer({ transport }: { transport: () => Promise<BridgeTran
           Nothing has been made yet. Generate an image from Files in the main window; it opens here.
         </div>
       ) : (
-        <div style={{ display: "grid", gridTemplateColumns: "200px minmax(0,1fr)", gap: 12, flex: 1, minHeight: 0 }}>
+        <div className="orchard-pair" style={{ display: "grid", gridTemplateColumns: "200px minmax(0,1fr)", gap: 12, flex: 1, minHeight: 0 }}>
+          <OrchardRail as="div" label="Gallery" edge="left">
           <ul aria-label="Gallery" style={{ listStyle: "none", margin: 0, padding: 0, overflowY: "auto", display: "flex", flexDirection: "column", gap: 4 }}>
             {items.map((i) => (
               <li key={i.id}>
@@ -137,6 +139,7 @@ export function MediaPlayer({ transport }: { transport: () => Promise<BridgeTran
               </li>
             ))}
           </ul>
+          </OrchardRail>
           <div style={{ display: "flex", flexDirection: "column", gap: 8, minWidth: 0 }}>
             {sel && image && image.id === sel.id ? (
               <img data-testid="media-image" src={image.dataUrl} alt={sel.prompt} style={{ maxWidth: "100%", maxHeight: "60vh", objectFit: "contain", borderRadius: 6, background: "var(--srf-1)" }} />

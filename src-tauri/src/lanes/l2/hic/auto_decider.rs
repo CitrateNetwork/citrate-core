@@ -258,7 +258,7 @@ pub fn decide_pending(
     .chars()
     .take(300)
     .collect();
-    let req = ActionRequest {
+    let mut req = ActionRequest {
         session_id: caller.session_id.to_string(),
         agent_id: caller.agent_id.to_string(),
         harness: caller.harness.clone(),
@@ -278,8 +278,46 @@ pub fn decide_pending(
         },
         tainted: caller.tainted,
         in_sandbox: held.enforced,
+        command_checked: false,
         summary,
     };
+    // 0.6.4 (owner A1): Core reads the whole command. One that does something that always asks
+    // (a push, an upload, an install, `sudo`, screen control, keys, signing) is judged as that
+    // first, and only an allow there lets the command itself be judged. An ordinary one is marked
+    // checked when every file it writes is inside the session's envelope; only then may the
+    // safe-commands rule run it outside Core's sandbox.
+    let reading = super::command_check::read_argv(&held.argv, Path::new(&held.cwd));
+    if let super::command_check::CommandReading::Asks(c) = &reading {
+        let mut first = req.clone();
+        first.class = *c;
+        match engine.decide(&first, now_ms) {
+            Decision::Allow { .. } => {}
+            Decision::Ask {
+                approval_id,
+                reason,
+                ..
+            } => {
+                return AutoDecision::Ask {
+                    id: held.id,
+                    approval_id,
+                    reason,
+                }
+            }
+            Decision::Deny {
+                code: DenyCode::RecordFailed,
+                reason,
+            } => return AutoDecision::Leave { reason },
+            Decision::Deny { reason, .. } => {
+                return AutoDecision::Decline {
+                    id: held.id,
+                    argv: held.argv,
+                    cwd: held.cwd,
+                    reason,
+                }
+            }
+        }
+    }
+    req.command_checked = super::command_check::checked(engine, &req, &reading, now_ms);
     match engine.decide(&req, now_ms) {
         Decision::Allow {
             record_id, basis, ..

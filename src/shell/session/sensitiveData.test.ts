@@ -3,13 +3,14 @@
 // src-tauri/src/lanes/l3/data_hygiene.rs.
 import { describe, it, expect, vi, beforeEach } from "vitest";
 
+const statusMock = vi.fn(async () => ({ signedIn: false }));
 const logoutMock = vi.fn(async () => {});
 vi.mock("../../bridge", () => ({
   bindSimHost: () => {},
   bridge: {
     mode: "tauri",
     auth: {
-      status: async () => ({ signedIn: false }),
+      status: () => statusMock(),
       userinfo: async () => {
         throw new Error("auth: not signed in");
       },
@@ -20,7 +21,7 @@ vi.mock("../../bridge", () => ({
   },
 }));
 
-import { SIGN_OUT_CLEARED_KEYS, KEPT_ACROSS_SIGN_OUT, clearSignOutKeys } from "./sensitiveData";
+import { SIGN_OUT_CLEARED_KEYS, KEPT_ACROSS_SIGN_OUT, clearSignOutKeys, clearMemberStorage, retryMemberCleanup, memberCleanup, CLEANUP_KEY } from "./sensitiveData";
 import { store as realStore } from "../store";
 import { STORAGE_KEY } from "../state";
 import { JOIN_FUNNEL_STORAGE_KEY } from "../../privacy/joinFunnel";
@@ -85,7 +86,113 @@ describe("L3-WP08 sign-out clears identity-derived webview keys", () => {
     const out = clearSignOutKeys(s);
     expect(out.cleared).toEqual([]);
     expect(out.failed).toContain("citrate.fl.roundDraft.v1");
-    expect(clearSignOutKeys(null).failed).toEqual([]);
+    expect(clearSignOutKeys(null).failed).toEqual([...SIGN_OUT_CLEARED_KEYS]);
+  });
+
+  it("verifies each removal and retries only an owed cleanup after restart", () => {
+    const key = "citrate-core.v60.l3.orchard-home";
+    const storage = memoryStorage({ [key]: "private", [STORAGE_KEY]: "settings" });
+    const remove = storage.removeItem;
+    storage.removeItem = () => {}; // Some restricted webviews ignore the write.
+    expect(clearSignOutKeys(storage).failed).toEqual([key]);
+    expect(clearMemberStorage(storage)).toBe(false);
+    expect(memberCleanup.get().pending).toBe(true);
+    expect(storage.getItem(CLEANUP_KEY)).toBe("1");
+    memberCleanup.set({ pending: false, recorded: false }); // fresh process
+    storage.removeItem = remove;
+    expect(retryMemberCleanup(storage)).toBe(true);
+    expect(storage.getItem(CLEANUP_KEY)).toBeNull();
+    expect(storage.getItem(key)).toBeNull();
+    expect(storage.getItem(STORAGE_KEY)).toBe("settings");
+    storage.setItem(key, "next member");
+    expect(retryMemberCleanup(storage)).toBe(true);
+    expect(storage.getItem(key)).toBe("next member");
+  });
+
+  it("reports unavailable storage and retries in memory when it becomes available", () => {
+    const key = "citrate-core.v60.l3.orchard-home";
+    const storage = memoryStorage({ [key]: "private" });
+    expect(clearMemberStorage(null)).toBe(false);
+    expect(memberCleanup.get()).toMatchObject({ pending: true, recorded: false });
+    expect(retryMemberCleanup(null)).toBe(false);
+    expect(retryMemberCleanup(storage)).toBe(true);
+    expect(storage.getItem(key)).toBeNull();
+    expect(memberCleanup.get().pending).toBe(false);
+  });
+
+  it("reports a failed cleanup marker removal and never treats it as a clean sign-out", () => {
+    const key = "citrate-core.v60.l3.orchard-home";
+    const storage = memoryStorage({ [key]: "private" });
+    const remove = storage.removeItem;
+    storage.removeItem = k => { if (k === CLEANUP_KEY) throw Error("blocked"); remove(k); };
+    expect(clearMemberStorage(storage)).toBe(false);
+    expect(storage.getItem(key)).toBeNull();
+    expect(storage.getItem(CLEANUP_KEY)).toBe("1");
+    storage.removeItem = remove;
+    expect(retryMemberCleanup(storage)).toBe(true);
+    expect(storage.getItem(CLEANUP_KEY)).toBeNull();
+  });
+
+  it("reports an unconfirmed local erase even when native logout succeeds", async () => {
+    const home = "citrate-core.v60.l3.orchard-home";
+    localStorage.setItem(home, "previous page");
+    const remove = Storage.prototype.removeItem;
+    const denied = vi.spyOn(Storage.prototype, "removeItem").mockImplementation(function (this: Storage, key) {
+      if (key !== home) remove.call(this, key);
+    });
+    try {
+      realStore.setState({ signedIn: true, authSub: "member" });
+      await realStore.authLogout();
+      expect(realStore.state.signedIn).toBe(false);
+      expect(memberCleanup.get()).toMatchObject({ pending: true, recorded: true });
+      expect(localStorage.getItem(CLEANUP_KEY)).toBe("1");
+      await expect(realStore.authLogin()).rejects.toThrow("Local cleanup");
+    } finally {
+      denied.mockRestore();
+      expect(retryMemberCleanup()).toBe(true);
+      expect(localStorage.getItem(home)).toBeNull();
+    }
+  });
+
+  it.each([true, false])("a refused startup read cannot erase or expose data before retry (owed %s)", owed => {
+    const key = "citrate-core.v60.l3.orchard-home";
+    const storage = memoryStorage({ [key]: "previous page" });
+    if (owed) storage.setItem(CLEANUP_KEY, "1");
+    const read = storage.getItem;
+    storage.getItem = () => { throw new Error("access denied"); };
+    expect(retryMemberCleanup(null)).toBe(false);
+    expect(retryMemberCleanup(storage)).toBe(false);
+    expect(memberCleanup.get()).toMatchObject({ pending: false, unavailable: true });
+    storage.getItem = read;
+    expect(storage.getItem(key)).toBe("previous page");
+    expect(retryMemberCleanup(storage)).toBe(true);
+    expect(storage.getItem(key)).toBe(owed ? null : "previous page");
+    expect(memberCleanup.get()).toMatchObject({ pending: false, unavailable: false });
+  });
+
+  it.each(["ended", "unknown"])("checks the actual session after a reported logout failure (%s)", async state => {
+    logoutMock.mockRejectedValueOnce(new Error("authority unreachable"));
+    if (state === "unknown") statusMock.mockRejectedValueOnce(new Error("unavailable"));
+    else statusMock.mockResolvedValueOnce({ signedIn: false });
+    const key = "citrate.fl.roundDraft.v1";
+    localStorage.setItem(key, "private draft");
+    realStore.setState({ signedIn: true });
+    await expect(realStore.authLogout()).rejects.toThrow("authority unreachable");
+    expect(realStore.state.signedIn).toBe(state !== "ended");
+    expect(localStorage.getItem(key)).toBe(state === "ended" ? null : "private draft");
+  });
+
+  it("drops a hydrated agent profile and ignores an avatar saved after sign-out", async () => {
+    resetAgentProfile({ name: "Old member", avatar: { kind: "builtin", id: "blue" }, harness: "codex" });
+    let finish!: (digest: string) => void;
+    const saved = new Promise<string>(resolve => { finish = resolve; });
+    const upload = keepAgentAvatar(new Uint8Array([0xff, 0xd8, 0xff, 0xe0]), () => saved);
+    realStore.setState({ signedIn: true });
+    await realStore.authLogout();
+    finish("a".repeat(64));
+    expect(await upload).not.toBeNull();
+    expect(agentProfile()).toEqual({ name: "Agent", avatar: { kind: "builtin", id: "default" }, harness: "hermes" });
+    expect(localStorage.getItem(AGENT_PROFILE_STORAGE_KEY)).toBeNull();
   });
 
   it("logout_clears_identity_derived_local_keys", async () => {
@@ -98,6 +205,7 @@ describe("L3-WP08 sign-out clears identity-derived webview keys", () => {
   });
 
   it("a failed revoke leaves the keys in place (still signed in)", async () => {
+    statusMock.mockResolvedValueOnce({ signedIn: true });
     logoutMock.mockImplementationOnce(async () => {
       throw new Error("auth: could not reach the authority");
     });
@@ -113,7 +221,7 @@ import { readdirSync, readFileSync, statSync } from "node:fs";
 import { join } from "node:path";
 import { KEPT_PREFIXES, resetMemberSlices } from "./sensitiveData";
 import { inboxSlice } from "../../notify/inboxSlice";
-import { AGENT_PROFILE_STORAGE_KEY } from "../../agent/agentProfile";
+import { AGENT_PROFILE_STORAGE_KEY, agentProfile, keepAgentAvatar, resetAgentProfile } from "../../agent/agentProfile";
 
 function sources(dir: string): string[] {
   const out: string[] = [];

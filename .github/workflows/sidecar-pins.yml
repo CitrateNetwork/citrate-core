@@ -64,7 +64,7 @@ jobs:
       matrix:
         include:
           - { target: aarch64-apple-darwin, runner: macos-15 }
-          - { target: x86_64-apple-darwin, runner: macos-15 }
+          - { target: x86_64-apple-darwin, runner: macos-15-intel }
           - { target: x86_64-unknown-linux-gnu, runner: ubuntu-22.04 }
           - { target: aarch64-unknown-linux-gnu, runner: ubuntu-24.04-arm }
     steps:
@@ -158,6 +158,17 @@ jobs:
           fi
           git -C "../$CHECKOUT" cat-file -e "${REV}^{commit}"
           echo "rev $REV present"
+
+      # Warm the dependency cache before either clean Linux ARM node build.
+      - name: Fetch locked Linux ARM node dependencies
+        if: env.COMPONENT == 'citrate-node' && matrix.target == 'aarch64-unknown-linux-gnu'
+        env:
+          TARGET: ${{ matrix.target }}
+        run: |
+          set -euo pipefail
+          cd "../$CHECKOUT"
+          git checkout --quiet --detach "$REV"
+          cargo fetch --locked --target "$TARGET"
 
       - name: Build twice at the pin (release build script, --print-digest)
         env:

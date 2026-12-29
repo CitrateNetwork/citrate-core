@@ -4,21 +4,17 @@
 // same way it will over the real daemon. It starts EMPTY (Rule 1 / the frozen contract test: no
 // fabricated rooms or messages) and fills only as the user creates groups + sends — never seeded.
 // Guarded out of packaged builds by the bridge mode. secp addresses are a clearly-fake sim self.
-import type { Group, GroupMessage, GroupsDomain } from "../domains";
+import type { Group, GroupsDomain } from "../domains";
 import type { SimHost } from "./index";
 
 /** The dev user's address in sim (clearly fake, valid hex) — the owner/sender of sim groups. */
 const SIM_SELF = "0x5100000000000000000000000000000000000051";
 
-interface SimGroup extends Group {
-  msgs: GroupMessage[];
-}
-
 export function simGroups(_host: SimHost): GroupsDomain {
-  const groups = new Map<string, SimGroup>();
+  const groups = new Map<string, Group>();
   let seq = 1;
 
-  const view = (g: SimGroup): Group => ({
+  const view = (g: Group): Group => ({
     id: g.id,
     name: g.name,
     owner: g.owner,
@@ -29,13 +25,12 @@ export function simGroups(_host: SimHost): GroupsDomain {
   return {
     async create(kind, name): Promise<Group> {
       const id = `sim-g${seq++}`;
-      const g: SimGroup = {
+      const g: Group = {
         id,
         name,
         owner: SIM_SELF,
         kind,
         members: [{ address: SIM_SELF, role: "owner" }],
-        msgs: [],
       };
       groups.set(id, g);
       return view(g);
@@ -45,7 +40,7 @@ export function simGroups(_host: SimHost): GroupsDomain {
     },
     async selfAddress() {
       // sim: the single dev user's stable address (honest-empty persona; no real comms daemon).
-      return "0x0000000000000000000000000000000000000dev";
+      return SIM_SELF;
     },
     async join() {
       /* sim: single dev user; join is a no-op */
@@ -67,12 +62,13 @@ export function simGroups(_host: SimHost): GroupsDomain {
       const g = groups.get(groupId);
       if (g) g.members = g.members.filter((m) => m.address !== address);
     },
-    async send(groupId, body) {
-      const g = groups.get(groupId);
-      if (g) g.msgs.push({ id: `${groupId}:${g.msgs.length}`, groupId, sender: SIM_SELF, body, ts: 0 });
+    async send(groupId, _body) {
+      if (!groups.has(groupId)) throw new Error("This group is unavailable.");
+      // The groups slice owns the confirmed local echo, as on desktop.
     },
-    async messages(groupId): Promise<GroupMessage[]> {
-      return groups.get(groupId)?.msgs.map((m) => ({ ...m })) ?? [];
+    async messages(_groupId) {
+      // The native inbox excludes the sender. This preview has no other sender.
+      return [];
     },
     async relayStatus(): Promise<string> {
       // Web-dev sim has no networked relay — honest "local" (in-process), never a fake "connected".

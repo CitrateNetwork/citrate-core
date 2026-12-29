@@ -290,3 +290,15 @@ describe("L4-WP08g: a removal that is owed is finished at the next start", () =>
     await expect(settleGroupHistoryRemoval()).resolves.toBe(false);
   });
 });
+
+it("UI-01: signing out invalidates even a successful claim still in flight", async () => {
+  let finish!: (result: "kept") => void;
+  claim.mockImplementationOnce(() => new Promise<"kept">(resolve => { finish = resolve; }));
+  const opening = claimGroupHistory("sub-a");
+  await beginGroupHistoryRemoval();
+  finish("kept");
+  await opening;
+  expect(groupHistoryOpen()).toBe(false);
+  await reloadMessages(G1);
+  expect(drain).not.toHaveBeenCalled();
+});

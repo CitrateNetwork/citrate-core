@@ -5,7 +5,7 @@
 //
 //   1. GateOrApp: while an update is required only the update gate renders, nothing of the app.
 //   2. Inside GateOrApp the body comes first and NetworkCompatGate mounts after it.
-//   3. The Tauri auth gate covers a signed-out session past s0/s1, and nothing else.
+//   3. The Tauri auth gate covers a signed-out session past s0/s1, or earlier if local cleanup needs attention.
 //   4. AccessPassGate wraps onboarding only, never the Shell.
 import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
 import { readFileSync } from "node:fs";
@@ -56,12 +56,14 @@ function insideGate(): string {
 }
 
 /** The `needsAuth` expression from App.tsx, evaluated for one launch state. */
-function needsAuth(mode: "tauri" | "sim", signedIn: boolean, stage: string): boolean {
+function needsAuth(mode: "tauri" | "sim", signedIn: boolean, stage: string, cleanup = { pending: false, unavailable: false }): boolean {
   const m = /const needsAuth = ([^;]+);/.exec(FLAT);
   expect(m, "App.tsx defines needsAuth").not.toBeNull();
   const expr = m![1];
-  const fn = new Function("bridge", "s", `return (${expr});`) as (b: { mode: string }, s: { signedIn: boolean; stage: string }) => boolean;
-  return fn({ mode }, { signedIn, stage });
+  const fn = new Function("bridge", "s", "cleanup", `return (${expr});`) as (
+    b: { mode: string }, s: { signedIn: boolean; stage: string }, state: typeof cleanup,
+  ) => boolean;
+  return fn({ mode }, { signedIn, stage }, cleanup);
 }
 
 const STAGES = ["s0", "s1", "s2", "s3", "s4", "s5", "s6", "s7", "done"];
@@ -157,7 +159,7 @@ describe("L3-WP00 characterization: launch gate order (App.tsx)", () => {
   });
 
   it("auth_gate_for_signed_out_past_s1_in_tauri", () => {
-    expect(FLAT).toContain('const needsAuth = bridge.mode === "tauri" && !s.signedIn && s.stage !== "s0" && s.stage !== "s1";');
+    expect(FLAT).toContain('const needsAuth = bridge.mode === "tauri" && !s.signedIn && (cleanup.pending || cleanup.unavailable || (s.stage !== "s0" && s.stage !== "s1"));');
     // The body: the auth gate first, then onboarding until "done", then the Shell.
     expect(FLAT).toContain(
       'const body = needsAuth ? ( <AuthGate /> ) : s.stage !== "done" ? ( <AccessPassGate store={store} s={s}> <Onboarding store={store} s={s} /> </AccessPassGate> ) : ( <Shell s={s} /> );',
@@ -184,6 +186,17 @@ describe("L3-WP00 characterization: launch gate order (App.tsx)", () => {
     for (const stage of ["s0", "s1"]) {
       expect(needsAuth("tauri", false, stage), stage).toBe(false);
       expect(needsAuth("tauri", true, stage), stage).toBe(false);
+    }
+  });
+
+  it("cleanup recovery precedes first-run onboarding only for a signed-out native session", () => {
+    for (const cleanup of [{ pending: true, unavailable: false }, { pending: false, unavailable: true }]) {
+      for (const stage of STAGES) {
+        expect(needsAuth("tauri", false, stage, cleanup), stage).toBe(true);
+        expect(needsAuth("tauri", true, stage, cleanup), stage).toBe(false);
+        expect(needsAuth("sim", false, stage, cleanup), stage).toBe(false);
+        expect(needsAuth("sim", true, stage, cleanup), stage).toBe(false);
+      }
     }
   });
 

@@ -22,15 +22,17 @@ import { OnChainSbtEmblem } from "../identity/SbtEmblem";
 import { BRIDGE_MODE } from "../bridge/mode";
 import { RegisteredAgents } from "../onboarding/AgentIdentityStep";
 import { StarkMembershipCard } from "../identity/StarkMembershipCard";
+import { GuardiansCard } from "../wallet/GuardiansCard";
 import { StarterSaltCard } from "../wallet/StarterSaltCard";
 import { readStakeSalt, readsValidatorRewards, saltFromWei, STAKE_NOT_READ, validatorDash } from "../shell/chainTruth";
 import { memberKeyRuleKey } from "../shell/store";
 import { rpcHost, CHAIN_ID_TEXT } from "../network/profile";
 import { grantExplanation } from "../data/grantCopy";
+import { nodeGrantNetwork, tok1bStakedSalt } from "../wallet/nodeGrant";
+import { NodeGrantNote, NodeGrantRow, useNodeGrant } from "../wallet/NodeGrantRow";
 import { holdLine } from "../wallet/pqHold";
 import { usePqHold } from "../wallet/usePqHold";
 import { payerBalance, receiveView, routeShown, sendBlocker, sendHint } from "../wallet/pqCall";
-import { MembershipStandingLine } from "../wallet/MembershipStandingLine";
 
 const fmtI = (n: number) => Math.round(n).toLocaleString("en-US");
 const fmt2 = (n: number) => n.toLocaleString("en-US", { minimumFractionDigits: 2, maximumFractionDigits: 2 });
@@ -63,6 +65,11 @@ export function Wallet({ store, s }: SurfaceProps) {
   // Unknown is not zero (rule 2): null until a stakeOf read returns this session.
   const stakeRead = readStakeSalt(s);
   const staked = s.bondedStake;
+  // L0-WP28a: on a network whose grant is a NodeGrantPool bond (no MembershipStakeVault in the
+  // book) the grant rows read that pool for the member account. Display only: it is not folded
+  // into hasGrant / bondedStake.
+  const nodeGrantRows = nodeGrantNetwork();
+  const nodeGrant = useNodeGrant(nodeGrantRows ? s.pqAddr : "");
   // #348 review: the bond-locked word needs MemberBond.activated() = false; otherwise the one
   // validator state gives the word or "— · <reason>".
   const validatorStateText = validatorDash(staked, s.validatorActivation, s.hasGrant, s.bondActivated, s.bondUnlocked);
@@ -135,11 +142,26 @@ export function Wallet({ store, s }: SurfaceProps) {
   // balance to show; the wallet key's own figure is not it. Unknown is not zero.
   const noMemberAccount = BRIDGE_MODE === "tauri" && route === "no-account";
   const saltStr = balancesUnread || noMemberAccount ? UNKNOWN_GLYPH : fmt2(s.liquid);
-  const stakedStr = stakeRead == null ? "—" : fmtI(stakeRead);
+  // UI-RECONCILE-066: on a NodeGrantPool network (TOK1B) the one staked figure is
+  // NodeGrantPool.stakeOf(tokenId) from the node grant read; the r1007 ValidatorRegistry has no
+  // contract there. Unknown is not zero.
+  const tok1bStake = nodeGrantRows ? tok1bStakedSalt(nodeGrant) : null;
+  const stakedStr = nodeGrantRows ? (tok1bStake == null ? UNKNOWN_GLYPH : fmtI(tok1bStake)) : stakeRead == null ? UNKNOWN_GLYPH : fmtI(stakeRead);
   // UI truth contract rules 1 and 2: the number catalog has no wSALT entry and nothing reads a
   // wSALT balance, so the tile shows the unavailable state. Unknown is not zero.
   const wsaltStr = "—";
-  const stakedSub = stakeRead == null ? (stakeUnread ? NOT_READ : STAKE_NOT_READ) : stakeRead > 0 ? "ValidatorRegistry.stakeOf" : validatorStateText;
+  const stakedSub = nodeGrantRows
+    ? tok1bStake == null
+      ? "not read yet · NodeGrantPool.stakeOf"
+      : "NodeGrantPool.stakeOf"
+    : stakeRead == null
+      ? stakeUnread
+        ? NOT_READ
+        : STAKE_NOT_READ
+      : stakeRead > 0
+        ? "ValidatorRegistry.stakeOf"
+        : validatorStateText;
+  const bondSizeSalt = nodeGrant.kind === "read" && nodeGrant.status.available ? saltFromWei(nodeGrant.status.bondRequirementWei) : null;
   // C1-V V8: validator rewards are ValidatorRegistry.rewardsOf(pubkey).total, or "—".
   // #391: unknown rewards say why (not the member's validator key, or the read failed).
   const rewardsStr = rewardsTotal == null ? (s.rewardsError ? "— · " + s.rewardsError : "—") : fmt2(rewardsTotal);
@@ -210,11 +232,13 @@ export function Wallet({ store, s }: SurfaceProps) {
   // failed tx used to render identically to a success; now it carries a marker.
   const activityRows = s.activity.map((a, i) => {
     const txState: "failed" | "pending" | "ok" = a.status === 0 ? "failed" : a.status == null ? "pending" : "ok";
+    // Pre-upgrade lost-answer rows carry only an operation hash and the unconfirmed label.
+    const operation = a.status == null && (a.userOpHash === a.hash || a.kind.endsWith(" · unconfirmed"));
     return {
       kind: a.kind,
       hash: a.hash,
-      hashShort: short(a.hash),
-      url: scanTxUrl(a.hash),
+      hashShort: (operation ? "Op " : "") + short(a.hash),
+      url: operation ? null : scanTxUrl(a.hash),
       time: rel(a.ts),
       amount: a.amount,
       txState,
@@ -280,8 +304,9 @@ export function Wallet({ store, s }: SurfaceProps) {
           source · {src}
         </span>
       </div>
-      {/* L0-WP29 (D4): where the member stands on the way to a membership, asked from identity. */}
-      {BRIDGE_MODE === "tauri" && s.signedIn && <MembershipStandingLine onVerify={() => void store.kycStart()} />}
+      {/* SETUP-BADGE-066 (#1979): the membership setup steps (CORE-ONBOARD-064, with the L0-WP29
+          standing in the token step) are the shell's corner badge on every page (App.tsx,
+          onboarding/SetupBadge.tsx), so the Wallet no longer carries its own full copy. */}
 
       {/* ---------------- Overview ---------------- */}
       {s.wTab === "overview" && (
@@ -444,31 +469,58 @@ export function Wallet({ store, s }: SurfaceProps) {
               </span>
             </div>
             <div style={{ display: "flex", flexDirection: "column", gap: 8, borderTop: "1px solid var(--line-1)", paddingTop: 12 }}>
-              <div style={{ display: "flex", justifyContent: "space-between" }}>
-                <span style={{ fontSize: 13, color: "var(--tx-2)" }}>Membership grant · locked in your bond</span>
-                <span className="mono tabular" style={{ fontSize: 13 }}>
-                  {grantStr}
-                </span>
-              </div>
-              <div style={{ display: "flex", justifyContent: "space-between" }}>
-                <span style={{ fontSize: 13, color: "var(--tx-2)" }}>Validator stake · ValidatorRegistry.stakeOf</span>
-                <span className="mono tabular" style={{ fontSize: 13 }}>
-                  {staked > 0 ? fmtI(staked) + " SALT" : validatorStateText}
-                </span>
-              </div>
-              <div style={{ display: "flex", justifyContent: "space-between" }}>
-                <span style={{ fontSize: 13, color: "var(--tx-2)" }}>Validator minimum</span>
-                <span className="mono tabular" style={{ fontSize: 13 }} title="ValidatorRegistry.minStake()">
-                  {minStake == null ? "— · reading minStake" : fmtI(minStake) + " SALT"}
-                </span>
-              </div>
+              {nodeGrantRows ? (
+                <NodeGrantRow read={nodeGrant} />
+              ) : (
+                <div style={{ display: "flex", justifyContent: "space-between" }}>
+                  <span style={{ fontSize: 13, color: "var(--tx-2)" }}>Membership grant · locked in your bond</span>
+                  <span className="mono tabular" style={{ fontSize: 13 }}>
+                    {grantStr}
+                  </span>
+                </div>
+              )}
+              {nodeGrantRows ? (
+                <>
+                  <div style={{ display: "flex", justifyContent: "space-between" }} data-testid="node-stake-row">
+                    <span style={{ fontSize: 13, color: "var(--tx-2)" }}>Node stake · NodeGrantPool.stakeOf</span>
+                    <span className="mono tabular" style={{ fontSize: 13 }}>
+                      {tok1bStake == null ? `${UNKNOWN_GLYPH} · not read yet` : fmtI(tok1bStake) + " SALT"}
+                    </span>
+                  </div>
+                  <div style={{ display: "flex", justifyContent: "space-between" }}>
+                    <span style={{ fontSize: 13, color: "var(--tx-2)" }}>Node bond size</span>
+                    <span className="mono tabular" style={{ fontSize: 13 }} title="NodeGrantPool.bondRequirement()">
+                      {bondSizeSalt == null ? `${UNKNOWN_GLYPH} · not read yet` : fmtI(bondSizeSalt) + " SALT"}
+                    </span>
+                  </div>
+                </>
+              ) : (
+                <>
+                  <div style={{ display: "flex", justifyContent: "space-between" }}>
+                    <span style={{ fontSize: 13, color: "var(--tx-2)" }}>Validator stake · ValidatorRegistry.stakeOf</span>
+                    <span className="mono tabular" style={{ fontSize: 13 }}>
+                      {staked > 0 ? fmtI(staked) + " SALT" : validatorStateText}
+                    </span>
+                  </div>
+                  <div style={{ display: "flex", justifyContent: "space-between" }}>
+                    <span style={{ fontSize: 13, color: "var(--tx-2)" }}>Validator minimum</span>
+                    <span className="mono tabular" style={{ fontSize: 13 }} title="ValidatorRegistry.minStake()">
+                      {minStake == null ? `${UNKNOWN_GLYPH} · reading minStake` : fmtI(minStake) + " SALT"}
+                    </span>
+                  </div>
+                </>
+              )}
             </div>
-            <p style={{ fontSize: 11.5, lineHeight: 1.55, color: "var(--tx-3)", margin: 0 }}>
-              {/* C1-V V5: the one grant-custody explanation (UI truth contract §5.4). */}
-              {s.hasGrant
-                ? grantExplanation({ amountSalt: grantSaltStr, unlockBlock: s.s5UnlockBlock, staked: s.bondedStake > 0, granted: true, activated: s.bondActivated })
-                : "No membership grant on this wallet."}
-            </p>
+            {nodeGrantRows ? (
+              <NodeGrantNote read={nodeGrant} />
+            ) : (
+              <p style={{ fontSize: 11.5, lineHeight: 1.55, color: "var(--tx-3)", margin: 0 }}>
+                {/* C1-V V5: the one grant-custody explanation (UI truth contract §5.4). */}
+                {s.hasGrant
+                  ? grantExplanation({ amountSalt: grantSaltStr, unlockBlock: s.s5UnlockBlock, staked: s.bondedStake > 0, granted: true, activated: s.bondActivated })
+                  : "No membership grant on this wallet."}
+              </p>
+            )}
           </div>
           {/* D-9: the liquid staking pool is retired. There is no self-stake to add or withdraw;
               the only stake that makes a validator is the registry bond (truth contract §1). */}
@@ -515,7 +567,7 @@ export function Wallet({ store, s }: SurfaceProps) {
                     longer be mistaken for a settled success. A confirmed success
                     carries no badge (the default, uncluttered row). */}
                 {tx.txState === "failed" && (
-                  <span data-tx-status="failed" title="This transaction reverted on-chain" className="mono" style={{ fontSize: 9, letterSpacing: ".08em", textTransform: "uppercase", padding: "1px 6px", borderRadius: 999, border: "1px solid var(--warn)", color: "var(--warn)", background: "var(--warn-bg)" }}>
+                  <span data-tx-status="failed" title="This call reverted on-chain" className="mono" style={{ fontSize: 9, letterSpacing: ".08em", textTransform: "uppercase", padding: "1px 6px", borderRadius: 999, border: "1px solid var(--warn)", color: "var(--warn)", background: "var(--warn-bg)" }}>
                     failed
                   </span>
                 )}
@@ -535,7 +587,7 @@ export function Wallet({ store, s }: SurfaceProps) {
                   {tx.hashShort} ↗
                 </button>
               ) : (
-                <span className="mono" style={{ fontSize: 11, color: "var(--tx-3)" }}>
+                <span className="mono" title={tx.hash} style={{ fontSize: 11, color: "var(--tx-3)" }}>
                   {tx.hashShort}
                 </span>
               )}
@@ -632,7 +684,9 @@ export function Wallet({ store, s }: SurfaceProps) {
           </div>
 
           {/* TOK1B B21: the membership identity and STARK mint (core proves on this device). */}
-          {BRIDGE_MODE === "tauri" && s.signedIn && <StarkMembershipCard />}
+          {BRIDGE_MODE === "tauri" && s.signedIn && <StarkMembershipCard key={JSON.stringify([s.authSub, s.netKey, s.custodyAddr, s.pqAddr])} />}
+          {/* GUARDIANS-064: optional recovery guardians for the member account (never in onboarding). */}
+          {BRIDGE_MODE === "tauri" && s.signedIn && <GuardiansCard />}
 
           <div className="surface" style={{ display: "flex", flexDirection: "column" }}>
             <div style={{ padding: "12px 16px", borderBottom: "1px solid var(--line-1)", fontSize: 13.5, fontWeight: 500 }}>Registered agents</div>

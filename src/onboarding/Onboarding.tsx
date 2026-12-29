@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState, type CSSProperties } from "react";
+import { Grove, OrchardEntry, orchardSetup } from "./OrchardSetup";
 import marqueeBlack from "../assets/brand/citrate_marquee_black.svg";
 import { LoaderMark } from "../components/LoaderMark";
 import { TierPanel } from "./TierPanel";
@@ -83,6 +84,8 @@ export function Onboarding({ store, s }: { store: Store; s: AppState }) {
   // L3-WP01a: a new member's first run is Sign in, then the control level (in the shell, HicStep).
   // A member persisted mid-wizard on 0.5.9 (s2..s7) keeps the legacy spine until the migration
   // (L3-WP01b) moves them into the app with the same state.
+  const orchard = orchardSetup();
+  const [collapsed, setCollapsed] = useState(false);
   const legacy = s.stage !== "s0" && s.stage !== "s1";
   const stageOrder = legacy ? ["s1", "s2", "s3", "s4", "s5", "s6", "s7"] : FIRST_RUN_STAGES.map(([id]) => id);
   const cur = stageOrder.indexOf(s.stage);
@@ -99,109 +102,134 @@ export function Onboarding({ store, s }: { store: Store; s: AppState }) {
 
   // S0
   if (s.stage === "s0") {
+    const welcome = (
+      <>
+        {!orchard && <div style={{ width: 200, height: 200 }}><LoaderMark size={200} /></div>}
+        <img src={marqueeBlack} alt="Citrate" style={{ height: 20 }} />
+        <div className={orchard ? "oset-intro" : undefined} style={{ maxWidth: 580, display: "flex", flexDirection: "column", gap: 14, alignItems: "center" }}>
+          {orchard ? <h1>Welcome to Citrate Core</h1> : <div style={{ fontFamily: "var(--font-display)", fontWeight: 380, fontSize: 46, lineHeight: 1.06, letterSpacing: "-0.022em", color: "var(--tx-1)" }}>
+            The federation's house.
+          </div>}
+          <p style={{ fontFamily: "var(--font-sans)", fontSize: 16, lineHeight: 1.55, color: "var(--tx-2)", margin: 0, maxWidth: 520 }}>
+            Citrate runs a node, a wallet and Hermes on this machine. Your keys stay here.
+          </p>
+          <p style={{ fontFamily: "var(--font-sans)", fontSize: 14, lineHeight: 1.55, color: "var(--tx-2)", margin: 0, maxWidth: 520 }}>
+            Running a node is free. Membership is optional, and you can choose it during setup or later.
+          </p>
+        </div>
+        <div className={orchard ? "oset-entry-actions" : undefined} style={{ display: "flex", gap: 12, alignItems: "center" }}>
+          <button className="btn btn-primary btn-lg" onClick={() => store.onJoin()}>
+            Join the network
+          </button>
+          {/* Owner answer L3-Q5: no "Explore free" in packaged builds (it led to the sign-in gate). */}
+          {BRIDGE_MODE !== "tauri" && (
+            <button className="btn btn-ghost btn-lg" onClick={() => store.onExplore()}>
+              Explore free
+            </button>
+          )}
+        </div>
+        {s.inviteLink && (
+          <div style={{ width: "100%", maxWidth: 520, textAlign: "left" }}>
+            <HaveAnInvite store={store} s={s} />
+          </div>
+        )}
+        {/* Join 3 V-01 (fed#353): what Join involves, under the buttons. Owner decision 2026-10-27
+            (option a): Join sets up a free node first, so membership and its bond are optional. */}
+        <p style={{ fontFamily: "var(--font-sans)", fontSize: 13, lineHeight: 1.5, color: "var(--tx-3)", margin: 0, maxWidth: 520 }}>
+          Membership and its bond are optional. You can upgrade later in Settings › Billing.
+        </p>
+        {/* Join 3 V-02: the network by its genesis-checked name (contract §2, §6), not the chain id. */}
+        <NetworkName style={eyebrow} />
+      </>
+    );
+    if (orchard) return <OrchardEntry kind="welcome">{welcome}</OrchardEntry>;
     return (
       <div data-register="charter" style={{ height: "100vh", display: "flex", flexDirection: "column", background: "var(--srf-0)", overflow: "auto" }}>
         <div
           className="lattice-dots"
           style={{ flex: 1, display: "flex", flexDirection: "column", alignItems: "center", justifyContent: "center", gap: 26, padding: "48px 24px", textAlign: "center" }}
         >
-          <div style={{ width: 200, height: 200 }}>
-            <LoaderMark size={200} />
-          </div>
-          <img src={marqueeBlack} alt="Citrate" style={{ height: 20 }} />
-          <div style={{ maxWidth: 580, display: "flex", flexDirection: "column", gap: 14, alignItems: "center" }}>
-            <div style={{ fontFamily: "var(--font-display)", fontWeight: 380, fontSize: 46, lineHeight: 1.06, letterSpacing: "-0.022em", color: "var(--tx-1)" }}>
-              The federation's house.
-            </div>
-            <p style={{ fontFamily: "var(--font-sans)", fontSize: 16, lineHeight: 1.55, color: "var(--tx-2)", margin: 0, maxWidth: 520 }}>
-              Citrate runs a node, a wallet and Hermes on this machine. Your keys stay here.
-            </p>
-            <p style={{ fontFamily: "var(--font-sans)", fontSize: 14, lineHeight: 1.55, color: "var(--tx-2)", margin: 0, maxWidth: 520 }}>
-              Running a node is free. Membership is optional, and you can choose it during setup or later.
-            </p>
-          </div>
-          <div style={{ display: "flex", gap: 12, alignItems: "center" }}>
-            <button className="btn btn-primary btn-lg" onClick={() => store.onJoin()}>
-              Join the network
-            </button>
-            {/* Owner answer L3-Q5: no "Explore free" in packaged builds (it led to the sign-in gate). */}
-            {BRIDGE_MODE !== "tauri" && (
-              <button className="btn btn-ghost btn-lg" onClick={() => store.onExplore()}>
-                Explore free
-              </button>
-            )}
-          </div>
-          {s.inviteLink && (
-            <div style={{ width: "100%", maxWidth: 520, textAlign: "left" }}>
-              <HaveAnInvite store={store} s={s} />
-            </div>
-          )}
-          {/* Join 3 V-01 (fed#353): what Join involves, under the buttons. Owner decision 2026-10-27
-              (option a): Join sets up a free node first, so membership and its bond are optional. */}
-          <p style={{ fontFamily: "var(--font-sans)", fontSize: 13, lineHeight: 1.5, color: "var(--tx-3)", margin: 0, maxWidth: 520 }}>
-            Membership and its bond are optional. You can upgrade later in Settings › Billing.
-          </p>
-          {/* Join 3 V-02: the network by its genesis-checked name (contract §2, §6), not the chain id. */}
-          <NetworkName style={eyebrow} />
+          {welcome}
         </div>
       </div>
     );
   }
 
-  return (
-    <div data-register="charter" style={{ height: "100vh", display: "flex", flexDirection: "column", background: "var(--srf-0)", overflow: "auto" }}>
-      <div style={{ flex: 1, display: "grid", gridTemplateColumns: "296px 1fr", minHeight: 0 }}>
-        {/* progress spine */}
-        <div style={{ borderRight: "1px solid var(--line-1)", background: "var(--srf-1)", padding: "26px 22px", display: "flex", flexDirection: "column", gap: 8, minHeight: 0, overflow: "auto" }}>
-          <div style={{ display: "flex", alignItems: "center", marginBottom: 18 }}>
-            {/* marquee-only, 2.5× (was the mark icon + a height:13 marquee) */}
-            <img src={marqueeBlack} alt="Citrate" style={{ height: 33 }} />
+  const progress = (
+    <>
+      <div style={{ display: "flex", alignItems: "center", marginBottom: 18 }}>
+        {/* marquee-only, 2.5× (was the mark icon + a height:13 marquee) */}
+        <img src={marqueeBlack} alt="Citrate" style={{ height: 33 }} />
+      </div>
+      {orchard && <Grove scene={legacy ? 2 : 5} />}
+      <div style={{ ...eyebrow, marginBottom: 6 }}>Setup</div>
+      {stages.map(([id, label], i) => {
+        // The free path (no membership checkout, no grant) passes S5 without a grant: it is
+        // marked skipped, never done.
+        // A network with no treasury grant (grantStepAvailable) passes S5 skipped as well.
+        const skipped = id === "s5" && i < cur && ((s.s3 !== "settled" && !s.hasGrant) || !grantStepAvailable());
+        const done = i < cur && !skipped;
+        const active = i === cur;
+        return (
+          <div key={label} className={orchard ? "oset-step" : undefined} aria-current={orchard && active ? "step" : undefined} style={{ display: "flex", alignItems: "center", gap: 12, padding: "9px 8px", borderRadius: "var(--r-1)" }}>
+            <span
+              className="mono tabular"
+              style={{
+                width: 24,
+                height: 24,
+                borderRadius: 999,
+                display: "inline-flex",
+                alignItems: "center",
+                justifyContent: "center",
+                fontSize: 11,
+                background: done ? "var(--accent)" : active ? "var(--srf-2)" : "transparent",
+                color: done ? "#0e0f0c" : active ? "var(--tx-1)" : "var(--tx-3)",
+                border: "1px solid " + (done ? "var(--accent)" : active ? "var(--tx-1)" : "var(--line-2)"),
+                flexShrink: 0,
+              }}
+            >
+              {done ? "✓" : skipped ? "–" : String(i + 1)}
+            </span>
+            <span style={{ flex: 1, fontSize: 13, fontWeight: active ? 500 : 400, color: active ? "var(--tx-1)" : done ? "var(--tx-2)" : "var(--tx-3)" }}>{label}</span>
+            <span className="mono" style={{ fontSize: 9, letterSpacing: ".12em", textTransform: "uppercase", color: "var(--tx-3)" }}>
+              {skipped ? "skipped" : done ? "done" : active ? "now" : ""}
+            </span>
           </div>
-          <div style={{ ...eyebrow, marginBottom: 6 }}>Setup</div>
-          {stages.map(([id, label], i) => {
-            // The free path (no membership checkout, no grant) passes S5 without a grant: it is
-            // marked skipped, never done.
-            // A network with no treasury grant (grantStepAvailable) passes S5 skipped as well.
-            const skipped = id === "s5" && i < cur && ((s.s3 !== "settled" && !s.hasGrant) || !grantStepAvailable());
-            const done = i < cur && !skipped;
-            const active = i === cur;
-            return (
-              <div key={label} style={{ display: "flex", alignItems: "center", gap: 12, padding: "9px 8px", borderRadius: "var(--r-1)" }}>
-                <span
-                  className="mono tabular"
-                  style={{
-                    width: 24,
-                    height: 24,
-                    borderRadius: 999,
-                    display: "inline-flex",
-                    alignItems: "center",
-                    justifyContent: "center",
-                    fontSize: 11,
-                    background: done ? "var(--accent)" : active ? "var(--srf-2)" : "transparent",
-                    color: done ? "#0e0f0c" : active ? "var(--tx-1)" : "var(--tx-3)",
-                    border: "1px solid " + (done ? "var(--accent)" : active ? "var(--tx-1)" : "var(--line-2)"),
-                    flexShrink: 0,
-                  }}
-                >
-                  {done ? "✓" : skipped ? "–" : String(i + 1)}
-                </span>
-                <span style={{ flex: 1, fontSize: 13, fontWeight: active ? 500 : 400, color: active ? "var(--tx-1)" : done ? "var(--tx-2)" : "var(--tx-3)" }}>{label}</span>
-                <span className="mono" style={{ fontSize: 9, letterSpacing: ".12em", textTransform: "uppercase", color: "var(--tx-3)" }}>
-                  {skipped ? "skipped" : done ? "done" : active ? "now" : ""}
-                </span>
-              </div>
-            );
-          })}
-          <div style={{ flex: 1 }}></div>
+        );
+      })}
+      <div style={{ flex: 1 }}></div>
+      {orchard ? (
+        <p className="oset-resume">Close Core whenever you like. When you return, Core checks your account and the network to find the first unfinished step.</p>
+      ) : (
           <p style={{ fontSize: 12, lineHeight: 1.55, color: "var(--tx-3)", margin: 0, borderTop: "1px solid var(--line-1)", paddingTop: 14 }}>
             Every stage is resumable. Close the app at any point — it resumes at the first incomplete stage from server and chain truth.
           </p>
+      )}
+    </>
+  );
+
+  return (
+    <div data-register="charter" className={orchard ? "oset oset-flow" : undefined} style={orchard ? undefined : { height: "100vh", display: "flex", flexDirection: "column", background: "var(--srf-0)", overflow: "auto" }}>
+      <div className={orchard ? "oset-steps" : undefined} data-collapsed={orchard ? collapsed : undefined} style={orchard ? undefined : { flex: 1, display: "grid", gridTemplateColumns: "296px 1fr", minHeight: 0 }}>
+        {/* progress spine */}
+        <div className={orchard ? "oset-spine" : undefined} style={orchard ? undefined : { borderRight: "1px solid var(--line-1)", background: "var(--srf-1)", padding: "26px 22px", display: "flex", flexDirection: "column", gap: 8, minHeight: 0, overflow: "auto" }}>
+          {orchard ? (
+            <>
+              <div className="oset-step-summary">
+                <span>{cur >= 0 ? `${cur + 1} of ${stages.length} · ${stages[cur][1]}` : "Setup"}</span>
+                <button className="btn btn-sm btn-ghost" type="button" aria-expanded={!collapsed} aria-controls="orchard-setup-steps" onClick={() => setCollapsed((was) => !was)}>
+                  {collapsed ? "Show steps" : "Hide steps"}
+                </button>
+              </div>
+              <div className="oset-step-list" id="orchard-setup-steps" hidden={collapsed}>{progress}</div>
+            </>
+          ) : progress}
           {/* L3-WP02 (board 01): "Signed in as … Log out" on every step of the spine. */}
           <LogoutButton store={store} s={s} placement="onboarding" />
         </div>
 
         {/* stage content */}
-        <div style={{ minHeight: 0, overflow: "auto", display: "flex", justifyContent: "center", padding: "56px 32px" }}>
+        <div className={orchard ? "oset-stage" : undefined} style={orchard ? undefined : { minHeight: 0, overflow: "auto", display: "flex", justifyContent: "center", padding: "56px 32px" }}>
           <div style={{ width: "100%", maxWidth: 620, display: "flex", flexDirection: "column", gap: 22 }}>
             <ClaimBanner store={store} s={s} />
             <OnboardingInvite store={store} s={s} />
@@ -229,12 +257,28 @@ function S1({ store, s }: { store: Store; s: AppState }) {
   ];
   return (
     <div className="cc-fade-up" style={{ display: "flex", flexDirection: "column", gap: 20 }}>
-      <div style={eyebrow}>S1 · Sign in</div>
-      <div style={h1}>Sign in with your Citrate identity</div>
-      <p style={body}>
-        This app never shows credential fields. Your system browser opens auth.citrate.ai: passkey, email, Google, or sign-in-with-Ethereum. That is the anti-phishing
-        posture, not a shortcut.
-      </p>
+      {orchardSetup() ? (
+        <div className="oset-signin">
+          <span className="oset-kicker">Step 1 of 2 · Sign in</span>
+          <h1>Sign in with your Citrate identity</h1>
+        </div>
+      ) : (
+        <>
+          <div style={eyebrow}>S1 · Sign in</div>
+          <div style={h1}>Sign in with your Citrate identity</div>
+        </>
+      )}
+      {orchardSetup() ? (
+        <p style={body}>
+          Sign in at <strong>auth.citrate.ai</strong> in your browser with a passkey, email, Google or Ethereum. Check the address before you continue.
+          You never enter your credentials in Core.
+        </p>
+      ) : (
+        <p style={body}>
+          This app never shows credential fields. Your system browser opens auth.citrate.ai: passkey, email, Google, or sign-in-with-Ethereum. That is the anti-phishing
+          posture, not a shortcut.
+        </p>
+      )}
       {s.s1 === "idle" && (
         <div>
           <button className="btn btn-primary btn-lg" onClick={() => store.onS1Start()}>

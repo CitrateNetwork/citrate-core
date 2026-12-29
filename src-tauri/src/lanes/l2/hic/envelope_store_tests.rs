@@ -117,6 +117,7 @@ fn req(session: &str, wall_ms: u64) -> ActionRequest {
         // Core's sandbox holds the command: outside it a command under these envelopes asks
         // (#1887), see `a_command_outside_the_sandbox_asks_under_every_stored_envelope`.
         in_sandbox: true,
+        command_checked: false,
         summary: "cargo fmt".into(),
     }
 }
@@ -725,9 +726,12 @@ fn a_grant_under_a_chosen_id_keeps_it_and_refuses_a_malformed_or_used_one() {
 }
 
 // --- 0.6.3 #1887 (hardening): the engine's store source requires the sandbox for a command. ---
+// 0.6.4 (owner A1, ADR-2026-12-19-agent-runs-ordinary-commands): unless the envelope's rule is the
+// safe-commands rule and Core checked the command in an untainted session (renamed from
+// `a_command_outside_the_sandbox_asks_under_every_stored_envelope`, which is no longer every one).
 
 #[test]
-fn a_command_outside_the_sandbox_asks_under_every_stored_envelope() {
+fn a_command_outside_the_sandbox_asks_unless_the_safe_rule_and_cores_check_let_it_run() {
     let (dir, kr) = (tmp("env-shell-sandbox"), Arc::new(MemKeyring::default()));
     let (s, _) = granted(&dir, &kr, Some("s1"), 3);
     let eng = engine(&dir, &kr);
@@ -761,18 +765,105 @@ fn a_command_outside_the_sandbox_asks_under_every_stored_envelope() {
 
 #[test]
 fn shell_needs_sandbox_is_only_about_commands() {
+    use super::envelope::TaintRule;
+    let strict = TaintRule::Strict;
     let mut r = req("s1", 1);
-    assert!(shell_needs_sandbox(&r).is_ok());
+    assert!(shell_needs_sandbox(&r, strict).is_ok());
     r.in_sandbox = false;
-    assert!(shell_needs_sandbox(&r).is_err());
+    assert!(shell_needs_sandbox(&r, strict).is_err());
     for class in [
         ActionClass::FsWrite,
         ActionClass::FsDelete,
         ActionClass::GitLocal,
     ] {
         r.class = class;
-        assert!(shell_needs_sandbox(&r).is_ok(), "{class:?}");
+        assert!(shell_needs_sandbox(&r, strict).is_ok(), "{class:?}");
     }
+}
+
+/// 0.6.4 (owner A1): outside the sandbox, only the safe-commands rule, only a command Core
+/// checked, only before untrusted content.
+#[test]
+fn only_the_safe_rule_runs_a_checked_command_outside_the_sandbox() {
+    use super::envelope::TaintRule;
+    let mut r = req("s1", 1);
+    r.in_sandbox = false;
+    r.command_checked = true;
+    assert!(shell_needs_sandbox(&r, TaintRule::SafeCommands).is_ok());
+    for rule in [
+        TaintRule::Strict,
+        TaintRule::LocalUndoable {
+            shell_unsandboxed: false,
+        },
+        TaintRule::LocalUndoable {
+            shell_unsandboxed: true,
+        },
+        TaintRule::Waived,
+    ] {
+        let e = shell_needs_sandbox(&r, rule).unwrap_err();
+        assert!(e.contains("sandbox"), "{rule:?}: {e}");
+    }
+    let mut unchecked = r.clone();
+    unchecked.command_checked = false;
+    assert!(shell_needs_sandbox(&unchecked, TaintRule::SafeCommands).is_err());
+    let mut tainted = r.clone();
+    tainted.tainted = true;
+    assert!(shell_needs_sandbox(&tainted, TaintRule::SafeCommands).is_err());
+}
+
+#[test]
+fn a_checked_command_runs_and_is_counted_under_a_stored_safe_envelope() {
+    use super::envelope::TaintRule;
+    let (dir, kr) = (tmp("env-safe-cmd"), Arc::new(MemKeyring::default()));
+    let s = granted_with(&dir, &kr, TaintRule::SafeCommands);
+    let eng = engine(&dir, &kr);
+    let mut cmd = req("s1", 1);
+    cmd.in_sandbox = false;
+    cmd.command_checked = true;
+    assert!(matches!(eng.decide(&cmd, NOW + 1), Decision::Allow { .. }));
+    assert_eq!(s.envelope_for("s1", NOW + 2).expect("live").ops_used, 1);
+    // Not checked: it asks and nothing is counted.
+    let mut bare = cmd.clone();
+    bare.command_checked = false;
+    assert!(matches!(eng.decide(&bare, NOW + 3), Decision::Ask { .. }));
+    assert_eq!(s.envelope_for("s1", NOW + 4).expect("live").ops_used, 1);
+}
+
+// --- 0.6.4 (owner C1): the default envelope covers an ACP session working inside its folder. ---
+
+#[test]
+fn the_default_envelope_covers_a_session_only_when_its_folder_is_inside() {
+    let (dir, kr) = (tmp("env-workdir"), Arc::new(MemKeyring::default()));
+    let (s, id) = granted(&dir, &kr, None, 3);
+    let inside = PathBuf::from(format!("{WORK}/lemon/app"));
+    let outside = PathBuf::from(format!("{WORK}/lime"));
+    assert_eq!(
+        s.envelope_for_workdir("codex:a", Some(&inside), NOW + 1)
+            .expect("covered")
+            .id,
+        id
+    );
+    assert!(s
+        .envelope_for_workdir("codex:a", Some(&outside), NOW + 1)
+        .is_none());
+    assert!(s.envelope_for_workdir("codex:a", None, NOW + 1).is_none());
+    // A session's own envelope wins wherever it works.
+    let own = s
+        .grant(
+            &terms(3),
+            Some("codex:a"),
+            &grants(),
+            0,
+            NOW,
+            &Rec::default(),
+        )
+        .expect("own");
+    assert_eq!(
+        s.envelope_for_workdir("codex:a", Some(&outside), NOW + 1)
+            .expect("own")
+            .id,
+        own.id
+    );
 }
 
 // --- 0.6.3 #1889: the untrusted-content rule is stored and sealed with the envelope. ---
@@ -808,6 +899,7 @@ fn each_untrusted_content_rule_is_restored_exactly() {
         TaintRule::LocalUndoable {
             shell_unsandboxed: true,
         },
+        TaintRule::SafeCommands,
         TaintRule::Waived,
     ] {
         let (dir, kr) = (tmp("env-taint"), Arc::new(MemKeyring::default()));

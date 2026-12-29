@@ -60,7 +60,7 @@ describe("L0-WP06: AppState partition", () => {
     // Optional fields are absent at run time, so they are checked by declaration.
     const optional = PART_FILES.map((f) => ({ lane: f, keys: optionalFields(f) }));
     expect(shared(optional)).toEqual([]);
-    expect(optional.flatMap((o) => o.keys).sort()).toEqual(["memGraph", "s6ready"]);
+    expect(optional.flatMap((o) => o.keys).sort()).toEqual(["memGraph", "miningArmed", "peersRead", "s6ready"]);
     // Mutation: a field written into two parts is named.
     expect(shared([{ lane: "core", keys: ["route", "node"] }, { lane: "l3", keys: ["stage", "route"] }])).toEqual(["route: core, l3"]);
   });

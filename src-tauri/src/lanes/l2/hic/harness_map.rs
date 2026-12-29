@@ -14,8 +14,8 @@
 //!
 //! Data source (Rule 7): the harnesses' documented permission modes (Codex `approval_policy` and
 //! `sandbox_mode`, Claude Agent permission modes, Gemini CLI `--approval-mode`, goose `GOOSE_MODE`)
-//! as the planset lists them. None is verified against a pinned binary yet (the WP08 spike), so
-//! only Hermes at HIC-1 (today's launch, no flags) is marked verified.
+//! as the planset lists them. Hermes at HIC-1 (today's launch, no flags) is marked verified, and
+//! (0.6.4, owner B1) Codex at HIC-2 after its acceptance run; the rest wait for the WP08 spike.
 
 use super::action::Harness;
 use super::level::HicLevel;
@@ -204,7 +204,17 @@ pub fn cell(harness: &Harness, level: HicLevel) -> Option<Cell> {
         // read-only mode blocks the write and the escalation asks (session/request_permission).
         (Harness::Codex, L0) => codex(L0, "read-only"),
         (Harness::Codex, L1) => codex(L1, "read-only"),
-        (Harness::Codex, L2) => codex(L2, "workspace-write"),
+        // 0.6.4 (owner B1, 2026-12-18; ADR-2026-12-19-agent-runs-ordinary-commands): verified by
+        // one acceptance run of the pinned Codex 0.177.3 / codex-acp 2.14.1 through Core's ACP
+        // host on build host 2, 2026-12-19 (evidence sha256 85aac656...): the mode is set and
+        // kept, a write inside the session folder runs without a request, and a write outside it
+        // or a network call is blocked unless Codex asks, and each such ask reaches Core.
+        (Harness::Codex, L2) => {
+            let mut c = codex(L2, "workspace-write");
+            c.verified = true;
+            c.policy.verified = true;
+            c
+        }
         // Core's OS sandbox is the boundary; the inner sandbox_mode that works nested is the spike.
         (Harness::Codex, L3) => codex(L3, "workspace-write"),
         (Harness::ClaudeAgent, L0) => mk(L0, &["--permission-mode", "plan"], &[], &[], false),

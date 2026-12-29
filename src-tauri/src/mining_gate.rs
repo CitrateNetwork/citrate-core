@@ -14,7 +14,11 @@
 //! 6. the coinbase may produce at all: it is a member's bond with stake in the validator registry
 //!    or carrying the member's grant ([`crate::grant_status::may_produce`], #1892 hardening). This
 //!    is the app's own arming condition, read here so the app's arm and the background service's
-//!    tick, which both run this gate, decide alike.
+//!    tick, which both run this gate, decide alike. On a TOK1B book (L0-WP36) the condition is
+//!    instead the consensus payout's own: the coinbase holds a live member token whose live
+//!    validator key set in `ValidatorRegistryV2` is THIS node's proposer key
+//!    ([`crate::lanes::l0::node_enroll`]). A node that is not enrolled stays a full node that
+//!    does not produce, and the hold names why (owner decision 2026-12-20).
 //!
 //! Every input is read from a real RPC (Rule 1); any read that fails holds production.
 
@@ -69,13 +73,21 @@ pub struct MiningEvidence {
     pub recent_miners: Vec<String>,
     /// Whether the coinbase may produce ([`crate::grant_status::read_producer_eligibility`]).
     pub producer_eligible: Option<bool>,
+    /// L0-WP36: on a TOK1B book, where this node's producer enrollment stands for the coinbase
+    /// (`None` on an r1007 book, or when it could not be read).
+    pub tok1b_enrollment: Option<crate::lanes::l0::node_enroll::EnrollState>,
     /// Wall clock, unix seconds.
     pub now_secs: u64,
+    /// L0-WP28a: this build has no producer path for the active network ([`network_hold`]).
+    /// Set by [`gather`] before any read; then nothing else is read.
+    pub no_producer_path: bool,
 }
 
 /// Why production is held. The text is shown to the member as is.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum MiningHold {
+    /// L0-WP28a: this build has no producer path for the active network (see [`network_hold`]).
+    NoProducerPathOnNetwork,
     NoCoinbase,
     NodeRpcDown,
     NetworkUnreachable,
@@ -99,11 +111,22 @@ pub enum MiningHold {
     NotAProducer,
     /// Whether the coinbase may produce could not be read.
     ProducerUnread,
+    /// L0-WP36: on TOK1B this node is not (yet) the coinbase's enrolled producer.
+    NotEnrolled(crate::lanes::l0::node_enroll::EnrollState),
+    /// 0.6.7: the gate turned production off a short while ago; turning it back on waits this
+    /// many more seconds ([`ArmGuard`]'s re-arm backoff).
+    RearmBackoff {
+        secs: u64,
+    },
 }
 
 impl std::fmt::Display for MiningHold {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
+            MiningHold::NoProducerPathOnNetwork => write!(
+                f,
+                "Block production is off: this version cannot register a desktop node as a block producer on this network."
+            ),
             MiningHold::NoCoinbase => write!(f, "Block production is off: no wallet address yet."),
             MiningHold::NodeRpcDown => write!(f, "Block production is off: the node is not answering yet."),
             MiningHold::NetworkUnreachable => {
@@ -137,12 +160,219 @@ impl std::fmt::Display for MiningHold {
                 f,
                 "Block production is off: this wallet's validator bond and membership grant could not be read."
             ),
+            MiningHold::NotEnrolled(s) => write!(f, "{}", s.sentence()),
+            MiningHold::RearmBackoff { secs } => write!(
+                f,
+                "Block production is off for about {} more minute(s): it was turned off a short while ago, and turning it back on waits so the node is not restarted over and over.",
+                secs.div_ceil(60).max(1)
+            ),
         }
+    }
+}
+
+// ---------------------------------------------------------------------------
+// The arm guard (0.6.7): the armed-boot hold and the re-arm backoff.
+// ---------------------------------------------------------------------------
+
+/// The longest an armed incarnation that has not yet been seen caught up is held armed while the
+/// gate says [`MiningHold::NodeRpcDown`] or [`MiningHold::Behind`]. A node reopening its chain
+/// database took 2.5 to 4.5 minutes on member machines under memory pressure, then has the blocks
+/// it missed meanwhile to apply; 20 minutes covers that several times over. A node that has not
+/// caught up by then is disarmed as before.
+pub const ARMED_BOOT_HOLD_MAX: std::time::Duration = std::time::Duration::from_secs(20 * 60);
+
+/// After the gate disarms the producer, arming is refused for this long.
+pub const REARM_FIRST_GAP: std::time::Duration = std::time::Duration::from_secs(10 * 60);
+
+/// The cap on the re-arm wait, which doubles after each disarm in a streak.
+pub const REARM_MAX_GAP: std::time::Duration = std::time::Duration::from_secs(4 * 60 * 60);
+
+/// The streak ends once the producer has been armed and seen caught up, without a break in one
+/// incarnation, for this long: 30 minutes is about 900 blocks at 2 s, far past any boot or
+/// catch-up, so a node that got there was producing normally and its next disarm starts again at
+/// [`REARM_FIRST_GAP`].
+pub const REARM_RESET_AFTER: std::time::Duration = std::time::Duration::from_secs(30 * 60);
+
+/// One run of the node: the supervisor's instance and incarnation (as
+/// [`crate::node_liveness`] reads them). An arm or disarm respawn is a new supervisor instance;
+/// a supervised restart of the same supervisor is a new incarnation.
+pub type NodeRun = (u64, u64);
+
+/// What an ARMED producer does with a gate verdict.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ArmedStep {
+    /// The gate allows production: stay armed.
+    Keep,
+    /// This incarnation is still booting or catching up after the arm (the node is not answering
+    /// yet, or is behind) and has not been seen caught up: stay armed, do not restart it. The
+    /// chain node itself refuses to seal while it is syncing (see [`ArmGuard`]).
+    BootHold,
+    /// Disarm (the gate's behaviour before 0.6.7).
+    Disarm,
+}
+
+/// A hold the gate can only reach after its caught-up check passed: the local head was within
+/// [`crate::node::is_caught_up`] of the network tip when it was read.
+fn hold_implies_caught_up(hold: &MiningHold) -> bool {
+    matches!(
+        hold,
+        MiningHold::OnAnotherBranch { .. }
+            | MiningHold::TooFewPeers { .. }
+            | MiningHold::TooFewProducers { .. }
+            | MiningHold::NotAProducer
+            | MiningHold::ProducerUnread
+            | MiningHold::NotEnrolled(_)
+    )
+}
+
+/// A hold an armed incarnation that has not been seen caught up yet is held through.
+fn is_boot_hold(hold: &MiningHold) -> bool {
+    matches!(hold, MiningHold::NodeRpcDown | MiningHold::Behind { .. })
+}
+
+/// The armed-boot hold and the re-arm backoff (0.6.7). Pure: time is the `now_ms` it is given.
+///
+/// The loop it ends (0.6.6): the gate armed a caught-up follower, the arm respawned the node with
+/// `--mine`, and 30 s later the watchdog read the new process, still reopening its chain database
+/// (minutes), as [`MiningHold::NodeRpcDown`] and disarmed it, which respawned it again as a
+/// follower; that one caught up, was armed again, and so on with no pause.
+///
+/// - **Armed-boot hold:** after an arm, an incarnation that has not yet been seen caught up is
+///   not disarmed for [`MiningHold::NodeRpcDown`] or [`MiningHold::Behind`] (at most
+///   [`ARMED_BOOT_HOLD_MAX`] from the first such hold, across supervised restarts). Any other hold disarms at once, and once the incarnation has been
+///   seen caught up every hold disarms as before (a node that falls behind after catching up, a
+///   branch mismatch, a lost enrollment or key). Safe because the bundled chain node does not seal
+///   a block while it is booting or syncing, whatever `--mine` says: its producer refuses until
+///   its DAG has hydrated, until initial sync since start has completed (within 3 blocks of the
+///   heads its peers sent), and while it is more than 3 blocks behind the best validly signed peer
+///   head that chains to a block it holds (citrate-chain `node/src/producer.rs`,
+///   `ProduceCatchupGate`).
+/// - **Re-arm backoff:** after the gate disarms, arming is refused for [`REARM_FIRST_GAP`],
+///   doubling with each disarm in a streak up to [`REARM_MAX_GAP`]. The streak ends after
+///   [`REARM_RESET_AFTER`] of armed, caught-up operation in one incarnation.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct ArmGuard {
+    /// The armed incarnation that has been seen caught up.
+    caught_up_run: Option<NodeRun>,
+    /// Since when (unix ms) the armed producer has been seen caught up in that incarnation.
+    caught_up_since_ms: Option<u64>,
+    /// Since when (unix ms) the boot hold has been holding. Not restarted by a new incarnation
+    /// (a crash-looping armed node is not held past the limit), only by an arm or by the node
+    /// being seen caught up.
+    boot_hold: Option<u64>,
+    /// Gate disarms in the current streak.
+    streak: u32,
+    /// Arming is refused until this time (unix ms).
+    refuse_until_ms: u64,
+}
+
+impl ArmGuard {
+    /// The producer was just armed: nothing of the new incarnation has been seen yet.
+    pub fn on_armed(&mut self) {
+        self.caught_up_run = None;
+        self.caught_up_since_ms = None;
+        self.boot_hold = None;
+    }
+
+    /// Seconds arming is still refused for, or `None` when it may arm.
+    pub fn rearm_wait_secs(&self, now_ms: u64) -> Option<u64> {
+        let left = self.refuse_until_ms.saturating_sub(now_ms);
+        (left > 0).then(|| left.div_ceil(1000))
+    }
+
+    /// The re-arm wait the next gate disarm sets.
+    pub fn next_gap(&self) -> std::time::Duration {
+        let factor = 1u32.checked_shl(self.streak.min(31)).unwrap_or(u32::MAX);
+        REARM_FIRST_GAP
+            .checked_mul(factor)
+            .unwrap_or(REARM_MAX_GAP)
+            .min(REARM_MAX_GAP)
+    }
+
+    /// Decide what an armed producer does with `verdict`, read while the node ran as `run`
+    /// (`None`: no supervised run could be read).
+    pub fn armed_verdict(
+        &mut self,
+        verdict: &Result<(), MiningHold>,
+        run: Option<NodeRun>,
+        now_ms: u64,
+    ) -> ArmedStep {
+        let caught_up = match verdict {
+            Ok(()) => true,
+            Err(hold) => hold_implies_caught_up(hold),
+        };
+        if caught_up {
+            if let Some(r) = run {
+                if self.caught_up_run != Some(r) {
+                    self.caught_up_run = Some(r);
+                    self.caught_up_since_ms = Some(now_ms);
+                }
+            }
+            self.boot_hold = None;
+            if verdict.is_ok() {
+                let since = *self.caught_up_since_ms.get_or_insert(now_ms);
+                if now_ms.saturating_sub(since) >= REARM_RESET_AFTER.as_millis() as u64 {
+                    self.streak = 0;
+                }
+                return ArmedStep::Keep;
+            }
+            return ArmedStep::Disarm;
+        }
+        let Err(hold) = verdict else {
+            return ArmedStep::Keep;
+        };
+        // Seen caught up in this incarnation (or no run to tell, after one was): as before.
+        let seen = match run {
+            Some(r) => self.caught_up_run == Some(r),
+            None => self.caught_up_run.is_some(),
+        };
+        if seen || !is_boot_hold(hold) {
+            return ArmedStep::Disarm;
+        }
+        let started = *self.boot_hold.get_or_insert(now_ms);
+        if now_ms.saturating_sub(started) >= ARMED_BOOT_HOLD_MAX.as_millis() as u64 {
+            return ArmedStep::Disarm;
+        }
+        ArmedStep::BootHold
+    }
+
+    /// The gate disarmed the producer at `now_ms`: start (or extend) the re-arm wait.
+    pub fn on_gate_disarm(&mut self, now_ms: u64) {
+        let sustained = self
+            .caught_up_since_ms
+            .is_some_and(|s| now_ms.saturating_sub(s) >= REARM_RESET_AFTER.as_millis() as u64);
+        if sustained {
+            self.streak = 0;
+        }
+        let gap = self.next_gap();
+        self.streak = self.streak.saturating_add(1);
+        self.refuse_until_ms = now_ms.saturating_add(gap.as_millis() as u64);
+        self.on_armed();
+    }
+}
+
+/// L0-WP28a: the hold that comes before every network read. This build's r1007 producer path
+/// (grant read, bond activation, coinbase) is written against the r1007 `ValidatorRegistry`; the
+/// TOK1B producer path (L0-WP36, `lanes::l0::node_enroll`: ValidatorRegistryV2 enrollment, the
+/// member PQAccount as coinbase) is written against the membership token the profile names. A
+/// network with neither is one where a desktop node here is not a registered producer and must not
+/// produce blocks, whatever the network conditions are and whichever path asks (the app, a
+/// command, the background service). `v1_registry` is `crate::addresses::validator_registry()`
+/// (empty when the book has none); `tok1b_token` is `node_enroll::tok1b_member_sbt()`.
+/// [`gather`] applies it.
+pub fn network_hold(v1_registry: &str, tok1b_token: Option<&str>) -> Option<MiningHold> {
+    if v1_registry.is_empty() && tok1b_token.is_none() {
+        Some(MiningHold::NoProducerPathOnNetwork)
+    } else {
+        None
     }
 }
 
 /// The decision. Pure: every input is in `ev`.
 pub fn evaluate(ev: &MiningEvidence) -> Result<(), MiningHold> {
+    if ev.no_producer_path {
+        return Err(MiningHold::NoProducerPathOnNetwork);
+    }
     let Some(coinbase) = ev.coinbase.as_deref() else {
         return Err(MiningHold::NoCoinbase);
     };
@@ -187,6 +417,11 @@ pub fn evaluate(ev: &MiningEvidence) -> Result<(), MiningHold> {
         return Err(MiningHold::TooFewProducers {
             others: others.len(),
         });
+    }
+    if let Some(s) = ev.tok1b_enrollment {
+        if s != crate::lanes::l0::node_enroll::EnrollState::Enrolled {
+            return Err(MiningHold::NotEnrolled(s));
+        }
     }
     match ev.producer_eligible {
         Some(true) => Ok(()),
@@ -243,10 +478,36 @@ pub fn block_ref<T: RpcTransport>(t: &T, number: Option<u64>) -> Option<BlockRef
 
 /// Read every input of [`evaluate`] from this node's RPC (`local`) and the public RPC
 /// (`public`). Stops reading at the first failed prerequisite; [`evaluate`] then names it.
+/// `node_key` is this node's proposer key (`0x` + 64 hex), read by the caller from the node's
+/// `proposer.key`; `None` before the node minted it.
 pub fn gather<L: RpcTransport, P: RpcTransport>(
     local: &L,
     public: &P,
     coinbase: Option<String>,
+    node_key: Option<String>,
+    now_secs: u64,
+) -> MiningEvidence {
+    let tok1b_token = crate::lanes::l0::node_enroll::tok1b_member_sbt();
+    gather_on(
+        crate::addresses::validator_registry(),
+        tok1b_token.as_deref(),
+        local,
+        public,
+        coinbase,
+        node_key,
+        now_secs,
+    )
+}
+
+/// [`gather`] for a network given by its two producer-path inputs: the book's v1 registry (empty
+/// when it has none) and the profile's TOK1B membership token (`None` when it names none).
+fn gather_on<L: RpcTransport, P: RpcTransport>(
+    v1_registry: &str,
+    tok1b_token: Option<&str>,
+    local: &L,
+    public: &P,
+    coinbase: Option<String>,
+    node_key: Option<String>,
     now_secs: u64,
 ) -> MiningEvidence {
     let mut ev = MiningEvidence {
@@ -254,6 +515,14 @@ pub fn gather<L: RpcTransport, P: RpcTransport>(
         now_secs,
         ..MiningEvidence::default()
     };
+    // L0-WP28a: first, and before any read. `gather` is the one place every arm path's evidence
+    // comes from (`NodeManager::mining_gate`: the app, `node_arm_mining`, the background service).
+    // L0-WP36: a TOK1B network has a producer path (enrollment), so only a network with neither
+    // path holds here; the TOK1B conditions are read below.
+    if network_hold(v1_registry, tok1b_token).is_some() {
+        ev.no_producer_path = true;
+        return ev;
+    }
     if ev.coinbase.is_none() {
         return ev;
     }
@@ -278,12 +547,44 @@ pub fn gather<L: RpcTransport, P: RpcTransport>(
         .into_iter()
         .filter_map(|h| block_ref(public, Some(h)).map(|b| b.miner))
         .collect();
+    // L0-WP36: on a TOK1B network the coinbase must be the member account holding a live token
+    // whose live key set is this node's key (the consensus payout's rule). Data source (Rule 7):
+    // the public RPC, via node_enroll (MemberSBTv2 from the profile, its slasher() registry).
+    if tok1b_token.is_some() {
+        let rpc = crate::rpc::RpcClient::with_transport(Borrowed(public));
+        ev.tok1b_enrollment = ev
+            .coinbase
+            .as_deref()
+            .and_then(|c| tok1b_enrollment(&rpc, c, node_key.as_deref()));
+        ev.producer_eligible = ev
+            .tok1b_enrollment
+            .map(|s| s == crate::lanes::l0::node_enroll::EnrollState::Enrolled);
+        return ev;
+    }
     // Data source (Rule 7): the public 40204 RPC, via grant_status::read_producer_eligibility.
     ev.producer_eligible = ev.coinbase.as_deref().and_then(|c| {
         let rpc = crate::rpc::RpcClient::with_transport(Borrowed(public));
         crate::grant_status::read_producer_eligibility(&rpc, c).ok()
     });
     ev
+}
+
+/// L0-WP36: this node's enrollment for `coinbase` on the TOK1B registry. `None` off a TOK1B network
+/// or when a read fails (the gate then holds as unread).
+pub fn tok1b_enrollment<T: RpcTransport>(
+    rpc: &crate::rpc::RpcClient<T>,
+    coinbase: &str,
+    node_key: Option<&str>,
+) -> Option<crate::lanes::l0::node_enroll::EnrollState> {
+    use crate::lanes::l0::node_enroll as ne;
+    let (sbt, registry) = ne::tok1b_contracts(rpc).ok()??;
+    let holder = ne::parse_addr(coinbase).ok()?;
+    let key = match node_key {
+        Some(k) => Some(ne::parse_word(k).ok()?),
+        None => None,
+    };
+    let standing = ne::read_standing(rpc, &sbt, &registry, &holder, key.as_ref()).ok()?;
+    Some(ne::decide(&standing, key.as_ref()))
 }
 
 /// A borrowed transport, so [`gather`] can read through an `RpcClient` over its `public` RPC.

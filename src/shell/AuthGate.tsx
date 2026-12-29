@@ -2,12 +2,14 @@
 // resume ("Unlocking your session") until the sealed session is read, then the sign-in prompt,
 // which says why when a session ended or could not be unlocked.
 import { useEffect, useState } from "react";
+import { OrchardEntry, orchardSetup } from "../onboarding/OrchardSetup";
 import { store } from "./store";
 import { REFRESH_LIFETIME_DAYS, RESUME_BOUND_MS, resumeTimedOut, useAuthResume } from "./session/resume";
 import { eraseNotice } from "./session/signOut";
 import { LoaderMark } from "../components/LoaderMark";
 import marqueeBlack from "../assets/brand/citrate_marquee_black.svg";
 import { useNetworkLabel } from "./networkCompat";
+import { memberCleanup, retryMemberCleanup } from "./session/sensitiveData";
 import { SignOutEraseNotice } from "./session/groupHistoryErase";
 
 /**
@@ -44,20 +46,17 @@ export function AuthGate() {
       setBusy(false);
     }
   };
-  return (
-    <div
-      data-register="charter"
-      className="lattice-dots"
-      style={{ height: "100vh", display: "flex", flexDirection: "column", alignItems: "center", justifyContent: "center", gap: 24, background: "var(--srf-0)", padding: "48px 24px", textAlign: "center" }}
-    >
-      <div style={{ width: 140, height: 140 }}>
-        <LoaderMark size={140} />
-      </div>
+  const cleanup = memberCleanup.use();
+  const orchard = orchardSetup();
+  const content = (
+    <>
+      {!orchard && <div style={{ width: 140, height: 140 }}><LoaderMark size={140} /></div>}
+      {orchard && resuming && <div className="oset-unlocking"><LoaderMark size={44} /></div>}
       <img src={marqueeBlack} alt="Citrate" style={{ height: 18 }} />
-      <div style={{ maxWidth: 460, display: "flex", flexDirection: "column", gap: 12, alignItems: "center" }}>
-        <div style={{ fontFamily: "var(--font-display)", fontWeight: 400, fontSize: 28, lineHeight: 1.12, letterSpacing: "-0.011em", color: "var(--tx-1)" }}>
+      <div className={orchard ? "oset-intro" : undefined} style={{ maxWidth: 460, display: "flex", flexDirection: "column", gap: 12, alignItems: "center" }}>
+        {orchard ? <h1>{resuming ? "Unlocking your session" : "Sign in to continue"}</h1> : <div style={{ fontFamily: "var(--font-display)", fontWeight: 400, fontSize: 28, lineHeight: 1.12, letterSpacing: "-0.011em", color: "var(--tx-1)" }}>
           {resuming ? "Unlocking your session" : "Sign in to continue"}
-        </div>
+        </div>}
         {!resuming && ended && (
           <div role="status" style={{ fontSize: 13.5, fontWeight: 500, color: "var(--tx-1)" }}>
             {eraseNotice(ended) ?? (ended === "ended" ? "Your session ended. Sign in again." : "We could not unlock your session. Sign in again.")}
@@ -71,7 +70,22 @@ export function AuthGate() {
               " days, in the custody vault your system keychain unlocks, so the next launch does not ask again."}
         </p>
       </div>
-      {!busy && !resuming && (
+      {!resuming && cleanup.unavailable && (
+        <div role="alert" style={{ display: "grid", gap: 10, maxWidth: 420 }}>
+          <strong>Local storage is unavailable</strong>
+          <span>Core needs to check the last sign-out before opening a session. Restore access and try again.</span>
+          <button className="btn btn-primary" onClick={() => retryMemberCleanup()}>Check local storage again</button>
+        </div>
+      )}
+      {!resuming && cleanup.pending && (
+        <div role="alert" style={{ display: "grid", gap: 10, maxWidth: 420 }}>
+          <strong>Local cleanup is incomplete</strong>
+          <span>Some drafts or settings may remain on this device. Check storage access and free space, then retry before signing in.</span>
+          {!cleanup.recorded && <span>Core could not save a retry reminder. Keep this window open until cleanup finishes.</span>}
+          <button className="btn btn-primary" onClick={() => retryMemberCleanup()}>Retry local cleanup</button>
+        </div>
+      )}
+      {!busy && !resuming && !cleanup.pending && !cleanup.unavailable && (
         <button className="btn btn-primary btn-lg" onClick={signIn}>
           Continue in your browser
         </button>
@@ -98,6 +112,16 @@ export function AuthGate() {
       <div className="mono" style={{ fontSize: 10, letterSpacing: ".1em", textTransform: "uppercase", color: "var(--tx-3)" }}>
         {networkName} · session sealed on this computer
       </div>
+    </>
+  );
+  if (orchard) return <OrchardEntry kind="resume">{content}</OrchardEntry>;
+  return (
+    <div
+      data-register="charter"
+      className="lattice-dots"
+      style={{ height: "100vh", display: "flex", flexDirection: "column", alignItems: "center", justifyContent: "center", gap: 24, background: "var(--srf-0)", padding: "48px 24px", textAlign: "center" }}
+    >
+      {content}
     </div>
   );
 }

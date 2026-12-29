@@ -1,4 +1,4 @@
-import { useCallback, useEffect } from "react";
+import { useCallback, useEffect, useState, type ReactNode } from "react";
 import { useBlockNumber, useReadContract } from "wagmi";
 import { CONSENSUS_SET_UNAVAILABLE, PRODUCER_SAMPLE_BLOCKS, producerShortfall, producerWindowLabel, readStakeSalt, STAKE_NOT_READ, validatorDash } from "../shell/chainTruth";
 import book from "../../src-tauri/addresses/40204.json";
@@ -8,6 +8,7 @@ import { AgentSessionsHost } from "../agent/sessions/AgentSessionsHost";
 import { HicChatControl } from "../agent/hicChatControl";
 import { bridge } from "../bridge";
 import { BRIDGE_MODE } from "../bridge/mode";
+import { dashboardReadings } from "./dashboardReadings";
 import { flag } from "../shell/flags";
 import { Store } from "../shell/store";
 import { AppState, nodeLabel } from "../shell/state";
@@ -22,6 +23,15 @@ import { shortcutLabel, useLayoutShortcut } from "../shell/layoutShortcuts";
 import { ChevronGlyph } from "../shell/Sidebar";
 import { useHighControl } from "../shell/highControl";
 import { SetupRailCard } from "../setup/SetupRailCard";
+import { nodeGrantNetwork, tok1bStakedSalt } from "../wallet/nodeGrant";
+import { useNodeGrant } from "../wallet/NodeGrantRow";
+import { UNKNOWN_GLYPH } from "../fl/primitives";
+
+// Native details keeps each panel mounted while folded, including the widget
+// iframe and any task being edited. The original build keeps the same tree.
+function FoldSection({ label, children }: { label: string; children: ReactNode }) {
+  return flag("ORCHARD_UI") ? <details className="orchard-section"><summary>{label}</summary>{children}</details> : <>{children}</>;
+}
 
 /** 0.5.4: the right column's width, open and collapsed to its toggle strip. */
 export const RAIL_WIDTH = 316;
@@ -68,21 +78,21 @@ const nodeColors: Record<string, string> = {
   error: "#dd7259",
 };
 
-/**
- * The ONE genuinely-live datum (Rule 1 / I-3): the network vitals "Height"
- * reads chain 40204's live block via wagmi useBlockNumber (viem publicClient
- * over https://rpc.citrate.ai). Loading and error states are honest — never a
- * mock. Everything else on this surface is prototype sim state, each captioned
- * with its real "Data source —" endpoint.
- */
-export function Dashboard({ store, s }: { store: Store; s: AppState }) {
-  // L3 setup checklist in the rail (L0-WP01l seam): high-control mode and routes through store.go.
-  const highControl = useHighControl();
-  const goRoute = useCallback((route: string) => store.go(route), [store]);
+type DashboardProps = { store: Store; s: AppState };
+
+// This subscription lives with the dashboard, never in the Orchard chat transcript.
+// One clock lets stale samples expire even when the node stops responding.
+export function NetworkDashboard({ store, s, embedded = false }: DashboardProps & { embedded?: boolean }) {
+  const [, tick] = useState(0);
+  useEffect(() => {
+    const timer = setInterval(() => tick(n => n + 1), 5_000);
+    return () => clearInterval(timer);
+  }, []);
+  const readings = dashboardReadings(s, Date.now());
   const { data: liveHeight, isPending: heightPending, error: heightError } = useBlockNumber({ watch: true, chainId: citrate.id });
   // #66 — registered validators (contract v1.1 §2): activeCount() includes registrations still
   // pending activation, so it is labelled "registered", never "active". Honest "—" until it reads.
-  const { data: validatorCount } = useReadContract({
+  const { data: validatorCount, error: countError } = useReadContract({
     address: VALIDATOR_REGISTRY,
     abi: ACTIVE_COUNT_ABI,
     functionName: "activeCount",
@@ -102,7 +112,6 @@ export function Dashboard({ store, s }: { store: Store; s: AppState }) {
       ? s.producers.proposers.length + " producing · " + producerWindowLabel(s.producers)
       : s.producersError ? "producing: — · sample unavailable" : "producing: — · not sampled yet";
 
-  const effTier = s.entitlement === "lapsed" ? "free" : s.tier;
   // C1-V V7: the ONE "staked" figure is ValidatorRegistry.stakeOf(pubkey) (UI truth contract §2),
   // folded as `bondedStake` from grantStatus. The membership grant sitting in a locked bond is not
   // staked until the bond is activated.
@@ -116,39 +125,52 @@ export function Dashboard({ store, s }: { store: Store; s: AppState }) {
   // validator state gives the word or "— · <reason>".
   const bondLockedNotStaked = s.hasGrant && !(staked > 0) && s.bondActivated === false;
   const validatorStateText = validatorDash(staked, s.validatorActivation, s.hasGrant, s.bondActivated, s.bondUnlocked);
+  // UI-RECONCILE-066: on a NodeGrantPool network (TOK1B) the staked figure is
+  // NodeGrantPool.stakeOf(tokenId) of the member account, the same read as the Wallet's.
+  const nodeGrantRows = nodeGrantNetwork();
+  const nodeGrant = useNodeGrant(nodeGrantRows ? s.pqAddr : "");
+  const tok1bStake = nodeGrantRows ? tok1bStakedSalt(nodeGrant) : null;
 
-  // Height vitals value: live chain read when node is off (reads fall back to
-  // the public RPC in the design), sim height when the local node drives it.
+  // Label the public fallback separately. A local height needs a fresh supervisor sample.
   let heightValue: string;
   let heightSub: string;
   if (s.node === "off") {
     if (heightPending) {
       heightValue = "…";
       heightSub = PUBLIC_RPC;
-    } else if (heightError) {
+    } else if (heightError || liveHeight == null || liveHeight === 0n) {
       heightValue = "—";
       heightSub = "rpc unreachable";
     } else {
       heightValue = fmtI(Number(liveHeight));
       heightSub = PUBLIC_RPC + " · live";
     }
-  } else if (s.height > 0) {
+  } else if (readings.local !== null) {
     heightValue = fmtI(s.height);
     heightSub = "local node";
   } else {
     // C1-V V10: no reading before the first poll (and eth_blockNumber's 0x0 is not a height).
     heightValue = "—";
-    heightSub = "local node · not read yet";
+    heightSub = readings.stale ? "last reading expired" : "local node · not read yet";
   }
 
+  const unknownStatus = (!["off", "paused", "error"].includes(s.node) && readings.local === null) ||
+    (["synced", "validating"].includes(s.node) && !readings.healthy);
   const vitals = [
     { label: "Height", value: heightValue, sub: heightSub, color: "var(--tx-1)", tip: "eth_blockNumber", vsize: "21px" },
-    { label: "Peers", value: s.node === "off" ? "—" : String(s.peers), sub: s.node === "off" ? "node off" : "direct P2P", color: "var(--tx-1)", tip: s.node === "off" ? "Unknown — your node is off" : "Direct P2P peers your node is dialed into (bootnodes + sequencer + discovered members) — not the whole network's node count (net_peerCount)", vsize: "21px" },
-    // C1-V V1: checkpoint finality is specified but not running on 40204 (UI truth contract §4).
-    { label: "Finality", value: "—", sub: "not running yet", color: "var(--tx-3)", tip: "Checkpoint finality is specified but not running on betanet: the finalized tag still returns the genesis block. A confirmation count is a depth, not finality.", vsize: "21px" },
+    { label: "Peers", value: readings.peers === null ? UNKNOWN_GLYPH : String(readings.peers), sub: s.node === "off" ? "node off" : readings.peers === null ? "not read" : "direct P2P", color: "var(--tx-1)", tip: s.node === "off" ? "Your node is off" : "Direct connections to your node, including bootnodes, the sequencer and other members (net_peerCount).", vsize: "21px" },
+    // The pinned node separates checkpoint voting from enforcement. These vitals read neither.
+    {
+      label: "Finality",
+      value: UNKNOWN_GLYPH,
+      sub: "no live reading",
+      color: "var(--tx-3)",
+      tip: "This build supports checkpoint voting with enforcement off. A finalized height of 0 refers to the genesis block. Sync and block production do not wait for finality.",
+      vsize: "21px",
+    },
     {
       label: "Registered validators",
-      value: validatorCount != null ? String(validatorCount) : "—",
+      value: !countError && validatorCount != null ? String(validatorCount) : UNKNOWN_GLYPH,
       sub: (s.validatorCounts ? s.validatorCounts.eligible + " eligible (live registry)" : "eligible: —") + " · " + producingSub,
       color: "var(--tx-1)",
       tip:
@@ -158,19 +180,70 @@ export function Dashboard({ store, s }: { store: Store; s: AppState }) {
         CONSENSUS_SET_UNAVAILABLE + ".",
       vsize: "21px",
     },
-    { label: "Node", value: nodeLabel(s.node), sub: "supervisor", color: nodeColors[s.node], tip: "node-agent /status", vsize: "16px" },
-    {
-      label: "Staked",
-      value: stakeRead == null ? "—" : stakeRead > 0 ? fmtI(stakeRead) : bondLockedNotStaked ? fmtI(stakeRead) : "—",
-      sub: stakeRead == null ? (stakeUnread ? "not read yet on this network" : STAKE_NOT_READ) : stakeRead > 0 ? "SALT · stakeOf" : validatorStateText,
-      color: "var(--tx-1)",
-      tip: "ValidatorRegistry.stakeOf(pubkey): the only staked figure. A grant in a locked bond is not validator stake.",
-      vsize: "21px",
-    },
+    { label: "Node", value: unknownStatus ? UNKNOWN_GLYPH : nodeLabel(s.node), sub: "supervisor", color: unknownStatus ? "var(--tx-3)" : nodeColors[s.node], tip: "node-agent /status", vsize: "16px" },
+    nodeGrantRows
+      ? {
+          label: "Staked",
+          value: tok1bStake == null ? UNKNOWN_GLYPH : fmtI(tok1bStake),
+          sub: tok1bStake == null ? "not read yet · NodeGrantPool.stakeOf" : "SALT · NodeGrantPool.stakeOf",
+          color: "var(--tx-1)",
+          tip: "NodeGrantPool.stakeOf(member token): the node bond's stake (granted plus your own) while the bond is active.",
+          vsize: "21px",
+        }
+      : {
+          label: "Staked",
+          value: stakeRead == null ? UNKNOWN_GLYPH : stakeRead > 0 ? fmtI(stakeRead) : bondLockedNotStaked ? fmtI(stakeRead) : UNKNOWN_GLYPH,
+          sub: stakeRead == null ? (stakeUnread ? "not read yet on this network" : STAKE_NOT_READ) : stakeRead > 0 ? "SALT · stakeOf" : validatorStateText,
+          color: "var(--tx-1)",
+          tip: "ValidatorRegistry.stakeOf(pubkey): the only staked figure. A grant in a locked bond is not validator stake.",
+          vsize: "21px",
+        },
     // C1-V V8: the "Today" tile is gone. No contract or RPC gives a per-day reward figure
     // (UI truth contract §1 Rewards), so there is nothing to show; rewards live on Node > Earning.
   ];
 
+  const tiles = (
+      <div className="network-vitals" style={{ display: "grid", gridTemplateColumns: embedded ? `repeat(${vitals.length},1fr)` : undefined, gap: 1, background: "var(--line-1)", border: "1px solid var(--line-1)", borderRadius: "var(--r-2)", overflow: "hidden" }}>
+        {vitals.map((v) => (
+          <div key={v.label} style={{ background: "var(--srf-1)", padding: embedded ? "12px 14px" : 18, display: "flex", flexDirection: "column", gap: embedded ? 4 : 8, minWidth: 0 }} title={v.tip}>
+            <span className="mono" style={{ fontSize: 9.5, letterSpacing: ".13em", textTransform: "uppercase", color: "var(--tx-3)", whiteSpace: "nowrap" }}>
+              {v.label}
+            </span>
+            <span className="tabular" style={{ fontFamily: "var(--font-display)", fontWeight: 420, fontSize: v.vsize, lineHeight: 1.3, color: v.color, whiteSpace: "nowrap", overflow: "hidden", textOverflow: "ellipsis" }}>
+              {v.value}
+            </span>
+            <span className="mono" style={{ fontSize: 10, color: "var(--tx-3)", whiteSpace: "nowrap" }}>
+              {v.sub}
+            </span>
+          </div>
+        ))}
+      </div>
+  );
+  if (embedded) return <FoldSection label="Node and network activity">{tiles}</FoldSection>;
+  return <section className="orchard-dashboard" aria-label="Network dashboard">
+    <div className="orchard-intro">
+      <div><small>Node and network</small><h1>Dashboard</h1></div>
+      <button type="button" className="btn" onClick={() => store.go("node/status")}>Open node status ↗</button>
+    </div>
+    <div className="orchard-sync" data-live={readings.healthy}>
+      <span className="orchard-sync-dot" aria-hidden="true" />
+      <div><small>Sync status</small><strong>{readings.sync}</strong></div>
+    </div>
+    {tiles}
+    <nav aria-label="Node tools">
+      <button className="btn" onClick={() => store.go("node/machines")}>Machines</button>
+      <button className="btn" onClick={() => store.go("node/storage/files")}>Files</button>
+      <button className="btn" onClick={() => store.go("node/wallet")}>Wallet</button>
+      <button className="btn" onClick={() => store.go("node/services")}>Services</button>
+    </nav>
+  </section>;
+}
+
+export function Dashboard({ store, s }: DashboardProps) {
+  // L3 setup checklist in the rail (L0-WP01l seam): high-control mode and routes through store.go.
+  const highControl = useHighControl();
+  const goRoute = useCallback((route: string) => store.go(route), [store]);
+  const effTier = s.entitlement === "lapsed" ? "free" : s.tier;
   const actRows = s.activity.map((a, i) => ({
     kind: a.kind,
     hashShort: short(a.hash),
@@ -207,7 +280,7 @@ export function Dashboard({ store, s }: { store: Store; s: AppState }) {
   // 0.6.2 (A-02, G-14): the header's identity chip names the agent that answers new chats (Hermes
   // when chat falls back) and opens the harness picker.
   const listRuntimes = useCallback(() => bridge.acp.runtimesList(), []);
-  const identitySlot = <AgentIdentityChip list={listRuntimes} go={goRoute} acpChat={flag("ACP_CHAT")} desktop={BRIDGE_MODE === "tauri"} />;
+  const identitySlot = <AgentIdentityChip viewer={s.signedIn ? s.authSub : null} list={listRuntimes} go={goRoute} acpChat={flag("ACP_CHAT")} desktop={BRIDGE_MODE === "tauri"} />;
 
   // 0.5.4: the right column (widgets, daemons, transactions, tutorials) collapses to a strip, so the
   // chat takes the width. Toggle, ⌥⌘B / Ctrl+Alt+B; the choice is persisted (hermesRailCollapsed).
@@ -232,22 +305,14 @@ export function Dashboard({ store, s }: { store: Store; s: AppState }) {
 
   return (
     <div style={{ padding: "20px 26px 24px", display: "flex", flexDirection: "column", gap: 16, minHeight: "100%", boxSizing: "border-box" }}>
-      {/* vitals strip */}
-      <div style={{ display: "grid", gridTemplateColumns: `repeat(${vitals.length},1fr)`, gap: 1, background: "var(--line-1)", border: "1px solid var(--line-1)", borderRadius: "var(--r-2)", overflow: "hidden" }}>
-        {vitals.map((v) => (
-          <div key={v.label} style={{ background: "var(--srf-1)", padding: "12px 14px", display: "flex", flexDirection: "column", gap: 4, minWidth: 0 }} title={v.tip}>
-            <span className="mono" style={{ fontSize: 9.5, letterSpacing: ".13em", textTransform: "uppercase", color: "var(--tx-3)", whiteSpace: "nowrap" }}>
-              {v.label}
-            </span>
-            <span className="tabular" style={{ fontFamily: "var(--font-display)", fontWeight: 420, fontSize: v.vsize, lineHeight: 1.3, color: v.color, whiteSpace: "nowrap", overflow: "hidden", textOverflow: "ellipsis" }}>
-              {v.value}
-            </span>
-            <span className="mono" style={{ fontSize: 10, color: "var(--tx-3)", whiteSpace: "nowrap" }}>
-              {v.sub}
-            </span>
-          </div>
-        ))}
-      </div>
+      {flag("ORCHARD_UI") && <div className="orchard-intro">
+        <div><small>Agent workspace</small><h1>What are we working on?</h1></div>
+        <button type="button" className="btn" onClick={() => goRoute("agent/identity")}>Switch agent <span aria-hidden="true">↗</span></button>
+      </div>}
+      {!flag("ORCHARD_UI") && <NetworkDashboard store={store} s={s} embedded />}
+
+      {/* SETUP-BADGE-066 (#1979): the membership setup is the shell's corner badge (App.tsx,
+          onboarding/SetupBadge.tsx), so the chat opens unobstructed. */}
 
       {/* rc.5 FIX 4: items align to the start, so the chat sizes itself to the window instead of
           stretching to the right rail's height (which pushed the composer below the fold). */}
@@ -265,13 +330,17 @@ export function Dashboard({ store, s }: { store: Store; s: AppState }) {
         ) : (
         <div id="hermes-rail" data-testid="hermes-rail" style={{ display: "flex", flexDirection: "column", gap: 16, minHeight: 0, overflow: "auto" }}>
           <div style={{ display: "flex", justifyContent: "flex-end", marginBottom: -8 }}>{railToggle}</div>
+          {flag("ORCHARD_UI") && <div className="orchard-rail-cover" aria-hidden="true">
+            <img src="/orchard/scenes/1.svg" alt="" />
+          </div>}
           {/* L3 setup checklist: the agent's suggestions and the next cards (src/setup/SetupRailCard). */}
           <div data-testid="setup-rail-slot" style={{ display: "contents" }}>
             <SetupRailCard s={s} highControl={highControl} go={goRoute} />
           </div>
           {/* HUP-S10.3 — widgets (sandboxed tiles) and daemons (scheduled tasks inside a budget) */}
-          <WidgetsPanel sources={appWidgetSources} />
-          <DaemonsPanel />
+          <FoldSection label="Widgets"><WidgetsPanel sources={appWidgetSources} /></FoldSection>
+          <FoldSection label="Scheduled tasks"><DaemonsPanel /></FoldSection>
+          <FoldSection label="Recent transactions">
           <div className="surface" style={{ display: "flex", flexDirection: "column" }}>
             <div style={{ display: "flex", alignItems: "center", padding: "12px 16px", borderBottom: "1px solid var(--line-1)" }}>
               <span style={{ fontSize: 13.5, fontWeight: 500 }}>Recent transactions</span>
@@ -311,6 +380,8 @@ export function Dashboard({ store, s }: { store: Store; s: AppState }) {
               </a>
             )}
           </div>
+          </FoldSection>
+          <FoldSection label="Tutorials">
           <div className="surface" style={{ display: "flex", flexDirection: "column" }}>
             <div style={{ padding: "12px 16px", borderBottom: "1px solid var(--line-1)", fontSize: 13.5, fontWeight: 500 }}>Tutorials</div>
             {tutorials.map((tu, i) => (
@@ -337,6 +408,7 @@ export function Dashboard({ store, s }: { store: Store; s: AppState }) {
               </div>
             ))}
           </div>
+          </FoldSection>
         </div>
         )}
       </div>

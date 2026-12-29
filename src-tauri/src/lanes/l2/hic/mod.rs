@@ -20,6 +20,8 @@
 
 pub(crate) mod action;
 pub(crate) mod auto_decider;
+pub(crate) mod command_check;
+pub(crate) mod edits;
 pub(crate) mod engine;
 pub(crate) mod envelope;
 pub(crate) mod envelope_store;
@@ -31,6 +33,7 @@ pub(crate) mod record;
 pub(crate) mod sandbox_launch;
 pub(crate) mod shell_auto;
 pub(crate) mod store;
+pub(crate) mod taint;
 
 #[cfg(test)]
 mod auto_decider_tests;

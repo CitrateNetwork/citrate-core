@@ -394,6 +394,11 @@ pub async fn components_status(app: tauri::AppHandle) -> Result<ComponentsStatus
 pub async fn components_update(app: tauri::AppHandle, name: String) -> Result<String, String> {
     crate::blocking::off_main(move || {
         let root = components_root(&app)?;
+        // 0.6.4 (SEARCH-064): SearXNG is never a signed artifact; it is assembled on this computer
+        // from pinned upstream parts (`searxng_setup.rs`). "Install" or Retry starts that now.
+        if name == SEARXNG_COMPONENT {
+            return Ok(crate::searxng_setup::retry_now(&root));
+        }
         components_update_sync(&root, &name, now_secs())
     })
     .await

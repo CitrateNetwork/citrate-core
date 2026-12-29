@@ -42,8 +42,10 @@ vi.mock("../../bridge", () => ({
 vi.mock("../networkCompat", () => ({ useNetworkLabel: () => "Citrate test network" }));
 
 import { authResume, initialAuthResume, resumeTimedOut, RESUME_BOUND_MS, classifyRefreshFailure } from "./resume";
+import { CLEANUP_KEY, memberCleanup } from "./sensitiveData";
+import { HOME_STORAGE_KEY } from "../../surfaces/orchardHomeData";
 import { AuthGate } from "../AuthGate";
-import { resumeSession } from "../actions/l3/auth";
+import { applyAuthStatus, refreshAuth, resumeSession } from "../actions/l3/auth";
 import { store } from "../store";
 import { PERSIST_KEYS } from "../state";
 
@@ -71,6 +73,65 @@ const gate = async () => {
 const signInButton = () => Array.from(el.querySelectorAll("button")).find((b) => /continue in your browser/i.test(b.textContent ?? ""));
 
 describe("L3-WP02 persistent session: resume state", () => {
+  it("retries an owed local erase before resuming and offers another attempt without opening a session", async () => {
+    localStorage.setItem(CLEANUP_KEY, "1");
+    localStorage.setItem(HOME_STORAGE_KEY, "private contents");
+    const remove = Storage.prototype.removeItem;
+    const denied = vi.spyOn(Storage.prototype, "removeItem").mockImplementation(function (this: Storage, key) {
+      if (key === HOME_STORAGE_KEY) throw new Error("private diagnostic");
+      remove.call(this, key);
+    });
+    try {
+      await resumeSession(store);
+      expect(refreshMock).not.toHaveBeenCalled();
+      const text = await gate();
+      expect(text).toContain("Local cleanup is incomplete");
+      expect(text).not.toContain("private diagnostic");
+      expect(text).not.toContain("private contents");
+      expect(signInButton()).toBeUndefined();
+      expect(localStorage.getItem(CLEANUP_KEY)).toBe("1");
+      denied.mockRestore();
+      const retry = [...el.querySelectorAll("button")].find(b => b.textContent === "Retry local cleanup");
+      await act(async () => retry!.click());
+      expect(localStorage.getItem(HOME_STORAGE_KEY)).toBeNull();
+      expect(localStorage.getItem(CLEANUP_KEY)).toBeNull();
+      expect(signInButton()).toBeDefined();
+      expect(refreshMock).not.toHaveBeenCalled();
+    } finally {
+      denied.mockRestore();
+      localStorage.clear();
+      act(() => memberCleanup.set({ pending: false, recorded: false }));
+    }
+  });
+
+  it("does not admit a status refresh until the cleanup marker can be read", async () => {
+    store.setState({ signedIn: false });
+    localStorage.setItem(HOME_STORAGE_KEY, "retain on ordinary expiry");
+    const read = Storage.prototype.getItem;
+    const blocked = vi.spyOn(Storage.prototype, "getItem").mockImplementation(function (this: Storage, key) {
+      if (key === CLEANUP_KEY) throw new Error("storage unavailable");
+      return read.call(this, key);
+    });
+    try {
+      await refreshAuth(store);
+      applyAuthStatus(store, { signedIn: true, sub: "member", tier: null, role: null, org: null, kycStatus: null });
+      expect(store.state.signedIn).toBe(false);
+      await resumeSession(store);
+      expect(refreshMock).not.toHaveBeenCalled();
+      expect(await gate()).toContain("Local storage is unavailable");
+      expect(signInButton()).toBeUndefined();
+      blocked.mockRestore();
+      const retry = [...el.querySelectorAll("button")].find(b => b.textContent === "Check local storage again");
+      await act(async () => retry!.click());
+      expect(localStorage.getItem(HOME_STORAGE_KEY)).toBe("retain on ordinary expiry");
+      expect(signInButton()).toBeDefined();
+    } finally {
+      blocked.mockRestore();
+      localStorage.clear();
+      act(() => memberCleanup.set({ pending: false, recorded: false, unavailable: false }));
+    }
+  });
+
   it("auth_resume_state_starts_resuming_in_tauri", () => {
     expect(initialAuthResume("tauri")).toEqual({ authResume: "resuming", ended: null });
     // web-dev (sim) has no sealed session to resume and no gate.

@@ -117,6 +117,7 @@ pub enum CommsError {
     Spawn(String),
     /// The sidecar is already running (idempotent-start guard).
     AlreadyRunning,
+    Unavailable(&'static str),
     /// A loopback IPC failure (socket, bearer, framing) — no secret carried.
     Ipc(String),
     /// The OS keyring is unreachable / a stored comms key is corrupt — fail closed (never mint or
@@ -140,6 +141,7 @@ impl std::fmt::Display for CommsError {
             }
             CommsError::Spawn(m) => write!(f, "comms-member-daemon spawn error: {m}"),
             CommsError::AlreadyRunning => write!(f, "comms-member-daemon already running"),
+            CommsError::Unavailable(message) => f.write_str(message),
             CommsError::Ipc(m) => write!(f, "comms ipc error: {m}"),
             CommsError::Keyring(m) => write!(f, "comms keyring error: {m}"),
             CommsError::WalletNotReady(m) => write!(f, "comms identity needs your wallet: {m}"),
@@ -228,6 +230,21 @@ fn map_state(state: &SupervisorState) -> &'static str {
         SupervisorState::Running => "running",
         SupervisorState::Backoff { .. } => "restarting",
         SupervisorState::Failed => "failed",
+    }
+}
+
+// A supervisor owns its restart budget and bearer even between child processes.
+// Only a successful IPC handshake can establish readiness.
+fn reuse_supervisor(state: SupervisorState) -> Result<()> {
+    match state {
+        SupervisorState::Starting | SupervisorState::Running => Ok(()),
+        SupervisorState::Backoff { .. } => Err(CommsError::Unavailable(
+            "Groups is reconnecting. Try again shortly.",
+        )),
+        SupervisorState::Failed => Err(CommsError::Unavailable(
+            "Groups could not start. Check the service logs and your connection.",
+        )),
+        SupervisorState::Off => Err(CommsError::Unavailable("Groups is stopped.")),
     }
 }
 
@@ -382,9 +399,17 @@ impl CommsMemberManager {
     /// Start the sidecar IFF the identity is provisioned AND the binary exists. Mints a fresh session
     /// bearer, persists it 0600 (the daemon adopts it), spawns under the supervisor. Fails CLOSED.
     pub fn start(&self) -> Result<()> {
+        self.start_inner(false)
+    }
+
+    fn start_inner(&self, reuse: bool) -> Result<()> {
         let mut guard = self.sup.lock().unwrap_or_else(|e| e.into_inner());
-        if guard.is_some() {
-            return Err(CommsError::AlreadyRunning);
+        if let Some(supervisor) = guard.as_ref() {
+            return if reuse {
+                reuse_supervisor(supervisor.status().state)
+            } else {
+                Err(CommsError::AlreadyRunning)
+            };
         }
         if !self.is_configured() {
             return Err(CommsError::NotConfigured);
@@ -768,14 +793,14 @@ fn connect_with_retry(socket_path: &Path) -> Result<IpcStream> {
     loop {
         match crate::ipc_name::connect(&socket_path.to_string_lossy()) {
             Ok(stream) => return Ok(stream),
-            Err(e) => {
-                if Instant::now() >= deadline {
-                    return Err(CommsError::Ipc(format!(
-                        "connect {}: {e}",
-                        socket_path.display()
-                    )));
+            Err(_) => {
+                let remaining = deadline.saturating_duration_since(Instant::now());
+                if remaining.is_zero() {
+                    return Err(CommsError::Unavailable(
+                        "Groups is unavailable. Check the service status and try again.",
+                    ));
                 }
-                std::thread::sleep(delay);
+                std::thread::sleep(delay.min(remaining));
                 delay = (delay * 2).min(Duration::from_millis(400));
             }
         }
@@ -1212,9 +1237,7 @@ fn ensure_started<R: tauri::Runtime>(
 ) -> std::result::Result<&'static CommsMemberManager, String> {
     use tauri::Manager;
     if let Some(m) = MANAGER.get() {
-        if !m.is_running() {
-            m.start().map_err(|e| e.to_string())?;
-        }
+        m.start_inner(true).map_err(|e| e.to_string())?;
         return Ok(m);
     }
     // Serialize first-time init (double-checked): only ONE thread builds + starts + commits the
@@ -1222,9 +1245,7 @@ fn ensure_started<R: tauri::Runtime>(
     // file. Concurrent callers block here, then take the fast path below (MANAGER now set).
     let _init = MANAGER_INIT.lock().unwrap_or_else(|e| e.into_inner());
     if let Some(m) = MANAGER.get() {
-        if !m.is_running() {
-            m.start().map_err(|e| e.to_string())?;
-        }
+        m.start_inner(true).map_err(|e| e.to_string())?;
         return Ok(m);
     }
     let data_root = app

@@ -44,6 +44,7 @@ function defaults(): AgentProfile {
   return { name: DEFAULT_AGENT_NAME, avatar: { ...DEFAULT_AVATAR }, harness: "hermes" };
 }
 
+let profileEpoch = 0;
 const profileSlice = registerSlice({
   id: "l1.agentProfile",
   lane: "L1",
@@ -152,17 +153,20 @@ function toBase64(bytes: Uint8Array): string {
 export async function keepAgentAvatar(bytes: Uint8Array, save: (dataBase64: string) => Promise<string>): Promise<string | null> {
   const check = checkAvatarFile(bytes);
   if (!check.ok) return check.reason;
+  const session = profileEpoch;
   let name: string;
   try {
     name = await save(toBase64(bytes));
   } catch (e) {
     return e instanceof Error ? e.message : String(e);
   }
+  if (session !== profileEpoch) return "The profile changed while the picture was being saved.";
   if (typeof name !== "string" || !SHA256_HEX.test(name)) return "the picture was not kept on this device";
   return setAgentAvatar({ kind: "file", sha256: name });
 }
 
-/** Tests: put the profile back to the default, or to a raw saved value. */
+/** Invalidate outstanding avatar choices before clearing the in-memory profile. */
 export function resetAgentProfile(raw?: AgentProfile): void {
+  profileEpoch++;
   profileSlice.set(raw ?? defaults());
 }

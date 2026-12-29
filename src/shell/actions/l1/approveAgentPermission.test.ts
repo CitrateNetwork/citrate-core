@@ -137,9 +137,16 @@ describe("Allow for this session on the ACP card (0.6.4)", () => {
     expect(calls).toEqual([]);
   });
 
-  it("commands_deletes_the_network_unknown_tools_and_signing_never_offer_it", async () => {
+  // 0.6.4 (owner A1; ADR-2026-12-19-agent-runs-ordinary-commands): renamed from
+  // "commands_deletes_the_network_unknown_tools_and_signing_never_offer_it"; a command card offers it.
+  it("a_command_card_offers_it", async () => {
+    const { store: s, specs } = store("approved", false);
+    await approveAgentPermission(s, { ...ask, toolKind: "execute", title: "cargo test" }, undefined, io().sessionIo);
+    expect(specs[0].sessionAllow?.covers).toBe(SESSION_ALLOW_COVERS);
+  });
+
+  it("deletes_the_network_unknown_tools_and_signing_never_offer_it", async () => {
     for (const a of [
-      { ...ask, toolKind: "execute" },
       { ...ask, toolKind: "delete" },
       { ...ask, toolKind: "fetch" },
       { ...ask, toolKind: "other" },

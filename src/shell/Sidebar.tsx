@@ -1,3 +1,8 @@
+import { flag } from "./flags";
+import { OrchardGroupSlot } from "../components/OrchardGroupMenu";
+import { OrchardPicture } from "../components/OrchardPicture";
+import { pictureKey } from "./orchardPreferences";
+import mark from "../assets/brand/citrate_mark_black.svg";
 import marqueeWhite from "../assets/brand/citrate_marquee_white.svg";
 import { Store } from "./store";
 import { AppState, nodeLabel } from "./state";
@@ -20,6 +25,15 @@ export const ROUTES: string[] = ROUTABLE;
 
 /** The sidebar place a route highlights (an old id lights up the place that now holds it). */
 export const navParent = (route: string): string => locate(route).place;
+
+const orchardPlaces = [...NAV_PLACES].sort((a, b) => Number(b.id === "groups") - Number(a.id === "groups"));
+
+const shortcuts = [
+  { route: "groups/grove", label: "The Grove", icon: "M12 21V10M12 14C5 14 3 10 3 5c6 0 9 3 9 9M12 11c0-6 3-9 9-9 0 6-3 9-9 9" },
+  { route: "groups/train", label: "Train together", icon: "M12 4v7M5 16v-5h14v5M2 16h6v5H2zM16 16h6v5h-6zM9 2h6v5H9z" },
+  { route: "node/machines", label: "Machines", icon: "M3 4h18v12H3zM8 20h8M12 16v4M8 12h1M12 12h1" },
+  { route: "settings/connections", label: "Connections", icon: "M10 14a5 5 0 0 0 7 0l3-3a5 5 0 0 0-7-7l-2 2M14 10a5 5 0 0 0-7 0l-3 3a5 5 0 0 0 7 7l2-2" },
+];
 
 const nodeColors: Record<string, string> = {
   off: "var(--tx-3)",
@@ -47,6 +61,11 @@ export function ChevronGlyph({ dir }: { dir: "left" | "right" }) {
 
 export function Sidebar({ store, s }: { store: Store; s: AppState }) {
   const P = store.identity();
+  const orchard = flag("ORCHARD_UI");
+  const atDashboard = orchard && s.route === "node/dashboard";
+  const atHome = orchard && s.route === "settings/home";
+  const shortcut = orchard ? shortcuts.find(item => item.route === locate(s.route).tab) : undefined;
+  const portrait = pictureKey(s.signedIn ? s.authSub : null, ["account"]);
   const collapsed = s.sidebarCollapsed;
   const toggleTip = (collapsed ? "Expand the sidebar" : "Collapse the sidebar") + " (" + shortcutLabel("sidebar") + ")";
   // The Agent item carries a live count of approvals awaiting the human, so a pending
@@ -68,8 +87,9 @@ export function Sidebar({ store, s }: { store: Store; s: AppState }) {
       style={{ background: "var(--deep-evergreen)", color: "#cde7d6", display: "flex", flexDirection: "column", padding: collapsed ? "18px 8px 12px" : "18px 12px 12px", minHeight: 0, minWidth: 0, overflow: "hidden" }}
     >
       <div style={{ display: "flex", alignItems: "center", gap: 10, padding: collapsed ? "2px 0 20px" : "2px 8px 20px", flexDirection: collapsed ? "column" : "row" }}>
-        {!collapsed && <img src={marqueeWhite} alt="Citrate" style={{ height: 24 }} />}
-        {!collapsed && (
+        {orchard && <span className="orchard-logo"><img src={mark} alt={collapsed ? "Citrate Core" : ""} width={26} />{!collapsed && <span>Citrate <b>Core</b></span>}</span>}
+        {!orchard && !collapsed && <img src={marqueeWhite} alt="Citrate" style={{ height: 24 }} />}
+        {!orchard && !collapsed && (
           <span className="mono" style={{ marginLeft: "auto", fontSize: 9, letterSpacing: ".1em", color: "rgba(205,231,214,.45)" }}>
             CORE
           </span>
@@ -89,13 +109,27 @@ export function Sidebar({ store, s }: { store: Store; s: AppState }) {
         </button>
       </div>
       <nav id="app-sidebar-nav" aria-label="Places" style={{ flex: 1, minHeight: 0, overflow: "auto", display: "flex", flexDirection: "column", gap: 10 }}>
-        {[NAV_PLACES, PLACES.filter((p) => p.id === "settings")].map((group, gi) => (
+        {orchard && <a className="orchard-home-link" aria-current={atDashboard ? "page" : undefined} href="#/node/dashboard"
+          title="Dashboard" aria-label="Dashboard" onClick={(e) => { e.preventDefault(); store.go("node/dashboard"); }}>
+          <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.7" strokeLinejoin="round" aria-hidden="true">
+            <path d="M3 3h7v10H3zM14 3h7v6h-7zM3 17h7v4H3zM14 13h7v8h-7z" />
+          </svg>
+          {!collapsed && <span>Dashboard</span>}
+        </a>}
+        {orchard && <a className="orchard-home-link" aria-current={atHome ? "page" : undefined} href="#/settings/home"
+          title="My home" aria-label="My home" onClick={(e) => { e.preventDefault(); store.go("settings/home"); }}>
+          <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.6" strokeLinejoin="round" aria-hidden="true">
+            <path d="m3 10 9-7 9 7v10H3zM9.5 20v-6h5v6" />
+          </svg>
+          {!collapsed && <span>My home</span>}
+        </a>}
+        {[orchard ? orchardPlaces : NAV_PLACES, PLACES.filter((p) => p.id === "settings")].map((group, gi) => (
           <ul key={gi} style={{ listStyle: "none", padding: 0, margin: gi ? "auto 0 0" : 0, display: "flex", flexDirection: "column", gap: 2 }}>
             {group.map((place) => {
               const id = place.id;
               const [iconA, iconB] = place.icon;
               const href = place.tabs[0].route;
-              const active = here === id;
+              const active = !atHome && !atDashboard && !shortcut && here === id;
               // Group alerts surface as a dot on Groups; approvals awaiting the human badge Agent.
               const dot = id === "groups" && s.stage === "done";
               const badge = id === "agent" && agentPending > 0 ? agentPending : 0;
@@ -141,15 +175,28 @@ export function Sidebar({ store, s }: { store: Store; s: AppState }) {
                     )}
                     {!collapsed && dot && badge === 0 && <span style={{ width: 6, height: 6, borderRadius: 999, background: "var(--citrate-yellow)" }}></span>}
                   </a>
+                  {orchard && id === "groups" && <OrchardGroupSlot collapsed={collapsed} />}
                 </li>
               );
             })}
+            {orchard && gi === 0 && <li className="orchard-shortcuts">
+              {shortcuts.map(item => <a key={item.route} href={"#/" + item.route} title={item.label}
+                aria-label={item.label} aria-current={shortcut === item ? "page" : undefined}
+                onClick={e => { e.preventDefault(); store.go(item.route); }}>
+                <svg aria-hidden="true" viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" strokeWidth="1.6" strokeLinejoin="round" strokeLinecap="round">
+                  <path d={item.icon} />
+                </svg>
+                {!collapsed && <span>{item.label}</span>}
+              </a>)}
+            </li>}
           </ul>
         ))}
       </nav>
+      {orchard && !collapsed && <div className="orchard-vista" aria-hidden="true" />}
       <div style={{ borderTop: "1px solid rgba(205,231,214,.12)", padding: collapsed ? "12px 0 4px" : "12px 8px 4px", display: "flex", flexDirection: "column", gap: 10, alignItems: collapsed ? "center" : undefined }}>
         <div style={{ display: "flex", alignItems: "center", gap: 8 }} title={collapsed ? sideNodeText : undefined}>
           <span style={{ width: 7, height: 7, borderRadius: 999, background: sideDotColor, animation: sideDotAnim, flexShrink: 0 }}></span>
+          {orchard && collapsed && <span className="sr-only">{sideNodeText}</span>}
           {!collapsed && <span className="mono tabular" title={s.node === "syncing" ? SYNC_SOURCE : undefined} style={{ fontSize: 10.5, letterSpacing: ".06em", color: "rgba(205,231,214,.75)" }}>
             {sideNodeText}
           </span>}
@@ -162,9 +209,9 @@ export function Sidebar({ store, s }: { store: Store; s: AppState }) {
             // offline fallback. Non-members keep initials.
             <OnChainSbtEmblem sub={P.sub} seed={s.walletAddr} size={28} title="Your membership identity emblem" />
           ) : (
-            <span style={{ width: 28, height: 28, borderRadius: 999, background: "var(--citrate-green)", color: "var(--on-accent)", display: "inline-flex", alignItems: "center", justifyContent: "center", fontWeight: 600, fontSize: 11, flexShrink: 0 }}>
+            <OrchardPicture scope={portrait} size={28}><span style={{ width: 28, height: 28, borderRadius: 999, background: "var(--citrate-green)", color: "var(--on-accent)", display: "inline-flex", alignItems: "center", justifyContent: "center", fontWeight: 600, fontSize: 11, flexShrink: 0 }}>
               {P.initials}
-            </span>
+            </span></OrchardPicture>
           )}
           {!collapsed && <span style={{ flex: 1, minWidth: 0 }}>
             <span style={{ display: "block", fontSize: 12.5, fontWeight: 500, color: "#f4f1ea", whiteSpace: "nowrap", overflow: "hidden", textOverflow: "ellipsis" }}>{P.name}</span>
@@ -178,7 +225,7 @@ export function Sidebar({ store, s }: { store: Store; s: AppState }) {
           </span>}
         </div>
         {/* L3-WP02: logout one click away in the app (moves into the account menu with L3-WP11). */}
-        <LogoutButton store={store} s={s} placement="app" compact={collapsed} onDark />
+        <LogoutButton store={store} s={s} placement="app" compact={collapsed} onDark={!orchard} />
       </div>
     </aside>
   );

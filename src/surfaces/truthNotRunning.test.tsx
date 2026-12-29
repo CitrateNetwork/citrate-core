@@ -1,10 +1,8 @@
 // C1-V (UI truth contract v1, citrate-chain docs/ui-truth/UI_TRUTH_CONTRACT.md) — the
-// "not running" items. On 40204 today finality is not running (the finalized tag returns
-// genesis), pin bonds are dormant, and PatronageLedger / FederatedRoundLedger are not
-// deployed. The app must not draw any of them as working (rule 3), must not show a seeded
-// or stale value as live (rule 2), and must show "—" plus a reason when it has no reading.
+// No checkpoint readings in these vitals. Keep the distinction between checkpoint voting
+// and enforcement, avoid seeded or stale values and show "—" plus a reason for missing data.
 //
-//   V1  finality described as running (Dashboard tile tip, first-run setup cards, demo agent)
+//   V1  unsupported finality claims (Dashboard, Node, setup cards, demo agent)
 //   V2  heartbeat "last ack 4s ago" stuck at its seed value, sold as slashing protection
 //   V3  pin projections (bonded x 0.0075 "per month") and "challenges passed" (pins x 9 + 4)
 //   V10 seeded height 131,204 and persisted node state shown before the first poll
@@ -32,11 +30,11 @@ vi.mock("../components/AgentChat", () => ({ AgentChat: () => null }));
 vi.mock("../widgets/WidgetsPanel", () => ({ WidgetsPanel: () => null }));
 vi.mock("../daemons/DaemonsPanel", () => ({ DaemonsPanel: () => null }));
 
-import { Dashboard } from "./Dashboard";
+import { NetworkDashboard } from "./Dashboard";
 import { renderRewards, renderStatus } from "./node/nodePage.fixture";
 import { groupRoundsLive, missingRoundLedgers, ROUND_SETTLEMENT_WIRED } from "../fl/roundLedgers";
 import { GroupRoundsCard } from "../fl/GroupRoundsCard";
-import { NODE_LOG_TEMPLATES } from "../data/seed";
+import { GRAPH, NODE_LOG_TEMPLATES } from "../data/seed";
 import { listSetupCards } from "../setup/registry";
 import { cardCopy } from "../setup/copy";
 import "../setup/cards";
@@ -60,12 +58,28 @@ afterEach(() => {
   vi.useRealTimers();
 });
 
-describe("V1 — finality is not drawn as running", () => {
-  it("the Dashboard finality tile says it is not running, with no checkpoint cadence", () => {
-    const html = renderToStaticMarkup(<Dashboard store={stub} s={running()} />);
+describe("V1 — finality and block production are separate", () => {
+  it("the Dashboard distinguishes a missing reading from a finalized height of zero", () => {
+    const html = renderToStaticMarkup(<NetworkDashboard store={stub} s={running()} />);
     expect(html).not.toContain("BFT checkpoint every");
     expect(html).not.toContain("checkpoint age");
-    expect(html).toContain("not running yet");
+    expect(html).toContain("checkpoint voting with enforcement off");
+    expect(html).toContain("A finalized height of 0 refers to the genesis block");
+    expect(html).toMatch(/>Finality<\/span>\s*<span[^>]*>—<\/span>\s*<span[^>]*>no live reading<\/span>/);
+    expect(html).not.toContain("not running yet");
+  });
+
+  it("Node status keeps a production hold separate from checkpoint finality", () => {
+    const hold = "Block production is off: this node has 1 peer(s), it needs at least 2.";
+    const html = renderStatus(stub, running({ peers: 1, miningHold: hold }));
+    expect(html).toContain(hold);
+    expect(html).toContain("Confirmations measure block depth");
+    expect(html).toContain("Sync and block production do not wait for finality");
+    expect(html).not.toMatch(/finality is not running/i);
+  });
+
+  it("the demo chain facts do not invent a network status", () => {
+    expect(GRAPH.nodes.find((n) => n.id === "c1")?.detail).toContain("Sync and block production do not wait for finality");
   });
 
   it("the first-run setup cards do not describe finality or earnings as live", () => {
@@ -88,7 +102,7 @@ describe("V1 — finality is not drawn as running", () => {
     expect(Object.keys(store.snapshot())).not.toContain("finalityAge");
   });
 
-  it("the built-in agent's network reply says finality is not running, never that a checkpoint settled", async () => {
+  it("the built-in agent explains genesis without claiming a live checkpoint reading", async () => {
     vi.useFakeTimers();
     const ctx: AgentContext = { height: 499_058, peers: 3, nodeState: "synced", staked: 0, liquid: 0, claimable: 0, earningsToday: 0, walletAddr: "0xabc", tier: "pilot" };
     let text = "";
@@ -99,7 +113,9 @@ describe("V1 — finality is not drawn as running", () => {
     await vi.runAllTimersAsync();
     await done;
     expect(text).not.toMatch(/BFT|checkpoint settled|checkpoints land/i);
-    expect(text.toLowerCase()).toContain("finality is not running");
+    expect(text).not.toMatch(/finality is not running/i);
+    expect(text).toContain("A finalized height of 0 refers to the genesis block");
+    expect(text).toContain("Sync and block production do not wait for finality");
     expect(text).toContain("499,058");
   });
 });
@@ -145,7 +161,7 @@ describe("V10 — no seeded height or persisted node state before the first poll
   });
 
   it("the Dashboard shows '—' for the local node height until the node reports one", () => {
-    const html = renderToStaticMarkup(<Dashboard store={stub} s={running({ height: 0 })} />);
+    const html = renderToStaticMarkup(<NetworkDashboard store={stub} s={running({ height: 0 })} />);
     expect(html).not.toMatch(/>131,2\d\d</);
     expect(html).toContain("not read yet");
   });

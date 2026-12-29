@@ -7,8 +7,12 @@
 //! bundled node's chain rev. This crate adds only what the app needs around it:
 //!
 //! - [`seed`]: the member seed type (wiped on drop, no `Clone`, no serde, redacted `Debug`).
+//! - [`path`]: the member's path as identity serves it (a hint), checked locally with the circuit's
+//!   node hash and against the registry's current root and the commitment's standing (PROVE-066).
+//!   This is the path the app proves with.
 //! - [`registry`]: the attestor's member tree rebuilt from registry events and checked against the
-//!   registry's hash chains and root before a path is used.
+//!   registry's hash chains and root. The app no longer calls it (PROVE-066 replaced the event
+//!   scan with [`path`]); it stays as the library's tested reference for the registry's log format.
 //! - [`mint`]: one prove call on a 4-thread pool, the mint calldata, the 0x0131 input.
 //!
 //! Secret-handling boundary (same discipline as #1534, adapted): the seed and the secret limbs are
@@ -21,6 +25,7 @@
 #![cfg_attr(not(test), deny(clippy::unwrap_used))]
 
 pub mod mint;
+pub mod path;
 pub mod registry;
 pub mod seed;
 

@@ -21,8 +21,8 @@ export interface StarkIdentity {
 }
 
 const LABELS: Record<StarkStage, string> = {
-  "reading-chain": "Reading the attestor's member tree and the mint contract",
-  "tree-checked": "Member tree checked against the registry",
+  "reading-chain": "Checking your membership path with the network",
+  "tree-checked": "Membership confirmed on the network",
   proving: "Making the membership proof on this device",
   "self-checked": "Proof checked with the network's verifier rules",
   "awaiting-approval": "Waiting for your approval in the Signature Ceremony",

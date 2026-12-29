@@ -8,6 +8,7 @@
 // the round result file, not FederatedRoundLedger itself. Adapter download from LoRAFactory is not
 // built: the gate takes a local file.
 // =====================================================================
+import { OrchardRail } from "../components/OrchardRail";
 import { useEffect, useState } from "react";
 import { bridge } from "../bridge";
 import { BRIDGE_MODE } from "../bridge/mode";
@@ -221,7 +222,7 @@ export function AdaptersView({ fl, toast, go, pick = pickFile, media = bridge.me
 
   return (
     <div className="fl-cols" data-testid="adapters" style={{ alignItems: "stretch" }}>
-      <aside aria-label="Adapter and checks" style={{ flex: "0 0 300px", borderRight: "1px solid var(--line-1)", padding: 16, display: "flex", flexDirection: "column", gap: 12, minWidth: 0 }}>
+      <OrchardRail as="aside" label="Adapter and checks" edge="left" aria-label="Adapter and checks" style={{ flex: "0 0 300px", borderRight: "1px solid var(--line-1)", padding: 16, display: "flex", flexDirection: "column", gap: 12, minWidth: 0 }}>
         <Eyebrow>Adapter</Eyebrow>
         <div role="radiogroup" aria-label="Source" style={{ display: "flex", gap: 4 }}>
           {(
@@ -261,7 +262,7 @@ export function AdaptersView({ fl, toast, go, pick = pickFile, media = bridge.me
         </ol>
         <Note>Wording says "the round result says" because core checks the round result file, not FederatedRoundLedger.</Note>
         <Note>Adapter download from LoRAFactory is not built: the gate takes a local file.</Note>
-      </aside>
+      </OrchardRail>
 
       <section className="fl-main" aria-labelledby="gate-h">
         <div style={{ display: "flex", gap: 10, alignItems: "center", flexWrap: "wrap" }}>
@@ -354,7 +355,7 @@ export function AdaptersView({ fl, toast, go, pick = pickFile, media = bridge.me
         )}
       </section>
 
-      <aside className="fl-rail" aria-label="Apply">
+      <OrchardRail as="aside" label="Apply" edge="right" className="fl-rail" aria-label="Apply">
         <Eyebrow>On your model</Eyebrow>
         <ApplyCard ov={ov} />
         {applyErr && (
@@ -379,7 +380,7 @@ export function AdaptersView({ fl, toast, go, pick = pickFile, media = bridge.me
         <button type="button" className="btn btn-sm btn-ghost" style={{ alignSelf: "flex-start" }} onClick={() => go("groups/rounds/live")}>
           Back to the live round
         </button>
-      </aside>
+      </OrchardRail>
     </div>
   );
 }

@@ -128,7 +128,7 @@
       "entrypoints": [
         "python/bin/python3"
       ],
-      "note": "Runtime for slither. The distribution also contains third-party libraries under their own licences; the build tooling is MPL-2.0.",
+      "note": "Runtime for slither and for the on-device SearXNG install (0.6.4). The distribution also contains third-party libraries under their own licences; the build tooling is MPL-2.0.",
       "artifacts": {
         "macos-arm64": {
           "url": "https://github.com/astral-sh/python-build-standalone/releases/download/20260929/cpython-3.12.14%2B20260929-aarch64-apple-darwin-install_only_stripped.tar.gz",
@@ -149,26 +149,26 @@
         "linux-x64": {
           "url": "https://github.com/astral-sh/python-build-standalone/releases/download/20260929/cpython-3.12.14%2B20260929-x86_64-unknown-linux-gnu-install_only_stripped.tar.gz",
           "format": "tar.gz",
-          "status": "to_be_measured",
-          "sha256": null,
-          "size": null,
-          "upstream_checksums": "https://github.com/astral-sh/python-build-standalone/releases/tag/20260929"
+          "status": "measured",
+          "sha256": "ef605200f8174e87ecfc308e52a88127543f85dd5c940dc5e92cab244b98a003",
+          "size": 34277962,
+          "note": "Measured 2026-12-19 (SEARCH-064) on citrate-core-linux-build-2: matches the digest in the release SHA256SUMS file at https://github.com/astral-sh/python-build-standalone/releases/download/20260929/SHA256SUMS."
         },
         "linux-arm64": {
           "url": "https://github.com/astral-sh/python-build-standalone/releases/download/20260929/cpython-3.12.14%2B20260929-aarch64-unknown-linux-gnu-install_only_stripped.tar.gz",
           "format": "tar.gz",
-          "status": "to_be_measured",
-          "sha256": null,
-          "size": null,
-          "upstream_checksums": "https://github.com/astral-sh/python-build-standalone/releases/tag/20260929"
+          "status": "measured",
+          "sha256": "706111f834ae1557314f48b7293ddc72cc96e952aa75c5d31f56c2b7ddeac3d3",
+          "size": 29203166,
+          "note": "Measured 2026-12-19 (SEARCH-064) on citrate-core-linux-build-2: matches the digest in the release SHA256SUMS file at https://github.com/astral-sh/python-build-standalone/releases/download/20260929/SHA256SUMS."
         },
         "windows-x64": {
           "url": "https://github.com/astral-sh/python-build-standalone/releases/download/20260929/cpython-3.12.14%2B20260929-x86_64-pc-windows-msvc-install_only_stripped.tar.gz",
           "format": "tar.gz",
-          "status": "to_be_measured",
-          "sha256": null,
-          "size": null,
-          "upstream_checksums": "https://github.com/astral-sh/python-build-standalone/releases/tag/20260929"
+          "status": "measured",
+          "sha256": "f38e68f4d612ade6dd50c894fc80b14c0be0c3b5201145d6fff5f20b9323204d",
+          "size": 21992568,
+          "note": "Measured 2026-12-19 (SEARCH-064) on citrate-core-linux-build-2: matches the digest in the release SHA256SUMS file at https://github.com/astral-sh/python-build-standalone/releases/download/20260929/SHA256SUMS."
         }
       }
     },
@@ -486,7 +486,7 @@
       "entrypoints": [
         "bin/searxng-run"
       ],
-      "note": "HUP-S5.2: the local metasearch engine behind web_search. It ships as Python source plus wheels, not a binary: the release step packs a hash-locked environment (status to_be_built), like slither. AGPL-3.0-or-later obligations for g3-licence: Hermes runs SearXNG unmodified, bound to 127.0.0.1 for this machine only, so no network users are served; a distributed bundle must still carry the AGPL text and offer the corresponding source (the pinned upstream archive below), and any modification would have to be published under the AGPL. The licence page itself is lane L-sizelicence's (g3-licence); it should list this entry. On 2026-10-04 this commit was installed in a venv on macOS arm64 and web_search and read_url ran live through the sidecar with it (HUP-S5.2 evidence).",
+      "note": "HUP-S5.2 / 0.6.4 SEARCH-064: the local metasearch engine behind web_search. It ships as Python source plus wheels, not a binary, and Citrate never builds or hosts it: Citrate Core assembles it on the member's computer (status assembled_on_device, components/src/searxng_local.rs) from the pinned python runtime above, the upstream source archive below and the wheels in the build_from lock, each fetched from its upstream host by exact URL and checked against its SHA-256 before use. AGPL-3.0-or-later obligations (docs/LICENCE_REVIEW.md 9.3 f, 9.5): Hermes runs SearXNG unmodified, bound to 127.0.0.1 for this machine only, so no network users are served; the installed tree carries the AGPL text and LICENSES/SOURCE.txt, and the source offer names the pinned commit.",
       "upstream": {
         "url": "https://api.github.com/repos/searxng/searxng/tarball/d48c4b555421e824342c51d68482dd0898e54d0f",
         "sha256": "681cb893d7f413a818e3e7f22976f243ae965198e20bac604d6ef97059fe975e",
@@ -496,11 +496,11 @@
         "macos-arm64": {
           "url": null,
           "format": "tar.gz",
-          "status": "to_be_built",
+          "status": "assembled_on_device",
           "sha256": null,
           "size": null,
-          "build_from": "components/locks/searxng-2026.10.4-macos-arm64-cp312.txt",
-          "note": "30 runtime wheels (25.9 MB) and 3 build-only wheels, hashed on 2026-10-04; a fresh venv built from them with --require-hashes ran searxng-run and answered /healthz. scripts/pack-searxng.sh builds the artifact from this lock (the pinned Python runtime, the wheels and the unmodified source, bin/searxng-run, LICENSES/); on 2026-10-04 it gave a deterministic 53,546,294-byte tar.gz that the updater unpacks and that the Hermes supervisor started on 127.0.0.1. It stays to_be_built until the release step hosts it (pack-searxng.sh --url ... --apply)."
+          "build_from": "components/locks/searxng-2026.10.4-macos-arm64-cp312.json",
+          "note": "33 wheels (26,835,568 bytes) from files.pythonhosted.org, locked 2026-12-19 by scripts/searxng-wheel-lock.py against PyPI's published digests (same versions as the set proven on macOS arm64 on 2026-10-04)."
         },
         "macos-x64": {
           "url": null,
@@ -508,31 +508,34 @@
           "status": "to_be_built",
           "sha256": null,
           "size": null,
-          "note": "Lock to be resolved on this platform (native wheels differ)."
+          "note": "Not a Citrate Core release target; no wheel lock."
         },
         "linux-x64": {
           "url": null,
           "format": "tar.gz",
-          "status": "to_be_built",
+          "status": "assembled_on_device",
           "sha256": null,
           "size": null,
-          "note": "Lock to be resolved on this platform (native wheels differ)."
+          "build_from": "components/locks/searxng-2026.10.4-linux-x64-cp312.json",
+          "note": "33 wheels (34,758,277 bytes) from files.pythonhosted.org, locked 2026-12-19 by scripts/searxng-wheel-lock.py against PyPI's published digests (same versions as the set proven on macOS arm64 on 2026-10-04)."
         },
         "linux-arm64": {
           "url": null,
           "format": "tar.gz",
-          "status": "to_be_built",
+          "status": "assembled_on_device",
           "sha256": null,
           "size": null,
-          "note": "Lock to be resolved on this platform (native wheels differ)."
+          "build_from": "components/locks/searxng-2026.10.4-linux-arm64-cp312.json",
+          "note": "33 wheels (33,905,483 bytes) from files.pythonhosted.org, locked 2026-12-19 by scripts/searxng-wheel-lock.py against PyPI's published digests (same versions as the set proven on macOS arm64 on 2026-10-04)."
         },
         "windows-x64": {
           "url": null,
           "format": "tar.gz",
-          "status": "to_be_built",
+          "status": "assembled_on_device",
           "sha256": null,
           "size": null,
-          "note": "SearXNG does not support Windows as a server platform upstream; a Windows build is a release-pipeline decision."
+          "build_from": "components/locks/searxng-2026.10.4-windows-x64-cp312.json",
+          "note": "34 wheels (21,442,711 bytes) from files.pythonhosted.org, locked 2026-12-19 by scripts/searxng-wheel-lock.py against PyPI's published digests (same versions as the set proven on macOS arm64 on 2026-10-04)."
         }
       }
     }

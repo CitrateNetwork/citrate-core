@@ -92,6 +92,8 @@ export interface AcpSessionOpened {
   workPath: string;
   branch: string | null;
   workReason: string | null;
+  /** 0.6.4: core's one plain line on how the agent was started, when it differs from the level. */
+  notice?: string | null;
 }
 
 /** One ACP session event (Rust `citrate_acp_host::events::AgentEvent`): `kind` is message_chunk,

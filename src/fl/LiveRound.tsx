@@ -12,6 +12,7 @@
 // deployed but no per-lease read model in this build, it says there is no round to show. The view
 // below takes a LiveRound and is tested with fixtures only.
 // =====================================================================
+import { OrchardRail } from "../components/OrchardRail";
 import { useState, type ReactNode } from "react";
 import { BelnapCounts, type Belnap } from "./BelnapCounts";
 import { ChallengeClock, clockSentence, type ChallengeClockProps } from "./ChallengeClock";
@@ -196,7 +197,7 @@ export function LiveRoundView({ r, go }: { r: LiveRound; go: (route: string) => 
           <ContributionTimeline steps={r.contribution} />
         </Card>
       </section>
-      <aside className="fl-rail" aria-label="Round facts">
+      <OrchardRail as="aside" label="Round facts" edge="right" className="fl-rail" aria-label="Round facts">
         <Card>
           <Eyebrow>What happens next</Eyebrow>
           <span style={{ fontSize: 12.5, lineHeight: 1.5 }}>{silent ? "Your update stays on this device. Nothing is lost if the coordinator returns." : NEXT[r.state]}</span>
@@ -242,7 +243,7 @@ export function LiveRoundView({ r, go }: { r: LiveRound; go: (route: string) => 
             ]}
           />
         )}
-      </aside>
+      </OrchardRail>
     </div>
   );
 }

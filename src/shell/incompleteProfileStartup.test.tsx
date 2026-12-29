@@ -9,6 +9,9 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
 import { renderToStaticMarkup } from "react-dom/server";
 
+/** A cold import of the App graph (see the last test). */
+const COLD_IMPORT_MS = 15_000;
+
 vi.mock("../../src-tauri/network/profiles.json", async (importOriginal) => {
   const real = (await importOriginal()) as { default: { active: string; profiles: Record<string, unknown> } };
   const unset = (await import("../network/fixtures/genesis-2026-12.unset.json")).default;
@@ -79,8 +82,10 @@ describe("app startup with a network profile that is not ready (K6 P1, P3)", () 
     expect(fetchSpy).not.toHaveBeenCalled();
   });
 
+  // A cold import of the whole App graph: about 3 s alone, past the 5 s default on a loaded runner
+  // (it timed out on main ed4fba24 too). A throw still fails at once; only slowness is allowed.
   it("the App module imports (the path that threw before the gate could render)", async () => {
     const mod = await import("../App");
     expect(typeof mod.default).toBe("function");
-  });
+  }, COLD_IMPORT_MS);
 });

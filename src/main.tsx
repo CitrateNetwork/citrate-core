@@ -32,8 +32,16 @@ if (popout) {
     }),
   );
 } else {
-  void Promise.all([import("./App"), import("./shell/store"), import("./popout/appHost"), import("./daemons/appRunner")]).then(
-    ([{ default: App }, { store }, { startPopoutHost }, { startDaemonRunner }]) => {
+  void Promise.all([
+    import("./App"),
+    import("./shell/store"),
+    import("./popout/appHost"),
+    import("./daemons/appRunner"),
+    import("./onboarding/laneHooks"),
+  ]).then(
+    ([{ default: App }, { store }, { startPopoutHost }, { startDaemonRunner }, { registerLaneHooks }]) => {
+      // CORE-ONBOARD-064: the onboarding card's step hooks from the other lanes (member token).
+      registerLaneHooks();
       // DEV-only test seam: expose the app store so the docs screenshot harness
       // (screenshots/) can drive onboarding stages and shell routes deterministically
       // while the app runs in sim mode (`vite dev`, no Tauri, no node). `import.meta.env.DEV`

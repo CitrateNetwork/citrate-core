@@ -9,6 +9,7 @@
 // role comes from the group's roster. The rate hint says there are no comparable rounds (n = 0)
 // rather than inventing a number.
 // =====================================================================
+import { OrchardRail } from "../components/OrchardRail";
 import { useState } from "react";
 import { CeremonySheet, outcomeWords, type TxOutcome } from "./CeremonySheet";
 import type { Group } from "../bridge/domains";
@@ -97,7 +98,7 @@ export function OpenRoundView(p: OpenRoundViewProps) {
 
   return (
     <div className="fl-cols" data-testid="open-round" data-live={live}>
-      <nav aria-label="Steps" style={{ flex: "0 0 230px", borderRight: "1px solid var(--line-1)", padding: "14px 10px", display: "flex", flexDirection: "column", gap: 4 }}>
+      <OrchardRail as="nav" label="Steps" edge="left" aria-label="Steps" style={{ flex: "0 0 230px", borderRight: "1px solid var(--line-1)", padding: "14px 10px", display: "flex", flexDirection: "column", gap: 4 }}>
         <span className="eyebrow" style={{ padding: "0 6px 6px" }}>
           Open a round{group ? ` · ${group.name}` : ""}
         </span>
@@ -109,7 +110,7 @@ export function OpenRoundView(p: OpenRoundViewProps) {
           </button>
         ))}
         <Note style={{ marginTop: 10 }}>Opening a round is HIC-1: you sign the escrow. The budget leaves your wallet into WorkMarket escrow.</Note>
-      </nav>
+      </OrchardRail>
       <section className="fl-main" aria-labelledby="open-h">
         {(d.source === "hermes" || d.draftedBy === "hermes") && (
           <div className="fl-card" style={{ padding: "8px 12px", display: "flex", gap: 10, alignItems: "center", fontSize: 12.5 }}>

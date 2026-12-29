@@ -90,14 +90,14 @@ export function activityOf(groupId: string, fresh: GroupMessage[], history: Grou
   const mine = (m: GroupMessage) => m.sender.toLowerCase() === self || m.sender === "you";
   const myRefs = new Set<string>();
   for (const m of [...history, ...fresh]) {
-    if (mine(m)) {
+    if (m.groupId === groupId && mine(m)) {
       myRefs.add(messageRef(groupId, m.sender, m.body));
       myRefs.add(legacyMessageRef(m.sender, m.body));
     }
   }
   const out: GroupActivity[] = [];
   for (const m of fresh) {
-    if (mine(m) || !inThread(m)) continue;
+    if (m.groupId !== groupId || mine(m) || !inThread(m)) continue;
     const ref = messageRef(groupId, m.sender, m.body);
     const reply = decodeReply(m.body);
     const text = reply ? reply.text : m.body;

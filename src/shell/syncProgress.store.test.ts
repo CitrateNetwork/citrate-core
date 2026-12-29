@@ -134,16 +134,78 @@ describe("refreshNode folds sync progress", () => {
     expect(store.state.node).toBe("stalled");
   });
 
+  it.each(["restart", "no peers", "unread peers", "no local height", "rollback", "long gap", "read failure"])(
+    "does not carry a frozen tip through %s into a new sync",
+    async (event) => {
+      wire(async () => 300_000);
+      await tick(0, "stopped");
+      const baseline = 100_000;
+      Object.assign(store, { nodeStallLastHeight: -1, nodeStallSince: 0, nodeStallCycles: 2 });
+      await tick(baseline);
+      await tick(baseline);
+      for (let i = 0; i < 28; i++) await tick(baseline);
+      expect(store.state.node).toBe("syncing");
+      if (event === "restart") await tick(0, "starting");
+      else if (event === "long gap") now += 90_000;
+      else if (event === "rollback") await tick(baseline - 40);
+      else if (event === "no local height") await tick(0);
+      else {
+        now += 2000;
+        const status = vi.spyOn(bridge.node, "status");
+        if (event === "read failure") status.mockRejectedValueOnce(new Error("no status"));
+        else status.mockResolvedValueOnce({ state: "running", height: baseline, syncPct: 50, peers: 0, peersRead: event !== "unread peers" });
+        await store.refreshNode();
+        await flush();
+      }
+      await tick(event === "rollback" ? baseline - 39 : baseline);
+      expect(store.state.node).toBe("syncing");
+      const stop = vi.spyOn(bridge.node, "stop").mockResolvedValue(undefined);
+      store.setState({ nodeIntent: "run" });
+      await store["checkNodeLiveness"]();
+      expect(stop).not.toHaveBeenCalled();
+      expect(store["nodeStallCycles"]).toBe(2);
+    },
+  );
+
+  it("cancels a restart as soon as progress is observed, even while the logs are pending", async () => {
+    wire(async () => 300_000);
+    await tick(0, "stopped");
+    store.setState({ nodeIntent: "run" });
+    for (let i = 0; i < 33; i++) await tick(100_000);
+    expect(store.state.node).toBe("stalled");
+    const stop = vi.spyOn(bridge.node, "stop").mockRejectedValue(new Error("unexpected stop"));
+    let release!: () => void;
+    const pending = new Promise<void>((resolve) => { release = resolve; });
+    vi.spyOn(bridge.node, "logs").mockImplementationOnce(async () => { await pending; return []; });
+    const progress = tick(100_001);
+    await flush();
+    try {
+      // The rendered view is still stalled. The new sample has already advanced.
+      expect(store.state.node).toBe("stalled");
+      await store["checkNodeLiveness"]();
+      expect(stop).not.toHaveBeenCalled();
+    } finally {
+      release();
+      await progress;
+    }
+    expect(store.state.node).toBe("syncing");
+  });
+
   it("passes the peer count: 0 peers for 60 s reads No peers", async () => {
     wire(async () => 300_000);
     await tick(0, "stopped");
     for (let i = 0; i < 32; i++) {
       now += 2000;
-      vi.spyOn(bridge.node, "status").mockResolvedValue({ state: "running", peers: 0, height: 100_000, syncPct: 50 });
+      vi.spyOn(bridge.node, "status").mockResolvedValue({ state: "running", peers: 0, peersRead: true, height: 100_000, syncPct: 50 });
       await store.refreshNode();
       await flush();
     }
     expect(store.state.syncProgress?.kind === "syncing" && store.state.syncProgress.phase).toBe("no-peers");
+    vi.spyOn(bridge.node, "status").mockResolvedValue({ state: "running", peers: 0, peersRead: false, height: 100_100, syncPct: 50 });
+    await store.refreshNode();
+    await flush();
+    expect(store.state.peersRead).toBe(false);
+    expect(store.state.syncProgress?.kind === "syncing" && store.state.syncProgress.phase).not.toBe("no-peers");
   });
 
   it("a running node whose RPC answers 0x0 adds no reading (unknown is not zero)", async () => {

@@ -12,6 +12,7 @@ import type { CeremonyView, AuthStatus } from "../bridge/types";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { FIXTURE_REQUIREMENT_WEI } from "./__fixtures__/grantRequirement";
+import { readStakeSalt } from "./chainTruth";
 // The claim flows here run on a network whose book pins a claim target (the r1007 book): the
 // shipped TOK1B book pins none, so Claim is not offered there (claimAvailability.test.ts).
 vi.mock("./claimAvailability", async (orig) => {
@@ -443,6 +444,39 @@ describe("mergeActivity — dedupe optimistic vs indexed (item 4)", () => {
     const real = Array.from({ length: 30 }, (_, i) => A(`0x${i}`, `0x${i}`, i));
     expect(mergeActivity(real, [])).toHaveLength(24);
   });
+
+  it("shows a newer incoming transfer even when settled member calls fill the page", () => {
+    const calls = Array.from({ length: 24 }, (_, i) => ({
+      ...A(`op-${i}`, `bundle-${i}`, 24 - i), userOpHash: `user-${i}`, status: i % 2,
+    }));
+    const incoming = { ...A("received", "inbound", 25), kind: "Received", status: 1 };
+    const indexed = [incoming, ...calls.map(({ hash, ts }) => ({ ...A(hash, hash, ts), status: 1 }))];
+    const page = mergeActivity(indexed, calls);
+    expect(page).toEqual([incoming, ...calls.slice(0, 23)]);
+    expect(mergeActivity(indexed, page)).toEqual(page);
+  });
+
+  it("pins only pending calls and keeps distinct results from one shared bundle", () => {
+    const pending = { ...A("wait", "pending", 1), userOpHash: "pending" };
+    const failed = { ...A("a", "0xabc", 3), userOpHash: "op-a", status: 0 };
+    const succeeded = { ...A("b", "0xabc", 5), userOpHash: "op-b", status: 1 };
+    const incoming = { ...A("received", "inbound", 4), status: 1 };
+    const calls = [succeeded, failed, pending];
+    // Index rows without a timestamp use zero. Retain send order in that case.
+    expect(mergeActivity([A("outer", "0xABC", 0), incoming], calls)).toEqual([pending, succeeded, incoming, failed]);
+    // The two calls share the same mined transaction and keep their own outcomes.
+    expect(mergeActivity([A("outer", "0xABC", 6), incoming], calls)).toEqual([pending, succeeded, failed, incoming]);
+  });
+
+  it("keeps the reverted call at the page boundary when its bundle was mined later", () => {
+    const newer = Array.from({ length: 23 }, (_, i) => ({ ...A(`tx-${i}`, `tx-${i}`, 80 - i), status: 1 }));
+    const reverted = { ...A("inner", "0xabc", 50), userOpHash: "op", status: 0 };
+    const bundle = { ...A("outer", "0xABC", 53), status: 1 };
+    const indexed = [...newer, bundle, { ...A("incoming", "inbound", 52), status: 1 }];
+    const page = mergeActivity(indexed, [reverted]);
+    expect(page).toEqual([...newer, reverted]);
+    expect(mergeActivity(indexed, page)).toEqual(page);
+  });
 });
 
 describe("store.refreshActivity — folds the real indexed history (item 4)", () => {
@@ -491,23 +525,26 @@ describe("staked = REAL registry bond, not hasGrant (W1.3 Rule-1 fix)", () => {
   // `hasGrant ? 32000` — so a granted-but-unactivated member reported as staked=32000
   // and the node read as "validating · eligible for proposer election" with 0 bonded.
   // The snapshot's `staked` must now come from the REAL bond (`bondedStake`) only.
+  // HERMES-TOOLS-066: on a NodeGrantPool network (the bundled TOK1B book) the agent's snapshot
+  // carries the node bond stake instead (harness.nodeStake.test.ts); the registry figure these
+  // cases pin is readStakeSalt, which the snapshot uses on an r1007 network.
   it("hasGrant alone does NOT count as staked", () => {
     store.setState({ hasGrant: true, bondedStake: 0, bondedStakeRead: true });
-    expect(store.snapshot().staked).toBe(0);
+    expect(readStakeSalt(store.state)).toBe(0);
     // …and with no registered stake the node is not active (isActive is never true unread).
     expect(mapNodeState("running", 100, null)).toBe("synced");
   });
   it("a real registry bond counts as staked", () => {
     store.setState({ hasGrant: true, bondedStake: 32000, bondedStakeRead: true });
-    expect(store.snapshot().staked).toBe(32000);
+    expect(readStakeSalt(store.state)).toBe(32000);
   });
   // D-9: the liquid staking pool is retired. A pool self-stake left in state by an older build
   // never adds to staked, and never lifts a node into the validating set.
   it("a legacy pool self-stake never adds to staked", () => {
     store.setState({ hasGrant: false, bondedStake: 32000, bondedStakeRead: true, [RETIRED_POOL_KEYS[0]]: 2500 } as never);
-    expect(store.snapshot().staked).toBe(32000);
+    expect(readStakeSalt(store.state)).toBe(32000);
     store.setState({ hasGrant: false, bondedStake: 0, [RETIRED_POOL_KEYS[0]]: 32000 } as never);
-    expect(store.snapshot().staked).toBe(0);
+    expect(readStakeSalt(store.state)).toBe(0);
     expect(mapNodeState("running", 100, store.snapshot().staked)).toBe("synced");
   });
 });

@@ -39,6 +39,15 @@ function activityState(rows: Activity[]): AppState {
 const row = (over: Partial<Activity>): Activity => ({ id: "a1", kind: "Send", amount: "−40.00 SALT", hash: "0x" + "ab".repeat(32), ts: Date.now(), ...over });
 
 describe("Wallet activity — Q-E.2 failed/pending status marker", () => {
+  it("keeps a pending operation ID out of the transaction explorer", () => {
+    const hash = "0x" + "ca".repeat(32);
+    const pending = row({ hash, userOpHash: hash });
+    const html = renderToStaticMarkup(<Wallet store={stubStore} s={activityState([pending])} />);
+    expect(html).toContain("Op 0x");
+    expect(html).toContain(`title="${hash}"`);
+    expect(html).not.toContain('title="Open on CitrateScan"');
+  });
+
   it("a reverted tx (status=0) renders a failed indicator", () => {
     const html = renderToStaticMarkup(<Wallet store={stubStore} s={activityState([row({ status: 0 })])} />);
     expect(html).toContain('data-tx-status="failed"');

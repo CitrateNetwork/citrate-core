@@ -26,15 +26,18 @@ import { bridge } from "../../../bridge";
 import { InvokeTimeout } from "../../../bridge/tauri/invoke";
 import { clearInbox, inboxSlice, pushItems, scopeInboxToIdentity } from "../../../notify/inboxSlice";
 import { invalidateGroupActivitySession } from "../../../surfaces/groups/groupActivity";
-import { clearGroupSessionView, clearThreadsAtSignOut } from "../../slices/groups";
+import { clearClusterSessionView } from "../../slices/cluster";
+import { clearGroupSessionView, clearThreadsAtSignOut, groupsSlice } from "../../slices/groups";
 import { isGrantOnChain } from "../../grantReads";
 import type { AppState } from "../../state";
 import type { Store } from "../../store";
 import { storeInternals } from "../../storeInternals";
+import { clearKycStarted, kycStartInFlight } from "./kycInFlight";
+import { startHookIfIdle } from "../../../onboarding/onboardingHooks";
 import { readLiveClaim, resetSessionRecovery } from "./membership";
 import { classifyRefreshFailure, settleResume, type ResumeEnd } from "../../session/resume";
 import { signOutOwed, type SignOutOwed } from "../../session/signOut";
-import { clearSignOutKeys, resetMemberSlices } from "../../session/sensitiveData";
+import { clearMemberStorage, retryMemberCleanup } from "../../session/sensitiveData";
 import {
   beginSignOutGroupHistoryRemoval,
   cancelSignOutGroupHistoryRemoval,
@@ -167,6 +170,7 @@ export function deriveIdentityFromEmail(email: string): { name: string; initials
  * prior state untouched (honest).
  */
 export async function refreshAuth(store: Store): Promise<void> {
+  if (!store.state.signedIn && !retryMemberCleanup()) return;
   const internals = storeInternals(store);
   try {
     const st = await bridge.auth.status();
@@ -194,6 +198,10 @@ export async function resumeSession(store: Store): Promise<void> {
   // L3-WP08c: a group history removal owed from an earlier sign-out is finished before the sealed
   // session is read, so no history can open first. The sign-in screen says what happened.
   await settleOwedGroupHistoryRemoval();
+  if (!retryMemberCleanup()) {
+    settleResume(false);
+    return;
+  }
   let refreshed = false;
   try {
     const st = await bridge.auth.refresh();
@@ -225,6 +233,43 @@ export async function resumeSession(store: Store): Promise<void> {
   await internals.reconcileOnboardingFromChain();
 }
 
+/**
+ * CORE-ONBOARD-064 (TIER-064 finding): the S2 state for identity's `kyc_status` claim.
+ *
+ * identity answers `verified`, `pending` (an engine decision held for review), `revoked`,
+ * `expired`, or `none` (no claim: never decided, or the claim is gone). A missing claim
+ * (`null`: a login result that carries only id_token claims) says nothing and keeps the local
+ * state. Before, only verified/pending/failed/review were mapped, so a member whose verification
+ * was withdrawn, had expired, or was never recorded kept a stale local "pending" (or "verified")
+ * for good.
+ *  - `revoked` / `expired`: the member must verify again, whatever the app showed: "none".
+ *  - `none`: clears a local "pending" or "verified", except the "pending" of a verification this
+ *    session started within the poll's bound (`inFlight`): identity writes no claim until the case
+ *    is decided, so that "pending" is still true.
+ * Pure; `failed` / `review` stay as they were mapped.
+ */
+export function s2FromKycClaim(kycStatus: string | null | undefined, current: AppState["s2"], inFlight: boolean): AppState["s2"] {
+  switch (kycStatus) {
+    case "verified":
+      return "verified";
+    case "pending":
+      return "pending";
+    case "failed":
+      return "failed";
+    case "review":
+      return "review";
+    case "revoked":
+    case "expired":
+      return "none";
+    case "none":
+      if (current === "verified") return "none";
+      if (current === "pending" && !inFlight) return "none";
+      return current;
+    default:
+      return current;
+  }
+}
+
 /** Fold a claim-derived AuthStatus into AppState (the entitlement engine). */
 export function applyAuthStatus(
   store: Store,
@@ -240,7 +285,7 @@ export function applyAuthStatus(
     expiresAt?: string | null;
   },
 ): void {
-  if (!st.signedIn) return;
+  if (!st.signedIn || (!store.state.signedIn && !retryMemberCleanup())) return;
   // L3-WP08c: sealed group history belongs to the member who was signed in. Closed here, before
   // the signed-in state renders, unless it is already open for this member; the claim removes a
   // different member's history before the board opens and keeps the same member's.
@@ -251,7 +296,7 @@ export function applyAuthStatus(
   // persisting an email address or attributing one account's rows to another.
   const identityScope = st.sub ? `sub:${st.sub}` : null;
   if (inboxSlice.get().identityScope !== identityScope) {
-    invalidateGroupActivitySession();
+    invalidateGroupActions(store);
     clearGroupSessionView();
   }
   scopeInboxToIdentity(identityScope);
@@ -259,6 +304,9 @@ export function applyAuthStatus(
   // Fold the REAL identity so no prototype persona ever surfaces to a signed-in
   // user (Rule 1). The authority issues no display-name claim, so derive a
   // display name + initials from the email local part.
+  // Keep a link deliberately opened before first login. A different member
+  // must not inherit a prior session's invite, even on direct account changes.
+  if (store.state.signedIn && (!st.sub || store.state.authSub !== st.sub)) patch.inviteLink = null;
   patch.signedIn = true;
   patch.authSub = st.sub ?? null;
   patch.authEmail = st.email ?? null;
@@ -309,10 +357,8 @@ export function applyAuthStatus(
   // citrate_role minted by the authority, never tier-derived. Gates the ALF surface.
   patch.alfMember = patch.citrateRole === "alf_member";
   // KYC claim → the S2 seam's five states (none/pending/verified/failed/review).
-  if (st.kycStatus === "verified") patch.s2 = "verified";
-  else if (st.kycStatus === "pending") patch.s2 = "pending";
-  else if (st.kycStatus === "failed") patch.s2 = "failed";
-  else if (st.kycStatus === "review") patch.s2 = "review";
+  const s2 = s2FromKycClaim(st.kycStatus, store.state.s2, kycStartInFlight(store));
+  if (s2 !== store.state.s2) patch.s2 = s2;
   store.setState(patch);
 }
 
@@ -321,6 +367,7 @@ const signInCancels = new WeakMap<Store, number>();
 
 /** Run the real loopback-PKCE sign-in (Tauri), then fold in the claim. */
 export async function authLogin(store: Store): Promise<void> {
+  if (!store.state.signedIn && !retryMemberCleanup()) throw new Error("Local cleanup is still pending.");
   const internals = storeInternals(store);
   // L3-WP19c: an ended session is still being wiped in core (endSession). Wait, so that wipe
   // cannot land on the session this sign-in is about to create. Only then: every other sign-in
@@ -357,6 +404,9 @@ export async function authLogin(store: Store): Promise<void> {
   // L3-WP19c: the S2 identity poll stops with the session. A member who signs back in while their
   // identity check is still pending gets it back (one poll, bounded; a no-op outside Tauri).
   if (store.state.s2 === "pending") internals.pollKyc();
+  // CORE-ONBOARD-064: start the member token step (MEMBER-TOKEN-064's hook, onboarding/onboardingHooks)
+  // at sign-in; it waits for ID verification by itself and never blocks sign-in. A no-op without the hook.
+  if (store.state.signedIn) void startHookIfIdle("member-token");
   store.save();
 }
 
@@ -407,12 +457,26 @@ function signedOutState(): Partial<AppState> {
     alfMember: false, // clear the ALF flag on sign-out: a signed-out account is not an ALF member (Rule 1)
     org: null,
     signedIn: false,
+    inviteLink: null,
     authSub: null,
     authEmail: null,
     authName: null,
     authInitials: null,
     walletFromClaim: false,
   };
+}
+
+// Cancel UI continuations without touching the device's keys, links or mesh.
+// Once an approval is with core it can still complete. Never reject it then.
+function invalidateGroupActions(store: Store): void {
+  invalidateGroupActivitySession();
+  clearClusterSessionView();
+  store.setState({ people: [], myGroups: [], peopleState: "loading" });
+  groupsSlice.set({ creating: false, busyMember: null, sending: false });
+  const review = store.state.walletReview;
+  if (review?.kind !== "device-link") return;
+  store.setState({ walletReview: null });
+  if (!review.approving) void bridge.cluster.linkDeviceReject(review.view.id).catch(() => {});
 }
 
 /**
@@ -447,6 +511,7 @@ export function endSession(store: Store, reason: Exclude<ResumeEnd, null>): void
   session.epoch++;
   // core#584: a Billing checkout attempt still checking for a held grant opens nothing now.
   internals.billingAttempt++;
+  invalidateGroupActions(store);
   store.setState({ ...signedOutState(), billingChecking: false });
   settleResume(false, reason);
   store.save();
@@ -626,6 +691,7 @@ export async function recheckEntitlementOnFocus(store: Store): Promise<void> {
 export async function authLogout(store: Store): Promise<void> {
   const internals = storeInternals(store);
   store.stopEntitlementPoll();
+  clearKycStarted(store); // CORE-ONBOARD-064: the next member starts with no verification in flight
   // L3-WP19: a claim read or session refresh still in flight must not sign the member back in.
   internals.claimSession.epoch++;
   // core#584: a Billing checkout attempt still checking for a held grant opens nothing after sign-out.
@@ -633,6 +699,7 @@ export async function authLogout(store: Store): Promise<void> {
   if (store.state.billingChecking) store.setState({ billingChecking: false });
   // L3-WP08b: the group thread held in memory goes first, so nothing held there is handed to link
   // ingest once the session ends (Rust refuses link ingest while signed out as well).
+  invalidateGroupActions(store);
   clearThreadsAtSignOut();
   // L3-WP08c: before the session is ended, the group history is closed (a relay read still on its
   // way seals nothing) and its removal is recorded on disk, so a removal that fails below, or an
@@ -640,6 +707,7 @@ export async function authLogout(store: Store): Promise<void> {
   const member = store.state.authSub ?? null;
   await beginSignOutGroupHistoryRemoval();
   let owed: SignOutOwed | null = null;
+  let reportedFailure: { reason: unknown } | null = null;
   try {
     await bridge.auth.logout();
   } catch (e) {
@@ -667,13 +735,11 @@ export async function authLogout(store: Store): Promise<void> {
         // Still signed in: this sign-out owes nothing, and the member's claim opens the history
         // again (a removal owed since an earlier sign-out stays owed).
         await cancelSignOutGroupHistoryRemoval(member, (text) => store.toast(text));
-      } else if (live === false) {
-        // The session is over: the removal runs now, and stays owed on disk if it fails.
-        const left = await eraseGroupHistoryAtSignOut();
-        if (left !== null) store.toast(groupHistoryNotRemoved(left));
       }
-      // Not known: the removal stays owed; the next start or the next claim finishes it.
-      throw e;
+      // No deletion on an unknown status or a live session. If Core really
+      // ended it, finish the same cleanup and preserve the original rejection.
+      if (live !== false) throw e;
+      reportedFailure = { reason: e };
     }
   }
   // L4-WP08c (review S4): the group identity links this device holds say which wallets were seen in
@@ -684,7 +750,7 @@ export async function authLogout(store: Store): Promise<void> {
   } catch {
     /* sign-out stands without it */
   }
-  invalidateGroupActivitySession();
+  invalidateGroupActions(store);
   clearGroupSessionView();
   clearInbox();
   store.setState(signedOutState());
@@ -694,14 +760,14 @@ export async function authLogout(store: Store): Promise<void> {
   store.save();
   // L3-WP08: the webview keys tied to the member go with the session (sensitiveData.ts). Only once
   // core holds no session: a sign-out that did not run threw above and left the member's state.
-  resetMemberSlices();
-  clearSignOutKeys();
+  clearMemberStorage();
   // L3-WP08c: the sealed group chat history kept on this device goes with the session (its key
   // first, then the files). Last, so the app already shows the signed-out state. A removal that
   // failed twice is said here and on the sign-in screen (SignOutEraseNotice), where the member can
   // try it again; it stays owed on disk until it is done. Sign-out stands either way.
   const notRemoved = await eraseGroupHistoryAtSignOut();
   if (notRemoved !== null) store.toast(groupHistoryNotRemoved(notRemoved));
+  if (reportedFailure) throw reportedFailure.reason;
 }
 
 /** Open KYC in the browser; S2 status then arrives via userinfo polling. */

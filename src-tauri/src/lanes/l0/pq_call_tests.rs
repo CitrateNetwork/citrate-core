@@ -82,6 +82,8 @@ impl RpcTransport for Chain {
             .unwrap_or_default()
             .to_lowercase();
         let result = match method.as_str() {
+            // No chain recovery on this basic double. ReconciliationChain provides proof.
+            "eth_chainId" => return Err(crate::rpc::RpcError::Transport("unavailable".into())),
             "eth_getCode" => {
                 if self.code_down.get() {
                     return Err(crate::rpc::RpcError::Transport(
@@ -1138,7 +1140,7 @@ fn a_used_nonce_without_a_receipt_counts_as_included() {
         NOW + 5,
     )
     .expect_err("told once");
-    assert!(e.message.contains("most likely that one"), "{e}");
+    assert!(e.message.contains("could not verify"), "{e}");
     assert_eq!(store.list(), Ok(vec![]));
 }
 
@@ -1603,6 +1605,8 @@ enum Then {
     Lose,
     /// The process dies while the send is in flight.
     Die,
+    /// A concurrent wallet read sees an exact receipt before the send returns.
+    Receipt { acknowledged: bool, accepted: bool },
 }
 
 impl JsonRpcPost for &AtSend<'_> {
@@ -1619,6 +1623,64 @@ impl JsonRpcPost for &AtSend<'_> {
         match self.then {
             Then::Lose => Err("connection reset".into()),
             Then::Die => panic!("the app was closed while the send was in flight"),
+            Then::Receipt {
+                acknowledged,
+                accepted,
+            } => {
+                self.store
+                    .settle(
+                        HASH42,
+                        &EarlierOutcome::Included {
+                            success: false,
+                            transaction_hash: hex0x(&[0xcd; 32]),
+                            block_number: "42".into(),
+                        },
+                    )
+                    .expect("receipt");
+                if acknowledged {
+                    self.store.remove(HASH42).expect("acknowledged");
+                }
+                if accepted {
+                    let reply = json!({"jsonrpc":"2.0","id":req["id"],"result":HASH42});
+                    Ok((200, serde_json::to_vec(&reply).expect("response")))
+                } else {
+                    Err("connection reset".into())
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn a_late_submit_reply_never_recreates_or_downgrades_the_receipt() {
+    for acknowledged in [true, false] {
+        for accepted in [true, false] {
+            let store = UnresolvedStore::in_dir(&scratch("receipt-before-send"));
+            let c = sent_call();
+            let probe = AtSend {
+                store: &store,
+                record_at_send: RefCell::new(None),
+                then: Then::Receipt {
+                    acknowledged,
+                    accepted,
+                },
+            };
+            let bundler = AaClient::new(&probe, stack().bundler_url.clone(), Service::Bundler);
+            let answer = send_prepared(&bundler, &c, &c.op, &store, NOW).expect("send");
+            assert_eq!(answer.confirmed, accepted);
+            store
+                .settle(HASH42, &EarlierOutcome::NonceUsed)
+                .expect("late poll");
+            let kept = store.list().expect("journal");
+            if acknowledged {
+                assert!(kept.is_empty());
+            } else {
+                assert_eq!(kept.len(), 1);
+                assert!(matches!(
+                    kept[0].settled,
+                    Some(EarlierOutcome::Included { success: false, .. })
+                ));
+            }
         }
     }
 }
@@ -3507,4 +3569,321 @@ fn the_submit_command_takes_the_acknowledgement_and_the_prepare_command_the_orig
         .expect("prepare");
     let head = &prepare[..prepare.find(") -> ").expect("signature")];
     assert!(head.contains("origin: Option<String>"), "{head}");
+}
+
+#[test]
+fn included_status_uses_the_wallet_wire_names() {
+    let status = PqCallStatus::Included {
+        success: true,
+        transaction_hash: HASH42.into(),
+        block_number: "42".into(),
+    };
+    let wire = serde_json::to_value(status).expect("serialized status");
+    assert_eq!(wire["transactionHash"], HASH42);
+    assert_eq!(wire["blockNumber"], "42");
+}
+
+struct ReconciliationChain {
+    log: Value,
+    receipt: Value,
+    block: Value,
+    genesis: String,
+    historical_cadence: u64,
+    methods: RefCell<Vec<String>>,
+}
+
+impl ReconciliationChain {
+    fn new(record: &Unresolved, success: bool) -> Self {
+        use sha3::{Digest, Keccak256};
+        let topic = Keccak256::digest(
+            b"UserOperationEvent(bytes32,address,address,uint256,bool,uint256,uint256)",
+        );
+        let tx = hex0x(&[0xcd; 32]);
+        let hash = hex0x(&[0xbb; 32]);
+        let log = json!({
+            "address":a(&stack().entry_point), "topics":[hex0x(&topic),record.user_op_hash,
+              format!("0x{:024}{}",0,&record.account[2..]),format!("0x{:024}{}",0,hex::encode(stack().paymaster))],
+            "data":format!("{}{:064x}{:064x}{:064x}",record.nonce,success as u8,23,42),
+            "removed":false,"blockNumber":"0x2a","blockHash":hash,
+            "transactionHash":tx,"transactionIndex":"0x0","logIndex":"0x1"
+        });
+        Self {
+            receipt: json!({"transactionHash":tx,"to":a(&stack().entry_point),
+                "transactionIndex":"0x0","blockNumber":"0x2a","blockHash":hash,"status":"0x1","logs":[log]}),
+            block: json!({"hash":hash,"number":"0x2a","transactions":[tx]}),
+            log,
+            genesis: crate::network_profile::active_gate()
+                .genesis_hash
+                .expect("checked profile"),
+            historical_cadence: 0,
+            methods: RefCell::new(vec![]),
+        }
+    }
+}
+
+impl RpcTransport for ReconciliationChain {
+    fn call(&self, body: Value) -> Result<Value, crate::rpc::RpcError> {
+        let param = &body["params"][0];
+        let method = body["method"].as_str().expect("method");
+        self.methods.borrow_mut().push(method.into());
+        let result = match method {
+            "eth_chainId" => json!("0x9d0c"),
+            "eth_call" => json!(format!("0x{:064x}", 6)),
+            "eth_getBlockByNumber" if param == "0x0" => json!({"hash":self.genesis}),
+            "eth_getBlockByNumber" if param == "latest" && self.historical_cadence != 0 => {
+                json!({"number":"0x2028","timestamp":format!("0x{:x}",NOW + 8192 * self.historical_cadence)})
+            }
+            "eth_getBlockByNumber" if param == "0x1" && self.historical_cadence == 2 => {
+                json!({"number":"0x1","timestamp":format!("0x{:x}", NOW - 78)})
+            }
+            "eth_getBlockByNumber" if param == "0x28" => {
+                json!({"number":"0x28","timestamp":format!("0x{NOW:x}")})
+            }
+            "eth_getBlockByNumber" if param == "latest" => {
+                json!({"number":"0x30","timestamp":format!("0x{:x}",NOW+15)})
+            }
+            "eth_getBlockByNumber" if param == "0x2a" => self.block.clone(),
+            "eth_getLogs" => {
+                assert_eq!(param["address"], a(&stack().entry_point));
+                assert_eq!(param["topics"][1], HASH42);
+                let number = |v: &Value| {
+                    crate::lanes::l0::aa_userop::parse_quantity(v, "height").expect("height")
+                };
+                let (from, to) = (number(&param["fromBlock"]), number(&param["toBlock"]));
+                assert!(from <= 42 && to >= 42 && to - from < 100);
+                json!([self.log])
+            }
+            "eth_getTransactionReceipt" => self.receipt.clone(),
+            other => panic!("unexpected method {other}"),
+        };
+        Ok(json!({"jsonrpc":"2.0","id":body["id"],"result":result}))
+    }
+}
+
+#[test]
+fn a_denied_receipt_recovers_the_exact_success_or_revert_even_after_restart() {
+    for success in [true, false] {
+        let service =
+            Services::new().refusing("eth_getUserOperationReceipt", -32001, "op_hash_not_keyless");
+        let store = UnresolvedStore::in_dir(&scratch(if success {
+            "proof-good"
+        } else {
+            "proof-revert"
+        }));
+        let m = member();
+        let record = lost_call(&store, &m, 600);
+        store
+            .settle(HASH42, &EarlierOutcome::NonceUsed)
+            .expect("earlier session");
+        let rpc = RpcClient::with_transport(ReconciliationChain::new(&record, success));
+        let hold = account_hold(
+            &rpc,
+            &bundler_of(&service),
+            &stack(),
+            &m.account.address,
+            &store,
+            NOW + 30,
+        );
+        assert_eq!(
+            hold.settled[0].outcome,
+            if success { "included" } else { "reverted" }
+        );
+        let status = status_and_settle(&rpc, &bundler_of(&service), &stack(), &store, HASH42)
+            .expect("read-only recovery");
+        assert_eq!(
+            status,
+            PqCallStatus::Included {
+                success,
+                transaction_hash: hex0x(&[0xcd; 32]),
+                block_number: "42".into()
+            }
+        );
+        assert!(store.list().expect("journal").is_empty());
+        assert_eq!(service.count("eth_sendUserOperation"), 0);
+    }
+}
+
+#[test]
+fn auxiliary_entry_point_events_with_the_same_hash_do_not_hide_a_receipt() {
+    use sha3::{Digest, Keccak256};
+    for (success, signature) in [
+        (true, "AccountDeployed(bytes32,address,address,address)"),
+        (
+            false,
+            "UserOperationRevertReason(bytes32,address,uint256,bytes)",
+        ),
+    ] {
+        let store = UnresolvedStore::in_dir(&scratch("auxiliary-event"));
+        let u = lost_call(&store, &member(), 600);
+        let mut chain = ReconciliationChain::new(&u, success);
+        let mut extra = chain.log.clone();
+        extra["logIndex"] = json!("0x0");
+        extra["topics"] = json!([
+            hex0x(&Keccak256::digest(signature.as_bytes())),
+            chain.log["topics"][1],
+            chain.log["topics"][2],
+        ]);
+        chain.receipt["logs"] = json!([extra, chain.log]);
+        let rpc = RpcClient::with_transport(chain);
+        assert!(matches!(
+            pq_receipt::recover(&rpc, &stack(), &u),
+            Some(EarlierOutcome::Included { success: result, .. }) if result == success
+        ));
+    }
+}
+
+#[test]
+fn contradictory_bundler_metadata_cannot_settle_a_sponsored_send() {
+    let store = UnresolvedStore::in_dir(&scratch("receipt-bindings"));
+    let m = member();
+    let u = lost_call(&store, &m, 600);
+    let rpc = RpcClient::with_transport(funded(&m));
+    let mut svc = Services::new();
+    let mut valid = included(false);
+    valid["sender"] = json!(u.account);
+    valid["nonce"] = json!("0x5");
+    valid["entryPoint"] = json!(a(&stack().entry_point));
+    valid["paymaster"] = json!(a(&stack().paymaster));
+    valid["receipt"]["to"] = valid["entryPoint"].clone();
+    valid["receipt"]["status"] = json!("0x1");
+    for field in ["sender", "nonce", "paymaster", "entryPoint", "to", "status"] {
+        svc.receipt = valid.clone();
+        match field {
+            "to" => svc.receipt["receipt"]["to"] = json!(a(&[0x88; 20])),
+            "status" => svc.receipt["receipt"]["status"] = json!("0x0"),
+            "nonce" => svc.receipt["nonce"] = json!("0x6"),
+            _ => svc.receipt[field] = json!(a(&[0x88; 20])),
+        }
+        assert!(
+            status_and_settle(&rpc, &bundler_of(&svc), &stack(), &store, HASH42).is_err(),
+            "{field}"
+        );
+        assert_eq!(store.list().expect("journal"), vec![u.clone()]);
+        assert!(!matches!(
+            earlier_outcome(&rpc, &bundler_of(&svc), &stack(), &u, NOW),
+            EarlierOutcome::Included { .. }
+        ));
+    }
+    svc.receipt = valid;
+    assert!(matches!(
+        status_and_settle(&rpc, &bundler_of(&svc), &stack(), &store, HASH42),
+        Ok(PqCallStatus::Included { success: false, .. })
+    ));
+    assert!(store.list().expect("journal").is_empty());
+    assert_eq!(svc.count("eth_sendUserOperation"), 0);
+}
+
+#[test]
+fn historical_search_corrects_for_two_seconds_per_block() {
+    let store = UnresolvedStore::in_dir(&scratch("two-seconds"));
+    let u = lost_call(&store, &member(), 600);
+    let mut chain = ReconciliationChain::new(&u, true);
+    chain.historical_cadence = 2;
+    let rpc = RpcClient::with_transport(chain);
+    assert!(matches!(
+        pq_receipt::recover(&rpc, &stack(), &u),
+        Some(EarlierOutcome::Included { success: true, .. })
+    ));
+    assert!(rpc.transport().methods.borrow().len() <= 10);
+}
+
+#[test]
+fn old_submission_uses_bounded_historical_search_and_no_resubmission() {
+    let store = UnresolvedStore::in_dir(&scratch("history-lookup"));
+    let u = lost_call(&store, &member(), 600);
+    let mut chain = ReconciliationChain::new(&u, true);
+    chain.historical_cadence = 1;
+    let rpc = RpcClient::with_transport(chain);
+    let svc =
+        Services::new().refusing("eth_getUserOperationReceipt", -32001, "op_hash_not_keyless");
+    let status =
+        status_and_settle(&rpc, &bundler_of(&svc), &stack(), &store, HASH42).expect("reconciled");
+    assert!(matches!(
+        status,
+        PqCallStatus::Included { success: true, .. }
+    ));
+    assert_eq!(svc.methods(), ["eth_getUserOperationReceipt"]);
+    assert!(rpc.transport().methods.borrow().len() <= 9);
+    assert!(store.list().expect("journal").is_empty());
+}
+
+#[test]
+fn invalid_or_ambiguous_evidence_never_promotes_an_unconfirmed_operation() {
+    let store = UnresolvedStore::in_dir(&scratch("reject-evidence"));
+    let u = lost_call(&store, &member(), 600);
+    let svc =
+        Services::new().refusing("eth_getUserOperationReceipt", -32001, "op_hash_not_keyless");
+    for fault in [
+        "sender",
+        "hash",
+        "paymaster",
+        "nonce",
+        "success",
+        "address",
+        "removed",
+        "height",
+        "receipt",
+        "duplicate",
+        "reorg",
+        "index",
+        "genesis",
+        "receipt log",
+        "receipt status",
+    ] {
+        let mut c = ReconciliationChain::new(&u, true);
+        let wrong = json!(hex0x(&[0x7f; 32]));
+        match fault {
+            "sender" => c.log["topics"][2] = wrong,
+            "hash" => c.log["topics"][1] = wrong,
+            "paymaster" => c.log["topics"][3] = wrong,
+            "nonce" => c.log["data"] = json!(format!("0x{:064x}{:064x}{:0128x}", 6, 1, 0)),
+            "success" => c.log["data"] = json!(format!("0x{:064x}{:064x}{:0128x}", 5, 2, 0)),
+            "address" => c.log["address"] = json!(a(&[0x99; 20])),
+            "removed" => c.log["removed"] = json!(true),
+            "height" => c.log["blockNumber"] = json!("0x40"),
+            "receipt" => c.receipt["transactionHash"] = wrong,
+            "duplicate" => c.receipt["logs"] = json!([c.log, c.log]),
+            "reorg" => c.block["hash"] = wrong,
+            "index" => c.block["transactions"] = json!([wrong]),
+            "genesis" => c.genesis = hex0x(&[0x9b; 32]),
+            "receipt log" => c.receipt["logs"][0]["logIndex"] = json!("0x0"),
+            "receipt status" => c.receipt["status"] = json!("0x0"),
+            _ => unreachable!(),
+        }
+        let rpc = RpcClient::with_transport(c);
+        assert!(
+            status_and_settle(&rpc, &bundler_of(&svc), &stack(), &store, HASH42).is_err(),
+            "{fault}"
+        );
+        assert_eq!(store.list().expect("journal"), vec![u.clone()], "{fault}");
+    }
+    assert_eq!(svc.count("eth_sendUserOperation"), 0);
+}
+
+// Opt in explicitly. Public journal fields and independently observed expectations only.
+// No signer, account storage, bundler, private RPC URL or submission credentials.
+#[test]
+#[ignore = "requires CITRATE_TEST_RECEIPT JSON and public chain access, #2067"]
+fn public_chain_recovers_a_known_operation() {
+    let (stack, profile) = stack_profile().expect("active profile");
+    let endpoint = crate::lanes::l0::membership_stark::chain_rpc_url(profile).expect("RPC");
+    assert!(endpoint.trim_end_matches('/') == "https://rpc.citrate.ai");
+    let rpc = crate::lanes::l0::membership_stark::chain_rpc(profile).expect("checked RPC");
+    let input: Value = serde_json::from_str(
+        &std::env::var("CITRATE_TEST_RECEIPT").expect("public test parameters"),
+    )
+    .expect("JSON parameters");
+    let record: Unresolved =
+        serde_json::from_value(input["record"].clone()).expect("public record");
+    let Some(EarlierOutcome::Included {
+        success,
+        transaction_hash,
+        block_number,
+    }) = pq_receipt::recover(&rpc, &stack, &record)
+    else {
+        panic!("canonical event not found");
+    };
+    assert!(input["transactionHash"] == transaction_hash);
+    assert!(input["blockNumber"] == block_number);
+    assert!(input["success"] == success);
 }

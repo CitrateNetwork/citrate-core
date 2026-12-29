@@ -43,7 +43,7 @@ export function groupAlerts(i: AlertInput): GroupAlert[] {
   const out: GroupAlert[] = [];
   const me = i.me.toLowerCase();
   for (const g of i.groups) {
-    const msgs = i.history[g.id] ?? [];
+    const msgs = i.history[g.id]?.filter(m => m.groupId === g.id) ?? [];
     const role = i.roles[g.id] ?? null;
     // A Hermes answer points at a message by ref; the resolver names a message only when exactly one
     // has that ref (L4-WP04b), so a colliding message cannot make an answer look like it is to you.
@@ -59,16 +59,17 @@ export function groupAlerts(i: AlertInput): GroupAlert[] {
         const verified = isMine(m) && isOwnAnswer(i.ownAnswers, { ref, legacyRef: legacyMessageRef(m.sender, m.body) });
         out.push(
           verified
-            ? { key: "d" + g.id + ref, kind: "draft", tag: "HIC-1", text: `${g.name} has a round draft waiting for an owner or admin to review: ${h.draft.title}`, groupId: g.id, route: "groups/chat" }
-            : { key: "d" + g.id + ref, kind: "draft", tag: "Hermes", text: `${short(m.sender)} posted a round draft as a Hermes answer in ${g.name} (not verified): ${h.draft.title}`, groupId: g.id, route: "groups/chat" },
+            ? { key: "d" + g.id + ref + m.id, kind: "draft", tag: "HIC-1", text: `${g.name} has a round draft waiting for an owner or admin to review: ${h.draft.title}`, groupId: g.id, route: "groups/chat" }
+            : { key: "d" + g.id + ref + m.id, kind: "draft", tag: "Hermes", text: `${short(m.sender)} posted a round draft as a Hermes answer in ${g.name} (not verified): ${h.draft.title}`, groupId: g.id, route: "groups/chat" },
         );
       }
       const to = resolve(h.to);
       if (to !== undefined && mine.has(to) && !isMine(m)) {
-        out.push({ key: "a" + g.id + ref, kind: "answer", tag: "Hermes", text: `${short(m.sender)} posted a Hermes answer to your message in ${g.name} (not verified)`, groupId: g.id, route: "groups/chat" });
+        out.push({ key: "a" + g.id + ref + m.id, kind: "answer", tag: "Hermes", text: `${short(m.sender)} posted a Hermes answer to your message in ${g.name} (not verified)`, groupId: g.id, route: "groups/chat" });
       }
     }
     for (const r of i.requests[g.id] ?? []) {
+      if (r.group !== g.id || (role !== "owner" && role !== "admin")) continue;
       out.push({ key: "i" + g.id + r.inviteId + r.address, kind: "invite", tag: "Invite", text: `${short(r.address)} asked to join ${g.name}${r.inviteLabel ? ` (invite for ${r.inviteLabel})` : ""}`, groupId: g.id, route: "groups/members" });
     }
   }

@@ -11,6 +11,7 @@
 import { describe, it, expect, beforeEach, afterEach, vi } from "vitest";
 import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
+import { bridge } from "../bridge";
 import { AgentChat } from "./AgentChat";
 import { store } from "../shell/store";
 import { freshState, STORAGE_KEY, type ChatMsg } from "../shell/state";
@@ -262,6 +263,39 @@ describe("History in the Hermes chat, through the sealed store", () => {
     await render();
     expect(host.querySelector('[data-testid="chat-history"]')).toBeNull();
     expect(q("chat-messages").textContent).toContain(SECRET);
+  });
+
+  it("Gallery shows only sealed generated images, deduplicates and opens the original chat", async () => {
+    await seed();
+    const item = { id: "img", source: "generated" as const, blobId: "a".repeat(32), mime: "image/png",
+      kind: "image" as const, name: "generated.png", sha256: "b".repeat(64), bytes: 32 };
+    sealed.files.get("t-stake")!.msgs[2].media = [item, item,
+      { ...item, source: "picker", blobId: "b".repeat(32) },
+      { ...item, mime: "image/svg+xml", blobId: "c".repeat(32) }];
+    resetChatHistoryForTests();
+    await loadChatHistory();
+    const read = vi.spyOn(bridge.conversations, "mediaGet").mockRejectedValue(new Error("gone"));
+    await render();
+    await click(q("open-chat-history"));
+    expect(read).not.toHaveBeenCalled();
+    expect(q("chat-history-tab-gallery").textContent).toContain("Gallery · 1");
+    await click(q("chat-history-tab-gallery"));
+    expect(read).toHaveBeenCalledTimes(1);
+    expect(read).toHaveBeenCalledWith(item.blobId);
+    expect(q("chat-history-list").textContent).toContain("Image unavailable");
+    const jump = [...host.querySelectorAll("button")].find(b => b.textContent?.includes("Open chat ·"));
+    await click(jump!);
+    expect(store.state.chatThreadId).toBe("t-stake");
+  });
+
+  it("Gallery offers image setup when no generated attachments are present", async () => {
+    await seed();
+    await render();
+    await click(q("open-chat-history"));
+    await click(q("chat-history-tab-gallery"));
+    const go = vi.spyOn(store, "go");
+    await click(q("chat-history-list").querySelector("button")!);
+    expect(go).toHaveBeenCalledWith("node/storage/files");
   });
 
   it("search narrows the list; Projects lists the conversation with a brief and reopens it", async () => {

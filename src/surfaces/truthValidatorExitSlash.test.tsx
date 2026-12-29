@@ -6,6 +6,13 @@
 import { describe, it, expect, vi, afterEach } from "vitest";
 import { renderToStaticMarkup } from "react-dom/server";
 
+// UI-RECONCILE-066: on the shipped (TOK1B) book the Node side card offers enrollment, not the r1007
+// activation (src/surfaces/node/tok1bNodeStatus.test.tsx); this file pins the r1007 flow, as
+// stakingNoPool.test.tsx does.
+vi.mock("../wallet/nodeGrant", async (orig) => ({
+  ...(await orig<typeof import("../wallet/nodeGrant")>()),
+  nodeGrantNetwork: () => false,
+}));
 vi.mock("../bridge/mode", () => ({
   BRIDGE_MODE: "tauri" as const,
   assertSimAllowed: () => {},

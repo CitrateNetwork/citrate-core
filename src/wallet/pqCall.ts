@@ -12,7 +12,8 @@
 // Data sources (Rule 7): pq_call_account (profile pqAccounts + chain RPC eth_getCode /
 // eth_getBalance, and core's own record of unresolved calls), pq_call_prepare (chain RPC, sponsor,
 // bundler), pq_call_submit (bundler eth_sendUserOperation), pq_call_status (bundler
-// eth_getUserOperationReceipt).
+// eth_getUserOperationReceipt). Missing receipts can also be recovered from the active
+// chain's EntryPoint event, transaction receipt and canonical block (pq_receipt.rs).
 //
 // SEND-FIX (0.6.2). The wallet says the real reason a send cannot go (B1: no member account yet),
 // never that an EOA pays gas on a member-account network (B2), and shows a Receive address only
@@ -388,7 +389,7 @@ export function callStatusLine(label: string, s: PqCallStatus | null, hash: stri
       : `${label} was refused by the network on its last try (${s.message}). The bundler still holds operation ${hash} and will try again. Do not send it again.`;
   }
   if (s.state === "nonceUsed") {
-    return `${label}: an operation from your member account was included after operation ${hash} was sent, most likely that one. Check your balance and activity, and send again only if you mean to send a second time.`;
+    return `${label}: an operation from your member account was included after operation ${hash} was sent. Core could not verify the outcome of that specific operation. Check your balance and activity, and send again only if you mean to send a second time.`;
   }
   if (s.success) return `${label} included in block ${s.blockNumber} (transaction ${s.transactionHash}).`;
   return `${label} was included in block ${s.blockNumber} (transaction ${s.transactionHash}), but the call reverted: nothing it would have done happened.`;

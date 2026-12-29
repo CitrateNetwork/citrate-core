@@ -41,6 +41,10 @@
     "component": "Community",
     "props": {}
   },
+  "groups/grove": {
+    "component": "Grove",
+    "props": {}
+  },
   "groups/members": {
     "component": "GroupMembers",
     "props": {}

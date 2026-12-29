@@ -77,6 +77,7 @@ RPC_URL = "http://127.0.0.1:18745"
 RAW_META = ("progress.txt", "sha256.txt", "toolchain.txt", "host_spec.txt", "DONE")
 SESSION = re.compile(r"^/root/swarm/(lq-bench-([0-9a-f]{12})(?:-([0-9a-f]{12}))?-\d{8}T\d{6}Z)/keys-(base|head)-(\d+)-r(\d+)\.txt$")
 PROGRESS_LINE = re.compile(r"^(base|head)-(\d+)-r(\d+) (?:start load \S+ \S+ \S+ others \d+|exit (\d+))$")
+PROGRESS_NAMESPACE = re.compile(r"netns net:\[[0-9]+\] \(unshare --net, loopback only\)")
 
 
 def method_order(rounds, head):
@@ -530,14 +531,17 @@ def raw_errors(d, rec):
 
 def progress_errors(text, rec):
     """progress.txt lists exactly the record's runs, each once started and once exited 0, in
-    bench-host-run.sh's interleaved order."""
+    bench-host-run.sh's interleaved order. Current runs start with a namespace header."""
     errs, starts, exits = [], [], {}
-    for line in text.splitlines():
-        if not line.strip():
+    for i, raw_line in enumerate(text.splitlines()):
+        line = raw_line.strip()
+        if not line:
             continue
-        m = PROGRESS_LINE.match(line.strip())
+        if i == 0 and PROGRESS_NAMESPACE.fullmatch(line):
+            continue
+        m = PROGRESS_LINE.match(line)
         if not m:
-            errs.append(f"progress.txt line '{line.strip()[:60]}' is not bench-host-run.sh's")
+            errs.append(f"progress.txt line '{line[:60]}' is not bench-host-run.sh's")
             continue
         tag = (m.group(1), int(m.group(2)), int(m.group(3)))
         if m.group(4) is None:
@@ -823,6 +827,15 @@ def self_test():
         crec = build_record(cmeta, load_runs(cmp_dir))
         write_record(crec, cmp_out, cmp_dir)
         expect("a compare record round-trips", check_dir(cmp_out) == [])
+        with open(os.path.join(cmp_dir, "progress.txt")) as f:
+            progress = f.read()
+        namespace = "netns net:[4026532377] (unshare --net, loopback only)\n"
+        expect("progress accepts the runner's leading namespace header",
+               progress_errors(namespace + progress, crec) == [])
+        expect("progress rejects duplicate, misplaced and malformed namespace headers", all(
+            progress_errors(text, crec) for text in (
+                namespace + namespace + progress, progress + namespace,
+                namespace.replace("loopback only", "other network") + progress)))
 
         n = [0]
 
