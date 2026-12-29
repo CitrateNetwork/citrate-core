@@ -233,6 +233,24 @@
         "git+https://github.com/CitrateNetwork/citrate-chain.git"
       ],
       "drift": "citrate-federation manifest.toml [[drift]] consumer citrate-core, dep_repo citrate-chain, file crates/citrate-membership-prover/Cargo.toml, pin_field citrate-stark (B21; pinned to the bundled node's chain rev once chain#615/#617/#619 merge)"
+    },
+    {
+      "deps": [
+        "cargo:zcheapstr"
+      ],
+      "lane": "L0",
+      "wp": "L0-WP33 / WP-064-7",
+      "reason": "Core’s Linux notifications, opener and single-instance plugins use zbus. The 5.19.1 fix for RUSTSEC-2026-0724 requires zvariant 5.15, which uses zcheapstr 1.4.0 with serde for D-Bus string values.",
+      "licence": "MIT",
+      "reviewer": "Codex dependency intake review, 2026-12-28",
+      "supply_chain": {
+        "skill": "supply-chain-risk-auditor",
+        "result": "pass-with-notes",
+        "notes": "Manual Cargo review on 2026-12-28. The automated collector does not cover Cargo. The zcheapstr 1.4.0 archive SHA-256 matches Cargo.lock and the registry index (2da34e7164b75d803c3197b86e6cf61b874106fbd472c5082575a8bc5fbd0907). The source files, manifest and MIT licence match z-galaxy/zcheapstr at 5cb7ca6a6257a1b9e2fc2f325201b69bf76d2542. No build script, procedural macro or native code. Its shared string uses unsafe Rust for reference counting. Serde is its only enabled normal dependency. The locked Linux resolution and cargo audit passed with the existing CI exceptions unchanged."
+      },
+      "origins": [
+        "registry+https://github.com/rust-lang/crates.io-index"
+      ]
     }
   ]
 }
