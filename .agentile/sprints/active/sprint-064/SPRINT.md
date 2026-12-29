@@ -48,7 +48,7 @@ messages, grant and level changes.
 | WP-064-4 | Upgrade test pins: acceptance "to" = the published 0.6.3; Windows update in place from 0.6.3 | core #1930, core #1933 | open, approved |
 | WP-064-5 | Fewer prompts, quick wins: setup starts at Auto for safe actions in the Citrate Workspace folder, it renews while in use, Allow for this session on agent cards, fewer memory and journal cards at HIC-2 | core #1931 | open, approved |
 | WP-064-6 | Approval engine policy (owner decisions A1, B1, C1), lane APPROVE-ENGINE-064 | TBD (stacked on #1931) | in progress |
-| WP-064-7 | On-device web search: Core sets up SearXNG from pinned sources the first time Hermes needs it | core #1932, citrate-agent-runtime #170 | open, approved |
+| WP-064-7 | On-device web search: Core sets up SearXNG from pinned sources the first time Hermes needs it | core #1932, citrate-agent-runtime #170, core #1943 | Core installer merged in #1932. Live installer workflow tracked in #1943. |
 | WP-064-8 | Agent runtime re-pin: hermes-sidecar built from citrate-agent-runtime main after #171 (wasmtime 50.0.5) and #170 (SearXNG setup support); federation manifest first (Rule 12) | citrate-agent-runtime #171 (merged, c02ac6a5); core pin PR TBD | waits on runtime #170 |
 | WP-064-9 | Version 0.6.4 and the notes draft (lands last) | this PR | draft |
 | WP-064-10 | Windows update in place from a running 0.6.3: the installer also stops the llama-server CPU tiers running from `llama\` (rc.1 release-windows 50509669040 failed both update jobs) | core PR from lane WIN-STOP-064 | open |
@@ -91,3 +91,16 @@ GUI `src/` or in `src-tauri/src` outside tests. HIC names only.
 - 2026-12-19: rc.1 Windows update in place from 0.6.3 failed (run 50509669040, both images): the
   installer did not finish while 0.6.3's `llama\llama-server-haswell.exe` ran. WP-064-10 opened
   (lane WIN-STOP-064); cause inferred from the run's process list and the hook's stop list.
+
+- 2026-12-28 (Pacific), WP-064-7 / L0-WP33, Core #1943. After the refresh from main,
+  [run 52446718997](https://github.com/CitrateNetwork/citrate-core/actions/runs/52446718997)
+  passed 16 unit tests and one live install on each of macOS arm64, Linux x64 and Linux arm64.
+  Windows remains tracked by #1938. The workflow reads the pinned upstream packages, verifies
+  their digests and checks the local health endpoint on disposable runners.
+- The same head's dependency audit flagged RUSTSEC-2026-0724 in the existing Linux D-Bus
+  dependency. The L0 dependency update in #1943 moves zbus to 5.19.1 and records the zcheapstr
+  intake. The Linux consumers are notifications, the opener and single-instance handling.
+  The before/after audit on RustSec revision 48840953 went from one blocking advisory to zero
+  with the existing exceptions unchanged. The four app licence scans use dca74fb1. All 103
+  intake, inventory and notices tests passed locally. No changes to Chain, durable data formats,
+  key custody, transaction or update verification. Final checks and review belong to the PR head.
