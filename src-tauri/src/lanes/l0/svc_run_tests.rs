@@ -346,22 +346,27 @@ fn the_service_tick_holds_a_booting_armed_node_and_backs_off_after_a_disarm() {
     spawned(&host);
     host.tick();
     assert!(!host.arm_mining());
+    let pending = host.status().node.mining_hold.unwrap_or_default();
+    assert!(pending.contains("10-minute retry timer"), "{pending}");
     assert!(!apply(&host, Ok(())));
     assert!(!host.node.is_mining_armed());
     let hold = host.status().node.mining_hold.unwrap_or_default();
     assert!(hold.contains("more minute(s)"), "{hold}");
     clock.set_secs(60 + 10 * 60);
-    assert!(apply(&host, Ok(())), "arms after 10 minutes");
+    assert!(!apply(&host, Ok(())), "the restore time does not count");
+    clock.set_secs(90 + 10 * 60);
+    assert!(apply(&host, Ok(())), "arms 10 minutes after recovery");
 
     // The second disarm in the streak waits 20 minutes.
     assert!(!apply(&host, Ok(())));
-    clock.set_secs(60 + 10 * 60 + 30);
+    clock.set_secs(90 + 10 * 60 + 30);
     spawned(&host);
     host.tick();
     assert!(!host.node.is_mining_armed());
-    clock.set_secs(60 + 10 * 60 + 30 + 20 * 60 - 1);
+    assert!(!apply(&host, Ok(())), "the follower recovered again");
+    clock.set_secs(90 + 10 * 60 + 30 + 20 * 60 - 1);
     assert!(!apply(&host, Ok(())), "the wait doubled");
-    clock.set_secs(60 + 10 * 60 + 30 + 20 * 60);
+    clock.set_secs(90 + 10 * 60 + 30 + 20 * 60);
     assert!(apply(&host, Ok(())));
 
     host.node_stop();

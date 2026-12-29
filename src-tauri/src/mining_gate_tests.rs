@@ -675,15 +675,22 @@ fn arm_guard_boot_hold_is_bounded_across_restarts() {
 #[test]
 fn arm_guard_rearm_wait_doubles_to_its_cap_and_resets_after_sustained_operation() {
     let mut g = ArmGuard::default();
-    assert_eq!(g.rearm_wait_secs(0), None, "a fresh guard never refuses");
+    let run = Some((1, 1));
+    assert_eq!(g.rearm_wait(run, 0), None, "a fresh guard never refuses");
+    assert!(g.follower_verdict(true, run, 0));
     let mut gaps = Vec::new();
     let mut now = 0;
     for _ in 0..7 {
+        g.on_armed();
         g.on_gate_disarm(now);
-        let wait = g.rearm_wait_secs(now).unwrap();
-        gaps.push(wait / 60);
-        now += wait * 1000;
-        assert_eq!(g.rearm_wait_secs(now), None);
+        assert!(!g.follower_verdict(true, run, now));
+        let Some(RearmWait::Countdown { secs }) = g.rearm_wait(run, now) else {
+            panic!("expected retry countdown");
+        };
+        gaps.push(secs / 60);
+        now += secs * 1000;
+        assert_eq!(g.rearm_wait(run, now), None);
+        assert!(g.follower_verdict(true, run, now));
     }
     assert_eq!(gaps, vec![10, 20, 40, 80, 160, 240, 240]);
     // Armed and caught up for REARM_RESET_AFTER: the next disarm waits 10 minutes again.
@@ -692,13 +699,40 @@ fn arm_guard_rearm_wait_doubles_to_its_cap_and_resets_after_sustained_operation(
     now += REARM_RESET_AFTER.as_millis() as u64;
     assert_eq!(g.armed_verdict(&Ok(()), Some((9, 1)), now), ArmedStep::Keep);
     g.on_gate_disarm(now);
-    assert_eq!(g.rearm_wait_secs(now), Some(600));
+    assert_eq!(g.rearm_wait(run, now), Some(RearmWait::AwaitingFollower { secs: 600 }));
     // Shorter than that does not reset the streak.
     g.on_armed();
     now += 600_000;
     assert_eq!(g.armed_verdict(&Ok(()), Some((10, 1)), now), ArmedStep::Keep);
     g.on_gate_disarm(now + 29 * MIN_MS);
-    assert_eq!(g.rearm_wait_secs(now + 29 * MIN_MS), Some(1200));
+    assert_eq!(
+        g.rearm_wait(run, now + 29 * MIN_MS),
+        Some(RearmWait::AwaitingFollower { secs: 1200 })
+    );
+}
+
+#[test]
+fn recovery_uses_one_live_follower_and_a_passing_retry() {
+    let mut guard = ArmGuard::default();
+    let first = Some((4, 1));
+    let replacement = Some((4, 2));
+    let gap = REARM_FIRST_GAP.as_millis() as u64;
+    let ready = 17 * MIN_MS;
+    assert!(!guard.follower_verdict(true, None, 0), "no child to arm");
+    guard.on_gate_disarm(0);
+    assert!(!guard.follower_verdict(false, first, ready - 1));
+    assert!(!guard.follower_verdict(true, None, ready));
+    assert!(!guard.follower_verdict(true, first, ready));
+    assert_eq!(guard.rearm_wait(first, ready - 1), Some(RearmWait::Countdown { secs: 600 }));
+    assert_eq!(guard.rearm_wait(first, ready + gap - 1), Some(RearmWait::Countdown { secs: 1 }));
+    assert_eq!(
+        guard.rearm_wait(replacement, ready + gap),
+        Some(RearmWait::AwaitingFollower { secs: 600 })
+    );
+    assert!(!guard.follower_verdict(true, replacement, ready + gap));
+    assert!(!guard.follower_verdict(false, replacement, ready + 2 * gap));
+    assert!(!guard.follower_verdict(true, replacement, ready + 2 * gap));
+    assert!(guard.follower_verdict(true, replacement, ready + 3 * gap));
 }
 
 #[test]
