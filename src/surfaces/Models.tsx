@@ -70,7 +70,7 @@ export function LocalModelCard({ store, s }: SurfaceProps) {
   const pct = total > 0 ? Math.min(100, Math.floor((s.modelDownloadedBytes / total) * 100)) : 0;
   const stateText =
     s.modelState === "ready"
-      ? "Ready"
+      ? "File verified"
       : s.modelState === "downloading"
         ? `Downloading ${pct}%`
         : s.modelState === "paused"
@@ -96,7 +96,7 @@ export function LocalModelCard({ store, s }: SurfaceProps) {
       </div>
       {s.modelState === "ready" ? (
         <>
-          <span style={{ fontSize: 12.5, color: "var(--tx-2)" }}>Verified against its pinned SHA-256. Chat can run on this computer.</span>
+          <span style={{ fontSize: 12.5, color: "var(--tx-2)" }}>Verified against its pinned SHA-256. The download is complete.</span>
           {/* L5-WP07: the model's pinned vision projector (core reports it; nothing until it does). */}
           <LocalVision modelKey={s.modelChoice} />
         </>
