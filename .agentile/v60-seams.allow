@@ -1611,3 +1611,24 @@ pr-2051 src/shell/placeView.render.test.tsx
 pr-2051 src/shell/places.test.ts
 pr-2051 src/shell/places.ts
 pr-2051 src/shell/places.v060.test.ts
+
+# PR #2077 · Local model readiness, bounded retries and the two additional supervisor tests.
+pr-2077 .github/workflows/lifecycle-platforms.yml
+pr-2077 kit/src/supervisor.rs
+pr-2077 kit/src/supervisor_slow_retry_tests.rs
+pr-2077 src-tauri/src/hermes.rs
+pr-2077 src-tauri/src/lanes/l1/acp_chat.rs
+pr-2077 src-tauri/src/serve.rs
+pr-2077 src-tauri/src/serve_tests.rs
+pr-2077 src-tauri/src/services.rs
+pr-2077 src-tauri/src/services_tests.rs
+pr-2077 src/bridge/domains/services.ts
+pr-2077 src/components/AgentChat.tsx
+pr-2077 src/models/localRuntime.test.ts
+pr-2077 src/models/localRuntime.ts
+pr-2077 src/onboarding/modelDownloadStates.test.tsx
+pr-2077 src/shell/actions/l5/characterization/localModelCard.characterization.test.tsx
+pr-2077 src/shell/actions/l5/localModel.ts
+pr-2077 src/shell/slices/models.ts
+pr-2077 src/surfaces/Models.tsx
+pr-2077 src/surfaces/modelsTierLabel.test.tsx
