@@ -365,8 +365,27 @@ export function applyAuthStatus(
 /** L3-WP19c: how many times each Store's sign-in was cancelled (authLogin, cancelSignIn). */
 const signInCancels = new WeakMap<Store, number>();
 
+/** Display only known failure categories, never raw desktop or authority details. */
+export function browserSignInProblem(error: unknown): string | null {
+  switch (error instanceof Error ? error.message : error) {
+    case "auth: sign-in cancelled":
+      return null;
+    case "auth: could not open a system browser":
+      return "Core could not open your browser. Choose another browser or check your default browser in system settings.";
+    case "auth: sign-in timed out waiting for the browser":
+      return "Sign-in timed out. Close the old tab and try again.";
+    case "auth: custody vault locked or unavailable":
+      return "Core could not access your local vault. Unlock your system keyring and try again.";
+    case "auth: could not reach the authority":
+    case "auth: authority unavailable":
+      return "Core could not complete sign-in. Check that you can reach auth.citrate.ai and try again.";
+    default:
+      return "Sign-in could not be completed. Please try again.";
+  }
+}
+
 /** Run the real loopback-PKCE sign-in (Tauri), then fold in the claim. */
-export async function authLogin(store: Store): Promise<void> {
+export async function authLogin(store: Store, chooseBrowser = false): Promise<void> {
   if (!store.state.signedIn && !retryMemberCleanup()) throw new Error("Local cleanup is still pending.");
   const internals = storeInternals(store);
   // L3-WP19c: an ended session is still being wiped in core (endSession). Wait, so that wipe
@@ -384,7 +403,7 @@ export async function authLogin(store: Store): Promise<void> {
   // app left open finishes in the browser and is then refused. Not awaited (see above); it never
   // throws, and a vault that cannot unlock leaves the sign-in to fail closed in core, as before.
   void store.custodyEnsureUnlocked();
-  const st = await bridge.auth.login();
+  const st = chooseBrowser ? await bridge.auth.login(true) : await bridge.auth.login();
   // #825: a refresh from before the last sign-out must not log this new session out.
   internals.claimSession.signIns++;
   // L3-WP19c: a new session has no failed rounds; the live claim may be read again.

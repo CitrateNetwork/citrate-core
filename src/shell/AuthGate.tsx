@@ -3,6 +3,8 @@
 // which says why when a session ended or could not be unlocked.
 import { useEffect, useState } from "react";
 import { OrchardEntry, orchardSetup } from "../onboarding/OrchardSetup";
+import { BrowserHelp, ChooseBrowser } from "../onboarding/SignInBrowser";
+import { authLogin, browserSignInProblem } from "./actions/l3/auth";
 import { store } from "./store";
 import { REFRESH_LIFETIME_DAYS, RESUME_BOUND_MS, resumeTimedOut, useAuthResume } from "./session/resume";
 import { eraseNotice } from "./session/signOut";
@@ -34,14 +36,15 @@ export function AuthGate() {
     const t = setTimeout(resumeTimedOut, RESUME_BOUND_MS);
     return () => clearTimeout(t);
   }, [resuming]);
-  const signIn = async () => {
+  const signIn = async (chooseBrowser = false) => {
     setBusy(true);
     setErr(null);
     try {
-      await store.authLogin();
+      if (chooseBrowser) await authLogin(store, true);
+      else await store.authLogin();
       // On success `signedIn` flips true and Root re-renders past this gate.
-    } catch {
-      setErr("Sign-in was cancelled or could not be completed. Please try again.");
+    } catch (error) {
+      setErr(browserSignInProblem(error));
     } finally {
       setBusy(false);
     }
@@ -86,9 +89,12 @@ export function AuthGate() {
         </div>
       )}
       {!busy && !resuming && !cleanup.pending && !cleanup.unavailable && (
-        <button className="btn btn-primary btn-lg" onClick={signIn}>
-          Continue in your browser
-        </button>
+        <>
+          <button className="btn btn-primary btn-lg" onClick={() => void signIn()}>
+            Continue in your browser
+          </button>
+          <ChooseBrowser onChoose={() => void signIn(true)} />
+        </>
       )}
       {busy && (
         <div className="surface" style={{ display: "flex", alignItems: "center", gap: 16, padding: "16px 20px" }}>
@@ -97,6 +103,7 @@ export function AuthGate() {
           </div>
           <div style={{ display: "flex", flexDirection: "column", gap: 3, textAlign: "left" }}>
             <div style={{ fontSize: 14, fontWeight: 500 }}>Waiting for your browser…</div>
+            <BrowserHelp />
             <div className="mono" style={{ fontSize: 11, color: "var(--tx-3)" }}>auth.citrate.ai · loopback PKCE</div>
           </div>
           {/* rc.5 FIX 2: the sign-in is in the system browser; closing that tab sends
@@ -106,7 +113,7 @@ export function AuthGate() {
           </button>
         </div>
       )}
-      {err && <div style={{ fontSize: 12.5, color: "var(--danger)", maxWidth: 420 }}>{err}</div>}
+      {err && <div role="alert" style={{ fontSize: 12.5, color: "var(--danger)", maxWidth: 420 }}>{err}</div>}
       {/* L3-WP08c: the last sign-out could not remove the sealed group history: said here, with a retry. */}
       {!resuming && <SignOutEraseNotice />}
       <div className="mono" style={{ fontSize: 10, letterSpacing: ".1em", textTransform: "uppercase", color: "var(--tx-3)" }}>

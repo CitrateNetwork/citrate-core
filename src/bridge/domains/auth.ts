@@ -15,8 +15,9 @@ import type { AuthStatus } from "../types";
 export interface AuthDomain {
   /** Current claim-derived status (signedIn + entitlement flags). */
   status(): Promise<AuthStatus>;
-  /** Run the loopback-PKCE sign-in; opens the system browser. Returns status. */
-  login(): Promise<AuthStatus>;
+  /** Loopback PKCE with the default system browser. An explicit Linux choice
+   * opens the native chooser. No handler names or login URLs cross this seam. */
+  login(chooseBrowser?: boolean): Promise<AuthStatus>;
   /**
    * rc.5 FIX 2 — abort the in-flight browser sign-in (the Cancel button). The pending
    * `login()` then rejects with "auth: sign-in cancelled". Resolves true when an

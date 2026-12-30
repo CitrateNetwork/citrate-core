@@ -23,6 +23,7 @@ import { freshState, greeting, STORAGE_KEY } from "../../state";
 import type { Store } from "../../store";
 import { storeInternals } from "../../storeInternals";
 import { markKycStarted } from "./kycInFlight";
+import { authLogin, browserSignInProblem } from "./auth";
 import { setKycLater } from "../../../onboarding/kycLater";
 
 export function onJoin(store: Store): void {
@@ -69,20 +70,30 @@ export async function submitEnterpriseLead(
   }
 }
 
-export function onS1Start(store: Store): void {
+// The previous cancellation can finish after the member has already retried.
+const signInAttempt = new WeakMap<Store, Promise<void>>();
+
+export function onS1Start(store: Store, chooseBrowser = false): void {
+  if (store.state.s1 === "waiting") return;
   const internals = storeInternals(store);
-  store.setState({ s1: "waiting" });
+  store.setState({ s1: "waiting", s1Error: null });
   // Tauri: drive the REAL loopback-PKCE sign-in. The system browser opens; on
   // success the entitlement claim folds in and S1 completes. A failure/cancel
   // returns to idle (honest — no faked success).
   if (BRIDGE_MODE === "tauri") {
-    void store.authLogin()
+    const attempt = chooseBrowser ? authLogin(store, true) : store.authLogin();
+    signInAttempt.set(store, attempt);
+    void attempt
       .then(() => {
+        if (signInAttempt.get(store) !== attempt) return;
+        signInAttempt.delete(store);
         store.setState({ s1: "done" });
         store.save();
       })
-      .catch(() => {
-        store.setState({ s1: "idle" });
+      .catch((error: unknown) => {
+        if (signInAttempt.get(store) !== attempt) return;
+        signInAttempt.delete(store);
+        store.setState({ s1: "idle", s1Error: browserSignInProblem(error) });
       });
     return;
   }
@@ -100,13 +111,14 @@ export function onS1Start(store: Store): void {
 }
 
 export function onS1Cancel(store: Store): void {
+  signInAttempt.delete(store);
   const internals = storeInternals(store);
   if (internals._s1t) clearTimeout(internals._s1t);
   // rc.5 FIX 2: the sign-in runs in the system browser, so closing the tab sends
   // nothing back. Cancel the Rust loopback wait too, so a late browser completion
   // cannot sign the member in behind a screen that says cancelled.
   if (BRIDGE_MODE === "tauri") void store.cancelSignIn();
-  store.setState({ s1: "idle" });
+  store.setState({ s1: "idle", s1Error: null });
 }
 
 export function onS2Start(store: Store): void {
