@@ -147,7 +147,7 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "run inside scripts/ci/linux-native-acceptance/browser-opener.py"]
+    #[ignore = "requires an isolated Xvfb and D-Bus session via scripts/ci/linux-native-acceptance/browser-opener.py (#2080)"]
     fn wp53_private_desktop() {
         assert_eq!(std::env::var("WP53_FIXTURE").as_deref(), Ok("1"));
         gtk::init().expect("private Xvfb");
