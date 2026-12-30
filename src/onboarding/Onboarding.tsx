@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState, type CSSProperties } from "react";
 import { Grove, OrchardEntry, orchardSetup } from "./OrchardSetup";
 import { BrowserHelp, ChooseBrowser } from "./SignInBrowser";
-import { onS1Start } from "../shell/actions/l3/onboarding";
+import { firstRunSignInProblem, onS1Start } from "../shell/actions/l3/onboarding";
 import marqueeBlack from "../assets/brand/citrate_marquee_black.svg";
 import { LoaderMark } from "../components/LoaderMark";
 import { TierPanel } from "./TierPanel";
@@ -252,6 +252,7 @@ export function Onboarding({ store, s }: { store: Store; s: AppState }) {
 }
 
 function S1({ store, s }: { store: Store; s: AppState }) {
+  const problem = firstRunSignInProblem(store);
   const akLabels = [
     "device key created in the OS keyring",
     "hardware attestation proved — key never leaves this machine",
@@ -287,7 +288,7 @@ function S1({ store, s }: { store: Store; s: AppState }) {
             Continue in your browser
           </button>
           <ChooseBrowser onChoose={() => onS1Start(store, true)} />
-          {s.s1Error && <div role="alert" style={{ width: "100%", fontSize: 13, color: "var(--danger)" }}>{s.s1Error}</div>}
+          {problem && <div role="alert" style={{ width: "100%", fontSize: 13, color: "var(--danger)" }}>{problem}</div>}
         </div>
       )}
       {s.s1 === "waiting" && (

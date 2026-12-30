@@ -25,6 +25,7 @@ import { Onboarding } from "./Onboarding";
 import { AuthGate } from "../shell/AuthGate";
 import { authResume } from "../shell/session/resume";
 import { Store } from "../shell/store";
+import { firstRunSignInProblem } from "../shell/actions/l3/onboarding";
 import { bridge } from "../bridge";
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
@@ -107,7 +108,23 @@ it("a successful choice completes first-run sign-in only after the bridge return
   await act(async () => finish(status));
   expect(store.state.signedIn).toBe(true);
   expect(store.state.s1).toBe("done");
-  expect(store.state.s1Error).toBeNull();
+  expect(firstRunSignInProblem(store)).toBeNull();
+});
+
+it("keeps a launch problem local to one screen and clears it before retry", async () => {
+  login.mockRejectedValueOnce("auth: could not open a system browser")
+    .mockRejectedValueOnce("auth: sign-in cancelled");
+  await show(false);
+  await press("Continue in your browser");
+  expect(firstRunSignInProblem(store)).toContain("could not open");
+  expect(firstRunSignInProblem(new Store())).toBeNull();
+  expect(store.state).not.toHaveProperty("s1Error");
+  expect(JSON.stringify(store.state)).not.toContain("Core could not open your browser");
+  await show(false);
+  await press("Choose a browser");
+  await show(false);
+  expect(firstRunSignInProblem(store)).toBeNull();
+  expect(host.querySelector('[role="alert"]')).toBeNull();
 });
 
 it("a late cancelled attempt cannot reset a fresh first-run choice", async () => {

@@ -70,7 +70,6 @@ export interface L3State {
   entitlement: "active" | "expiring" | "grace" | "lapsed";
   stage: "s0" | "s1" | "s2" | "s3" | "s4" | "s5" | "s6" | "s7" | "done";
   s1: "idle" | "waiting" | "attest" | "done";
-  s1Error: string | null;
   s2: "none" | "pending" | "verified" | "failed" | "review";
   s3: "idle" | "paying" | "settled";
   /**
@@ -218,7 +217,6 @@ export function freshL3(pid: string): L3State {
     entitlement: "active",
     stage: P.fresh ? "s0" : "done",
     s1: "idle",
-    s1Error: null,
     s2: "none",
     s3: "idle",
     s3PollExhausted: false,
