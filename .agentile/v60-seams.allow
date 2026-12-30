@@ -1611,3 +1611,9 @@ pr-2051 src/shell/placeView.render.test.tsx
 pr-2051 src/shell/places.test.ts
 pr-2051 src/shell/places.ts
 pr-2051 src/shell/places.v060.test.ts
+
+# PR #2078 · Windows drive paths for explicitly granted Codex task folders.
+pr-2078 src-tauri/src/lanes/l1/acp_chat.rs
+pr-2078 src-tauri/src/lanes/l1/acp_chat_tests.rs
+pr-2078 src/agent/codexTask.test.ts
+pr-2078 src/agent/codexTask.ts
