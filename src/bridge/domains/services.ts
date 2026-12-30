@@ -24,7 +24,7 @@ export interface ServiceEntry {
   readiness: ServiceReadiness | null;
   lastTransition: { from: ServicePhase | null; to: ServicePhase; atUnixMs: number } | null;
   restarts: number | null;
-  lastCrash: { atUnixMs: number; exit: string; restartAttempt: number } | null;
+  lastCrash: { atUnixMs: number; exit: string; restartAttempt: number; modelLoadFailed?: boolean } | null;
   quarantine: string | null;
 }
 export interface ServicesSnapshot {

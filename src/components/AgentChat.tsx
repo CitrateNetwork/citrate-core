@@ -25,6 +25,7 @@ import { appendFinal, createDictation, type Dictation } from "../agent/dictation
 import type { Store } from "../shell/store";
 import type { AppState, ChatMsg } from "../shell/state";
 import { LocalModelAsk } from "./LocalModelAsk";
+import { useLocalRuntime } from "../models/localRuntime";
 import { ChatHistoryPanel } from "./ChatHistoryPanel";
 import { loadChatHistory } from "../shell/slices/chatHistory";
 import { composerMax, fitComposer, useFitToViewport } from "./chatLayout";
@@ -171,6 +172,16 @@ export function AgentChat({ store, s, identitySlot, hicSlot }: { store: Store; s
   // gateway). The chat + the Models section share one source of truth.
   const routerChoices = routerChoicesFor(models, s.chatRoute);
   const activeModel = store.routerActive(routerChoices);
+  const localRoute = s.chatProviderKind === "local" && BRIDGE_MODE === "tauri";
+  const runtime = useLocalRuntime(localRoute && !models.selectingId ? models.activeId ?? activeModel.id : null);
+  const localPending = localRoute && !runtime.ready && (runtime.label !== "Selected" || store.activeProviderKind() !== "local-stopped");
+  useEffect(() => {
+    // A catalog retry may recover after the launch poll has already finished.
+    // Refresh the held provider only; never send a message or change routes here.
+    if (runtime.ready && localRoute && store.activeProviderKind() === "local-stopped") {
+      void store.rebuildProvider({ keepSession: true });
+    }
+  }, [runtime.ready, localRoute, store]);
   const [pickerOpen, setPickerOpen] = useState(false);
   // 0.5.4: prior conversations and projects (list, search, reopen) — ChatHistoryPanel.
   const [historyOpen, setHistoryOpen] = useState(false);
@@ -604,8 +615,8 @@ export function AgentChat({ store, s, identitySlot, hicSlot }: { store: Store; s
               <div style={{ borderTop: "1px solid var(--line-1)", margin: "2px 0" }}></div>
               {/* What actually answers: the live provider's own label (Rule 1). */}
               <span data-testid="chat-provider" className="mono" style={{ fontSize: 10, letterSpacing: ".08em", color: "var(--tx-3)", display: "inline-flex", alignItems: "center", gap: 6, padding: "0 8px" }}>
-                <span style={{ width: 6, height: 6, borderRadius: 999, background: DOT_FOR_KIND[s.chatProviderKind] ?? "#ffbd10" }}></span>
-                {s.chatProviderLabel}
+                <span style={{ width: 6, height: 6, borderRadius: 999, background: localPending ? "var(--tx-3)" : DOT_FOR_KIND[s.chatProviderKind] ?? "#ffbd10" }}></span>
+                {localPending ? `Local model · ${models.selectingId ? "Switching" : runtime.label}` : s.chatProviderLabel}
               </span>
               {/* L4-WP15: L2's HIC control (the only HIC control in the header since 0.6.4). */}
               {hicSlot && <span data-testid="chat-hic-slot" style={{ display: "inline-flex", padding: "0 4px" }}>{hicSlot}</span>}

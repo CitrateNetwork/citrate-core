@@ -223,6 +223,9 @@ pub struct CrashView {
     pub at_unix_ms: u64,
     pub exit: String,
     pub restart_attempt: u32,
+    /// A fixed category only: model paths and stderr never cross this boundary.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub model_load_failed: Option<bool>,
 }
 
 /// One row of the snapshot: the registry descriptor plus what the supervisor reported.
@@ -308,6 +311,10 @@ fn observed_entry(desc: &'static ServiceDescriptor, obs: Observation) -> Service
             at_unix_ms: c.at_unix_ms,
             exit: c.exit,
             restart_attempt: c.restart_attempt,
+            model_load_failed: (desc.id == ServiceId::LlamaChat).then(|| {
+                let tail = c.stderr_tail.to_ascii_lowercase();
+                tail.contains("failed to load model") || tail.contains("error loading model")
+            }),
         }),
         quarantine: obs.lifecycle.quarantine,
         ..unobserved(desc, ObservationKind::Observed)

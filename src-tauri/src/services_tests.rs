@@ -412,6 +412,7 @@ fn an_alert_is_raised_once_when_a_sidecar_fails_and_once_when_it_recovers() {
         at_unix_ms: 5,
         exit: "exit status: 1".into(),
         restart_attempt: 8,
+        model_load_failed: None,
     });
     let alerts = t.update(std::slice::from_ref(&failed), 2);
     assert_eq!(alerts.len(), 1);

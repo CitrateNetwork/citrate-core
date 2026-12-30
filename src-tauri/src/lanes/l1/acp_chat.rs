@@ -750,10 +750,8 @@ fn mint_route<R: tauri::Runtime>(
     }
     let serve = tauri::Manager::try_state::<crate::serve::ServeState>(app)
         .ok_or("internal: serve state unavailable")?;
-    if !serve.0.is_running() {
-        return Err(
-            "the local model isn't running yet: start it from Models, then try again".into(),
-        );
+    if !serve.0.is_ready() {
+        return Err("The local model is not ready. Check Models before retrying.".into());
     }
     // Core's llama-server takes a per-session key (PBA-L7b-001). The agent never holds it: the
     // proxy asks the serve state at every call on this route and presents the key itself, only

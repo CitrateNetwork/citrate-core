@@ -12,6 +12,7 @@ import { createSlice } from "./createSlice";
 import { bridge } from "../../bridge";
 import type { CatalogHit, ModelDeleted, ModelDeleteState, ModelDescriptor, PartialDownload, ProviderStatus, RegistryModel, RepoInspection } from "../../bridge/domains";
 import { refreshTier } from "./tier";
+import { localStartFailure } from "../../models/localRuntime";
 import type { DownloadPreflight } from "../../bridge/lanes/l5";
 
 export type ModelSourceId = "hf" | "github";
@@ -238,6 +239,6 @@ export async function selectModel(id: string): Promise<void> {
     await bridge.modelsCatalog.select(id);
     modelsSlice.set({ selectingId: null, activeId: id });
   } catch (e) {
-    modelsSlice.set({ selectingId: null, error: message(e) });
+    modelsSlice.set({ selectingId: null, error: localStartFailure(e) ?? message(e) });
   }
 }

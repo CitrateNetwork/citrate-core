@@ -23,11 +23,29 @@ const gemma: ModelDescriptor = {
 const render = () => renderToStaticMarkup(<Models store={{} as unknown as Store} s={freshState("p1")} />);
 
 afterEach(() => {
-  modelsSlice.set({ local: [] });
+  modelsSlice.set({ local: [], activeId: null });
   tierSlice.set({ report: null, loaded: false });
 });
 
 describe("HUP-S1.6 Models — tier recommended label", () => {
+  it("shows the verified onboarding model before the first manual switch without claiming readiness", () => {
+    modelsSlice.set({ local: [gemma] });
+    const s = freshState("p1");
+    s.modelState = "ready";
+    s.modelChoice = "default";
+    const html = renderToStaticMarkup(<Models store={{} as unknown as Store} s={s} />);
+    expect(html).toContain("Selected");
+    expect(html).not.toMatch(/>in use</i);
+  });
+
+  it("does not mark a selected model in use before a successful probe", () => {
+    modelsSlice.set({ local: [gemma], activeId: gemma.id });
+    const html = render();
+    expect(html).toContain(gemma.file);
+    expect(html).toContain("Selected");
+    expect(html).not.toMatch(/>in use</i);
+  });
+
   it("labels a local model of the effective tier as recommended", () => {
     modelsSlice.set({ local: [gemma] });
     tierSlice.set({ report: sampleReport({ effective: "T0" }), loaded: true });

@@ -87,6 +87,75 @@ fn start_refuses_when_model_not_ready() {
     assert_eq!(mgr.status().state, "stopped");
 }
 
+/// Manual Windows proof with the installed runtime and a separately verified
+/// model. Run alone: the log directory is process-global. No app profile,
+/// credentials, model writes, or fixed ports are needed.
+#[cfg(windows)]
+#[test]
+#[ignore = "requires local Core resources and a verified Gemma model"]
+fn windows_model_load_failure_then_live_recovery() {
+    use crate::services::{health_entry, ServiceId, SlotRead, REGISTRY};
+    use std::time::Instant;
+
+    let resources = PathBuf::from(std::env::var_os("CORE_QA_RESOURCES").expect("resources"));
+    let model = PathBuf::from(std::env::var_os("CORE_QA_VERIFIED_MODEL").expect("model"));
+    assert!(model.is_file());
+    let dir = tmp_dir("live-recovery");
+    crate::sidecar_logs::init(&dir);
+    let bad = dir.join("invalid.gguf");
+    std::fs::write(&bad, b"not a real model").unwrap();
+    let journal = dir.join("crash.jsonl");
+    let port = std::net::TcpListener::bind("127.0.0.1:0")
+        .unwrap()
+        .local_addr()
+        .unwrap()
+        .port();
+    let mgr = LlamaServerManager::new(bundled_llama_path(&resources), bad, journal.clone(), port);
+    let desc = REGISTRY.iter().find(|s| s.id == ServiceId::LlamaChat).unwrap();
+    let sample = || health_entry(desc, SlotRead::Slot(mgr.supervisor_slot()), 0, "");
+    let wait = |target: &str| {
+        let deadline = Instant::now() + Duration::from_secs(240);
+        let mut last = String::new();
+        loop {
+            let status = mgr.status();
+            if status.state != last || status.healthy {
+                eprintln!("state={} healthy={}", status.state, status.healthy);
+                last = status.state.clone();
+            }
+            if target == "ready" && status.healthy {
+                assert!(mgr.is_ready());
+                break;
+            }
+            assert!(!status.healthy);
+            if status.state == "failed" {
+                assert_eq!(target, "failed");
+                break;
+            }
+            assert!(Instant::now() < deadline, "timed out waiting for {target}");
+            std::thread::sleep(Duration::from_millis(100));
+        }
+    };
+    assert!(!mgr.is_ready());
+    mgr.start_if_ready(true).unwrap();
+    wait("failed");
+    let row = sample();
+    assert!(row.slow_retry.is_none());
+    let crash = row.service.last_crash.unwrap();
+    assert_eq!(crash.model_load_failed, Some(true));
+    assert!(crash.exit.starts_with("exit code:"));
+    assert!(row.log_file.is_some());
+    let attempts = std::fs::read_to_string(&journal).unwrap().lines().count();
+    assert_eq!(attempts, BackoffPolicy::new().max_retries as usize + 1);
+    eprintln!("failed: {attempts} attempts, {}, no slow retry", crash.exit);
+    mgr.select_model(model, true).unwrap();
+    wait("ready");
+    assert!(http_health_ok(&format!("http://127.0.0.1:{port}/health")));
+    mgr.stop();
+    assert!(!mgr.is_ready());
+    assert!(loopback_port_is_free(port));
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
 // ---------------------------------------------------------------------------
 // (2) fail closed: start refuses when the llama-server binary isn't bundled.
 // ---------------------------------------------------------------------------
@@ -140,6 +209,8 @@ fn start_reaches_running_then_stop_is_clean() {
         std::thread::sleep(std::time::Duration::from_millis(50));
     }
     assert!(running, "llama-server stub must reach Running under the supervisor");
+    assert!(!mgr.is_ready(), "a live child has not answered /health yet");
+    assert!(!mgr.status().healthy);
     mgr.stop();
     assert_eq!(mgr.status().state, "stopped");
 }

@@ -1035,6 +1035,7 @@ struct Cell {
     /// CORE-D3: the slow-retry period ([`SupervisorConfig::slow_retry`]), when the next one is due
     /// (set when the service enters `Failed`) and how many have run.
     slow_retry_every: Option<Duration>,
+    hold_repeated_startup_failure: bool,
     slow_retry_at: Option<u64>,
     slow_retries: u64,
     /// Recent crashes, for naming a startup crash loop ([`Supervisor::crash_loop`]).
@@ -1316,6 +1317,10 @@ pub struct SupervisorConfig {
     /// period. If it stays up, health credit (attested or elapsed, as for any incarnation) resets
     /// the budget. A Stop, a member Start or shutdown cancels a pending slow retry.
     pub slow_retry: Option<Duration>,
+    /// Opt in to a terminal hold after the normal retry budget and a confirmed
+    /// same-class startup crash loop. A member Start still gets a new budget.
+    /// Requires a dedicated journal; only its latest 50 records are kept.
+    pub hold_repeated_startup_failure: bool,
     /// CORE-D6: the gate starts pass ([`SpawnGate::global`] by default).
     pub spawn_gate: Arc<SpawnGate>,
     /// CORE-D5: keep every captured line on disk too, in rotating files
@@ -1341,6 +1346,7 @@ impl SupervisorConfig {
             collect_barrier: None,
             settle_barrier: None,
             slow_retry: None,
+            hold_repeated_startup_failure: false,
             spawn_gate: SpawnGate::global(),
             log_file: None,
         }
@@ -1582,6 +1588,7 @@ impl Supervisor {
                 },
                 clock: config.clock.clone(),
                 slow_retry_every: config.slow_retry,
+                hold_repeated_startup_failure: config.hold_repeated_startup_failure,
                 slow_retry_at: None,
                 slow_retries: 0,
                 crash_history: crate::crash_loop::CrashHistory::new(
@@ -2462,10 +2469,56 @@ fn drain_grace(shared: &Arc<Shared>) {
     }
 }
 
+/// The chat supervisor owns a dedicated file. Preserve the newest diagnostic
+/// window (50 records including this one), even across model switches. Read
+/// only a bounded suffix of old unbounded journals, ignoring torn lines.
+fn write_chat_journal(path: &std::path::Path, line: &str) -> std::io::Result<()> {
+    use std::io::{Read, Seek, SeekFrom, Write};
+    const WINDOW: u64 = 2 * 1024 * 1024;
+    let mut tail = Vec::new();
+    match std::fs::File::open(path) {
+        Ok(mut file) => {
+            let offset = file.metadata()?.len().saturating_sub(WINDOW);
+            file.seek(SeekFrom::Start(offset))?;
+            file.take(WINDOW).read_to_end(&mut tail)?;
+        }
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+        Err(e) => return Err(e),
+    }
+    let recent: Vec<_> = tail
+        .rsplit(|b| *b == b'\n')
+        .filter(|row| serde_json::from_slice::<CrashRecord>(row).is_ok())
+        .take(49)
+        .collect();
+    // A failed write must not destroy the last good journal.
+    let tmp = path.with_extension(format!("{}.tmp", rand::random::<u64>()));
+    let mut options = std::fs::OpenOptions::new();
+    options.write(true).create_new(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        options.mode(0o600);
+    }
+    let mut out = options.open(&tmp)?;
+    let result = (move || {
+        for row in recent.into_iter().rev() {
+            out.write_all(row)?;
+            out.write_all(b"\n")?;
+        }
+        writeln!(out, "{line}")?;
+        out.sync_all()
+    })()
+    .and_then(|()| std::fs::rename(&tmp, path));
+    if result.is_err() {
+        let _ = std::fs::remove_file(tmp);
+    }
+    result
+}
+
 /// Append one crash record as a JSON line to the crash-record file. Best-effort:
 /// a failure to write the record must NOT crash the monitor (we log to stderr
 /// and continue supervising). Parent dir is created.
-fn append_crash_record(path: &std::path::Path, record: &CrashRecord) {
+fn append_crash_record(path: &std::path::Path, record: &CrashRecord, bounded: bool) {
     use std::io::Write;
     if let Some(parent) = path.parent() {
         if let Err(e) = std::fs::create_dir_all(parent) {
@@ -2480,6 +2533,12 @@ fn append_crash_record(path: &std::path::Path, record: &CrashRecord) {
             return;
         }
     };
+    if bounded {
+        if let Err(e) = write_chat_journal(path, &line) {
+            eprintln!("supervisor: cannot update crash journal: {e}");
+        }
+        return;
+    }
     match std::fs::OpenOptions::new()
         .create(true)
         .append(true)
@@ -2686,6 +2745,7 @@ fn run_monitor(config: SupervisorConfig, shared: Arc<Shared>) {
         collect_barrier,
         settle_barrier: _settle_barrier,
         slow_retry,
+        hold_repeated_startup_failure,
         spawn_gate: _spawn_gate,
         log_file: _log_file,
     } = config;
@@ -2767,7 +2827,8 @@ fn run_monitor(config: SupervisorConfig, shared: Arc<Shared>) {
             // CORE-D3: without a slow retry, Failed waits for a newer intent (a member Start, a
             // Stop) or shutdown. With one, the period is waited out and then exactly one attempt
             // is made under the spent budget; a failure lands back here.
-            let Some(every) = slow_retry else {
+            let scheduled = shared.lock().slow_retry_at.is_some();
+            let Some(every) = slow_retry.filter(|_| scheduled) else {
                 shared.wait_wake(None);
                 continue;
             };
@@ -2851,7 +2912,7 @@ fn run_monitor(config: SupervisorConfig, shared: Arc<Shared>) {
                     stderr_tail: String::new(),
                     restart_attempt: consecutive_failures(&shared),
                 };
-                append_crash_record(&crash_record_path, &record);
+                append_crash_record(&crash_record_path, &record, hold_repeated_startup_failure);
                 record_crash_status(&shared, &record, "");
                 // A member who joined while the OS call ran: this attempt was theirs.
                 adopt_member_budget(&shared, &mut budget_member);
@@ -2935,10 +2996,14 @@ fn run_monitor(config: SupervisorConfig, shared: Arc<Shared>) {
                     name: spec.name.clone(),
                     at_unix_ms: clock.now_unix_ms(),
                     exit: render_exit(&status),
-                    stderr_tail,
+                    stderr_tail: if hold_repeated_startup_failure {
+                        run_stderr.clone()
+                    } else {
+                        stderr_tail
+                    },
                     restart_attempt: consecutive_failures(&shared),
                 };
-                append_crash_record(&crash_record_path, &record);
+                append_crash_record(&crash_record_path, &record, hold_repeated_startup_failure);
                 record_crash_status(&shared, &record, &run_stderr);
                 clear_pid(&shared);
 
@@ -2969,7 +3034,7 @@ fn run_monitor(config: SupervisorConfig, shared: Arc<Shared>) {
                     stderr_tail: String::new(),
                     restart_attempt: consecutive_failures(&shared),
                 };
-                append_crash_record(&crash_record_path, &record);
+                append_crash_record(&crash_record_path, &record, hold_repeated_startup_failure);
                 record_crash_status(&shared, &record, "");
                 clear_pid(&shared);
 
@@ -3158,10 +3223,11 @@ fn enter_failed(shared: &Shared, seq: u64, reason: &str, budget_member: u64) -> 
             return false;
         }
         c.apply_state(SupervisorState::Failed);
-        // CORE-D3: the next slow retry is published with the Failed phase, so no read sees a
-        // Failed service with a slow retry configured but none scheduled.
+        // Decide and publish the schedule with Failed, so the monitor and the
+        // services registry agree even when a member Start races this transition.
         let now_ms = c.clock.now_unix_ms();
-        c.slow_retry_at = c.slow_retry_every.map(|every| {
+        let hold = c.hold_repeated_startup_failure && c.crash_history.crash_loop().is_some();
+        c.slow_retry_at = c.slow_retry_every.filter(|_| !hold).map(|every| {
             now_ms.saturating_add(u64::try_from(every.as_millis()).unwrap_or(u64::MAX))
         });
         c.settle(
