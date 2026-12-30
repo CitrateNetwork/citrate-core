@@ -324,6 +324,79 @@ describe("bench-host.sh refuses a host or method the ratchet would refuse, at st
   });
 });
 
+// Exercise the build block itself without contacting the host or starting a node.
+// A previously compiled workspace dependency can look fresh in another git archive.
+describe("bench-host-run.sh: isolate builds by source revision", () => {
+  function build({ paired = true, omit = "", stale = false, failBuild = "" } = {}) {
+    const w = sandbox("", {});
+    fs.mkdirSync(path.join(w, "src-base/tools/citrate-bench"), { recursive: true });
+    if (paired) fs.mkdirSync(path.join(w, "src-head"));
+    if (stale) fs.mkdirSync(path.join(w, "target"));
+    const run = fs.readFileSync(path.join(here, "bench-host-run.sh"), "utf8");
+    const start = run.indexOf("export CARGO_");
+    const end = run.indexOf('(cd "$W" && sha256sum');
+    expect(start).toBeGreaterThan(0);
+    expect(end).toBeGreaterThan(start);
+    // A separate executable sees only exported variables, as real Cargo does.
+    fs.writeFileSync(path.join(w, "bin/cargo"), `#!/bin/bash
+      set -eu
+      case "$PWD" in
+        "$W/src-base") arm=base; bin=citrate ;;
+        "$W/src-head") arm=head; bin=citrate ;;
+        "$W/src-base/tools/citrate-bench") arm=client; bin=citrate-bench ;;
+        *) exit 1 ;;
+      esac
+      printf '%s %s\\n' "$arm" "$CARGO_TARGET_DIR" >> "$W/trace"
+      test "$CARGO_TARGET_DIR" = "$CARGO_BUILD_TARGET_DIR"
+      test "$CARGO_TARGET_DIR" = "$CARGO_BUILD_BUILD_DIR"
+      test "$CARGO_INCREMENTAL" = 0
+      mkdir -p "$CARGO_TARGET_DIR/release"
+      if [ "$arm" != "$OMIT" ]; then echo "$arm" > "$CARGO_TARGET_DIR/release/$bin"; fi
+      if [ "$arm" = "$FAIL_BUILD" ]; then exit 3; fi
+    `, { mode: 0o755 });
+    const env = {
+      W: w, PATH: `${w}/bin:${process.env.PATH}`, OMIT: omit, FAIL_BUILD: failBuild,
+      CARGO_TARGET_DIR: w + "/old", CARGO_BUILD_TARGET_DIR: w + "/shared", CARGO_BUILD_BUILD_DIR: w + "/shared",
+    };
+    const result = spawnSync("bash", ["-c", `
+      set -uo pipefail
+      fail() { echo "$*" >&2; exit 1; }
+      ${run.slice(start, end)}
+      fi
+    `], { cwd: w, encoding: "utf8", env });
+    return { w, result };
+  }
+  it.each([true, false])("builds the client against base and copies each arm before cleanup (paired=%s)", (paired) => {
+    const { w, result } = build({ paired });
+    expect(result.status, result.stderr).toBe(0);
+    const read = (name) => fs.readFileSync(path.join(w, name), "utf8").trim();
+    expect(read("trace").split("\n")).toEqual([
+      `base ${w}/target/base`, ...(paired ? [`head ${w}/target/head`] : []), `client ${w}/target/base`,
+    ]);
+    expect(read("citrate-base")).toBe("base");
+    if (paired) expect(read("citrate-head")).toBe("head");
+    expect(read("citrate-bench")).toBe("client");
+    expect(fs.existsSync(path.join(w, "target"))).toBe(false);
+  });
+  it.each(["base", "head", "client"])("rejects missing %s output even after a successful build", (omit) => {
+    const { result } = build({ omit });
+    expect(result.status).toBe(1);
+    expect(result.stderr).toContain("copy ");
+  });
+  it("stops after a failed head build even if a binary was written", () => {
+    const { w, result } = build({ failBuild: "head" });
+    expect(result.status).toBe(1);
+    expect(result.stderr).toContain("node build (head)");
+    expect(fs.existsSync(path.join(w, "citrate-head"))).toBe(false);
+    expect(fs.existsSync(path.join(w, "citrate-bench"))).toBe(false);
+  });
+  it("refuses an existing target directory before compiling", () => {
+    const { w, result } = build({ stale: true });
+    expect(result.status).toBe(1);
+    expect(fs.existsSync(path.join(w, "trace"))).toBe(false);
+  });
+});
+
 // Owner decision 2026-11-30 06:45Z: Rule 6 runs on build host 1, the devnet node inside its own network
 // namespace (unshare --net, loopback only), started for the run and stopped right after it.
 describe("bench-host-run.sh: the runs happen in an isolated network namespace", () => {
@@ -337,7 +410,9 @@ describe("bench-host-run.sh: the runs happen in an isolated network namespace", 
     expect(exec).toBeGreaterThan(build);
     expect(firstNode).toBeGreaterThan(exec);
     // the build only ever runs outside the namespace
-    expect(t.slice(t.indexOf('if [ -z "${LQ_BENCH_NETNS:-}" ]; then\nfor arm'), exec)).toContain("cargo build");
+    const stage = t.indexOf('if [ -z "${LQ_BENCH_NETNS:-}" ]; then');
+    expect(stage).toBeGreaterThan(0);
+    expect(t.slice(stage, exec)).toContain("cargo build");
   });
   it("stage 2 is PID 1 of its own pid namespace, so a SIGKILL of the stage process takes the node with it (TOK-CONS2 / R1 nb on #1389)", () => {
     const t = run();
