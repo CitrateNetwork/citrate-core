@@ -129,14 +129,27 @@ function message(e: unknown): string {
   return e instanceof Error ? e.message : String(e);
 }
 
+const drivePath = /^[A-Za-z]:[\\/]/;
+
 function norm(p: string): string {
+  if (drivePath.test(p)) return p.length > 3 ? p.replace(/[\\/]$/, "") : p;
   return p.length > 1 ? p.replace(/\/+$/, "") : p;
+}
+
+function grantIncludes(root: string, folder: string): boolean {
+  if (!drivePath.test(folder)) return isInside(root, folder);
+  // Core stores canonical drive grants as \\?\C:\... . Only fold the drive letter;
+  // the member's card and ACP still receive the same unprefixed folder.
+  const driveRoot = root.replace(/^\\\\\?\\(?=[A-Za-z]:\\)/, "");
+  return drivePath.test(driveRoot)
+    && driveRoot[0].toUpperCase() === folder[0].toUpperCase()
+    && isInside(driveRoot.slice(2), folder.slice(2));
 }
 
 /** Is `folder` inside an active folder grant for `access`? (core checks again, on the real path) */
 function folderGranted(view: GrantsView, folder: string, access: "read" | "write"): boolean {
   if (view.status !== "ok") return false;
-  return view.grants.some((g) => g.kind === "folder" && g.access === access && g.status === "active" && isInside(g.root, folder));
+  return view.grants.some((g) => g.kind === "folder" && g.access === access && g.status === "active" && grantIncludes(g.root, folder));
 }
 
 /** Why Codex cannot take a task here, or null when it can. */
@@ -254,10 +267,12 @@ async function runOne(deps: CodexTaskDeps, args: Record<string, unknown>): Promi
   const readOnly = args.read_only !== false;
   if (!task) return `${CODEX_TASK_TOOL_NAME} needs a task. Nothing was started.`;
   if (task.length > MAX_TASK_CHARS) return `The task is longer than ${MAX_TASK_CHARS} characters; shorten it. Nothing was started.`;
-  if (folder.startsWith("/") && /(^|\/)\.\.?(\/|$)|\/\//.test(folder)) {
+  const drive = drivePath.test(folder);
+  const checked = drive ? folder.replace(/\\/g, "/") : folder;
+  if ((drive || folder.startsWith("/")) && /(^|\/)\.\.?(\/|$)|\/\//.test(checked)) {
     return `${CODEX_TASK_TOOL_NAME} needs the folder's real path, without "." or ".." parts or a doubled "/". Nothing was started.`;
   }
-  if (!folder.startsWith("/")) return `${CODEX_TASK_TOOL_NAME} needs an absolute folder path the member granted; "${clip(folder, MAX_PATH_CHARS)}" is not one. Nothing was started.`;
+  if (!drive && !folder.startsWith("/")) return `${CODEX_TASK_TOOL_NAME} needs an absolute folder path the member granted; "${clip(folder, MAX_PATH_CHARS)}" is not one. Nothing was started.`;
 
   const why = await unavailable(deps);
   if (why) return why + " Nothing was started.";
