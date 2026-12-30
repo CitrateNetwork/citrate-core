@@ -102,8 +102,8 @@ export function createTauriBridge(): Omit<BridgeContract, "mode"> {
       async status(): Promise<AuthStatus> {
         return invoke<AuthStatus>("auth_status");
       },
-      async login(): Promise<AuthStatus> {
-        return invoke<AuthStatus>("auth_login");
+      async login(chooseBrowser = false): Promise<AuthStatus> {
+        return invoke<AuthStatus>("auth_login", chooseBrowser ? { chooseBrowser: true } : undefined);
       },
       async cancelLogin(): Promise<boolean> {
         return invoke<boolean>("auth_login_cancel");

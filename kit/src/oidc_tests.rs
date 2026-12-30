@@ -214,6 +214,7 @@ struct Behavior {
     refresh_redirect: Option<String>,
     /// L0-WP29: the discovery document names this as the token endpoint.
     token_endpoint: Option<String>,
+    authorization_endpoint: Option<String>,
     /// L0-WP29: the discovery document names this as the revocation endpoint.
     revocation_endpoint: Option<String>,
     /// CONSUMER-VERIFIERS: the /token response carries NO `citrate_pq_sig` (an RSA-only token).
@@ -427,7 +428,7 @@ impl ServerCtx {
         };
         let doc = json!({
             "issuer": issuer,
-            "authorization_endpoint": format!("{}/auth", self.base),
+            "authorization_endpoint": b.authorization_endpoint.unwrap_or_else(|| format!("{}/auth", self.base)),
             "token_endpoint": b.token_endpoint.clone().unwrap_or_else(|| format!("{}/token", self.base)),
             "userinfo_endpoint": format!("{}/me", self.base),
             "jwks_uri": format!("{}/jwks", self.base),
@@ -1822,6 +1823,23 @@ fn fix2_opener_failure_returns_promptly_without_a_session() {
 }
 
 #[test]
+fn wp53_issuer_must_also_own_the_browser_destination() {
+    let auth = MockAuthority::start();
+    let mgr = manager_for(&auth);
+    let (vault, _f, _p) = fresh_vault();
+    for destination in [
+        "https://other.example/auth".to_string(),
+        format!("{}/auth?state=unexpected", auth.base),
+        format!("{}/auth#fragment", auth.base),
+    ] {
+        auth.behavior().authorization_endpoint = Some(destination);
+        let result = mgr.login_with(&vault, |_| Err(AuthError::Network));
+        assert_eq!(result.unwrap_err(), AuthError::IdTokenInvalid);
+        assert!(!mgr.status().signed_in);
+    }
+}
+
+#[test]
 fn fix2_present_refuses_a_non_web_url_and_never_calls_the_opener() {
     let browser = RecordingBrowser::new(|_u: &str| Ok(()));
     for bad in [
@@ -2683,6 +2701,7 @@ fn wp29_every_auth_error_has_a_kind_and_only_one_is_a_refusal() {
         (AuthError::Rejected(503), Transient),
         (AuthError::Unavailable, Transient),
         (AuthError::Timeout, Transient),
+        (AuthError::BrowserUnavailable, Transient),
         (AuthError::TokenExchange, Transient),
         (AuthError::SignInCancelled, Transient),
     ];

@@ -1102,6 +1102,7 @@ dependencies = [
  "chacha20poly1305",
  "citrate-pqc",
  "citrate-wallet-core",
+ "gtk",
  "hex",
  "hkdf",
  "hmac 0.12.1",
