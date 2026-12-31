@@ -214,6 +214,7 @@ struct Behavior {
     refresh_redirect: Option<String>,
     /// L0-WP29: the discovery document names this as the token endpoint.
     token_endpoint: Option<String>,
+    authorization_endpoint: Option<String>,
     /// L0-WP29: the discovery document names this as the revocation endpoint.
     revocation_endpoint: Option<String>,
     /// CONSUMER-VERIFIERS: the /token response carries NO `citrate_pq_sig` (an RSA-only token).
@@ -427,7 +428,7 @@ impl ServerCtx {
         };
         let doc = json!({
             "issuer": issuer,
-            "authorization_endpoint": format!("{}/auth", self.base),
+            "authorization_endpoint": b.authorization_endpoint.unwrap_or_else(|| format!("{}/auth", self.base)),
             "token_endpoint": b.token_endpoint.clone().unwrap_or_else(|| format!("{}/token", self.base)),
             "userinfo_endpoint": format!("{}/me", self.base),
             "jwks_uri": format!("{}/jwks", self.base),
@@ -1822,6 +1823,23 @@ fn fix2_opener_failure_returns_promptly_without_a_session() {
 }
 
 #[test]
+fn wp53_issuer_must_also_own_the_browser_destination() {
+    let auth = MockAuthority::start();
+    let mgr = manager_for(&auth);
+    let (vault, _f, _p) = fresh_vault();
+    for destination in [
+        "https://other.example/auth".to_string(),
+        format!("{}/auth?state=unexpected", auth.base),
+        format!("{}/auth#fragment", auth.base),
+    ] {
+        auth.behavior().authorization_endpoint = Some(destination);
+        let result = mgr.login_with(&vault, |_| Err(AuthError::Network));
+        assert_eq!(result.unwrap_err(), AuthError::IdTokenInvalid);
+        assert!(!mgr.status().signed_in);
+    }
+}
+
+#[test]
 fn fix2_present_refuses_a_non_web_url_and_never_calls_the_opener() {
     let browser = RecordingBrowser::new(|_u: &str| Ok(()));
     for bad in [
@@ -1884,6 +1902,116 @@ fn fix2_a_new_attempt_supersedes_the_prior_one() {
     assert!(second.is_cancelled());
     mgr.end_login_attempt(&second);
     assert!(!mgr.cancel_login());
+}
+
+/// Pause only the first valid login's JWKS response. The browser callback
+/// and token exchange have both finished. A retry can proceed independently.
+struct GatedLogin {
+    parked: StdMutex<Option<std::sync::mpsc::Sender<()>>>,
+    release: StdMutex<std::sync::mpsc::Receiver<()>>,
+}
+
+impl HttpClient for GatedLogin {
+    fn get(&self, url: &str, bearer: Option<&str>) -> Result<String> {
+        let response = UreqClient.get(url, bearer)?;
+        if url.ends_with("/jwks") {
+            let first = self.parked.lock().unwrap().take();
+            if let Some(sender) = first {
+                sender.send(()).unwrap();
+                self.release
+                    .lock()
+                    .unwrap()
+                    .recv_timeout(Duration::from_secs(10))
+                    .expect("release the validated login response");
+            }
+        }
+        Ok(response)
+    }
+
+    fn post_form(&self, url: &str, form: &[(&str, &str)]) -> Result<String> {
+        UreqClient.post_form(url, form)
+    }
+}
+
+fn late_login_race(retry: bool) {
+    let auth = MockAuthority::start();
+    let (parked_tx, parked_rx) = std::sync::mpsc::channel();
+    let (release_tx, release_rx) = std::sync::mpsc::channel();
+    let mgr = AuthManager::new(
+        auth.config(),
+        Box::new(GatedLogin {
+            parked: StdMutex::new(Some(parked_tx)),
+            release: StdMutex::new(release_rx),
+        }),
+    );
+    let (vault, _f, _p) = fresh_vault();
+    let first = mgr.begin_login_attempt();
+    std::thread::scope(|scope| {
+        let stale =
+            scope.spawn(|| mgr.login_with_cancel(&vault, &first, |url| auth.drive_browser(url)));
+        parked_rx
+            .recv_timeout(Duration::from_secs(10))
+            .expect("first login reached identity verification");
+        let expected = if retry {
+            let second = mgr.begin_login_attempt();
+            let status = mgr
+                .login_with_cancel(&vault, &second, |url| auth.drive_browser(url))
+                .unwrap();
+            assert!(status.signed_in);
+            assert!(!mgr.cancel_login(), "the session commit already won");
+            mgr.end_login_attempt(&second);
+            Some(sealed_refresh_token(&vault))
+        } else {
+            assert!(mgr.cancel_login());
+            None
+        };
+        release_tx.send(()).unwrap();
+        let result = stale.join().unwrap();
+        mgr.end_login_attempt(&first);
+        assert_eq!(result.unwrap_err(), AuthError::SignInCancelled);
+        assert_eq!(mgr.status().signed_in, retry);
+        assert_eq!(*mgr.generation(), u64::from(retry));
+        if let Some(expected) = expected {
+            assert!(expected == sealed_refresh_token(&vault));
+        } else {
+            assert!(!vault.list().unwrap().iter().any(|s| s.name == REFRESH_SLOT));
+        }
+    });
+}
+
+#[test]
+fn wp53_cancel_after_callback_leaves_no_sealed_session() {
+    late_login_race(false);
+}
+
+#[test]
+fn wp53_late_response_cannot_overwrite_a_completed_retry() {
+    late_login_race(true);
+}
+
+#[test]
+fn wp53_claim_is_single_use_and_preserves_other_attempts() {
+    let attempts = LoginAttempts::default();
+    let active = attempts.begin();
+    assert_eq!(
+        attempts.claim_commit(&CancelToken::new()),
+        Err(AuthError::SignInCancelled)
+    );
+    attempts.claim_commit(&active).unwrap();
+    assert!(!attempts.cancel());
+    active.cancel();
+    assert!(!active.is_cancelled());
+    assert_eq!(
+        attempts.claim_commit(&active),
+        Err(AuthError::SignInCancelled)
+    );
+    let cancelled = attempts.begin();
+    cancelled.clone().cancel();
+    assert_eq!(
+        attempts.claim_commit(&cancelled),
+        Err(AuthError::SignInCancelled)
+    );
+    attempts.end(&cancelled);
 }
 
 #[test]
@@ -2683,6 +2811,7 @@ fn wp29_every_auth_error_has_a_kind_and_only_one_is_a_refusal() {
         (AuthError::Rejected(503), Transient),
         (AuthError::Unavailable, Transient),
         (AuthError::Timeout, Transient),
+        (AuthError::BrowserUnavailable, Transient),
         (AuthError::TokenExchange, Transient),
         (AuthError::SignInCancelled, Transient),
     ];

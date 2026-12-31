@@ -18,7 +18,7 @@
 //!    builds the authorization URL (`code_challenge_method=S256`, scope
 //!    `openid profile wallet kyc offline_access`,
 //!    `redirect_uri=http://127.0.0.1:<port>/auth/callback`), and opens the system
-//!    browser (tauri-plugin-opener).
+//!    browser (native GIO on Linux, tauri-plugin-opener elsewhere).
 //! 2. The listener accepts ONE callback, parses `code`+`state` from the request
 //!    line, validates `state` (CSRF — ADV-1/ADV-6), then closes. A bind-timeout
 //!    fails closed and releases the port (ADV-10).
@@ -41,7 +41,7 @@
 use crate::secret::SecretString;
 use std::io::{BufRead, BufReader, Read, Write};
 use std::net::{Ipv4Addr, SocketAddr, TcpListener, TcpStream};
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicU8, Ordering};
 use std::sync::Arc;
 use std::sync::Mutex;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
@@ -54,6 +54,10 @@ use sha2::{Digest, Sha256};
 use zeroize::{Zeroize, Zeroizing};
 
 use crate::custody::{CustodyError, CustodyVault};
+
+#[cfg(target_os = "linux")]
+#[path = "oidc_linux.rs"]
+mod linux_browser;
 
 // ---------------------------------------------------------------------------
 // Constants
@@ -202,6 +206,8 @@ pub enum AuthError {
     IdentityPqNotPinned,
     /// The loopback listener timed out with no callback (ADV-10).
     Timeout,
+    /// The local desktop could not start the browser. Never include its error or the login URL.
+    BrowserUnavailable,
     /// The user closed the sign-in popup (or otherwise aborted the flow) before
     /// the callback arrived (CORE-D3.0). An HONEST, distinct outcome (Rule 1):
     /// the in-flight flow is cancelled cleanly, the loopback listener is torn
@@ -269,6 +275,7 @@ impl std::fmt::Display for AuthError {
                 "auth: this build pins no identity ML-DSA-65 key; sign-in is refused until a build with the pinned key"
             }
             AuthError::Timeout => "auth: sign-in timed out waiting for the browser",
+            AuthError::BrowserUnavailable => "auth: could not open a system browser",
             AuthError::SignInCancelled => "auth: sign-in cancelled",
             AuthError::NotSignedIn => "auth: not signed in",
             AuthError::Custody => "auth: custody vault locked or unavailable",
@@ -332,6 +339,7 @@ impl AuthError {
             | AuthError::Rejected(_)
             | AuthError::Unavailable
             | AuthError::Timeout
+            | AuthError::BrowserUnavailable
             | AuthError::TokenExchange
             | AuthError::SignInCancelled => RefreshFailureKind::Transient,
         }
@@ -505,29 +513,46 @@ fn random_token() -> String {
 // Cancellation (CORE-D3.0) — an honest user-abort signal
 // ---------------------------------------------------------------------------
 
-/// A cheap, clonable cancellation flag shared between the blocking sign-in flow
-/// and whatever surface can abort it (the in-app popup's window-close/destroyed
-/// event — CORE-D3.0). Setting it makes the in-flight `wait_for_callback` loop
-/// return `SignInCancelled` promptly and drop the loopback listener (no orphaned
-/// listener, no partial session). Presentation-only: it does NOT touch any token,
-/// PKCE, state/nonce, or validation path — those A3 invariants are unchanged.
+/// One login attempt. Cancellation and the session commit compete for the
+/// pending state, including when cancellation comes from a cloned token.
 #[derive(Clone, Default)]
-pub struct CancelToken(Arc<AtomicBool>);
+pub struct CancelToken(Arc<AtomicU8>);
 
 impl CancelToken {
+    const PENDING: u8 = 0;
+    const CANCELLED: u8 = 1;
+    const COMMITTING: u8 = 2;
+
     /// A fresh, un-cancelled token.
     pub fn new() -> Self {
-        CancelToken(Arc::new(AtomicBool::new(false)))
+        Self::default()
     }
 
     /// Signal cancellation. Idempotent; safe to call from a window-event thread.
     pub fn cancel(&self) {
-        self.0.store(true, Ordering::SeqCst);
+        let _ = self.0.compare_exchange(
+            Self::PENDING,
+            Self::CANCELLED,
+            Ordering::SeqCst,
+            Ordering::SeqCst,
+        );
     }
 
     /// Whether cancellation has been requested.
     fn is_cancelled(&self) -> bool {
-        self.0.load(Ordering::SeqCst)
+        self.0.load(Ordering::SeqCst) == Self::CANCELLED
+    }
+
+    fn claim_commit(&self) -> Result<()> {
+        self.0
+            .compare_exchange(
+                Self::PENDING,
+                Self::COMMITTING,
+                Ordering::SeqCst,
+                Ordering::SeqCst,
+            )
+            .map(|_| ())
+            .map_err(|_| AuthError::SignInCancelled)
     }
 }
 
@@ -538,7 +563,7 @@ impl CancelToken {
 /// "Open this URL in the user's default browser". The sign-in authorize page is
 /// presented through THIS seam instead of an embedded webview: macOS blocks WebAuthn
 /// in an embedded WKWebView, so passkeys (and browser wallet extensions) failed in
-/// the old in-app popup. Production wraps tauri-plugin-opener; tests record the URL.
+/// the old in-app popup. Production delegates to the desktop. Tests record the URL.
 pub trait SystemBrowser: Send + Sync {
     fn open_url(&self, url: &str) -> Result<()>;
 }
@@ -582,8 +607,22 @@ impl LoginAttempts {
     fn end(&self, token: &CancelToken) {
         let mut cur = self.lock();
         if cur.as_ref().is_some_and(|t| Arc::ptr_eq(&t.0, &token.0)) {
+            token.cancel();
             *cur = None;
         }
+    }
+
+    /// The caller holds the generation lock. Decide once, before any vault
+    /// or session change. Release the attempt lock before I/O. Standalone
+    /// login_with tokens may commit only when no other attempt is registered.
+    fn claim_commit(&self, token: &CancelToken) -> Result<()> {
+        let mut cur = self.lock();
+        if cur.as_ref().is_some_and(|t| !Arc::ptr_eq(&t.0, &token.0)) {
+            return Err(AuthError::SignInCancelled);
+        }
+        token.claim_commit()?;
+        *cur = None;
+        Ok(())
     }
 
     fn cancel(&self) -> bool {
@@ -1670,10 +1709,9 @@ impl AuthManager {
     /// The cancellable form of `login_with` (CORE-D3.0). EVERY security step —
     /// discovery + trust-anchor gate, loopback bind (127.0.0.1), PKCE S256, state,
     /// nonce, code exchange, RS256 id_token validation, refresh-token custody — is
-    /// the SAME as `login_with`. The ONLY difference: the callback wait polls
-    /// `cancel`, so a user who closes the popup gets an honest `SignInCancelled`
-    /// with the listener torn down and no partial session (Rule 1). Cancellation
-    /// touches NO token/PKCE/state/nonce/validation logic.
+    /// the SAME as `login_with`. The callback wait polls `cancel`. Cancellation
+    /// or a newer attempt can still win during the token exchange or signature
+    /// checks, up to the point where this attempt claims the session commit.
     pub fn login_with_cancel<F>(
         &self,
         vault: &CustodyVault,
@@ -1687,6 +1725,14 @@ impl AuthManager {
         //    The authority serves `/auth` `/token` `/me` `/jwks` — not the OIDC
         //    defaults — so we consume discovery instead of guessing.
         let endpoints = self.discover()?;
+
+        // Both desktop launch routes get the same clean authority URL. Only this
+        // client may add callback, PKCE, nonce and state parameters.
+        if !on_issuer_origin(&endpoints.authorization, &self.cfg.issuer)
+            || endpoints.authorization.contains(['?', '#'])
+        {
+            return Err(AuthError::IdTokenInvalid);
+        }
 
         // 1. Bind the single-use loopback listener FIRST so we know the port.
         let listener = LoopbackListener::bind()?;
@@ -1708,15 +1754,20 @@ impl AuthManager {
             &nonce,
         )?;
 
-        // 3. Present the authorize URL: in production, navigate the in-app popup
-        //    (CORE-D3.0); in tests, hit the mock authorization endpoint. The URL
+        // 3. Present the authorize URL in the system browser. The URL
         //    carries ONLY the public PKCE challenge + state + nonce + client_id +
         //    redirect_uri + scope — never a token or the verifier.
+        if cancel.is_cancelled() {
+            return Err(AuthError::SignInCancelled);
+        }
         open_browser(&auth_url)?;
 
         // 4. Wait for exactly one callback; validate state (CSRF — ADV-1/6). The
         //    wait is cancellable: a popup close returns SignInCancelled (Rule 1).
         let cb = listener.wait_for_callback_cancellable(CALLBACK_TIMEOUT, cancel)?;
+        if cancel.is_cancelled() {
+            return Err(AuthError::SignInCancelled);
+        }
         if !constant_time_eq(cb.state.as_bytes(), state.as_bytes()) {
             return Err(AuthError::StateMismatch);
         }
@@ -1736,6 +1787,7 @@ impl AuthManager {
         //    memory only. The vault must be unlocked — else fail closed. A new
         //    generation (#825): a refresh still running from before is void.
         let mut generation = self.generation();
+        self.attempts.claim_commit(cancel)?;
         *generation += 1;
         // A sign-out that could not erase its sealed session is finished first (best effort on
         // the revoke). Only when that erase is done is its record removed: the session stored
@@ -2790,10 +2842,11 @@ fn err_str(e: AuthError) -> String {
     e.to_string()
 }
 
-/// Production `SystemBrowser`: tauri-plugin-opener (the same opener `kyc_start_sync`
-/// uses), which hands the URL to the user's default browser.
+/// Non-Linux production browser. No embedded webview or credentials cross the bridge.
+#[cfg(not(target_os = "linux"))]
 struct TauriOpener(tauri::AppHandle);
 
+#[cfg(not(target_os = "linux"))]
 impl SystemBrowser for TauriOpener {
     fn open_url(&self, url: &str) -> Result<()> {
         use tauri_plugin_opener::OpenerExt;
@@ -2843,11 +2896,22 @@ pub async fn auth_login(
     app: tauri::AppHandle,
     auth: State<'_, AuthState>,
     custody: State<'_, crate::custody::CustodyState>,
+    choose_browser: Option<bool>,
 ) -> std::result::Result<AuthStatus, String> {
     // ASYNC so Tauri runs this OFF the main thread: the loopback wait blocks for up to
     // CALLBACK_TIMEOUT while the member authenticates in their browser.
     let cancel = auth.0.begin_login_attempt();
-    let browser = TauriOpener(app.clone());
+    #[cfg(not(target_os = "linux"))]
+    let browser = {
+        let _ = choose_browser;
+        TauriOpener(app.clone())
+    };
+    #[cfg(target_os = "linux")]
+    let browser = linux_browser::Desktop {
+        app: &app,
+        cancel: &cancel,
+        choose: choose_browser == Some(true),
+    };
     let result = auth.0.login_with_cancel(&custody.0, &cancel, |url| {
         present_in_system_browser(&browser, url)
     });
@@ -2870,7 +2934,8 @@ pub async fn auth_login(
 /// `auth_login_cancel` — abort the in-flight browser sign-in (the Cancel button while
 /// "Waiting for your browser"). The awaiting `auth_login` returns
 /// `auth: sign-in cancelled` and releases its loopback port; no session is created.
-/// Returns whether an attempt was in flight. No token crosses here.
+/// True means a pending attempt was cancelled. False means no pending attempt
+/// remained, including when the commit already won. No token crosses here.
 #[tauri::command]
 pub async fn auth_login_cancel(auth: State<'_, AuthState>) -> std::result::Result<bool, String> {
     Ok(auth.0.cancel_login())

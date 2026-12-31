@@ -11,29 +11,33 @@
 //! the opener (no `file:`/`javascript:`/custom-scheme), so a malformed or hostile
 //! catalog entry cannot drive the opener into a non-web target.
 
-/// `open_external` — open an `https` URL in the system browser. Rejects any
-/// non-https scheme (fail closed). Returns `()`.
-#[tauri::command]
-pub fn open_external(app: tauri::AppHandle, url: String) -> std::result::Result<(), String> {
-    use tauri_plugin_opener::OpenerExt;
+fn external_https(url: &str) -> Option<&str> {
     let trimmed = url.trim();
-    if !trimmed.starts_with("https://") {
-        return Err("open_external: only https URLs may be opened".to_string());
-    }
-    app.opener()
-        .open_url(trimmed.to_string(), None::<&str>)
-        .map_err(|_| "open_external: could not open the URL".to_string())
+    trimmed.starts_with("https://").then_some(trimmed)
+}
+
+/// Open an HTTPS link. Keep the platform launcher off the UI thread even
+/// when a desktop helper takes time to start or cannot find a handler.
+#[tauri::command]
+pub async fn open_external(app: tauri::AppHandle, url: String) -> std::result::Result<(), String> {
+    use tauri_plugin_opener::OpenerExt;
+    let target = external_https(&url)
+        .ok_or_else(|| "open_external: only https URLs may be opened".to_string())?
+        .to_owned();
+    tauri::async_runtime::spawn_blocking(move || {
+        app.opener()
+            .open_url(target, None::<&str>)
+            .map_err(|_| "open_external: could not open the URL".to_string())
+    })
+    .await
+    .map_err(|_| "open_external: could not open the URL".to_string())?
 }
 
 #[cfg(test)]
 mod tests {
-    // The https-only guard is the security-relevant unit (the opener call itself
-    // needs a live AppHandle, exercised in the app). We assert the scheme check
-    // via a tiny re-implementation-free helper: call the guard logic directly.
     #[test]
     fn only_https_is_accepted_by_the_guard() {
-        // Mirror the command's guard (the command needs an AppHandle to run).
-        let ok = |u: &str| u.trim().starts_with("https://");
+        let ok = |u: &str| super::external_https(u).is_some();
         assert!(ok("https://explorer.citrate.ai/tx/0xabc"));
         assert!(ok("  https://docs.citrate.ai/tutorials/x  "));
         assert!(!ok("http://explorer.citrate.ai"), "plain http rejected");

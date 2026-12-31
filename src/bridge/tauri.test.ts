@@ -540,6 +540,14 @@ describe("tauri adapter — auth domain invokes real OIDC commands (A3.3)", () =
     expect(invokeMock).toHaveBeenCalledWith("kyc_start", undefined);
   });
 
+  it("only requests native browser selection on an explicit sign-in choice", async () => {
+    const bridge = createTauriBridge();
+    await bridge.auth.login();
+    expect(invokeMock).toHaveBeenLastCalledWith("auth_login", undefined);
+    await Reflect.apply(bridge.auth.login, bridge.auth, [true]);
+    expect(invokeMock).toHaveBeenLastCalledWith("auth_login", { chooseBrowser: true });
+  });
+
   it("cancelLogin invokes auth_login_cancel (rc.5 FIX 2: the browser sign-in has no window to close)", async () => {
     const bridge = createTauriBridge();
     await expect(bridge.auth.cancelLogin()).resolves.toBe(true);
