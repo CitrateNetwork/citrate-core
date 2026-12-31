@@ -54,6 +54,7 @@ env:
 
 jobs:
   build:
+    if: github.event_name != 'workflow_dispatch' || (github.ref != 'refs/heads/feat/v60-lq-wp56-arm-identity' && inputs.component != 'citrate-node-arm-identity')
     name: ${{ github.event.inputs.component || 'hermes-sidecar' }} (${{ matrix.target }})
     # macos-15 is what macos-latest resolves to today; images are pinned like release.yml, so an
     # image move never changes a fingerprint silently.
@@ -236,3 +237,50 @@ jobs:
           path: out
           if-no-files-found: warn
           retention-days: 30
+
+  mac-identity:
+    name: Synthetic Mac linker identity controls
+    if: >-
+      github.event_name == 'workflow_dispatch' &&
+      github.repository == 'CitrateNetwork/citrate-core' &&
+      github.ref == 'refs/heads/feat/v60-lq-wp56-arm-identity' &&
+      inputs.component == 'citrate-node-arm-identity' &&
+      inputs.rev == '9a95422aded99bf86ad360a1f0a791e029313130' &&
+      !inputs.digest_asset_name && github.run_attempt == '1'
+    runs-on: macos-15
+    timeout-minutes: 12
+    env:
+      RUST_TOOLCHAIN: "1.101.0"
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          fetch-depth: 2
+          persist-credentials: false
+      - name: Verify base and standalone control files
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$GITHUB_REF" = refs/heads/feat/v60-lq-wp56-arm-identity
+          test "$COMPONENT" = citrate-node-arm-identity
+          test "$REV_IN" = 9a95422aded99bf86ad360a1f0a791e029313130
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+          test "$(git show -s --format=%P HEAD)" = 4561640f66968a035d100468de3958cf74de46df
+          git diff --exit-code --no-renames --quiet HEAD^ HEAD -- . \
+            ':(exclude).github/workflows/sidecar-pins.yml' \
+            ':(exclude)scripts/ci/lq/mac_identity.py'
+          python3 -B scripts/ci/lq/mac_identity.py --controls
+      - uses: dtolnay/rust-toolchain@6bed0761d98439e5a578e2877258200ad565ba87 # stable
+        with:
+          toolchain: "1.101.0"
+      - name: Link synthetic sources and verify native identity
+        shell: bash
+        env:
+          RUSTUP_TOOLCHAIN: "1.101.0"
+        run: |
+          set -euo pipefail
+          sudo xcode-select -s /Applications/Xcode_16.4.app/Contents/Developer
+          xcodebuild -version
+          rustc -vV
+          test "$(rustc -vV | awk '/^host:/ {print $2}')" = aarch64-apple-darwin
+          test "$(rustc -vV | awk '/^release:/ {print $2}')" = 1.101.0
+          python3 -B scripts/ci/lq/mac_identity.py --probe
