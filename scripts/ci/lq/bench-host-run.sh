@@ -46,22 +46,34 @@ exec 9>/root/swarm/lq-bench.lock
 flock -n 9 || fail "another Rule 6 run holds /root/swarm/lq-bench.lock"
 # shellcheck disable=SC1090
 source ~/.cargo/env
-export CARGO_TARGET_DIR=$W/target CARGO_INCREMENTAL=0
+export CARGO_INCREMENTAL=0
 ARMS=(base); [ -d "$W/src-head" ] && ARMS=(base head)
+
+build_dir() {
+  # Keep both final outputs and intermediate dependencies in the same arm,
+  # even on a host with a separate Cargo build.build-dir configuration.
+  export CARGO_TARGET_DIR="$W/target/$1"
+  export CARGO_BUILD_TARGET_DIR="$CARGO_TARGET_DIR" CARGO_BUILD_BUILD_DIR="$CARGO_TARGET_DIR"
+}
 
 # Stage 1 (host network): the builds.
 if [ -z "${LQ_BENCH_NETNS:-}" ]; then
+mkdir "$W/target" || fail "need a fresh build directory for this run"
 for arm in "${ARMS[@]}"; do
+  # git archive can give the two copies of a workspace identical or older
+  # mtimes. Cargo must never pick the other revision's path dependencies.
+  build_dir "$arm"
   # 9>&- on every child: none inherits the lock, so an orphan (after a SIGKILL of this script) never
   # holds it.
   (cd "$W/src-$arm" && cargo build --release --locked -p citrate-node --bin citrate) 9>&- > "$W/build-$arm.log" 2>&1 \
     || fail "node build ($arm), see $W/build-$arm.log"
-  cp "$CARGO_TARGET_DIR/release/citrate" "$W/citrate-$arm"
+  cp "$CARGO_TARGET_DIR/release/citrate" "$W/citrate-$arm" || fail "copy node ($arm)"
 done
+build_dir base
 (cd "$W/src-base/tools/citrate-bench" && cargo build --release --locked) 9>&- > "$W/build-bench.log" 2>&1 \
   || fail "citrate-bench build, see $W/build-bench.log"
-cp "$CARGO_TARGET_DIR/release/citrate-bench" "$W/citrate-bench"
-rm -rf "$CARGO_TARGET_DIR"
+cp "$CARGO_TARGET_DIR/release/citrate-bench" "$W/citrate-bench" || fail "copy citrate-bench"
+rm -rf "$W/target" || fail "clean up build outputs"
 (cd "$W" && sha256sum citrate-* > "$W/sha256.txt")
 (cd "$W/src-base" && rustc --version) > "$W/toolchain.txt"
 # Stage 2 (owner decision 2026-11-30 06:45Z): every run happens in a fresh network namespace with only
