@@ -100,6 +100,43 @@ fn the_build_time_gate_url_check_is_the_same_rule() {
 }
 
 #[test]
+fn activation_accepts_only_the_six_installer_platforms() {
+    for id in [
+        "mac",
+        "windows",
+        "linux-x86_64",
+        "linux-aarch64",
+        "linux-deb-x86_64",
+        "linux-deb-aarch64",
+    ] {
+        let answer = serde_json::json!({"ok": true, "platform": id}).to_string();
+        assert_eq!(
+            read_answer(200, &answer),
+            Answer::Recorded {
+                platform: id.into()
+            }
+        );
+    }
+    // Recipient choice must resolve to a real installer before activation.
+    for id in [
+        "choose",
+        "windows-arm64",
+        "windows-x86_64",
+        "Windows",
+        "windows ",
+        "other",
+        "",
+    ] {
+        let answer = serde_json::json!({"ok": true, "platform": id}).to_string();
+        assert_eq!(
+            read_answer(200, &answer),
+            Answer::Refused(AccessError::Unavailable)
+        );
+    }
+    assert_eq!(PLATFORMS.len(), 6);
+}
+
+#[test]
 fn answers_are_read_strictly() {
     assert_eq!(
         read_answer(200, r#"{"ok":true,"platform":"mac"}"#),
@@ -108,7 +145,7 @@ fn answers_are_read_strictly() {
         }
     );
     assert_eq!(
-        read_answer(200, r#"{"ok":true,"platform":"windows"}"#),
+        read_answer(200, r#"{"ok":true,"platform":"windows-arm64"}"#),
         Answer::Refused(AccessError::Unavailable)
     );
     assert_eq!(
