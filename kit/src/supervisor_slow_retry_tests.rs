@@ -27,6 +27,66 @@ fn wait_lifecycle(
 }
 
 #[test]
+fn held_startup_failures_keep_only_the_latest_diagnostic_window() {
+    let mut cfg = missing_bin_config("model-journal", 0);
+    let path = cfg.crash_record_path.clone();
+    std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+    cfg.hold_repeated_startup_failure = true;
+    let mut old = String::new();
+    for at_unix_ms in 0..600 {
+        let record = CrashRecord {
+            name: "model".into(),
+            at_unix_ms,
+            exit: "exit code: 1".into(),
+            stderr_tail: "x".repeat(STDERR_TAIL_BYTES),
+            restart_attempt: 0,
+        };
+        old.push_str(&serde_json::to_string(&record).unwrap());
+        old.push('\n');
+    }
+    old.push_str("{\"partial\":");
+    std::fs::write(&path, old).unwrap();
+    let sup = Supervisor::start(cfg).unwrap();
+    wait_failed(&sup);
+    let text = std::fs::read_to_string(path).unwrap();
+    let records: Vec<CrashRecord> = text
+        .lines()
+        .map(|line| serde_json::from_str(line).unwrap())
+        .collect();
+    assert_eq!(records.len(), 50);
+    assert_eq!(records[0].at_unix_ms, 551);
+    assert_eq!(records[48].at_unix_ms, 599);
+    assert!(records[49].exit.starts_with("spawn failed:"));
+}
+
+#[test]
+fn repeated_startup_failure_can_require_member_retry_after_the_budget() {
+    let mut cfg = missing_bin_config("repeated-model-start", 2);
+    // Otherwise the first crash record creates the directory and Windows
+    // changes from "path not found" to "file not found" on the next spawn.
+    std::fs::create_dir_all(cfg.crash_record_path.parent().unwrap()).unwrap();
+    cfg.slow_retry = Some(Duration::from_millis(100));
+    cfg.hold_repeated_startup_failure = true;
+    let sup = Supervisor::start(cfg).expect("start");
+    let failed = wait_failed(&sup);
+    assert_eq!(failed.counters.attempts, 3);
+    assert!(sup.observe().unwrap().slow_retry.is_none());
+    assert!(!sup.is_ready());
+    assert!(matches!(
+        sup.request_auto_start(),
+        ControlResult::RequiresMemberStart(_)
+    ));
+    std::thread::sleep(Duration::from_millis(250));
+    assert_eq!(sup.lifecycle().unwrap().counters.attempts, 3);
+    assert!(matches!(sup.request_start(), ControlResult::Accepted(_)));
+    let next = wait_lifecycle(&sup, Duration::from_secs(5), "fresh member budget", |s| {
+        s.phase == Phase::Failed && s.counters.attempts > 3
+    });
+    assert_eq!(next.counters.attempts, 6);
+    assert!(sup.observe().unwrap().slow_retry.is_none());
+}
+
+#[test]
 fn without_a_slow_retry_a_failed_service_stays_failed() {
     let sup = Supervisor::start(missing_bin_config("slow-off", 0)).expect("start");
     let failed = wait_failed(&sup);
