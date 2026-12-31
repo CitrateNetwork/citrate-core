@@ -1,5 +1,7 @@
 import { useEffect, useRef, useState, type CSSProperties } from "react";
 import { Grove, OrchardEntry, orchardSetup } from "./OrchardSetup";
+import { BrowserHelp, ChooseBrowser } from "./SignInBrowser";
+import { firstRunSignInProblem, onS1Start } from "../shell/actions/l3/onboarding";
 import marqueeBlack from "../assets/brand/citrate_marquee_black.svg";
 import { LoaderMark } from "../components/LoaderMark";
 import { TierPanel } from "./TierPanel";
@@ -250,6 +252,7 @@ export function Onboarding({ store, s }: { store: Store; s: AppState }) {
 }
 
 function S1({ store, s }: { store: Store; s: AppState }) {
+  const problem = firstRunSignInProblem(store);
   const akLabels = [
     "device key created in the OS keyring",
     "hardware attestation proved — key never leaves this machine",
@@ -280,10 +283,12 @@ function S1({ store, s }: { store: Store; s: AppState }) {
         </p>
       )}
       {s.s1 === "idle" && (
-        <div>
+        <div style={{ display: "flex", flexWrap: "wrap", gap: 8, alignItems: "center" }}>
           <button className="btn btn-primary btn-lg" onClick={() => store.onS1Start()}>
             Continue in your browser
           </button>
+          <ChooseBrowser onChoose={() => onS1Start(store, true)} />
+          {problem && <div role="alert" style={{ width: "100%", fontSize: 13, color: "var(--danger)" }}>{problem}</div>}
         </div>
       )}
       {s.s1 === "waiting" && (
@@ -293,6 +298,7 @@ function S1({ store, s }: { store: Store; s: AppState }) {
           </div>
           <div style={{ display: "flex", flexDirection: "column", gap: 4, minWidth: 0 }}>
             <div style={{ fontSize: 14, fontWeight: 500 }}>Waiting for your browser…</div>
+            <BrowserHelp />
             <div className="mono" style={{ fontSize: 11, color: "var(--tx-3)" }}>
               auth.citrate.ai · loopback PKCE
             </div>

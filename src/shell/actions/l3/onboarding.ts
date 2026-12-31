@@ -23,9 +23,11 @@ import { freshState, greeting, STORAGE_KEY } from "../../state";
 import type { Store } from "../../store";
 import { storeInternals } from "../../storeInternals";
 import { markKycStarted } from "./kycInFlight";
+import { authLogin, browserCancelResult, browserSignInProblem } from "./auth";
 import { setKycLater } from "../../../onboarding/kycLater";
 
 export function onJoin(store: Store): void {
+  signInProblems.delete(store);
   store.setState({ stage: "s1" });
   store.save();
 }
@@ -69,19 +71,56 @@ export async function submitEnterpriseLead(
   }
 }
 
-export function onS1Start(store: Store): void {
+// The previous cancellation can finish after the member has already retried.
+const signInAttempt = new WeakMap<Store, Promise<void>>();
+// Only the active sign-in screen needs this notice. The existing s1 transition
+// triggers the render, so AppState and saved sessions never contain it.
+const signInProblems = new WeakMap<Store, string>();
+
+export function firstRunSignInProblem(store: Store): string | null {
+  return signInProblems.get(store) ?? null;
+}
+
+export function onS1Start(store: Store, chooseBrowser = false): void {
+  if (store.state.s1 === "waiting") return;
   const internals = storeInternals(store);
+  signInProblems.delete(store);
   store.setState({ s1: "waiting" });
   // Tauri: drive the REAL loopback-PKCE sign-in. The system browser opens; on
   // success the entitlement claim folds in and S1 completes. A failure/cancel
   // returns to idle (honest — no faked success).
   if (BRIDGE_MODE === "tauri") {
-    void store.authLogin()
+    const begin = () => chooseBrowser ? authLogin(store, true) : store.authLogin();
+    const prior = signInAttempt.get(store);
+    const decision = browserCancelResult(store);
+    // Do not open a replacement window over a session that has already committed.
+    // If cancellation lost, the original result decides whether a retry is needed.
+    const attempt: Promise<void> = prior && decision ? decision.then(async cancelled => {
+      if (!cancelled) {
+        try {
+          return await prior;
+        } catch {
+          // The old login failed, so the retry can still proceed.
+        }
+      }
+      if (signInAttempt.get(store) !== attempt || store.state.s1 !== "waiting") {
+        throw new Error("auth: sign-in cancelled");
+      }
+      return begin();
+    }) : begin();
+    signInAttempt.set(store, attempt);
+    void attempt
       .then(() => {
+        if (signInAttempt.get(store) !== attempt) return;
+        signInAttempt.delete(store);
         store.setState({ s1: "done" });
         store.save();
       })
-      .catch(() => {
+      .catch((error: unknown) => {
+        if (signInAttempt.get(store) !== attempt) return;
+        signInAttempt.delete(store);
+        const problem = browserSignInProblem(error);
+        if (problem) signInProblems.set(store, problem);
         store.setState({ s1: "idle" });
       });
     return;
@@ -100,6 +139,9 @@ export function onS1Start(store: Store): void {
 }
 
 export function onS1Cancel(store: Store): void {
+  // Keep listening to the current result if native commit beat cancellation.
+  // Starting another attempt replaces it, so stale completions cannot advance S1.
+  signInProblems.delete(store);
   const internals = storeInternals(store);
   if (internals._s1t) clearTimeout(internals._s1t);
   // rc.5 FIX 2: the sign-in runs in the system browser, so closing the tab sends
