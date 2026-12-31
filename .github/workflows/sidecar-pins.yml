@@ -54,6 +54,8 @@ env:
 
 jobs:
   build:
+    # This one diagnostic branch never runs the ordinary pin jobs on dispatch.
+    if: github.event_name != 'workflow_dispatch' || (github.ref != 'refs/heads/feat/v60-lq-wp56-arm-mac-link' && inputs.component != 'citrate-node-arm-mac-link')
     name: ${{ github.event.inputs.component || 'hermes-sidecar' }} (${{ matrix.target }})
     # macos-15 is what macos-latest resolves to today; images are pinned like release.yml, so an
     # image move never changes a fingerprint silently.
@@ -236,3 +238,139 @@ jobs:
           path: out
           if-no-files-found: warn
           retention-days: 30
+
+
+  mac-link:
+    name: Mac node linker identity (${{ matrix.target }})
+    if: >-
+      github.event_name == 'workflow_dispatch' &&
+      github.repository == 'CitrateNetwork/citrate-core' &&
+      github.ref == 'refs/heads/feat/v60-lq-wp56-arm-mac-link' &&
+      inputs.component == 'citrate-node-arm-mac-link' &&
+      inputs.rev == '9a95422aded99bf86ad360a1f0a791e029313130' &&
+      !inputs.digest_asset_name && github.run_attempt == '1'
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 150
+    env:
+      RUST_TOOLCHAIN: "1.101.0"
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { target: aarch64-apple-darwin, runner: macos-15 }
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          fetch-depth: 2
+          persist-credentials: false
+
+      - name: Check the exact diagnostic base and diagnostic file set
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$GITHUB_REF" = refs/heads/feat/v60-lq-wp56-arm-mac-link
+          test "$COMPONENT" = citrate-node-arm-mac-link
+          test "$REV_IN" = 9a95422aded99bf86ad360a1f0a791e029313130
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+          test "$(git show -s --format=%P HEAD)" = 4561640f66968a035d100468de3958cf74de46df
+          git diff --exit-code --no-renames --quiet HEAD^ HEAD -- . \
+            ':(exclude).github/workflows/sidecar-pins.yml' \
+            ':(exclude)scripts/ci/lq/arm_diag.py' \
+            ':(exclude)scripts/ci/lq/mac_identity.py' \
+            ':(exclude)scripts/ci/lq/arm_diag_test.py'
+          python3 -B scripts/ci/lq/mac_identity.py --controls
+          python3 -B scripts/ci/lq/arm_diag_test.py
+
+      - name: Select Xcode 16.4
+        if: runner.os == 'macOS'
+        run: |
+          set -euo pipefail
+          sudo xcode-select -s /Applications/Xcode_16.4.app/Contents/Developer
+          xcodebuild -version
+          echo "macOS SDK $(xcrun --sdk macosx --show-sdk-version)"
+
+      - uses: dtolnay/rust-toolchain@6bed0761d98439e5a578e2877258200ad565ba87 # stable
+        with:
+          toolchain: "1.101.0"
+          targets: ${{ matrix.target }}
+
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+        with:
+          node-version: 22
+
+      - name: Compare two offline roots, no publication
+        env:
+          TARGET: ${{ matrix.target }}
+          RUSTUP_TOOLCHAIN: '1.101.0'
+          GIT_TERMINAL_PROMPT: '0'
+        shell: bash
+        run: |
+          set -euo pipefail
+          rustc -vV
+          cargo -V
+          cc --version | sed -n '1p'
+          test "$(rustc -vV | awk '/^host:/ {print $2}')" = "$TARGET"
+          test "$(rustc -vV | awk '/^release:/ {print $2}')" = 1.101.0
+          git clone -q --no-checkout https://github.com/CitrateNetwork/citrate-chain.git ../citrate-chain
+          (
+            cd ../citrate-chain
+            git merge-base --is-ancestor "$REV_IN" refs/remotes/origin/HEAD
+            git checkout -q --detach "$REV_IN"
+            test "$(git rev-parse 'HEAD^{tree}')" = e0850a05c2d52fe6c2efea225a3ac9522ae94442
+            echo '1047c1477046961cea8373fd980bc76186bee7febbf8b16b4b304c32072a62de  Cargo.lock' | shasum -a 256 -c -
+            cargo fetch --locked --target "$TARGET" --quiet
+          )
+          node <<'JS'
+          const fs = require('node:fs');
+          const path = 'release/components.json';
+          const doc = JSON.parse(fs.readFileSync(path, 'utf8'));
+          const c = doc.components.find(item => item.id === 'citrate-node');
+          if (!c.build.reproducible || c.source.target_revs || c.build.strip) throw Error('unexpected node recipe');
+          c.source.rev = process.env.REV_IN;
+          c.build.toolchain = '1.101.0';
+          fs.writeFileSync(path, JSON.stringify(doc, null, 2) + '\n');
+          JS
+          # Keep the changing C remap options out of build metadata.
+          # Still give cc exactly the per-root file mappings at compile time.
+          test -z "${CC-}" && test -z "${CFLAGS-}" || exit 1
+          CITRATE_NATIVE_CC="$(command -v cc)"
+          export CITRATE_NATIVE_CC
+          test -x "$CITRATE_NATIVE_CC"
+          shim="$(mktemp -d "$RUNNER_TEMP/compiler.XXXXXX")"
+          cat > "$shim/citrate-cc" <<'CC'
+          #!/usr/bin/env bash
+          set -euo pipefail
+          map=("-ffile-prefix-map=${CITRATE_MAP_W:?}=/build")
+          if [ "$CITRATE_MAP_W" != "${CITRATE_MAP_WP:?}" ]; then
+            map+=("-ffile-prefix-map=$CITRATE_MAP_WP=/build")
+          fi
+          exec "${CITRATE_NATIVE_CC:?}" "$@" "${map[@]}" "-ffile-prefix-map=${CITRATE_MAP_CH:?}=/cargo"
+          CC
+          chmod 700 "$shim/citrate-cc"
+          export PATH="$shim:$PATH"
+          python3 -B - <<'PY'
+          from pathlib import Path
+          recipe = Path('scripts/build-component.sh')
+          text = recipe.read_text()
+          flag = 'RUSTFLAGS="$RF"'
+          assert text.count(flag) == 1
+          text = text.replace(flag,'RUSTFLAGS="$RF -Clink-arg=-Wl,-reproducible"')
+          old = 'CFLAGS="${CFLAGS:+$CFLAGS }$CM" CXXFLAGS='
+          assert text.count(old) == 1
+          recipe.write_text(text.replace(old, 'CC=citrate-cc CITRATE_MAP_W="$W" CITRATE_MAP_WP="$WP" CITRATE_MAP_CH="$CH" CXXFLAGS='))
+          PY
+          bash -n scripts/build-component.sh
+          export RUNNER_TEMP
+          RUNNER_TEMP="$(cd "$RUNNER_TEMP" && pwd -P)"
+          probe="$shim/fixture"
+          mkdir "$probe"
+          printf '%s\n' 'const char *origin = __FILE__;' > "$probe/sample.c"
+          CITRATE_MAP_W="$probe" CITRATE_MAP_WP="$probe" CITRATE_MAP_CH="$HOME/.cargo" citrate-cc -E "$probe/sample.c" > "$probe/preprocessed.i"
+          grep -Fq 'origin = "/build/sample.c"' "$probe/preprocessed.i"
+          export CARGO_NET_OFFLINE=true COMPONENT=citrate-node TMPDIR="$RUNNER_TEMP"
+          status=0
+          scripts/check-reproducible.sh citrate-node --checkout ../citrate-chain --target "$TARGET" --keep || status=$?
+          roots=("$TMPDIR"/repro-a.* "$TMPDIR"/repro-second-root.*)
+          test "${#roots[@]}" = 2
+          python3 -B scripts/ci/lq/arm_diag.py "${roots[@]}"
+          exit "$status"
