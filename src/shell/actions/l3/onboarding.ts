@@ -23,7 +23,7 @@ import { freshState, greeting, STORAGE_KEY } from "../../state";
 import type { Store } from "../../store";
 import { storeInternals } from "../../storeInternals";
 import { markKycStarted } from "./kycInFlight";
-import { authLogin, browserSignInProblem } from "./auth";
+import { authLogin, browserCancelResult, browserSignInProblem } from "./auth";
 import { setKycLater } from "../../../onboarding/kycLater";
 
 export function onJoin(store: Store): void {
@@ -90,7 +90,24 @@ export function onS1Start(store: Store, chooseBrowser = false): void {
   // success the entitlement claim folds in and S1 completes. A failure/cancel
   // returns to idle (honest — no faked success).
   if (BRIDGE_MODE === "tauri") {
-    const attempt = chooseBrowser ? authLogin(store, true) : store.authLogin();
+    const begin = () => chooseBrowser ? authLogin(store, true) : store.authLogin();
+    const prior = signInAttempt.get(store);
+    const decision = browserCancelResult(store);
+    // Do not open a replacement window over a session that has already committed.
+    // If cancellation lost, the original result decides whether a retry is needed.
+    const attempt: Promise<void> = prior && decision ? decision.then(async cancelled => {
+      if (!cancelled) {
+        try {
+          return await prior;
+        } catch {
+          // The old login failed, so the retry can still proceed.
+        }
+      }
+      if (signInAttempt.get(store) !== attempt || store.state.s1 !== "waiting") {
+        throw new Error("auth: sign-in cancelled");
+      }
+      return begin();
+    }) : begin();
     signInAttempt.set(store, attempt);
     void attempt
       .then(() => {
@@ -122,7 +139,8 @@ export function onS1Start(store: Store, chooseBrowser = false): void {
 }
 
 export function onS1Cancel(store: Store): void {
-  signInAttempt.delete(store);
+  // Keep listening to the current result if native commit beat cancellation.
+  // Starting another attempt replaces it, so stale completions cannot advance S1.
   signInProblems.delete(store);
   const internals = storeInternals(store);
   if (internals._s1t) clearTimeout(internals._s1t);

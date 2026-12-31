@@ -362,8 +362,16 @@ export function applyAuthStatus(
   store.setState(patch);
 }
 
-/** L3-WP19c: how many times each Store's sign-in was cancelled (authLogin, cancelSignIn). */
-const signInCancels = new WeakMap<Store, number>();
+// Only the current attempt may fold a claim. The native cancel command targets
+// the pending window, so a retry must wait for its acknowledgement before IPC.
+type BrowserAttempt = { sent: boolean; cancel?: Promise<boolean> };
+const browserAttempts = new WeakMap<Store, BrowserAttempt>();
+const cancelling = new WeakMap<Store, Promise<boolean>>();
+
+/** The native decision for the current browser attempt, even if it just settled. */
+export function browserCancelResult(store: Store): Promise<boolean> | undefined {
+  return browserAttempts.get(store)?.cancel;
+}
 
 /** Display only known failure categories, never raw desktop or authority details. */
 export function browserSignInProblem(error: unknown): string | null {
@@ -388,22 +396,34 @@ export function browserSignInProblem(error: unknown): string | null {
 export async function authLogin(store: Store, chooseBrowser = false): Promise<void> {
   if (!store.state.signedIn && !retryMemberCleanup()) throw new Error("Local cleanup is still pending.");
   const internals = storeInternals(store);
+  const attempt: BrowserAttempt = { sent: false };
+  browserAttempts.set(store, attempt);
+  const epoch = internals.claimSession.epoch;
+  const requireCurrent = () => {
+    if (browserAttempts.get(store) !== attempt || internals.claimSession.epoch !== epoch) {
+      throw new Error("auth: sign-in cancelled");
+    }
+  };
   // L3-WP19c: an ended session is still being wiped in core (endSession). Wait, so that wipe
   // cannot land on the session this sign-in is about to create. Only then: every other sign-in
   // still reaches core in the same tick, so Cancel always has a wait to cancel (rc.5 FIX 2). A
   // Cancel pressed during this wait ends the sign-in here, before core is asked.
-  if (internals.claimSession.recovery.wiping) {
-    const cancels = signInCancels.get(store) ?? 0;
-    await internals.claimSession.recovery.wiping;
-    if ((signInCancels.get(store) ?? 0) !== cancels) throw new Error("auth: sign-in cancelled");
-  }
+  const priorCancel = cancelling.get(store);
+  if (priorCancel) await priorCancel;
+  if (internals.claimSession.recovery.wiping) await internals.claimSession.recovery.wiping;
+  requireCurrent();
   // L3-WP19c: the sign-in seals its refresh token in the custody vault, which locks itself after
   // the auto-lock window. Start the device-bound unlock (the one launch uses) alongside: core needs
   // the vault only after the member comes back from the browser, and without this a sign-in on an
   // app left open finishes in the browser and is then refused. Not awaited (see above); it never
   // throws, and a vault that cannot unlock leaves the sign-in to fail closed in core, as before.
   void store.custodyEnsureUnlocked();
+  attempt.sent = true;
   const st = chooseBrowser ? await bridge.auth.login(true) : await bridge.auth.login();
+  // A false response may mean the native session already committed. Only the
+  // original login result can confirm that and only while it is still current.
+  if (attempt.cancel && await attempt.cancel) throw new Error("auth: sign-in cancelled");
+  requireCurrent();
   // #825: a refresh from before the last sign-out must not log this new session out.
   internals.claimSession.signIns++;
   // L3-WP19c: a new session has no failed rounds; the live claim may be read again.
@@ -411,6 +431,7 @@ export async function authLogin(store: Store, chooseBrowser = false): Promise<vo
   internals.applyAuthStatus(st);
   settleResume(store.state.signedIn);
   if (store.state.signedIn) await showLinkEraseNotice(store);
+  requireCurrent();
   // The login result may carry only id_token claims (no email/wallet). Fold
   // the live /userinfo immediately so the real identity (email/wallet/tier)
   // is complete on the first render — never a persona fallback for a signed-in
@@ -420,6 +441,7 @@ export async function authLogin(store: Store, chooseBrowser = false): Promise<vo
   } catch {
     /* honest no-op — the login-folded claim stands */
   }
+  requireCurrent();
   // L3-WP19c: the S2 identity poll stops with the session. A member who signs back in while their
   // identity check is still pending gets it back (one poll, bounded; a no-op outside Tauri).
   if (store.state.s2 === "pending") internals.pollKyc();
@@ -453,12 +475,30 @@ async function showLinkEraseNotice(store: Store): Promise<void> {
  * throws: a failed cancel leaves the 300 s callback timeout as the backstop.
  */
 export async function cancelSignIn(store: Store): Promise<void> {
-  // L3-WP19c: a sign-in still waiting for an ended session's wipe sees this and stops.
-  signInCancels.set(store, (signInCancels.get(store) ?? 0) + 1);
+  const attempt = browserAttempts.get(store);
+  if (attempt && !attempt.sent) {
+    // Cancel during an earlier wipe or cancellation, before this login was sent.
+    browserAttempts.delete(store);
+    return;
+  }
+  const pending = cancelling.get(store);
+  if (pending) {
+    await pending;
+    return;
+  }
+  const cancel = (async () => {
+    try {
+      return await bridge.auth.cancelLogin();
+    } catch {
+      return false;
+    }
+  })();
+  if (attempt) attempt.cancel = cancel;
+  cancelling.set(store, cancel);
   try {
-    await bridge.auth.cancelLogin();
-  } catch {
-    /* honest no-op: the Rust wait still ends at its timeout */
+    await cancel;
+  } finally {
+    if (cancelling.get(store) === cancel) cancelling.delete(store);
   }
 }
 
@@ -572,7 +612,11 @@ async function liveClaim(store: Store): Promise<AuthStatus> {
  */
 export async function authUserinfo(store: Store): Promise<void> {
   const internals = storeInternals(store);
+  const attempt = browserAttempts.get(store);
+  const { epoch, signIns } = internals.claimSession;
   const st = await liveClaim(store);
+  if (browserAttempts.get(store) !== attempt || internals.claimSession.epoch !== epoch ||
+      internals.claimSession.signIns !== signIns) return;
   internals.applyAuthStatus(st);
 }
 

@@ -35,7 +35,8 @@ let store: Store;
 beforeEach(() => {
   vi.spyOn(navigator, "platform", "get").mockReturnValue("Linux x86_64");
   login.mockReset();
-  cancel.mockClear();
+  cancel.mockReset();
+  vi.mocked(bridge.auth.userinfo).mockClear();
   store = new Store();
   store.setState({ stage: "s1", s1: "idle" });
   authResume.set({ authResume: "signedOut", ended: null });
@@ -147,4 +148,79 @@ it("a late cancelled attempt cannot reset a fresh first-run choice", async () =>
   expect(host.querySelector('[role="alert"]')?.textContent).toContain("timed out");
   expect(store.state.s1).toBe("idle");
   expect(store.state.signedIn).toBeFalsy();
+});
+
+const claim = {
+  signedIn: true, sub: "current", tier: "pilot", org: null, role: "member",
+  kycStatus: null, email: null, walletAddr: null, expiresAt: null,
+} as const;
+
+it("rejects an old successful login after the member cancelled and retried", async () => {
+  let old!: (value: typeof claim) => void;
+  let retry!: (value: typeof claim) => void;
+  login.mockReturnValueOnce(new Promise(resolve => { old = resolve; }))
+    .mockReturnValueOnce(new Promise(resolve => { retry = resolve; }));
+  store.onS1Start();
+  store.onS1Cancel();
+  store.onS1Start();
+  await act(async () => old(claim));
+  expect(store.state.signedIn).toBeFalsy();
+  expect(store.state.s1).toBe("waiting");
+  expect(bridge.auth.userinfo).not.toHaveBeenCalled();
+  vi.mocked(bridge.auth.userinfo).mockResolvedValueOnce(claim);
+  await act(async () => retry(claim));
+  expect(store.state.s1).toBe("done");
+});
+
+it("waits for an outstanding native cancel before sending a new login", async () => {
+  let acknowledge!: (value: boolean) => void;
+  cancel.mockReturnValueOnce(new Promise(resolve => { acknowledge = resolve; }));
+  login.mockReturnValueOnce(new Promise(() => {})).mockRejectedValueOnce("auth: sign-in cancelled");
+  store.onS1Start();
+  store.onS1Cancel();
+  store.onS1Start();
+  expect(login).toHaveBeenCalledTimes(1);
+  await act(async () => acknowledge(true));
+  expect(login).toHaveBeenCalledTimes(2);
+  expect(store.state.s1).toBe("idle");
+});
+
+it("discards a delayed success when native cancellation wins", async () => {
+  let finish!: (value: typeof claim) => void;
+  login.mockReturnValueOnce(new Promise(resolve => { finish = resolve; }));
+  store.onS1Start();
+  store.onS1Cancel();
+  await act(async () => finish(claim));
+  expect(store.state.s1).toBe("idle");
+  expect(store.state.signedIn).toBeFalsy();
+  expect(bridge.auth.userinfo).not.toHaveBeenCalled();
+});
+
+it("finishes the original sign-in if native session commit won the race", async () => {
+  let finish!: (value: typeof claim) => void;
+  login.mockReturnValueOnce(new Promise(resolve => { finish = resolve; }));
+  cancel.mockResolvedValueOnce(false);
+  vi.mocked(bridge.auth.userinfo).mockResolvedValueOnce(claim);
+  store.onS1Start();
+  store.onS1Cancel();
+  await act(async () => finish(claim));
+  expect(store.state.signedIn).toBe(true);
+  expect(store.state.s1).toBe("done");
+});
+
+it("adopts a committed login when retry was pressed before Cancel returned false", async () => {
+  let finish!: (value: typeof claim) => void;
+  let acknowledge!: (value: boolean) => void;
+  login.mockReturnValueOnce(new Promise(resolve => { finish = resolve; }))
+    .mockRejectedValueOnce("auth: could not open a system browser");
+  cancel.mockReturnValueOnce(new Promise(resolve => { acknowledge = resolve; }));
+  vi.mocked(bridge.auth.userinfo).mockResolvedValueOnce(claim);
+  store.onS1Start();
+  store.onS1Cancel();
+  store.onS1Start();
+  await act(async () => acknowledge(false));
+  await act(async () => finish(claim));
+  expect(login).toHaveBeenCalledTimes(1);
+  expect(store.state.signedIn).toBe(true);
+  expect(store.state.s1).toBe("done");
 });
