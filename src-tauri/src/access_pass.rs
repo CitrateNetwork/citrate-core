@@ -94,6 +94,7 @@ const PLATFORMS: &[&str] = &[
     "linux-aarch64",
     "linux-deb-x86_64",
     "linux-deb-aarch64",
+    "windows",
 ];
 
 /// `pass.json`.
