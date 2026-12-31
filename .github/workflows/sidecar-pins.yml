@@ -54,6 +54,8 @@ env:
 
 jobs:
   build:
+    # This one diagnostic branch never runs the ordinary pin jobs on dispatch.
+    if: github.event_name != 'workflow_dispatch' || (github.ref != 'refs/heads/feat/v60-lq-wp56-arm-diagnostic' && inputs.component != 'citrate-node-arm-diagnostic')
     name: ${{ github.event.inputs.component || 'hermes-sidecar' }} (${{ matrix.target }})
     # macos-15 is what macos-latest resolves to today; images are pinned like release.yml, so an
     # image move never changes a fingerprint silently.
@@ -236,3 +238,86 @@ jobs:
           path: out
           if-no-files-found: warn
           retention-days: 30
+
+  arm-diagnostic:
+    name: ARM comparison only (${{ matrix.target }})
+    if: >-
+      github.event_name == 'workflow_dispatch' &&
+      github.repository == 'CitrateNetwork/citrate-core' &&
+      github.ref == 'refs/heads/feat/v60-lq-wp56-arm-diagnostic' &&
+      inputs.component == 'citrate-node-arm-diagnostic' &&
+      inputs.rev == '9a95422aded99bf86ad360a1f0a791e029313130' &&
+      !inputs.digest_asset_name && github.run_attempt == '1'
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 120
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { target: aarch64-apple-darwin, runner: macos-15 }
+          - { target: aarch64-unknown-linux-gnu, runner: ubuntu-24.04-arm }
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          fetch-depth: 2
+          persist-credentials: false
+
+      - name: Check the exact diagnostic base and changed files
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$GITHUB_REF" = refs/heads/feat/v60-lq-wp56-arm-diagnostic
+          test "$COMPONENT" = citrate-node-arm-diagnostic
+          test "$REV_IN" = 9a95422aded99bf86ad360a1f0a791e029313130
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+          test "$(git show -s --format=%P HEAD)" = 4561640f66968a035d100468de3958cf74de46df
+          git diff --exit-code --no-renames --quiet HEAD^ HEAD -- . \
+            ':(exclude).github/workflows/sidecar-pins.yml' \
+            ':(exclude)scripts/ci/lq/arm_diag.py' \
+            ':(exclude)scripts/ci/lq/arm_diag_test.py'
+          python3 -B scripts/ci/lq/arm_diag_test.py
+
+      # The same Xcode release.yml pins (the SDK, clang and strip come from it).
+      - name: Select Xcode 16.4
+        if: runner.os == 'macOS'
+        run: |
+          set -euo pipefail
+          sudo xcode-select -s /Applications/Xcode_16.4.app/Contents/Developer
+          xcodebuild -version
+          echo "macOS SDK $(xcrun --sdk macosx --show-sdk-version)"
+
+      # The packages release.yml's Linux jobs install for the sidecar graphs.
+      - name: Linux build packages
+        if: runner.os == 'Linux'
+        run: |
+          set -euo pipefail
+          sudo apt-get update
+          sudo apt-get install -y libssl-dev pkg-config clang libclang-dev cmake protobuf-compiler libdbus-1-dev
+          ldd --version | sed -n '1p'
+
+      - uses: dtolnay/rust-toolchain@6bed0761d98439e5a578e2877258200ad565ba87 # stable
+        with:
+          toolchain: "1.96.0"
+          targets: ${{ matrix.target }}
+
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+        with:
+          node-version: 22
+
+      - name: Compare two fixed-path offline builds, no publication
+        env:
+          TARGET: ${{ matrix.target }}
+          RUSTUP_TOOLCHAIN: '1.96.0'
+          GIT_TERMINAL_PROMPT: '0'
+        shell: bash
+        run: |
+          set -euo pipefail
+          rustc -vV
+          cargo -V
+          cc --version | sed -n '1p'
+          if [[ "$RUNNER_OS" == macOS ]]; then
+            echo "ld sha256 $(shasum -a 256 "$(xcrun --find ld)" | cut -d ' ' -f1)"
+          else
+            ld --version | sed -n '1p'
+          fi
+          python3 -B scripts/ci/lq/arm_diag.py
