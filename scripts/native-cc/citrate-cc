@@ -1,0 +1,11 @@
+#!/usr/bin/env bash
+# Executed by cc-rs and vendored builds. Never put the temporary file mappings
+# into CFLAGS, which OpenSSL stores verbatim in its version record.
+set -euo pipefail
+cc="${CITRATE_NATIVE_CC:?expected absolute compiler path}"
+[[ "$cc" = /* && -f "$cc" && -x "$cc" && ! "$cc" -ef "$0" ]] || exit 64
+maps=("-ffile-prefix-map=${CITRATE_MAP_W:?}=/build")
+if [ "$CITRATE_MAP_W" != "${CITRATE_MAP_WP:?}" ]; then
+  maps+=("-ffile-prefix-map=$CITRATE_MAP_WP=/build")
+fi
+exec "$cc" "$@" "${maps[@]}" "-ffile-prefix-map=${CITRATE_MAP_CH:?}=/cargo"

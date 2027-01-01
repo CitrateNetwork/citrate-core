@@ -304,4 +304,86 @@ retro 965 fix/691-steer-3-branch-history pass 965 "${steer_965[@]}"
 retro 964 fix/691-steer-2-chat fail 9964 "${steer_964[@]}"
 retro 965 fix/691-steer-3-branch-history fail 964 "${steer_965[@]}"
 
+# Test the one-use 0.6.11 decision with the actual profile bytes, a disposable
+# repository and a local read-only API fixture. Do not contact GitHub.
+profile=src-tauri/network/profiles.json
+before=bcffc3854fae10b282088898933dc57961a3b53d
+after=9a95422aded99bf86ad360a1f0a791e029313130
+branch=feat/v60-l0-wp56-chain-pin-0611
+mkdir -p "$WORK/bin" "$REPO/src-tauri/network"
+sed "s/$after/$before/" "$HERE/$profile" >"$REPO/$profile"
+g add "$profile" && g commit -qm profile-base
+start="$(g rev-parse HEAD)"
+sed "s/$before/$after/" "$REPO/$profile" >"$WORK/new"
+cp "$WORK/new" "$REPO/$profile"
+put release/network-cut.json "{\"profile\":\"genesis-2026-12\",\"chainRev\":\"$after\"}"
+g add "$profile" release/network-cut.json && g commit -qm profile-change
+source_head="$(g rev-parse HEAD)"
+merge="$(g commit-tree "$(g rev-parse 'HEAD^{tree}')" -p "$start" -p "$source_head" -m merge)"
+queue="$(g commit-tree "$(g rev-parse 'HEAD^{tree}')" -p "$start" -m queue)"
+cat >"$WORK/bin/gh" <<'PY'
+#!/usr/bin/env python3
+import json, os, sys
+case, head = os.environ["CASE"], os.environ["SOURCE"]
+repo = "CitrateNetwork/citrate-core"
+owner = dict(login="SaulBuilds", id=150186062, type="User")
+if sys.argv[1:4] != ["api", "--hostname", "github.com"] or case == "offline":
+    sys.exit(1)
+if sys.argv[-1] == f"repos/{repo}/pulls/523":
+    print(json.dumps(dict(number=523, state="open", draft=case=="draft", user=owner,
+        base=dict(ref="main", repo=dict(full_name=repo)),
+        head=dict(repo=dict(full_name="fork/core" if case=="fork" else repo),
+                  ref="feat/v60-l0-wp56-chain-pin-0611", sha=head))))
+elif sys.argv[-1] == f"repos/{repo}/issues/523/comments?per_page=100":
+    body = (f"core-0611-profile approve {repo}#523 {head} "
+            "04cf01cf10c599e046b319a91a80639eb40d4492 1d1a38932c90125f98531efb5627e63b118bc30b")
+    if case == "stale": body = body.replace(head, "0"*40)
+    if case == "wrong-pr": body = body.replace("#523", "#524")
+    if case == "wrong-blob": body = body[:-1] + "a"
+    if case == "impostor": owner["id"] += 1
+    sign = dict(id=9, body=body, user=owner, created_at="then",
+                updated_at="later" if case=="edited" else "then",
+                performed_via_github_app={"id":1} if case=="app" else None)
+    result = [[]] if case=="missing" else [[], [sign]]
+    if case == "revoked": result.append([dict(sign, id=10, body="core-0611-profile revoke")])
+    print(json.dumps(result))
+else:
+    sys.exit(1)
+PY
+chmod +x "$WORK/bin/gh"
+profile_case() {
+  local expect="$1" name="$2" judged="$3" event="$4" ref="${5:-$branch}" result=fail output
+  if output="$(env -u GH_TOKEN -u GITHUB_TOKEN PATH="$WORK/bin:$PATH" CASE="$name" SOURCE="$source_head" \
+    REPO=CitrateNetwork/citrate-core GITHUB_ACTIONS=true LG_PR=523 LG_AUTHOR=SaulBuilds EVENT="$event" \
+    LG_LABELS=$'chain-touch\nconsensus-review' CX_DIFF_ROOT="$REPO" CX_DIFF_HEAD="$judged" \
+    bash "$POLICY/scripts/cx-ownership-check.sh" --guard "$ref" "$start" 2>&1)"; then result=pass; fi
+  n=$((n+1))
+  if [[ "$expect" != "$result" || ( "$result" == pass && "$output" != *"Owner minChainRev decision"* ) ]]; then
+    echo "TEST FAIL: profile-$name expected $expect, got $result: $output"
+    fails=$((fails+1))
+  else echo "  ok: profile-$name -> $result"; fi
+}
+profile_case pass accepted "$merge" pull_request
+profile_case pass queued "$queue" merge_group
+for reason in missing stale wrong-pr wrong-blob edited impostor app revoked draft fork offline; do
+  profile_case fail "$reason" "$merge" pull_request
+done
+profile_case fail branch "$merge" pull_request feat/v60-l0-wp57-test
+profile_case fail chain "$merge" pull_request feat/v60-chain-0611
+for extra in extra-profile executable wrong-cut foreign frozen policy; do
+  g reset -q --hard "$source_head"
+  case "$extra" in
+    extra-profile) printf '\n' >>"$REPO/$profile" ;;
+    executable) chmod +x "$REPO/$profile" ;;
+    wrong-cut) edit release/network-cut.json ;;
+    foreign) edit src/shell/actions/l4/pins.ts ;;
+    frozen) edit src-tauri/addresses/40204.json ;;
+    policy) edit scripts/cx-ownership-check.sh ;;
+  esac
+  g add -A && g commit -qm "$extra"
+  tip="$(g commit-tree "$(g rev-parse 'HEAD^{tree}')" -p "$start" -m "$extra")"
+  profile_case fail tree-drift "$tip" merge_group
+  source_head="$tip" profile_case fail "$extra" "$tip" merge_group
+done
+
 if [[ $fails -eq 0 ]]; then echo "GUARD TESTS: PASS ($n cases)"; else echo "GUARD TESTS: FAIL ($fails of $n)"; exit 1; fi
