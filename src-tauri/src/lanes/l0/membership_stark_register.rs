@@ -91,6 +91,8 @@ pub enum Stop {
     RateLimit,
     /// identity does not accept membership registration from this app: update.
     NotPermitted,
+    /// identity found no paid membership order for the member.
+    NotPaid,
 }
 
 /// A refused or failed registration call as the webview sees it: the member's sentence, and
@@ -122,6 +124,7 @@ pub fn stop_of(e: &CodedError) -> Option<Stop> {
         (AuthError::Rejected(401), _) => Some(Stop::SignIn),
         (AuthError::Rejected(429), _) => Some(Stop::RateLimit),
         (AuthError::Rejected(403), Some("client_not_permitted")) => Some(Stop::NotPermitted),
+        (AuthError::Rejected(403), Some("membership_not_paid")) => Some(Stop::NotPaid),
         _ => None,
     }
 }
@@ -319,6 +322,7 @@ pub fn register_error(e: CodedError, posted: bool) -> String {
             let s = match (status, code) {
                 (400, _) | (413, _) => "Citrate's identity service did not accept this device's membership commitment as well formed. Update Citrate Core and try again.".to_string(),
                 (403, "client_not_permitted") => "Citrate's identity service does not accept membership registration from this app. Update Citrate Core.".to_string(),
+                (403, "membership_not_paid") => "Membership registration needs a paid membership. Buying does not need ID verification.".to_string(),
                 (403, k) if KYC_STATUSES.contains(&k) => kyc_sentence(k).to_string(),
                 (403, _) => "Citrate's identity service refused the registration for your account. Check that your identity verification is complete and current.".to_string(),
                 (409, "commitment_already_registered") => "Your Citrate identity already has a different membership identity registered, from another device or an earlier install. Mint from that device. Replacing it from this device is not available in this version.".to_string(),

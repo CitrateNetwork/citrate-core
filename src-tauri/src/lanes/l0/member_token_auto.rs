@@ -815,7 +815,14 @@ fn step(app: &tauri::AppHandle) -> Result<MemberTokenProgress, String> {
                     60,
                 ))),
                 Err(r) if r.stop == Some(register::Stop::SignIn) => Ok(signed_out()),
-                Err(r) => Ok(kyc_p(MemberTokenProgress::new(Phase::Error, r.message, 600))),
+                Err(r) => {
+                    let (p, hold_until) = register_refusal_progress(r, now);
+                    let p = match hold_until {
+                        Some(until) => hold(until, p)?,
+                        None => p,
+                    };
+                    Ok(kyc_p(p))
+                }
             }
         }
         RegStep::Prove { attestor } => {
@@ -985,6 +992,19 @@ fn after_relay(
             .detail(c),
         ),
     }
+}
+
+/// Pure mapping of a refused `POST /membership/stark/commitment` (other than `SignIn`, which
+/// returns `signed_out()` without KYC context) to member-token progress and an optional hold
+/// deadline. `NotPaid` matches the relay path (`waiting_for_payment`, 120 s hold, #1972).
+fn register_refusal_progress(
+    r: register::RegistrationRefusal,
+    now: u64,
+) -> (MemberTokenProgress, Option<u64>) {
+    if r.stop == Some(register::Stop::NotPaid) {
+        return (waiting_for_payment(), Some(now + 120));
+    }
+    (MemberTokenProgress::new(Phase::Error, r.message, 600), None)
 }
 
 fn reprove<T: RpcTransport>(

@@ -584,3 +584,39 @@ fn ui_reconcile_066_a_relay_hold_never_delays_the_chain_recheck() {
         "memberOf, then the hold, then identity"
     );
 }
+
+/// citrate-core#1972: a `403 membership_not_paid` from `POST /membership/stark/commitment`
+/// maps to the waiting-for-payment state and its sentence with a 120 s hold, matching the relay
+/// path instead of blaming ID verification.
+#[test]
+fn a_not_paid_registration_refusal_maps_to_waiting_for_payment_with_a_120s_hold() {
+    let refusal = register::register_refusal(
+        CodedError {
+            error: AuthError::Rejected(403),
+            code: Some("membership_not_paid".into()),
+        },
+        true,
+    );
+    assert_eq!(refusal.stop, Some(register::Stop::NotPaid));
+    assert!(
+        !refusal.message.contains("verification is complete"),
+        "cause is payment, not ID: {}",
+        refusal.message
+    );
+    let (p, hold_until) = register_refusal_progress(refusal, NOW);
+    assert_eq!(p.phase, Phase::WaitingForPayment);
+    assert_eq!(p.message, waiting_for_payment().message);
+    assert_eq!(hold_until, Some(NOW + 120));
+
+    // Other refusals still become Phase::Error with no hold.
+    let other = register::register_refusal(
+        CodedError {
+            error: AuthError::Rejected(503),
+            code: Some("stark_attestor_starting".into()),
+        },
+        true,
+    );
+    let (err_p, err_hold) = register_refusal_progress(other, NOW);
+    assert_eq!(err_p.phase, Phase::Error);
+    assert_eq!(err_hold, None);
+}
