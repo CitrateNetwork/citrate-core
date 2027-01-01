@@ -280,14 +280,34 @@ describe.skipIf(!CAN_RUN)("build-component.sh: build at the pin, install only a 
     }
   });
 
-  it("keeps the existing Windows and cross-target C recipe", () => {
-    for (const [target, host] of [["x86_64-pc-windows-msvc", "x86_64-pc-windows-msvc"],
-                                    ["aarch64-unknown-linux-gnu", "x86_64-unknown-linux-gnu"]]) {
+  it("requests deterministic PE metadata only for the new native MSVC node with the static CRT", () => {
+    const f = fixture();
+    const target = "x86_64-pc-windows-msvc";
+    const r = nodeBuild(f, target, { CC: "cl", CFLAGS: "-O2", CXXFLAGS: "-O1" });
+    expect(r.status, r.stderr).toBe(0);
+    const env = cargoEnv(f);
+    expect(env.CFLAGS).toBe("-O2");
+    expect(env.CXXFLAGS).toBe("-O1");
+    expect(env.CC).toBe("cl");
+    expect(env.RUSTFLAGS.split(" ")).toEqual(expect.arrayContaining([
+      "-Ctarget-feature=+crt-static", "-Clink-arg=-Brepro", "-Clink-arg=-PDBALTPATH:%_PDB%",
+    ]));
+    expect(fs.readFileSync(path.join(f.root, "cargo-args"), "utf8")).toContain("--target " + target);
+  });
+
+  it("keeps the existing 1.96 Windows and cross-target C recipe", () => {
+    for (const [target, host, rust] of [
+      ["x86_64-pc-windows-msvc", "x86_64-pc-windows-msvc", "1.96.0"],
+      ["x86_64-pc-windows-msvc", "x86_64-unknown-linux-gnu", "1.101.0"],
+      ["aarch64-unknown-linux-gnu", "x86_64-unknown-linux-gnu", "1.101.0"],
+    ]) {
       const f = fixture();
-      const r = nodeBuild(f, target, { CITRATE_BUILD_HOST_TRIPLE: host, CC: "other-compiler", CFLAGS: "-O2" });
+      const r = nodeBuild(f, target, { CITRATE_BUILD_HOST_TRIPLE: host, CC: "other-compiler", CFLAGS: "-O2" },
+        rust);
       expect(r.status, r.stderr).toBe(0);
       const env = cargoEnv(f);
       expect(env.CC).toBe("other-compiler");
+      expect(env.RUSTFLAGS).not.toContain("-Brepro");
       expect(env.CFLAGS).toMatch(/^-O2 -ffile-prefix-map=/);
     }
   });

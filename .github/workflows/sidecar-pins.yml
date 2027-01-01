@@ -57,6 +57,7 @@ env:
 
 jobs:
   build:
+    if: inputs.component != 'citrate-node-windows'
     name: ${{ github.event.inputs.component || 'hermes-sidecar' }} (${{ matrix.target }})
     # macos-15 is what macos-latest resolves to today; images are pinned like release.yml, so an
     # image move never changes a fingerprint silently.
@@ -289,3 +290,196 @@ jobs:
           path: out
           if-no-files-found: warn
           retention-days: 30
+
+  windows-node:
+    name: citrate-node (x86_64-pc-windows-msvc)
+    if: github.event_name == 'workflow_dispatch' && inputs.component == 'citrate-node-windows'
+    runs-on: windows-2022
+    timeout-minutes: 180
+    permissions:
+      contents: read
+    env:
+      TRIPLE: x86_64-pc-windows-msvc
+      CARGO_NET_GIT_FETCH_WITH_CLI: 'true'
+      GIT_TERMINAL_PROMPT: '0'
+      RUSTUP_TOOLCHAIN: 1.101.0
+    steps:
+      # The checkout must be byte-identical to the commit: the image's git converts LF to CRLF on
+      # checkout (core.autocrlf), which changes every embedded text file (the address book the
+      # app compiles in no longer matches its pinned sha256, and the K6 gate refuses it).
+      - name: Git for a byte-exact checkout (LF kept, long paths)
+        shell: pwsh
+        run: |
+          if ($env:REV_IN -cne '9a95422aded99bf86ad360a1f0a791e029313130' -or $env:COMPONENT -cne 'citrate-node-windows' -or $env:DIGEST_ASSET_NAME -ne 'false') { throw 'invalid Windows node proposal' }
+          git config --global core.autocrlf false
+          git config --global core.eol lf
+          git config --global core.longpaths true
+
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+
+      - uses: dtolnay/rust-toolchain@6bed0761d98439e5a578e2877258200ad565ba87 # stable
+        with:
+          toolchain: "1.101.0"
+          targets: x86_64-pc-windows-msvc
+
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+        with:
+          node-version: 22
+
+      # The build root goes on the drive with the most free space (the chain node's target dir
+      # alone is several GB), at a short path (MAX_PATH).
+      - name: Pick the build drive; tools on PATH
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          Get-PSDrive -PSProvider FileSystem | Format-Table Name, @{n='FreeGB';e={[math]::Round($_.Free/1GB,1)}}, Root | Out-String | Write-Host
+          $d = Get-PSDrive -PSProvider FileSystem | Where-Object { $_.Free } | Sort-Object Free -Descending | Select-Object -First 1
+          "CITRATE_COMPONENT_BUILD_ROOT=$($d.Name):/cb" | Out-File $env:GITHUB_ENV -Append -Encoding utf8
+          # bindgen (librocksdb-sys) needs libclang; the image ships LLVM.
+          $llvm = "${env:ProgramFiles}\LLVM\bin"
+          if (Test-Path "$llvm\libclang.dll") { "LIBCLANG_PATH=$llvm" | Out-File $env:GITHUB_ENV -Append -Encoding utf8 }
+          # Vendored OpenSSL (openssl-src, in the node, mem-mcp and hermes graphs) runs its Configure
+          # with a full Perl; Git Bash's perl lacks modules it needs (Locale::Maketext::Simple).
+          # The image ships Strawberry Perl; openssl-src takes it from OPENSSL_SRC_PERL / PERL.
+          $sp = 'C:\Strawberry\perl\bin\perl.exe'
+          if (-not (Test-Path $sp)) { throw "Strawberry Perl not found at $sp" }
+          & $sp -v | Select-Object -First 2 | Write-Host
+          "OPENSSL_SRC_PERL=$sp" | Out-File $env:GITHUB_ENV -Append -Encoding utf8
+          "PERL=$sp" | Out-File $env:GITHUB_ENV -Append -Encoding utf8
+          rustc -vV
+
+      # NASM: aws-lc-sys (comms) and OpenSSL's assembly (openssl-src) on x86_64 MSVC.
+      - name: NASM
+        shell: pwsh
+        run: |
+          choco install nasm -y --no-progress
+          if ($LASTEXITCODE -ne 0) { throw "NASM installation failed" }
+          "${env:ProgramFiles}\NASM" | Out-File $env:GITHUB_PATH -Append -Encoding utf8
+
+      - name: Verify proposed node source and select its compiler for this run only
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+          test "$(rustc -vV | awk '/^host:/ {print $2}')" = "$TRIPLE"
+          test "$(rustc -vV | awk '/^release:/ {print $2}')" = 1.101.0
+          git clone --quiet --no-checkout https://github.com/CitrateNetwork/citrate-chain.git ../citrate-chain
+          (
+            cd ../citrate-chain
+            git merge-base --is-ancestor "$REV_IN" refs/remotes/origin/HEAD
+            git checkout --quiet --detach "$REV_IN"
+            test "$(git rev-parse 'HEAD^{tree}')" = e0850a05c2d52fe6c2efea225a3ac9522ae94442
+            echo '1047c1477046961cea8373fd980bc76186bee7febbf8b16b4b304c32072a62de  Cargo.lock' | sha256sum -c -
+            cargo fetch --locked --target "$TRIPLE"
+          )
+          node <<'JS'
+          const fs = require('node:fs');
+          const p = 'release/components.json';
+          const m = JSON.parse(fs.readFileSync(p, 'utf8'));
+          const nodes = m.components.filter(c => c.id === 'citrate-node');
+          if (nodes.length !== 1) throw Error('missing or ambiguous node');
+          const {build, source} = nodes[0];
+          if (source.repo !== 'CitrateNetwork/citrate-chain' || source.target_revs ||
+              build.reproducible !== true || build.strip !== false ||
+              build.script !== 'scripts/build-sidecar.sh' ||
+              build.env.CARGO_TARGET_X86_64_PC_WINDOWS_MSVC_RUSTFLAGS !== '-Ctarget-feature=+crt-static' ||
+              ![undefined, '1.101.0'].includes(build.toolchain)) throw Error('unexpected node recipe');
+          source.rev = process.env.REV_IN;
+          build.toolchain = '1.101.0';
+          fs.writeFileSync(p, JSON.stringify(m, null, 2) + '\n');
+          JS
+          test "$(node scripts/component-pins.mjs rev citrate-node "$TRIPLE")" = "$REV_IN"
+
+      - name: Compare clean native release builds from two roots
+        shell: bash
+        env:
+          CARGO_NET_OFFLINE: 'true'
+        run: |
+          set -euo pipefail
+          mkdir diagnostics
+          root="$CITRATE_COMPONENT_BUILD_ROOT"
+          [[ "$root" =~ ^[a-zA-Z]:/cb$ ]]
+          rev="$REV_IN"
+          for suffix in 1 22; do
+            export CITRATE_COMPONENT_BUILD_ROOT="$root$suffix"
+            test ! -e "$CITRATE_COMPONENT_BUILD_ROOT"
+            log="diagnostics/build-$suffix.log"
+            scripts/build-sidecar.sh --chain ../citrate-chain --target "$TRIPLE" --print-digest 2>&1 | tee "$log"
+            grep -Fx "build tree: $CITRATE_COMPONENT_BUILD_ROOT/citrate-node-${rev:0:12}" "$log"
+            grep -F -- '-Clink-arg=-Brepro' "$log"
+            if grep -E 'LNK4044|LNK4075' "$log"; then echo '::error::ignored linker options'; exit 1; fi
+            used="$(sed -n 's/^toolchain : //p' "$log")"
+            test "$used" = 1.101.0
+            test "$used" = "$(node scripts/component-pins.mjs field citrate-node build.toolchain)"
+            BUILT_RUSTC="$(RUSTUP_TOOLCHAIN="$used" rustc -V | awk '{print $2}')"
+            test "$BUILT_RUSTC" = "$used"
+            read -r id target digest built <<<"$(tail -1 "$log")"
+            test "$id" = citrate-node
+            test "$target" = "$TRIPLE"
+            test "$built" = "$CITRATE_COMPONENT_BUILD_ROOT/citrate-node-${rev:0:12}/out/citrate-$TRIPLE.exe"
+            test "$(sha256sum "$built" | cut -d' ' -f1)" = "$digest"
+            if [ "$suffix" = 1 ]; then
+              first="$built"
+              first_digest="$digest"
+              # The staged binary is in out/, separate from this job's large first target.
+              rm -rf -- "$CITRATE_COMPONENT_BUILD_ROOT/citrate-node-${rev:0:12}/target"
+            fi
+          done
+          if ! cmp -s "$first" "$built" || [ "$first_digest" != "$digest" ]; then
+            node - "$first" "$built" <<'JS'
+          const fs = require('node:fs');
+          for (const p of process.argv.slice(2)) {
+            const b = fs.readFileSync(p);
+            const pe = b.readUInt32LE(0x3c);
+            if (b.toString('ascii', pe, pe+2) !== 'PE') throw Error('missing PE header');
+            const root = p.split('/citrate-node-')[0];
+            console.log('PE metadata', { bytes:b.length, timestamp:b.readUInt32LE(pe+8),
+              containsRoot:[root,root.replaceAll('/', '\\')].some(s => b.includes(s) || b.includes(Buffer.from(s, 'utf16le'))) });
+          }
+          JS
+            echo "::error::Windows node mismatch $first_digest then $digest"
+            exit 1
+          fi
+          mkdir verified
+          asset="citrate-$TRIPLE-${rev:0:12}"
+          cp "$built" "verified/$asset"
+          cp "$built" "verified/citrate-$TRIPLE.exe"
+          printf '%s  citrate-node  CitrateNetwork/citrate-chain@%s  toolchain=%s  sha256=%s  reproduced=2-clean-builds  runner=%s/%s  run=%s/%s/actions/runs/%s\n' \
+            "$TRIPLE" "$rev" "$BUILT_RUSTC" "$digest" "$ImageOS" "$ImageVersion" "$GITHUB_SERVER_URL" "$GITHUB_REPOSITORY" "$GITHUB_RUN_ID" > "verified/$asset.PROVENANCE.txt"
+          node scripts/windows-pinned-names.mjs check --dir verified --name citrate --rev "$rev"
+          (cd verified && sha256sum "$asset" "$asset.PROVENANCE.txt" "citrate-$TRIPLE.exe" > SHA256SUMS-citrate)
+          echo "Windows node $rev, two clean roots, sha256 $digest" >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Check Windows runtime imports before retaining the candidate
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $vs = & "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe" -latest -products * -property installationPath
+          if (-not $vs) { throw 'Visual Studio not found' }
+          $dumpbin = Get-ChildItem "$vs\VC\Tools\MSVC\*\bin\Hostx64\x64\dumpbin.exe" | Select-Object -First 1
+          if (-not $dumpbin) { throw 'dumpbin not found' }
+          $items = & $dumpbin.FullName /nologo /dependents "verified\citrate-$env:TRIPLE.exe"
+          if ($LASTEXITCODE -ne 0) { throw 'dumpbin failed' }
+          $imports = @($items | Where-Object { $_ -match '^\s+\S+\.dll\s*$' } | ForEach-Object { $_.Trim() })
+          if (-not $imports.Count) { throw 'DLL import evidence missing' }
+          $imports | Out-File 'diagnostics/citrate.imports.txt' -Encoding utf8
+          if ($imports -match '^(vcruntime|msvcp|concrt|vccorlib)\d+') { throw 'Visual C++ runtime import' }
+
+      - name: Retain Windows logs
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: windows-node-logs
+          path: diagnostics
+          if-no-files-found: warn
+          retention-days: 7
+
+      - name: Retain matching unsigned Windows sidecar
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: sidecar-citrate-node
+          path: verified
+          if-no-files-found: error
+          retention-days: 7
