@@ -96,7 +96,7 @@ export function render(r) {
     out.push(`DIFFERS ${d.path} ${Object.entries(d.by).map(([w, s]) => `${w}=${s ? s.slice(0, 12) : "missing"}`).join(" ")}`);
   }
   out.push(`C outputs: ${r.clibs - r.differs.length}/${r.clibs} identical across ${r.records} builds`);
-  out.push(`node binary: ${r.node}${r.node === "differs" ? " (dated exception: rustc 1.96 LLVM, until 1.101)" : ""}`);
+  out.push(`node binary: ${r.node}${r.ok && r.node === "differs" ? " (dated exception: rustc 1.96 LLVM, until 1.101)" : ""}`);
   out.push(r.ok ? "PASS" : "FAIL");
   return out.join("\n");
 }

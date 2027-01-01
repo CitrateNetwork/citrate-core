@@ -276,12 +276,22 @@ describe("judge: two roots on each of two hosts", () => {
     expect(r.ok).toBe(false);
     expect(r.differs[0]).toMatchObject({ path: "b/openssl/out/libcrypto.a" });
   });
-  it("rejects different binaries when the workflow requires strict comparison", () => {
+  it("reports the node binary separately: a differing binary is the dated exception unless --strict", () => {
     const records = [rec("h1/a", same, "n1"), rec("h1/b", same, "n1"), rec("h2/a", same, "n2"), rec("h2/b", same, "n2")];
     const r = C.judge(records);
     expect(r.ok).toBe(true);
     expect(r.node).toBe("differs");
     expect(C.judge(records, { strict: true }).ok).toBe(false);
+  });
+  it("rejects different binaries when the workflow requires strict comparison", () => {
+    const roots = ["h1/a", "h1/b", "h2/a", "h2/b"];
+    expect(C.judge(roots.map(who => rec(who, same, "n1")), { strict: true }).ok).toBe(true);
+    for (const changed of roots) {
+      const records = roots.map(who => rec(who, same, who === changed ? "n2" : "n1"));
+      const result = C.judge(records, { strict: true });
+      expect(result).toMatchObject({ ok: false, node: "differs", differs: [], errors: [] });
+      expect(C.render(result)).toContain("node binary: differs\nFAIL");
+    }
   });
   it("requires strict cross-host comparison for PR and manual runs", () => {
     const wf = fs.readFileSync(path.join(repo, ".github/workflows/lq-repro-container.yml"), "utf8");
