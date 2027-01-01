@@ -74,5 +74,9 @@ export function simMedia(_host: SimHost): MediaDomain {
     async stopSpeaking() {
       throw new Unavailable("media", "stopSpeaking", "reading aloud with the system voices needs the desktop app");
     },
+    async loraLibrary() {
+      // No chain reads in the web preview: an honest refusal, never an invented library.
+      throw new Unavailable("media", "loraLibrary", "reading the on-chain adapter library needs the desktop app");
+    },
   };
 }

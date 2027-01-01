@@ -2,7 +2,7 @@
 // L5 adds here invokes one registered L5 command (src-tauri/src/commands/l5.rs) through
 // `./invoke`.
 import type { RepoInspection } from "../domains/modelsCatalog";
-import type { ChatImageResult, CompanionStatus, DownloadPreflight, EvalSessionInfo, LicenseAcceptance, MediaDomain, MediaImageOptions, ModelCapabilities, SpeakOutcome, TtsStatus, VoiceSettings, VoiceStatus } from "../lanes/l5";
+import type { ChatImageResult, CompanionStatus, DownloadPreflight, EvalSessionInfo, LicenseAcceptance, LoraLibraryView, MediaDomain, MediaImageOptions, ModelCapabilities, SpeakOutcome, TtsStatus, VoiceSettings, VoiceStatus } from "../lanes/l5";
 import type { AssistantMessage } from "../../agent/eval/runner";
 import type { EvalFiles } from "../../models/loraEval";
 import { invoke } from "./invoke";
@@ -83,5 +83,8 @@ export const tauriMedia: MediaDomain = {
   },
   stopSpeaking() {
     return invoke<void>("voice_stop", {});
+  },
+  loraLibrary() {
+    return invoke<LoraLibraryView>("lora_factory_list", {});
   },
 };

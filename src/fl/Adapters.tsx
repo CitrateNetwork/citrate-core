@@ -15,6 +15,11 @@ import { BRIDGE_MODE } from "../bridge/mode";
 import type { FlAdapterGateRecord, FlAdapterGateRequest, FlOverview, FlRoundsDomain } from "../bridge/domains";
 import { AdapterEvalRunner, type EvalMedia } from "../models/AdapterEvalRunner";
 import { Card, Chip, Eyebrow, HicBadge, KV, Note, shortHex, Unknown, type Tone } from "./primitives";
+import type { LoraLibraryView } from "../bridge/lanes/l5";
+import { OnChainAdapters } from "../models/loraLibrary";
+
+/** L5-WP17: the on-chain adapter library read (core `lora_factory_list`). */
+const loadLibrary = (): Promise<LoraLibraryView> => bridge.media.loraLibrary();
 
 export const CHECKS = [
   { id: "sha", t: "File SHA-256 matches", round: false },
@@ -129,9 +134,11 @@ export interface AdaptersViewProps {
   pick?: (ext: string[]) => Promise<string | null>;
   /** L5-WP16c: core's eval commands (the in-app eval run). */
   media?: EvalMedia;
+  /** L5-WP17: reads the on-chain adapter library (tests pass a fixture). */
+  library?: () => Promise<LoraLibraryView>;
 }
 
-export function AdaptersView({ fl, toast, go, pick = pickFile, media = bridge.media }: AdaptersViewProps) {
+export function AdaptersView({ fl, toast, go, pick = pickFile, media = bridge.media, library = loadLibrary }: AdaptersViewProps) {
   const [ov, setOv] = useState<FlOverview | null>(null);
   const [ovErr, setOvErr] = useState<string | null>(null);
   const [from, setFrom] = useState<"round" | "file">("round");
@@ -261,6 +268,7 @@ export function AdaptersView({ fl, toast, go, pick = pickFile, media = bridge.me
           ))}
         </ol>
         <Note>Wording says "the round result says" because core checks the round result file, not FederatedRoundLedger.</Note>
+        <OnChainAdapters load={library} />
         <Note>Adapter download from LoRAFactory is not built: the gate takes a local file.</Note>
       </OrchardRail>
 
