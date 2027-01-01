@@ -70,7 +70,9 @@ function fixture() {
       'mkdir -p "$D"',
       `touch "${root}/cargo-ran"`,
       // What this cargo ran with, for the reproducible-environment cases.
-      `env | grep -E '^(SOURCE_DATE_EPOCH|TZ|LC_ALL|RUSTFLAGS|CARGO_ENCODED_RUSTFLAGS|RUSTUP_TOOLCHAIN|CFLAGS|CXXFLAGS)=' | sort > "${root}/cargo-env"`,
+      `env | grep -E '^(SOURCE_DATE_EPOCH|TZ|LC_ALL|RUSTFLAGS|CARGO_ENCODED_RUSTFLAGS|RUSTUP_TOOLCHAIN|CFLAGS|CXXFLAGS|CC|CARGO_TARGET_AARCH64_APPLE_DARWIN_LINKER|CITRATE_LINK_CC|CITRATE_MAP_WP)=' | sort > "${root}/cargo-env"`,
+      'if [ "${CC:-}" = citrate-cc ]; then "$CC" "-DTEST=one two" -c unit.c || exit 7; fi',
+      'case "$T" in *-windows-*) B="$B.exe" ;; esac',
       'printf "#!/bin/sh\\necho %s\\n" "$(cat payload.txt)" > "$D/$B"',
       'chmod +x "$D/$B"',
       "",
@@ -160,6 +162,136 @@ const checkRepro = (f, ...extra) =>
   });
 
 describe.skipIf(!CAN_RUN)("build-component.sh: build at the pin, install only a matching digest", { timeout: 60_000 }, () => {
+  function nodeBuild(f, target, env, toolchain = "1.101.0") {
+    const node = f.m.components.find((c) => c.id === "citrate-node");
+    node.source.rev = f.revA;
+    node.build.toolchain = toolchain;
+    f.save();
+    return runScript(f, "build-component.sh", ["citrate-node", "--checkout", f.co,
+      "--target", target, "--out-dir", f.out, "--print-digest"], {
+      CITRATE_BUILD_HOST_TRIPLE: target, HOST_CC: undefined, ...env,
+    });
+  }
+
+  it("maps paths in the native compiler even with a symlink, preserving caller flags and argv", () => {
+    const f = fixture();
+    const real = path.join(f.root, "actual");
+    const link = path.join(f.root, "alias");
+    fs.mkdirSync(real);
+    fs.symlinkSync(real, link);
+    const compiler = path.join(f.bin, "clang-18");
+    fs.writeFileSync(compiler, `#!/bin/sh\nprintf '%s\\n' "$@" > "${f.root}/cc-argv"\n`, { mode: 0o755 });
+    const r = nodeBuild(f, HOST, { CC: "clang-18", CFLAGS: "-O2 -DUSER=1", CITRATE_COMPONENT_BUILD_ROOT: link });
+    expect(r.status, r.stderr).toBe(0);
+    const env = cargoEnv(f);
+    expect(env.CC).toBe("citrate-cc");
+    expect(env.CFLAGS).toBe("-O2 -DUSER=1");
+    expect(env.CXXFLAGS).toContain("-ffile-prefix-map=");
+    const w = path.join(link, "citrate-node-" + f.revA.slice(0, 12));
+    expect(fs.readFileSync(path.join(f.root, "cc-argv"), "utf8").trim().split("\n")).toEqual([
+      "-DTEST=one two", "-c", "unit.c", `-ffile-prefix-map=${w}=/build`,
+      `-ffile-prefix-map=${fs.realpathSync(w)}=/build`, `-ffile-prefix-map=${fs.realpathSync(f.cargoHome)}=/cargo`,
+    ]);
+  });
+
+  const armMac = "aarch64-apple-darwin";
+  const linkerKey = "CARGO_TARGET_AARCH64_APPLE_DARWIN_LINKER";
+
+  it("keeps the 1.96.0 native node recipe when reproducing the existing pin", () => {
+    const f = fixture();
+    const r = nodeBuild(f, armMac, { CC: "original-cc", CFLAGS: "-O2", [linkerKey]: undefined }, "1.96.0");
+    expect(r.status, r.stderr).toBe(0);
+    const env = cargoEnv(f);
+    expect(env.RUSTUP_TOOLCHAIN).toBe("1.96.0");
+    expect(env.CC).toBe("original-cc");
+    expect(env.CFLAGS).toMatch(/^-O2 -ffile-prefix-map=/);
+    expect(env[linkerKey]).toBeUndefined();
+    expect(env.RUSTFLAGS).not.toContain("-Wl,-reproducible");
+  });
+
+  function compilerFixture(f) {
+    const exe = path.join(f.bin, "fixture-compiler");
+    fs.writeFileSync(exe, "#!/bin/sh\nexit 0\n", { mode: 0o755 });
+    return exe;
+  }
+
+  it("passes the physical OSO prefix only at the final Mac ARM node link", () => {
+    const f = fixture();
+    const link = path.join(f.root, "alias");
+    const dir = path.join(f.root, "actual");
+    fs.mkdirSync(dir);
+    fs.symlinkSync(dir, link);
+    const cc = path.join(f.bin, "cc");
+    const calls = path.join(f.root, "driver-args");
+    fs.writeFileSync(cc, `#!/bin/sh\nprintf '%s\\n' call "$@" >> "${calls}"\n`, { mode: 0o755 });
+    const r = nodeBuild(f, armMac, { CC: compilerFixture(f), [linkerKey]: undefined, CITRATE_COMPONENT_BUILD_ROOT: link });
+    expect(r.status, r.stderr).toBe(0);
+    const env = cargoEnv(f);
+    const physical = fs.realpathSync(path.join(dir, "citrate-node-" + f.revA.slice(0, 12)));
+    expect(env.RUSTFLAGS.split(" ")).toContain("-Clink-arg=-Wl,-reproducible");
+    expect(env.RUSTFLAGS).not.toContain("oso_prefix");
+    expect(env[linkerKey]).toBe("citrate-link");
+    expect(env.CITRATE_MAP_WP).toBe(physical);
+    expect(env.CITRATE_LINK_CC).toBe(cc);
+    const out = path.join(physical, "target/release/citrate");
+    const run = (args, binary) => spawnSync(path.join(here, "native-cc", env[linkerKey]), args, {
+      encoding: "utf8", env: { ...process.env, ...env, CARGO_BIN_NAME: binary },
+    });
+    for (const args of [["-o"], ["-o", out, "-o", out], ["@args"], ["-o", "citrate"], ["-v", "unit.o"],
+                        ["-o", out, "-Wl,-oso_prefix,x"], ["-o", path.join(f.root, "citrate")]]) {
+      expect(run(args, "citrate").status).toBe(64);
+    }
+    expect(fs.existsSync(calls)).toBe(false);
+    expect(run(["-v"], "citrate").status).toBe(0);
+    expect(run(["--version"], "citrate").status).toBe(0);
+    const probe = ["-o", "libhost.dylib", "macro.o"];
+    expect(run(probe, undefined).status).toBe(0);
+    const args = ["one object.o", "-o", out, "-Wl,-reproducible"];
+    expect(run(args, "citrate").status).toBe(0);
+    expect(fs.readFileSync(calls, "utf8").trim().split("\n")).toEqual([
+      "call", "-v", "call", "--version", "call", ...probe, "call", ...args, "-Xlinker", "-oso_prefix", "-Xlinker", physical + "/",
+    ]);
+  });
+
+  it("rejects a competing native Mac ARM linker and leaves other targets unchanged", () => {
+    const f = fixture();
+    const refused = nodeBuild(f, armMac, { CC: compilerFixture(f), [linkerKey]: "other" });
+    expect(refused.status).not.toBe(0);
+    expect(refused.stderr).toMatch(/conflicting flags or linker/);
+    expect(fs.existsSync(path.join(f.root, "cargo-ran"))).toBe(false);
+    const linux = "aarch64-unknown-linux-gnu";
+    for (const [target, host] of [[armMac, linux], [linux, linux], ["x86_64-apple-darwin", "x86_64-apple-darwin"]]) {
+      const g = fixture();
+      const r = nodeBuild(g, target, { CC: compilerFixture(g), CITRATE_BUILD_HOST_TRIPLE: host, [linkerKey]: undefined });
+      expect(r.status, r.stderr).toBe(0);
+      expect(cargoEnv(g)[linkerKey]).toBeUndefined();
+      expect(cargoEnv(g).RUSTFLAGS).not.toContain("-Wl,-reproducible");
+    }
+  });
+
+  it("rejects compiler overrides, commands and recursion before starting Cargo", () => {
+    for (const env of [{ HOST_CC: "cc" }, { ["CC_" + HOST.replaceAll("-", "_")]: "cc" },
+        { CC: "cc -O3" }, { CC: path.join(here, "native-cc", "citrate-cc") }]) {
+      const f = fixture();
+      const r = nodeBuild(f, HOST, env);
+      expect(r.status).not.toBe(0);
+      expect(r.stderr).toMatch(/native node|recursive native compiler/);
+      expect(fs.existsSync(path.join(f.root, "cargo-ran"))).toBe(false);
+    }
+  });
+
+  it("keeps the existing Windows and cross-target C recipe", () => {
+    for (const [target, host] of [["x86_64-pc-windows-msvc", "x86_64-pc-windows-msvc"],
+                                    ["aarch64-unknown-linux-gnu", "x86_64-unknown-linux-gnu"]]) {
+      const f = fixture();
+      const r = nodeBuild(f, target, { CITRATE_BUILD_HOST_TRIPLE: host, CC: "other-compiler", CFLAGS: "-O2" });
+      expect(r.status, r.stderr).toBe(0);
+      const env = cargoEnv(f);
+      expect(env.CC).toBe("other-compiler");
+      expect(env.CFLAGS).toMatch(/^-O2 -ffile-prefix-map=/);
+    }
+  });
+
   it("builds the pinned rev, not the checkout's HEAD, and records the full rev and digest", () => {
     const f = fixture();
     const r = cluster(f);
