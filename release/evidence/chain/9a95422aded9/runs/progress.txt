@@ -1,0 +1,25 @@
+netns net:[4026532377] (unshare --net, loopback only)
+base-64-r0 start load 4.37 2.55 2.94 others 0
+base-64-r0 exit 0
+head-64-r0 start load 1.01 1.85 2.63 others 0
+head-64-r0 exit 0
+base-256-r0 start load 0.47 1.32 2.34 others 0
+base-256-r0 exit 0
+head-256-r0 start load 0.82 0.95 1.98 others 0
+head-256-r0 exit 0
+head-64-r1 start load 1.28 1.04 1.82 others 0
+head-64-r1 exit 0
+base-64-r1 start load 0.98 0.98 1.69 others 0
+base-64-r1 exit 0
+head-256-r1 start load 0.54 0.81 1.54 others 0
+head-256-r1 exit 0
+base-256-r1 start load 0.22 0.50 1.27 others 0
+base-256-r1 exit 0
+base-64-r2 start load 0.44 0.41 1.09 others 0
+base-64-r2 exit 0
+head-64-r2 start load 0.61 0.45 1.01 others 0
+head-64-r2 exit 0
+base-256-r2 start load 0.57 0.45 0.93 others 0
+base-256-r2 exit 0
+head-256-r2 start load 0.68 0.45 0.83 others 0
+head-256-r2 exit 0
