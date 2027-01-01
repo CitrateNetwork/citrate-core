@@ -63,7 +63,7 @@ use tauri::{AppHandle, Manager, Runtime, State};
 use zeroize::Zeroizing;
 
 use crate::custody::{Keyring, OsKeyring};
-use crate::mining_gate::MiningHold;
+use crate::mining_gate::{MiningHold, NodeRun, RearmWait};
 use crate::node_holder::NodeBlocker;
 use crate::rpc::{HttpTransport, RpcClient};
 use crate::startup_barrier::StartupBarrier;
@@ -471,12 +471,22 @@ pub(crate) fn holds_encrypted_data(data_dir: &Path) -> bool {
     crate::node_genesis::chain_db_entries(data_dir).map_or(true, |e| !e.is_empty())
 }
 
-/// A network read may complete after a restart or account switch. This
-/// generation scopes only the explanation, never the production decision.
+/// A network read may complete after a restart or account switch. A stale
+/// result cannot authorize a promotion or supply the new account's notice.
+/// A safety hold on an armed producer still disarms it.
 #[derive(Default)]
 struct ProductionNotices {
     generation: u64,
     current: Option<ProductionNotice>,
+}
+
+/// A supervised child can change without the manager invoking `start_inner`.
+/// A cached success must never certify a replacement follower.
+#[derive(Clone)]
+struct GateSample {
+    run: Option<NodeRun>,
+    verdict: std::result::Result<(), MiningHold>,
+    at: std::time::Instant,
 }
 
 /// Last follower check, or the reason for the current retry window. Keep only
@@ -546,7 +556,7 @@ pub struct NodeManager {
     /// applied tip and the node wedges instead of following the canonical chain.
     /// So `--mine` is gated on this flag (NOT merely on a known coinbase): the
     /// node spawns as a plain FOLLOWER and is only armed once it has caught up to
-    /// the network tip (see [`Self::arm_mining`]). Off by default.
+    /// the network tip (see [`Self::arm_mining_if_synced`]). Off by default.
     mining_armed: AtomicBool,
     /// Cached authoritative network tip + when it was read.
     ///
@@ -557,7 +567,7 @@ pub struct NodeManager {
     /// round-trips per minute into 4.
     tip_cache: Mutex<Option<(u64, std::time::Instant)>>,
     /// The last mining-gate verdict and when it was read (see [`Self::mining_gate`]).
-    gate_cache: Mutex<Option<(std::result::Result<(), MiningHold>, std::time::Instant)>>,
+    gate_cache: Mutex<Option<GateSample>>,
     /// Why production is held, for [`NodeStatus::mining_hold`].
     mining_hold: Mutex<ProductionNotices>,
     /// 0.6.7: the armed-boot hold and the re-arm backoff ([`crate::mining_gate::ArmGuard`]).
@@ -968,42 +978,57 @@ impl NodeManager {
         self.mining_armed.load(Ordering::Relaxed)
     }
 
-    /// Arm the block producer and, if the node is running, restart it so the next
-    /// spawn carries `--mine --coinbase`. Idempotent — arming an already-armed
-    /// node is a no-op (returns without touching the supervisor). Callers MUST
-    /// gate this on being caught up to the network tip ([`Self::arm_mining_if_synced`]);
-    /// arming while behind reintroduces the concurrent-producer wedge this guards.
-    pub fn arm_mining(&self) {
-        if self.mining_armed.swap(true, Ordering::Relaxed) {
-            return; // already armed — do not churn the supervisor
+    /// Tests can set up an armed spec even without a supervisor. In production
+    /// only a checked promotion of a running follower can set the arm.
+    #[cfg(test)]
+    pub(crate) fn arm_mining(&self) {
+        if !self.mining_armed.swap(true, Ordering::SeqCst) {
+            self.respawn_if_running(None);
         }
-        // 0.6.7: the incarnation the respawn starts has not been seen caught up yet.
-        self.arm_guard().on_armed();
-        self.clear_production_notice();
-        self.clear_gate_cache();
-        // Best-effort respawn under the mining spec; a failed restart leaves
-        // the node stopped (the supervisor status reports it honestly).
-        self.respawn_if_running();
     }
 
-    /// The arm/disarm respawn: stop the running node and start it again under the arm state just
-    /// set. While it runs, a plain start answers `AlreadyRunning` and the status says starting
-    /// ([`Self::respawning`]); a member stop meanwhile wins (no start after it).
-    fn respawn_if_running(&self) {
+    /// Stop the running node and start it again. A promotion names the checked
+    /// follower and account generation. A disarm has already cleared the flag.
+    /// A member stop wins, including when it arrives during the stop grace.
+    /// Return true only if the supervisor accepted the requested restart.
+    fn respawn_if_running(&self, promotion: Option<(NodeRun, u64)>) -> bool {
         let _one = self.respawn.lock().unwrap_or_else(|e| e.into_inner());
         let epoch = {
             let guard = self.sup.lock().unwrap_or_else(|e| e.into_inner());
-            if guard.is_none() {
-                return;
+            let Some(supervisor) = guard.as_ref() else {
+                return false;
+            };
+            if let Some((run, generation)) = promotion {
+                if self.is_mining_armed()
+                    || Self::live_run(supervisor) != Some(run)
+                    || self.notice_generation() != generation
+                    || self.coinbase().is_none()
+                {
+                    return false;
+                }
             }
             // Under sup, so a plain start either ran before (and the node is running) or sees
             // the flag.
             self.respawning.store(true, Ordering::SeqCst);
+            if promotion.is_some() {
+                self.mining_armed.store(true, Ordering::SeqCst);
+            }
             self.stop_epoch.load(Ordering::SeqCst)
         };
         self.stop_inner(true);
-        let _ = self.start_inner(Some(epoch));
+        let started = self.start_inner(Some(epoch)).is_ok();
+        if !started {
+            // No producer owns this tentative arm. A future manual start
+            // remains a follower and must pass the gate on its own run.
+            self.mining_armed.store(false, Ordering::SeqCst);
+        } else if promotion.is_some() && self.is_mining_armed() {
+            self.arm_guard().on_armed();
+            self.clear_production_notice();
+        }
         self.respawning.store(false, Ordering::SeqCst);
+        started
+            && self.stop_epoch.load(Ordering::SeqCst) == epoch
+            && (promotion.is_none() || self.is_mining_armed())
     }
 
     /// Whether an arm or disarm respawn is in flight (the node counts as starting).
@@ -1037,16 +1062,25 @@ impl NodeManager {
     /// are live. Best-effort: any RPC error holds production (stays a follower), never panics.
     /// Returns whether it armed on this call; the hold reason is kept for [`NodeStatus`].
     pub fn arm_mining_if_synced(&self) -> bool {
-        if self.is_mining_armed() || self.coinbase().is_none() {
+        if self.is_mining_armed() || self.respawn_in_flight() || self.coinbase().is_none() {
             return false;
         }
-        // 0.6.7: inside the re-arm wait the gate is not read (no network reads for a refusal).
-        if self.refuse_rearm() {
+        // Check for recovery while the follower restores. During the actual
+        // countdown there is no need to read the network.
+        let run = self.current_run();
+        if matches!(
+            self.arm_guard()
+                .rearm_wait(run, self.arm_clock.now_unix_ms()),
+            Some(RearmWait::Countdown { .. })
+        ) {
             return false;
         }
         let generation = self.notice_generation();
-        let verdict = self.mining_gate();
-        self.apply_checked_verdict(verdict, generation)
+        let sample = self.mining_gate();
+        if self.is_mining_armed() || self.respawn_in_flight() || sample.run != run {
+            return false;
+        }
+        self.apply_checked_verdict(sample.verdict, generation, run)
     }
 
     /// Re-check an ARMED producer and disarm it when the gate no longer allows production
@@ -1054,13 +1088,16 @@ impl NodeManager {
     /// producers dropped away). Run by the mining watchdog in `lib.rs` and the background
     /// service's tick. Returns whether it disarmed on this call.
     pub fn recheck_mining(&self) -> bool {
-        if !self.is_mining_armed() {
+        if !self.is_mining_armed() || self.respawn_in_flight() {
             return false;
         }
         // While armed, a change of state can only be a disarm.
         let generation = self.notice_generation();
-        let verdict = self.mining_gate();
-        self.apply_checked_verdict(verdict, generation)
+        let sample = self.mining_gate();
+        if !self.is_mining_armed() {
+            return false;
+        }
+        self.apply_checked_verdict(sample.verdict, generation, sample.run)
     }
 
     #[cfg(test)]
@@ -1068,7 +1105,7 @@ impl NodeManager {
         &self,
         verdict: std::result::Result<(), MiningHold>,
     ) -> bool {
-        self.apply_checked_verdict(verdict, self.notice_generation())
+        self.apply_checked_verdict(verdict, self.notice_generation(), self.current_run())
     }
 
     /// Act on a gate verdict. Unarmed: `Ok` arms unless the re-arm wait runs, a hold records
@@ -1079,10 +1116,14 @@ impl NodeManager {
         &self,
         verdict: std::result::Result<(), MiningHold>,
         generation: u64,
+        sampled_run: Option<NodeRun>,
     ) -> bool {
         use crate::mining_gate::ArmedStep;
+        let run = self.current_run();
+        if verdict.is_ok() && (generation != self.notice_generation() || sampled_run != run) {
+            return false;
+        }
         if self.is_mining_armed() {
-            let run = self.current_run();
             let now = self.arm_clock.now_unix_ms();
             let step = {
                 let mut g = self.arm_guard();
@@ -1104,24 +1145,33 @@ impl NodeManager {
                 }
             }
         } else {
+            let now = self.arm_clock.now_unix_ms();
+            let mut guard = self.arm_guard();
+            let waiting = guard.rearm_wait(run, now).is_some();
+            let arm = guard.follower_verdict(verdict.is_ok(), run, now);
             if let Err(hold) = verdict {
-                if !self.refuse_rearm() {
+                // Keep the original cause through a slow follower restore. A
+                // failed retry or a new eligibility problem needs its own reason.
+                if !waiting || !matches!(hold, MiningHold::NodeRpcDown | MiningHold::Behind { .. })
+                {
                     self.record_notice(generation, ProductionNotice::Check(hold));
                 }
                 return false;
             }
-            if self.refuse_rearm() {
+            if !arm {
+                // The check passed. Retain only a historical disarm reason
+                // during the countdown, never a previous failed check.
+                let mut notice = self.mining_hold.lock().unwrap_or_else(|e| e.into_inner());
+                if notice.generation == generation
+                    && matches!(notice.current, Some(ProductionNotice::Check(_)))
+                {
+                    notice.current = None;
+                }
                 return false;
             }
-            self.arm_mining();
-            true
+            drop(guard);
+            run.is_some_and(|run| self.respawn_if_running(Some((run, generation))))
         }
-    }
-
-    fn refuse_rearm(&self) -> bool {
-        self.arm_guard()
-            .rearm_wait_secs(self.arm_clock.now_unix_ms())
-            .is_some()
     }
 
     fn notice_generation(&self) -> u64 {
@@ -1145,12 +1195,28 @@ impl NodeManager {
     }
 
     /// Report the current retry clock even between polls, without another RPC.
-    fn production_notice(&self) -> Option<String> {
+    fn production_notice(&self, run: Option<NodeRun>) -> Option<String> {
         let guard = self.arm_guard();
-        let wait = guard.rearm_wait_secs(self.arm_clock.now_unix_ms());
+        let wait = guard.rearm_wait(run, self.arm_clock.now_unix_ms());
         let notice = self.mining_hold.lock().unwrap_or_else(|e| e.into_inner());
         match (wait, notice.current.as_ref()) {
-            (Some(secs), reason) => {
+            (Some(RearmWait::AwaitingFollower { secs }), reason) => {
+                let cause = match reason {
+                    Some(ProductionNotice::Check(hold)) => hold.to_string(),
+                    Some(pause) => pause.reason(),
+                    None => String::new(),
+                };
+                let minutes = secs.div_ceil(60);
+                let recovery = format!(
+                    "Core will start a {minutes}-minute retry timer once the follower passes the production checks."
+                );
+                Some(if cause.is_empty() {
+                    recovery
+                } else {
+                    format!("{cause} {recovery}")
+                })
+            }
+            (Some(RearmWait::Countdown { secs }), reason) => {
                 let retry = MiningHold::RearmBackoff { secs }.to_string();
                 let cause = reason.map(ProductionNotice::reason).unwrap_or_default();
                 Some(if cause.is_empty() {
@@ -1175,9 +1241,13 @@ impl NodeManager {
     /// The supervised node's run (instance, incarnation) while its child is alive, or `None`:
     /// no supervisor, a contended read, or a spawn not done yet (the spawn bumps the incarnation,
     /// so a run read before it would not name the process the gate reads).
-    pub(crate) fn current_run(&self) -> Option<crate::mining_gate::NodeRun> {
+    pub(crate) fn current_run(&self) -> Option<NodeRun> {
         let guard = self.sup.lock().unwrap_or_else(|e| e.into_inner());
-        let snap = guard.as_ref()?.lifecycle()?;
+        guard.as_ref().and_then(Self::live_run)
+    }
+
+    fn live_run(supervisor: &Supervisor) -> Option<NodeRun> {
+        let snap = supervisor.lifecycle()?;
         (snap.phase == crate::supervisor::Phase::Alive).then_some((snap.instance, snap.incarnation))
     }
 
@@ -1194,17 +1264,18 @@ impl NodeManager {
         if !self.mining_armed.swap(false, Ordering::Relaxed) {
             return;
         }
-        self.respawn_if_running();
+        self.respawn_if_running(None);
     }
 
     /// The mining-gate verdict, re-read at most every 30s (the arm path is polled every 2s
     /// and one read is ~30 RPC calls).
-    fn mining_gate(&self) -> std::result::Result<(), MiningHold> {
+    fn mining_gate(&self) -> GateSample {
         const TTL: Duration = Duration::from_secs(30);
+        let run = self.current_run();
         let mut guard = self.gate_cache.lock().unwrap_or_else(|e| e.into_inner());
-        if let Some((verdict, at)) = guard.as_ref() {
-            if at.elapsed() < TTL {
-                return verdict.clone();
+        if let Some(sample) = guard.as_ref() {
+            if sample.run == run && sample.at.elapsed() < TTL {
+                return sample.clone();
             }
         }
         let ev = crate::mining_gate::gather(
@@ -1215,9 +1286,13 @@ impl NodeManager {
             self.proposer_pubkey().ok(),
             crate::mining_gate::now_secs(),
         );
-        let verdict = crate::mining_gate::evaluate(&ev);
-        *guard = Some((verdict.clone(), std::time::Instant::now()));
-        verdict
+        let sample = GateSample {
+            run,
+            verdict: crate::mining_gate::evaluate(&ev),
+            at: std::time::Instant::now(),
+        };
+        *guard = Some(sample.clone());
+        sample
     }
 
     /// W1.1 (WP-11) — the node's ed25519 proposer pubkey, read from the secret
@@ -1345,7 +1420,7 @@ impl NodeManager {
         }
         // W1.5 — arm the block producer ONLY when (a) the member's coinbase is
         // known AND (b) mining has been ARMED (the node has caught up to the
-        // network tip; see [`Self::arm_mining`] + the `mining_armed` field doc).
+        // network tip; see [`Self::arm_mining_if_synced`] + the `mining_armed` field doc).
         // The node's own active-set self-gating ("proposer not in the active set
         // at minStake") is NOT sufficient here: a registered validator IS in the
         // active set, so eligibility alone would let it produce while still tens
@@ -1447,7 +1522,7 @@ impl NodeManager {
         // after the already-running check, so a redundant start never disarms a running node.
         if !keep_arm {
             self.mining_armed.store(false, Ordering::SeqCst);
-            // Drop checks from the old follower. A pause and its clock span a restart.
+            // Keep a pause reason, but a new follower must earn its own retry clock.
             let mut notice = self.mining_hold.lock().unwrap_or_else(|e| e.into_inner());
             notice.generation = notice.generation.wrapping_add(1);
             if matches!(notice.current, Some(ProductionNotice::Check(_))) {
@@ -1574,11 +1649,12 @@ impl NodeManager {
     /// height/peers from the local RPC. NEVER fabricates numbers — if the RPC is
     /// not reachable yet the counts are 0 and the state reflects that honestly.
     pub fn status(&self) -> NodeStatus {
-        let (sup_state, crash_loop) = {
+        let (sup_state, crash_loop, run) = {
             let guard = self.sup.lock().unwrap_or_else(|e| e.into_inner());
             (
                 guard.as_ref().map(|s| s.status().state),
                 guard.as_ref().and_then(|s| s.crash_loop()),
+                guard.as_ref().and_then(Self::live_run),
             )
         };
         let state = match &sup_state {
@@ -1624,27 +1700,32 @@ impl NodeManager {
                 sync_state.as_ref(),
             )
         };
+        // start_inner holds sup while updating the notices. Use the run already
+        // sampled above and release each notice lock before taking the next.
+        let notice = self
+            .chain_reset_notice
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .clone();
+        let blocked = self
+            .blocked
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .clone();
+        let mining_armed = self.is_mining_armed() && !self.respawn_in_flight();
         NodeStatus {
             state: state.to_string(),
             peers: peer_count.unwrap_or(0),
             peers_read: peer_count.is_some(),
             height,
             sync_pct,
-            notice: self
-                .chain_reset_notice
-                .lock()
-                .unwrap_or_else(|e| e.into_inner())
-                .clone(),
-            blocked: self
-                .blocked
-                .lock()
-                .unwrap_or_else(|e| e.into_inner())
-                .clone(),
-            mining_armed: self.is_mining_armed(),
-            mining_hold: if self.is_mining_armed() {
+            notice,
+            blocked,
+            mining_armed,
+            mining_hold: if mining_armed {
                 None
             } else {
-                self.production_notice()
+                self.production_notice(run)
             },
             sync_state,
             peer_tips,

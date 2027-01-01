@@ -181,7 +181,7 @@ impl std::fmt::Display for MiningHold {
 /// caught up by then is disarmed as before.
 pub const ARMED_BOOT_HOLD_MAX: std::time::Duration = std::time::Duration::from_secs(20 * 60);
 
-/// After the gate disarms the producer, arming is refused for this long.
+/// After a disarm the recovered follower waits this long before the first retry.
 pub const REARM_FIRST_GAP: std::time::Duration = std::time::Duration::from_secs(10 * 60);
 
 /// The cap on the re-arm wait, which doubles after each disarm in a streak.
@@ -197,6 +197,20 @@ pub const REARM_RESET_AFTER: std::time::Duration = std::time::Duration::from_sec
 /// [`crate::node_liveness`] reads them). An arm or disarm respawn is a new supervisor instance;
 /// a supervised restart of the same supervisor is a new incarnation.
 pub type NodeRun = (u64, u64);
+
+/// A follower that is still restoring the database has no retry deadline yet.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum RearmWait {
+    AwaitingFollower { secs: u64 },
+    Countdown { secs: u64 },
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct Retry {
+    gap_ms: u64,
+    /// First passing gate on a live follower, bound to that exact child.
+    ready: Option<(NodeRun, u64)>,
+}
 
 /// What an ARMED producer does with a gate verdict.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -247,9 +261,11 @@ fn is_boot_hold(hold: &MiningHold) -> bool {
 ///   heads its peers sent), and while it is more than 3 blocks behind the best validly signed peer
 ///   head that chains to a block it holds (citrate-chain `node/src/producer.rs`,
 ///   `ProduceCatchupGate`).
-/// - **Re-arm backoff:** after the gate disarms, arming is refused for [`REARM_FIRST_GAP`],
-///   doubling with each disarm in a streak up to [`REARM_MAX_GAP`]. The streak ends after
-///   [`REARM_RESET_AFTER`] of armed, caught-up operation in one incarnation.
+/// - **Re-arm backoff:** after a disarm, the first passing follower check starts
+///   [`REARM_FIRST_GAP`], doubling with each disarm up to [`REARM_MAX_GAP`]. Restoring the
+///   database can take longer than the gap. Count only time after recovery and require a
+///   passing check in the same run at expiry. The streak ends after [`REARM_RESET_AFTER`]
+///   of armed, caught-up operation in one incarnation.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct ArmGuard {
     /// The armed incarnation that has been seen caught up.
@@ -262,8 +278,7 @@ pub struct ArmGuard {
     boot_hold: Option<u64>,
     /// Gate disarms in the current streak.
     streak: u32,
-    /// Arming is refused until this time (unix ms).
-    refuse_until_ms: u64,
+    retry: Option<Retry>,
 }
 
 impl ArmGuard {
@@ -272,12 +287,50 @@ impl ArmGuard {
         self.caught_up_run = None;
         self.caught_up_since_ms = None;
         self.boot_hold = None;
+        self.retry = None;
     }
 
-    /// Seconds arming is still refused for, or `None` when it may arm.
-    pub fn rearm_wait_secs(&self, now_ms: u64) -> Option<u64> {
-        let left = self.refuse_until_ms.saturating_sub(now_ms);
-        (left > 0).then(|| left.div_ceil(1000))
+    /// Read-only status. Neither a poll nor a child start can begin the countdown.
+    pub(crate) fn rearm_wait(&self, run: Option<NodeRun>, now_ms: u64) -> Option<RearmWait> {
+        let retry = self.retry.as_ref()?;
+        if let Some((ready_run, since)) = retry.ready {
+            if run == Some(ready_run) {
+                let left = retry.gap_ms.saturating_sub(now_ms.saturating_sub(since));
+                return (left > 0).then(|| RearmWait::Countdown {
+                    secs: left.div_ceil(1000),
+                });
+            }
+        }
+        Some(RearmWait::AwaitingFollower {
+            secs: retry.gap_ms.div_ceil(1000),
+        })
+    }
+
+    /// Only a successful gate can arm. A failed retry or replacement child must
+    /// establish recovery again. The first promotion has no extra delay.
+    pub(crate) fn follower_verdict(
+        &mut self,
+        allowed: bool,
+        run: Option<NodeRun>,
+        now_ms: u64,
+    ) -> bool {
+        let Some(run) = run else {
+            return false;
+        };
+        let Some(retry) = self.retry.as_mut() else {
+            return allowed;
+        };
+        if !allowed {
+            retry.ready = None;
+            return false;
+        }
+        if let Some((ready_run, since)) = retry.ready {
+            if ready_run == run {
+                return now_ms.saturating_sub(since) >= retry.gap_ms;
+            }
+        }
+        retry.ready = Some((run, now_ms));
+        false
     }
 
     /// The re-arm wait the next gate disarm sets.
@@ -336,7 +389,7 @@ impl ArmGuard {
         ArmedStep::BootHold
     }
 
-    /// The gate disarmed the producer at `now_ms`: start (or extend) the re-arm wait.
+    /// Reserve the next gap at disarm. Its clock starts on follower recovery.
     pub fn on_gate_disarm(&mut self, now_ms: u64) {
         let sustained = self
             .caught_up_since_ms
@@ -346,8 +399,11 @@ impl ArmGuard {
         }
         let gap = self.next_gap();
         self.streak = self.streak.saturating_add(1);
-        self.refuse_until_ms = now_ms.saturating_add(gap.as_millis() as u64);
         self.on_armed();
+        self.retry = Some(Retry {
+            gap_ms: gap.as_millis() as u64,
+            ready: None,
+        });
     }
 }
 

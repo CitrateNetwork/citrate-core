@@ -439,7 +439,7 @@ fn the_arm_path_holds_on_a_network_with_no_producer_path() {
 #[test]
 fn mining_gate_verdict_arms_holds_and_disarms() {
     use crate::mining_gate::MiningHold;
-    let (mgr, _fake, _data) = stub_manager("gate-verdict");
+    let (mgr, _fake, data) = stub_manager("gate-verdict");
     mgr.set_coinbase("0xd12c00c377eb4615a7ae934df509c903a29ecb6c".to_string());
 
     assert!(!mgr.apply_mining_verdict(Err(MiningHold::TooFewProducers { others: 1 })));
@@ -452,7 +452,9 @@ fn mining_gate_verdict_arms_holds_and_disarms() {
         st.mining_hold
     );
 
-    assert!(mgr.apply_mining_verdict(Ok(())), "Ok arms");
+    assert!(!mgr.apply_mining_verdict(Ok(())), "no local child to promote");
+    mgr.start().expect("start follower");
+    assert!(apply(&mgr, Ok(())), "Ok arms the running follower");
     assert!(mgr.is_mining_armed());
     let st = mgr.status();
     assert!(st.mining_armed);
@@ -467,6 +469,8 @@ fn mining_gate_verdict_arms_holds_and_disarms() {
     assert!(!mgr.is_mining_armed());
     assert!(!mgr.build_spec().args.iter().any(|a| a == "--mine"), "follower again");
     assert!(mgr.status().mining_hold.as_deref().unwrap_or("").contains("600s old"));
+    mgr.stop();
+    let _ = std::fs::remove_dir_all(&data);
 }
 
 // ---------------------------------------------------------------------------
@@ -619,7 +623,7 @@ fn a_disarm_refuses_rearm_until_the_backoff_passes_and_the_backoff_doubles() {
     let (m, data) = running_armable("rearm-backoff", clock.clone());
     let behind = || Err(MiningHold::Behind { local: 10, tip: 400 });
 
-    // Armed, caught up, then behind: disarmed, and a 10 minute wait starts.
+    // Armed, caught up, then behind: disarmed, then the follower recovers immediately.
     assert!(apply(&m, Ok(())));
     assert!(!apply(&m, Ok(())));
     assert!(apply(&m, behind()));
@@ -636,6 +640,7 @@ fn a_disarm_refuses_rearm_until_the_backoff_passes_and_the_backoff_doubles() {
     // The second disarm in the streak waits 20 minutes.
     assert!(!apply(&m, Ok(())));
     assert!(apply(&m, behind()));
+    assert!(!apply(&m, Ok(())), "second recovery starts its own timer");
     clock.set_secs(30 * 60 - 1);
     assert!(!apply(&m, Ok(())), "the wait doubled to 20 minutes");
     clock.set_secs(30 * 60);
@@ -646,8 +651,117 @@ fn a_disarm_refuses_rearm_until_the_backoff_passes_and_the_backoff_doubles() {
     clock.set_secs(60 * 60);
     assert!(!apply(&m, Ok(())));
     assert!(apply(&m, behind()));
+    assert!(!apply(&m, Ok(())), "recovered after the streak reset");
     clock.set_secs(70 * 60);
     assert!(apply(&m, Ok(())), "the streak reset to 10 minutes");
+    m.stop();
+    let _ = std::fs::remove_dir_all(&data);
+}
+
+#[test]
+fn a_slow_restore_cannot_spend_the_retry_gap_or_skip_the_next_gate() {
+    let clock = ArmClock::at(1_000_000_000);
+    let (m, data) = running_armable("slow-follow", clock.clone());
+    assert!(apply(&m, Ok(())));
+    assert!(!apply(&m, Ok(())));
+    assert!(apply(&m, Err(MiningHold::Behind { local: 100, tip: 159 })));
+    let follower = spawned_run(&m).expect("follower after disarm");
+    clock.set_secs(16 * 60);
+    assert!(!apply(&m, Err(MiningHold::NodeRpcDown)));
+    assert!(!apply(&m, Err(MiningHold::Behind { local: 500, tip: 602 })));
+    let hold = m.status().mining_hold.unwrap_or_default();
+    assert!(hold.contains("159") && hold.contains("10-minute retry timer"), "{hold}");
+    assert!(!hold.contains("more minute"), "no countdown during restore");
+    clock.set_secs(17 * 60);
+    assert!(!apply(&m, Ok(())), "first success starts the retry clock");
+    assert_eq!(spawned_run(&m), Some(follower));
+    assert!(!has_mine(&m));
+    clock.set_secs(27 * 60 - 1);
+    assert!(!apply(&m, Ok(())));
+    clock.set_secs(27 * 60);
+    assert!(!apply(&m, Err(MiningHold::NotAProducer)));
+    assert!(m.status().mining_hold.unwrap_or_default().contains("validator bond"));
+    assert!(!apply(&m, Ok(())), "a failed retry needs fresh recovery");
+    assert_eq!(spawned_run(&m), Some(follower));
+    clock.set_secs(37 * 60);
+    assert!(m.status().mining_hold.is_none(), "the old check expired");
+    assert!(apply(&m, Ok(())));
+    assert!(has_mine(&m));
+    m.stop();
+    let _ = std::fs::remove_dir_all(&data);
+}
+
+#[test]
+fn rendering_a_retry_uses_the_sampled_run_without_reacquiring_the_supervisor() {
+    let (m, _fake, data) = stub_manager("retry-lock-order");
+    let run = Some((8, 1));
+    let now = m.arm_clock.now_unix_ms();
+    m.arm_guard().on_gate_disarm(now);
+    assert!(!m.arm_guard().follower_verdict(true, run, now));
+    std::thread::scope(|scope| {
+        let (tx, rx) = std::sync::mpsc::channel();
+        let slot = m.sup.lock().expect("supervisor slot");
+        let manager = &m;
+        scope.spawn(move || {
+            let _ = tx.send(manager.production_notice(run));
+        });
+        let result = rx.recv_timeout(std::time::Duration::from_secs(5));
+        drop(slot);
+        let notice = result.expect("notice must not wait on sup").unwrap_or_default();
+        assert!(notice.contains("10 more"), "{notice}");
+    });
+    let _ = std::fs::remove_dir_all(&data);
+}
+
+#[test]
+fn a_refused_producer_start_never_reports_a_successful_promotion() {
+    let clock = ArmClock::at(1_000_000_000);
+    let (mut m, data) = running_armable("promotion-refused", clock);
+    let follower = spawned_run(&m).expect("running follower");
+    // The already-running child owns its executable. The next start cannot
+    // resolve its binary, so start_inner refuses it before creating a supervisor.
+    let bin = std::mem::replace(&mut m.bin, data.join("absent-sidecar"));
+    assert!(!apply(&m, Ok(())), "the gate passed but the restart failed");
+    assert!(!m.is_mining_armed());
+    assert!(!m.respawn_in_flight());
+    let status = m.status();
+    assert_eq!(status.state, "stopped");
+    assert!(!status.mining_armed);
+    assert!(!has_mine(&m));
+
+    m.bin = bin;
+    m.start().expect("manual restart as a follower");
+    let next = spawned_run(&m).expect("replacement follower");
+    assert_ne!(next, follower);
+    assert!(!has_mine(&m));
+    assert!(apply(&m, Ok(())), "a fresh checked promotion can succeed");
+    assert!(m.is_mining_armed());
+    m.stop();
+    let _ = std::fs::remove_dir_all(&data);
+}
+
+#[test]
+fn a_member_stop_wins_and_a_new_follower_needs_its_own_recovery() {
+    let clock = ArmClock::at(1_000_000_000);
+    let (m, data) = running_armable("stop-recovery", clock.clone());
+    assert!(apply(&m, Ok(())));
+    assert!(apply(&m, Err(MiningHold::NotAProducer)));
+    assert!(!apply(&m, Ok(())));
+    let prior = spawned_run(&m);
+    let generation = m.notice_generation();
+    m.stop();
+    clock.set_secs(11 * 60);
+    assert!(!m.apply_checked_verdict(Ok(()), generation, prior));
+    assert!(!m.is_mining_armed());
+    assert_eq!(m.status().state, "stopped");
+    m.start().expect("member starts a new follower");
+    let new_run = spawned_run(&m);
+    assert_ne!(prior, new_run);
+    assert!(!m.apply_checked_verdict(Ok(()), m.notice_generation(), prior));
+    assert!(!apply(&m, Ok(())), "new follower starts a fresh timer");
+    assert_eq!(spawned_run(&m), new_run);
+    clock.set_secs(21 * 60);
+    assert!(apply(&m, Ok(())));
     m.stop();
     let _ = std::fs::remove_dir_all(&data);
 }
@@ -676,7 +790,7 @@ fn status_keeps_the_disarm_reason_until_expiry_and_replaces_it_after_a_retry() {
     assert!(!apply(&m, Ok(())));
     assert!(apply(&m, Err(MiningHold::NodeRpcDown)));
     let next = read();
-    assert!(next.contains("local node") && next.contains("20 more") && !next.contains("500"), "{next}");
+    assert!(next.contains("local node") && next.contains("20-minute") && !next.contains("500"), "{next}");
     m.stop();
     let _ = std::fs::remove_dir_all(&data);
 }
@@ -696,7 +810,7 @@ fn status_forgets_a_previous_accounts_pause_reason_but_preserves_the_wait() {
     assert!(!read().contains("other producer"));
     m.set_coinbase(format!("0x{}", "bc".repeat(20)));
     assert!(!m.arm_mining_if_synced());
-    assert!(read().contains("10 more"));
+    assert!(read().contains("10-minute"));
     assert!(!read().contains("other producer"));
     m.stop();
     let _ = std::fs::remove_dir_all(&data);
@@ -709,7 +823,8 @@ fn status_discards_a_late_check_after_direct_account_change_or_follower_restart(
     let (m, data) = running_armable("stale-check", clock);
     let old = m.notice_generation();
     m.set_coinbase(format!("0x{}", "ca".repeat(20)));
-    assert!(!m.apply_checked_verdict(Err(MiningHold::NotAProducer), old));
+    assert!(!m.apply_checked_verdict(Err(MiningHold::NotAProducer), old, m.current_run()));
+    assert!(!m.apply_checked_verdict(Ok(()), old, spawned_run(&m)));
     assert!(m.status().mining_hold.is_none());
     assert!(!apply(&m, Err(MiningHold::NodeRpcDown)));
     assert!(m.status().mining_hold.is_some());
@@ -717,7 +832,7 @@ fn status_discards_a_late_check_after_direct_account_change_or_follower_restart(
     m.stop();
     m.start().expect("restart as a follower");
     assert!(m.status().mining_hold.is_none());
-    assert!(!m.apply_checked_verdict(Err(MiningHold::NotAProducer), before_restart));
+    assert!(!m.apply_checked_verdict(Err(MiningHold::NotAProducer), before_restart, m.current_run()));
     assert!(m.status().mining_hold.is_none());
     m.stop();
     let _ = std::fs::remove_dir_all(&data);
@@ -731,9 +846,9 @@ fn status_drops_a_late_pause_reason_but_the_safety_wait_still_applies() {
     assert!(apply(&m, Ok(())));
     let old = m.notice_generation();
     m.set_coinbase(format!("0x{}", "ba".repeat(20)));
-    assert!(m.apply_checked_verdict(Err(MiningHold::TooFewPeers { peers: 1 }), old));
+    assert!(m.apply_checked_verdict(Err(MiningHold::TooFewPeers { peers: 1 }), old, m.current_run()));
     let text = m.status().mining_hold.unwrap_or_default();
-    assert!(text.contains("10 more") && !text.contains("peer"), "{text}");
+    assert!(text.contains("10-minute") && !text.contains("peer"), "{text}");
     assert!(!m.is_mining_armed());
     m.stop();
     let _ = std::fs::remove_dir_all(&data);
@@ -910,8 +1025,9 @@ fn a_member_stop_during_a_respawn_is_kept() {
     std::thread::scope(|sc| {
         let worker = sc.spawn(|| m.apply_mining_verdict(Ok(())));
         std::thread::sleep(std::time::Duration::from_millis(300));
+        assert!(!m.status().mining_armed, "a pending start is not an armed producer");
         m.stop();
-        worker.join().expect("respawn thread");
+        assert!(!worker.join().expect("respawn thread"), "stop cancelled the promotion");
     });
     assert!(m.supervisor_slot().lock().unwrap().is_none(), "still stopped");
     assert!(!m.is_mining_armed());
