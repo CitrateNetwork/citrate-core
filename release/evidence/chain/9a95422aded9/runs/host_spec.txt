@@ -1,0 +1,1 @@
+8 vCPU, 15 GB, Ubuntu 22.04.5 LTS, kernel 5.15.0-185-generic, runs in unshare --net (loopback only)
