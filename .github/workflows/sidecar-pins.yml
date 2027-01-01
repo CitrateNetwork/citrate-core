@@ -12,6 +12,8 @@
 # sha256. The rev is the one release/components.json pins, unless `rev` names another: a proposed
 # pin, which must be a commit on the source repo's default branch. The runner's own copy of the
 # manifest then points at it for this build; nothing is committed.
+# The 0.6.11 node proposal uses its own compiler and two distinct clean roots.
+# Hosted Mac node outputs are diagnostics only. The node pin requires the release Mac.
 #
 # Runs: workflow_dispatch, and on a pull request that changes this file. A pull
 # request run builds the rev REV_IN names, so the first run happens on its own PR, before the file is on the
@@ -51,6 +53,7 @@ env:
   DIGEST_ASSET_NAME: ${{ inputs.digest_asset_name && 'true' || 'false' }}
   # A pull request run builds this rev (hermes-sidecar at citrate-agent-runtime #117 + #119).
   REV_IN: ${{ github.event_name == 'pull_request' && '7b8d06ffa7c9617038b2a8998facec3c64204828' || github.event.inputs.rev }}
+  NODE_PROPOSAL: ${{ github.event_name == 'workflow_dispatch' && inputs.component == 'citrate-node' && inputs.rev == '9a95422aded99bf86ad360a1f0a791e029313130' && 'true' || 'false' }}
 
 jobs:
   build:
@@ -121,6 +124,28 @@ jobs:
             echo "CITRATE_COMPONENT_BUILD_ROOT=$RUNNER_TEMP/cb"
           } >> "$GITHUB_ENV"
 
+      - name: Select the proposed node compiler on this runner only
+        if: env.NODE_PROPOSAL == 'true'
+        run: |
+          set -euo pipefail
+          test "$REPO" = CitrateNetwork/citrate-chain
+          test "$COMPONENT" = citrate-node
+          test "$REV_IN" = 9a95422aded99bf86ad360a1f0a791e029313130
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+          node <<'JS'
+          const fs = require('node:fs');
+          const file = 'release/components.json';
+          const manifest = JSON.parse(fs.readFileSync(file, 'utf8'));
+          const nodes = manifest.components.filter(c => c.id === 'citrate-node');
+          if (nodes.length !== 1) throw Error('missing or ambiguous node');
+          const { build, source } = nodes[0];
+          if (build.reproducible !== true || build.strip !== false || source.target_revs ||
+              build.script !== 'scripts/build-sidecar.sh' ||
+              ![undefined, '1.101.0'].includes(build.toolchain)) throw Error('unexpected node recipe');
+          build.toolchain = '1.101.0';
+          fs.writeFileSync(file, JSON.stringify(manifest, null, 2) + '\n');
+          JS
+
       # A component may name its own toolchain (build.toolchain; scripts/build-component.sh builds
       # with it): install it with this target, and record it in the provenance.
       - name: The component's own toolchain (build.toolchain), when it names one
@@ -159,9 +184,25 @@ jobs:
           git -C "../$CHECKOUT" cat-file -e "${REV}^{commit}"
           echo "rev $REV present"
 
+      - name: Verify the proposed source, compiler and locked dependencies
+        if: env.NODE_PROPOSAL == 'true'
+        env:
+          TARGET: ${{ matrix.target }}
+          RUSTUP_TOOLCHAIN: "1.101.0"
+        run: |
+          set -euo pipefail
+          test "$(node scripts/component-pins.mjs rev citrate-node "$TARGET")" = "$REV_IN"
+          test "$(rustc -vV | awk '/^host:/ {print $2}')" = "$TARGET"
+          test "$(rustc -vV | awk '/^release:/ {print $2}')" = 1.101.0
+          cd "../$CHECKOUT"
+          git checkout --quiet --detach "$REV"
+          test "$(git rev-parse 'HEAD^{tree}')" = e0850a05c2d52fe6c2efea225a3ac9522ae94442
+          echo '1047c1477046961cea8373fd980bc76186bee7febbf8b16b4b304c32072a62de  Cargo.lock' | shasum -a 256 -c -
+          cargo fetch --locked --target "$TARGET"
+
       # Warm the dependency cache before either clean Linux ARM node build.
       - name: Fetch locked Linux ARM node dependencies
-        if: env.COMPONENT == 'citrate-node' && matrix.target == 'aarch64-unknown-linux-gnu'
+        if: env.NODE_PROPOSAL != 'true' && env.COMPONENT == 'citrate-node' && matrix.target == 'aarch64-unknown-linux-gnu'
         env:
           TARGET: ${{ matrix.target }}
         run: |
@@ -177,15 +218,26 @@ jobs:
           set -euo pipefail
           mkdir -p out
           digests=()
+          build_cmd=(scripts/build-component.sh "$COMPONENT" --checkout "../$CHECKOUT")
+          if [ "$NODE_PROPOSAL" = true ]; then
+            build_cmd=(scripts/build-sidecar.sh --chain "../$CHECKOUT")
+            export CARGO_NET_OFFLINE=true
+            test ! -e "$CITRATE_COMPONENT_BUILD_ROOT"
+          fi
           for n in 1 2; do
             # A clean target directory for each build: the second build proves the bytes.
             rm -rf "$CITRATE_COMPONENT_BUILD_ROOT/$COMPONENT-${REV:0:12}/target"
+            if [ "$NODE_PROPOSAL" = true ] && [ "$n" = 2 ]; then
+              # Release the first target before allocating the second on a hosted runner.
+              export CITRATE_COMPONENT_BUILD_ROOT="$RUNNER_TEMP/second-clean-node-root"
+              test ! -e "$CITRATE_COMPONENT_BUILD_ROOT"
+            fi
             log="out/build-$n.log"
-            set +e
-            scripts/build-component.sh "$COMPONENT" --checkout "../$CHECKOUT" --target "$TARGET" --print-digest 2>&1 | tee "$log"
-            rc=${PIPESTATUS[0]}
-            set -e
-            [ "$rc" = 0 ] || { echo "::error::$COMPONENT build $n failed for $TARGET (exit $rc); the log is in the artifact"; exit "$rc"; }
+            "${build_cmd[@]}" --target "$TARGET" --print-digest 2>&1 | tee "$log"
+            if [ "$NODE_PROPOSAL" = true ]; then
+              grep -Fx "build tree: $CITRATE_COMPONENT_BUILD_ROOT/$COMPONENT-${REV:0:12}" "$log"
+              grep -F ' native-cc=1 ' "$log"
+            fi
             # The toolchain the build script used (its log), the version that rustc reports, and the
             # declared one (build.toolchain, else the manifest's toolchain.rust) must all agree; the
             # provenance records what rustc reported, never a workflow variable.
@@ -206,6 +258,7 @@ jobs:
             fi
           done
           [ "${digests[0]}" = "${digests[1]}" ] || { echo "::error::not reproducible: ${digests[0]} then ${digests[1]}"; exit 1; }
+          cmp out/.first-build "$built"
           digest="${digests[0]}"
           asset="$NAME-$TARGET-${REV:0:12}"
           if [ "$DIGEST_ASSET_NAME" = true ]; then

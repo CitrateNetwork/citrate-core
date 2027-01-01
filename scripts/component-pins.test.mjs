@@ -1204,6 +1204,23 @@ describe("version authority: src-tauri/tauri.conf.json (B16)", () => {
 // hermes-sidecar at agent-runtime 4e0f6f91 needs rustc >= 1.97 (wasmtime 50, the RUSTSEC fix).
 describe("a component's own toolchain is installed where pins are built", () => {
   const repo = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
+  it("limits the proposed compiler to the exact node dispatch and checks both native build roots", () => {
+    const text = fs.readFileSync(path.join(repo, ".github/workflows/sidecar-pins.yml"), "utf8");
+    const selector = text.match(/^  NODE_PROPOSAL: (.*)$/m)?.[1];
+    expect(selector).toContain("github.event_name == 'workflow_dispatch' && inputs.component == 'citrate-node' && inputs.rev == '9a95422aded99bf86ad360a1f0a791e029313130'");
+    const choose = text.indexOf("- name: Select the proposed node compiler");
+    const install = text.indexOf("- name: The component's own toolchain");
+    expect(choose).toBeGreaterThan(0);
+    expect(install).toBeGreaterThan(choose);
+    expect(text.slice(choose, install)).toContain("if: env.NODE_PROPOSAL == 'true'");
+    expect(text.slice(choose, install)).toContain("build.toolchain = '1.101.0'");
+    const build = text.slice(text.indexOf("- name: Build twice"));
+    expect(build).toContain("build_cmd=(scripts/build-sidecar.sh");
+    expect(build).toContain('CITRATE_COMPONENT_BUILD_ROOT="$RUNNER_TEMP/second-clean-node-root"');
+    expect(build).toContain('grep -Fx "build tree: $CITRATE_COMPONENT_BUILD_ROOT/');
+    expect(build).toContain("grep -F ' native-cc=1 '");
+    expect(build).toMatch(/cmp out\/\.first-build "\$built"[\s\S]+mv out\/\.first-build/);
+  });
   for (const wf of [".github/workflows/sidecar-pins.yml", ".github/workflows/release-windows.yml"]) {
     it(`${wf} installs build.toolchain before the build`, () => {
       const text = fs.readFileSync(path.join(repo, wf), "utf8");
