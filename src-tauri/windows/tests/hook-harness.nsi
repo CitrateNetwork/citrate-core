@@ -1,6 +1,6 @@
 ; SCL-S0.7 / S1.6a: a minimal installer that compiles src-tauri/windows/installer-hooks.nsh and
-; runs NSIS_HOOK_PREINSTALL against the folder given with /D=, exactly as Tauri's Install section
-; does (SetOutPath $INSTDIR, the hook, then the main-app check). Used by
+; runs its PREINSTALL and POSTINSTALL hooks against the folder given with /D=, in Tauri lifecycle
+; order (PREINSTALL before the main-app check, POSTINSTALL after installation). Used by
 ; test-stop-own-sidecars.ps1 on a hosted Windows runner; never shipped.
 ;
 ; makensis /DHOOKS=<path to installer-hooks.nsh> /DOUTFILE=<harness.exe> hook-harness.nsi
@@ -49,4 +49,9 @@ Section Install
     !error "installer-hooks.nsh defines no NSIS_HOOK_PREINSTALL"
   !endif
   !insertmacro CheckIfAppIsRunning "${MAINBINARYNAME}.exe" "${PRODUCTNAME}"
+  !ifmacrodef NSIS_HOOK_POSTINSTALL
+    !insertmacro NSIS_HOOK_POSTINSTALL
+  !else
+    !error "installer-hooks.nsh defines no NSIS_HOOK_POSTINSTALL"
+  !endif
 SectionEnd

@@ -185,4 +185,36 @@
   !insertmacro CITRATE_STOP_OWN_SIDECARS
 !macroend
 
+; Core #1897 / AR-L0-WP31: remove only the verified DLL payload shipped in 0.6.2. The
+; current static llama-server executables and any future or unrelated files stay in place.
+!macro NSIS_HOOK_POSTINSTALL
+  Delete "$INSTDIR\llama\ggml-base.dll"
+  Delete "$INSTDIR\llama\ggml-cpu-alderlake.dll"
+  Delete "$INSTDIR\llama\ggml-cpu-cannonlake.dll"
+  Delete "$INSTDIR\llama\ggml-cpu-cascadelake.dll"
+  Delete "$INSTDIR\llama\ggml-cpu-cooperlake.dll"
+  Delete "$INSTDIR\llama\ggml-cpu-haswell.dll"
+  Delete "$INSTDIR\llama\ggml-cpu-icelake.dll"
+  Delete "$INSTDIR\llama\ggml-cpu-ivybridge.dll"
+  Delete "$INSTDIR\llama\ggml-cpu-piledriver.dll"
+  Delete "$INSTDIR\llama\ggml-cpu-sandybridge.dll"
+  Delete "$INSTDIR\llama\ggml-cpu-sapphirerapids.dll"
+  Delete "$INSTDIR\llama\ggml-cpu-skylakex.dll"
+  Delete "$INSTDIR\llama\ggml-cpu-sse42.dll"
+  Delete "$INSTDIR\llama\ggml-cpu-x64.dll"
+  Delete "$INSTDIR\llama\ggml-cpu-zen4.dll"
+  Delete "$INSTDIR\llama\ggml.dll"
+  Delete "$INSTDIR\llama\llama-batched-bench-impl.dll"
+  Delete "$INSTDIR\llama\llama-bench-impl.dll"
+  Delete "$INSTDIR\llama\llama-cli-impl.dll"
+  Delete "$INSTDIR\llama\llama-common.dll"
+  Delete "$INSTDIR\llama\llama-completion-impl.dll"
+  Delete "$INSTDIR\llama\llama-fit-params-impl.dll"
+  Delete "$INSTDIR\llama\llama-perplexity-impl.dll"
+  Delete "$INSTDIR\llama\llama-quantize-impl.dll"
+  Delete "$INSTDIR\llama\llama-server-impl.dll"
+  Delete "$INSTDIR\llama\llama.dll"
+  Delete "$INSTDIR\llama\mtmd.dll"
+!macroend
+
 !endif

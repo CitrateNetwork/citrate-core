@@ -1,4 +1,4 @@
-# SCL-S0.7 / S1.6a: script-level test of the Windows installer's pre-install step.
+# SCL-S0.7 / S1.6a: script-level test of the Windows installer's hooks.
 #
 # Runs on Windows (Windows PowerShell 5.1, the shell the installer uses). It starts real
 # long-running processes, then checks that only this installation's own sidecars are stopped:
@@ -17,7 +17,8 @@
 # Twice: calling stop-own-sidecars.ps1 directly, and through the NSIS hook compiled into
 # hook-harness.nsi (when -MakeNsis is given). Then (#305) the hook built with a stop script that
 # never returns: the hook must end it, and what it started, within its outer bound, and the
-# install must continue. Every process it starts is cleaned up.
+# install must continue. The compiled harness also checks the exact 0.6.2 POSTINSTALL DLL cleanup.
+# Every process and fixture it starts is cleaned up.
 #
 # Usage: powershell -NoProfile -ExecutionPolicy Bypass -File test-stop-own-sidecars.ps1 [-MakeNsis <makensis.exe>]
 [CmdletBinding()]
@@ -32,6 +33,35 @@ $hooks = Join-Path (Split-Path -Parent $here) 'installer-hooks.nsh'
 $harnessSrc = Join-Path $here 'hook-harness.nsi'
 $names = 'citrate,node-agent,mem-mcp,llama-server,ipfs,comms-member-daemon,cluster-daemon,hermes'
 $dirs = 'llama'
+$oldLlamaDlls = @(
+    'ggml-base.dll',
+    'ggml-cpu-alderlake.dll',
+    'ggml-cpu-cannonlake.dll',
+    'ggml-cpu-cascadelake.dll',
+    'ggml-cpu-cooperlake.dll',
+    'ggml-cpu-haswell.dll',
+    'ggml-cpu-icelake.dll',
+    'ggml-cpu-ivybridge.dll',
+    'ggml-cpu-piledriver.dll',
+    'ggml-cpu-sandybridge.dll',
+    'ggml-cpu-sapphirerapids.dll',
+    'ggml-cpu-skylakex.dll',
+    'ggml-cpu-sse42.dll',
+    'ggml-cpu-x64.dll',
+    'ggml-cpu-zen4.dll',
+    'ggml.dll',
+    'llama-batched-bench-impl.dll',
+    'llama-bench-impl.dll',
+    'llama-cli-impl.dll',
+    'llama-common.dll',
+    'llama-completion-impl.dll',
+    'llama-fit-params-impl.dll',
+    'llama-perplexity-impl.dll',
+    'llama-quantize-impl.dll',
+    'llama-server-impl.dll',
+    'llama.dll',
+    'mtmd.dll'
+)
 
 $base = Join-Path ([System.IO.Path]::GetTempPath()) ("citrate-s07-" + [guid]::NewGuid().ToString('N'))
 $install = Join-Path $base 'Citrate Core'
@@ -179,6 +209,13 @@ try {
         $ErrorActionPreference = 'Stop'
         Check ($mk -eq 0) "makensis builds the hook harness (got $mk)"
         if ($mk -eq 0) {
+            foreach ($dll in $oldLlamaDlls) {
+                Set-Content -LiteralPath (Join-Path $llama $dll) -Value '0.6.2 fixture' -NoNewline -Encoding ASCII
+            }
+            $unknownDll = Join-Path $llama 'future-backend.dll'
+            $nestedExactDll = Join-Path $llamaNested 'ggml.dll'
+            Set-Content -LiteralPath $unknownDll -Value 'unrelated fixture' -NoNewline -Encoding ASCII
+            Set-Content -LiteralPath $nestedExactDll -Value 'nested fixture' -NoNewline -Encoding ASCII
             $pids = Start-All
             # /D= must be the last argument and is taken verbatim (no quotes).
             $run = Start-Process -FilePath $harness -ArgumentList @('/S', "/D=$install") -PassThru
@@ -191,6 +228,12 @@ try {
             }
             Check ($got -eq '0') "the hook reports the script's exit code 0 (got $got)"
             Assert-Outcome $pids 'NSIS hook'
+            foreach ($dll in $oldLlamaDlls) {
+                Check (-not (Test-Path -LiteralPath (Join-Path $llama $dll))) "POSTINSTALL removes the verified 0.6.2 file llama\$dll"
+            }
+            Check (Test-Path -LiteralPath $unknownDll) 'POSTINSTALL leaves an unknown DLL directly under llama\'
+            Check (Test-Path -LiteralPath $nestedExactDll) 'POSTINSTALL leaves an exact-name DLL in a nested directory'
+            Check ((Test-Path -LiteralPath $layout.own_llama) -and (Test-Path -LiteralPath $layout.own_haswell)) 'POSTINSTALL leaves the static llama-server executables in place'
             Stop-All
         }
 
