@@ -204,6 +204,17 @@ jobs:
       - name: Network profile release gate (K6)
         run: scripts/check-network-profile.sh --release
 
+      - name: Check the cut and all release pins before downloading staged assets
+        if: ${{ env.STAGE_PINNED == 'true' }}
+        run: |
+          set -euo pipefail
+          node scripts/component-pins.mjs check
+          python3 scripts/network-cut.py check --release
+
+      - name: Install pinned native sidecar compilers (source dry run only)
+        if: ${{ env.DRY_RUN == 'true' && env.STAGE_PINNED != 'true' }}
+        run: node scripts/ci/native-toolchains.mjs aarch64-apple-darwin
+
       # ── HUP-S3.2: the reviewed third-party skills (src-tauri/skills-bundle/). Built from the
       #    source checkouts with `node scripts/stage-skills-bundle.mjs build`, packed as
       #    skills-bundle-<sha12>.tar.gz in the `runtime-deps` prerelease and pinned in
@@ -307,7 +318,7 @@ jobs:
           SIDECARS=(citrate node-agent mem-mcp comms-member-daemon cluster-daemon hermes)
           if [ "$STAGE_PINNED" = true ]; then
             ASSETS+=(
-              citrate-aarch64-apple-darwin-bcffc3854fae
+              citrate-aarch64-apple-darwin-9a95422aded9
               node-agent-aarch64-apple-darwin-0148b013616d-sha256-c0b45bc0c22b0109bf32f637fa82505e94fb5d927f6eb191df1a8070af688b72
               mem-mcp-aarch64-apple-darwin-b1e3cf10f353-sha256-9a18b4a1da7019077b82ef9a5689d48a05566b57e443eb96fed9424f2c031688
               comms-member-daemon-aarch64-apple-darwin-840c8cae4bd8-sha256-161af52b7f30b2a2968bf93ac6d01516e92b44d64d8cacdd01dbfdb3d50c575b
@@ -717,6 +728,17 @@ jobs:
       - name: Network profile release gate (K6)
         run: scripts/check-network-profile.sh --release
 
+      - name: Check the cut and all release pins before downloading staged assets
+        if: ${{ env.STAGE_PINNED == 'true' }}
+        run: |
+          set -euo pipefail
+          node scripts/component-pins.mjs check
+          python3 scripts/network-cut.py check --release
+
+      - name: Install pinned native sidecar compilers (source dry run only)
+        if: ${{ env.DRY_RUN == 'true' && env.STAGE_PINNED != 'true' }}
+        run: node scripts/ci/native-toolchains.mjs aarch64-unknown-linux-gnu
+
       - name: Stage reviewed third-party skills (skills.lock)
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
@@ -819,7 +841,7 @@ jobs:
           SIDECARS=(citrate node-agent mem-mcp comms-member-daemon cluster-daemon hermes)
           if [ "$STAGE_PINNED" = true ]; then
             ASSETS+=(
-              citrate-aarch64-unknown-linux-gnu-bcffc3854fae
+              citrate-aarch64-unknown-linux-gnu-9a95422aded9
               node-agent-aarch64-unknown-linux-gnu-0148b013616d-sha256-83f223de077cda66b70c14eee1a8921f32ec7d462c67dd720f2b5fa614b32552
               mem-mcp-aarch64-unknown-linux-gnu-b1e3cf10f353-sha256-f872c4b83a19c2ac7dde473451e1b961cc1a7fd79e8dac96453ce38aff9a5b79
               comms-member-daemon-aarch64-unknown-linux-gnu-840c8cae4bd8-sha256-d4dec61eadb3a939f17eec491594b5edaa35fefb0c5b0b06c2aff6788f8119d2
