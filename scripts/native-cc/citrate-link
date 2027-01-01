@@ -1,0 +1,39 @@
+#!/usr/bin/env bash
+# Native Mac ARM node. Remove the build prefix from OSO records at the
+# original link, before the linker derives its UUID and ad hoc signature.
+set -euo pipefail
+refuse() { echo "native Mac ARM node: ambiguous linker invocation" >&2; exit 64; }
+
+cc="${CITRATE_LINK_CC:?expected the native linker driver}"
+[[ "$cc" = /* && -f "$cc" && -x "$cc" && ! "$cc" -ef "$0" ]] || refuse
+# A query can inherit CARGO_BIN_NAME from rustc. Only bare queries are exempt.
+if [ "$#" = 1 ]; then
+  case "$1" in -v|--version|-dumpmachine|-dumpversion) exec "$cc" "$@" ;; esac
+fi
+out=""
+next=0
+for arg in "$@"; do
+  if [ "$next" = 1 ]; then
+    [[ -n "$arg" && "$arg" != -* && "$arg" != @* ]] || refuse
+    out="$arg"
+    next=0
+    continue
+  fi
+  case "$arg" in
+    -o) [ -z "$out" ] || refuse; next=1 ;;
+    @*|-Wl,@*|-o?*|--output*|-Wl,-o|-Wl,-o,*|*-oso_prefix*) refuse ;;
+  esac
+done
+[ "$next" = 0 ] || refuse
+# Probe invocations, build scripts and proc macros are not the node.
+if [ "${out##*/}" != citrate ]; then
+  [[ "${out##*/}" != citrate-* ]] || refuse
+  [ "${CARGO_BIN_NAME:-}" != citrate ] || refuse
+  exec "$cc" "$@"
+fi
+[ "${CARGO_BIN_NAME:-citrate}" = citrate ] || refuse
+root="${CITRATE_MAP_WP:?expected physical build root}"
+[[ "$root" = /* && "$root" != / && "$out" = /* && ! -L "$out" ]] || refuse
+dir="$(cd "${out%/*}" && pwd -P)" || refuse
+[[ "$dir/" = "$root/target/release/"* ]] || refuse
+exec "$cc" "$@" -Xlinker -oso_prefix -Xlinker "$root/"

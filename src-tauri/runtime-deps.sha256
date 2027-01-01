@@ -439,3 +439,11 @@ c94c6f3d250b97bf3493f110dc7ec187fbe95fec6aa8c39652a599d4016e85a2  comms-member-d
 e6b619b17dcdda164e75e527efa36b9ada4ab95b90db11f1dca84a573ae5df1c  comms-member-daemon-x86_64-unknown-linux-gnu-840c8cae4bd8-sha256-35d6752f82f32b0c36b810f0ad42faf314b7d5f3b0da33f0737c0446f82087d8.PROVENANCE.txt
 f872455696428726da83c2858bede69dc8b41270bce40e7e1b20f9858b90f713  comms-member-daemon-x86_64-pc-windows-msvc-840c8cae4bd8
 54129bf3dd067a201fa2244faea68cbad15fca246a698a6fcbe1f786a4ccbe0f  comms-member-daemon-x86_64-pc-windows-msvc-840c8cae4bd8.PROVENANCE.txt
+# genesis-2026-12 network cut (scripts/network-cut.py): citrate is citrate-chain 9a95422aded9 (MIN_CHAIN_REV, the node rev for the genesis-2026-12 network); each node build's PROVENANCE record ships next to its bytes.
+9d4056fa247363183e8bb3b90404597d366373a30f3338a2aba8bac1f33a4510  citrate-aarch64-apple-darwin-9a95422aded9
+2312260b9c09bd77ebbbc2347574f47a2dfb9faf716b3dbef1b938746645d928  citrate-aarch64-unknown-linux-gnu-9a95422aded9
+1d210338eaba53f7dfccbc86ebb0672323ac8af69de4d0c43228de2f8383af85  citrate-aarch64-apple-darwin-9a95422aded9.PROVENANCE.txt
+95931e8ce012ea6603c7a125784f6238a7ac90b943450977bc9938a814dffc7b  citrate-x86_64-unknown-linux-gnu-9a95422aded9.PROVENANCE.txt
+ed64a373faec0ad2deffc38d553681e8c1047a6ffe3babd4809adf8ee3a4f1fb  citrate-aarch64-unknown-linux-gnu-9a95422aded9.PROVENANCE.txt
+13f5187e04edb9a79a2a324674fe6f03c44bdf427c000bd90ba8d6c78476c537  citrate-x86_64-pc-windows-msvc-9a95422aded9
+360ed92ab56e487ee793bfaa4f231226cc755c2d24a60306dec994da75035e07  citrate-x86_64-pc-windows-msvc-9a95422aded9.PROVENANCE.txt

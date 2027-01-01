@@ -7,11 +7,9 @@
 //
 //   repro-container.mjs record --who <host/root> --target-dir <cargo target dir> --node <binary> --out <file.json>
 //       writes { who, node: sha256 of the binary, clibs: [{ path, sha256 }] } where clibs is every
-//       .a and .o a build script wrote under build/<crate>/out/ (blst, OpenSSL, zlib, RocksDB, ...)
+//       .a and .o a build script wrote in its Cargo output directory (blst, OpenSSL, zlib, RocksDB, ...)
 //   repro-container.mjs judge [--strict] <record.json>...
-//       every C output must be byte-identical (and present) in every record: that is the container's
-//       job. The node binary is reported same/differs; a differing binary is the dated exception
-//       (rustc 1.96's LLVM, REPRO_BUILDS_0.6.0.md) unless --strict.
+//       All C outputs and node binaries must match. --strict is retained for older callers.
 //       Exit 0 pass, 1 fail, 2 usage or unreadable input.
 //
 // Data source (Rule 7): the kept target dirs of scripts/check-reproducible.sh --keep runs inside the
@@ -24,7 +22,7 @@ import { fileURLToPath } from "node:url";
 
 const sha256 = (p) => crypto.createHash("sha256").update(fs.readFileSync(p)).digest("hex");
 
-/** Every .a / .o under a build/<crate>/out/ dir of the target dir: relative path and sha256, sorted by path. */
+/** Every .a / .o in a Cargo build script's OUT_DIR, sorted by its original relative path. */
 export function clibs(targetDir) {
   const out = [];
   const walk = (d) => {
@@ -33,7 +31,14 @@ export function clibs(targetDir) {
       if (e.isDirectory()) walk(p);
       else if (e.isFile() && /\.(a|o)$/.test(e.name)) {
         const rel = path.relative(targetDir, p).split(path.sep).join("/");
-        if (/(^|\/)build\/[^/]+\/out\//.test(rel)) out.push({ path: rel, sha256: sha256(p) });
+        // Cargo 1.101 separates the crate and unit hash. Match that layout
+        // directly under the profile, with an optional target triple, so a
+        // nested build/ under metadata cannot stand in for missing outputs.
+        const legacy = /(^|\/)build\/[^/]+\/out\//.test(rel);
+        const split = /^(?:[^/]+\/)?(?:debug|release)\/build\/[^/]+\/[0-9a-f]{16}\/out\//.test(rel);
+        if (legacy || split) {
+          out.push({ path: rel, sha256: sha256(p) });
+        }
       }
     }
   };
@@ -41,12 +46,31 @@ export function clibs(targetDir) {
   return out.sort((a, b) => (a.path < b.path ? -1 : a.path > b.path ? 1 : 0));
 }
 
-/** { ok, node: "same"|"differs", differs: [{ path, by: { who: sha|null } }], errors } */
-export function judge(records, opts = {}) {
+/** { ok, node: "same"|"differs"|"unverified", differs: [{ path, by: { who: sha|null } }], errors } */
+export function judge(records) {
   const errors = [];
   if (records.length !== 4) errors.push(`needs exactly four records (two roots on two hosts), got ${records.length}`);
   const hosts = new Map();
   const seenWho = new Set();
+  const digest = v => typeof v === "string" && /^[a-f0-9]{64}$/.test(v);
+  let malformed = false;
+  for (const r of records) {
+    if (!r || typeof r.who !== "string" || !digest(r.node) || !Array.isArray(r.clibs)) {
+      malformed = true;
+      errors.push("invalid identity, node digest or C output list");
+      continue;
+    }
+    const paths = new Set();
+    for (const x of r.clibs) {
+      if (!x || typeof x.path !== "string" || !x.path || !digest(x.sha256) || paths.has(x.path)) {
+        malformed = true;
+        errors.push("invalid or duplicate C output");
+        break;
+      }
+      paths.add(x.path);
+    }
+  }
+  if (malformed) return { ok: false, node: "unverified", differs: [], errors, records: records.length, clibs: 0 };
   for (const r of records) {
     if (seenWho.has(r.who)) errors.push(`duplicate build record ${r.who}`);
     seenWho.add(r.who);
@@ -68,7 +92,7 @@ export function judge(records, opts = {}) {
     if (new Set(Object.values(by)).size !== 1) differs.push({ path: p, by });
   }
   const node = new Set(records.map((r) => r.node)).size === 1 ? "same" : "differs";
-  const ok = errors.length === 0 && differs.length === 0 && !(opts.strict && node !== "same");
+  const ok = errors.length === 0 && differs.length === 0 && node === "same";
   return { ok, node, differs, errors, records: records.length, clibs: paths.length };
 }
 
@@ -79,7 +103,7 @@ export function render(r) {
     out.push(`DIFFERS ${d.path} ${Object.entries(d.by).map(([w, s]) => `${w}=${s ? s.slice(0, 12) : "missing"}`).join(" ")}`);
   }
   out.push(`C outputs: ${r.clibs - r.differs.length}/${r.clibs} identical across ${r.records} builds`);
-  out.push(`node binary: ${r.node}${r.node === "differs" ? " (dated exception: rustc 1.96 LLVM, until 1.101)" : ""}`);
+  out.push(`node binary: ${r.node}`);
   out.push(r.ok ? "PASS" : "FAIL");
   return out.join("\n");
 }
@@ -97,9 +121,8 @@ export function main(argv) {
       return 0;
     }
     if (cmd === "judge") {
-      const strict = rest.includes("--strict");
       const files = rest.filter((x) => x !== "--strict");
-      const r = judge(files.map((f) => JSON.parse(fs.readFileSync(f, "utf8"))), { strict });
+      const r = judge(files.map((f) => JSON.parse(fs.readFileSync(f, "utf8"))));
       console.log(render(r));
       return r.ok ? 0 : 1;
     }

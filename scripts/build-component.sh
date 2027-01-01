@@ -28,9 +28,9 @@
 # built bytes whose sha256 differs from the pin all exit 1 and install nothing.
 #
 # Reproducibility: a cargo build runs in $CITRATE_COMPONENT_BUILD_ROOT/<id>-<rev12>/{src,target}
-# (default ~/.cache/citrate-components) with the pinned toolchain and --locked. On macOS the
-# linker derives the Mach-O UUID from the output path, so the same bytes come back only from the
-# same build root on the same machine and user: macOS pins are the release Mac's builds. Builders
+# (default ~/.cache/citrate-components) with the pinned toolchain and --locked. On macOS a
+# build path can change the Mach-O UUID. The native Rust 1.101.0 ARM node removes this prefix
+# during linking. macOS pins still come from the release Mac's builds. Builders
 # for other targets (the DGX for Linux) record their own pins with --print-digest.
 #
 # A component with `build.reproducible: true` builds with SOURCE_DATE_EPOCH set to the pinned
@@ -203,9 +203,79 @@ case "$KIND" in
       [ "$WP" != "$W" ] && CM="$CM -ffile-prefix-map=$WP=/build"
       CM="$CM -ffile-prefix-map=$CH=/cargo"
       SDE="$(git -C "$SRC" log -1 --format=%ct "$REV")"
-      REPRO_ENV=(TZ=UTC LC_ALL=C SOURCE_DATE_EPOCH="$SDE" RUSTFLAGS="$RF"
-        CFLAGS="${CFLAGS:+$CFLAGS }$CM" CXXFLAGS="${CXXFLAGS:+$CXXFLAGS }$CM")
-      echo "reproducible: SOURCE_DATE_EPOCH=$SDE TZ=UTC LC_ALL=C RUSTFLAGS=$RF CFLAGS/CXXFLAGS +=$CM"
+      # The node links a vendored version record that serializes CFLAGS.
+      # Keep inherited CFLAGS intact. Only the native compiler sees our maps.
+      USE_NATIVE_CC=0
+      MSVC_NODE=0
+      case "$ID:$TARGET" in
+        citrate-node:x86_64-pc-windows-msvc)
+          if [ "$HOST_TRIPLE" = "$TARGET" ] && [ "$TOOLCHAIN" = 1.101.0 ]; then
+            # Request deterministic PE metadata at link time. Keep / and drive
+            # path syntax away from MSYS argument translation in linker flags.
+            MSVC_NODE=1
+            RF="$RF -Clink-arg=-Brepro -Clink-arg=-PDBALTPATH:%_PDB%"
+            if command -v cygpath >/dev/null; then
+              RF="$RF --remap-path-prefix=$(cygpath -w "$W")=/build --remap-path-prefix=$(cygpath -w "$CH")=/cargo"
+            fi
+          fi ;;
+        citrate-node:aarch64-unknown-linux-gnu|citrate-node:x86_64-unknown-linux-gnu|\
+        citrate-node:aarch64-apple-darwin|citrate-node:x86_64-apple-darwin)
+          # Retain the released build recipe until the node compiler pin changes.
+          if [ "$HOST_TRIPLE" = "$TARGET" ] && [ "$TOOLCHAIN" = 1.101.0 ]; then USE_NATIVE_CC=1; fi ;;
+      esac
+      # macOS computes the UUID before Rust removes the object debug map.
+      # Pass only a stable flag to Cargo. The final linker sees the physical prefix.
+      if [ "$USE_NATIVE_CC" = 1 ] && [ "$TARGET" = aarch64-apple-darwin ]; then
+        [ -z "$KEEP" ] && [ -z "${CARGO_TARGET_AARCH64_APPLE_DARWIN_LINKER+x}" ] ||
+          die "native Mac ARM node: conflicting flags or linker override"
+        for kv in ${ENV_ARGS[@]+"${ENV_ARGS[@]}"}; do
+          case "${kv%%=*}" in
+            CARGO_TARGET_AARCH64_APPLE_DARWIN_LINKER|CITRATE_LINK_CC)
+              die "native Mac ARM node: build.env overrides linker selection" ;;
+          esac
+        done
+        RF="$RF -Clink-arg=-Wl,-reproducible"
+      fi
+      REPRO_ENV=(TZ=UTC LC_ALL=C SOURCE_DATE_EPOCH="$SDE" RUSTFLAGS="$RF")
+      # cl.exe cannot use the GCC path switches. Vendored OpenSSL can record
+      # those literal flags (including temporary roots) in the final binary.
+      if [ "$MSVC_NODE" = 0 ]; then
+        REPRO_ENV+=("CXXFLAGS=${CXXFLAGS:+$CXXFLAGS }$CM")
+      else
+        CM="none (native MSVC)"
+      fi
+      if [ "$USE_NATIVE_CC" = 1 ]; then
+        CC_DIR="$REPO_ROOT/scripts/native-cc"
+        [ -x "$CC_DIR/citrate-cc" ] || die "missing native C remap launcher"
+        for key in "CC_$TARGET" "CC_${TARGET//-/_}" HOST_CC; do
+          if printenv "$key" >/dev/null; then
+            die "native node: $key overrides the reproducible C launcher. Select one compiler with CC"
+          fi
+        done
+        for kv in ${ENV_ARGS[@]+"${ENV_ARGS[@]}"}; do
+          case "${kv%%=*}" in
+            CC|CC_*|HOST_CC|PATH|CITRATE_NATIVE_CC|CITRATE_MAP_*)
+              die "native node: build.env overrides compiler selection" ;;
+          esac
+        done
+        # Resolve the executable before changing PATH. CC is never shell input.
+        REAL_CC="$(type -P -- "${CC:-cc}")" || die "native node: CC must name one executable"
+        [[ "$REAL_CC" = /* && -f "$REAL_CC" && -x "$REAL_CC" &&
+           ! "$REAL_CC" -ef "$CC_DIR/citrate-cc" ]] || die "invalid or recursive native compiler"
+        if [ "$TARGET" = aarch64-apple-darwin ]; then
+          # Rust uses the cc driver for linking even when cc-rs has a custom CC.
+          LINK_CC="$(type -P cc)" || die "native Mac ARM node: cc not found"
+          [[ -x "$CC_DIR/citrate-link" && "$LINK_CC" = /* && -f "$LINK_CC" && -x "$LINK_CC" &&
+             ! "$LINK_CC" -ef "$CC_DIR/citrate-link" && ! "$LINK_CC" -ef "$CC_DIR/citrate-cc" &&
+             ! "$REAL_CC" -ef "$CC_DIR/citrate-link" ]] || die "invalid or recursive Mac ARM linker"
+          REPRO_ENV+=(CARGO_TARGET_AARCH64_APPLE_DARWIN_LINKER=citrate-link "CITRATE_LINK_CC=$LINK_CC")
+        fi
+        REPRO_ENV+=("PATH=$CC_DIR:$PATH" CC=citrate-cc "CITRATE_NATIVE_CC=$REAL_CC"
+          "CITRATE_MAP_W=$W" "CITRATE_MAP_WP=$WP" "CITRATE_MAP_CH=$CH")
+      elif [ "$MSVC_NODE" = 0 ]; then
+        REPRO_ENV+=("CFLAGS=${CFLAGS:+$CFLAGS }$CM")
+      fi
+      echo "reproducible: SOURCE_DATE_EPOCH=$SDE TZ=UTC LC_ALL=C RUSTFLAGS=$RF native-cc=$USE_NATIVE_CC C/C++ maps=$CM"
       if [ -z "$KEEP" ] && [ -n "$HOST_TRIPLE" ] && [ "$HOST_TRIPLE" = "$TARGET" ]; then
         NOT=()
         skip=0

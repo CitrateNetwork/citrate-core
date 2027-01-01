@@ -184,6 +184,23 @@ describe("the container recipe pins everything that compiles", () => {
     const pins = JSON.parse(fs.readFileSync(path.join(repo, "release", "components.json"), "utf8"));
     expect(/^ARG RUST_TOOLCHAIN=(.+)$/m.exec(t)[1]).toBe(pins.toolchain.rust);
   });
+  it("installs the node's pinned compiler alongside the default in both reproduction jobs", () => {
+    const pins = JSON.parse(fs.readFileSync(path.join(repo, "release", "components.json"), "utf8"));
+    const tc = pins.components.find(c => c.id === "citrate-node").build.toolchain;
+    const wf = fs.readFileSync(path.join(repo, ".github/workflows/lq-repro.yml"), "utf8");
+    expect(tc).toBe("1.101.0");
+    expect(/^ARG RUST_NODE_TOOLCHAIN=(.+)$/m.exec(recipe())[1]).toBe("1.101.0");
+    expect(recipe()).toContain('rustup toolchain install "${RUST_NODE_TOOLCHAIN}"');
+    expect(wf).toContain("test -f scripts/ci/native-toolchains.mjs ||");
+    expect(wf).toContain("test -x scripts/native-cc/citrate-cc ||");
+    expect(wf).toContain('node scripts/ci/native-toolchains.mjs "$TARGET" "$COMPONENT"');
+    expect(wf).not.toContain("STRICT_IN");
+    expect(wf).toContain("node scripts/ci/lq/node-comparison.mjs all.txt");
+    expect(wf).toContain("extra=(--strict)");
+    expect(wf).toContain('extra+=(--base-expect base/repro-expect.json)');
+    expect(wf).toContain('component: [citrate-node,');
+    expect(wf).toContain('TARGET: x86_64-unknown-linux-gnu');
+  });
 });
 
 function tree(files) {
@@ -215,6 +232,45 @@ describe("the workflow builds that recipe", () => {
 });
 
 describe("clibs: the C/C++ outputs of a cargo target dir", () => {
+  it("collects old and split Cargo build outputs together without counting metadata", () => {
+    const crypto = "release/build/openssl-sys/95750bbf66ddeefe/out/openssl-build/install/lib/libcrypto.a";
+    const object = "x86_64-unknown-linux-gnu/release/build/librocksdb-sys/ee78d1871a245de2/out/db.o";
+    const legacy = "release/build/blst-1a2b/out/libblst.a";
+    const d = tree({
+      [crypto]: "crypto", [object]: "db", [legacy]: "blst",
+      "release/build/librocksdb-sys/ee78d1871a245de2/run/out/skip.o": "metadata",
+      "release/build/librocksdb-sys/ee78d1871a245de2/fingerprint/skip.o": "metadata",
+      "release/build/librocksdb-sys/ee78d1871a245de2/out/libfoo.rlib": "rust",
+      "release/build/librocksdb-sys/not-a-unit/out/skip.a": "metadata",
+      "release/build/librocksdb-sys/ee78d1871a245de2/output/skip.a": "log",
+      "release/deps/build/shadow/ee78d1871a245de2/out/skip.a": "nested metadata",
+      "release/build/librocksdb-sys/ee78d1871a245de2/run/build/shadow/95750bbf66ddeefe/out/skip.o": "nested run",
+      "release/deps/skip.o": "rust",
+    });
+    try {
+      expect(C.clibs(d).map(x => x.path)).toEqual([legacy, crypto, object]);
+    } finally {
+      fs.rmSync(d, { recursive: true });
+    }
+  });
+
+  it("detects changed and missing split-layout objects even when the final node matches", () => {
+    const p = "release/build/librocksdb-sys/ee78d1871a245de2/out/librocksdb.a";
+    const d = tree({ [p]: "a" });
+    try {
+      const collect = who => ({ who, node: "1".repeat(64), clibs: C.clibs(d) });
+      const others = ["h1/a", "h1/b", "h2/a"].map(collect);
+      const check = () => C.judge([...others, collect("h2/b")], { strict: true });
+      expect(check().ok).toBe(true);
+      fs.writeFileSync(path.join(d, p), "b");
+      expect(check()).toMatchObject({ ok: false, node: "same", differs: [{ path: p }] });
+      fs.unlinkSync(path.join(d, p));
+      expect(check()).toMatchObject({ ok: false, differs: [{ path: p }] });
+    } finally {
+      fs.rmSync(d, { recursive: true });
+    }
+  });
+
   it("lists every .a and .o a build script wrote (build/<crate>/out/**), with its sha256, sorted", () => {
     const d = tree({
       "x86_64-unknown-linux-gnu/release/build/blst-1a2b/out/libblst.a": "blst",
@@ -233,7 +289,10 @@ describe("clibs: the C/C++ outputs of a cargo target dir", () => {
   });
 });
 
-const rec = (who, libs, node) => ({ who, node, clibs: Object.entries(libs).map(([p, s]) => ({ path: p, sha256: s })) });
+const rec = (who, libs, node) => ({
+  who, node: (node === "n1" ? "1" : "2").repeat(64),
+  clibs: Object.entries(libs).map(([p, s]) => ({ path: p, sha256: s.repeat(32) })),
+});
 
 describe("judge: two roots on each of two hosts", () => {
   const same = { "b/blst/out/libblst.a": "aa", "b/openssl/out/libcrypto.a": "bb" };
@@ -260,15 +319,80 @@ describe("judge: two roots on each of two hosts", () => {
     expect(r.ok).toBe(false);
     expect(r.differs[0]).toMatchObject({ path: "b/openssl/out/libcrypto.a" });
   });
+  // Preserve the historical regression name. The old exception is retired.
   it("reports the node binary separately: a differing binary is the dated exception unless --strict", () => {
     const records = [rec("h1/a", same, "n1"), rec("h1/b", same, "n1"), rec("h2/a", same, "n2"), rec("h2/b", same, "n2")];
     const r = C.judge(records);
-    expect(r.ok).toBe(true);
+    expect(r.ok).toBe(false);
     expect(r.node).toBe("differs");
+    expect(C.render(r)).not.toContain("dated exception");
+    expect(C.judge(records, { strict: false }).ok).toBe(false);
     expect(C.judge(records, { strict: true }).ok).toBe(false);
+  });
+  it("rejects different binaries when the workflow requires strict comparison", () => {
+    const roots = ["h1/a", "h1/b", "h2/a", "h2/b"];
+    expect(C.judge(roots.map(who => rec(who, same, "n1")), { strict: true }).ok).toBe(true);
+    for (const changed of roots) {
+      const records = roots.map(who => rec(who, same, who === changed ? "n2" : "n1"));
+      const result = C.judge(records, { strict: true });
+      expect(result).toMatchObject({ ok: false, node: "differs", differs: [], errors: [] });
+      expect(C.render(result)).toContain("node binary: differs\nFAIL");
+    }
+  });
+  it("rejects different binaries by default and with either legacy strict setting", () => {
+    const roots = ["h1/a", "h1/b", "h2/a", "h2/b"];
+    for (const changed of roots) {
+      const records = roots.map(who => rec(who, same, who === changed ? "n2" : "n1"));
+      for (const options of [undefined, { strict: false }, { strict: true }]) {
+        expect(C.judge(records, options)).toMatchObject({ ok: false, node: "differs", differs: [], errors: [] });
+      }
+    }
+  });
+  it("refuses a differing node on the command line even without the strict flag", () => {
+    const dir = tree({});
+    try {
+      const files = ["h1/a", "h1/b", "h2/a", "h2/b"].map((who, i) => {
+        const file = path.join(dir, String(i) + ".json");
+        fs.writeFileSync(file, JSON.stringify(rec(who, same, i === 2 ? "n2" : "n1")));
+        return file;
+      });
+      for (const flags of [[], ["--strict"]]) {
+        const args = [path.join(here, "repro-container.mjs"), "judge", ...flags, ...files];
+        const result = spawnSync(process.execPath, args, { encoding: "utf8" });
+        expect(result.status).toBe(1);
+        expect(result.stdout).toContain("node binary: differs\nFAIL");
+      }
+    } finally {
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
+  });
+  it("requires strict cross-host comparison for PR and manual runs", () => {
+    const wf = fs.readFileSync(path.join(repo, ".github/workflows/lq-repro-container.yml"), "utf8");
+    expect(wf).toContain("node scripts/ci/lq/node-comparison.mjs");
+    expect(wf).toContain("repro-container.mjs judge --strict results/*/record-*.json");
+    expect(wf).not.toContain("STRICT_IN");
+  });
+  it.each(["missing node", "invalid node", "duplicate", "missing digest", "missing C list"])("refuses four identical malformed records: %s", fault => {
+    const records = ["h1/a", "h1/b", "h2/a", "h2/b"].map(who => rec(who, same, "n1"));
+    for (const r of records) {
+      if (fault === "missing node") delete r.node;
+      if (fault === "invalid node") r.node = "not-a-sha256";
+      if (fault === "duplicate") r.clibs.push(r.clibs[0]);
+      if (fault === "missing digest") delete r.clibs[0].sha256;
+      if (fault === "missing C list") delete r.clibs;
+    }
+    const r = C.judge(records);
+    expect(r.ok).toBe(false);
+    expect(r.node).toBe("unverified");
   });
   it("refuses fewer than two records, or no C outputs at all (nothing judged is not a pass)", () => {
     expect(C.judge([rec("h1/a", same, "n1")]).ok).toBe(false);
     expect(C.judge([rec("h1/a", {}, "n1"), rec("h1/b", {}, "n1")]).ok).toBe(false);
+  });
+  it("rejects four empty inventories even for identical node binaries (run 53139195839)", () => {
+    const rows = ["h1/a", "h1/b", "h2/a", "h2/b"].map(who => rec(who, {}, "n1"));
+    const result = C.judge(rows, { strict: true });
+    expect(result.ok).toBe(false);
+    expect(result.errors).toContain("no C outputs in any record: nothing was judged");
   });
 });

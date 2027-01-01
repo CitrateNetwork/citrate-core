@@ -523,7 +523,7 @@ guard() {
   if [[ $seam -eq 1 ]]; then
     if load_seam_allow "$key" "$base"; then SEAM_WP="$key"; else out=2; fi
   fi
-  [[ $out -eq 0 ]] && { check_diff "$lane" "$base" || out=$?; }
+  [[ $out -eq 0 ]] && { check_diff "$lane" "$base" "$branch" || out=$?; }
   [[ -n "$pause" ]] && echo "::$pause::"
   return "$out"
 }
@@ -536,6 +536,76 @@ main() {
   if [[ "${1:-}" == "--map" ]]; then use_map "${2:?--map needs cx or v60}"; shift 2; fi
   local lane="${1:?usage: cx-ownership-check.sh [--map cx|v60] <lane> [base-ref] | --lane-of <branch> | --guard <branch> <base> | --selftest}"
   check_diff "$lane" "${2:-origin/main}"
+}
+
+# One owner decision on a specific PR head for a single minChainRev transition.
+# No generic frozen path grant. The trusted base supplies this code in both events.
+# Keep all other ownership, consensus, workflow, approval and release checks.
+profile_0611_decision() {
+  [[ "$1" == feat/v60-l0-wp56-chain-pin-0611 && "$2" =~ ^[0-9a-f]{40}$ &&
+     "$DIFF_HEAD" =~ ^[0-9a-f]{40}$ && "$GITHUB_ACTIONS" == true &&
+     "${REPO:-}" == CitrateNetwork/citrate-core && "${LG_PR:-}" =~ ^[1-9][0-9]*$ &&
+     "${LG_AUTHOR:-}" == SaulBuilds && ( "${EVENT:-}" == pull_request || "${EVENT:-}" == merge_group ) ]] || return 1
+  # -I excludes the checkout from Python's import path. Read Git objects, never
+  # a checked-out script, credential, config file or PR-provided command.
+  python3 -IB - "$DIFF_ROOT" "$1" "$2" "$DIFF_HEAD" "$LG_PR" <<'PY'
+import json, re, subprocess, sys
+
+root, branch, base, judged, number = sys.argv[1:]
+repo = "CitrateNetwork/citrate-core"
+path = "src-tauri/network/profiles.json"
+old = "04cf01cf10c599e046b319a91a80639eb40d4492"
+new = "1d1a38932c90125f98531efb5627e63b118bc30b"
+
+def need(ok):
+    if not ok:
+        raise SystemExit(1)
+
+def run(*args):
+    return subprocess.check_output(args, cwd=root, stderr=subprocess.DEVNULL, timeout=30).decode().strip()
+
+def git(*args):
+    return run("git", "--no-replace-objects", *args)
+
+def api(endpoint, *flags):
+    return json.loads(run("gh", "api", "--hostname", "github.com", *flags, f"repos/{repo}/{endpoint}"))
+
+def owner(user):
+    return user["login"] == "SaulBuilds" and user["id"] == 150186062 and user["type"] == "User"
+
+def source():
+    pr = api(f"pulls/{number}")
+    need(pr["number"] == int(number) and pr["state"] == "open" and pr["draft"] is False)
+    need(owner(pr["user"]) and pr["base"]["ref"] == "main" and pr["head"]["ref"] == branch)
+    need(pr["base"]["repo"]["full_name"] == pr["head"]["repo"]["full_name"] == repo)
+    need(re.fullmatch("[0-9a-f]{40}", pr["head"]["sha"]))
+    return pr["head"]["sha"]
+
+try:
+    need(git("rev-parse", judged + "^1") == base)
+    for commit, blob in ((base, old), (judged, new)):
+        need(git("ls-tree", commit, "--", path) == f"100644 blob {blob}\t{path}")
+    cut = json.loads(git("show", judged + ":release/network-cut.json"))
+    need(cut["profile"] == "genesis-2026-12" and cut["chainRev"] == "9a95422aded99bf86ad360a1f0a791e029313130")
+    git("diff", "--quiet", base, judged, "--", ".agentile/v60-ownership.map",
+        "scripts/cx-ownership-check.sh", ".github/workflows/lane-guard.yml",
+        "release/chain-touch.json", "release/consensus-reviewers.json")
+    head = source()
+    git("merge-base", "--is-ancestor", base, head)
+    need(git("rev-parse", head + "^{tree}") == git("rev-parse", judged + "^{tree}"))
+    pages = api(f"issues/{number}/comments?per_page=100", "--paginate", "--slurp")
+    marker = "core-0611-profile"
+    decisions = [c for page in pages for c in page if c.get("user") and owner(c["user"])
+                 and c["body"].startswith(marker)]
+    # A later owner refusal, edited approval, missing record or stale SHA fails.
+    decision = max(decisions, key=lambda c: int(c["id"]))
+    need(decision["body"] == f"{marker} approve {repo}#{number} {head} {old} {new}")
+    need(decision["created_at"] == decision["updated_at"] and not decision.get("performed_via_github_app"))
+    need(source() == head)
+    print(f"Owner minChainRev decision for {repo}#{number} at {head}, comment {int(decision['id'])}")
+except (OSError, subprocess.SubprocessError, ValueError, TypeError, KeyError, AttributeError):
+    raise SystemExit(1)
+PY
 }
 
 # The diff between <base> and CX_DIFF_HEAD must stay inside <lane>'s owned set (current map).
@@ -558,6 +628,11 @@ check_diff() {
   for ((i = 0; i < ${#changed[@]}; i++)); do
     f="${changed[i]}"
     if ! file_allowed "$lane" "$f" "${statuses[i]}"; then
+      if [[ "$MAP_NAME" == v60 && "$lane" == l0 && "$f" == src-tauri/network/profiles.json &&
+            "${statuses[i]}" == M && "${3:-}" != "" && "${GITHUB_ACTIONS:-}" == true ]] &&
+         profile_0611_decision "$3" "$base"; then
+        continue
+      fi
       if [[ "$MAP_NAME" == v60 ]]; then offenders+=("$f (owner: $(v60_owner "$f"))"); else offenders+=("$f"); fi
     elif [[ "$ALLOWED_BY" == seam ]]; then
       seamed+=("$f (owner: $(v60_owner "$f"))")

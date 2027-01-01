@@ -221,8 +221,8 @@ const TOK1B_CUT = {
   genesisProfile: "tok1b",
   compiledActivations: true,
   rpcUrl: "https://rpc.citrate.ai",
-  chainRev: "bcffc3854fae10b282088898933dc57961a3b53d",
-  consensusFingerprint: "0xac5f5382aa8edc1f408e3d9bd7484628",
+  chainRev: "9a95422aded99bf86ad360a1f0a791e029313130",
+  consensusFingerprint: "0xec8e863383bf2808e4138ff487ebf15e",
   addressBookSha256: "1496cef3522f169b6cd517f1ca7e0b8d5286bd2c34e22c7eec079a6337a20655",
   bootnodes: R1007_CUT.bootnodes,
 };
@@ -238,9 +238,9 @@ describe("the shipped cut (release/network-cut.json, the TOK1B cut applied 2026-
     // height, which TOK1B does not have (u64::MAX, an exact integer in the file's text).
     expect(SHIPPED.chainParams).toMatchObject({ slot_duration_secs: 1, undo_window: 10000, pruning_depth: 10000, ghostdag_k: 18, checkpoint_interval: 50, committee_size: 100, checkpoint_vote_depth: 3 });
     expect(fs.readFileSync(path.join(repo, "release/network-cut.json"), "utf8")).toMatch(/"validator_activation_height": 18446744073709551615\b/);
-    expect(SHIPPED.node["aarch64-unknown-linux-gnu"].runtime_deps_asset).toBe("citrate-aarch64-unknown-linux-gnu-bcffc3854fae");
-    expect(SHIPPED.node["aarch64-apple-darwin"].runtime_deps_asset).toBe("citrate-aarch64-apple-darwin-bcffc3854fae");
-    expect(SHIPPED.node["x86_64-unknown-linux-gnu"].sha256).toBe("35a2f8fd194a0f90d5815ce9329ad8ac1f96743a9287d7774c10da7e03512cee");
+    expect(SHIPPED.node["aarch64-unknown-linux-gnu"].runtime_deps_asset).toBe("citrate-aarch64-unknown-linux-gnu-9a95422aded9");
+    expect(SHIPPED.node["aarch64-apple-darwin"].runtime_deps_asset).toBe("citrate-aarch64-apple-darwin-9a95422aded9");
+    expect(SHIPPED.node["x86_64-unknown-linux-gnu"].sha256).toBe("7ee0985f1637c8beb51e195aebf4ad8891f20d19979413ba67611bfb03f76034");
     const prof = JSON.parse(fs.readFileSync(path.join(repo, "src-tauri/network/profiles.json"), "utf8"));
     expect(prof.active).toBe("genesis-2026-12");
     expect(prof.profiles["genesis-2026-12"]).toMatchObject({ genesisHash: TOK1B_CUT.genesisHash, genesisProfile: "tok1b", minChainRev: TOK1B_CUT.chainRev, bootnodes: TOK1B_CUT.bootnodes, pending: {} });
