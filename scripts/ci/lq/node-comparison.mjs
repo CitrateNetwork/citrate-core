@@ -22,7 +22,6 @@ export function comparison(manifest, cut, results) {
       build.strip !== false || build.script !== "scripts/build-sidecar.sh" ||
       manifest.toolchain.rust !== "1.96.0") throw Error("inconsistent node build inputs");
   if (source.rev === "9a95422aded99bf86ad360a1f0a791e029313130" && build.toolchain === "1.101.0") return "strict";
-  if (source.rev === "bcffc3854fae10b282088898933dc57961a3b53d" && !Object.hasOwn(build, "toolchain")) return "current";
   throw Error("unreviewed node and compiler combination");
 }
 

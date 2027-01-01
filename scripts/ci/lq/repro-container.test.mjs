@@ -188,12 +188,16 @@ describe("the container recipe pins everything that compiles", () => {
     const pins = JSON.parse(fs.readFileSync(path.join(repo, "release", "components.json"), "utf8"));
     const tc = pins.components.find(c => c.id === "citrate-node").build.toolchain;
     const wf = fs.readFileSync(path.join(repo, ".github/workflows/lq-repro.yml"), "utf8");
-    if (tc !== undefined) expect(tc).toBe("1.101.0");
+    expect(tc).toBe("1.101.0");
     expect(/^ARG RUST_NODE_TOOLCHAIN=(.+)$/m.exec(recipe())[1]).toBe("1.101.0");
     expect(recipe()).toContain('rustup toolchain install "${RUST_NODE_TOOLCHAIN}"');
     expect(wf).toContain("test -f scripts/ci/native-toolchains.mjs ||");
     expect(wf).toContain("test -x scripts/native-cc/citrate-cc ||");
     expect(wf).toContain('node scripts/ci/native-toolchains.mjs "$TARGET" "$COMPONENT"');
+    expect(wf).not.toContain("STRICT_IN");
+    expect(wf).toContain("node scripts/ci/lq/node-comparison.mjs all.txt");
+    expect(wf).toContain("extra=(--strict)");
+    expect(wf).toContain('extra+=(--base-expect base/repro-expect.json)');
     expect(wf).toContain('component: [citrate-node,');
     expect(wf).toContain('TARGET: x86_64-unknown-linux-gnu');
   });
@@ -315,11 +319,14 @@ describe("judge: two roots on each of two hosts", () => {
     expect(r.ok).toBe(false);
     expect(r.differs[0]).toMatchObject({ path: "b/openssl/out/libcrypto.a" });
   });
+  // Preserve the historical regression name. The old exception is retired.
   it("reports the node binary separately: a differing binary is the dated exception unless --strict", () => {
     const records = [rec("h1/a", same, "n1"), rec("h1/b", same, "n1"), rec("h2/a", same, "n2"), rec("h2/b", same, "n2")];
     const r = C.judge(records);
-    expect(r.ok).toBe(true);
+    expect(r.ok).toBe(false);
     expect(r.node).toBe("differs");
+    expect(C.render(r)).not.toContain("dated exception");
+    expect(C.judge(records, { strict: false }).ok).toBe(false);
     expect(C.judge(records, { strict: true }).ok).toBe(false);
   });
   it("rejects different binaries when the workflow requires strict comparison", () => {
@@ -332,11 +339,38 @@ describe("judge: two roots on each of two hosts", () => {
       expect(C.render(result)).toContain("node binary: differs\nFAIL");
     }
   });
+  it("rejects different binaries by default and with either legacy strict setting", () => {
+    const roots = ["h1/a", "h1/b", "h2/a", "h2/b"];
+    for (const changed of roots) {
+      const records = roots.map(who => rec(who, same, who === changed ? "n2" : "n1"));
+      for (const options of [undefined, { strict: false }, { strict: true }]) {
+        expect(C.judge(records, options)).toMatchObject({ ok: false, node: "differs", differs: [], errors: [] });
+      }
+    }
+  });
+  it("refuses a differing node on the command line even without the strict flag", () => {
+    const dir = tree({});
+    try {
+      const files = ["h1/a", "h1/b", "h2/a", "h2/b"].map((who, i) => {
+        const file = path.join(dir, String(i) + ".json");
+        fs.writeFileSync(file, JSON.stringify(rec(who, same, i === 2 ? "n2" : "n1")));
+        return file;
+      });
+      for (const flags of [[], ["--strict"]]) {
+        const args = [path.join(here, "repro-container.mjs"), "judge", ...flags, ...files];
+        const result = spawnSync(process.execPath, args, { encoding: "utf8" });
+        expect(result.status).toBe(1);
+        expect(result.stdout).toContain("node binary: differs\nFAIL");
+      }
+    } finally {
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
+  });
   it("requires strict cross-host comparison for PR and manual runs", () => {
     const wf = fs.readFileSync(path.join(repo, ".github/workflows/lq-repro-container.yml"), "utf8");
     expect(wf).toContain("node scripts/ci/lq/node-comparison.mjs");
-    expect(wf).toContain('if [ "$policy" = strict ] || [ "${STRICT_IN:-false}" = true ]; then extra=(--strict); fi');
-    expect(wf).toContain('repro-container.mjs judge "${extra[@]}"');
+    expect(wf).toContain("repro-container.mjs judge --strict results/*/record-*.json");
+    expect(wf).not.toContain("STRICT_IN");
   });
   it.each(["missing node", "invalid node", "duplicate", "missing digest", "missing C list"])("refuses four identical malformed records: %s", fault => {
     const records = ["h1/a", "h1/b", "h2/a", "h2/b"].map(who => rec(who, same, "n1"));

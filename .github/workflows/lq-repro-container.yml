@@ -8,7 +8,7 @@
 # ubuntu-22.04 and ubuntu-24.04 runner images, whose own compilers differ (gcc 11 vs 13, the split
 # TOK1B #549 found between build hosts 1 and 2 for libblst.a). The judge requires every C output
 # (every .a and .o a build script wrote: blst, OpenSSL, zlib, RocksDB, ...) to be byte-identical in
-# all four builds. The proposed node requires the same binary in all four, including pull requests.
+# all four builds. Require the same node binary in all four, including pull requests.
 # Inputs are the pinned public chain source and this checkout's recipe; no secrets.
 name: lq-repro-container
 
@@ -16,9 +16,9 @@ on:
   workflow_dispatch:
     inputs:
       strict:
-        description: "Also compare the shipped binary. The proposed node always requires matching bytes."
+        description: "Compatibility input. All runs now require matching node binaries."
         type: boolean
-        default: false
+        default: true
   pull_request:
     paths:
       - ".github/workflows/lq-repro-container.yml"
@@ -144,12 +144,8 @@ jobs:
           pattern: lq-repro-container-*
           path: results
       - name: Judge
-        env:
-          STRICT_IN: ${{ github.event.inputs.strict }}
         run: |
           set -euo pipefail
-          policy="$(node scripts/ci/lq/node-comparison.mjs)"
-          extra=()
-          if [ "$policy" = strict ] || [ "${STRICT_IN:-false}" = true ]; then extra=(--strict); fi
-          node scripts/ci/lq/repro-container.mjs judge "${extra[@]}" results/*/record-*.json | tee -a "$GITHUB_STEP_SUMMARY"
+          node scripts/ci/lq/node-comparison.mjs
+          node scripts/ci/lq/repro-container.mjs judge --strict results/*/record-*.json | tee -a "$GITHUB_STEP_SUMMARY"
           exit "${PIPESTATUS[0]}"
