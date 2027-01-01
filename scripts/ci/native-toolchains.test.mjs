@@ -1,5 +1,6 @@
 import { describe, it, expect } from "vitest";
-import { loadManifest } from "../component-pins.mjs";
+import fs from "node:fs";
+import { loadManifest, releaseAssets, workflowSteps } from "../component-pins.mjs";
 import { provision } from "./native-toolchains.mjs";
 
 const mac = "aarch64-apple-darwin";
@@ -68,5 +69,48 @@ describe("native sidecar provisioning", () => {
       if (name === "rustup") throw new Error("install failed");
       return "host: " + arm + "\nrelease: " + loadManifest().toolchain.rust;
     })).toThrow(/install failed/);
+  });
+});
+
+const text = file => fs.readFileSync(new URL("../../" + file, import.meta.url), "utf8");
+const wf = text(".github/workflows/release.yml");
+describe("release input alignment", () => {
+  it("binds literal ASSETS to the exact Chain source and the active cut", () => {
+    const cut = JSON.parse(text("release/network-cut.json"));
+    const node = loadManifest().components.find(c => c.id === "citrate-node");
+    expect(cut.chainRev).toBe(node.source.rev);
+    for (const target of [mac, arm]) {
+      const name = "citrate-" + target + "-" + cut.chainRev.slice(0, 12);
+      expect(releaseAssets(wf).filter(asset => asset.startsWith("citrate-" + target + "-"))).toEqual([name]);
+      if (cut.node[target] !== null) expect(cut.node[target].runtime_deps_asset).toBe(name);
+    }
+    for (const target of [mac, arm, x86]) {
+      const pin = cut.node[target];
+      const artifact = node.artifacts[target];
+      if (pin === null) {
+        expect(artifact).toBeUndefined();
+        expect(node.pending?.[target]).toBeTruthy();
+        expect(cut.pending["node." + target]).toBeTruthy();
+      } else {
+        expect(node.pending?.[target]).toBeUndefined();
+        expect(artifact.evidence).toBe(pin.evidence);
+        if (target === x86) expect(artifact.sha256).toBe(pin.sha256);
+        else expect(artifact.runtime_deps_asset).toBe(pin.runtime_deps_asset);
+      }
+    }
+  });
+  it("separates source dry runs from staged checks on both native jobs", () => {
+    const steps = workflowSteps(wf);
+    const setup = steps.filter(s => s.includes("native-toolchains.mjs"));
+    const gates = steps.filter(s => s.includes("python3 scripts/network-cut.py check --release"));
+    expect(setup).toHaveLength(2);
+    expect(gates).toHaveLength(2);
+    for (const [i, target] of [mac, arm].entries()) {
+      expect(setup[i]).toContain("env.DRY_RUN == 'true' && env.STAGE_PINNED != 'true'");
+      expect(setup[i]).toContain("native-toolchains.mjs " + target);
+      expect(setup[i]).not.toContain("secrets.");
+      expect(gates[i]).toContain("env.STAGE_PINNED == 'true'");
+      expect(gates[i]).toContain("node scripts/component-pins.mjs check");
+    }
   });
 });

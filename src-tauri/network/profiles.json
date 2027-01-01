@@ -139,7 +139,7 @@
       ],
       "addressBook": "addresses/40204.json",
       "addressBookSha256": "1496cef3522f169b6cd517f1ca7e0b8d5286bd2c34e22c7eec079a6337a20655",
-      "minChainRev": "bcffc3854fae10b282088898933dc57961a3b53d",
+      "minChainRev": "9a95422aded99bf86ad360a1f0a791e029313130",
       "memberPruneRetain": 10000,
       "pending": {},
       "nodeCheckpoint": {

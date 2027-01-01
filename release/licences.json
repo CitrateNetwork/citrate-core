@@ -40,7 +40,7 @@
       "gap": "The citrate-chain LICENSE file is Apache-2.0 while the federation NOTICE lists citrate-chain under BUSL-1.1; one of them should change.",
       "third_party_notices": {
         "file": "src-tauri/licenses/THIRD-PARTY-NOTICES.txt",
-        "source": "citrate-chain@bcffc3854fae10b282088898933dc57961a3b53d",
+        "source": "citrate-chain@9a95422aded99bf86ad360a1f0a791e029313130",
         "packages": 521
       }
     },
