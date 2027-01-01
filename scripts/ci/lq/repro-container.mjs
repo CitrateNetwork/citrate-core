@@ -7,7 +7,7 @@
 //
 //   repro-container.mjs record --who <host/root> --target-dir <cargo target dir> --node <binary> --out <file.json>
 //       writes { who, node: sha256 of the binary, clibs: [{ path, sha256 }] } where clibs is every
-//       .a and .o a build script wrote under build/<crate>/out/ (blst, OpenSSL, zlib, RocksDB, ...)
+//       .a and .o a build script wrote in its Cargo output directory (blst, OpenSSL, zlib, RocksDB, ...)
 //   repro-container.mjs judge [--strict] <record.json>...
 //       All C outputs must match. --strict also requires identical node binaries.
 //       Exit 0 pass, 1 fail, 2 usage or unreadable input.
@@ -22,7 +22,7 @@ import { fileURLToPath } from "node:url";
 
 const sha256 = (p) => crypto.createHash("sha256").update(fs.readFileSync(p)).digest("hex");
 
-/** Every .a / .o under a build/<crate>/out/ dir of the target dir: relative path and sha256, sorted by path. */
+/** Every .a / .o in a Cargo build script's OUT_DIR, sorted by its original relative path. */
 export function clibs(targetDir) {
   const out = [];
   const walk = (d) => {
@@ -31,7 +31,11 @@ export function clibs(targetDir) {
       if (e.isDirectory()) walk(p);
       else if (e.isFile() && /\.(a|o)$/.test(e.name)) {
         const rel = path.relative(targetDir, p).split(path.sep).join("/");
-        if (/(^|\/)build\/[^/]+\/out\//.test(rel)) out.push({ path: rel, sha256: sha256(p) });
+        // Cargo 1.101 separates the crate and unit hash. Keep the legacy
+        // directory and exclude run/, fingerprint/ and unrelated subtrees.
+        if (/(^|\/)build\/[^/]+\/(?:[0-9a-f]{16}\/)?out\//.test(rel)) {
+          out.push({ path: rel, sha256: sha256(p) });
+        }
       }
     }
   };

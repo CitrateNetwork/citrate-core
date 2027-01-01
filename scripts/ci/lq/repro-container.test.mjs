@@ -228,6 +228,43 @@ describe("the workflow builds that recipe", () => {
 });
 
 describe("clibs: the C/C++ outputs of a cargo target dir", () => {
+  it("collects old and split Cargo build outputs together without counting metadata", () => {
+    const crypto = "release/build/openssl-sys/95750bbf66ddeefe/out/openssl-build/install/lib/libcrypto.a";
+    const object = "x86_64-unknown-linux-gnu/release/build/librocksdb-sys/ee78d1871a245de2/out/db.o";
+    const legacy = "release/build/blst-1a2b/out/libblst.a";
+    const d = tree({
+      [crypto]: "crypto", [object]: "db", [legacy]: "blst",
+      "release/build/librocksdb-sys/ee78d1871a245de2/run/out/skip.o": "metadata",
+      "release/build/librocksdb-sys/ee78d1871a245de2/fingerprint/skip.o": "metadata",
+      "release/build/librocksdb-sys/ee78d1871a245de2/out/libfoo.rlib": "rust",
+      "release/build/librocksdb-sys/not-a-unit/out/skip.a": "metadata",
+      "release/build/librocksdb-sys/ee78d1871a245de2/output/skip.a": "log",
+      "release/deps/skip.o": "rust",
+    });
+    try {
+      expect(C.clibs(d).map(x => x.path)).toEqual([legacy, crypto, object]);
+    } finally {
+      fs.rmSync(d, { recursive: true });
+    }
+  });
+
+  it("detects changed and missing split-layout objects even when the final node matches", () => {
+    const p = "release/build/librocksdb-sys/ee78d1871a245de2/out/librocksdb.a";
+    const d = tree({ [p]: "a" });
+    try {
+      const collect = who => ({ who, node: "1".repeat(64), clibs: C.clibs(d) });
+      const others = ["h1/a", "h1/b", "h2/a"].map(collect);
+      const check = () => C.judge([...others, collect("h2/b")], { strict: true });
+      expect(check().ok).toBe(true);
+      fs.writeFileSync(path.join(d, p), "b");
+      expect(check()).toMatchObject({ ok: false, node: "same", differs: [{ path: p }] });
+      fs.unlinkSync(path.join(d, p));
+      expect(check()).toMatchObject({ ok: false, differs: [{ path: p }] });
+    } finally {
+      fs.rmSync(d, { recursive: true });
+    }
+  });
+
   it("lists every .a and .o a build script wrote (build/<crate>/out/**), with its sha256, sorted", () => {
     const d = tree({
       "x86_64-unknown-linux-gnu/release/build/blst-1a2b/out/libblst.a": "blst",
@@ -315,5 +352,11 @@ describe("judge: two roots on each of two hosts", () => {
   it("refuses fewer than two records, or no C outputs at all (nothing judged is not a pass)", () => {
     expect(C.judge([rec("h1/a", same, "n1")]).ok).toBe(false);
     expect(C.judge([rec("h1/a", {}, "n1"), rec("h1/b", {}, "n1")]).ok).toBe(false);
+  });
+  it("rejects four empty inventories even for identical node binaries (run 53139195839)", () => {
+    const rows = ["h1/a", "h1/b", "h2/a", "h2/b"].map(who => rec(who, {}, "n1"));
+    const result = C.judge(rows, { strict: true });
+    expect(result.ok).toBe(false);
+    expect(result.errors).toContain("no C outputs in any record: nothing was judged");
   });
 });
