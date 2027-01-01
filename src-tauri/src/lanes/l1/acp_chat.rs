@@ -430,8 +430,34 @@ pub fn task_folder(
     }
     // The card names the path Hermes gave; Codex must run exactly there, so a path that is not
     // the folder's own real path (a link, `..`, a doubled `/`) is refused, never followed.
-    let given = path.trim_end_matches('/');
-    if real.as_os_str() != std::ffi::OsStr::new(if given.is_empty() { "/" } else { given }) {
+    #[cfg(not(windows))]
+    let matches_card = {
+        let given = path.trim_end_matches('/');
+        real.as_os_str() == std::ffi::OsStr::new(if given.is_empty() { "/" } else { given })
+    };
+    #[cfg(windows)]
+    let matches_card = {
+        // Keep the verbatim canonical path for grants, placement and later rechecks.
+        // For a drive path only, compare its ordinary spelling without collapsing
+        // components (Path equality would silently accept `.` and doubled separators).
+        let drive = matches!(
+            path.as_bytes(),
+            [b'a'..=b'z' | b'A'..=b'Z', b':', b'\\' | b'/', ..]
+        );
+        if drive {
+            let mut given = path.replace('/', "\\");
+            given[..1].make_ascii_uppercase();
+            if given.len() > 3 && given.ends_with('\\') {
+                given.pop();
+            }
+            real.to_str()
+                .and_then(|s| s.strip_prefix(r"\\?\"))
+                .is_some_and(|s| s == given)
+        } else {
+            real.as_os_str() == std::ffi::OsStr::new(path)
+        }
+    };
+    if !matches_card {
         return Err(format!(
             "{path} is not the folder's real path ({}); ask again with the real path, so the card names where Codex runs",
             real.display()

@@ -633,10 +633,8 @@ fn the_switcher_rows_name_each_live_session_and_its_agent() {
 
 // ---------------------------------------------------------------------------------------------
 // 0.6.3 (HERMES-CODEX): Hermes's `codex_task`. The folder a task works in must be one the member
-// granted; it must be named by its real path. Unix only: Codex does not run on Windows in this
-// build, and the tests make symlinks.
+// granted; it must be named by its real path. Folder validation does not launch Codex.
 
-#[cfg(unix)]
 mod codex_task {
     use super::*;
     use crate::agent_grants::{Access, Grant, GrantKind, GrantState};
@@ -754,6 +752,34 @@ mod codex_task {
         }
     }
 
+    #[cfg(windows)]
+    #[test]
+    fn drive_paths_match_the_canonical_grant_and_recheck_without_admitting_aliases() {
+        let d = Dir::new("drive path");
+        let repo = d.repo();
+        let st = state(vec![grant(&repo, Access::Read)]);
+        let plain = repo.to_str().unwrap().strip_prefix(r"\\?\").unwrap();
+        let src = repo.join("src");
+        for input in [
+            format!(r"{plain}\src"),
+            format!("{}/src/", plain.replace('\\', "/")),
+            src.display().to_string(),
+        ] {
+            let resolved = task_folder(&st, &input, false, T0 + 1).unwrap();
+            assert_eq!(resolved, src);
+            assert!(task_folder(&st, &input, true, T0 + 1).is_err());
+        }
+        for input in [
+            format!(r"{plain}\src\.."),
+            format!(r"{plain}\.\src"),
+            format!(r"{plain}\\src"),
+            format!(r"{plain}other"),
+        ] {
+            assert!(task_folder(&st, &input, false, T0 + 1).is_err(), "{input}");
+        }
+    }
+
+    #[cfg(unix)]
     #[test]
     fn a_relative_or_missing_path_is_refused_and_a_link_is_judged_where_it_leads() {
         let d = Dir::new("paths");
@@ -787,6 +813,7 @@ mod codex_task {
         assert!(!is_read_only_session(&key));
     }
 
+    #[cfg(unix)]
     #[test]
     fn a_path_that_is_not_the_folders_real_path_is_refused_so_the_card_names_where_codex_runs() {
         let d = Dir::new("canon");
@@ -815,6 +842,7 @@ mod codex_task {
     // Behaviour (replaces a source-order check): an ungranted folder is refused by the grant check
     // itself, before the launch table, a route or an agent is touched. In a mock app Codex's
     // bundled files are absent, so any later step would answer with a different error.
+    #[cfg(unix)]
     #[test]
     fn open_agent_refuses_an_ungranted_folder_before_anything_starts() {
         let d = Dir::new("open");
