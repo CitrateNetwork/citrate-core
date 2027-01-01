@@ -1,14 +1,15 @@
 {
-  "$comment": "PR characterization remains unchanged for the shipped node. The new node always requires strict comparison. No dated exceptions remain.",
+  "$comment": "Require identical clean builds across roots. Keep the same-only ratchet for all components. The earlier Linux path trace is in action 52956571205.",
   "version": 1,
   "targets": {
     "x86_64-unknown-linux-gnu": {
-      "citrate-node": "differs",
+      "citrate-node": "same",
       "node-agent": "same",
       "mem-mcp": "same",
       "comms-member-daemon": "same",
       "cluster-daemon": "same",
       "hermes-sidecar": "same"
     }
-  }
+  },
+  "exceptions": {}
 }

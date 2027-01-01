@@ -19,7 +19,15 @@ describe("release comparison inputs", () => {
     m.components[0].source.rev = old;
     expect(() => comparison(m, { chainRev: old })).toThrow();
     delete m.components[0].build.toolchain;
-    expect(comparison(m, { chainRev: old })).toBe("current");
+    expect(() => comparison(m, { chainRev: old })).toThrow();
+  });
+  it("blocks the retired source even when its original default compiler is restored", () => {
+    const m = plan();
+    m.components[0].source.rev = old;
+    delete m.components[0].build.toolchain;
+    expect(() => comparison(m, { chainRev: old })).toThrow(/unreviewed node and compiler/);
+    m.components[0].source.rev = rev;
+    expect(() => comparison(m, cut)).toThrow(/unreviewed node and compiler/);
   });
   it("rejects a moved cut and any mixed or ambiguous inputs", () => {
     expect(() => comparison(plan(), { chainRev: old })).toThrow();

@@ -9,7 +9,7 @@
 //       writes { who, node: sha256 of the binary, clibs: [{ path, sha256 }] } where clibs is every
 //       .a and .o a build script wrote in its Cargo output directory (blst, OpenSSL, zlib, RocksDB, ...)
 //   repro-container.mjs judge [--strict] <record.json>...
-//       All C outputs must match. --strict also requires identical node binaries.
+//       All C outputs and node binaries must match. --strict is retained for older callers.
 //       Exit 0 pass, 1 fail, 2 usage or unreadable input.
 //
 // Data source (Rule 7): the kept target dirs of scripts/check-reproducible.sh --keep runs inside the
@@ -47,7 +47,7 @@ export function clibs(targetDir) {
 }
 
 /** { ok, node: "same"|"differs"|"unverified", differs: [{ path, by: { who: sha|null } }], errors } */
-export function judge(records, opts = {}) {
+export function judge(records) {
   const errors = [];
   if (records.length !== 4) errors.push(`needs exactly four records (two roots on two hosts), got ${records.length}`);
   const hosts = new Map();
@@ -92,7 +92,7 @@ export function judge(records, opts = {}) {
     if (new Set(Object.values(by)).size !== 1) differs.push({ path: p, by });
   }
   const node = new Set(records.map((r) => r.node)).size === 1 ? "same" : "differs";
-  const ok = errors.length === 0 && differs.length === 0 && !(opts.strict && node !== "same");
+  const ok = errors.length === 0 && differs.length === 0 && node === "same";
   return { ok, node, differs, errors, records: records.length, clibs: paths.length };
 }
 
@@ -103,7 +103,7 @@ export function render(r) {
     out.push(`DIFFERS ${d.path} ${Object.entries(d.by).map(([w, s]) => `${w}=${s ? s.slice(0, 12) : "missing"}`).join(" ")}`);
   }
   out.push(`C outputs: ${r.clibs - r.differs.length}/${r.clibs} identical across ${r.records} builds`);
-  out.push(`node binary: ${r.node}${r.ok && r.node === "differs" ? " (dated exception: rustc 1.96 LLVM, until 1.101)" : ""}`);
+  out.push(`node binary: ${r.node}`);
   out.push(r.ok ? "PASS" : "FAIL");
   return out.join("\n");
 }
@@ -121,9 +121,8 @@ export function main(argv) {
       return 0;
     }
     if (cmd === "judge") {
-      const strict = rest.includes("--strict");
       const files = rest.filter((x) => x !== "--strict");
-      const r = judge(files.map((f) => JSON.parse(fs.readFileSync(f, "utf8"))), { strict });
+      const r = judge(files.map((f) => JSON.parse(fs.readFileSync(f, "utf8"))));
       console.log(render(r));
       return r.ok ? 0 : 1;
     }
