@@ -184,6 +184,19 @@ describe("the container recipe pins everything that compiles", () => {
     const pins = JSON.parse(fs.readFileSync(path.join(repo, "release", "components.json"), "utf8"));
     expect(/^ARG RUST_TOOLCHAIN=(.+)$/m.exec(t)[1]).toBe(pins.toolchain.rust);
   });
+  it("installs the node's pinned compiler alongside the default in both reproduction jobs", () => {
+    const pins = JSON.parse(fs.readFileSync(path.join(repo, "release", "components.json"), "utf8"));
+    const tc = pins.components.find(c => c.id === "citrate-node").build.toolchain;
+    const wf = fs.readFileSync(path.join(repo, ".github/workflows/lq-repro.yml"), "utf8");
+    if (tc !== undefined) expect(tc).toBe("1.101.0");
+    expect(/^ARG RUST_NODE_TOOLCHAIN=(.+)$/m.exec(recipe())[1]).toBe("1.101.0");
+    expect(recipe()).toContain('rustup toolchain install "${RUST_NODE_TOOLCHAIN}"');
+    expect(wf).toContain("test -f scripts/ci/native-toolchains.mjs ||");
+    expect(wf).toContain("test -x scripts/native-cc/citrate-cc ||");
+    expect(wf).toContain('node scripts/ci/native-toolchains.mjs "$TARGET" "$COMPONENT"');
+    expect(wf).toContain('component: [citrate-node,');
+    expect(wf).toContain('TARGET: x86_64-unknown-linux-gnu');
+  });
 });
 
 function tree(files) {
@@ -233,7 +246,10 @@ describe("clibs: the C/C++ outputs of a cargo target dir", () => {
   });
 });
 
-const rec = (who, libs, node) => ({ who, node, clibs: Object.entries(libs).map(([p, s]) => ({ path: p, sha256: s })) });
+const rec = (who, libs, node) => ({
+  who, node: (node === "n1" ? "1" : "2").repeat(64),
+  clibs: Object.entries(libs).map(([p, s]) => ({ path: p, sha256: s.repeat(32) })),
+});
 
 describe("judge: two roots on each of two hosts", () => {
   const same = { "b/blst/out/libblst.a": "aa", "b/openssl/out/libcrypto.a": "bb" };
@@ -260,12 +276,31 @@ describe("judge: two roots on each of two hosts", () => {
     expect(r.ok).toBe(false);
     expect(r.differs[0]).toMatchObject({ path: "b/openssl/out/libcrypto.a" });
   });
-  it("reports the node binary separately: a differing binary is the dated exception unless --strict", () => {
+  it("rejects different binaries when the workflow requires strict comparison", () => {
     const records = [rec("h1/a", same, "n1"), rec("h1/b", same, "n1"), rec("h2/a", same, "n2"), rec("h2/b", same, "n2")];
     const r = C.judge(records);
     expect(r.ok).toBe(true);
     expect(r.node).toBe("differs");
     expect(C.judge(records, { strict: true }).ok).toBe(false);
+  });
+  it("requires strict cross-host comparison for PR and manual runs", () => {
+    const wf = fs.readFileSync(path.join(repo, ".github/workflows/lq-repro-container.yml"), "utf8");
+    expect(wf).toContain("node scripts/ci/lq/node-comparison.mjs");
+    expect(wf).toContain('if [ "$policy" = strict ] || [ "${STRICT_IN:-false}" = true ]; then extra=(--strict); fi');
+    expect(wf).toContain('repro-container.mjs judge "${extra[@]}"');
+  });
+  it.each(["missing node", "invalid node", "duplicate", "missing digest", "missing C list"])("refuses four identical malformed records: %s", fault => {
+    const records = ["h1/a", "h1/b", "h2/a", "h2/b"].map(who => rec(who, same, "n1"));
+    for (const r of records) {
+      if (fault === "missing node") delete r.node;
+      if (fault === "invalid node") r.node = "not-a-sha256";
+      if (fault === "duplicate") r.clibs.push(r.clibs[0]);
+      if (fault === "missing digest") delete r.clibs[0].sha256;
+      if (fault === "missing C list") delete r.clibs;
+    }
+    const r = C.judge(records);
+    expect(r.ok).toBe(false);
+    expect(r.node).toBe("unverified");
   });
   it("refuses fewer than two records, or no C outputs at all (nothing judged is not a pass)", () => {
     expect(C.judge([rec("h1/a", same, "n1")]).ok).toBe(false);

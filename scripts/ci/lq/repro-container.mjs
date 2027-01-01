@@ -9,9 +9,7 @@
 //       writes { who, node: sha256 of the binary, clibs: [{ path, sha256 }] } where clibs is every
 //       .a and .o a build script wrote under build/<crate>/out/ (blst, OpenSSL, zlib, RocksDB, ...)
 //   repro-container.mjs judge [--strict] <record.json>...
-//       every C output must be byte-identical (and present) in every record: that is the container's
-//       job. The node binary is reported same/differs; a differing binary is the dated exception
-//       (rustc 1.96's LLVM, REPRO_BUILDS_0.6.0.md) unless --strict.
+//       All C outputs must match. --strict also requires identical node binaries.
 //       Exit 0 pass, 1 fail, 2 usage or unreadable input.
 //
 // Data source (Rule 7): the kept target dirs of scripts/check-reproducible.sh --keep runs inside the
@@ -41,12 +39,31 @@ export function clibs(targetDir) {
   return out.sort((a, b) => (a.path < b.path ? -1 : a.path > b.path ? 1 : 0));
 }
 
-/** { ok, node: "same"|"differs", differs: [{ path, by: { who: sha|null } }], errors } */
+/** { ok, node: "same"|"differs"|"unverified", differs: [{ path, by: { who: sha|null } }], errors } */
 export function judge(records, opts = {}) {
   const errors = [];
   if (records.length !== 4) errors.push(`needs exactly four records (two roots on two hosts), got ${records.length}`);
   const hosts = new Map();
   const seenWho = new Set();
+  const digest = v => typeof v === "string" && /^[a-f0-9]{64}$/.test(v);
+  let malformed = false;
+  for (const r of records) {
+    if (!r || typeof r.who !== "string" || !digest(r.node) || !Array.isArray(r.clibs)) {
+      malformed = true;
+      errors.push("invalid identity, node digest or C output list");
+      continue;
+    }
+    const paths = new Set();
+    for (const x of r.clibs) {
+      if (!x || typeof x.path !== "string" || !x.path || !digest(x.sha256) || paths.has(x.path)) {
+        malformed = true;
+        errors.push("invalid or duplicate C output");
+        break;
+      }
+      paths.add(x.path);
+    }
+  }
+  if (malformed) return { ok: false, node: "unverified", differs: [], errors, records: records.length, clibs: 0 };
   for (const r of records) {
     if (seenWho.has(r.who)) errors.push(`duplicate build record ${r.who}`);
     seenWho.add(r.who);

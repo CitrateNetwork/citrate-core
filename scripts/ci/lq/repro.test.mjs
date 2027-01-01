@@ -169,7 +169,8 @@ describe("judge: results against the committed expectations (a ratchet)", () => 
     const f = JSON.parse(fs.readFileSync(path.join(here, "repro-expect.json"), "utf8"));
     expect(f.version).toBe(1);
     for (const v of Object.values(f.targets["x86_64-unknown-linux-gnu"])) expect(["same", "differs"]).toContain(v);
-    expect(Object.keys(exceptionsOf(f, "2026-11-30"))).toEqual(["citrate-node"]);
+    expect(f.targets["x86_64-unknown-linux-gnu"]["citrate-node"]).toBe("differs");
+    expect(Object.keys(exceptionsOf(f, "2026-12-31"))).toEqual([]);
   });
 });
 
