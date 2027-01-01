@@ -239,6 +239,8 @@ describe("clibs: the C/C++ outputs of a cargo target dir", () => {
       "release/build/librocksdb-sys/ee78d1871a245de2/out/libfoo.rlib": "rust",
       "release/build/librocksdb-sys/not-a-unit/out/skip.a": "metadata",
       "release/build/librocksdb-sys/ee78d1871a245de2/output/skip.a": "log",
+      "release/deps/build/shadow/ee78d1871a245de2/out/skip.a": "nested metadata",
+      "release/build/librocksdb-sys/ee78d1871a245de2/run/build/shadow/95750bbf66ddeefe/out/skip.o": "nested run",
       "release/deps/skip.o": "rust",
     });
     try {

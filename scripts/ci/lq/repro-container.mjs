@@ -31,9 +31,12 @@ export function clibs(targetDir) {
       if (e.isDirectory()) walk(p);
       else if (e.isFile() && /\.(a|o)$/.test(e.name)) {
         const rel = path.relative(targetDir, p).split(path.sep).join("/");
-        // Cargo 1.101 separates the crate and unit hash. Keep the legacy
-        // directory and exclude run/, fingerprint/ and unrelated subtrees.
-        if (/(^|\/)build\/[^/]+\/(?:[0-9a-f]{16}\/)?out\//.test(rel)) {
+        // Cargo 1.101 separates the crate and unit hash. Match that layout
+        // directly under the profile, with an optional target triple, so a
+        // nested build/ under metadata cannot stand in for missing outputs.
+        const legacy = /(^|\/)build\/[^/]+\/out\//.test(rel);
+        const split = /^(?:[^/]+\/)?(?:debug|release)\/build\/[^/]+\/[0-9a-f]{16}\/out\//.test(rel);
+        if (legacy || split) {
           out.push({ path: rel, sha256: sha256(p) });
         }
       }
