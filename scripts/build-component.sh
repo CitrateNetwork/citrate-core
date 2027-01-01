@@ -206,7 +206,18 @@ case "$KIND" in
       # The node links a vendored version record that serializes CFLAGS.
       # Keep inherited CFLAGS intact. Only the native compiler sees our maps.
       USE_NATIVE_CC=0
+      MSVC_NODE=0
       case "$ID:$TARGET" in
+        citrate-node:x86_64-pc-windows-msvc)
+          if [ "$HOST_TRIPLE" = "$TARGET" ] && [ "$TOOLCHAIN" = 1.101.0 ]; then
+            # Request deterministic PE metadata at link time. Keep / and drive
+            # path syntax away from MSYS argument translation in linker flags.
+            MSVC_NODE=1
+            RF="$RF -Clink-arg=-Brepro -Clink-arg=-PDBALTPATH:%_PDB%"
+            if command -v cygpath >/dev/null; then
+              RF="$RF --remap-path-prefix=$(cygpath -w "$W")=/build --remap-path-prefix=$(cygpath -w "$CH")=/cargo"
+            fi
+          fi ;;
         citrate-node:aarch64-unknown-linux-gnu|citrate-node:x86_64-unknown-linux-gnu|\
         citrate-node:aarch64-apple-darwin|citrate-node:x86_64-apple-darwin)
           # Retain the released build recipe until the node compiler pin changes.
@@ -225,8 +236,14 @@ case "$KIND" in
         done
         RF="$RF -Clink-arg=-Wl,-reproducible"
       fi
-      REPRO_ENV=(TZ=UTC LC_ALL=C SOURCE_DATE_EPOCH="$SDE" RUSTFLAGS="$RF"
-        CXXFLAGS="${CXXFLAGS:+$CXXFLAGS }$CM")
+      REPRO_ENV=(TZ=UTC LC_ALL=C SOURCE_DATE_EPOCH="$SDE" RUSTFLAGS="$RF")
+      # cl.exe cannot use the GCC path switches. Vendored OpenSSL can record
+      # those literal flags (including temporary roots) in the final binary.
+      if [ "$MSVC_NODE" = 0 ]; then
+        REPRO_ENV+=("CXXFLAGS=${CXXFLAGS:+$CXXFLAGS }$CM")
+      else
+        CM="none (native MSVC)"
+      fi
       if [ "$USE_NATIVE_CC" = 1 ]; then
         CC_DIR="$REPO_ROOT/scripts/native-cc"
         [ -x "$CC_DIR/citrate-cc" ] || die "missing native C remap launcher"
@@ -255,7 +272,7 @@ case "$KIND" in
         fi
         REPRO_ENV+=("PATH=$CC_DIR:$PATH" CC=citrate-cc "CITRATE_NATIVE_CC=$REAL_CC"
           "CITRATE_MAP_W=$W" "CITRATE_MAP_WP=$WP" "CITRATE_MAP_CH=$CH")
-      else
+      elif [ "$MSVC_NODE" = 0 ]; then
         REPRO_ENV+=("CFLAGS=${CFLAGS:+$CFLAGS }$CM")
       fi
       echo "reproducible: SOURCE_DATE_EPOCH=$SDE TZ=UTC LC_ALL=C RUSTFLAGS=$RF native-cc=$USE_NATIVE_CC C/C++ maps=$CM"
