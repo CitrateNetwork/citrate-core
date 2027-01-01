@@ -203,6 +203,7 @@ jobs:
           # from a branch merely named like one (L0-WP01o). Both from the event, or the API in the queue.
           PR_NUMBER: ${{ github.event.pull_request.number }}
           PR_AUTHOR: ${{ github.event.pull_request.user.login }}
+          PR_HEAD: ${{ github.event.pull_request.head.sha }}
           GH_TOKEN: ${{ github.token }}
           REPO: ${{ github.repository }}
           # Labels and the characterization result: empty when resolve or the characterization job
@@ -216,12 +217,15 @@ jobs:
             # refs/heads/gh-readonly-queue/<base>/pr-<n>-<sha>: judge the queued PR's own branch.
             pr=$(printf '%s' "$MQ_REF" | sed -nE 's#^refs/heads/gh-readonly-queue/[^/]+/pr-([0-9]+)-[0-9a-f]+$#\1#p')
             if [ -z "$pr" ]; then echo "::error::unexpected merge-group ref shape"; exit 1; fi
-            branch=$(gh api "repos/$REPO/pulls/$pr" --jq .head.ref)
-            author=$(gh api "repos/$REPO/pulls/$pr" --jq .user.login)
+            entry=$(gh api "repos/$REPO/pulls/$pr")
+            branch=$(jq -r .head.ref <<<"$entry")
+            author=$(jq -r .user.login <<<"$entry")
+            source_head=$(jq -r .head.sha <<<"$entry")
           else
             branch="$HEAD_REF"
             pr="${PR_NUMBER:-}"
             author="${PR_AUTHOR:-}"
+            source_head="${PR_HEAD:-}"
           fi
           # The judged commit is the event sha (github.sha). pull_request: the PR merge commit, whose
           # first parent is the base it merges into. merge_group: this PR's own queue entry (one
@@ -249,7 +253,7 @@ jobs:
             if [ "${CHAR_RESULT:-}" = success ] && [ "${CHAR_GREEN:-}" = true ]; then char=success
             elif [ "$char" = success ]; then char=no-green-output; fi
             labels=$(jq -r '.[]' <<<"${LABELS_JSON:-[]}")
-            LG_LABELS="$labels" LG_CHARACTERIZATION="$char" LG_PR="$pr" LG_AUTHOR="$author" \
+            LG_LABELS="$labels" LG_CHARACTERIZATION="$char" LG_PR="$pr" LG_AUTHOR="$author" LG_SOURCE_HEAD="$source_head" \
               CX_DIFF_ROOT="$PWD" CX_DIFF_HEAD="$head" bash "$check" --guard "$branch" "$base"
             exit
           fi
