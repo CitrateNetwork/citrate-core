@@ -129,8 +129,7 @@ pub struct ServeStatus {
     /// The local OpenAI-compatible baseURL (`http://127.0.0.1:<port>/v1`).
     #[serde(rename = "baseURL")]
     pub base_url: String,
-    /// Whether the supervisor currently reports the child Running (a coarse
-    /// health signal; the periodic `/health` probe restarts a wedged server).
+    /// A fresh `/health` success for this incarnation, not just a live process.
     pub healthy: bool,
     /// HUP-S1.6: the `--ctx-size` of the current plan.
     #[serde(rename = "ctxTokens", default = "default_ctx_tokens")]
@@ -145,17 +144,6 @@ pub struct ServeStatus {
 
 fn default_ctx_tokens() -> u32 {
     DEFAULT_CTX_SIZE
-}
-
-/// Map a [`SupervisorState`] to the bridge vocabulary (same mapping as node.rs).
-fn map_state(state: &SupervisorState) -> &'static str {
-    match state {
-        SupervisorState::Off => "stopped",
-        SupervisorState::Starting => "starting",
-        SupervisorState::Running => "running",
-        SupervisorState::Backoff { .. } => "restarting",
-        SupervisorState::Failed => "failed",
-    }
 }
 
 // ---------------------------------------------------------------------------
@@ -541,8 +529,10 @@ impl LlamaServerManager {
             .lock()
             .unwrap_or_else(|e| e.into_inner()) = mmproj;
         let mut config = SupervisorConfig::new(spec, self.crash_record_path.clone());
-        // CORE-D3: after the retry budget is spent, one more try per slow-retry period.
+        // Keep CORE-D3 recovery for transient failures, but not a repeated
+        // startup crash on the same model. Selecting it again starts a fresh run.
         config.slow_retry = crate::services::slow_retry_every();
+        config.hold_repeated_startup_failure = true;
         // CORE-D5: keep its output on disk too (rotating files under the app log dir).
         crate::sidecar_logs::attach(&mut config, crate::sidecar_logs::LogPolicy::LifecycleOnly);
         config.backoff = BackoffPolicy::new();
@@ -683,18 +673,25 @@ impl LlamaServerManager {
             .unwrap_or_default()
     }
 
-    /// The current status: supervisor state + the local baseURL + a coarse
-    /// healthy flag (Running).
+    /// A live process can still be loading the model or have a stale probe.
     pub fn status(&self) -> ServeStatus {
-        let sup_state = {
+        use crate::supervisor::{Phase, Readiness};
+        let (state, healthy) = {
             let guard = self.sup.lock().unwrap_or_else(|e| e.into_inner());
-            guard.as_ref().map(|s| s.status().state)
+            match guard.as_ref() {
+                None => ("stopped", false),
+                Some(sup) => match sup.lifecycle() {
+                    Some(s) => match s.phase {
+                        Phase::Alive => ("running", s.readiness == Readiness::Ready),
+                        Phase::Starting => ("starting", false),
+                        Phase::Backoff => ("restarting", false),
+                        Phase::Failed | Phase::Quarantined => ("failed", false),
+                        Phase::Stopping | Phase::Stopped => ("stopped", false),
+                    },
+                    None => ("starting", false),
+                },
+            }
         };
-        let state = match &sup_state {
-            Some(s) => map_state(s),
-            None => "stopped",
-        };
-        let healthy = matches!(sup_state, Some(SupervisorState::Running));
         let plan = self.plan();
         ServeStatus {
             state: state.to_string(),
@@ -706,7 +703,16 @@ impl LlamaServerManager {
         }
     }
 
-    /// Whether the sidecar is currently Running (the ai.rs LOCAL-provider gate).
+    /// Inference and local agent sessions need an attested, fresh model.
+    pub fn is_ready(&self) -> bool {
+        self.sup
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .as_ref()
+            .is_some_and(Supervisor::is_ready)
+    }
+
+    /// Process liveness for lifecycle operations, not inference readiness.
     pub fn is_running(&self) -> bool {
         let guard = self.sup.lock().unwrap_or_else(|e| e.into_inner());
         matches!(
@@ -963,7 +969,7 @@ pub fn model_inference_state_sync(
     let downloading = matches!(model_status, ModelStatus::Downloading { .. });
     let inputs = crate::ai::ProviderInputs {
         model_ready: matches!(model_status, ModelStatus::Ready),
-        server_healthy: serve.0.is_running(),
+        server_healthy: serve.0.is_ready(),
         downloading,
         gateway_key_configured: gateway_configured,
     };

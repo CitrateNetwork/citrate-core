@@ -33,6 +33,7 @@ import { catalogHitDetail, humanBytes, inspectionView, latestRequest, localFileN
 import { LicenseSheet, licenseSheetView, needsSheet } from "../models/licenseSheet";
 import type { DownloadPreflight } from "../bridge/lanes/l5";
 import { ModelBadges, capsStore } from "../models/capabilityBadges";
+import { useLocalRuntime } from "../models/localRuntime";
 
 /** SETUP-BADGE-066: the pinned approval sheet's id (the waiting row's button points at it). */
 export const APPROVAL_ID = "models-approval";
@@ -70,7 +71,7 @@ export function LocalModelCard({ store, s }: SurfaceProps) {
   const pct = total > 0 ? Math.min(100, Math.floor((s.modelDownloadedBytes / total) * 100)) : 0;
   const stateText =
     s.modelState === "ready"
-      ? "Ready"
+      ? "File verified"
       : s.modelState === "downloading"
         ? `Downloading ${pct}%`
         : s.modelState === "paused"
@@ -96,7 +97,7 @@ export function LocalModelCard({ store, s }: SurfaceProps) {
       </div>
       {s.modelState === "ready" ? (
         <>
-          <span style={{ fontSize: 12.5, color: "var(--tx-2)" }}>Verified against its pinned SHA-256. Chat can run on this computer.</span>
+          <span style={{ fontSize: 12.5, color: "var(--tx-2)" }}>Verified against its pinned SHA-256. The download is complete.</span>
           {/* L5-WP07: the model's pinned vision projector (core reports it; nothing until it does). */}
           <LocalVision modelKey={s.modelChoice} />
         </>
@@ -109,6 +110,11 @@ export function LocalModelCard({ store, s }: SurfaceProps) {
 
 export function Models({ store, s }: SurfaceProps) {
   const st = modelsSlice.use();
+  // Before the first manual switch, Core serves the verified onboarding choice.
+  const activeId = st.activeId ?? (s.modelState === "ready"
+    ? st.local.find((m) => m.file === LOCAL_MODELS[s.modelChoice].file)?.id ?? null
+    : null);
+  const runtime = useLocalRuntime(st.selectingId ? null : activeId);
   // HUP-S1.6 — the tier in effect (probed at onboarding); labels matching models, never downloads.
   const tier = tierSlice.use().report;
   const [source, setSource] = useState<ModelSourceId>("hf");
@@ -140,7 +146,7 @@ export function Models({ store, s }: SurfaceProps) {
   const installedKey = st.local.map((m) => m.id).join("\n");
   useEffect(() => {
     void capsStore.refresh();
-  }, [installedKey, st.activeId]);
+  }, [installedKey, activeId]);
 
   // L5-WP03: one repo's inspection (files, roles, licence, warnings) under the results.
   const [inspection, setInspection] = useState<{ repo: string; view?: InspectionView; error?: string } | null>(null);
@@ -236,17 +242,18 @@ export function Models({ store, s }: SurfaceProps) {
 
       {/* ---- active model ---- */}
       {(() => {
-        const active = st.local.find((m) => m.id === st.activeId) ?? null;
+        const active = st.local.find((m) => m.id === activeId) ?? null;
         return (
           <div className="surface" style={{ padding: "16px 18px", display: "flex", alignItems: "center", gap: 14 }}>
-            <span style={{ width: 10, height: 10, borderRadius: 999, background: active ? "var(--ok)" : "var(--tx-3)", flexShrink: 0 }}></span>
+            <span style={{ width: 10, height: 10, borderRadius: 999, background: active && runtime.ready ? "var(--ok)" : "var(--tx-3)", flexShrink: 0 }}></span>
             <span style={{ flex: 1, minWidth: 0 }}>
               <span className="mono" style={{ display: "block", fontSize: 13, fontWeight: 500 }}>{active ? active.file : "No active model selected"}</span>
               <span className="mono" style={{ display: "block", fontSize: 10.5, color: "var(--tx-3)", marginTop: 2 }}>
                 {active ? `${active.repo || active.source} · ${humanBytes(active.sizeBytes)}` : "pick a model below to power chat and your agent"}
               </span>
+              {active && runtime.detail && <span role="status" style={{ display: "block", overflowWrap: "anywhere" }}>{runtime.detail}</span>}
             </span>
-            <span className="eyebrow">{active ? "in use" : "idle"}</span>
+            <span className="eyebrow">{st.selectingId ? "Switching" : active ? runtime.label : "idle"}</span>
           </div>
         );
       })()}
@@ -285,11 +292,11 @@ export function Models({ store, s }: SurfaceProps) {
                 key={m.id}
                 model={m}
                 capsId={m.id}
-                active={st.activeId === m.id}
+                active={activeId === m.id && runtime.ready}
                 recommendedTier={isRecommendedModel(m.file, tier) ? (tier?.effective ?? null) : null}
                 busy={st.selectingId === m.id}
-                actionLabel={st.activeId === m.id ? "In use" : st.selectingId === m.id ? "Switching…" : "Use"}
-                actionDisabled={st.activeId === m.id || st.selectingId != null}
+                actionLabel={st.selectingId === m.id ? "Switching…" : activeId !== m.id ? "Use" : runtime.retry ? "Retry" : runtime.label}
+                actionDisabled={(activeId === m.id && !runtime.retry) || st.selectingId != null}
                 onAction={() => void selectModel(m.id)}
                 deleteCtl={deleteControl(st, m.file)}
                 deleting={st.deletingFile === m.file}

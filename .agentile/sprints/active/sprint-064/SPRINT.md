@@ -86,6 +86,12 @@ GUI `src/` or in `src-tauri/src` outside tests. HIC names only.
 
 ## Daily log
 
+- 2026-12-30: Core #1765 / PR #2077 adds two platform-neutral supervisor tests:
+  repeated startup failure and bounded crash history. [Run 52673935565](https://github.com/CitrateNetwork/citrate-core/actions/runs/52673935565)
+  reported 58 passes on Windows (was 56) and 95 on macOS (was 93), zero failures or
+  ignored tests on either. Updating the exact-count checks requires an L0/LQ workflow change.
+  The Windows live recovery test is separate and opt-in. No release gate is waived.
+
 - 2026-12-19: sprint file opened with the version PR. WP-064-1, 2, 3, 4, 5 and 7 have PRs open and
   approved; citrate-agent-runtime #171 merged (c02ac6a5); citrate-identity #121 merged.
 - 2026-12-19: rc.1 Windows update in place from 0.6.3 failed (run 50509669040, both images): the

@@ -17,6 +17,7 @@ import { LOCAL_MODELS } from "../../localModels";
 import type { AppState } from "../../state";
 import type { Store } from "../../store";
 import { storeInternals } from "../../storeInternals";
+import { localStartFailure } from "../../../models/localRuntime";
 
 /** Why a model download/verify failed. A Tauri command rejects with the Rust error as a plain
  *  string, not an Error; that string is the real cause and is shown as is. */
@@ -298,8 +299,10 @@ export async function serveLocalAndRoute(store: Store): Promise<void> {
   if (BRIDGE_MODE !== "tauri") return;
   try {
     await bridge.model.serveStart();
-  } catch {
+  } catch (error) {
     // No local server (binary missing / spawn failed) — leave chat on its honest fallback.
+    const failure = localStartFailure(error);
+    if (failure) store.toast(failure);
     // SCL-S7.5a: the startup start has settled (failed), so a held message asks now.
     internals.launchLocalStartPending = false;
     await store.rebuildProvider();

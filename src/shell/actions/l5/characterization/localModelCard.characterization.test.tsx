@@ -24,7 +24,7 @@ function stateWord(html: string): string | null {
   return m ? m[1] : null;
 }
 
-const READY_LINE = "Verified against its pinned SHA-256. Chat can run on this computer.";
+const READY_LINE = "Verified against its pinned SHA-256. The download is complete.";
 
 describe("L5-WP01 characterization: Settings local model card", () => {
   it("local_model_card_shows_six_states_with_todays_words", () => {
@@ -34,7 +34,7 @@ describe("L5-WP01 characterization: Settings local model card", () => {
       ["paused", "Paused at 33%"],
       ["verifying", "Verifying"],
       ["error", "Download stopped"],
-      ["ready", "Ready"],
+      ["ready", "File verified"],
     ];
     for (const [modelState, word] of rows) {
       const html = card(st({ modelState }));
@@ -52,6 +52,7 @@ describe("L5-WP01 characterization: Settings local model card", () => {
   it("ready_card_says_verified_against_pinned_sha256", () => {
     const ready = card(st({ modelState: "ready" }));
     expect(ready).toContain(READY_LINE);
+    expect(ready).not.toContain("Chat can run");
     // Ready shows no download controls.
     expect(ready).not.toContain('data-testid="model-download"');
     expect(ready).not.toContain('data-testid="model-pause"');

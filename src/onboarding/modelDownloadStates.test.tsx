@@ -96,7 +96,7 @@ describe("Settings, Models: the local model is always available there", () => {
     [{ modelState: "downloading", modelDownloadedBytes: 1_561_000_000, modelTotalBytes: 4_590_807_392 } as Partial<AppState>, "Downloading 34%", 'data-testid="model-pause"'],
     [{ modelState: "paused", modelDownloadedBytes: 1_560_874_513, modelTotalBytes: 4_590_807_392 } as Partial<AppState>, "Paused at 34%", 'data-testid="model-resume"'],
     [{ modelState: "error", modelError: "Not enough free disk space." } as Partial<AppState>, "Download stopped", "Retry download"],
-    [{ modelState: "ready" } as Partial<AppState>, "Ready", "Verified against its pinned SHA-256"],
+    [{ modelState: "ready" } as Partial<AppState>, "File verified", "Verified against its pinned SHA-256"],
   ])("%o reads %s", (over, label, action) => {
     const s = st({ ...over, stage: "done", modelSkipped: true });
     const html = card(s);

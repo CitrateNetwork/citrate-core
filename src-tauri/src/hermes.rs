@@ -2772,10 +2772,8 @@ fn open_local_session_via(
 ) -> std::result::Result<String, String> {
     let serve = tauri::Manager::try_state::<crate::serve::ServeState>(app)
         .ok_or("internal: serve state unavailable")?;
-    if !serve.0.is_running() {
-        return Err(
-            "the local model isn't running yet. Start it from Models, then try again.".into(),
-        );
+    if !serve.0.is_ready() {
+        return Err("The local model is not ready. Check Models before retrying.".into());
     }
     let key = serve.0.api_key();
     let body = build(
@@ -2932,10 +2930,8 @@ pub async fn hermes_session_open(
     crate::blocking::off_main(move || {
         let serve = tauri::Manager::try_state::<crate::serve::ServeState>(&app)
             .ok_or("internal: serve state unavailable")?;
-        if !serve.0.is_running() {
-            return Err(
-                "the local model isn't running yet — start it from Models, then try again".into(),
-            );
+        if !serve.0.is_ready() {
+            return Err("The local model is not ready. Check Models before retrying.".into());
         }
         let key = serve.0.api_key();
         let body = build_session_body(
